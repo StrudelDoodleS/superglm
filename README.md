@@ -20,6 +20,7 @@ pip install superglm
 
 Interactive Plotly charts are optional: `pip install "superglm[plotting]"`.
 The browser model editor is included.
+Agent skills for Claude Code, Codex and Cursor ship inside the package — see [Work with a coding agent](https://strudeldoodles.github.io/superglm/how-to/work-with-a-coding-agent.html).
 
 ## Fit a pricing model
 

@@ -34,6 +34,18 @@ def _required_editor_assets(source_root: Path) -> set[str]:
     return assets
 
 
+def _required_skill_files(source_root: Path) -> set[str]:
+    package = source_root / "src"
+    files = {
+        path.relative_to(package).as_posix()
+        for path in (package / "superglm/.agents/skills").rglob("*")
+        if path.is_file()
+    }
+    if not files:
+        raise ValueError(f"No agent skills found in {package / 'superglm/.agents/skills'}")
+    return files
+
+
 def _reject_bad_archive_names(names: Iterable[str], archive: Path) -> None:
     bad: list[str] = []
     for name in names:
@@ -49,7 +61,7 @@ def _reject_bad_archive_names(names: Iterable[str], archive: Path) -> None:
         raise ValueError(f"Unexpected entries in {archive}: {bad[:20]}")
 
 
-def _require_editor_assets(names: set[str], archive: Path, required_suffixes: set[str]) -> None:
+def _require_files(names: set[str], archive: Path, required_suffixes: set[str], what: str) -> None:
     if archive.name.endswith(".whl"):
         source_prefix = ""
     elif archive.name.endswith(".tar.gz"):
@@ -67,7 +79,7 @@ def _require_editor_assets(names: set[str], archive: Path, required_suffixes: se
     required = {f"{source_prefix}{suffix}" for suffix in required_suffixes}
     missing = required.difference(names)
     if missing:
-        raise ValueError(f"Missing editor assets in {archive}: {sorted(missing)}")
+        raise ValueError(f"Missing {what} in {archive}: {sorted(missing)}")
 
 
 def _wheel_names(wheel: Path) -> set[str]:
@@ -110,11 +122,13 @@ def verify_release_artifacts(dist_dir: Path, *, source_root: Path) -> None:
         raise ValueError(f"Expected a universal pure-Python wheel, found {wheel.name}")
 
     required_assets = _required_editor_assets(source_root)
+    required_skills = _required_skill_files(source_root)
     wheel_names = _wheel_names(wheel)
     sdist_names = _sdist_names(sdist)
     for archive, names in ((wheel, wheel_names), (sdist, sdist_names)):
         _reject_bad_archive_names(names, archive)
-        _require_editor_assets(names, archive, required_assets)
+        _require_files(names, archive, required_assets, "editor assets")
+        _require_files(names, archive, required_skills, "agent skills")
     _reject_repository_only_sdist_entries(sdist_names, sdist)
 
     print(f"Verified {wheel.name} and {sdist.name}")

@@ -7,6 +7,7 @@ response and a question; the tutorials are where to learn the workflow.
 :maxdepth: 1
 
 recommended-workflows
+work-with-a-coding-agent
 choose-a-fitting-path
 choose-smoothing-by-holdout
 specify-features
