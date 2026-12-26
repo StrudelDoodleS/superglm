@@ -489,6 +489,28 @@ def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:
     return (labels == LEVEL) if reads_average(spec) else np.zeros(len(labels), dtype=bool)
 
 
+def main_rows(*parents: tuple[Any, Sequence[Hashable], NDArray]) -> NDArray[np.float64]:
+    """NEON: design rows over the intercept and each factor's non-base columns, side by side.
+
+    Each parent is (spec, levels, one index into levels per row). A level reads its own column, the
+    base none, and an averaged ``"(missing)"`` (last of ``levels``) the shares stored on the spec."""
+    blocks = [np.ones((len(parents[0][2]), 1))]
+    for spec, levels, at in parents:
+        rows = np.array([[own == level for own in spec._non_base] for level in levels], float)
+        if reads_average(spec):
+            rows[-1] = spec._blank.row
+        blocks.append(rows[at])
+    return np.hstack(blocks)
+
+
+def averaged_cells(first: Any, second: Any, shape: tuple[int, int]) -> NDArray[np.bool_]:
+    """NEON: the cells of a crossed table that blank rows reading a parent's average fall in: its last level's."""
+    cells = np.zeros(shape, dtype=bool)
+    cells[-1] |= reads_average(first)
+    cells[:, -1] |= reads_average(second)
+    return cells
+
+
 # ── Interaction pairs ───────────────────────────────────────────────────
 
 

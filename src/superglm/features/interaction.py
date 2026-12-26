@@ -15,6 +15,7 @@ Eight interaction types covering all supported feature combinations:
 from __future__ import annotations
 
 import copy
+import functools
 import inspect
 import itertools
 import warnings
@@ -26,6 +27,7 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.random
+import scipy.linalg
 import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
@@ -80,7 +82,7 @@ from superglm.features.constraint import (
     reaches_interactions,
 )
 from superglm.features.given_curve import logs_of_pairs
-from superglm.features.missing import Blank, off_every_level, paired, unpaired
+from superglm.features.missing import LEVEL, Blank, main_rows, off_every_level, paired, unpaired
 from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
@@ -1090,7 +1092,7 @@ class SplineCategorical:
         """Hold each level's curve where its responses all sit on a boundary.
 
         ``separation`` is ``(response, prior weights, boundaries, level effect, main curve,
-        centre as scored, offset)``, ``binned`` the discrete path's ``(support basis, bin index,
+        centre as scored, offset, cap)``, ``binned`` the discrete path's ``(support basis, bin index,
         bin values)``. There only the level's penalty bounds its curve (``separated_curve_support``).
         Beyond the level's anchors (first and last values where responses vary) the curve is held
         (``_level_clip``), centred as scored when asked (``_centred_as_scored``); between anchors
@@ -1107,7 +1109,7 @@ class SplineCategorical:
         )
 
         response, prior_weights, boundaries, level_effect, main_curve = separation[:5]
-        centre_as_scored, offset = separation[5:]
+        centre_as_scored, offset, cap = separation[5:]
         y = np.asarray(response, dtype=np.float64)
         weights = (
             np.ones(len(y)) if prior_weights is None else np.asarray(prior_weights, np.float64)
@@ -1154,12 +1156,12 @@ class SplineCategorical:
             separated = None if result is None else result[0]
             return rows, support, idx, flags, separated, values
 
-        def scan_base(level):
+        def scan_base(*levels):
             # The base's curve is the main effect's: its raw basis on its own
             # knots, through its own projection, plus the constant the
             # factor's main effect moves.
             main_projection = getattr(main_curve, "_interaction_projection", None)
-            rows = np.flatnonzero(x_cat == level)
+            rows = np.flatnonzero(np.any([x_cat == level for level in levels], axis=0))
             if main_projection is None or not positive[rows].any():
                 return None
             if binned is None:
@@ -1181,6 +1183,22 @@ class SplineCategorical:
         base = self._base_level
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
+        floor, ceiling = (None, None) if cap is None else cap.bounds
+        # NEON: a cap's floor ties a level's curve to the base's, and its ceiling the base's to every
+        # level's. A level with no response off the boundary, which nothing holds, then goes there
+        # only with the others: its separated values are those the main effect's curve separates on
+        # the rows of all of them together. A cap with one end ties them on the way down only, so
+        # it is not used where responses can run up.
+        if None in (floor, ceiling) and upper_rows.any():
+            floor = ceiling = None
+        together = functools.cache(scan_base)
+        for level, (*scanned, separated, values) in scans.items():
+            tie = ceiling if level == base else floor
+            if tie and separated is not None and not _anchors(separated, scanned[3]).size:
+                tied = together(*([base, *self._non_base] if ceiling else [base, level]))
+                left = np.empty(0) if tied is None or tied[4] is None else tied[5][tied[4]]
+                separated = separated[np.isin(values[separated], left)]
+                scans[level] = *scanned, separated if separated.size else None, values
         self._responses = {
             level: _level_responses(values, flags, idx, x_spline[rows], weights[rows], y[rows])
             for level, (rows, _, idx, flags, _, values) in scans.items()
@@ -2202,6 +2220,29 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
     return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
+def _still_aliased(
+    levels: NDArray, first: tuple, second: tuple, told: Sequence[NDArray]
+) -> NDArray:
+    """NEON: which of ``levels`` no blank row tells from its cells, as indices into it.
+
+    ``levels`` indexes the two parents' non-base columns side by side; ``first`` and ``second`` are
+    each parent's (spec, non-base index per row, averaged blank rows). A combination of blank and
+    level counts when every mask of ``told`` has a row on it."""
+    named = [[spec._base_level, *spec._non_base, LEVEL] for spec, _, _ in (first, second)]
+    place1, place2 = (np.where(blank, -1, index + 1) for _, index, blank in (first, second))
+    width = len(named[1])
+    pairs = (place1 % len(named[0])) * width + place2 % width
+    met: NDArray[np.intp] = functools.reduce(
+        np.intersect1d, [np.unique(pairs[mask]) for mask in told]
+    )
+    if not met.size:
+        return np.arange(len(levels))
+    rows = main_rows((first[0], named[0], met // width), (second[0], named[1], met % width))
+    r, order = scipy.linalg.qr(rows[:, 1 + levels], mode="r", pivoting=True)
+    size = np.abs(np.diag(r))
+    return order[np.count_nonzero(size > SHARED_RANK_POLICY.factor_rcond * size[0]) :]
+
+
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
     """A categorical interaction's non-base cells, ``raw[values]`` keyed by ``(level1, level2)``.
 
@@ -2321,7 +2362,10 @@ class CategoricalInteraction:
         parent_specs: dict,
         sample_weight: NDArray | None = None,
         alias_prune: bool = True,
+        informative: Callable[[], Sequence[NDArray]] | None = None,
     ) -> GroupInfo:
+        """NEON: ``informative`` gives, per response boundary, the rows with a response off it (as
+        ``_Build.informative``); only they count as blank rows that tell two columns apart."""
         from superglm.features.categorical import Categorical, _codes_against
 
         cat1_spec = parent_specs[self.cat1_name]
@@ -2377,40 +2421,44 @@ class CategoricalInteraction:
         #   cells under every working weight.  Dropping the cell at build time matches
         #   the rank machinery's earliest-representative zeroing without forcing the
         #   dense streamed-QR fallback.
+        #   NEON: not where blank rows read a parent's average: they carry a share of the
+        #   level's main effect and no cell, so they tell as many such levels apart as
+        #   their main-effect rows have rank on them.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)
         self._pruned_pairs = []
         self._grid_to_col = None
-        n = len(codes)
-        weights = (
-            np.ones(n, dtype=np.float64)
-            if sample_weight is None
-            else np.asarray(sample_weight, dtype=np.float64)
+        positive = (
+            np.ones(len(codes), bool) if sample_weight is None else np.asarray(sample_weight) > 0
         )
-        on_grid, positive = codes >= 0, weights > 0.0
-        effective = np.bincount(codes[on_grid], weights=weights[on_grid], minlength=n_pairs)
-        grid_occupied = effective > 0.0
         # Record every observed cell, including base-level cells not represented by fitted columns.
         # Blank rows reading an averaged categorical parent belong to no cell.
-        out = off_every_level(cat1_spec, x_cat1) | off_every_level(cat2_spec, x_cat2)
+        blank1, blank2 = off_every_level(cat1_spec, x_cat1), off_every_level(cat2_spec, x_cat2)
+        out = blank1 | blank2
         cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
-        self._seen_cells_at_fit = np.flatnonzero(np.bincount(cells))
+        seen = np.bincount(cells, minlength=(len(self._non_base1) + 1) * (nb2 + 1)) > 0
+        self._seen_cells_at_fit = np.flatnonzero(seen)
+        seen = seen.reshape(-1, nb2 + 1)
+        grid_occupied = seen[1:, 1:].ravel()
         if bool(grid_occupied.any()):
             drop = ~grid_occupied
             if alias_prune:
-                for i1 in range(len(self._non_base1)):
-                    rows = (idx1 == i1) & positive
-                    if rows.any() and bool(np.all(idx2[rows] >= 0)):
-                        cells = np.flatnonzero(grid_occupied[i1 * nb2 : (i1 + 1) * nb2])
-                        if cells.size:
-                            drop[i1 * nb2 + cells[-1]] = True
-                for i2 in range(nb2):
-                    rows = (idx2 == i2) & positive
-                    if rows.any() and bool(np.all(idx1[rows] >= 0)):
-                        cells = np.flatnonzero(grid_occupied[i2::nb2])
-                        if cells.size:
-                            drop[cells[-1] * nb2 + i2] = True
+                nested = np.r_[
+                    seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
+                ]
+                levels = np.flatnonzero(nested)
+                if levels.size and out.any():
+                    told = [out & rows for rows in (informative or (lambda: [positive]))()]
+                    levels = levels[
+                        _still_aliased(
+                            levels, (cat1_spec, idx1, blank1), (cat2_spec, idx2, blank2), told
+                        )
+                    ]
+                grid = np.arange(n_pairs).reshape(-1, nb2)
+                lines = [*grid, *grid.T]
+                for level in levels:
+                    drop[lines[level][grid_occupied[lines[level]]][-1]] = True
             kept = np.flatnonzero(~drop)
             if len(kept) == 0:
                 # The alias rule would empty the block (e.g. a fully nested
@@ -2420,7 +2468,7 @@ class CategoricalInteraction:
             if len(kept) < n_pairs:
                 remap = np.full(n_pairs, -1, dtype=np.intp)
                 remap[kept] = np.arange(len(kept), dtype=np.intp)
-                codes = np.where(on_grid, remap[np.maximum(codes, 0)], -1)
+                codes = np.where(codes >= 0, remap[np.maximum(codes, 0)], -1)
                 self._grid_to_col = remap
                 self._pruned_pairs = [self._pairs[i] for i in range(n_pairs) if remap[i] < 0]
                 self._pairs = [self._pairs[i] for i in kept]

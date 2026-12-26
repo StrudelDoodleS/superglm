@@ -1,6 +1,7 @@
 """Contract and accuracy tests for ``MultinomialLSS``: derivatives, binomial/Poisson identities, intervals, scoring and edge cases."""
 
 import pickle
+import warnings
 
 import mpmath as mp
 import numpy as np
@@ -263,6 +264,37 @@ def test_a_level_without_a_class_or_without_the_reference_is_named():
     np.testing.assert_allclose(interval["mean"], seen, atol=1e-4)
     error = np.sqrt(seen * (1.0 - seen) / counts.sum(axis=1, keepdims=True))
     np.testing.assert_allclose(interval["mean_se"], np.where(counts, error, np.nan), rtol=1e-3)
+
+
+def test_a_level_without_the_reference_is_finite_where_another_odds_is_shared():
+    """NEON: no customer of the small branch is of the reference class, and only one of the two odds has a
+    branch effect. Its shares then follow from pooled counts: a closed form and its delta-method SE."""
+    counts = np.array([[210, 170, 120], [0, 7, 5]])
+    X, f = pd.DataFrame({"branch": ["main", "small"]}), sg.MultinomialLSS(CLASSES)
+    rows, plus = counts.sum(axis=1), counts[:, 1] / counts.sum(axis=1)
+    rest = (rows - counts[:, 1]).sum()
+    basic = counts[:, 0].sum() / rest  # The split of the other two classes, one for both branches.
+    shares = np.column_stack([(1 - plus) * basic, plus, (1 - plus) * (1 - basic)])
+    of_plus, of_basic = plus * (1 - plus) / rows, basic * (1 - basic) / rest
+    errors = np.sqrt(
+        np.column_stack(
+            [
+                basic**2 * of_plus + (1 - plus) ** 2 * of_basic,
+                of_plus,
+                (1 - basic) ** 2 * of_plus + (1 - plus) ** 2 * of_basic,
+            ]
+        )
+    )
+    odds = f.odds("Plus", sg.cat("branch")), f.odds("Top cover")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", sg.SeparationWarning)
+        fitted = sg.SuperLSS(f, *odds, separation="error").fit(X, counts)
+        interval = fitted.mean_interval(X).swaplevel(axis=1)
+    np.testing.assert_allclose(interval["mean"], shares, rtol=1e-6)
+    np.testing.assert_allclose(interval["mean_se"], errors, rtol=1e-6)
+    # With a branch effect in both odds they rise without limit together.
+    with pytest.warns(sg.SeparationWarning, match="branch"):
+        model(f, sg.cat("branch")).fit(X, counts)
 
 
 @pytest.mark.parametrize("term", ["flag", sg.cat("flag")], ids=["number", "factor"])

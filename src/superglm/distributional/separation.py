@@ -10,13 +10,16 @@ coefficients: ``OrderedCategorical`` specials and numeric columns.
 
 from __future__ import annotations
 
+import itertools
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, Literal, cast
 
 import numpy as np
+import scipy.sparse as sp
 from numpy.typing import NDArray
+from scipy.sparse.csgraph import connected_components
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import CompiledPredictorDesign
@@ -31,6 +34,7 @@ from superglm.diagnostics.separation import (
     SeparationError,
     SeparationWarning,
     _format_labels,
+    _held_rows,
     claims_held,
     emit_curve_separation,
     format_driven_curves,
@@ -258,6 +262,77 @@ def _scan_other_levels(
     return []
 
 
+def _lifted_together(raised: Sequence[tuple[int, NDArray, NDArray]], there: NDArray) -> NDArray:
+    """NEON: which of the candidates against the reference some joint direction of the classes moves.
+
+    Each candidate is (predictor, rows, moves): a direction of that class's own coefficients, found
+    against the reference alone. ``there`` says which classes each row holds, the reference last. A
+    sum of candidates with weights >= 0 is a direction of recession when every class a row holds
+    rises there at least as much as every other class (Albert and Anderson 1984); a candidate that
+    no such sum gives a weight has a finite estimate."""
+    at, rows, moves = zip(*raised)
+    shape = len(there), len(raised)
+    which = np.repeat(np.arange(len(raised)), [len(own) for own in rows])
+    moved = sp.csr_array((np.concatenate(moves), (np.concatenate(rows), which)), shape)
+    asked = np.flatnonzero(abs(moved).max(axis=1).toarray())
+    moved, there = moved[asked], there[asked]
+    moved = sp.diags_array(1.0 / abs(moved).max(axis=1).toarray().ravel()) @ moved
+    # NEON: rows with the same moves up to scale and the same classes ask the same.
+    key = np.column_stack([moved @ np.random.default_rng(0).random(len(raised)), there])
+    distinct = np.unique(key, axis=0, return_index=True)[1]
+    moved, there = moved[distinct], there[distinct]
+    kept = np.zeros(len(raised), dtype=bool)
+    part = connected_components(moved.T @ moved, directed=False)[1]
+    for own in (np.flatnonzero(part == label) for label in np.unique(part)):
+        used = np.flatnonzero(abs(moved[:, own]).sum(axis=1))
+        rise = np.zeros((len(used), there.shape[1], len(own)))
+        rise[:, np.array(at)[own], np.arange(len(own))] = moved[used][:, own].toarray()
+        row, held, other = np.nonzero(there[used][:, :, None] & ~np.eye(there.shape[1], dtype=bool))
+        ahead = rise[row, held] - rise[row, other]
+        ahead = np.vstack([ahead[ahead.any(axis=1)], np.eye(len(own))])
+        kept[own] = _held_rows(ahead)[-len(own) :]
+    return kept
+
+
+def _without_unlifted(scanned: list[tuple[list, list]], there: NDArray) -> list[tuple[list, list]]:
+    """NEON: a class family's scan without the levels, cells and slopes that lack only the reference
+    and that the classes present cannot leave together (``_lifted_together``)."""
+    raised = [
+        (at, rows, moves)
+        for at, (by_term, slopes) in enumerate(scanned)
+        for rows, moves in (
+            *(
+                (r, np.ones(len(r)))
+                for *_, fs in by_term
+                for f in fs
+                if f.boundary == "one"
+                for r in f.rows
+            ),
+            *((item.rows, item.moves[:, -1]) for item in slopes[1]),
+        )
+    ]
+    if not raised:
+        return scanned
+    kept = iter(_lifted_together(raised, there).tolist())
+
+    def left(found: list[SeparatedTerm]) -> list[SeparatedTerm]:
+        out = []
+        for f in found:
+            own = [(a, r) for a, r in zip(f.labels, f.rows) if f.boundary != "one" or next(kept)]
+            if own:
+                labels, rows = zip(*own)
+                out.append(replace(f, labels=list(labels), rows=rows))
+        return out
+
+    return [
+        (
+            [(record, spec, left(found)) for record, spec, found in by_term],
+            [slopes[0], [item for item in slopes[1] if next(kept)]],
+        )
+        for by_term, slopes in scanned
+    ]
+
+
 def scan_predictor_separation(
     compiled: Sequence[CompiledPredictor],
     frame: EagerFrame,
@@ -282,6 +357,9 @@ def scan_predictor_separation(
     weight_values = np.asarray(weights, dtype=np.float64)
     findings: list[SeparatedTerm] = []
     curves: list = []
+    # NEON: what each predictor's scan found, by where it is recorded, before any is.
+    scanned: list[tuple[list, list]] = []
+    named_later: list[list] = []
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.
     from superglm.model.separated_levels import (
         record_separated_cells,
@@ -297,7 +375,7 @@ def scan_predictor_separation(
     for at, (predictor, predictor_boundaries) in enumerate(
         zip(compiled_tuple, boundary_tuple, strict=True)
     ):
-        response, own_curves = of_predictor(y, at), []
+        response, own_curves, by_term = of_predictor(y, at), [], []
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
         for term, spec in predictor.compiled.specs.items():
             if isinstance(spec, Numeric):  # Handled below by the shared slope scan.
@@ -312,8 +390,8 @@ def scan_predictor_separation(
                 intercept=predictor.intercept,
             )
             if found:
-                findings.extend(replace(f, term=f"{predictor.name}:{term}") for f in found)
-                record_separated_levels(spec, found)
+                found = [replace(f, term=f"{predictor.name}:{term}") for f in found]
+                by_term.append((record_separated_levels, spec, found))
         for record in predictor.compiled.separation_records:
             if record[0] == "curve":
                 own_curves += record[2]
@@ -333,9 +411,8 @@ def scan_predictor_separation(
                     # in the predictor can carry a constant (a numeric column of ones).
                     bounded=() if predictor.intercept or n_terms > 1 else (spec._base_level,),
                 )
-                findings.extend(found)
                 # An empty record too: it tells a scanned term from one saved before the record.
-                record_separated_levels(spec, found)
+                by_term.append((record_separated_levels, spec, found))
             else:
                 _, term, left_spec, right_spec, left, right, left_name, right_name = record
                 found = scan_interaction_term(
@@ -350,21 +427,19 @@ def scan_predictor_separation(
                     weight_values,
                     predictor_boundaries,
                 )
-                findings.extend(found)
-                record_separated_cells(predictor.compiled.interaction_specs[term], found)
+                crossed = predictor.compiled.interaction_specs[term]
+                by_term.append((record_separated_cells, crossed, found))
         blocked = np.zeros(1 + predictor.compiled.design.p, dtype=bool)
         blocked[0] = not predictor.intercept
         for g in predictor.compiled.groups:
             spec = predictor.compiled.specs.get(g.feature_name)
             blocked[1 + g.start : 1 + g.end] = not isinstance(spec, Categorical | Numeric | None)
-        of = predictor.compiled.specs, predictor.compiled.interaction_specs
         # For class families, test this class against all others, then the reference against all others.
         reads = [response] if y.ndim == 1 else [share[:, at], 1.0 - share[:, -1]]
         slopes = [
-            item
-            for read in reads
-            for item in separated_slopes(
-                *of,
+            separated_slopes(
+                predictor.compiled.specs,
+                predictor.compiled.interaction_specs,
                 predictor.compiled.groups,
                 predictor.compiled.design,
                 read,
@@ -373,11 +448,21 @@ def scan_predictor_separation(
                 blocked,
                 halfway=True,
             )
+            for read in reads
         ]
+        scanned.append((by_term, slopes))
+        named_later.append(own_curves)
+    if y.ndim > 1:
+        scanned = _without_unlifted(scanned, there)
+    for predictor, own_curves, (by_term, slopes) in zip(compiled_tuple, named_later, scanned):
+        for record, spec, found in by_term:
+            findings.extend(found)
+            record(spec, found)
+        of = predictor.compiled.specs, predictor.compiled.interaction_specs
         # Deduplicate by (term, boundary, labels): both class-family scans can flag the same values.
         numbers = {
             (f.term, f.boundary, *f.labels): replace(f, term=f"{predictor.name}:{f.term}")
-            for f in record_separated_slopes(slopes, *of, frame)
+            for f in record_separated_slopes(itertools.chain(*slopes), *of, frame)
         }
         findings += numbers.values()
         curves += _on_parameter(predictor, unnamed_curves(own_curves, predictor.compiled.specs))

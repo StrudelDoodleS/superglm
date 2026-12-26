@@ -1193,6 +1193,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     """What a spline-by-factor build needs to hold its levels' separated curves, or None.
 
     A floor against another model's curves holds them where a flat curve could not follow them.
+    NEON: last in the tuple, the cap of the factor where it reaches the curves.
     """
     parents = (rules_of(build.specs.get(name)) for name in ispec.parent_names)
     rules = [rules_of(ispec), *(each for each in parents if each.reaches_interactions)]
@@ -1200,6 +1201,8 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     if floored or not (build.scan_curves and isinstance(ispec, SplineCategorical)):
         return None
     spline = build.specs.get(ispec.spline_name)
+    factor = rules_of(build.specs.get(ispec.cat_name))
+    caps = [rule for rule in factor if rule.kind == "cap" and factor.reaches_interactions]
     return (
         build.separation_response,
         build.sample_weight,
@@ -1208,6 +1211,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
         spline if isinstance(spline, _SplineBase) else None,
         build.centre_held_as_scored,
         build.separation_offset,
+        next(iter(caps), None),
     )
 
 
@@ -1234,6 +1238,7 @@ def _exact_interaction_build(
     kwargs: dict[str, Any] = {"sample_weight": weight}
     if getattr(ispec, "accepts_alias_prune_flag", False):
         kwargs["alias_prune"] = build.alias_prune
+        kwargs["informative"] = lambda: build.informative
     separation = _curve_separation(build, ispec)
     if separation is not None:
         kwargs["separation"] = separation

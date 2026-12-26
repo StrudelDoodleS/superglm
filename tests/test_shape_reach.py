@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import LinearConstraint, minimize
 
 import superglm as sg
 from superglm.features.interaction import (
@@ -2049,3 +2050,39 @@ def test_the_screen_gives_a_shared_partner_the_margin_each_pair_refits_on():
     alone = {**scores([reaching]), **scores([plain])}
     assert scores([reaching, plain]) == alone
     assert scores([plain, reaching]) == alone
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_level_without_claims_is_the_best_one_inside_a_factors_cap_that_reaches_it(discrete):
+    """NEON: level Z has no claims at any age. The cap ties its curve to A's, which has claims at every
+    age, so the fit is finite: ``separation="error"`` fits, and the prices are those of a direct
+    maximisation under the cap. Where A has no claims past 8 either, only the last
+    knot's coefficients are free, which ages 12 to 16 read: there Z is still named."""
+    ages, knots = np.arange(1.0, 17.0), np.array([1.0, 6.0, 11.0, 16.0])
+    X = pd.DataFrame({"age": np.tile(ages, 2), "area": np.repeat(["A", "Z"], 16)})
+    y = np.concatenate([20 + 2 * ages, np.zeros(16)])
+
+    D = np.kron(np.eye(2), np.column_stack([np.interp(ages, knots, row) for row in np.eye(4)]))
+    cap = LinearConstraint(np.hstack([-np.eye(4), np.eye(4)]), np.log(0.75), np.log(1.25))
+    best = minimize(
+        lambda b: np.exp(D @ b).sum() - y @ (D @ b),
+        np.full(8, 3.0),
+        jac=lambda b: D.T @ (np.exp(D @ b) - y),
+        constraints=cap,
+        method="SLSQP",
+        tol=1e-13,
+        options={"maxiter": 500},
+    )
+
+    age = sg.s("age", kind="ps", degree=1, knots=[6.0, 11.0], boundary=(1.0, 16.0))
+    area = sg.cat("area", base="A", constraint=C.cap(0.75, 1.25).with_interactions)
+
+    def fitted(y, **options):
+        terms = [age, area, sg.interaction(age, area)]
+        options |= {"selection_penalty": 0.0, "spline_penalty": 1e-6, "discrete": discrete}
+        return sg.SuperGLM(family="poisson", terms=terms, **options).fit(X, y)
+
+    prices = fitted(y, separation="error").predict(X)
+    np.testing.assert_allclose(prices, np.exp(D @ best.x), rtol=1e-6)
+    with pytest.warns(sg.SeparationWarning, match="level 'Z': age 12 to 16"):
+        fitted(np.where(X.age <= 8, y, 0.0))

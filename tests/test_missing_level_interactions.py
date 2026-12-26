@@ -224,6 +224,85 @@ def test_a_factors_blank_without_a_level_is_one_in_a_pair(beside):
     np.testing.assert_allclose(without, at_base, rtol=1e-12)
 
 
+def crossed_books(levels, claims):
+    """NEON: one row per (region, cover) of ``claims`` ({region: {cover: (policies, claims)}}), the policy rows,
+    and the maximum-likelihood price and link SE of each cell written out: a blank carries the levels'
+    shares of the policies and no cross column."""
+    cells = [(r, c, *claims[r][c]) for r in claims for c in claims[r]]
+    grid = pd.DataFrame(cells, columns=["region", "cover", "policies", "claims"])
+    rows = grid.loc[grid.index.repeat(grid.policies)].reset_index(drop=True)
+    y = np.concatenate([np.arange(n) < k for n, k in zip(grid.policies, grid.claims)]).astype(float)
+    known = grid[grid.region.notna()].groupby("region").policies.sum()
+    main = np.array(
+        [
+            [known[each] / known.sum() if pd.isna(r) else float(r == each) for each in levels]
+            for r in grid.region
+        ]
+    )
+    new = (grid.cover == "new").to_numpy(float)
+    own = main * (new * grid.region.notna().to_numpy())[:, None]
+    D = np.column_stack([np.ones(len(grid)), main, new, own])
+    n, k = grid.policies.to_numpy(float), grid.claims.to_numpy(float)
+    b = np.r_[np.log(k.sum() / n.sum()), np.zeros(D.shape[1] - 1)]
+    for _ in range(50):
+        mean = n * np.exp(D @ b)
+        b = b + np.linalg.solve(D.T @ (mean[:, None] * D), D.T @ (k - mean))
+    errors = np.sqrt(np.sum(D * np.linalg.solve(D.T @ (mean[:, None] * D), D.T).T, axis=1))
+    return grid[["region", "cover"]], rows[["region", "cover"]], y, np.exp(D @ b), errors
+
+
+def crossed_fit(engine, rows, y, **options):
+    region, cover = sg.cat("region", base="A", missing="average"), sg.cat("cover", base="old")
+    terms, family = (region, cover, sg.interaction(region, cover)), sg.PoissonLS()
+    if engine == "lss":
+        return sg.SuperLSS(family, family.mean(*terms), **options).fit(rows, y)
+    return model(*terms, **options).fit(rows, y, tol=1e-10)
+
+
+@pytest.mark.parametrize("discrete", EITHER)
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_a_cell_without_claims_is_finite_where_averaged_blanks_have_some(engine, discrete):
+    """NEON: no claims in region A under the new cover. The blanks sold it do have some, and their rows
+    tie the direction down: no warning, and price and SE are the written-out ones. Where those blanks
+    have none either, the cell is named."""
+    claims = {
+        "A": {"old": (400, 37), "new": (20, 0)},
+        "B": {"old": (400, 54), "new": (60, 6)},
+        None: {"old": (80, 10), "new": (30, 3)},
+    }
+    grid, rows, y, prices, errors = crossed_books(["B"], claims)
+    options = {"discrete": discrete}
+    fitted, said, _ = warned(lambda: crossed_fit(engine, rows, y, separation="error", **options))
+    link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
+    assert not said
+    np.testing.assert_allclose(np.exp(link), prices, rtol=1e-6)
+    np.testing.assert_allclose(shown, errors, rtol=1e-6)
+    y = np.where(rows.region.isna() & (rows.cover == "new"), 0.0, y)
+    with pytest.warns(sg.SeparationWarning, match="'A'.*'new'|'A:new'"):
+        crossed_fit(engine, rows, y, **options)
+
+
+@pytest.mark.parametrize("discrete", EITHER)
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_it(
+    engine, discrete
+):
+    """NEON: region C is sold under the new cover only. On policies with a region its cross column copies
+    its own column; averaged blanks carry a share of C and no cross column, so both are estimable and the
+    prices and SEs are the written-out ones."""
+    claims = {
+        "A": {"old": (400, 42), "new": (190, 17)},
+        "B": {"old": (300, 35), "new": (220, 26)},
+        "C": {"new": (210, 41)},
+        None: {"old": (120, 12), "new": (50, 4)},
+    }
+    grid, rows, y, prices, errors = crossed_books(["B", "C"], claims)
+    fitted = crossed_fit(engine, rows, y, discrete=discrete)
+    link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
+    np.testing.assert_allclose(np.exp(link), prices, rtol=1e-6)
+    np.testing.assert_allclose(shown, errors, rtol=1e-6)
+
+
 @in_turn("kind, discrete", ["curve by level", "surface", "slope along a closed curve"], EITHER)
 def test_a_pair_of_each_parameter_is_priced_as_it_was_fitted(kind, discrete):
     X, y, rows = book()

@@ -248,6 +248,8 @@ def test_a_search_that_ignores_rows_without_a_claim_ignores_them_beside_an_avera
     """Under ``separation="ignore"``, zero-response levels and cells are still detected quietly.
 
     Blank rows read at the average do not hide separated columns or trigger warnings on ``region``.
+    NEON: a cell of the base level has no column of its own, only that of ``area``; the blank rows of its
+    area have claims and that column, so nothing is separated.
     """
     X, y, rows = book()
     X["area"] = np.where(np.arange(len(X)) % 3, "east", "west")
@@ -257,7 +259,8 @@ def test_a_search_that_ignores_rows_without_a_claim_ignores_them_beside_an_avera
     fit = model(region, area, sg.s("age", k=8), *crossed, separation="ignore").fit_reml
     fitted, said, _ = warned(lambda: fit(X, y, **rows))
     assert not [text for text in said if "region" in text]
-    assert separated_columns(fitted, y, rows["sample_weight"])
+    found = separated_columns(fitted, y, rows["sample_weight"])
+    assert bool(found) == ((quiet, base) != ("a cell", "D"))
 
 
 # -- groupings, declared levels, bindings ------------------------------------------------
