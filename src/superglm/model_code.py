@@ -71,8 +71,8 @@ _BOUNDED = (
     "fit call the same truncation= and censored=."
 )
 _ROW_OFFSET = (
-    "The {name} predictor's offset holds rows, which the text cannot write: pass them to its "
-    "declaration as offset=."
+    "The offset of {name} holds rows, which the text cannot write: add them to its declaration "
+    "as sg.offset(...), or as offset= where it is a family helper."
 )
 _DETECTED = (
     "The model finds its terms in the rows when it is fitted (splines=), so this text declares "
@@ -256,10 +256,19 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         text.head.append(_BOUNDED)
     family, predictors = model._family, model.predictors
     lines, variables = text.declare([(p.name, p.features) for p in predictors])
-    helpers, calls = _helper_names(family), []
+    built = {
+        "weight_semantics": model._weight_contract.semantics,
+        "discrete": model._discrete,
+        "n_bins": model._n_bins_config(),
+        "separation": model._separation,
+        "coefficient_curvature": model._coefficient_curvature,
+    }
+    helpers, helped = _helper_names(family), False
+    bound: list[str] = []
+    keywords: dict[str, str] = {}
     for p, mine in zip(predictors, variables, strict=True):
-        if p.name in getattr(family, "constant_unless_given", ()) and p == Predictor(p.name, {}):
-            continue  # Omit intercept-only defaults that the family supplies automatically.
+        if p == Predictor(p.name, {}):
+            continue  # one number for the whole book, which a parameter left out is
         pairs = [(name, p.interaction_specs[name]) for name in p.interaction_order]
         pairs += [(pair, pair) for pair in p.interactions]
         terms = [*mine.values(), *text.interactions(pairs, p.features, mine)]
@@ -268,31 +277,39 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
             text.head.append(_ROW_OFFSET.format(name=p.name))
         columns = [source for source in sources if isinstance(source, str)]
         offset = None if not columns else columns[0] if len(columns) == 1 else columns
+        if p.intercept and p.link is None and p.name not in built:
+            if offset is not None:
+                terms.append(f"sg.offset({text.lit(offset)})")
+            keywords[p.name] = f"[{', '.join(terms)}]"
+            continue
         options = {"intercept": p.intercept, "link": p.link, "offset": offset}
         helper = helpers.get(p.name)  # a parameter without a helper is bound by its name
         if helper is None:
             given = ["family", text.lit(p.name), *terms]
-            calls.append(text.call("sg.bind_predictor", superglm.bind_predictor, *given, **options))
+            call = text.call("sg.bind_predictor", superglm.bind_predictor, *given, **options)
         else:
-            calls.append(text.call(f"family.{helper}", getattr(family, helper), *terms, **options))
-    built = {
-        "weight_semantics": model._weight_contract.semantics,
-        "discrete": model._discrete,
-        "n_bins": model._n_bins_config(),
-        "separation": model._separation,
-        "coefficient_curvature": model._coefficient_curvature,
-    }
-    lss = _wrapped(
-        "model = sg.SuperLSS", text.arguments(superglm.SuperLSS, "family", *calls, **built)
-    )
-    lines = [f"family = {text.object(family)}", *lines, "", lss]
+            call = text.call(f"family.{helper}", getattr(family, helper), *terms, **options)
+        helped = True
+        if p.name in built:  # as a keyword this name sets the option
+            bound.append(call)
+        else:
+            keywords[p.name] = call
+    if not bound and not keywords:  # every parameter is constant, and one must be given
+        keywords[predictors[0].name] = "[]"
     if (beside := model.free_levels_model_) is not None:
         written = []
         for p, q, mine in zip(predictors, beside.predictors, variables, strict=True):
-            bound = f"sg.bind_predictor(family, {text.lit(p.name)})"
-            bound = f"family.{helpers[p.name]}" if p.name in helpers else bound
-            written += [(f"({bound}, {x})", p.features[c], q.features[c]) for c, x in mine.items()]
+            owner = f"sg.bind_predictor(family, {text.lit(p.name)})"
+            owner = f"family.{helpers[p.name]}" if p.name in helpers else owner
+            written += [(f"({owner}, {x})", p.features[c], q.features[c]) for c, x in mine.items()]
         settings["compare_free_levels"] = _compared(written)
+    named = helped or isinstance(settings.get("compare_free_levels"), _Code)
+    given = ["family" if named else text.object(family), *bound]
+    given += [f"{name}={code}" for name, code in keywords.items()]
+    lss = _wrapped("model = sg.SuperLSS", [*given, *text.arguments(superglm.SuperLSS, **built)])
+    if named:
+        lines.insert(0, f"family = {text.object(family)}")
+    lines = [*lines, "", lss] if lines else [lss]
     fit = getattr(superglm.SuperLSS, method)
     return lines, text.call(f"model.{method}", fit, "X", "y", **data, **settings)
 

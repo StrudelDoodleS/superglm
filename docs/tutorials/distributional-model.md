@@ -86,38 +86,38 @@ and smoothing parameters from the training rows.
 ## Declare the predictors
 
 ```{code-cell} ipython3
-family = GaussianLS()
-
 model = SuperLSS(
-    family,
-    family.location(s("age", kind="cr", k=8), cat("region")),
-    family.scale(s("age", kind="cr", k=6)),
+    GaussianLS(),
+    location=[s("age", kind="cr", k=8), cat("region")],
+    scale=[s("age", kind="cr", k=6)],
 )
 ```
 
-The family comes first. Its two helper calls describe the predictors:
+NEON: The family comes first. Then each parameter is a keyword with a list of terms:
 
-- `location(...)` models the Gaussian conditional mean. Age has a smooth
+- `location=[...]` models the Gaussian conditional mean. Age has a smooth
   effect and region has a categorical effect.
-- `scale(...)` models the Gaussian standard deviation. It has its own smooth
+- `scale=[...]` models the Gaussian standard deviation. It has its own smooth
   age effect and no region effect.
 
 These declarations are configuration. `model` owns the fit. The age smooths
 have separate coefficients because they belong to different predictors.
 
 `kind="cr"` selects a cubic regression spline. `k` sets its basis size;
-smoothing determines how much of that flexibility the fit uses. Use a bare
-string, such as `"age"`, when you want a numeric linear term instead.
+smoothing determines how much of that flexibility the fit uses. NEON: for a
+straight line instead of a curve, write `term("age", Numeric())`. A bare column
+name in the list is an error that says so.
 Categories are always explicit with `cat(...)`, including categories stored
 as numbers.
 
-Every parameter must have a declaration. An empty call such as
-`family.scale()` estimates an intercept-only predictor. It does not fix the
-parameter to a numeric value, and omitting the call is an error. Each predictor
-includes an intercept unless you pass `intercept=False` to its helper.
+NEON: A parameter you leave out, or give `[]`, is one number for the whole book,
+estimated from the data (an intercept only). At least one parameter must be
+given. The keywords may be in any order.
 
-Use helpers on the same family instance that you pass to `SuperLSS`. You may
-put the declarations in any order; names identify their parameters.
+NEON: every parameter also has a helper on the family, such as
+`family.scale(...)`. It is needed only for another link (`link=`) or no intercept
+(`intercept=False`): make the family first, then pass
+`scale=family.scale(..., link=...)` with that same family as the first argument.
 
 ## Fit the model
 
@@ -168,9 +168,8 @@ Keep the same mean terms and estimate one standard deviation for all rows:
 
 ```{code-cell} ipython3
 constant_scale = SuperLSS(
-    family,
-    family.location(s("age", kind="cr", k=8), cat("region")),
-    family.scale(),
+    GaussianLS(),
+    location=[s("age", kind="cr", k=8), cat("region")],
 ).fit_reml(X_train, y_train, outer="efs+newton")
 
 held_out_loss = pd.Series(
@@ -188,9 +187,9 @@ scores the predicted distribution, so spread matters as well as mean. For
 your own data, make the split respect time or group boundaries when those
 matter.
 
-Reusing `family` does not share fitted coefficients. Constructing and fitting
-`constant_scale` leaves the first model's fit intact. The models each copy
-their configuration at construction.
+NEON: `scale` is left out, so it is one number for all rows. Constructing and
+fitting `constant_scale` leaves the first model's fit intact. The models each
+copy their configuration at construction.
 
 ## Choose another response family
 
@@ -199,23 +198,21 @@ positive values. `TweedieLSS` admits both zeros and positive values.
 `NegativeBinomialLS` models overdispersed counts. Their predictor names differ
 because their parameters differ.
 
-For example, a Tweedie declaration uses three helpers:
+NEON: For example, a Tweedie model has three parameters:
 
 ```{code-cell} ipython3
 from superglm import TweedieLSS
 
-tweedie = TweedieLSS()
 tweedie_model = SuperLSS(
-    tweedie,
-    tweedie.mu(s("age", kind="cr", k=8), cat("region")),
-    tweedie.phi(s("age", kind="cr", k=6)),
-    tweedie.p(),
+    TweedieLSS(),
+    mean=[s("age", kind="cr", k=8), cat("region")],
+    dispersion=[s("age", kind="cr", k=6)],
 )
 ```
 
-This declares the mean, dispersion and power predictors. Their names in
-results and offsets are `mean`, `dispersion` and `power`. The empty `p()` call
-estimates one power value for all rows. This code only constructs the model;
+NEON: This declares the mean and dispersion predictors. The third parameter,
+`power`, is left out, so one power value is estimated for all rows. The keywords
+are the names used in results and offsets. This code only constructs the model;
 fit it to a response for which the Tweedie law is appropriate.
 
 See [family predictor names](../how-to/fit-a-distributional-model.md#family-predictor-names)

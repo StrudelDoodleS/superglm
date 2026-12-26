@@ -10,18 +10,16 @@ severity and its observation flags for an actual fit:
 import numpy as np
 import pandas as pd
 
-from superglm import LomaxLSS, SuperLSS
+from superglm import LomaxLSS, Numeric, SuperLSS, term
 
 rng = np.random.default_rng(7)
 X = pd.DataFrame({"age": rng.uniform(18.0, 80.0, 200)})
 severity = 2_000.0 * rng.pareto(2.5, len(X))
 X_new = X.iloc[:5].copy()
 
-family = LomaxLSS()
 model = SuperLSS(
-    family,
-    family.scale("age"),
-    family.shape(),
+    LomaxLSS(),
+    scale=[term("age", Numeric())],
 ).fit(X, severity)
 
 parameters = model.predict_parameters(X_new)

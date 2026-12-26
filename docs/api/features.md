@@ -7,7 +7,9 @@ terms cover the rest of a rating structure; `FactorSmooth` and
 `RandomEffect` add credibility-style shrinkage; `Constraint` requests
 monotone or curvature constraints; `OFFSET` names the model's own offset as an
 input column and `offset_smooth` declares a penalised smooth of it (`SuperGLM`
-or a single-column-offset `SuperLSS` predictor). The interaction types the
+or a single-column-offset `SuperLSS` predictor). NEON: `offset` declares the offset of one
+`SuperLSS` parameter inside its list of terms, and returns a `BoundOffset`; a `SuperGLM` takes
+its offset in the fit call. The interaction types the
 constructor builds from a pair of columns are on the
 [Internals](internals.md) page, including `SplineNumeric` for a numeric slope
 that varies smoothly along a curve.
@@ -39,4 +41,6 @@ that varies smoothly along a curve.
    superglm.FoundChangePoint
    superglm.OFFSET
    superglm.offset_smooth
+   superglm.offset
+   superglm.BoundOffset
 ```

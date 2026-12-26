@@ -85,8 +85,7 @@ folds.mean_scores
 ```
 
 ```python
-F = sg.LogNormalLS()
-lss = sg.SuperLSS(F, F.mean(sg.s("DrivAge", k=8)), F.scale()).fit_reml(claims, amount)
+lss = sg.SuperLSS(sg.LogNormalLS(), mean=[sg.s("DrivAge", k=8)]).fit_reml(claims, amount)
 lss.actual_expected(claims_test, amount_test, "VehGas", above=10_000)
 ```
 

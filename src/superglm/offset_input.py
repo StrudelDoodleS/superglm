@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -40,6 +41,50 @@ _MIN_SMOOTH_VALUES = 4
 #: The native frames ``offset_frame`` made, by id: their :data:`OFFSET` column is the
 #: library's, holding the offset of the call that made them.
 _LIBRARY_FRAMES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+
+
+@dataclass(frozen=True, eq=False)
+class BoundOffset:
+    """The offset of one ``SuperLSS`` parameter, made by ``offset``.
+
+    ``sources`` holds its column names and read-only row arrays, which add up.
+    """
+
+    sources: tuple[Any, ...] = field(repr=False)
+
+
+def offset(source: Any) -> BoundOffset:
+    """Declare the offset of one ``SuperLSS`` parameter, inside that parameter's list of terms.
+
+    An offset is a fixed addition on the link scale, with coefficient one. No
+    logarithm is taken, and it adds no coefficient or EDF. Several in one list
+    add up. It does what ``offset=`` does on a family helper. ``SuperGLM``
+    takes its offset in the fit call instead.
+
+    Parameters
+    ----------
+    source : column name, array-like, or list of sources
+        A column of ``X``, one value per row (copied), or a list of these to
+        add. Predictions on new rows read a column from the new frame, and need
+        a replacement for an array.
+
+    Returns
+    -------
+    BoundOffset
+        A declaration for a parameter's list in ``SuperLSS``.
+
+    Examples
+    --------
+    >>> import superglm as sg
+    >>> model = sg.SuperLSS(
+    ...     sg.NegativeBinomialLS(), mean=[sg.s("age"), sg.offset("log_cover")]
+    ... )
+    >>> model.predictors[0].offset
+    ('log_cover',)
+    """
+    from superglm.distributional.offsets import normalize_offset
+
+    return BoundOffset(normalize_offset(source) or ())
 
 
 def offset_smooth(k: int | None = None, **spline_options: Any):
@@ -268,7 +313,9 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
 
 __all__ = [
     "OFFSET",
+    "BoundOffset",
     "model_reads_offset",
+    "offset",
     "offset_frame",
     "offset_smooth",
     "predictor_offset_features",

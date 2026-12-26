@@ -35,6 +35,7 @@ from superglm.features.interaction import (
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import note_stretches, with_point
 from superglm.features.spline import _SplineBase
+from superglm.offset_input import BoundOffset
 from superglm.types import FeatureSpec, LambdaPolicy
 
 type InteractionSpec = (
@@ -957,6 +958,12 @@ def normalize_terms(
                 f"{declaration._text} is a stretch of a term and goes inside "
                 f"interaction(...). Put the whole term, {whole}, in the list and write "
                 f"interaction(<term>.{words}, other)"
+            )
+        elif isinstance(declaration, BoundOffset):
+            raise TypeError(
+                "sg.offset(...) goes in the list of a SuperLSS parameter, as in "
+                'mean=[..., sg.offset("log_cover")]. For a SuperGLM, pass offset= to the fit; '
+                "in a family helper such as family.mean(...), pass offset= to the helper"
             )
         elif isinstance(declaration, _INTERACTION_TYPES):
             raise TypeError(

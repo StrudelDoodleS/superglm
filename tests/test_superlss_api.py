@@ -815,13 +815,11 @@ def test_complete_fit_admission_requires_declared_family_configuration() -> None
 @pytest.mark.parametrize(
     ("family", "names", "message"),
     [
-        (GammaLS(), ("mean",), "missing.*scale"),
+        (GammaLS(), (), "no parameter of GammaLS"),
         (GammaLS(), ("mean", "mean"), "duplicate.*mean"),
         (GammaLS(), ("mean", "shape"), "unknown.*shape"),
-        (_TweedieLSS(), ("mean", "dispersion"), "missing.*power"),
         (_TweedieLSS(), ("mean", "dispersion", "dispersion"), "duplicate.*dispersion"),
         (_TweedieLSS(), ("mean", "dispersion", "shape"), "unknown.*shape"),
-        (_NegativeBinomialLS(), ("mean",), "missing.*theta"),
         (_NegativeBinomialLS(), ("mean", "mean"), "duplicate.*mean"),
         (_NegativeBinomialLS(), ("mean", "shape"), "unknown.*shape"),
     ],
@@ -838,7 +836,7 @@ def test_constructor_rejects_public_predictors_that_do_not_match_family_names(
 @pytest.mark.parametrize(
     ("predictors", "message"),
     [
-        ((Predictor("location", {}),), "missing.*scale"),
+        ((), "no parameter of GaussianLS"),
         (
             (Predictor("location", {}), Predictor("location", {})),
             "duplicate.*location",

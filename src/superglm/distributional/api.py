@@ -35,7 +35,9 @@ from superglm.diagnostics.separation import disclosure_scope
 from superglm.distributional._common import json_number, row_index
 from superglm.distributional.binding import (
     BoundPredictor,
+    ParameterInput,
     _snapshot_family,
+    keyword_predictors,
     resolve_predictors,
 )
 from superglm.distributional.checks.binned import (
@@ -441,23 +443,28 @@ def warn_bounds_unread(
 class SuperLSS:
     """Fit several parameters of a response distribution jointly.
 
-    Create a family, then pass it followed by one declaration for each of its
-    parameters. For example, a Gaussian model has a ``location`` predictor
-    for its conditional mean and a ``scale`` predictor for its standard
-    deviation. Each predictor can use its own linear terms, smooths and
-    categorical effects.
+    Pass a family, then the terms of each of its parameters under that
+    parameter's name. For example, a Gaussian model has a ``location``
+    parameter for its conditional mean and a ``scale`` parameter for its
+    standard deviation. Each parameter can use its own linear terms, smooths,
+    categorical effects and offset. A parameter left out is one number for the
+    whole book.
 
     Parameters
     ----------
     family : DistributionalFamily
-        Response family, passed as the first positional argument. Create all
-        predictor declarations with helpers on this same family instance.
+        Response family, passed as the first positional argument.
     *predictors : BoundPredictor
-        One declaration per family parameter. A bare column name declares a
-        numeric linear term; use ``s`` for a spline, ``cat`` for categories
-        and ``re`` for a random effect. An empty helper call declares an
-        intercept-only predictor. Every parameter must be declared exactly
-        once, in any order. Unpack a sequence of declarations with ``*``.
+        Declarations made by the helpers of this same family instance, such as
+        ``family.location(s("age"), link="log")``, in any order. A helper is
+        needed only for ``link=`` or ``intercept=False``. In a helper, a bare
+        column name declares a numeric linear term.
+    **parameters : term, list of terms, or BoundPredictor
+        The terms of one family parameter, under its name, as in
+        ``mean=[s("age"), cat("region"), offset("log_cover")]``. An empty list
+        is one number for the whole book, as is a parameter left out. A
+        helper's result is accepted too. Each parameter may be given once, by
+        keyword or by position, and at least one must be given.
     weight_semantics : {"prior", "frequency", "case"}, default="prior"
         Meaning of ``sample_weight`` during fitting and scoring. Prior
         weights enter the observation law of a reproductive exponential
@@ -512,11 +519,8 @@ class SuperLSS:
     constant standard deviation:
 
     >>> from superglm import GaussianLS, SuperLSS, cat, s
-    >>> family = GaussianLS()
     >>> model = SuperLSS(
-    ...     family,
-    ...     family.location(s("age", kind="cr", k=8), cat("region")),
-    ...     family.scale(),
+    ...     GaussianLS(), location=[s("age", kind="cr", k=8), cat("region")]
     ... )
     >>> tuple(p.name for p in model.predictors)
     ('location', 'scale')
@@ -540,7 +544,16 @@ class SuperLSS:
         n_bins: int | Mapping[str, int] = 256,
         separation: Literal["warn", "error", "ignore"] = "warn",
         coefficient_curvature: Literal["observed", "fisher"] = "observed",
+        **parameters: ParameterInput,
     ) -> None:
+        options = {
+            "weight_semantics": weight_semantics,
+            "discrete": discrete,
+            "n_bins": n_bins,
+            "separation": separation,
+            "coefficient_curvature": coefficient_curvature,
+        }
+        predictors = (*predictors, *keyword_predictors(family, parameters, options))
         if not isinstance(discrete, bool):
             raise TypeError("discrete must be bool")
         self._separation = validate_separation_policy(separation)

@@ -182,9 +182,12 @@ def test_one_predictor_is_all_a_user_writes(form):
     estimate = np.array([model.coef_[f"zero_{name}:(intercept)"] for name in ("level", "slope")])
     errors = np.sqrt(np.diag(model.covariance_))[-2:]
     assert np.all(np.abs(estimate - [LEVEL, SLOPE]) < 3 * errors)
-    with pytest.raises(ValueError, match="theta") as said:
-        SuperLSS(family, mean()).fit(frame, y)
-    assert "zero_" not in str(said.value)
+    left_out = SuperLSS(family, mean()).predictors[1:]
+    assert [p.name for p in left_out if p.intercept and not p.features] == [
+        "theta",
+        "zero_level",
+        "zero_slope",
+    ]
 
 
 # -- books whose level and slope have no finite estimate -------------------------------------------

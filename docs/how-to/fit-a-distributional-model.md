@@ -27,18 +27,16 @@ taking one of three or more named classes, see
 
 ## First Gaussian model
 
-Create a family, then declare every parameter with helpers on that same instance.
-`SuperLSS` is the model entry point; helpers return declarations, not fitted models.
-Declarations may appear in any order. Results use the family's canonical order.
+NEON: Pass a family, then each of its parameters as a keyword with a list of terms.
+The keywords may be in any order. Results use the family's canonical order.
 
 ```python
 from superglm import GaussianLS, SuperLSS, s
 
-family = GaussianLS(scale_floor=0.05)
 model = SuperLSS(
-    family,
-    family.location(s("DrivAge", kind="cr", k=10), s("VehAge", kind="cr", k=8)),
-    family.scale(s("DrivAge", kind="cr", k=8, select=True)),
+    GaussianLS(scale_floor=0.05),
+    location=[s("DrivAge", kind="cr", k=10), s("VehAge", kind="cr", k=8)],
+    scale=[s("DrivAge", kind="cr", k=8, select=True)],
 )
 
 model.fit_reml(train_df, y_train, method="efs")
@@ -53,57 +51,48 @@ mean.
 ### Migrating existing construction
 
 The former `SuperLSS(family=family, predictors=...)` constructor is removed.
-Pass the family positionally and replace predictor templates with declarations
-bound to that same family. The [migration guide](../development/migrations/family-bound-predictors.md)
+NEON: Pass the family positionally, then each parameter as a keyword with its terms, or
+declarations bound to that same family. The [migration guide](../development/migrations/family-bound-predictors.md)
 shows the before and after forms, including term conversion, predictor controls
 and programmatic construction with `*declarations`.
 
 ## Declaring terms and parameters
 
-Every parameter needs an explicit declaration. An empty helper, such as
-`family.scale()`, requests an intercept-only predictor. Pass `intercept=False`
-to omit that intercept. Omitting the helper entirely is an error. For example,
-`SuperLSS(family, family.location("age"))` with a Gaussian family reports:
+NEON: A parameter left out, or given `[]`, is one number for the whole book (an
+intercept only). At least one parameter must be given. The model copies the
+declarations and family configuration at construction.
 
-```text
-GaussianLS is missing a predictor for scale.
-
-SuperLSS(
-    family,
-    family.location(...),
-    family.scale(...),  # <--- missing predictor; add this
-)
-```
-
-The `...` marks where to supply terms; it is not a term to copy into executable
-code. Call helpers with parentheses and use the same family instance throughout.
-The model snapshots the declarations and family configuration at construction.
-
-A bare string means a numeric linear term: `family.location("age")`. It never
-infers categories from the data. Use `cat("region")` for categorical encoding,
-`s("age")` for a spline, and `re("broker")` for a random effect. Existing feature
-specifications can be bound with `term("age", Numeric())`. A `{column: spec}`
+NEON: Use `s("age")` for a spline, `cat("region")` for categories, `re("broker")` for
+a random effect, `term("age", Numeric())` for a straight line, and
+`offset("log_exposure")` for the parameter's offset. One term needs no list. A bare
+column name in the list is refused with these choices. A `{column: spec}`
 dict, such as a `features` dict written for `SuperGLM`, can stand among the
 terms and adds one term per entry, in the dict's order:
-`family.location({"age": Spline(k=10), "vehicle_age": Spline(k=8)}, ti("age", "vehicle_age"))`.
+`location=[{"age": Spline(k=10), "vehicle_age": Spline(k=8)}, ti("age", "vehicle_age")]`.
+
+NEON: The helper form declares the same model, by position:
+`SuperLSS(family, family.location(s("age")), family.scale())`, with `family` the same
+instance throughout. A helper is needed for another link or for no intercept, and its
+result can also be the keyword's value:
+`location=family.location(s("age"), link="log")`, `scale=family.scale(cat("region"),
+intercept=False)`. In a helper a bare string means a numeric linear term:
+`family.location("age")`. It never infers categories from the data.
 See
 [Declaring terms](specify-features.md#declaring-terms).
 
 ```python
 from superglm import GaussianLS, Numeric, SuperLSS, cat, re, s, term, ti
 
-family = GaussianLS()
 model = SuperLSS(
-    family,
-    family.location(
+    GaussianLS(),
+    location=[
         s("age", kind="cr", k=10),
         s("vehicle_age", kind="cr", k=8),
         ti("age", "vehicle_age"),
         cat("region"),
         re("broker"),
         term("density", Numeric()),
-    ),
-    family.scale(),
+    ],
 )
 ```
 
@@ -231,11 +220,10 @@ their smoothing parameters jointly:
 ```python
 from superglm import GammaLS, SuperLSS, s
 
-family = GammaLS()
 model = SuperLSS(
-    family,
-    family.mean(s("DrivAge", kind="cr", k=10)),
-    family.scale(s("DrivAge", kind="cr", k=8, select=True)),
+    GammaLS(),
+    mean=[s("DrivAge", kind="cr", k=10)],
+    scale=[s("DrivAge", kind="cr", k=8, select=True)],
 ).fit_reml(train_df, y_train)
 
 parameters = model.predict_parameters(holdout_df)
@@ -288,14 +276,14 @@ default prior weight:
 ```python
 import numpy as np
 
-from superglm import NegativeBinomialLS, SuperLSS
+from superglm import NegativeBinomialLS, Numeric, SuperLSS, offset, term
 
 def nb2_model(*, mean_offset=None, theta_offset=None):
-    family = NegativeBinomialLS()
+    ages = [term("DrivAge", Numeric()), term("VehAge", Numeric())]
     return SuperLSS(
-        family,
-        family.mean("DrivAge", "VehAge", offset=mean_offset),
-        family.theta("DrivAge", "VehAge", offset=theta_offset),
+        NegativeBinomialLS(),
+        mean=[*ages, offset(mean_offset)],
+        theta=[*ages, offset(theta_offset)],
     )
 
 
@@ -383,7 +371,7 @@ not mistaken for a worse fit.
 When rows are at that limit and the fit's final curvature is singular in a size
 direction, the size coefficients are not identified, and the fit says so with a
 `ConvergenceWarning` kept in `result_.warnings`: it reports how many rows are at
-the limit and suggests a constant size (`family.theta()` with no terms, and no
+the limit and suggests a constant size (NEON: `theta` left out, and no
 size offset when that offset varies across rows) or the Poisson family; only the
 Poisson family is suggested when the size is already constant or no row
 identifies a constant size. Rows at the limit alone do not trigger it: when the
@@ -433,12 +421,10 @@ index `1/(scale·|shape|)`.
 ```python
 from superglm import GeneralizedGammaLSS, SuperLSS, cat, s
 
-family = GeneralizedGammaLSS()
 model = SuperLSS(
-    family,
-    family.mean(s("DrivAge", kind="cr", k=8), cat("Region")),
-    family.scale(cat("Region")),
-    family.shape(),
+    GeneralizedGammaLSS(),
+    mean=[s("DrivAge", kind="cr", k=8), cat("Region")],
+    scale=[cat("Region")],
 ).fit_reml(frame, severity)
 ```
 
@@ -488,11 +474,10 @@ what that parameter costs.
 ```python
 from superglm import LogNormalLS, SuperLSS, cat, s
 
-family = LogNormalLS()
 model = SuperLSS(
-    family,
-    family.mean(s("vehicle_age", kind="cr", k=8)),
-    family.scale(cat("region")),
+    LogNormalLS(),
+    mean=[s("vehicle_age", kind="cr", k=8)],
+    scale=[cat("region")],
 ).fit_reml(frame, severity)
 ```
 
@@ -543,12 +528,10 @@ log-normal family and on the **response** scale for the real-line one.
 ```python
 from superglm import SuperLSS, TwoPieceLogNormalLSS, s
 
-family = TwoPieceLogNormalLSS()
 severity = SuperLSS(
-    family,
-    family.mean(s("DrivAge", kind="cr", k=8)),
-    family.scale(s("VehAge", kind="cr", k=6)),
-    family.skew(),
+    TwoPieceLogNormalLSS(),
+    mean=[s("DrivAge", kind="cr", k=8)],
+    scale=[s("VehAge", kind="cr", k=6)],
 ).fit_reml(claims, claims["loss"])
 ```
 
@@ -625,11 +608,9 @@ from superglm import GeneralizedParetoLSS, SuperLSS, s
 
 threshold = float(claims["loss"].quantile(0.9))
 above = claims["loss"] > threshold
-family = GeneralizedParetoLSS()
 tail = SuperLSS(
-    family,
-    family.scale(s("DrivAge", kind="cr", k=8)),
-    family.shape(),
+    GeneralizedParetoLSS(),
+    scale=[s("DrivAge", kind="cr", k=8)],
 ).fit_reml(claims.loc[above], claims.loc[above, "loss"] - threshold)
 ```
 
@@ -908,22 +889,14 @@ model is named nowhere in `lambdas=`, so `.fit()` keeps its
 import superglm as sg
 from superglm import cat, s
 
-body = sg.LogNormalLS()
-tail = sg.GeneralizedParetoLSS()
-
 splice = sg.Splice.from_models(
     body=sg.SuperLSS(
-        body,
-        body.mean(s("DrivAge", k=8), cat("Region")),
-        body.scale(),
+        sg.LogNormalLS(),
+        mean=[s("DrivAge", k=8), cat("Region")],
         discrete=True,
         n_bins=64,
     ),
-    tail=sg.SuperLSS(
-        tail,
-        tail.scale(s("VehPower", k=5)),
-        tail.shape(),
-    ),
+    tail=sg.SuperLSS(sg.GeneralizedParetoLSS(), scale=[s("VehPower", k=5)]),
     exceedance=sg.SuperGLM(
         family="binomial",
         terms=[s("DrivAge", k=8), cat("Region")],
@@ -1199,9 +1172,8 @@ that way once and pass it:
 from superglm import GeneralizedParetoLSS, SuperLSS, s
 
 X = claims[["DrivAge"]]
-tail_family = GeneralizedParetoLSS()
 fixed = SuperLSS(
-    tail_family, tail_family.scale(s("DrivAge", kind="cr", k=8)), tail_family.shape()
+    GeneralizedParetoLSS(), scale=[s("DrivAge", kind="cr", k=8)]
 ).fit(X[y > 5_000], y[y > 5_000] - 5_000, lambdas={"scale:DrivAge#wiggle": 10.0})
 stability = threshold_stability(X, y, thresholds=candidates, tail=fixed)
 ```
@@ -1321,19 +1293,18 @@ zero), `NegativeBinomialLS` and `PoissonLS` (counts), `ZIP`,
 
 ## Tweedie mean–dispersion–power model
 
-`TweedieLSS` has response support `[0, ∞)`, including a point mass at zero. Its
-construction helpers are `mu`, `phi`, and `p`:
+`TweedieLSS` has response support `[0, ∞)`, including a point mass at zero. NEON: Its
+parameters are `mean`, `dispersion` and `power`; its helpers are named `mu`, `phi` and `p`:
 
 ```python
 from superglm import LambdaPolicy, SuperLSS, TweedieLSS, s
 
 estimate = LambdaPolicy.estimate()
-family = TweedieLSS(power_lower=1.08, power_upper=1.92)
 model = SuperLSS(
-    family,
-    family.mu(s("DrivAge", kind="cr", k=10, lambda_policy=estimate)),
-    family.phi(s("DrivAge", kind="cr", k=8, lambda_policy=estimate)),
-    family.p(s("DrivAge", kind="cr", k=8, lambda_policy=estimate)),
+    TweedieLSS(power_lower=1.08, power_upper=1.92),
+    mean=[s("DrivAge", kind="cr", k=10, lambda_policy=estimate)],
+    dispersion=[s("DrivAge", kind="cr", k=8, lambda_policy=estimate)],
+    power=[s("DrivAge", kind="cr", k=8, lambda_policy=estimate)],
 ).fit_reml(
     train_df,
     y_train,
@@ -1446,11 +1417,12 @@ from the fitting frame; numeric arrays align with its original rows. A list of
 columns or a list of numeric arrays adds its contributions on the link scale:
 
 ```python
-family = GaussianLS()
+from superglm import GaussianLS, Numeric, SuperLSS, offset, term
+
 model = SuperLSS(
-    family,
-    family.location("age", offset=["baseline_location", "location_adjustment"]),
-    family.scale(offset=[scale_offset, scale_adjustment]),
+    GaussianLS(),
+    location=[term("age", Numeric()), offset(["baseline_location", "location_adjustment"])],
+    scale=[offset([scale_offset, scale_adjustment])],
 ).fit(X_train, y_train, sample_weight=case_weights)
 ```
 
@@ -1488,11 +1460,10 @@ arguments:
 import numpy as np
 from superglm import LogNormalLS, SuperLSS, s
 
-family = LogNormalLS()
-capped_at_u = SuperLSS(family, family.mean(s("age")), family.scale())
+capped_at_u = SuperLSS(LogNormalLS(), mean=[s("age")])
 capped_at_u.fit_reml(X, np.minimum(loss, u), censored=loss > u)
 
-below_u = SuperLSS(family, family.mean(s("age")), family.scale())
+below_u = SuperLSS(LogNormalLS(), mean=[s("age")])
 below_u.fit_reml(X_small, y_small, truncation=(None, u))
 ```
 
@@ -2058,7 +2029,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2, norm
 
-from superglm import GaussianLS, SuperLSS
+from superglm import GaussianLS, Numeric, SuperLSS, term
 
 data_dir = Path("data")
 frequency = pd.read_csv(data_dir / "freMTPL2freq.csv")
@@ -2083,11 +2054,10 @@ for column in columns:
 
 
 def fit_candidate(scale_columns):
-    family = GaussianLS(scale_floor=0.05)
     return SuperLSS(
-        family,
-        family.location(*columns),
-        family.scale(*scale_columns),
+        GaussianLS(scale_floor=0.05),
+        location=[term(column, Numeric()) for column in columns],
+        scale=[term(column, Numeric()) for column in scale_columns],
     ).fit(
         train[columns],
         train["LogClaimAmount"].to_numpy(),
@@ -2178,11 +2148,10 @@ Fisher curvature requires the family's expected-information capability, which
 ```python
 from superglm import GaussianLS, SuperLSS, s
 
-family = GaussianLS()
 model = SuperLSS(
-    family,
-    family.location(s("DrivAge", kind="cr", k=10)),
-    family.scale(s("DrivAge", kind="cr", k=8)),
+    GaussianLS(),
+    location=[s("DrivAge", kind="cr", k=10)],
+    scale=[s("DrivAge", kind="cr", k=8)],
     discrete=True,
     n_bins=256,
 )
@@ -2249,10 +2218,9 @@ the terminal source and any fallback are in `training_telemetry().curvature`
 ```python
 from superglm import GammaLS, SuperLSS, s
 
-family = GammaLS()
-predictors = (family.mean(s("DrivAge", kind="cr", k=10)), family.scale())
-newton = SuperLSS(family, *predictors)
-scoring = SuperLSS(family, *predictors, coefficient_curvature="fisher")
+mean = [s("DrivAge", kind="cr", k=10)]
+newton = SuperLSS(GammaLS(), mean=mean)
+scoring = SuperLSS(GammaLS(), mean=mean, coefficient_curvature="fisher")
 ```
 
 ## Derivative orders, and which families supply them

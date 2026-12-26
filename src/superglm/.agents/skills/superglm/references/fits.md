@@ -72,9 +72,9 @@ a, b = (
 ## Distributional models (`SuperLSS`)
 
 ```python
-F = sg.LogNormalLS()
-one_spread = sg.SuperLSS(F, F.mean(sg.s("DrivAge", k=8)), F.scale()).fit_reml(claims, amount)
-by_fuel = sg.SuperLSS(F, F.mean(sg.s("DrivAge", k=8)), F.scale(sg.cat("VehGas"))).fit_reml(
+age = sg.s("DrivAge", k=8)
+one_spread = sg.SuperLSS(sg.LogNormalLS(), mean=[age]).fit_reml(claims, amount)
+by_fuel = sg.SuperLSS(sg.LogNormalLS(), mean=[age], scale=[sg.cat("VehGas")]).fit_reml(
     claims, amount
 )
 score = by_fuel.compare(one_spread, claims_test, amount_test, which="log").overall
@@ -88,22 +88,22 @@ print(
 by_fuel.predict_quantile(claims_test.head(2), 0.99).round(0)
 ```
 
+- NEON: one keyword per parameter, each a list of terms; a parameter left out is one number for the whole book. Terms are `sg.s()`, `sg.cat()`, `sg.re()`, `sg.term(col, sg.Numeric())` and `sg.offset(col)`; a bare column name is refused. Use the helper (`F = sg.GaussianLS(); sg.SuperLSS(F, location=F.location(sg.s("DrivAge"), link="log"))`) only for `link=` or `intercept=False`.
 - `lss.predict(X)` returns the mean (`sg.LogNormalLS()` defaults to `parametrisation="mean"`, so no manual log-transform back-conversion is needed). Other predictions: `lss.predict_parameters(X)`, `lss.predict_quantile(X, p)`, `lss.predict_cdf(X, y)`, `lss.predict_mean_excess(X, threshold)`, and `lss.scores(X, y)` with `log` and `crps` columns (lower is better for both).
 - Convergence lives under `lss.result_` (`lss.result_.converged`, `lss.result_.coefficient_converged`, `lss.result_.smoothing_converged`) and in `lss.diagnose()`. `lss.summary()` prints an 80-column report by parameter (each term's test plus factor and ordered levels, interaction cells, slopes and knots; random effects, curves by level and surfaces show their test line only) while returning a `DataFrame` underneath (`lss.summary().copy()` shows its columns, including `note`).
 - A saved and reloaded `SuperLSS` carries no training rows: pass `X_train=` to `lss.term_inference(..., X_train=claims)`, `lss.summary(X_train=claims)`, `lss.plot(..., X_train=claims)` and `lss.term_test(..., X_train=claims)`. Check each parameter's curve sizes without refitting via `lss.curve_check()`.
-- Families: `GammaLS`, `LogNormalLS` and `GeneralizedGammaLSS` (needs a `shape` predictor too: `F = sg.GeneralizedGammaLSS(); sg.SuperLSS(F, F.mean(sg.s("DrivAge", k=8)), F.scale(), F.shape())`) for positive amounts; `PoissonLS` (mainly as a base for zero models) and `NegativeBinomialLS` for counts (supports `predict_cdf`, `predict_quantile`, `calibration`, `actual_expected(..., above=)`, `posterior_bounds` and `portfolio`; CRPS refuses non-integer outcomes); `TweedieLSS` for pure premium; `ZIP`, `ZINB`, `ZIT` and `Hurdle` for extra zeros, and `MultinomialLSS` for three or more unordered classes (below).
+- Families: `GammaLS`, `LogNormalLS` and `GeneralizedGammaLSS` (NEON: a third parameter, `shape`) for positive amounts; `PoissonLS` (mainly as a base for zero models) and `NegativeBinomialLS` for counts (supports `predict_cdf`, `predict_quantile`, `calibration`, `actual_expected(..., above=)`, `posterior_bounds` and `portfolio`; CRPS refuses non-integer outcomes); `TweedieLSS` for pure premium; `ZIP`, `ZINB`, `ZIT` and `Hurdle` for extra zeros, and `MultinomialLSS` for three or more unordered classes (below).
 - Declare offsets on each parameter rather than in `fit_reml`. Naming a column reuses it automatically at prediction. Each parameter opts in to `missing=` separately (every term on a blank column must opt in; later parameters need at least ten non-boundary blank rows). For counts in `NegativeBinomialLS`, put log exposure on both `mean` and `theta`; set that column to `0.0` at prediction for annual rates:
 
 ```python
-N = sg.NegativeBinomialLS()
 timed, timed_test = (
     df.assign(LogExposure=np.log(exposure)),
     test.assign(LogExposure=np.log(exposure_test)),
 )
 spread = sg.SuperLSS(
-    N,
-    N.mean(sg.s("DrivAge", k=8), offset="LogExposure"),
-    N.theta(sg.cat("VehGas"), offset="LogExposure"),
+    sg.NegativeBinomialLS(),
+    mean=[sg.s("DrivAge", k=8), sg.offset("LogExposure")],
+    theta=[sg.cat("VehGas"), sg.offset("LogExposure")],
 ).fit_reml(timed, y)
 (
     round(y_test.sum() / spread.predict(timed_test).sum(), 2),
@@ -116,7 +116,7 @@ spread = sg.SuperLSS(
 
 ## Three or more classes (`MultinomialLSS`)
 
-Use `sg.MultinomialLSS(classes, reference=)` in `sg.SuperLSS` when each row falls into one of three or more unordered named classes (cover, channel, claim type) and probabilities across classes must sum to 1 (two classes stay `family="binomial"`). Always pass `classes` explicitly; declare shared terms with `M.all_odds(*terms)` or separate terms and log-odds offsets per class with `M.odds("Plus", *terms, offset=)`. It accepts 1D labels or a count table with one column per class; for scikit-learn pipelines or `cross_val_score`, use `sg.SuperGLMClassifier` (identical terms per class, automatic largest-weight reference, stratified integer `cv`; binary-only options such as `penalty`, `offset` and `threshold` are refused on three or more classes).
+Use `sg.MultinomialLSS(classes, reference=)` in `sg.SuperLSS` when each row falls into one of three or more unordered named classes (cover, channel, claim type) and probabilities across classes must sum to 1 (two classes stay `family="binomial"`). Always pass `classes` explicitly; declare shared terms with `M.all_odds(*terms)` or NEON: separate terms and log-odds offsets per class with one keyword per class in `sg.SuperLSS`, `Plus=[...]` and `Top=[...]` (`M.class_parameters` lists the names). It accepts 1D labels or a count table with one column per class; for scikit-learn pipelines or `cross_val_score`, use `sg.SuperGLMClassifier` (identical terms per class, automatic largest-weight reference, stratified integer `cv`; binary-only options such as `penalty`, `offset` and `threshold` are refused on three or more classes).
 
 ```python
 covers = ("Basic", "Plus", "Top")

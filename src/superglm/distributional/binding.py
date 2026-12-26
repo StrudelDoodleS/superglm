@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MethodType
@@ -13,7 +13,14 @@ from superglm.distributional.predictor import Predictor
 from superglm.features._spline_config import warn_open_factor_smooths
 from superglm.features.factor_smooth import FactorSmooth, check_terms_on_factor_smooth_groups
 from superglm.links import Link
-from superglm.terms import TermInput, declaration_text, normalize_terms
+from superglm.offset_input import BoundOffset
+from superglm.terms import (
+    BoundInteraction,
+    BoundTerm,
+    TermInput,
+    declaration_text,
+    normalize_terms,
+)
 from superglm.types import FeatureSpec
 
 
@@ -123,7 +130,8 @@ def bind_predictor(
     Returns
     -------
     BoundPredictor
-        A declaration for one parameter. Every family parameter needs one.
+        A declaration for one parameter. A parameter ``SuperLSS`` is not given
+        is one number for the whole book.
 
     Examples
     --------
@@ -225,27 +233,91 @@ def comparison_predictor_name(family: DistributionalFamily, selector) -> str:
     return name
 
 
-def _missing_message(
-    family: DistributionalFamily, names: tuple[str, ...], missing: tuple[str, ...]
-) -> str:
-    helpers = _helper_names(family)
-    lines = [
-        f"{family_label(family)} is missing a predictor for {', '.join(missing)}.",
-        "",
-        "SuperLSS(",
-        "    family,",
-    ]
+type _KeywordTerm = BoundTerm | BoundInteraction | BoundOffset | Mapping[Hashable, FeatureSpec]
+#: What ``SuperLSS`` takes for one parameter written as a keyword.
+type ParameterInput = _KeywordTerm | Sequence[_KeywordTerm] | BoundPredictor
+
+
+def _parameter_list(family: DistributionalFamily) -> str:
+    """The family's parameters for an error, each with its label where that says more."""
+    return ", ".join(
+        p.name if p.label is None or p.label.lower() == p.name else f"{p.name} ({p.label})"
+        for p in family.parameters
+    )
+
+
+def _keyword_predictor(family: DistributionalFamily, name: str, given: object) -> BoundPredictor:
+    if isinstance(given, BoundPredictor):
+        if given.name != name:
+            raise ValueError(
+                f"{name}= was given the declaration of {given.name!r}; pass it as {given.name}="
+            )
+        return given
+    entries = given if isinstance(given, list | tuple) else (given,)
+    for entry in entries:
+        if isinstance(entry, str):
+            raise TypeError(
+                f"{name}= takes terms, and {entry!r} is a column name. Say how the column enters: "
+                f"sg.s({entry!r}) for a curve, sg.cat({entry!r}) for categories, or "
+                f"sg.term({entry!r}, sg.Numeric()) for a straight line"
+            )
+        if (
+            entry is None
+            or isinstance(entry, BoundPredictor | MethodType)
+            or (isinstance(entry, Iterable) and not isinstance(entry, Mapping))
+        ):
+            raise TypeError(
+                f"{name}= takes one term, a list of terms such as [sg.s('age'), sg.cat('area')], "
+                f"or the result of the family's own helper; got {type(entry).__name__}"
+                f"{' in the list' if entries is given else ''}"
+            )
+    sources = [x for entry in entries if isinstance(entry, BoundOffset) for x in entry.sources]
+    terms = [entry for entry in entries if not isinstance(entry, BoundOffset)]
+    return bind_predictor(family, name, *cast("list[TermInput]", terms), offset=sources or None)
+
+
+def keyword_predictors(
+    family: DistributionalFamily, given: Mapping[str, object], options: Mapping[str, object]
+) -> tuple[BoundPredictor, ...]:
+    """Return the declarations written as ``<parameter>=[terms]`` keywords of ``SuperLSS``.
+
+    ``options`` holds the constructor's own keywords, which win over a parameter of the
+    same name: one given terms is refused.
+    """
+    names = [parameter.name for parameter in validate_family(family)]
+    kind = type(family).__name__
+    for name in given:
+        if name not in names:
+            raise TypeError(
+                f"SuperLSS has no keyword {name!r}. The parameters of {kind} are "
+                f"{_parameter_list(family)}. The other options are {', '.join(options)}"
+            )
+    declared = list | tuple | BoundTerm | BoundInteraction | BoundOffset | BoundPredictor
     for name in names:
-        helper = helpers.get(name)
-        declaration = (
-            f"family.{helper}(...)"
-            if helper is not None
-            else f'bind_predictor(family, "{name}", ...)'
-        )
-        marker = "  # <--- missing predictor; add this" if name in missing else ""
-        lines.append(f"    {declaration},{marker}")
-    lines.append(")")
-    return "\n".join(lines)
+        if isinstance(options.get(name), declared):
+            raise TypeError(
+                f"{name}= is an option of SuperLSS, so it cannot declare the {name!r} parameter "
+                f"of {kind}. Declare that one by position, after the family: "
+                f"sg.bind_predictor(family, {name!r}, ...)"
+            )
+    return tuple(_keyword_predictor(family, name, value) for name, value in given.items())
+
+
+def _missing_message(family: DistributionalFamily) -> str:
+    kind, optional = type(family).__name__, getattr(family, "constant_unless_given", ())
+    names = [p.name for p in family.parameters if p.name not in optional]
+    return "\n".join(
+        [
+            f"No parameter of {kind} was given. Give at least one its terms:",
+            "",
+            "sg.SuperLSS(",
+            "    family,",
+            *(f"    {name}=[...]," for name in names),
+            ")",
+            "",
+            "A parameter left out, or given [], is one number for the whole book.",
+        ]
+    )
 
 
 def _snapshot_family(family: DistributionalFamily) -> DistributionalFamily:
@@ -317,12 +389,8 @@ def resolve_predictors(
         if predictor.name not in names:
             raise ValueError(f"Unknown predictor name: {predictor.name}")
         by_name[predictor.name] = predictor
-    # Supply intercept-only predictors for optional parameters omitted by the caller.
-    optional = getattr(owned_family, "constant_unless_given", ())
-    for name in optional:
+    if not by_name:
+        raise ValueError(_missing_message(owned_family))
+    for name in names:  # a parameter left out is one number for the whole book
         by_name.setdefault(name, bind_predictor(owned_family, name))
-    missing = tuple(name for name in names if name not in by_name)
-    if missing:
-        asked = tuple(name for name in names if name not in optional)
-        raise ValueError(_missing_message(owned_family, asked, missing))
     return owned_family, tuple(by_name[name].template for name in names)
