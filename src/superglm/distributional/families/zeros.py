@@ -720,7 +720,7 @@ class TiedZeroInflated(_ZeroFamily):
         IdentityLink(),
         "zero",
         ParameterSupport(),
-        label="Level of the extra zeros",
+        label="Level of the extra zeros",  # NEON: provisional label.
         description="NEON: log-odds of an extra zero for a row whose mean is 1.",
         raising="neither",
     )
@@ -730,7 +730,7 @@ class TiedZeroInflated(_ZeroFamily):
             IdentityLink(),
             "zero",
             ParameterSupport(),
-            label="Slope of the extra zeros",
+            label="Slope of the extra zeros",  # NEON: provisional label.
             description=(
                 "NEON: fall in the log-odds of an extra zero per unit of log(mean); above 0, "
                 "rows with a higher mean have fewer extra zeros."

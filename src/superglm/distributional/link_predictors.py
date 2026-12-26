@@ -256,7 +256,9 @@ def open_at_an_end(
 
     Marks entries whose fitted parameter lies within ``LINK_TAIL`` of a boundary declared in
     ``family.run_to`` and whose link-scale standard error is missing, non-positive, or above
-    ``_LOOSE_END``. Returns all ``False`` for families without ``run_to``.
+    ``_LOOSE_END``. Returns all ``False`` for families without ``run_to``. NEON: except a tied
+    chance (``tied_chance``) whose level and slope are both constants: the same rule on that
+    chance marks level and slope together.
     """
     loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
     if ends := getattr(fitted.family, "run_to", None):
