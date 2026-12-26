@@ -12,6 +12,7 @@ from superglm import (
     BSplineSmooth,
     Categorical,
     Constraint,
+    FactorSmooth,
     Numeric,
     OrderedCategorical,
     RandomEffect,
@@ -1471,6 +1472,60 @@ def test_a_cap_that_reaches_its_slopes_stops_a_slope_without_a_claim() -> None:
     assert np.max(ratio) == pytest.approx(2.0, rel=1e-6) and np.min(ratio) >= 0.5
     # The intercept is free, so total predictions match observed counts.
     assert np.sum(model.predict(X)) == pytest.approx(np.sum(y), rel=1e-5)
+
+
+def test_a_heavy_penalty_leaves_the_other_entries_of_a_system_short_of_rank() -> None:
+    """Duplicate group levels force a PSD rebuild beside a 1e10 slope penalty; scaling columns
+    keeps every entry within rounding of ``data_gram + penalty`` on its own two-column scale.
+    Unscaled, unpenalised entries shift by up to 1.4e-7 of their scale.
+    """
+    from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+    from superglm.solvers.centered_system import build_centered_system
+
+    rng = np.random.default_rng(0)
+    level = np.eye(8)[rng.integers(0, 8, 400)]
+    columns = np.hstack([level, level * rng.normal(size=(400, 1)), level])
+    system = build_centered_system(
+        dm=DesignMatrix([DenseGroupMatrix(columns)], n=400, p=24),
+        W=np.ones(400),
+        z_off=rng.normal(size=400),
+        penalty=np.diag(np.repeat([0.0, 1e10, 0.0], 8)),
+    )
+    formed = system.data_gram + system.penalty
+    scale = np.sqrt(np.diag(formed))
+    units = np.outer(scale, scale)
+    np.testing.assert_allclose(system.hessian / units, formed / units, rtol=0.0, atol=1e-13)
+
+
+def test_an_increasing_curve_beside_two_curves_by_one_group_is_fitted() -> None:
+    """Two ``sz`` terms on one group duplicate group levels, so the binned constrained refit is
+    rank-deficient and raises ``H is rank-deficient`` if rebuilt unscaled once ``x`` curves smooth
+    to lines. With sparse groups, the fit finishes, totals match, and the average curve increases.
+    """
+    rng = np.random.default_rng(51)
+    group, x = rng.integers(0, 7, 2_000), rng.integers(18, 75, 2_000).astype(float)
+    z, years = np.round(rng.uniform(0.0, 15.0, 2_000)), np.round(rng.uniform(0.1, 1.0, 2_000), 3)
+    trend = 0.02 * (x - 40.0) + 0.3 * np.sin(x / 6.0) + 0.1 * (group - 3)
+    claims = rng.poisson(years * 0.3 * np.exp(trend)).astype(float)
+    few = np.flatnonzero(group == 5)
+    claims[group >= 5], claims[few[:3]], x[few[:3]] = 0.0, 1.0, 50.0
+    X = pd.DataFrame({"x": x, "z": z, "group": np.char.add("g", group.astype(str))})
+    model = SuperGLM(
+        family="poisson",
+        discrete=True,
+        features={
+            "x": Spline(kind="ps", k=8, constraint=Constraint.fit.increasing),
+            "z": Spline(kind="ps", k=7),
+        },
+        interactions=[FactorSmooth(name, group="group", basis="sz", k=5) for name in ("x", "z")],
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(X, claims / years, sample_weight=years)
+        new = pd.DataFrame({"x": np.arange(18.0, 75.0), "z": 5.0, "group": "new"})
+        average = model.predict_link(new)
+    assert np.sum(years * model.predict(X)) == pytest.approx(np.sum(claims), rel=1e-6)
+    assert np.min(np.diff(average)) >= -1e-9
 
 
 def _restricted_link_book(link: str, seed: int, n: int = 400) -> tuple[pd.DataFrame, np.ndarray]:

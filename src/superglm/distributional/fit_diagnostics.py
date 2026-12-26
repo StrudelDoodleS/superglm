@@ -44,7 +44,7 @@ from superglm.features.spline import CubicRegressionSpline
 from superglm.reml.identified import smoothing_identification_note
 from superglm.solvers._structured.arrow import kept
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
-from superglm.types import PenaltyComponent
+from superglm.types import PenaltyComponent, reported_lambdas
 
 if TYPE_CHECKING:
     from superglm.distributional.fit_state import DistributionalFitState
@@ -1392,8 +1392,11 @@ def _build_profile(
 
     exact_faces = set(context.exact_face_components)
     smoothing_components: list[SmoothingComponentProfile] = []
+    reported = reported_lambdas(context.fitted_result.smoothing_parameters)
     for component in context.layout.penalties:
         name = component.name
+        if name not in reported:
+            continue
         policy = component.lambda_policy
         # Without a smoothing result every lambda was fixed by the caller.
         fixed = smoothing is None or (policy is not None and policy.mode == "fixed")

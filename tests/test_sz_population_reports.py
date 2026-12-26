@@ -134,13 +134,15 @@ def test_the_curve_and_the_intercept_shown_are_what_is_predicted(kind, case) -> 
     assert np.all((band > 2.3) & (band < 3.5))
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize(
     "main",
     ["x", term("x", Polynomial(2)), term("x", Piecewise([0.3, 0.6]))],
     ids=["line", "polynomial", "corners"],
 )
 def test_superlss_shows_a_main_term_without_a_spline_as_it_predicts(main) -> None:
-    """Non-spline main terms in SuperLSS (Numeric, Polynomial, Piecewise) match unseen-level predictions.
+    """Pin that non-spline main terms in SuperLSS (Numeric, Polynomial, Piecewise) match unseen-level predictions.
 
     A ``Numeric`` line stays centred at the column median and blanks its raw
     summary coefficient because the reported slope differs from the raw one.
@@ -207,9 +209,11 @@ def _covariance(model):
     return covariance, (0, *blocks), model._specs, model._interaction_specs
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_errors_are_those_of_the_curve_and_the_intercept_shown(kind) -> None:
-    """Reported curve and intercept standard errors match ``sqrt(g' V g)`` for their reported contrasts."""
+    """Pin that reported curve and intercept standard errors match ``sqrt(g' V g)`` for their reported contrasts."""
     model = _fit(kind, **({"direct_solve": "gram"} if kind == "SuperGLM" else {}))
     covariance, (place, own, smooth), specs, interactions = _covariance(model)
 
@@ -229,8 +233,10 @@ def test_the_errors_are_those_of_the_curve_and_the_intercept_shown(kind) -> None
     assert _intercept(model)[1] == pytest.approx(np.sqrt(level @ covariance @ level), rel=1e-5)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_superlss_leaves_blank_what_nothing_determines() -> None:
-    """SuperLSS blanks curve errors beside a collinear line and blanks the intercept error beside a level indicator."""
+    """Pin that SuperLSS blanks curve errors beside a collinear line and blanks the intercept error beside a level indicator."""
     twin, one = (lambda X: X.assign(z=X["x"])), (lambda X: X.assign(z=1.0 * (X["g"] == "g3")))
     assert np.isnan(_shown(_fit("SuperLSS", None, "z", rows=twin))[2]).all()
     indicator = _fit("SuperLSS", None, "z", rows=one)
@@ -275,9 +281,11 @@ class _Held:
         return (self.covariance + 1e12 * np.outer(self.trade, self.trade))[index]
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize("kind", KINDS)
 def test_what_the_curve_and_the_levels_trade_does_not_blur_the_errors(kind, monkeypatch) -> None:
-    """Large variance along a traded constant/slope direction does not corrupt reported curve standard errors.
+    """Pin that large variance along a traded constant/slope direction does not corrupt reported curve standard errors.
 
     If this fails, a near-separated thin level with huge variance along that
     direction contaminates the reported main curve's standard errors through rounding.
@@ -311,8 +319,10 @@ def test_what_the_curve_and_the_levels_trade_does_not_blur_the_errors(kind, monk
     np.testing.assert_allclose(errors(_Held(covariance, trade)), errors(covariance), rtol=1e-7)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_the_curve_shown_has_no_test_and_its_row_says_why() -> None:
-    """SuperLSS withholds the whole-term test on a population-shifted main curve and prints ``POPULATION_NOTE``."""
+    """Pin that SuperLSS withholds the whole-term test on a population-shifted main curve and prints ``POPULATION_NOTE``."""
     from superglm.distributional import terms
 
     model = _fit("SuperLSS")

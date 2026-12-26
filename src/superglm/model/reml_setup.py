@@ -23,7 +23,7 @@ from superglm.group_matrix import (
 )
 from superglm.model.fit_state import fitted_lambda2
 from superglm.reml.penalty_algebra import build_penalty_components
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, reported_lambdas
 
 
 def collect_reml_groups(
@@ -141,7 +141,7 @@ def warm_start_lambdas(
         return {}
     known = {name for pc in reml_penalties for name in (pc.name, pc.group_name)}
     known.update(other_names)
-    unknown = sorted(str(key) for key in lambda2_init if key not in known)
+    unknown = sorted(str(key) for key in reported_lambdas(lambda2_init) if key not in known)
     if unknown:
         warnings.warn(
             f"lambda2_init names no smoothing parameter of this model: {', '.join(unknown)}. "

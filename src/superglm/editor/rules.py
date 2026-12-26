@@ -89,6 +89,11 @@ _ANCHORED = (
     "alone; take its anchors off first."
 )
 _FLAT_AT_ONE = "The curve is flat at 1; a cap would hold nothing."
+_RAN_OFF = (
+    "The curve for {term!r} exceeds roughly 9 million or falls below 1 in 9 million, so a cap "
+    "or step limit has no usable starting values here (for example in a model saved by 0.45.0 "
+    "or earlier with sparse FactorSmooth groups). Refit the model, or set the rule in code."
+)
 _RELEASED = (
     "A cap or step limit that holds with {term!r}'s interactions starts at numbers read off the "
     "fit's design, which retain_fit_state=False released; refit with retain_fit_state=True, or "
@@ -97,6 +102,8 @@ _RELEASED = (
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
 # A log relativity this close to 0 is a relativity of 1 but for rounding.
 _FLAT = 1e-9
+# Log-relativity threshold (exp(16) ~ 8.9e6) beyond which a curve is treated as diverged.
+_FAR = 16.0
 
 
 def rules_feature_spec(
@@ -302,6 +309,8 @@ def _defaults(
     except ValueError as exc:
         refused = {"cap": _refusal(exc, cap, "a cap")}
     else:
+        if max(ceiling, -floor) > _FAR:
+            return data, dict.fromkeys(("cap", "max_step"), _RAN_OFF.format(term=term.name))
         sides = [None if abs(s) <= _FLAT else math.exp(s) for s in (min(floor, 0), max(ceiling, 0))]
         if sides != [None, None]:
             drawn = _drawn_bounds(model, term, Constraint.fit.cap(*sides))

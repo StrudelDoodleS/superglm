@@ -14,6 +14,7 @@ from superglm.group_matrix import (
     CategoricalGroupMatrix,
     DenseGroupMatrix,
     DesignMatrix,
+    DiscretizedSSPGroupMatrix,
     FactorSmoothGroupMatrix,
     GroupMatrix,
     RandomEffectGroupMatrix,
@@ -67,6 +68,8 @@ class FactorSmoothLeafLayout:
     # The lineage's nesting cache, matched on ``lineage_sources``, so a lambda
     # rebuild of the design that keeps those objects shares its entries.
     lineage_cache: dict = field(default_factory=dict, repr=False)
+    # Set when some levels of the dominant sz term dropped their curves.
+    split: CurvelessRows | None = None
 
     def __post_init__(self) -> None:
         for name in ("small_indices", "structured_indices", "leaf_order", "leaf_starts"):
@@ -142,8 +145,13 @@ class FactorSmoothLeafLayout:
 
     @cached_property
     def one_hot_columns(self) -> NDArray:
-        """``(q,)`` bool: the border columns of one-hot blocks (``_FS_ONE_HOT_TYPES``), by type."""
+        """``(q,)`` bool: the border columns of one-hot blocks (``_FS_ONE_HOT_TYPES``), by type.
+
+        Includes the dominant term's curveless level columns when ``split`` is set.
+        """
         mask = np.zeros(len(self.small_indices), dtype=bool)
+        if self.split is not None:
+            mask[self.split.own] = True
         offset = 0
         for matrix in self.small_matrices:
             width = matrix.shape[1]
@@ -233,6 +241,22 @@ class FactorSmoothLeafLayout:
         never by their data, as ``NestedStructuredLayout.leaf_rows`` does.
         """
         return _border_leaf_rows(self, _FS_ONE_HOT_TYPES, sparse_indicators=False)
+
+
+class CurvelessRows(NamedTuple):
+    """Two-part row layout for an ``sz`` term whose curveless levels pass apart from curved rows.
+
+    Curveless rows are zero in the curve basis and non-zero in one unit border column each.
+    ``curved`` holds the curved rows on the border without those unit columns; ``curveless``
+    treats the unit columns as a 1-column factor smooth (leaving curved rows in an empty
+    trailing level); ``shared`` and ``own`` index the non-unit and unit columns in the full
+    border.
+    """
+
+    curved: FactorSmoothLeafLayout
+    curveless: FactorSmoothLeafLayout
+    shared: NDArray
+    own: NDArray
 
 
 _MAX_FUSED_DENSE_SMALL_WIDTH = 32
@@ -429,7 +453,7 @@ def build_factor_smooth_leaf_layout(
     structured_indices = np.arange(dominant_group.start, dominant_group.end, dtype=np.intp).reshape(
         dominant.coefficient_levels, dominant.block_size
     )
-    return FactorSmoothLeafLayout(
+    layout = FactorSmoothLeafLayout(
         dominant_group_index=dominant_group_index,
         dominant_group_name=dominant_group.name,
         dominant=dominant,
@@ -439,6 +463,43 @@ def build_factor_smooth_leaf_layout(
         lineage_cache=cache,
         **_border_partition(group_matrices, groups, (dominant_group_index,), dominant.shape[0]),
     )
+    for index, group in enumerate(groups):
+        if group.subgroup_type == "level" and group.feature_name == dominant_group.feature_name:
+            return replace(layout, split=_curveless_rows(layout, group_matrices, groups, index))
+    return layout
+
+
+def _curveless_rows(layout, group_matrices, groups, index: int) -> CurvelessRows:
+    """Build ``CurvelessRows`` splitting the dominant ``sz`` term's curveless level block at ``index``."""
+    group, matrix = groups[index], group_matrices[index]
+    # FactorSmooth._level_info stores each row's unit column in bin_idx, or width for curved rows.
+    assert isinstance(matrix, DiscretizedSSPGroupMatrix)
+    level, width, whole = matrix.bin_idx, group.size, layout.leaf_order
+    border = _border_partition(
+        group_matrices, groups, (layout.dominant_group_index, index), len(whole)
+    )
+    rows = whole[level[whole] == width]
+    counts = np.bincount(layout.dominant.codes[rows], minlength=layout.leaf_count)
+    curved = replace(
+        layout, **border, leaf_order=rows, leaf_starts=np.concatenate(([0], np.cumsum(counts)))
+    )
+    unit = FactorSmoothGroupMatrix(
+        np.ones((width + 1, 1)),
+        level,
+        width + 1,
+        natural_map=np.ones((1, 1)),
+        levels=tuple(range(width + 1)),
+        repeated_penalty_components=(),
+        factor_basis="sz",
+        bin_idx=level,
+    )
+    order, starts = _level_order(level, width + 1)
+    held = starts[width]
+    curveless = replace(
+        curved, dominant=unit, leaf_order=order[:held], leaf_starts=np.minimum(starts, held)
+    )
+    own = np.isin(layout.small_indices, np.arange(group.start, group.end))
+    return CurvelessRows(curved, curveless, np.flatnonzero(~own), np.flatnonzero(own))
 
 
 def _sz_penalty_null_space(dominant: FactorSmoothGroupMatrix) -> NDArray:

@@ -22,13 +22,16 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import CompiledPredictorDesign
 from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
+    TEN_CLAIMS,
     UNITS,
+    LevelClaims,
     SeparatedCurve,
     SeparatedLevels,
     SeparatedTerm,
     SeparationError,
     SeparationWarning,
     _format_labels,
+    claims_held,
     emit_curve_separation,
     emit_level_curve_separation,
     format_driven_curves,
@@ -44,8 +47,10 @@ from superglm.diagnostics.separation import (
 from superglm.distributional.family import (
     CensoredSeparationFamily,
     DistributionalFamily,
+    FamilyLikelihoodPlan,
     ParameterSpec,
     ResponseBoundaryFamily,
+    plan_observation,
 )
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, ResponseBounds
@@ -104,6 +109,50 @@ def predictor_response_boundaries(
     if len(boundaries) != len(link_tuple):
         raise ValueError("family.response_boundaries must return one tuple per predictor")
     return boundaries
+
+
+def level_claims(
+    family: DistributionalFamily,
+    response_ends: Sequence[tuple[str, ...]],
+    y: NDArray,
+    plan: FamilyLikelihoodPlan,
+) -> dict[str, LevelClaims]:
+    """Build per-parameter ``LevelClaims`` for distributional ``sz`` terms.
+
+    Returns an empty dict when the mean predictor's link cannot reach a response boundary.
+    Every predictor reads the same uncensored counts (or uncensored-row indicators for
+    unbounded responses); censored rows contribute zero because one-sided limits do not bound
+    a level's line.
+
+    On the mean predictor, the fixed ridge weight is ``TEN_CLAIMS`` times the family's
+    per-event log-mean Fisher information at its starting values (``_claim_information``);
+    on other parameters it is ``TEN_CLAIMS`` directly, because per-event information on
+    overdispersion or scale is too small to stabilise empty levels. For unbounded families
+    without a named ``mean_parameter``, the first parameter acts as the mean.
+    """
+    names = [parameter.name for parameter in family.parameters]
+    mean, bounds = getattr(family, "mean_parameter", None), plan_observation(plan).bounds
+    seen = np.ones(len(y)) if bounds is None else (bounds.side == 0).astype(np.float64)
+    if not isinstance(family, ResponseBoundaryFamily):
+        mean = mean or names[0]
+        return {name: LevelClaims((seen,), (), lambda: TEN_CLAIMS, name == mean) for name in names}
+    edges = dict(zip(names, response_ends, strict=True)).get(mean, ())
+    if not edges:
+        return {}
+    held = claims_held(
+        y * seen,
+        plan.weights.values,
+        edges,
+        amounts=not getattr(family, "count_response", False),
+        replicated=plan.weights.provenance.contract.semantics == "frequency",
+    )
+
+    def on_the_mean() -> float:
+        told = getattr(family, "_claim_information", lambda start: 1.0)
+        return TEN_CLAIMS * told(family.initialize(y, plan).theta[0])
+
+    found = {name: LevelClaims(held, edges, lambda: TEN_CLAIMS, on_mean=False) for name in names}
+    return found | {cast(str, mean): LevelClaims(held, edges, on_the_mean)}
 
 
 def scanned_response(y: NDArray, bounds: ResponseBounds | None) -> NDArray[np.float64]:
@@ -647,6 +696,7 @@ __all__ = [
     "censored_recession",
     "curve_scan",
     "format_censored_separation_message",
+    "level_claims",
     "predictor_response_boundaries",
     "record_factor_smooth_levels",
     "scan_censored_separation",

@@ -235,6 +235,18 @@ def no_uphill_handoff(monkeypatch):
     monkeypatch.setattr(loop._SmoothingSearch, "_uphill", lambda self, log_steps: False)
 
 
+@pytest.fixture
+def every_sz_level_has_a_curve(monkeypatch):
+    """Disable sparse-level curve dropping so every ``sz`` level keeps its own curve.
+
+    Used by tests that pin legacy saved-model behaviour or models carrying a redundant main
+    term on the grouping column.
+    """
+    monkeypatch.setattr("superglm.dm_builder._level_claims", lambda *args: None, raising=False)
+    every = "superglm.distributional.model.level_claims"
+    monkeypatch.setattr(every, lambda *args: {}, raising=False)
+
+
 @pytest.fixture(autouse=True)
 def _close_matplotlib_figures():
     """Close all matplotlib figures after each test to prevent resource leaks."""

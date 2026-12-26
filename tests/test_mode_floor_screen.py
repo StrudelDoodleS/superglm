@@ -402,3 +402,42 @@ def test_an_overflowing_bound_leaves_the_column_to_the_exact_sums(monkeypatch):
     exact = residual()
     assert np.array_equal(screened.bar_effective, exact.bar_effective)
     assert np.array_equal(screened.weak, exact.weak)
+
+
+@pytest.mark.parametrize("binned", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("basis", ["fs", "sz"])
+def test_a_factor_smooths_sums_take_one_pass(monkeypatch, basis, binned):
+    """Convergence screening for ``fs`` and ``sz`` factor smooths would be slow or miss zero-weight rows if it formed per-column matrix products instead of one pass."""
+    r = np.random.default_rng(3)
+    n, levels, k = 3000, 12, 5
+    table = np.round(r.random((40, 7)) * (r.random((40, 7)) < 0.6), 3)
+    bins = r.integers(0, 40, n)
+    matrix = FactorSmoothGroupMatrix(
+        table if binned else sp.csr_matrix(table[bins]),
+        r.integers(0, levels, n),
+        levels,
+        natural_map=r.normal(size=(7, k)),
+        levels=range(levels),
+        repeated_penalty_components=(),
+        factor_basis=basis,
+        bin_idx=bins if binned else None,
+    )
+    p = matrix.shape[1]
+    columns = np.column_stack([matrix.matvec(unit) for unit in np.eye(p)])
+    centre = columns.mean(axis=0) + r.normal(0.0, 0.1, p)
+    positive = r.random(n) > 0.1
+    a, b, w = (r.random(n) * positive for _ in range(3))
+    away = np.abs(columns - centre)
+    expected = np.stack((a @ away, b @ away, w @ away**2, positive.astype(float) @ away**2))
+
+    products = []
+    real = FactorSmoothGroupMatrix.matvec
+    monkeypatch.setattr(
+        FactorSmoothGroupMatrix, "matvec", lambda self, v: products.append(1) or real(self, v)
+    )
+    sums = mode_score.column_sums(
+        DesignMatrix([matrix], n, p), np.arange(p), centre, (a, b, w), positive
+    )
+
+    assert not products
+    np.testing.assert_allclose(sums, expected, rtol=1e-12)

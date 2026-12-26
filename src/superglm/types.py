@@ -384,6 +384,48 @@ class GroupSlice:
         return slice(self.start, self.end)
 
 
+def reported_groups(groups: Sequence[GroupSlice]) -> list[GroupSlice]:
+    """Merge each ``FactorSmooth`` level block into its term's group slice for reporting.
+
+    A curveless-level block immediately following its term's curve block extends that
+    slice's end; a standalone level block (when no level kept a curve) clears
+    ``subgroup_type`` so callers treat it as the term's sole group.
+    """
+    listed: list[GroupSlice] = []
+    for group in groups:
+        if group.subgroup_type != "level":
+            listed.append(group)
+        elif listed and listed[-1].name == group.feature_name:
+            listed[-1] = replace(listed[-1], end=group.end)
+        else:
+            listed.append(replace(group, subgroup_type=None))
+    return listed
+
+
+def reported_lambdas(lambdas: Mapping[str, float]) -> dict[str, float]:
+    """Return ``lambdas`` without fixed ``ten_claims`` ridge entries for curveless ``sz`` levels.
+
+    Used for user-facing reports and when validating warm-start smoothing maps across fits
+    where different levels qualify for a curve.
+    """
+    fixed = (":ten_claims", "#ten_claims")
+    return {name: value for name, value in lambdas.items() if not str(name).endswith(fixed)}
+
+
+def reported_edf(groups: Sequence[GroupSlice], edf: Mapping[str, float]) -> dict[str, float]:
+    """Return ``edf`` with each ``FactorSmooth`` level block's EDF folded into its term name."""
+    summed = dict(edf)
+    for group in groups:
+        if (
+            group.subgroup_type == "level"
+            and group.name in edf
+            and group.name != group.feature_name
+        ):
+            name = str(group.feature_name)
+            summed[name] = summed.get(name, 0.0) + summed.pop(group.name)
+    return summed
+
+
 def stack_group_constraints(
     groups: Sequence[GroupSlice], width: int, *, offset: int = 0
 ) -> tuple[NDArray, NDArray, list[slice]]:

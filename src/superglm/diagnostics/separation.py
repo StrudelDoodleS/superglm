@@ -21,10 +21,11 @@ from __future__ import annotations
 import contextlib
 import sys
 import warnings
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -301,6 +302,144 @@ def response_boundaries(distribution: Any, link: Any) -> tuple[str, ...]:
     if mass_at_zero and isinstance(link, LogLink):
         return ("zero",)
     return ()
+
+
+#: Fixed prior weight equivalent to ten counts for curveless ``sz`` levels and the two-value curve threshold.
+TEN_CLAIMS = 10.0
+
+
+class LevelClaims(NamedTuple):
+    """Per-predictor response counts and ridge weight governing ``sz`` level curve eligibility.
+
+    ``held`` holds one non-negative count array per response boundary (or uncensored-row
+    indicators when ``boundaries`` is empty, for unbounded continuous responses).
+    ``weight`` is called lazily only when a level drops its curve; ``on_mean`` marks the
+    mean predictor; ``without`` maps group columns to levels already curveless on the mean.
+    """
+
+    held: tuple[NDArray, ...]
+    boundaries: tuple[str, ...]
+    weight: Callable[[], float]
+    on_mean: bool = True
+    without: Mapping[Hashable, set] = MappingProxyType({})
+
+
+def claims_held(
+    y: NDArray, weights: NDArray, boundaries: tuple[str, ...], *, amounts: bool, replicated: bool
+) -> tuple[NDArray, ...]:
+    """Return per-row response counts away from each boundary in ``boundaries``.
+
+    Counts weighted responses away from ``"zero"`` and ``"one"``; with ``amounts=True``
+    (Tweedie), each positive-response row counts as 1 (or its frequency weight when
+    ``replicated=True``).
+    """
+    if amounts:
+        y = (y > 0.0).astype(np.float64)
+        weights = weights if replicated else (weights > 0.0).astype(np.float64)
+    return tuple(weights * (y if edge == "zero" else 1.0 - y) for edge in boundaries)
+
+
+def levels_short_of_claims(
+    design: Any, claims: LevelClaims, y: NDArray, weights: NDArray
+) -> tuple[NDArray[np.bool_], NDArray[np.float64] | None]:
+    """Identify ``sz`` levels that cannot support a curve and return per-level counts.
+
+    With response boundaries, a level qualifies on the mean with non-boundary responses at
+    ``max(m, 3)`` or more distinct covariate values, or (when ``m <= 2``) at 2 values with
+    more than ``TEN_CLAIMS``; binary responses apply this to both 0s and 1s and also exclude
+    separated levels. On non-mean predictors, a level needs more than ``TEN_CLAIMS`` at
+    ``max(m, 3)`` or more values. Without boundaries, a level needs uncensored rows at ``m``
+    distinct values, none are dropped if fewer than two curves would remain, and the count
+    array is ``None``.
+    """
+    from superglm.solvers._structured.layout import (
+        _sz_penalty_null_space,
+        first_distinct_level_rows,
+    )
+
+    null_space = _sz_penalty_null_space(design)
+    if not claims.boundaries:
+        lines = null_space.shape[1]
+        short = first_distinct_level_rows(design, claims.held[0], lines)[0] < lines
+        return short & (np.count_nonzero(~short) > 1), None
+    least = max(null_space.shape[1], 2 if claims.on_mean else 3)
+    short, numbers = np.zeros(design.n_levels, dtype=bool), []
+    for held in claims.held:
+        places = first_distinct_level_rows(design, held, max(least, 3))[0]
+        number = np.bincount(design.codes, weights=held, minlength=design.n_levels)
+        numbers.append(number)
+        few = number <= TEN_CLAIMS * (1.0 + 1e-9)
+        short |= (places < least) | (few & ((places == 2) | (not claims.on_mean)))
+    if len(claims.held) > 1:
+        parted = separated_factor_smooth_spans(design, null_space, weights, y, claims.boundaries)
+        short[list(parted)] = True
+    return short, np.asarray(numbers, dtype=np.float64)
+
+
+def disclose_levels_without_curves(
+    terms: Iterable[tuple[str, Any]], mode: str, *, amounts: bool = False, table: bool = False
+) -> None:
+    """Emit one fit warning for ``sz`` terms whose levels dropped their own curves.
+
+    Lists up to ten levels by total weight across ``terms``, noting expected counts for
+    all-zero levels exceeding ``TEN_CLAIMS`` and counting curved levels with at most
+    ``TEN_CLAIMS`` responses (referencing ``factor_smooth(name).table`` when ``table`` is
+    True). Suppressed under ``mode="ignore"`` except for unbounded responses (``amounts``).
+    """
+    terms = [(name, spec) for name, spec in terms if getattr(spec, "_curveless", ())]
+    if not terms or (mode == "ignore" and not amounts):
+        return
+    lines, missing, listed, shown = [], "", "", max(10 // len(terms), 1)
+    for name, spec in terms:
+        claims, exposure = spec._level_claims, spec._level_totals[2]
+        whole, held = exposure.sum(), sorted(spec._curveless, key=lambda code: -exposure[code])
+        labels = [repr(spec._levels[code]) for code in held[:shown]]
+        for at, code in enumerate(held[:shown]):
+            due = exposure[code] * claims.sum() / max(whole - exposure[code], 1e-300)
+            if claims[code] == 0.0 and due > TEN_CLAIMS and not amounts:
+                labels[at] += f" (every response 0, {due:,.0f} expected)"
+                missing = (
+                    "Expected totals use the other levels' rate; if a level's non-zero responses "
+                    "are missing from the data, drop its rows before fitting. "
+                )
+        more = f" and {len(held) - shown} more" if len(held) > shown else ""
+        if len(held) == len(claims):
+            more += "; separate curves require at least two qualifying levels, so none kept a curve"
+        line = (
+            f"{name!r}: {len(held)} of {len(claims)} levels of {spec.group!r}, "
+            f"{exposure[held].sum() / whole:.1%} of total weight ({', '.join(labels)}{more})"
+        )
+        few = np.delete(spec._level_totals[3], held) <= TEN_CLAIMS
+        if few.any():
+            line += (
+                f"; {few.sum()} of the other {len(few)} kept a curve on a count of 10 or fewer "
+                f"({np.delete(exposure, held)[few].sum() / whole:.1%} of total weight)"
+            )
+            listed = (
+                "See factor_smooth(name).table (column 'claims') for each level's count. "
+                if table
+                else ""
+            )
+        lines.append(line)
+    if amounts:
+        warn_caller(
+            "FactorSmooth levels with uncensored observations at too few distinct values for a "
+            "curve of their own (fewer than m, 2 by default): "
+            f"{'; '.join(lines)}. Each follows the population curve with its own level: "
+            "unpenalised on the mean, or shrunk towards the population curve with a fixed weight "
+            "of 10 on other parameters and when every observation is censored."
+        )
+        return
+    warn_caller(
+        "FactorSmooth levels with too few non-zero responses for a curve of their own (binary: "
+        "too few 0s or 1s; Tweedie: each positive-response row counts as 1): "
+        f"{'; '.join(lines)}. Each follows the population curve with its own level shrunk "
+        f"towards it (prior weight equivalent to 10 counts). {missing}{listed}Pass select=True "
+        "on the FactorSmooth to shrink every level's curve towards the population curve, or use "
+        "RandomEffect() for levels without curves; compare by cross-validation, not AIC. Pass "
+        "separation='ignore' to silence this warning.",
+        SeparationWarning,
+    )
 
 
 def _level_codes(

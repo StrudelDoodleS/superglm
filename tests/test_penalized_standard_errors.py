@@ -758,6 +758,7 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
 
 
 @pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize(
     ("levels", "solve", "seed"),
     [

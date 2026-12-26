@@ -1340,14 +1340,16 @@ class SumToZeroTreeFactor:
         # First pass: the deferral decisions from the leaves' s-blocks.
         w_first = np.arange(w, dtype=np.int64)
         if leaf.signed:
-            R0 = np.zeros((K, k + w, k + w))
-            M0 = np.zeros((K, k + w, k + w))
+            # Columns spanned by the signed pseudo-rows; leaf.level_gram carries the curveless rows.
+            spanned = w_first if leaf.spanned is None else leaf.spanned
+            R0 = np.zeros((K, k + len(spanned), k + len(spanned)))
+            M0 = np.zeros((K, k + len(spanned), k + len(spanned)))
             _signed_leaf_exports(
                 np.ascontiguousarray(leaf.pseudo_rows),
                 np.ascontiguousarray(leaf.signature),
                 roots,
                 k,
-                w_first,
+                w_first[: len(spanned)],
                 R0,
                 M0,
             )
@@ -1382,8 +1384,10 @@ class SumToZeroTreeFactor:
         Qx = np.zeros((n_ext, n_ext))
         self._kappa = self._sigma_extra = self._middle_norm = None
         if leaf.signed:
-            size_e = k + n_ext
-            position = np.concatenate((np.arange(k), k + w_pos))
+            ext = np.concatenate((np.arange(1 + c), w_pos[spanned[1:]]))
+            size_e = k + len(ext)
+            position = np.concatenate((np.arange(k), k + np.searchsorted(ext, w_pos[spanned])))
+            Rzx_e, Qx_e = np.zeros((n_int, k, size_e)), np.zeros((len(ext), len(ext)))
             R_leaf = np.zeros((K, size_e, size_e))
             M_leaf = np.zeros((K, size_e, size_e))
             R_leaf[:, position[:, None], position[None, :]] = R0
@@ -1406,9 +1410,9 @@ class SumToZeroTreeFactor:
                 np.zeros((n_int, size_e, size_e)),
                 np.zeros((n_int, size_e, size_e)),
                 Rzz,
-                Rzx,
+                Rzx_e,
                 rank,
-                Qx,
+                Qx_e,
                 kappa,
                 sigma_extra,
                 middle_norm,
@@ -1420,6 +1424,10 @@ class SumToZeroTreeFactor:
                 )
             self._kappa, self._sigma_extra, self._middle_norm = kappa, sigma_extra, middle_norm
             self._leaf_middle_max = leaf_middle_max
+            Rzx[:, :, np.concatenate((np.arange(k), k + ext))] = Rzx_e
+            Qx[np.ix_(ext, ext)] = Qx_e
+            if leaf.level_gram is not None:
+                Qx[np.ix_(w_pos, w_pos)] += leaf.level_gram
         else:
             E_leaf = np.zeros((K, k, k + n_ext))
             E_leaf[:, :, :k] = Es

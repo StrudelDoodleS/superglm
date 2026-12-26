@@ -408,10 +408,15 @@ def test_two_factors_that_say_the_same_have_no_errors(book):
     assert str(table).count("no test: the training rows do not tell it from the other") == 2
 
 
+@pytest.mark.pins_behaviour
 def test_a_broken_line_beside_the_curves_of_a_thin_level(book):
-    """Piecewise knots beside an ``sz`` factor smooth would miss the shared smooth contribution or show a test when a group's curve is undetermined."""
+    """Piecewise knots beside an ``sz`` factor smooth would miss the shared smooth contribution or show a test when a group's curve is undetermined.
+
+    Pins the summary report for an unbounded severity fit where unidentified curves remain.
+    """
     X, y = book
-    thin = X.assign(power=np.where(X["team"] == "r", 8.0, X["power"]))
+    # Two of three teams sit at one value each, leaving only one curve, so all three keep curves and two remain unidentified.
+    thin = X.assign(power=X["team"].map({"q": 6.0, "r": 8.0}).fillna(X["power"]))
     line = sg.term("power", sg.Piecewise(breaks=[6, 9], base=4.0))
     smooth = sg.interaction(sg.FactorSmooth("power", group="team", basis="sz", k=5))
     for frame in (X, thin):

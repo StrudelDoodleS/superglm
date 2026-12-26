@@ -273,9 +273,11 @@ filter on the latter covers both.
 enough is fitted with a compact solver, which never builds the full matrix for
 that term. A smaller model uses the ordinary Gram solver. The choice depends
 only on the model's terms, their sizes, which grouping levels sit inside which
-others, and whether the family and link bound the predicted mean. It never
-depends on the response, the weights, or how the fit is going, so the same model
-on the same grouping columns always takes the same solver.
+others, and whether the family and link bound the predicted mean. Apart from an
+unpenalised-line `FactorSmooth(basis="sz")` in count, claim-cost, or binary fits —
+where the observed claims decide which groups keep a curve and thus the term's
+size — it never depends on the response, the weights, or how the fit progresses;
+fitted values do not depend on which solver runs.
 
 ```python
 model = SuperGLM(

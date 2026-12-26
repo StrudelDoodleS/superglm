@@ -1240,20 +1240,29 @@ def test_the_sz_population_is_the_identified_levels_mean(variant, solve) -> None
     model = _fit(_model("gaussian", solve, lam=None, numerics=("x1", "x10")), frame, y, weight)
     spec = model._interaction_specs["x:g:sz"]
     identified = [level for level in spec._levels if level not in spec._unidentified_level_names]
-    grid = np.linspace(0.02, 0.98, 3 * spec.k)
-    rows = pd.DataFrame(
-        {
-            "x": np.tile(grid, len(identified)),
-            "x1": 0.0,
-            "x10": 10.0,
-            "cat": frame["cat"].iloc[0],
-            "g": np.repeat(identified, len(grid)),
-        }
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        deviations = model.predict(rows) - model.predict(rows, random_effects="population")
-    total = deviations.reshape(len(identified), len(grid)).sum(axis=0)
+    own = frame["x"][weight > 0].groupby(frame["g"]).agg(["min", "max"]).loc[identified]
+    # Common range covered by every identified level; beyond its own rows each level holds its endpoint deviation.
+    grid = np.linspace(own["min"].max(), own["max"].min(), 3 * spec.k)
+
+    def at(x) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "x": np.broadcast_to(x, (len(identified), np.shape(x)[-1])).ravel(),
+                "x1": 0.0,
+                "x10": 10.0,
+                "cat": frame["cat"].iloc[0],
+                "g": np.repeat(identified, np.shape(x)[-1]),
+            }
+        )
+
+    def deviations(x) -> np.ndarray:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            rows = at(x)
+            shown = model.predict(rows) - model.predict(rows, random_effects="population")
+        return shown.reshape(len(identified), -1)
+
+    rows, total = at(grid), deviations(grid).sum(axis=0)
     basis = spec.marginal_basis(grid)
     gamma, *_ = np.linalg.lstsq(basis, total, rcond=None)
     null_part = spec._population_null_space.T @ gamma
@@ -1270,6 +1279,14 @@ def test_the_sz_population_is_the_identified_levels_mean(variant, solve) -> None
         spec.k * _U * singular[0] / singular[-1] * float(np.linalg.norm(gamma))
     )
     assert float(np.max(np.abs(null_part))) <= bound
+    beyond = deviations([0.0, 1.0]) - deviations(own.to_numpy())
+    assert float(np.max(np.abs(beyond))) <= 4.0 * rounding
+
+
+def _on_own_rows(frame, weight, level, x: np.ndarray) -> np.ndarray:
+    """Clamp ``x`` to ``level``'s positive-weight range, or leave ``x`` unchanged if weightless."""
+    own = frame["x"][(frame["g"] == level) & (weight > 0)]
+    return x.clip(own.min(), own.max()) if len(own) else x
 
 
 def _clear_level_records(spec) -> None:
@@ -1406,6 +1423,8 @@ def _separated_model(
     )
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_an_sz_line_that_separates_is_named_and_left_out_of_the_population() -> None:
     """A level whose unpenalized line separates the response is named, and stays out (Opus P2).
 
@@ -1557,6 +1576,8 @@ def _walk(spec, blocks: np.ndarray, moves: dict[int, np.ndarray]) -> tuple:
     return shifted, total / len(blocks)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("family", ["poisson", "binomial", "tweedie", "negative_binomial"])
 def test_a_separated_sz_level_predicts_what_its_rows_identify(family, discrete) -> None:
@@ -1642,6 +1663,8 @@ def test_a_separated_sz_level_predicts_what_its_rows_identify(family, discrete) 
     assert len(named) == 1 and "g000" in str(named[0].message) and "g001" in str(named[0].message)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_a_redundant_group_term_carries_no_separated_walk() -> None:
     """A redundant main effect on the sz group does not price a separated level (sz_explosion round 2).
 
@@ -1698,6 +1721,8 @@ def test_a_redundant_group_term_carries_no_separated_walk() -> None:
     assert np.all(np.abs(after - before) <= bound)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize("population", [False, True])
 @pytest.mark.parametrize("variant", ["separated", "thin"])
 def test_a_redundant_group_terms_common_level_trades_against_the_intercept(
@@ -2472,6 +2497,8 @@ def test_a_gapped_polynomial_level_whose_anchors_are_dependent_is_held() -> None
     assert abs((eta[0] - eta[2]) - (eta[1] - eta[3])) <= _gamma(len(beta) + 8) * reach
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_an_sz_term_whose_every_level_separates_predicts_without_its_walk() -> None:
     """Every level separated: the canonical population, which no walk moves (sz_explosion).
 
@@ -2779,6 +2806,8 @@ def test_selected_sz_lines_are_a_selection_component() -> None:
     assert types["x:g:sz:wiggle"] == "wiggle"
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_an_all_thin_sz_term_names_select_whatever_its_separation_mode() -> None:
     """Without ``select``, an all-thin term with a separated line names the option in every mode (#444).
 
@@ -2960,8 +2989,9 @@ def _assert_superlss_trading_the_group_term_moves_nothing(fitted, probe, terms, 
             assert np.all(np.abs(predict(traded) - predict(local)) <= bound), name
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("group_term", [False, True])
-def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term) -> None:
+def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term, request) -> None:
     """SuperLSS records separated sz levels and predicts them as SuperGLM does (sz_explosion round 2).
 
     SuperLSS recorded nothing for an sz term without ``select=True``, so a
@@ -2990,8 +3020,10 @@ def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term) -> 
     frame, y, _ = _trigger_shaped("tweedie")
     family = sg.TweedieLSS()
     terms = [sg.s("x", kind="ps", k=8)]
-    if group_term:
+    if group_term:  # Beside a main term on the group column, every level keeps its curve.
         terms.append(sg.cat("g", unseen="base"))
+    else:
+        request.getfixturevalue("every_sz_level_has_a_curve")
     terms.append(sg.interaction(FactorSmooth("x", group="g", basis="sz", k=5)))
     model = sg.SuperLSS(family, family.mu(*terms), family.phi(), family.p())
     with warnings.catch_warnings(record=True) as caught:
@@ -3491,7 +3523,7 @@ def test_sz_reports_agree_with_the_population_prediction(variant) -> None:
         bound = _rounding_bound(model, rows) + _rounding_bound(model, rows.assign(g="unseen-level"))
         curve = result.curves[result.curves["level"] == level]
         effect = curve["effect"].to_numpy()
-        basis = spec.marginal_basis(xs)
+        basis = spec.marginal_basis(_on_own_rows(frame, weight, level, xs))
         product = basis @ reconstructed[level]
         assert np.all(
             np.abs(effect - (own - population))
@@ -3670,8 +3702,8 @@ def test_the_reported_curves_errors_are_those_of_their_contrasts() -> None:
     levels = ["g000", "g002", *spec._unidentified_level_names, spec._levels[-1]]
     result = model.factor_smooth("x:g:sz", grid=xs, levels=levels)
     free = dict(zip(spec._unidentified_levels, spec._free_directions, strict=True))
-    basis = spec.marginal_basis(xs)
     for level in levels:
+        basis = spec.marginal_basis(_on_own_rows(frame, weight, level, xs))
         code = spec._levels.index(level)
         select = np.zeros((k, (K - 1) * k))
         if code < K - 1:
@@ -3690,6 +3722,8 @@ def test_the_reported_curves_errors_are_those_of_their_contrasts() -> None:
             assert np.all(se == 0.0)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize("retain", [True, False])
 def test_a_tweedie_profile_raises_no_predict_warning_of_its_own(retain) -> None:
     """``estimate_p`` restates its refit through ``predict``'s values, not its warning (#440 review).
@@ -4970,6 +5004,8 @@ def test_reports_fold_a_held_level_beside_a_declared_level_the_group_term_lacks(
         assert abs(float(se) ** 2 - float(mean @ V @ mean)) <= bound
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_factor_smooth_names_a_level_its_group_holds() -> None:
     """``factor_smooth()`` lists the levels it reports flat at the population (PR 508 round 5, finding 26).
 

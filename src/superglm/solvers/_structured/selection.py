@@ -222,6 +222,11 @@ def _structured_auto_cost_decision(
         dimensions = f"n={dominant_matrix.shape[0]}, levels={sizes}"
     elif isinstance(dominant_matrix, FactorSmoothGroupMatrix):
         if dominant_matrix.factor_basis == "sz":
+            # Price on curves alone: curveless-level rows pass separately (layout.CurvelessRows).
+            term = groups[cast(int, selection.group_index)].feature_name
+            small_size -= sum(
+                g.size for g in groups if g.subgroup_type == "level" and g.feature_name == term
+            )
             use_structured, cost_ratio = _sum_to_zero_structured_auto_is_beneficial(
                 dominant_matrix.n_levels,
                 dominant_matrix.block_size,
@@ -337,7 +342,9 @@ def structured_candidates(
     during backend resolution).  A model may hold any number of ``FactorSmooth``
     terms beside a ``RandomEffect`` because they join its border, whereas only a
     lone ``FactorSmooth`` can be eliminated itself.  With ``mode="structured"``,
-    an ineligible design raises ``ValueError`` instead of returning a refusal.
+    an ineligible design raises ``ValueError`` instead of returning a refusal,
+    except when a lone ``FactorSmooth`` has no level qualifying for a curve,
+    which falls back to the dense solver in either mode.
     """
     if mode not in ("auto", "structured"):
         raise ValueError("Structured selection mode must be 'auto' or 'structured'.")
@@ -376,6 +383,10 @@ def structured_candidates(
             if names
             else "the model has no RandomEffect or FactorSmooth term"
         )
+        if not names and any(group.subgroup_type == "level" for group in groups):
+            # Curve eligibility depends on the responses, not the model specification, so fall back cleanly.
+            reason = "no FactorSmooth level qualifies for a curve of its own"
+            mode = "auto"
         return (_selection_failure(reason, mode),)
     return tuple(_dominant_selection(group_matrices, groups, index) for index in dominant)
 
@@ -719,10 +730,14 @@ def resolve_structured_backend(
     uses the dense Gram solver with the first candidate's ``fallback_reason``.
     Under ``"structured"``, the first eligible candidate is taken regardless of
     size, and ``ValueError`` is raised with the first candidate's reason only
-    when no candidate can be eliminated.
+    when no candidate can be eliminated. A model whose lone ``FactorSmooth`` has
+    no curved level has no eliminable candidate and falls back to the dense
+    solver in either mode.
 
-    The decision reads only the model's terms, sizes, penalties and
-    ``wall_constrained``, never row values, weights, responses or the sign of
+    The decision reads only the compiled groups, sizes, penalties and
+    ``wall_constrained`` (for an ``sz`` term, compiled group sizes already
+    reflect which levels qualified for a curve), never row values, weights,
+    responses or the sign of
     the working rows.  A chain on which ``S_override`` is not diagonal is
     declined to its leaf (``nested_fallback_reason``).  ``nesting_cache`` is
     the design's layout cache.  ``wall_constrained`` indicates that the family
@@ -759,7 +774,7 @@ def resolve_structured_backend(
             return decision
         decisions.append(decision)
     # No candidate passed; record the first candidate's fallback reason.
-    if mode == "structured":
+    if mode == "structured" and decisions[0].group_index is not None:
         raise ValueError(f"direct_solve='structured' is ineligible: {decisions[0].fallback_reason}")
     return decisions[0]
 

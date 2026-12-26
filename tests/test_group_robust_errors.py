@@ -68,15 +68,17 @@ def _pulls(model, X, stated):
         spec = _terms(model)[group.feature_name]
         its = isinstance(spec, RandomEffect | FactorSmooth)
         name = spec.group if isinstance(spec, FactorSmooth) else group.feature_name
-        here = np.ones((len(X), 1))
+        here, held = np.ones((len(X), 1)), group.subgroup_type == "level"
         if its:
             here = X[name].to_numpy()[:, None] == np.asarray(spec._levels)
+        if isinstance(spec, FactorSmooth):  # Select curved levels or curveless-level columns.
+            here = here[:, list(spec._level_columns) if held else spec._curved]
         elif group.name.endswith("]"):  # Factor-by-spline level group such as ``x:region[3]``.
             here = X["region"].astype(str).to_numpy()[:, None] == group.name[-2]
         first = sum(block.shape[1] for block in at_level)
         for component in (c for c in model._reml_penalties if c.group_name == group.name):
             at = np.arange(component.group_sl.start, component.group_sl.stop) + 1
-            if component.penalty_kind == "identity":
+            if component.penalty_kind == "identity" or held:
                 root, level = np.eye(len(at)), np.arange(len(at)) // (len(at) // here.shape[1])
             else:
                 values, vectors = np.linalg.eigh(np.asarray(component.omega_ssp))
@@ -89,7 +91,8 @@ def _pulls(model, X, stated):
             full = np.zeros((len(root), len(model.result.beta) + 1))
             full[:, at] = np.sqrt(model._reml_lambdas[component.name]) * root
             rows, of = [*rows, full], [*of, first + level]
-        own = model.result.phi_likelihood if its and name not in stated else model.result.phi
+        searched = its and name not in stated and not held
+        own = model.result.phi_likelihood if searched else model.result.phi
         at_level, phi = [*at_level, here], [*phi, np.full(here.shape[1], own)]
     return (
         np.vstack(rows),
@@ -181,6 +184,31 @@ def test_a_robust_covariance_is_its_dense_formula(monkeypatch, kind, law, stated
     policies = np.minimum(np.arange(len(X)) // 3, 300)
     for clusters in (_areas(X, 0.1), X.broker.to_numpy(), X.x.to_numpy() > 0.5, policies):
         _same(_asked(model, clusters), by(clusters), atol=1e-6)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize("law", ["count", "loss"])
+def test_a_broker_without_a_curve_is_a_level_of_its_term(law, discrete) -> None:
+    """Sparse brokers without a curve would get wrong robust standard errors or be double-counted in cluster messages if curveless level blocks were misread."""
+    X, y = _book(law)
+    X = X.assign(x=np.round(X.x, 2))
+    for broker in range(6):
+        its = np.flatnonzero(X.broker == broker)
+        y[its[broker % 3 :]] = 0.0
+    model = SuperGLM(
+        family=_LAWS[law][0],
+        features={"x": Spline(kind="ps", k=8), "region": RandomEffect()},
+        interactions=[FactorSmooth("x", group="broker", basis="sz", k=6)],
+        discrete=discrete,
+    )
+    said_by(lambda: model.fit_reml(X, y))
+    assert model._interaction_specs["x:broker:sz"]._level_columns == tuple(range(6))
+    by = _robust(model, X, y, _LAWS[law][1])[1]
+    _same(_asked(model, None), by(None), atol=1e-8)
+    for clusters in (_areas(X, 0.1), X.broker.to_numpy(), np.arange(len(X)) // 3):
+        _same(_asked(model, clusters), by(clusters), atol=1e-6)
+    alone = said_by(lambda: model.sandwich_covariance(X.broker))[0].message
+    assert "40 of the 40 levels of 'x:broker:sz'" in alone and alone.count("x:broker:sz") == 1
 
 
 @pytest.mark.parametrize("pair", ["a trend that varies", "a surface", "a curve a region"])

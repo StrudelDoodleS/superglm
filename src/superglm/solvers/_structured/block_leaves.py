@@ -743,17 +743,15 @@ class _TrailingRowsSource:
         weights, weighted_rhs, center, error = self.rows
         assert weights is not None and weighted_rhs is not None and center is not None
         with narrow_kernel_blas_threads(self.layout.block_size + self.layout.width + 2):
-            parts = _leaf_pass(
+            parts = _leaf_parts(
                 self.layout,
                 weights,
                 weighted_rhs,
                 center,
                 error,
                 signed=self.signed,
-                compact=True,
                 tail_root=True,
             )
-        assert isinstance(parts, _LeafParts)
         return parts.tail_root
 
     def __getstate__(self) -> dict:
@@ -796,6 +794,10 @@ class FactorSmoothLeafData:
     triangles: NDArray | None = None
     tail_root: NDArray | None = None
     trailing_source: _TrailingRowsSource | None = None
+    # Signed-row split beside curveless sz levels (layout.CurvelessRows): columns of
+    # [1 | border | rhs] spanned by pseudo-rows, and the excluded curveless-row Gram.
+    spanned: NDArray | None = None
+    level_gram: NDArray | None = None
 
     @property
     def width(self) -> int:
@@ -1557,14 +1559,13 @@ def build_factor_smooth_leaf_system(
     # sz leaf's pass merges its trailing rows' factor, which its aliases read.
     thin_levels = layout.thin_levels(prior_weights) if basis == "sz" else ()
     with narrow_kernel_blas_threads(layout.block_size + layout.width + 2):
-        parts = _leaf_pass(
+        parts = _leaf_parts(
             layout,
             weights,
             weighted_rhs,
             center,
             error,
             signed=signed,
-            compact=True,
             tail_root=bool(thin_levels),
         )
     source = (
@@ -1572,7 +1573,6 @@ def build_factor_smooth_leaf_system(
         if basis == "sz"
         else None
     )
-    assert isinstance(parts, _LeafParts)
     system = _assemble_compact(
         parts,
         trailing_source=source,
@@ -1624,6 +1624,8 @@ class _LeafParts(NamedTuple):
     border: NDArray | None = None
     triangles: NDArray | None = None
     tail_root: NDArray | None = None
+    spanned: NDArray | None = None
+    level_gram: NDArray | None = None
 
 
 def _trailing_root_of(root: NDArray) -> NDArray:
@@ -1636,6 +1638,84 @@ def _trailing_root_of(root: NDArray) -> NDArray:
     held = np.array(root[:width, :width], copy=True)
     held.setflags(write=False)
     return held
+
+
+def _widened(values: NDArray, places: NDArray, width: int) -> NDArray:
+    """Scatter ``values`` into ``places`` along a zero-filled last axis of length ``width``."""
+    out = np.zeros((*values.shape[:-1], width))
+    out[..., places] = values
+    return out
+
+
+def _leaf_parts(layout, W, Wz, center, error, *, signed: bool, tail_root: bool) -> _LeafParts:
+    """Run the compact leaf pass, splitting curveless ``sz`` rows when ``layout.split`` is set.
+
+    Curveless rows touch only the border and their own unit column, so passing them apart keeps
+    leaf-pass width independent of how many levels dropped their curves. Their moments, counts,
+    and norms fold into the first leaf's trailing rows; signed rows accumulate them into
+    ``level_gram`` outside the pseudo-rows.
+    """
+
+    def run(part, center) -> _LeafParts:
+        parts = _leaf_pass(
+            part, W, Wz, center, error, signed=signed, compact=True, tail_root=tail_root
+        )
+        assert isinstance(parts, _LeafParts)
+        return parts
+
+    split = layout.split
+    if split is None:
+        return run(layout, center)
+    parts, levels = (run(part, center[split.shared]) for part in (split.curved, split.curveless))
+    k, w = layout.block_size, layout.width + 2
+    at, own = np.concatenate(([0], 1 + split.shared, [w - 1])), 1 + split.own
+    wide = np.concatenate((np.arange(k), k + at))
+
+    def square(values):
+        return _widened(_widened(values, at, w).T, at, w)
+
+    def gram(level_rows, border):
+        """Assemble the curveless rows' Gram over ``[1 | border | rhs]`` from unit and shared blocks."""
+        out, cross = square(border), level_rows[:-1, 0]
+        out[own[:, None], at] = cross[:, 1:]
+        out[at[:, None], own] = cross[:, 1:].T
+        out[own, own] = cross[:, 0]
+        return out
+
+    assert levels.tail_gram is not None
+    size = gram(*_fisher_moments(levels.top, levels.tail_gram, 1))
+    norms, counts, merges = _widened(parts.tail_norms2, at, w), parts.counts, parts.merges
+    norms[0] += np.diag(size)
+    counts[0] += np.sum(levels.counts)
+    merges[0] += np.sum(levels.merges)
+    whole = parts._replace(
+        top=_widened(parts.top, wide, k + w),
+        tail_norms2=norms,
+        tail_gram=square(parts.tail_gram) + size,
+    )
+    if tail_root:
+        assert levels.tail_root is not None and parts.tail_root is not None
+        top = levels.top[:-1, 0]
+        rows = np.vstack((top[:, 1:-1], levels.tail_root, parts.tail_root))
+        root = _widened(rows, at[:-1], w - 1)
+        root[np.arange(len(own)), own] = top[:, 0]
+        whole = whole._replace(tail_root=root)
+    if not signed:
+        return whole
+    assert parts.error_rows is not None and parts.level_rows is not None
+    assert parts.error_diagonal is not None and levels.error_diagonal is not None
+    diagonal = _widened(parts.error_diagonal, wide[:-1], k + w - 1)
+    diagonal[0, k + at[:-1]] += np.sum(levels.error_diagonal[:, 1:], axis=0)
+    diagonal[0, k + own] += levels.error_diagonal[:-1, 0]
+    level_gram = gram(levels.level_rows, levels.border)
+    return whole._replace(
+        error_rows=_widened(parts.error_rows, wide[:-1], k + w - 1),
+        error_diagonal=diagonal,
+        level_rows=_widened(parts.level_rows, wide, k + w),
+        border=square(parts.border) + level_gram,
+        spanned=at,
+        level_gram=level_gram,
+    )
 
 
 def _assemble_compact(
@@ -1689,6 +1769,8 @@ def _assemble_compact(
         triangles=parts.triangles if basis == "sz" else None,
         tail_root=parts.tail_root if basis == "sz" else None,
         trailing_source=trailing_source,
+        spanned=parts.spanned,
+        level_gram=parts.level_gram,
     )
     return _system_from_moments(
         leaf,

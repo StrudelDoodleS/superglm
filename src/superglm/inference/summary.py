@@ -692,9 +692,9 @@ class ModelSummary:
       numbers, leaving out a known level's own ``sz`` or ``fs`` curve in
       ``factor_smooth(name).curves['effect']``, surfaces and offsets). Differs
       from ``result.intercept`` beside an ``OrderedCategorical`` with a spline or
-      polynomial basis, and beside a ``FactorSmooth(basis="sz")`` when some level
-      cannot be estimated on its own (too few distinct values, no weight, every
-      response 0, or all positive responses at one value, whatever its row count).
+      polynomial basis, and beside a ``FactorSmooth(basis="sz")`` of an unbounded
+      continuous response (normal, gamma) when a level has too few distinct
+      covariate values or no weight (not for count, Tweedie, or binary responses).
       Returned as a scalar, not a section in ``items()`` or ``to_dict()``.
     - ``'fit' in summary`` — membership test (backward compat)
     - ``summary.to_dict()`` — full dict

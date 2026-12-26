@@ -59,7 +59,7 @@ from superglm.solvers.rank import (
     selected_group_name_set,
 )
 from superglm.solvers.working_rows import fisher_working_weights
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, reported_edf
 
 
 def _solver_space_working_weights(model) -> NDArray:
@@ -1024,6 +1024,7 @@ def fit_inference_info(model):
     info = _free_inference_info(model)
     if getattr(model._solver_pirls_result(), "held_level_repeats", None) is not None:
         count_held_levels(model, info)
+    info["group_edf_map"] = reported_edf(info["active_groups"], info["group_edf_map"])
     return info
 
 

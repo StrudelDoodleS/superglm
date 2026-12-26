@@ -26,6 +26,7 @@ from superglm.editor.lss.view import is_lss
 from superglm.model import fit_method
 from superglm.model.reml_setup import fitted_penalties
 from superglm.model_selection import _fingerprint_columns, _take_offset, fold_adapter
+from superglm.types import reported_lambdas
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -158,7 +159,7 @@ def _search_text(outer: str) -> str | None:
 
 
 def _term_cell(
-    edf: float, lam: float | None, null_space: int, *, at_limit: bool = False
+    edf: float, lam: float | None, null_space: float, *, at_limit: bool = False
 ) -> dict[str, Any]:
     """One term of one fit: its EDF, smoothing and the shape they leave it.
 
@@ -182,7 +183,7 @@ def _term_cell(
     }
 
 
-def _lss_cell(edf: float, components: Sequence[Any]) -> dict[str, Any]:
+def _lss_cell(edf: float, components: Sequence[Any], levels: float = 0.0) -> dict[str, Any]:
     """A SuperLSS term's cell from its smoothing components, reading the fit's own outcomes.
 
     What several penalties leave together is not recorded per term, so such a
@@ -193,7 +194,7 @@ def _lss_cell(edf: float, components: Sequence[Any]) -> dict[str, Any]:
     return _term_cell(
         edf,
         max(component.final_lambda for component in components),
-        (components[0].null_space_dimension or 0) if len(components) == 1 else 0,
+        (components[0].null_space_dimension or 0) + levels if len(components) == 1 else 0,
         at_limit=any(component.outcome in _LIMIT_OUTCOMES for component in components),
     )
 
@@ -206,8 +207,16 @@ def _lss_trace(lss) -> dict[str, Any]:
     components: dict[str, list[Any]] = {}
     for component in profile.smoothing_components:
         components.setdefault(f"{component.predictor}:{component.term}", []).append(component)
+    # Fixed curveless-level weights are not estimated smooths; include their EDF in the simplest-shape baseline.
+    levels = {
+        penalty.group_name.removesuffix(":level"): float(
+            np.sum(fitted.inference.coefficient_edf[penalty.group_sl])
+        )
+        for penalty in fitted.layout.penalties
+        if not reported_lambdas({penalty.name: 0.0})
+    }
     terms = {
-        key: _lss_cell(edf, components.get(key, ()))
+        key: _lss_cell(edf, components.get(key, ()), levels.get(key, 0.0))
         for key, edf in fitted.inference.term_edf.items()
     }
     findings = sorted(
@@ -260,7 +269,7 @@ def _lss_trace(lss) -> dict[str, Any]:
 
 def _glm_cell(
     edf: float,
-    width: int,
+    width: float,
     penalties: Sequence[tuple[Any, float]],
     *,
     searched: bool,
@@ -282,11 +291,18 @@ def _glm_terms(model, *, searched: bool) -> dict[Hashable, dict[str, Any]]:
     """Every term's cell, main effects and interactions, by which term owns each group."""
     group_edf = model._group_edf
     owner = {group.name: group.feature_name for group in model._groups}
-    width: dict[Hashable, int] = {}
+    width: dict[Hashable, float] = {}
     edf: dict[Hashable, float] = {}
+    held = {}
+    if any(group.subgroup_type == "level" for group in model._groups):
+        # Fixed curveless-level weights are not estimated smooths; include their EDF in the term's baseline width.
+        fitted = model._fit_inference_info
+        columns = (block for block in fitted["active_groups"] if block.subgroup_type == "level")
+        held = {block.name: float(np.sum(fitted["edf"][block.sl])) for block in columns}
     for group in model._groups:
         name = group.feature_name
-        width[name] = width.get(name, 0) + group.end - group.start
+        size = held.get(group.name, 0.0) if group.subgroup_type == "level" else group.size
+        width[name] = width.get(name, 0) + size
         edf[name] = edf.get(name, 0.0) + group_edf.get(group.name, 0.0)
     recorded = fitted_penalties(model)
     if recorded is None:
@@ -300,8 +316,10 @@ def _glm_terms(model, *, searched: bool) -> dict[Hashable, dict[str, Any]]:
             for name in width
         }
     penalties: dict[Hashable, list[tuple[Any, float]]] = {}
+    reported = reported_lambdas({penalty.name: value for penalty, value in recorded})
     for penalty, value in recorded:
-        penalties.setdefault(owner[penalty.group_name], []).append((penalty, value))
+        if penalty.name in reported:
+            penalties.setdefault(owner[penalty.group_name], []).append((penalty, value))
     box = fitted_lambda_box(model)
     return {
         name: _glm_cell(edf[name], width[name], penalties.get(name, ()), searched=searched, box=box)

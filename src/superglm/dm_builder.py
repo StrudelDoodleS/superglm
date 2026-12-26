@@ -24,12 +24,15 @@ from superglm._parallel import pooled_passes
 from superglm._predictor_compiler import (
     BinnedRows,
     CompiledPredictorDesign,
+    _has_free_lines,
     compile_predictor_design,
 )
 from superglm._roundoff import PENALTY_RANK_CUT, UNIT_ROUNDOFF
 from superglm._utils import _validate_strict_prior_weights
 from superglm.distributions import (
+    Binomial,
     Distribution,
+    Tweedie,
     prior_weights_in_normalizer,
     resolve_distribution,
 )
@@ -1161,6 +1164,44 @@ def _scan_separation(
     return levels, curves, level_curves
 
 
+def _level_claims(distribution, link, y, sample_weight, offset, weight_semantics, boundaries):
+    """Build ``LevelClaims`` for scalar ``sz`` terms, or ``None`` for unbounded responses.
+
+    Scales ``TEN_CLAIMS`` by the mean Fisher information per count at the null fit (10 for
+    Poisson, ``10 * theta / (theta + mu)`` for negative binomial; per positive-response row
+    for Tweedie, so aggregated cells carry greater weight; per rarer outcome for Binomial,
+    counting both 0s and 1s under every enabled link).
+    """
+    from superglm.diagnostics.separation import TEN_CLAIMS, LevelClaims, claims_held
+
+    if not boundaries:
+        return None
+    if isinstance(distribution, Binomial):
+        boundaries = ("zero", "one")
+    replicated = weight_semantics == FREQUENCY_WEIGHTS
+    amounts = isinstance(distribution, Tweedie)
+    held = claims_held(y, sample_weight, boundaries, amounts=amounts, replicated=replicated)
+
+    def weight() -> float:
+        from superglm._family_link import working_mean
+        from superglm.solvers.working_rows import fisher_working_weights, null_fit_eta
+
+        family: dict[str, Any] = dict(distribution=distribution, link=link)
+        rows: dict[str, Any] = dict(y=y, offset=np.zeros(len(y)) if offset is None else offset)
+        eta = null_fit_eta(
+            **family, **rows, sample_weight=sample_weight, weight_semantics=weight_semantics
+        )
+        if eta is None:
+            return TEN_CLAIMS
+        with np.errstate(all="ignore"):
+            mu = working_mean(distribution, link, eta)
+            told = fisher_working_weights(**family, mu=mu, eta=eta, sample_weight=sample_weight)
+            ten = TEN_CLAIMS * float(np.sum(told) / min(map(np.sum, held)))
+        return ten if np.isfinite(ten) and ten > 0.0 else TEN_CLAIMS
+
+    return LevelClaims(held, boundaries, weight)
+
+
 def build_design_matrix(
     X: EagerFrame,
     y: NDArray,
@@ -1289,6 +1330,12 @@ def build_design_matrix(
         term_coordinates=eigenbasis_turn,
         centre_held_as_scored=True,
         separation_offset=offset if is_multiplicative(link) else None,
+        claims=_level_claims(
+            distribution, link, y, sample_weight, offset, weight_semantics, response_ends
+        )
+        if response_ends
+        and any(_has_free_lines(s) and s.group not in specs for s in interaction_specs.values())
+        else None,
         response_ends=response_ends,
     )
     warn_no_level([(compiled.specs, ())])

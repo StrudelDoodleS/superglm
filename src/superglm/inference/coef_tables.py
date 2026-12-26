@@ -53,7 +53,7 @@ from superglm.inference.summary import (
     unenforced_rules_tag,
 )
 from superglm.solvers.rank import diagonal_of_square, selected_group_name_set
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, reported_edf, reported_groups, reported_lambdas
 
 if TYPE_CHECKING:
     from superglm.features.change_point import Placements
@@ -439,7 +439,9 @@ class _CoefTable:
             if self.precomputed_edf is None or self.precomputed_edf1 is None
             else (self.precomputed_edf, self.precomputed_edf1)
         )
-        self._group_edf = self.group_edf_map
+        self._group_edf = (
+            None if self.group_edf_map is None else reported_edf(self.groups, self.group_edf_map)
+        )
         self._ordered_done: set[Hashable] = set()
         self.reach = rule_reach(self.specs, self.interaction_specs, self.change_points)
 
@@ -447,7 +449,7 @@ class _CoefTable:
         """The intercept row, then each group's rows from its feature class's producer."""
         producers = _row_producers()
         rows = [self.intercept_row()]
-        for g in self.groups:
+        for g in reported_groups(self.groups):
             spec = self.specs.get(g.feature_name) or self.interaction_specs.get(g.feature_name)
             produce = next(
                 (method for kinds, method in producers if isinstance(spec, kinds)),
@@ -821,7 +823,8 @@ class _CoefTable:
     def group_edf(self) -> dict[str, float]:
         if self._group_edf is None:
             edf, _ = self.influence_edf()
-            self._group_edf = {ag.name: float(np.sum(edf[ag.sl])) for ag in self.active_groups}
+            own = {ag.name: float(np.sum(edf[ag.sl])) for ag in self.active_groups}
+            self._group_edf = reported_edf(self.groups, own)
         return self._group_edf
 
     def mapped_edf(self, group_name: str) -> float | None:
@@ -891,7 +894,7 @@ class _CoefTable:
         prefix = f"{group_name}:"
         components = tuple(
             (name[len(prefix) :], float(value))
-            for name, value in source.items()
+            for name, value in reported_lambdas(source).items()
             if name.startswith(prefix)
         )
         return exact + components

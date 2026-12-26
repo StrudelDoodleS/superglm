@@ -261,8 +261,10 @@ class SuperGLM:
             trial solves), the hold on a
             spline-by-factor level's curve over a boundary-only range, the
             warning for one the fit drives to almost nothing there (never
-            refused), and the warning for a ``FactorSmooth(basis="sz")`` level whose line
-            separates (warned, never refused; ``select=True`` is the remedy).
+            refused), and the warning that names the levels of a
+            ``FactorSmooth(basis="sz")`` with too few non-zero responses for a
+            curve (never refused; such a level keeps a level offset instead of a
+            curve in every mode).
             See the how-to *Interactions*, section *Separated cells*.
         group_pricing : {"rank", "spanned"}
             Dimension ``p_g`` at which the selection penalty and the fallback
@@ -1482,6 +1484,17 @@ class SuperGLM:
         and credibilities are overstated without estimating how much of a curve
         holds on new rows (verify on held-out data); silent for ``basis="sz"``
         and when smoothing parameters are fixed.
+
+        Under ``basis="sz"`` without ``select=True``, ``curves["own_range"]`` marks
+        grid points inside each level's positive-weight training range. For count,
+        Tweedie (positive-response rows), and binary (1s) fits, ``table`` adds
+        ``claims``, ``own_curve``, ``effect``, and ``posterior_se``; a level without
+        its own curve records its log offset from the population curve in ``effect``
+        and that level's standard error (excluding the population curve's) in
+        ``posterior_se``. When several such terms share a group column, the last term
+        holds the shared level offset (earlier terms leave ``effect`` and
+        ``posterior_se`` blank, and none carries them if the last term fits a curve
+        for that level).
         """
         with self._parallel_scope():
             from superglm.inference.factor_smooths import factor_smooth_result
@@ -2070,10 +2083,10 @@ class SuperGLM:
         level's own ``sz`` or ``fs`` curve (``factor_smooth(name).curves``,
         column ``effect``, on the log scale), a surface, and an offset.
         ``result.intercept`` differs beside an ``OrderedCategorical`` with a
-        spline or polynomial basis, and beside a ``FactorSmooth(basis="sz")``
-        when some level cannot be estimated on its own — too few distinct values,
-        no weight, every response 0, or all positive responses at one value —
-        whatever the level's row count.
+        spline or polynomial basis, and beside a ``FactorSmooth(basis="sz")`` of
+        an unbounded continuous response (normal, gamma) when a level has too few
+        distinct covariate values or no weight (not for count, Tweedie, or binary
+        responses).
 
         Parameters
         ----------

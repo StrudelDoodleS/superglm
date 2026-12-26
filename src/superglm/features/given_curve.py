@@ -151,7 +151,7 @@ def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
         for name, spec in {**specs, **interactions}.items() if _is_shifted_log_link(link) else ():
             own = np.concatenate([beta[g.sl] for g in groups if g.feature_name == name])
             if isinstance(spec, _SplineBase):
-                curve = _spline_curve(spec, partial(spec.score, beta=own))
+                curve = _main_curve(name, spec, own, interactions, groups, beta)
                 curves[parameter, name] = _in_seconds(curve, spec)
             elif isinstance(spec, Categorical | OrderedCategorical):
                 levels[parameter, name] = _level_logs(spec, own)
@@ -240,8 +240,31 @@ def _levels(spec: Any) -> list[Hashable]:
     return sorted(spec._smooth_levels, key=spec._level_to_value.__getitem__)
 
 
+def _main_curve(
+    name: Hashable, spec: Any, own: NDArray, interactions: Mapping, groups: Any, beta: NDArray
+) -> GivenCurve:
+    """Return a spline term's reported curve, including any ``sz`` population-curve shift.
+
+    Ensures ``Constraint.fit.cap(..., against=...)`` and ``given()`` read the population curve
+    rather than raw main-effect coefficients when an ``sz`` term omits sparse levels.
+    """
+    from superglm.features.factor_smooth import population_curve_shift, population_curve_terms
+
+    beside = [cast(Any, term._spline) for _, term in population_curve_terms(name, interactions)]
+
+    def read(x: NDArray) -> NDArray:
+        shift = population_curve_shift(name, spec, x, interactions, groups, beta)
+        return spec.score(x, beta=own) + shift
+
+    places = [at for each in beside for at in (*each.fitted_boundary, *each.fitted_knots)]
+    return _spline_curve(spec, read, places, max(spec.degree, *(each.degree for each in beside), 0))
+
+
 def _spline_curve(
-    spec: Any, read: Callable[[NDArray], NDArray], places: Iterable[float] = ()
+    spec: Any,
+    read: Callable[[NDArray], NDArray],
+    places: Iterable[float] = (),
+    degree: int | None = None,
 ) -> GivenCurve:
     """Return ``read(x)`` as a ``GivenCurve``, held flat past an ``extrapolation="error"`` range or one closed turn."""
     ends = spec.fitted_boundary
@@ -250,7 +273,7 @@ def _spline_curve(
     curve = GivenCurve.read(
         lambda x: read(np.clip(x, *held)),
         [*ends, *spec.fitted_knots, *(p.at for p in points_of(spec)), *cuts_of(spec), *places],
-        spec.degree,
+        spec.degree if degree is None else degree,
         steps=any(point.kind == "jump" for point in points_of(spec)),
     )
     return replace(curve, period=spec.period)

@@ -17,7 +17,7 @@ from superglm.inference._term_types import (
     TermInference,
     _safe_exp,
 )
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, reported_lambdas
 
 _VALID_CENTERING = ("native", "mean")
 
@@ -460,7 +460,9 @@ def _resolve_group_lambda(
         prefix = f"{group_name}:"
         longer = tuple(f"{name}:" for name in groups if name.startswith(prefix))
         comp_keys = [
-            k for k in reml_lambdas if k.startswith(prefix) and not f"{k}:".startswith(longer)
+            k
+            for k in reported_lambdas(reml_lambdas)
+            if k.startswith(prefix) and not f"{k}:".startswith(longer)
         ]
         if comp_keys:
             import numpy as np

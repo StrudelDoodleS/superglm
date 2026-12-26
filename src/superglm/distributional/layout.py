@@ -15,7 +15,7 @@ from superglm.group_matrix import DesignMatrix
 from superglm.links import Link
 from superglm.reml.penalty_algebra import _rebind_penalty_context, penalty_component_dense_matrix
 from superglm.solvers._structured.arrow import ArrowSum, Matrix, add_block
-from superglm.types import GroupSlice, PenaltyComponent
+from superglm.types import GroupSlice, PenaltyComponent, reported_groups
 
 
 def _readonly_array(value: NDArray | None) -> NDArray | None:
@@ -290,10 +290,6 @@ def build_stacked_layout(builds: Sequence[CompiledPredictor]) -> StackedLayout:
             qualified_name = f"{predictor.name}:{group.name}"
             if "#" in group.name:
                 raise ValueError("local term names may not contain '#' in a stacked layout")
-            term_slices[qualified_name] = slice(
-                slope_start + group.start,
-                slope_start + group.end,
-            )
             if group.size == 1:
                 coefficient_names.append(qualified_name)
             else:
@@ -302,6 +298,11 @@ def build_stacked_layout(builds: Sequence[CompiledPredictor]) -> StackedLayout:
                 )
         if expected_local_start != local_width:
             raise ValueError("local predictor groups do not cover the design columns")
+        for group in reported_groups(predictor.compiled.groups):
+            term_slices[f"{predictor.name}:{group.name}"] = slice(
+                slope_start + group.start,
+                slope_start + group.end,
+            )
 
         embedded = tuple(
             _embed_component(

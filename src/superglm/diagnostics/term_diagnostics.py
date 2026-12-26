@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.features.missing import BLOCK, without_level
 from superglm.inference._term_helpers import _resolve_group_lambda
+from superglm.types import reported_groups
 
 if TYPE_CHECKING:
     pass
@@ -103,7 +104,7 @@ def term_importance(
     rows = []
     # Fold each term's blank-row level block into the term's first diagnostic row.
     levels = {g.feature_name: [g] for g in model._groups if g.subgroup_type == BLOCK}
-    for g in without_level(model._groups):
+    for g in reported_groups(without_level(model._groups)):
         own = [g, *levels.pop(g.feature_name, ())]
         columns = np.concatenate([np.arange(part.start, part.end) for part in own])
         norm_g = float(np.linalg.norm(beta[columns]))

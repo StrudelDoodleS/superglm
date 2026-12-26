@@ -593,7 +593,7 @@ term's rule across all of its interactions with `.with_interactions`, see
 |---|---|---|---|
 | Reference-coded fixed interaction | `SplineCategorical` | Model-dependent | No pooling |
 | Fully penalized random curves | `FactorSmooth(..., basis="fs")` | Optional | Wiggle and null-space directions shrink |
-| Centered deviation curves | `FactorSmooth(..., basis="sz")` | Required | Wiggle shrinks; polynomial null space remains (shrinks with `select=True`) |
+| Centered deviation curves | `FactorSmooth(..., basis="sz")` | Required | Wiggle shrinks; each curved level's line stays unpenalised (penalised with `select=True`). In count, claim-cost, and binary fits, sparse levels keep the average curve plus a shrunk level offset ([Groups with sparse levels](#groups-with-sparse-levels)) |
 
 Here `basis=` chooses the factor-smooth construction. `kind=` chooses the
 continuous marginal spline family; this release supports `kind="ps"` for both
@@ -658,7 +658,8 @@ model = SuperGLM(
 
 SZ is analogous to mgcv's `bs="sz"` with one shared smoothing parameter (two,
 `wiggle` and `null`, with `select=True`). At
-every value of `age`, the fitted regional deviations sum exactly to zero, so
+every value of `age` covered by all regions that keep a curve of their own,
+the fitted regional deviations sum exactly to zero, so
 the required global `Spline` is the portfolio curve and the SZ term describes
 departures from it. Adding the global spline is therefore intended, not a
 source of duplicate main-effect geometry.
@@ -684,6 +685,24 @@ data identify, whatever value the fit left it. The group term's
 held levels in its diagnostics as `held_levels`. The term's coefficients for a
 held level are not an estimate; drop the redundant term to avoid reading them.
 
+Beside a main term on the group column itself, every level keeps a curve regardless of
+claim count: the sparse-level rule in
+[Groups with sparse levels](#groups-with-sparse-levels) does not apply, and training
+totals can drift (in a 3,053-policy test book: 1,921 predicted for 1,884 claims, against
+1,884 without the redundant term).
+
+A plain `Categorical` main term that is constant within every level of an `sz` group
+(such as `Area` beside curves by `Region` within `Area`, or a duplicate group code)
+creates a similar alias: each curve's unpenalised intercept absorbs the factor, so the
+data cannot identify the factor's relativities or predictions for unseen group levels
+(across 20 test books, the worst relativity drifted by 1.2× to $9 \times 10^{10}\times$),
+while predictions for fitted levels and book totals remain sound. The fit emits one
+`FactorSmoothGroupTermWarning`. Pass `select=True` (worst relativity 0.94×–1.05×), fit
+the factor as `re()`, or drop it. Two related cases do not warn: a factor finer than the
+groups (such as `Brand × Power` beside curves by `Brand`), where REML does not converge
+and says so; and nested `sz` curves (`Area` beside `Region`), where unseen regions are
+unidentified. `select=True` resolves both.
+
 ### Gaps without training rows
 
 A wide gap in the numeric column — a range of the column that no row falls in,
@@ -691,10 +710,9 @@ such as many policies at zero excess and none between 0 and 500 — does not sto
 a `FactorSmooth` fit. Across the gap, the wiggle smoothing penalty (which holds
 a curve back from bending) joins the two sides smoothly for every level with
 rows on both sides. A level with rows on one side only has nothing to join on
-the other, and under `basis="sz"` without `select=True` a level whose rows all
-sit at one value still has an unidentified line away from that value (see
-[SZ levels the data cannot identify](#sz-levels-the-data-cannot-identify)
-below).
+the other. Under `basis="sz"` without `select=True`, its curve stops at its own
+rows and follows the average curve plus a constant beyond them
+([An SZ level's curve stops at its own rows](#an-sz-levels-curve-stops-at-its-own-rows)).
 
 Standard errors inside the gap assume the curve is as smooth there as where
 rows are observed, with no rows to check that: they widen across the gap when
@@ -772,6 +790,11 @@ there to show the difference.
 A `basis="sz"` term with levels whose own curves the data do not identify
 (next section) cannot be exported, because `predict()` substitutes another
 curve for those levels; export refuses the model, naming the term and levels.
+In count, claim-cost, and binary fits, rating-table export succeeds for all levels: a
+curveless level exports as a constant across every age, and beyond any curved level's
+own rows its column holds its endpoint ratio. Export still refuses when unidentified
+curves remain — in unbounded `SuperGLM` severity fits (normal, gamma), beside a main
+term on the same group, or in models saved by 0.45.0 or earlier.
 `basis="fs"` has no such levels, and neither does `select=True` when every
 level carries positive weight and no plain `basis="sz"` term shares the same
 group (next section). `SuperLSS` omits any parameter containing a
@@ -781,6 +804,20 @@ group (next section). `SuperLSS` omits any parameter containing a
 contributions while retaining fixed effects and the global spline. For SZ,
 that is the global curve, adjusted as described next when the training data
 cannot identify some levels.
+
+### An SZ level's curve stops at its own rows
+
+Under `basis="sz"` without `select=True`, each level's deviation curve applies only
+between its lowest and highest positive-weight training rows (with or without claims).
+Beyond either end, the level follows the average group's curve multiplied by its
+endpoint ratio, holding that ratio flat rather than projecting a line into unobserved
+ages. Note that a single outlier policy extends a group's range — one 40-year-old
+vehicle keeps that region on its own curve up to age 40.
+
+`factor_smooth(name).curves` marks each level's training range in the boolean column
+`own_range`, and `plot()` draws curves solid with confidence bands inside `own_range`
+and dashed without bands beyond it. `select=True`, `basis="fs"`, and models saved by
+0.45.0 or earlier do not clamp curves or add `own_range`.
 
 ### Rows the training data do not determine
 
@@ -812,6 +849,11 @@ These fits are silent:
 The rating tables carry no mark.
 
 ### SZ levels the data cannot identify
+
+This section applies to unbounded `SuperGLM` fits (normal, gamma, inverse Gaussian),
+terms beside a main term on their own group, and models saved by 0.45.0 or earlier.
+In count, claim-cost, and binary fits, sparse levels receive a shrunk level offset
+instead of a curve ([Groups with sparse levels](#groups-with-sparse-levels)).
 
 Some SZ levels do not carry enough information for their whole curve:
 
@@ -865,9 +907,9 @@ it leaves out a known level's own `sz` or `fs` curve
 and an offset. `result.intercept` and the raw fitted coefficients stay the
 fit's own: `result.intercept` is a different number beside an
 `OrderedCategorical` with a spline or polynomial basis, and beside a
-`FactorSmooth(basis="sz")` when some level cannot be estimated on its own —
-too few distinct values, no weight, every response 0, or all positive
-responses at one value — whatever the level's row count. In `SuperLSS`, the
+`FactorSmooth(basis="sz")` in an unbounded `SuperGLM` fit (normal, gamma) when a level
+has too few distinct values or no weight (for count, claim-cost, and binary fits,
+`result.intercept` matches `summary()["intercept"]`). In `SuperLSS`, the
 intercept stands at the base level of every factor (including ordered
 factors), matching `term_contributions()` and the rating tables, though it is
 not the base beside a `Numeric` line; use `predict()` for prices.
@@ -911,6 +953,11 @@ remedy: `select=True` on the term, described below.
 To give a level its own curve, give it weighted rows at enough distinct values.
 
 ### SZ levels whose line separates the response
+
+This section applies to a term beside a main term on its own group, and to models
+saved by 0.45.0 or earlier. In ordinary count, claim-cost, and binary fits, such levels
+drop their curve and keep the average curve plus a shrunk level offset
+([Groups with sparse levels](#groups-with-sparse-levels)).
 
 Under a log link with zero responses (Poisson, Tweedie, negative binomial), or
 under a binomial link, an SZ level's unpenalized straight line can separate
@@ -993,25 +1040,72 @@ therefore the same model.
 
 ### Groups with sparse levels
 
-A level with few rows, or few claims, gives an unpenalized part of its curve
-little or nothing to estimate it from. On the first 3,000 training policies of
-the French motor book, with a vehicle-age curve by region, 12 of the 22
-regions had no claim or had all their claims at a single vehicle age. These
-are the held-out results on the remaining policies (Poisson, claim frequency):
+Under `basis="sz"` without `select=True`, a small group with too few claims to support
+a curve of its own keeps the average group's curve plus a level offset shrunk towards
+the average with a fixed weight equivalent to 10 claims (fixed, not configurable).
+
+- **What a small group gets.** For log-link counts, a group with $c$ claims where the
+  average curve expects $E$ takes multiplier $r$ solving $c - E r = 10 \log r$ (0 claims
+  with $E = 1, 10, 100$ gives $r = 0.91, 0.57, 0.17$; 4 claims with $E = 2$ gives $1.18$).
+  For Tweedie in `SuperGLM`, the unit is 10 positive-response rows: on aggregated cells,
+  that weighs much more than 10 individual claims (a 301-claim channel summed to 81 cells
+  was predicted 13.5% low), so prefer `select=True` or one row per policy.
+- **Which groups keep a curve.** In count, claim-cost (Tweedie), and binary fits, a
+  group qualifies when its claims sit at 3 or more distinct covariate values, or at 2
+  values with more than 10 claims (for penalty order $m \ge 3$, $m$ distinct values
+  regardless of count; binned fits count bins; row count does not matter). Binary fits
+  require this for both 1s and 0s under every link (10 of the rarer outcome) and exclude
+  linearly separated groups. Censored rows in `SuperLSS` do not count towards a curve.
+  Because crossing the threshold switches a small group from a shrunk offset to an
+  unpenalised line of its own, one claim at a third value can move a policy's prediction
+  in that group down to 5e-5 of itself or up 21× (37 single-claim moves; other groups
+  moved by 0.6% at the median and 8.9% at most). Pass `select=True` to avoid this step:
+  every group's line is penalised from the start, with no threshold.
+- **Average curve and book totals.** The average curve averages only the groups with a
+  curve; if fewer than two qualify, every group keeps the main curve plus a level offset.
+  All rows stay in the fit, so converged Poisson (log link) and binary (logit link) fits
+  match training totals exactly. Any gap between small groups' predictions and their
+  claims is spread equally across the curved groups, so a curved group with very few
+  claims can give up nearly all of them.
+- **Warnings and tables.** One `SeparationWarning` at fit time names up to 10 curveless
+  groups by total weight, flags all-zero groups expecting more than 10 counts (drop
+  their rows if claims were not loaded), and counts curved groups with 10 or fewer
+  counts; `predict()` is silent (`separation="ignore"` silences the warning without
+  moving predictions; `separation="error"` warns without refusing).
+  `factor_smooth(name).table` reports `count`, `fit_weight`, `claims` (1s for binary),
+  `own_curve`, `effect` (log offset), and `posterior_se` (level error alone); with
+  several `sz` terms on one group, the last holds the shared level.
+- **`SuperLSS` and severity.** On non-mean parameters, a curve needs more than 10 counts
+  at 3 or more values, and any group curveless on the mean is curveless on every other
+  parameter regardless of covariate (groups with 11–12 counts can still drift on
+  overdispersion, causing non-convergence). For unbounded severity families (normal,
+  gamma), `SuperGLM` keeps every level's curve, whereas `SuperLSS` puts groups with
+  uncensored observations at fewer than $m$ distinct values onto the average curve plus
+  a level offset — unpenalised on the mean, or weight 10 on other parameters and when
+  every row is censored (one `UserWarning` regardless of `separation=`; if fewer than
+  two curves would remain, all levels keep a curve).
+
+On the first 3,000 training policies of the French motor book (71 claims, vehicle age by
+region beside driver age and Bonus-Malus), 18 of 22 regions have claims at fewer than
+three vehicle ages (8 none, 5 at one age, 5 at two, 4 at three or more; 48.3% of
+exposure) and keep the average curve. Evaluated on the 135,601 held-out policies
+(5,313 claims, 6,014 predicted by `sz`, highest relativity 14.0× the average; a single
+rate gives deviance 34,505):
 
 | How the region enters | Held-out deviance | Gini |
 |---|---|---|
-| `FactorSmooth(basis="sz")`, lines unpenalized | 40,604 | 0.076 |
+| `FactorSmooth(basis="sz")` | 35,599 | 0.145 |
 | `FactorSmooth(basis="sz", select=True)` | 34,201 | 0.163 |
-| `FactorSmooth(basis="fs")` | 34,332 | 0.182 |
+| `FactorSmooth(basis="fs")` | 34,152 | 0.168 |
 | `re("Region")`, no factor smooth | 34,201 | 0.163 |
-| `cat("Region")`, no factor smooth | 79,099 | 0.075 |
-| `cat("Region")` with a vehicle-age curve by region (`SplineCategorical`) | 80,724 | 0.084 |
+| no region at all | 34,201 | 0.163 |
+| `cat("Region")`, no factor smooth | 48,694 | 0.074 |
+| `cat("Region")` with a vehicle-age curve by region (`SplineCategorical`) | 50,798 | 0.083 |
 
-The `select=True` and `re("Region")` rows are different models that nearly
-coincide: `select=True` shrinks each region's vehicle-age curve to about an
-intercept, which is what `re()` fits, and their deviances are 34,200.7 and
-34,200.8.
+On this small book, `select=True` and `re("Region")` shrink regional effects to zero
+(deviance 34,200.7, matching the model without region), while unpenalised `sz` trails
+a single rate because four regions with claims at three ages keep unpenalised lines.
+Compare these specifications by cross-validation, not AIC.
 
 - For a curve by level, pass `select=True` to an SZ term or use
   `basis="fs"`. Both penalize every level's line, so a sparse level stays
@@ -1028,8 +1122,9 @@ intercept, which is what `re()` fits, and their deviances are 34,200.7 and
   covered.
 - To keep a categorical term, merge sparse levels into similar ones with
   `Categorical(grouping=...)`.
-- When no level of a group is identified, every level being thin or separated,
-  the population curve is a convention, not an estimate. With several `sz`
+- In unbounded `SuperGLM` fits (normal, gamma), terms beside a main term on their own
+  group, or models saved by 0.45.0 or earlier, if no level is identified, the population
+  curve is a convention rather than an estimate. With several `sz`
   terms on that group it is not unique, because the fit splits each level's
   constant between the terms. Use `select=True` or `basis="fs"` there.
 
