@@ -354,7 +354,7 @@ class DeclaredScalarFamily:
             y,
             observation,
             weights,
-            message=f"NEON: {family_label(self)} response values must be finite numbers {limit}",
+            message=f"{family_label(self)} response values must be finite numbers {limit}",
             lower=lower,
             lower_inclusive=inclusive,
         )

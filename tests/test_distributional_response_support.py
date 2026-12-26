@@ -40,7 +40,7 @@ def test_every_scalar_family_declares_its_response_support(name):
 
 @pytest.mark.parametrize("name", [name for name in SCALAR_FAMILIES if name not in _REAL_LINE])
 def test_a_negative_response_is_refused_with_its_row(name):
-    """NEON: a family declared by its kernel said only that the response is not "in its support"."""
+    """A user passing a negative response to a non-negative or positive family would get an error that does not name the offending input row."""
     y = np.array([1.0, 2.0, 1.0, -1.0, 3.0] * 4)
     X = pd.DataFrame({"x": np.arange(20.0)})
     family = _WRAPPING.get(name) or getattr(families, name)()

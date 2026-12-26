@@ -69,7 +69,7 @@ def separated_fit(separated_book):
 
 
 def test_the_grouping_a_separation_warning_offers_names_the_column(separated_book):
-    """NEON: The call the warning offers read ``X['mean:lev']``, a column no frame has."""
+    """A user copying the grouping call from a SuperLSS separation warning would hit a KeyError on a parameter-prefixed column name such as ``X['mean:lev']``."""
     X, y = separated_book
     with pytest.warns(SeparationWarning) as said:
         _model().fit(X, y)

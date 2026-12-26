@@ -95,8 +95,12 @@ def validated_response(
     lower: float | None = None,
     lower_inclusive: bool = True,
 ) -> NDArray[np.float64]:
-    """NEON: ``validated_float_response`` of the rows ``observation`` holds exactly; a refusal names the first
-    offending input row."""
+    """Return finite float64 responses for uncensored rows, naming the first bad input row on refusal.
+
+    Censored rows (when ``observation`` carries bounds) are checked separately
+    as finite limits. ``weights.input_positions`` maps reported row numbers
+    back to the caller's input order.
+    """
     exact = partial(
         validated_float_response, message=message, lower=lower, lower_inclusive=lower_inclusive
     )
@@ -105,7 +109,7 @@ def validated_response(
         try:
             return exact(y)
         except ValueError:
-            pass  # NEON: refused again below, with its row
+            pass  # Fall through so validated_observation_response reports the first bad row.
     return validated_observation_response(
         y,
         censored=None if bounds is None else bounds.side != 0,

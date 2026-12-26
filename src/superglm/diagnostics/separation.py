@@ -982,9 +982,10 @@ def grouping_example(term: str, spec: Any, separated: Sequence[Any]) -> str | No
 def lines_example(
     lines: Sequence[SeparatedLine], specs: dict[str, Any], *, parameter_effects: bool
 ) -> str | None:
-    """``grouping_example`` for the first term of ``lines`` that has one.
+    """Return ``grouping_example`` for the first term of ``lines`` that has one.
 
-    NEON: ``parameter_effects`` says the terms are named ``parameter:column``; the example reads the column.
+    When ``parameter_effects`` is true, term names have the form
+    ``parameter:column`` and the suggested call reads ``column``.
     """
     for line in lines:
         if line.kind == "levels" and line.term in specs:
