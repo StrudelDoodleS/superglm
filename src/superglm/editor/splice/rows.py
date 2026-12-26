@@ -25,6 +25,7 @@ from superglm.distributional.response import unvalidated_response
 from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
 from superglm.editor.evaluation import _SPLIT_LABELS
 from superglm.editor.lss.validation import _label_readers, labels_reason
+from superglm.editor.splice.summary import piece_words
 from superglm.editor.splice.view import SpliceModelView
 from superglm.model.input_validation import validate_x_columns
 from superglm.offset_input import OFFSET as OFFSET_COLUMN
@@ -59,12 +60,14 @@ ORDER = (
     "rows. Pass them in the rows' order, or without labels."
 )
 MISSING_INPUT = (
-    "The {split} split cannot be scored: it has no column {column!r}, which the {piece} reads. "
+    "The {split} split cannot be scored: it has no column {column!r}, which the model for the "
+    "{piece} reads. "
     "Pass a split that holds it."
 )
 NOT_FINITE_INPUT = (
-    "The {split} split cannot be scored: its column {column!r}, which the {piece} reads as a "
-    "number, holds a value on some counted rows that is missing, infinite or not a number. "
+    "The {split} split cannot be scored: its column {column!r}, which the model for the "
+    "{piece} reads as a number, holds a value on some counted rows that is missing, infinite "
+    "or not a number. "
     "Fill those values in, or give those rows a count of zero, to score it."
 )
 OFFSET = (
@@ -72,8 +75,6 @@ OFFSET = (
     "counted rows, which needs one finite number for each row, in the rows' order. Pass the "
     "offset in that form to score it."
 )
-#: Each piece as a sentence names it.
-_PIECE_NAMES = {"body": "body", "exceedance": "chance above the threshold", "tail": "tail"}
 
 
 class _Compiled(NamedTuple):
@@ -236,12 +237,12 @@ def _inputs_reason(
     term reads decides it. A column read as labels is left to :func:`labels_reason`."""
     readers: dict[Any, str] = {}
     for predictor in predictors:
-        piece = _PIECE_NAMES[predictor.name.partition(".")[0]]
+        piece = piece_words(predictor.name.partition(".")[0])
         # A splice predictor holds ``compiled`` as a compiled predictor does: all it reads.
         for column in _required_columns((predictor,)):  # ty: ignore[invalid-argument-type]
             readers.setdefault(column, piece)
     for column, piece in _offset_columns(splice):
-        readers.setdefault(column, _PIECE_NAMES[piece])
+        readers.setdefault(column, piece_words(piece))
     present = set(frame.columns)
     missing = next((column for column in readers if column not in present), None)
     if missing is not None:

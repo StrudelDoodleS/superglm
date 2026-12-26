@@ -9,6 +9,7 @@ import { escapeHTML, fmt } from "./format.js";
 import { SHAPE_NAMES } from "./shapes.js";
 import { copyText } from "./views/clipboard.js";
 import { OPERATION_HELP } from "./views/help_content.js";
+import { partChip } from "./views/part.js";
 
 /** @typedef {import('./api/contracts.js').TimelineEntry} TimelineEntry */
 
@@ -437,7 +438,7 @@ function entryMeta(entry, status) {
 }
 
 /**
- * The colour group of a step's chip: the role the server sent, else, for an entry
+ * The colour group of a distributional model's step: the role the server sent, else, for an entry
  * from a server that sent none, the chip text it used to carry ("Spread" or
  * anything else, which was "Average").
  * @param {TimelineEntry} entry
@@ -451,19 +452,14 @@ export function chipRole(entry) {
 }
 
 /**
- * The parameter a distributional model's step acted in, as a chip before the
- * term name; a SuperGLM step has none. A splice's chip leads with the piece:
- * "Body · Mean", "Tail · Scale", or the piece alone for the chance above the
- * threshold, which has one parameter.
+ * Return the HTML chip naming which part or parameter a history step acted on, or an empty string
+ * for a SuperGLM step. Splice steps lead with the part name (see views/part.js).
  * @param {TimelineEntry} entry
  */
 export function parameterChip(entry) {
-  const parameter = typeof entry.predictor_label === "string" ? entry.predictor_label : "";
-  const piece = typeof entry.piece_label === "string" ? entry.piece_label : "";
-  const text = [piece, parameter].filter(Boolean).join(" · ");
-  if (!text) return "";
-  const role = chipRole(entry);
-  return `<span class="parameter-chip" data-role="${role}">${escapeHTML(text)}</span> `;
+  return partChip({
+    piece: entry.piece, piece_label: entry.piece_label, parameter_label: entry.predictor_label, parameter_role: chipRole(entry)
+  });
 }
 
 /** @param {unknown} seconds */

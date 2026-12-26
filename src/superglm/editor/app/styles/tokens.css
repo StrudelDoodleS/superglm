@@ -32,6 +32,16 @@
      under colour-vision deficiency, each 3:1 on the ground. */
   --param-average: #2457c5;
   --param-spread: #ea580c;
+  /* Part colours for marks and (-text) labels: blue for values up to the threshold and Mean,
+     teal for chance of passing, orange for values above and a second parameter. The three stay
+     distinct under protanopia and deuteranopia on both themes. */
+  --part-blue: #2457c5;
+  --part-blue-text: #1d4bb0;
+  --part-teal: #0f8a7a;
+  --part-teal-text: #0b6e61;
+  --part-teal-soft: #e0f3ef;
+  --part-orange: #ea580c;
+  --part-orange-text: #c2410c;
   /* The distribution panel: the ridges' lines and translucent fills below
      and beyond the line, and the density fan's ramps, which rise from
      --surface through three steps of one hue each, the first at 2:1 on the

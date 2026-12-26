@@ -49,33 +49,33 @@ from superglm.editor.lss.panel import (
     _reference,
     fast_path,
 )
-from superglm.editor.splice.levels import PIECE_WORDS
 from superglm.editor.splice.risk import LEVELS_NOT_DRAWN, _left_out, _view, splice_facts
+from superglm.editor.splice.summary import piece_words
 from superglm.editor.splice.view import SpliceModelView, _current, _every_piece_terms, piece_key
 
 BODY_NOT_DRAWN = (
-    "The distribution panel does not draw a splice with a {family} body yet; the rest of the "
-    "editor works for it."
+    "The distribution panel does not draw a splice with {family} up to the threshold yet; "
+    "the rest of the editor works for it."
 )
 BODY_LINK_NOT_DRAWN = (
-    "The distribution panel does not draw a body fitted on these links yet; the rest of the "
-    "editor works for it."
+    "The distribution panel does not draw values up to the threshold fitted on these links "
+    "yet; the rest of the editor works for it."
 )
 TAIL_NOT_DRAWN = (
-    "The distribution panel does not draw a tail fitted on these links yet; the rest of the "
-    "editor works for it."
+    "The distribution panel does not draw values above the threshold fitted on these links "
+    "yet; the rest of the editor works for it."
 )
 LINK_NOT_DRAWN = (
-    "The distribution panel does not draw a chance above the threshold fitted on this link "
+    "The distribution panel does not draw a chance of passing the threshold fitted on this link "
     "yet; the rest of the editor works for it."
 )
 AMOUNTS_OUT_OF_RANGE = (
     "The distribution panel cannot draw this term: a row's amounts leave the range of float64. "
-    "Check the edited curves of the body's CV and the tail's scale."
+    "Check the edited curves of the CV up to the threshold and the scale above it."
 )
 VALUES_SWEPT = (
-    "Drawn only at the values of {column} every piece fitted rows at: the {pieces} cannot read "
-    "the values between them."
+    "Drawn only at the values of {column} fitted in every part: values between them cannot be "
+    "read for the {pieces}."
 )
 #: The tail's links the browser's ``gpdLaw`` reads: a log scale and a bounded-logit shape.
 _TAIL_LINKS = ("log", "bounded_logit")
@@ -120,7 +120,7 @@ def _numeric_sweep(view: SpliceModelView, column: str) -> dict[str, Any]:
     """``N_ROWS`` ridge rows and ``N_COLUMNS`` fan columns evenly over the column's range; where
     some piece reads the column by levels, its values every piece fitted rows at instead."""
     readers = [
-        PIECE_WORDS[piece]
+        piece_words(piece)
         for piece, model in view._reading.models.items()
         if _fitted_level_specs(_every_piece_terms({piece: model}), column)
     ]

@@ -355,10 +355,10 @@ test("a splice entry's chip names its piece, then its parameter; the chance abov
     spliceEdit("tail.scale:age", "4d5e6f7"),
   ];
   renderHistory([...entries, { kind: "marker" }], node);
-  assert.match(row(node, "1a2b3c4"), /<span class="parameter-chip" data-role="average">Body · Mean<\/span> age · edit/);
-  assert.match(row(node, "2b3c4d5"), /<span class="parameter-chip" data-role="spread">Body · CV<\/span> group · edit/);
-  assert.match(row(node, "3c4d5e6"), /<span class="parameter-chip" data-role="average">Chance above threshold<\/span> region · edit/);
-  assert.match(row(node, "4d5e6f7"), /<span class="parameter-chip" data-role="average">Tail · Scale<\/span> age · edit/);
+  assert.match(row(node, "1a2b3c4"), /<span class="parameter-chip" data-role="body">Values up to 10,000 · Mean<\/span> age · edit/);
+  assert.match(row(node, "2b3c4d5"), /<span class="parameter-chip" data-role="body">Values up to 10,000 · CV<\/span> group · edit/);
+  assert.match(row(node, "3c4d5e6"), /<span class="parameter-chip" data-role="exceedance">Chance of passing 10,000<\/span> region · edit/);
+  assert.match(row(node, "4d5e6f7"), /<span class="parameter-chip" data-role="tail">Values above 10,000 · Scale<\/span> age · edit/);
   for (const entry of entries) assert.doesNotMatch(row(node, entry.id), /body\.|tail\.|exceedance:/);
   assert.deepEqual(spliceBannedWords(shownText(node.innerHTML)), []);
   // A SuperLSS entry, with no piece, keeps its parameter alone; a SuperGLM entry has no chip.

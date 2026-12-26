@@ -206,13 +206,14 @@ def _visible_refit_controls(page) -> list[str]:
 # Opening
 
 
+PARTS = {
+    "body": ("Values up to 10,000", "How large ordinary values are · Gamma"),
+    "exceedance": ("Chance of passing 10,000", "How often values go above · odds"),
+    "tail": ("Values above 10,000", "How far values go above · generalised Pareto"),
+}
 PIECES = {
-    "layer": [("body", "Body", "up to the threshold"), ("tail", "Tail", "above the threshold")],
-    "split": [
-        ("body", "Body", "up to the threshold"),
-        ("exceedance", "Chance above threshold", "odds"),
-        ("tail", "Tail", "above the threshold"),
-    ],
+    "layer": [(key, *PARTS[key]) for key in ("body", "tail")],
+    "split": [(key, *PARTS[key]) for key in ("body", "exceedance", "tail")],
 }
 
 
@@ -232,7 +233,7 @@ def test_a_splice_opens_with_its_pieces_in_order_and_its_card(open_splice, metho
         card = page.locator(".threshold-card").inner_text().split("\n")
         observed = float(np.sum(counts * (y > U)) / np.sum(counts))
         shape = float(np.asarray(splice.tail_.predict_parameters(X.iloc[:1])["shape"])[0])
-        label = "From the body" if method == "layer" else "Fitted"
+        label = "From values up to it" if method == "layer" else "Fitted"
         assert card[:4] == ["Threshold", method.capitalize(), "10000", "Above"]
         assert card[4:6] == [_share(observed), "of rows, weighted"]
         assert card[6:8] == [label, _share(splice.summary().fitted_share)]
@@ -241,13 +242,106 @@ def test_a_splice_opens_with_its_pieces_in_order_and_its_card(open_splice, metho
         assert low < shape < high, card  # the generator's shape is 0.30
         assert _arrow(page).count() == 0
         header = page.locator("#summaryPane .splice-summary-header").inner_text()
-        assert header == f"Splice · Gamma body · {method}"
+        assert header == f"Splice · Gamma up to 10,000 · generalised Pareto above · {method}"
         rows = page.locator("#summaryPane .splice-summary-pieces tr[data-piece]").evaluate_all(
             "(rows) => rows.map((row) => row.dataset.piece)"
         )
         assert sorted(rows) == sorted(key for key, *_ in PIECES[method])
         _quiet(opened)
         assert opened.errors == []
+
+
+_PART_TOKENS = {"body": "--part-blue", "exceedance": "--part-teal", "tail": "--part-orange"}
+_COLOURS = """() => {
+  const rgb = (value) => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = value;
+    const read = getComputedStyle(probe).color;
+    probe.remove();
+    return read;
+  };
+  const token = (name) => rgb(getComputedStyle(document.documentElement).getPropertyValue(name));
+  const read = (node, name) => getComputedStyle(node)[name];
+  const row = document.querySelector('#featureList .feature-row[aria-current="true"]');
+  const piece = row.closest('.feature-piece');
+  const chip = document.querySelector('#termPart');
+  const point = document.querySelector('#chart .point:not(.selected)');
+  const marks = [...row.querySelectorAll('.mini-curve path')].map((node) => read(node, 'stroke'));
+  return {
+    tokens: Object.fromEntries(['--part-blue', '--part-teal', '--part-orange', '--blue', '--orange']
+      .flatMap((name) => [[name, token(name)], [`${name}-text`, token(`${name}-text`)]])),
+    chip: chip.hidden ? null : chip.textContent,
+    chipGround: read(chip, 'backgroundColor'),
+    heading: piece && read(piece.querySelector('.feature-piece-title'), 'color'),
+    bar: piece && read(piece, 'boxShadow'),
+    edge: read(row, 'boxShadow'),
+    curve: read(document.querySelector('#chart path.edited'), 'stroke'),
+    legend: read(document.querySelector('#chart line.edited'), 'stroke'),
+    point: point && read(point, 'fill'),
+    mini: marks[0] ?? null,
+  };
+}"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_each_part_has_one_name_and_one_colour_in_the_list_and_on_the_chart(open_splice, theme):
+    """Opening each part of a split splice in light or dark theme would show the wrong heading,
+    chip or curve colour, or lose the orange highlight on a selected point."""
+    with open_splice("split") as opened:
+        page = opened.page
+        page.evaluate("(theme) => { document.documentElement.dataset.theme = theme; }", theme)
+        for term, parameter in (
+            ("body.mean:age", " · Mean"),
+            ("exceedance:age", ""),
+            ("tail.scale:age", " · Scale"),
+        ):
+            page.locator(f'#featureList [data-term="{term}"]').click()
+            page.wait_for_function(
+                "t => document.querySelector('#status')?.dataset.term === t", arg=term
+            )
+            piece = term.split(":")[0].split(".")[0]
+            seen, token = page.evaluate(_COLOURS), _PART_TOKENS[piece]
+            mark, text = seen["tokens"][token], seen["tokens"][f"{token}-text"]
+            assert seen["chip"] == PARTS[piece][0] + parameter
+            assert (seen["curve"], seen["legend"], seen["mini"]) == (mark, mark, mark), term
+            assert (seen["heading"], seen["chipGround"]) == (text, text), term
+            assert mark in seen["bar"] and mark in seen["edge"], term
+        page.locator('#featureList [data-term="exceedance:group"]').click()
+        point = page.locator('#chart .point[data-index="2"]')
+        point.click()
+        page.locator("#chart .point.selected").first.wait_for()
+        seen = page.evaluate(_COLOURS)
+        assert seen["point"] == seen["tokens"]["--part-teal"]
+        selected = page.locator("#chart .point.selected").first
+        assert (
+            selected.evaluate("node => getComputedStyle(node).fill") == seen["tokens"]["--orange"]
+        )
+        assert opened.errors == []
+
+
+def test_a_superlss_curve_takes_its_parameters_colour_and_a_superglms_has_no_chip(
+    open_lss, chromium_browser
+):
+    """A distributional model's chart would fail to show its parameter chip and colour, or a
+    SuperGLM chart would display a stray chip instead of keeping plain blue."""
+    with open_lss() as opened:
+        page = opened.page
+        for term, name, token in (
+            ("mean:age", "Mean", "--part-blue"),
+            ("scale:group", "CV", "--part-orange"),
+        ):
+            page.locator(f'#featureList [data-term="{term}"]').click()
+            page.wait_for_function(
+                "t => document.querySelector('#status')?.dataset.term === t", arg=term
+            )
+            seen = page.evaluate(_COLOURS)
+            assert seen["chip"] == name
+            assert seen["curve"] == seen["legend"] == seen["tokens"][token], term
+            assert seen["chipGround"] == seen["tokens"][f"{token}-text"], term
+    with _served(chromium_browser, poisson_cv_session()) as opened:
+        seen = opened.page.evaluate(_COLOURS)
+        assert seen["chip"] is None
+        assert seen["curve"] == seen["legend"] == seen["tokens"]["--blue"]
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -496,7 +590,7 @@ def test_the_assess_overview_asks_one_report_per_offered_card(open_splice, metho
 
 
 def test_the_smoothing_search_keeps_each_fits_name_clear_of_its_result(open_splice):
-    """A splice's longest fit name, "Chance above threshold", ends before its result starts.
+    """A splice's longest fit name, "Chance of passing 10,000", ends before its result starts.
     Mutation check: a fit column of a fixed 112 px runs the name into "Converged"."""
     with open_splice("split") as opened:
         open_report(opened.page, "diagnose")
@@ -506,8 +600,29 @@ def test_the_smoothing_search_keeps_each_fits_name_clear_of_its_result(open_spli
               row.querySelector(".diagnose-fit").getBoundingClientRect().right,
               row.querySelector(".diagnose-icon").getBoundingClientRect().left])"""
         )
-        assert "Chance above threshold" in [name for name, _, _ in rows]
+        assert "Chance of passing 10,000" in [name for name, _, _ in rows]
         assert all(right <= left for _, right, left in rows), rows
+
+
+def test_the_smoothing_search_draws_each_part_in_its_own_colour(open_splice):
+    """A splice's smoothing search plot would miss its lines or draw parts in the wrong colour if
+    fit colours were derived from fold numbers instead of part roles.
+    Mutation check: a colour read from a fold's number draws no line at all."""
+    with open_splice("split") as opened:
+        page = opened.page
+        open_report(page, "diagnose")
+        page.locator(".diagnose-line").first.wait_for(state="attached")
+        dots, lines = (
+            page.locator(selector).evaluate_all(
+                f"(marks) => marks.map((mark) => getComputedStyle(mark).{field})"
+            )
+            for selector, field in (
+                (".diagnose-swatch", "backgroundColor"),
+                (".diagnose-line", "stroke"),
+            )
+        )
+        assert len(set(dots)) == 3, dots
+        assert lines and set(lines) <= set(dots), (lines, dots)
 
 
 def test_calibration_by_threshold_marks_the_splice_threshold(open_splice):
@@ -571,9 +686,9 @@ def test_the_distribution_panel_marks_a_threshold_beyond_every_rows_percentiles(
 
 
 SOURCES = {
-    "split": "The chance above the threshold comes from the chance-above model.",
-    "layer": "The chance above the threshold comes from the body: its own chance of an amount "
-    "above the threshold.",
+    "split": "The chance of passing the threshold comes from its own model.",
+    "layer": "The chance of passing the threshold comes from the model for values up to the "
+    "threshold: its own chance of an amount above it.",
 }
 
 
@@ -648,7 +763,9 @@ def test_explain_offers_only_the_levels_every_piece_fitted_and_says_so(open_spli
         note = page.locator("#riskPanel .risk-levels-note")
         note.wait_for(timeout=LONG_MS)
         assert options == ["both-1", "both-2"], options
-        assert note.inner_text() == LEVELS_NOT_DRAWN.format(levels="body-only", pieces="tail")
+        assert note.inner_text() == LEVELS_NOT_DRAWN.format(
+            levels="body-only", pieces="values above the threshold"
+        )
         assert opened.errors == []
 
 

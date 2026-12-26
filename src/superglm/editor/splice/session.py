@@ -160,7 +160,7 @@ _NOT_FOLLOWED = (
 )
 _EDITS_NOT_CARRIED = (
     "The splice was refitted in place, so the edits and selection made on its earlier fit "
-    "could not be moved onto the new pieces. The editor has started again from the refitted "
+    "could not be moved onto the new parts. The editor has started again from the refitted "
     "splice. Undo cannot bring them back: the splice no longer holds the fit they were made on."
 )
 _OUT_OF_STEP = "The splice session's history is out of step with its pieces."

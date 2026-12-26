@@ -244,7 +244,7 @@ const pieceRows = (html) => [...html.matchAll(/<tr data-piece="[^"]*">(.*?)<\/tr
 
 test("a splice's Summary tab gives its header, threshold, rows, shares, pieces and tail shape", () => {
   const html = spliceTab(spliceSummary("split", { unit: "EUR" }));
-  assert.match(html, /<div class="splice-summary-header">Splice · Gamma body · split<\/div>/);
+  assert.match(html, /<div class="splice-summary-header">Splice · Gamma up to 10,000 · generalised Pareto above · split<\/div>/);
   assert.deepEqual(facts(html), [
     ["Threshold", "10000 EUR"],
     ["Rows", "24,000"],
@@ -253,11 +253,11 @@ test("a splice's Summary tab gives its header, threshold, rows, shares, pieces a
     ["Tail shape", "0.22"],
     ["95%", "0.15 to 0.31"],
   ]);
-  assert.deepEqual([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((cell) => cell[1]), ["Piece", "Rows", "Converged", "Terms"]);
+  assert.deepEqual([...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((cell) => cell[1]), ["Part", "Rows", "Converged", "Terms"]);
   assert.deepEqual(pieceRows(html), [
-    ["Body", "23,030", "yes", "Mean: age, group · CV: group"],
-    ["Chance above threshold", "24,000", "yes", "age, group, region"],
-    ["Tail", "970", "no", "Scale: age, group · Shape: one value"],
+    ["Values up to 10,000", "23,030", "yes", "Mean: age, group · CV: group"],
+    ["Chance of passing 10,000", "24,000", "yes", "age, group, region"],
+    ["Values above 10,000", "970", "no", "Scale: age, group · Shape: one value"],
   ]);
 });
 
@@ -279,9 +279,9 @@ test("a layer splice's tab takes its share from the body and gives the share in 
   const html = spliceTab(spliceSummary("layer", { in_force_share: 0.0231 }));
   assert.deepEqual(facts(html).slice(2, 4), [
     ["Above the threshold", "4.04%"],
-    ["From the body", "1.70% → 2.31% now 2.31%, as edited"],
+    ["From values up to it", "1.70% → 2.31% now 2.31%, as edited"],
   ]);
-  assert.deepEqual(pieceRows(html).map(([piece]) => piece), ["Body", "Tail"]);
+  assert.deepEqual(pieceRows(html).map(([piece]) => piece), ["Values up to 10,000", "Values above 10,000"]);
   // Unedited, or edited inside the shown rounding: no arrow.
   assert.doesNotMatch(spliceTab(spliceSummary("layer", { in_force_share: 0.01701 })), /threshold-arrow/);
 });
@@ -297,16 +297,16 @@ test("a splice's Summary tab gives an earlier model's share as the one in force 
   const share = (state) => facts(tab(state))[3];
 
   const answered = completeEvidence(ask(createInitialEditorState(edited), 4, 1, "edited"), "summary", 4, 1, summary, "edited");
-  assert.deepEqual(share(answered), ["From the body", "1.70% → 2.31% now 2.31%, as edited"]);
+  assert.deepEqual(share(answered), ["From values up to it", "1.70% → 2.31% now 2.31%, as edited"]);
 
   const twice = { ...edited, model_revision: 5, in_force: "edited twice" };
   const asking = ask(commitRemote(answered, twice), 5, 2, "edited twice");
-  assert.deepEqual(share(asking), ["From the body", "1.70% → 2.31% 2.31% for an earlier edit, updating"]);
+  assert.deepEqual(share(asking), ["From values up to it", "1.70% → 2.31% 2.31% for an earlier edit, updating"]);
   assert.match(tab(asking), /class="threshold-arrow" data-updating="true"/);
 
   const failed = failEvidence(asking, "summary", 5, 2, "HTTP 503");
   assert.equal(failed.request.evidence.summary.payload, summary);
-  assert.deepEqual(share(failed), ["From the body", "1.70% → — as edited: not read"]);
+  assert.deepEqual(share(failed), ["From values up to it", "1.70% → — as edited: not read"]);
   assert.doesNotMatch(tab(failed), /now /);
 });
 

@@ -24,7 +24,7 @@ import { escapeHTML } from "../format.js";
  * @property {string|null} unit
  * @property {string} method "Split" or "Layer"
  * @property {string} observed
- * @property {string} fittedLabel "Fitted", or "From the body" where the body gives the share
+ * @property {string} fittedLabel label for the fitted share above the threshold (`shareLabel`)
  * @property {string} fitted the opened fit's share
  * @property {string|null} inForce the share in force, only where it differs from `fitted` as shown;
  *   "—" where the page has no share for the model in force
@@ -47,6 +47,13 @@ export function sharePercent(share) {
   const percent = 100 * share;
   return `${percent === 0 || Math.abs(percent) >= 0.1 ? percent.toFixed(2) : percent.toPrecision(2)}%`;
 }
+
+/**
+ * Return the label for the fitted share above the threshold: "Fitted" for a split model's own
+ * chance part, or "From values up to it" when read from the layer model's lower part.
+ * @param {"exceedance"|"body"} source
+ */
+export const shareLabel = (source) => (source === "body" ? "From values up to it" : "Fitted");
 
 /** The threshold as a plain number, without the float noise of its last bits. @param {number} value */
 export function thresholdNumber(value) {
@@ -121,7 +128,7 @@ export function thresholdCard(splice, reading) {
     unit: splice.unit || null,
     method: splice.method === "layer" ? "Layer" : "Split",
     observed: sharePercent(splice.observed_share),
-    fittedLabel: splice.share_source === "body" ? "From the body" : "Fitted",
+    fittedLabel: shareLabel(splice.share_source),
     fitted,
     inForce,
     status,

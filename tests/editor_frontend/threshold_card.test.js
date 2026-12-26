@@ -58,7 +58,7 @@ test("a layer card says the share above comes from the body", () => {
     "Threshold Layer",
     "10000 Threshold",
     "Above 4.04% of rows, weighted",
-    "From the body 1.70%",
+    "From values up to it 1.70%",
     "Tail shape 0.22 95% 0.15 to 0.31",
   ]);
 });
@@ -66,7 +66,7 @@ test("a layer card says the share above comes from the body", () => {
 test("the arrow shows the share in force only when it differs from the fitted share as shown", () => {
   // Mock-up 1b: Mean × 1.1 on every body row of the layer splice.
   const moved = markup("layer", spliceSummary("layer", { in_force_share: 0.0231 }));
-  assert.equal(lines(moved)[3], "From the body 1.70% → 2.31% now 2.31%, as edited");
+  assert.equal(lines(moved)[3], "From values up to it 1.70% → 2.31% now 2.31%, as edited");
   assert.match(moved, /<span class="threshold-arrow" aria-label="now 2\.31%, as edited">→ 2\.31%<\/span>/);
   // A move inside the shown rounding draws no arrow, nor does an unedited splice or no answer yet.
   for (const summary of [
@@ -114,11 +114,11 @@ test("the card calls a share current only for the model in force, by the model i
   // Before the summary answers, the page has only the opened fit's share and draws no arrow.
   const asked = ask(createInitialEditorState(edited), 4, 1, "edited");
   assert.deepEqual(selectThresholdShare(asked), { share: null, status: "updating" });
-  assert.equal(fitted(asked), "From the body 1.70%");
+  assert.equal(fitted(asked), "From values up to it 1.70%");
 
   const answered = completeEvidence(asked, "summary", 4, 1, summary, "edited");
   assert.deepEqual(selectThresholdShare(answered), { share: 0.0231, status: "current" });
-  assert.equal(fitted(answered), "From the body 1.70% → 2.31% now 2.31%, as edited");
+  assert.equal(fitted(answered), "From values up to it 1.70% → 2.31% now 2.31%, as edited");
 
   // Undo back to the opened fit: its share is current once its own answer comes, and while its
   // refresh is out the edit's share is drawn as updating, never as the opened fit's.
@@ -128,7 +128,7 @@ test("the card calls a share current only for the model in force, by the model i
   const undone = completeEvidence(undoing, "summary", 5, 2,
     spliceSummary("layer", { model_revision: 5, in_force: "opened" }), "opened");
   assert.deepEqual(selectThresholdShare(undone), { share: 0.017, status: "current" });
-  assert.equal(fitted(undone), "From the body 1.70%");
+  assert.equal(fitted(undone), "From values up to it 1.70%");
   assert.doesNotMatch(card(undone), /threshold-arrow|data-updating/);
   // Its refresh failing instead leaves the page with no share for it.
   const undoFailed = failEvidence(undoing, "summary", 5, 2, "HTTP 503");
@@ -143,7 +143,7 @@ test("the card calls a share current only for the model in force, by the model i
   assert.match(card(asking), /data-updating="true" aria-label="2\.31% for an earlier edit, updating">→ 2\.31%/);
   const failed = failEvidence(asking, "summary", 5, 2, "HTTP 503");
   assert.deepEqual(selectThresholdShare(failed), { share: null, status: "unread" });
-  assert.equal(fitted(failed), "From the body 1.70% → — as edited: not read");
+  assert.equal(fitted(failed), "From values up to it 1.70% → — as edited: not read");
   assert.doesNotMatch(card(failed), /data-updating|now /);
 
   // Undo back to the first edit: the held answer names it, so its share is current again.
@@ -229,7 +229,7 @@ test("the chance above's Help reads each link's curve as a binomial model's axis
 test("Help explains the threshold, each piece and the layer, in neutral words", () => {
   const keys = ["splice_threshold", "splice_body", "splice_exceedance", "splice_tail", "splice_layer"];
   assert.deepEqual(keys.map((key) => CONTROL_HELP[key].title),
-    ["Threshold", "Body", "Chance above threshold", "Tail", "Layer"]);
+    ["Threshold", "Values up to the threshold", "Chance of passing the threshold", "Values above the threshold", "Layer"]);
   assert.deepEqual(HELP_SECTIONS.find((section) => section.title === "A splice").keys, keys);
   for (const key of keys) {
     assert.deepEqual(spliceBannedWords(`${CONTROL_HELP[key].title} ${CONTROL_HELP[key].body}`), [], key);

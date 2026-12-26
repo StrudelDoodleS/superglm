@@ -151,11 +151,12 @@ test("the splice payloads carry the fields of their contracts", () => {
   // The chance above is labelled as a binomial SuperGLM's under its link: odds only on a logit link.
   const exceedance = (/** @type {Record<string, import('../../src/superglm/editor/app/api/contracts.js').TermPayload>} */ terms) =>
     [terms["exceedance:age"].display, terms["exceedance:age"].y_label, terms["exceedance:age"].piece_note];
-  assert.deepEqual(exceedance(splitTerms()), [{ kind: "relativity", link: "logit" }, "relativity of the odds", "odds"]);
-  assert.deepEqual(exceedance(probitTerms()), [{ kind: "additive", link: "probit" }, "effect on the probit scale", ""]);
+  const answers = "How often values go above";
+  assert.deepEqual(exceedance(splitTerms()), [{ kind: "relativity", link: "logit" }, "relativity of the odds", `${answers} · odds`]);
+  assert.deepEqual(exceedance(probitTerms()), [{ kind: "additive", link: "probit" }, "effect on the probit scale", answers]);
   const entry = spliceEdit("exceedance:region", "1a2b3c4");
   assert.deepEqual([entry.piece, entry.piece_label, entry.predictor, entry.predictor_label],
-    ["exceedance", "Chance above threshold", "exceedance", null]);
+    ["exceedance", "Chance of passing 10,000", "exceedance", null]);
   // A Revert acts in every piece: it names none.
   const revert = spliceRevert("2b3c4d5");
   assert.deepEqual([revert.piece, revert.piece_label, revert.predictor, revert.predictor_label],

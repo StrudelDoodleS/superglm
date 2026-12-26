@@ -70,8 +70,10 @@ ALLOWED = (
     ("lss/panel.py", r'^        "lognormal_mean",$', "_FAST_PATHS: the log-normal's browser name"),
     (
         "splice/summary.py",
-        r'^    "(GammaLS|LogNormalLS|GeneralizedGammaLSS)": "[A-Z][a-z -]+",$',
-        "the Summary header's words for the body family; the package gives no display name",
+        r'^    "(GammaLS|LogNormalLS|GeneralizedGammaLSS|GeneralizedParetoLSS)": '
+        r'"[A-Za-z][A-Za-z -]+",$',
+        "part headings and the Summary header display each amount part's family name; the package "
+        "exposes no display name",
     ),
     (
         "splice/risk.py",

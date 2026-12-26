@@ -284,7 +284,7 @@ def test_explain_offers_only_the_levels_every_piece_fitted_and_names_the_others(
         warnings.simplefilter("ignore")
         splice.fit(X, y)
     widget = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))
-    sentence = LEVELS_NOT_DRAWN.format(levels="body-only", pieces="tail")
+    sentence = LEVELS_NOT_DRAWN.format(levels="body-only", pieces="values above the threshold")
 
     status, answer = _post(widget, "/risk", {"risks": [{}]})
     assert status == 200, answer

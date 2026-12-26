@@ -1278,7 +1278,7 @@ test("without a layer a splice's table has no layer column, a line elsewhere add
   assert.equal(model.selected, "b");
   assert.deepEqual(model.splice, {
     threshold: splice.threshold, layer: null, check: null,
-    source: "The chance above the threshold comes from the chance-above model.",
+    source: "The chance of passing the threshold comes from its own model.",
   });
 });
 
@@ -1461,10 +1461,10 @@ function drawSplice(t, reply, { layer = null } = {}) {
 
 test("Explain says where each method's chance above the threshold comes from, in a line and in the column's tooltip", (t) => {
   const expected = {
-    split: ["The chance above the threshold comes from the chance-above model.",
-      "The chance of an amount above the threshold, from the chance-above model."],
-    layer: ["The chance above the threshold comes from the body: its own chance of an amount above the threshold.",
-      "The chance of an amount above the threshold, from the body."],
+    split: ["The chance of passing the threshold comes from its own model.",
+      "The chance of an amount above the threshold, from its own model."],
+    layer: ["The chance of passing the threshold comes from the model for values up to the threshold: its own chance of an amount above it.",
+      "The chance of an amount above the threshold, from the model for values up to the threshold."],
   };
   for (const splice of [SPLIT, LAYER]) {
     const { root } = drawSplice(t, spliceReply(splice));

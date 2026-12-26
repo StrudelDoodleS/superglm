@@ -26,11 +26,9 @@ from superglm._frame import as_eager_frame
 
 #: The sentence a computation over a split's rows gives for the counted rows it left out.
 ROWS_LEFT_OUT = (
-    "{rows} of these rows are left out: the {pieces} had no rows at {levels} when fitted, so "
+    "{rows} of these rows are left out: no rows were fitted at {levels} for the {pieces}, so "
     "the splice cannot read them."
 )
-#: The piece names the sentences use, in the editor's piece order.
-PIECE_WORDS = {"body": "body", "exceedance": "chance above the threshold", "tail": "tail"}
 #: Levels a sentence names before it says "and others".
 _NAMED = 5
 
@@ -55,8 +53,10 @@ class Unread(NamedTuple):
 
     def pieces(self) -> str:
         """The pieces that cannot read some row, as a sentence names them."""
+        from superglm.editor.splice.summary import PIECE_NAMES, piece_words
+
         named = [
-            PIECE_WORDS[p] for p in PIECE_WORDS if p in self.by_piece and self.by_piece[p].any()
+            piece_words(p) for p in PIECE_NAMES if p in self.by_piece and self.by_piece[p].any()
         ]
         return " and the ".join(named)
 
@@ -123,4 +123,4 @@ def readable_split(view: Any, dataset: Any) -> Any:
     return readable
 
 
-__all__ = ["PIECE_WORDS", "ROWS_LEFT_OUT", "Unread", "readable_split", "unread"]
+__all__ = ["ROWS_LEFT_OUT", "Unread", "readable_split", "unread"]

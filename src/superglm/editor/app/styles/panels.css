@@ -64,13 +64,31 @@
   color: var(--muted);
 }
 
-/* A parameter group's heading takes its parameter's colour. */
-.feature-group-title[data-role="average"] {
-  color: var(--blue);
+/* Single mapping from data-role (set by views/part.js) to part colour tokens, shared by the
+   sidebar, chips, open chart (chart.css) and smoothing search. */
+[data-role="average"],
+[data-role="body"] {
+  --part: var(--part-blue);
+  --part-text: var(--part-blue-text);
+  --part-soft: var(--blue-soft);
 }
 
-.feature-group-title[data-role="spread"] {
-  color: var(--orange-text);
+[data-role="exceedance"] {
+  --part: var(--part-teal);
+  --part-text: var(--part-teal-text);
+  --part-soft: var(--part-teal-soft);
+}
+
+[data-role="spread"],
+[data-role="tail"] {
+  --part: var(--part-orange);
+  --part-text: var(--part-orange-text);
+  --part-soft: var(--orange-soft);
+}
+
+/* A parameter group's heading takes its parameter's colour. */
+.feature-group-title[data-role] {
+  color: var(--part-text);
 }
 
 .feature-group-title::first-letter,
@@ -101,7 +119,7 @@
 
 .feature-row[aria-current="true"] {
   background: var(--surface);
-  box-shadow: inset 2px 0 0 var(--blue), 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: inset 2px 0 0 var(--part, var(--blue)), 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
 }
 
 .feature-row-name {
@@ -147,21 +165,13 @@
 }
 
 .mini-curve path {
-  stroke: var(--param-average);
+  stroke: var(--part, var(--param-average));
   stroke-width: 1.5;
 }
 
 .mini-curve rect {
-  fill: var(--param-average);
+  fill: var(--part, var(--param-average));
   stroke: none;
-}
-
-.feature-group[data-role="spread"] .mini-curve path {
-  stroke: var(--param-spread);
-}
-
-.feature-group[data-role="spread"] .mini-curve rect {
-  fill: var(--param-spread);
 }
 
 /* The reference level sets the zero, so it is not in its parameter's colour: a bar
@@ -170,7 +180,7 @@
   fill: var(--text);
 }
 
-/* The parameter chip before a history row's term name. */
+/* Part chip before a term name: soft in History, solid above the open chart. */
 .parameter-chip {
   display: inline-block;
   padding: 0 6px;
@@ -178,16 +188,14 @@
   font-size: var(--font-size-xs);
   font-weight: 600;
   line-height: 16px;
+  background: var(--part-soft);
+  color: var(--part-text);
 }
 
-.parameter-chip[data-role="average"] {
-  background: var(--blue-soft);
-  color: var(--blue);
-}
-
-.parameter-chip[data-role="spread"] {
-  background: var(--orange-soft);
-  color: var(--orange-text);
+.term-context .parameter-chip {
+  border-radius: var(--radius-sm);
+  background: var(--part-text);
+  color: var(--surface);
 }
 
 /* A term with a change waiting for Refit carries an amber dot right after its name. */
@@ -600,30 +608,29 @@
   color: var(--muted);
 }
 
-/* A splice piece's heading, above its parameter groups, with a ruled top. */
-.feature-piece + .feature-piece {
-  margin-top: 6px;
-  border-top: 1px solid var(--border);
+/* Splice part section in the feature list: coloured side bar, heading and parameter groups. */
+.feature-piece {
+  margin: 8px 0 0 2px;
+  padding-left: 4px;
+  box-shadow: inset 3px 0 0 var(--part);
 }
 
 .feature-piece-title {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin: 8px 6px 2px;
-  font-size: var(--font-size-xs);
+  margin: 0 6px 2px;
+  font-size: var(--font-size-md);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text);
+  line-height: 1.3;
+  color: var(--part-text);
 }
 
-.feature-piece-name {
-  text-transform: uppercase;
+.feature-piece-name,
+.feature-piece-note {
+  display: block;
 }
 
 .feature-piece-note {
+  font-size: var(--font-size-xs);
   font-weight: 400;
-  letter-spacing: 0;
   color: var(--muted);
 }
 

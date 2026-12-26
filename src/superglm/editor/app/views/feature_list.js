@@ -2,6 +2,7 @@
 
 import { sparkline } from "../chart/sparkline.js";
 import { fmtEdf } from "../format.js";
+import { partOf } from "./part.js";
 
 /** @typedef {import('../api/contracts.js').TermPayload} TermPayload */
 /** @typedef {{key:string, label:string, note:string}} FeaturePiece a splice piece's heading */
@@ -14,7 +15,7 @@ import { fmtEdf } from "../format.js";
  * A heading and its terms; a distributional model's group also names the
  * parameter's role, which colours the heading and the rows' mini curves. A
  * splice's group also carries its piece's heading, which every group of the
- * piece shares, and the tail's shape group its locked row. An empty heading
+ * piece shares and which sets the section's colour role, and the tail's shape group its locked row. An empty heading
  * draws no subheading.
  * @typedef {[string, string[]]|[string, string[], "average"|"spread"]|
  *   [string, string[], "average"|"spread"|undefined, FeaturePiece, LockedRow|null]} FeatureGroup
@@ -161,7 +162,7 @@ export function renderFeatureList(
   toggle.setAttribute("aria-expanded", String(open));
   const shown = interactions[activeTerm];
   strip.textContent = shown
-    ? [shown.title, shown.parameter_label].filter(Boolean).join(" · ")
+    ? [shown.title, partOf(shown)?.name].filter(Boolean).join(" · ")
     : stripLabel(terms[activeTerm], activeTerm);
 
   const doc = root.ownerDocument;
@@ -242,11 +243,12 @@ function groupNodes(doc, groups, rowState) {
   return nodes;
 }
 
-/** A splice piece's section and heading: its name, then a note of where it acts. @param {Document} doc @param {FeaturePiece} piece */
+/** Build a splice part's coloured section and two-line heading. @param {Document} doc @param {FeaturePiece} piece */
 function pieceNode(doc, piece) {
   const section = doc.createElement("section");
   section.className = "feature-piece";
   section.dataset.piece = piece.key;
+  section.dataset.role = piece.key;
   const title = doc.createElement("h3");
   title.className = "feature-piece-title";
   title.dataset.helpControl = `splice_${piece.key}`;
@@ -339,7 +341,7 @@ function featureRow(doc, name, { terms, interactions, activeTerm, tabStop, waiti
  */
 export function stripLabel(term, name) {
   if (!term?.term_label) return name;
-  return [term.term_label, term.piece_label, term.parameter_label].filter(Boolean).join(" · ");
+  return [term.term_label, partOf(term)?.name].filter(Boolean).join(" · ");
 }
 
 /**

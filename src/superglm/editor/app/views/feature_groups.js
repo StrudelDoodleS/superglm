@@ -76,7 +76,7 @@ export function withInteractions(groups, interactions) {
  * @returns {FeatureGroup[]}
  */
 export function pieceGroups(terms, splice) {
-  /** @type {Map<string, Map<string, {label:string, role:"average"|"spread"|undefined, terms:string[]}>>} */
+  /** @type {Map<string, Map<string, {label:string, terms:string[]}>>} */
   const byPiece = new Map();
   for (const [name, term] of Object.entries(terms)) {
     if (term.piece === undefined || term.parameter === undefined) continue;
@@ -87,8 +87,7 @@ export function pieceGroups(terms, splice) {
     }
     let group = parameters.get(term.parameter);
     if (!group) {
-      const role = term.parameter_role === "average" || term.parameter_role === "spread" ? term.parameter_role : undefined;
-      group = { label: term.parameter_label ?? "", role, terms: [] };
+      group = { label: term.parameter_label ?? "", terms: [] };
       parameters.set(term.parameter, group);
     }
     group.terms.push(name);
@@ -98,7 +97,7 @@ export function pieceGroups(terms, splice) {
   for (const { piece, label, note } of splice.pieces) {
     const heading = { key: piece, label, note };
     for (const group of byPiece.get(piece)?.values() ?? []) {
-      groups.push([group.label, group.terms, group.role, heading, null]);
+      groups.push([group.label, group.terms, undefined, heading, null]);
     }
     if (piece === "tail") groups.push(["Shape", [], undefined, heading, shapeRow(splice.tail_shape)]);
   }

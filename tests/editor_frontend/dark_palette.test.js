@@ -136,6 +136,11 @@ const TEXT_ON_GROUND = [
   ["--blue", ["--surface", "--surface-subtle", "--blue-soft"]],
   // The spread parameter's group heading and chip: the list's ground, the chip's own.
   ["--orange-text", ["--surface", "--surface-subtle", "--orange-soft"]],
+  // Part headings in the feature list, soft chips in History, and solid chips above the open
+  // chart (where the text colour is --surface).
+  ["--part-blue-text", ["--surface", "--surface-subtle", "--blue-soft"]],
+  ["--part-teal-text", ["--surface", "--surface-subtle", "--part-teal-soft"]],
+  ["--part-orange-text", ["--surface", "--surface-subtle", "--orange-soft"]],
   // #status.is-error on the workspace, .summary-table td.advisory-code in the inspector.
   ["--danger", ["--surface", "--surface-subtle"]],
   // Metric and report deltas.
@@ -145,7 +150,7 @@ const TEXT_ON_GROUND = [
   ["--danger-text", ["--danger-surface", "--surface"]],
   // button.primary and .ui-popover, the Refit action while changes wait,
   // and the popover's secondary line.
-  ["--surface", ["--text", "--primary-hover", "--blue"]],
+  ["--surface", ["--text", "--primary-hover", "--blue", "--part-blue-text", "--part-teal-text", "--part-orange-text"]],
   ["--popover-muted", ["--text"]],
   ["--sig-strong-fg", ["--sig-strong-bg"]],
   ["--sig-medium-fg", ["--sig-medium-bg"]],
@@ -176,6 +181,55 @@ const STYLESHEETS = [
     .map((name) => `styles/${name}`),
 ];
 
+// --part, --part-text and --part-soft resolve to each role's tokens in panels.css alone.
+const PART_ROLES = declaredParts(appFile("styles/panels.css"));
+
+/** @param {string} css @returns {Map<string, string[]>} Role-dependent custom properties and the tokens they take. */
+function declaredParts(css) {
+  /** @type {Map<string, string[]>} */
+  const parts = new Map();
+  for (const [, name, token] of css.matchAll(/(--part(?:-text|-soft)?):\s*var\((--[\w-]+)\);/g)) {
+    parts.set(name, [...(parts.get(name) ?? []), token]);
+  }
+  return parts;
+}
+
+test("each of a splice's three parts takes its own colour, and only the stylesheets' tokens hold it", () => {
+  assert.deepEqual(Object.fromEntries(PART_ROLES), {
+    "--part": ["--part-blue", "--part-teal", "--part-orange"],
+    "--part-text": ["--part-blue-text", "--part-teal-text", "--part-orange-text"],
+    "--part-soft": ["--blue-soft", "--part-teal-soft", "--orange-soft"],
+  });
+  for (const file of STYLESHEETS.filter((name) => name !== "styles/panels.css")) {
+    assert.equal(declaredParts(appFile(file)).size, 0, `${file} gives a part a colour`);
+  }
+});
+
+test("a splice's three parts stay apart under normal vision, protanopia and deuteranopia, and legible on both grounds in both themes", () => {
+  const failures = [];
+  const tokens = ["--part-blue", "--part-teal", "--part-orange"];
+  for (const [themeName, theme] of THEMES) {
+    for (const token of tokens) {
+      for (const ground of ["--surface", "--surface-subtle"]) {
+        const ratio = contrast(theme, token, ground);
+        if (!(ratio >= 3)) failures.push(`${themeName} ${token} on ${ground}: ${ratio.toFixed(2)}:1`);
+      }
+    }
+    for (const [a, b] of [[0, 1], [1, 2], [0, 2]]) {
+      const [p, q] = [linearRgb(theme, tokens[a]), linearRgb(theme, tokens[b])];
+      /** @type {Record<string, number[]>} */
+      const seen = { normal: [distance(oklab(p), oklab(q)), 15] };
+      for (const [name, matrix] of Object.entries(DEFICIENCIES)) {
+        seen[name] = [distance(oklab(simulate(matrix, p)), oklab(simulate(matrix, q))), 6];
+      }
+      for (const [name, [apart, floor]] of Object.entries(seen)) {
+        if (!(apart >= floor)) failures.push(`${themeName} ${tokens[a]} and ${tokens[b]}, ${name}: ${apart.toFixed(1)}`);
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
 test("the text check lists every text colour and text ground the stylesheets set", () => {
   const gated = new Map(TEXT_ON_GROUND.map(([text, grounds]) => [text, new Set(grounds)]));
   const missing = [];
@@ -186,8 +240,14 @@ test("the text check lists every text colour and text ground the stylesheets set
       if (!text) continue;
       const ground = /(?<![-\w])background(?:-color)?\s*:\s*var\((--[\w-]+)\)\s*(?:;|$)/.exec(body)?.[1];
       const rule = `${file}: ${selector.trim().replace(/\s+/g, " ")}`;
-      if (!gated.has(text)) missing.push(`${text} (${rule})`);
-      else if (ground && !gated.get(text)?.has(ground)) missing.push(`${text} on ${ground} (${rule})`);
+      // When both colour and background use role-dependent tokens, pair each role's text token with its own ground.
+      const texts = PART_ROLES.get(text) ?? [text];
+      const grounds = ground ? PART_ROLES.get(ground) ?? [ground] : [];
+      for (const [i, one] of texts.entries()) {
+        const under = texts.length > 1 && grounds.length > 1 ? [grounds[i]] : grounds;
+        if (!gated.has(one)) missing.push(`${one} (${rule})`);
+        for (const g of under) if (!gated.get(one)?.has(g)) missing.push(`${one} on ${g} (${rule})`);
+      }
     }
   }
   assert.deepEqual(missing, []);

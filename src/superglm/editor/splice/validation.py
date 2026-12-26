@@ -18,7 +18,7 @@ import numpy as np
 
 from superglm.editor.display import fold_chart_display
 from superglm.editor.splice.rows import splice_rows_reason
-from superglm.editor.splice.summary import PIECE_LABELS
+from superglm.editor.splice.summary import piece_label
 from superglm.editor.splice.view import SpliceModelView, global_key
 
 NOT_SCORED = (
@@ -106,7 +106,7 @@ def splice_traces(view: SpliceModelView) -> tuple[list[dict[str, Any]], dict[str
     fits = []
     for piece in view.pieces:
         model = view.piece_model(piece)
-        trace = fit_trace(model, fit_id=piece, label=PIECE_LABELS[piece])
+        trace = fit_trace(model, fit_id=piece, label=piece_label(view, piece))
         keys = {local: global_key(piece, local) for local in trace["terms"]}
         trace["terms"] = {keys[local]: cell for local, cell in trace["terms"].items()}
         for found in trace["findings"]:
@@ -122,7 +122,7 @@ def _shown(view: SpliceModelView, key: str) -> Any:
     since two pieces can hold a term on one column."""
     shown = fold_chart_display(key, view)
     piece_id = view.piece_of(key)
-    piece = PIECE_LABELS[piece_id]
+    piece = piece_label(view, piece_id)
     group = piece if shown.group is None else f"{piece} · {shown.group}"
     group_key = piece_id if shown.group_key is None else f"{piece_id}:{shown.group_key}"
     return replace(
@@ -151,7 +151,7 @@ def splice_diagnose_payload(
             "short": item.short,
             "group": item.group,
             "group_key": item.group_key,
-            "role": item.role,
+            "role": view.piece_of(key),  # Colour terms by their splice part.
         }
         for key, item in sorted(shown.items(), key=lambda pair: pair[1].role == "spread")
     ]
@@ -159,7 +159,7 @@ def splice_diagnose_payload(
         "report": "diagnose",
         "title": "Diagnose",
         "available": True,
-        "note": "Each piece's own smoothing search: a splice fits its pieces apart.",
+        "note": "Each part has its own smoothing search, because a splice fits its parts separately.",
         "model_revision": model_revision,
         "fits": fits,
         "terms": terms,

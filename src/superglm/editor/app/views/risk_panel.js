@@ -394,8 +394,8 @@ function compactAmount(v, unit) {
 const SPLICE_PERCENTILES = [0.5, 0.99, 0.995];
 // Where a splice's chance above the threshold comes from, by method.
 export const SPLICE_SOURCE = Object.freeze({
-  split: "The chance above the threshold comes from the chance-above model.",
-  layer: "The chance above the threshold comes from the body: its own chance of an amount above the threshold.",
+  split: "The chance of passing the threshold comes from its own model.",
+  layer: "The chance of passing the threshold comes from the model for values up to the threshold: its own chance of an amount above it.",
 });
 
 /** @param {AnyRiskResponse} reply @returns {reply is SpliceRiskResponse} */
@@ -461,7 +461,7 @@ function spliceColumns(line, state, threshold, method, layer, unit) {
     { label: "Mean", title: "The expected amount.", read: (/** @type {{law: SplicedLaw}} */ { law }) => law.mean, show: amount },
     {
       label: "Above the threshold",
-      title: `The chance of an amount above the threshold, from ${method === "split" ? "the chance-above model" : "the body"}.`,
+      title: `The chance of an amount above the threshold, from ${method === "split" ? "its own model" : "the model for values up to the threshold"}.`,
       read: (/** @type {{law: SplicedLaw}} */ { law }) => law.above,
       show: (/** @type {number} */ p) => formatChance(p, state.style),
     },

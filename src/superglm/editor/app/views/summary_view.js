@@ -5,7 +5,7 @@
 // Pure but for three small bindings; summary.js turns the result into markup.
 
 import { escapeHTML, fmtCount } from "../format.js";
-import { shapeBand, shapeNumber, shareArrowMarkup, shareInForce, sharePercent, thresholdNumber } from "./threshold_card.js";
+import { shapeBand, shapeNumber, shareArrowMarkup, shareInForce, shareLabel, sharePercent, thresholdNumber } from "./threshold_card.js";
 
 /** @typedef {import('../api/contracts.js').SpliceSummaryPayload} SpliceSummaryPayload */
 
@@ -445,7 +445,7 @@ export function spliceSummaryMarkup(payload, reading) {
   const unit = payload.unit ? ` ${escapeHTML(payload.unit)}` : "";
   const fitted = sharePercent(payload.fitted_share);
   const moved = shareArrowMarkup(shareInForce(fitted, reading));
-  const fittedLabel = payload.share_source === "body" ? "From the body" : "Fitted";
+  const fittedLabel = shareLabel(payload.share_source);
   const rows = (payload.pieces ?? []).map((piece) => {
     const terms = Array.isArray(piece.terms) ? piece.terms.join(", ") : String(piece.terms ?? "");
     return `<tr data-piece="${escapeHTML(piece.piece)}"><td>${escapeHTML(piece.label)}</td>`
@@ -464,7 +464,7 @@ export function spliceSummaryMarkup(payload, reading) {
     + spliceFact("Above the threshold", escapeHTML(sharePercent(payload.observed_share)))
     + spliceFact(fittedLabel, `${escapeHTML(fitted)}${moved}`)
     + `</dl>`
-    + `<table class="splice-summary-pieces" aria-label="Pieces"><thead><tr><th>Piece</th>`
+    + `<table class="splice-summary-pieces" aria-label="Parts"><thead><tr><th>Part</th>`
     + `<th class="splice-summary-number">Rows</th><th>Converged</th><th>Terms</th></tr></thead>`
     + `<tbody>${rows}</tbody></table>`
     + `<dl class="splice-summary-facts">`

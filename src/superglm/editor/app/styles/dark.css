@@ -46,6 +46,14 @@
   --map-p-edge: #e39acb;
   --param-average: #6b93d9;
   --param-spread: #dd6a12;
+  /* Part colours on the dark theme: edit blue, orange and teal, distinct under protanopia and deuteranopia. */
+  --part-blue: #83a8e8;
+  --part-blue-text: #83a8e8;
+  --part-teal: #27b08f;
+  --part-teal-text: #27b08f;
+  --part-teal-soft: #1f332d;
+  --part-orange: #fe8019;
+  --part-orange-text: #fe8019;
   /* The distribution panel: the ridges' lines follow the parameter pair,
      the fills take the same hues under their opacity, and the fan's ramps
      rise from the dark ground to lighter steps, the top one inside the dark

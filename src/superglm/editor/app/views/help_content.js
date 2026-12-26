@@ -420,35 +420,37 @@ export const CONTROL_HELP = Object.freeze({
     body: "A model that fits keeps the whole plot inside, about 19 times in 20. Outside is evidence of a miss; "
       + "it does not say whether the miss matters.",
   }),
+  // Splice help entries use the editor's part names rather than internal piece keys.
   splice_threshold: Object.freeze({
     title: "Threshold",
-    body: "A splice joins two laws at this value: the body below it and the tail above it. Above gives the share "
-      + "of rows above the threshold, each row counted by its weight: a row of weight 3 counts as three rows. "
-      + "Fitted is the chance above it from its own piece (split method); From the body is the body's own mass "
-      + "above it (layer method). An arrow gives the share as edited, and a dash while it cannot be read for the "
-      + "edits in force. The card shows the fitted tail shape and its 95% band. If the shape is at a limit of its "
-      + "range on every row above the threshold, the card names the limit and omits the band. If only some rows "
-      + "reach a limit, the card warns that the band may be unreliable. It omits the band in this case too if "
-      + "the tail fit did not converge. The threshold is read-only here.",
+    body: "A splice joins two laws at this value: one for values up to the threshold and one for values above the threshold. "
+      + "Above gives the share of rows above the threshold, each row counted by its weight: a row of weight 3 counts as three rows. "
+      + "Fitted is the chance of passing the threshold from its own model (split method); From values up to it is what the "
+      + "model for values up to the threshold puts above it (layer method). An arrow gives the share as edited, and a dash while it "
+      + "cannot be read for the edits in force. The card shows the fitted tail shape and its 95% band. If the shape is at a limit of its "
+      + "range on every row above the threshold, the card names the limit and omits the band. If only some rows reach a limit, "
+      + "the card warns that the band may be unreliable. It also omits the band if the fit above the threshold stopped at or near a limit "
+      + "without converging. The threshold is read-only here.",
   }),
+  // Titles match PIECE_NAMES in splice/summary.py with "the threshold" in place of the number.
   splice_body: Object.freeze({
-    title: "Body",
-    body: "The law of the values up to the threshold. Its Mean and CV terms are edited as in any distributional "
-      + "model. In the split method the body is fitted to the values below the threshold, and an edit to it "
-      + "leaves the chance above the threshold alone. In the layer method the chance above is the body's own "
-      + "mass above the threshold, so a body edit moves it, and the threshold card shows the move.",
+    title: "Values up to the threshold",
+    body: "The law for values up to the threshold. Its terms are edited as in any distributional "
+      + "model. In the split method it is fitted to values up to the threshold alone, so an edit here leaves the chance of "
+      + "passing the threshold unchanged. In the layer method it is fitted to every row and sets that chance itself, so an edit "
+      + "here moves it and the threshold card shows the move.",
   }),
   splice_exceedance: Object.freeze({
-    title: "Chance above threshold",
+    title: "Chance of passing the threshold",
     body: "The chance that a row's value lies above the threshold, fitted on every row (split method only) as a "
       + "binomial model. Its curves read as any binomial model's on its link, and the axis names which: on a "
       + "logit link a relativity of the odds, on a log link a relativity of the chance itself, on an identity "
       + "link the amount added to the chance, and on any other link the effect on that link's scale. An edit "
-      + "here moves the chance above and nothing else.",
+      + "here moves that chance and nothing else.",
   }),
   splice_tail: Object.freeze({
-    title: "Tail",
-    body: "The law of the excess over the threshold, a generalized Pareto. Its Scale terms are edited as any term. "
+    title: "Values above the threshold",
+    body: "The law of the excess over the threshold, a generalised Pareto. Its Scale terms are edited as any term. "
       + "Its Shape is shown locked, with its 95% band, and is not edited here.",
   }),
   splice_layer: Object.freeze({

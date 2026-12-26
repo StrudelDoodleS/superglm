@@ -143,6 +143,7 @@ import {
   renderFeatureList,
   storeFeatureListOpen
 } from "./views/feature_list.js";
+import { renderPart } from "./views/part.js";
 import { hasParameters, parameterGroups, pieceGroups, withInteractions } from "./views/feature_groups.js";
 import { bandText, drawInteractionChart } from "./chart/interaction_chart.js";
 import { showFeature, zoomKey } from "./state/feature_view.js";
@@ -339,6 +340,7 @@ featureListNodes.rows?.before(thresholdCardNode);
 // Open by default only where the open list still leaves the chart 600px beside
 // the inspector: 1086px plus the 192px the open list takes over its strip.
 let featureListOpen = readFeatureListOpen(window.matchMedia("(min-width: 1278px)").matches);
+const termPart = document.getElementById("termPart");
 const termNameNode = document.getElementById("termName");
 const termKind = document.getElementById("termKind");
 const termEdf = document.getElementById("termEdf");
@@ -1724,6 +1726,7 @@ function renderChartWorkspace() {
   updateShapeActions(term, selection);
   updateRuleActions(term, selection);
   updateResetOrderAction(term);
+  renderPart(plotColumn, termPart, term);
   if (!tableView) drawChart(term, selection, chartContext);
   const collapsedOriginalNote = selectionContextNote(term);
   renderContextBar(
@@ -1765,11 +1768,12 @@ function renderInteractionWorkspace(shown, mode) {
     mode, handlesAvailable: false, handlesReason: NOT_EDITED, knotsReason: NOT_EDITED, moveReason: NOT_EDITED
   });
   renderTermView("chart");
+  renderPart(plotColumn, termPart, shown);
   drawInteraction(shown);
   termNameNode.textContent = shown.title;
   termKind.textContent = shown.kind;
   termReference.hidden = false;
-  termReference.textContent = `reference ${shown.band_label} ${bandText(shown.reference)}`;
+  termReference.textContent = `gap against ${shown.band_label} ${bandText(shown.reference)}`;
   renderRuleChip(termRule, shown);
   statusNode.classList.remove("is-error");
   statusNode.textContent = `${shown.bands.length} bands of ${shown.band_label}`;
@@ -2083,7 +2087,7 @@ function featureGroups(terms, splice, interactions = {}) {
 // A splice's locked shape row changes only with the fit, which the revision keys.
 function termCatalogueKey(terms, chartGeneration, splice, interactions) {
   const groups = featureGroups(terms, splice, interactions).map(
-    ([group, names]) => `${group}\u0000${names.join("\u0000")}`
+    ([group, names, , piece]) => `${piece?.label ?? ""}\u0000${group}\u0000${names.join("\u0000")}`
   ).join("\u0001");
   return `${groups}\u0002${chartGeneration ?? 0}`;
 }

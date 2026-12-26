@@ -192,11 +192,8 @@
   font-size: var(--font-size-xs);
   font-weight: 600;
 }
-.diagnose-group th[data-role="average"] {
-  color: var(--blue);
-}
-.diagnose-group th[data-role="spread"] {
-  color: var(--orange-text);
+.diagnose-group th[data-role]:not([data-role=""]) {
+  color: var(--part-text);
 }
 .diagnose-cell[data-shape="straight"],
 .diagnose-cell[data-shape="simplest"],
