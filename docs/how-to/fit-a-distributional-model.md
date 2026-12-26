@@ -63,9 +63,9 @@ intercept only). At least one parameter must be given. The model copies the
 declarations and family configuration at construction.
 
 NEON: Use `s("age")` for a spline, `cat("region")` for categories, `re("broker")` for
-a random effect, `term("age", Numeric())` for a straight line, and
-`offset("log_exposure")` for the parameter's offset. One term needs no list. A bare
-column name in the list is refused with these choices. A `{column: spec}`
+a random effect, a bare column name (`"age"`) for a straight line, and
+`offset("log_exposure")` for the parameter's offset. A bare name never infers
+categories from the data. One term needs no list. A `{column: spec}`
 dict, such as a `features` dict written for `SuperGLM`, can stand among the
 terms and adds one term per entry, in the dict's order:
 `location=[{"age": Spline(k=10), "vehicle_age": Spline(k=8)}, ti("age", "vehicle_age")]`.
@@ -75,8 +75,7 @@ NEON: The helper form declares the same model, by position:
 instance throughout. A helper is needed for another link or for no intercept, and its
 result can also be the keyword's value:
 `location=family.location(s("age"), link="log")`, `scale=family.scale(cat("region"),
-intercept=False)`. In a helper a bare string means a numeric linear term:
-`family.location("age")`. It never infers categories from the data.
+intercept=False)`.
 See
 [Declaring terms](specify-features.md#declaring-terms).
 
@@ -276,14 +275,13 @@ default prior weight:
 ```python
 import numpy as np
 
-from superglm import NegativeBinomialLS, Numeric, SuperLSS, offset, term
+from superglm import NegativeBinomialLS, SuperLSS, offset
 
 def nb2_model(*, mean_offset=None, theta_offset=None):
-    ages = [term("DrivAge", Numeric()), term("VehAge", Numeric())]
     return SuperLSS(
         NegativeBinomialLS(),
-        mean=[*ages, offset(mean_offset)],
-        theta=[*ages, offset(theta_offset)],
+        mean=["DrivAge", "VehAge", offset(mean_offset)],
+        theta=["DrivAge", "VehAge", offset(theta_offset)],
     )
 
 
@@ -1417,11 +1415,11 @@ from the fitting frame; numeric arrays align with its original rows. A list of
 columns or a list of numeric arrays adds its contributions on the link scale:
 
 ```python
-from superglm import GaussianLS, Numeric, SuperLSS, offset, term
+from superglm import GaussianLS, SuperLSS, offset
 
 model = SuperLSS(
     GaussianLS(),
-    location=[term("age", Numeric()), offset(["baseline_location", "location_adjustment"])],
+    location=["age", offset(["baseline_location", "location_adjustment"])],
     scale=[offset([scale_offset, scale_adjustment])],
 ).fit(X_train, y_train, sample_weight=case_weights)
 ```
@@ -2029,7 +2027,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2, norm
 
-from superglm import GaussianLS, Numeric, SuperLSS, term
+from superglm import GaussianLS, SuperLSS
 
 data_dir = Path("data")
 frequency = pd.read_csv(data_dir / "freMTPL2freq.csv")
@@ -2056,8 +2054,8 @@ for column in columns:
 def fit_candidate(scale_columns):
     return SuperLSS(
         GaussianLS(scale_floor=0.05),
-        location=[term(column, Numeric()) for column in columns],
-        scale=[term(column, Numeric()) for column in scale_columns],
+        location=columns,
+        scale=scale_columns,
     ).fit(
         train[columns],
         train["LogClaimAmount"].to_numpy(),

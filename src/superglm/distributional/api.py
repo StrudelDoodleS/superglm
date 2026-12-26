@@ -457,11 +457,11 @@ class SuperLSS:
     *predictors : BoundPredictor
         Declarations made by the helpers of this same family instance, such as
         ``family.location(s("age"), link="log")``, in any order. A helper is
-        needed only for ``link=`` or ``intercept=False``. In a helper, a bare
-        column name declares a numeric linear term.
+        needed only for ``link=`` or ``intercept=False``.
     **parameters : term, list of terms, or BoundPredictor
         The terms of one family parameter, under its name, as in
-        ``mean=[s("age"), cat("region"), offset("log_cover")]``. An empty list
+        ``mean=[s("age"), cat("region"), offset("log_cover")]``. A bare column
+        name is a straight line in a numeric column. An empty list
         is one number for the whole book, as is a parameter left out. A
         helper's result is accepted too. Each parameter may be given once, by
         keyword or by position, and at least one must be given.

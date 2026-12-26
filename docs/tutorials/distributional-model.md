@@ -105,8 +105,7 @@ have separate coefficients because they belong to different predictors.
 
 `kind="cr"` selects a cubic regression spline. `k` sets its basis size;
 smoothing determines how much of that flexibility the fit uses. NEON: for a
-straight line instead of a curve, write `term("age", Numeric())`. A bare column
-name in the list is an error that says so.
+straight line instead of a curve, write the column name alone, `"age"`.
 Categories are always explicit with `cat(...)`, including categories stored
 as numbers.
 

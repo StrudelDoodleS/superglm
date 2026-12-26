@@ -6,7 +6,7 @@ penalty, effective degrees of freedom, or coefficient uncertainty.
 
 ```python
 import numpy as np
-from superglm import NegativeBinomialLS, Numeric, SuperLSS, offset, s, term
+from superglm import NegativeBinomialLS, SuperLSS, offset, s
 
 model = SuperLSS(
     NegativeBinomialLS(),
@@ -81,7 +81,7 @@ replacement values, even when the new frame has the same row count:
 ```python
 model = SuperLSS(
     NegativeBinomialLS(),
-    mean=[term("age", Numeric()), offset(np.log(exposure)), offset(adjustment)],
+    mean=["age", offset(np.log(exposure)), offset(adjustment)],
 ).fit(train, claim_count)
 
 prediction = model.predict(

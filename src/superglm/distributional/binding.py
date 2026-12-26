@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MethodType
@@ -233,9 +233,8 @@ def comparison_predictor_name(family: DistributionalFamily, selector) -> str:
     return name
 
 
-type _KeywordTerm = BoundTerm | BoundInteraction | BoundOffset | Mapping[Hashable, FeatureSpec]
 #: What ``SuperLSS`` takes for one parameter written as a keyword.
-type ParameterInput = _KeywordTerm | Sequence[_KeywordTerm] | BoundPredictor
+type ParameterInput = TermInput | BoundOffset | Sequence[TermInput | BoundOffset] | BoundPredictor
 
 
 def _parameter_list(family: DistributionalFamily) -> str:
@@ -255,16 +254,10 @@ def _keyword_predictor(family: DistributionalFamily, name: str, given: object) -
         return given
     entries = given if isinstance(given, list | tuple) else (given,)
     for entry in entries:
-        if isinstance(entry, str):
-            raise TypeError(
-                f"{name}= takes terms, and {entry!r} is a column name. Say how the column enters: "
-                f"sg.s({entry!r}) for a curve, sg.cat({entry!r}) for categories, or "
-                f"sg.term({entry!r}, sg.Numeric()) for a straight line"
-            )
         if (
             entry is None
             or isinstance(entry, BoundPredictor | MethodType)
-            or (isinstance(entry, Iterable) and not isinstance(entry, Mapping))
+            or (isinstance(entry, Iterable) and not isinstance(entry, str | Mapping))
         ):
             raise TypeError(
                 f"{name}= takes one term, a list of terms such as [sg.s('age'), sg.cat('area')], "

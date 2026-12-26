@@ -155,7 +155,7 @@ position, and is the way for a class whose name is also an option of `SuperLSS`,
 ```python
 by_class = sg.SuperLSS(
     family,
-    Fire_and_theft=[sg.term("age", sg.Numeric())],
+    Fire_and_theft=["age"],
     Comprehensive=[sg.s("age"), sg.cat("channel")],
 )
 by_class.fit_reml(X, y)

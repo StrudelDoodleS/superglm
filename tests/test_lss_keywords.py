@@ -57,19 +57,25 @@ def test_keywords_fit_the_model_the_helpers_declare(book, discrete):
     _fitted_alike(keyword, helper, X, counts)
 
     two = sg.NegativeBinomialLS()
-    # Out of the family's order, with a bare term for theta.
+    # Out of the family's order, with one bare column, a straight line, for theta.
     keyword = sg.SuperLSS(
-        two, theta=area, mean=[age, area, both, sg.offset("log_cover")], **options
+        two, theta="extra", mean=[age, area, both, sg.offset("log_cover")], **options
     )
     helper = sg.SuperLSS(
-        two, two.mean(age, area, both, offset="log_cover"), two.theta(area), **options
+        two, two.mean(age, area, both, offset="log_cover"), two.theta("extra"), **options
     )
     _fitted_alike(keyword, helper, X, counts)
 
     three = sg.GeneralizedGammaLSS()
-    keyword = sg.SuperLSS(three, mean=[age, sg.offset("log_cover")], scale=[area], **options)
+    keyword = sg.SuperLSS(
+        three, mean=[age, sg.offset("log_cover")], scale=["extra", area], **options
+    )
     helper = sg.SuperLSS(
-        three, three.mean(age, offset="log_cover"), three.scale(area), three.shape(), **options
+        three,
+        three.mean(age, offset="log_cover"),
+        three.scale("extra", area),
+        three.shape(),
+        **options,
     )
     _fitted_alike(keyword, helper, X, amounts)
 
@@ -113,16 +119,6 @@ REFUSED = {
         lambda: sg.SuperLSS(FAMILY, mean=[], discret=True),
         TypeError,
         r"'discret'.*mean, scale.*discrete",
-    ),
-    "a column name": (
-        lambda: sg.SuperLSS(FAMILY, mean="age"),
-        TypeError,
-        r"^mean=.*sg\.s\('age'\)",
-    ),
-    "a column name in the list": (
-        lambda: sg.SuperLSS(FAMILY, mean=[sg.cat("area"), "age"]),
-        TypeError,
-        r"^mean=.*sg\.s\('age'\)",
     ),
     "a helper not called": (lambda: sg.SuperLSS(FAMILY, mean=FAMILY.mean), TypeError, "^mean="),
     "a helper's result in the list": (
