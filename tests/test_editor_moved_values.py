@@ -1,4 +1,4 @@
-"""NEON: moving one value of a term in the editor moves the quotes at that value alone."""
+"""Check that editing a value or level in the editor moves predictions at that value alone."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def _book():
 
 @functools.cache
 def _fitted(library, kind):
-    """The model of one term, and the editor's key for it."""
+    """Return a fitted one-term model and its editor term key."""
     column, spec = _DECLARED[kind]
     X, y = _book()
     if library is SuperGLM:
@@ -85,8 +85,9 @@ def _quotes(model, column, values):
 @pytest.mark.parametrize("kind", dict.fromkeys([*_TERM_TYPES, *_DECLARED]))
 @pytest.mark.parametrize("library", [SuperGLM, SuperLSS])
 def test_a_moved_value_moves_its_own_quotes_as_drawn(library, kind):
-    """NEON: over every kind of term: each quote moves by the ratio drawn at its value, 1 at a
-    value left alone, and a level the model never saw keeps its quote."""
+    """Moving a value or level of a term would fail, shift untouched values, or move
+    predictions for levels the fit never saw instead of applying the drawn ratio at that value alone.
+    """
     model, key = _fitted(library, kind)
     column = _DECLARED[kind][0]
     session = edit(model, train_data=_book())
@@ -112,8 +113,9 @@ def test_a_moved_value_moves_its_own_quotes_as_drawn(library, kind):
 
 @pytest.mark.parametrize("library", [SuperGLM, SuperLSS])
 def test_a_moved_random_effect_level_is_the_same_in_every_export(library):
-    """NEON: users would file a workbook or a saved model that quotes unseen levels otherwise
-    than the editor shows, or get no file at all."""
+    """Exporting a model with an edited random effect would fail, or produce a saved model,
+    rating table or reopened session whose predictions for unseen levels disagree with the editor.
+    """
     model, key = _fitted(library, "random effect")
     session = edit(model, train_data=_book())
     session.select_levels(key, ["B", "C"])
@@ -142,7 +144,9 @@ def test_a_moved_random_effect_level_is_the_same_in_every_export(library):
 @pytest.mark.filterwarnings("ignore:.*effective training rows")
 @pytest.mark.parametrize("specials", [["none", "lost"], ["lost"]])
 def test_a_special_level_without_rows_has_no_coefficient_to_edit(specials):
-    """NEON: users would see a special level move on the chart and its quote stay as it was."""
+    """Moving a special level that had no training rows would appear to succeed on the chart
+    while leaving its prediction unchanged instead of refusing the edit.
+    """
     X, y = _book()
     column = "marked" if "none" in specials else "band"
     family = GammaLS()

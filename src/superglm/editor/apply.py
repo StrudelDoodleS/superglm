@@ -745,8 +745,12 @@ def _ordered_spline_x(term: EditableTerm) -> NDArray:
 
 
 def level_moves(spec: RandomEffect, term: EditableTerm) -> NDArray[np.float64]:
-    """NEON: the edit's change to each level's coefficient, in the fitted level order. Every level
-    has its own coefficient, so the intercept, the quote of an unseen level, stays as fitted."""
+    """Return each level's link-scale shift in the fitted level order.
+
+    Every fitted level has its own coefficient and unseen levels contribute zero,
+    so applying these shifts leaves the intercept and unseen levels' predictions
+    unchanged.
+    """
     moved = term.edited_log_effect - term.original_log_effect
     by_level = dict(zip(term.levels or (), moved, strict=True))
     return np.array([by_level[str(level)] for level in spec._levels], dtype=np.float64)

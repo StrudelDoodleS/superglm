@@ -3,10 +3,11 @@
 A risk is a value for each feature column of the model. The browser names the
 columns it changes and the rest take the reference row's value
 (``LSSModelView.reference_row``). The payload carries each risk's link-scale
-predictors, for the model in force (``edited``) and (NEON: ``fitted`` is the model the editor was
-opened on, ``session.reference_model``, not the last Refit; the browser calls it "original"), in
-``parameter_names_`` order with every offset at zero, so the browser rebuilds
-the risk's distribution from them, as it does for the distribution panel.
+predictors for both the opened model (keyed as ``fitted`` from
+``session.reference_model``, shown as "original" in the browser rather than the
+latest Refit) and the model in force (``edited``), in ``parameter_names_`` order
+with every offset at zero, so the browser rebuilds the risk's distribution from
+them, as it does for the distribution panel.
 
 Each risk, and the reference risk, also carries its natural parameters and its
 mean and spread (``laws.law_moments``), fitted and edited. A family the browser

@@ -323,8 +323,9 @@ def test_a_superglm_session_has_no_risk_view(editor_model):  # noqa: F811
 
 
 def test_the_original_after_a_refit_and_an_edit_is_the_model_the_editor_opened():
-    """NEON: users would read a cut where the quote rose: Explain's "Edited ÷ original" was
-    measured from the last Refit, not from the opened model."""
+    """Explain's "Edited ÷ original" would disagree with the change from the opened model
+    after a Refit and a hand edit, and could show a cut where the prediction rose.
+    """
     case = gamma_case()
     session = open_case(case)
     session.stage_structural("collapse", "mean:region", {"levels": ["R5", "R6"]})
@@ -333,7 +334,7 @@ def test_the_original_after_a_refit_and_an_edit_is_the_model_the_editor_opened()
     row = {"age": 45.0, "region": "R6"}
     frame = session.model.reference_row().assign(**row)
     quoted = session.to_model().predict(frame)[0] / case.model.predict(frame)[0]
-    assert abs(quoted / 0.95 - 1.0) > 0.01  # The refit itself moved this quote.
+    assert abs(quoted / 0.95 - 1.0) > 0.01  # The refit itself moved this prediction.
 
     (risk,) = _risks(session, [row])["risks"]
 

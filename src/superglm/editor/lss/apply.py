@@ -2,9 +2,11 @@
 
 An edited curve lives on the term's grid, on the link scale of its parameter.
 A categorical term takes each non-base level's coefficient straight from the
-edited curve. NEON: a random effect's levels, and an ordered term's special levels, are
-coefficients of their own: each takes its level's change, and no intercept moves.
-Every other term is projected onto its basis by weighted least
+edited curve. A random effect's levels, and the special levels of an ordered
+term, each have their own coefficient: each takes its level's shift directly
+without moving the intercept (edits to the ordered levels beside specials are
+carried beside the fitted coefficients). Every other term is projected onto its
+basis by weighted least
 squares, as ``editor.apply`` projects a SuperGLM spline; where the basis cannot
 hold the drawn curve, the fitted coefficients stay unchanged and the term carries
 the change beside them (``features/hand_drawn.py``). The term's design
@@ -142,9 +144,9 @@ def _write_term(
     without_rows = set(map(str, getattr(spec, "_pinned_specials", ())))
     if (moved := sorted(without_rows & editor_apply.hand_set(term))) and not keep_pinned:
         raise EditorValueError(
-            f"NEON: {term.name!r} special level(s) {moved} had no training rows with weight in "
-            "this fit, so they have no coefficient to edit. Undo the edit to them, or refit on "
-            "data that carries them."
+            f"Special level(s) {moved} of {term.name!r} had no positive-weight training rows in "
+            "this fit, so they have no fitted coefficient to edit. Undo the edit to them, or refit "
+            "on data that includes them."
         )
     special = None if points_of(spec) else _free_level_slice(view._fitted, *split_key(term.name))
     if special is not None:
@@ -187,8 +189,11 @@ def _write_beside_specials(
     drawn: dict[str, GivenCurve],
     special: slice,
 ) -> None:
-    """NEON: an ordered term with special levels. Each special's own coefficient takes that
-    level's change, in place, and a change to the ordered levels goes into ``drawn``."""
+    """Apply edits to an ordered term that has active special levels.
+
+    Adds each special level's shift to ``coefficients[special]`` in place without
+    moving the intercept, and records any change to the ordered levels in ``drawn``.
+    """
     label, state, _ = _editable_slice(view, term)
     change = term.edited_log_effect - term.original_log_effect
     own, _ = _grid_design(view, term, label, state, special)  # One indicator per special level.
@@ -210,9 +215,9 @@ def _editable_slice(view: LSSModelView, term: EditableTerm) -> tuple[str, Any, s
         and holds_rules(view, term.name)
     ):
         raise EditorValueError(
-            f"NEON: {term.name!r} has special levels and a shape rule, and the editor cannot keep an "
-            "edit of such a term inside its rule yet. Edit a term without specials, or refit with "
-            "the change."
+            f"Cannot edit {term.name!r} by hand: it combines special levels with a "
+            "fit-time shape rule, which the editor cannot enforce together yet. "
+            "Remove either the special levels or the fit-time shape rule and refit to edit it."
         )
     if state.intercept_index is None:
         raise EditorValueError(
