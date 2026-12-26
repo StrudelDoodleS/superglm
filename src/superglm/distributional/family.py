@@ -800,9 +800,11 @@ class WallDisclosingFamily(Protocol):
     The text is appended to ``result_.warnings``, never raised; a hook that
     raises is dropped.
 
-    NEON: where the bounded quantity is a function of two predictors (``TiedZeroInflated``),
-    ``walls`` names the first, the second comes right after it, and ``tied_chance(theta)`` returns
-    per row that quantity and what one unit of the second adds to its logit.
+    Where the bounded quantity is determined by two consecutive predictors (as
+    in ``TiedZeroInflated``), ``walls`` returns the index of the first, the
+    second follows immediately after it, and ``tied_chance(theta)`` returns each
+    row's bounded probability together with the amount a unit increase in the
+    second predictor adds to its log-odds.
     """
 
     def walls(self) -> tuple[int, float, float]:

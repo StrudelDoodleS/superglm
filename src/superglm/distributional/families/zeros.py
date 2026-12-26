@@ -1,18 +1,19 @@
 """Zero-inflated and hurdle distributional families wrapping a base ``SuperLSS`` family.
 
 ``ZeroInflated`` adds a structural extra-zero probability beside a base law that already
-puts mass at zero; ``Hurdle`` models ``P(Y = 0)`` separately from a positive-outcome or
-zero-truncated count law. NEON: ``TiedZeroInflated`` is ``ZeroInflated`` with the extra-zero
-probability a function of the mean, by one level and one slope.
+puts mass at zero; ``TiedZeroInflated`` links that extra-zero probability to the mean via
+a scalar level and slope rather than a separate predictor; ``Hurdle`` models ``P(Y = 0)``
+separately from a positive-outcome or zero-truncated count law.
 
 Not here: row-level derivative composition (``superglm.distributional.kernels.zeros``).
 
 Method: Modelling overall ``E[Y]`` directly is the marginalised parametrisation of
 Long et al. (2014, *Statistics in Medicine*, doi:10.1002/sim.6293) and Smith et al.
-(2014, *Statistics in Medicine*, doi:10.1002/sim.6263). NEON: the tie by a level and a slope is
-the COZIGAM of Liu and Chan (2010, *Journal of Statistical Software*, doi:10.18637/jss.v035.i11);
-with level 0, the ZIP(tau) of Lambert (1992, *Technometrics*, doi:10.2307/1269547) and equation
-(17) of So (2024, arXiv:2307.07771).
+(2014, *Statistics in Medicine*, doi:10.1002/sim.6263). Tying the extra-zero log-odds to
+the base log-mean by a level and slope is the COZIGAM of Liu and Chan (2010, *Journal of
+Statistical Software*, doi:10.18637/jss.v035.i11); with level fixed at zero it reduces to
+the ``ZIP(tau)`` model of Lambert (1992, *Technometrics*, doi:10.2307/1269547) and
+equation (17) of So (2024, arXiv:2307.07771).
 """
 
 from __future__ import annotations
@@ -141,9 +142,10 @@ class _ZeroFamily(
     ShapePredictor,
     SkewPredictor,
 ):
-    """Shared adapter for :class:`ZeroInflated` and :class:`Hurdle`.
+    """Shared adapter for :class:`ZeroInflated`, :class:`TiedZeroInflated` and :class:`Hurdle`.
 
-    Natural parameters follow the base family's order, with the zero-part probability last.
+    Natural parameters follow the base family's order, ending with the zero-part probability
+    (or ``zero_level`` and ``zero_slope`` when tied).
     """
 
     stacked_curvature_directions: ClassVar[bool] = True
@@ -160,10 +162,10 @@ class _ZeroFamily(
     )
     _BASES: ClassVar[tuple[type, ...]]
     _ZERO: ClassVar[ParameterSpec]
-    _TIE: ClassVar[tuple[ParameterSpec, ...]] = ()  # NEON: parameters after _ZERO, when tied.
+    _TIE: ClassVar[tuple[ParameterSpec, ...]] = ()  # Extra parameter specs after _ZERO when tied.
     _BASE_MEAN: ClassVar[tuple[str, str]]
     _NO_ZEROS: ClassVar[str]
-    _SOME_LEFT: ClassVar[str] = ""  # NEON: follows _NO_ZEROS when the notice is not on every row.
+    _SOME_LEFT: ClassVar[str] = ""  # Suffix appended to _NO_ZEROS when only some rows hit zero.
 
     base: Any  # Wrapped base family instance (must belong to _BASES).
     parametrisation: Literal["mean", "base"] | None = None
@@ -231,9 +233,10 @@ class _ZeroFamily(
             return ()
         if self._TIE:
             return (
-                f"NEON: these rating tables describe {type(self.base).__name__}() alone. A row's "
-                "expected value is that mean times (1 - its chance of an extra zero), which "
-                'falls out of the mean, zero_level and zero_slope: read it with predict_zero(X)["extra"].',
+                f"These rating tables describe {type(self.base).__name__}() alone. Each row's "
+                "expected value is that distribution's mean times (1 - extra-zero probability), "
+                "which is determined by mean, zero_level and zero_slope; read it with "
+                'predict_zero(X)["extra"].',
             )
         zero, kept = self._ZERO.name, f"(1 - {self._ZERO.name})"
         cut = " / P(Y > 0 under the base count law)" if self._law.cut else ""
@@ -294,7 +297,7 @@ class _ZeroFamily(
         return result
 
     def _natural_jet(self, y, theta, weight, order: int):
-        """Return ``(jet, valid)`` for the base family, reparametrising column 0 to ``log(mean)`` when ``_overall``."""
+        """Return ``(jet, valid)`` for the base family, reparametrising column 0 to ``log(mean)`` when ``_overall`` or tied."""
         found = self.base.evaluate_natural(y, theta, self._bound(y, weight), derivative_order=order)
         jet = [found.optimizing_log_likelihood[:, None], found.score, found.hessian_packed]
         jet, mean = [np.array(part) for part in jet[: order + 1]], theta[:, 0]
@@ -309,7 +312,7 @@ class _ZeroFamily(
         return self._natural_jet(np.zeros(len(theta)), theta, np.ones(len(theta)), order)
 
     def _zero_jets(self, theta: NDArray) -> tuple[Any, Any]:
-        """NEON: return zero_part's two jets for the rows of theta, here in the zero part's probability."""
+        """Return ``zero_part`` jets for ``theta``, differentiated with respect to the zero probability."""
         return zero_part("natural", theta[:, -1])
 
     def _base_theta(self, theta: NDArray) -> NDArray[np.float64]:
@@ -541,9 +544,9 @@ class _ZeroFamily(
     def run_to(self) -> dict[int, tuple[float, ...]]:
         """Return boundary values per parameter index where sparse levels can leave it undetermined.
 
-        Always includes ``(0.0, 1.0)`` for the zero-part probability (all-positive or all-zero
+        Includes ``(0.0, 1.0)`` for an untied zero-part probability (all-positive or all-zero
         levels), and adds ``0.0`` for ``mean`` on base-form count hurdles (levels whose positive
-        counts are all 1).
+        counts are all 1). Tied families are handled jointly via ``tied_chance``.
         """
         own = {0: (0.0,)} if self._cut and not self._overall else {}
         return own if self._TIE else own | {len(self.base.parameters): (0.0, 1.0)}
@@ -658,6 +661,7 @@ class ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
 
     See Also
     --------
+    TiedZeroInflated : Zero-inflated family whose extra-zero probability follows the mean.
     Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
     """
 
@@ -690,38 +694,51 @@ class ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
 
 @dataclass(frozen=True)
 class TiedZeroInflated(_ZeroFamily):
-    """NEON: zero-inflated family with one predictor: the chance of an extra zero is a function of the mean.
+    """Zero-inflated family whose extra-zero probability follows the mean.
 
-    NEON: law of ZeroInflated with logit(p) = zero_level - zero_slope * log(m); p = chance of an
-    extra zero, m = the row's own mean, its offset included. zero_slope > 0: a higher mean, fewer
-    extra zeros; its sign is not constrained. zero_level and zero_slope are one number each for
-    the book and need no predictor from the user; bind_predictor(family, "zero_level", ...) gives
-    one terms.
+    Each observation is a structural extra zero with probability ``p``; otherwise it
+    follows ``base``, which already puts mass at zero. Instead of a separate linear
+    predictor for the zeros, the extra-zero log-odds are tied to each row's mean ``m``
+    (its offset included) by ``logit(p) = zero_level - zero_slope * log(m)``. A positive
+    ``zero_slope`` gives rows with a higher mean fewer extra zeros, though the sign of
+    ``zero_slope`` is unconstrained.
+
+    Both ``zero_level`` and ``zero_slope`` default to one scalar parameter for the whole
+    dataset and need no predictor declaration. Pass
+    ``bind_predictor(family, "zero_level", ...)`` (or ``"zero_slope"``) to add terms to
+    either one.
 
     Parameters
     ----------
     base : PoissonLS, NegativeBinomialLS or TweedieLSS
-        NEON: law of the rows that are not extra zeros, as in ZeroInflated.
+        Base family for non-extra-zero observations. Call its predictor helpers on this
+        ``TiedZeroInflated`` instance rather than on ``base``.
     parametrisation : {"mean", "base"}, default="mean"
-        NEON: what mean, and so m, stands for. "mean": overall E[Y]; base law's mean is
-        E[Y] / (1 - p). "base": the base law's own mean, as in Lambert (1992), So (2024) and the
-        COZIGAM of Liu and Chan (2010); predict() still returns E[Y].
+        Controls what the ``mean`` predictor and ``m`` in the tie represent. ``"mean"``
+        models overall ``E[Y]`` including extra zeros (with base mean ``E[Y] / (1 - p)``),
+        so relativities and rating tables read like other families. ``"base"`` models the
+        base family's own mean, matching COZIGAM (Liu and Chan 2010,
+        doi:10.18637/jss.v035.i11) and, when ``zero_level`` is zero, ``ZIP(tau)``
+        (Lambert 1992, doi:10.2307/1269547; So 2024, arXiv:2307.07771);
+        :meth:`SuperLSS.predict` still returns overall ``E[Y]``.
 
     See Also
     --------
-    ZeroInflated : NEON: extra-zero probability with a predictor of its own.
+    ZeroInflated : Zero-inflated family with its own linear predictor for extra zeros.
+    Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
     """
 
     constant_unless_given: ClassVar[tuple[str, ...]] = ("zero_level", "zero_slope")
-    vanishes_at_walls = (-2, -1)  # NEON: no extra zeros: level and slope leave the step together.
+    # When extra zeros vanish, zero_level and zero_slope leave the coefficient step together.
+    vanishes_at_walls = (-2, -1)
     _BASES = (*_COUNTS, TweedieLSS)
     _ZERO = ParameterSpec(
         "zero_level",
         IdentityLink(),
         "zero",
         ParameterSupport(),
-        label="Level of the extra zeros",  # NEON: provisional label.
-        description="NEON: log-odds of an extra zero for a row whose mean is 1.",
+        label="Level of the extra zeros",
+        description="Log-odds of an extra zero for an observation whose mean is 1.",
         raising="neither",
     )
     _TIE = (
@@ -730,43 +747,44 @@ class TiedZeroInflated(_ZeroFamily):
             IdentityLink(),
             "zero",
             ParameterSupport(),
-            label="Slope of the extra zeros",  # NEON: provisional label.
+            label="Slope of the extra zeros",
             description=(
-                "NEON: fall in the log-odds of an extra zero per unit of log(mean); above 0, "
-                "rows with a higher mean have fewer extra zeros."
+                "Fall in the log-odds of an extra zero per unit increase in log(mean); "
+                "values above 0 give rows with a higher mean fewer extra zeros."
             ),
             raising="neither",
         ),
     )
     _BASE_MEAN = ZeroInflated._BASE_MEAN
     _NO_ZEROS = (
-        "NEON: no extra zeros in {where}: {base} already produces at least as many zeros there, "
-        "so the chance of an extra zero went to zero and predictions match {base} alone. "
-        "zero_level and zero_slope have no finite estimate: they mean nothing and their standard "
-        "errors are unreliable. Remedy: fit {base} directly."
+        "the data show no extra zeros in {where}: {base} already produces at least as many zeros "
+        "there, so the extra-zero probability went to zero and predictions there stay usable, "
+        "matching {base} alone. zero_level and zero_slope have no finite estimate and their "
+        "standard errors are unreliable. Fit {base} directly."
     )
     _SOME_LEFT = (
-        " NEON: the other rows keep a chance of an extra zero. If they are a few rows at one end "
-        "of the mean, a book without extra zeros shows the same: compare with {base}."
+        " Note that the other rows keep a positive extra-zero probability; when that occurs only "
+        "at one end of the mean, data without extra zeros behave the same way, so compare with "
+        "{base} before relying on those rows."
     )
 
     def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:
-        """NEON: validate natural parameters; level and slope are unbounded, so nothing is nudged."""
+        """Validate natural parameters without nudging the unbounded level and slope."""
         return DeclaredScalarFamily._theta(self, theta, n_observations)
 
     def tied_chance(self, theta: NDArray) -> tuple[NDArray, NDArray]:
-        """NEON: per row, the chance of an extra zero and what one unit of slope adds to its logit."""
+        """Return each row's extra-zero probability and its log-odds change per unit of ``zero_slope``."""
         slope_moves = -np.log(theta[:, 0])
         return np.exp(self._zero_jets(theta)[0][0][:, 0]), slope_moves
 
     def initialize(self, y: NDArray, plan) -> InitialParameterState:
-        """NEON: start as ZeroInflated does, with slope 0 and the level at that start's logit."""
+        """Initialise from ``ZeroInflated``'s starting values, with ``zero_slope`` at 0 and ``zero_level`` at its log-odds."""
         theta = super().initialize(y, plan).theta
         level = np.log(theta[:, -1:]) - np.log1p(-theta[:, -1:])
         return InitialParameterState(np.hstack((theta[:, :-1], level, np.zeros_like(level))))
 
     def _zero_jets(self, theta: NDArray) -> tuple[Any, Any]:
-        """NEON: return zero_part's jets in the logit of p, from m, level and slope."""
+        """Return ``zero_part`` jets on the logit scale from ``mean``, ``zero_level`` and ``zero_slope``."""
         return zero_part("logit", theta[:, -2] - theta[:, -1] * np.log(theta[:, 0]))
 
     def _parts(self, theta: NDArray) -> tuple[NDArray, NDArray, NDArray]:

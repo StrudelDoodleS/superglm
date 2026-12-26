@@ -256,9 +256,9 @@ def open_at_an_end(
 
     Marks entries whose fitted parameter lies within ``LINK_TAIL`` of a boundary declared in
     ``family.run_to`` and whose link-scale standard error is missing, non-positive, or above
-    ``_LOOSE_END``. Returns all ``False`` for families without ``run_to``. NEON: except a tied
-    chance (``tied_chance``) whose level and slope are both constants: the same rule on that
-    chance marks level and slope together.
+    ``_LOOSE_END``. For a family with ``tied_chance`` whose level and slope are both constant
+    predictors, applies the same boundary and standard-error rule to the tied probability and
+    marks both parameters together. Returns all ``False`` when neither applies.
     """
     loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
     if ends := getattr(fitted.family, "run_to", None):
@@ -273,8 +273,8 @@ def open_at_an_end(
     own = [state.coefficient_slice for state in fitted.layout.predictors[-2:]]
     tied = getattr(fitted.family, "tied_chance", None)
     if tied and own[1].stop - own[0].start == 2:
-        # NEON: a tied chance, both its numbers constant: error of level + each * slope; near an end
-        # and loose, a row holds both numbers.
+        # Constant tied level and slope: hold both on rows where the tied probability lies
+        # within LINK_TAIL of 0 or 1 and its log-odds standard error is missing or above _LOOSE_END.
         block = principal_block(
             kept(fitted.inference, "covariance"), slice(own[0].start, own[1].stop)
         )
@@ -335,7 +335,7 @@ def held_in_draws(
     parameters = zip(family, fitted.compiled_predictors, layout, strict=True)
     for at, (parameter, predictor, state) in enumerate(parameters):
         if at == len(layout) - 1 and hasattr(fitted.family, "tied_chance"):
-            continue  # NEON: a tied chance's slope is held with its level, which says so.
+            continue  # Tied slope is held alongside its level, which emits the draw notice.
         if parameter.role in ("mean", "location", "zero"):
             claimless = claimless_rows(predictor.compiled, frame)
             if n := int(np.count_nonzero(held[:, at] & ~claimless)):

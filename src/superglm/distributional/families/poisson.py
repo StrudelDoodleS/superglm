@@ -82,7 +82,7 @@ class PoissonLS(
     --------
     NegativeBinomialLS : Count family with a separate overdispersion (``theta``) predictor.
     ZeroInflated : Add an extra-zero predictor to a count or Tweedie family.
-    TiedZeroInflated : NEON: extra zeros as a function of the mean, no predictor of their own.
+    TiedZeroInflated : Add an extra-zero probability driven by the mean, with no separate predictor.
     Hurdle : Pair a zero-probability predictor with a zero-truncated count or positive law.
     """
 

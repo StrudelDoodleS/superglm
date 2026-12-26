@@ -1111,7 +1111,7 @@ def _disclosures(
             if wall is not None and (any(wall.pressed) or wall.unresolved):
                 try:
                     index, _, _ = family.walls()
-                    last = index + hasattr(family, "tied_chance")  # NEON: level and slope.
+                    last = index + hasattr(family, "tied_chance")  # Tied: level and slope.
                     assert excluded is not None
                     for state in layout.predictors:
                         if index <= state.parameter_index <= last:

@@ -501,7 +501,7 @@ class SuperLSS:
     GammaLS : Positive responses with mean and coefficient of variation.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
     ZeroInflated : Count or Tweedie family with an extra-zero probability predictor.
-    TiedZeroInflated : NEON: the same with the extra-zero probability a function of the mean.
+    TiedZeroInflated : Count or Tweedie family whose extra-zero probability follows the mean.
     Hurdle : Zero-probability predictor paired with a positive-outcome or truncated-count law.
     bind_predictor : Declare predictors for a custom family.
 
@@ -1724,10 +1724,10 @@ class SuperLSS:
         pandas.DataFrame
             Indexed like ``X``, with column ``zero`` for ``P(Y = 0)``. For
             ``ZeroInflated`` and ``TiedZeroInflated``, also includes ``extra`` (the structural
-            extra-zero probability: ``extra_zero`` of :meth:`predict_parameters`, or, tied, NEON:
-            the function of mean, zero_level and zero_slope)
-            and ``own`` (the base distribution's zeros among the remaining rows),
-            with ``zero = extra + own``.
+            extra-zero probability: equal to ``extra_zero`` from :meth:`predict_parameters` for
+            ``ZeroInflated``, or derived from ``mean``, ``zero_level`` and ``zero_slope`` for
+            ``TiedZeroInflated``) and ``own`` (the base distribution's zeros among the remaining
+            rows), with ``zero = extra + own``.
 
         Raises
         ------

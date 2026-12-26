@@ -317,7 +317,7 @@ def resolve_predictors(
         if predictor.name not in names:
             raise ValueError(f"Unknown predictor name: {predictor.name}")
         by_name[predictor.name] = predictor
-    # NEON: a family's constant_unless_given names the parameters that need no declaration.
+    # Supply intercept-only predictors for optional parameters omitted by the caller.
     optional = getattr(owned_family, "constant_unless_given", ())
     for name in optional:
         by_name.setdefault(name, bind_predictor(owned_family, name))

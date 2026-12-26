@@ -30,12 +30,12 @@ class WallRows(NamedTuple):
     values: NDArray[np.float64]
     upper_side: NDArray[np.bool_]
     near: NDArray[np.bool_]
-    # NEON: second predictor that moves the parameter's linear predictor, and by how much per row.
+    # Optional second predictor moving a tied bounded quantity, paired with its per-row log-odds multiplier.
     slope: tuple[PredictorState, NDArray[np.float64]] | None = None
 
     @property
     def coefficients(self) -> slice:
-        """NEON: coefficients of the predictors that move the bounded parameter."""
+        """Return the coefficient slice covering the predictor(s) that move the bounded parameter."""
         last = self.state if self.slope is None else self.slope[0]
         return slice(self.state.coefficient_slice.start, last.coefficient_slice.stop)
 
