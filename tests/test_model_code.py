@@ -254,7 +254,7 @@ ROUND_TRIPS = {
     "SuperLSS named factor smooth at held smoothing": _named_factor_smooth,
     "TweedieLSS": _tweedie,
     "a law that wraps another": _hurdle,
-    "NEON: a law whose constants the user left out": _tied,
+    "a law with omitted default constants": _tied,
 }
 
 

@@ -757,8 +757,8 @@ class TiedZeroInflated(_ZeroFamily):
     )
     _BASE_MEAN = ZeroInflated._BASE_MEAN
     _NO_ZEROS = (
-        "the data show no extra zeros in {where}: {base} already produces at least as many zeros "
-        "there, so the extra-zero probability went to zero and predictions there stay usable, "
+        "the data show no extra zeros in {where}: {base} already produces at least as many zeros, "
+        "so the extra-zero probability went to zero and predictions there stay usable, "
         "matching {base} alone. zero_level and zero_slope have no finite estimate and their "
         "standard errors are unreliable. Fit {base} directly."
     )

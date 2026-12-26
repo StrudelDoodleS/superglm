@@ -1,6 +1,10 @@
-"""NEON: TiedZeroInflated: its likelihood against So (2024) and ZeroInflated, its fits against the
-maximum of a likelihood written from the definition, and books whose level and slope have no
-finite estimate. Its derivatives and functions are in test_zero_laws.py."""
+"""Tests for ``TiedZeroInflated``: likelihood definitions, unpenalised maxima and boundary fits.
+
+Checks the log-likelihood against So (2024) and ``ZeroInflated``, unpenalised estimates and
+covariance against the likelihood written from its definition, optional constant predictors,
+and behaviour when data have no extra zeros or a claim-free level. Higher-order derivatives
+and distribution functions are covered in ``tests/test_zero_laws.py``.
+"""
 
 from __future__ import annotations
 
@@ -19,8 +23,10 @@ LEVEL, SLOPE = -0.4, 0.9
 
 
 def _book(law, form="mean", extra=True, n=3000, seed=3):
-    """NEON: made book: x on 201 points, z 0 or 1, cover 0.2 to 1 in the mean, extra zeros by
-    LEVEL and SLOPE when asked; uniform draws, so the same on every platform."""
+    """Generate a deterministic synthetic count book with optional tied extra zeros.
+
+    Uses uniform draws transformed via ``ppf`` so the dataset is identical across platforms.
+    """
     draws = np.random.default_rng(seed).random((5, n))
     x, z = np.round(2 * draws[0] - 1, 2), (draws[1] < 0.4).astype(float)
     cover = np.log(np.round(0.2 + 0.8 * draws[2], 2))
@@ -41,8 +47,7 @@ def _model(family, *terms, **options):
 
 
 def test_level_zero_is_the_published_loss():
-    """NEON: level 0, base form, Poisson: the loss of So (2024), arXiv 2307.07771, equation (17),
-    plus the ln y! that it leaves out."""
+    """Base-form ``TiedZeroInflated(PoissonLS())`` at level 0 would disagree with the published loss in So (2024, arXiv:2307.07771, eq. 17) plus ``log(y!)``."""
     y, mu, gamma = np.array([0.0, 0.0, 1.0, 4.0]), np.array([0.07, 2.5, 0.07, 2.5]), 0.6
     odds = mu**gamma
     zero = np.log1p(odds) - np.log1p(odds * np.exp(-mu))
@@ -56,7 +61,7 @@ def test_level_zero_is_the_published_loss():
 @FORMS
 @pytest.mark.parametrize("name", ["inflated Poisson", "inflated NB", "inflated Tweedie"])
 def test_slope_zero_is_one_chance_for_the_book(name, form):
-    """NEON: slope 0: value and base-law scores are those of ZeroInflated with a constant chance."""
+    """At ``zero_slope == 0``, log-likelihoods and base-law scores would diverge from ``ZeroInflated`` with a constant extra-zero probability."""
     two, base, _, own, above = LAWS[name]
     y, theta, chance = np.array([above, 0.0]), np.tile(own, (2, 1)), np.full(2, 0.2)
     found, wanted = (
@@ -74,10 +79,7 @@ def test_slope_zero_is_one_chance_for_the_book(name, form):
 
 @pytest.mark.parametrize("name", ["tied Poisson", "tied NB", "tied Tweedie"])
 def test_a_certain_extra_zero_asks_nothing_of_the_base_law(name):
-    """NEON: a zero row that is an extra zero for certain (a level without claims under a steep
-    slope): its base mean E[Y] / (1 - p) is exp(600), beyond any base law's range. The binned
-    fit's rows and the dense fit's natural route both serve it, value and derivatives 0; refused,
-    that one row stops the whole fit."""
+    """A zero observation whose tied extra-zero probability reaches 1 (pushing ``E[Y] / (1 - p)`` past the base law's range) would fail evaluation and stall both binned and dense fits instead of returning zero value and derivatives."""
     kind, base, _, own, above = LAWS[name]
     family, y = kind(base, "mean"), np.array([0.0, above])
     links = [spec.default_link for spec in family.parameters]
@@ -98,7 +100,7 @@ def test_a_certain_extra_zero_asks_nothing_of_the_base_law(name):
 
 
 def _log_likelihood(at, frame, y, form, size):
-    """NEON: the tied law's log-likelihood from its definition; at = (1, x, z, [log size], level, slope)."""
+    """Evaluate the ``TiedZeroInflated`` log-likelihood from its definition at ``(1, x, z, [log size], level, slope)``."""
     eta = at[0] + at[1] * frame["x"] + at[2] * frame["z"] + frame["cover"]
     chance = expit(at[-2] - at[-1] * eta)
     mean = np.exp(eta) / (1 - chance) if form == "mean" else np.exp(eta)
@@ -113,8 +115,7 @@ def _log_likelihood(at, frame, y, form, size):
 @FORMS
 @pytest.mark.parametrize("law", ["poisson", "nb"])
 def test_a_fit_is_the_likelihoods_own_maximum(law, form):
-    """NEON: unpenalised fit: score of the likelihood written from its definition is 0 at the
-    estimates, and the covariance is the inverse of its Hessian (both by differences)."""
+    """Unpenalised fits would stop away from the maximum of the tied log-likelihood or report standard errors that disagree with the inverse observed Hessian."""
     frame, y = _book(COUNT[law], form)
     base = sg.PoissonLS() if law == "poisson" else sg.NegativeBinomialLS()
     model = _model(sg.TiedZeroInflated(base, form), "x", "z").fit(frame, y)
@@ -142,8 +143,7 @@ def test_a_fit_is_the_likelihoods_own_maximum(law, form):
 
 @FORMS
 def test_one_predictor_is_all_a_user_writes(form):
-    """NEON: level and slope need no declaration (declared, the model is the same); a row's chance
-    of an extra zero follows from its own mean, offset included."""
+    """Omitting ``zero_level`` and ``zero_slope`` would change predictions, leak them into ``to_python()`` or missing-predictor errors, or compute ``predict_zero`` without the offset-included mean."""
     frame, y = _book(COUNT["nb"], form)
     family = sg.TiedZeroInflated(sg.NegativeBinomialLS(), form)
     mean = lambda: family.mean(s("x"), cat("group"), offset="cover")  # noqa: E731
@@ -158,7 +158,7 @@ def test_one_predictor_is_all_a_user_writes(form):
     np.testing.assert_allclose(model.predict_zero(frame)["extra"], extra, rtol=1e-12)
     kept = 1 - extra if form == "base" else 1.0
     np.testing.assert_allclose(model.predict(frame), theta["mean"] * kept, rtol=1e-12)
-    # NEON: only the base form's rating tables need the chance beside them, and say where it is.
+    # Only the base parametrisation needs a rating-table note pointing to predict_zero.
     assert ["predict_zero" in note for note in family.rating_notes] == [True] * (form == "base")
     estimate = np.array([model.coef_[f"zero_{name}:(intercept)"] for name in ("level", "slope")])
     errors = np.sqrt(np.diag(model.covariance_))[-2:]
@@ -172,7 +172,7 @@ def test_one_predictor_is_all_a_user_writes(form):
 
 
 def _beside_poisson(form, y, frame, **options):
-    """NEON: the tied Poisson fit and the plain one of the same terms."""
+    """Fit ``TiedZeroInflated(PoissonLS(), form)`` alongside plain ``PoissonLS()`` with the same terms."""
     base = sg.PoissonLS()
     tied, own = (
         _model(family, "x", "z", **options).fit(frame, y)
@@ -185,8 +185,7 @@ def _beside_poisson(form, y, frame, **options):
 @FORMS
 @pytest.mark.parametrize("discrete", [False, True])
 def test_a_book_without_extra_zeros_gets_the_base_law(form, discrete):
-    """NEON: fewer zeros than Poisson's, claims at both ends of the mean: chance runs to 0, one
-    notice; predictions, intervals and effective degrees of freedom of the plain Poisson fit."""
+    """On data with fewer zeros than Poisson and positive responses at both ends of the mean, the fit would fail to drop to zero extra zeros, omit the notice, or drift from plain Poisson predictions, intervals and effective degrees of freedom."""
     frame, y = _book(lambda mean: stats.binom(6, mean / 6), extra=False)
     low, high = np.quantile(frame["first"], [0.05, 0.95])
     y = np.where((frame["first"] < low) | (frame["first"] > high), np.maximum(y, 1.0), y)
@@ -203,9 +202,7 @@ def test_a_book_without_extra_zeros_gets_the_base_law(form, discrete):
 
 @FORMS
 def test_a_slope_without_an_end_stops(form):
-    """NEON: no claim among the lowest means, no extra zeros elsewhere: the likelihood rises with
-    the slope without end (a step in the mean). The fit stops, says so once, and the rows past the
-    step keep the plain fit's predictions and intervals."""
+    """When the lowest-mean rows happen to be all zero with no extra zeros elsewhere, the slope would diverge without stopping instead of halting at 32, issuing one notice and matching plain Poisson on the remaining rows."""
     frame, y = _book(lambda mean: stats.binom(6, mean / 6), extra=False)
     lowest = frame["first"] <= np.quantile(frame["first"], 0.01)
     y = np.where(lowest, 0.0, y)
@@ -221,8 +218,7 @@ def test_a_slope_without_an_end_stops(form):
 
 
 def test_draws_hold_a_chance_the_data_do_not_determine():
-    """NEON: a Poisson book with a finite estimate that says nothing (slope 19, error 19): rows
-    whose chance is near 0 keep it in every draw, so their intervals are the plain fit's."""
+    """On a plain Poisson dataset with a poorly determined finite slope (here slope 19, SE 19), base-form predictive draws would swing wildly on rows near zero extra-zero probability instead of holding them fixed and matching plain Poisson intervals."""
     frame, y = _book(stats.poisson, extra=False)
     tied, own = _beside_poisson("base", y, frame)
     assert not tied.result_.warnings
@@ -232,8 +228,7 @@ def test_draws_hold_a_chance_the_data_do_not_determine():
 
 @FORMS
 def test_a_level_without_claims_leaves_the_rest_alone(form):
-    """NEON: a level whose every response is 0: predicted near 0; the other rows are fitted as on
-    the book without it."""
+    """A categorical level whose responses are all zero would fail to predict near zero or distort predictions and tied parameters on the remaining rows."""
     frame, y = _book(COUNT["poisson"], form)
     frame["group"] = np.where(np.arange(len(frame)) % 10 == 0, "none", frame["group"])
     empty = (frame["group"] == "none").to_numpy()

@@ -90,11 +90,11 @@ FORMS = [
     if form == "base" or base.parameters[0].name == "mean"
 ]
 SHARE = 0.35
-LEVEL, SLOPE = -0.3, 0.8  # NEON: logit of the chance of an extra zero = LEVEL - SLOPE * log(mean)
+LEVEL, SLOPE = -0.3, 0.8  # Extra-zero log-odds = LEVEL - SLOPE * log(mean).
 
 
 def _zero_part_of(name):
-    """NEON: natural parameters of the zero part that the tests evaluate a law at."""
+    """Return the test evaluation point for the zero-part natural parameters."""
     return (LEVEL, SLOPE) if LAWS[name][0] is sg.TiedZeroInflated else (SHARE,)
 
 
@@ -147,9 +147,11 @@ def _plan(family, y, semantics="case", weights=None):
 
 
 def _jets(function, at, order):
-    """NEON: value and packed partials to ``order``: central differences in mpmath, step 1e-12 at
-    100 digits (error near 1e-24). Every partial reads the points of one lattice, each worked out
-    once."""
+    """Return the value and packed partial derivatives up to ``order`` via central differences.
+
+    Evaluates ``function`` on a shared lattice in 100-digit mpmath arithmetic with step ``1e-12``
+    (truncation error near ``1e-24``), caching each lattice point once across all partials.
+    """
     with mp.workdps(100):
         step, at = mp.mpf(10) ** -12, [mp.mpf(float(t)) for t in at]
         value = cache(lambda moves: function(*(t + m * step / 2 for t, m in zip(at, moves))))
@@ -280,7 +282,7 @@ def test_functions_match_the_whole_law(name):
             for at in points
         ]
     for form, first in (("mean", mean), ("base", own[0])):
-        # NEON: a tied law is given the level that makes its chance of an extra zero SHARE here.
+        # Choose zero_level so the tied extra-zero probability equals SHARE at this mean.
         tied = kind is sg.TiedZeroInflated
         zero = (logit(SHARE) + SLOPE * np.log(first), SLOPE) if tied else (SHARE,)
         family, theta = kind(base, form), np.tile([first, *own[1:], *zero], (4, 1))
