@@ -456,11 +456,9 @@ class _ZeroFamily(
         return replace(self, parametrisation="base") if self._overall else None
 
     def initialize(self, y: NDArray, plan) -> InitialParameterState:
-        """Return constant starting parameters from the base start and observed zero proportion.
-
-        Continuous hurdles initialise the base law on positive rows; inflated laws subtract the
-        base start's own zero probability from the observed zero share.
-        """
+        # Constant starting parameters from the base start and observed zero proportion. Continuous
+        # hurdles initialise the base law on positive rows; inflated laws subtract the base start's
+        # own zero probability from the observed zero share.
         response = self.validate_likelihood_plan(y, plan)
         weight, law = plan.multiplier, self._law
         rows = np.ones(len(response), bool) if law.inflated or law.cut else response > 0.0
