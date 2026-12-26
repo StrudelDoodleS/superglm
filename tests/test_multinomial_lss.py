@@ -377,6 +377,37 @@ def test_the_calibration_table_of_each_class_counts_labels_and_tables_alike(fitt
         np.testing.assert_allclose(band, wanted, rtol=0.25)
 
 
+@pytest.mark.parametrize("term", ["cat", "numeric", "spline"])
+def test_blanks_read_the_average_customer_of_a_count_table(term):
+    """NEON: fact: a table of counts gives the prices of its customers one by one when blanks read the average.
+    900 web, 100 broker, 80 blank: the blank row reads 0.1 broker (reference: the score equations at that
+    design). Before, 0.5: 28% instead of 13% for the third class."""
+    counts = np.array([[540, 270, 90], [10, 30, 60], [40, 25, 15]])
+    X = pd.DataFrame({"channel": ["web", "broker", None], "x": [0.0, 1.0, np.nan]})
+    if term == "spline":
+        X = pd.DataFrame({"x": [*np.arange(20.0), np.nan]})
+        counts = np.random.default_rng(4).integers(5, 40, (21, 3)) * np.r_[1:21, 4][:, None]
+    each = np.repeat(np.arange(len(X)), counts.sum(axis=1))
+    labels = np.concatenate([np.repeat(CLASSES, row) for row in counts])
+    build = {
+        "cat": lambda: sg.cat("channel", missing="average"),
+        "numeric": lambda: sg.term("x", sg.Numeric(missing="average")),
+        "spline": lambda: sg.s("x", k=5, missing="average"),
+    }[term]
+    how = "fit_reml" if term == "spline" else "fit"
+    table, single = (
+        getattr(model(sg.MultinomialLSS(CLASSES), build()), how)(rows, y).predict(X).to_numpy()
+        for rows, y in ((X, counts), (X.iloc[each].reset_index(drop=True), labels))
+    )
+    np.testing.assert_allclose(table, single, rtol=1e-6)
+    if term != "spline":
+        left = counts - counts.sum(axis=1, keepdims=True) * table
+        design = np.array([[1.0, 0.0], [1.0, 1.0], [1.0, 0.1]])
+        np.testing.assert_allclose(design.T @ left, 0.0, atol=1e-4)
+        log_odds = np.log(table[:, 1:] / table[:, :1])
+        np.testing.assert_allclose(log_odds[2], 0.9 * log_odds[0] + 0.1 * log_odds[1], rtol=1e-6)
+
+
 def test_simulated_classes_follow_the_probabilities(fitted):
     """Posterior predictive class draws must match fitted probabilities and widen book totals under parameter uncertainty."""
     X, _, cover = fitted

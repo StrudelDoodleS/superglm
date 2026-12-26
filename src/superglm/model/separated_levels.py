@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._row_arrays import label_values
 from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
     _HELD,
@@ -1061,7 +1062,7 @@ def _priced(
                 spec, own = specs[name], columns[name]
                 # Copy as float64 (converting date columns to seconds) before overwriting base values.
                 number = numbers_of(spec, own) + 0.0 if isinstance(spec, Numeric) else None
-                moved[name] = own.astype(object) if number is None else number
+                moved[name] = label_values(own).astype(object) if number is None else number
             base = np.empty(end - start, dtype=object)
             base.fill(value)  # one value per row, a tuple-valued level among them
             moved[name][start:end] = base

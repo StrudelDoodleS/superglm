@@ -12,6 +12,8 @@ from typing import Any, NoReturn
 
 import numpy as np
 
+from superglm._row_arrays import label_values
+
 
 def _fail(msg: str, context: str, exc: type[Exception] = ValueError) -> NoReturn:
     raise exc(f"[{context}] {msg}" if context else msg)
@@ -65,7 +67,7 @@ def resolve_level_source(source: Any, *, context: str = "", blanks: bool = False
                 values = np.asarray(
                     source.to_numpy() if hasattr(source, "to_numpy") else source
                 ).ravel()
-                uniques = named(pd.unique(values).tolist())
+                uniques = named(pd.unique(label_values(values)).tolist())
                 try:
                     # Natural order matches the inferred pd.factorize(sort=True)
                     # path, so levels=df[col] and full-frame binding agree on

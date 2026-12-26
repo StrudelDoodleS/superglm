@@ -103,6 +103,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
 from superglm.diagnostics.separation import left_out_notes
@@ -691,6 +692,7 @@ def _read_levels(spec: Any, labels: Sequence[Any]) -> NDArray:
     resolve = getattr(spec, "_resolved_labels", None) or getattr(
         spec, "_resolve_predict_labels", None
     )
+    labels = label_values(labels, _level_domain(spec) or ())
     if resolve is None:
         return np.asarray(labels, dtype=object)
     try:

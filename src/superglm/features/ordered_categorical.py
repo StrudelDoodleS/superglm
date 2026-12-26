@@ -2124,7 +2124,7 @@ def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:
     if isinstance(spec, Numeric):
         return spec, spec._centred_values(x)
     if not isinstance(spec, OrderedCategorical):
-        if takes_blanks(spec) and spec._term_kind == "categorical":
+        if getattr(spec, "_term_kind", None) == "categorical":
             x = labelled(spec, x)
         elif takes_blanks(spec) or (reads_numbers(spec) and holds_dates(np.asarray(x))):
             x = numbers_of(spec, x)

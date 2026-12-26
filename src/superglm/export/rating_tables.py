@@ -716,10 +716,12 @@ def _weights_by_level(
         if sample_weight is None
         else np.asarray(sample_weight, dtype=np.float64)
     )
+    # NEON: a date is written as str(level) writes it
+    text = pd.Series(values.astype(object), dtype=object) if values.dtype.kind in "mM" else values
     grouped = (
         pd.DataFrame(
             {
-                "level": pd.Series(values).astype(str),
+                "level": pd.Series(text).astype(str),
                 "weight": weights,
             }
         )

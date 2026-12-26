@@ -8,7 +8,7 @@ only for object-dtype columns.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import numpy as np
@@ -112,6 +112,19 @@ def as_numbers(values: Any, unit: str | None = "s") -> NDArray[np.float64]:
         whole, part = np.divmod(counts, have // want)
         read = whole + part / (have // want)
     return np.where(np.isnat(values), np.nan, read)
+
+
+def label_values(values: Any, levels: Iterable[Any] = ()) -> Any:
+    """NEON: return a column read as labels; nanosecond dates and durations in microseconds.
+
+    NEON: Python has no nanosecond date, so NumPy turns such a value into an integer; in
+    microseconds it is a ``datetime``. Integer ``levels`` (a model saved before this rule) get
+    the integers they were fitted on.
+    """
+    if getattr(values, "dtype", None) not in ("datetime64[ns]", "timedelta64[ns]"):
+        return values
+    old = any(type(level) is int for level in levels)
+    return values.astype(object if old else f"{values.dtype.kind}8[us]")
 
 
 def typed_end(end: Any) -> float:

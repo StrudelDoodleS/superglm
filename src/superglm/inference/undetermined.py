@@ -24,6 +24,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
+from superglm._row_arrays import label_values
 from superglm._warn import warn_caller
 from superglm.distributional.prediction_design import (
     DesignReader,
@@ -155,7 +156,7 @@ class Side:
 
     def values(self, name: Any, at: NDArray[np.intp]) -> NDArray:
         """Return raw column values at block positions ``at``, broadcasting a single-row side."""
-        column = np.asarray(self.column(name), dtype=object)
+        column = np.asarray(label_values(self.column(name)), dtype=object)
         return column[at if len(column) > 1 else np.zeros(len(at), dtype=np.intp)]
 
 

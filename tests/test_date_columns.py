@@ -427,3 +427,79 @@ def test_a_blank_date_is_refused_by_name_and_count(kind, engine, how):
     ):
         with pytest.raises(ValueError, match=f"X column '{column}'.* 30 of 300 rows"):
             call()
+
+
+WEEKS = np.array(["2024-01-01", "2024-01-08", "NaT"], dtype="datetime64[ns]")
+CLAIMS = np.array([[10, 40, 12], [10, 20, 18]])  # of 100 policies each, by group and week
+
+
+def weekly(third=WEEKS[2]):
+    """NEON: 600 policies over three renewal weeks and two groups; ``third`` is the last week, blank by default."""
+    X = pd.DataFrame(
+        {
+            "week": np.tile(np.where(np.isnat(WEEKS), third, WEEKS), 200),
+            "group": np.repeat(["a", "b"], 300),
+        }
+    )
+    claims = [np.arange(100)[:, None] < by_week for by_week in CLAIMS]
+    return X, np.concatenate(claims).ravel().astype(float)
+
+
+@pytest.mark.parametrize("blanks", [True, False])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_nanosecond_week_is_one_label_wherever_it_is_read(engine, blanks):
+    """NEON: fact: a datetime64[ns] week in cat() is priced at its cell mean, alone or beside a blank, after
+    pickle, in any unit; its table row has its weight. Before: a known week was called unseen and, in a complete
+    column, its interaction read 0."""
+    X, y = weekly() if blanks else weekly(np.datetime64("2024-01-15"))
+    opted = {"missing": "level"} if blanks else {}
+    week, group = sg.cat("week", base="first", **opted), sg.cat("group")
+    m = built(engine, [week, group, sg.interaction(week, group)]).fit(X, y)
+    m = pickle.loads(pickle.dumps(m))
+    one_of_each = X.iloc[[0, 1, 2, 300, 301, 302]]
+    for held in ("M8[ns]", "M8[us]", object):
+        quote = one_of_each.astype({"week": held})
+        np.testing.assert_allclose(m.predict(quote), CLAIMS.ravel() / 100, rtol=1e-5)
+        np.testing.assert_allclose(m.predict(quote.iloc[:2]), CLAIMS[0, :2] / 100, rtol=1e-5)
+    payload = m.rating_table_payload(X, y) if engine == "glm" else m.rating_table_payload(X)
+    block = (payload if engine == "glm" else payload.parameters[0]).main_effects[0]
+    assert [str(level)[:10] for level in block.table["week"][:2]] == ["2024-01-01", "2024-01-08"]
+    assert block.table["Weight"].tolist() == [200.0, 200.0, 200.0]
+
+
+def test_a_grouped_nanosecond_week_reads_the_groupings_text():
+    """NEON: fact: collapse_levels() on a nanosecond column covers the same weeks with and without blanks."""
+    X, y = weekly()
+    groups = {"early": ["2024-01-01"], "next": ["2024-01-08"]}
+    week = sg.cat("week", grouping=sg.collapse_levels(X["week"], groups=groups), missing="level")
+    m = sg.SuperGLM(terms=[week]).fit(X, y)
+    np.testing.assert_allclose(m.predict(X.iloc[:3]), CLAIMS.sum(axis=0) / 200, rtol=1e-6)
+    np.testing.assert_allclose(m.predict(X.iloc[:2]), CLAIMS.sum(axis=0)[:2] / 200, rtol=1e-6)
+
+
+def test_a_model_saved_with_integer_weeks_still_scores():
+    """NEON: fact: older saves hold a nanosecond level as its integer count; they price a nanosecond column."""
+    X, y = weekly()
+    m = sg.SuperGLM(terms=[sg.cat("week", missing="level", base="first")]).fit(X, y)
+    spec = m._specs["week"]
+    older = dict(zip(spec._levels, [*WEEKS[:2].astype(np.int64).tolist(), spec._levels[-1]]))
+    spec._levels = [older[level] for level in spec._levels]
+    spec._non_base = [older[level] for level in spec._non_base]
+    spec._base_level = older[spec._base_level]
+    m = pickle.loads(pickle.dumps(m))
+    for quote in (X.iloc[:3], X.iloc[:2]):
+        wanted = CLAIMS.sum(axis=0)[: len(quote)] / 200
+        np.testing.assert_allclose(m.predict(quote), wanted, rtol=1e-6)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_nanosecond_random_effect_shrinks_each_week_by_its_own_claims(engine):
+    """NEON: fact: with precision 4, each week's effect b solves claims - 200 exp(a + b) = 4 b with sum(b) = 0,
+    also when scored; before, scored weeks read the population."""
+    X, y = weekly(np.datetime64("2024-01-15"))
+    week = sg.re("week", lambda_policy=sg.LambdaPolicy.fixed(4.0))
+    m = pickle.loads(pickle.dumps(built(engine, [week]).fit_reml(X, y)))
+    price = m.predict(X.iloc[:3])
+    effect = (CLAIMS.sum(axis=0) - 200 * price) / 4
+    np.testing.assert_allclose(effect.sum(), 0.0, atol=1e-4)
+    np.testing.assert_allclose(np.diff(np.log(price)), np.diff(effect), atol=1e-4)

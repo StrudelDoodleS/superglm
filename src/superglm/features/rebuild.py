@@ -18,6 +18,7 @@ from typing import Any, NamedTuple, cast
 import numpy as np
 import pandas as pd
 
+from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings
 from superglm.features._spline_build import saved_on_scop
 from superglm.features._spline_config import (
@@ -412,7 +413,7 @@ def _ordered_original_values(
     if grouping is not None:
         return values, base
 
-    native_by_label = native_by_text(np.asarray(data, dtype=object).ravel())
+    native_by_label = native_by_text(np.asarray(label_values(data), dtype=object).ravel())
     native_values = {native_by_label.get(label, label): value for label, value in values.items()}
     native_base = native_by_label.get(str(base), base) if named else base
     return native_values, native_base

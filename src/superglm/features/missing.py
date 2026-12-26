@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._row_arrays import LAST_SECOND, as_numbers, holds_dates, typed_end
+from superglm._row_arrays import LAST_SECOND, as_numbers, holds_dates, label_values, typed_end
 from superglm.types import LinearConstraintSet
 
 if TYPE_CHECKING:
@@ -401,14 +401,20 @@ def labelled(spec: Any, x: Any) -> Any:
     ``spec._grouping`` (pandas and Polars cast integer columns with nulls to float).
     Returns ``x`` unchanged when there are no blanks, except that whole-number
     arrays are cast to match ``spec._grouping``'s integer or ``.0`` spelling.
+    NEON: nanosecond dates come back in microseconds (``label_values``), and dates under a
+    grouping as the text ``collapse_levels`` reads.
     """
-    if not takes_blanks(spec):
-        return x
     import pandas as pd
 
+    x, grouping = label_values(x, getattr(spec, "_levels", ())), getattr(spec, "_grouping", None)
+    if grouping is not None and getattr(x, "dtype", np.dtype(object)).kind in "mM":
+        # NEON: the text collapse_levels() reads, whether or not the column has blanks
+        x = pd.Series(np.ravel(x)).astype(str).where(~pd.isna(np.ravel(x)), None).to_numpy()
+    if not takes_blanks(spec):
+        return x
     if isinstance(x, pd.arrays.ArrowStringArray):
         return x.fillna(LEVEL) if x.isna().any() else x
-    x, grouping = np.asarray(x).ravel(), getattr(spec, "_grouping", None)
+    x = np.asarray(x).ravel()
     gap = np.asarray(pd.isna(x))
     if grouping is not None and x.dtype.kind in "iuf":
         whole = np.where(gap, 0, x)

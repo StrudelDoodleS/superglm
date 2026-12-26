@@ -146,15 +146,16 @@ def test_every_parameter_of_a_distribution_has_the_same_last_row(tmp_path, famil
     parameters = model.predict_parameters(X)
     for sheet, truth in zip(book.worksheets, parameters.items(), strict=False):
         name, values = truth
-        # SuperLSS sheets store every level label as text, including integer broker codes.
-        rated = _rate(sheet, X.astype(str))
+        rated = _rate(sheet, X)
         rated = 1 / rated if name == "theta" else rated
         np.testing.assert_allclose(rated, values, rtol=1e-13)
         _, blocks = _read(sheet)
         new = pytest.approx(np.sum(w[X.region == NEW_REGION]))
         assert blocks["region"][-1] == (ANY_OTHER, 1.0, new)
-    for block in model.rating_table_payload(X).parameters[0].main_effects[1:]:
-        assert "compare as text" in block.note
+    # NEON: integer codes stay integers: text "100" is an unlisted broker, as in predict()
+    text = X.astype({"broker": str})
+    rated = _rate(book.worksheets[0], text)
+    np.testing.assert_allclose(rated, model.predict_parameters(text).iloc[:, 0], rtol=1e-13)
 
 
 @pytest.mark.parametrize("kind", ["SuperGLM", "SuperLSS"])

@@ -98,10 +98,6 @@ _WEIGHT_NOTE = (
     "Weight is the sum of the sample weights of the rows in a bin or level, or the number of rows "
     "when no sample weights were given."
 )
-_LEVELS_ARE_TEXT = (
-    "Levels in this table are stored as text, including numbers: compare as text. "
-    "A training level that is not found is a lookup mismatch, not a new level."
-)
 
 
 def _family_notes(family: str, model: object) -> tuple[str, ...]:
@@ -248,8 +244,9 @@ def _categorical_block(
 ) -> RatingTableBlock:
     from superglm.model.separated_levels import separated_labels
 
-    levels = list(prepared.levels)
-    labels = labelled(model._specs[name], frame.column_array(column))
+    spec = model._specs[name]
+    levels = list(spec._levels if isinstance(spec, RandomEffect) else prepared.levels)
+    labels = labelled(spec, frame.column_array(column))
     table = pd.DataFrame(
         {
             name: levels,
@@ -269,7 +266,6 @@ def _categorical_block(
             if flag
         ]
         note = separated_block_note(model, name, marked, parameter_effects=True)
-        spec = model._specs[name]
         if spec._base_level in separated_labels(spec):
             base_note = f"The reference level {spec._base_level!r} is separated. Choose a healthy base before rating."
             note = f"{note} {base_note}" if note else base_note
@@ -375,8 +371,7 @@ def _parameter_table(
             main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights)
         if isinstance(spec, RandomEffect):
             values = frame.column_array(column)
-            block = with_any_other(main_effects[-1], spec, values, weights)
-            main_effects[-1] = replace(block, note=f"{block.note} {_LEVELS_ARE_TEXT}")
+            main_effects[-1] = with_any_other(main_effects[-1], spec, values, weights)
 
     interactions: list[InteractionTableBlock] = []
     for name in compiled.interaction_order:
@@ -505,7 +500,7 @@ def build_lss_rating_table_payload(
     ``omitted`` that gives its value where it has no terms; so is one holding a term that has
     no exact table (a ``Polynomial`` or ``Piecewise`` term, a surface interaction, a
     spline-by-categorical interaction, a ``FactorSmooth``, or a grouped categorical). A
-    ``RandomEffect`` exports one row per fitted level, stored as text, followed by a trailing
+    ``RandomEffect`` exports one row per fitted level (NEON: at its raw value), followed by a trailing
     ``ANY_OTHER`` row at ``1.0`` for any unlisted level (omitted under ``unseen="error"``; a
     fitted level named ``ANY_OTHER`` leaves the parameter out). Splines always use the exact
     piecewise-polynomial form. A model with no qualifying parameter raises ``ValueError`` with

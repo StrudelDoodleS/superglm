@@ -96,3 +96,17 @@ def row_index(X: FrameLike | EagerFrame, n_observations: int) -> pd.Index:
     if isinstance(X, EagerFrame) and isinstance(X.native, pd.DataFrame):
         return X.native.index.copy()
     return pd.RangeIndex(n_observations)
+
+
+def no_law_rows(family: Any, theta: NDArray, outside: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """NEON: mark, with one warning, rows whose parameters each have a value but form no law.
+
+    NEON: only for a family whose mean needs the law (``mean_needs_law``); none otherwise.
+    """
+    if not len(theta) or not getattr(family, "mean_needs_law", False):
+        return np.zeros(len(theta), dtype=bool)
+    from superglm.model.base import warn_no_law
+
+    missing = ~family.has_law(theta) & ~outside.any(axis=1)
+    warn_no_law(missing, family.no_law_reason)
+    return missing

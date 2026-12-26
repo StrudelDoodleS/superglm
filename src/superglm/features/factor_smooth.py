@@ -16,6 +16,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._lambda_box import LAMBDA_CEILING
+from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings, warn_caller
 from superglm.factor_smooth_geometry import expand_sum_to_zero_blocks
 from superglm.features.missing import numbers_of, refuse_option
@@ -809,7 +810,7 @@ class FactorSmooth:
         values: NDArray,
         sample_weight: NDArray[np.floating] | None = None,
     ) -> NDArray[np.intp]:
-        group_values = np.asarray(values).ravel()
+        group_values = label_values(np.asarray(values).ravel())
         if np.any(pd.isna(group_values)):
             raise ValueError("FactorSmooth group contains missing values (NaN or None).")
         if self._declared_levels is not None:
@@ -1180,7 +1181,7 @@ class FactorSmooth:
     ) -> tuple[NDArray[np.float64], NDArray]:
         """Validate prediction shape and missingness without applying unseen policy."""
         numeric = self._validate_numeric(x)
-        group_values = np.asarray(group).ravel()
+        group_values = label_values(np.asarray(group).ravel(), self._levels)
         if len(numeric) != len(group_values):
             raise ValueError("FactorSmooth variable and group lengths differ.")
         if np.any(pd.isna(group_values)):

@@ -47,6 +47,7 @@ from superglm._frame import (
     as_eager_frame,
     is_supported_eager_frame,
 )
+from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings
 from superglm.distributions import Distribution
 from superglm.model import SuperGLM
@@ -1208,7 +1209,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
                 f"y has no label in row {np.argmax(codes < 0)}; "
                 "drop or fill missing labels before fitting."
             )
-        y, labels = classes[codes], classes.tolist()
+        named = label_values(classes)
+        y, labels = named[codes], named.tolist()
         # Reject continuous numeric responses via scikit-learn's label-type check.
         check_classification_targets(y)
         from superglm.distributional.families.multinomial import MultinomialLSS

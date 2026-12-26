@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import clip_working_mu, pair_of, working_mean_band
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings, warn_caller
 from superglm.distributions import Binomial, Distribution, mean_domain
 from superglm.dm_builder import (
@@ -221,12 +222,13 @@ def _held_level_shift(term: dict[str, Any], X: EagerFrame, score, interaction_sp
     """
     from superglm.features.factor_smooth import group_term_level_values, held_group_levels
 
-    labels = np.asarray(X.column_array(term["name"]), dtype=object)
-    shift = np.zeros(len(labels), dtype=np.float64)
+    column = X.column_array(term["name"])
+    shift = np.zeros(len(column), dtype=np.float64)
     record = held_group_levels(term["name"], interaction_specs)
     if record is None:
         return shift
     held, identified = record
+    labels = np.asarray(label_values(column, held), dtype=object)
     values = group_term_level_values(score, [*identified, *held])
     codes = pd.Index(list(held)).get_indexer(labels)
     rows = codes >= 0

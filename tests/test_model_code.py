@@ -615,3 +615,17 @@ def test_a_refit_replays_only_the_arguments_that_still_apply(given, drafts, aske
     refit, _ = _opened(model.fit_reml(X, y, **given), X, y)._refit_with_drafts(drafts, **asked)
     said = f"model.fit_reml(X, y, max_reml_iter={replayed})"
     assert refit.to_python().splitlines()[-1] == said
+
+
+@pytest.mark.parametrize("unit", ["ns", "us", "D"])
+def test_a_date_is_written_as_a_date(unit):
+    """NEON: fact: a Piecewise break and declared levels given as dates run again from to_python() and price each
+    date at its mean; before, a nanosecond break was written as an integer that the fit refuses."""
+    days = np.array(["2023-01-01", "2024-01-01", "2025-01-01"], dtype=f"datetime64[{unit}]")
+    X = pd.DataFrame({"date": np.tile(days, 200)})
+    y = np.column_stack([np.arange(200) < k for k in (24, 55, 33)]).ravel().astype(float)
+    for term in (sg.term("date", sg.Piecewise([days[1]])), sg.cat("date", levels=X["date"])):
+        text = sg.SuperGLM(terms=[term]).fit(X, y).to_python()
+        exec(text, run := {"X": X, "y": y})
+        np.testing.assert_allclose(run["model"].predict(X[:3]), y.reshape(-1, 3).mean(0), rtol=1e-6)
+        assert run["model"].to_python() == text

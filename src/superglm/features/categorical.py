@@ -17,6 +17,7 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings, warn_feature
 from superglm.features.constraint import (
     DIFFERENCES_KINDS,
@@ -228,7 +229,7 @@ def _codes_against(values: NDArray, levels: list) -> NDArray:
     """
     import pandas as pd
 
-    values = np.asarray(values)
+    values = label_values(np.asarray(values), levels)
     position = {level: code for code, level in enumerate(levels)}
     plain = len(position) == len(levels) and all(type(level) is str for level in levels)
     if plain and values.ndim <= 1:
