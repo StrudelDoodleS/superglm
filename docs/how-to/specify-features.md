@@ -23,9 +23,8 @@ terms = [s(c, k=10) for c in spline_feats] + [cat(c) for c in cat_feats]
 glm = SuperGLM(family="poisson", features=features)
 glm = SuperGLM(family="poisson", terms=terms)
 
-family = GammaLS()
-lss = SuperLSS(family, family.mean(features), family.scale())
-lss = SuperLSS(family, family.mean(*terms), family.scale())
+lss = SuperLSS(GammaLS(), mean=[features])
+lss = SuperLSS(GammaLS(), mean=terms)
 ```
 
 To change one entry, build the dict and then replace that entry. It keeps its
@@ -87,8 +86,7 @@ glm = SuperGLM(
     features=features,
     interactions=[("DrivAge", "VehAge"), ("DrivAge", "Area")],
 )
-family = GammaLS()
-lss = SuperLSS(family, family.mean(features, ti("DrivAge", "VehAge")), family.scale())
+lss = SuperLSS(GammaLS(), mean=[features, ti("DrivAge", "VehAge")])
 ```
 
 A factor smooth goes in the list as `interaction(FactorSmooth(...))`. It reads
@@ -112,8 +110,7 @@ One list can declare a frequency model and the mean of a severity model:
 terms = [s("DrivAge", k=10), s("VehAge", k=8), cat("Area"), ti("DrivAge", "VehAge")]
 
 frequency = SuperGLM(family="poisson", terms=terms)
-family = GammaLS()
-severity = SuperLSS(family, family.mean(*terms), family.scale(s("DrivAge", k=8)))
+severity = SuperLSS(GammaLS(), mean=terms, scale=[s("DrivAge", k=8)])
 ```
 
 - Declaration order is design column order: the main effects in the order you

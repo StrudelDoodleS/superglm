@@ -115,11 +115,8 @@ On the `135,454` held-out `freMTPL2` policies (`542,553` training policies), the
 On a **`SuperLSS`**, `sg.offset_smooth()` works when that predictor's offset is **one column of `X`** (for example `offset="log_e"`):
 
 ```python
-family = sg.GammaLS()
 lss_fixed = sg.SuperLSS(
-    family,
-    family.mean(sg.s("age"), sg.offset_smooth(k=8), offset="log_e"),
-    family.scale(),
+    sg.GammaLS(), mean=[sg.s("age"), sg.offset_smooth(k=8), sg.offset("log_e")]
 ).fit_reml(X_train, y_train)
 ```
 

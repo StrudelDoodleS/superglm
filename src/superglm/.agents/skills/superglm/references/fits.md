@@ -164,29 +164,26 @@ def draw_counts(frame, exp):
 
 z_y, z_test = draw_counts(df, exposure), draw_counts(test, exposure_test)
 z_cost = np.array([rng.gamma(2.0, 500.0, int(k)).sum() for k in z_y])
-z_terms, at = (sg.s("DrivAge", k=8), sg.cat("VehGas")), {"offset": "LogExposure"}
+z_terms = [sg.s("DrivAge", k=8), sg.cat("VehGas")]
+z_mean = [*z_terms, sg.offset("LogExposure")]
+to_zero = {"offset": "LogExposure", "link": "cloglog"}
 
-P = sg.PoissonLS()
-plain = sg.SuperLSS(P, P.mean(*z_terms, **at), discrete=True).fit_reml(timed, z_y)
+plain = sg.SuperLSS(sg.PoissonLS(), mean=z_mean, discrete=True).fit_reml(timed, z_y)
 obs_zero, pred_zero = (z_test == 0).mean(), plain.predict_zero(timed_test)["zero"].mean()
 
-Z = sg.ZIP()
-inflated = sg.SuperLSS(Z, Z.mean(*z_terms, **at), Z.extra_zero(), discrete=True).fit_reml(
+inflated = sg.SuperLSS(sg.ZIP(), mean=z_mean, discrete=True).fit_reml(timed, z_y)
+
+tied = sg.SuperLSS(sg.ZIP(tied=True), mean=z_mean, discrete=True).fit_reml(timed, z_y)
+
+H = sg.Hurdle(sg.PoissonLS())
+hurdle = sg.SuperLSS(H, mean=z_mean, zero=H.zero(*z_terms, **to_zero), discrete=True).fit_reml(
     timed, z_y
 )
 
-T = sg.ZIP(tied=True)
-tied = sg.SuperLSS(T, T.mean(*z_terms, **at), discrete=True).fit_reml(timed, z_y)
-
-H = sg.Hurdle(sg.PoissonLS())
-hurdle = sg.SuperLSS(
-    H, H.mean(*z_terms, **at), H.zero(*z_terms, link="cloglog", **at), discrete=True
-).fit_reml(timed, z_y)
-
 G = sg.Hurdle(sg.GammaLS())
-money = sg.SuperLSS(
-    G, G.mean(*z_terms, **at), G.scale(), G.zero(*z_terms, link="cloglog", **at), discrete=True
-).fit_reml(timed, z_cost)
+money = sg.SuperLSS(G, mean=z_mean, zero=G.zero(*z_terms, **to_zero), discrete=True).fit_reml(
+    timed, z_cost
+)
 
 gap = inflated.compare(plain, timed_test, z_test, which="log").overall
 (

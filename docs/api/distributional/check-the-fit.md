@@ -102,11 +102,10 @@ location = 7.0 + 0.9 * np.exp(-(((age - 30) / 14) ** 2)) + by_region
 scale = 0.35 + 0.006 * (age - 18)
 amount = np.exp(rng.normal(location, scale))
 
-family = LogNormalLS(parametrisation="location")
 model = SuperLSS(
-    family,
-    family.location(s("age", kind="cr", k=8), cat("region")),
-    family.scale(s("age", kind="cr", k=6)),
+    LogNormalLS(parametrisation="location"),
+    location=[s("age", kind="cr", k=8), cat("region")],
+    scale=[s("age", kind="cr", k=6)],
 ).fit_reml(book, amount, outer="efs+newton")
 model.smoothing_certified_
 ```
@@ -183,9 +182,8 @@ every row, then pairs the two fits row by row.
 
 ```{code-cell} ipython3
 flat_scale = SuperLSS(
-    family,
-    family.location(s("age", kind="cr", k=8), cat("region")),
-    family.scale(),
+    LogNormalLS(parametrisation="location"),
+    location=[s("age", kind="cr", k=8), cat("region")],
 ).fit_reml(book, amount, outer="efs+newton")
 
 pd.Series(model.compare(flat_scale, book, amount, which="log").overall).round(4)

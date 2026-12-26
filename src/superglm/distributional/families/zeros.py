@@ -674,7 +674,6 @@ class _ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
 class _TiedZeroInflated(_ZeroInflated):
     """NEON: the family ``tied=True`` gives: ``logit(p) = zero_level - zero_slope * log(mean)``."""
 
-    constant_unless_given: ClassVar[tuple[str, ...]] = ("zero_level", "zero_slope")
     # When extra zeros vanish, zero_level and zero_slope leave the coefficient step together.
     vanishes_at_walls = (-2, -1)
     # Limit values (zero_level, zero_slope) once no row keeps an extra zero: probability e**-64
@@ -836,7 +835,7 @@ def ZIP(*, tied: bool = False, parametrisation: Literal["mean", "base"] = "mean"
         predictor. A positive ``zero_slope`` gives rows with a higher mean fewer extra zeros,
         though its sign is unconstrained. Both ``zero_level`` and ``zero_slope`` default to
         one scalar parameter for the whole dataset and need no predictor declaration. Pass
-        ``bind_predictor(family, "zero_level", ...)`` (or ``"zero_slope"``) to add terms to
+        ``zero_level=[...]`` (or ``zero_slope=[...]``) to ``SuperLSS`` to add terms to
         either one.
     parametrisation : {"mean", "base"}, default="mean"
         Controls what the ``mean`` predictor, and ``m`` in the tie, represent. ``"mean"``

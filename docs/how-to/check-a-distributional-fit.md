@@ -39,11 +39,10 @@ mean = np.exp(0.8 + 0.6 * np.sin(np.pi * frame["x"]) + 0.3 * frame["z"] ** 2)
 cv = np.exp(-0.4 + 0.3 * frame["x"])
 y = rng.gamma(exposure / cv**2, mean * cv**2 / exposure)
 
-family = GammaLS()
 model = SuperLSS(
-    family,
-    family.mean(s("x", kind="cr", k=8), s("z", kind="cr", k=8), cat("band")),
-    family.scale(s("x", kind="cr", k=8)),
+    GammaLS(),
+    mean=[s("x", kind="cr", k=8), s("z", kind="cr", k=8), cat("band")],
+    scale=[s("x", kind="cr", k=8)],
 ).fit_reml(frame, y, exposure)
 ```
 

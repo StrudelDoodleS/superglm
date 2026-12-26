@@ -810,8 +810,7 @@ turn = sg.change_point()
 rules = C.decreasing.below(turn) & C.increasing.above(turn)
 age = sg.s("age", kind="ps", knots=list(range(25, 81, 5)), constraint=rules)
 
-family = sg.GammaLS()
-model = sg.SuperLSS(family, family.mean(age, "mileage"), family.scale(age))
+model = sg.SuperLSS(sg.GammaLS(), mean=[age, "mileage"], scale=[age])
 model.fit_reml(df, amount)
 
 print(" ".join(model.change_point(turn).sentences))
@@ -859,12 +858,8 @@ in `summary()`.
 ```python
 from superglm import Constraint, TweedieLSS, SuperLSS, s
 
-family = TweedieLSS()
 model = SuperLSS(
-    family,
-    family.mu(s("BonusMalus", kind="cr", k=8, constraint=Constraint.fit.increasing)),
-    family.phi(),
-    family.p(),
+    TweedieLSS(), mean=[s("BonusMalus", kind="cr", k=8, constraint=Constraint.fit.increasing)]
 )
 model.fit_reml(X, y)
 ```
@@ -943,11 +938,8 @@ least squares metric, and Undo restores the curve before the edit.
 ```python
 from superglm import Constraint, GammaLS, SuperLSS, s
 
-family = GammaLS()
 model = SuperLSS(
-    family,
-    family.mean(s("DrivAge", kind="bs", k=8, constraint=Constraint.postfit.increasing)),
-    family.scale(),
+    GammaLS(), mean=[s("DrivAge", kind="bs", k=8, constraint=Constraint.postfit.increasing)]
 )
 model.fit_reml(X, y)
 model.apply_shape_postfit()

@@ -245,10 +245,7 @@ Q18   87.88   71.02  108.74
 With a `SuperLSS` severity model, `predict_link` returns one column per distribution parameter, so take the `"mean"` column:
 
 ```python
-family = GammaLS()
-severity_law = SuperLSS(
-    family, family.mean(s("DrivAge"), cat("VehBrand")), family.scale()
-).fit_reml(claims, amount)
+severity_law = SuperLSS(GammaLS(), mean=[s("DrivAge"), cat("VehBrand")]).fit_reml(claims, amount)
 
 link, error = severity_law.predict_link(quotes, se_fit=True)
 m, m_error = link["mean"].to_numpy(), error["mean"].to_numpy()

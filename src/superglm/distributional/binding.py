@@ -278,7 +278,7 @@ def keyword_predictors(
     same name: one given terms is refused.
     """
     names = [parameter.name for parameter in validate_family(family)]
-    kind = type(family).__name__
+    kind = family_label(family)
     for name in given:
         if name not in names:
             raise TypeError(
@@ -297,15 +297,13 @@ def keyword_predictors(
 
 
 def _missing_message(family: DistributionalFamily) -> str:
-    kind, optional = type(family).__name__, getattr(family, "constant_unless_given", ())
-    names = [p.name for p in family.parameters if p.name not in optional]
     return "\n".join(
         [
-            f"No parameter of {kind} was given. Give at least one its terms:",
+            f"No parameter of {family_label(family)} was given. Give at least one its terms:",
             "",
             "sg.SuperLSS(",
             "    family,",
-            *(f"    {name}=[...]," for name in names),
+            *(f"    {p.name}=[...]," for p in family.parameters),
             ")",
             "",
             "A parameter left out, or given [], is one number for the whole book.",
