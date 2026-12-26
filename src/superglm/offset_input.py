@@ -46,7 +46,7 @@ _LIBRARY_FRAMES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictio
 
 @dataclass(frozen=True, eq=False)
 class BoundOffset:
-    """Offset declaration for one ``SuperLSS`` parameter, returned by :func:`offset`.
+    """Offset declaration for one ``SuperLSS`` parameter, returned by :func:`~superglm.offset`.
 
     ``sources`` holds the normalised column names and read-only row arrays,
     which are summed on the link scale.
