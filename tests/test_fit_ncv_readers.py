@@ -578,7 +578,7 @@ def test_an_edit_withdraws_the_held_out_results_and_the_criterion():
     assert report["at_bound"] == fitted_in("bound").ncv_diagnostics()["at_bound"]
     assert report["lambdas"] == fitted_in("bound").ncv_diagnostics()["lambdas"]
     for reader in (model.ncv_heldout, model.ncv_heldout_groups):
-        with pytest.raises(RuntimeError, match="the coefficients were revised after fitting"):
+        with pytest.raises(RuntimeError, match="the curves were changed after fitting"):
             reader()
     assert ncv_bound_message(model._reml_result).endswith(
         "if that shape is expected, use that simpler term; otherwise check the term's data."

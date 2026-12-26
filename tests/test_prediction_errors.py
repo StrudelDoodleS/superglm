@@ -600,7 +600,8 @@ def _changed_after_the_fit(how):
     if how == "edited":
         session = edit(model)
         key = next(key for key in session.terms if key.endswith("value"))
-        session.set_values(key, [3], [0.5])
+        first = np.argmin(np.abs(session.terms[key].x - X["value"].iloc[0]))
+        session.set_values(key, [int(first)], [0.5])
         return model, session.to_model()
     changed = copy.deepcopy(model)
     changed.apply_shape_postfit(X, sample_weight=weights, offset=offset)

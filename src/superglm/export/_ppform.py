@@ -8,7 +8,7 @@ kind (residual 1.9e-15 to 2.9e-15, ``cond(B) = 5.16`` on all five).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import scipy.linalg
@@ -132,8 +132,14 @@ def extract_ppform(
     inside = (x_grid >= knots[0]) & (x_grid <= knots[-1])
     x_fit, f_fit = x_grid[inside], f_grid[inside]
 
-    # The curve less its jumps and kinks is the spline.
-    points = getattr(ti, "points", ())
+    # The curve less its jumps, kinks and any hand edit is the underlying spline.
+    points, drawn = getattr(ti, "points", ()), meta.drawn
+    if drawn is not None:
+        from superglm.features.hand_drawn import point_change
+
+        # Reported point sizes include the edit's own change; strip it to avoid double-counting.
+        points = [replace(p, size=p.size - point_change(drawn, p)) for p in points]
+        f_fit = f_fit - drawn(x_fit)
     for point in points:
         if point.kind == "jump" and point.at >= knots[-1]:
             raise PpformNotExactError(
@@ -170,6 +176,10 @@ def extract_ppform(
     spline = BSpline(knots, coef, degree)
     for point in points:
         spline = spline.insert_knot(point.at)
+    if drawn is not None:
+        cuts = drawn.cuts[(drawn.cuts > knots[0]) & (drawn.cuts < knots[-1])]
+        for cut in np.setdiff1d(cuts, spline.t):
+            spline = spline.insert_knot(cut)
     pp = PPoly.from_spline(spline, extrapolate=False)
     # ``from_spline`` keeps degenerate zero-width pieces at the clamped ends.
     keep = np.diff(pp.x) > 0
@@ -191,6 +201,22 @@ def extract_ppform(
         coefficients[:, 0] += point.effect(breaks[:-1])
         if point.kind == "kink":
             coefficients[:, 1] += point.size * widths * (breaks[:-1] >= point.at)
+    if drawn is not None:
+        # Past a clip boundary the fit is flat; extend with one flat piece per outer edit cut.
+        if meta.extrapolation == "clip":
+            left = drawn.cuts[drawn.cuts < breaks[0]]
+            right = drawn.cuts[drawn.cuts > breaks[-1]]
+            if left.size or right.size:
+                flat = np.zeros((left.size + right.size, _N_COEFFICIENTS))
+                flat[: left.size, 0] = coefficients[0, 0]
+                flat[left.size :, 0] = coefficients[-1].sum()
+                coefficients = np.vstack((flat[: left.size], coefficients, flat[left.size :]))
+                breaks = np.concatenate((left, breaks, right))
+                widths = np.diff(breaks)
+        # Each piece of drawn has degree <= 3; recover its power-basis terms on four nodes.
+        u = (powers + 0.5) / _N_COEFFICIENTS
+        moved = drawn(breaks[:-1, None] + widths[:, None] * u)
+        coefficients += np.linalg.solve(np.vander(u, increasing=True), moved.T).T
 
     return PpformSegments(
         breaks=breaks,

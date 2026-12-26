@@ -40,6 +40,7 @@ from superglm.features.constraint import (
     RuledTerm,
     rules_of,
 )
+from superglm.features.hand_drawn import cuts_of, with_drawn
 from superglm.features.missing import (
     Blank,
     curve_alone,
@@ -1139,6 +1140,7 @@ class Piecewise(RuledTerm):
                     "interpolation only at degree 1; for smooth curvature use "
                     "Spline, whose .kink(at=...) adds a corner."
                 )
+        self.__dict__.pop("_drawn", None)  # Every build starts without a hand edit.
         x = _finite_x(x)
         weights = _conforming_weights(sample_weight, x.size)
         x = self._resolve_knots(x, weights, sample_weight, feature_name)
@@ -1234,7 +1236,7 @@ class Piecewise(RuledTerm):
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
         """Score the fitted piecewise contribution directly on new data."""
         beta = np.asarray(beta, dtype=np.float64).ravel()
-        return self.transform(x) @ beta
+        return with_drawn(self, x, self.transform(x) @ beta)
 
     def reconstruct(self, beta: NDArray[np.floating]) -> dict[str, Any]:
         """Coefficients -> per-knot relativities and derived segment slopes."""
@@ -1242,15 +1244,16 @@ class Piecewise(RuledTerm):
         beta = own_columns(self, np.asarray(beta, dtype=np.float64).ravel())
         if self._degrees_active:
             return self._reconstruct_segmented(beta)
-        t = self._knots
-        log_rel = np.append(beta, 0.0)[self._knot_column]
+        t, at_knots = self._knots, np.append(beta, 0.0)[self._knot_column]
+        x = np.union1d(t, cuts_of(self))  # Include breakpoints introduced by any hand edit.
+        log_rel = with_drawn(self, x, np.interp(x, t, at_knots))
         # Derived, not fitted: the slopes carry no independent p-value.
-        slopes = np.diff(log_rel) / np.diff(t)
+        slopes = np.diff(at_knots) / np.diff(t)
         return {
             # "x" is the generic key every x-bearing spec returns; dispatchers such as
             # `model.relativities()` are if/elif chains with no else, so a spec without it
             # is silently dropped.  "knots" is the same vector under its local name.
-            "x": t.copy(),
+            "x": x,
             "knots": t.copy(),
             "base_knot": float(t[self._base_index]),
             "base_index": int(self._base_index),
@@ -1280,7 +1283,7 @@ class Piecewise(RuledTerm):
         for segment, degree in enumerate(degrees):
             n_pts = 2 if degree <= 1 else 25
             pieces.append(np.linspace(float(t[segment]), float(t[segment + 1]), n_pts))
-        x_grid = np.unique(np.concatenate(pieces))
+        x_grid = np.unique(np.concatenate([*pieces, cuts_of(self)]))
         log_rel = self.score(x_grid, beta)
         knot_log_rel = self.score(t, beta)
         return {

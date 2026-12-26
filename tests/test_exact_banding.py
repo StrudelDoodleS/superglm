@@ -1103,7 +1103,7 @@ def test_exact_bands_refuse_a_model_carrying_editor_edits(banded_model):
     session.select_x("age", 30.0, 40.0)
     session.shift("age", 0.1)
     edited = session.to_model()
-    with pytest.raises(ValueError, match="Editor coefficient edits"):
+    with pytest.raises(ValueError, match="changed by hand"):
         edited.discretization_impact(df, y, sample_weight=w, bin_strategy="exact", features=["age"])
 
 

@@ -32,8 +32,9 @@ from superglm.model.fit_state import fitted_lambda2, given_weights
 _ERROR_COLUMNS = ("se_log_relativity", "se_log_total_relativity", "se_log_extra_relativity")
 
 _EDITOR_STALE_INFERENCE_MESSAGE = (
-    "Editor coefficient edits make fitted standard errors and confidence "
-    "intervals reference-only; returning term inference without SE/CI."
+    "Curves were changed by hand in the editor, so standard errors and confidence "
+    "intervals from the original fit are reference-only; returning term inference "
+    "without SE/CI."
 )
 
 
@@ -350,7 +351,8 @@ def simultaneous_bands(
     )
     if getattr(model, "_editor_inference_stale", False):
         raise RuntimeError(
-            "Editor coefficient edits make simultaneous bands unavailable until the model is refit."
+            "Curves were changed by hand in the editor, so simultaneous bands are "
+            "unavailable until the model is refit."
         )
     if _shape_repaired(model, feature):
         raise RuntimeError(

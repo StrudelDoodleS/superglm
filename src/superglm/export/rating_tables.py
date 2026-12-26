@@ -2385,8 +2385,8 @@ def build_rating_table_payload(
       other partners' levels. If ``n_bins`` is too small, every limit
       is widened by one common factor with a warning per covariate and recorded
       in the impact sheet's ``band_*`` columns on its main and interaction rows.
-      A term with a ``Constraint.postfit`` repair or a model with editor
-      coefficient edits is refused under ``bin_strategy="exact"``.
+      A term with a ``Constraint.postfit`` repair or a model with curves
+      changed by hand is refused under ``bin_strategy="exact"``.
     - ``"ppform"`` exports each spline of ``degree <= 3`` in its exact
       piecewise-polynomial form: one row per knot interval with SEVEN columns
       rather than three (``<feature>``, ``Relativity``, ``Weight``, followed by

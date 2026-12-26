@@ -549,9 +549,9 @@ def _joint_exact_bands(
 
     if getattr(model, "_editor_inference_stale", False):
         raise ValueError(
-            "Editor coefficient edits leave this model's standard errors from the fit "
-            "before them, which bin_strategy='exact' would band on. Refit the model, or "
-            "use another bin_strategy."
+            "Curves were changed by hand in the editor, leaving this model's standard errors "
+            "from the earlier fit; bin_strategy='exact' cannot band on them. Refit the model, "
+            "or use another bin_strategy."
         )
     banded_terms = ([name] if main_rows is not None else []) + [c[0] for c in companions]
     for term in banded_terms:

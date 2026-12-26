@@ -15,6 +15,7 @@ import scipy.linalg as la
 from numpy.polynomial.legendre import legvander
 from numpy.typing import NDArray
 
+from superglm.features.hand_drawn import with_drawn
 from superglm.features.missing import (
     Blank,
     numbers_of,
@@ -189,6 +190,7 @@ class Polynomial:
         sample_weight: NDArray[np.floating] | None = None,
     ) -> GroupInfo:
         """Learn min/max and the weighted orthonormalization from *x*."""
+        self.__dict__.pop("_drawn", None)
         x = np.asarray(x, dtype=np.float64).ravel()
         w = (
             np.ones_like(x)
@@ -260,12 +262,12 @@ class Polynomial:
 
     def score(self, x: NDArray, beta: NDArray) -> NDArray:
         """Score the fitted polynomial contribution directly on new data."""
-        return self.transform(x) @ np.asarray(beta, dtype=np.float64).ravel()
+        return with_drawn(self, x, self.transform(x) @ np.asarray(beta, dtype=np.float64).ravel())
 
     def reconstruct(self, beta: NDArray, n_points: int = 200) -> dict[str, Any]:
         """Evaluate the fitted polynomial on a grid and return relativities."""
         x_grid = np.linspace(self._lo, self._hi, n_points)
-        log_rels = self.transform(x_grid) @ beta
+        log_rels = self.score(x_grid, beta)
         return {
             "x": x_grid,
             "log_relativity": log_rels,

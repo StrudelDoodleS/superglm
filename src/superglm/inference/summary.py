@@ -416,9 +416,9 @@ _PARAMETRIC_WALD_NOTE = (
 )
 _WALD_NOTE = "Note: smooth p-values use Wood (2013) Bayesian test.\n" + _PARAMETRIC_WALD_NOTE
 _EDITOR_STALE_NOTE = (
-    "Editor edits applied: coefficient standard errors, confidence intervals, "
-    "and p-values are suppressed because they belong to the original fitted "
-    "model, not the manually edited coefficients."
+    "Editor edits applied: standard errors, confidence intervals and p-values "
+    "are suppressed because they belong to the original fitted model, not the "
+    "curves changed by hand."
 )
 
 

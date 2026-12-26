@@ -38,6 +38,7 @@ from superglm.features.constraint import (
     rules_data,
     rules_of,
 )
+from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import TermPoint
 from superglm.model.change_point_ops import reports
@@ -129,8 +130,14 @@ def _on_the_term(
 
 
 def holds_rules(model: Any, name: str) -> bool:
-    """Whether the editor keeps hand edits of term ``name`` inside fit-time rules."""
-    return isinstance(model, LSSModelView) and term_rows(model, name) is not None
+    """Return whether edits to term ``name`` stay on a curve the fitted basis can hold.
+
+    True for a SuperLSS term carrying fit-time rules (projected inside those rules)
+    and for a SuperLSS linear term (projected onto a single slope).
+    """
+    return isinstance(model, LSSModelView) and (
+        isinstance(model._specs[name], Numeric) or term_rows(model, name) is not None
+    )
 
 
 def rule_payload(model: Any, name: str) -> dict[str, Any] | None:

@@ -1133,7 +1133,17 @@ def test_to_model_returns_copy_and_leaves_source_unchanged(editor_model):
     assert edited is not editor_model
     np.testing.assert_allclose(editor_model.result.beta, original_beta)
     assert editor_model.result.intercept == original_intercept
-    assert not np.allclose(edited.result.beta, original_beta)
+    _assert_saved_is_drawn(edited, session)
+
+
+def _assert_saved_is_drawn(saved, session):
+    """Check that the saved model matches the chart's edit at every charted point."""
+    term = session.terms["x_spline"]
+    rows = pd.DataFrame({"x_spline": term.x}).assign(x_poly=0.0, x_num=0.0, region="A", band="low")
+    moved = saved.predict(rows) - session.model.predict(rows)
+    drawn = term.edited_log_effect - term.original_log_effect
+    np.testing.assert_allclose(moved, drawn, rtol=0.0, atol=1e-12)
+    assert np.any(drawn != 0.0)
 
 
 def test_materialized_model_reuses_one_copy_per_real_edit_epoch(
@@ -1690,7 +1700,7 @@ def test_to_model_rejects_compact_coefficient_edits_without_scoring_data():
     installed_dict = model.__dict__
     installed_result = model.result
 
-    with pytest.raises(RuntimeError, match="coefficient edits require scoring data"):
+    with pytest.raises(RuntimeError, match="changed by hand needs scoring data"):
         session.to_model()
 
     assert model.__dict__ is installed_dict
@@ -2193,11 +2203,11 @@ def test_to_model_marks_edited_copy_inference_stale(editor_model):
     spline_row = next(row for row in summary._coef_rows if row.name == "x_spline")
     assert spline_row.wald_p is None
     assert summary._basis_detail == {}
-    with pytest.warns(UserWarning, match="Editor coefficient edits"):
+    with pytest.warns(UserWarning, match="changed by hand"):
         inference = edited.term_inference("x_spline", with_se=True)
     assert inference.se_log_relativity is None
     assert inference.ci_lower is None
-    with pytest.warns(UserWarning, match="Editor coefficient edits"):
+    with pytest.warns(UserWarning, match="changed by hand"):
         relativities = edited.relativities(with_se=True)
     assert "se_log_relativity" not in relativities["x_spline"].columns
 
@@ -3561,7 +3571,7 @@ def test_reprofile_distribution_rejects_pending_manual_edits(editor_model, edito
     session.select_indices("x_spline", [0, 1])
     session.shift("x_spline", 0.1)
 
-    with pytest.raises(RuntimeError, match="manual coefficient edits"):
+    with pytest.raises(RuntimeError, match="changed by hand are pending"):
         session.reprofile_distribution("tweedie_p", p_bounds=(1.25, 1.45))
 
 
@@ -5802,7 +5812,7 @@ def test_widget_http_export_file_writes_edited_joblib(editor_model, tmp_path):
     saved_model = joblib.load(path)
     assert saved_model is not editor_model
     np.testing.assert_allclose(editor_model.result.beta, original_beta)
-    assert not np.allclose(saved_model.result.beta, original_beta)
+    _assert_saved_is_drawn(saved_model, session)
 
 
 def test_save_model_validation_failure_creates_no_file(
@@ -5931,7 +5941,7 @@ def test_widget_http_download_export_joblib_returns_joblib_attachment(editor_mod
     assert 'filename="edited-model.joblib"' in disposition
     assert downloaded_model is not editor_model
     np.testing.assert_allclose(editor_model.result.beta, original_beta)
-    assert not np.allclose(downloaded_model.result.beta, original_beta)
+    _assert_saved_is_drawn(downloaded_model, session)
 
 
 def test_training_export_dataset_prefers_explicit_train_over_retained_and_validation(
@@ -5961,13 +5971,11 @@ def test_training_export_dataset_prefers_explicit_train_over_retained_and_valida
 
 def test_widget_http_download_export_joblib_is_validated_and_revision_pinned(
     editor_model,
-    editor_frame,
 ):
     import io
 
     import joblib
 
-    X, _ = editor_frame
     session = EditorSession.from_model(editor_model, terms=["x_spline"])
     session.select_indices("x_spline", [4, 5, 6])
     session.shift("x_spline", 0.2)
@@ -5989,9 +5997,7 @@ def test_widget_http_download_export_joblib_is_validated_and_revision_pinned(
     assert 'filename="pricing-model.joblib"' in headers["content-disposition"]
     assert headers["x-superglm-model-revision"] == str(expected_revision)
     assert headers["x-superglm-validation"] == "artifact+predictions"
-    predictions = downloaded.predict(X.iloc[:17])
-    assert np.all(np.isfinite(predictions))
-    assert not np.allclose(predictions, editor_model.predict(X.iloc[:17]))
+    _assert_saved_is_drawn(downloaded, session)
 
 
 def test_widget_http_download_export_excel_has_structured_summary(editor_log_link_model):

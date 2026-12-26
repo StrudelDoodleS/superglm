@@ -615,11 +615,11 @@ def initialize_runtime_state(
 
 
 def clear_scop_state(spec: Any) -> None:
-    """Drop the SCOP transform a model fitted before 0.42 left; every build starts from none.
+    """Drop any hand edit and pre-0.42 SCOP state so every build starts cleanly.
 
     ``transform`` scores through ``_scop_Sigma`` whenever it is set, so a
     saved SCOP spec refitted on the QP would otherwise score its new
     coefficients through the old SCOP basis instead of its ``R_inv``.
     """
-    for name in ("_scop_Sigma", "_scop_null_dim", "_scop_col_means"):
+    for name in ("_scop_Sigma", "_scop_null_dim", "_scop_col_means", "_drawn"):
         spec.__dict__.pop(name, None)

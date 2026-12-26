@@ -713,7 +713,7 @@ def penalized_fit_certified(model, penalized) -> bool:
     must determine what the data leave open:
 
     - the coefficient solve converged: one that stopped short of its convergence test, or
-      whose coefficients were revised after it (a shape repair, an editor edit), has no
+      whose curves were changed after fitting (a shape repair or an editor edit), has no
       optimum for the penalized Hessian to belong to;
     - no selection penalty and no term under a shape rule: the coefficients would not be the
       optimum the penalized Hessian belongs to;

@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.features.constraint import held_with, rule_reach, rules_of
+from superglm.features.hand_drawn import drawn_on, point_change
 from superglm.features.missing import LEVEL, without_level
 from superglm.features.points import TermPoint, points_of
 from superglm.inference._term_covariance import (
@@ -453,7 +454,7 @@ class _TermReport:
                 np.sqrt(variance), self.determines, columns, np.eye(block.size)
             ).tolist()
         return tuple(
-            TermPoint(**vars(point), size=size, se=se)
+            TermPoint(**vars(point), size=size + point_change(drawn_on(self.spec), point), se=se)
             for point, size, se in zip(declared, sizes, errors, strict=True)
         )
 

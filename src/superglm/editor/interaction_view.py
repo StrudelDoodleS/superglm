@@ -26,10 +26,10 @@ from superglm._frame import as_eager_frame
 from superglm.distributional.checks._aggregate import _weighted_quantiles
 from superglm.distributional.prediction_design import _score_feature, _score_interaction
 from superglm.editor.apply import _apply_term_edit
-from superglm.editor.controls import _term_coefficients, point_sizes
+from superglm.editor.controls import _term_coefficients
 from superglm.editor.display import display_for, is_edited, term_y_label
 from superglm.editor.lss import is_lss, lss_term_fields
-from superglm.editor.lss.apply import _native_levels, _term_block
+from superglm.editor.lss.apply import _native_levels, lss_model_with_edits
 from superglm.editor.lss.rules import _held_payload, drawn_text
 from superglm.editor.lss.view import column_of, interaction_users, lss_key, split_key
 from superglm.editor.splice.view import is_splice
@@ -43,7 +43,6 @@ from superglm.features.factor_smooth import (
 from superglm.features.interaction import SplineCategorical, SplineNumeric
 from superglm.features.missing import numbers_of
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
-from superglm.features.points import points_of
 from superglm.model.fit_state import FittedStateRevision
 
 # The second input's weighted percentiles a number is sliced at.
@@ -347,25 +346,23 @@ def _slice_means(spec: Any, beta: NDArray, along: str, values: NDArray, mean: ND
 
 def _main(session: Any, key: str, column: str, bands: Bands) -> NDArray:
     """The main term of ``column`` at each band on the link scale, as edited; zero where it has none."""
-    model = session.model
+    model = edited = session.model
     name = _term_key(model, key, column)
-    term, spec = session.terms.get(name), model._specs.get(name)
-    if spec is None:
+    if name not in model._specs:
         return np.zeros(len(bands.values))
-    # A hand edit is a target on the grid. Read the coefficients that to_model writes,
-    # without rescoring the training rows. The intercept cancels in the contrast.
-    if term is None or not is_edited(
+    term = session.terms.get(name)
+    if term is not None and is_edited(
         display_for(model, name), term.original_log_effect, term.edited_log_effect
     ):
-        beta = _term_coefficients(model, name)
-    elif is_lss(model):
-        _, _, beta, _ = _term_block(model, term, keep_pinned=False)
-        if points_of(spec):
-            beta = np.append(beta, point_sizes(model, term))
-    else:
-        revision = FittedStateRevision.start(model).model
-        _apply_term_edit(revision, term)
-        beta = _term_coefficients(revision, name)
+        # Apply the edit as to_model does, without rescoring training rows; the intercept cancels.
+        if is_lss(model):
+            edited = model.with_model(
+                lss_model_with_edits(model, {name: term}, refresh_training_rows=False)
+            )
+        else:
+            edited = FittedStateRevision.start(model).model
+            _apply_term_edit(edited, term)
+    spec, beta = edited._specs[name], _term_coefficients(edited, name)
     if isinstance(model._interaction_specs[key], FactorSmooth):
         return group_term_level_values(
             lambda labels: _score_feature(spec, labels, beta), bands.values

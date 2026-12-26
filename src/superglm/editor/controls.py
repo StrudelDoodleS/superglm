@@ -110,8 +110,9 @@ def control_curve_after_move(
         if handle_index < 0 or handle_index >= x_ctrl.size:
             raise EditorIndexError(f"Control handle index out of range for term {term.name!r}.")
         basis_index = int(basis_indices[handle_index])
-        coeff[basis_index] = float(log_effect)
-        return np.asarray(basis @ coeff, dtype=np.float64), {
+        # Move the curve as drawn so earlier edits outside the spline basis stay intact.
+        moved = basis[:, basis_index] * (float(log_effect) - coeff[basis_index])
+        return np.asarray(term.edited_log_effect + moved, dtype=np.float64), {
             "basis": "raw_b_spline",
             "basis_index": basis_index,
             "x": float(x_ctrl[handle_index]),

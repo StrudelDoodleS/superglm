@@ -39,6 +39,7 @@ from superglm.distributional.terms import (
 from superglm.distributional.weights import LikelihoodWeightError
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.terms import LSSTermInference, lss_term_inference
+from superglm.features.hand_drawn import drawn_at_base
 from superglm.features.rebuild import interaction_users as glm_interaction_users
 
 NATIVE_ONLY = "SuperLSS terms open on their native scale; pass centering='native'."
@@ -499,6 +500,5 @@ class LSSModelView:
 
     def reference_log_effect(self, key: str) -> float:
         """The term's scored contribution at its reference, which its shown effect leaves out."""
-        _, blocks = self._term_blocks(key)
-        beta = np.asarray(self._fitted.coefficients, dtype=np.float64)
-        return float(self.reference_design(key) @ beta[_coefficient_columns(*blocks)])
+        fitted = self.reference_design(key) @ self.term_coefficients(key)
+        return float(fitted) + drawn_at_base(self._specs[key])

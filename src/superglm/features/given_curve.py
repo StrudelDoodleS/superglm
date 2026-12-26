@@ -18,6 +18,7 @@ from superglm._row_arrays import PER_SECOND, as_numbers
 from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_runtime import on_axis, period_of
 from superglm.features.constraint import _fmt, rules_of
+from superglm.features.hand_drawn import cuts_of
 from superglm.features.missing import refuse_counts
 from superglm.features.numeric import NumberScale, number_scale
 from superglm.features.points import points_of
@@ -248,7 +249,7 @@ def _spline_curve(
     held = ends if one_turn else (-np.inf, np.inf)
     curve = GivenCurve.read(
         lambda x: read(np.clip(x, *held)),
-        [*ends, *spec.fitted_knots, *(point.at for point in points_of(spec)), *places],
+        [*ends, *spec.fitted_knots, *(p.at for p in points_of(spec)), *cuts_of(spec), *places],
         spec.degree,
         steps=any(point.kind == "jump" for point in points_of(spec)),
     )

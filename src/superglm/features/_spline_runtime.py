@@ -22,6 +22,7 @@ from superglm.features._spline_ranges import (
     merged_interior_knots,
     validate_ranges,
 )
+from superglm.features.hand_drawn import with_drawn
 from superglm.features.missing import numbers_of, own_columns, rows_at, with_level
 from superglm.features.points import columns, curve_grid, points_of
 
@@ -432,7 +433,7 @@ def score(spec: Any, x: NDArray, beta: NDArray) -> NDArray:
         support, inverse = np.unique(x, return_inverse=True)
         if support.size * max(beta.size, 1) <= _MAX_SPLINE_SCORE_SUPPORT_CELLS:
             support_values = np.asarray(transform(spec, support) @ beta, dtype=np.float64).ravel()
-            return cast(NDArray, support_values[inverse])
+            return cast(NDArray, with_drawn(spec, support, support_values)[inverse])
 
     result = np.empty(len(x), dtype=np.float64)
     for start in range(0, len(x), _SPLINE_SCORE_CHUNK_SIZE):
@@ -441,13 +442,13 @@ def score(spec: Any, x: NDArray, beta: NDArray) -> NDArray:
             transform(spec, x[start:stop]) @ beta,
             dtype=np.float64,
         ).ravel()
-    return result
+    return with_drawn(spec, x, result)
 
 
 def reconstruct(spec: Any, beta: NDArray, n_points: int = 200) -> dict[str, Any]:
     """Reconstruct a spline curve on a regular grid."""
     x_grid = curve_grid(spec, n_points)
-    log_rels = transform(spec, x_grid) @ beta
+    log_rels = with_drawn(spec, x_grid, transform(spec, x_grid) @ beta)
     scop_sigma = getattr(spec, "_scop_Sigma", None)
     if scop_sigma is not None:
         beta_orig = beta

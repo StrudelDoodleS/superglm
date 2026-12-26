@@ -26,8 +26,8 @@ CASES = [
 ]
 
 EDITED_WARNING = (
-    "Coefficients of {keys} were edited by hand; "
-    "standard errors, bands and tests are from the fit before the edit."
+    "The curves of {keys} were changed by hand; "
+    "standard errors, bands and tests are from the fit before the change."
 )
 CORRECTED_REFUSAL = (
     "The corrected covariance needs the fitted coefficients; use covariance='fixed', or refit."

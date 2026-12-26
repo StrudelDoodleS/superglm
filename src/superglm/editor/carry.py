@@ -10,19 +10,23 @@ train and validation rows together; both then put the hand edits back as
 set. Each of those refits draws its own grid: a fold's numeric range is
 its own training range and its level universe is its own.
 :func:`model_with_edited_curves` carries every edited curve onto that grid
-and patches the refit with the same code an editor export uses
-(:func:`apply.apply_edits_to_model_copy_with_data`). A level that refit never
+(evaluating numeric curves carried beside the fit at their original chart
+points inside the refit's range) and patches the refit with the same code
+an editor export uses (:func:`apply.apply_edits_to_model_copy_with_data`). A level that refit never
 saw (one only other folds' rows hold) is pinned there, so it keeps its pin
 and the rest of the edit lands.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from numpy.typing import NDArray
 
 from superglm.editor import apply
 from superglm.editor._types import EditableTerm
+from superglm.editor.controls import _term_coefficients
 from superglm.editor.terms import native_log_effect_values, term_offset_values
 
 
@@ -89,8 +93,7 @@ def model_with_edited_curves(
     move predictions; an edit that shifted the whole curve keeps its shift.
 
     ``X``, ``y``, ``sample_weight`` and ``offset`` are the rows ``model`` was
-    fitted on. They weight the projection onto the refit's basis and refresh
-    the copy's fit statistics. ``model`` itself is not changed.
+    fitted on. They refresh the copy's fit statistics. ``model`` itself is not changed.
     """
     from superglm.editor.session import EditorSession
 
@@ -108,6 +111,8 @@ def model_with_edited_curves(
         target = session.terms[name]
         grouping = getattr(session.model._specs[name], "_grouping", None)
         target.edited_log_effect = _carried_values(source, target, grouping)
+        if target.levels is None and not apply.written_whole(session.model, name):
+            session.terms[name] = _where_it_was_drawn(source, target, session.model)
     return apply.apply_edits_to_model_copy_with_data(
         session.model,
         session.terms,
@@ -146,6 +151,27 @@ def _carried_values(
     x = np.asarray(target.x, dtype=np.float64)
     moved = refit - term_offset_values(original, x)
     return term_offset_values(source, x) + weighted_mean(moved, weights)
+
+
+def _where_it_was_drawn(source: EditableTerm, target: EditableTerm, model) -> EditableTerm:
+    """Return ``target`` charted at ``source``'s interior points plus ``target``'s endpoints.
+
+    Keeps edit corners at the covariate values where they were drawn instead of shifting
+    them onto the refit's grid spacing.
+    """
+    x = np.asarray(target.x, dtype=np.float64)
+    own = np.asarray(source.x, dtype=np.float64)
+    places = np.concatenate([x[:1], own[(own > x[0]) & (own < x[-1])], x[-1:]])
+    spec, beta = model._specs[target.name], _term_coefficients(model, target.name)
+    beside = target.original_log_effect - spec.score(x, beta)  # Any sz population-curve share.
+    constant = target.edited_log_effect[0] - term_offset_values(source, x[:1])[0]
+    return replace(
+        target,
+        x=places,
+        weights=None,
+        original_log_effect=spec.score(places, beta) + np.interp(places, x, beside),
+        edited_log_effect=term_offset_values(source, places) + constant,
+    )
 
 
 def _join_their_groups(values, levels, shared, weights, grouping) -> None:

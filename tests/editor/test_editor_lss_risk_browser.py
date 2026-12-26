@@ -343,7 +343,7 @@ def test_after_an_edit_the_risk_is_read_beside_the_original_model(open_lss_edito
             "radio", name="Handles", exact=True
         ).click()
         wait_for_chart_to_fit(page)
-        handle = page.locator("#chart .control-handle").nth(2)
+        handle = page.locator("#chart .control-handle").nth(3)  # Reaches risk A's age (54).
         handle.wait_for()
         box = handle.bounding_box()
         assert box is not None

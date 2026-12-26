@@ -41,6 +41,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.results.shape import ShapeRepairRecord
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.features.constraint import rules_of
+from superglm.features.hand_drawn import drawn_on, follows
 from superglm.features.missing import record_claims
 from superglm.links import _is_shifted_log_link
 
@@ -182,14 +183,18 @@ def postfit_terms(fitted: Any) -> tuple[PostfitTerm, ...]:
 
 
 def postfit_term_feasible(term: PostfitTerm, coefficients: NDArray[np.float64]) -> bool:
-    """Whether the term's curve at ``coefficients`` already obeys its rule, to rounding.
+    """Return whether the term's curve at ``coefficients`` already obeys its rule.
 
     A basis that states no curve has nothing to check; ``repaired_model`` refuses it.
+    A term carrying a hand edit beside its coefficients is checked as drawn via
+    :func:`superglm.features.hand_drawn.follows`.
     """
     from superglm.constraints import shape_constraint_is_roundoff_feasible
 
     if term.curve_spec is None:
         return False
+    if drawn_on(term.curve_spec) is not None:
+        return follows(term.curve_spec, coefficients[term.columns], term.kind)
 
     return bool(
         shape_constraint_is_roundoff_feasible(
@@ -1236,6 +1241,46 @@ def _continued_repair(
     return continued, certified
 
 
+def _rows_and_frame(
+    fitted: Any, X_train: FrameLike | EagerFrame | None
+) -> tuple[Any, EagerFrame, NDArray[np.float64]]:
+    """Return retained fit rows, aligned training frame and likelihood weights, or raise."""
+    from superglm.distributional.revision import NO_TRAINING_FRAME, _rows_of_the_fit
+
+    rows = fitted.fit_state.retained_rows
+    if rows is None:
+        raise RuntimeError(REPAIR_NEEDS_THE_ROWS)
+    if X_train is None:
+        raise ValueError(NO_TRAINING_FRAME)
+    weights = np.asarray(rows.likelihood_weights.values, dtype=np.float64)
+    return rows, _rows_of_the_fit(as_eager_frame(X_train), rows), weights
+
+
+def _edits_in_coefficients(fitted: Any, X_train: FrameLike | EagerFrame | None, n_grid: int) -> Any:
+    """Return ``fitted`` with rule-breaking hand edits projected into its coefficients.
+
+    Each broken edited curve is replaced by the weighted least-squares curve in its basis
+    before cone repair begins; edits that already obey their rule stay beside the fit.
+    """
+    from superglm.distributional.revision import revised_model
+    from superglm.model.shape_ops import _drawn_in_basis
+
+    beta = np.array(fitted.coefficients, dtype=np.float64)
+    drawn = [term for term in postfit_terms(fitted) if drawn_on(term.curve_spec) is not None]
+    broken = [term for term in drawn if not postfit_term_feasible(term, beta)]
+    if not broken:
+        return fitted
+    _, frame, weights = _rows_and_frame(fitted, X_train)
+    for term in broken:
+        x, on_axis = _axis(term, frame)
+        shift, beta[term.columns] = _drawn_in_basis(
+            term.curve_spec, beta[term.columns], x, weights[on_axis], n_grid
+        )
+        # Every editable term belongs to a predictor with an intercept.
+        beta[fitted.layout.predictor(term.parameter).intercept_index] += shift
+    return revised_model(fitted, beta, (), frame, drawn={term.term: None for term in broken})
+
+
 def repaired_model(
     fitted: Any,
     X_train: FrameLike | EagerFrame | None,
@@ -1261,7 +1306,7 @@ def repaired_model(
         shape_sum_tolerance,
     )
     from superglm.distributional.predictor import designs_of
-    from superglm.distributional.revision import NO_TRAINING_FRAME, _rows_of_the_fit, revised_model
+    from superglm.distributional.revision import revised_model
     from superglm.model.shape_ops import (
         _curve_spec,
         _grid_weights,
@@ -1269,10 +1314,13 @@ def repaired_model(
         flat_publication_message,
     )
 
+    fitted = _edits_in_coefficients(fitted, X_train, n_grid)
     terms = postfit_terms(fitted)
     for term in terms:
         if term.curve_spec is None:
             _curve_spec(term.term, term.spec)  # refuses by name, as SuperGLM's repair does
+    # Leave edited curves that already obey their post-fit rule as drawn.
+    terms = tuple(term for term in terms if drawn_on(term.curve_spec) is None)
     coefficients = np.array(fitted.coefficients, dtype=np.float64, copy=True)
     # ``postfit_term_feasible``'s check, keeping each certificate for the term's repair.
     certificates = {
@@ -1289,14 +1337,7 @@ def repaired_model(
     ]
     if not pending:
         return fitted
-    rows = fitted.fit_state.retained_rows
-    if rows is None:
-        raise RuntimeError(REPAIR_NEEDS_THE_ROWS)
-    if X_train is None:
-        raise ValueError(NO_TRAINING_FRAME)
-    # The frame given to the fit, or the rows it kept: weights and likelihood read the kept rows.
-    frame = _rows_of_the_fit(as_eager_frame(X_train), rows)
-    weights = np.asarray(rows.likelihood_weights.values, dtype=np.float64)
+    rows, frame, weights = _rows_and_frame(fitted, X_train)
     curvature_at = _curvature_at(fitted, rows)
     # The metric follows a revision, as SuperGLM's follows its working weights: the fit's own
     # terminal curvature at the fit's coefficients, else the curvature at the coefficients being

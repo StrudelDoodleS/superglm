@@ -61,6 +61,7 @@ from superglm.export.rating_tables import (
     with_blanks,
 )
 from superglm.features._spline_runtime import on_table
+from superglm.features.hand_drawn import drawn_at_base
 from superglm.features.interaction import (
     CategoricalInteraction,
     NumericCategorical,
@@ -205,8 +206,12 @@ class _SignedCurves:
             self.fitted, self.frame, self.parameter, term, n_points=n_points, simultaneous=False
         )
         spec = _compiled_predictor(self.fitted, self.parameter).compiled.specs[term]
+        spline = _build_spline_metadata(spec)
+        if spline.drawn is not None:
+            drawn = replace(spline.drawn, pieces=self.sign * spline.drawn.pieces)
+            spline = replace(spline, drawn=drawn)
         return SimpleNamespace(
-            spline=_build_spline_metadata(spec),
+            spline=spline,
             x=prepared.x,
             log_relativity=self.sign * prepared.effect,
             centering_shift=0.0,
@@ -323,7 +328,7 @@ def _parameter_table(
             log_base += float(
                 _reference_design(fitted, frame, parameter, name, state, *blocks)
                 @ beta[_coefficient_columns(*blocks)]
-            )
+            ) + drawn_at_base(spec)
             main_effects.append(
                 _categorical_block(prepared, name, frame, column, sample_weight, sign, compiled)
             )
