@@ -143,8 +143,7 @@ def test_a_fit_is_the_likelihoods_own_maximum(law, form):
 
 @FORMS
 def test_a_steep_slope_is_fitted_and_not_passed(form):
-    """NEON: covers of 0.8 to 1 year only and a true slope of 16. A fit that cannot turn back once
-    the search has passed a slope of 32 stops there, far below the likelihood at the true numbers."""
+    """On a narrow-cover book with a steep finite slope (true slope 16), the search would stay trapped at the slope limit of 32 instead of turning back to recover the slope and log-likelihood."""
     draws = np.random.default_rng(1).random((3, 2000))
     cover = np.log(0.8 + 0.2 * draws[0])
     mean, chance = np.exp(0.25 + cover), expit(2.5 - 16.0 * (0.25 + cover))
@@ -204,7 +203,7 @@ def _beside_poisson(form, y, frame, **options):
 @FORMS
 @pytest.mark.parametrize("discrete", [False, True])
 def test_a_book_without_extra_zeros_gets_the_base_law(form, discrete):
-    """On data with fewer zeros than Poisson and positive responses at both ends of the mean, the fit would fail to drop to zero extra zeros, omit the notice, or drift from plain Poisson predictions, intervals and effective degrees of freedom."""
+    """On data with fewer zeros than Poisson and positive responses at both ends of the mean, the fit would fail to drop to zero extra zeros, omit the notice, drift from plain Poisson predictions, intervals and effective degrees of freedom, or reintroduce extra zeros on shorter exposures."""
     frame, y = _book(lambda mean: stats.binom(6, mean / 6), extra=False)
     low, high = np.quantile(frame["first"], [0.05, 0.95])
     y = np.where((frame["first"] < low) | (frame["first"] > high), np.maximum(y, 1.0), y)
@@ -217,14 +216,14 @@ def test_a_book_without_extra_zeros_gets_the_base_law(form, discrete):
     assert df == pytest.approx(plain_df, abs=1e-6)
     some = frame.iloc[:5]
     np.testing.assert_allclose(tied.mean_interval(some), own.mean_interval(some), rtol=0.02)
-    # NEON: extra zeros that vanished stay away on covers shorter than any in the data.
+    # Vanished extra zeros must stay absent when predicting on shorter exposures than training.
     short = some.assign(cover=np.log(1 / 365))
     np.testing.assert_allclose(tied.predict_zero(short)["extra"], 0.0, atol=1e-12)
 
 
 @FORMS
 def test_a_slope_without_an_end_stops(form):
-    """When the lowest-mean rows happen to be all zero with no extra zeros elsewhere, the slope would diverge without stopping instead of halting at 32, issuing one notice and matching plain Poisson on the remaining rows."""
+    """When the lowest-mean rows happen to be all zero with no extra zeros elsewhere, the slope would diverge instead of stopping at 32, disclosing both the vanished rows and the slope limit, and matching plain Poisson on the remaining rows."""
     frame, y = _book(lambda mean: stats.binom(6, mean / 6), extra=False)
     lowest = frame["first"] <= np.quantile(frame["first"], 0.01)
     y = np.where(lowest, 0.0, y)
@@ -251,7 +250,7 @@ def test_draws_hold_a_chance_the_data_do_not_determine():
 
 @FORMS
 def test_a_level_without_claims_leaves_the_rest_alone(form):
-    """A categorical level whose responses are all zero would fail to predict near zero or distort predictions and tied parameters on the remaining rows."""
+    """A categorical level whose responses are all zero would fail to predict near zero, distort predictions and tied parameters on the remaining rows, or drop posterior uncertainty for scalar tied parameters on that level."""
     frame, y = _book(COUNT["poisson"], form)
     frame["group"] = np.where(np.arange(len(frame)) % 10 == 0, "none", frame["group"])
     empty = (frame["group"] == "none").to_numpy()
@@ -263,15 +262,14 @@ def test_a_level_without_claims_leaves_the_rest_alone(form):
     np.testing.assert_allclose(whole.predict(frame[~empty]), rest.predict(frame[~empty]), rtol=1e-4)
     for name in ("zero_level:(intercept)", "zero_slope:(intercept)"):
         assert whole.coef_[name] == pytest.approx(rest.coef_[name], abs=1e-3)
-    # NEON: the slope is one number for the book, so its draws are the same on every row.
+    # Scalar zero_slope shares one posterior draw across all rows, including a claim-free level.
     one_of_each = pd.concat([frame[empty][:1], frame[~empty][:1]])
     bounds = whole.posterior_bounds(one_of_each, ("parameter", "zero_slope"), n_draws=200, seed=1)
     assert bounds["sd"].iloc[0] == pytest.approx(bounds["sd"].iloc[1]) and bounds["sd"].iloc[0] > 0
 
 
 def test_a_level_without_claims_has_quantiles():
-    """NEON: a row certain to be an extra zero, beside an ordinary row, both under Tweedie. The first
-    one's base mean is beyond any quantile search, and its quantile is 0 without one."""
+    """Under a Tweedie base, requesting quantiles alongside a row certain to be an extra zero would fail inside the base quantile search instead of returning 0 for that row."""
     family, own = sg.TiedZeroInflated(sg.TweedieLSS()), sg.TweedieLSS()
     theta = np.array([[1e-19, 1.0, 1.5, -0.4, 1.9], [2.0, 1.0, 1.5, -20.0, 0.0]])
     found = family.quantile(0.95, theta)
