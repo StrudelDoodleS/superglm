@@ -492,7 +492,8 @@ class _Build:
         """
         live, y = self.sample_weight > 0.0, np.asarray(self.separation_response)
         limits = {"zero": 0.0, "one": 1.0, "right-censored": np.inf}
-        return [live & (y != limits[end]) for end in self.response_ends] or [live]
+        # Exclude NaN entries (multinomial rows belonging to neither class in the pair) at every boundary.
+        return [live & ~((y == limits[end]) | (y != y)) for end in self.response_ends] or [live]
 
     @property
     def scan_curves(self) -> bool:

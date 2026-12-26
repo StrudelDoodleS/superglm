@@ -411,6 +411,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
         _negative_binomial_numba,
         _predictor_rows,
         _tweedie_numba,
+        multinomial,
     )
     from superglm.distributional.solver import _joint_tables
     from superglm.distributional.solver import derivatives as chain_rule
@@ -437,6 +438,7 @@ def test_only_the_pooled_block_kernels_release_the_gil_and_none_is_parallel():
         + _negative_binomial_crps._POOLED_ROW_KERNELS
         + _generalized_gamma_numba._POOLED_ROW_KERNELS
         + _dirichlet_numba._POOLED_ROW_KERNELS
+        + multinomial._POOLED_ROW_KERNELS
         + tuple(kernel for module in declared_modules for kernel in module._POOLED_ROW_KERNELS)
         + _declared._POOLED_ROW_KERNELS
         + _predictor_rows._POOLED_ROW_KERNELS

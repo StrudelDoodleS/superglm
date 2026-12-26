@@ -75,6 +75,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "in test_dirichlet_guide_executes_as_an_actual_ordered_workflow; generic doubles "
         "only support independent scalar blocks"
     ),
+    "docs/how-to/model-more-than-two-classes.md": (
+        "documents SuperLSS with a multiclass response; executed with real APIs in "
+        "test_the_classes_guide_runs"
+    ),
     "docs/how-to/fit-a-distributional-model.md": (
         "documents SuperLSS; this harness doubles SuperGLM fitting only, so blocks "
         "that call SuperLSS methods cannot execute here"
@@ -799,6 +803,21 @@ def test_dirichlet_guide_executes_as_an_actual_ordered_workflow():
             },
         ),
     )
+
+
+@pytest.mark.slow
+def test_the_classes_guide_runs():
+    """Every Python block in the multiclass how-to guide must execute cleanly and beat the constant-share baseline."""
+    path = _ROOT / "docs/how-to/model-more-than-two-classes.md"
+    made = {"__name__": "__main__"}
+    for index, block in enumerate(_python_blocks(path), 1):
+        exec(compile(block, f"{path}#python-{index}", "exec"), made)
+    probabilities = made["probabilities"]
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1.0, rtol=1e-12)
+    np.testing.assert_allclose(
+        probabilities, made["shares"], atol=0.12
+    )  # Match true data-generating shares.
+    assert made["scores"]["log"] < made["baseline"]
 
 
 @pytest.mark.slow

@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import scipy.spatial
 from numpy.typing import NDArray
-from scipy import linalg
+from scipy import linalg, special
 
 from superglm._blas_threads import pooled_blas_threads
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
@@ -41,6 +41,7 @@ from superglm.diagnostics.convergence import (
 from superglm.distributional._common import row_index
 from superglm.distributional._row_design import bounded_predictor_matrices
 from superglm.distributional.family import (
+    ClassFamily,
     DefaultPredictionFamily,
     DistributionFunctionFamily,
     ExpectedShortfallFamily,
@@ -1676,6 +1677,10 @@ def mean_interval(
     from superglm.inference.prediction_errors import mean_ends, mean_frame, normal_quantile
 
     frame = as_eager_frame(X)
+    if isinstance(fitted.family, ClassFamily):
+        matrix = _resolved_posterior_covariance(fitted, covariance)[0]
+        found = _class_intervals(fitted, frame, matrix, normal_quantile(level), offsets)
+        return found.set_axis(row_index(X, len(found)), axis=0)
     resolve_quantity(fitted.family, "mean")  # Validate family support before any work.
     quantile = normal_quantile(level)
     if not len(frame):  # Return empty frame directly because predict() rejects empty frames.
@@ -1712,6 +1717,72 @@ def mean_interval(
     squared = isinstance(fitted.layout.predictors[read].link, SqrtLink)
     ends = mean_ends(eta, quantile * error, mean, mean_at, squared=squared)
     return mean_frame(row_index(X, len(mean)), mean, *ends)
+
+
+def _class_intervals(
+    fitted: Any,
+    frame: EagerFrame,
+    matrix: Matrix,
+    quantile: float,
+    offsets: Mapping[str, NDArray] | None,
+) -> pd.DataFrame:
+    """Return per-class probability, SE and interval columns ``(class, figure)``.
+
+    Applies the delta method on each class's logit so endpoints stay in ``(0, 1)``,
+    matching the binomial interval for two classes. Diagonal predictor variances come
+    from ``link_errors`` (handling unseen levels and undetermined rows) and cross-predictor
+    blocks from ``matrix``; rows where a class never occurred withhold its interval (and all
+    intervals where only one class occurred).
+    """
+    from superglm.distributional.link_predictors import link_errors
+    from superglm.inference.undetermined import claimless_rows
+
+    if not len(frame):
+        names = ("mean", "mean_se", "mean_lower", "mean_upper")
+        columns = pd.MultiIndex.from_product([fitted.family.classes, names])
+        return pd.DataFrame(columns=columns, dtype=np.float64)
+    with unseen_routing_quiet():  # link_errors emits the consolidated level notice.
+        theta = fitted._predicted_parameters(frame, offsets)[0]
+    errors = link_errors(fitted, matrix, frame)
+    held, absent = (
+        np.column_stack(
+            [claimless_rows(p.compiled, frame, absent=only) for p in fitted.compiled_predictors]
+        )
+        for only in (False, True)
+    )
+    # A row held on a predictor whose own class did appear there lacks the reference class.
+    never = np.column_stack((absent, (held & ~absent).any(axis=1)))
+    states = fitted.layout.predictors
+    own = [state.coefficient_slice for state in states]
+    pairs = {(j, k): matrix[own[j], own[k]] for j in range(len(own)) for k in range(j + 1)}
+
+    def block(rows: slice, local: dict[str, DesignRows]) -> tuple[NDArray, NDArray]:
+        spread = np.empty((len(theta[rows]), len(own), len(own)))
+        for (j, k), shared in pairs.items():
+            product = (local[states[j].name] @ shared) * np.asarray(local[states[k].name])
+            spread[:, j, k] = spread[:, k, j] = product.sum(axis=1)
+            if j == k:
+                np.copyto(spread[:, j, j], errors[rows, j] ** 2, where=~held[rows, j])
+        logit, slopes = fitted.family.logit_gradients(theta[rows], never[rows])
+        variance = np.einsum("ncj,njk,nck->nc", slopes, spread, slopes)
+        return logit, np.sqrt(np.maximum(variance, 0.0))
+
+    blocks = map_design_blocks(frame, fitted.compiled_predictors, fitted.layout, block)
+    logit, error = (np.concatenate(part) for part in zip(*blocks, strict=True))
+    mean = fitted.family.default_prediction(theta)
+    figures = {
+        "mean": mean,
+        "mean_se": mean * (1.0 - mean) * error,
+        "mean_lower": np.minimum(mean, special.expit(logit - quantile * error)),
+        "mean_upper": np.maximum(mean, special.expit(logit + quantile * error)),
+    }
+    return pd.concat(
+        {
+            label: pd.DataFrame({name: values[:, c] for name, values in figures.items()})
+            for c, label in enumerate(fitted.family.classes)
+        },
+        axis=1,
+    )
 
 
 def _resolved_reduce(reduce: Any) -> Callable[[NDArray], NDArray] | None:
@@ -1761,12 +1832,13 @@ def _predictive_inputs(
     fitted: Any, X: FrameLike | EagerFrame, n_draws: int, weights: NDArray | None
 ) -> tuple[EagerFrame, NDArray[np.float64] | None, int]:
     """Validate ``posterior_predictive``'s inputs: ``(frame, row weights, draws)``."""
-    require_scalar_response(fitted.family, "posterior_predictive")
+    family = fitted.family
+    if not isinstance(family, ClassFamily):
+        require_scalar_response(family, "posterior_predictive")
     frame = as_eager_frame(X)
     row_weights = _prior_weight_law(weights, len(frame))
-    family = fitted.family
     if row_weights is None:
-        if not isinstance(family, DistributionFunctionFamily):
+        if not isinstance(family, DistributionFunctionFamily | ClassFamily):
             raise NotImplementedError(
                 "predictive draws need a family with a quantile function; this one has none"
             )
@@ -1830,6 +1902,8 @@ def _predictive_blocks(
         )
         weights = None if row_weights is None else row_weights[chunk]
         _draw_responses(fitted.family, probabilities, theta, weights, lost)
+        if isinstance(fitted.family, ClassFamily):
+            probabilities = fitted.family.labels(probabilities)
         yield chunk, probabilities
 
 

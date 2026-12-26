@@ -14,6 +14,7 @@ from superglm.distributional.families import (
     DirichletLSS,
     GammaLS,
     LogNormalLS,
+    MultinomialLSS,
     NegativeBinomialLS,
     TweedieLSS,
 )
@@ -31,7 +32,7 @@ def _exported_families():
         cls = getattr(families, name)
         if not name.endswith(("LS", "LSS")):
             continue
-        family = cls(components=("a", "b", "c")) if cls is DirichletLSS else cls()
+        family = cls(("a", "b", "c")) if cls in (DirichletLSS, MultinomialLSS) else cls()
         yield family
         if getattr(family, "parametrisation", None) == "mean":
             yield cls(parametrisation="location")
@@ -43,7 +44,7 @@ def _labels(family) -> dict[str, str | None]:
 
 def test_every_built_in_parameter_has_a_label():
     built = list(_exported_families())
-    assert len(built) == 15  # 12 exported families, 3 with a location form
+    assert len(built) == 16  # 13 exported families, 3 with a location form
     for family in built:
         for parameter in family.parameters:
             where = f"{type(family).__name__}.{parameter.name}"
@@ -80,6 +81,7 @@ def test_today_s_editor_labels_are_declared():
         "alpha_1": "b",
         "alpha_2": "c",
     }
+    assert _labels(MultinomialLSS(("a", "b 1", 2), reference="a")) == {"b_1": "b 1", "class_2": "2"}
 
 
 class _MasterPickler(pickle.Pickler):

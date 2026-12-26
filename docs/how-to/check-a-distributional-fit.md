@@ -58,7 +58,9 @@ Methods that need a fitted CDF or quantile refuse a family that does not
 implement `DistributionFunctionFamily`; predictive simulation also draws
 through that quantile. All eleven scalar families implement it,
 `NegativeBinomialLS` included; `DirichletLSS` (a vector of shares) does not,
-and a custom family may not either. A count model still refuses methods that
+and a custom family may not either (`MultinomialLSS` draws class labels in
+`posterior_predictive`, and is checked with `calibration` and
+`scores(which=("log", "brier"))`). A count model still refuses methods that
 require a continuous density — `predict_pdf`, `density_fan`,
 `plot_distribution` and `predict_mean_excess` — and its error message points
 to `predict_cdf`. Check the family

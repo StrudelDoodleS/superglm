@@ -21,7 +21,9 @@ modelling options. Method signatures are in the
 For strictly positive proportions summing to one, see
 [Fit a Dirichlet distributional model](fit-a-dirichlet-distributional-model.md).
 It explains component predictors, labeled composition predictions and joint
-log scoring, with the operations supported for vector responses.
+log scoring, with the operations supported for vector responses. For a response
+taking one of three or more named classes, see
+[Model three or more classes](model-more-than-two-classes.md).
 
 ## First Gaussian model
 
@@ -178,8 +180,8 @@ first additive predictor describes.
 
 ## What the editor calls each parameter
 
-The model editor opens every SuperLSS family except `DirichletLSS`, and labels
-each parameter with the name its family declares. Four families have labels
+The model editor opens every SuperLSS family except `DirichletLSS` and
+`MultinomialLSS`, and labels each parameter with the name its family declares. Four families have labels
 of their own:
 
 | Parameter | Families | Editor label | What it is |
@@ -1300,7 +1302,8 @@ straight line with slope $\xi / (1 - \xi) = 2.566$ (reaching 124,788.02 at
 ```
 
 Families without a continuous scalar density — `TweedieLSS` (point mass at
-zero), `NegativeBinomialLS` (counts) and `DirichletLSS` (shares) — refuse
+zero), `NegativeBinomialLS` (counts), `DirichletLSS` (shares) and `MultinomialLSS`
+(named classes) — refuse
 `predict_pdf`, `predict_mean_excess`, `distribution_curve` and
 `plot_distribution` with a `NotImplementedError` pointing to `predict_cdf()`
 (where available) or `predict_parameters()`. `distribution_curve` and
@@ -1507,7 +1510,7 @@ All eleven scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
 censoring numerator and truncation denominator. General interval censoring is
-not supported. Dirichlet compositions accept complete observations only.
+not supported. Dirichlet compositions and multinomial class responses accept complete observations only.
 
 The [family capability table](../api/distributional/families.md#observation-and-weight-support)
 lists optional bounded directions. NB, Tweedie and both two-piece families
@@ -2435,7 +2438,8 @@ order you are likely to meet them.
   turning that into a mean of `y` is your modelling decision, and
   `LogNormalLS` is the supported way to make it.
 - **All eleven scalar families support truncation and left/right censoring.**
-  General interval censoring and bounded Dirichlet compositions are unsupported.
+  General interval censoring, bounded Dirichlet compositions and bounded
+  multinomial class responses are unsupported.
   Optional higher derivatives and diagnostics have narrower capabilities than
   the core likelihood.
 - **Bounded rows have no CRPS.** The log score covers truncated and censored

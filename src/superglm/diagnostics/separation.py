@@ -447,7 +447,8 @@ def disclose_levels_without_curves(
         return
     warn_caller(
         "FactorSmooth levels with too few non-zero responses for a curve of their own (binary: "
-        "too few 0s or 1s; Tweedie: each positive-response row counts as 1): "
+        "too few 0s or 1s; class models: too few observations of the class or of the reference; "
+        "Tweedie: each positive-response row counts as 1): "
         f"{'; '.join(lines)}. Each follows the population curve with its own level shrunk "
         f"towards it (prior weight equivalent to 10 counts). {missing}{listed}Pass select=True "
         "on the FactorSmooth to shrink every level's curve towards the population curve, or use "
@@ -1344,6 +1345,7 @@ def separated_slopes(
     pinned: Collection[int] = (),
     *,
     together: bool = False,
+    halfway: bool = False,
 ) -> list[Recession]:
     """Find directions of recession for unpenalised numeric terms and per-level slopes.
 
@@ -1352,7 +1354,9 @@ def separated_slopes(
     true (for the REML level hold), ``Polynomial``, ``Piecewise``, numeric interactions
     and joint combinations of terms or slopes on a level are also scanned. ``blocked``
     (length ``1 + p``) marks indices in ``[intercept, beta]`` that no direction may use;
-    ``pinned`` lists coefficient columns already held.
+    ``pinned`` lists coefficient columns already held. When ``halfway`` is true, a single
+    numeric column that separates the two sides completely places its cut point midway
+    between them so every row moves strictly towards its boundary.
     """
     from superglm.features.categorical import Categorical
     from superglm.features.missing import own_blocks
@@ -1379,7 +1383,7 @@ def separated_slopes(
                 return np.column_stack(parts)[:, free]
 
             constant = not blocked[at[:, 0]].any()
-            hit = _recession(read, rows, y, boundaries, constant) if picks.size else None
+            hit = _recession(read, rows, y, boundaries, constant, halfway) if picks.size else None
             if hit is None:
                 continue
             pins, directions, leaves, moves = hit
@@ -1461,7 +1465,12 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
 
 
 def _recession(
-    read: Callable, rows: NDArray, y: NDArray, boundaries: Collection[str], constant: bool
+    read: Callable,
+    rows: NDArray,
+    y: NDArray,
+    boundaries: Collection[str],
+    constant: bool,
+    halfway: bool,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray] | None:
     """Return ``(pins, directions, leaves, moves)`` for one slope family, or ``None``.
 
@@ -1476,8 +1485,10 @@ def _recession(
         columns, out = read(asked), np.isnan(y[asked])
         down = out | (y[asked] <= 0.0) if "zero" in boundaries else out
         up = out | (y[asked] >= 1.0) if "one" in boundaries else out
-        slopes = _one_slope if columns.shape[1] == 1 else _several_slopes
-        hit = slopes(columns, down, up, constant, known)
+        if columns.shape[1] == 1:
+            hit = _one_slope(columns, down, up, constant, halfway)
+        else:
+            hit = _several_slopes(columns, down, up, constant, known)
         if hit is None:
             return None
         pins, directions, moves, known = hit
@@ -1489,19 +1500,20 @@ def _recession(
     return pins[kept[:-1]], directions[:, kept], leaves, moves[:, kept]
 
 
-def _one_slope(x: NDArray, down: NDArray, up: NDArray, constant: bool, _known: None):
+def _one_slope(x: NDArray, down: NDArray, up: NDArray, constant: bool, halfway: bool):
     """Return ``(pins, directions, moves, None)`` for a single column by value comparison, or ``None``.
 
     Tests whether ``+/-(x - c)`` moves no row away from its response boundary, comparing
     raw values with no tolerance or rescaling. ``c`` is the boundary endpoint (or ``0``
-    when the constant is fixed).
+    when the constant is fixed), or lies between two endpoints when ``halfway``.
     """
     x = x[:, 0]
     for sign in (1.0, -1.0):
         top = float(np.max(sign * x[~up], initial=-np.inf if constant else 0.0))
         low = float(np.min(sign * x[~down], initial=np.inf if constant else 0.0))
         if top <= low:
-            at = sign * next((end for end in (low, top) if np.isfinite(end)), 0.0)
+            ends = [end for end in (low, top) if np.isfinite(end)] or [0.0]
+            at = sign * (sum(ends) / len(ends) if halfway else ends[0])
             directions = np.array([[-at], [1.0]]) * [1.0, sign]
             return np.zeros(1, dtype=np.intp), directions, (x - at)[:, None] * [1.0, sign], None
     return None

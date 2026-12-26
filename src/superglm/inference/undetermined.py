@@ -286,11 +286,11 @@ def _curve_codes(predictor, spec, sides: Sequence[Side], own: _Factor, n: int) -
 _Cause = tuple[str, Any, Callable[..., NDArray[np.bool_]], Callable[[int, int], Any]]
 
 
-def _cell_masks(spec: CategoricalInteraction) -> dict[str, NDArray[np.bool_]]:
+def _cell_masks(spec: CategoricalInteraction, absent: bool = False) -> dict[str, NDArray[np.bool_]]:
     """Return per-cause boolean masks over ``_never_seen`` cell codes for unobserved or separated pairs."""
     never, first, second = spec._never_seen(), *map(_place, _own_levels(spec))
     found = {} if never is None else {"pair": never}
-    cells = getattr(spec, "_separated_cells_at_fit", ())
+    cells = getattr(spec, "_absent_at_fit" if absent else "_separated_cells_at_fit", ())
     # A bounded interaction pair retains a finite estimate even with boundary-only responses.
     if cells and not spec._bounded_groups_at_fit[2]:
         claimless = np.zeros(len(first) * len(second) + 1, dtype=np.bool_)
@@ -300,14 +300,18 @@ def _cell_masks(spec: CategoricalInteraction) -> dict[str, NDArray[np.bool_]]:
     return found
 
 
-def claimless_rows(compiled: Any, frame: EagerFrame | None = None) -> NDArray[np.bool_]:
+def claimless_rows(
+    compiled: Any, frame: EagerFrame | None = None, *, absent: bool = False
+) -> NDArray[np.bool_]:
     """Return a boolean mask of rows belonging to separated categorical levels or pairs.
 
     When ``frame`` is ``None``, masks the training rows; otherwise masks ``frame``
     using each row's scored level (so a level routed to a separated base is marked,
     while blank rows scored at the average are not). On ``frame``, also marks rows
     at separated numeric values; on training rows, ``recorded_directions`` supplies
-    the numeric directions instead.
+    the numeric directions instead. When ``absent`` is true (for class families),
+    masks only rows where the predictor's own class never occurred at fit time
+    (the remaining separated findings lack the reference class).
     """
     design = compiled.design
     blocks = zip(compiled.groups, design.group_matrices, strict=True)
@@ -329,15 +333,18 @@ def claimless_rows(compiled: Any, frame: EagerFrame | None = None) -> NDArray[np
         return np.where(codes < 0, -1, (codes + 1) % (matrix.shape[1] + 1))
 
     found = np.zeros(design.n if frame is None else len(frame), dtype=np.bool_)
+    record = "_absent_at_fit" if absent else "_separated_levels_at_fit"
     for name, spec in compiled.specs.items():
-        if isinstance(spec, Categorical) and spec._separated_levels_at_fit:
+        labels = getattr(spec, record, ())
+        if isinstance(spec, Categorical) and labels:
             place = _place([spec._base_level, *spec._non_base])
-            held = [place[level] for level in spec._separated_levels_at_fit if level in place]
-            found |= np.isin(places(name), held)
-        elif isinstance(spec, Numeric) and spec._separated_levels_at_fit and frame is not None:
-            found |= np.any([*spec._separated_rows(frame.column_array(name)).values()], axis=0)
+            found |= np.isin(places(name), [place[level] for level in labels if level in place])
+        elif isinstance(spec, Numeric) and labels and frame is not None:
+            rows = spec._separated_rows(frame.column_array(name))
+            found |= np.any([rows[label] for label in labels], axis=0)
     for spec in compiled.interaction_specs.values():
-        if isinstance(spec, CategoricalInteraction) and "no_claims" in (masks := _cell_masks(spec)):
+        masks = _cell_masks(spec, absent) if isinstance(spec, CategoricalInteraction) else {}
+        if "no_claims" in masks:
             first, second = map(places, spec.parent_names)
             cells = first * (len(spec._non_base2) + 1) + second
             found |= masks["no_claims"][np.where((first < 0) | (second < 0), -1, cells)]
@@ -350,8 +357,9 @@ def recorded_directions(predictor: Any) -> NDArray | None:
     for group in without_level(compiled.groups):
         spec = compiled.specs.get(group.feature_name)
         if isinstance(spec, Numeric) and isinstance(spec._separated_levels_at_fit, dict):
-            low, high = next(iter(spec._separated_levels_at_fit.values()))
-            ways.append({0: -(low if np.isfinite(low) else high), 1 + group.start: 1.0})
+            sides = spec._separated_levels_at_fit.values()
+            for edge in {low if np.isfinite(low) else high for low, high in sides}:
+                ways.append({0: -edge, 1 + group.start: 1.0})
     for spec in compiled.interaction_specs.values():
         ways += (getattr(spec, "_separated_places", None) or {}).values()
     first = int(predictor.predictor.intercept)

@@ -30,6 +30,10 @@ the predictor for that parameter.
   per named component of a strictly positive continuous composition. See
   [Fit a Dirichlet distributional model](../../how-to/fit-a-dirichlet-distributional-model.md)
   for fitting, labeled mean predictions, joint scoring and scalar share inference.
+- {py:class}`~superglm.MultinomialLSS`: one log-odds predictor per non-reference
+  class against a chosen reference class, predicting probabilities across K
+  named classes. See
+  [Model three or more classes](../../how-to/model-more-than-two-classes.md).
 
 `GammaLS` and `LogNormalLS` are special cases of `GeneralizedGammaLSS`, and
 `GaussianLS` of `TwoPieceNormalLSS`. [Why nested families have their own
@@ -53,6 +57,7 @@ a class and gives the evidence.
    superglm.TwoPieceLogNormalLSS
    superglm.TwoPieceNormalLSS
    superglm.DirichletLSS
+   superglm.MultinomialLSS
 ```
 
 ## Observation and weight support

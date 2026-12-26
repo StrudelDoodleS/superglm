@@ -538,7 +538,7 @@ def separation_flags(
         block = None if group is None else _level_block(name, spec, group, held, intercept)
         if isinstance(sides := getattr(spec, "_separated_levels_at_fit", ()), dict):
             # Numeric slope always separates; intercept moves too unless 0 lies in the separated range.
-            at_zero = any(0.0 in interval for interval in sides.values())
+            at_zero = all(0.0 in interval for interval in sides.values())
             place = 1 + _term_group(groups, name, 1).start
             block = _free_block({name}, [place] if at_zero else [0, place], intercept)
         if block is not None:

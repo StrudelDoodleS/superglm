@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import keyword
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Protocol, runtime_checkable
@@ -534,6 +534,23 @@ class VectorDefaultPredictionFamily(Protocol):
 
     @property
     def default_prediction_columns(self) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
+class ClassFamily(Protocol):
+    """Protocol for nominal class families whose ``default_prediction`` returns class probabilities.
+
+    Implementations expose ``classes`` in column order, ``logit_gradients`` for delta-method
+    probability intervals, and ``quantile`` / ``labels`` for posterior predictive class draws.
+    """
+
+    classes: tuple[Hashable, ...]
+
+    def logit_gradients(self, theta: NDArray, never: NDArray) -> tuple[NDArray, NDArray]: ...
+
+    def quantile(self, p: NDArray, theta: NDArray) -> NDArray: ...
+
+    def labels(self, codes: NDArray) -> NDArray: ...
 
 
 @runtime_checkable

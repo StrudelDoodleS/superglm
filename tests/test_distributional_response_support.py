@@ -13,7 +13,8 @@ _ZERO_INCLUDED = {"GeneralizedParetoLSS", "NegativeBinomialLS", "TweedieLSS", "L
 SCALAR_FAMILIES = sorted(
     name
     for name in families.__all__
-    if hasattr(getattr(families, name), "parameters") and name != "DirichletLSS"
+    if hasattr(getattr(families, name), "parameters")
+    and name not in ("DirichletLSS", "MultinomialLSS")
 )
 
 

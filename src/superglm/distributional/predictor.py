@@ -724,6 +724,11 @@ def resolve_predictor_links(
     )
 
 
+def of_predictor[Response: NDArray | None](response: Response, at: int) -> Response:
+    """Return predictor ``at``'s column of a 2D separation response, or the shared 1D response unchanged."""
+    return response if response is None or response.ndim == 1 else cast(Any, response)[:, at]
+
+
 def compile_predictors(
     X: EagerFrame,
     resolved_weights: ResolvedLikelihoodWeights,
@@ -761,7 +766,9 @@ def compile_predictors(
 
     ``claims`` maps parameter names to ``LevelClaims`` governing ``sz`` level curve
     eligibility (absent parameters keep every level's curve). The mean predictor runs
-    first so any level without a curve there also drops its curves on later parameters.
+    first so any level without a curve there also drops its curves on later non-mean
+    parameters; each class-model predictor has ``on_mean=True`` and decides on its own
+    counts against the reference.
 
     ``rules_must_hold=True`` refuses a shape rule that a fit ignores with a warning.
     """
@@ -837,7 +844,7 @@ def compile_predictors(
                     n_bins_config=n_bins_config,
                     lambda2=lambda2,
                     separation_boundaries=boundary_tuple[parameter_index],
-                    separation_response=separation_response,
+                    separation_response=of_predictor(separation_response, parameter_index),
                     separation_offset=resolved_offsets[mean.name] if log_link else None,
                     first_tensor_id=first_tensor_id,
                     # SuperLSS fitted an interaction on a ranged parent before declared
@@ -847,10 +854,11 @@ def compile_predictors(
                     intercept=predictor.intercept,
                     weighted_centre=True,
                     parameter=predictor.name,
-                    claims=None if told is None else told._replace(without=without),
+                    claims=told and told._replace(without={} if told.on_mean else without),
                     response_ends=() if response_ends is None else response_ends[parameter_index],
-                    # Later parameters require at least ten informative blank rows for stability.
-                    least_blank_rows=10 if parameter_index else 1,
+                    # Non-mean parameters require at least ten informative blank rows for
+                    # stability; every class-odds predictor carries role "mean".
+                    least_blank_rows=10 if parameter_index and parameter.role != "mean" else 1,
                 )
                 break
             except FeatureBuildError as exc:

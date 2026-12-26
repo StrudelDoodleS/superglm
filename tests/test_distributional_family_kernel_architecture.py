@@ -115,6 +115,7 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
             "kernels._declared",
             "kernels._dirichlet_numba",
             "kernels._generalized_gamma_numba",
+            "kernels.multinomial",
         },
         "_weighted.py": {"kernels.gamma"},
         "_mean_excess.py": {"kernels._common"},
@@ -163,6 +164,7 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
             "kernels._dirichlet_numba",
         },
         "_dirichlet_numba.py": {"kernels._severity_primitives"},
+        "multinomial.py": {"kernels._common", "kernels._curvature_direction"},
         "_tweedie_numba.py": {"kernels._fourth_generated", "kernels._severity_primitives"},
         "gaussian.py": {"kernels._common", "kernels._weighted", *chain},
         "gamma.py": {
@@ -348,8 +350,16 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "weights",
             "families._base",
             "families._compiled_rows",
-            "families._response_bounds",
             "kernels.dirichlet",
+        },
+        ADAPTERS / "multinomial.py": {
+            "response",
+            "binding",
+            "family",
+            "weights",
+            "families._base",
+            "families._compiled_rows",
+            "kernels.multinomial",
         },
         ADAPTERS / "generalized_pareto.py": {
             "families._compiled_rows",
@@ -394,7 +404,9 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         },
         ADAPTERS / "_links.py": set(),
         ADAPTERS / "_compiled_rows.py": {
+            "families._base",
             "families._links",
+            "families._response_bounds",
             "family",
             "kernels._predictor_rows",
         },

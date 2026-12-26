@@ -82,6 +82,7 @@ PUBLIC_API = [
     "ModelMetrics",
     "ModelSummary",
     "MomentBands",
+    "MultinomialLSS",
     "NBProfileResult",
     "NBThetaBoundWarning",
     "NaturalSpline",

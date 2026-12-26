@@ -21,8 +21,8 @@ by family name here, keeping scoring conventions out of the families.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Literal, NamedTuple
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -44,6 +44,7 @@ from superglm.distributional.families.tweedie import (
     _SeriesBlock,
 )
 from superglm.distributional.family import (
+    ClassFamily,
     DistributionFunctionFamily,
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedVarianceFamily,
@@ -86,6 +87,9 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 from superglm.features.missing import warn_blanks
+
+if TYPE_CHECKING:
+    from superglm.evaluation.reliability import MeanReliability
 
 CrpsMethod = Literal["auto", "closed", "numeric"]
 
@@ -1042,6 +1046,59 @@ def _retained_log_score(fitted: Any, rows: _ScoringRows) -> NDArray[np.float64]:
     return scores
 
 
+def _class_shares(fitted: Any, rows: _ScoringRows) -> tuple[NDArray, NDArray, NDArray]:
+    """Return fitted class probabilities, observed shares (``NaN`` on zero-count rows) and row count totals."""
+    plan = fitted.family.bind_likelihood(rows.response, rows.resolved, bounded_observation(None))
+    theta = fitted._predict_parameters_resolved(rows.frame, rows.offsets)
+    total = plan.exact_response.sum(axis=1)
+    with np.errstate(invalid="ignore"):
+        return fitted.family.default_prediction(theta), plan.exact_response / total[:, None], total
+
+
+def _retained_brier(fitted: Any, rows: _ScoringRows) -> NDArray[np.float64]:
+    """Return the multiclass Brier score (Brier, 1950) on ``[0, 2]`` for each retained row.
+
+    Aggregated count rows return the mean Brier score across their individual observations;
+    zero-count rows return ``NaN``.
+    """
+    chance, share, _ = _class_shares(fitted, rows)
+    return ((chance - share) ** 2 + share * (1.0 - share)).sum(axis=1)
+
+
+def class_calibration(
+    fitted: Any,
+    X: FrameLike | EagerFrame,
+    y: NDArray,
+    *,
+    sample_weight: NDArray | None = None,
+    offsets: Mapping[str, NDArray] | None = None,
+    **kwargs: Any,
+) -> dict[Hashable, MeanReliability]:
+    """Return :func:`~superglm.mean_reliability` per class, comparing observed class shares to fitted probabilities.
+
+    Each row is weighted by its count total (1 for a single label) times its resolved weight.
+    Consistency bands redraw binomial counts of size equal to the row count total, multiplied
+    by the weight under frequency semantics.
+    """
+    from superglm.evaluation.reliability import mean_reliability
+
+    rows = _scoring_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
+    chance, share, total = _class_shares(fitted, rows)
+    weight = total * rows.resolved.values
+    repeated = rows.resolved.provenance.contract.semantics == "frequency"
+    size = np.maximum(weight if repeated else total, 1.0).astype(np.int64)
+    return {
+        label: mean_reliability(
+            chance[:, c],
+            y=share[:, c],
+            sample_weight=weight,
+            sampler=lambda rng, p=chance[:, c]: rng.binomial(size, p) / size,
+            **kwargs,
+        )
+        for c, label in enumerate(fitted.family.classes)
+    }
+
+
 def _retained_crps(
     fitted: Any,
     rows: _ScoringRows,
@@ -1226,8 +1283,9 @@ def score_table(
 ) -> pd.DataFrame:
     """Score every row into one frame under the fitted model's weight contract.
 
-    Columns follow ``which`` in ``("log", "crps")`` order and then one
-    ``twcrps_<threshold>`` column per entry of ``thresholds``.  A frequency row
+    Columns follow ``which`` in ``("log", "brier", "crps")`` order (``"brier"`` is
+    supported for class families only), followed by one ``twcrps_<threshold>`` column
+    per entry of ``thresholds``.  A frequency row
     contains its compressed ``count × unit_score`` contribution; a zero-weight
     row is ``nan`` in every column.  With truncated or censored rows only the log
     score is defined: asking for a CRPS column, which the default ``which`` does,
@@ -1236,7 +1294,8 @@ def score_table(
     names = tuple(which)
     if not names:
         raise ValueError("score_table needs at least one score name")
-    unknown = tuple(name for name in names if name not in ("log", "crps"))
+    known = ("log", "crps", "brier") if isinstance(fitted.family, ClassFamily) else ("log", "crps")
+    unknown = tuple(name for name in names if name not in known)
     if unknown:
         raise ValueError(f"unknown score name: {', '.join(unknown)}")
     if "crps" in names:
@@ -1267,6 +1326,8 @@ def score_table(
         log_values = np.full(rows.n_observations, np.nan, dtype=np.float64)
         log_values[rows.positions] = _retained_log_score(fitted, rows)
         columns["log"] = log_values
+    if "brier" in names:
+        columns["brier"] = _aligned_contributions(rows, _retained_brier(fitted, rows))
     if "crps" in names:
         if method not in ("auto", "closed", "numeric"):
             raise ValueError("method must be 'auto', 'closed' or 'numeric'")

@@ -41,7 +41,10 @@ from tests._lss_editor_fixtures import (
 )
 
 # Fitted on a vector response; the editor opens it in stage 3 of the design.
-REFUSED = {"DirichletLSS": "editor is not supported for vector responses by DirichletLSS"}
+REFUSED = {
+    "DirichletLSS": "editor is not supported for vector responses by DirichletLSS",
+    "MultinomialLSS": "editor does not take a model of classes",
+}
 
 LOG_RELATIVITY = {"kind": "relativity", "link": "log"}
 N_GLM = 300

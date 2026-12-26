@@ -5,7 +5,12 @@ import pandas as pd
 import polars as pl
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
+from sklearn.base import clone
+from sklearn.model_selection import PredefinedSplit, cross_val_predict, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import FunctionTransformer
 
+import superglm as sg
 from superglm.sklearn import SuperGLMClassifier
 
 
@@ -249,10 +254,8 @@ class TestClassifierEdgeCases:
         clf = SuperGLMClassifier(selection_penalty=0)
         with pytest.raises(ValueError, match="requires both classes"):
             clf.fit(X, y_all_zero)
-        with pytest.raises(
-            ValueError, match=r"requires exactly two distinct classes.* got 3: \['a', 'b', 'c'"
-        ):
-            clf.fit(X, np.resize(["a", "b", "c"], len(X)))
+        with pytest.raises(ValueError, match=r"at least two distinct classes.* got 1: \['a'\]"):
+            clf.fit(X, np.resize(["a"], len(X)))
         missing = np.resize(np.array(["claim", None, "none"], dtype=object), len(X))
         with pytest.raises(ValueError, match="only finite values"):
             clf.fit(X, missing)
@@ -283,3 +286,115 @@ class TestClassifierNdarrayInput:
     def test_penalty_default_is_none(self):
         clf = SuperGLMClassifier()
         assert clf.penalty is None
+
+
+class TestThreeOrMoreClasses:
+    """Multiclass behaviour of ``SuperGLMClassifier`` backed by ``MultinomialLSS``."""
+
+    @pytest.fixture
+    def cover_data(self):
+        rng = np.random.default_rng(12)
+        n = 600
+        X = pd.DataFrame({"x1": rng.standard_normal(n), "x2": rng.choice(["A", "B"], n)})
+        score = np.column_stack([np.zeros(n), 0.8 * X.x1, 0.5 * (X.x2 == "B") - 0.6 * X.x1])
+        return X, np.array(["low", "mid", "top"])[(score + rng.gumbel(size=(n, 3))).argmax(1)]
+
+    def test_probabilities_labels_and_scores_are_one_model(self, cover_data):
+        """Probabilities, predicted labels, decision scores, zeroed reference coefficients and summary must stay consistent."""
+        X, y = cover_data
+        clf = SuperGLMClassifier(spline_features=["x1"]).fit(X, y)
+        assert clf.classes_.tolist() == ["low", "mid", "top"]
+        proba = clf.predict_proba(X)
+        assert proba.shape == (len(y), 3)
+        assert_allclose(proba.sum(axis=1), 1.0, rtol=1e-14)
+        assert_array_equal(clf.predict(X), clf.classes_[proba.argmax(axis=1)])
+        assert clf.score(X, y) == np.mean(clf.predict(X) == y) > 0.45
+        scores = clf.decision_function(X)
+        assert_allclose(scores - scores[:, :1], np.log(proba / proba[:, :1]), atol=1e-12)
+        most = np.unique(y, return_counts=True)[1].argmax()  # Reference class has zero log odds.
+        assert not (scores[:, most].any() or clf.coef_[most].any() or clf.intercept_[most])
+        assert clf.coef_.shape == (3, clf.coef_.shape[1]) and clf.intercept_.shape == (3,)
+        assert set(clf.summary().parameter) == {"low", "mid", "top"} - {clf.classes_[most]}
+
+    @pytest.mark.parametrize("labels", [(0, 1, 2), (5.0, 7.0, 9.0), ("a", "b", "c")])
+    def test_labels_of_any_kind_come_back(self, cover_data, labels):
+        """Integer, float and string labels must yield identical probabilities, mapped labels and mean intervals."""
+        X, y = cover_data
+        codes = np.searchsorted(["low", "mid", "top"], y)
+        named = SuperGLMClassifier().fit(X, y)
+        clf = SuperGLMClassifier().fit(X, np.array(labels)[codes])
+        assert_array_equal(clf.predict_proba(X), named.predict_proba(X))
+        assert_array_equal(clf.predict(X), np.array(labels)[named.predict_proba(X).argmax(1)])
+        interval = clf.mean_interval(X)
+        assert_allclose(interval[labels[1]]["mean"], clf.predict_proba(X)[:, 1])
+
+    def test_clone_pipeline_cross_validation_and_weights(self, cover_data):
+        """Cloning, pipelines, stratified integer CV on sorted labels and sample weights must work for multiclass fits."""
+        X, y = cover_data
+        clf = SuperGLMClassifier(smoothing="reml", terms=[sg.s("x1"), sg.cat("x2")])
+        by_label = np.argsort(
+            y, kind="stable"
+        )  # Stratified integer CV keeps every class in every fold.
+        scores = cross_val_score(
+            make_pipeline(FunctionTransformer(), clone(clf)),
+            X.iloc[by_label],
+            y[by_label],
+            cv=3,
+            scoring="neg_log_loss",
+        )
+        shares = pd.Series(y).value_counts(normalize=True)
+        assert (
+            scores.mean() > (shares * np.log(shares)).sum()
+        )  # Outperforms predicting class shares alone.
+        weight = np.arange(len(y)) % 3
+        weighted = SuperGLMClassifier().fit(X, y, sample_weight=weight)
+        at = np.repeat(np.arange(len(y)), weight)
+        repeated = SuperGLMClassifier().fit(X.iloc[at].reset_index(drop=True), y[at])
+        assert_allclose(weighted.predict_proba(X), repeated.predict_proba(X), rtol=1e-6)
+
+    def test_a_weighted_row_counts_as_its_copies_in_the_choice_of_the_reference(self, cover_data):
+        """A row with frequency weight w must pick the same reference class and fitted probabilities as w repeated rows."""
+        X, y = cover_data
+        weight = np.where(y == "mid", 4, 1)  # Largest total weight, not the largest raw row count.
+        assert pd.Series(y).value_counts().idxmax() != "mid"
+        options = {"spline_features": ["x1"], "weight_semantics": "frequency"}
+        weighted = SuperGLMClassifier(**options).fit(X, y, sample_weight=weight)
+        at = np.repeat(np.arange(len(y)), weight)
+        repeated = SuperGLMClassifier(**options).fit(X.iloc[at].reset_index(drop=True), y[at])
+        assert_allclose(weighted.predict_proba(X), repeated.predict_proba(X), rtol=1e-6)
+
+    def test_a_fold_trained_without_a_class_gives_it_no_probability(self, cover_data):
+        """cross_val_predict(method='predict_proba') with integer labels 0, 1, 2 must assign probability 0 to any class absent from a training fold instead of failing on float classes_."""
+        X, y = cover_data
+        codes = np.searchsorted(["low", "mid", "top"], y)
+        split = PredefinedSplit(codes)  # Each fold leaves out one whole class.
+        with pytest.warns(RuntimeWarning, match="Number of classes in training fold"):
+            proba = cross_val_predict(
+                SuperGLMClassifier(), X, codes, cv=split, method="predict_proba"
+            )
+        assert not proba[np.arange(len(y)), codes].any()
+        assert_allclose(proba.sum(axis=1), 1.0, rtol=1e-14)
+
+    @pytest.mark.parametrize(
+        "option",
+        [
+            {"penalty": "group_lasso"},
+            {"selection_penalty": 0.1},
+            {"offset": "x1"},
+            {"threshold": 0.4},
+            {"spline_penalty": {"x1": 1.0}},
+        ],
+    )
+    def test_an_option_of_two_classes_is_refused_by_name(self, cover_data, option):
+        """Passing any binary-only option with three or more classes must raise ValueError naming that option."""
+        X, y = cover_data
+        with pytest.raises(ValueError, match=f"{next(iter(option))}="):
+            SuperGLMClassifier(**option).fit(X, y)
+
+    def test_a_missing_label_and_a_continuous_response_are_refused(self, cover_data):
+        """Missing class labels and continuous numeric responses must raise ValueError instead of fitting silently."""
+        X, y = cover_data
+        with pytest.raises(ValueError, match="no label in row 2"):
+            SuperGLMClassifier().fit(X, pd.Series(y).where(np.arange(len(y)) != 2))
+        with pytest.raises(ValueError, match="continuous"):
+            SuperGLMClassifier().fit(X, X.x1)

@@ -26,6 +26,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._utils import declared
 from superglm._warn import warn_caller
 from superglm.distributional._common import row_index
+from superglm.distributional.family import ClassFamily
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
 from superglm.distributional.predictor import designs_of
 from superglm.features.missing import blanks_pass, warn_blanks
@@ -148,18 +149,21 @@ def with_aliases(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredi
 def _unclaimed(fitted: Any, predictors: list[LinkPredictor]) -> tuple:
     """Compute and cache per-parameter ``unclaimed_directions`` on ``fitted.fit_state``.
 
-    Any row separated in one parameter is excluded from all parameters' Gram checks.
+    Any row separated in one parameter is excluded from all parameters' Gram checks,
+    except for a ``ClassFamily``, where each predictor drops only its own separated
+    rows so a level missing one class still informs the remaining classes.
     """
     state = fitted.fit_state
     if state.unclaimed is None:
-        claimless = [claimless_rows(predictor.predictor.compiled) for predictor in predictors]
-        rows = ~np.any(claimless, axis=0)
+        claimless = np.array([claimless_rows(each.predictor.compiled) for each in predictors])
+        if not isinstance(fitted.family, ClassFamily):
+            claimless |= claimless.any(axis=0)
         found: list = [None] * len(predictors)
-        for at, predictor in enumerate([] if rows.all() else predictors):
+        for at, predictor in enumerate(predictors if claimless.any() else []):
             own = predictor.predictor.penalties
             pairs = zip(own, predictor.state.penalties, strict=True)
             lambdas = {its.name: state.lambdas[full.name] for its, full in pairs}
-            found[at] = unclaimed_directions(predictor, rows, lambdas, own)
+            found[at] = unclaimed_directions(predictor, ~claimless[at], lambdas, own)
         object.__setattr__(state, "unclaimed", tuple(found))
     return state.unclaimed
 
@@ -232,6 +236,12 @@ def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArr
     """
     held = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
     kept_at_fit = []
+    empty, other = "every training response there is 0", "responses above 0"
+    if isinstance(fitted.family, ClassFamily):
+        empty, other = (
+            "no training row there has the class, or none has the reference",
+            "both classes",
+        )
     layout, family = fitted.layout.predictors, fitted.family.parameters
     parameters = zip(family, fitted.compiled_predictors, layout, strict=True)
     for at, (parameter, predictor, state) in enumerate(parameters):
@@ -240,9 +250,9 @@ def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArr
             if n := int(held[:, at].sum()):
                 kept_at_fit.append(
                     f"{n} row{'s' * (n != 1)} kept at the fitted {parameter.name} in every draw "
-                    "(every training response there is 0): the draws and their total do not carry "
+                    f"({empty}): the draws and their total do not carry "
                     "the risk of those rows — merge each affected level with a level that has "
-                    "responses above 0, fit the term as a RandomEffect with fit_reml(), or drop "
+                    f"{other}, fit the term as a RandomEffect with fit_reml(), or drop "
                     "an affected numeric column, and refit, to include it"
                 )
         elif parameter.role == "size" and predictor.compiled.groups:

@@ -17,6 +17,7 @@ _EXPORTS = {
     "LogNormalLS": ("superglm.distributional.families.log_normal", "LogNormalLS"),
     "LomaxLSS": ("superglm.distributional.families.lomax", "LomaxLSS"),
     "LogLogisticLSS": ("superglm.distributional.families.log_logistic", "LogLogisticLSS"),
+    "MultinomialLSS": ("superglm.distributional.families.multinomial", "MultinomialLSS"),
     "NegativeBinomialLS": (
         "superglm.distributional.families.negative_binomial",
         "NegativeBinomialLS",
