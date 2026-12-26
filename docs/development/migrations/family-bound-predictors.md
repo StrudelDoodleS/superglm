@@ -1,8 +1,10 @@
 # Migration: declare predictors through the family
 
-`SuperLSS` now takes the family as its first positional argument, followed by
-one declaration for every parameter. Terms include their input-column names.
-This replaces the `family=` and `predictors=` keyword constructor.
+`SuperLSS` takes the family as its first positional argument, followed by
+parameter declarations — either by keyword (`SuperLSS(GaussianLS(), location=[...])`)
+or through family helpers — with any omitted parameter estimated as an intercept
+only. Terms include their input-column names. This replaces the removed
+`family=` and `predictors=` keyword constructor.
 
 ## Replace predictor templates with family helpers
 
@@ -78,7 +80,8 @@ model = SuperLSS(family, *declarations)
 ```
 
 Passing `declarations` without `*` supplies one tuple where a predictor is
-expected. Declare each parameter exactly once. The family determines result
+expected. Declare each parameter at most once (omitted parameters default to an
+intercept only). The family determines result
 order, so reordering the declarations does not reassign their meanings.
 
 ## Move predictor controls onto the helper

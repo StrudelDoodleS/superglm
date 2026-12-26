@@ -1,9 +1,10 @@
 # Families
 
-Each family is named for the parameters it models, and each parameter has a
-helper method on the family (`location`, `scale`, `mu`, `phi`, and so on) that
-takes the declarations on the [Declarations](declarations.md) page and returns
-the predictor for that parameter.
+Each family is named for the parameters it models. In `SuperLSS`, pass each
+modelled parameter as a keyword mapped to a list of
+[declarations](declarations.md) (any parameter left out is estimated as a
+constant). Each parameter also has a helper method on the family (`location`,
+`scale`, `mu`, `phi`, and so on) for setting `link=` or `intercept=False`.
 
 - {py:class}`~superglm.GaussianLS`: location and scale of a Gaussian response.
 - {py:class}`~superglm.GammaLS`: mean and coefficient of variation of a
@@ -27,13 +28,16 @@ the predictor for that parameter.
   skew of a two-piece log-normal.
 - {py:class}`~superglm.TwoPieceNormalLSS`: location, scale and skew of a
   two-piece normal on the real line.
-- {py:func}`~superglm.ZIP`, {py:func}`~superglm.ZINB` and {py:func}`~superglm.ZIT`: take `PoissonLS`,
-  `NegativeBinomialLS` or `TweedieLSS` and add `extra_zero`, the probability of a
-  structural zero beside the base law's own zeros. See
+- {py:func}`~superglm.ZIP`, {py:func}`~superglm.ZINB` and {py:func}`~superglm.ZIT`:
+  zero-inflated Poisson (`PoissonLS`), negative binomial (`NegativeBinomialLS`)
+  and Tweedie (`TweedieLSS`) families, adding `extra_zero` for the probability
+  of a structural zero beside the base law's own zeros. See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
-- <!-- NEON: reword this item and the one above --> The same three with `tied=True`: without a separate zero predictor, tying the
-  extra-zero log-odds to the mean as `logit(p) = zero_level - zero_slope * log(mean)` with
-  one scalar level and slope by default. See
+- `ZIP(tied=True)`, `ZINB(tied=True)` and `ZIT(tied=True)`: the same three
+  zero-inflated laws without a separate `extra_zero` predictor, tying the
+  extra-zero log-odds to the mean as
+  `logit(p) = zero_level - zero_slope * log(mean)` (one scalar level and slope
+  by default). See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
 - {py:class}`~superglm.Hurdle`: pairs `zero`, the probability of a zero outcome, with a
   base family for positive outcomes (`GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
