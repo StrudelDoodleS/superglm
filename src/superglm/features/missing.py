@@ -395,12 +395,12 @@ def grouped(labels: NDArray | pd.Series) -> tuple[NDArray[np.intp], list[Any]]:
 
 
 def labelled(spec: Any, x: Any) -> Any:
-    """NEON: ``x`` as ``spec``'s categorical labels; a blank reads ``"(missing)"`` when ``spec`` opts in.
+    """Return ``x`` as categorical labels for ``spec`` (blanks as ``"(missing)"`` when opted in).
 
-    NEON: under ``spec._grouping`` a date or duration column becomes the text ``collapse_levels()``
-    reads, of the values as given, nanoseconds included. Without a grouping, nanosecond dates
-    become microseconds (``label_values``). When ``spec`` opts in to blanks, a whole-number
-    column takes the grouping's spelling, integer or ``.0``.
+    Under ``spec._grouping``, a date or duration column is formatted as text from the values as
+    given (nanoseconds included) to match ``collapse_levels()``. Without a grouping, nanosecond
+    dates and durations become microseconds via ``label_values``. When ``spec`` opts in to blanks
+    under a grouping, whole-number arrays match the grouping's integer or ``.0`` spelling.
     """
     import pandas as pd
 

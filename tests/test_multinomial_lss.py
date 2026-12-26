@@ -302,10 +302,11 @@ def test_a_level_without_the_reference_is_finite_where_another_odds_is_shared():
 
 @pytest.mark.pins_behaviour
 def test_a_level_without_the_reference_is_named_where_other_terms_rise_with_it():
-    """NEON: pins that a level without the reference class is named and refused when another odds' terms can rise with it.
+    """Pin that a level lacking the reference class stays flagged when another odds' terms can rise with it.
 
-    NEON: Top rises in the north and falls for agents by as much, so on the small branch Top and Plus
-    rise together, only the absent Top falls elsewhere, and the likelihood grows without limit.
+    Top cover can rise in the north and fall equally for agents, lifting Plus and Top cover
+    together on the small branch while lowering only the absent class elsewhere. If this fails,
+    true separation passes ``separation="error"`` without warning and reports a finite standard error.
     """
     X = pd.DataFrame(
         {

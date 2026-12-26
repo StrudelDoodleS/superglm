@@ -225,10 +225,10 @@ def test_a_factors_blank_without_a_level_is_one_in_a_pair(beside):
 
 
 def crossed_books(claims):
-    """NEON: per-cell grid, expanded rows, responses, and exact MLE predictions and link SEs.
+    """Return ``(grid, rows, y, prices, link_se)`` with direct Poisson MLE predictions and link SEs.
 
-    NEON: ``claims`` maps ``{region: {cover: (count, positives)}}``, base levels first and ``None`` a
-    blank; a blank carries the known levels' row shares and no cross column.
+    ``claims`` maps ``{region: {cover: (count, positives)}}``, with base levels first and ``None``
+    for blanks; each blank carries the known levels' row shares and zero on every cross column.
     """
     cells = [(r, c, *claims[r][c]) for r in claims for c in claims[r]]
     grid = pd.DataFrame(cells, columns=["region", "cover", "policies", "claims"])
@@ -291,7 +291,8 @@ ONE_COVER = {
     "C": {"new": (210, 41)},
     None: {"old": (120, 12), "new": (50, 4)},
 }
-# NEON: claims on the blank regions fix a weighted sum of C and D, whose blank covers have none.
+# Blank-region claims fix a weighted sum of C and D, so both C:None and D:None remain
+# identifiable even though neither has claims of its own.
 TWO_NEW_REGIONS = {
     "A": {"old": (400, 40), "new": (140, 17)},
     "B": {"old": (290, 32), "new": (230, 29)},
@@ -299,7 +300,8 @@ TWO_NEW_REGIONS = {
     "D": {"new": (150, 21), None: (6, 0)},
     None: {"old": (120, 11), "new": (70, 7)},
 }
-# NEON: region C and cover Z are the same rows, blanks included; only the cell tells the blanks apart.
+# Region C and cover Z occur on the same rows (with equal shares on blanks), so only keeping
+# their crossed cell distinguishes the blank rows from C:Z.
 SAME_ROWS = {
     "A": {"X": (400, 40), "Y": (160, 16)},
     "B": {"X": (300, 30), "Y": (220, 26)},
@@ -313,9 +315,9 @@ SAME_ROWS = {
 def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_it(
     engine, discrete
 ):
-    """Retain a nested level's crossed column when averaged blank rows distinguish it from the main effect.
+    """Retain nested and mutually coincident crossed columns beside averaged blank rows.
 
-    If this fails, dropping the column biases predictions on blank rows and understates their standard errors.
+    If this fails, dropping a column biases predictions on blank rows and understates their standard errors.
     """
     for claims in (ONE_COVER, TWO_NEW_REGIONS, SAME_ROWS):
         grid, rows, y, prices, errors = crossed_books(claims)

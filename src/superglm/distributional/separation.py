@@ -260,7 +260,7 @@ def _scan_other_levels(
     return []
 
 
-#: NEON: most numbers in the table of class comparisons ``_moved_against_reference`` holds (128 MB).
+# Budget of float64 entries (128 MB) for the comparison table in _moved_against_reference.
 _COMPARED_NUMBERS = 2**24
 
 
@@ -270,16 +270,18 @@ def _moved_against_reference(
     held: NDArray,
     asked: NDArray,
 ) -> tuple[NDArray, NDArray]:
-    """NEON: ``(place, moved)``: ``moved[place[row], a]`` says whether a joint direction of recession moves class ``a``'s log odds on ``row``.
+    """Return ``(place, moved)`` marking where a joint recession moves each class's log odds.
 
-    NEON: a direction ``d`` has one block per odds over its ``free`` columns (intercept first), and
-    the reference (last in ``held``) none. It recedes when ``x_h d_h >= x_c d_c`` on every row for
-    each class ``h`` held there and every other ``c`` (Albert and Anderson 1984); moved means strictly
-    so for ``a`` and the reference, one of them held. Only distinct rows are compared: those of
-    ``asked`` and an even spread of the rest, to a fixed size. Fewer rows widen the cone, so ``False``
-    is proven for all rows; a pattern not read is ``True``.
+    A direction ``d`` has one block per non-reference odds over its ``free`` columns
+    (intercept first) and zero on the reference class (last in ``held``). It recedes when
+    ``x_h d_h >= x_c d_c`` on each compared row for every held class ``h`` and other class
+    ``c`` (Albert and Anderson 1984); ``moved[place[row], a]`` is true when some such ``d``
+    moves class ``a`` strictly against the reference with one of them held. Only distinct
+    row patterns are compared (``asked`` first, then an even sample up to the table limit):
+    fewer rows only widen the cone, so ``False`` holds on all rows and unread patterns stay
+    ``True``.
     """
-    # NEON: equal rows get equal numbers under fixed random weights, and different rows different ones.
+    # Hash each row's held classes and free columns with fixed random multipliers to deduplicate rows.
     chance, reference = np.random.default_rng(0), held.shape[1] - 1
     number = held @ chance.random(held.shape[1])
     for predictor, own in zip(compiled, free):
@@ -296,7 +298,8 @@ def _moved_against_reference(
     for at, (predictor, own) in enumerate(zip(compiled, free)):
         matrices = predictor.compiled.design.row_subset(first[read]).group_matrices
         X = np.hstack([np.ones((len(read), 1)), *(matrix.toarray() for matrix in matrices)])
-        if own[0]:  # NEON: with an intercept, a shift of a column (a year) changes no direction.
+        if own[0]:
+            # Shifting columns leaves the recession cone unchanged when an intercept is present.
             X[:, 1:] -= X[:, 1:].min(axis=0)
         size = np.abs(X).max(axis=0)
         X = (X / np.where(size, size, 1.0))[:, own]
@@ -317,10 +320,11 @@ def _drop_finite(
     free: Sequence[NDArray],
     held: NDArray,
 ) -> None:
-    """NEON: drop from a class family's scan, in place, what lacks the reference class but has a finite estimate.
+    """Remove, in place, reference-side findings whose class's log odds cannot move jointly.
 
-    NEON: a level, cell or slope found against the reference alone stays when
-    ``_moved_against_reference`` moves its class's log odds on one of its rows.
+    Filters ``"one"`` level and cell findings (lacking the reference class) and reference-side
+    slope findings (``slopes[1]``). A finding stays only when ``_moved_against_reference``
+    moves its class's log odds on at least one of its rows.
     """
     lacking = [
         rows
@@ -446,7 +450,8 @@ def scan_predictor_separation(
         for g in predictor.compiled.groups:
             spec = predictor.compiled.specs.get(g.feature_name)
             blocked[1 + g.start : 1 + g.end] = not isinstance(spec, Categorical | Numeric | None)
-        # NEON: an ordered term's special levels and a term's own blank level are free as well.
+        # Ordered special levels and blank-row levels can separate on their own, so mark them free
+        # for the joint check even though their parent terms are blocked in the slope scan.
         free.append(~blocked)
         for g in predictor.compiled.groups:
             free[-1][1 + g.start : 1 + g.end] |= g.subgroup_type in ("special", BLOCK)

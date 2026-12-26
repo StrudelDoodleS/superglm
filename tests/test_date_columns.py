@@ -486,10 +486,10 @@ def test_a_grouped_nanosecond_week_reads_the_groupings_text():
 @pytest.mark.parametrize("missing", ["error", "level"])
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_grouping_of_closing_instants_reads_their_nanoseconds(engine, missing):
-    """NEON: pins that a grouping matches a month's last nanosecond in fit and scoring.
+    """Pin that a grouping matches nanosecond timestamps as given during fitting and scoring.
 
-    NEON: read in microseconds, the instant is not in the grouping: the fit is refused and a saved
-    model prices every month at the base.
+    If this fails, month-end instants miss their group when truncated to microseconds, refusing
+    the fit or routing saved-model predictions to the base level.
     """
     ends = pd.date_range("2025-02-01", periods=4, freq="MS", unit="ns") - pd.Timedelta(1, unit="ns")
     X, claims = pd.DataFrame({"month": ends.repeat(100)}), [12, 8, 28, 32]

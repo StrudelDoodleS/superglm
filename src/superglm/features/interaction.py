@@ -2392,9 +2392,10 @@ class CategoricalInteraction:
         #   cells under every working weight.  Dropping the cell at build time matches
         #   the rank machinery's earliest-representative zeroing without forcing the
         #   dense streamed-QR fallback.
-        #   NEON: no alias is pruned where a positive-weight averaged blank row exists: it carries
-        #   a share of a parent's main effect and no cell, so it can tell the two apart, and
-        #   the solver's rank rule handles the columns that are still copies.
+        #   Alias pruning is skipped whenever any positive-weight row is an averaged
+        #   blank: such a row carries a share of a parent's main effect without any
+        #   crossed cell, so it can distinguish them, and the solver's rank handling
+        #   resolves any columns that remain aliased.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)
