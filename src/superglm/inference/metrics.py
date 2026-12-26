@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import replace
 from functools import cache, cached_property, partial
 from typing import TYPE_CHECKING, Any, cast
@@ -2483,13 +2482,6 @@ class ModelMetrics:
 
     # ── Summary ───────────────────────────────────────────────────
 
-    @staticmethod
-    def _penalty_name(penalty: Any) -> str:
-        """Human-readable penalty name from class name."""
-        name = type(penalty).__name__
-        # CamelCase -> spaced: GroupLasso -> Group Lasso
-        return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
-
     def _build_coef_rows(self, alpha: float = 0.05) -> list[_CoefRow]:
         """Build coefficient table rows for the summary."""
         X_a, W, _, fit_inverse, active_groups = self._active_info
@@ -2658,7 +2650,7 @@ class ModelMetrics:
                 ),
             },
         }
-        from superglm.model.report_ops import add_change_points, rules_enforced
+        from superglm.model.report_ops import add_change_points, how_fitted, rules_enforced
 
         reach = rule_reach_record(
             self._groups,
@@ -2670,7 +2662,6 @@ class ModelMetrics:
         if reach is not None and not getattr(self._model, "_editor_inference_stale", False):
             data["rule_reach"] = reach
 
-        penalty = fitted_penalty(self._model)
         link_name = type(self._link).__name__
         if link_name.endswith("Link"):
             link_name = link_name[:-4]
@@ -2678,11 +2669,10 @@ class ModelMetrics:
         model_info = {
             "family": type(self._family).__name__,
             "link": link_name,
-            "penalty": self._penalty_name(penalty),
+            **how_fitted(self._model),
             "n_obs": self.n_obs,
             "effective_df": self.effective_df,
             **self._counted.summary_info(self._likelihood_size),
-            "lambda1": penalty.lambda1,
             "phi": self.phi,
             "phi_method": scale_method(self._result),
             "phi_likelihood": self.phi_likelihood,
@@ -2693,8 +2683,6 @@ class ModelMetrics:
             "aicc": self.aicc,
             "bic": self.bic,
             "ebic": self.ebic(),
-            "converged": self._result.converged,
-            "n_iter": self._result.n_iter,
             "standard_error_note": self._standard_error_note(),
         }
 

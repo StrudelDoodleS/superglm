@@ -10,6 +10,7 @@ import pytest
 import superglm.distributional as distributional
 import superglm.distributional.family as family_contracts
 from superglm.distributional import (
+    ZINB,
     ConfigurableDistributionalFamily,
     GammaLS,
     GaussianLS,
@@ -20,11 +21,9 @@ from superglm.distributional import (
     LogNormalLS,
     NegativeBinomialLS,
     PoissonLS,
-    TiedZeroInflated,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
-    ZeroInflated,
 )
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
@@ -82,8 +81,8 @@ def _capabilities(**overrides: object) -> FamilyCapabilities:
         (TwoPieceNormalLSS(), [2.0, 0.9, 0.2]),
         (TwoPieceLogNormalLSS(), [2.0, 0.9, 0.2]),
         (PoissonLS(), [2.0]),
-        (ZeroInflated(NegativeBinomialLS()), [2.0, 1.5, 0.2]),
-        (TiedZeroInflated(NegativeBinomialLS()), [2.0, 1.5, -0.4, 0.9]),
+        (ZINB(), [2.0, 1.5, 0.2]),
+        (ZINB(tied=True), [2.0, 1.5, -0.4, 0.9]),
         (Hurdle(GammaLS()), [2.0, 0.9, 0.2]),
     ],
 )
@@ -349,8 +348,10 @@ def test_which_built_ins_implement_the_limit_row_protocol() -> None:
         for name, cls in built_ins.items()
         if issubclass(cls, distributional.LimitRowDisclosingFamily)
     ]
-    # Hurdle and the ZeroInflated pair implement limit rows for a NegativeBinomialLS base and return 0 otherwise.
-    assert implementers == ["Hurdle", "NegativeBinomialLS", "TiedZeroInflated", "ZeroInflated"]
+    # Hurdle implements limit rows for a NegativeBinomialLS base and returns 0 otherwise.
+    assert implementers == ["Hurdle", "NegativeBinomialLS"]
+    for family in (ZINB(), ZINB(tied=True)):  # Functions build these, so the walk misses them.
+        assert isinstance(family, distributional.LimitRowDisclosingFamily)
 
 
 def test_mandatory_family_protocol_does_not_require_prediction_or_capability_bag() -> None:

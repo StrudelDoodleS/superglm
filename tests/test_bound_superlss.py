@@ -109,8 +109,11 @@ def test_public_constructor_signature_is_explicit_and_family_first():
         "n_bins",
         "separation",
         "coefficient_curvature",
+        "parameters",
     )
-    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(parameters.values())[2:])
+    assert parameters["parameters"].kind is inspect.Parameter.VAR_KEYWORD
+    options = list(parameters.values())[2:-1]
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in options)
 
 
 @pytest.mark.parametrize("kind", ["dict", "tuple", "template", "method", "duplicate", "foreign"])
@@ -134,17 +137,6 @@ def test_removed_keyword_constructor_is_rejected():
         SuperLSS(family=family, predictors=(family.location(), family.scale()))
     with pytest.raises(TypeError, match="predictors"):
         SuperLSS(family, predictors=(family.location(), family.scale()))
-
-
-def test_missing_predictor_points_to_the_required_tweedie_helper():
-    family = TweedieLSS()
-    with pytest.raises(ValueError) as error:
-        SuperLSS(family, family.mu("x"), family.phi())
-    message = str(error.value)
-    assert "power" in message and "SuperLSS(" in message
-    marked = [line for line in message.splitlines() if "<---" in line]
-    assert len(marked) == 1 and "family.p(...)" in marked[0]
-    assert "constant" not in message
 
 
 def test_family_and_predictor_accessors_isolate_mutable_configuration():

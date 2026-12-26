@@ -21,17 +21,16 @@ from scipy.optimize import isotonic_regression
 
 import superglm as sg
 from superglm import (
+    ZIP,
     Categorical,
     GammaLS,
     GaussianLS,
     LogNormalLS,
     NegativeBinomialLS,
-    PoissonLS,
     Spline,
     SuperGLM,
     SuperLSS,
     TweedieLSS,
-    ZeroInflated,
     cat,
     s,
 )
@@ -327,7 +326,7 @@ def test_an_inflated_counts_pearson_dispersion_reads_its_own_law():
     rng = np.random.default_rng(42)
     X = pd.DataFrame({"g": rng.choice(GROUPS, 4_000)})
     y = np.where(rng.random(4_000) < 0.4, 0.0, rng.poisson(2.0, 4_000))
-    family = ZeroInflated(PoissonLS())
+    family = ZIP()
     lss = SuperLSS(family, family.mean(), family.extra_zero()).fit(X, y)
     body = mean_body(lss, None, EvaluationDataset(name="train", label="Train", X=X, y=y))
     assert 0.9 < body["reliability"]["pearson_dispersion"] < 1.1

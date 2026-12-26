@@ -146,13 +146,18 @@ are odds tables, not probability tables).
 
 `*family.all_odds(*terms)` gives every non-reference class the same terms, each
 with its own curve and smoothing parameter. To give each class different terms,
-or to add a log-odds offset, declare each non-reference class with `odds()`:
+or to add a log-odds offset, pass each non-reference class as its own keyword
+in `SuperLSS` using the Python names in `family.class_parameters` (spaces become
+underscores, so `"Fire and theft"` is `Fire_and_theft`). Any class left out is
+estimated as a constant log-odds intercept. To declare a class whose name
+matches a `SuperLSS` option (such as `discrete`), pass `family.odds(name, ...)`
+positionally instead:
 
 ```python
 by_class = sg.SuperLSS(
     family,
-    family.odds("Fire and theft", "age"),
-    family.odds("Comprehensive", sg.s("age"), sg.cat("channel")),
+    Fire_and_theft=["age"],
+    Comprehensive=[sg.s("age"), sg.cat("channel")],
 )
 by_class.fit_reml(X, y)
 ```

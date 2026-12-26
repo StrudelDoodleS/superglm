@@ -11,9 +11,9 @@ and `LSS` follow established model names, while the ordered `family.parameters`
 tuple is the executable contract. The built-ins currently expose:
 
 - one parameter: `PoissonLS`;
-- base-family parameters plus one zero-part probability: `ZeroInflated` and `Hurdle`,
+- base-family parameters plus one zero-part probability: `ZIP`, `ZINB`, `ZIT` and `Hurdle`,
   whose row likelihood and derivatives compose over the wrapped family (`kernels/zeros.py`);
-- base-family parameters plus a tied zero-part level and slope: `TiedZeroInflated`,
+- base-family parameters plus a tied zero-part level and slope: `ZIP`, `ZINB` and `ZIT` with `tied=True`,
   reusing `kernels/zeros.py` with one additional chain-rule step (`ZeroLaw.tie`);
 - two parameters: `GaussianLS`, `GammaLS`, `LogNormalLS`,
   `NegativeBinomialLS`, `GeneralizedParetoLSS`, `LomaxLSS`, and `LogLogisticLSS`;
@@ -231,7 +231,7 @@ protocols below. Do not add family-name branches to a solver or facade.
 | `PredictorCurvatureSecondDirectionalFamily` | `predictor_curvature_second_directional_derivative(y, eta, a, b, links, plan)` supplies the second directional derivative of `curvature_packed` along `a` then `b`, the row's fourth derivatives in the predictors contracted with both; `a` and `b` may be stacked `(m, n, K)` pairs that share one evaluation. `families._base.natural_curvature_second_direction` composes natural fourth derivatives with the links (each link needs `deriv4_inverse`). A family that bounds a series instead of closing a form, or whose curvature jumps close to a row (the two-piece join), also implements `certified_predictor_curvature_second_directional_derivative`, returning a certificate beside the values; it takes the engine's derivative `step` as a keyword, the reach a near-kink certificate uses, which a series bound ignores. | The LAML Hessian takes second differences of the family's order-two evaluation along every axis pair (`1 + 4K + 4K(K-1)/2` evaluations, fewer when the gradient pass's stencils are reused) and carries their certificate. |
 | `DefaultPredictionFamily` | `default_prediction_name` names the response quantity and `default_prediction(theta)` computes it. | `predict_parameters()` remains available; `predict()` raises `NotImplementedError` and tells the caller to use `predict_parameters()`. |
 | `DistributionFunctionFamily` | `cdf(y, theta)` and `quantile(p, theta)` row-wise from natural parameters; backs `predict_cdf()` / `predict_quantile()`. | Both facade methods raise `NotImplementedError` naming `predict_parameters()`. |
-| `SurvivalFunctionFamily` | `survival(y, theta, weights=None)` returns `P(Y > y)` per row directly, including under non-unit prior weights. Read through `evaluation._tail.row_chance_above` for `actual_expected(above=)`, `calibration()` tail totals, `("exceedance", t)` posterior bounds and the editor's exceedance reliability. Implement this when `log_window_probability` is too expensive to call on every row of a dataset (`NegativeBinomialLS`, `TweedieLSS`, `PoissonLS`, `ZeroInflated`, `TiedZeroInflated` and `Hurdle` implement it). | `row_chance_above` falls back to `1 - cdf`, recomputing probabilities below `2**-26` via `log_window_probability` where available; otherwise probabilities near `2**-53` round to zero. |
+| `SurvivalFunctionFamily` | `survival(y, theta, weights=None)` returns `P(Y > y)` per row directly, including under non-unit prior weights. Read through `evaluation._tail.row_chance_above` for `actual_expected(above=)`, `calibration()` tail totals, `("exceedance", t)` posterior bounds and the editor's exceedance reliability. Implement this when `log_window_probability` is too expensive to call on every row of a dataset (`NegativeBinomialLS`, `TweedieLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` implement it). | `row_chance_above` falls back to `1 - cdf`, recomputing probabilities below `2**-26` via `log_window_probability` where available; otherwise probabilities near `2**-53` round to zero. |
 | `FitFailureDiagnosingFamily` | `diagnose_repeated_curvature_failure(y, weights)` returns a family-specific exception that explains why the terminal curvature fell back, or `None`. A fit never raises it: when the final curvature fell back, the fit finishes and appends the exception's text to `result_.warnings`. A family that gains `ExpectedInformationFamily` also sets the class attribute `diagnoses_any_curvature_fallback = True` (as `NegativeBinomialLS` does) when every fallback of it used to refuse; the fit then discloses a Fisher fallback whether or not the diagnosis fires, where the default is to accept a Fisher fallback silently. A nearest-semidefinite fallback is always disclosed. | No family-specific text is added. A missing, failing, or non-exception diagnosis never fails the fit. |
 | `LimitRowDisclosingFamily` | `limit_row_count(theta, plan)` returns the index of a parameter and the number of rows the family's kernel treats as at that parameter's limit, where it has no expected information; `limit_row_disclosure(n_limit, n_rows, constant_offered, offset_varies)` returns the warning text. A fit calls them after the final solve, and appends the text to `result_.warnings` when rows are at the limit and the fit's own terminal rank decision leaves a coefficient of that parameter not estimable (within the retained face when REML removed a term through an exact face). The fit does not ask whether the limit rows cause that null direction, so a block singular by construction (nested factors, or a level term beside its own factor smooth) is disclosed whenever any row is at the limit. `constant_offered` is true when a constant parameter is offered as a remedy: the predictor has terms to drop, and either its intercept carries terminal data curvature or, with no intercept, some row is off the limit (an unchecked offer, since the fit holds no curvature for a constant it never estimated); `offset_varies` is true when its offset differs across rows. `NegativeBinomialLS` implements it for the size, for the exact class only: a derived class may change the likelihood, so it reports no rows and no text. | No limit-row text is added. A hook that raises never fails the fit. |
 | `PriorWeightedDistributionFunctionFamily` | `cdf_prior_weighted(y, theta, weights)` and `quantile_prior_weighted(p, theta, weights)` give the row law when a prior weight is part of it — the Gaussian variance `sigma^2 / w`, the gamma shape and scale, the Tweedie dispersion `phi / w`. | Every caller that needs a row law under non-unit prior weights refuses and names the family, rather than quietly reading the unit-weight distribution function. Residuals, calibration, predictive draws and posterior bounds are all affected; unit prior weights and frequency semantics are unaffected. |
@@ -242,11 +242,6 @@ protocols below. Do not add family-name branches to a solver or facade.
 | `CoefficientOfVariationFamily` | `coefficient_of_variation(theta)` gives the standard deviation over the mean directly, for a family whose CV is finite at every valid row; an infinite value means the ratio itself left float64. | The editor's Explain tab divides the square root of `variance(theta)` by the mean. It shows no CV where the variance underflows, or where it is infinite and the mean or a quartile is too large to square in float64; any other infinite variance is shown as an infinite CV, so implement this where a finite variance can overflow at smaller amounts. |
 | `PriorWeightedVarianceFamily` | `variance_prior_weighted(theta, weights)` gives the same second moment when a prior weight is inside the row's law. | The table falls back to simulation on the weighted law where the family has one (`"prior_weighted_draws"`), and only then to the unit-weight variance (`"family_unit_law"`), which ignores the weight and says so. |
 
-The class attribute `constant_unless_given` lists parameter names that a caller
-need not declare; any omitted parameter is bound automatically as an
-intercept-only predictor (used for `TiedZeroInflated`'s `zero_level` and
-`zero_slope`), and `to_python()` omits those untouched defaults.
-
 Two class attributes say what the response is. `response_support` is the
 `ParameterSupport` a scalar response lies in, such as `lower=0.0` for amounts
 above zero. A family whose response is a whole number also sets
@@ -255,6 +250,11 @@ distribution curves read continuous laws, so they refuse a count and a family
 that declares no support. The editor draws amounts bounded below by 0 on a log
 axis, other amounts on a linear one, and counts as bars. A family that declares
 no support is drawn on a linear axis.
+
+A family can also set the class attribute `named_links`, mapping
+`(parameter_name, link_name)` to a `Link` (as `Hurdle` does for
+`("zero", "cloglog")`), so `bind_predictor()` and family helpers give that link
+name the same meaning.
 
 Implementing `ExpectedInformationFamily` does not change how a family is
 fitted by default; it adds the indefiniteness fallback and the opt-in Fisher
@@ -271,7 +271,7 @@ Expected-shortfall support is narrower and always family-owned through
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
 `GeneralizedParetoLSS` and `LomaxLSS`; only Gaussian and gamma also implement
 `PriorWeightedExpectedShortfallFamily`. `TweedieLSS`, both two-piece families,
-`NegativeBinomialLS`, `PoissonLS`, `ZeroInflated`, `TiedZeroInflated`, `Hurdle` and `LogLogisticLSS` refuse expected shortfall. Protocol membership states
+`NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse expected shortfall. Protocol membership states
 structural availability, not that every representable tail can be resolved:
 Gamma, log-normal and generalized-gamma rows refuse when their float64 tail
 certificate fails. Generalized-gamma location form returns `+∞` when the upper

@@ -33,7 +33,7 @@ from superglm.distributional.checks.scores import (
     _scoring_rows,
     _ScoringRows,
 )
-from superglm.distributional.family import DistributionFunctionFamily
+from superglm.distributional.family import DistributionFunctionFamily, family_label
 from superglm.distributional.response import (
     ResponseSpec,
     require_scalar_response,
@@ -555,7 +555,7 @@ def _mean_murphy(
         family = model.family
         require_scalar_response(family, "mean Murphy diagram")
         if not isinstance(family, DefaultPredictionFamily):
-            raise ValueError(f"{type(family).__name__} names no predicted mean to compare")
+            raise ValueError(f"{family_label(family)} names no predicted mean to compare")
         theta = np.asarray(
             model._predict_parameters_resolved(model_rows.frame, model_rows.offsets),
             dtype=np.float64,

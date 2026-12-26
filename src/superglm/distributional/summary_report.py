@@ -32,6 +32,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from superglm._frame import EagerFrame, FrameLike
 from superglm._link_display import link_name
+from superglm.distributional.family import family_label
 from superglm.distributional.link_predictors import with_aliases
 from superglm.distributional.posterior import CovarianceKind
 from superglm.distributional.prediction_design import DesignRows, build_feature_rows
@@ -179,7 +180,7 @@ def summary(
     result, state = fitted.fitted_result, fitted.fit_state
     fit = "REML" if fitted.smoothing is not None else "given smoothing" if fitted.lambdas else "ML"
     heading = [
-        ("Family", _in_words(type(fitted.family).__name__)),
+        ("Family", _in_words(family_label(fitted.family))),
         ("Rows", f"{fitted.null_model.n_observations:,}"),
         ("Log-likelihood", f"{result.log_likelihood:,.1f}"),
         ("Effective df", f"{result.total_effective_df:,.1f}"),
@@ -303,8 +304,11 @@ class _Reader:
         prepared, spec = row.prepared, self.specs[group.feature_name]
         statistic, rank, p = (row.cells[key] for key in ("statistic", "rank", "p_value"))
         why = "no test: a break was found on these rows" if prepared.found else ""
-        untold = rank == 0.0 or any(line.words == _UNTOLD for line in values)
-        if values and untold and math.isfinite(p):
+        # A level dropped on its own leaves a test of the rest (rank == told).
+        # A level collinear with another term raises rank above told and mixes both terms.
+        untold = sum(line.words == _UNTOLD for line in values)
+        told = sum(len(line.figures) > 1 for line in values)
+        if values and (rank == 0.0 or (untold and rank != told)) and math.isfinite(p):
             why, p = "no test: the training rows do not tell it from the other terms", math.nan
         test = "no test"
         if math.isfinite(p):
@@ -321,12 +325,14 @@ class _Reader:
             against = "test is against the ordered levels' average; levels below use the base"
             why = _join_notes(why, against)
         yield from _notes(row, why)
+        noun = "cell" if isinstance(spec, CategoricalInteraction) else "level"
         if prepared.identified is not None:
-            noun = "cell" if isinstance(spec, CategoricalInteraction) else "level"
             named = _count(len(prepared.beta) - len(prepared.identified), noun)
             yield Line(
                 "note", words=f"the test leaves out {named} marked SEP, with no finite estimate"
             )
+        if untold and math.isfinite(p):
+            yield Line("note", words=f"the test leaves out {_count(untold, noun)} {_UNTOLD}")
         if pruned := getattr(spec, "_pruned_pairs", ()):
             yield Line("note", words=_cells_left_out(pruned))
         edit = self.fitted.fit_state.hand_edit
@@ -501,9 +507,13 @@ def _lambda(value: float) -> str:
 
 
 def _in_words(name: str) -> str:
-    """Convert a family class name such as ``NegativeBinomialLS`` into words (``"Negative binomial"``)."""
-    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", re.sub(r"LSS?$", "", name))
-    return words[:1] + words[1:].lower()
+    """Format a family label for the summary heading.
+
+    Splits camel-case names and strips trailing ``LS``/``LSS``; short labels
+    such as ``ZIP(tied=True)`` pass through unchanged.
+    """
+    name = re.sub(r"LSS?$", "", name)
+    return re.sub(r"(?<=[a-z])[A-Z]", lambda capital: f" {capital[0].lower()}", name)
 
 
 def _meaning(spec: Any) -> str:

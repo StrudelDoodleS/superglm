@@ -170,7 +170,7 @@ steps:
    - For a `SuperGLM`, clone and refit with `deployed.clone_unfitted().fit(...)`
      (or `.fit_reml(...)`, matching how the deployed model was fitted).
    - For a `SuperLSS`, rebuild the model from the same family and predictor
-     declarations — for example `SuperLSS(family, family.mean(...), family.scale(...))` —
+     declarations — for example `SuperLSS(family, mean=[...], scale=[...])` —
      then fit it on the new training rows (`clone_unfitted()` is `SuperGLM`-only).
 2. **Measure the new features:** score the new-feature model against that refit
    on the same held-out rows.

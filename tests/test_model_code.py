@@ -157,7 +157,7 @@ def _hurdle():
 
 def _tied():
     X, y = _counts()
-    family = sg.TiedZeroInflated(sg.PoissonLS())
+    family = sg.ZIP(tied=True)
     model = sg.SuperLSS(family, family.mean(sg.s("x", k=6), sg.cat("area")))
     return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
 
@@ -521,7 +521,7 @@ def _splice():
         (_truncated, "fitted with truncated or censored rows", False),
         (_truncated, "X, y and sample_weight hold the data", False),
         (_released, "X, y, sample_weight and offset hold the data", False),
-        (_row_offset, "pass them to its declaration as offset=.", False),
+        (_row_offset, "add them to its declaration as sg.offset(...)", False),
         (lambda: _Direct(sg.SuperGLM(family="gamma", splines=["x"])), "declares none", False),
         (_custom, "Term 'x' is a kind the text cannot write yet", False),
         (_splice, "A splice is not written", False),

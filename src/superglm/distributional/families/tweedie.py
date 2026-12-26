@@ -753,12 +753,13 @@ def _observation_response(y, observation, weights):
 
 @dataclass(frozen=True)
 class TweedieLSS(TweediePredictors):
-    """Nonnegative responses with mean, dispersion and variance-power predictors.
+    """Non-negative responses with mean, dispersion and variance-power predictors.
 
-    Declare all three predictors with ``family.mu(...)``, ``family.phi(...)``
-    and ``family.p(...)``. Their result and offset names are ``mean``,
-    ``dispersion`` and ``power``. The mean and dispersion use log links;
-    power uses a bounded link between the configured limits.
+    Its parameters are ``mean``, ``dispersion`` and ``power``: use these as
+    keywords in ``SuperLSS`` and as names in results and offsets. Their family
+    helpers are ``family.mu(...)``, ``family.phi(...)`` and ``family.p(...)``.
+    The mean and dispersion use log links; power uses a bounded link between
+    the configured limits.
 
     For power between one and two, the distribution has a point mass at
     zero and a continuous positive part. At unit prior weight, variance is

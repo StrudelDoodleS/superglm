@@ -44,7 +44,7 @@ class TweediePredictors:
         Calling ``mu()`` with no terms declares an intercept-only predictor.
         Set ``intercept=False`` to omit its intercept, or ``link=`` to supply
         a link supported by the family. Pass the declaration to ``SuperLSS``
-        with this same family instance, plus ``phi(...)`` and ``p(...)``.
+        with this same family instance.
 
         ``offset=`` accepts a column, row array, or list of sources, added
         on the link scale with fixed coefficient one. Arrays are copied;
@@ -92,8 +92,7 @@ class TweediePredictors:
         Pass numeric column names and bound terms. Calling ``phi()`` with
         no terms declares an intercept-only predictor. ``intercept=False``
         omits its intercept; ``link=`` overrides the family's default link
-        where supported. This declaration is required alongside ``mu`` and
-        ``p`` when constructing ``SuperLSS``.
+        where supported.
 
         ``offset=`` accepts a column, row array, or list of sources, added
         on the link scale with fixed coefficient one. Arrays are copied;
@@ -140,9 +139,8 @@ class TweediePredictors:
         the name ``"power"``.
 
         Pass numeric column names and bound terms, or call ``p()`` for an
-        intercept-only predictor. The declaration must be present alongside
-        ``mu`` and ``phi``. ``intercept=False`` omits its intercept; a custom
-        ``link`` must preserve the family's permitted power range.
+        intercept-only predictor. ``intercept=False`` omits its intercept; a
+        custom ``link`` must preserve the family's permitted power range.
 
         ``offset=`` accepts a column, row array, or list of sources, added
         on the link scale with fixed coefficient one. Arrays are copied;
@@ -520,14 +518,13 @@ class ZeroPredictor:
         predictor helpers.
         """
         from superglm.distributional.binding import bind_predictor
-        from superglm.distributional.families._links import ZeroCloglogLink
 
         return bind_predictor(
             cast("DistributionalFamily", self),
             "zero",
             *terms,
             intercept=intercept,
-            link=ZeroCloglogLink() if link == "cloglog" else link,
+            link=link,
             offset=offset,
         )
 

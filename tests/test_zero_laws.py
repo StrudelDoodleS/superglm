@@ -3,7 +3,9 @@ distribution functions, convergence edge cases, and agreement with two-part fits
 
 from __future__ import annotations
 
-from functools import cache
+import pickle
+import re
+from functools import cache, partial
 from itertools import combinations_with_replacement, product
 from math import prod
 
@@ -71,17 +73,23 @@ def _log_logistic(y, median, shape):
 
 # name: (wrapper, base law, its density, its parameters, a response above zero)
 LAWS = {
-    "inflated Poisson": (sg.ZeroInflated, sg.PoissonLS(), _poisson, (1.4,), 3.0),
-    "inflated NB": (sg.ZeroInflated, sg.NegativeBinomialLS(), _negative_binomial, (1.4, 0.8), 2.0),
-    "inflated Tweedie": (sg.ZeroInflated, sg.TweedieLSS(), _tweedie, (1.2, 1.5, 1.6), 0.7),
+    "inflated Poisson": (sg.ZIP, sg.PoissonLS(), _poisson, (1.4,), 3.0),
+    "inflated NB": (sg.ZINB, sg.NegativeBinomialLS(), _negative_binomial, (1.4, 0.8), 2.0),
+    "inflated Tweedie": (sg.ZIT, sg.TweedieLSS(), _tweedie, (1.2, 1.5, 1.6), 0.7),
     "hurdle Poisson": (sg.Hurdle, sg.PoissonLS(), _poisson, (0.9,), 1.0),
     "hurdle NB": (sg.Hurdle, sg.NegativeBinomialLS(), _negative_binomial, (1.4, 0.8), 4.0),
     "hurdle Gamma": (sg.Hurdle, sg.GammaLS(), _gamma, (2.0, 0.7), 1.1),
     "hurdle log-normal": (sg.Hurdle, sg.LogNormalLS(), _log_normal, (2.0, 0.9), 1.1),
     "hurdle log-logistic": (sg.Hurdle, sg.LogLogisticLSS(), _log_logistic, (2.0, 1.8), 1.1),
-    "tied Poisson": (sg.TiedZeroInflated, sg.PoissonLS(), _poisson, (1.4,), 3.0),
-    "tied NB": (sg.TiedZeroInflated, sg.NegativeBinomialLS(), _negative_binomial, (1.4, 0.8), 2.0),
-    "tied Tweedie": (sg.TiedZeroInflated, sg.TweedieLSS(), _tweedie, (1.2, 1.5, 1.6), 0.7),
+    "tied Poisson": (partial(sg.ZIP, tied=True), sg.PoissonLS(), _poisson, (1.4,), 3.0),
+    "tied NB": (
+        partial(sg.ZINB, tied=True),
+        sg.NegativeBinomialLS(),
+        _negative_binomial,
+        (1.4, 0.8),
+        2.0,
+    ),
+    "tied Tweedie": (partial(sg.ZIT, tied=True), sg.TweedieLSS(), _tweedie, (1.2, 1.5, 1.6), 0.7),
 }
 FORMS = [
     (name, form)
@@ -95,12 +103,12 @@ LEVEL, SLOPE = -0.3, 0.8  # Extra-zero log-odds = LEVEL - SLOPE * log(mean).
 
 def _zero_part_of(name):
     """Return the test evaluation point for the zero-part natural parameters."""
-    return (LEVEL, SLOPE) if LAWS[name][0] is sg.TiedZeroInflated else (SHARE,)
+    return (LEVEL, SLOPE) if name.startswith("tied") else (SHARE,)
 
 
 def _family(name, form):
     kind, base, *_ = LAWS[name]
-    return kind(base, form)
+    return kind(base, form) if kind is sg.Hurdle else kind(parametrisation=form)
 
 
 def _inverse(link, x):
@@ -120,7 +128,7 @@ def _inverse(link, x):
 def _log_density(name, form, y, *theta):
     """The law from its definition: ``theta`` holds the family's own parameters."""
     kind, base, density, *_ = LAWS[name]
-    if kind is sg.TiedZeroInflated:
+    if name.startswith("tied"):
         *theta, level, slope = theta
         theta = (*theta, 1 / (1 + mp.exp(slope * mp.log(theta[0]) - level)))
     (first, *rest), zero = theta[:-1], theta[-1]
@@ -224,7 +232,7 @@ def test_derivatives_match_the_definition(name, form, zero_link):
 
 def test_a_share_near_nothing_keeps_its_digits():
     """Zero-row derivatives in a near-zero ``extra_zero`` share stay accurate so smoothing selection can drive it to zero without cancellation."""
-    family, y = sg.ZeroInflated(sg.PoissonLS(), "base"), np.array([0.0, 1.0])
+    family, y = sg.ZIP(parametrisation="base"), np.array([0.0, 1.0])
     plan, links = _plan(family, y), [spec.default_link for spec in family.parameters]
     stack = np.tile([[np.log(0.2)], [-35.0], [0.0], [0.0], [0.0]], 2)
     assert family.predictor_rows(y, plan, links, False).evaluate(0, 0, 2, stack, 2)[0]
@@ -283,9 +291,9 @@ def test_functions_match_the_whole_law(name):
         ]
     for form, first in (("mean", mean), ("base", own[0])):
         # Choose zero_level so the tied extra-zero probability equals SHARE at this mean.
-        tied = kind is sg.TiedZeroInflated
+        tied = name.startswith("tied")
         zero = (logit(SHARE) + SLOPE * np.log(first), SLOPE) if tied else (SHARE,)
-        family, theta = kind(base, form), np.tile([first, *own[1:], *zero], (4, 1))
+        family, theta = _family(name, form), np.tile([first, *own[1:], *zero], (4, 1))
         close = lambda got, want: np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-12)  # noqa: E731
         close(family.default_prediction(theta), mean)
         close(family.variance(theta), variance)
@@ -315,7 +323,7 @@ def _model(family, mean, zero, **options):
     parts = [family.mean(*mean())] if family.base.parameters[0].name == "mean" else []
     for spec in family.parameters[len(parts) : -1]:
         parts.append(getattr(family, {"cv": "scale", "sigma": "scale"}.get(spec.name, spec.name))())
-    helper = family.extra_zero if isinstance(family, sg.ZeroInflated) else family.zero
+    helper = family.zero if isinstance(family, sg.Hurdle) else family.extra_zero
     return SuperLSS(family, *parts, helper(*zero()), **options)
 
 
@@ -326,13 +334,13 @@ POINTS = pd.DataFrame({"x": [0.0, 0.9, -0.5], "group": ["a", "b", "c"]})
 @pytest.mark.parametrize(
     "family, law",
     [
-        (sg.ZeroInflated(sg.PoissonLS()), COUNT["poisson"]),
-        (sg.ZeroInflated(sg.NegativeBinomialLS()), COUNT["nb"]),
+        (sg.ZIP(), COUNT["poisson"]),
+        (sg.ZINB(), COUNT["nb"]),
         (sg.Hurdle(sg.PoissonLS()), COUNT["poisson"]),
         (sg.Hurdle(sg.NegativeBinomialLS()), COUNT["nb"]),
         (sg.Hurdle(sg.GammaLS()), lambda mean: stats.gamma(2.0, scale=mean / 2.0)),
     ],
-    ids=lambda value: repr(value) if isinstance(value, sg.Hurdle | sg.ZeroInflated) else "",
+    ids=lambda value: repr(value) if hasattr(value, "base") else "",
 )
 def test_both_means_are_one_model_of_a_factor(family, law):
     """With the same single factor in both parts, ``mean`` and ``base`` parametrisations fit the same model and return identical predictions."""
@@ -376,7 +384,7 @@ def test_a_hurdle_is_two_separate_models(discrete):
 @pytest.mark.parametrize(
     "family, law, discrete",
     [
-        (sg.ZeroInflated(sg.PoissonLS()), COUNT["poisson"], True),
+        (sg.ZIP(), COUNT["poisson"], True),
         (sg.Hurdle(sg.GammaLS()), lambda mean: stats.gamma(2.0, scale=mean / 2.0), False),
     ],
     ids=["inflated", "hurdle"],
@@ -404,12 +412,12 @@ def test_both_parts_take_every_kind_of_term(family, law, discrete):
 
 @pytest.mark.parametrize("form", ["mean", "base"])
 def test_a_book_without_extra_zeros_gets_the_base_law(form):
-    """When counts have fewer zeros than Poisson predicts, ``ZeroInflated(PoissonLS())`` converges to the plain Poisson fit with one notice."""
+    """When counts have fewer zeros than Poisson predicts, ``ZIP()`` converges to the plain Poisson fit with one notice."""
     frame, y = _book(lambda mean: stats.binom(6, mean / 6), extra=False)
     terms = lambda: [cat("group"), s("x")]  # noqa: E731
     base = sg.PoissonLS()
     own = SuperLSS(base, base.mean(*terms())).fit_reml(frame, y)
-    whole = _model(sg.ZeroInflated(base, form), terms, terms).fit_reml(frame, y)
+    whole = _model(sg.ZIP(parametrisation=form), terms, terms).fit_reml(frame, y)
     assert whole.result_.converged
     (notice,) = whole.result_.warnings
     assert "extra zeros" in notice
@@ -421,7 +429,7 @@ def test_a_book_without_extra_zeros_gets_the_base_law(form):
 @pytest.mark.parametrize(
     "family, law",
     [
-        (sg.ZeroInflated(sg.PoissonLS()), COUNT["poisson"]),
+        (sg.ZIP(), COUNT["poisson"]),
         (sg.Hurdle(sg.PoissonLS()), COUNT["poisson"]),
         (sg.Hurdle(sg.PoissonLS(), "mean"), COUNT["poisson"]),
         (sg.Hurdle(sg.GammaLS()), lambda mean: stats.gamma(2.0, scale=mean / 2.0)),
@@ -444,8 +452,8 @@ def test_a_level_of_zeros_alone_is_predicted_near_zero(family, law):
 @pytest.mark.parametrize(
     "family, said",
     [
-        (sg.ZeroInflated(sg.PoissonLS()), "no extra zeros in 1988 of the 3000 rows"),
-        (sg.ZeroInflated(sg.PoissonLS(), "base"), "no extra zeros in 1988 of the 3000 rows"),
+        (sg.ZIP(), "no extra zeros in 1988 of the 3000 rows"),
+        (sg.ZIP(parametrisation="base"), "no extra zeros in 1988 of the 3000 rows"),
         (sg.Hurdle(sg.GammaLS()), "no response is zero in 1988 of the 3000 rows"),
     ],
     ids=["inflated", "base", "hurdle"],
@@ -559,13 +567,13 @@ def test_a_small_groups_chance_of_a_zero_is_the_binary_models(form, discrete):
 
 @pytest.mark.parametrize("form", ["mean", "base"])
 def test_a_small_group_of_an_inflated_law_has_no_curve_of_its_extra_zeros(form):
-    """In ``ZeroInflated``, a group with only ten positive responses must also drop its own
+    """In ``ZIP``, a group with only ten positive responses must also drop its own
     ``extra_zero`` curve because only some of its zeros are structural.
 
     Otherwise sparse groups fit spurious ``extra_zero`` curves instead of shrinking to a level.
     """
     frame, y = _thin(COUNT["poisson"], True)
-    model = _model(sg.ZeroInflated(sg.PoissonLS(), form), _curves, _curves)
+    model = _model(sg.ZIP(parametrisation=form), _curves, _curves)
     _, said = said_by(lambda: model.fit_reml(frame, y))
     assert model.result_.converged
     assert sum("'extra_zero:x:group:sz': 3 of 6" in str(text) for text in said) == 1
@@ -577,7 +585,7 @@ def test_a_small_group_of_an_inflated_law_has_no_curve_of_its_extra_zeros(form):
     [
         (sg.Hurdle(sg.GammaLS()), GAMMA),
         (sg.Hurdle(sg.PoissonLS()), COUNT["poisson"]),
-        (sg.ZeroInflated(sg.PoissonLS()), COUNT["poisson"]),
+        (sg.ZIP(), COUNT["poisson"]),
     ],
     ids=["amounts", "counts", "inflated"],
 )
@@ -655,7 +663,7 @@ def test_a_chance_inside_its_range_is_drawn_however_loose():
     exceeds 2, so mean intervals and parameter bounds keep its uncertainty rather than collapsing."""
     y = np.r_[np.zeros(90), np.ones(9), 2.0]
     frame = pd.DataFrame({"id": range(100)})
-    model = _model(sg.ZeroInflated(sg.PoissonLS(), "base"), lambda: [], lambda: []).fit(frame, y)
+    model = _model(sg.ZIP(parametrisation="base"), lambda: [], lambda: []).fit(frame, y)
     drawn = model.posterior_draws(n_draws=4000).coefficients
     means = np.exp(drawn[:, 0]) * expit(-drawn[:, 1])
     interval = model.mean_interval(frame[:1])[["mean_lower", "mean_upper"]]
@@ -697,7 +705,7 @@ def test_the_search_for_smoothing_parameters_starts_at_one():
     rather than 0.1, avoiding early zero-part separation that can stall the first fit."""
     frame, y = _book(COUNT["poisson"], 1500)
     curve = lambda: [s("x")]  # noqa: E731
-    model = _model(sg.ZeroInflated(sg.PoissonLS()), curve, curve).fit_reml(frame, y)
+    model = _model(sg.ZIP(), curve, curve).fit_reml(frame, y)
     first = model._require_fitted().smoothing.history[0]
     assert set(first.lambdas_before.values()) == {1.0}
 
@@ -730,7 +738,7 @@ def test_an_inflated_laws_rating_table_gives_no_formula_of_its_base():
     from its ``theta`` note, which would understate variance by ignoring extra zeros."""
     frame, y = _book(COUNT["nb"])
     models = [
-        _model(sg.ZeroInflated(sg.NegativeBinomialLS()), lambda: ["x"], lambda: []).fit(frame, y),
+        _model(sg.ZINB(), lambda: ["x"], lambda: []).fit(frame, y),
         SuperLSS(NB := sg.NegativeBinomialLS(), NB.mean("x"), NB.theta()).fit(frame, y),
     ]
     notes = [
@@ -742,7 +750,7 @@ def test_an_inflated_laws_rating_table_gives_no_formula_of_its_base():
 
 def test_the_chance_of_a_zero_and_its_parts():
     frame, y = _book(COUNT["poisson"])
-    model = _model(sg.ZeroInflated(sg.PoissonLS()), lambda: ["x"], lambda: []).fit(frame, y)
+    model = _model(sg.ZIP(), lambda: ["x"], lambda: []).fit(frame, y)
     chances = model.predict_zero(frame[::-1])
     assert list(chances) == ["zero", "extra", "own"] and chances.index.equals(frame.index[::-1])
     np.testing.assert_allclose(chances["zero"], chances["extra"] + chances["own"], rtol=1e-12)
@@ -818,11 +826,10 @@ def test_a_count_hurdle_has_the_count_laws_own_mean_unless_asked():
 
 
 def test_what_a_law_with_a_zero_part_refuses():
-    with pytest.raises(TypeError, match=r"ZeroInflated\(TweedieLSS\(\)\)"):
+    with pytest.raises(TypeError, match=r"use ZIT\(\)"):
         sg.Hurdle(sg.TweedieLSS())
-    for kind, base in ((sg.Hurdle, sg.GaussianLS()), (sg.ZeroInflated, sg.GammaLS())):
-        with pytest.raises(TypeError, match=type(base).__name__):
-            kind(base)
+    with pytest.raises(TypeError, match="GaussianLS"):
+        sg.Hurdle(sg.GaussianLS())
     with pytest.raises(ValueError, match="no mean"):
         sg.Hurdle(sg.LogLogisticLSS(), "mean")
     frame, y = _book(COUNT["poisson"], 200)
@@ -831,6 +838,44 @@ def test_what_a_law_with_a_zero_part_refuses():
         model.fit(frame, y, sample_weight=np.full(200, 0.5))
     with pytest.raises(ValueError, match="whole count"):
         model.fit(frame, y / 2)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "ZIP()",
+        "ZINB(tied=True)",
+        "ZIP(tied=True, parametrisation='base')",
+        "ZIT(power_lower=1.1, power_upper=1.9, tied=True)",
+    ],
+)
+def test_a_family_is_named_as_it_is_written(written):
+    """Zero-inflated families would print internal class names in repr or errors, or change after pickling."""
+    family = eval(written, dict(vars(sg)))
+    assert repr(family) == written and pickle.loads(pickle.dumps(family)) == family
+    short = written.partition("(")[0] + "(tied=True)" * ("tied" in written)
+    with pytest.raises(ValueError, match=re.escape(f"'zero' for {short}; valid predictors: mean")):
+        sg.bind_predictor(family, "zero")
+
+
+def test_the_summary_and_the_code_name_the_family_as_written():
+    """Summaries, telemetry or ``to_python()`` output for a tied fit would show an internal name instead of ``ZIP(tied=True)``."""
+    frame, y = _book(COUNT["poisson"], 300)
+    family = sg.ZIP(tied=True)
+    model = SuperLSS(family, family.mean("x")).fit(frame, y)
+    assert "ZIP(tied=True)" in repr(model.summary())
+    assert model.training_telemetry().family == "ZIP(tied=True)"
+    assert "    sg.ZIP(tied=True),\n    mean=" in model.to_python()
+
+
+def test_what_the_zero_inflated_names_refuse():
+    """Passing a base family positionally or an unsupported keyword to ``ZIP``/``ZINB`` would fail unclearly, or calling ``extra_zero`` on a tied family would omit its valid predictors."""
+    with pytest.raises(TypeError, match=r"ZIP\(\) takes 0 positional arguments"):
+        sg.ZIP(sg.PoissonLS())
+    with pytest.raises(TypeError, match="unexpected keyword argument 'power_lower'"):
+        sg.ZINB(power_lower=1.1)
+    with pytest.raises(ValueError, match="'extra_zero' for ZIP.*mean, zero_level, zero_slope"):
+        sg.ZIP(tied=True).extra_zero("x")
 
 
 # -- other software --------------------------------------------------------------------------------
@@ -894,9 +939,9 @@ def _close_to(fit, stored, share):
 @pytest.mark.parametrize("name", STATSMODELS)
 def test_inflated_counts_are_statsmodels(name):
     frame, y = _book(COUNT[name])
-    base = {"poisson": sg.PoissonLS(), "nb": sg.NegativeBinomialLS()}[name]
+    kind = {"poisson": sg.ZIP, "nb": sg.ZINB}[name]
     terms = lambda: [cat("group"), "x"]  # noqa: E731
-    fit = _model(sg.ZeroInflated(base, "base"), terms, terms).fit(frame, y)
+    fit = _model(kind(parametrisation="base"), terms, terms).fit(frame, y)
     _close_to(fit, STATSMODELS[name], 1e-4)
 
 

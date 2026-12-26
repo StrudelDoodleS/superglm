@@ -19,10 +19,9 @@ from superglm.distributional.families.generalized_pareto import GeneralizedParet
 from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.families.lomax import LomaxLSS
-from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.families.poisson import PoissonLS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
-from superglm.distributional.families.zeros import Hurdle, TiedZeroInflated, ZeroInflated
+from superglm.distributional.families.zeros import ZINB, Hurdle
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
 from superglm.distributional.kernels import _predictor_rows
 from superglm.distributional.observation import ResponseBounds
@@ -49,8 +48,8 @@ FAMILIES = {
 # A count law, and laws with a zero part, whose rows compose on their base law's.
 ZEROS = {
     "poisson": PoissonLS(),
-    "zero_inflated": ZeroInflated(NegativeBinomialLS()),
-    "tied_zero_inflated": TiedZeroInflated(NegativeBinomialLS()),
+    "zero_inflated": ZINB(),
+    "tied_zero_inflated": ZINB(tied=True),
     "hurdle": Hurdle(GammaLS()),
     "hurdle_count": Hurdle(PoissonLS(), "base"),
 }

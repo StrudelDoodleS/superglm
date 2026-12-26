@@ -85,7 +85,7 @@ For row-level uncertainty and attribution across every parameter (see
 {py:meth}`~superglm.SuperLSS.predict_cdf` and
 {py:meth}`~superglm.SuperLSS.predict_quantile` evaluate the fitted law per
 row. {py:meth}`~superglm.SuperLSS.predict_zero` returns each row's predicted probability
-of zero for any family with a point mass at zero (and splits `ZeroInflated` and `TiedZeroInflated` into `extra`
+of zero for any family with a point mass at zero (and splits `ZIP`, `ZINB` and `ZIT` into `extra`
 and the base law's `own` zeros).
 On continuous scalar families (and on {py:class}`~superglm.Splice`),
 the experimental methods {py:meth}`~superglm.SuperLSS.predict_pdf` and
@@ -150,11 +150,10 @@ location = 7.0 + 0.9 * np.exp(-(((age - 30) / 14) ** 2)) + by_region
 scale = 0.35 + 0.006 * (age - 18)
 amount = np.exp(rng.normal(location, scale))
 
-family = LogNormalLS(parametrisation="location")
 model = SuperLSS(
-    family,
-    family.location(s("age", kind="cr", k=8), cat("region")),
-    family.scale(s("age", kind="cr", k=6)),
+    LogNormalLS(parametrisation="location"),
+    location=[s("age", kind="cr", k=8), cat("region")],
+    scale=[s("age", kind="cr", k=6)],
 ).fit_reml(book, amount, outer="efs+newton")
 model.smoothing_certified_
 ```

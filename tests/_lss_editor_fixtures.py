@@ -30,6 +30,7 @@ from superglm import (
     s,
 )
 from superglm.distributional.families import (
+    ZIP,
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
@@ -37,10 +38,8 @@ from superglm.distributional.families import (
     LogLogisticLSS,
     LomaxLSS,
     PoissonLS,
-    TiedZeroInflated,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
-    ZeroInflated,
 )
 from superglm.editor import EditorSession, edit
 from superglm.editor.evaluation import EvaluationDataset
@@ -254,15 +253,15 @@ _SCALAR_LAWS = {
     "NegativeBinomialLS": (NegativeBinomialLS, {}, (3.0, 2.0), _negative_binomial_draws),
     "TweedieLSS": (TweedieLSS, {}, (100.0, 2.0, 1.5), None),
     "PoissonLS": (PoissonLS, {}, (3.0,), None),
-    "ZeroInflated": (ZeroInflated, {"base": PoissonLS()}, (3.0, 0.3), None),
-    "TiedZeroInflated": (TiedZeroInflated, {"base": PoissonLS()}, (3.0, -0.4, 0.9), None),
+    "ZIP": (ZIP, {}, (3.0, 0.3), None),
+    "ZIP(tied=True)": (ZIP, {"tied": True}, (3.0, -0.4, 0.9), None),
     "Hurdle": (Hurdle, {"base": GammaLS()}, (100.0, 0.6, 0.6), None),
 }
 EXAMPLE_FAMILIES = tuple(_SCALAR_LAWS)
 # The browser draws these four from its own maths; the panel and Explain tab tabulate the rest.
 _DRAWN_IN_THE_BROWSER = frozenset({"LogNormalLS", "GammaLS", "NegativeBinomialLS", "TweedieLSS"})
 # The panel draws no counts, so of these laws only the Explain tab has tables.
-_COUNTS = frozenset({"PoissonLS", "TiedZeroInflated", "ZeroInflated"})
+_COUNTS = frozenset({"PoissonLS", "ZIP", "ZIP(tied=True)"})
 SCALAR_FAMILIES = tuple(
     name for name in _SCALAR_LAWS if name not in _DRAWN_IN_THE_BROWSER | _COUNTS
 )

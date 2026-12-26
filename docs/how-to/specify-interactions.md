@@ -31,12 +31,7 @@ import superglm as sg
 age = sg.s("DrivAge", k=10)
 area = sg.cat("Area", base="A")
 
-family = sg.GammaLS()
-model = sg.SuperLSS(
-    family,
-    family.mean(age, area, sg.interaction(age, area)),
-    family.scale(age, area),
-)
+model = sg.SuperLSS(sg.GammaLS(), mean=[age, area, sg.interaction(age, area)], scale=[age, area])
 model.fit_reml(df, y)
 ```
 

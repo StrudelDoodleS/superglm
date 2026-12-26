@@ -1,9 +1,11 @@
-"""Zero-inflated and hurdle distributional families wrapping a base ``SuperLSS`` family.
+"""Zero-inflated and hurdle distributional families for ``SuperLSS``.
 
-``ZeroInflated`` adds a structural extra-zero probability beside a base law that already
-puts mass at zero; ``TiedZeroInflated`` links that extra-zero probability to the mean via
-a scalar level and slope rather than a separate predictor; ``Hurdle`` models ``P(Y = 0)``
-separately from a positive-outcome or zero-truncated count law.
+``ZIP``, ``ZINB`` and ``ZIT`` return a zero-inflated ``PoissonLS``,
+``NegativeBinomialLS`` or ``TweedieLSS`` family: ``_ZeroInflated`` adds an
+``extra_zero`` predictor beside the base law's own zeros, and ``tied=True``
+returns ``_TiedZeroInflated``, which ties the extra-zero log-odds to the mean
+through ``zero_level`` and ``zero_slope``. ``Hurdle`` pairs a ``zero``
+probability predictor with a positive-outcome or zero-truncated count law.
 
 Not here: row-level derivative composition (``superglm.distributional.kernels.zeros``).
 
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from functools import lru_cache
 from math import comb
 from typing import Any, ClassVar, Literal
@@ -61,6 +63,7 @@ from superglm.distributional.family import (
     ParameterSpec,
     ParameterSupport,
     _register_likelihood_reuse_contract,
+    family_label,
 )
 from superglm.distributional.kernels._curvature_direction import (
     curvature_second_direction,
@@ -92,6 +95,7 @@ from superglm.links import (
 )
 
 _COUNTS = (PoissonLS, NegativeBinomialLS)
+_INFLATED = {PoissonLS: "ZIP", NegativeBinomialLS: "ZINB", TweedieLSS: "ZIT"}
 # Homogeneous weights that recover log P_base(0) from a zero row's predictor-scale score.
 _LOG_ZERO = {PoissonLS: (1.0,), NegativeBinomialLS: (1.0, 1.0), TweedieLSS: (0.0, -1.0, 0.0)}
 # NB2 size threshold at or above which a row drops size derivatives and follows its Poisson limit.
@@ -142,7 +146,7 @@ class _ZeroFamily(
     ShapePredictor,
     SkewPredictor,
 ):
-    """Shared adapter for :class:`ZeroInflated`, :class:`TiedZeroInflated` and :class:`Hurdle`.
+    """Shared adapter for :class:`_ZeroInflated`, :class:`_TiedZeroInflated` and :class:`Hurdle`.
 
     Natural parameters follow the base family's order, ending with the zero-part probability
     (or ``zero_level`` and ``zero_slope`` when tied).
@@ -160,7 +164,6 @@ class _ZeroFamily(
         "this distribution. Pass raw counts or totals with a log offset, or use "
         "weight_semantics='case' or 'frequency'."
     )
-    _BASES: ClassVar[tuple[type, ...]]
     _ZERO: ClassVar[ParameterSpec]
     _TIE: ClassVar[tuple[ParameterSpec, ...]] = ()  # Extra parameter specs after _ZERO when tied.
     _BASE_MEAN: ClassVar[tuple[str, str]]
@@ -169,27 +172,12 @@ class _ZeroFamily(
     _EVERY_ROW: ClassVar[str] = ""
     _SOME_LEFT: ClassVar[str] = ""
 
-    base: Any  # Wrapped base family instance (must belong to _BASES).
+    base: Any  # Wrapped base family instance.
     parametrisation: Literal["mean", "base"] | None = None
 
     def __post_init__(self) -> None:
-        name = type(self).__name__
-        if type(self.base) not in self._BASES:
-            taken = ", ".join(f"{kind.__name__}()" for kind in self._BASES)
-            message = f"{name} requires one of {taken}, not {self.base!r}."
-            if type(self.base) is TweedieLSS:
-                message += (
-                    " TweedieLSS() already has a point mass at zero; use "
-                    "ZeroInflated(TweedieLSS()) instead."
-                )
-            raise TypeError(message)
         if self.parametrisation not in (None, "mean", "base"):
             raise ValueError("parametrisation must be 'mean' or 'base'.")
-        if self.parametrisation == "mean" and self.base.parameters[0].name != "mean":
-            raise ValueError(
-                f"{self.base!r} has no mean parameter, so {name} cannot use parametrisation='mean'; "
-                "omit parametrisation or pass 'base'."
-            )
         object.__setattr__(self, "_parameters", deepcopy(self.spec.parameters))
 
     @property
@@ -213,7 +201,7 @@ class _ZeroFamily(
 
     @property
     def _law(self) -> ZeroLaw:
-        inflated, tied = not isinstance(self, Hurdle), isinstance(self, TiedZeroInflated)
+        inflated, tied = not isinstance(self, Hurdle), isinstance(self, _TiedZeroInflated)
         return ZeroLaw(len(self.base.parameters), inflated, self._cut, self._overall, tied)
 
     @property
@@ -225,7 +213,7 @@ class _ZeroFamily(
         return "mean" if self._overall else None
 
     def to_config(self) -> dict[str, Any]:
-        config = {"type": type(self).__name__, "base": self.base.to_config()}
+        config = {"type": family_label(self), "base": self.base.to_config()}
         return {**config, "parametrisation": "mean" if self._overall else "base"}
 
     @property
@@ -533,11 +521,11 @@ class _ZeroFamily(
         self, n_limit: int, n_rows: int, constant_offered: bool, offset_varies: bool = False
     ) -> str:
         del constant_offered, offset_varies
-        name = type(self).__name__
+        plain = "Hurdle(PoissonLS())" if self._cut else replace(self, base=PoissonLS())
         return (
-            f"SuperLSS {name} fit: outside the zero part, counts in {n_limit} of {n_rows} rows show "
-            f"no overdispersion beyond Poisson, so theta has no finite estimate and the fit matches "
-            f"the Poisson limit there. Use {name}(PoissonLS()) instead, or remove terms from theta."
+            f"SuperLSS {family_label(self)} fit: outside the zero part, counts in "
+            f"{n_limit} of {n_rows} rows show no overdispersion beyond Poisson, so theta has no finite estimate and the fit matches "
+            f"the Poisson limit there. Use {plain} instead, or remove terms from theta."
         )
 
     @property
@@ -570,7 +558,7 @@ class _ZeroFamily(
         where = "any row" if none == n_rows else f"{none} of the {n_rows} rows"
         text = self._NO_ZEROS + (self._EVERY_ROW if none == n_rows else self._SOME_LEFT)
         text = text.format(where=where, base=f"{type(self.base).__name__}()")
-        return f"SuperLSS {type(self).__name__} fit: {text}"
+        return f"SuperLSS {family_label(self)} fit: {text}"
 
     def _parts(self, theta: NDArray) -> tuple[NDArray, NDArray, NDArray]:
         """Return ``(zero_prob, base_theta, positive_scale)`` where ``positive_scale`` is ``1 - z`` or ``(1 - z) / P_base(Y > 0)``."""
@@ -641,35 +629,13 @@ class _ZeroFamily(
         return readonly(value)
 
 
-@dataclass(frozen=True)
-class ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
-    """Zero-inflated family adding a structural extra-zero probability to a base family.
-
-    Each observation is a structural zero with probability ``extra_zero``; otherwise it
-    follows ``base``, which already puts mass at zero. Total ``P(Y = 0)`` is therefore
-    ``extra_zero + (1 - extra_zero) * P_base(Y = 0)``. Declare predictors for both the
-    base parameters and ``extra_zero`` on this family instance.
-
-    Parameters
-    ----------
-    base : PoissonLS, NegativeBinomialLS or TweedieLSS
-        Base family for non-extra-zero observations. Its predictor helpers are called on
-        this ``ZeroInflated`` instance rather than on ``base``.
-    parametrisation : {"mean", "base"}, default="mean"
-        Controls what the ``mean`` predictor models. ``"mean"`` (marginalised form) models
-        overall ``E[Y]`` including extra zeros, so relativities and rating tables behave
-        like other families. ``"base"`` models the base family's own mean, matching
-        standard software; :meth:`SuperLSS.predict` still returns overall ``E[Y]``.
-
-    See Also
-    --------
-    TiedZeroInflated : Zero-inflated family whose extra-zero probability follows the mean.
-    Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
-    """
+# Saved models record _ZeroInflated and _TiedZeroInflated by name; renaming either breaks loading.
+@dataclass(frozen=True, repr=False)
+class _ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
+    """Zero-inflated family returned by :func:`ZIP`, :func:`ZINB` and :func:`ZIT`, with ``extra_zero``."""
 
     # An all-zero level can drive mean to 0 alongside extra_zero, so both leave the step at walls.
     vanishes_at_walls = (0, -1)
-    _BASES = (*_COUNTS, TweedieLSS)
     _ZERO = ParameterSpec(
         "extra_zero",
         LogitLink(),
@@ -693,44 +659,22 @@ class ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
         "extra_zero are unreliable there. Fit {base} directly, or remove terms from extra_zero."
     )
 
+    @property
+    def _label(self) -> str:
+        return _INFLATED[type(self.base)] + "(tied=True)" * bool(self._TIE)
 
-@dataclass(frozen=True)
-class TiedZeroInflated(_ZeroFamily):
-    """Zero-inflated family whose extra-zero probability follows the mean.
+    def __repr__(self) -> str:
+        """Return the call that builds this family, without arguments left at their defaults."""
+        options = ((f, getattr(self.base, f.name)) for f in fields(self.base))
+        given = {f.name: value for f, value in options if value != f.default}
+        given |= {"tied": True} if self._TIE else {}
+        given |= {} if self._overall else {"parametrisation": "base"}
+        return f"{_INFLATED[type(self.base)]}({', '.join(f'{k}={v!r}' for k, v in given.items())})"
 
-    Each observation is a structural extra zero with probability ``p``; otherwise it
-    follows ``base``, which already puts mass at zero. Instead of a separate linear
-    predictor for the zeros, the extra-zero log-odds are tied to each row's mean ``m``
-    (its offset included) by ``logit(p) = zero_level - zero_slope * log(m)``. A positive
-    ``zero_slope`` gives rows with a higher mean fewer extra zeros, though the sign of
-    ``zero_slope`` is unconstrained.
 
-    Both ``zero_level`` and ``zero_slope`` default to one scalar parameter for the whole
-    dataset and need no predictor declaration. Pass
-    ``bind_predictor(family, "zero_level", ...)`` (or ``"zero_slope"``) to add terms to
-    either one.
+class _TiedZeroInflated(_ZeroInflated):
+    """Zero-inflated family returned for ``tied=True``: ``logit(p) = zero_level - zero_slope * log(mean)``."""
 
-    Parameters
-    ----------
-    base : PoissonLS, NegativeBinomialLS or TweedieLSS
-        Base family for non-extra-zero observations. Call its predictor helpers on this
-        ``TiedZeroInflated`` instance rather than on ``base``.
-    parametrisation : {"mean", "base"}, default="mean"
-        Controls what the ``mean`` predictor and ``m`` in the tie represent. ``"mean"``
-        models overall ``E[Y]`` including extra zeros (with base mean ``E[Y] / (1 - p)``),
-        so relativities and rating tables read like other families. ``"base"`` models the
-        base family's own mean, matching COZIGAM (Liu and Chan 2010,
-        doi:10.18637/jss.v035.i11) and, when ``zero_level`` is zero, ``ZIP(tau)``
-        (Lambert 1992, doi:10.2307/1269547; So 2024, arXiv:2307.07771);
-        :meth:`SuperLSS.predict` still returns overall ``E[Y]``.
-
-    See Also
-    --------
-    ZeroInflated : Zero-inflated family with its own linear predictor for extra zeros.
-    Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
-    """
-
-    constant_unless_given: ClassVar[tuple[str, ...]] = ("zero_level", "zero_slope")
     # When extra zeros vanish, zero_level and zero_slope leave the coefficient step together.
     vanishes_at_walls = (-2, -1)
     # Limit values (zero_level, zero_slope) once no row keeps an extra zero: probability e**-64
@@ -740,7 +684,6 @@ class TiedZeroInflated(_ZeroFamily):
     # At 32 the extra-zero probability drops from 90% to 10% over a 15% rise in the mean (a step);
     # data without extra zeros can otherwise drive the slope towards infinity with diminishing gain.
     slope_limit: ClassVar[float] = 32.0
-    _BASES = (*_COUNTS, TweedieLSS)
     _ZERO = ParameterSpec(
         "zero_level",
         IdentityLink(),
@@ -764,7 +707,6 @@ class TiedZeroInflated(_ZeroFamily):
             raising="neither",
         ),
     )
-    _BASE_MEAN = ZeroInflated._BASE_MEAN
     _NO_ZEROS = (
         "the data show no extra zeros in {where}: {base} already produces at least as many zeros, "
         "so the extra-zero probability went to zero and predictions there match {base} alone."
@@ -782,12 +724,12 @@ class TiedZeroInflated(_ZeroFamily):
     def slope_disclosure(self) -> str:
         """Return the fit notice when a constant ``zero_slope`` is held at ``slope_limit``."""
         return (
-            f"SuperLSS {type(self).__name__} fit: zero_slope stopped at its limit, "
+            f"SuperLSS {self._label} fit: zero_slope stopped at its limit, "
             f"{self.slope_limit:g}: the data ask for an extra-zero probability that jumps from "
             "almost 0 to almost 1 at one value of the mean. Predictions are usable, but "
             "zero_slope has no standard error. Compare the fit with "
             f"{type(self.base).__name__}() (a few rows at one end of the mean often cause this in "
-            "data without extra zeros) and with ZeroInflated."
+            f"data without extra zeros) and with {_ZeroInflated(self.base, self.parametrisation)}."
         )
 
     def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:
@@ -800,7 +742,7 @@ class TiedZeroInflated(_ZeroFamily):
         return np.exp(self._zero_jets(theta)[0][0][:, 0]), slope_moves
 
     def initialize(self, y: NDArray, plan) -> InitialParameterState:
-        # Start from ZeroInflated's values, with zero_slope at 0 and zero_level at its log-odds.
+        # Start from the untied family's values, with zero_slope at 0 and zero_level at its log-odds.
         theta = super().initialize(y, plan).theta
         level = np.log(theta[:, -1:]) - np.log1p(-theta[:, -1:])
         return InitialParameterState(np.hstack((theta[:, :-1], level, np.zeros_like(level))))
@@ -820,8 +762,8 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
     """Hurdle family pairing a zero probability with a law for positive outcomes.
 
     An observation is zero with probability ``zero``; positive observations follow ``base``
-    (zero-truncated when ``base`` is a count family). Declare predictors for both the base
-    parameters and ``zero`` on this family instance.
+    (zero-truncated when ``base`` is a count family). Pass the base parameters and ``zero``
+    as keywords to ``SuperLSS``, or call their helpers on this ``Hurdle`` instance.
 
     Parameters
     ----------
@@ -840,10 +782,11 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
 
     See Also
     --------
-    ZeroInflated : Structural extra zeros alongside a base law's own zeros.
+    ZIP, ZINB, ZIT : Structural extra zeros alongside a base law's own zeros.
     """
 
-    _BASES = (GammaLS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, *_COUNTS)
+    named_links: ClassVar = {("zero", "cloglog"): ZeroCloglogLink()}
+    _BASES: ClassVar = (GammaLS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, *_COUNTS)
     _ZERO = ParameterSpec(
         "zero",
         LogitLink(),
@@ -863,8 +806,129 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
         "unreliable there. Merge any level with no zero responses, or remove terms from zero."
     )
 
+    def __post_init__(self) -> None:
+        if type(self.base) not in self._BASES:
+            taken = ", ".join(f"{kind.__name__}()" for kind in self._BASES)
+            message = f"Hurdle requires one of {taken}, not {self.base!r}."
+            if type(self.base) is TweedieLSS:
+                message += " TweedieLSS() already has a point mass at zero; use ZIT() instead."
+            raise TypeError(message)
+        if self.parametrisation == "mean" and self.base.parameters[0].name != "mean":
+            raise ValueError(
+                f"{self.base!r} has no mean parameter, so Hurdle cannot use parametrisation='mean'; "
+                "omit parametrisation or pass 'base'."
+            )
+        super().__post_init__()
 
-for _kind in (ZeroInflated, TiedZeroInflated, Hurdle):
+
+def _inflated(base, tied: bool, parametrisation: Literal["mean", "base"]) -> _ZeroInflated:
+    if not isinstance(tied, bool):
+        raise TypeError("tied must be bool")
+    return (_TiedZeroInflated if tied else _ZeroInflated)(base, parametrisation)
+
+
+def ZIP(*, tied: bool = False, parametrisation: Literal["mean", "base"] = "mean") -> _ZeroInflated:
+    """Return a zero-inflated Poisson family for ``SuperLSS``.
+
+    Each observation is a structural zero with probability ``extra_zero``;
+    otherwise it follows ``PoissonLS()``, which already puts mass at zero.
+    Total ``P(Y = 0)`` is ``extra_zero + (1 - extra_zero) * P_base(Y = 0)``.
+    Pass ``mean=[...]`` and, when ``tied=False``, ``extra_zero=[...]`` to
+    ``SuperLSS``; any parameter left out is estimated as a constant across
+    all rows.
+
+    Parameters
+    ----------
+    tied : bool, default=False
+        Tie the extra-zero log-odds to each row's mean ``m`` (including its
+        offset) by ``logit(p) = zero_level - zero_slope * log(m)`` instead of
+        fitting an ``extra_zero`` predictor. A positive ``zero_slope`` gives
+        rows with a higher mean fewer extra zeros, though its sign is
+        unconstrained. Both ``zero_level`` and ``zero_slope`` default to one
+        scalar across all rows; pass ``zero_level=[...]`` or
+        ``zero_slope=[...]`` to ``SuperLSS`` to add terms to either.
+    parametrisation : {"mean", "base"}, default="mean"
+        What ``mean`` (and ``m`` in the tie) models. ``"mean"`` (marginalised
+        form) models overall ``E[Y]`` including extra zeros, so relativities
+        and rating tables read as in other families. ``"base"`` models the
+        Poisson component's own mean, matching standard software and, when
+        ``tied=True``, COZIGAM (Liu and Chan 2010,
+        doi:10.18637/jss.v035.i11) and, with ``zero_level`` at zero,
+        ``ZIP(tau)`` (Lambert 1992, doi:10.2307/1269547; So 2024,
+        arXiv:2307.07771); :meth:`SuperLSS.predict` still returns overall
+        ``E[Y]``.
+
+    See Also
+    --------
+    ZINB : Zero-inflated negative binomial family.
+    ZIT : Zero-inflated Tweedie family.
+    Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
+    """
+    return _inflated(PoissonLS(), tied, parametrisation)
+
+
+def ZINB(*, tied: bool = False, parametrisation: Literal["mean", "base"] = "mean") -> _ZeroInflated:
+    """Return a zero-inflated negative binomial family for ``SuperLSS``.
+
+    Like :func:`ZIP`, over ``NegativeBinomialLS()`` with parameters ``mean``,
+    ``theta`` and ``extra_zero`` (or ``zero_level`` and ``zero_slope`` when
+    ``tied=True``).
+
+    Parameters
+    ----------
+    tied : bool, default=False
+        Tie the extra-zero log-odds to ``mean`` instead of fitting an
+        ``extra_zero`` predictor; see :func:`ZIP`.
+    parametrisation : {"mean", "base"}, default="mean"
+        Whether ``mean`` models overall ``E[Y]`` or the base family's mean;
+        see :func:`ZIP`.
+
+    See Also
+    --------
+    ZIP : Zero-inflated Poisson family.
+    ZIT : Zero-inflated Tweedie family.
+    Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
+    """
+    return _inflated(NegativeBinomialLS(), tied, parametrisation)
+
+
+def ZIT(
+    *,
+    tied: bool = False,
+    parametrisation: Literal["mean", "base"] = "mean",
+    power_lower: float = 1.05,
+    power_upper: float = 1.95,
+) -> _ZeroInflated:
+    """Return a zero-inflated Tweedie family for ``SuperLSS``.
+
+    Like :func:`ZIP`, over ``TweedieLSS(power_lower, power_upper)`` with
+    parameters ``mean``, ``dispersion``, ``power`` and ``extra_zero`` (or
+    ``zero_level`` and ``zero_slope`` when ``tied=True``). The base helpers
+    are ``mu``, ``phi`` and ``p``.
+
+    Parameters
+    ----------
+    tied : bool, default=False
+        Tie the extra-zero log-odds to ``mean`` instead of fitting an
+        ``extra_zero`` predictor; see :func:`ZIP`.
+    parametrisation : {"mean", "base"}, default="mean"
+        Whether ``mean`` models overall ``E[Y]`` or the base family's mean;
+        see :func:`ZIP`.
+    power_lower : float, default=1.05
+        Lower bound on fitted power; see :class:`TweedieLSS`.
+    power_upper : float, default=1.95
+        Upper bound on fitted power; see :class:`TweedieLSS`.
+
+    See Also
+    --------
+    ZIP : Zero-inflated Poisson family.
+    ZINB : Zero-inflated negative binomial family.
+    Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
+    """
+    return _inflated(TweedieLSS(power_lower, power_upper), tied, parametrisation)
+
+
+for _kind in (_ZeroInflated, _TiedZeroInflated, Hurdle):
     _register_likelihood_reuse_contract(
         _kind,
         DeclaredScalarPlan,

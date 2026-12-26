@@ -1,18 +1,17 @@
 # Specify offsets in distributional predictors
 
 An offset is a known addition to a linear predictor, with coefficient fixed at
-one. Declare it with `offset=` on the family helper. It adds no estimated term,
-penalty, effective degrees of freedom, or coefficient uncertainty.
+one. Declare it with `offset(...)` inside the parameter's list of terms. It
+adds no estimated term, penalty, effective degrees of freedom, or coefficient
+uncertainty.
 
 ```python
 import numpy as np
-from superglm import NegativeBinomialLS, SuperLSS, s
+from superglm import NegativeBinomialLS, SuperLSS, offset, s
 
-family = NegativeBinomialLS()
 model = SuperLSS(
-    family,
-    family.mean(s("age"), offset=["log_exposure", "adjustment"]),
-    family.theta(),
+    NegativeBinomialLS(),
+    mean=[s("age"), offset("log_exposure"), offset("adjustment")],
 )
 model.fit_reml(train, claim_count)
 prediction = model.predict(new_rows)
@@ -21,8 +20,9 @@ prediction = model.predict(new_rows)
 Here the mean predictor is `intercept + age_effect + log_exposure + adjustment`.
 The log link exponentiates that sum. Supply the logarithm yourself: an offset
 does not automatically log an exposure, implement an earning law, or evaluate
-an expression. Every parameter helper accepts offsets, including `mu`, `phi`,
-`p`, `location`, `scale`, `shape`, `skew`, `theta`, and Dirichlet `alpha`.
+an expression. Every parameter accepts offsets, and multiple `offset(...)`
+entries in one list add up. Family helpers accept the same sources through
+`offset=`, as in `family.mean(s("age"), offset="log_exposure")`.
 
 `SuperLSS.fit` and `fit_reml` take no `offsets` argument, positional or keyword.
 The `SuperGLM` offset API is unchanged.
@@ -32,11 +32,11 @@ The `SuperGLM` offset API is unchanged.
 These declarations are supported:
 
 ```python
-family.mean("age", offset="log_exposure")
-family.mean("age", offset=np.log(exposure))
-family.mean("age", offset=["log_exposure", "adjustment"])
-family.mean("age", offset=[np.log(exposure), adjustment])
-family.mean("age", offset=["log_exposure", adjustment])
+offset("log_exposure")
+offset(np.log(exposure))
+offset(["log_exposure", "adjustment"])
+offset([np.log(exposure), adjustment])
+offset(["log_exposure", adjustment])
 ```
 
 A flat numeric list or tuple is one row vector. A list or tuple of vectors or
@@ -46,11 +46,12 @@ refused. For one constant offset, supply a full vector such as
 `np.full(len(train), 0.2)`. Sources may differ between predictors. Omitting
 terms gives an intercept-only predictor that can still have an offset.
 
-The generic binder accepts the same keyword:
+The generic binder takes `offset=`, matching the family helpers:
 
 ```python
 from superglm import bind_predictor
 
+family = NegativeBinomialLS()
 mean = bind_predictor(family, "mean", "age", offset=["log_exposure", adjustment])
 ```
 
@@ -80,9 +81,8 @@ replacement values, even when the new frame has the same row count:
 
 ```python
 model = SuperLSS(
-    family,
-    family.mean("age", offset=[np.log(exposure), adjustment]),
-    family.theta(),
+    NegativeBinomialLS(),
+    mean=["age", offset(np.log(exposure)), offset(adjustment)],
 ).fit(train, claim_count)
 
 prediction = model.predict(
@@ -92,7 +92,7 @@ prediction = model.predict(
 ```
 
 The replacement is the **sum of all array sources** for that predictor. For a
-mixed declaration such as `offset=["log_exposure", adjustment]`, pass only the
+mixed declaration such as `offset(["log_exposure", adjustment])`, pass only the
 new adjustment in `offsets={"mean": new_adjustment}`; `log_exposure` still
 comes from the new frame and is added once. Keys are family parameter names,
 not helper names: Tweedie's `mu`, for example, uses `"mean"`.

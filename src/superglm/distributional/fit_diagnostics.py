@@ -21,7 +21,7 @@ from superglm.diagnostics.fit_report import (
     JsonValue,
     SmoothingComponentProfile,
 )
-from superglm.distributional.family import ExpectedInformationFamily
+from superglm.distributional.family import ExpectedInformationFamily, family_label
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.model import DenseDistributionalModel
 from superglm.distributional.results.fit import DistributionalFitResult
@@ -122,7 +122,7 @@ class _LSSDiagnosticContext:
         return cls(
             revision=state.revision,
             n_observations=state.null_model.n_observations,
-            family_name=type(model.family).__name__,
+            family_name=family_label(model.family),
             terminal_policy_matrix_kind=(
                 state.solver_result.terminal_curvature.matrix_kind
                 or _legacy_policy_matrix_kind(model)

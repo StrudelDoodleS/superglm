@@ -4,14 +4,12 @@ import pandas as pd
 
 import superglm as sg
 
-family = sg.NegativeBinomialLS()
-
 
 def fit(mean, size, rows, count, **bounds):
     model = sg.SuperLSS(
-        family,
-        family.mean(*mean, offset="LogExposure"),
-        family.theta(*size, offset="LogExposure"),
+        sg.NegativeBinomialLS(),
+        mean=[*mean, sg.offset("LogExposure")],
+        theta=[*size, sg.offset("LogExposure")],
         discrete=True,
     )
     return model.fit_reml(rows, count, **bounds)
@@ -331,8 +329,7 @@ pd.DataFrame(
 paid = book["cost"] > 0
 has_claim = sg.SuperGLM("binomial", link=CloglogLink(), terms=[sg.s("age"), sg.cat("area")])
 has_claim.fit_reml(book, paid.astype(float), offset=np.log(book["exposure"]))
-gamma = sg.GammaLS()
-amount = sg.SuperLSS(gamma, gamma.mean(sg.s("age"), sg.cat("area")), gamma.scale())
+amount = sg.SuperLSS(sg.GammaLS(), mean=[sg.s("age"), sg.cat("area")])
 amount.fit_reml(book[paid], book["cost"][paid])
 
 
@@ -367,7 +364,7 @@ pd.DataFrame(counts | {"ratio": t.ratio, "lower": t.lower, "upper": t.upper}).ro
 4  72.0   85.0  36.0     27.62   1.30   0.80   1.99
 5  86.0  230.0  56.0     63.69   0.88   0.56   1.20
 === block 23
-rate = sg.SuperLSS(family, family.mean(*rating), family.theta(), discrete=True)
+rate = sg.SuperLSS(sg.NegativeBinomialLS(), mean=rating, discrete=True)
 exposure = train["Exposure"]
 rate.fit_reml(train, train["claims"] / exposure, sample_weight=exposure)
 

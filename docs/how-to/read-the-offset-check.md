@@ -112,14 +112,11 @@ after = fixed.offset_check(X_holdout, y_holdout, offset=np.log(exposure_holdout)
 
 On the `135,454` held-out `freMTPL2` policies (`542,553` training policies), the smooth takes equal-weight bands outside their interval from **6 of 9** to **0 of 9**, moves the shortest band (`0.03-0.84` months) from `2.552` (`1.941-3.286`) to `0.957` (`0.728-1.232`) and the full-year band (`12.00-12.00` months) from `0.830` (`0.778-0.885`) to `0.967` (`0.906-1.031`), shifts the free slope from **0.67 ± 0.02** to **1.01 ± 0.02**, and changes held-out Poisson deviance by **-0.0048 ± 0.0006** per policy-year.
 
-On a **`SuperLSS`**, `sg.offset_smooth()` works when that predictor's offset is **one column of `X`** (for example `offset="log_e"`):
+On a **`SuperLSS`**, `sg.offset_smooth()` works when that predictor's offset is **one column of `X`** (for example `sg.offset("log_e")`, or `offset="log_e"` on a family helper):
 
 ```python
-family = sg.GammaLS()
 lss_fixed = sg.SuperLSS(
-    family,
-    family.mean(sg.s("age"), sg.offset_smooth(k=8), offset="log_e"),
-    family.scale(),
+    sg.GammaLS(), mean=[sg.s("age"), sg.offset_smooth(k=8), sg.offset("log_e")]
 ).fit_reml(X_train, y_train)
 ```
 

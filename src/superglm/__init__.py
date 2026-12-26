@@ -63,7 +63,7 @@ if _typing.TYPE_CHECKING:
         TwoPieceLogNormalLSS,
         TwoPieceNormalLSS,
     )
-    from superglm.distributional.families.zeros import Hurdle, TiedZeroInflated, ZeroInflated
+    from superglm.distributional.families.zeros import ZINB, ZIP, ZIT, Hurdle
     from superglm.distributional.predictor import Predictor
     from superglm.distributional.splice import Splice
     from superglm.distributional.tail_checks import (
@@ -196,7 +196,7 @@ if _typing.TYPE_CHECKING:
     from superglm.model.profile_ops import PublicationModeError
     from superglm.model_selection import CrossValidationResult, cross_validate
     from superglm.offset_diagnostics import OffsetCheck, offset_check
-    from superglm.offset_input import OFFSET, offset_smooth
+    from superglm.offset_input import OFFSET, BoundOffset, offset, offset_smooth
     from superglm.penalties.flavors import Adaptive
     from superglm.penalties.group_elastic_net import GroupElasticNet
     from superglm.penalties.group_lasso import GroupLasso
@@ -295,7 +295,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.families.poisson": ("PoissonLS",),
     "superglm.distributional.families.tweedie": ("TweedieLSS",),
     "superglm.distributional.families.two_piece": ("TwoPieceLogNormalLSS", "TwoPieceNormalLSS"),
-    "superglm.distributional.families.zeros": ("Hurdle", "TiedZeroInflated", "ZeroInflated"),
+    "superglm.distributional.families.zeros": ("Hurdle", "ZINB", "ZIP", "ZIT"),
     "superglm.distributional.predictor": ("Predictor",),
     "superglm.distributional.splice": ("Splice",),
     "superglm.distributional.tail_checks": (
@@ -454,7 +454,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "zero_inflation_index",
     ),
     "superglm.offset_diagnostics": ("OffsetCheck", "offset_check"),
-    "superglm.offset_input": ("OFFSET", "offset_smooth"),
+    "superglm.offset_input": ("OFFSET", "BoundOffset", "offset", "offset_smooth"),
     "superglm.stats.wood_pvalue": ("wood_test_smooth",),
     "superglm.structure": ("FeatureStructure", "Structure", "StructureError", "read_structure"),
     "superglm.terms": (
@@ -622,8 +622,9 @@ __all__ = [
     "TweedieLSS",
     "TwoPieceLogNormalLSS",
     "TwoPieceNormalLSS",
-    "ZeroInflated",
-    "TiedZeroInflated",
+    "ZIP",
+    "ZINB",
+    "ZIT",
     "Hurdle",
     "Predictor",
     "PathResult",
@@ -774,7 +775,9 @@ __all__ = [
     "vuong_test",
     # Offsets: the check, and the offset as an input
     "OFFSET",
+    "BoundOffset",
     "OffsetCheck",
+    "offset",
     "offset_check",
     "offset_smooth",
     # Body choice on held-out rows

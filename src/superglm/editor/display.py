@@ -36,7 +36,7 @@ from superglm._link_display import (
     transform_for_link,
 )
 from superglm.distributional.api import SuperLSS
-from superglm.distributional.family import ParameterSpec
+from superglm.distributional.family import ParameterSpec, family_label
 from superglm.editor.errors import EditorKeyError
 from superglm.links import Link
 
@@ -121,7 +121,7 @@ def parameter_spec(family: Any, parameter: str) -> ParameterSpec:
             return spec
     names = ", ".join(repr(spec.name) for spec in family.parameters)
     raise EditorKeyError(
-        f"{type(family).__name__} has no parameter {parameter!r}; its parameters are {names}."
+        f"{family_label(family)} has no parameter {parameter!r}; its parameters are {names}."
     )
 
 

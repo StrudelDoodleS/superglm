@@ -35,7 +35,9 @@ from superglm.diagnostics.separation import disclosure_scope
 from superglm.distributional._common import json_number, row_index
 from superglm.distributional.binding import (
     BoundPredictor,
+    ParameterInput,
     _snapshot_family,
+    keyword_predictors,
     resolve_predictors,
 )
 from superglm.distributional.checks.binned import (
@@ -62,6 +64,7 @@ from superglm.distributional.family import (
     ParameterSpec,
     VectorDefaultPredictionFamily,
     _validated_complete_fit_configuration,
+    family_label,
     validate_family,
 )
 from superglm.distributional.fit_diagnostics import (
@@ -440,23 +443,30 @@ def warn_bounds_unread(
 class SuperLSS:
     """Fit several parameters of a response distribution jointly.
 
-    Create a family, then pass it followed by one declaration for each of its
-    parameters. For example, a Gaussian model has a ``location`` predictor
-    for its conditional mean and a ``scale`` predictor for its standard
-    deviation. Each predictor can use its own linear terms, smooths and
-    categorical effects.
+    Pass a family, then each modelled parameter as a keyword mapped to its
+    terms. For example, a Gaussian model has ``location`` for its conditional
+    mean and ``scale`` for its standard deviation. Each parameter can use its
+    own linear terms, smooths, categorical effects and offsets. Any parameter
+    left out is estimated as a constant across all rows.
 
     Parameters
     ----------
     family : DistributionalFamily
-        Response family, passed as the first positional argument. Create all
-        predictor declarations with helpers on this same family instance.
+        Response family, passed as the first positional argument.
     *predictors : BoundPredictor
-        One declaration per family parameter. A bare column name declares a
-        numeric linear term; use ``s`` for a spline, ``cat`` for categories
-        and ``re`` for a random effect. An empty helper call declares an
-        intercept-only predictor. Every parameter must be declared exactly
-        once, in any order. Unpack a sequence of declarations with ``*``.
+        Declarations built by helpers on this same ``family`` instance (such
+        as ``family.location(s("age"), link="log")``) or
+        :func:`bind_predictor`, in any order. A helper is needed only for
+        ``link=`` or ``intercept=False``, or for a parameter whose name
+        matches a ``SuperLSS`` option.
+    **parameters : term, list of terms, mapping, or BoundPredictor
+        Terms for a family parameter under its name, as in
+        ``mean=[s("age"), cat("region"), offset("log_cover")]``. Accepts one
+        term, a list or tuple of terms, a ``{column: spec}`` mapping, or a
+        ``BoundPredictor`` for that parameter. A bare column name declares a
+        numeric linear term. An empty list estimates an intercept only, as
+        does leaving the parameter out. Each parameter may be given at most
+        once (by keyword or position), and at least one must be given.
     weight_semantics : {"prior", "frequency", "case"}, default="prior"
         Meaning of ``sample_weight`` during fitting and scoring. Prior
         weights enter the observation law of a reproductive exponential
@@ -500,8 +510,8 @@ class SuperLSS:
     GaussianLS : Gaussian location and standard deviation.
     GammaLS : Positive responses with mean and coefficient of variation.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
-    ZeroInflated : Count or Tweedie family with an extra-zero probability predictor.
-    TiedZeroInflated : Count or Tweedie family whose extra-zero probability follows the mean.
+    ZIP, ZINB, ZIT : Zero-inflated Poisson, negative binomial and Tweedie families,
+        with an ``extra_zero`` predictor or tied to the mean (``tied=True``).
     Hurdle : Zero-probability predictor paired with a positive-outcome or truncated-count law.
     bind_predictor : Declare predictors for a custom family.
 
@@ -511,11 +521,8 @@ class SuperLSS:
     constant standard deviation:
 
     >>> from superglm import GaussianLS, SuperLSS, cat, s
-    >>> family = GaussianLS()
     >>> model = SuperLSS(
-    ...     family,
-    ...     family.location(s("age", kind="cr", k=8), cat("region")),
-    ...     family.scale(),
+    ...     GaussianLS(), location=[s("age", kind="cr", k=8), cat("region")]
     ... )
     >>> tuple(p.name for p in model.predictors)
     ('location', 'scale')
@@ -539,7 +546,16 @@ class SuperLSS:
         n_bins: int | Mapping[str, int] = 256,
         separation: Literal["warn", "error", "ignore"] = "warn",
         coefficient_curvature: Literal["observed", "fisher"] = "observed",
+        **parameters: ParameterInput,
     ) -> None:
+        options = {
+            "weight_semantics": weight_semantics,
+            "discrete": discrete,
+            "n_bins": n_bins,
+            "separation": separation,
+            "coefficient_curvature": coefficient_curvature,
+        }
+        predictors = (*predictors, *keyword_predictors(family, parameters, options))
         if not isinstance(discrete, bool):
             raise TypeError("discrete must be bool")
         self._separation = validate_separation_policy(separation)
@@ -911,8 +927,8 @@ class SuperLSS:
         With ``truncation`` or ``censored`` the fit estimates the parent law
         of the uncut response, so ``predict`` and the distribution functions
         describe that law, not the law within the bounds. Every built-in
-        scalar family except ``PoissonLS``, ``ZeroInflated``,
-        ``TiedZeroInflated`` and ``Hurdle`` supports these observations;
+        scalar family except ``PoissonLS``, ``ZIP``,
+        ``ZINB``, ``ZIT`` and ``Hurdle`` supports these observations;
         ``DirichletLSS`` and ``MultinomialLSS`` accept complete observations only.
 
         See Also
@@ -1009,7 +1025,7 @@ class SuperLSS:
         initial_lambda : float, optional
             Starting smoothing strength. ``None`` (default) chooses a
             data-scaled start per penalty component (``1.0`` for
-            ``ZeroInflated``, ``TiedZeroInflated`` and ``Hurdle``; ``0.1`` for other
+            ``ZIP``, ``ZINB``, ``ZIT`` and ``Hurdle``; ``0.1`` for other
             families without expected information, under truncation or censoring, or when
             numerical rank is unresolved), clipped to the smoothing bounds. A
             float sets a common start; ``lambdas`` and fixed penalty policies
@@ -1212,7 +1228,7 @@ class SuperLSS:
     def classes_(self) -> tuple[Any, ...]:
         """Class labels of a ``MultinomialLSS`` model, in the column order of ``predict()``."""
         if (classes := getattr(self._family, "classes", None)) is None:
-            raise AttributeError(f"{type(self._family).__name__} has no classes")
+            raise AttributeError(f"{family_label(self._family)} has no classes")
         return classes
 
     @property
@@ -1707,7 +1723,7 @@ class SuperLSS:
         """Return each row's predicted probability of zero, ``P(Y = 0)``, under the unit-weight law.
 
         Available for any scalar family with a point mass at zero (``Hurdle``,
-        ``ZeroInflated``, ``TiedZeroInflated``, ``PoissonLS``, ``NegativeBinomialLS`` and
+        ``ZIP``, ``ZINB``, ``ZIT``, ``PoissonLS``, ``NegativeBinomialLS`` and
         ``TweedieLSS``).
         Rows whose predicted parameters leave the link or distribution domain return
         ``NaN`` with a warning, as in :meth:`predict_cdf`.
@@ -1723,10 +1739,10 @@ class SuperLSS:
         -------
         pandas.DataFrame
             Indexed like ``X``, with column ``zero`` for ``P(Y = 0)``. For
-            ``ZeroInflated`` and ``TiedZeroInflated``, also includes ``extra`` (the structural
-            extra-zero probability: equal to ``extra_zero`` from :meth:`predict_parameters` for
-            ``ZeroInflated``, or derived from ``mean``, ``zero_level`` and ``zero_slope`` for
-            ``TiedZeroInflated``) and ``own`` (the base distribution's zeros among the remaining
+            ``ZIP``, ``ZINB`` and ``ZIT``, also includes ``extra`` (the structural
+            extra-zero probability: equal to ``extra_zero`` from :meth:`predict_parameters` without
+            ``tied=True``, or derived from ``mean``, ``zero_level`` and ``zero_slope`` with
+            ``tied=True``) and ``own`` (the base distribution's zeros among the remaining
             rows), with ``zero = extra + own``.
 
         Raises
@@ -1774,8 +1790,8 @@ class SuperLSS:
         ------
         NotImplementedError
             If the family has no continuous scalar density (``TweedieLSS``,
-            ``NegativeBinomialLS``, ``PoissonLS``, ``ZeroInflated``,
-            ``TiedZeroInflated``, ``Hurdle``, or ``DirichletLSS``); use
+            ``NegativeBinomialLS``, ``PoissonLS``, ``ZIP``, ``ZINB``,
+            ``ZIT``, ``Hurdle``, or ``DirichletLSS``); use
             :meth:`predict_cdf` where available or :meth:`predict_parameters`.
         ValueError
             If any amount in ``y`` is missing (``NaN``), or if an in-support
@@ -1828,8 +1844,8 @@ class SuperLSS:
         ------
         NotImplementedError
             If the family does not support mean excess (``TweedieLSS``,
-            ``NegativeBinomialLS``, ``PoissonLS``, ``ZeroInflated``,
-            ``TiedZeroInflated``, ``Hurdle``, or ``DirichletLSS``); use
+            ``NegativeBinomialLS``, ``PoissonLS``, ``ZIP``, ``ZINB``,
+            ``ZIT``, ``Hurdle``, or ``DirichletLSS``); use
             :meth:`predict_cdf` where available or :meth:`predict_parameters`.
         ValueError
             If any amount in ``v`` is missing (``NaN``) or infinite.
@@ -1881,7 +1897,7 @@ class SuperLSS:
         n_parameters = len(result.parameter_names)
         return SuperLSSTrainingTelemetry(
             model_type="SuperLSS",
-            family=type(model.family).__name__,
+            family=family_label(model.family),
             parameter_names=result.parameter_names,
             curvature_policy=model.fit_state.requested_solver_config.coefficient_curvature,
             n_observations=model.null_model.n_observations,

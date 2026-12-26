@@ -39,11 +39,10 @@ mean = np.exp(0.8 + 0.6 * np.sin(np.pi * frame["x"]) + 0.3 * frame["z"] ** 2)
 cv = np.exp(-0.4 + 0.3 * frame["x"])
 y = rng.gamma(exposure / cv**2, mean * cv**2 / exposure)
 
-family = GammaLS()
 model = SuperLSS(
-    family,
-    family.mean(s("x", kind="cr", k=8), s("z", kind="cr", k=8), cat("band")),
-    family.scale(s("x", kind="cr", k=8)),
+    GammaLS(),
+    mean=[s("x", kind="cr", k=8), s("z", kind="cr", k=8), cat("band")],
+    scale=[s("x", kind="cr", k=8)],
 ).fit_reml(frame, y, exposure)
 ```
 
@@ -349,7 +348,9 @@ How to read the report:
   2013 for curves and random effects; Wald chi-square for factors, ordered factors,
   cells and slopes). `no test` appears for a searched change point, a separated base or
   all non-base levels separated, collinear terms, a common curve beside an `sz` smooth,
-  or a post-fit repair. Under a smooth, `edf` and `λ` appear, plus `error a to b`
+  or a post-fit repair. Where some levels or cells are dropped on their own alongside
+  others with standard errors, the test covers the others and notes how many it leaves
+  out. Under a smooth, `edf` and `λ` appear, plus `error a to b`
   (smallest to largest standard error along the curve) on an ordinary curve or
   polynomial (not ordered factors, curves by level or surfaces).
 - **Levels, cells, slopes and knots:** each line is the link-scale contrast against the
@@ -365,9 +366,12 @@ How to read the report:
   cell (excluded from the test) or a level whose cell at the other factor's base has
   none; when the **base level** itself lies on the boundary, every other level and the
   intercept print `SEP`, the term prints `no test`, and the note asks for a healthy
-  base. `not determined by the training rows` marks an aliased coefficient (collinear
-  with another term, an `sz` smooth with a thin level, or the intercept). `no training
-  rows: read as the base` marks a declared level absent from training.
+  base. `not determined by the training rows` marks an aliased coefficient (dropped on
+  its own by the fit, or collinear with another term, an `sz` smooth with a thin level,
+  or the intercept). A level or cell dropped on its own is left out of the term test
+  with a note when other levels or cells have standard errors; one tied to another term
+  makes the term print `no test`. `no training rows: read as the base` marks a declared
+  level absent from training.
 - **Underlying `DataFrame`:** ten columns (`parameter`, `term`, `edf`, `lambda`,
   `statistic`, `rank`, `p_value`, `estimate`, `se`, `note`) with one row per intercept
   and per term, plus rows for special levels, non-categorical `(missing)`, jumps, kinks
@@ -581,7 +585,7 @@ quantile quadrature. `GaussianLS`, `GammaLS`, `LogNormalLS`,
 `GeneralizedGammaLSS`, `GeneralizedParetoLSS` and `LomaxLSS` implement the certified unit
 law through `ExpectedShortfallFamily`; only Gaussian and gamma also implement
 the non-unit prior-weighted law. `TweedieLSS`, both two-piece families,
-`NegativeBinomialLS`, `PoissonLS`, `ZeroInflated`, `TiedZeroInflated`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not
+`NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not
 promise that every float64 tail is resolvable: Gamma, log-normal and
 generalized-gamma rows refuse when their numerical tail certificate fails.
 Generalized-gamma location form returns `+∞` when the first moment does not
@@ -789,7 +793,7 @@ A model fitted with `truncation=` or `censored=` (see
 needs the same bounds when its training rows are checked. Pass them to
 `residual_set`, `residuals`, `check`, `check_2d`, `scores` and the diagnostic
 plots when the family supplies the required distribution functions. All
-scalar families but `PoissonLS`, `ZeroInflated`, `TiedZeroInflated` and `Hurdle` (which take no bounds) support bounded joint log likelihood and log scoring. Residuals
+scalar families but `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` (which take no bounds) support bounded joint log likelihood and log scoring. Residuals
 of bounded rows are refused for the two families with point masses,
 `NegativeBinomialLS` and `TweedieLSS`; for counts seen only above zero,
 [Check claim-free policies](check-claim-free-policies.md) shows the direct

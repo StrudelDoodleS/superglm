@@ -1,7 +1,13 @@
 # Fit
 
-Construct the model with a family and one declaration per family parameter,
-made with that family's helper methods. {py:meth}`~superglm.SuperLSS.fit_reml`
+Construct the model with a family and each modelled parameter as a keyword
+mapped to its list of terms, as in
+`SuperLSS(GammaLS(), mean=[s("age"), offset("log_cover")], scale=[cat("region")])`.
+Any parameter left out is estimated as a single constant across all rows.
+{py:func}`~superglm.offset` places a parameter's offset inside its term list;
+the family's helper methods declare the same predictors and are needed only for
+`link=` or `intercept=False` (or for a parameter whose name matches a `SuperLSS`
+option). {py:meth}`~superglm.SuperLSS.fit_reml`
 fits the coefficients and estimates the smoothing parameters jointly, by
 generalised Fellner-Schall updates with optional Newton refinement, and is the
 normal path; {py:meth}`~superglm.SuperLSS.fit` holds the smoothing parameters
@@ -152,22 +158,14 @@ and `cat(...)` a categorical factor). The exceedance model is named nowhere in
 import superglm as sg
 from superglm import cat, s
 
-body = sg.LogNormalLS()
-tail = sg.GeneralizedParetoLSS()
-
 splice = sg.Splice.from_models(
     body=sg.SuperLSS(
-        body,
-        body.mean(s("DrivAge", k=8), cat("Region")),
-        body.scale(),
+        sg.LogNormalLS(),
+        mean=[s("DrivAge", k=8), cat("Region")],
         discrete=True,
         n_bins=64,
     ),
-    tail=sg.SuperLSS(
-        tail,
-        tail.scale(s("VehPower", k=5)),
-        tail.shape(),
-    ),
+    tail=sg.SuperLSS(sg.GeneralizedParetoLSS(), scale=[s("VehPower", k=5)]),
     exceedance=sg.SuperGLM(
         family="binomial",
         terms=[s("DrivAge", k=8), cat("Region")],

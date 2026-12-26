@@ -47,7 +47,7 @@ How you build **B (`refitted`)** depends on the model class:
   (the `FULL_ADAPTIVE` refit).
 - For a **`SuperLSS`**, rebuild the model from the same family and predictor
   declarations — for example
-  `SuperLSS(family, family.mean(...), family.scale(...))` — then fit it on the
+  `SuperLSS(family, mean=[...], scale=[...])` — then fit it on the
   new training rows (`clone_unfitted()` is `SuperGLM`-only).
 
 ```python
@@ -79,11 +79,8 @@ For a `SuperLSS` claim-size model, rebuild from the same declarations and pass
 ```python
 from superglm import LogNormalLS, SuperLSS, s
 
-family = LogNormalLS()
 refitted_lss = SuperLSS(
-    family,
-    family.mean(s("age", kind="cr", k=8)),
-    family.scale(s("age", kind="cr", k=6)),
+    LogNormalLS(), mean=[s("age", kind="cr", k=8)], scale=[s("age", kind="cr", k=6)]
 ).fit_reml(new_train, y_new_train)
 
 drift_lss = sg.compare(refitted_lss, deployed_lss, held, y_held, which="log", clusters="policy")

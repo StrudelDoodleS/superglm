@@ -3529,6 +3529,17 @@ class TestModelSummaryAPI:
             if r1.coef is not None:
                 assert abs(r1.coef - r2.coef) < 1e-10
 
+    def test_metrics_summary_says_how_the_model_was_fitted(self, fitted):
+        """``metrics().summary()`` would disagree with ``summary()`` on the fitting method, selection penalty, convergence or iteration count of a REML fit."""
+        _, X, y = fitted
+        smooth = SuperGLM(
+            features={"x": Spline(kind="ps", n_knots=8)}, selection_penalty=0.0
+        ).fit_reml(X, y)
+        first, second = smooth.summary()._info, smooth.metrics(X, y).summary()._info
+        for key in ("method", "penalty", "lambda1", "converged", "n_iter"):
+            assert first[key] == second[key], key
+        assert first["method"] == "REML" and first["penalty"] == "None"
+
     def test_summary_before_fit_raises(self):
         model = SuperGLM(family="poisson", features={"x": Numeric()})
         with pytest.raises(RuntimeError, match="No fit stats"):

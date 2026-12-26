@@ -48,6 +48,7 @@ from superglm.distributional.family import (
     ExpectedShortfallFamily,
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedExpectedShortfallFamily,
+    family_label,
 )
 from superglm.distributional.likelihood_identity import rebound_plan_mismatch
 
@@ -1240,7 +1241,7 @@ def _distribution_quantity(
         if weights is None:
             if not isinstance(family, ExpectedShortfallFamily):
                 raise NotImplementedError(
-                    f"{type(family).__name__} has no certified expected shortfall; "
+                    f"{family_label(family)} has no certified expected shortfall; "
                     "implement ExpectedShortfallFamily"
                 )
             return lambda theta: np.asarray(
@@ -1248,7 +1249,7 @@ def _distribution_quantity(
             )
         if not isinstance(family, PriorWeightedExpectedShortfallFamily):
             raise NotImplementedError(
-                _PRIOR_WEIGHT_SHORTFALL_REFUSAL.format(family=type(family).__name__)
+                _PRIOR_WEIGHT_SHORTFALL_REFUSAL.format(family=family_label(family))
             )
         return lambda theta: np.asarray(
             family.expected_shortfall_prior_weighted(_levels(theta, value), theta, weights),
@@ -1267,7 +1268,7 @@ def _distribution_quantity(
         # The row's own law, never the unit one: a family that cannot state it
         # refuses rather than silently reporting the unweighted quantity.
         if not isinstance(family, PriorWeightedDistributionFunctionFamily):
-            raise NotImplementedError(_PRIOR_WEIGHT_REFUSAL.format(family=type(family).__name__))
+            raise NotImplementedError(_PRIOR_WEIGHT_REFUSAL.format(family=family_label(family)))
 
         def cdf(y: NDArray, theta: NDArray) -> NDArray:
             return family.cdf_prior_weighted(y, theta, weights)
@@ -1863,7 +1864,7 @@ def _predictive_inputs(
                 "predictive draws need a family with a quantile function; this one has none"
             )
     elif not isinstance(family, PriorWeightedDistributionFunctionFamily):
-        raise NotImplementedError(_PRIOR_WEIGHT_REFUSAL.format(family=type(family).__name__))
+        raise NotImplementedError(_PRIOR_WEIGHT_REFUSAL.format(family=family_label(family)))
     count = int(n_draws)
     if count < 1:
         raise ValueError("n_draws must be at least 1")

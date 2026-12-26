@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MethodType
 from typing import Any, Literal, cast
 
-from superglm.distributional.family import DistributionalFamily, validate_family
+from superglm.distributional.family import DistributionalFamily, family_label, validate_family
 from superglm.distributional.predictor import Predictor
 from superglm.features._spline_config import warn_open_factor_smooths
 from superglm.features.factor_smooth import FactorSmooth, check_terms_on_factor_smooth_groups
 from superglm.links import Link
-from superglm.terms import TermInput, declaration_text, normalize_terms
+from superglm.offset_input import BoundOffset
+from superglm.terms import (
+    BoundInteraction,
+    BoundTerm,
+    TermInput,
+    declaration_text,
+    normalize_terms,
+)
 from superglm.types import FeatureSpec
 
 
@@ -55,7 +62,7 @@ class BoundPredictor:
         names = tuple(parameter.name for parameter in validate_family(self.family))
         if self._template.name not in names:
             raise ValueError(
-                f"Unknown predictor {self._template.name!r} for {type(self.family).__name__}; "
+                f"Unknown predictor {self._template.name!r} for {family_label(self.family)}; "
                 f"valid predictors: {', '.join(names)}"
             )
         object.__setattr__(self, "_template", _copy_template(self._template))
@@ -123,7 +130,8 @@ def bind_predictor(
     Returns
     -------
     BoundPredictor
-        A declaration for one parameter. Every family parameter needs one.
+        Declaration for one parameter. Any parameter omitted from ``SuperLSS``
+        is estimated as an intercept only.
 
     Examples
     --------
@@ -157,6 +165,9 @@ def bind_predictor(
             else ""
         ),
     )
+    # A family may give a link name its own meaning for a parameter.
+    if isinstance(link, str):
+        link = getattr(family, "named_links", {}).get((name, link), link)
     bound = BoundPredictor(
         family,
         Predictor(
@@ -173,7 +184,7 @@ def bind_predictor(
     # Checked after the name and controls, so their errors come first.
     if not intercept and not normalized.features and not normalized.interaction_specs:
         raise ValueError(
-            f"The {name!r} predictor of {type(family).__name__} was declared with no "
+            f"The {name!r} predictor of {family_label(family)} was declared with no "
             "terms and intercept=False, so it has no coefficients to fit. Keep its "
             "intercept (intercept=True) or give it at least one term."
         )
@@ -225,27 +236,82 @@ def comparison_predictor_name(family: DistributionalFamily, selector) -> str:
     return name
 
 
-def _missing_message(
-    family: DistributionalFamily, names: tuple[str, ...], missing: tuple[str, ...]
-) -> str:
-    helpers = _helper_names(family)
-    lines = [
-        f"{type(family).__name__} is missing a predictor for {', '.join(missing)}.",
-        "",
-        "SuperLSS(",
-        "    family,",
-    ]
+#: Value accepted for one parameter keyword in ``SuperLSS``.
+type ParameterInput = TermInput | BoundOffset | Sequence[TermInput | BoundOffset] | BoundPredictor
+
+
+def _parameter_list(family: DistributionalFamily) -> str:
+    """Format parameter names for error messages, noting distinct labels in brackets."""
+    return ", ".join(
+        p.name if p.label is None or p.label.lower() == p.name else f"{p.name} ({p.label})"
+        for p in family.parameters
+    )
+
+
+def _keyword_predictor(family: DistributionalFamily, name: str, given: object) -> BoundPredictor:
+    if isinstance(given, BoundPredictor):
+        if given.name != name:
+            raise ValueError(
+                f"{name}= received a declaration for {given.name!r}; pass it as {given.name}="
+            )
+        return given
+    entries = given if isinstance(given, list | tuple) else (given,)
+    for entry in entries:
+        if (
+            entry is None
+            or isinstance(entry, BoundPredictor | MethodType)
+            or (isinstance(entry, Iterable) and not isinstance(entry, str | Mapping))
+        ):
+            raise TypeError(
+                f"{name}= takes a term, a list of terms such as [sg.s('age'), sg.cat('area')], "
+                f"or a predictor declaration from this family; got {type(entry).__name__}"
+                f"{' in the list' if entries is given else ''}"
+            )
+    sources = [x for entry in entries if isinstance(entry, BoundOffset) for x in entry.sources]
+    terms = [entry for entry in entries if not isinstance(entry, BoundOffset)]
+    return bind_predictor(family, name, *cast("list[TermInput]", terms), offset=sources or None)
+
+
+def keyword_predictors(
+    family: DistributionalFamily, given: Mapping[str, object], options: Mapping[str, object]
+) -> tuple[BoundPredictor, ...]:
+    """Build predictor declarations from ``<parameter>=...`` keywords passed to ``SuperLSS``.
+
+    Constructor keyword names in ``options`` take precedence over any parameter
+    with the same name; passing terms under such a name raises ``TypeError``.
+    """
+    names = [parameter.name for parameter in validate_family(family)]
+    kind = family_label(family)
+    for name in given:
+        if name not in names:
+            raise TypeError(
+                f"SuperLSS has no keyword {name!r}. The parameters of {kind} are "
+                f"{_parameter_list(family)}. Its other options are {', '.join(options)}."
+            )
+    declared = list | tuple | BoundTerm | BoundInteraction | BoundOffset | BoundPredictor
     for name in names:
-        helper = helpers.get(name)
-        declaration = (
-            f"family.{helper}(...)"
-            if helper is not None
-            else f'bind_predictor(family, "{name}", ...)'
-        )
-        marker = "  # <--- missing predictor; add this" if name in missing else ""
-        lines.append(f"    {declaration},{marker}")
-    lines.append(")")
-    return "\n".join(lines)
+        if isinstance(options.get(name), declared):
+            raise TypeError(
+                f"{name}= is a SuperLSS option, so it cannot declare the {name!r} parameter "
+                f"of {kind}. Pass it positionally after the family instead: "
+                f"sg.bind_predictor(family, {name!r}, ...)"
+            )
+    return tuple(_keyword_predictor(family, name, value) for name, value in given.items())
+
+
+def _missing_message(family: DistributionalFamily) -> str:
+    return "\n".join(
+        [
+            f"No parameter of {family_label(family)} was given. Pass terms for at least one:",
+            "",
+            "sg.SuperLSS(",
+            "    family,",
+            *(f"    {p.name}=[...]," for p in family.parameters),
+            ")",
+            "",
+            "Any parameter left out, or given [], is estimated as a constant across all rows.",
+        ]
+    )
 
 
 def _snapshot_family(family: DistributionalFamily) -> DistributionalFamily:
@@ -317,12 +383,9 @@ def resolve_predictors(
         if predictor.name not in names:
             raise ValueError(f"Unknown predictor name: {predictor.name}")
         by_name[predictor.name] = predictor
-    # Supply intercept-only predictors for optional parameters omitted by the caller.
-    optional = getattr(owned_family, "constant_unless_given", ())
-    for name in optional:
-        by_name.setdefault(name, bind_predictor(owned_family, name))
-    missing = tuple(name for name in names if name not in by_name)
-    if missing:
-        asked = tuple(name for name in names if name not in optional)
-        raise ValueError(_missing_message(owned_family, asked, missing))
+    if not by_name:
+        raise ValueError(_missing_message(owned_family))
+    for name in names:  # Omitted parameters default to an intercept-only predictor.
+        if name not in by_name:
+            by_name[name] = bind_predictor(owned_family, name)
     return owned_family, tuple(by_name[name].template for name in names)

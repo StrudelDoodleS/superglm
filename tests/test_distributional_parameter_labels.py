@@ -11,15 +11,14 @@ import pytest
 
 import superglm.distributional.families as families
 from superglm.distributional.families import (
+    ZIT,
     DirichletLSS,
     GammaLS,
     Hurdle,
     LogNormalLS,
     MultinomialLSS,
     NegativeBinomialLS,
-    TiedZeroInflated,
     TweedieLSS,
-    ZeroInflated,
 )
 from superglm.distributional.family import ParameterSpec, ParameterSupport
 from superglm.editor.display import average_parameter
@@ -39,8 +38,8 @@ def _exported_families():
         yield family
         if getattr(family, "parametrisation", None) == "mean":
             yield cls(parametrisation="location")
-    yield from (ZeroInflated(TweedieLSS()), Hurdle(GammaLS(), "base"))
-    yield TiedZeroInflated(TweedieLSS())
+    yield from (ZIT(), Hurdle(GammaLS(), "base"))
+    yield ZIT(tied=True)
 
 
 def _labels(family) -> dict[str, str | None]:

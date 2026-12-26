@@ -498,7 +498,7 @@ def test_drift_recipe_rebuilds_superlss_without_clone_unfitted() -> None:
         "## What no overall score can see", maxsplit=1
     )[0]
     assert "unfitted_clone" not in text
-    assert "SuperLSS(family, family.mean(" in section6
+    assert "SuperLSS(family, mean=[" in section6
     assert "clone_unfitted()" in section6 and "SuperGLM" in section6
 
     # Execute the documented SuperLSS drift recipe on a shifted regime

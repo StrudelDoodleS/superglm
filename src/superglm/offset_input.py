@@ -14,15 +14,17 @@ free slope), or keep a bend.
 The column exists only inside the library: every boundary that receives an
 offset (a fit's input validation and prediction) reads the caller's frame
 with one more column, ``"(offset)"``, holding the offset passed with it.
-Downstream code sees an ordinary numeric column. A SuperLSS declares each
-predictor's offset as a column of X, so there the term is a term on that
-column (``predictor_offset_features``) and no frame changes.
+Downstream code sees an ordinary numeric column. A ``SuperLSS`` declares each
+predictor's offset as a column of ``X`` (or through :func:`offset` /
+:class:`BoundOffset` inside a parameter's term list), so there the term is a
+term on that column (``predictor_offset_features``) and no frame changes.
 """
 
 from __future__ import annotations
 
 import weakref
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -40,6 +42,53 @@ _MIN_SMOOTH_VALUES = 4
 #: The native frames ``offset_frame`` made, by id: their :data:`OFFSET` column is the
 #: library's, holding the offset of the call that made them.
 _LIBRARY_FRAMES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+
+
+@dataclass(frozen=True, eq=False)
+class BoundOffset:
+    """Offset declaration for one ``SuperLSS`` parameter, returned by :func:`~superglm.offset`.
+
+    ``sources`` holds the normalised column names and read-only row arrays,
+    which are summed on the link scale.
+    """
+
+    sources: tuple[Any, ...] = field(repr=False)
+
+
+def offset(source: Any) -> BoundOffset:
+    """Return an offset declaration for a ``SuperLSS`` parameter's term list.
+
+    An offset is added on the link scale with fixed coefficient 1; no
+    logarithm is taken, and it adds no fitted coefficient or EDF. Multiple
+    ``offset(...)`` entries in one list sum. Equivalent to passing ``offset=``
+    to a family helper; for ``SuperGLM``, pass ``offset=`` to the fit call
+    instead.
+
+    Parameters
+    ----------
+    source : column name, array-like, or sequence of sources
+        A column of ``X``, a one-dimensional row array (copied and made
+        read-only), or a list or tuple of these to sum. On new rows, columns
+        are read from the prediction frame while array sources require a
+        replacement in ``offsets=``.
+
+    Returns
+    -------
+    BoundOffset
+        Offset declaration for a parameter's term list in ``SuperLSS``.
+
+    Examples
+    --------
+    >>> import superglm as sg
+    >>> model = sg.SuperLSS(
+    ...     sg.NegativeBinomialLS(), mean=[sg.s("age"), sg.offset("log_cover")]
+    ... )
+    >>> model.predictors[0].offset
+    ('log_cover',)
+    """
+    from superglm.distributional.offsets import normalize_offset
+
+    return BoundOffset(normalize_offset(source) or ())
 
 
 def offset_smooth(k: int | None = None, **spline_options: Any):
@@ -268,7 +317,9 @@ def offset_frame(model, X, offset, *, fitting: bool = False):
 
 __all__ = [
     "OFFSET",
+    "BoundOffset",
     "model_reads_offset",
+    "offset",
     "offset_frame",
     "offset_smooth",
     "predictor_offset_features",

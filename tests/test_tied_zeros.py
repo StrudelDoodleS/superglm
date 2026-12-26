@@ -1,6 +1,6 @@
-"""Tests for ``TiedZeroInflated``: likelihood definitions, unpenalised maxima and boundary fits.
+"""Tests for ``tied=True``: likelihood definitions, unpenalised maxima and boundary fits.
 
-Checks the log-likelihood against So (2024) and ``ZeroInflated``, unpenalised estimates and
+Checks the log-likelihood against So (2024) and the untied family, unpenalised estimates and
 covariance against the likelihood written from its definition, optional constant predictors,
 and behaviour when data have no extra zeros or a claim-free level. Higher-order derivatives
 and distribution functions are covered in ``tests/test_zero_laws.py``.
@@ -47,12 +47,12 @@ def _model(family, *terms, **options):
 
 
 def test_level_zero_is_the_published_loss():
-    """Base-form ``TiedZeroInflated(PoissonLS())`` at level 0 would disagree with the published loss in So (2024, arXiv:2307.07771, eq. 17) plus ``log(y!)``."""
+    """Base-form ``ZIP(tied=True)`` at level 0 would disagree with the published loss in So (2024, arXiv:2307.07771, eq. 17) plus ``log(y!)``."""
     y, mu, gamma = np.array([0.0, 0.0, 1.0, 4.0]), np.array([0.07, 2.5, 0.07, 2.5]), 0.6
     odds = mu**gamma
     zero = np.log1p(odds) - np.log1p(odds * np.exp(-mu))
     above = np.log1p(odds) - gamma * np.log(mu) + mu - y * np.log(mu)
-    family = sg.TiedZeroInflated(sg.PoissonLS(), "base")
+    family = sg.ZIP(tied=True, parametrisation="base")
     theta = np.column_stack([mu, np.zeros(4), np.full(4, gamma)])
     found = family.evaluate_natural(y, theta, _plan(family, y)).reported_log_likelihood
     np.testing.assert_allclose(-found, np.where(y == 0, zero, above + gammaln(y + 1)), rtol=1e-13)
@@ -61,14 +61,15 @@ def test_level_zero_is_the_published_loss():
 @FORMS
 @pytest.mark.parametrize("name", ["inflated Poisson", "inflated NB", "inflated Tweedie"])
 def test_slope_zero_is_one_chance_for_the_book(name, form):
-    """At ``zero_slope == 0``, log-likelihoods and base-law scores would diverge from ``ZeroInflated`` with a constant extra-zero probability."""
-    two, base, _, own, above = LAWS[name]
+    """At ``zero_slope == 0``, log-likelihoods and base-law scores would diverge from the untied family with a constant extra-zero probability."""
+    two, _, _, own, above = LAWS[name]
     y, theta, chance = np.array([above, 0.0]), np.tile(own, (2, 1)), np.full(2, 0.2)
     found, wanted = (
-        kind(base, form).evaluate_natural(
-            y, np.column_stack((theta, *zero)), _plan(kind(base, form), y)
+        family.evaluate_natural(y, np.column_stack((theta, *zero)), _plan(family, y))
+        for family, zero in (
+            (two(tied=True, parametrisation=form), (logit(chance), [0, 0])),
+            (two(parametrisation=form), (chance,)),
         )
-        for kind, zero in ((sg.TiedZeroInflated, (logit(chance), [0, 0])), (two, (chance,)))
     )
     for got, want in (
         (found.reported_log_likelihood, wanted.reported_log_likelihood),
@@ -80,8 +81,8 @@ def test_slope_zero_is_one_chance_for_the_book(name, form):
 @pytest.mark.parametrize("name", ["tied Poisson", "tied NB", "tied Tweedie"])
 def test_a_certain_extra_zero_asks_nothing_of_the_base_law(name):
     """A zero observation whose tied extra-zero probability reaches 1 (pushing ``E[Y] / (1 - p)`` past the base law's range) would fail evaluation and stall both binned and dense fits instead of returning zero value and derivatives."""
-    kind, base, _, own, above = LAWS[name]
-    family, y = kind(base, "mean"), np.array([0.0, above])
+    kind, _, _, own, above = LAWS[name]
+    family, y = kind(), np.array([0.0, above])
     links = [spec.default_link for spec in family.parameters]
     theta, plan = np.tile([*own, -20.0, 16.0], (2, 1)), _plan(family, y)
     theta[0, 0] = np.exp(-40.0)
@@ -100,7 +101,7 @@ def test_a_certain_extra_zero_asks_nothing_of_the_base_law(name):
 
 
 def _log_likelihood(at, frame, y, form, size):
-    """Evaluate the ``TiedZeroInflated`` log-likelihood from its definition at ``(1, x, z, [log size], level, slope)``."""
+    """Evaluate the tied log-likelihood from its definition at ``(1, x, z, [log size], level, slope)``."""
     eta = at[0] + at[1] * frame["x"] + at[2] * frame["z"] + frame["cover"]
     chance = expit(at[-2] - at[-1] * eta)
     mean = np.exp(eta) / (1 - chance) if form == "mean" else np.exp(eta)
@@ -117,8 +118,8 @@ def _log_likelihood(at, frame, y, form, size):
 def test_a_fit_is_the_likelihoods_own_maximum(law, form):
     """Unpenalised fits would stop away from the maximum of the tied log-likelihood or report standard errors that disagree with the inverse observed Hessian."""
     frame, y = _book(COUNT[law], form)
-    base = sg.PoissonLS() if law == "poisson" else sg.NegativeBinomialLS()
-    model = _model(sg.TiedZeroInflated(base, form), "x", "z").fit(frame, y)
+    kind = sg.ZIP if law == "poisson" else sg.ZINB
+    model = _model(kind(tied=True, parametrisation=form), "x", "z").fit(frame, y)
     assert model.result_.converged and not model.result_.warnings
     at, covariance = np.array(list(model.coef_.values())), np.asarray(model.covariance_)
     value = lambda move: _log_likelihood(at + move, frame, y, form, law == "nb")  # noqa: E731
@@ -149,7 +150,7 @@ def test_a_steep_slope_is_fitted_and_not_passed(form):
     mean, chance = np.exp(0.25 + cover), expit(2.5 - 16.0 * (0.25 + cover))
     own = mean / (1 - chance) if form == "mean" else mean
     y = np.where(draws[1] < chance, 0.0, stats.poisson(own).ppf(draws[2]))
-    family = sg.TiedZeroInflated(sg.PoissonLS(), form)
+    family = sg.ZIP(tied=True, parametrisation=form)
     model = _model(family).fit(pd.DataFrame({"cover": cover}), y)
     assert model.result_.converged and not model.result_.warnings
     true = np.where(y == 0, np.log(chance + (1 - chance) * np.exp(-own)), 0.0)
@@ -161,9 +162,9 @@ def test_a_steep_slope_is_fitted_and_not_passed(form):
 
 @FORMS
 def test_one_predictor_is_all_a_user_writes(form):
-    """Omitting ``zero_level`` and ``zero_slope`` would change predictions, leak them into ``to_python()`` or missing-predictor errors, or compute ``predict_zero`` without the offset-included mean."""
+    """Omitting ``zero_level`` and ``zero_slope`` would change predictions, print them in ``to_python()``, fail to default omitted parameters to constants, or compute ``predict_zero`` without the offset-included mean."""
     frame, y = _book(COUNT["nb"], form)
-    family = sg.TiedZeroInflated(sg.NegativeBinomialLS(), form)
+    family = sg.ZINB(tied=True, parametrisation=form)
     mean = lambda: family.mean(s("x"), cat("group"), offset="cover")  # noqa: E731
     parts = [bind_predictor(family, spec.name) for spec in family.parameters[1:]]
     model = SuperLSS(family, mean(), family.theta(), discrete=True).fit_reml(frame, y)
@@ -181,20 +182,22 @@ def test_one_predictor_is_all_a_user_writes(form):
     estimate = np.array([model.coef_[f"zero_{name}:(intercept)"] for name in ("level", "slope")])
     errors = np.sqrt(np.diag(model.covariance_))[-2:]
     assert np.all(np.abs(estimate - [LEVEL, SLOPE]) < 3 * errors)
-    with pytest.raises(ValueError, match="theta") as said:
-        SuperLSS(family, mean()).fit(frame, y)
-    assert "zero_" not in str(said.value)
+    left_out = SuperLSS(family, mean()).predictors[1:]
+    assert [p.name for p in left_out if p.intercept and not p.features] == [
+        "theta",
+        "zero_level",
+        "zero_slope",
+    ]
 
 
 # -- books whose level and slope have no finite estimate -------------------------------------------
 
 
 def _beside_poisson(form, y, frame, **options):
-    """Fit ``TiedZeroInflated(PoissonLS(), form)`` alongside plain ``PoissonLS()`` with the same terms."""
-    base = sg.PoissonLS()
+    """Fit ``ZIP(tied=True, parametrisation=form)`` alongside plain ``PoissonLS()`` with the same terms."""
     tied, own = (
         _model(family, "x", "z", **options).fit(frame, y)
-        for family in (sg.TiedZeroInflated(base, form), base)
+        for family in (sg.ZIP(tied=True, parametrisation=form), sg.PoissonLS())
     )
     assert tied.result_.converged
     return tied, own
@@ -254,7 +257,7 @@ def test_a_level_without_claims_leaves_the_rest_alone(form):
     frame, y = _book(COUNT["poisson"], form)
     frame["group"] = np.where(np.arange(len(frame)) % 10 == 0, "none", frame["group"])
     empty = (frame["group"] == "none").to_numpy()
-    family = sg.TiedZeroInflated(sg.PoissonLS(), form)
+    family = sg.ZIP(tied=True, parametrisation=form)
     whole = _model(family, "x", cat("group")).fit(frame, np.where(empty, 0.0, y))
     rest = _model(family, "x", cat("group")).fit(frame[~empty], y[~empty])
     assert whole.result_.converged and rest.result_.converged
@@ -270,7 +273,7 @@ def test_a_level_without_claims_leaves_the_rest_alone(form):
 
 def test_a_level_without_claims_has_quantiles():
     """Under a Tweedie base, requesting quantiles alongside a row certain to be an extra zero would fail inside the base quantile search instead of returning 0 for that row."""
-    family, own = sg.TiedZeroInflated(sg.TweedieLSS()), sg.TweedieLSS()
+    family, own = sg.ZIT(tied=True), sg.TweedieLSS()
     theta = np.array([[1e-19, 1.0, 1.5, -0.4, 1.9], [2.0, 1.0, 1.5, -20.0, 0.0]])
     found = family.quantile(0.95, theta)
     np.testing.assert_allclose(found, [0.0, own.quantile(0.95, theta[1:, :3])[0]], rtol=1e-6)

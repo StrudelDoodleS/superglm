@@ -167,8 +167,8 @@ age = np.floor(rng.uniform(0, 21, rows))
 gap = rng.random(rows) < 0.1
 paid = rng.gamma(np.where(gap, 1.0, 2.0), np.exp(7 - 0.03 * age + 0.3 * gap) / np.where(gap, 1.0, 2.0))
 book = pd.DataFrame({"VehAge": np.where(gap, np.nan, age)})
-family = GammaLS()
-amounts = sg.SuperLSS(family, family.mean(sg.s("VehAge", missing="level")), family.scale(sg.s("VehAge", missing="level")))
+age_or_blank = sg.s("VehAge", missing="level")
+amounts = sg.SuperLSS(GammaLS(), mean=[age_or_blank], scale=[age_or_blank])
 amounts.fit_reml(book, paid)
 for parameter in ("mean", "scale"):
     level = amounts.term_inference(parameter, "VehAge").missing

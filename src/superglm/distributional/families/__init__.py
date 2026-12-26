@@ -41,8 +41,9 @@ _EXPORTS = {
         "TwoPieceNormalLSS",
     ),
     "Hurdle": ("superglm.distributional.families.zeros", "Hurdle"),
-    "TiedZeroInflated": ("superglm.distributional.families.zeros", "TiedZeroInflated"),
-    "ZeroInflated": ("superglm.distributional.families.zeros", "ZeroInflated"),
+    "ZINB": ("superglm.distributional.families.zeros", "ZINB"),
+    "ZIP": ("superglm.distributional.families.zeros", "ZIP"),
+    "ZIT": ("superglm.distributional.families.zeros", "ZIT"),
 }
 
 __all__ = sorted(_EXPORTS)

@@ -2,7 +2,7 @@
 
 Most policies have no claim, and most of that is expected: one claim in 25 years leaves a policy claim free in 96 years out of 100. Come here to check whether there are more claim-free policies than your model expects, see which bands miss, and decide what to change.
 
-We check the whole book first, then each column for policies with any claim and with two or more, then ordinary chance. To fit a zero-inflated or hurdle model directly (`ZeroInflated`, `TiedZeroInflated` and `Hurdle`), see [Fit a model with extra zeros](fit-a-model-with-extra-zeros.md); this page is about diagnosing where claim-free counts miss.
+We check the whole book first, then each column for policies with any claim and with two or more, then ordinary chance. To fit a zero-inflated or hurdle model directly (`ZIP`, `ZINB`, `ZIT` and `Hurdle`), see [Fit a model with extra zeros](fit-a-model-with-extra-zeros.md); this page is about diagnosing where claim-free counts miss.
 
 The first example is the public French motor book `freMTPL2` (claims recounted from its severity file), split 80/20 into `train` and `test`: `claims` is the claim count, `Exposure` policy years, `LogExposure` its log, and `BonusMalus` the French bonus-malus score (50 is best; above 100 is a surcharge). Every table and score of the two public books is on held-out rows (only interaction screening runs on `train`): on training rows, the fit has already pulled its claim-free count towards what was seen, making printed standard errors two to five times too large so a real excess can hide. Below we fit raw counts with log-exposure offsets; for claims per year with `sample_weight=exposure`, pass `sample_weight` everywhere — see [Claims per year with exposure as the weight](#claims-per-year-with-exposure-as-the-weight).
 
@@ -16,14 +16,12 @@ import pandas as pd
 
 import superglm as sg
 
-family = sg.NegativeBinomialLS()
-
 
 def fit(mean, size, rows, count, **bounds):
     model = sg.SuperLSS(
-        family,
-        family.mean(*mean, offset="LogExposure"),
-        family.theta(*size, offset="LogExposure"),
+        sg.NegativeBinomialLS(),
+        mean=[*mean, sg.offset("LogExposure")],
+        theta=[*size, sg.offset("LogExposure")],
         discrete=True,
     )
     return model.fit_reml(rows, count, **bounds)
@@ -489,8 +487,7 @@ This section is for modelling total claim cost rather than claim counts. Combine
 paid = book["cost"] > 0
 has_claim = sg.SuperGLM("binomial", link=CloglogLink(), terms=[sg.s("age"), sg.cat("area")])
 has_claim.fit_reml(book, paid.astype(float), offset=np.log(book["exposure"]))
-gamma = sg.GammaLS()
-amount = sg.SuperLSS(gamma, gamma.mean(sg.s("age"), sg.cat("area")), gamma.scale())
+amount = sg.SuperLSS(sg.GammaLS(), mean=[sg.s("age"), sg.cat("area")])
 amount.fit_reml(book[paid], book["cost"][paid])
 
 
@@ -543,7 +540,7 @@ pd.DataFrame(counts | {"ratio": t.ratio, "lower": t.lower, "upper": t.upper}).ro
 When a count model fits claims per year (`claims / exposure`) with `sample_weight=exposure`, thresholds are per year too: `above=0` still counts any claim, while `above=1` counts more than one claim *per year* (including one claim in half a year). For two or more actual claims regardless of exposure, pass `above=1.5 / exposure` — midway between one and two so rate rounding never shifts a cut. `calibration` and `posterior_bounds` are per year too:
 
 ```python
-rate = sg.SuperLSS(family, family.mean(*rating), family.theta(), discrete=True)
+rate = sg.SuperLSS(sg.NegativeBinomialLS(), mean=rating, discrete=True)
 exposure = train["Exposure"]
 rate.fit_reml(train, train["claims"] / exposure, sample_weight=exposure)
 

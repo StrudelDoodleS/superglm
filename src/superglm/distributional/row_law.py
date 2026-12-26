@@ -20,6 +20,7 @@ from superglm.distributional.family import (
     AtomFamily,
     DistributionFunctionFamily,
     MeanExcessFamily,
+    family_label,
 )
 from superglm.distributional.response import response_spec
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_scalar, _json_vector
@@ -127,7 +128,7 @@ def _rows(positions: NDArray[np.intp]) -> str:
 def require_row_law(family: object, caller: str, *, mean_excess: bool = False) -> None:
     """Refuse a family with no density of one amount, or no mean excess when it is asked for."""
     what = "mean excess" if mean_excess else "density"
-    name = type(family).__name__
+    name = family_label(family)
     vector = bool(response_spec(family).shape)
     if vector:
         reason = f"{name} describes several values at once, so it has no {what} of one amount"
@@ -327,7 +328,7 @@ def model_curve(
         piece=("law",) * len(grid),
         threshold=None,
         mean=mean,
-        family=type(family).__name__,
+        family=family_label(family),
         parameters={p.name: float(value) for p, value in zip(family.parameters, theta[0])},
         amount_scale="log" if kind == "survival" and positive else "linear",
     )

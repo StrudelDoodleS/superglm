@@ -801,7 +801,7 @@ class WallDisclosingFamily(Protocol):
     raises is dropped.
 
     Where the bounded quantity is determined by two consecutive predictors (as
-    in ``TiedZeroInflated``), ``walls`` returns the index of the first, the
+    in ``ZIP(tied=True)``), ``walls`` returns the index of the first, the
     second follows immediately after it, and ``tied_chance(theta)`` returns each
     row's bounded probability together with the amount a unit increase in the
     second predictor adds to its log-odds.
@@ -1034,6 +1034,11 @@ def _validated_derivative_order(value: object) -> int:
     ):
         raise ValueError("derivative_order must be an integer from zero through two")
     return int(value)
+
+
+def family_label(family: object) -> str:
+    """Return the short display name of ``family``: ``_label`` when set, else its class name."""
+    return getattr(family, "_label", type(family).__name__)
 
 
 def _validated_parameter_matrix(

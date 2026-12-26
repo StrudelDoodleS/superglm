@@ -83,29 +83,10 @@ def test_mode_dependent_helpers_reject_inactive_parameter(family_type, mode, inv
         getattr(family, invalid)("x")
 
 
-@pytest.mark.parametrize(
-    "provided,missing",
-    [
-        (("mu", "phi"), ("power",)),
-        (("mu",), ("dispersion", "power")),
-        ((), ("mean", "dispersion", "power")),
-    ],
-)
-def test_missing_predictors_show_each_required_helper(provided, missing):
-    family = TweedieLSS()
-    with pytest.raises(ValueError) as error:
-        _resolve(family, [getattr(family, helper)() for helper in provided])
-    message = str(error.value)
-    assert "TweedieLSS" in message
-    assert message.split("SuperLSS(", 1)[1].lstrip().startswith("family,")
-    helpers = {"mean": "mu", "dispersion": "phi", "power": "p"}
-    for name in missing:
-        assert name in message
-    marked = [line for line in message.splitlines() if "<---" in line or "--->" in line]
-    assert len(marked) == len(missing)
-    assert all(any(f"family.{helpers[name]}(...)" in line for line in marked) for name in missing)
-    assert "constant" not in message.lower()
-    assert "intercept" not in message.lower()
+def test_no_parameter_at_all_is_refused_with_the_form_to_write():
+    with pytest.raises(ValueError, match="No parameter of TweedieLSS") as error:
+        _resolve(TweedieLSS(), [])
+    assert all(f"    {name}=[...]," in str(error.value) for name in ("mean", "dispersion", "power"))
 
 
 def test_duplicate_predictors_are_rejected_before_missing_advice():
@@ -260,19 +241,6 @@ def test_custom_family_snapshots_configuration_without_new_protocol_methods():
     assert all(declaration.family is family for declaration in declarations)
     other_owned, _ = _resolve(family, declarations)
     assert other_owned.config["lower"] == [0.2]
-
-
-def test_custom_missing_diagnostic_uses_generic_binder():
-    from superglm.distributional.binding import bind_predictor
-
-    family = _FourParameterFamily()
-    with pytest.raises(ValueError) as error:
-        _resolve(family, [bind_predictor(family, name) for name in ("a", "b", "c")])
-    message = str(error.value)
-    marked = [line for line in message.splitlines() if "<---" in line]
-    assert len(marked) == 1
-    assert 'bind_predictor(family, "d", ...)' in marked[0]
-    assert "family.d(" not in message
 
 
 def test_generic_binder_rejects_unknown_names_and_invalid_controls():

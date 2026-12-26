@@ -53,7 +53,7 @@ from superglm.distributional.families import (
     TweedieLSS,
 )
 from superglm.distributional.families.tweedie import BoundedPowerLink
-from superglm.distributional.family import AtomFamily, ParameterSpec
+from superglm.distributional.family import AtomFamily, ParameterSpec, family_label
 from superglm.distributional.predictor import on_fitted_axis
 from superglm.editor._types import EditableTerm
 from superglm.editor.display import (
@@ -204,7 +204,7 @@ def _view_fast_path(view: LSSModelView) -> _FastPath | None:
 
 def no_distribution(view: LSSModelView) -> str:
     """``NO_DISTRIBUTION`` for ``view``'s family."""
-    return NO_DISTRIBUTION.format(family=type(view.family).__name__)
+    return NO_DISTRIBUTION.format(family=family_label(view.family))
 
 
 def draws_amount_laws(family: Any) -> bool:

@@ -25,16 +25,15 @@ from superglm import (
     MultinomialLSS,
     NegativeBinomialLS,
     PoissonLS,
-    TiedZeroInflated,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
-    ZeroInflated,
     _parallel,
 )
 from superglm._frame import as_eager_frame
 from superglm._parallel import parallel_config, resolve_n_jobs
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.zeros import _TiedZeroInflated, _ZeroInflated
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
@@ -247,14 +246,14 @@ _ARRAY_FAMILIES = (
 
 _TAKES = {
     **dict.fromkeys((DirichletLSS, MultinomialLSS), ("a", "b")),
-    **dict.fromkeys((TiedZeroInflated, ZeroInflated), PoissonLS()),
+    **dict.fromkeys((_TiedZeroInflated, _ZeroInflated), PoissonLS()),
     Hurdle: GammaLS(),
 }
 
 
 def _family_problem(family_type):
     n = 400
-    zero_law = family_type in (TiedZeroInflated, ZeroInflated, Hurdle)
+    zero_law = family_type in (_TiedZeroInflated, _ZeroInflated, Hurdle)
     x = np.linspace(-0.9, 1.1, n)
     frame = as_eager_frame(pd.DataFrame({"x": x}))
     family = family_type(_TAKES[family_type]) if family_type in _TAKES else family_type()
@@ -268,7 +267,7 @@ def _family_problem(family_type):
         )
     )
     response = 0.5 + np.exp(np.sin(3.0 * x))
-    if family_type in (NegativeBinomialLS, PoissonLS, TiedZeroInflated, ZeroInflated):
+    if family_type in (NegativeBinomialLS, PoissonLS, _TiedZeroInflated, _ZeroInflated):
         response = np.round(response)
     elif family_type in (DirichletLSS, MultinomialLSS):
         response = np.column_stack((response, np.ones(n))) / (1.0 + response)[:, None]
