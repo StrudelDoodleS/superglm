@@ -786,8 +786,8 @@ class TiedZeroInflated(_ZeroFamily):
         return (
             f"SuperLSS {type(self).__name__} fit: zero_slope stopped at its limit, "
             f"{self.slope_limit:g}: the data ask for an extra-zero probability that jumps from "
-            "almost 0 to almost 1 at one value of the mean. Predictions are usable, but the "
-            "standard error of zero_slope is not an estimate. Compare the fit with "
+            "almost 0 to almost 1 at one value of the mean. Predictions are usable, but "
+            "zero_slope has no standard error. Compare the fit with "
             f"{type(self.base).__name__}() (a few rows at one end of the mean often cause this in "
             "data without extra zeros) and with ZeroInflated."
         )
@@ -802,7 +802,7 @@ class TiedZeroInflated(_ZeroFamily):
         return np.exp(self._zero_jets(theta)[0][0][:, 0]), slope_moves
 
     def initialize(self, y: NDArray, plan) -> InitialParameterState:
-        """Initialise from ``ZeroInflated``'s starting values, with ``zero_slope`` at 0 and ``zero_level`` at its log-odds."""
+        # Start from ZeroInflated's values, with zero_slope at 0 and zero_level at its log-odds.
         theta = super().initialize(y, plan).theta
         level = np.log(theta[:, -1:]) - np.log1p(-theta[:, -1:])
         return InitialParameterState(np.hstack((theta[:, :-1], level, np.zeros_like(level))))
