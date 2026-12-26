@@ -253,15 +253,14 @@ def one_hot_blocks(dm: DesignMatrix) -> tuple[tuple[int, CategoricalGroupMatrix]
 def _factor_smooth_level_sums(
     data, indices, indptr, basis, bin_idx, codes, natural_map, centre, rows
 ):
-    """``(4, K k)``: per natural fs column, ``sum |x~| a``, ``sum |x~| b``, ``sum w x~^2``, ``sum o x~^2``.
+    """``(4, K k)``: per natural factor-smooth column, ``sum |x~| a``, ``sum |x~| b``, ``sum w x~^2``, ``sum o x~^2``.
 
-    ``rows = (a, b, w, o)`` per row, all non-negative; ``x~ = x - centre``.  A
-    column of level ``l`` is supported on that level's rows: the in-level terms
-    are summed row by row, and off the level ``x~ = -centre`` multiplies the
-    other levels' totals, taken as prefix plus suffix sums of per-level sums
-    (no subtraction).  Every term is a term of the direct sum, so the result
-    is within ``gamma_n`` of it.  Exact rows read CSR (``data, indices,
-    indptr``), discrete rows a support basis through ``bin_idx``.
+    ``rows = (a, b, w, o)`` per row, non-negative; ``x~ = x - centre``. A level ``l``
+    column sums in-level terms row by row and off-level ``-centre`` terms via prefix/suffix
+    sums (no subtraction). For ``basis="sz"``, the last level (code ``K``) carries ``-x``
+    in every other level's columns and is accumulated column by column. Every summand matches
+    the direct sum, so the result stays within ``gamma_n``. Exact rows read CSR
+    (``data, indices, indptr``); discrete rows read a support basis via ``bin_idx``.
     """
     levels, k = centre.shape
     # (4, K k) from the start: reshaping a (4, K, k) result would compile
@@ -272,8 +271,9 @@ def _factor_smooth_level_sums(
     discrete = bin_idx.size > 0
     for row in range(codes.size):
         level = codes[row]
-        for q in range(4):
-            level_totals[q, level] += rows[q, row]
+        if level < levels:
+            for q in range(4):
+                level_totals[q, level] += rows[q, row]
         for b in range(k):
             z[b] = 0.0
         if discrete:
@@ -289,6 +289,16 @@ def _factor_smooth_level_sums(
                 value = data[pointer]
                 for b in range(k):
                     z[b] += value * natural_map[raw, b]
+        if level == levels:
+            for column in range(levels * k):
+                deviation = -z[column % k] - centre[column // k, column % k]
+                size = abs(deviation)
+                square = deviation * deviation
+                out[0, column] += size * rows[0, row]
+                out[1, column] += size * rows[1, row]
+                out[2, column] += square * rows[2, row]
+                out[3, column] += square * rows[3, row]
+            continue
         for b in range(k):
             deviation = z[b] - centre[level, b]
             size = abs(deviation)
@@ -324,8 +334,7 @@ def column_sums(
     """``(4, len(columns))``: ``sum |x~| a``, ``sum |x~| b``, ``sum w x~^2``, ``sum_{o} x~^2`` per column.
 
     ``magnitudes = (a, b, w)``, all non-negative, ``positive`` the rows of
-    positive prior weight, ``x~ = x - mean_x``.  A factor-smooth (``fs``) block
-    takes every failing column in one pass over rows
+    positive prior weight, ``x~ = x - mean_x``.  A factor-smooth block takes every failing column in one pass over rows
     (``_factor_smooth_level_sums``), a distinct-row support block weighs each
     distinct row once, and any other column is formed through its own group
     matrix (one product over that block, not the whole design).
@@ -343,7 +352,7 @@ def column_sums(
         inside = np.flatnonzero((columns >= offset) & (columns < offset + width))
         if inside.size:
             local = columns[inside] - offset
-            if isinstance(matrix, FactorSmoothGroupMatrix) and matrix.factor_basis == "fs":
+            if isinstance(matrix, FactorSmoothGroupMatrix):
                 discrete = matrix.is_discrete
                 empty_int = np.zeros(0, dtype=np.intp)
                 empty = np.zeros(0)
@@ -351,7 +360,7 @@ def column_sums(
                 # and structured backends share one signature.
                 natural_map = np.ascontiguousarray(matrix.natural_map).view()
                 centre = np.ascontiguousarray(
-                    mean_x[offset : offset + width].reshape(matrix.n_levels, matrix.block_size)
+                    mean_x[offset : offset + width].reshape(-1, matrix.block_size)
                 ).view()
                 natural_map.flags.writeable = centre.flags.writeable = False
                 sums = _factor_smooth_level_sums(

@@ -6,7 +6,7 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -20,6 +20,7 @@ from superglm.group_matrix import FactorSmoothGroupMatrix
 from superglm.inference.covariance import (
     covariance_factor_smooth_raw_level_block,
     covariance_selected_block,
+    covariance_selected_diagonal,
 )
 from superglm.model.retired_state import retained_linear_state
 from superglm.model.state_ops import _solver_space_working_weights
@@ -202,6 +203,44 @@ def _population_deviations(
     return identified - offset[None, :], level_covariance
 
 
+def _held_levels(
+    model,
+    group: GroupSlice,
+    spec: FactorSmooth,
+    support: FactorSmoothLevelSupport | None,
+    lambdas: dict[str, float],
+) -> tuple[FactorSmoothLevelSupport, NDArray]:
+    """Build full-level support and held-level estimates for a term with curveless ``sz`` levels.
+
+    Returns ``(support, held)`` where ``held`` has shape ``(3, K)`` holding effect, unscaled
+    variance, and EDF for levels owned by this term's level block (``NaN`` elsewhere). Each
+    held level's data information is its posterior precision minus its fixed ridge weight.
+    """
+    from superglm.model.state_ops import unscaled_covariance
+
+    held = np.full((3, len(spec._levels)), np.nan)
+    information = np.zeros((len(spec._levels), spec.k, spec.k))
+    if support is not None:
+        information[spec._curved] = support.information
+    inference, columns = model._fit_inference_info, list(spec._level_columns)
+    for block in inference["active_groups"] if columns else ():
+        if block.feature_name != group.feature_name or block.subgroup_type != "level":
+            continue
+        fitted = next(g for g in model._groups if g.name == block.name)
+        held[0, columns] = np.asarray(model.result.beta)[fitted.sl]
+        at = np.arange(1 + block.start, 1 + block.end)
+        inverse, held[1, columns] = (
+            covariance_selected_diagonal(matrix, at)
+            for matrix in (inference["XtWX_inv_aug"], unscaled_covariance(model))
+        )
+        held[2, columns] = np.asarray(inference["edf"])[block.sl]
+        told = np.maximum(1.0 / inverse - lambdas[f"{block.name}:ten_claims"], 0.0)
+        one = spec._lowest_order_null_space(1)[:, 0]
+        information[columns] = told[:, None, None] * np.outer(one, one)
+    count, weight = cast(NDArray, spec._level_totals)[:2]
+    return FactorSmoothLevelSupport(count, weight, information), held
+
+
 def _grid_values(spec: FactorSmooth, grid: int | NDArray | None) -> NDArray:
     if spec._spline is None:
         raise RuntimeError("FactorSmooth marginal state is unavailable.")
@@ -229,29 +268,36 @@ def _level_curves(
     solver,
     critical_value: float,
 ) -> pd.DataFrame:
-    """Each selected level's curve on the grid, with its posterior error and interval."""
+    """Each selected level's curve on the grid, with its posterior error and interval.
+
+    Adds ``own_range`` (True inside each level's positive-weight training range) for
+    unpenalised-line ``sz`` terms that recorded own-row bounds; absent for older saves.
+    """
     from superglm._weight_units import standard_errors
 
     frames = []
+    own = spec._own_rows
     for level_index in level_indices:
-        effect = basis @ level_coefficients[int(level_index)]
+        held = spec._on_own_rows(grid_values, np.full(len(grid_values), level_index))
+        rows = basis if held is grid_values else spec.marginal_basis(held)
+        effect = rows @ level_coefficients[int(level_index)]
         covariance = level_covariance(int(level_index))
-        variance = np.einsum("ij,jk,ik->i", basis, covariance, basis, optimize=True)
+        variance = np.einsum("ij,jk,ik->i", rows, covariance, rows, optimize=True)
         posterior_se = standard_errors(variance, solver)
-        frames.append(
-            pd.DataFrame(
-                {
-                    "level": np.full(
-                        len(grid_values), spec._levels[int(level_index)], dtype=object
-                    ),
-                    spec.variable: grid_values,
-                    "effect": effect,
-                    "posterior_se": posterior_se,
-                    "lower": effect - critical_value * posterior_se,
-                    "upper": effect + critical_value * posterior_se,
-                }
-            )
+        frame = pd.DataFrame(
+            {
+                "level": np.full(len(grid_values), spec._levels[int(level_index)], dtype=object),
+                spec.variable: grid_values,
+                "effect": effect,
+                "posterior_se": posterior_se,
+                "lower": effect - critical_value * posterior_se,
+                "upper": effect + critical_value * posterior_se,
+            }
         )
+        if own is not None:
+            low, high = own[:, level_index]
+            frame["own_range"] = (grid_values >= low) & (grid_values <= high)
+        frames.append(frame)
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
@@ -272,13 +318,14 @@ def factor_smooth_result(
     if not 0.0 < confidence_level < 1.0:
         raise ValueError("confidence_level must lie strictly between 0 and 1")
     group, spec = _resolve_factor_smooth(model, name)
-    penalties = _factor_penalties(model, group, spec)
+    curves_left = group.subgroup_type != "level"  # False when no level kept a curve
+    penalties = _factor_penalties(model, group, spec) if curves_left else []
     fitted_lambdas = model._reml_lambdas
     lambdas = {
         _component_suffix(group.name, component.name): float(fitted_lambdas[component.name])
         for component in penalties
     }
-    from superglm._weight_units import scale_penalties
+    from superglm._weight_units import scale_penalties, standard_errors
     from superglm.model.reml_finalize import (
         variance_component,
         variance_component_scale,
@@ -291,7 +338,7 @@ def factor_smooth_result(
         _component_suffix(group.name, component.name): variance_component_scale(model, component)
         for component in penalties
     }
-    phi = float(next(iter(scales.values())).phi)
+    phi = float(next(iter(scales.values()), solver).phi)
     solver_lambdas = scale_penalties(fitted_lambdas, solver.weight_exponent)
     variance_components = {
         component: variance_component(scales[component], value, solver.weight_exponent)
@@ -317,14 +364,18 @@ def factor_smooth_result(
         warn_overstated_spread(model, group.name, penalties)
 
     support = _stored_support(model, group)
-    if support is None:
+    if support is None and curves_left:
         raise RuntimeError(
             f"FactorSmooth support for {group.name!r} is unavailable; refit with "
             "retain_fit_state=True or direct_solve='structured'."
         )
-    n_levels = len(spec._levels)
-    if support.information.shape != (n_levels, spec.k, spec.k):
+    n_levels, curved = len(spec._levels), spec._curved
+    if support is not None and support.information.shape != (len(curved), spec.k, spec.k):
         raise RuntimeError("Retained FactorSmooth support does not match its fitted basis.")
+    held = np.full((3, n_levels), np.nan)
+    if spec._curveless:
+        support, held = _held_levels(model, group, spec, support, solver_lambdas)
+    support = cast(FactorSmoothLevelSupport, support)
 
     inference = model._fit_inference_info
     active_group = next(
@@ -333,8 +384,7 @@ def factor_smooth_result(
     )
     if active_group is None:
         raise RuntimeError(f"FactorSmooth term {group.name!r} is absent from fitted inference.")
-    coefficient_levels = n_levels if spec.basis == "fs" else n_levels - 1
-    if active_group.size != coefficient_levels * spec.k:
+    if curves_left and active_group.size != spec._widths[0] * spec.k:
         raise RuntimeError("FactorSmooth inference block has inconsistent dimensions.")
 
     component_omegas: list[tuple[PenaltyComponent, NDArray]] = []
@@ -469,7 +519,8 @@ def factor_smooth_result(
             **common_diagnostics,
         }
     else:
-        coefficients = spec._level_blocks(np.asarray(model.result.beta[group.sl], dtype=np.float64))
+        fitted = [g.sl for g in model._groups if g.feature_name == group.feature_name]
+        coefficients = spec._level_blocks(np.concatenate([model.result.beta[sl] for sl in fitted]))
         public_group_indices = np.arange(
             1 + active_group.start,
             1 + active_group.end,
@@ -477,42 +528,40 @@ def factor_smooth_result(
         )
 
         def raw_level_block(inverse, level_index: int) -> NDArray:
+            if level_index in spec._curveless:
+                one = spec._lowest_order_null_space(1)[:, 0]
+                return np.nan_to_num(held[1, level_index]) * np.outer(one, one)
             return covariance_factor_smooth_raw_level_block(
                 inverse,
                 public_group_indices,
-                level=level_index,
-                n_levels=n_levels,
+                level=int(np.searchsorted(curved, level_index)),
+                n_levels=len(curved),
                 block_size=spec.k,
                 term_name=group.name,
             )
 
         # Level EDF reads the fit inverse; curve standard errors read unscaled_covariance.
         errors = unscaled_covariance(model)
-        raw_inverse_blocks = [
-            raw_level_block(inference["XtWX_inv_aug"], level) for level in range(n_levels)
-        ]
-        base_level_df = active_group.size / n_levels
-        level_edf = np.asarray(
-            [
-                base_level_df
-                - sum(
-                    float(solver_lambdas[component.name])
-                    * float(np.trace(raw_inverse_blocks[level_index] @ omega))
-                    for component, omega in component_omegas
-                )
-                for level_index in range(n_levels)
-            ],
-            dtype=np.float64,
-        )
+        level_edf = np.nan_to_num(held[2])
+        for level_index in curved:
+            raw_inverse = raw_level_block(inference["XtWX_inv_aug"], level_index)
+            level_edf[level_index] = active_group.size / len(curved) - sum(
+                float(solver_lambdas[component.name]) * float(np.trace(raw_inverse @ omega))
+                for component, omega in component_omegas
+            )
         coefficient_group_edf = float(
             np.sum(np.asarray(inference["edf"], dtype=np.float64)[active_group.sl])
         )
-        edf_reconciliation = (coefficient_group_edf - float(np.sum(level_edf))) / n_levels
+        edf_reconciliation = (
+            (coefficient_group_edf - float(np.sum(level_edf[curved]))) / len(curved)
+            if len(curved)
+            else 0.0
+        )
         # The two algebraically identical EDF paths can differ by a few ulps
         # amplified by lambda near the 1e10 boundary.  Share that numerical
         # residual across raw levels so the attribution remains symmetric and
         # sums exactly to the fitted term EDF.
-        level_edf += edf_reconciliation
+        level_edf[curved] += edf_reconciliation
         # The curves are each level's deviation from the population curve as
         # predicted (#432): with levels left out of the population, the
         # fit's coordinates are one arbitrary point of an alias family.
@@ -530,6 +579,11 @@ def factor_smooth_result(
                 "sufficient_support": sufficient_support,
             }
         )
+        if spec._level_claims is not None:
+            table["claims"] = spec._level_claims
+            table["own_curve"] = ~np.isin(np.arange(n_levels), spec._curveless)
+            table["effect"] = held[0]
+            table["posterior_se"] = standard_errors(held[1], solver)
 
         curves = _level_curves(
             spec,
@@ -541,7 +595,7 @@ def factor_smooth_result(
             solver,
             critical_value,
         )
-        all_effects = basis @ coefficients.T
+        all_effects = basis @ coefficients[curved].T
         diagnostics = {
             "max_abs_level_effect_sum": float(
                 np.max(np.abs(np.sum(all_effects, axis=1)), initial=0.0)
@@ -549,6 +603,8 @@ def factor_smooth_result(
             "level_edf_numerical_reconciliation": float(edf_reconciliation),
             **common_diagnostics,
         }
+        if spec._curveless:
+            diagnostics["thin_levels"] = [spec._levels[code] for code in spec._curveless]
         if spec._has_population_offset:
             diagnostics["population_convention"] = spec._population_convention
             diagnostics["thin_levels"] = list(spec._unidentified_level_names)

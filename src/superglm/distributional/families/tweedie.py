@@ -861,6 +861,11 @@ class TweedieLSS(TweediePredictors):
             (),
         )
 
+    @staticmethod
+    def _claim_information(start: NDArray) -> float:
+        """Return one event's Fisher information on the log mean at ``(mean, dispersion, power)``: ``2 - power``."""
+        return float(2.0 - start[2])
+
     def censored_recession(self, bounds: ResponseBounds) -> NDArray[np.bool_]:
         """Every censored row's likelihood is monotone in the mean, and in nothing else."""
         return np.column_stack((bounds.side != 0, np.zeros((bounds.n_rows, 2), dtype=bool)))

@@ -111,6 +111,7 @@ def _blocks(
     blocks, names = {}, {}
     for group, matrix in zip(groups, design.group_matrices, strict=True):
         its = getattr(matrix, "block_size", 1) if isinstance(matrix, GROUPED) else group.size
+        its = 1 if group.subgroup_type == "level" else its
         blocks[group.name], names[group.start] = np.zeros((its, its)), group.name
     components = getattr(model, "_reml_penalties", None)
     by_level = ("repeated", "sum_to_zero")
@@ -122,7 +123,8 @@ def _blocks(
         reml_penalties=components and [c for c in components if c.penalty_kind not in by_level],
     ):
         block = blocks[names[columns.start]]
-        block += weight * (np.eye(len(block)) if omega is None else omega)
+        its = slice(len(block))  # Single-level slice of a ridge over curveless levels.
+        block += weight * (np.eye(len(block)) if omega is None else omega[its, its])
     for part in components or ():
         if part.penalty_kind in by_level and part.group_name in blocks:
             blocks[part.group_name] += lambdas[part.name] * part.omega_ssp
@@ -184,7 +186,7 @@ class LevelShares:
         shape = int(np.max(clusters)) + 1
         columns: list[sp.csr_matrix] = []
 
-        def add(codes: NDArray, levels: int) -> int:
+        def add(codes: NDArray, levels: int, weights: NDArray = weights) -> int:
             entries = (weights[kept], (clusters[kept], codes[kept]))
             columns.append(sp.csr_matrix(entries, shape=(shape, levels)))
             return sum(column.shape[1] for column in columns[:-1])
@@ -202,12 +204,17 @@ class LevelShares:
                 first = add(np.where(averaged < 0, n_levels, averaged), n_levels + 1)
                 self.terms.append((name, first, n_levels, True))
             elif type(matrix) in ONE_HOT_CODE_TYPES or isinstance(matrix, FactorSmoothGroupMatrix):
-                first = add(matrix.codes, matrix.n_levels + 1)
+                first = add(
+                    matrix.codes, matrix.n_levels + 1, _on_curves(model, name, matrix, weights)
+                )
                 # The code past a factor's non-base levels is its base level; past an interaction's cells, no cell.
                 based = name in model._specs and not isinstance(matrix, GROUPED)
                 self.terms.append((name, first, matrix.n_levels + based, based))
                 if isinstance(matrix, GROUPED):
                     self.first[group.start] = first
+            elif group.subgroup_type == "level":
+                self.first[group.start] = first = add(matrix.bin_idx, group.size + 1)
+                self.terms.append((name, first, group.size, False))
             elif getattr(matrix, "spline_cat_level", None) is not None:
                 level = by_factor.setdefault(name, {})
                 level.setdefault(matrix.spline_cat_level, (matrix.row_idx, []))[1].append(group)
@@ -232,13 +239,16 @@ class LevelShares:
         A level is counted when its squared cluster shares sum above 0.5 (excluding
         an even two-cluster split).
         """
-        said, base = [], False
+        count: dict[Any, NDArray] = {}
+        base = False
         for name, first, levels, based in self.terms:
             inside = self.inside[first : first + levels]
             few = inside > 0.5001
-            if np.any(few):
-                said.append(f"{np.sum(few)} of the {np.sum(inside > 0.0)} levels of {name!r}")
-                base = base or (based and few[-1])
+            count[name] = count.get(name, 0) + np.array([np.sum(few), np.sum(inside > 0.0)])
+            base = base or (based and bool(few[-1]))
+        said = [
+            f"{few} of the {met} levels of {name!r}" for name, (few, met) in count.items() if few
+        ]
         if not said:
             return None
         if beside_groups:
@@ -247,6 +257,18 @@ class LevelShares:
             its = ", and the intercept's," if base else ""
             what = f"their standard errors{its} are too small under these clusters"
         return f"Levels in one or two clusters ({', '.join(said)}): {what}."
+
+
+def _on_curves(model: Any, name: Any, matrix: Any, weights: NDArray) -> NDArray:
+    """Zero out weights on rows belonging to curveless ``sz`` levels.
+
+    Their rows are zero in the curve basis and carry no information for the level code they share.
+    """
+    if not getattr(model._interaction_specs.get(name), "_curveless", ()):
+        return weights
+    basis = matrix.B if matrix.bin_idx is None else matrix.B_unique
+    on = np.asarray(abs(basis).sum(axis=1)).ravel() > 0.0
+    return np.where(on if matrix.bin_idx is None else on[matrix.bin_idx], weights, 0.0)
 
 
 class _Rows:

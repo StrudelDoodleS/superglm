@@ -67,7 +67,7 @@ from superglm.features.random_effect import RandomEffect
 from superglm.inference.prediction_errors import LinkPredictor, contrast_errors
 from superglm.inference.summary import _format_ascii_number, _printable, _sig_stars
 from superglm.model.separated_levels import separated_coefficients
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, reported_groups
 
 _HEADS = ("coef", "std err", "z", "P>|z|", "[0.025", "0.975]")
 #: Normal quantile for a two-sided 95% confidence interval.
@@ -219,7 +219,7 @@ class _Reader:
     def __init__(self, fitted: Any, predictor: LinkPredictor) -> None:
         self.fitted, self.predictor, self.own = fitted, predictor, predictor.state.coefficient_slice
         compiled = predictor.predictor.compiled
-        self.groups = {group.name: group for group in compiled.groups}
+        self.groups = {group.name: group for group in reported_groups(compiled.groups)}
         self.specs = {**compiled.interaction_specs, **compiled.specs}
         self.fit = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)[self.own]
         self.separated = np.zeros(len(self.fit), dtype=np.bool_)
@@ -288,7 +288,10 @@ class _Reader:
             case SplineNumeric():
                 return f"slope along {spec.parent_names[0]}", []
             case FactorSmooth():
-                return _count(len(spec._levels), "curve"), []
+                kind = _count(len(spec._curved), "curve")
+                if spec._curveless:
+                    kind += f", {_count(len(spec._curveless), 'level')} without one"
+                return kind, []
         if group.size == 1:
             return "line" if row.prepared.withheld == POPULATION_NOTE else "", []
         return "surface" if group.interaction else "curve", []

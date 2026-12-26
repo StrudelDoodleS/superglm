@@ -6,7 +6,7 @@ import copy
 import math
 import os
 import warnings
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterable
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
@@ -16,7 +16,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._lambda_box import LAMBDA_CEILING
-from superglm._warn import quiet_warnings
+from superglm._warn import quiet_warnings, warn_caller
 from superglm.factor_smooth_geometry import expand_sum_to_zero_blocks
 from superglm.features.missing import numbers_of, refuse_option
 from superglm.features.points import points_of
@@ -310,6 +310,24 @@ def check_terms_on_factor_smooth_groups(
         )
 
 
+def disclose_factors_of_groups(terms: Iterable[tuple[str, Any]]) -> None:
+    """Emit one warning when a ``Categorical`` main term is constant within an ``sz`` group."""
+    found = [
+        f"{factor!r} beside {name!r} by {spec.group!r}"
+        for name, spec in terms
+        for factor in getattr(spec, "_group_factors", ())
+    ]
+    if found:
+        warn_caller(
+            "A Categorical main term is constant within every level of a FactorSmooth group: "
+            f"{'; '.join(found)}. Each curve carries an unpenalised level of its own, so the "
+            "data cannot identify the factor's relativities or predictions for unseen group "
+            "levels (predictions for fitted levels are unaffected). Use select=True on the "
+            "FactorSmooth, fit the factor as a RandomEffect, or drop the factor.",
+            FactorSmoothGroupTermWarning,
+        )
+
+
 # fs refuses an m-th difference penalty when a closed-form lower bound on its condition
 # number reaches 2^47, 1/(64u) (``_difference_condition_log2``), a decision every platform
 # makes alike.  The rows set how much worse conditioned the difference operator is on the
@@ -443,7 +461,21 @@ class FactorSmooth:
         predicts as before, but its ``null_j`` smoothing parameters belong to those
         axes and do not compare with a fresh fit's.  ``"sz"`` fits sum-to-zero
         deviations from a population curve and leaves each level's polynomial part
-        (its line, with ``m=2``) unpenalized, as mgcv's ``sz`` does.
+        (its line, with ``m=2``) unpenalised, as mgcv's ``sz`` does.  Without
+        ``select=True``, each level's deviation holds constant beyond the range of its
+        own positive-weight rows (following the population curve plus a constant outside
+        that range).  For count, Tweedie, and binary responses, a level whose non-zero
+        responses (binary: 0s or 1s; Tweedie: positive-response rows) sit at fewer than
+        ``max(m, 3)`` distinct values of ``variable`` — or at 2 values with 10 or fewer
+        when ``m <= 2`` — keeps the population curve plus a level offset shrunk towards
+        it with weight equivalent to 10 counts.  On aggregated Tweedie cells, 10 positive
+        rows weigh more than 10 individual events; prefer ``select=True`` or one row per
+        observation.  In ``SuperLSS``, a level without a curve on the mean has none on
+        any other parameter (where a curve requires more than 10 counts at ``max(m, 3)``
+        or more values); for unbounded continuous responses (normal, gamma), a level with
+        uncensored observations at fewer than ``m`` values keeps the population curve plus
+        a level offset (unpenalised on the mean, or shrunk with weight 10 on other
+        parameters and when every observation is censored).
     kind : {"ps"}, default "ps"
         The marginal basis, a cubic P-spline.
     k : int, default 6
@@ -453,8 +485,8 @@ class FactorSmooth:
         excess between 0 and 500), the wiggle smoothing penalty joins the two
         sides smoothly for every level with rows on both sides, and standard
         errors there assume the curve is as smooth as where rows are observed
-        (under ``basis="sz"`` without ``select=True``, a level whose rows all sit
-        at one value still has an unidentified line away from it). When the
+        (under ``basis="sz"`` without ``select=True``, a level with rows on one
+        side only follows the population curve plus a constant beyond its own rows). When the
         wiggle smoothing parameter is fixed at zero, the observed values alone
         must determine the curve.
     m : int, default 2
@@ -498,8 +530,9 @@ class FactorSmooth:
         population curve as ``fs`` does with its ``null_j`` components.  It makes
         curves finite and unique for a level whose line separates the response or a
         term whose levels hold fewer distinct ``x`` values than the line has
-        coefficients.  Without it the lines stay unpenalized whatever the
-        data, and such levels are named in a fit warning.
+        coefficients.  Without it, the line of every level that keeps a curve
+        stays unpenalised, and the fit warns about levels with too few non-zero
+        responses to support a curve of their own.
     """
 
     # The weights its build learns from (``_predictor_compiler._Build.weight``).
@@ -508,6 +541,18 @@ class FactorSmooth:
 
     structured_kind = "factor_smooth"
     requires_reml = True
+
+    # Build-time state for ``basis="sz"`` without ``select=True`` (defaults keep older saves valid):
+    # per-level positive-weight x bounds (_own_rows), curveless codes (_curveless), level codes
+    # owned by this term's level block (_level_columns), per-level counts (_level_claims), totals
+    # [rows, weight, effective weight, min-boundary count] (_level_totals), and constant-in-group
+    # Categorical main terms (_group_factors).
+    _own_rows: NDArray | None = None
+    _curveless: tuple[int, ...] = ()
+    _level_columns: tuple[int, ...] = ()
+    _level_claims: NDArray | None = None
+    _level_totals: NDArray | None = None
+    _group_factors: tuple[Hashable, ...] = ()
 
     def __init__(
         self,
@@ -784,6 +829,34 @@ class FactorSmooth:
         self._level_to_code = {level: code for code, level in enumerate(self._levels)}
         return codes.astype(np.intp, copy=False)
 
+    def _record_own_rows(self, x: NDArray, codes: NDArray, weight: NDArray | None) -> None:
+        """Record each level's ``(min, max)`` x range on positive-weight rows for unpenalised ``sz``.
+
+        Stored as shape ``(2, K + 1)``, with ``NaN`` for weightless levels and in the trailing
+        column read by unseen code ``-1``. Resets per-level curveless state on every build.
+        """
+        self._curveless, self._level_columns = (), ()
+        self._own_rows = self._level_claims = self._level_totals = None
+        if self.basis != "sz" or self._selects_lines:
+            return
+        held = slice(None) if weight is None else np.asarray(weight).ravel() > 0.0
+        own = pd.Series(x[held]).groupby(codes[held]).agg(["min", "max"])
+        self._own_rows = own.reindex([*range(len(self._levels)), -1]).to_numpy(dtype=np.float64).T
+
+    def _on_own_rows(self, x: NDArray, codes: NDArray) -> NDArray:
+        """Clamp ``x`` to each level's positive-weight training range for unpenalised-line ``sz``.
+
+        Beyond its own rows, a level's deviation stays at the nearest endpoint; returns ``x``
+        unchanged for other terms, levels evaluated at the population curve, and older saves.
+        """
+        own = self._own_rows
+        if own is None:
+            return x
+        if at_average := self._levels_at_population():
+            codes = np.where(np.isin(codes, at_average), -1, codes)
+        low, high = own[:, codes]
+        return np.where(x < low, low, np.where(x > high, high, x))
+
     def _resolve_lambda_policies(self) -> dict[str, LambdaPolicy] | None:
         if self._lambda_policy is None:
             return None
@@ -979,6 +1052,63 @@ class FactorSmooth:
             repeated_penalty_components=self._base_penalty_components,
         )
 
+    def _leave_curves(self, design: Any, short: NDArray[np.bool_]) -> Any:
+        """Rebuild the ``sz`` curve matrix without ``short`` levels, or return ``None`` if fewer than two remain.
+
+        Returns ``design`` unchanged when no level is short. Rows of dropped levels evaluate to
+        zero in the curve basis so they are fitted by the population curve and a level offset.
+        """
+        from superglm.group_matrix import FactorSmoothGroupMatrix
+
+        if np.count_nonzero(~short) < 2:
+            short = np.ones_like(short)
+        self._curveless = tuple(np.flatnonzero(short).tolist())
+        if not self._curveless:
+            return design
+        if short.all():
+            self._forget_levels()
+            return None
+        out = short[design.codes]
+        if design.is_discrete:
+            basis = np.vstack([design.B_unique, np.zeros(design.raw_width)])
+            bins = np.where(out, len(design.B_unique), design.bin_idx)
+        else:
+            basis, bins = design.B, None
+            basis.data[np.repeat(out, np.diff(basis.indptr))] = 0.0
+        return FactorSmoothGroupMatrix(
+            basis,
+            np.where(out, 0, (np.cumsum(~short) - 1)[design.codes]),
+            int(np.count_nonzero(~short)),
+            natural_map=design.natural_map,
+            levels=[self._levels[code] for code in self._curved],
+            repeated_penalty_components=design.repeated_penalty_components,
+            factor_basis="sz",
+            lambda_policies=design.lambda_policies,
+            bin_idx=bins,
+        )
+
+    def _level_info(self, codes: NDArray, weight: float, pulled: NDArray) -> GroupInfo:
+        """Build the ``GroupInfo`` block for ``_level_columns`` with one indicator column per level.
+
+        Applies a fixed ridge of ``weight`` to levels flagged in ``pulled``; emits a single zero
+        placeholder column when no held levels are assigned to this term.
+        """
+        held = list(self._level_columns)
+        width = max(len(held), 1)
+        place = np.full(len(self._levels), width)
+        place[held] = np.arange(len(held))
+        ridge = np.diag(pulled[held].astype(np.float64)) if held else np.eye(1)
+        return GroupInfo(
+            columns=None,
+            n_cols=width,
+            row_support=(np.eye(width + 1)[:, :width], place[codes]),
+            subgroup_name="level",
+            penalty_matrix=ridge,
+            penalty_components=[("ten_claims", ridge)],
+            penalty_in_term_coordinates=True,
+            lambda_policies={"ten_claims": LambdaPolicy.fixed(weight)},
+        )
+
     def build(
         self,
         x: NDArray,
@@ -995,6 +1125,7 @@ class FactorSmooth:
         codes = self._factorize_group(group, sample_weight)
         if len(numeric) != len(codes):
             raise ValueError("FactorSmooth variable and group lengths differ.")
+        self._record_own_rows(numeric, codes, sample_weight)
         exact_basis = self._build_marginal(
             numeric,
             retain_basis=True,
@@ -1023,6 +1154,7 @@ class FactorSmooth:
         codes = self._factorize_group(group, sample_weight)
         if len(numeric) != len(codes):
             raise ValueError("FactorSmooth variable and group lengths differ.")
+        self._record_own_rows(numeric, codes, sample_weight)
         self._build_marginal(
             numeric,
             retain_basis=False,
@@ -1093,7 +1225,7 @@ class FactorSmooth:
     ) -> NDArray[np.float64]:
         """Score fitted level-specific deviations without expanding factor geometry."""
         numeric, codes = self.validate_prediction_values(x, group)
-        basis = self.marginal_basis(numeric)
+        basis = self.marginal_basis(self._on_own_rows(numeric, codes))
         blocks = self._level_blocks(beta)
         result = np.zeros(len(numeric), dtype=np.float64)
         known = codes >= 0
@@ -1111,8 +1243,16 @@ class FactorSmooth:
         return self._levels
 
     def level_log_deviations(self, x: NDArray, beta: NDArray) -> NDArray[np.float64]:
-        """Return each fitted level's log deviation at ``x``, with one row per value and one column per level."""
-        return self.marginal_basis(x) @ self._level_blocks(beta).T
+        """Return each fitted level's log deviation at ``x`` (one row per value, one column per level).
+
+        Matches :meth:`score`: under ``basis="sz"`` without ``select=True``, each level's curve
+        holds constant beyond its positive-weight training range.
+        """
+        blocks = self._level_blocks(beta)
+        codes = np.arange(len(blocks))
+        at = self._on_own_rows(np.repeat(x, len(codes)), np.tile(codes, len(x)))
+        basis = self.marginal_basis(at).reshape(len(x), len(codes), -1)
+        return np.einsum("ijk,jk->ij", basis, blocks)
 
     def banded_deviation(self, band: NDArray, group: NDArray, cells: NDArray) -> NDArray:
         """Return each row's banded log deviation from ``cells`` (bands by levels), or 0 for an unlisted level."""
@@ -1136,18 +1276,16 @@ class FactorSmooth:
         identified and only a weightless level is recorded, predicted at the population curve.
         """
         from superglm.diagnostics.separation import separated_factor_smooth_spans
-        from superglm.solvers._structured.layout import sz_level_identification
+        from superglm.solvers._structured.layout import (
+            _sz_penalty_null_space,
+            sz_level_identification,
+        )
 
-        self._unidentified_levels = ()
-        self._free_directions = ()
-        self._weightless_levels = ()
-        self._separated_levels = ()
-        self._separated_directions = ()
-        self._free_complement = "lowest_order"
-        self._population_null_space = None
-        self._group_left_out = self._group_held = ()
-        self._folds_group = False
-        if self.basis != "sz":
+        self._forget_levels()
+        if self.basis != "sz" or self._curveless:
+            return ()
+        if self._level_claims is not None and "right-censored" not in boundaries:
+            self._population_null_space = _sz_penalty_null_space(design)
             return ()
         lines = dict(design.repeated_penalty_components).get("null")
         if lines is not None:
@@ -1177,6 +1315,29 @@ class FactorSmooth:
         self._separated_directions = tuple(spans.values())
         self._population_null_space = rows.null_space
         return separated
+
+    def _forget_levels(self) -> None:
+        """Reset unidentified- and separated-level state to the all-identified default."""
+        self._unidentified_levels = ()
+        self._free_directions = ()
+        self._weightless_levels = ()
+        self._separated_levels = ()
+        self._separated_directions = ()
+        self._free_complement = "lowest_order"
+        self._population_null_space = None
+        self._group_left_out = self._group_held = ()
+        self._folds_group = False
+
+    @property
+    def _curved(self) -> NDArray[np.intp]:
+        """Sorted level codes that retain a curve of their own, in coefficient order."""
+        return np.setdiff1d(np.arange(len(self._levels)), self._curveless)
+
+    @property
+    def _widths(self) -> tuple[int, int]:
+        """Return ``(n_free_curves, n_level_columns)``, including the placeholder when no curves remain."""
+        curves = max(len(self._levels) - len(self._curveless) - (self.basis == "sz"), 0)
+        return curves, len(self._level_columns) or int(not curves)
 
     @property
     def _selects_lines(self) -> bool:
@@ -1449,7 +1610,8 @@ class FactorSmooth:
             codes = np.full(len(numeric), -1, dtype=np.intp)
         else:
             numeric, codes = self.validate_prediction_values(x, group)
-        basis = self.marginal_basis(numeric)
+        held = self._on_own_rows(numeric, codes)
+        basis = self.marginal_basis(held)
         raw = self._level_blocks(beta)
         if level_constants is None:
             blocks, offset = self._identified_blocks(raw)
@@ -1472,6 +1634,8 @@ class FactorSmooth:
         coefficients = blocks[np.maximum(codes, 0)]
         coefficients[codes < 0] = offset
         result = np.einsum("ij,ij->i", basis, coefficients, optimize=True)
+        beyond = np.flatnonzero(held != numeric)
+        result[beyond] += (self.marginal_basis(numeric[beyond]) - basis[beyond]) @ offset
         if population and level_constants is not None:
             known = pd.Index(self._levels).get_indexer(group_values)
             result[known >= 0] -= np.asarray(level_constants, dtype=np.float64)[known[known >= 0]]
@@ -1487,13 +1651,23 @@ class FactorSmooth:
 
     def _level_blocks(self, beta: NDArray) -> NDArray[np.float64]:
         """Return coefficients for every fitted level in marginal coordinates."""
-        coefficient_levels = len(self._levels) if self.basis == "fs" else len(self._levels) - 1
-        expected = coefficient_levels * self.k
+        curves, columns = self._widths
+        expected = curves * self.k + columns
         coefficients = np.asarray(beta, dtype=np.float64)
         if coefficients.shape != (expected,):
             raise ValueError(f"beta must have shape ({expected},).")
-        free = coefficients.reshape(coefficient_levels, self.k)
-        return free if self.basis == "fs" else expand_sum_to_zero_blocks(free)
+        free = coefficients[: curves * self.k].reshape(curves, self.k)
+        if self.basis == "fs":
+            return free
+        if not self._curveless:
+            return expand_sum_to_zero_blocks(free)
+        blocks = np.zeros((len(self._levels), self.k))
+        if curves:
+            blocks[self._curved] = expand_sum_to_zero_blocks(free)
+        held = list(self._level_columns)
+        constant = self._lowest_order_null_space(1)[:, 0]
+        blocks[held] = np.outer(coefficients[curves * self.k :][: len(held)], constant)
+        return blocks
 
     def transform(
         self,
@@ -1502,7 +1676,7 @@ class FactorSmooth:
     ) -> NDArray[np.float64]:
         """Materialize a small prediction matrix for compatibility and references."""
         numeric, codes = self.validate_prediction_values(x, group)
-        return self._level_rows(self.marginal_basis(numeric), codes)
+        return self._level_rows(self.marginal_basis(self._on_own_rows(numeric, codes)), codes)
 
     def prediction_rows(self, x: NDArray, group: NDArray) -> NDArray[np.float64]:
         """Return the prediction design matrix matching ``_score_identified`` row for row.
@@ -1511,29 +1685,38 @@ class FactorSmooth:
         reads the common curve while the remaining component reads the level's columns.
         """
         numeric, codes = self.validate_prediction_values(x, group)
-        basis, common = self.marginal_basis(numeric), self._population_contrast()
+        held = self._on_own_rows(numeric, codes)
+        basis, common = self.marginal_basis(held), self._population_contrast()
         if common is None:
             return self._level_rows(basis, codes)
         whole = dict.fromkeys((-1, *self._levels_at_population()), np.eye(self.k))
         shared = np.zeros_like(basis)
         for level, projector in {**self._free_projectors(), **whole}.items():
             shared[codes == level] = basis[codes == level] @ projector
-        rows, at = self._level_rows(basis - shared, codes), np.flatnonzero(shared.any(axis=1))
+        rows, beyond = self._level_rows(basis - shared, codes), np.flatnonzero(held != numeric)
+        shared[beyond] += self.marginal_basis(numeric[beyond]) - basis[beyond]
+        at = np.flatnonzero(shared.any(axis=1))
         rows[at] += shared[at] @ common
         return rows
 
     def _level_rows(self, basis: NDArray, codes: NDArray) -> NDArray[np.float64]:
-        """Place each row's ``basis`` into its level's columns (or ``-basis`` across all blocks for the last ``sz`` level)."""
-        coefficient_levels = len(self._levels) if self.basis == "fs" else len(self._levels) - 1
-        result = np.zeros((len(basis), coefficient_levels * self.k), dtype=np.float64)
-        free_rows = np.flatnonzero((codes >= 0) & (codes < coefficient_levels))
+        """Place each row's ``basis`` into its level's columns (or ``-basis`` across all blocks for the last ``sz`` level).
+
+        Rows of a curveless level assigned to this term place ``1.0`` in their level column.
+        """
+        curves, columns = self._widths
+        result = np.zeros((len(basis), curves * self.k + columns), dtype=np.float64)
+        place = pd.Index(self._curved).get_indexer(codes) if self._curveless else codes
+        free_rows = np.flatnonzero((place >= 0) & (place < curves))
         if len(free_rows):
-            columns = codes[free_rows, None] * self.k + np.arange(self.k)[None, :]
-            result[free_rows[:, None], columns] = basis[free_rows]
-        if self.basis == "sz":
-            final_rows = np.flatnonzero(codes == len(self._levels) - 1)
-            if len(final_rows):
-                result[final_rows] = np.tile(-basis[final_rows], (1, coefficient_levels))
+            at = place[free_rows, None] * self.k + np.arange(self.k)[None, :]
+            result[free_rows[:, None], at] = basis[free_rows]
+        if self.basis == "sz" and curves:
+            final_rows = np.flatnonzero(place == curves)
+            result[final_rows, : curves * self.k] = np.tile(-basis[final_rows], (1, curves))
+        held = pd.Index(self._level_columns).get_indexer(codes)
+        rows = np.flatnonzero(held >= 0)
+        result[rows, curves * self.k + held[rows]] = 1.0
         return result
 
     def reconstruct(self, beta: NDArray) -> dict[str, Any]:
@@ -1544,6 +1727,10 @@ class FactorSmooth:
         coefficients are returned as its deviation from the identified
         population curve, and the result includes ``population_offset`` (which
         the reported main-effect curve adds as ``b(x)' c``).
+
+        Under ``basis="sz"`` without ``select=True``, ``b(x) @ coef`` matches predictions inside
+        each level's positive-weight training range only; beyond that range the deviation holds
+        constant at the nearest endpoint (:meth:`_on_own_rows`), as :meth:`factor_smooth` reports.
         """
         blocks = self._level_blocks(beta)
         extra: dict[str, Any] = {}
@@ -1644,7 +1831,7 @@ def share_group_levels(specs: Any) -> None:
     for group, (every, some) in known.items():
         left_out[group] |= some - every
     for spec in terms:
-        codes = range(len(spec._levels))
+        codes = spec._curved.tolist()
         spec._group_left_out = tuple(c for c in codes if spec._levels[c] in left_out[spec.group])
         spec._group_held = tuple(c for c in codes if spec._levels[c] in held[spec.group])
     folded: set = set()

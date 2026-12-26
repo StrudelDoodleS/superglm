@@ -15,7 +15,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._predictor_compiler import _has_free_lines
 from superglm._warn import quiet_warnings
+from superglm.diagnostics.separation import disclose_levels_without_curves
 from superglm.distributional.family import (
     ChunkPreparedLikelihoodFamily,
     DefaultPredictionFamily,
@@ -23,6 +25,7 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     FamilyLikelihoodPlan,
     ObservationContract,
+    ResponseBoundaryFamily,
     _likelihood_reuse_contract,
     bounded_observation,
     plan_observation,
@@ -86,6 +89,7 @@ from superglm.distributional.separation import (
     disclose_driven_curves,
     disclose_predictor_separation,
     format_censored_separation_message,
+    level_claims,
     predictor_response_boundaries,
     record_factor_smooth_levels,
     scan_censored_separation,
@@ -107,6 +111,7 @@ from superglm.distributional.weights import (
 )
 from superglm.features._change_point_rows import change_points_of, check_combinations
 from superglm.features.change_point import Placements
+from superglm.features.factor_smooth import disclose_factors_of_groups
 from superglm.features.missing import (
     check_numbers,
     mark_dates,
@@ -116,6 +121,7 @@ from superglm.features.missing import (
     warn_no_level,
 )
 from superglm.features.points import finds_points, note_stretches, support, to_find
+from superglm.types import reported_lambdas
 
 
 def _readonly(values: NDArray, missing: NDArray | None = None) -> NDArray[np.float64]:
@@ -1031,7 +1037,7 @@ def _fixed_fit_lambdas(
     values: Mapping[str, float] = {} if supplied is None else supplied
     if not isinstance(values, Mapping):
         raise TypeError("lambdas must be a qualified penalty-name mapping")
-    unknown = set(values) - set(layout.penalty_names)
+    unknown = set(reported_lambdas(values)) - set(layout.penalty_names)
     if unknown:
         raise ValueError(f"unknown penalty lambda names: {sorted(unknown)}")
 
@@ -1335,6 +1341,14 @@ def _fit_once(
                 n_bins_config=n_bins,
                 separation_boundaries=None if separation_boundaries is None else curves_read[0],
                 separation_response=curves_read[1],
+                claims=level_claims(family, response_ends, retained_y, likelihood_plan)
+                if response_ends is not None
+                and any(
+                    _has_free_lines(s) and s.group not in t.features
+                    for t in templates
+                    for s in t.interaction_specs.values()
+                )
+                else {},
                 response_ends=curves_read[0],
             )
         warn_no_level(designs_of(compiled))
@@ -1529,6 +1543,14 @@ def _fit_once(
         )
     disclose_predictor_separation(separation_findings, compiled, given_weights)
     disclose_driven_curves(compiled, layout, result.coefficients)
+    curves = [
+        (f"{predictor.name}:{term}", spec)
+        for predictor in compiled
+        for term, spec in predictor.compiled.interaction_specs.items()
+    ]
+    amounts = not isinstance(family, ResponseBoundaryFamily)
+    disclose_levels_without_curves(curves, separation_policy, amounts=amounts)
+    disclose_factors_of_groups(curves)
     return candidate
 
 

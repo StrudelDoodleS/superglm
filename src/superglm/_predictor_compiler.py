@@ -13,7 +13,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, partial
 from types import MappingProxyType
-from typing import Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 import pandas as pd
@@ -94,12 +94,17 @@ from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
 from superglm.features.points import of_term, points_block, points_of, support
 from superglm.features.spline import _BUILT_IN_SPLINES, _SPLINE_BUILD, _SplineBase
 from superglm.group_matrix import (
+    CategoricalGroupMatrix,
     DesignMatrix,
     DiscretizedSSPGroupMatrix,
+    FactorSmoothGroupMatrix,
     GroupMatrix,
     SparseSSPGroupMatrix,
 )
 from superglm.types import DiscreteTensorBuildResult, FeatureSpec, GroupInfo, GroupSlice
+
+if TYPE_CHECKING:
+    from superglm.diagnostics.separation import LevelClaims
 
 # The built-in builds as defined, which the design builder replaces by its own
 # (row support found on distinct values or cells). A subclass override, or a
@@ -379,6 +384,8 @@ class _BuiltInteraction:
     result: Any
     blocks: list[_Block]
     records: list[tuple]
+    # Per-row group codes for unpenalised-line sz terms without a main group term.
+    codes: NDArray | None = None
 
 
 def _term_test_basis(
@@ -474,6 +481,7 @@ class _Build:
     weighted_centre: bool = False
     separation_offset: NDArray | None = None
     parameter: str = "mean"
+    claims: LevelClaims | None = None
     response_ends: tuple = ()
     least_blank_rows: int = 1
 
@@ -1444,7 +1452,92 @@ def _build_interaction(
     if gap is not None:
         _zero_rows(result if isinstance(result, list) else [result], gap)
     blocks = _interaction_blocks(build, iname, ispec, result, binned)
-    return _BuiltInteraction(ispec, result, blocks, records)
+    codes = None
+    # Beside a main term on the group column (warned as redundant), every level keeps its curve
+    # because an unpenalised group term would absorb curveless levels.
+    if _has_free_lines(ispec) and ispec.group not in specs:
+        codes = cast(FactorSmoothGroupMatrix, blocks[0].matrix).codes
+        if build.claims is not None:
+            blocks = _curves_with_claims(build, build.claims, ispec, blocks[0])
+    return _BuiltInteraction(ispec, result, blocks, records, codes)
+
+
+def _has_free_lines(ispec: Any) -> bool:
+    """Return whether ``ispec`` is an ``sz`` ``FactorSmooth`` with unpenalised per-level lines."""
+    return isinstance(ispec, FactorSmooth) and ispec.basis == "sz" and not ispec._selects_lines
+
+
+def _curves_with_claims(
+    build: _Build, claims: LevelClaims, spec: FactorSmooth, block: _Block
+) -> list[_Block]:
+    """Restrict an ``sz`` block to levels qualifying for a curve and record per-level totals.
+
+    Excludes levels flagged by ``levels_short_of_claims`` and any level without a curve on the
+    mean predictor; returns an empty list when fewer than two curves remain.
+    """
+    from superglm.diagnostics.separation import levels_short_of_claims
+
+    design, weights = cast(FactorSmoothGroupMatrix, block.matrix), build.sample_weight
+    response = cast(NDArray, build.separation_response)
+    short, held = levels_short_of_claims(design, claims, response, weights)
+    short |= pd.Index(spec._levels).isin(claims.without.get(spec.group, ()))
+    curves = spec._leave_curves(design, short)
+    if spec._curveless:
+        exposure = weights
+        if (offset := build.separation_offset) is not None:
+            exposure = weights * np.exp(offset - np.max(offset))
+        *totals, amounts = (
+            np.bincount(design.codes, weights=part, minlength=design.n_levels)
+            for part in (None, weights, exposure, claims.held[0])
+        )
+        held = np.asarray([amounts], dtype=np.float64) if held is None else held
+        spec._level_totals = np.stack([*totals, held.min(axis=0)]).astype(np.float64)
+    spec._level_claims = None if held is None else held[0]
+    return [] if curves is None else [block._replace(matrix=curves, n_cols=curves.shape[1])]
+
+
+def _level_block(
+    build: _Build, iname: str, term: _BuiltInteraction, terms: Sequence[tuple[str, Any]]
+) -> _Block | None:
+    """Build the curveless-level block carried by the last ``sz`` term on ``spec.group``.
+
+    Holds one indicator column per level left curveless by every ``sz`` term on that group
+    (or a placeholder column if no curves remain); returns ``None`` when the term keeps
+    curves and owns no level columns.
+    """
+    spec = term.spec
+    if term.codes is None or build.claims is None or not spec._curveless:
+        return None
+    beside = [(name, t) for name, t in terms if _has_free_lines(t) and t.group == spec.group]
+    if iname == beside[-1][0]:
+        held = set.intersection(*({t._levels[c] for c in t._curveless} for _, t in beside))
+        spec._level_columns = tuple(c for c in spec._curveless if spec._levels[c] in held)
+    if term.blocks and not spec._level_columns:
+        return None
+    free = build.claims.on_mean and not build.claims.boundaries
+    pulled = cast(NDArray, spec._level_claims) == 0.0 if free else np.ones(len(spec._levels))
+    info = spec._level_info(term.codes, build.claims.weight(), pulled)
+    [block] = _interaction_blocks(build, iname, spec, [info], None)
+    return block if term.blocks else block._replace(name=iname)
+
+
+def _group_factors(build: _Build, assembly: _Assembly, term: _BuiltInteraction) -> tuple:
+    """Return ``Categorical`` main terms that are constant within every level of ``term``.
+
+    Empty when ``term`` has no curves; otherwise those factors lie in the span of the
+    unpenalised per-curve intercepts.
+    """
+    from superglm.solvers._structured.selection import _parent_codes
+
+    if term.codes is None or not term.blocks:
+        return ()
+    return tuple(
+        group.feature_name
+        for group, matrix in zip(assembly.groups, assembly.matrices, strict=True)
+        if isinstance(build.specs.get(group.feature_name), Categorical)
+        and isinstance(matrix, CategoricalGroupMatrix)
+        and _parent_codes(term.codes, matrix.codes, len(term.spec._levels)) is not None
+    )
 
 
 def _disclose_unidentified_bilinear(build: _Build, iname: str, term: _BuiltInteraction) -> None:
@@ -1542,6 +1635,7 @@ def compile_predictor_design(
     weighted_centre: bool = False,
     separation_offset: NDArray | None = None,
     parameter: str = "mean",
+    claims: LevelClaims | None = None,
     response_ends: tuple = (),
     least_blank_rows: int = 1,
 ) -> CompiledPredictorDesign:
@@ -1569,7 +1663,9 @@ def compile_predictor_design(
     curve is printed as it is fitted, centred on ``geometry_weight``, which its cap
     is then stated on; scalar SuperGLM centres it on each row of positive weight
     once (``runtime_canonicalize``).  ``parameter`` names the predictor, whose own
-    curves a cap against a fitted model reads.  ``group_pricing`` and ``alias_prune`` are as
+    curves a cap against a fitted model reads.  ``claims`` supplies per-row response counts
+    determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
+    level's curve).  ``group_pricing`` and ``alias_prune`` are as
     ``build_design_matrix`` documents them; ``ranged_margins`` as
     ``refuse_unsupported_interaction_parents``.  ``eigenbasis_turn=False``
     keeps every raw block in its declared coordinates (``_process_info``).
@@ -1646,6 +1742,7 @@ def compile_predictor_design(
         weighted_centre=weighted_centre,
         separation_offset=separation_offset,
         parameter=parameter,
+        claims=claims,
         response_ends=response_ends,
         least_blank_rows=least_blank_rows,
     )
@@ -1657,7 +1754,7 @@ def compile_predictor_design(
     assembly = _Assembly(group_pricing)
     sz_groups: dict[str, list[str]] = {}
     for ispec in interaction_specs.values():
-        if isinstance(ispec, FactorSmooth) and ispec.basis == "sz" and not ispec._selects_lines:
+        if _has_free_lines(ispec):
             sz_groups.setdefault(ispec.variable, []).append(ispec.group)
     blanks = _blanks(build, feature_order)
     for name in feature_order:
@@ -1713,10 +1810,14 @@ def compile_predictor_design(
     # own, so they build on the pool (``_parallel.pooled_map``); the design
     # is assembled from them in interaction order, as the serial loop did.
     built = pooled_map(build_interaction, list(interaction_order), build_row_bytes * n)
+    ordered = [(name, interaction_specs[name]) for name in interaction_order]
     try:
         for iname, term in zip(interaction_order, built, strict=True):
             assembly.separation_records.extend(term.records)
-            for block in term.blocks:
+            levels = _level_block(build, iname, term, ordered)
+            if term.codes is not None:
+                term.spec._group_factors = _group_factors(build, assembly, term)
+            for block in (*term.blocks, *([] if levels is None else [levels])):
                 assembly.place(block, iname)
             _hold_interaction_transform(term)
             _disclose_unidentified_bilinear(build, iname, term)

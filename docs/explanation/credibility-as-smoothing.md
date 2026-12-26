@@ -9,7 +9,10 @@ instead of receiving unrestricted fixed effects.
 it estimates centered level deviations around a required global curve. Its
 wiggle is smoothed, but its polynomial null space is not fully shrunk unless
 the term has `select=True`, and its level table is not labelled as
-credibility or collapse.
+credibility or collapse. The exception is an unpenalised-line `sz` term in count,
+claim-cost, or binary fits: small groups without enough claims for a curve keep
+the average curve plus a level offset shrunk towards it with weight equivalent to
+10 claims ([Centered SZ deviations](#centered-sz-deviations)).
 
 | SuperGLM | mgcv analogue | What varies by level |
 |---|---|---|
@@ -228,9 +231,11 @@ model = SuperGLM(
 regional_deviation = model.factor_smooth("DrivAge:Region:sz", grid=80)
 ```
 
-Equivalent marginal coefficients across levels sum to zero, so the deviation
-curves also sum to zero pointwise. There is one shared `wiggle` lambda. The
-polynomial null space remains unpenalized: even an extremely large wiggle
+Equivalent marginal coefficients across the levels with a curve sum to zero, so
+their deviation curves sum to zero wherever all curved levels have training rows
+(beyond its own rows, each level holds its endpoint deviation). There is one shared
+`wiggle` lambda. The polynomial null space remains unpenalised: even an extremely
+large wiggle
 lambda can leave finite linear or low-order polynomial deviations. With
 `select=True` (see "Penalizing SZ levels' lines: `select=True`" in the
 [interactions guide](../how-to/specify-interactions.md)), a second `null`
@@ -239,6 +244,34 @@ shrink every deviation to zero. For every `sz` term, with or without
 `select`, `regional_deviation.collapsed` is `None`, and its table reports
 support, information, EDF, and coefficient norms without `credibility` or
 `shrinkage` columns.
+
+Without `select=True`, small groups in count, claim-cost, and binary fits do not
+receive a curve of their own (see
+[Groups with sparse levels](../how-to/specify-interactions.md#groups-with-sparse-levels)).
+Each keeps the average group's curve plus its own level offset, shrunk towards the
+average with a fixed prior weight equivalent to 10 claims:
+
+- **Credibility scale.** For counts, this acts as a random effect with fixed
+  log-scale variance $1/10$ (standard deviation $0.32$), giving credibility near
+  $Z = E / (E + 10)$ when $E$ claims are expected at the average curve (10 expected
+  claims carry half weight). In other families the weight is 10 times one event's
+  mean Fisher information: about 9 for negative binomial ($\theta = 1.5$, 10%
+  frequency), 10 positive-response rows for Tweedie, and 10 of the rarer outcome
+  for binary responses.
+- **Standard errors and coverage.** In `table`, curveless levels show
+  `own_curve=False`, their log offset in `effect`, and that level's own standard
+  error in `posterior_se` (excluding the average curve's; `predict_link(se_fit=True)`
+  includes both). For counts `posterior_se` is at most $0.32$ ($0.24$ with zero
+  claims where $7.7$ are predicted); for claim cost it grows with severity spread
+  ($1.71$ on 2 claims and $1.80$ on none on a French motor book). Across simulated
+  books of 30 to 300 brokers, nominal 90% intervals cover 93%–99% of true values
+  when broker log-effects have standard deviation $0.2$, falling to 71%–73% when
+  true spread is $0.54$ because the fixed weight shrinks further than the data warrant.
+- **Not an estimated smoothing parameter.** The fixed ridge is omitted from
+  `factor_smooth().lambdas`, `summary()`, `Splice.lambdas_`, and AIC's smoothing
+  degrees of freedom. It appears in raw solver records (`reml_diagnostics()`,
+  `SuperLSS.smoothing_parameters_`, `training_telemetry()`) under keys ending in
+  `ten_claims`, which warm starts ignore automatically.
 
 The `sz` coefficients use the same coordinates as `fs`: for each level, the
 coordinates in which the wiggle penalty is diagonal, then the unpenalized
@@ -368,15 +401,22 @@ structured solver above a size crossover. The crossover is reached only when
 the structured term spans most of the coefficient columns: a wide random
 effect beside an equally wide dense border fits faster on Gram. The choice
 reads only the model's terms, their sizes, which grouping levels sit inside
-which others, and whether the family and link bound the predicted mean.
+which others, and whether the family and link bound the predicted mean — plus, for
+an unpenalised-line `sz` term, which levels qualify for a curve (fitted values do
+not depend on the solver).
 
 - **A fit never switches solver.** If the structured solver cannot finish a
   fit, the fit stops with an error that names the cause.
 - **`direct_solve="gram"` fits the same model with the dense solver.**
 - **`direct_solve="structured"` forces the structured solver.** It is useful
-  for reproducible benchmarking.
-- **A thinly observed `sz` level is kept.** A level with fewer distinct values
-  than its smooth's unpenalized part stays in the model.
+  for reproducible benchmarking. When no `FactorSmooth` level qualifies for a curve,
+  there is nothing to eliminate, so the dense solver runs and
+  `result.direct_fallback_reason` records why.
+- **A thinly observed `sz` level is kept (unbounded `SuperGLM` fits only).** In a
+  `SuperGLM` severity fit (normal or gamma), a level with fewer distinct values than
+  its smooth's unpenalised part stays in the model (count, claim-cost, and binary
+  fits give such a level a level offset instead of a curve). The next two points
+  apply to those unbounded fits too.
 - **Its standard errors can be missing.** Such a level can leave every
   standard error of the term and of its main effect missing (NaN).
 - **The structured solver names the level.** It names such a level in a

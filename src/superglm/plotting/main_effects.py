@@ -115,7 +115,7 @@ def _mark_blank(ax, ti: TermInference, interval: str | None, place: float) -> No
     ax.set_ylim(mark.axis)
 
 
-def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool):
+def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool, model=None):
     """Render a spline/polynomial relativity panel."""
     ti = parted_at_jumps(ti)
     x = ti.x
@@ -188,6 +188,11 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
         )
 
     ax.plot(x, rel, color=_LINE_COLOR, linewidth=_LINE_WIDTH, label="Relativity", zorder=5)
+    # Beside an unpenalised-line sz term on this variable, cap the y-axis at 3x the curve maximum
+    # so wide confidence bands do not flatten the line.
+    terms = () if model is None else model._interaction_specs.values()
+    if any(getattr(t, "_own_rows", None) is not None and t.variable == ti.name for t in terms):
+        ax.set_ylim(top=min(ax.get_ylim()[1], 3.0 * np.max(rel)))
 
     if show_knots and ti.spline is not None and ti.spline.interior_knots.size > 0:
         knots = ti.spline.interior_knots
@@ -374,7 +379,7 @@ def plot_term(
         needs_strip = has_density and ti.name in frame.columns
         fig, ax, ax_den = _make_continuous_figure(needs_strip, figsize)
 
-        _plot_spline_panel(ax, ti, interval, show_knots)
+        _plot_spline_panel(ax, ti, interval, show_knots, model)
         ax.set_ylabel("Relativity")
 
         if ax_den is not None:
@@ -793,7 +798,7 @@ def plot_relativities(
             display_ti = piecewise_display_term(ti)
 
         if display_ti.kind in ("spline", "polynomial", "piecewise"):
-            _plot_spline_panel(ax, display_ti, interval, show_knots)
+            _plot_spline_panel(ax, display_ti, interval, show_knots, model)
 
             if ax_den is not None:
                 knots = display_ti.spline.interior_knots if display_ti.spline is not None else None

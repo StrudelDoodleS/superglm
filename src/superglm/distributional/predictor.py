@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, cast
@@ -17,6 +17,7 @@ from superglm._frame import EagerFrame
 from superglm._predictor_compiler import CompiledPredictorDesign, compile_predictor_design
 from superglm._row_arrays import row_array
 from superglm._warn import FeatureBuildError
+from superglm.diagnostics.separation import LevelClaims
 from superglm.distributional.family import ParameterSpec
 from superglm.distributional.offsets import normalize_offset, shape_fit_offsets, sum_offset_sources
 from superglm.distributional.weights import ResolvedLikelihoodWeights
@@ -735,6 +736,7 @@ def compile_predictors(
     lambda2: float | dict[str, float] = 0.1,
     separation_boundaries: Sequence[tuple[str, ...]] | None = None,
     separation_response: NDArray | None = None,
+    claims: Mapping[str, LevelClaims] = MappingProxyType({}),
     response_ends: Sequence[tuple[str, ...]] | None = None,
     rules_must_hold: bool = False,
 ) -> tuple[CompiledPredictor, ...]:
@@ -756,6 +758,10 @@ def compile_predictors(
     ``response_ends`` supplies the family's separation boundaries regardless of the
     separation policy so blank-row level eligibility can be decided in
     ``compile_predictor_design``.
+
+    ``claims`` maps parameter names to ``LevelClaims`` governing ``sz`` level curve
+    eligibility (absent parameters keep every level's curve). The mean predictor runs
+    first so any level without a curve there also drops its curves on later parameters.
 
     ``rules_must_hold=True`` refuses a shape rule that a fit ignores with a warning.
     """
@@ -803,13 +809,14 @@ def compile_predictors(
     mean, exposed = parameter_tuple[0], predictor_tuple[0]
     log_link = is_multiplicative(resolve_predictor_link(mean, exposed))
     built: list[CompiledPredictor] = []
+    without: dict[Hashable, set] = {}
     # The mean x scale curvature pairs groups of two predictors, so their
     # tensors are numbered apart (``compile_predictor_design``).
     first_tensor_id = 0
     for parameter_index, (parameter, predictor) in enumerate(
         zip(parameter_tuple, predictor_tuple, strict=True)
     ):
-        link = resolve_predictor_link(parameter, predictor)
+        link, told = resolve_predictor_link(parameter, predictor), claims.get(predictor.name)
         # RandomEffect(nested_in=) is a statement about the training rows,
         # checked where they are first bound.
         validate_declared_nesting(predictor.features, X.column_array)
@@ -840,6 +847,7 @@ def compile_predictors(
                     intercept=predictor.intercept,
                     weighted_centre=True,
                     parameter=predictor.name,
+                    claims=None if told is None else told._replace(without=without),
                     response_ends=() if response_ends is None else response_ends[parameter_index],
                     # Later parameters require at least ten informative blank rows for stability.
                     least_blank_rows=10 if parameter_index else 1,
@@ -879,6 +887,11 @@ def compile_predictors(
                 )
                 predictor = _without_rules(predictor, lambda name, _, f=refused[0]: name == f)
         _warn_unapplied_fit_rules(predictor, compiled, stacklevel=3)
+        if told is not None and told.on_mean:
+            # Levels without a curve on the mean drop their curves on later parameters too, preventing joint drift.
+            for spec in compiled.interaction_specs.values():
+                if columns := getattr(spec, "_level_columns", ()):
+                    without[spec.group] = {spec._levels[code] for code in columns}
         tensor_ids = [getattr(matrix, "tensor_id", -1) for matrix in compiled.design.group_matrices]
         first_tensor_id = max(first_tensor_id, 1 + max(tensor_ids, default=-1))
         compiled = _center_selected_smooths(

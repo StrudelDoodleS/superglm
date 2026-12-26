@@ -14,6 +14,16 @@ from superglm import FactorSmooth, LambdaPolicy, Spline, SuperGLM
 from .test_penalized_standard_errors import dense_raw_standard_errors
 
 
+def _assert_deviations(curves: pd.DataFrame) -> None:
+    """Assert level effects sum to zero across the shared range and stay constant beyond each level's own rows."""
+    pivot = curves.pivot(index="x", columns="level", values="effect")
+    shared = curves.groupby("x")["own_range"].all()
+    assert 0 < shared.sum() < len(shared)
+    np.testing.assert_allclose(pivot[shared].sum(axis=1), 0.0, atol=2e-12)
+    beyond = curves[~curves["own_range"].astype(bool)]
+    assert beyond.groupby(["level", beyond["x"] > 0.0])["effect"].agg(np.ptp).max() == 0.0
+
+
 def _data(
     *,
     labels: tuple[object, ...] = ("alpha", "beta", "delta", "gamma", "omega"),
@@ -127,7 +137,7 @@ def test_released_sz_report_is_backend_neutral(direct_solve: str):
 def test_sz_report_has_deviation_semantics_and_exact_zero_sum(discrete: bool) -> None:
     X, y = _data()
     model = _fit(_model(discrete=discrete), X, y)
-    grid = np.linspace(-0.85, 0.85, 13)
+    grid = np.linspace(-1.0, 1.0, 13)
 
     report = model.factor_smooth("x:segment:sz", grid=grid)
 
@@ -143,8 +153,7 @@ def test_sz_report_has_deviation_semantics_and_exact_zero_sum(discrete: bool) ->
     )
     assert report.effective_df == pytest.approx(model._group_edf["x:segment:sz"], abs=2e-9)
     assert np.all(np.isfinite(report.curves[["effect", "posterior_se", "lower", "upper"]]))
-    pivot = report.curves.pivot(index="x", columns="level", values="effect")
-    np.testing.assert_allclose(pivot.sum(axis=1), 0.0, atol=2e-12)
+    _assert_deviations(report.curves)
     assert report.diagnostics["max_abs_level_effect_sum"] < 2e-12
 
 
@@ -245,8 +254,7 @@ def test_sz_large_wiggle_lambda_does_not_claim_collapse_and_reports_without_desi
     assert report.at_upper_boundary == {"wiggle": True}
     assert np.all(np.isfinite(report.curves["effect"]))
     assert np.linalg.norm(report.curves["effect"]) > 1e-5
-    pivot = report.curves.pivot(index="x", columns="level", values="effect")
-    np.testing.assert_allclose(pivot.sum(axis=1), 0.0, atol=2e-12)
+    _assert_deviations(report.curves)
     np.testing.assert_allclose(model.predict(X), dense.predict(X), atol=5e-5)
     assert model.result.deviance == pytest.approx(dense.result.deviance, abs=1e-6)
 

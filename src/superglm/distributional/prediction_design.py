@@ -50,7 +50,7 @@ from superglm.features.spline import (
     NaturalSpline,
     PSpline,
 )
-from superglm.types import GroupSlice
+from superglm.types import GroupSlice, reported_groups
 
 
 def _readonly_matrix(values: NDArray, *, name: str) -> NDArray[np.float64]:
@@ -896,7 +896,7 @@ class InteractionReader:
                 sides = interaction_parent_columns(self.predictor, interaction, *parents)
                 values = _interaction_rows(self.predictor, name, *sides)
                 first = _term_indices(compiled.groups, name)[0]
-                for group in compiled.groups:
+                for group in reported_groups(compiled.groups):
                     if group.feature_name == name:
                         found[group.name] = values[:, group.start - first : group.end - first]
         return found

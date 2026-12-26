@@ -160,6 +160,7 @@ from superglm.solvers._structured.arrow import (
 from superglm.solvers.rank import _leaf_qr, _tsqr_merge
 from superglm.stats.wood_pvalue import shrunk_tail, term_test_basis, wood_test_smooth
 from superglm.terms import resolve_label
+from superglm.types import reported_groups, reported_lambdas
 
 if TYPE_CHECKING:
     from superglm.inference._term_types import MissingLevel
@@ -1096,10 +1097,11 @@ def _band_variance(design: DesignRows, block: Matrix) -> NDArray[np.float64]:
 
 
 def _term_lambdas(fitted: Any, qualified: str) -> dict[str, float]:
+    lambdas = reported_lambdas(fitted.lambdas)
     return {
-        name: float(fitted.lambdas[name])
+        name: float(lambdas[name])
         for name in fitted.layout.penalty_names
-        if name.rpartition("#")[0] == qualified
+        if name.rpartition("#")[0] == qualified and name in lambdas
     }
 
 
@@ -1666,7 +1668,8 @@ def _with_row_factors(
     """
     predictor, kept = _compiled_predictor(fitted, state.name), frame._row_factors
     factors = dict(kept)
-    owners = {group.name: group.feature_name for group in predictor.compiled.groups}
+    groups = reported_groups(predictor.compiled.groups)
+    owners: dict[str, Any] = {group.name: group.feature_name for group in groups}
     specs = predictor.compiled.interaction_specs
     waiting = [
         test

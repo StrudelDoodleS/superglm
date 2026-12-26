@@ -46,7 +46,7 @@ from superglm.profiling._reporting import (
 )
 from superglm.solvers.rank import SHARED_RANK_POLICY, selected_group_name_set
 from superglm.terms import TermResults
-from superglm.types import GroupSlice, stack_group_constraints
+from superglm.types import GroupSlice, reported_groups, stack_group_constraints
 
 
 def _scale_info(res) -> dict:
@@ -236,7 +236,7 @@ def diagnostics(model) -> dict[str, Any]:
     selected_names = selected_group_name_set(res, model._groups, penalty=penalty)
 
     out = {}
-    for g in model._groups:
+    for g in reported_groups(model._groups):
         bg = res.beta[g.sl]
         entry: dict[str, Any] = {
             "active": g.name in selected_names,
@@ -825,7 +825,7 @@ def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
     )
     handled_ordered_features: set[str] = set()
 
-    for g in model._groups:
+    for g in cast(list[Any], reported_groups(model._groups)):
         beta_g = np.asarray(model.result.beta[g.sl], dtype=float)
         norm = float(np.linalg.norm(beta_g))
         active = g.name in selected_names

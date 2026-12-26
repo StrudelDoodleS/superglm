@@ -52,6 +52,10 @@ def _independent_design(model, X):
             spec = model._interaction_specs[name]
             levels = np.asarray(spec._levels)
             codes = (X[spec.group].to_numpy()[:, None] == levels).astype(float)
+            if group.subgroup_type == "level":
+                blocks.append(codes[:, list(spec._level_columns)])
+                continue
+            codes = codes[:, spec._curved]
             if spec.basis == "sz":
                 codes = codes[:, :-1] - codes[:, [-1]]
             basis = spec.marginal_basis(X[spec.variable].to_numpy())

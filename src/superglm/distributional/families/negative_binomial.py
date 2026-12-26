@@ -361,6 +361,11 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
             ("zero",) if isinstance(theta_link, LogLink) else (),
         )
 
+    @staticmethod
+    def _claim_information(start: NDArray) -> float:
+        """Return one count's Fisher information on the log mean at ``(mean, size)``: ``size / (size + mean)``."""
+        return float(start[1] / (start[1] + start[0]))
+
     def censored_recession(self, bounds: ResponseBounds) -> NDArray[np.bool_]:
         """Every censored row's likelihood is monotone in the mean, and in nothing else."""
         return np.column_stack((bounds.side != 0, np.zeros(bounds.n_rows, dtype=bool)))

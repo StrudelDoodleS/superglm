@@ -1278,15 +1278,21 @@ def capture_fit_state(
     if not getattr(public_model, "_discarded_fit", False):
         from superglm.diagnostics.convergence import warn_initial_precision
         from superglm.diagnostics.separation import (
+            disclose_levels_without_curves,
             disclose_runtime_separation,
             restates_separated_level,
         )
+        from superglm.features.factor_smooth import disclose_factors_of_groups
         from superglm.model.separated_levels import (
             disclose_driven_curves,
             disclose_held_levels,
             separated_terms,
         )
 
+        mode = getattr(workspace.model, "_separation", "warn")
+        curves = workspace.model._interaction_specs.items()
+        disclose_levels_without_curves(curves, mode, table=True)
+        disclose_factors_of_groups(curves)
         disclose_held_levels(workspace.model)
         disclosed = disclose_driven_curves(workspace.model)
         named: tuple[str, ...] = ()
@@ -1296,7 +1302,6 @@ def capture_fit_state(
             named = tuple(getattr(result, "separation_groups", ()) or ())
         # The walk of levels the scan recorded, or of curves just named, is stated once; a
         # curve's still refuses under "error".
-        mode = getattr(workspace.model, "_separation", "warn")
         disclosed = separated_terms(workspace.model) | (disclosed if mode != "error" else set())
         if not restates_separated_level(named, disclosed):
             disclose_runtime_separation(separation_statement, mode)

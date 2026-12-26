@@ -36,7 +36,7 @@ from superglm.solvers._structured.arrow import (
     same_matrix,
 )
 from superglm.solvers.rank import RankDecomposition, _eigensolver_relative_bar
-from superglm.types import LambdaPolicy
+from superglm.types import LambdaPolicy, reported_lambdas
 
 
 def joint_laplace_objective(
@@ -369,7 +369,7 @@ def initialize_distributional_lambdas(
     values: Mapping[str, float] = {} if supplied is None else supplied
     if not isinstance(values, Mapping):
         raise TypeError("lambdas must be a qualified penalty-name mapping")
-    unknown = set(values) - set(layout.penalty_names)
+    unknown = set(reported_lambdas(values)) - set(layout.penalty_names)
     if unknown:
         raise ValueError(f"unknown penalty lambda names: {sorted(unknown)}")
 

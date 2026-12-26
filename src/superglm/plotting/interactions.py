@@ -328,7 +328,21 @@ def _factor_smooth_curves(model, name: str, *, n_points: int) -> dict:
             "relativity": np.exp(effect),
             "se_log_relativity": rows["posterior_se"].to_numpy(dtype=np.float64),
         }
+        if "own_range" in rows:
+            per_level[level]["own_range"] = rows["own_range"].to_numpy(dtype=bool)
     return {"x": x, "levels": list(per_level), "per_level": per_level, "base_level": ""}
+
+
+def _line_axis(raw) -> tuple[float, float] | None:
+    """Return a y-axis range spanning the curves and 1.0 with a 5% margin, ignoring bands.
+
+    Returns ``None`` when ``own_range`` is absent so confidence bands set the axis as usual.
+    """
+    if not all("own_range" in curve for curve in raw["per_level"].values()):
+        return None
+    lines = np.concatenate([[1.0], *(curve["relativity"] for curve in raw["per_level"].values())])
+    margin = 0.05 * (np.ptp(lines) or 1.0)
+    return float(lines.min() - margin), float(lines.max() + margin)
 
 
 # ── matplotlib helpers ────────────────────────────────────────────
@@ -362,15 +376,21 @@ def _plot_varying_coefficient_mpl(raw, name, parent_names, with_ci, figsize, col
     for i, level in enumerate(levels):
         level_data = raw["per_level"][level]
         color = cmap((i + 1) % cmap.N)
-        ax.plot(x, level_data["relativity"], color=color, linewidth=_LINE_WIDTH, label=level)
+        # Draw each level solid with its confidence band inside its own training range, dashed beyond.
+        own = level_data.get("own_range", np.ones(len(x), dtype=bool))
+        line = np.where(own, level_data["relativity"], np.nan)
+        ax.plot(x, line, color=color, linewidth=_LINE_WIDTH, label=level)
+        if not own.all():
+            ax.plot(x, level_data["relativity"], "--", color=color, linewidth=0.5 * _LINE_WIDTH)
         if with_ci and "se_log_relativity" in level_data:
             se = level_data["se_log_relativity"]
             log_rel = level_data["log_relativity"]
             ci_lo = np.exp(log_rel - 1.96 * se)
             ci_hi = np.exp(log_rel + 1.96 * se)
-            ax.fill_between(x, ci_lo, ci_hi, alpha=0.15, color=color)
+            ax.fill_between(x, ci_lo, ci_hi, where=own, alpha=0.15, color=color)
 
     ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=0.8)
+    ax.set_ylim(_line_axis(raw))
     ax.set_xlabel(parent_names[0])
     ax.set_ylabel("Relativity")
     _style_matplotlib_axis(ax, title=name)
@@ -556,27 +576,43 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
     for i, level in enumerate(levels):
         ci = i + 1 if base else i
         level_data = raw["per_level"][level]
+        own = level_data.get("own_range", np.ones(len(x), dtype=bool))
+        hover = (
+            f"{parent_names[1]}: {level}<br>{parent_names[0]}: %{{x:.3f}}"
+            "<br>Relativity: %{y:.4f}<extra></extra>"
+        )
         fig.add_trace(
             go.Scatter(
                 x=x,
-                y=level_data["relativity"],
+                y=np.where(own, level_data["relativity"], np.nan),
                 mode="lines",
                 name=level,
+                legendgroup=str(level),
                 line=dict(color=colors[ci], width=2.6),
-                hovertemplate=(
-                    f"{parent_names[1]}: {level}<br>{parent_names[0]}: %{{x:.3f}}"
-                    "<br>Relativity: %{y:.4f}<extra></extra>"
-                ),
+                hovertemplate=hover if own.all() else None,
+                hoverinfo=None if own.all() else "skip",  # Full dashed trace supplies hover text
             )
         )
+        if not own.all():
+            fig.add_trace(
+                go.Scatter(
+                    x=x,
+                    y=level_data["relativity"],
+                    mode="lines",
+                    legendgroup=str(level),
+                    showlegend=False,
+                    line=dict(color=colors[ci], width=1.3, dash="dash"),
+                    hovertemplate=hover,
+                )
+            )
         if with_ci and "se_log_relativity" in level_data:
             se = level_data["se_log_relativity"]
             log_rel = level_data["log_relativity"]
-            ci_hi = np.exp(log_rel + 1.96 * se)
-            ci_lo = np.exp(log_rel - 1.96 * se)
+            ci_hi = np.exp(log_rel + 1.96 * se)[own]
+            ci_lo = np.exp(log_rel - 1.96 * se)[own]
             fig.add_trace(
                 go.Scatter(
-                    x=np.concatenate([x, x[::-1]]),
+                    x=np.concatenate([x[own], x[own][::-1]]),
                     y=np.concatenate([ci_hi, ci_lo[::-1]]),
                     fill="toself",
                     fillcolor=_hex_to_rgba(colors[ci], 0.16),
@@ -592,6 +628,7 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
         title=dict(text=name, x=0.0, xanchor="left"),
         xaxis_title=parent_names[0],
         yaxis_title="Relativity",
+        yaxis_range=_line_axis(raw),
     )
     _apply_plotly_theme(fig, height=520, hovermode="x unified")
     return fig

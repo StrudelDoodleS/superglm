@@ -662,8 +662,8 @@ def test_a_special_level_without_rows_has_no_error_as_in_its_table(kind) -> None
 
 
 @cache
-def _curves_by_region(youngest_only=None):
-    """Fit a Poisson ``sz`` factor-smooth model with a thin region ``"T"`` (and optionally a boundary-separated region)."""
+def _curves_by_region(youngest_only=None, family="poisson"):
+    """Fit an ``sz`` factor-smooth model with a thin region ``"T"`` (and optionally a boundary-separated region)."""
     rng = np.random.default_rng(12)
     group = rng.choice(list("ABCD"), 3000)
     X = pd.DataFrame({"region": group, "age": rng.uniform(18.0, 75.0, 3000)})
@@ -675,13 +675,14 @@ def _curves_by_region(youngest_only=None):
         y[its] = 2.0 * (X.age[its] == X.age[its].min())
     curves = FactorSmooth("age", group="region", basis="sz", k=6)
     features = {"age": Spline(kind="ps", k=8)}
-    model = SuperGLM(family="poisson", features=features, interactions=[curves])
+    model = SuperGLM(family=family, features=features, interactions=[curves])
     return said_by(lambda: model.fit_reml(X, y))[0]
 
 
+@pytest.mark.pins_behaviour
 def test_levels_drawn_at_the_common_curve_are_blank() -> None:
     """Unseen and thin ``sz`` levels must have blank SEs with distinct causes while known regions stay finite, including on legacy saves."""
-    model = _curves_by_region()
+    model = _curves_by_region(family="gaussian")
     rows = pd.DataFrame({"region": list("ABTZ"), "age": 50.0})
     blank = [False, False, True, True]
     error, said = said_by(lambda: model.predict_link(rows, se_fit=True)[1])
@@ -728,13 +729,15 @@ def test_the_population_beside_a_thin_region_reads_the_common_curve() -> None:
     np.testing.assert_allclose(error, errors_of(T, dense_covariance(model)), rtol=1e-6)
 
 
-def test_a_region_whose_claims_are_its_youngest_drivers_is_blank() -> None:
-    """An ``sz`` region whose positive responses sit only at its youngest age (one end of the range) must have blank SEs."""
-    rows = pd.DataFrame({"region": list("ABCD"), "age": 50.0})
+def test_a_region_with_too_few_claims_for_a_curve_has_an_error() -> None:
+    """A sparse region with a shrunk level offset would show blank standard errors instead of combining the population curve's and its own level's uncertainty."""
+    rows = pd.DataFrame({"region": list("ABCDTZ"), "age": 50.0})
     model = _curves_by_region("D")
     error, said = said_by(lambda: model.predict_link(rows, se_fit=True)[1])
-    np.testing.assert_array_equal(np.isnan(error), [False, False, False, True])
-    assert "'D' (1 row)" in str(said[0])
+    np.testing.assert_array_equal(np.isnan(error), rows.region == "Z")
+    assert len(said) == 1 and f"{_SAID['common']}: 'age:region:sz' 'Z' (1 row)" in str(said[0])
+    exact = errors_of(design_by_predict(model, rows), dense_covariance(model))
+    np.testing.assert_allclose(error[:-1], exact[:-1], rtol=1e-6)
 
 
 @pytest.mark.parametrize("select", [False, True], ids=["free lines", "penalised lines"])
@@ -810,7 +813,7 @@ def test_beside_a_thin_region_the_parts_are_the_tables_and_have_exact_errors(
         FactorSmooth, "_score_identified", lambda *a, **k: (scored.append(a), score(*a, **k))[1]
     )
     model.predict_link(typical, se_fit=True)
-    assert len(scored) == 1
+    assert len(scored) == select  # Without select=True, T has a level offset rather than a curve.
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])

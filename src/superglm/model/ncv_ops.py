@@ -114,6 +114,7 @@ from superglm.solvers._structured.selection import resolve_structured_backend
 from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import centred_warm_start
+from superglm.types import reported_lambdas
 
 CONVERGED_STOPS = ("gradient", "no_smoothing_parameters")
 """The stops of a search that met its test (``result.STOP_REASONS``)."""
@@ -495,7 +496,7 @@ def _start_map(lambda2_init, penalties, group_names) -> dict[str, float]:
         return {}
     known = {name for component in penalties for name in (component.name, component.group_name)}
     known.update(group_names)
-    unknown = sorted(str(name) for name in lambda2_init if name not in known)
+    unknown = sorted(str(name) for name in reported_lambdas(lambda2_init) if name not in known)
     if unknown:
         warn_caller(
             f"lambda2_init names no smoothing parameter of this model: {', '.join(unknown)}. "

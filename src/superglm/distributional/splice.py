@@ -70,6 +70,7 @@ from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.solvers.dispersion import model_weight_semantics
 from superglm.terms import TermInput
+from superglm.types import reported_lambdas
 
 _VERSION = 1
 _METHODS = ("split", "layer")
@@ -1416,7 +1417,7 @@ class Splice:
             getattr(model, fit_method)(X, response, weights, offset, **options, **start)
         components = _glm_components(model, X, response, weights)
         known = {name for item in components for name in (item.name, item.group_name)}
-        unknown = sorted(set(given) - known)
+        unknown = sorted(set(reported_lambdas(given)) - known)
         missing = [
             item.name
             for item in components
@@ -1559,11 +1560,13 @@ class Splice:
             pieces["exceedance"] = (np.arange(len(loss)), np.zeros(len(loss), dtype=bool))
         observed = _kaplan_meier_share(loss, right, counts, u)
         record = _Record.of(len(frame), positions, counts, pieces, observed, q)
-        lambdas_ = {
-            **{f"body.{k}": float(v) for k, v in body.smoothing_parameters_.items()},
-            **{f"tail.{k}": float(v) for k, v in tail.smoothing_parameters_.items()},
-            **lambdas_,
-        }
+        lambdas_ = reported_lambdas(
+            {
+                **{f"body.{k}": float(v) for k, v in body.smoothing_parameters_.items()},
+                **{f"tail.{k}": float(v) for k, v in tail.smoothing_parameters_.items()},
+                **lambdas_,
+            }
+        )
         revisions = (_revision(body), _revision(tail), _revision(exceedance))
         fitted_ = _Fitted(fit_method, body, tail, exceedance, revisions, lambdas_, record)
         _advance(self, "fit", fitted_)

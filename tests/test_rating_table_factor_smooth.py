@@ -30,12 +30,12 @@ def book():
     return X, rng.poisson(np.exp(eta)).astype(float)
 
 
-def _fit(book, column, *, main=True, **options):
+def _fit(book, column, *, main=True, family="poisson", **options):
     X, y = book
     seen = X.region != NEW
     curves = sg.interaction(sg.FactorSmooth(column, group="region", k=5, **options))
     terms = [sg.s(column, k=6), curves] if main else [curves]
-    return sg.SuperGLM(family="poisson", terms=terms).fit_reml(X[seen], y[seen])
+    return sg.SuperGLM(family=family, terms=terms).fit_reml(X[seen], y[seen])
 
 
 def _rate(payload, X, column):
@@ -67,6 +67,22 @@ def test_every_whole_age_of_every_region_reads_its_own_prediction(book, options)
     assert len(grid.table) == 30
     assert list(grid.table.columns) == ["age", "A", "B", "C", ANY_OTHER]
     np.testing.assert_allclose(_rate(payload, X, "age"), model.predict(X), rtol=1e-12)
+
+
+@pytest.mark.filterwarnings("ignore::superglm.SeparationWarning")
+@pytest.mark.parametrize("family", ["poisson", sg.families.tweedie(p=1.5)], ids=["counts", "cost"])
+def test_a_small_region_and_one_whose_rows_stop_early_read_their_own_predictions(book, family):
+    """Exported rating tables would disagree with ``predict()`` for curveless small groups, truncated ranges, or unseen regions."""
+    X, y = book[0].copy(), book[1].copy()
+    X.loc[X.region == "C", "age"] = X.age.clip(upper=35.0)
+    X.loc[:59, "region"], y[:60] = "none", 0.0
+    X.loc[60:119, "region"], X.loc[60:119, "age"] = "one", 30.0
+    model = _fit((X, y), "age", family=family, basis="sz")
+    payload = model.rating_table_payload(X, y, impact_bins=())
+    grid = pd.MultiIndex.from_product(
+        [np.unique(X.age), ["A", "B", "C", "none", "one", "new"]], names=["age", "region"]
+    ).to_frame(index=False)
+    np.testing.assert_allclose(_rate(payload, grid, "age"), model.predict(grid), rtol=1e-12)
 
 
 @pytest.mark.parametrize("column, header", [("age", "age"), (2, "2 (axis 1)")])
@@ -162,16 +178,17 @@ def test_bands_placed_by_the_errors_of_the_curves_are_refused_for_a_factor_smoot
         model.discretization_impact(X, y, bin_strategy="exact", features=["age:region:fs"])
 
 
-@pytest.mark.filterwarnings("ignore::superglm.SeparationWarning")
-@pytest.mark.parametrize("thin", ["one age", "no claims"])
-def test_a_sum_to_zero_smooth_is_refused_only_while_the_data_leave_a_level_open(book, thin):
-    """Export or impact would emit wrong curves for unidentified sz levels, or fail after select=True identifies them."""
+@pytest.mark.pins_behaviour
+def test_a_sum_to_zero_smooth_is_refused_only_while_the_data_leave_a_level_open(book):
+    """Export or impact would emit wrong curves for unidentified sz levels, or fail after select=True identifies them.
+
+    Pins export refusal for unbounded severity fits (count and Tweedie models export above).
+    """
     # predict() substitutes another curve for unidentified sz levels, so a per-level column would be wrong.
-    X, y = book[0].copy(), book[1].copy()
-    X.loc[:59, "region"] = "thin"
-    X.loc[:59, "age"] = 30.0 if thin == "one age" else X.age[:60]
-    y[:60] = y[:60] if thin == "one age" else 0.0
-    model = _fit((X, y), "age", basis="sz")
+    # Gamma severity keeps a curve for one-age levels; count and Tweedie fits give them a level offset.
+    X, y = book[0].copy(), book[1] + 1.0
+    X.loc[:59, "region"], X.loc[:59, "age"] = "thin", 30.0
+    model = _fit((X, y), "age", family="gamma", basis="sz")
     named, spec = "'age:region:sz' levels 'thin'", model._interaction_specs["age:region:sz"]
     for error, call in (
         (NotImplementedError, lambda: model.rating_table_payload(X, y)),
@@ -179,13 +196,12 @@ def test_a_sum_to_zero_smooth_is_refused_only_while_the_data_leave_a_level_open(
     ):
         with pytest.raises(error, match=named):
             call()
-        if thin == "one age":
-            # Simulate an older saved model without recorded level metadata; preflight records them first.
-            del spec._unidentified_levels, spec._free_directions, spec._group_left_out
-            with pytest.raises(error, match=named):
-                call()
+        # Simulate an older saved model without recorded level metadata; preflight records them first.
+        del spec._unidentified_levels, spec._free_directions, spec._group_left_out
+        with pytest.raises(error, match=named):
+            call()
 
-    model = _fit((X, y), "age", basis="sz", select=True)
+    model = _fit((X, y), "age", family="gamma", basis="sz", select=True)
     payload = model.rating_table_payload(X, y, impact_bins=())
     np.testing.assert_allclose(_rate(payload, X, "age"), model.predict(X), rtol=1e-12)
 

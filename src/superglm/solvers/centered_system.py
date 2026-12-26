@@ -1836,20 +1836,24 @@ def _attach_centered_penalty(
     """Attach a fresh trial penalty using the same numerical checks on every path."""
     penalty_symmetric = 0.5 * (penalty + penalty.T)
     hessian = data_gram + penalty_symmetric
-    # Both terms are PSD; project this declared-PSD system onto its cone before
-    # rank work, keeping structurally empty coordinates out of the eigensolve
-    # so round-off cannot manufacture rank there.
+    # Both terms are PSD: project onto the PSD cone before rank work, omitting zero
+    # columns so round-off cannot create rank there. Scale columns to a unit diagonal
+    # first: beside a heavy penalty, an unscaled rebuild rounds at the largest entry's
+    # size and shifts data entries and the null space off the right-hand side.
     active = np.flatnonzero(np.any(hessian != 0.0, axis=0) | np.any(hessian != 0.0, axis=1))
     active_hessian = hessian[np.ix_(active, active)]
     try:
         np.linalg.cholesky(active_hessian)
     except np.linalg.LinAlgError:
-        hessian_eigenvalues, hessian_eigenvectors = np.linalg.eigh(active_hessian)
+        scale = np.sqrt(np.abs(np.diag(active_hessian)))
+        scale[scale == 0.0] = 1.0
+        units = np.outer(scale, scale)
+        hessian_eigenvalues, hessian_eigenvectors = np.linalg.eigh(active_hessian / units)
         if hessian_eigenvalues.size and hessian_eigenvalues[0] < 0.0:
             active_hessian = (
                 hessian_eigenvectors * np.maximum(hessian_eigenvalues, 0.0)[None, :]
             ) @ hessian_eigenvectors.T
-            active_hessian = 0.5 * (active_hessian + active_hessian.T)
+            active_hessian = 0.5 * (active_hessian + active_hessian.T) * units
             hessian = np.zeros_like(hessian)
             hessian[np.ix_(active, active)] = active_hessian
     return CenteredSystem(

@@ -290,7 +290,7 @@ An error or interval is left blank when a row depends on:
 - a numeric covariate that is non-zero only on training rows whose responses are all 0 (or all 1 for binary data);
 - aliased terms the training rows cannot separate (for example, a town paired with the wrong county);
 - a level-specific curve evaluated on a covariate stretch where that level had no training rows;
-- a level of `FactorSmooth(basis="sz")` that was never seen (predicted at the common curve), or whose training rows are too few or have responses all 0 or all 1 to settle its whole curve (the common curve fills in what they leave open);
+- a level of `FactorSmooth(basis="sz")` that was never seen (predicted at the common curve), or — in a `SuperGLM` severity fit (normal, gamma) — a level with training rows at too few values to identify its curve. A sparse level that keeps the common curve plus its own level offset (count, claim-cost, and binary fits, or a `SuperLSS` severity fit) does have an interval combining the common curve's uncertainty and its level's;
 - an unseen level of a `RandomEffect` or `FactorSmooth(basis="fs")` whose smoothing parameter is fixed at `0`.
 
 If curves were changed by hand in the editor or adjusted by a post-fit shape repair, one warning names the changed terms: whole-row predictions and unaffected terms keep standard errors, while a term contribution or row difference that depends only on the changed terms is blank. Passing `reference=` with the same undetermined level cancels that open part out — for instance, comparing two ages for a town paired with the wrong county still has a finite error, even though the town's own prediction does not.

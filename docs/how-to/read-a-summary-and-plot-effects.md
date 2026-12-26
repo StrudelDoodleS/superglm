@@ -150,6 +150,13 @@ region_age.table[["level", "effective_df", "credibility", "sufficient_support"]]
 region_age.curves[["level", "DrivAge", "effect", "posterior_se", "lower", "upper"]]
 ```
 
+For `basis="sz"` without `select=True`, `curves` adds `own_range` (`True` inside
+each level's positive-weight range): `model.plot("DrivAge:Region:sz")` draws the
+curve solid with its band there, and dashed without a band beyond, where the level
+holds a constant ratio to the average curve. In count, claim-cost, and binary fits,
+`table` adds `claims` (1s for binary), `own_curve`, `effect`, and `posterior_se`; a
+small group without its own curve is a flat line at that log offset and standard error.
+
 See [Credibility terms](../explanation/credibility-as-smoothing.md) for the definitions and interpretation.
 
 For robust standard errors by row or by cluster, pass
