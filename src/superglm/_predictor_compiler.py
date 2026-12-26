@@ -82,7 +82,6 @@ from superglm.features.missing import (
     require_value,
     takes_blanks,
     unpaired,
-    valued,
 )
 from superglm.features.numeric import NumberScale, Numeric, number_scale, value_with_claims
 from superglm.features.ordered_categorical import (
@@ -567,14 +566,17 @@ class _Build:
         return build, [(spec, np.where(gap, x[first], x)) for spec, x in parents], gap
 
 
-def _number_of(build: _Build, name: Hashable) -> NumberScale | None:
-    """Return the scale summary of a ``Numeric`` column, or ``None`` for other terms."""
+def _number_of(build: _Build, kept: NDArray[np.bool_] | None, name: Hashable) -> NumberScale | None:
+    """NEON: the scale summary of a ``Numeric`` column over the rows that ``kept`` keeps (None: all)
+    and that have a number, which are the rows an interaction of the two terms is built on
+    (``_Build.pair``), so its ``centre`` is that interaction's; ``None`` for other terms."""
     spec, weight = build.specs.get(cast(str, name)), build.geometry_weight
     if not isinstance(spec, Numeric):
         return None
     z = numbers_of(spec, build.X.column_array(cast(str, name)))
-    rows = valued(spec, z)
-    return number_scale(z[rows], None if weight is None else weight[rows], build.claims_at(z))
+    rows = ~unpaired(z) if kept is None else kept & ~unpaired(z)
+    at = build.claims_at(np.where(rows, z, np.nan))
+    return number_scale(z[rows], None if weight is None else weight[rows], at)
 
 
 def _adopt_level_universe(build: _Build, name: str, spec: Any) -> None:
@@ -1749,7 +1751,8 @@ def compile_predictor_design(
         # A build's messages are emitted from this frame, so they name the
         # compile's caller (``feature_build_messages``).
         with feature_build_messages(name, refuse):
-            read_given(term.spec, name, parameter, term.x_col, partial(_number_of, build))
+            number = partial(_number_of, build, term.kept)
+            read_given(term.spec, name, parameter, term.x_col, number)
             term.built = (
                 _exact_build(rows, assembly, term) if term.n_bins is None else _spline_knots(term)
             )

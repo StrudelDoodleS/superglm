@@ -507,8 +507,11 @@ class _SplineRows:
         beside = _shape_rule_rows.knot_rounding(self.knots)
         A, b = [], []
         capped: list[tuple[NDArray, Any]] = []
-        if self.given is None and (self.monotone or self.points):
-            capped.append((read(np.array(self.domain)), 0.0))
+        if hi in jumps or self.given is None and (self.monotone or self.points):
+            around = 0.0
+            if self.given is not None:
+                around = self.given(np.array(self.domain)) - self.spec._given_mean
+            capped.append((read(np.array(self.domain)), around))
         for s, e in pairwise(sorted(set(ends))):
             inner = cuts[(cuts > s + beside) & (cuts < e - beside)]
             inner = inner[np.diff(inner, prepend=-np.inf) > beside]

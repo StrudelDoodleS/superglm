@@ -599,7 +599,7 @@ def _cap_rows(
         rule.kind in ("increasing", "decreasing") and rule.stretch == (None, None) for rule in rules
     )
     lo, hi = stretch or (spec._lo, spec._hi)
-    if cap.against is not None and hi < spec._hi:
+    if cap.against is not None and (hi < spec._hi or any(p.at == hi for p in points_of(spec))):
         hi = np.nextafter(hi, lo)  # the value at a point is the next stretch's
     return _shape_rule_rows.spline_cap_rows(
         spec._knots,

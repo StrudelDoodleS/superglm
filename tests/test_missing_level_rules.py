@@ -3,6 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize
+from scipy.special import xlogy
 
 import superglm as sg
 from superglm.distributional import NegativeBinomialLS
@@ -168,6 +170,34 @@ def test_a_cap_reads_last_years_curve_at_the_average_of_the_years_that_are_known
     assert np.ptp(apart) < np.log(1.001 / 0.999) + 1e-9
 
 
+@in_turn("engine, discrete", ENGINES, EITHER)
+def test_a_cap_against_a_model_holds_in_the_year_the_pair_is_measured_from(engine, discrete):
+    """NEON: ages were first recorded in 2022, so the pair of age and year averages the years 2022
+    to 2024 and the whole book 2019 to 2024. The new prices over last year's, along age and each
+    from its average, stay in the cap of 0.98 to 1.02 in the pair's average year, and reach it.
+    Read at the whole book's average year, the cap let them run from 0.64 to 1.49."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"age": rng.integers(18, 81, 3000), "year": rng.integers(2019, 2025, 3000)})
+    X = X.astype(float)
+    slope = 0.01 * (X.age - 50.0) * (X.year - 2022.0)
+    then, now = (rng.poisson(np.exp(slope)).astype(float) for _ in range(2))
+    X.loc[X.year < 2022.0, "age"] = np.nan
+
+    def crossed(y, rule=None):
+        age, year = curve(constraint=rule, missing="average"), sg.term("year", sg.Numeric())
+        terms = age, year, sg.interaction(age, year)
+        return fitted_with(engine, *terms, discrete=discrete)(X, y, sample_weight=np.ones(len(X)))
+
+    last = crossed(then)
+    fitted = crossed(now, C.fit.cap(0.98, 1.02, against=last))
+    seen = X.dropna()
+    at = seen.assign(year=seen.year.mean())
+    apart = np.log(fitted.predict(at) / last.predict(at))
+    ratio = np.exp(apart - apart.mean())
+    assert 0.98 - 1e-6 < ratio.min() and ratio.max() < 1.02 + 1e-6
+    assert ratio.min() < 0.981 or ratio.max() > 1.019
+
+
 # -- repairs after the fit ---------------------------------------------------------------
 
 
@@ -260,6 +290,43 @@ def test_a_place_is_judged_as_if_it_had_been_typed(kind, missing):
     for at, deviance in [*zip(tried.candidates, tried.deviance, strict=True)][5::20]:
         typed = model(declared(at)).fit(X, y, **rows)
         assert deviance == pytest.approx(typed.result.deviance, abs=0.01)
+
+
+def test_a_break_under_a_cap_is_judged_from_the_base_it_has_there():
+    """NEON: each candidate's deviance is that of the best line under the cap, found by SciPy: a
+    straight line on each side of the break, and three log ratios to the busiest knot (two knots and
+    the blank level) in log(0.75) to log(1.3). The busiest knot is the break at most candidates and
+    an end of the line without it. Measuring the blanks from that end put the deviances out by up to
+    22 and chose 41, not 30."""
+    rng = np.random.default_rng(42)
+    age = rng.integers(18, 79, 3000).astype(float)
+    age[rng.random(len(age)) < 0.17] = np.nan
+    blank = np.isnan(age)
+    mean = 0.45 * np.where(blank, 1.75, np.exp(0.015 * np.maximum(40.0 - age, 0.0)))
+    y = rng.poisson(mean).astype(float)
+    turn, limits = sg.change_point(within=(30.0, 55.0)), (0.75, 1.3)
+    line = sg.Piecewise([turn], missing="level", constraint=C.fit.cap(*limits))
+    tried = model(sg.term("age", line)).fit(pd.DataFrame({"age": age}), y).change_point(turn)
+
+    def best(at):
+        knots = np.array([18.0, at, 78.0])
+        hats = np.column_stack([np.interp(age, knots, hat) for hat in np.eye(3)])
+        hats[blank] = 0.0
+        others = np.delete(hats, np.argmax(hats.sum(axis=0)), axis=1)
+        columns = np.column_stack([np.ones(len(y)), others, blank])
+
+        def loss(beta):
+            eta = columns @ beta
+            return np.sum(np.exp(eta) - y * eta), columns.T @ (np.exp(eta) - y)
+
+        bounds = [(None, None), *[tuple(np.log(limits))] * 3]
+        options = {"ftol": 1e-14, "gtol": 1e-9}
+        found = minimize(loss, np.zeros(4), jac=True, bounds=bounds, options=options)
+        return 2.0 * (found.fun + np.sum(xlogy(y, y) - y))
+
+    reference = [best(at) for at in tried.candidates]
+    np.testing.assert_allclose(tried.deviance, reference, atol=0.01)
+    assert tried.position == tried.candidates[np.argmin(reference)]
 
 
 def test_a_cap_holds_the_level_of_a_term_with_a_place_to_find():

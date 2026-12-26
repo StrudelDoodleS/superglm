@@ -299,7 +299,7 @@ def test_a_rule_with_no_stretch_left_binds_nothing(rules, first, last, kind):
     point = sg.change_point()
     spec = small(rules(point), kind=kind)
     for at, whole in ((0.0, first), (12.0, last)):
-        (rows, widened), other = change_point_rows(spec, {point: at}), small(whole, kind=kind)
+        (rows, widened, _), other = change_point_rows(spec, {point: at}), small(whole, kind=kind)
         assert widened == [] and rows.n_constraints > 0
         ends = spec._constraint_rows()
         typed = np.vstack([other._build_monotone_constraints_raw().A, ends, -ends])

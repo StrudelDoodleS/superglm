@@ -547,11 +547,15 @@ def cap_on_level(spec: Any) -> Any:
     return None if cap.interactions or cap.against is not None else cap
 
 
-def level_in_cap(spec: Any, name: Hashable, rows: LinearConstraintSet) -> LinearConstraintSet:
-    """Append linear constraints binding ``spec``'s blank-row level within its relativity cap.
+def level_in_cap(
+    spec: Any, name: Hashable, rows: LinearConstraintSet, base: NDArray | None = None
+) -> LinearConstraintSet:
+    """NEON: append linear constraints binding ``spec``'s blank-row level within its relativity cap.
 
-    Works in raw coordinates: the printed level is its own coefficient, minus the
-    curve at the base level for an ordered term. Categorical caps already include it.
+    Works in raw coordinates: the printed level is its own coefficient, minus the curve at the
+    base: ``base``, a row on the columns of ``rows`` and then of its linked blocks (a line with a
+    break placed), or an ordered term's base level; zero otherwise. Categorical caps already
+    include it.
     """
     cap = cap_on_level(spec)
     if cap is None or spec._term_kind == "categorical" or not has_level(spec):
@@ -559,15 +563,19 @@ def level_in_cap(spec: Any, name: Hashable, rows: LinearConstraintSet) -> Linear
     least, most = cap._log_bounds
     sign, bound = np.array([1.0, -1.0]), np.array([least, -most])
     sign, bound = sign[np.isfinite(bound)], bound[np.isfinite(bound)]
-    base = np.zeros(rows.n_params)
+    whole = np.hstack([rows.A, *(part for _, part in rows.linked)])
     if spec._term_kind == "ordered":
         base = spec._raw_rows([spec._level_to_value[spec._base_level]])[0]
+    elif base is None:
+        base = np.zeros(whole.shape[1])
     level = np.concatenate([np.zeros(rows.n_constraints), sign])[:, None]
-    linked = [(other, np.pad(part, ((0, len(sign)), (0, 0)))) for other, part in rows.linked]
+    ends = np.cumsum([rows.n_params, *(part.shape[1] for _, part in rows.linked)])[:-1]
+    A, *parts = np.hsplit(np.vstack([whole, -np.outer(sign, base)]), ends)
+    linked = [(other, part) for (other, _), part in zip(rows.linked, parts, strict=True)]
     bends = None if rows.bends is None else np.append(rows.bends, np.zeros(len(sign), dtype=bool))
     return replace(
         rows,
-        A=np.vstack([rows.A, -np.outer(sign, base)]),
+        A=A,
         b=np.append(rows.b, bound),
         linked=(*linked, (f"{name}[{LEVEL}]", level)),
         bends=bends,

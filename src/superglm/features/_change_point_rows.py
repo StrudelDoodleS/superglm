@@ -53,10 +53,12 @@ type Nesting = Literal["free", "stronger_above", "stronger_below"]
 
 
 class PlacedRows(NamedTuple):
-    """A term's rows on raw coefficients at one combination, and the flats wider than they say."""
+    """NEON: a term's rows on raw coefficients at one combination, the flats wider than they say,
+    and for a ``Piecewise`` the row of the base knot there (``Piecewise._rows_with``)."""
 
     rows: LinearConstraintSet
     widened: list[_spline_subclass_ops.WidenedFlat]
+    base: NDArray | None = None
 
 
 class Combinations(NamedTuple):
@@ -260,7 +262,8 @@ def change_point_rows(spec: Any, positions: Positions) -> PlacedRows:
     """
     curve, placed = _on_the_curve(spec, positions)
     if isinstance(spec, Piecewise):
-        return PlacedRows(spec._rows_with(curve), [])
+        rows, base = spec._rows_with(curve)
+        return PlacedRows(rows, [], base)
     rows, widened = _spline_subclass_ops.placed_rule_rows(curve, placed)
     if isinstance(spec, OrderedCategorical) and spec._level_rules:
         level = spec._level_rows()
@@ -296,9 +299,9 @@ def rows_at(
         spec = specs.get(group.feature_name)
         if group.monotone_engine != "qp" or not (rules_of(spec).change_points or to_find(spec)):
             continue
-        rows, name = change_point_rows(spec, positions).rows, group.feature_name
+        (rows, _, base), name = change_point_rows(spec, positions), group.feature_name
         rows = _shape_rule_rows.with_bends(of_term(rows, name, n_found.get(name, 0)), spec)
-        rows = level_in_cap(spec, name, rows)
+        rows = level_in_cap(spec, name, rows, base)
         current = getattr(matrices[at], "R_inv", None)
         if current is not None:
             rows = rows.compose(current)
