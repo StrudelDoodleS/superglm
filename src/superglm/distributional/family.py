@@ -799,6 +799,10 @@ class WallDisclosingFamily(Protocol):
     the family says what that does to its functionals (``wall_disclosure``).
     The text is appended to ``result_.warnings``, never raised; a hook that
     raises is dropped.
+
+    NEON: where the bounded quantity is a function of two predictors (``TiedZeroInflated``),
+    ``walls`` names the first, the second comes right after it, and ``tied_chance(theta)`` returns
+    per row that quantity and what one unit of the second adds to its logit.
     """
 
     def walls(self) -> tuple[int, float, float]:

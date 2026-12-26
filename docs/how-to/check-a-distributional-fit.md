@@ -581,7 +581,7 @@ quantile quadrature. `GaussianLS`, `GammaLS`, `LogNormalLS`,
 `GeneralizedGammaLSS`, `GeneralizedParetoLSS` and `LomaxLSS` implement the certified unit
 law through `ExpectedShortfallFamily`; only Gaussian and gamma also implement
 the non-unit prior-weighted law. `TweedieLSS`, both two-piece families,
-`NegativeBinomialLS`, `PoissonLS`, `ZeroInflated`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not
+`NegativeBinomialLS`, `PoissonLS`, `ZeroInflated`, `TiedZeroInflated`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not
 promise that every float64 tail is resolvable: Gamma, log-normal and
 generalized-gamma rows refuse when their numerical tail certificate fails.
 Generalized-gamma location form returns `+∞` when the first moment does not
@@ -789,7 +789,7 @@ A model fitted with `truncation=` or `censored=` (see
 needs the same bounds when its training rows are checked. Pass them to
 `residual_set`, `residuals`, `check`, `check_2d`, `scores` and the diagnostic
 plots when the family supplies the required distribution functions. All
-scalar families but `PoissonLS`, `ZeroInflated` and `Hurdle` (which take no bounds) support bounded joint log likelihood and log scoring. Residuals
+scalar families but `PoissonLS`, `ZeroInflated`, `TiedZeroInflated` and `Hurdle` (which take no bounds) support bounded joint log likelihood and log scoring. Residuals
 of bounded rows are refused for the two families with point masses,
 `NegativeBinomialLS` and `TweedieLSS`; for counts seen only above zero,
 [Check claim-free policies](check-claim-free-policies.md) shows the direct
