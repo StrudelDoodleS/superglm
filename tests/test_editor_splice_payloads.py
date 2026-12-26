@@ -42,9 +42,9 @@ from tests._splice_editor_cases import book, build_case, layer_case, split_case
 U = 10_000.0
 # Each part's name at the threshold of the cases, which have no unit, and the line under it.
 PARTS = {
-    "body": ("Values up to 10,000", "How large an ordinary value is · Gamma"),
-    "exceedance": ("Chance of passing 10,000", "How often a value goes above · odds"),
-    "tail": ("Values above 10,000", "How large a large value is · generalised Pareto"),
+    "body": ("Values up to 10,000", "How large ordinary values are · Gamma"),
+    "exceedance": ("Chance of passing 10,000", "How often values go above · odds"),
+    "tail": ("Values above 10,000", "How far values go above · generalised Pareto"),
 }
 ROOT = Path(__file__).resolve().parents[1]
 SPLICE_PACKAGE = ROOT / "src" / "superglm" / "editor" / "splice"
@@ -465,8 +465,8 @@ def test_the_summary_tab_shows_the_splice_and_its_pieces(case, widget_of):
 
 
 def test_the_parts_are_named_by_the_threshold_and_its_unit(widget_of):
-    """NEON: every payload gives a part the same name, which follows the model's own threshold and
-    the session's unit; the layer method has no chance part."""
+    """Splice headings and summary payloads would show stale or mismatched part names if they did
+    not follow the model's threshold, unit and method."""
     split = widget_of(_session(split_case(), amount_unit="€"))
     names = {
         "body": "Values up to €10,000",
@@ -492,7 +492,7 @@ def test_the_parts_are_named_by_the_threshold_and_its_unit(widget_of):
         other.fit_reml(X, y, counts)
     layer = widget_of(ed.edit(other, train_data=(X, y, counts)))._state()["splice"]["pieces"]
     assert [(h["piece"], h["label"], h["note"]) for h in layer] == [
-        ("body", "Values up to 8,000.5", "How large an ordinary value is · Log-normal"),
+        ("body", "Values up to 8,000.5", "How large ordinary values are · Log-normal"),
         ("tail", "Values above 8,000.5", PARTS["tail"][1]),
     ]
 

@@ -72,8 +72,8 @@ ALLOWED = (
         "splice/summary.py",
         r'^    "(GammaLS|LogNormalLS|GeneralizedGammaLSS|GeneralizedParetoLSS)": '
         r'"[A-Za-z][A-Za-z -]+",$',
-        "NEON: the parts' headings and the Summary header name each part's family; the package "
-        "gives no display name",
+        "part headings and the Summary header display each amount part's family name; the package "
+        "exposes no display name",
     ),
     (
         "splice/risk.py",

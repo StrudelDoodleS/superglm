@@ -443,12 +443,12 @@ def test_compare_scores_two_candidates(case, flat_model):
 
 
 def test_compare_with_a_superglm_says_what_it_takes(case):
-    """NEON: the method pairs two SuperLSS fits; its message names the call that takes both, which
-    does compare them."""
+    """Passing a SuperGLM to SuperLSS.compare would fail with an opaque AttributeError instead of
+    pointing the caller to superglm.compare."""
     model, frame, y = case
     glm = superglm.SuperGLM(family="gaussian", features={"x": superglm.Numeric()}).fit(frame, y)
     with pytest.raises(
-        TypeError, match=r"two fitted SuperLSS models; got a SuperGLM.*superglm\.compare"
+        TypeError, match=r"two fitted SuperLSS models; got SuperGLM.*superglm\.compare"
     ):
         model.compare(glm, frame, y)
     assert superglm.compare(model, glm, frame, y, which="log").overall["n"] == len(frame)

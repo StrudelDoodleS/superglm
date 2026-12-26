@@ -60,12 +60,12 @@ ORDER = (
     "rows. Pass them in the rows' order, or without labels."
 )
 MISSING_INPUT = (
-    "The {split} split cannot be scored: it has no column {column!r}, which the model of the "
+    "The {split} split cannot be scored: it has no column {column!r}, which the model for the "
     "{piece} reads. "
     "Pass a split that holds it."
 )
 NOT_FINITE_INPUT = (
-    "The {split} split cannot be scored: its column {column!r}, which the model of the "
+    "The {split} split cannot be scored: its column {column!r}, which the model for the "
     "{piece} reads as a number, holds a value on some counted rows that is missing, infinite "
     "or not a number. "
     "Fill those values in, or give those rows a count of zero, to score it."

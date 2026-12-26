@@ -26,7 +26,7 @@ from superglm._frame import as_eager_frame
 
 #: The sentence a computation over a split's rows gives for the counted rows it left out.
 ROWS_LEFT_OUT = (
-    "{rows} of these rows are left out: the {pieces} had no rows at {levels} when fitted, so "
+    "{rows} of these rows are left out: no rows were fitted at {levels} for the {pieces}, so "
     "the splice cannot read them."
 )
 #: Levels a sentence names before it says "and others".

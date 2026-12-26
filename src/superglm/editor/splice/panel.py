@@ -74,8 +74,8 @@ AMOUNTS_OUT_OF_RANGE = (
     "Check the edited curves of the CV up to the threshold and the scale above it."
 )
 VALUES_SWEPT = (
-    "Drawn only at the values of {column} every part fitted rows at: the {pieces} cannot read "
-    "the values between them."
+    "Drawn only at the values of {column} fitted in every part: values between them cannot be "
+    "read for the {pieces}."
 )
 #: The tail's links the browser's ``gpdLaw`` reads: a log scale and a bounded-logit shape.
 _TAIL_LINKS = ("log", "bounded_logit")

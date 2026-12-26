@@ -207,9 +207,9 @@ def _visible_refit_controls(page) -> list[str]:
 
 
 PARTS = {
-    "body": ("Values up to 10,000", "How large an ordinary value is · Gamma"),
-    "exceedance": ("Chance of passing 10,000", "How often a value goes above · odds"),
-    "tail": ("Values above 10,000", "How large a large value is · generalised Pareto"),
+    "body": ("Values up to 10,000", "How large ordinary values are · Gamma"),
+    "exceedance": ("Chance of passing 10,000", "How often values go above · odds"),
+    "tail": ("Values above 10,000", "How far values go above · generalised Pareto"),
 }
 PIECES = {
     "layer": [(key, *PARTS[key]) for key in ("body", "tail")],
@@ -285,8 +285,8 @@ _COLOURS = """() => {
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_each_part_has_one_name_and_one_colour_in_the_list_and_on_the_chart(open_splice, theme):
-    """NEON: open each part of a split splice: its heading, mini curve, chip, curve and legend mark
-    follow one token, and a selected point keeps its orange on the teal part."""
+    """Opening each part of a split splice in light or dark theme would show the wrong heading,
+    chip or curve colour, or lose the orange highlight on a selected point."""
     with open_splice("split") as opened:
         page = opened.page
         page.evaluate("(theme) => { document.documentElement.dataset.theme = theme; }", theme)
@@ -322,8 +322,8 @@ def test_each_part_has_one_name_and_one_colour_in_the_list_and_on_the_chart(open
 def test_a_superlss_curve_takes_its_parameters_colour_and_a_superglms_has_no_chip(
     open_lss, chromium_browser
 ):
-    """NEON: the same chip and colour for a distributional model's parameters; a SuperGLM's chart
-    keeps the blue and names no part."""
+    """A distributional model's chart would fail to show its parameter chip and colour, or a
+    SuperGLM chart would display a stray chip instead of keeping plain blue."""
     with open_lss() as opened:
         page = opened.page
         for term, name, token in (
@@ -605,7 +605,8 @@ def test_the_smoothing_search_keeps_each_fits_name_clear_of_its_result(open_spli
 
 
 def test_the_smoothing_search_draws_each_part_in_its_own_colour(open_splice):
-    """NEON: every part that searched has a line in the plot, in the colour of its name in the table.
+    """A splice's smoothing search plot would miss its lines or draw parts in the wrong colour if
+    fit colours were derived from fold numbers instead of part roles.
     Mutation check: a colour read from a fold's number draws no line at all."""
     with open_splice("split") as opened:
         page = opened.page
@@ -686,8 +687,8 @@ def test_the_distribution_panel_marks_a_threshold_beyond_every_rows_percentiles(
 
 SOURCES = {
     "split": "The chance of passing the threshold comes from its own model.",
-    "layer": "The chance of passing the threshold comes from the law of the values up to it: "
-    "that law's own chance of an amount above it.",
+    "layer": "The chance of passing the threshold comes from the model for values up to the "
+    "threshold: its own chance of an amount above it.",
 }
 
 

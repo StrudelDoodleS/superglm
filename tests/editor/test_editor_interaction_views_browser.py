@@ -195,8 +195,8 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
 
 
 def test_an_interaction_with_a_two_level_factor_names_no_second_reference(chromium_browser):
-    """NEON: the factor's own reference is its most exposed level and the gap is read against the
-    lowest one: the chart says what the gap is against and calls no level the reference."""
+    """An interaction with a two-level factor would contradict the factor's own reference if the
+    chart called its gap baseline a reference instead of naming what the gap is measured against."""
     rng = np.random.default_rng(5)
     X = pd.DataFrame({"x": rng.uniform(0, 10, 600), "g": rng.choice(["a", "b"], 600, p=[0.3, 0.7])})
     x, g = sg.s("x", k=5), sg.cat("g")

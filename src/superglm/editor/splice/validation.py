@@ -151,7 +151,7 @@ def splice_diagnose_payload(
             "short": item.short,
             "group": item.group,
             "group_key": item.group_key,
-            "role": view.piece_of(key),  # NEON: the colour is the part's
+            "role": view.piece_of(key),  # Colour terms by their splice part.
         }
         for key, item in sorted(shown.items(), key=lambda pair: pair[1].role == "spread")
     ]
@@ -159,7 +159,7 @@ def splice_diagnose_payload(
         "report": "diagnose",
         "title": "Diagnose",
         "available": True,
-        "note": "Each part's own smoothing search: a splice fits its parts apart.",
+        "note": "Each part has its own smoothing search, because a splice fits its parts separately.",
         "model_revision": model_revision,
         "fits": fits,
         "terms": terms,

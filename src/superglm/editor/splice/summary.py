@@ -27,20 +27,19 @@ from superglm.editor.splice.view import SpliceModelView, _current
 if TYPE_CHECKING:
     from superglm.distributional.results.fit import WallDecision
 
-# NEON: the only place that names a splice's parts, in the editor's order. ``{at}`` is the model's
-# threshold with its unit in a label (``piece_label``), "the threshold" in a sentence and in Help.
+#: Part names in editor order; ``{at}`` is the formatted threshold in labels and "the threshold" in prose.
 PIECE_NAMES = {
     "body": "Values up to {at}",
     "exceedance": "Chance of passing {at}",
     "tail": "Values above {at}",
 }
-# NEON: what each part answers, the heading's second line; the family or "odds" follows it.
+#: Short description on the second line of each part heading, before the family name or "odds".
 _PIECE_ANSWERS = {
-    "body": "How large an ordinary value is",
-    "exceedance": "How often a value goes above",
-    "tail": "How large a large value is",
+    "body": "How large ordinary values are",
+    "exceedance": "How often values go above",
+    "tail": "How far values go above",
 }
-# NEON: the families of the two amounts, as the headings and the Summary tab's header give them.
+#: Display names for amount-part families, used in part headings and the Summary tab header.
 _FAMILY_NAMES = {
     "GammaLS": "Gamma",
     "LogNormalLS": "Log-normal",
@@ -61,25 +60,26 @@ _TAIL_SHAPES_LOCK = threading.Lock()
 
 
 def piece_words(piece: str) -> str:
-    """NEON: the piece's name inside a sentence, with no number: "values above the threshold"."""
+    """Return a part's lowercase name for prose, using "the threshold" in place of a number."""
     name = PIECE_NAMES[piece].format(at="the threshold")
     return name[0].lower() + name[1:]
 
 
 def threshold_text(view: SpliceModelView) -> str:
-    """NEON: the threshold with its unit before it, as the charts write an amount: "€10,000"; the
-    number alone without a unit."""
+    """Return the formatted threshold with any leading amount unit, such as "€10,000"."""
     return f"{view.amount_unit or ''}{view.threshold:,.12g}"
 
 
 def piece_label(view: SpliceModelView, piece: str) -> str:
-    """NEON: the piece's short name, the same in every panel: "Chance of passing €10,000"."""
+    """Return a part's display heading with the formatted threshold, such as "Chance of passing €10,000"."""
     return PIECE_NAMES[piece].format(at=threshold_text(view))
 
 
 def piece_note(view: SpliceModelView, piece: str) -> str:
-    """NEON: the line under a piece's heading: what it answers, then its family. The chance of
-    passing is a binomial model, whose curves read as odds only on a logit link."""
+    """Return the second line of a part heading: its short description and family name.
+
+    The chance part is a binomial model, so it appends "odds" only on a logit link.
+    """
     if piece != "exceedance":
         kind = family_name(view, piece)
     else:
@@ -244,14 +244,13 @@ def _number(value: Any) -> float | None:
 
 
 def family_name(view: SpliceModelView, piece: str) -> str:
-    """NEON: the name of the family of the ``"body"`` or the ``"tail"``, read from the fit."""
+    """Return the display name for the ``"body"`` or ``"tail"`` family, falling back to its class name."""
     name = type(getattr(_current(view.splice), piece).family).__name__
     return _FAMILY_NAMES.get(name, name)
 
 
 def header(view: SpliceModelView) -> str:
-    """NEON: the line the Summary tab heads with:
-    "Splice · Gamma up to €10,000 · generalised Pareto above · split"."""
+    """Return the Summary tab header line, naming both amount families, the threshold and the method."""
     body, tail = family_name(view, "body"), family_name(view, "tail")
     return f"Splice · {body} up to {threshold_text(view)} · {tail} above · {view.method}"
 

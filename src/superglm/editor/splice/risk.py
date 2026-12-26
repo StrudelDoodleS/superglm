@@ -68,7 +68,7 @@ NOT_DRAWN = (
     "works for it."
 )
 LINKS_NOT_DRAWN = (
-    "Explain does not draw this splice: the model of its {piece} uses a link this page does "
+    "Explain does not draw this splice: the model for its {piece} uses a link this page does "
     "not draw. The rest of the editor works for it."
 )
 LAYER_NOT_NUMBERS = (
@@ -81,8 +81,8 @@ LAYER_EMPTY = (
 )
 LAYER_NO_ROWS = "Observed against expected inside the layer needs rows: this session has no split."
 LEVELS_NOT_DRAWN = (
-    "Not drawn: {levels}. The {pieces} had no rows at these levels when fitted, so the splice "
-    "cannot read them; refit with rows at them there to draw them."
+    "Not drawn: {levels}. No rows were fitted at these levels for the {pieces}, so the splice "
+    "cannot read them; refit with rows at these levels for each named part to draw them."
 )
 #: The binomial links a split splice's chance above is fitted under, as the browser names them.
 _EXCEEDANCE_LINKS = {
