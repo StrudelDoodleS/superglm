@@ -26,6 +26,7 @@ from superglm.distributional._common import frozen_float_mapping, readonly_finit
 from superglm.distributional.families.gaussian import GaussianLikelihoodPlan, GaussianLS
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
+    ClassFamily,
     DistributionalFamily,
     FamilyLikelihoodPlan,
     FitFailureDiagnosingFamily,
@@ -328,15 +329,23 @@ class DistributionalFitState:
         ]
         if not named:
             return ""
-        return (
-            "Training observations vary more than the law assumes, so standard errors and "
-            "intervals are too narrow over the book as a whole and p-values too small "
-            f"({', '.join(named)}; a single level can need more or less, least affected for "
-            "sparse or unseen levels). For the mean, try the same terms in a SuperGLM Gamma "
+        what_to_do = (
+            "For the mean, try the same terms in a SuperGLM Gamma "
             "(or SuperGLM Tweedie where some responses are 0), whose intervals reflect how "
             "far the training rows vary; then consider capping extreme values; use a "
             "heavier-tailed law only to model large values, after checking observed over "
             "predicted by group."
+        )
+        if isinstance(family, ClassFamily):  # Only aggregated count rows can show excess spread.
+            what_to_do = (
+                "Row counts vary more than independent draws from the fitted probabilities: "
+                "check for an omitted predictor or observations clustered within rows."
+            )
+        return (
+            "Training observations vary more than the law assumes, so standard errors and "
+            "intervals are too narrow over the book as a whole and p-values too small "
+            f"({', '.join(named)}; a single level can need more or less, least affected for "
+            f"sparse or unseen levels). {what_to_do}"
         )
 
     def resolved_weights(

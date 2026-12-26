@@ -77,8 +77,8 @@ def clone_lss_free_levels(model, replacements: Mapping[tuple[str, Hashable], Any
 
 def without_lss_smoothing(fitted, replacements, values):
     """``values`` less the strengths of the penalties ``fitted`` compiled for the replaced terms."""
-    if values is None:
-        return None
+    if not isinstance(values, Mapping):  # None, or one strength for every penalty
+        return values
     removed = {
         component.name
         for predictor in fitted.layout.predictors

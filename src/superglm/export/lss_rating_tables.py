@@ -105,11 +105,13 @@ _LEVELS_ARE_TEXT = (
 
 
 def _family_notes(family: str, model: object) -> tuple[str, ...]:
-    """What a family's tables need besides the product: a Tweedie's chance of no claim.
-
-    A prior weight enters as the dispersion over ``w``, so it scales the claim rate; a frequency
-    weight counts repeated rows, each of which keeps the plain law.
-    """
+    """Return family-specific summary notes (odds-to-probability rule for MultinomialLSS, zero probability for TweedieLSS)."""
+    if family == "MultinomialLSS":
+        return (
+            "Each parameter's table product gives that class's odds against the reference class; "
+            "the class's probability is those odds / (1 + the sum of every table's odds), and "
+            "the reference class's probability is 1 / (1 + the sum of every table's odds).",
+        )
     if family != "TweedieLSS":
         return ()
     semantics = getattr(model, "weight_semantics", "prior")

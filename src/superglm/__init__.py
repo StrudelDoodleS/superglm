@@ -54,6 +54,7 @@ if _typing.TYPE_CHECKING:
     from superglm.distributional.families.log_logistic import LogLogisticLSS
     from superglm.distributional.families.log_normal import LogNormalLS
     from superglm.distributional.families.lomax import LomaxLSS
+    from superglm.distributional.families.multinomial import MultinomialLSS
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
     from superglm.distributional.families.tweedie import TweedieLSS
     from superglm.distributional.families.two_piece import (
@@ -285,6 +286,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.families.log_normal": ("LogNormalLS",),
     "superglm.distributional.families.lomax": ("LomaxLSS",),
     "superglm.distributional.families.log_logistic": ("LogLogisticLSS",),
+    "superglm.distributional.families.multinomial": ("MultinomialLSS",),
     "superglm.distributional.families.negative_binomial": ("NegativeBinomialLS",),
     "superglm.distributional.families.tweedie": ("TweedieLSS",),
     "superglm.distributional.families.two_piece": ("TwoPieceLogNormalLSS", "TwoPieceNormalLSS"),
@@ -608,6 +610,7 @@ __all__ = [
     "LogNormalLS",
     "LomaxLSS",
     "LogLogisticLSS",
+    "MultinomialLSS",
     "NegativeBinomialLS",
     "TweedieLSS",
     "TwoPieceLogNormalLSS",

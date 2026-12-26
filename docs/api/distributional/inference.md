@@ -54,7 +54,10 @@ from bytes needs `X_train=`. The fitted attributes are the fit's own state:
 {py:attr}`~superglm.SuperLSS.result_`, and the
 {py:attr}`~superglm.SuperLSS.family_`,
 {py:attr}`~superglm.SuperLSS.predictors_` and
-{py:attr}`~superglm.SuperLSS.parameter_names_` the fit resolved.
+{py:attr}`~superglm.SuperLSS.parameter_names_` the fit resolved. For a
+{py:class}`~superglm.MultinomialLSS` model,
+{py:attr}`~superglm.SuperLSS.classes_` lists the class labels in the column
+order of `predict()`.
 
 ```{eval-rst}
 .. autosummary::
@@ -65,6 +68,7 @@ from bytes needs `X_train=`. The fitted attributes are the fit's own state:
    ~superglm.SuperLSS.term_inference
    ~superglm.SuperLSS.term_test
    ~superglm.SuperLSS.parameter_names_
+   ~superglm.SuperLSS.classes_
    ~superglm.SuperLSS.family_
    ~superglm.SuperLSS.predictors_
    ~superglm.SuperLSS.coef_

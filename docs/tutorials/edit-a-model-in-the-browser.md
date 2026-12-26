@@ -40,7 +40,8 @@ strip.
 ### Which models open, and what a curve shows
 
 The editor opens every fitted SuperGLM, whatever its family and link, and every SuperLSS
-family except `DirichletLSS`, whose response is a set of shares rather than one number. A
+family except `DirichletLSS`, whose response is a set of shares rather than one number, and
+`MultinomialLSS`, whose response is one of several named classes. A
 SuperLSS parameter can be on any link, its default or one you chose. It also opens a fitted
 `Splice`, split or layer, as one model: see [A Splice](#a-splice). It refuses to open any model
 with a term that opted in to blank values (`missing="level"` or `missing="average"`), naming those

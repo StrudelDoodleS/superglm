@@ -4,7 +4,7 @@ Two wrappers are provided:
 
 - ``SuperGLMRegressor`` — count / continuous regression (Poisson, Gamma, …).
   Rejects ``family="binomial"``; use the classifier for that.
-- ``SuperGLMClassifier`` — binary classification (Binomial)
+- ``SuperGLMClassifier`` — binary and multiclass classification (Binomial for two classes; Multinomial via ``SuperLSS`` for three or more)
 
 Both accept **pandas DataFrame**, **eager Polars DataFrame**, or **ndarray** input:
 
@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from numbers import Real
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -36,6 +36,7 @@ import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
+from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import check_is_fitted
 
 from superglm._frame import (
@@ -52,6 +53,9 @@ from superglm.model import SuperGLM
 from superglm.offset_input import OFFSET
 from superglm.penalties.base import Penalty
 from superglm.terms import TermInput, normalize_terms
+
+if TYPE_CHECKING:
+    from superglm.distributional.families.multinomial import MultinomialLSS
 
 # ── Family validation ─────────────────────────────────────────────
 
@@ -436,13 +440,13 @@ _SMOOTHING_METHODS = {"fixed": "fit", "reml": "fit_reml"}
 class _FittedWrapper:
     """Validated fit state ready for atomic installation on an sklearn wrapper."""
 
-    model: SuperGLM
+    model: Any  # SuperGLM for regression or two classes; SuperLSS for three or more classes.
     resolved_columns: list[str]
     synthetic_names: bool
     offset_cols: list[str]
     n_features_in: int
     feature_names_in: NDArray
-    intercept: float
+    intercept: float | NDArray
     coef: NDArray
 
 
@@ -481,9 +485,14 @@ def _fit_common(
     y: NDArray,
     sample_weight: NDArray | None,
     *,
-    family: str | Distribution,
+    family: str | Distribution | MultinomialLSS,
 ) -> _FittedWrapper:
-    """Validate inputs, fit a fresh SuperGLM and return its state without mutating *wrapper*."""
+    """Validate inputs, fit a fresh model and return its state without mutating *wrapper*.
+
+    When ``family`` is a ``MultinomialLSS``, fits a ``SuperLSS`` with identical terms
+    across non-reference classes and inserts a zero row at the reference class.
+    """
+    several = not isinstance(family, str | Distribution)
     # ── Validate feature config ──────────────────────────────
     _validate_wrapper_feature_config(
         wrapper.features,
@@ -510,7 +519,8 @@ def _fit_common(
     )
     X_frame = as_eager_frame(X_native)
 
-    y = np.asarray(y, dtype=np.float64)
+    if not several:
+        y = np.asarray(y, dtype=np.float64)
 
     # Resolve offset
     offset_array, offset_cols = _resolve_offset(
@@ -598,8 +608,11 @@ def _fit_common(
             cat_base = "first"
 
         # Build features dict or use auto-detect
-        force_explicit = synthetic or (
-            wrapper.categorical_features is not None or wrapper.numeric_features is not None
+        force_explicit = (
+            synthetic
+            or several
+            or wrapper.categorical_features is not None
+            or wrapper.numeric_features is not None
         )
         features_dict, splines_list = _build_features_or_splines(
             feature_cols,
@@ -635,15 +648,35 @@ def _fit_common(
         raise ValueError(
             f"smoothing must be one of {tuple(_SMOOTHING_METHODS)}, got {wrapper.smoothing!r}"
         )
-    # The deprecation warning targets callers passing ``splines=`` directly, not ``spline_features``.
-    with quiet_warnings(FutureWarning, "`splines=` auto-detection is deprecated"):
-        model = SuperGLM(**model_kwargs)
-    getattr(model, _SMOOTHING_METHODS[wrapper.smoothing])(
-        _select_feature_frame(X_frame, feature_cols),
-        y,
-        sample_weight=sample_weight,
-        offset=offset_array,
+    method, given = _SMOOTHING_METHODS[wrapper.smoothing], {}
+    if several:
+        from superglm.distributional.api import SuperLSS
+
+        terms = wrapper.terms if wrapper.terms is not None else [model_kwargs["features"]]
+        odds = family.all_odds(*terms)
+        model = cast(Any, SuperLSS(family, *odds, weight_semantics=wrapper.weight_semantics))
+        if method == "fit":
+            given["lambdas"] = 0.1 if resolved_spl is None else resolved_spl
+    else:
+        # The deprecation warning targets callers passing ``splines=`` directly, not
+        # ``spline_features``.
+        with quiet_warnings(FutureWarning, "`splines=` auto-detection is deprecated"):
+            model = cast(Any, SuperGLM(**model_kwargs))
+        given["offset"] = offset_array
+    getattr(model, method)(
+        _select_feature_frame(X_frame, feature_cols), y, sample_weight=sample_weight, **given
     )
+    if several:  # Assemble (K, p) coefficients and (K,) intercepts with zeros in the reference row.
+        named = [{} for _ in model.parameter_names_]
+        for name, value in model.coef_.items():
+            own, _, column = name.partition(":")
+            named[model.parameter_names_.index(own)][column] = value
+        # Columns absent from one class's predictor take coefficient 0.
+        table = pd.DataFrame(named).fillna(0.0).to_numpy()
+        table = np.insert(table, family.classes.index(family.reference), 0.0, axis=0)
+        intercept, coef = table[:, 0], table[:, 1:]
+    else:
+        intercept, coef = model.result.intercept, model.result.beta
 
     # Return the complete fitted bundle; callers compute any subclass-specific
     # metadata before calling _publish_fit so a failed fit never mutates wrapper.
@@ -657,8 +690,8 @@ def _fit_common(
         offset_cols=offset_cols,
         n_features_in=len(feature_cols),
         feature_names_in=feature_names_in,
-        intercept=model.result.intercept,
-        coef=model.result.beta,
+        intercept=intercept,
+        coef=coef,
     )
 
 
@@ -715,7 +748,9 @@ def _mean_and_errors(wrapper, name: str, X, reference: Any = None, **asked: Any)
     if name != "mean_interval":
         asked["reference"] = reference
     frame = _select_feature_frame(X_frame, feature_cols)
-    return getattr(wrapper._model, name)(frame, offset_array, **asked)
+    if offset_array is not None:
+        asked["offset"] = offset_array
+    return getattr(wrapper._model, name)(frame, **asked)
 
 
 # ── Regressor ─────────────────────────────────────────────────────
@@ -959,12 +994,21 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
 # ── Classifier ────────────────────────────────────────────────────
 
 
-class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
-    """Penalised binomial GLM for binary classification.
+class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
+    """Penalised GLM classifier for binary and multiclass classification.
 
-    Uses ``SuperGLM(family="binomial")`` under the hood.  Implements the
-    sklearn classifier contract: ``classes_``, ``predict``,
+    Uses ``SuperGLM(family="binomial")`` for two classes and implements the
+    scikit-learn classifier contract: ``classes_``, ``predict``,
     ``predict_proba``, ``decision_function``.
+
+    For three or more classes, fits ``SuperLSS`` with ``MultinomialLSS`` using
+    the same terms for every non-reference class (each with its own coefficients
+    and smoothing) as log odds against the training class with the largest total
+    weight (the most common class without ``sample_weight``), whose row in
+    ``coef_`` and entry in ``intercept_`` are 0. ``predict`` returns the
+    class with the highest probability. ``penalty``, ``selection_penalty``,
+    ``offset``, ``threshold`` and dict ``spline_penalty`` apply to two classes
+    only and raise ``ValueError`` for three or more.
 
     Accepts **DataFrame** or **ndarray** input.  See module docstring for
     details on ndarray mode and penalty defaults.
@@ -972,16 +1016,17 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
     Parameters
     ----------
     penalty : str, Penalty, or None
-        Penalty type.  ``None`` (default) means no feature-selection
-        penalty when ``selection_penalty`` is also ``None`` or zero.
-        Explicit automatic or positive selection strength auto-upgrades to
-        ``"group_lasso"``.
+        Penalty type (two classes only). ``None`` (default) means no
+        feature-selection penalty when ``selection_penalty`` is also ``None``
+        or zero. Explicit automatic or positive selection strength auto-upgrades
+        to ``"group_lasso"``.
     selection_penalty : float, {"auto"}, or None
-        Group penalty strength. ``None`` and zero disable feature selection;
-        ``"auto"`` calibrates the strength from the fit data.
+        Group penalty strength (two classes only). ``None`` and zero disable
+        feature selection; ``"auto"`` calibrates the strength from the fit data.
     spline_penalty : float, dict[str, float] or None
         How strongly each spline is smoothed (default 0.1). A float sets every
-        term; a dict sets terms by name and leaves unnamed terms unsmoothed.
+        term; a dict sets terms by name (two classes only) and leaves unnamed
+        terms unsmoothed.
     features : dict[str, FeatureSpec] or None
         Explicit feature specs. Mutually exclusive with shorthand wrapper
         arguments (``spline_features``, ``categorical_features``,
@@ -1006,27 +1051,29 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         Base-level strategy (``"most_exposed"``, ``"first"``, or a level name).
         Falls back to ``"first"`` when ``sample_weight`` is not provided.
     offset : str, int, list, or None
-        Offset column(s) by name or index, summed and excluded from features.
+        Offset column(s) by name or index, summed and excluded from features
+        (two classes only).
     threshold : float, default 0.5
-        Classification probability threshold for ``predict()``.
+        Classification probability threshold for ``predict()`` (two classes
+        only; must stay 0.5 for three or more).
     weight_semantics : {"prior", "frequency", "case"}
         What ``sample_weight`` says about a row. ``"prior"`` (default) reads it
         as a precision, ``Var(Y_i) = phi V(mu_i) / w_i``; ``"frequency"`` reads
         it as a replication count, where an integer weight is equivalent to a
         repeated row; ``"case"`` reads it as a nonnegative real observation
         weight in ``sum_i w_i log f_unit(y_i | x_i)`` (rescale positive case
-        weights to mean 1 for REML or penalized fits). Passed through to
-        :class:`~superglm.SuperGLM`.
+        weights to mean 1 for REML or penalised fits). Passed through to the
+        underlying :class:`~superglm.SuperGLM` or :class:`~superglm.SuperLSS`.
     terms : list of term declarations or None
-        Keyword only. The model's terms as one list, passed through to
-        :class:`~superglm.SuperGLM` as ``terms=``. Mutually exclusive with
-        ``features`` and with the shorthand wrapper arguments, as
-        ``features`` is. The model reads the declared columns.
+        Keyword only. The model's terms as one list, passed through to the
+        underlying model. Mutually exclusive with ``features`` and with the
+        shorthand wrapper arguments, as ``features`` is. The model reads the
+        declared columns.
     smoothing : {"fixed", "reml"}, default="fixed"
-        Keyword only. ``"fixed"`` fits with ``SuperGLM.fit`` at the
-        ``spline_penalty`` smoothing; ``"reml"`` fits with
-        ``SuperGLM.fit_reml``, which selects unfixed smoothing parameters by
-        REML and is the fit random effects and factor smooths need.
+        Keyword only. ``"fixed"`` fits with ``fit`` at the ``spline_penalty``
+        smoothing; ``"reml"`` fits with ``fit_reml``, selecting unfixed
+        smoothing parameters by REML (required for random effects and factor
+        smooths).
     """
 
     def __init__(
@@ -1098,28 +1145,36 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         y: NDArray,
         sample_weight: NDArray | None = None,
     ) -> SuperGLMClassifier:
-        """Fit the binary binomial classifier to ``X`` and ``y`` and return ``self``.
+        """Fit the classifier to ``X`` and ``y`` and return ``self``.
 
-        ``y`` may hold any two distinct labels (such as strings, dates, or two
-        numbers). For numeric ``0`` and ``1`` or booleans, ``classes_`` is stored
-        as ``[0.0, 1.0]`` and :meth:`predict` returns integer ``0`` and ``1``
-        (not booleans, so do not use it as a boolean mask). For any other two
-        labels, ``classes_`` stores them in sorted order, matching scikit-learn,
-        and :meth:`predict` returns those labels. The model estimates the
-        probability of ``classes_[1]``. Raises ``ValueError`` if ``y`` contains
-        fewer or more than two distinct classes, or any missing value.
+        ``y`` may hold two or more distinct class labels (such as strings, dates
+        or numbers). For two classes, integer ``0`` and ``1`` stay integers in
+        ``classes_``, whereas float ``0.0`` and ``1.0`` or booleans are stored as
+        ``[0.0, 1.0]``; :meth:`predict` returns integer ``0`` and ``1`` for all
+        of these (never booleans, so do not use it as a boolean mask). Any other
+        two labels are stored sorted in ``classes_`` and the model estimates the
+        probability of ``classes_[1]``. For three or more labels, ``classes_``
+        stores them in sorted order and each class receives a probability, with
+        the training class of largest total weight (the most common class
+        without ``sample_weight``) as reference. Raises ``ValueError`` if
+        ``y`` has fewer than two distinct classes, any missing value, or (with
+        three or more distinct values) continuous numeric values.
         """
         from superglm.distributions import Binomial, validate_response
 
         codes, classes = pd.factorize(np.ravel(y), sort=True)
         if set(classes.tolist()) <= {0, 1}:
-            y, classes = np.asarray(y, dtype=np.float64), np.array([0.0, 1.0])
+            y = np.asarray(y, dtype=np.float64)
+            # Keep integer labels intact: scikit-learn indexes probability columns with them.
+            classes = classes if classes.dtype.kind in "iu" else np.array([0.0, 1.0])
         elif len(classes) == 2:
             # Map missing labels (-1 from factorize) to NaN so validate_response rejects them.
             y = np.where(codes < 0, np.nan, codes)
+        elif len(classes) > 2:
+            return self._fit_several(X, codes, classes, sample_weight)
         else:
             raise ValueError(
-                f"SuperGLMClassifier requires exactly two distinct classes in y; "
+                f"SuperGLMClassifier requires at least two distinct classes in y; "
                 f"got {len(classes)}: {classes[:5].tolist()}."
             )
         validate_response(y, Binomial())
@@ -1133,44 +1188,91 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         self.classes_ = classes
         return self
 
-    def predict_proba(self, X) -> NDArray:
-        """Return class probabilities, shape ``(n_samples, 2)``.
+    def _fit_several(self, X, codes, classes, sample_weight) -> SuperGLMClassifier:
+        """Fit a three-or-more-class ``MultinomialLSS`` model, refusing binary-only options."""
+        for name, unset in (("penalty", None), ("selection_penalty", 0), ("offset", None)):
+            if getattr(self, name) not in (None, unset):
+                raise ValueError(
+                    f"{name}= is only supported for two classes, and y has {len(classes)}; "
+                    "omit it (for per-class terms or offsets, use SuperLSS with MultinomialLSS)."
+                )
+        if self.threshold != 0.5 or isinstance(self.spline_penalty, dict):
+            name = (
+                "threshold= (leave at 0.5)"
+                if self.threshold != 0.5
+                else "per-term spline_penalty= (pass a single float)"
+            )
+            raise ValueError(f"{name} is only supported for two classes, and y has {len(classes)}.")
+        if (codes < 0).any():
+            raise ValueError(
+                f"y has no label in row {np.argmax(codes < 0)}; "
+                "drop or fill missing labels before fitting."
+            )
+        y, labels = classes[codes], classes.tolist()
+        # Reject continuous numeric responses via scikit-learn's label-type check.
+        check_classification_targets(y)
+        from superglm.distributional.families.multinomial import MultinomialLSS
 
-        Under the logit, probit and cloglog links each column is formed at the
+        # Pick the class with the largest total weight as reference so it is least likely to be absent from a level.
+        mass = np.bincount(codes, weights=sample_weight)
+        family = MultinomialLSS(tuple(labels), reference=labels[mass.argmax()])
+        _publish_fit(self, _fit_common(self, X, y, sample_weight, family=family))
+        self.classes_ = classes
+        return self
+
+    def predict_proba(self, X) -> NDArray:
+        """Return class probabilities, shape ``(n_samples, n_classes)``.
+
+        For two classes, under the logit, probit and cloglog links each column is formed at the
         row's linear predictor with no floor or cap; scikit-learn's
         ``LogisticRegression`` has none either.  A class within 1e-16 of certain
         is returned as exactly 1.0 while the other column keeps its own small
         value; a probability below about 1e-308 can be returned as exactly 0.0.
         """
         X_frame, feature_cols, offset_array = _prepare_predict(self, X)
-        p1, p0 = self._model._predict_with_complement(
-            _select_feature_frame(X_frame, feature_cols),
-            offset=offset_array,
-        )
+        frame, model = _select_feature_frame(X_frame, feature_cols), self._model
+        if len(self.classes_) > 2:
+            return model.predict(frame).to_numpy()
+        p1, p0 = model._predict_with_complement(frame, offset=offset_array)
         return np.column_stack([p0, p1])
 
     def predict(self, X) -> NDArray:
-        """Return predicted class labels, choosing ``classes_[1]`` at or above ``threshold``.
+        """Return predicted class labels.
 
-        Returns integer ``0`` and ``1`` when ``classes_`` is ``[0.0, 1.0]``, and
-        values from ``classes_`` otherwise.
+        For two classes, chooses ``classes_[1]`` at or above ``threshold``
+        (returning integer ``0`` and ``1`` when ``classes_`` is ``[0.0, 1.0]``).
+        For three or more classes, returns the class with the highest predicted
+        probability.
         """
-        second = (self.predict_proba(X)[:, 1] >= self.threshold).astype(int)
+        probabilities = self.predict_proba(X)
+        if len(self.classes_) > 2:
+            return self.classes_[probabilities.argmax(axis=1)]
+        second = (probabilities[:, 1] >= self.threshold).astype(int)
         return second if np.array_equal(self.classes_, (0, 1)) else self.classes_[second]
 
     def decision_function(self, X) -> NDArray:
-        """Return log-odds (linear predictor)."""
+        """Return log-odds linear predictors.
+
+        For two classes, returns a 1D array of shape ``(n_samples,)``. For three
+        or more classes, returns shape ``(n_samples, n_classes)`` holding log
+        odds against the reference class (the training class with the largest
+        total weight, or the most common class without ``sample_weight``), whose
+        column is 0.
+        """
         X_frame, feature_cols, offset_array = _prepare_predict(self, X)
-        return self._model._predict_eta_raw_exact(
-            _select_feature_frame(X_frame, feature_cols),
-            offset=offset_array,
-        )
+        frame, model = _select_feature_frame(X_frame, feature_cols), self._model
+        if len(self.classes_) > 2:
+            at = model.family_.classes.index(model.family_.reference)
+            return np.insert(model.predict_link(frame).to_numpy(), at, 0.0, axis=1)
+        return model._predict_eta_raw_exact(frame, offset=offset_array)
 
     def predict_link(self, X, *, se_fit: bool = False, reference: Any = None) -> Any:
         """Return each row's linear predictor, its standard error, or its difference from a reference.
 
-        With ``X`` alone, returns the same values as :meth:`decision_function`. Accepts
-        ``reference`` and ``se_fit`` as in :meth:`SuperGLMRegressor.predict_link`.
+        With two classes and ``X`` alone, returns the same values as
+        :meth:`decision_function`; with three or more classes, delegates to
+        :meth:`superglm.SuperLSS.predict_link` (non-reference log-odds predictors).
+        Accepts ``reference`` and ``se_fit`` as in :meth:`SuperGLMRegressor.predict_link`.
         """
         return _mean_and_errors(self, "predict_link", X, reference, se_fit=se_fit)
 
@@ -1182,16 +1284,23 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         return _mean_and_errors(self, "term_contributions", X, reference, se_fit=se_fit)
 
     def mean_interval(self, X, *, level: float = 0.95) -> pd.DataFrame:
-        """Return a DataFrame with ``mean``, ``mean_lower``, and ``mean_upper`` for the probability of ``classes_[1]``.
+        """Return probability estimates and confidence intervals.
 
-        The interval is for the **average rate across many such risks**, never for one
-        outcome. See :meth:`SuperGLM.mean_interval`.
+        For two classes, returns a DataFrame with ``mean``, ``mean_lower`` and
+        ``mean_upper`` for ``classes_[1]`` (see :meth:`SuperGLM.mean_interval`).
+        For three or more classes, delegates to :meth:`SuperLSS.mean_interval`,
+        returning ``(class, figure)`` columns for every class. The interval is
+        for the **average rate across many such risks**, never for one outcome.
         """
         return _mean_and_errors(self, "mean_interval", X, level=level)
 
     def diagnostics(self) -> dict[str, Any]:
         """Return per-group diagnostic statistics from the fitted model."""
         check_is_fitted(self)
+        if len(self.classes_) > 2:
+            raise NotImplementedError(
+                "diagnostics() is only supported for two classes; use summary() for three or more classes."
+            )
         return self._model.diagnostics()
 
     def summary(
@@ -1200,15 +1309,18 @@ class SuperGLMClassifier(BaseEstimator, ClassifierMixin):
         detail: str = "compact",
         level_display: str = "expanded",
     ):
-        """Return the fitted model summary with categorical display control."""
+        """Return the fitted model summary.
+
+        For two classes, forwards ``alpha``, ``detail`` and ``level_display`` to
+        :meth:`superglm.SuperGLM.summary`. For three or more classes, returns
+        :meth:`superglm.SuperLSS.summary` (those display arguments are not used).
+        """
         check_is_fitted(self)
-        return self._model.summary(
-            alpha=alpha,
-            detail=detail,
-            level_display=level_display,
-        )
+        model = self._model
+        options = {"alpha": alpha, "detail": detail, "level_display": level_display}
+        return model.summary(**(options if isinstance(model, SuperGLM) else {}))
 
     def curve_check(self, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
-        """Delegate to the fitted model's :meth:`superglm.SuperGLM.curve_check`."""
+        """Delegate to the fitted model's ``curve_check`` (:class:`~superglm.SuperGLM` or :class:`~superglm.SuperLSS`)."""
         check_is_fitted(self)
         return cast(Any, self)._model.curve_check(k=k, cluster=cluster)

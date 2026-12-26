@@ -57,6 +57,12 @@ def response_spec(family: object) -> ResponseSpec:
 
 def require_scalar_response(family: object, operation: str) -> None:
     """Refuse a scalar-only consumer before it converts or allocates response rows."""
+    if getattr(family, "classes", None) is not None:
+        raise NotImplementedError(
+            f"{operation} does not take a model of classes; use predict, "
+            "mean_interval, mean_curve, posterior_predictive, compare, calibration or "
+            "scores(which=('log', 'brier'))."
+        )
     if response_spec(family).shape:
         raise NotImplementedError(
             f"{operation} is not supported for vector responses by {type(family).__name__}; "
@@ -92,6 +98,10 @@ def unvalidated_response(
     if spec.shape and input_index is not None and isinstance(index, pd.Index):
         if not index.equals(pd.Index(input_index)):
             raise ValueError("response index must match the input index positionally")
+    table = getattr(family, "response_table", None)
+    # Normalise 1D class labels to a count table before validating columns.
+    if table is not None:
+        y = table(y)
     columns = getattr(y, "columns", None)
     if columns is not None and spec.shape:
         labels = tuple(columns)

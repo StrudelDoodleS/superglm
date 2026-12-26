@@ -29,6 +29,7 @@ from superglm.distributional.families.generalized_pareto import (
 from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLikelihoodPlan, LogNormalLS
 from superglm.distributional.families.lomax import LomaxLSS
+from superglm.distributional.families.multinomial import MultinomialLikelihoodPlan, MultinomialLSS
 from superglm.distributional.families.negative_binomial import (
     NegativeBinomialLikelihoodPlan,
     NegativeBinomialLS,
@@ -60,6 +61,7 @@ _BUILTIN_FAMILIES = (
     LogLogisticLSS,
     LogNormalLS,
     LomaxLSS,
+    MultinomialLSS,
     NegativeBinomialLS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
@@ -74,6 +76,7 @@ _DATACLASSES = (
     GeneralizedGammaLikelihoodPlan,
     GeneralizedParetoLikelihoodPlan,
     LogNormalLikelihoodPlan,
+    MultinomialLikelihoodPlan,
     NegativeBinomialLikelihoodPlan,
     TweedieLikelihoodPlan,
     TwoPieceLikelihoodPlan,

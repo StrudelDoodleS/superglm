@@ -23,6 +23,7 @@ export-distributional-rating-tables
 screen-interactions
 fit-a-distributional-model
 fit-a-dirichlet-distributional-model
+model-more-than-two-classes
 specify-distributional-offsets
 fit-a-lomax-distributional-model
 check-a-distributional-fit

@@ -63,6 +63,12 @@ clf.decision_function(df)  # log-odds
 
 Scale is known (phi = 1) for binomial, so no dispersion estimation is needed.
 
+With three or more classes, the same estimator fits a multinomial model backed
+by `SuperLSS` and `MultinomialLSS`: `predict_proba` returns shape `(n, K)` and
+`decision_function` returns `(n, K)` log odds against the reference class (the
+class with the largest total weight, or the most common class without
+`sample_weight`). See [Model three or more classes](../how-to/model-more-than-two-classes.md).
+
 ## Weight semantics
 
 What `sample_weight` says about a row is a **declared modelling choice**, not a

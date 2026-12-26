@@ -20,6 +20,7 @@ from superglm._warn import quiet_warnings
 from superglm.diagnostics.separation import disclose_levels_without_curves
 from superglm.distributional.family import (
     ChunkPreparedLikelihoodFamily,
+    ClassFamily,
     DefaultPredictionFamily,
     DistributionalFamily,
     DistributionFunctionFamily,
@@ -1217,7 +1218,7 @@ def _fit_once(
     sample_weight: NDArray | None,
     weight_contract: WeightContract,
     offsets: Mapping[str, NDArray] | None,
-    lambdas: Mapping[str, float] | None,
+    lambdas: Mapping[str, float] | float | None,
     config: DenseSolverConfig | None,
     efs_config: DistributionalEFSConfig | None,
     initial: NDArray | None,
@@ -1320,7 +1321,7 @@ def _fit_once(
         templates = _clone_predictor_templates(predictor_templates)
         # The scalar scanner reads each Categorical's level universe, so scan the
         # compiled terms before fitting; compile_predictors reports count mismatches.
-        scanned = scanned_response(retained_y, bound_rows)
+        scanned = scanned_response(retained_y, bound_rows, family)
         response_ends, curves_read = None, (None, scanned)
         if len(family.parameters) == len(templates):
             links = resolve_predictor_links(family.parameters, templates)
@@ -1363,10 +1364,9 @@ def _fit_once(
         separation_findings = scan_predictor_separation(
             compiled,
             retained_frame,
-            retained_y,
+            scanned,
             resolved_weights.values,
             boundaries=separation_boundaries,
-            bounds=bound_rows,
         )
         if separation_policy == "error":
             apply_separation_policy(separation_findings, separation_policy, stacklevel=4)
@@ -1396,7 +1396,7 @@ def _fit_once(
             for p in compiled
         )
         resolved_weights = without_rows(resolved_weights, left_out)
-        retained_y = retained_y[kept]
+        retained_y, scanned = retained_y[kept], scanned[kept]
         retained_frame = as_eager_frame(retained_frame.take_rows(kept))
         likelihood_plan = bind(retained_y, resolved_weights, observation.take(kept))
     if _input_positions is not None:
@@ -1406,7 +1406,7 @@ def _fit_once(
         # silences the warning, never the prediction rule.
         record_factor_smooth_levels(
             compiled,
-            retained_y,
+            retained_y if retained_y.ndim == 1 else scanned,
             resolved_weights.values,
             boundaries=response_ends,
             policy=separation_policy,
@@ -1414,6 +1414,8 @@ def _fit_once(
         )
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
         layout = build_stacked_layout(compiled)
+    if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
+        lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))
     floors = _level_constant_floors(
         family,
         layout,
@@ -1541,7 +1543,9 @@ def _fit_once(
             resolved_weights.values,
             lambda: family.default_prediction(cast(NDArray, result.theta)),
         )
-    disclose_predictor_separation(separation_findings, compiled, given_weights)
+    disclose_predictor_separation(
+        separation_findings, compiled, given_weights, classes=isinstance(family, ClassFamily)
+    )
     disclose_driven_curves(compiled, layout, result.coefficients)
     curves = [
         (f"{predictor.name}:{term}", spec)
@@ -1563,7 +1567,7 @@ def fit_dense_distributional(
     weight_contract: WeightContract,
     sample_weight: NDArray | None = None,
     offsets: Mapping[str, NDArray] | None = None,
-    lambdas: Mapping[str, float] | None = None,
+    lambdas: Mapping[str, float] | float | None = None,
     config: DenseSolverConfig | None = None,
     efs_config: DistributionalEFSConfig | None = None,
     initial: NDArray | None = None,

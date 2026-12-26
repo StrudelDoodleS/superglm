@@ -21,6 +21,7 @@ from superglm import (
     LogLogisticLSS,
     LogNormalLS,
     LomaxLSS,
+    MultinomialLSS,
     NegativeBinomialLS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
@@ -244,7 +245,8 @@ def _family_problem(family_type):
     n = 400
     x = np.linspace(-0.9, 1.1, n)
     frame = as_eager_frame(pd.DataFrame({"x": x}))
-    family = family_type(("a", "b")) if family_type is DirichletLSS else family_type()
+    tables = DirichletLSS, MultinomialLSS
+    family = family_type(("a", "b")) if family_type in tables else family_type()
     weights = resolved_prior(np.ones(n))
     layout = build_stacked_layout(
         compile_predictors(
@@ -257,7 +259,7 @@ def _family_problem(family_type):
     response = 0.5 + np.exp(np.sin(3.0 * x))
     if family_type is NegativeBinomialLS:
         response = np.round(response)
-    elif family_type is DirichletLSS:
+    elif family_type in tables:
         response = np.column_stack((response, np.ones(n))) / (1.0 + response)[:, None]
     plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)
     return family, layout, response, plan, np.full(layout.n_coefficients, 0.05)

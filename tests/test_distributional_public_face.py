@@ -28,6 +28,7 @@ from tests.bound_predictor_fixtures import model_from_templates
         "GeneralizedGammaLSS",
         "GeneralizedParetoLSS",
         "LogNormalLS",
+        "MultinomialLSS",
         "NegativeBinomialLS",
         "TweedieLSS",
         "TwoPieceLogNormalLSS",

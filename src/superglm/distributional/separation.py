@@ -46,6 +46,7 @@ from superglm.diagnostics.separation import (
 )
 from superglm.distributional.family import (
     CensoredSeparationFamily,
+    ClassFamily,
     DistributionalFamily,
     FamilyLikelihoodPlan,
     ParameterSpec,
@@ -54,7 +55,7 @@ from superglm.distributional.family import (
 )
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, ResponseBounds
-from superglm.distributional.predictor import CompiledPredictor
+from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import CategoricalInteraction, driven_curves
 from superglm.features.missing import numbers_of, valued
@@ -129,8 +130,20 @@ def level_claims(
     on other parameters it is ``TEN_CLAIMS`` directly, because per-event information on
     overdispersion or scale is too small to stabilise empty levels. For unbounded families
     without a named ``mean_parameter``, the first parameter acts as the mean.
+    For class families, each class predictor acts as a binary logit on that class's weighted
+    counts against the reference class's, with ``("zero", "one")`` boundaries and ridge weight
+    scaled by the larger class's share.
     """
     names = [parameter.name for parameter in family.parameters]
+    if isinstance(family, ClassFamily):
+        counts = plan.weights.values[:, None] * cast(Any, plan).counts
+
+        def pair(own: NDArray) -> LevelClaims:
+            rarer, other = sorted((own.sum(), counts[:, -1].sum()))
+            ends = own, counts[:, -1]
+            return LevelClaims(ends, ("zero", "one"), lambda: TEN_CLAIMS * other / (rarer + other))
+
+        return dict(zip(names, map(pair, counts.T), strict=False))
     mean, bounds = getattr(family, "mean_parameter", None), plan_observation(plan).bounds
     seen = np.ones(len(y)) if bounds is None else (bounds.side == 0).astype(np.float64)
     if not isinstance(family, ResponseBoundaryFamily):
@@ -155,13 +168,18 @@ def level_claims(
     return found | {cast(str, mean): LevelClaims(held, edges, on_the_mean)}
 
 
-def scanned_response(y: NDArray, bounds: ResponseBounds | None) -> NDArray[np.float64]:
+def scanned_response(
+    y: NDArray, bounds: ResponseBounds | None, family: DistributionalFamily | None = None
+) -> NDArray[np.float64]:
     """``y`` as the scans for responses at 0 or 1 read it, a censored row's value being its limit.
 
     A censoring limit is not an exact observation, except on the boundary itself: Y <= 0 on
     a support that starts at 0 is Y = 0, and Y >= 1 on one that ends at 1 is Y = 1. Other
     limits read as 0.5, which is neither; censoring has its own scan.
+    Families that implement ``predictor_responses(y)`` supply one column per predictor instead.
     """
+    if (read := getattr(family, "predictor_responses", None)) is not None:
+        return read(y)
     response = np.asarray(y, dtype=np.float64)
     if bounds is not None and (censored := bounds.censored_rows()).size:
         side, limit = bounds.side[censored], response[censored]
@@ -239,7 +257,6 @@ def scan_predictor_separation(
     weights: NDArray,
     *,
     boundaries: Sequence[tuple[str, ...]],
-    bounds: ResponseBounds | None,
 ) -> list[SeparatedTerm]:
     """Return separated levels and crossed cells on every predictor that can separate.
 
@@ -254,7 +271,6 @@ def scan_predictor_separation(
     boundary_tuple = tuple(tuple(boundary) for boundary in boundaries)
     if len(boundary_tuple) != len(compiled_tuple):
         raise ValueError("boundaries must supply one tuple per compiled predictor")
-    response = scanned_response(y, bounds)
     weight_values = np.asarray(weights, dtype=np.float64)
     findings: list[SeparatedTerm] = []
     curves: list = []
@@ -266,8 +282,14 @@ def scan_predictor_separation(
         unnamed_curves,
     )
 
-    for predictor, predictor_boundaries in zip(compiled_tuple, boundary_tuple, strict=True):
-        own_curves: list = []
+    if y.ndim > 1:
+        # Presence share across all classes in each row (reference last), so mixed rows stay interior for numeric scans.
+        there = np.column_stack((y > 0.0, (y < 1.0).any(axis=1)))
+        share = there / np.maximum(there.sum(axis=1, keepdims=True), 1)
+    for at, (predictor, predictor_boundaries) in enumerate(
+        zip(compiled_tuple, boundary_tuple, strict=True)
+    ):
+        response, own_curves = of_predictor(y, at), []
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
         for term, spec in predictor.compiled.specs.items():
             if isinstance(spec, Numeric):  # Handled below by the shared slope scan.
@@ -327,26 +349,49 @@ def scan_predictor_separation(
         for g in predictor.compiled.groups:
             spec = predictor.compiled.specs.get(g.feature_name)
             blocked[1 + g.start : 1 + g.end] = not isinstance(spec, Categorical | Numeric | None)
-        slopes = separated_slopes(
-            predictor.compiled.specs,
-            predictor.compiled.interaction_specs,
-            predictor.compiled.groups,
-            predictor.compiled.design,
-            response,
-            weight_values,
-            predictor_boundaries,
-            blocked,
-        )
         of = predictor.compiled.specs, predictor.compiled.interaction_specs
-        findings += [
-            replace(f, term=f"{predictor.name}:{f.term}")
-            for f in record_separated_slopes(slopes, *of, frame)
+        # For class families, test this class against all others, then the reference against all others.
+        reads = [response] if y.ndim == 1 else [share[:, at], 1.0 - share[:, -1]]
+        slopes = [
+            item
+            for read in reads
+            for item in separated_slopes(
+                *of,
+                predictor.compiled.groups,
+                predictor.compiled.design,
+                read,
+                weight_values,
+                predictor_boundaries,
+                blocked,
+                halfway=True,
+            )
         ]
+        # Deduplicate by (term, boundary, labels): both class-family scans can flag the same values.
+        numbers = {
+            (f.term, f.boundary, *f.labels): replace(f, term=f"{predictor.name}:{f.term}")
+            for f in record_separated_slopes(slopes, *of, frame)
+        }
+        findings += numbers.values()
         curves += _on_parameter(predictor, unnamed_curves(own_curves, predictor.compiled.specs))
     for predictor in compiled_tuple:
         predictor.compiled.scan_codes.clear()
+    if findings and y.ndim > 1:
+        # Record labels where this class itself is absent (boundary "zero"); remaining findings lack the reference.
+        for term, spec in _named_specs(compiled_tuple).items():
+            own = [f.labels for f in findings if (f.term, f.boundary) == (term, "zero")]
+            spec._absent_at_fit = tuple(label for labels in own for label in labels)
     emit_curve_separation(curves, "warn", parameter_effects=True)
     return findings
+
+
+def _named_specs(compiled: Sequence[CompiledPredictor]) -> dict[str, Any]:
+    """Every term's built spec under ``"parameter:term"``, as findings name it."""
+    return {
+        f"{predictor.name}:{term}": spec
+        for predictor in compiled
+        for terms in (predictor.compiled.specs, predictor.compiled.interaction_specs)
+        for term, spec in terms.items()
+    }
 
 
 def _on_parameter(
@@ -380,18 +425,22 @@ def disclose_driven_curves(
 
 
 def disclose_predictor_separation(
-    findings: list[SeparatedTerm], compiled: Sequence[CompiledPredictor], weights: NDArray
+    findings: list[SeparatedTerm],
+    compiled: Sequence[CompiledPredictor],
+    weights: NDArray,
+    *,
+    classes: bool = False,
 ) -> None:
     """Warn about levels and crossed cells once the candidate is ready to publish."""
     if findings:
-        specs = {
-            f"{predictor.name}:{term}": spec
-            for predictor in compiled
-            for terms in (predictor.compiled.specs, predictor.compiled.interaction_specs)
-            for term, spec in terms.items()
-        }
-        found = SeparatedLevels(findings, specs, weights, None, None, None)
+        found = SeparatedLevels(findings, _named_specs(compiled), weights, None, None, None)
         message = format_separated_levels(level_lines(found), found, parameter_effects=True)
+        if classes:
+            message += (
+                "\nFor class models, 'all 0' means no observation there has that class, and "
+                "'all 1' means none has the reference class; pass reference= with a class "
+                "present in every level."
+            )
         warn_caller(message, SeparationWarning)
 
 
@@ -462,7 +511,7 @@ def record_factor_smooth_levels(
 
     response = np.asarray(y, dtype=np.float64)
     weight_values = np.asarray(weights, dtype=np.float64)
-    for predictor, predictor_boundaries in zip(compiled, boundaries, strict=True):
+    for at, (predictor, predictor_boundaries) in enumerate(zip(compiled, boundaries, strict=True)):
         matrices = predictor.compiled.design.group_matrices
         for group, matrix in zip(predictor.compiled.groups, matrices, strict=True):
             spec = predictor.compiled.interaction_specs.get(group.feature_name)
@@ -475,7 +524,7 @@ def record_factor_smooth_levels(
                 continue
             name = f"{predictor.name}:{group.feature_name}"
             separated = spec._record_unidentified_levels(
-                matrix, weight_values, response, tuple(predictor_boundaries)
+                matrix, weight_values, of_predictor(response, at), tuple(predictor_boundaries)
             )
             if separated and policy != "ignore":
                 labels = [spec._levels[code] for code in separated]

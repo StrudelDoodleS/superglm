@@ -53,7 +53,10 @@ For row-level uncertainty and attribution across every parameter (see
   {py:meth}`~superglm.SuperLSS.mean_interval` returns `predict`'s mean beside
   its interval for the average of many such risks — computed analytically
   without simulation when the mean is a single parameter, and from 4,000
-  posterior draws when it combines several parameters.
+  posterior draws when it combines several parameters (or from the logit delta
+  method per class for {py:class}`~superglm.MultinomialLSS`).
+  {py:meth}`~superglm.SuperLSS.mean_curve` sweeps `mean_interval` along one
+  covariate while holding all others at a reference row.
 - Where the training data leave a row or part undetermined, its standard errors
   and interval endpoints are `NaN` (fitted predictions and contributions stay)
   with one warning naming the cause, terms, levels, and rows.
@@ -105,6 +108,7 @@ probability or an expected shortfall to give per-row intervals, and
    ~superglm.SuperLSS.predict_link
    ~superglm.SuperLSS.term_contributions
    ~superglm.SuperLSS.mean_interval
+   ~superglm.SuperLSS.mean_curve
    ~superglm.SuperLSS.predict_cdf
    ~superglm.SuperLSS.predict_pdf
    ~superglm.SuperLSS.predict_mean_excess

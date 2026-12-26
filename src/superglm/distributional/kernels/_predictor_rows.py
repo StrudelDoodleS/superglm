@@ -204,18 +204,19 @@ def _generalized_gamma_law(mean_form: bool) -> _Law:
     return _Law(evaluate, kernels._evaluate_rows, 3)
 
 
-def _dirichlet_law(components: int) -> _Law:
-    import superglm.distributional.kernels._dirichlet_numba as kernels
+def _table_law(name: str, parameters: int) -> _Law:
+    """Return the row-kernel adapter for ``"dirichlet"`` or ``"multinomial"`` table responses."""
+    if name == "dirichlet":
+        from superglm.distributional.kernels._dirichlet_numba import _rows
+    else:
+        from superglm.distributional.kernels.multinomial import _rows
 
     def evaluate(count, columns, parameters, order, jets) -> bool:
-        log_shares, multiplier = columns
-        value, score, hessian, third = jets[:4]
-        kernels._rows(
-            log_shares, multiplier, parameters, 0, count, order, value, score, hessian, third
-        )
+        table, multiplier = columns
+        _rows(table, multiplier, parameters, 0, count, order, *jets[:4])
         return True
 
-    return _Law(evaluate, kernels._rows, components)
+    return _Law(evaluate, _rows, parameters)
 
 
 class _Block(threading.local):
@@ -243,10 +244,11 @@ class _Block(threading.local):
 class LawRows(NamedTuple):
     """A fit's rows of one law: each column an array of its rows, or the one value they share.
 
-    ``law`` names a module of ``kernels._declared``, the Dirichlet, or the generalized gamma's mean
-    or location form; ``data`` and ``multiplier`` are that kernel's. ``constant`` is added to each
-    row's value, and ``carrier`` is the total of what no parameter moves. The Dirichlet's
-    ``response`` is ``(K, n)``, a column to each component.
+    ``law`` names a module of ``kernels._declared``, the Dirichlet, the multinomial, or the
+    generalised gamma's mean or location form; ``data`` and ``multiplier`` are that kernel's.
+    ``constant`` is added to each row's value, and ``carrier`` is the total of what no parameter
+    moves. The Dirichlet's and the multinomial's ``response`` is ``(K, n)``, with one row per
+    component.
     """
 
     law: str
@@ -360,7 +362,8 @@ def predictor_rows(links: Sequence[tuple], rows: LawRows) -> PredictorRows | Non
     if form != rows.law:
         law = _generalized_gamma_law(form == "mean")
     else:
-        law = _dirichlet_law(len(links)) if form == "dirichlet" else _declared_law(form)
+        table = form in ("dirichlet", "multinomial")
+        law = _table_law(form, len(links)) if table else _declared_law(form)
     return PredictorRows(law, links, rows)
 
 

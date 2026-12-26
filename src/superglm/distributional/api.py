@@ -53,9 +53,10 @@ from superglm.distributional.checks.calibration import (
 from superglm.distributional.checks.compare import Comparison, ScoreName, compare_models
 from superglm.distributional.checks.pit import PITPayload, pit_payload
 from superglm.distributional.checks.qq import QQPayload, qq_payload
-from superglm.distributional.checks.scores import score_table
+from superglm.distributional.checks.scores import class_calibration, score_table
 from superglm.distributional.checks.worm import WormPayload, worm_payload
 from superglm.distributional.family import (
+    ClassFamily,
     DistributionalFamily,
     ExpectedInformationFamily,
     ParameterSpec,
@@ -138,6 +139,7 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
+from superglm.evaluation.reliability import MeanReliability
 from superglm.features._change_point_rows import change_points_of
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.change_point import ChangePoint, FoundChangePoint
@@ -678,7 +680,7 @@ class SuperLSS:
         y: NDArray,
         *,
         sample_weight: NDArray | None,
-        lambdas: Mapping[str, float] | None,
+        lambdas: Mapping[str, float] | float | None,
         solver_config: DenseSolverConfig,
         efs_config: DistributionalEFSConfig | None,
         retain_rows: bool,
@@ -776,6 +778,7 @@ class SuperLSS:
         # contract says. A fixed-lambda ``fit`` discloses through
         # ``result_.converged`` and the summary's note column, and warns too
         # when the cause is a curvature too ill-conditioned to certify a stop.
+        # and for class families, where a term can separate classes completely.
         fitted_result = getattr(candidate, "fitted_result", None)
         smoothing = getattr(candidate, "smoothing", None)
         result = getattr(candidate, "result", None)
@@ -784,9 +787,16 @@ class SuperLSS:
             None if smoothing is None else smoothing.convergence_reason,
             None if result is None else result.convergence_reason,
         )
+        classes = isinstance(self.family, ClassFamily)
         if message is not None and (
-            efs_config is not None or lss_ill_conditioned_note(fitted_result)
+            efs_config is not None or classes or lss_ill_conditioned_note(fitted_result)
         ):
+            if classes:
+                message += (
+                    " Where a term tells the classes apart perfectly, fitted probabilities "
+                    "approach 0 or 1, log-odds effects have no finite estimate and extra "
+                    "iterations will not converge."
+                )
             warnings.warn(message, ConvergenceWarning, stacklevel=3)
         if smoothing is not None:
             box = smoothing.config
@@ -824,7 +834,7 @@ class SuperLSS:
         y: NDArray,
         sample_weight: NDArray | None = None,
         *,
-        lambdas: Mapping[str, float] | None = None,
+        lambdas: Mapping[str, float] | float | None = None,
         max_inner_iter: int = 100,
         inner_tol: float = 1.0e-7,
         retain_rows: bool = True,
@@ -844,12 +854,14 @@ class SuperLSS:
         y : array-like of shape (n_observations,) or (n_observations, n_components)
             Response values in the family's support, in the same row order as
             ``X``. Vector families such as ``DirichletLSS`` take one column per
-            component.
+            component; ``MultinomialLSS`` accepts either 1D class labels or a
+            count table with one column per class.
         sample_weight : array-like, optional
             One weight per row, interpreted using ``weight_semantics``.
-        lambdas : mapping of str to float, optional
+        lambdas : mapping of str to float, or float, optional
             Smoothing strengths keyed by fully qualified penalty names, such
-            as ``"location:age#wiggle"`` for a Gaussian smooth.
+            as ``"location:age#wiggle"`` for a Gaussian smooth. A single float
+            applies the same smoothing strength to every penalty component.
         max_inner_iter : int, default=100
             Maximum number of coefficient iterations.
         inner_tol : float, default=1e-7
@@ -1190,6 +1202,13 @@ class SuperLSS:
     def parameter_names_(self) -> tuple[str, ...]:
         """Return fitted parameter names in the order used by predictions."""
         return self._require_fitted().parameter_names
+
+    @property
+    def classes_(self) -> tuple[Any, ...]:
+        """Class labels of a ``MultinomialLSS`` model, in the column order of ``predict()``."""
+        if (classes := getattr(self._family, "classes", None)) is None:
+            raise AttributeError(f"{type(self._family).__name__} has no classes")
+        return classes
 
     @property
     def coef_(self) -> Mapping[str, float]:
@@ -1565,6 +1584,11 @@ class SuperLSS:
             ``mean_lower``, and ``mean_upper``. Both endpoints are ``NaN`` where the
             training rows leave the prediction undetermined; an endpoint outside the
             inverse link's domain is also ``NaN``.
+
+            For ``MultinomialLSS``, returns a MultiIndex DataFrame with columns
+            ``(class, figure)`` holding ``mean``, ``mean_se``, ``mean_lower`` and
+            ``mean_upper`` for each class (for example ``result["Plus"]``), with
+            endpoints in ``(0, 1)`` from the logit delta method.
         """
         found = mean_interval(
             self._require_fitted(), X, level=level, covariance=covariance, offsets=offsets
@@ -2341,7 +2365,7 @@ class SuperLSS:
         sample_weight: NDArray | None = None,
         offsets: Mapping[str, NDArray] | None = None,
         **kwargs: Any,
-    ) -> CalibrationPayload:
+    ) -> CalibrationPayload | dict[Hashable, MeanReliability]:
         """Return interval coverage, tail totals, quantile calibration and reliability.
 
         Four questions in one payload, in the sense of Gneiting, Balabdaoui and
@@ -2362,10 +2386,16 @@ class SuperLSS:
         threshold of 1 counts rows with more than one claim a year. To count
         rows with more than one raw event regardless of weight, use
         :meth:`actual_expected` with ``above=1.5 / sample_weight``.
+
+        For ``MultinomialLSS``, returns a dict mapping each class label to its
+        :func:`~superglm.mean_reliability` result (observed class counts against
+        expected counts), forwarding ``kwargs`` to ``mean_reliability``.
         """
-        require_scalar_response(self.family, "calibration")
+        table = class_calibration if isinstance(self.family, ClassFamily) else calibration_payload
+        if table is calibration_payload:
+            require_scalar_response(self.family, "calibration")
         self._warn_bounds_unread("calibration", None, None, takes_bounds=False)
-        return calibration_payload(
+        return table(
             self._require_fitted(),
             X,
             y,
@@ -2400,6 +2430,9 @@ class SuperLSS:
         with, read as in :meth:`fit`; CRPS and ``thresholds`` require a scalar
         family and complete rows, so pass ``which=("log",)`` for vector
         families (such as ``DirichletLSS``) and for truncated or censored rows.
+
+        For ``MultinomialLSS``, pass ``which=("log", "brier")`` or ``which=("log",)``;
+        the Brier score sums squared probability errors over all classes on ``[0, 2]``.
         """
         self._warn_bounds_unread("scores", truncation, censored)
         return score_table(
@@ -2808,8 +2841,11 @@ class SuperLSS:
         A row with no value of a parameter, at the fit or at some draws, reads NaN
         in every draw, with one warning; a ``reduce``, which cannot leave it out,
         refuses it with ``NoPredictedMeanError``.
+
+        For ``MultinomialLSS``, draws one class label per row from ``classes_``
+        (``None`` on undetermined rows), and ``reduce`` receives blocks of class
+        labels.
         """
-        require_scalar_response(self.family, "posterior_predictive")
         self._refuse_frequency_row_law(sample_weight)
         simulated = posterior_predictive(
             self._require_fitted(),
@@ -2854,6 +2890,33 @@ class SuperLSS:
         )
         self._warn_if_hand_edited()
         return curves
+
+    def mean_curve(
+        self,
+        reference: Mapping[str, Any] | pd.Series,
+        covariate: str,
+        *,
+        X_train: FrameLike | EagerFrame | None = None,
+        n_points: int = 100,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
+        """Return ``mean_interval()`` swept along one covariate.
+
+        Holds every other column at ``reference`` (or its training centre), as in
+        :meth:`risk_curves`, and indexes the returned DataFrame by the covariate's
+        values (``n_points`` grid points for numeric covariates, or training levels
+        for categoricals). For ``MultinomialLSS``, returns each class's probability
+        curve with ``(class, figure)`` columns. Extra ``kwargs`` are forwarded to
+        :meth:`mean_interval`.
+        """
+        from superglm.distributional.surfaces import _sweep
+
+        frame = self._term_training_frame(X_train)
+        sweep, levels, grid, _ = _sweep(
+            self._require_fitted(), frame, reference, covariate, n_points
+        )
+        at = pd.Index(grid if levels is None else levels, name=covariate)
+        return self.mean_interval(sweep, **kwargs).set_axis(at, axis=0)
 
     def density_fan(
         self,
@@ -3305,7 +3368,7 @@ class SuperLSS:
             "portfolio": self.portfolio,
             "distribution": self._distribution_payload,
         }
-        return builders[kind](**kwargs).to_json()
+        return cast(Any, builders[kind])(**kwargs).to_json()
 
     def _locked_offset_payload(
         self, parameter: str, term: str, *, n_points: int = 200, **_: Any

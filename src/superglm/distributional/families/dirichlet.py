@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
@@ -12,14 +12,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.families._base import (
-    array_digest,
-    immutable,
-    natural_curvature_direction,
-    natural_curvature_second_direction,
-)
-from superglm.distributional.families._compiled_rows import CompiledThirdRows, LawRows
-from superglm.distributional.families._response_bounds import contract_third
+from superglm.distributional.families._base import array_digest, immutable
+from superglm.distributional.families._compiled_rows import LawRows, NaturalDerivatives
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
     FamilyCapabilities,
@@ -110,7 +104,7 @@ class DirichletLikelihoodPlan:
 
 
 @dataclass(frozen=True)
-class DirichletLSS(CompiledThirdRows):
+class DirichletLSS(NaturalDerivatives):
     """Dirichlet model for positive interior compositions with one concentration per component.
 
     Declare one predictor per component with ``family.alpha(component, ...)``.
@@ -359,45 +353,10 @@ class DirichletLSS(CompiledThirdRows):
         assert result.hessian_packed is not None
         return immutable(-result.hessian_packed)
 
-    def predictor_curvature_directional_derivative(
-        self,
-        y: NDArray,
-        eta: NDArray,
-        eta_direction: NDArray,
-        links: Sequence[Link],
-        plan: FamilyLikelihoodPlan,
-    ) -> NDArray[np.float64]:
-        response = self.validate_likelihood_plan(y, plan)
-
-        def hessian_direction(theta, natural):
-            third = dirichlet_natural_derivatives(theta, plan.weights.values, 3)
-            return contract_third(third, natural)
-
-        return natural_curvature_direction(
-            self, response, eta, eta_direction, links, plan, hessian_direction
-        )
-
-    def predictor_curvature_second_directional_derivative(
-        self,
-        y: NDArray,
-        eta: NDArray,
-        direction_a: NDArray,
-        direction_b: NDArray,
-        links: Sequence[Link],
-        plan: FamilyLikelihoodPlan,
-    ) -> NDArray[np.float64]:
-        response = self.validate_likelihood_plan(y, plan)
-
-        def natural_derivatives(theta, natural_a, natural_b):
-            del natural_a, natural_b
-            return (
-                dirichlet_natural_derivatives(theta, plan.weights.values, 3),
-                dirichlet_natural_derivatives(theta, plan.weights.values, 4),
-            )
-
-        return natural_curvature_second_direction(
-            self, response, eta, direction_a, direction_b, links, plan, natural_derivatives
-        )
+    def _natural_derivatives(
+        self, theta: NDArray, plan: FamilyLikelihoodPlan, order: int
+    ) -> NDArray:
+        return dirichlet_natural_derivatives(theta, plan.weights.values, order)
 
     def default_prediction(self, theta: NDArray) -> NDArray[np.float64]:
         parameters = _validated_parameter_matrix(

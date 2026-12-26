@@ -34,6 +34,9 @@ from superglm.evaluation.reliability import directional_envelope
 
 U = 2.0**-53
 
+# Excluded from the zero-argument scalar-family loop: two vector-response families (no scalar mean check) and a link.
+_TAKE_ARGUMENTS = ("DirichletLSS", "LowerBoundedLogLink", "MultinomialLSS")
+
 
 def _poisson_deviance(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """The Poisson unit deviance written out, ``2 [y log(y / x) - (y - x)]``."""
@@ -715,6 +718,7 @@ def test_a_binomial_law_without_whole_trials_keeps_its_mean_checks() -> None:
     assert compared.overall == sg.compare(model.predict(X), flat, None, y, sample_weight=w).overall
 
 
+@pytest.mark.pins_behaviour
 def test_the_default_score_is_defined_across_each_familys_support() -> None:
     """Every family a mean check reads defaults to a score defined on outcomes inside its
     support: squared error where they can be negative, a deviance where they are amounts."""
@@ -725,8 +729,7 @@ def test_the_default_score_is_defined_across_each_familys_support() -> None:
     checked = []
     for name in families.__all__:
         kind = getattr(families, name)
-        # the two that take arguments are a vector law, which has no mean check, and a link
-        if not isinstance(kind, type) or name in ("DirichletLSS", "LowerBoundedLogLink"):
+        if not isinstance(kind, type) or name in _TAKE_ARGUMENTS:
             continue
         family = kind()
         support = getattr(family, "response_support", None)
@@ -819,6 +822,7 @@ def _outcomes_for(family, rng: np.random.Generator, n: int) -> np.ndarray:
     return rng.gamma(2.0, 1.0, n)
 
 
+@pytest.mark.pins_behaviour
 def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None:
     """Every SuperLSS family, read with and without prior weights: the comparison and the
     supplied-redraw chart equal the arrays route's. A family with no quantile law for those
@@ -838,7 +842,7 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
     walked, unsampled = [], []
     for name in families.__all__:
         kind = getattr(families, name)
-        if not isinstance(kind, type) or name in ("DirichletLSS", "LowerBoundedLogLink"):
+        if not isinstance(kind, type) or name in _TAKE_ARGUMENTS:
             continue
         family = kind()
         if not isinstance(family, DefaultPredictionFamily):

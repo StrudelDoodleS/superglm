@@ -1653,6 +1653,15 @@ for discrete in (False, True):
     )
     model.fit_reml(frame.iloc[:120], composition)
 
+# Three-class multinomial fits on both unbinned and binned routes.
+multinomial = superglm.MultinomialLSS(("a", "b", "c"))
+labels = np.array(["a", "b", "c"])[(composition.cumsum(axis=1) < 0.5).sum(axis=1)]
+for discrete in (False, True):
+    model = superglm.SuperLSS(
+        multinomial, *multinomial.all_odds(s("x", kind="cr", k=5)), discrete=discrete
+    )
+    model.fit_reml(frame.iloc[:120], labels)
+
 # Both declared pilots reuse the warmed generated rows, including their
 # carriers on immutable prepared responses and their bounded windows.
 for family in (superglm.LomaxLSS(), superglm.LogLogisticLSS()):
