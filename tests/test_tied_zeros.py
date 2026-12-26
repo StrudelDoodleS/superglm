@@ -75,20 +75,23 @@ def test_slope_zero_is_one_chance_for_the_book(name, form):
 @pytest.mark.parametrize("name", ["tied Poisson", "tied NB", "tied Tweedie"])
 def test_a_certain_extra_zero_asks_nothing_of_the_base_law(name):
     """NEON: a zero row that is an extra zero for certain (a level without claims under a steep
-    slope): its base mean E[Y] / (1 - p) is exp(160), beyond the base rows' range. The fit's rows
-    serve it with value and derivatives 0; refused, that one row stops the whole fit."""
+    slope): its base mean E[Y] / (1 - p) is exp(600), beyond any base law's range. The binned
+    fit's rows and the dense fit's natural route both serve it, value and derivatives 0; refused,
+    that one row stops the whole fit."""
     kind, base, _, own, above = LAWS[name]
     family, y = kind(base, "mean"), np.array([0.0, above])
     links = [spec.default_link for spec in family.parameters]
-    eta = np.array([link.link(np.array([value]))[0] for link, value in zip(links, (*own, -20, 10))])
-    k, pairs = len(eta), len(eta) * (len(eta) + 1) // 2
-    stack = np.empty((pairs + k, 1))
-    stack[:k, 0] = [-20.0, *eta[1:]]
-    served, value = family.predictor_rows(y, _plan(family, y), links, False).evaluate(
-        0, 0, 1, stack, 2
-    )
-    assert served
-    np.testing.assert_allclose([value, *stack[:, 0]], 0.0, atol=1e-12)
+    theta, plan = np.tile([*own, -20.0, 16.0], (2, 1)), _plan(family, y)
+    theta[0, 0] = np.exp(-40.0)
+    eta = np.column_stack([link.link(theta[:, j]) for j, link in enumerate(links)])
+    k = eta.shape[1]
+    stack = np.empty((k * (k + 1) // 2 + k, 2))
+    stack[:k] = eta.T
+    served, _ = family.predictor_rows(y, plan, links, False).evaluate(0, 0, 2, stack, 2)
+    natural = family.evaluate_natural(y, theta, plan)
+    assert served and np.all(natural.valid if natural.valid is not None else True)
+    for found in (stack[:, 0], natural.reported_log_likelihood[0], natural.score[0]):
+        np.testing.assert_allclose(found, 0.0, atol=1e-12)
 
 
 # -- fits ------------------------------------------------------------------------------------------
