@@ -2219,13 +2219,15 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
 
 
 def _copied_cells(nested: NDArray, first: NDArray, second: NDArray, blanks: NDArray) -> NDArray:
-    """NEON: which crossed columns to drop beside averaged blank rows, as indices into them.
+    """Return indices of occupied crossed columns to drop as data aliases beside averaged blanks.
 
-    NEON: a shift of a ``nested`` level's effect, taken back in each of its cells, moves only blank
-    rows. ``nested`` marks the main-effect columns of both parents, ``first`` and ``second`` give each
-    crossed column's two, ``blanks`` has the distinct blank rows over them. The shifts no blank row
-    sees are the copies; one cell goes for each that moves a cell. Two levels that occur only
-    together shift against each other and move none: the solver resolves that.
+    ``nested`` marks nested non-base parent columns, ``first`` and ``second`` give each occupied
+    cell's parent indices, and ``blanks`` holds the distinct blank rows over all non-base parent
+    columns. Shifting ``nested`` main effects and subtracting each cell's parent shifts leaves
+    ordinary rows unchanged and moves only ``blanks``. Directions unseen by ``blanks`` move no
+    row; one crossed column is dropped for each linearly independent cell shift they produce. Two
+    levels that occur only together can shift oppositely without moving any cell, leaving that
+    data alias to the solver.
     """
     from superglm.diagnostics.separation import _unseen_directions
 
@@ -2234,7 +2236,8 @@ def _copied_cells(nested: NDArray, first: NDArray, second: NDArray, blanks: NDAr
     shifts[nested] = unseen
     moved = shifts[first] + shifts[second]
     r, order = scipy.linalg.qr(moved.T, mode="r", pivoting=True)
-    # NEON: the shifts have unit length, so the cut is absolute.
+    # Each unseen shift has unit length, so compare against factor_rcond directly rather
+    # than scaling by |r[0, 0]|; directions that cancel on every cell then stay below it.
     return order[: np.count_nonzero(np.abs(np.diag(r)) > SHARED_RANK_POLICY.factor_rcond)]
 
 
@@ -2413,8 +2416,9 @@ class CategoricalInteraction:
         #   cells under every working weight.  Dropping the cell at build time matches
         #   the rank machinery's earliest-representative zeroing without forcing the
         #   dense streamed-QR fallback.
-        #   NEON: beside averaged blank rows, which carry a share of a parent's main effect and no
-        #   cell, only what no such row tells apart is a copy (``_copied_cells``).
+        #   Beside averaged blank rows, which carry a share of a parent's main effect
+        #   without any crossed cell, ``_copied_cells`` drops one cell per independent
+        #   nested shift that moves a cell and goes unseen by every blank row.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)

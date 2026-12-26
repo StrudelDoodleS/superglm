@@ -309,7 +309,8 @@ SAME_ROWS = {
     None: {None: (100, 7)},
 }
 
-# NEON: no blank row tells C or D from its cells: both are copies, and one cell of each goes.
+# Only cover is blank on A and B, so no blank row distinguishes C or D from its crossed cell:
+# both crossed columns are data aliases and are dropped.
 STILL_COPIES = {
     "A": {"old": (400, 40), "new": (140, 17), None: (90, 8)},
     "B": {"old": (290, 32), "new": (230, 29), None: (60, 9)},
@@ -323,9 +324,10 @@ STILL_COPIES = {
 def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_it(
     engine, discrete
 ):
-    """Retain nested and mutually coincident crossed columns beside averaged blank rows.
+    """Keep crossed columns that averaged blank rows distinguish and drop true data aliases.
 
-    If this fails, dropping a column biases predictions on blank rows and understates their standard errors.
+    If this fails, dropping an identifiable column biases blank-row predictions and understates their
+    standard errors, or keeping a true data alias leaves redundant cells to the solver.
     """
     for claims, kept in ((ONE_COVER, 2), (TWO_NEW_REGIONS, 3), (SAME_ROWS, 2), (STILL_COPIES, 1)):
         grid, rows, y, prices, errors = crossed_books(claims)
