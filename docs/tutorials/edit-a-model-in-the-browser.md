@@ -125,7 +125,10 @@ Databricks theme.
 ## Find a Feature
 
 The feature list on the left names every term in the editor, grouped as the chart groups them,
-with each term's kind and effective degrees of freedom. The current term is highlighted.
+with each term's kind and effective degrees of freedom. The current term is highlighted. In a
+`SuperLSS` model, the Mean is blue and a second parameter (such as CV) is orange; the open chart
+shows a matching chip before the term's name and draws its curve, points and interval in the same
+colour. A plain `SuperGLM` has no chip and stays blue.
 
 - Type in the search box to filter the list. Enter opens the first match and Escape clears the
   search.
@@ -1443,9 +1446,9 @@ act on σ, the standard deviation of the log amount, above its floor. The labels
 
 ## A Splice
 
-A fitted `Splice` joins two distributions at a threshold: the **body** for amounts up to the
-threshold and the **tail** for amounts above it. It opens like any other model, with the rows it
-was fitted on:
+A fitted `Splice` joins two distributions at a threshold: one for amounts up to the threshold (the
+`body` in Python) and one for amounts above it (the `tail`). It opens like any other model, with
+the rows it was fitted on:
 
 ```python
 from superglm.editor import edit
@@ -1461,61 +1464,74 @@ session.widget()
 The third item of each tuple is the weight the splice was fitted with: how many times each row's
 amount occurred. A splice fitted with censored amounts does not open yet, and the editor says so.
 
-### The pieces
+### The parts
 
-The feature list shows each piece under its own heading:
+The feature list shows each part under its own heading, with the model's threshold (and amount unit,
+when set), a second line saying what it answers and which family it uses, and a colour of its own:
 
-- **Body**, *up to the threshold*: the distribution of the amounts up to the threshold. Its Mean
-  and CV terms are edited as in any distributional model.
-- **Chance above threshold**, in the split method only: a model of its own for the chance that an
-  amount is above the threshold. Its curves read as any binomial model's on its link; on a logit
-  link, which the heading notes as *odds*, a curve is a relativity of the odds.
-- **Tail**, *above the threshold*: the distribution of how far an amount goes past the threshold.
-  Its Scale terms are edited as any term. Its **Shape** is one value, shown locked with its 95%
-  interval, and is not edited here.
+- **Values up to *threshold*** (**blue**; for example **Values up to €10,000**, *How large ordinary
+  values are · Gamma*): the distribution of amounts up to the threshold. Its parameter terms (such
+  as Mean and CV) are edited as in any distributional model.
+- **Chance of passing *threshold*** (**teal**; *How often values go above · odds* on a logit link,
+  split method only): a model of its own for the chance that an amount is above the threshold. Its
+  curves read as any binomial model's on its link; on a logit link, a curve is a relativity of the
+  odds.
+- **Values above *threshold*** (**orange**; *How far values go above · generalised Pareto*): the
+  distribution of the excess past the threshold. Its Scale terms are edited as any term. Its
+  **Shape** is one value, shown locked with its 95% interval, and is not edited here.
 
-Undo and Redo walk one history across every piece. An edit to the body and then one to the tail
-are undone tail first, then body, and each step puts the whole splice back as it was. The History
-tab names the piece of each edit, and **Summary** gives the splice's method and body family, the
-rows and convergence of each piece, and its terms.
+Each part keeps its colour throughout the editor: the bar beside its section, its heading, its mini
+curves and the active row's edge in the feature list; the chip before the term's name on the open
+chart, along with the edited curve, points, confidence interval and legend mark; its chip in
+History; and its line and dot in Smoothing search under Assess. Every parameter inside a part takes
+the part's colour (so Mean and CV under *Values up to* are both blue). Selected points stay orange
+everywhere, with a ring in the text colour on an orange part so they stay visible against unselected
+points. In sentences and in Help, "the threshold" stands in place of the number.
+
+Undo and Redo walk one history across every part. An edit to *Values up to* followed by one to
+*Values above* is undone in reverse order, and each step puts the whole splice back as it was. The
+History tab names the part (and parameter, where a part has more than one) on each edit.
+**Summary** gives both amount families, the threshold and the method, followed by the rows,
+convergence and terms of each part.
 
 ### The threshold card
 
 The card at the top of the feature list is read-only:
 
-- **Threshold**: the amount where the body ends and the tail starts, and the method, *Split* or
-  *Layer*.
+- **Threshold**: the amount where the two distributions join, and the method, *Split* or *Layer*.
 - **Above**: the share of training rows whose amount is above the threshold, each row counted by
   its weight, so a row of weight 3 counts as three rows.
-- **Fitted** (split) or **From the body** (layer): the model's chance of an amount above the
-  threshold, averaged over the same rows with the same weights. Set beside **Above**, it shows
+- **Fitted** (split) or **From values up to it** (layer): the model's chance of an amount above
+  the threshold, averaged over the same rows with the same weights. Set beside **Above**, it shows
   how well the model holds the share of large amounts.
 - **Tail shape** and its 95% interval.
 
-After an edit that moves the chance above the threshold, an arrow gives its new value, for
+After an edit that moves the chance of passing the threshold, an arrow gives its new value, for
 example *5.06% → 5.32%*, on the card and in Summary. While the editor works out the value after
 an edit, Undo or Redo, the arrow keeps the value it last had and marks it as updating, and a dash
 stands in its place if the value cannot be read.
 
-**Where the chance above the threshold comes from.** In the split method it comes from its own
-model, *Chance above threshold*, fitted on every row as a yes-or-no outcome: is the amount above
-the threshold? Only an edit to that model moves it. The body is fitted to the amounts up to the
-threshold alone, so a body edit changes how those amounts spread and leaves the chance where it
-is. In the layer method there is no such model. The body is fitted to every amount, and the chance
-above the threshold is the body's own chance of an amount that large. A body edit moves it, and an
-edit to the tail never does. Explain names the source in a line under its table.
+**Where the chance of passing the threshold comes from.** In the split method it comes from its own
+part, **Chance of passing**, fitted on every row as a yes-or-no outcome: is the amount above the
+threshold? Only an edit to that part moves it. The model for values up to the threshold is fitted
+to those values alone, so editing it changes how ordinary amounts spread and leaves the chance of
+passing unchanged. In the layer method there is no separate chance part. The model for values up to
+the threshold is fitted to every row (with amounts above the threshold censored at it), and the
+chance of passing the threshold is its own chance of an amount that large. Editing values up to the
+threshold moves that chance, and editing values above the threshold never does. Explain names the
+source in a line under its table.
 
-**The tail shape and its interval.** The tail is a generalized Pareto distribution. Its shape
-says how slowly the chance of an ever larger amount falls away past the threshold:
+**The tail shape and its interval.** The distribution above the threshold is a generalised Pareto.
+Its shape says how slowly the chance of an ever larger amount falls away past the threshold:
 
 - at 0, each further step past the threshold cuts the chance by the same factor;
 - above 0, the chance falls more slowly, and the larger the shape, the more often very large
   amounts come. From 0.5 the tail's variance has no finite value, and from 1 its mean has none;
-- below 0, the tail stops at a largest possible amount.
+- below 0, the distribution stops at a largest possible amount.
 
 The interval is the range of shapes the rows above the threshold cannot rule out, at 95%
-confidence, from the tail's fit. A wide interval says that few rows above the threshold pin the
-shape down. When
+confidence, from the fit above the threshold. A wide interval says that few rows above the
+threshold pin the shape down. When
 the shape varies with inputs, the card gives its average over the training rows, marked *at the
 threshold*. The shape is shown so you can read it; the editor does not change it.
 
@@ -1537,15 +1553,16 @@ exports are off. The metric strip points to Validation, under Assess, where spli
 compared.
 
 Assess works as for a SuperLSS: Validation scores the splice on its held-out rows, Smoothing
-search gives each piece's own search, and the checks read the whole spliced distribution.
-Calibration by threshold, added from **+**, marks the splice's threshold on its plot.
+search draws each part's own search in its part colour, and the checks read the whole spliced
+distribution. Calibration by threshold, added from **+**, marks the splice's threshold on its plot.
 
 ### Explain and a layer
 
-Explain draws a splice with a gamma or log-normal body: each risk's whole spliced distribution
-on both plots, with the threshold marked on each. The table reads as for a SuperLSS, with a
-column for the chance above the threshold, and a line under it names where that chance comes
-from. The walk of each feature's multipliers is not drawn for a splice.
+Explain draws a splice with a gamma or log-normal distribution up to the threshold: each risk's
+whole spliced distribution on both plots, with the threshold marked on each. The table reads as for
+a SuperLSS, with an **Above the threshold** column for the chance of passing the threshold, and a
+line under it names where that chance comes from. The walk of each feature's multipliers is not
+drawn for a splice.
 
 Two boxes under the plots take a **layer**, a start and an end, as plain numbers. A risk's amount
 inside the layer is the part of its amount between the two: nothing below the start, at most the
