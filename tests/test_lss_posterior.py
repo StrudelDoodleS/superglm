@@ -505,13 +505,20 @@ def test_refused_draws_name_the_level_they_are_at() -> None:
     for ask in (model.portfolio, lambda X: model.posterior_bounds(X, ("quantile", 0.99))):
         with pytest.raises(ValueError, match="put scale outside .* on a row at 'region' 'Z'"):
             ask(X)
-    # Mean refusals come from non-categorical causes (all-zero 0/1 numeric); no level named.
+    # Mean refusals come from non-categorical causes (an all-zero 0/1 numeric skipped
+    # under "ignore"); no level is named.
     X["new"], claims = (X.index >= 450) * 1.0, (np.arange(501) % 3 == 0) & (X.index < 450)
     family = NegativeBinomialLS()
-    model = SuperLSS(family, family.mean(cat("region"), term("new", Numeric())), family.theta())
+    mean = family.mean(cat("region"), term("new", Numeric()))
+    model = SuperLSS(family, mean, family.theta(), separation="ignore")
     said_by(lambda: model.fit(X, claims * 1.0))
     with pytest.raises(ValueError, match="put mean outside its supported range$"):
         said_by(lambda: model.portfolio(X))
+    model, _ = said_by(lambda: SuperLSS(family, mean, family.theta()).fit(X, claims * 1.0))
+    book, _ = said_by(
+        lambda: model.portfolio(X)
+    )  # Under default warn mode, separated numeric rows are held.
+    assert book.held_rows["mean"] == 51
 
 
 def test_a_total_over_rows_whose_size_runs_to_zero_says_that_it_is_too_low() -> None:

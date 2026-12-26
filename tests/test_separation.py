@@ -80,8 +80,8 @@ def test_build_warning_names_separated_cells():
     assert "cell 'a3' x 'b2'" in message
     assert "cell 'a4' x 'b4'" in message
     # The remedy is stated, per the issue.
-    assert "collapse_levels" in message
-    assert "RandomEffect" in message
+    assert "drop the interaction" in message
+    assert "Constraint.fit.cap(...).with_interactions" in message
 
 
 def test_build_warning_fires_before_any_irls_iteration():
@@ -218,52 +218,11 @@ def test_predict_names_a_separated_grouped_level_by_its_members():
     assert not [x for x in caught if "no finite estimate" in str(x.message)]
 
 
-@pytest.fixture
-def program_sizes(monkeypatch):
-    """``(stored entries, rows)`` of every linear program ``linprog`` is handed."""
-    from scipy import optimize, sparse
-
-    stored: list[tuple[int, int]] = []
-    real = optimize.linprog
-
-    def spy(c, *, A_ub, **kwargs):
-        stored.append((A_ub.nnz if sparse.issparse(A_ub) else A_ub.size, A_ub.shape[0]))
-        return real(c, A_ub=A_ub, **kwargs)
-
-    monkeypatch.setattr(optimize, "linprog", spy)
-    return stored
-
-
-def test_a_levels_recession_span_program_stores_a_linear_number_of_entries(program_sizes):
-    """A level with many distinct x builds a sparse span program (PR 508 round 1).
-
-    ``_recession_span`` joined ``-D`` (``n x q``) to ``np.eye(n)``, ``n`` the
-    level's distinct boundary values: ``n (q + n)`` stored entries, about
-    800 MB at 10,000 values of a continuous covariate.  The slack identity is
-    sparse, ``n (q + 1)`` entries in all.  Mutation: the dense identity.
-    """
-    from superglm.diagnostics.separation import _level_recession
-
-    n = 400
-    x = np.linspace(0.0, 1.0, n)
-    natural = np.column_stack([np.ones(n), x, x**2])
-    lower = np.ones(n, dtype=bool)
-    none = np.zeros(n, dtype=bool)
-    found = _level_recession(natural, lower, none, none, np.eye(3))
-    assert found is not None and found.shape == (3, 3)
-    # a row holds its q = 3 coefficients and its own slack, at most
-    assert program_sizes and all(entries <= rows * 4 for entries, rows in program_sizes)
-
-
-def test_detecting_separated_varying_coefficient_levels_solves_no_span_program(program_sizes):
-    """A Numeric x Categorical build reads only whether a level recedes (PR 508 round 1).
-
-    ``separated_level_ranges`` keeps a level's rows' range and discards the
-    span, but solved the span's program for every level whose curve recedes,
-    zero-claim levels included.  Here a level with 300 distinct x and no claim
-    is recorded without one; the programs left store at most the ``q = 2``
-    coefficients per row.  Mutation: the span computed.
-    """
+@pytest.mark.pins_behaviour
+def test_detecting_separated_varying_coefficient_levels_solves_no_span_program(monkeypatch):
+    """Control: pins that a single per-level slope is decided by direct value comparison without invoking a linear program."""
+    solved = "a linear program was solved"
+    monkeypatch.setattr("scipy.optimize.linprog", lambda *args, **options: pytest.fail(solved))
     rng = np.random.default_rng(2)
     m = 300
     g = np.concatenate([rng.choice(["a", "c"], 1500), np.full(m, "b")])
@@ -280,7 +239,6 @@ def test_detecting_separated_varying_coefficient_levels_solves_no_span_program(p
         warnings.simplefilter("ignore")
         model.fit(pd.DataFrame({"x": x, "g": g}), y)
     assert set(model._interaction_specs["x:g"]._separated_ranges) == {"b"}
-    assert all(entries <= rows * 2 for entries, rows in program_sizes)
 
 
 def test_gaussian_identity_never_fires():
@@ -359,21 +317,29 @@ def test_an_unpenalised_refit_keeps_the_models_separation_mode():
 
 
 def separated_numeric_design(seed=7, n=3000, share=0.25):
+    """Return a design where ``z == 1`` has claims only in region B (which only has ``z == 1``).
+
+    Both ``z`` values and both regions have claims individually, so the build scan does not
+    catch the joint number-plus-level separation, letting the runtime backstop fire.
+    """
     rng = np.random.default_rng(seed)
     z = (rng.uniform(size=n) < share).astype(float)
-    y = _tweedie_response(rng, n, rate=0.5)
-    y = np.where(z == 1.0, 0.0, y)
-    return pd.DataFrame({"z": z}), y, np.ones(n)
+    y = np.where(z == 1.0, 0.0, _tweedie_response(rng, n, rate=0.5))
+    region_b = _tweedie_response(rng, 300, rate=0.5)
+    df = pd.DataFrame({"z": np.r_[z, np.ones(300)], "r": np.repeat(["A", "B"], [n, 300])})
+    return df, np.r_[y, region_b], np.ones(n + 300)
 
 
+@pytest.mark.pins_behaviour
 def test_runtime_backstop_warns_on_pinned_predictor():
+    """Control: pins that separation missed by the build scan is still caught by the runtime backstop."""
     df, y, w = separated_numeric_design()
     with warnings.catch_warnings():
         # convergence='coefficients' carries its own experimental warning.
         warnings.simplefilter("ignore", UserWarning)
         model = SuperGLM(
             family=Tweedie(p=1.5),
-            features={"z": Numeric()},
+            features={"z": Numeric(), "r": Categorical(base="A")},
             max_iter=150,
             convergence="coefficients",
         )
@@ -388,7 +354,7 @@ def test_runtime_backstop_warns_on_pinned_predictor():
 
 
 @pytest.mark.parametrize("share", [0.25, 0.6])
-def test_runtime_backstop_names_the_group_that_moves_the_stopped_rows(share):
+def test_runtime_backstop_names_the_group_that_moves_the_stopped_rows(monkeypatch, share):
     """A coefficient's size is no guide across groups; what it moves on the stopped rows is.
 
     ``x`` is a real effect on a column of scale 1e-3, so its coefficient
@@ -398,12 +364,15 @@ def test_runtime_backstop_names_the_group_that_moves_the_stopped_rows(share):
     a brand's spline-by-factor curve.  At ``share=0.6`` the stopped rows are
     most of the rows, so a median over every row sits on them and ``z``
     moved nothing from it; the move is measured from the rows that did not
-    stop.
+    stop. The numeric build scan is switched off here so the runtime backstop runs.
     """
-    df, y, w = separated_numeric_design(share=share)
+    from superglm.diagnostics import separation
+
+    monkeypatch.setattr(separation, "separated_slopes", lambda *args, **options: [])
+    df, y, w = (part[:3000] for part in separated_numeric_design(share=share))  # Region A rows.
     rng = np.random.default_rng(11)
     df = df.assign(x=rng.normal(size=len(df)) * 1e-3)
-    y = np.where(df["z"].to_numpy() == 1.0, 0.0, y * np.exp(300.0 * df["x"].to_numpy()))
+    y = y * np.exp(300.0 * df["x"].to_numpy())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         model = SuperGLM(
@@ -424,6 +393,7 @@ def test_runtime_backstop_names_the_group_that_moves_the_stopped_rows(share):
     assert "group(s): ['z']" in message
 
 
+@pytest.mark.pins_behaviour
 def test_runtime_backstop_measures_a_group_from_its_bulk_not_from_zero():
     """A covariate far from zero carries a large constant the intercept cancels.
 
@@ -434,24 +404,25 @@ def test_runtime_backstop_measures_a_group_from_its_bulk_not_from_zero():
     df, y, w = separated_numeric_design()
     year = 2015.0 + np.random.default_rng(11).integers(-5, 6, size=len(df)).astype(float)
     df = df.assign(year=year)
-    y = np.where(df["z"].to_numpy() == 1.0, 0.0, y * np.exp(0.1 * (year - 2015.0)))
+    y = y * np.exp(0.1 * (year - 2015.0))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         model = SuperGLM(
             family=Tweedie(p=1.5),
-            features={"z": Numeric(), "year": Numeric()},
+            features={"z": Numeric(), "year": Numeric(), "r": Categorical(base="A")},
             max_iter=150,
             convergence="coefficients",
         )
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         model.fit(df, y, sample_weight=w)
-    beta = dict(zip(["z", "year"], model.result.beta, strict=True))
+    beta = dict(zip(["z", "year", "r"], model.result.beta, strict=True))
     assert abs(beta["year"]) * 2010 > abs(beta["z"]), "fixture must make the raw offset larger"
     message = next(str(c.message) for c in caught if issubclass(c.category, SeparationWarning))
     assert "group(s): ['z']" in message
 
 
+@pytest.mark.pins_behaviour
 def test_runtime_backstop_reports_the_expected_curvature_ratio():
     """Tweedie/log rows are observed-Newton; the gate compares the Fisher ratio.
 
@@ -463,7 +434,7 @@ def test_runtime_backstop_reports_the_expected_curvature_ratio():
         warnings.simplefilter("ignore", UserWarning)
         model = SuperGLM(
             family=Tweedie(p=1.5),
-            features={"z": Numeric()},
+            features={"z": Numeric(), "r": Categorical(base="A")},
             max_iter=150,
             convergence="coefficients",
         )
@@ -477,13 +448,15 @@ def test_runtime_backstop_reports_the_expected_curvature_ratio():
     assert f"ratio {observed:.1e}" not in message
 
 
+@pytest.mark.pins_behaviour
 def test_runtime_backstop_error_mode_refuses():
+    """Control: pins that runtime-detected separation raises ``SeparationError`` under ``separation='error'``."""
     df, y, w = separated_numeric_design()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         model = SuperGLM(
             family=Tweedie(p=1.5),
-            features={"z": Numeric()},
+            features={"z": Numeric(), "r": Categorical(base="A")},
             max_iter=150,
             convergence="coefficients",
             separation="error",
@@ -632,10 +605,14 @@ def test_a_separated_logit_term_is_refused_where_its_rows_settle(x, y, weights, 
     instead (ratios of about ``1.2e12`` and ``2.9e12``) and refuses both fits under
     ``separation="error"``.  Mutation: measure ``w_ratio`` on ``working_rows`` in
     ``_IRLSDirectFit._working``; both fits then end silently.
+
+    Region B holds both outcomes at the last ``x``, so the number separates only jointly
+    with the region (outside the build scan).
     """
+    x, y, weights = np.r_[x, x[-1], x[-1]], np.r_[y, 0, 1], np.r_[weights, 200, 200]
     model = SuperGLM(
         family="binomial",
-        features={"x": Numeric()},
+        features={"x": Numeric(), "r": Categorical(base="A")},
         selection_penalty=0.0,
         weight_semantics="frequency",
         separation="error",
@@ -644,7 +621,7 @@ def test_a_separated_logit_term_is_refused_where_its_rows_settle(x, y, weights, 
         warnings.filterwarnings("ignore", "convergence='coefficients' is experimental")
         with pytest.raises(SeparationError, match="overflow guard"):
             model.fit(
-                pd.DataFrame({"x": x}),
+                pd.DataFrame({"x": x, "r": np.repeat(["A", "B"], [len(x) - 2, 2])}),
                 np.asarray(y, dtype=float),
                 sample_weight=np.asarray(weights, dtype=float),
                 convergence=convergence,
@@ -1048,13 +1025,12 @@ def test_every_route_decides_a_row_at_the_guard_as_fit_does(route, mode):
 def test_an_independent_fit_inside_a_progress_callback_reports_its_own_findings():
     """Each public fit call names its design findings once; a search's candidates share its call.
 
-    ``estimate_p`` runs one ``fit_reml`` per power it tries, and each checks the
-    random effect beside the claim-free level: the search names that hazard,
-    and the level, once.  A separate model fitted from its progress callback is
+    ``estimate_p`` runs one ``fit_reml`` per power it tries: the search names the
+    level once.  A separate model fitted from its progress callback is
     a call of its own, and names its claim-free level as it does when fitted
     alone; so does each of two distributional fits there, whose build holds a
     level's curve over a range with no claim.  Mutation checks: a candidate
-    opening its own scope named the hazard once per power; every nested call
+    opening its own scope named the level once per power; every nested call
     joining the enclosing scope left the callback's fit silent; a SuperLSS fit
     without a scope of its own left the second distributional fit silent.  A
     ``drop1`` there names the level once, as alone; with its comparison fits
@@ -1134,8 +1110,7 @@ def test_an_independent_fit_inside_a_progress_callback_reports_its_own_findings(
     sep_all = [c for c in caught if issubclass(c.category, SeparationWarning)]
     sep_levels = notices(caught, "1 categorical level has rows")
     assert len(sep_all) == 1 and sep_all == sep_levels
-    assert "With an estimated dispersion" in str(sep_all[0].message)
-    assert "'r'" in str(sep_all[0].message)
+    assert "dispersion" not in str(sep_all[0].message)
 
 
 @pytest.mark.parametrize("solver", ["fit_irls_direct", "fit_pirls"])
@@ -1242,6 +1217,7 @@ def test_drop1_names_the_feature_whose_comparison_fit_is_separated(monkeypatch, 
     assert all(claim.startswith(opening) for claim in claims)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("route", ["fit", "fit_reml", "fit_reml without smooth terms"])
 def test_a_refused_fit_says_nothing_else_about_itself(monkeypatch, route):
     """Under ``"error"`` a separated fit is refused before any statement about it is made.
@@ -1249,7 +1225,7 @@ def test_a_refused_fit_says_nothing_else_about_itself(monkeypatch, route):
     Unforced: one claim-free row at offset -100 holds its predictor at the log
     link's guard.  A log-link binomial ``fit`` would also report that row at
     a probability of 0, and a ``fit_reml`` whose indicator ``z`` has one
-    active, claim-free row would name ``z`` weakly identified; both are
+    active, claim-free row beside region B's would name ``z`` weakly identified; both are
     refused with no warning, as ``fit`` was on master.  The unresolved-row
     report, which every route runs after its solve, is forced to speak, and
     is not reached either.  Mutation checks: with the refusal left to
@@ -1280,13 +1256,14 @@ def test_a_refused_fit_says_nothing_else_about_itself(monkeypatch, route):
         n = 1500
         x = rng.uniform(0.0, 1.0, n)
         z = np.zeros(n)
-        z[1] = 1.0
+        z[1:200] = 1.0
         y = rng.poisson(np.exp(0.3 + np.sin(3.0 * x))).astype(float)
         y[1] = 0.0
-        frame = pd.DataFrame({"x": x, "z": z})
+        region = np.where((np.arange(n) > 1) & (z == 1.0), "B", "A")
+        frame = pd.DataFrame({"x": x, "z": z, "r": region})
         model = SuperGLM(
             family="poisson",
-            features={"x": Spline(kind="cr", k=8), "z": Numeric()},
+            features={"x": Spline(kind="cr", k=8), "z": Numeric(), "r": Categorical(base="A")},
             separation="error",
         )
     offset = np.zeros(n)
@@ -1366,6 +1343,7 @@ def test_the_exported_reml_optimizers_disclose_the_state_they_return(monkeypatch
     with the optimizer disclosing nothing, a direct call returned the finding
     silently.
     """
+    from superglm.diagnostics.separation import _FIT_ANYWAY, SILENCED
     from superglm.model import reml_ops
     from superglm.reml import optimize_direct_reml, optimize_discrete_reml_cached_w
 
@@ -1407,7 +1385,7 @@ def test_the_exported_reml_optimizers_disclose_the_state_they_return(monkeypatch
         return
     if mode == "error":
         assert isinstance(result, SeparationError)
-        assert str(result) == message
+        assert str(result) == message.replace(SILENCED, _FIT_ANYWAY)
         return
     assert claims == ([message] if mode in (None, "warn") else [])
     assert result.pirls_result.separation_message == message
@@ -1465,62 +1443,6 @@ def test_a_coefficient_revision_clears_the_solves_separation_finding(monkeypatch
     np.testing.assert_allclose(edited.predict(frame), 1.0, rtol=1e-6)
     assert edited.result.separation_message is None
     assert model.result.separation_message == message
-
-
-def test_a_levels_anchor_rank_is_read_from_an_economy_factorization(monkeypatch):
-    """A level with many distinct anchors allocates no square left factor (PR 508 round 4).
-
-    ``_level_recession`` took the SVD of its ``(n, k)`` anchor rows with
-    ``full_matrices=True`` and read only the rank and the right null space:
-    an ``(n, n)`` left factor, about 3.2 GB at 20,000 anchors.  The work is
-    bounded by the factors' sizes, not time.  Mutation: ``full_matrices=True``.
-    """
-    from superglm.diagnostics.separation import _level_recession
-
-    sizes: list[int] = []
-    real = np.linalg.svd
-
-    def spy(a, *args, **kwargs):
-        factors = real(a, *args, **kwargs)
-        sizes.append(max(factor.size for factor in factors))
-        return factors
-
-    monkeypatch.setattr(np.linalg, "svd", spy)
-    n = 400
-    x = np.linspace(0.0, 1.0, n)
-    natural = np.column_stack([np.ones(n), x])
-    inside = np.ones(n, dtype=bool)
-    none = np.zeros(n, dtype=bool)
-    assert _level_recession(natural, none, none, inside, np.eye(2)) is None
-    assert sizes and max(sizes) <= n * 2
-    from superglm.diagnostics.separation import _rank_and_null_space
-
-    # fewer rows than columns still returns the whole null space
-    rank, null = _rank_and_null_space(np.array([[1.0, 0.0, 0.0, 1.0]]))
-    assert rank == 1 and null.shape == (4, 3)
-    assert np.allclose(np.array([[1.0, 0.0, 0.0, 1.0]]) @ null, 0.0)
-
-
-@pytest.mark.parametrize("origin", [0.0, 1e8])
-def test_two_positive_anchors_fix_a_lines_both_coefficients_at_any_origin(origin):
-    """Moving the covariate's origin does not make a level separate (PR 508 round 4).
-
-    Positive responses at ``x = origin`` and ``origin + 1`` fix both affine
-    coefficients of the level's line, so the zero at ``origin + 2`` cannot
-    recede.  The anchors' rank was decided on the unscaled ``[1, x]``, where at
-    ``1e8`` the second singular value falls below ``max(shape) eps`` of the
-    first: rank one, and a false direction of recession.  The columns are now
-    equilibrated.  Mutation: the columns unscaled.
-    """
-    from superglm.diagnostics.separation import _level_recession
-
-    x = origin + np.array([0.0, 1.0, 2.0])
-    natural = np.column_stack([np.ones(3), x])
-    inside = np.array([True, True, False])
-    lower = np.array([False, False, True])
-    none = np.zeros(3, dtype=bool)
-    assert _level_recession(natural, lower, none, inside, np.eye(2)) is None
-    assert _level_recession(natural, lower, none, inside, np.eye(2), span=False) is None
 
 
 # ── The scan reads the build's level codes ───────────────────────

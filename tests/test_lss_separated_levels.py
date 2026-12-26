@@ -14,6 +14,7 @@ from superglm import (
     CategoricalInteraction,
     Constraint,
     Numeric,
+    NumericCategorical,
     OrderedCategorical,
     Spline,
     SplineCategorical,
@@ -724,10 +725,21 @@ def test_a_special_or_a_yes_no_value_without_a_claim_is_disclosed(other_level, d
     with pytest.warns(SeparationWarning) as caught:
         model = _other_model(term, discrete=discrete).fit(X, y, **options)
     (said,) = (str(w.message) for w in caught if w.category is SeparationWarning)
-    assert f"'mean:{term}' level {level!r}: 20 rows, every response 0" in said
-    assert "categorical" not in said and "fit the term as a RandomEffect" in said
-    # Neither is true of these: no standard error is left blank, and no grouping takes them.
+    special = term == "x"
+    shown = level if special else f"{level:.12g}"
+    named = f"level {level!r}" if special else f"value {shown}"
+    assert f"'mean:{term}' {named}: 20 rows, every response 0" in said
+    remedies = "fit the term as a RandomEffect", "drop the column"
+    assert "categorical" not in said and [way in said for way in remedies] == [special, not special]
+    # Neither is true of these: no joint test leaves them out, and no grouping takes them.
     assert "Inference flags" not in said and "group a level" not in said
+    assert "Constraint.fit.cap" not in said  # SuperLSS offers no relativity cap for numeric terms.
+    rows = model.summary().query("parameter == 'mean'").set_index("term")
+    beside = {name for name, note in rows["note"].items() if "SEP:" in note}
+    assert beside == (
+        set() if special else {term} | ({"(intercept)"} if level in (0, 2) else set())
+    )
+    assert special or np.isnan(rows.loc[term, ["se", "p_value"]].astype(float)).all()
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", SeparationWarning)
@@ -739,11 +751,12 @@ def test_a_special_or_a_yes_no_value_without_a_claim_is_disclosed(other_level, d
     )
     restored = pickle.loads(pickle.dumps(model))
     for method in ("predict", "predict_parameters"):
-        with pytest.warns(SeparationWarning, match=f"'mean:{term}' levels {level}") as caught:
+        met = f"'mean:{term}' {'levels' if special else 'values'} {shown}"
+        with pytest.warns(SeparationWarning, match=met) as caught:
             getattr(restored, method)(X)
         assert len(caught) == 1
 
-    with pytest.raises(SeparationError, match=rf"'mean:{term}': 1 of \d occupied .*{level!r}"):
+    with pytest.raises(SeparationError, match=rf"'mean:{term}': 1 of \d occupied .*{shown!r}"):
         _other_model(term, discrete=discrete, separation="error").fit(X, y, **options)
     y[np.flatnonzero(blank)[0]] = 1.0  # one claim, and the level has an estimate
     with warnings.catch_warnings():
@@ -766,6 +779,94 @@ def test_a_value_of_nought_without_an_intercept_has_no_estimate_to_lose(level, w
         warnings.simplefilter("always")
         SuperLSS(family, mean, family.theta()).fit(X, y)
     assert any(w.category is SeparationWarning for w in caught) == warned
+
+
+@pytest.mark.parametrize("has, none, past", [(1, [2], 0), (2, [1], 5), (2025, [2023, 2024], 2026)])
+def test_a_quote_past_the_claims_has_the_law_of_the_last_of_them(has, none, past):
+    """In ``SuperLSS``, values past a separated numeric term's single claim-bearing value must clamp to it across predictions, links and CDFs, while separated rows get NaN SEs."""
+    rng, gone = np.random.default_rng(5), np.arange(600) % 30 == 7
+    y = np.where(gone, 0, rng.poisson(1.5, 600)).astype(float)
+    X, family = (
+        pd.DataFrame({"code": np.where(gone, rng.choice(none, 600), has)}),
+        NegativeBinomialLS(),
+    )
+    model = SuperLSS(family, family.mean({"code": Numeric()}), family.theta())
+    label = " to ".join(map(str, none))
+    with pytest.warns(SeparationWarning, match=f"'mean:code' value {label}: 20 rows"):
+        model.fit(X, y)
+    last, quote = (pd.DataFrame({"code": [code]}) for code in (has, past))
+    asked = model.predict, model.predict_link, lambda rows: model.predict_cdf(rows, [1.0])
+    for ask in (*asked, lambda rows: model.predict_link(rows, se_fit=True)[1]):
+        with pytest.warns(
+            UserWarning, match="past the last (value )?with responses off the boundary"
+        ):
+            there = ask(quote)
+        np.testing.assert_array_equal(there, ask(last))
+    with pytest.warns(
+        SeparationWarning, match=f"'mean:code': 1 {'above' if past > has else 'below'}"
+    ):
+        model.predict(quote)
+    with pytest.warns(UserWarning, match="no finite effect"):
+        _, error = model.predict_link(X, se_fit=True)
+    np.testing.assert_array_equal(error["mean"].isna(), gone)
+
+
+@pytest.mark.pins_behaviour
+def test_a_model_saved_with_the_values_alone_reads_as_it_did():
+    """Control: pins that a ``SuperLSS`` model saved with a legacy tuple separation record still produces summary, predictions and warnings."""
+    rng, gone = np.random.default_rng(5), np.arange(600) % 30 == 7
+    region = np.where(np.arange(600) % 40 == 3, "none", rng.choice(["a", "b"], 600))
+    y = np.where(gone | (region == "none"), 0, rng.poisson(1.5, 600)).astype(float)
+    X, family = pd.DataFrame({"flag": gone * 1, "region": region}), NegativeBinomialLS()
+    mean = family.mean(term("flag", Numeric()), cat("region", base="none"))
+    model = SuperLSS(family, mean, family.theta())
+    with pytest.warns(SeparationWarning):
+        model.fit(X, y)
+    specs = {
+        name: spec
+        for p in model._model.compiled_predictors
+        for name, spec in p.compiled.specs.items()
+    }
+    specs["flag"]._separated_levels_at_fit = (1,)
+    assert "flag" in model.summary(X_train=X).to_string()
+    with pytest.warns(SeparationWarning, match="'mean:flag' values 1"):
+        assert (model.predict(X)[gone] < 1e-3).all()
+
+
+def test_a_year_set_by_hand_is_the_users():
+    """Hand-editing a separated numeric year in the ``SuperLSS`` editor must clear its clamping and prediction warning."""
+    from superglm.editor import EditorSession
+
+    rng, gone = np.random.default_rng(5), np.arange(600) % 30 == 7
+    y = np.where(gone, 0, rng.poisson(1.5, 600)).astype(float)
+    X, family = pd.DataFrame({"year": np.where(gone, -1, 0)}), NegativeBinomialLS()
+    model = SuperLSS(family, family.mean({"year": Numeric()}), family.theta())
+    with pytest.warns(SeparationWarning):
+        model.fit(X, y)
+    session = EditorSession.from_model(model, train_data=(X, y))
+    session.set_values("mean:year", [0], [np.log(0.9)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SeparationWarning)
+        price = session.to_model().predict(pd.DataFrame({"year": [-1, 0, 1]}))
+    assert price / price[1] == pytest.approx([0.9, 1.0, 1 / 0.9])
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["no claim", "claims at one age"])
+def test_a_level_and_its_own_slope_are_named_once(whole):
+    """In ``SuperLSS``, a claim-free level with an interaction slope must be reported once, and a per-level slope separation alone must warn rather than refuse under ``separation='error'``."""
+    rng, family = np.random.default_rng(5), NegativeBinomialLS()
+    X = pd.DataFrame({"r": rng.choice(list("ABC"), 900), "age": rng.integers(0, 10, 900) * 1.0})
+    gone = (X["r"] == "B") & (whole | (X["age"] > 0))
+    y = np.where(gone, 0, rng.poisson(1.5, 900)).astype(float)
+    slopes = interaction(NumericCategorical("age", "r"))
+    mean = family.mean(cat("r", base="A"), term("age", Numeric()), slopes)
+    for policy in ("warn",) if whole else ("warn", "error"):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            SuperLSS(family, mean, family.theta(), separation=policy).fit(X, y)
+        (said,) = (str(w.message) for w in caught if w.category is SeparationWarning)
+        (line,) = (line for line in said.splitlines() if line.startswith("  "))
+        assert f"'mean:{'r' if whole else 'age:r'}' level 'B': {gone.sum()} rows" in line
 
 
 def test_a_special_or_a_yes_no_value_with_only_censored_rows_is_disclosed(other_level):

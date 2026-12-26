@@ -201,6 +201,12 @@ def without_level(groups: Iterable[Any]) -> list:
     return [group for group in groups if group.subgroup_type != BLOCK]
 
 
+def own_blocks(groups: Iterable[Any], design: Any) -> dict[Any, Any]:
+    """Map each single-block term name to its group matrix, excluding blank-row level blocks."""
+    blocks = zip(groups, design.group_matrices, strict=True)
+    return {g.feature_name: matrix for g, matrix in blocks if g.subgroup_type != BLOCK}
+
+
 def numbers_of(spec: Any, x: Any) -> NDArray[np.float64]:
     """Return ``x`` as 1-D float64 with blanks as ``NaN``, on ``spec``'s fitted date axis.
 
@@ -461,6 +467,15 @@ def averaged_codes(matrix: Any, spec: Any) -> NDArray | None:
     if not reads_average(spec) or spec._term_kind != "categorical":
         return None
     return np.where(matrix.bin_idx > len(spec._blank.row), -1, matrix.bin_idx)
+
+
+def level_codes(matrix: Any) -> NDArray:
+    """Return each row's level index in a factor block, with ``n_cols`` where interactions read 0.
+
+    Base-level rows and averaged blank rows both map to ``n_cols``.
+    """
+    codes = getattr(matrix, "codes", None)
+    return np.minimum(matrix.bin_idx, matrix.shape[1]) if codes is None else codes
 
 
 def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:

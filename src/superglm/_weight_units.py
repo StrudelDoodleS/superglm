@@ -198,9 +198,29 @@ def scale_penalties(lambda2, exponent):
     return lift(lambda2)
 
 
+def solved_weights(weights, result):
+    """Return ``weights`` zeroed on rows excluded from ``result``'s solve (``separated_rows``)."""
+    left = getattr(result, "separated_rows", None)
+    if weights is None or left is None or not left.size:
+        return weights
+    weights = np.array(weights, dtype=np.float64)
+    weights[left] = 0.0
+    return weights
+
+
+def solved_size(size, result) -> float:
+    """Return ``size`` minus the count of rows excluded from ``result``'s solve."""
+    left = getattr(result, "separated_rows", None)
+    return float(size) - (0 if left is None else len(left))
+
+
 def solver_weights(weights, result):
-    """Read physical prior weights in the retained geometry's objective unit."""
+    """Read physical prior weights in the retained geometry's objective unit.
+
+    Zeroes rows excluded from the coefficient solve (``solved_weights``).
+    """
     exponent = getattr(result, "weight_exponent", 0)
+    weights = solved_weights(weights, result)
     return np.ldexp(weights, exponent) if exponent else weights
 
 

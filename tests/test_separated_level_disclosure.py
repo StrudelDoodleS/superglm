@@ -36,6 +36,7 @@ from superglm import (
     Constraint,
     GroupLasso,
     Numeric,
+    OrderedCategorical,
     RandomEffect,
     SuperGLM,
     collapse_levels,
@@ -433,17 +434,16 @@ def test_every_separated_level_is_listed():
     assert "more in" not in str(warning.message)
 
 
-@pytest.mark.pins_behaviour
-def test_a_crossed_cells_remedy_names_no_cap():
-    """A cap bounds a main effect's levels, not a crossed cell: the remedy does not offer one.
+def test_a_crossed_cells_remedy_names_the_cap_that_reaches_it():
+    """A cap on a parent alone does not bound a crossed cell, so the separation warning must recommend ``Constraint.fit.cap(...).with_interactions`` and no plain cap.
 
-    Control: pins master's remedy, which named no cap.  At 20f77dd6f it said "bound it
-    with Constraint.fit.cap", and capping both parents left the cell separated.
+    At 20f77dd6f it said "bound it with Constraint.fit.cap", and capping both parents left the
+    cell separated.
     """
     _, _, caught = _cells([("A", "P", 20), ("A", "Q", 20), ("B", "P", 20), ("B", "Q", 0)])
     (warning,) = caught
-    remedy = str(warning.message).splitlines()[-1]
-    assert "Constraint.fit.cap" not in remedy and "selection penalty" in remedy
+    caps = re.findall(r"Constraint\.fit\.cap[^ ]*", str(warning.message))
+    assert caps == ["Constraint.fit.cap(...).with_interactions."]
 
 
 def _forced_runtime_finding(monkeypatch, carried_by):
@@ -607,6 +607,14 @@ def test_a_crossed_cell_is_labelled_by_its_levels():
     assert "'a:b' cell 'C' x 'Q'" in message and "base cell 'A' x 'P'" in message
 
 
+def test_a_special_level_is_named_as_the_book_names_it():
+    """A claim-free ``OrderedCategorical`` special level must be reported by its label in the separation warning."""
+    X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
+    lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=SplineTerm(k=4))
+    (notice,) = _of(_fit(_model(lev=lev), X, y, exposure, "fit_reml"), SeparationWarning)
+    assert f"lev[unknown]: {X['lev'].eq('unknown').sum()} rows, " in notice
+
+
 # ── row 3: flagged, Wald statistics blank ─────────────────────────────────
 
 
@@ -746,22 +754,18 @@ def test_the_interaction_readers_flag_a_separated_cell():
     assert model.relativities(with_se=True)["a:b"]["separated"].tolist() == [True]
 
 
+@pytest.mark.pins_behaviour
 def test_a_reader_factors_each_block_once(monkeypatch):
     """B x P separated in a 2 x 2 grid: each reader call builds the cross's block once.
 
-    The block is read from the cells' structure and takes no SVD of their indicator
-    rows; a plain level's block is read from its labels.  At 46bcd5990 ``relativities()``
-    factored the same block five times, a centred ``term_inference`` four times, and the
-    plain level's block once per reader; at 4d3c72657 each build took a dense SVD.
+    The block is read from the cells' structure; a plain level's block is read from its labels.
+    At 46bcd5990 ``relativities()`` factored the same block five times, a centred
+    ``term_inference`` four times, and the plain level's block once per reader.
+    Control: pins that the factorisation count does not regress after caching the block.
     """
-    import superglm.diagnostics.separation as separation
     import superglm.model.separated_levels as separated_levels
 
-    calls, svds = [], []
-    factor = separation._rank_and_null_space
-    monkeypatch.setattr(
-        separation, "_rank_and_null_space", lambda design: svds.append(1) or factor(design)
-    )
+    calls = []
     build = separated_levels._cross_null
     monkeypatch.setattr(
         separated_levels, "_cross_null", lambda *args: calls.append(1) or build(*args)
@@ -780,7 +784,7 @@ def test_a_reader_factors_each_block_once(monkeypatch):
     calls.clear()
     plain.relativities(with_se=True, centering="mean")
     plain.summary()
-    assert not calls and not svds
+    assert not calls
 
 
 def _dense_null_projector(model, frame, name="a:b"):

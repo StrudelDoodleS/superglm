@@ -495,7 +495,8 @@ def read_given_crossing(
     ends = getattr(ispec, "_stretch", (None, None))
     for part, (spec, x, weight), end in zip(parts, parents, ends, strict=True):
         if spec._term_kind == "numeric":
-            number, part = number_scale(np.asarray(x, dtype=np.float64), weight), cast(Any, part)
+            z, part = np.asarray(x, dtype=np.float64), cast(Any, part)
+            number = number_scale(z, weight, getattr(ispec, "_claims_at", None))
             part = part.less_average(np.array([number.centre]), None)
             # A constant numeric column has no slope to constrain, so zero out the target.
             varies = float(number.spread > 0.0)

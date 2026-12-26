@@ -1750,9 +1750,10 @@ def _refresh_repaired_scale_and_statistics(
 
     y = np.asarray(model._fit_y_ref, dtype=np.float64)
     weights = np.asarray(model._fit_weights, dtype=np.float64)
-    from superglm._weight_units import likelihood_scale, solver_weights
+    from superglm._weight_units import likelihood_scale, solved_weights, solver_weights
 
     scoring_weights = solver_weights(weights, model._solver_result)
+    own_weights = solved_weights(weights, model._solver_result)
     solver_phi = None
     mu = np.asarray(model._fit_mu, dtype=np.float64)
     distribution = model._distribution
@@ -1769,10 +1770,10 @@ def _refresh_repaired_scale_and_statistics(
         )
         pearson = float(np.sum(terms))
         semantics = model_weight_semantics(model)
-        denom_weights = scoring_weights if semantics == CASE_WEIGHTS else weights
+        denom_weights = scoring_weights if semantics == CASE_WEIGHTS else own_weights
         residual_df = pearson_dispersion_denominator(
             denom_weights,
-            model._solver_result.effective_df,
+            model._solver_result.free_df,
             weight_semantics=semantics,
         )
         phi = pearson / residual_df
@@ -1810,7 +1811,7 @@ def _refresh_repaired_scale_and_statistics(
         likelihood_phi, likelihood_method = profiled_likelihood_scale(
             model,
             y=y,
-            sample_weight=weights,
+            sample_weight=own_weights,
             lambdas=model._reml_lambdas,
             reml_penalties=model._reml_penalties,
             pirls_result=model._solver_result,

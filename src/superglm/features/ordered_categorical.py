@@ -58,6 +58,7 @@ from superglm.features.missing import (
     shares,
     takes_blanks,
 )
+from superglm.features.numeric import Numeric, _read_values
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.types import GroupInfo, LinearConstraintSet
@@ -2117,15 +2118,16 @@ def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:
     marginal smooth to cross with. Categorical blanks resolve to their label
     (giving cells or a curve when fitted, or 1.0 when averaged); linear numeric
     blanks evaluate at their training average; smooth, polynomial and ordered
-    blanks stay ``NaN`` so the interaction contributes 1.0.
+    blanks stay ``NaN`` so the interaction contributes 1.0. A separated ``Numeric``
+    clamps values past its single off-boundary value to that value.
     """
+    if isinstance(spec, Numeric):
+        return spec, spec._centred_values(x)
     if not isinstance(spec, OrderedCategorical):
         if takes_blanks(spec) and spec._term_kind == "categorical":
             x = labelled(spec, x)
         elif takes_blanks(spec) or (reads_numbers(spec) and holds_dates(np.asarray(x))):
             x = numbers_of(spec, x)
-            if takes_blanks(spec) and spec._term_kind == "numeric":
-                x = np.where(np.isnan(x), spec._blank.row[0], x)
         return spec, on_axis(spec, x)
     if spec.has_specials:
         raise NotImplementedError(
@@ -2166,5 +2168,5 @@ def resolve_interaction_parent_of(ispec: Any, spec: Any, x: NDArray) -> tuple[An
     if isinstance(ispec, FactorSmooth):
         return spec, x
     if isinstance(ispec, SplineNumeric) and takes_blanks(spec) and spec._term_kind == "numeric":
-        return spec, numbers_of(spec, x)
+        return spec, _read_values(spec, x)
     return resolve_interaction_parent(spec, x)

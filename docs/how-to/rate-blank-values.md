@@ -137,7 +137,7 @@ When the blank rows' whole confidence interval lies below every value the term g
 
 ## 6. `missing="average"`, codes such as `999`, and empty columns
 
-**`missing="average"`** reads the plain mean of the term on the log scale over rows with a value. It is a convention, not an estimate of the blank rows. Each non-blank row counts once, or by its weight under frequency weights; factors and polynomials use sample weights. Separated claim-free levels and two-value endpoints are left out unless a relativity cap or curve holds them.
+**`missing="average"`** reads the plain mean of the term on the log scale over rows with a value. It is a convention, not an estimate of the blank rows. Each non-blank row counts once, or by its weight under frequency weights; factors and polynomials use sample weights. Separated claim-free levels are left out unless a relativity cap or curve holds them, as are the claim-free values of a numeric term whose claims all lie at one value (such as a flag or start year): with either `missing=` option, a blank then reads as that value.
 
 **Numeric codes:** a code such as `999` is read as a value until you replace it with `np.nan` in training and new rows. When an opted-in term sees no blank row with positive weight during fitting, `summary()` notes `no row was blank with positive weight at fit time (codes such as 999 are read as values); blank rows read the term's average.` Nothing is noted if `999` sits beside real `NaN` values, or if the term did not opt in.
 

@@ -663,6 +663,8 @@ def summary(
             model, inf["coefficient_estimable"]
         )
     known_scale = scale_is_known(model._distribution)
+    from superglm._weight_units import solved_weights, standard_errors
+
     coef_rows = build_coef_rows(
         groups=model._groups,
         specs=model._specs,
@@ -690,7 +692,7 @@ def summary(
         coefficient_estimable_override=coef_estimable_override,
         selected_group_names=selected_names,
         group_matrices=model._dm.group_matrices if model._dm is not None else None,
-        sample_weights=model._fit_weights,
+        sample_weights=solved_weights(model._fit_weights, res),
         weight_semantics=model_weight_semantics(model),
         recorded_likelihood_size=likelihood_size,
         selection_shrunk_group_names=selection_shrunk_group_names(
@@ -703,7 +705,6 @@ def summary(
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
     add_blank_notes(model, coef_rows, model_info, alpha)
     mark_interaction_rules(model, coef_rows)
-    from superglm._weight_units import standard_errors
 
     se_dict: dict[str, np.ndarray] = {}
     se_raw_dict: dict[str, np.ndarray] = {}

@@ -1832,7 +1832,7 @@ def _held_to_level_ranges(spec: Any, x: NDArray, labels: NDArray) -> NDArray:
     """``x`` with each separated level's rows held to the range they covered at fit.
 
     A ``NumericCategorical`` or ``PolynomialCategorical`` level whose curve
-    separates (``separation.separated_level_ranges``) is held beyond its rows'
+    separates (``separation.separated_slopes``) is held beyond its rows'
     range, as ``extrapolation="clip"`` holds a spline.  A model saved before 0.41
     has no such record and predicts as it did.
     """
@@ -4183,7 +4183,8 @@ class SplineNumeric(TensorInteraction):
     model (Hastie & Tibshirani, *JRSS B* 55(4), 1993) as a tensor product whose
     second margin is a straight line in spreads from the number's training
     average (the plain average over positive-weight rows, weighted only under
-    ``weight_semantics="frequency"``). The curve ``g`` takes the basis, ``k``,
+    ``weight_semantics="frequency"``; where off-boundary responses all sit at one
+    value of the number, that value replaces the average). The curve ``g`` takes the basis, ``k``,
     single smoothing penalty order and optional stretch of its parent spline or
     ordered term, places its own knots, and carries one smoothing parameter of
     its own. Centring ``g`` on the fitting weights keeps the number's own row as
@@ -4210,6 +4211,9 @@ class SplineNumeric(TensorInteraction):
 
     # Set at build time from the parent spline's ``select`` flag.
     _select: bool = False
+    # Single off-boundary value of the numeric partner (set before build), or ``None``.
+    # Measuring from it makes the interaction 0 on all off-boundary rows so the main curve stays theirs.
+    _claims_at: float | None = None
 
     def __init__(
         self,
@@ -4297,7 +4301,7 @@ class SplineNumeric(TensorInteraction):
             curve = copy.copy(curve)
             curve.select = False
         z = np.asarray(x2, dtype=np.float64).ravel()
-        self._number = scale = number_scale(z, geometry_weight)
+        self._number = scale = number_scale(z, geometry_weight, self._claims_at)
         self._held = number.held_range(scale.lo, scale.hi)
         # Ensure a non-degenerate upper end when the number takes one distinct value.
         far = _straight_line(*self._held)._hi

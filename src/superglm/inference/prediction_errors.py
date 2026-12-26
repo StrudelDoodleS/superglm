@@ -31,6 +31,7 @@ import pandas as pd
 import scipy.linalg  # noqa: F401  Import before scipy.special for BLAS/LAPACK load order (test_import_compat.py).
 import scipy.special
 from numpy.typing import NDArray
+from scipy.sparse import issparse
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._warn import warn_caller
@@ -608,19 +609,16 @@ def _glm_covariance(model, covariance: Any, changed: frozenset, shrunk: frozense
 def keep_unclaimed(model, predictor: LinkPredictor | None = None) -> Any:
     """Compute and cache ``unclaimed_directions`` in public coordinates, returning ``None`` if none exist.
 
-    Saved models without their training design fall back to any directions held by REML.
+    REML fits with a level hold carry their directions in ``PIRLSResult.held_directions``.
     """
     from superglm.model.fit_state import fitted_lambda2
     from superglm.model.runtime_canonicalize import _public_column_shifts
 
     if "_unclaimed_directions" not in model.__dict__:
-        design, held = model._dm, getattr(model.result, "held_directions", None)
-        found = None if held is None else (held, np.sum(held**2, axis=1))
-        if design is not None:
+        design, found = model._dm, None
+        if design is not None and not issparse(getattr(model.result, "held_directions", None)):
             predictor = _glm_predictor(model) if predictor is None else predictor
             claimless = undetermined.claimless_rows(predictor.predictor.compiled)
-            for way in () if held is None else held.T:
-                claimless |= np.abs(way[0] + design.matvec(way[1:])) > 0.5
             if claimless.any():
                 rows = ~claimless & (np.asarray(model._fit_weights) > 0.0)
                 found = undetermined.unclaimed_directions(
@@ -636,6 +634,7 @@ def keep_unclaimed(model, predictor: LinkPredictor | None = None) -> Any:
 def _glm_directions(model, predictor: LinkPredictor) -> tuple[Directions, ...]:
     """Return aliased data/penalty null directions followed by boundary-only-row directions."""
     from superglm.model.estimability_ops import data_null_directions
+    from superglm.model.separated_levels import unnamed_directions
 
     found = []
     null = data_null_directions(model, curves=True)
@@ -656,6 +655,9 @@ def _glm_directions(model, predictor: LinkPredictor) -> tuple[Directions, ...]:
                 floor=floor,
             )
         )
+    for exact in (undetermined.recorded_directions(predictor), unnamed_directions(model)):
+        if exact is not None:
+            found.append(Directions(predictor.moved(exact), exact, exact**2, cause="unclaimed"))
     if (unclaimed := keep_unclaimed(model, predictor)) is not None:
         found.append(Directions(predictor.moved(unclaimed[0]), *unclaimed, cause="unclaimed"))
     return tuple(found)

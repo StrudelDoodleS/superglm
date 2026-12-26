@@ -26,7 +26,7 @@ from superglm.model import change_point_ops
 from superglm.model.base import rebuild_dm_with_lambdas
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.reml_state import update_reml_r_inv
-from superglm.model.separated_levels import separated_columns, separated_terms
+from superglm.model.separated_levels import separated_columns
 from superglm.reml.identified import (
     IdentifiedLaplace,
     SmoothingIdentificationWarning,
@@ -653,9 +653,9 @@ def _disclose_weak_identification(
         coefficient_labels(model._groups, tuple(int(index) for index in identified.weak), specs)
         + profile["reml_laplace_separated_labels"]
     )
-    # The warning leaves out the coefficients of a separated level or cell: the fit's
-    # separation disclosure names them, or ``separation="ignore"`` silences them.
-    named = separated_columns(model, y, sample_weight)
+    # The warning leaves out coefficients of a separated level or cell: the fit's
+    # separation disclosure names them, unless ``separation="ignore"`` turned it off.
+    named = separated_columns(model, y, sample_weight) | set(held_columns)
     sets = [
         described
         for pivot, described in zip(
@@ -681,17 +681,8 @@ def _disclose_weak_identification(
         if separated_labels
         else ""
     )
-    # The sets the search held (``REMLLevelHold.held_sets``) are named in the profile, and
-    # in the warning unless the build-time scan's notice covers the model's separation.
-    held_labels = separated_set_labels(model._groups, held_sets, specs)
-    profile["reml_held_separated_labels"] = held_labels
-    if held_labels and not separated_terms(model):
-        separated += (
-            f" Every response on the rows of {', '.join(held_labels)} is at the same "
-            "boundary of the response, so the model has no finite estimate for them. They "
-            "stay in the model, and smoothing-parameter selection holds their fitted means "
-            "where its first fit left them."
-        )
+    # Sets held by the REML level hold (``REMLLevelHold.held_sets``) for the separation notice.
+    profile["reml_held_separated_labels"] = tuple(held_sets)
 
     def disclose(stacklevel: int) -> None:
         # The kept side is read on the fit the caller receives alone: a discarded fit (a
@@ -822,7 +813,14 @@ def finalize_reml_fit(
     level_hold=None,
     estimated_names=(),
 ):
-    """Finalize model state after a successful REML optimization run."""
+    """Finalise model state after a successful REML optimisation run.
+
+    ``sample_weight`` carries every row's original weight; when ``level_hold`` is active,
+    the refit and REML criterion use ``level_hold.weights`` (zero on excluded rows).
+    """
+    given_weight = sample_weight
+    if level_hold is not None:
+        sample_weight = level_hold.weights
     model._result = best.pirls_result
     model._reml_lambdas = best.lambdas
 
@@ -860,7 +858,7 @@ def finalize_reml_fit(
     identified = IdentifiedLaplace()
     disclosed = identified
     old_gms = model._dm.group_matrices
-    model._dm = rebuild_dm_with_lambdas(model, lambdas, sample_weight)
+    model._dm = rebuild_dm_with_lambdas(model, lambdas, given_weight)  # Original build weights.
     reml_penalties, _, _ = build_penalty_context(
         model._dm.group_matrices,
         reml_groups,
@@ -996,7 +994,7 @@ def finalize_reml_fit(
         model,
         result=final_pirls,
         y=y,
-        sample_weight=sample_weight,
+        sample_weight=given_weight,
         offset_arr=offset_arr,
         durable_retain_fit_state=durable_retain_fit_state,
         force=structured_terminal,
@@ -1277,10 +1275,10 @@ def finalize_reml_fit(
         )
 
     if level_hold is not None:
-        final_pirls = level_hold.lift(model, final_pirls, sample_weight)
+        final_pirls = level_hold.lift(model, final_pirls)
         disclosed = IdentifiedLaplace.for_design(
             model._dm,
-            sample_weight,
+            given_weight,
             reml_penalties,
             y=y,
             distribution=model._distribution,
@@ -1300,7 +1298,7 @@ def finalize_reml_fit(
         model,
         estimated_names=estimated_names,
         likelihood_size=observation_count(
-            sample_weight, weight_semantics=model_weight_semantics(model)
+            given_weight, weight_semantics=model_weight_semantics(model)
         ),
     )
     if smoothing_record is not None:
@@ -1312,12 +1310,18 @@ def finalize_reml_fit(
         result=corrected,
         factor=final_factor,
         y=y,
-        sample_weight=sample_weight,
+        sample_weight=given_weight,
         offset_arr=offset if level_hold is not None else offset_arr,
         lambdas=lambdas,
         reml_penalties=reml_penalties,
         at_mode=not qp_passthrough,
-        held_columns=() if level_hold is None else level_hold.separated_columns,
+        # Exclude the healthy pivot column used to hold a separated base or joint set.
+        held_columns=[
+            int(pin)
+            for held in getattr(level_hold, "findings", ())
+            if held.terms or len(held.at) == 1
+            for pin in held.pins
+        ],
         held_sets=() if level_hold is None else level_hold.held_sets,
         smoothing_note=None if smoothing_record is None else smoothing_record["note"],
         dense_geometry=_dense_geometry(model, final_factor, final_cache, solver_result, disclosed),
@@ -1352,13 +1356,13 @@ def finalize_reml_fit(
     from superglm.solvers.irls_state import working_eta
 
     eta_unclipped = linear_predictor(model._dm, model._result, offset)
-    eta = working_eta(model._distribution, model._link, eta_unclipped, sample_weight)
+    eta = working_eta(model._distribution, model._link, eta_unclipped, given_weight)
     mu = working_mean(model._distribution, model._link, eta)
 
     model._fit_stats = compute_fit_stats(
         y,
         mu,
-        sample_weight,
+        given_weight,
         offset,
         model._distribution,
         model._link,

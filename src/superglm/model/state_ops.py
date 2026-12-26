@@ -17,6 +17,7 @@ from superglm._weight_units import (
     solver_weights,
 )
 from superglm.features._spline_runtime import closes
+from superglm.features.numeric import Numeric
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._metrics_design import MappedColumnFactor, factor_from_gram
 from superglm.inference.covariance import (
@@ -31,8 +32,10 @@ from superglm.model.reml_level_hold import (
     held_direction_support,
     held_level_edf,
     inference_design,
+    open_directions,
 )
 from superglm.model.retired_state import retained_linear_state
+from superglm.model.separated_levels import separated_coefficients
 from superglm.solvers._structured.balance_tree import (
     ProfiledSumToZeroTreeFactor,
 )
@@ -664,15 +667,15 @@ def _fit_decomposition(record):
     return penalized if penalized is not None else getattr(record, "augmented", None)
 
 
-def _positive_definite(penalized) -> bool:
+def _positive_definite(penalized, held: int) -> bool:
     """Whether a decomposition of a penalized Hessian certifies it as positive definite.
 
     A dense one certifies itself by ``rank.penalized_rank_certified``, a structured factor by
-    truncating no direction.
+    truncating no direction, each allowing for ``held`` directions known to be null.
     """
     if isinstance(penalized, RankDecomposition):
-        return penalized_rank_certified(penalized)
-    return not penalized.rank_truncated
+        return penalized_rank_certified(penalized, held)
+    return penalized.rank == penalized.shape[0] - held
 
 
 def _names_an_unpriced_level(model) -> bool:
@@ -688,11 +691,13 @@ def _names_an_unpriced_level(model) -> bool:
     - the runtime separation finding (``PIRLSResult.separation_message``);
     - a slope REML reports as weakly identified, or a set it found separated or held.
     """
-    records = ("_left_out", "_separated_ranges", "_separated_cells_at_fit")
+    records = "_left_out", "_separated_ranges", "_separated_places", "_separated_cells_at_fit"
     for spec in model._interaction_specs.values():
         if any(getattr(spec, record, None) for record in records):
             return True
-    if any(getattr(spec, "_separated_levels_at_fit", ()) for spec in model._specs.values()):
+    # A separated numeric term's own error is blanked from its record; no other column drifts with it.
+    levels = (spec for spec in model._specs.values() if not isinstance(spec, Numeric))
+    if any(getattr(spec, "_separated_levels_at_fit", ()) for spec in levels):
         return True
     if getattr(model._solver_pirls_result(), "separation_message", None) is not None:
         return True
@@ -702,6 +707,26 @@ def _names_an_unpriced_level(model) -> bool:
         or profile.get("reml_laplace_separated")
         or profile.get("reml_held_separated_labels")
     )
+
+
+def _holds_every_named_level(model) -> bool:
+    """Return whether held directions cover every coefficient flagged by ``_names_an_unpriced_level``.
+
+    True when the REML level hold removed those rows so no coefficient drifts. False for
+    a base level beside a mean-space wall, an excluded ``sz`` level, or an older saved model.
+    """
+    solver, profile = model._solver_pirls_result(), getattr(model, "_reml_profile", None) or {}
+    if getattr(solver, "held_level_lines", None) is None or solver.separation_message is not None:
+        return False
+    moved = cast(NDArray, held_direction_support(open_directions(model)))
+    named = np.zeros(len(moved), dtype=bool)
+    for record in ("reml_weakly_identified", "reml_laplace_separated"):
+        named[list(profile.get(record) or ())] = True
+    flagged = separated_coefficients(model._groups, model._specs, model._interaction_specs)
+    if flagged is not None:
+        named |= flagged[:-1]
+    left_out = any(getattr(spec, "_left_out", None) for spec in model._interaction_specs.values())
+    return not left_out and bool(np.all(moved[named]))
 
 
 def penalized_fit_certified(model, penalized) -> bool:
@@ -717,7 +742,9 @@ def penalized_fit_certified(model, penalized) -> bool:
       optimum for the penalized Hessian to belong to;
     - no selection penalty and no term under a shape rule: the coefficients would not be the
       optimum the penalized Hessian belongs to;
-    - no level or region the fit's records name as unpriced (``_names_an_unpriced_level``);
+    - no level or region the fit's records name as unpriced (``_names_an_unpriced_level``),
+      except those held by the REML level hold (whose affected contrasts in ``open_directions``
+      remain blank);
     - ``penalized`` positive definite (``_positive_definite``);
     - the fit's own decomposition positive definite too: ``null(D + S)`` is
       ``null(D)`` meeting ``null(S)``, so that is the penalty holding every direction the
@@ -725,17 +752,25 @@ def penalized_fit_certified(model, penalized) -> bool:
       never saw can make a Hessian re-formed on them positive definite, and say nothing
       about the coefficients it published.
     """
-    if not getattr(model._solver_pirls_result(), "converged", True):
+    solver = model._solver_pirls_result()
+    if not getattr(solver, "converged", True):
         return False
     lambda1 = getattr(fitted_penalty(model), "lambda1", None)
     if lambda1 is not None and lambda1 != 0.0:
         return False
     if any(g.constraints is not None or g.monotone_engine is not None for g in model._groups):
         return False
-    if _names_an_unpriced_level(model):
+    held = len(getattr(solver, "held_level_columns", ()))
+    if _names_an_unpriced_level(model) and not (held and _holds_every_named_level(model)):
         return False
     own = _fit_decomposition(_fit_record(model))
-    return own is not None and _positive_definite(own) and _positive_definite(penalized)
+    lines = getattr(solver, "held_level_lines", None)
+    open_ = held + (0 if lines is None else round(float(lines[0].sum())))
+    return (
+        own is not None
+        and _positive_definite(own, open_)
+        and (penalized is own or _positive_definite(penalized, held))
+    )
 
 
 def standard_error_mask(model, penalized, data_mask) -> NDArray:
@@ -748,7 +783,7 @@ def standard_error_mask(model, penalized, data_mask) -> NDArray:
     rank (``RankInfo.standard_error_mask``).  None where float64 holds none of the
     likelihood's information on the fit's rows (``PIRLSResult.information_underflowed``):
     the data identify no coefficient there, the intercept included.  A coefficient a held
-    separated set's direction moves has none (``held_direction_support``).
+    separated set's direction moves has none (``open_directions``).
     """
     solver = model._solver_pirls_result()
     if getattr(solver, "information_underflowed", False):
@@ -757,9 +792,11 @@ def standard_error_mask(model, penalized, data_mask) -> NDArray:
     if getattr(record, "standard_error_mask", "data") == "penalized" and penalized_fit_certified(
         model, penalized
     ):
-        return np.ones(len(model._solver_pirls_result().beta), dtype=bool)
-    held = held_direction_support(getattr(solver, "held_directions", None))
-    return data_mask() if held is None else data_mask() & ~held
+        mask = np.ones(len(solver.beta), dtype=bool)
+    else:
+        mask = data_mask()
+    held = held_direction_support(open_directions(model))
+    return mask if held is None else mask & ~held
 
 
 def rank_standard_error_mask(model, rank_info) -> NDArray:
@@ -811,8 +848,8 @@ def fit_contrast_estimable(model, inference: dict):
     A dense fit's is its rank record's (``RankDecomposition.is_estimable``); a structured
     fit's is its compact data geometry's (``_structured_contrast_estimable``); one with
     neither, the data rank ``fit_inference_info`` rebuilt its mask from, kept where that
-    mask leaves a coefficient open.  A contrast along a held separated set's direction is not
-    determined (``held_direction_moves``).
+    mask leaves a coefficient open. A contrast along a held separated direction is not
+    determined (``held_direction_moves``); when the penalised fit is certified, every other is.
     """
     if inference.get("structured_covariance"):
         decide = partial(_structured_contrast_estimable, inference, retained_linear_state(model))
@@ -821,23 +858,37 @@ def fit_contrast_estimable(model, inference: dict):
         decide = (
             inference.get("contrast_estimable") if rank_info is None else rank_info.is_estimable
         )
-    held = getattr(model._solver_pirls_result(), "held_directions", None)
+    if getattr(model._solver_pirls_result(), "held_directions", None) is None:
+        return decide
+    centre = fit_intercept_centre(model, inference)
+    return beside_held(model, decide, centre, _fit_decomposition(_fit_record(model)))
+
+
+def beside_held(model, decide, centre, penalized):
+    """Wrap ``decide`` to reject contrasts moved by ``open_directions(model)``.
+
+    When ``penalized`` certifies the fit (``penalized_fit_certified``), every contrast
+    unmoved by ``open_directions`` is determined without deferring to ``decide``.
+    """
+    held = open_directions(model)
     if decide is None or held is None:
         return decide
-    return partial(_held_contrast_estimable, decide, held, fit_intercept_centre(model, inference))
+    if penalized is not None and penalized_fit_certified(model, penalized):
+        decide = None
+    exact = len(model._solver_pirls_result().held_level_columns)
+    return partial(_held_contrast_estimable, decide, held, exact, centre)
 
 
 def _held_contrast_estimable(
-    decide, held, centre, contrast, intercept=0.0, design_rows=False, **options
+    decide, held, exact, centre, contrast, intercept=0.0, design_rows=False, **options
 ) -> bool:
-    """``decide``, with a contrast along a direction of ``held`` not determined: with
-    ``design_rows``, a term whose marked coefficients such a direction moves."""
+    """Reject contrasts moved by ``held``; otherwise defer to ``decide`` (or accept if ``None``)."""
     if design_rows:
         if np.any(np.asarray(contrast, dtype=bool) & held_direction_support(held)):
             return False
-    elif held_direction_moves(held, contrast, intercept, centre):
+    elif held_direction_moves(held, contrast, intercept, centre, exact):
         return False
-    return decide(contrast, intercept, design_rows, **options)
+    return decide is None or decide(contrast, intercept, design_rows, **options)
 
 
 def rank_intercept_centre(model, rank_info) -> NDArray:

@@ -1,4 +1,4 @@
-"""A REML search conditions on the first finite price of a separated level."""
+"""Tests for the REML level hold excluding separated rows and anchoring them to the first fit."""
 
 import pickle
 import warnings
@@ -8,11 +8,43 @@ import pandas as pd
 import pytest
 
 from superglm import Categorical, Constraint, Numeric, RandomEffect, Spline, SuperGLM
+from superglm.diagnostics.separation import SeparationWarning
 from superglm.distributions import NegativeBinomial, Tweedie
 from superglm.model.telemetry_ops import edf_by_term
 
 
-def test_refused_and_accepted_trials_use_the_cold_price(monkeypatch):
+@pytest.fixture
+def first_fits(monkeypatch):
+    """Capture the linear predictor of each REML search's first fit in call order."""
+    import superglm.reml.direct as direct
+    import superglm.reml.discrete as binned
+
+    solve, seen = direct.fit_irls_direct, []
+
+    def record(**kw):
+        out = solve(**kw)
+        if kw.get("trace_purpose") == "reml_bootstrap":
+            fitted = out[0].intercept + kw["X"].matvec(out[0].beta)
+            seen.append(fitted if kw.get("offset") is None else fitted + kw["offset"])
+        return out
+
+    monkeypatch.setattr(direct, "fit_irls_direct", record)
+    monkeypatch.setattr(binned, "fit_irls_direct", record)
+    return seen
+
+
+def _held_to(first, model, X, rows, response=0.0):
+    """Assert every row in ``rows`` stays at or closer to ``response`` than its ``first``-fit predictor.
+
+    Allows a small margin for binned fits, whose training predictor evaluates at bin centres.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        away = (model.predict_link(X) - first)[rows] * (1.0 if response == 0.0 else -1.0)
+    assert -1.0 < away.min() and away.max() <= (0.01 if model._discrete else 1e-9)
+
+
+def test_refused_and_accepted_trials_use_the_cold_price(monkeypatch, first_fits):
     import superglm.model.reml_finalize as final
     import superglm.reml.direct as direct
 
@@ -58,7 +90,7 @@ def test_refused_and_accepted_trials_use_the_cold_price(monkeypatch):
     model.fit_reml(X, y)
     assert rejected and phases.count("line_search") >= 2 and "candidate" in phases
     assert phases[-1] == "terminal" and model._reml_result.converged
-    assert _effect(model, "r", "Z") == prices[0]
+    _held_to(first_fits[0], model, X, mask)
 
 
 def test_only_the_group_without_a_positive_weight_event_is_held():
@@ -88,7 +120,8 @@ def test_only_the_group_without_a_positive_weight_event_is_held():
     term = m.term_inference("r")
     assert list(np.asarray(term.levels)[term.separated]) == ["C", "D"]
     price = _effect(m, "r", "C")
-    assert _effect(fit("warn", 1), "r", "D") == price
+    assert _effect(m, "r", "D") == price
+    assert m.result.separated_rows.tolist() == [*range(1, 22)]  # Row 0 has zero weight.
     assert _effect(fit("ignore", 20), "r", "C") < price - 1
 
 
@@ -113,63 +146,38 @@ def _cross_features():
 
 
 @pytest.mark.parametrize("discrete", [False, True])
-def test_separated_cross_prices_match_the_cold_fit_and_explicit_offsets(monkeypatch, discrete):
-    import superglm.reml.direct as direct
-    import superglm.reml.discrete as binned
-    from superglm import Numeric
-
+def test_separated_crosses_match_the_book_without_their_rows(first_fits, discrete):
     X, y = _cross_book()
     model = SuperGLM(
         family="poisson", discrete=discrete, features=_cross_features(), interactions=[("a", "b")]
     )
-    solve = direct.fit_irls_direct
-    cold = []
-
-    def record(**kw):
-        result = solve(**kw)
-        if kw.get("trace_purpose") == "reml_bootstrap":
-            cold.append(result[0].beta.copy())
-        return result
-
-    monkeypatch.setattr(direct, "fit_irls_direct", record)
-    monkeypatch.setattr(binned, "fit_irls_direct", record)
+    gone = ((X.a != "A") & (X.b == "R")).to_numpy()
     for budget in (1, 5, 20):
         model.fit_reml(X, y, max_reml_iter=budget)
-        group = next(g for g in model._groups if g.name == "a:b")
-        # Emitted order after pruning is B:R, C:Q, C:R.
-        prices = cold[0][[group.start, group.start + 2]]
+        _held_to(first_fits[-1], model, X, gone)
         rows = {r.name: r for r in model.summary()._coef_rows}
-        for name, price in zip(("a:b[B:R]", "a:b[C:R]"), prices, strict=True):
-            row = rows[name]
-            assert row.coef == price
+        for row in (rows["a:b[B:R]"], rows["a:b[C:R]"]):
             assert row.separated and (row.se, row.z, row.p, row.ci_low, row.ci_high) == (None,) * 5
         assert rows["a:b[C:Q]"].se > 0
 
-    # Rebuild the healthy cell as an ordinary covariate, with the two cold
-    # coefficients supplied externally on their original rows.
-    offset = np.where((X.a == "B") & (X.b == "R"), prices[0], 0.0)
-    offset += np.where((X.a == "C") & (X.b == "R"), prices[1], 0.0)
-    frame = X.assign(cq=((X.a == "C") & (X.b == "Q")).astype(float))
+    # Encode the healthy cell explicitly and zero out separated rows' weights to preserve knots and bins.
+    frame, rest = X.assign(cq=((X.a == "C") & (X.b == "Q")).astype(float)), (~gone).astype(float)
     oracle = SuperGLM(
         family="poisson", discrete=discrete, features=_cross_features() | {"cq": Numeric()}
     )
-    oracle.fit_reml(frame, y, offset=offset)
-    np.testing.assert_allclose(model.predict(X), oracle.predict(frame, offset=offset), rtol=2e-6)
-    assert model._reml_result.objective == pytest.approx(oracle._reml_result.objective, rel=1e-8)
-    # The two held cells count 1 each; the oracle moves them into an explicit offset.
+    oracle.fit_reml(frame, y, sample_weight=rest)
+    np.testing.assert_allclose(model.predict(X)[~gone], oracle.predict(frame)[~gone], rtol=2e-6)
+    assert model._reml_lambdas["x"] == pytest.approx(oracle._reml_lambdas["x"], rel=1e-6)
+    # The two held cells count 1 df each; the oracle excludes both.
     assert model.result.effective_df == pytest.approx(oracle.result.effective_df + 2, rel=2e-6)
 
     restored = pickle.loads(pickle.dumps(model))
     holdout = np.arange(0, len(y), 3)
     np.testing.assert_array_equal(restored.predict(X.iloc[holdout]), model.predict(X.iloc[holdout]))
-    for actual, expected in (
-        (restored.metrics(X.copy(), y.copy()), oracle.metrics(frame, y, offset=offset)),
-        (
-            restored.metrics(X.iloc[holdout], y[holdout]),
-            oracle.metrics(frame.iloc[holdout], y[holdout], offset=offset[holdout]),
-        ),
-    ):
-        np.testing.assert_allclose(actual.leverage, expected.leverage, rtol=2e-5)
+    for rows in (np.flatnonzero(~gone), holdout):
+        actual = restored.metrics(X.iloc[rows], y[rows]).leverage
+        expected = oracle.metrics(frame.iloc[rows], y[rows], sample_weight=rest[rows]).leverage
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=1e-6)
 
 
 def test_held_cross_allows_export_on_a_low_exposure_policy(tmp_path):
@@ -253,7 +261,7 @@ def test_healthy_reference_for_separated_base_is_not_a_weak_level(family):
         (Tweedie(p=1.5), "log"),
     ],
 )
-def test_a_separated_price_is_independent_of_the_smoothing_budget(family, link, discrete):
+def test_a_separated_price_is_never_beyond_the_first_fits(first_fits, family, link, discrete):
     rng = np.random.default_rng(42)
     n = 2400
     x = rng.uniform(size=n)
@@ -273,13 +281,15 @@ def test_a_separated_price_is_independent_of_the_smoothing_budget(family, link, 
         features={"r": Categorical(base="A"), "x": Spline(n_knots=5)},
     )
     levels = ["Z", "Y"] if link == "logit" else ["Z"]
-    model.fit(frame, y)
+    offset = np.zeros(n) if family == "binomial" else np.log(rng.uniform(0.1, 1.0, n))
+    model.fit(frame, y, offset=offset)
     ordinary = [_effect(model, "r", level) for level in levels]
-    model.fit_reml(frame, y, max_reml_iter=1)
-    held = [_effect(model, "r", level) for level in levels]
-    np.testing.assert_allclose(held, ordinary, atol=1.0, rtol=0)
-    model.fit_reml(frame, y, max_reml_iter=20)
-    assert [_effect(model, "r", level) for level in levels] == held
+    for budget in (1, 20):
+        model.fit_reml(frame, y, offset=offset, max_reml_iter=budget)
+        held = [_effect(model, "r", level) for level in levels]
+        np.testing.assert_allclose(held, ordinary, atol=1.0, rtol=0)
+        for response, level in enumerate(levels):
+            _held_to(first_fits[-1] - offset, model, frame, region == level, response)
     ti = model.term_inference("r")
     assert np.isnan(ti.se_log_relativity[ti.separated]).all()
     assert model.result.converged and model._reml_result.converged
@@ -290,8 +300,59 @@ def test_a_separated_price_is_independent_of_the_smoothing_budget(family, link, 
         model.predict(frame)
 
 
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_flag_with_a_curve_and_no_claim_is_priced_below_the_others(first_fits, discrete):
+    """With a claim-free flag carrying a spline-by-flag curve, flagged rows must stay at or below the first fit and below unflagged predictions, adding 2 df."""
+    rng = np.random.default_rng(3)
+    n = 4000
+    age, gone = rng.integers(18, 80, n).astype(float), rng.random(n) < 0.02
+    y = rng.poisson(np.exp(-1.0 + 0.4 * np.sin(age / 9))).astype(float)
+    y[gone] = 0.0
+    X = pd.DataFrame({"age": age, "flag": gone.astype(float)})
+
+    def fit(X, y, **terms):
+        model = SuperGLM(
+            family="poisson",
+            discrete=discrete,
+            features={"age": Spline(kind="cr", k=8)} | terms,
+            interactions=[("age", "flag")] if terms else [],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return model.fit_reml(X, y, reml_tol=1e-10)
+
+    model, others = fit(X, y, flag=Numeric()), fit(X[~gone], y[~gone])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        prices, without = model.predict(X), model.predict(X.assign(flag=0.0))
+    # Allow a small margin on discrete fits where training uses bin centres and predict uses raw values.
+    assert (
+        np.max(np.log(prices) - first_fits[0], where=gone, initial=-1) < (discrete and 0.01) + 1e-9
+    )
+    assert np.all(prices[gone] < without[gone])
+    np.testing.assert_allclose(prices[~gone], others.predict(X[~gone]), rtol=1e-5)
+    assert model.result.effective_df == pytest.approx(others.result.effective_df + 2, abs=1e-3)
+
+
+def test_a_second_round_leaves_no_row_of_the_first_dearer(first_fits):
+    """When a second scan round finds another separated direction whose shift raises rows from round one, lifting in reverse order must keep every excluded row at or below its first fit."""
+    rng = np.random.default_rng(1)
+    age, flag = rng.integers(18, 80, 3000).astype(float), rng.random(3000) < 0.03
+    code = np.where(flag & (rng.random(3000) < 0.5), 0.0, 1.0 + (rng.random(3000) < 0.04))
+    gone = flag | (code == 2)
+    y = rng.poisson(np.exp(-1.0 + 0.4 * np.sin(age / 9))).astype(float)
+    y[gone] = 0.0
+    X = pd.DataFrame({"age": age, "flag": flag.astype(float), "code": code})
+    terms = {"age": Spline(kind="cr", k=8), "flag": Numeric(), "code": Numeric()}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperGLM(family="poisson", features=terms).fit_reml(X, y)
+    _held_to(first_fits[0], model, X, gone)
+    np.testing.assert_array_equal(model.result.separated_rows, np.flatnonzero(gone))
+
+
 @pytest.mark.parametrize("solve", ["auto", "structured"])
-def test_random_effect_reml_matches_the_same_rows_with_an_explicit_fixed_offset(solve):
+def test_random_effect_reml_matches_the_book_without_the_levels_rows(first_fits, solve):
     rng = np.random.default_rng(0)
     n = 20000
     lev = rng.choice(list("ABCDE"), n, p=[0.4, 0.3, 0.2, 0.098, 0.002])
@@ -302,29 +363,24 @@ def test_random_effect_reml_matches_the_same_rows_with_an_explicit_fixed_offset(
     y[hit] = 0
     frame = pd.DataFrame({"lev": lev, "grp": grp.astype(str)})
 
-    def fit(frame, offset=None):
+    def fit(frame, weight=None):
         return SuperGLM(
             family="poisson",
             selection_penalty=0,
             direct_solve=solve,
             features={"lev": Categorical(base="A"), "grp": RandomEffect()},
-        ).fit_reml(frame, y, offset=offset)
+        ).fit_reml(frame, y, sample_weight=weight)
 
     model = fit(frame)
-    price = _effect(model, "lev", "E")
-    assert price == pytest.approx(-7.89027, abs=1e-3)  # first cold fit on #694
+    assert _effect(model, "lev", "E") == pytest.approx(-7.89027, abs=0.1)  # first cold fit on #694
+    _held_to(first_fits[0], model, frame, hit)
     healthy = frame.assign(lev=np.where(hit, "A", lev))
-    reference = fit(healthy, np.where(hit, price, 0.0))
+    reference = fit(healthy, np.where(hit, 0.0, 1.0))
     assert model._reml_result.lambdas["grp"] == pytest.approx(
         reference._reml_result.lambdas["grp"], rel=1e-7
     )
-    assert model._reml_result.objective == pytest.approx(
-        reference._reml_result.objective, abs=1e-7, rel=0
-    )
     np.testing.assert_allclose(
-        model.predict(frame),
-        reference.predict(healthy, offset=np.where(hit, price, 0.0)),
-        rtol=1e-7,
+        model.predict(frame)[~hit], reference.predict(healthy)[~hit], rtol=1e-7
     )
     assert model.result.effective_df == pytest.approx(reference.result.effective_df + 1, rel=1e-7)
     restored = pickle.loads(pickle.dumps(model))
@@ -359,16 +415,16 @@ def test_an_exact_presolve_holds_the_same_first_cold_contrast(monkeypatch, famil
     a_price, b_price = _effect(model, "a", "A"), _effect(model, "b", "R")
     model.fit_reml(X, y, max_reml_iter=20)
     assert model._reml_profile["reml_presolve_n_iter"] > 0
-    assert _effect(model, "a", "A") == a_price
-    assert _effect(model, "b", "R") == b_price
+    assert _effect(model, "a", "A") == pytest.approx(a_price, abs=1e-6)
+    assert _effect(model, "b", "R") == pytest.approx(b_price, abs=1e-6)
     frame = X.assign(a=np.where(a == "Z", "A", a), b=np.where(b == "R", "P", b))
-    offset = np.where(a == "Z", -a_price, 0.0) + np.where(b == "R", b_price, 0.0)
+    rest = (a != "Z") & (b != "R")
     oracle = SuperGLM(
         family=family,
         selection_penalty=0,
         features={"a": Categorical(base="A"), "b": Categorical(base="P"), "x": Spline(n_knots=5)},
-    ).fit_reml(frame, y, offset=offset)
-    np.testing.assert_allclose(model.predict(X), oracle.predict(frame, offset=offset), rtol=2e-6)
+    ).fit_reml(frame, y, sample_weight=rest.astype(float))
+    np.testing.assert_allclose(model.predict(X)[rest], oracle.predict(frame)[rest], rtol=2e-6)
 
 
 def test_logit_with_no_healthy_reference_keeps_the_cold_odds_ratio(monkeypatch):
@@ -419,15 +475,13 @@ def _margin_book():
 
 
 @pytest.mark.parametrize("discrete", [False, True])
-def test_a_separated_margin_cell_is_held_and_the_search_converges(discrete):
+def test_a_separated_margin_cell_is_held_and_the_search_converges(first_fits, discrete):
     """Left free, the margin cells' rows drift toward their boundaries, the trial solves
     and the candidate's take different ranks on that direction, and the exact search
-    stopped as line_search_failed (credit default, #604). Their sets' pivots are held at
-    the first cold fit's values whatever the budget, as a labelled cell's own column is,
-    and their two rows, which only the held directions move, are not estimable.
+    stopped as line_search_failed (credit default, #604). Their sets' pivots are held
+    whatever the budget, as a labelled cell's own column is, keeping every excluded row at
+    or closer to the boundary than the first fit while ``predict`` names each cell once.
     """
-    from superglm.model.estimability_ops import NonEstimablePredictionWarning
-
     X, y = _margin_book()
     model = SuperGLM(
         family="binomial",
@@ -442,15 +496,15 @@ def test_a_separated_margin_cell_is_held_and_the_search_converges(discrete):
     )
     model.fit_reml(X, y, max_reml_iter=1)
     held = list(model.result.held_level_columns)
-    first = model.result.beta[held]
     model.fit_reml(X, y)
     assert model._reml_result.converged
     assert len(model._reml_profile["reml_held_separated_labels"]) == 2
     assert held and list(model.result.held_level_columns) == held
-    np.testing.assert_array_equal(model.result.beta[held], first)
-    with pytest.warns(NonEstimablePredictionWarning) as caught:
+    for row in (0, 1):
+        _held_to(first_fits[-1], model, X, [row], response=y[row])
+    with pytest.warns(SeparationWarning, match="'a:b' cells B x P, C x P") as caught:
         model.predict(X)
-    assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[0, 1]]
+    assert len(caught) == 1
 
 
 def _bridge_book(cells, bridge, seed, rows):
@@ -478,12 +532,13 @@ def test_a_set_no_term_scan_names_is_held_and_disclosed():
     """Cell (B, R) is the only link between two blocks of levels, so the main effects move
     it alone; its one row is 1, yet every level of ``a`` and of ``b`` holds both responses.
     """
-    from superglm.reml.identified import WeakIdentificationWarning
-
     X, y = _bridge_book(_TWO_BLOCKS, "BR", 5, 150)
     model = _bridge_model()
-    with pytest.warns(WeakIdentificationWarning, match=r"rows of a\[B\] x b\[R\] is at the same"):
+    with pytest.warns(
+        SeparationWarning, match=r"a\[B\] x b\[R\]: 1 rows?, every response 1"
+    ) as said:
         model.fit_reml(X, y)
+    assert len(said) == 1
     assert model._reml_result.converged
     assert model._reml_profile["reml_held_separated_labels"] == ("a[B] x b[R]",)
 
@@ -540,7 +595,7 @@ def test_every_row_a_held_direction_moves_has_no_error():
 
 
 @pytest.mark.parametrize("discrete", [False, True])
-def test_an_aliased_pivot_is_pinned_again_until_no_set_moves_alone(discrete):
+def test_an_aliased_pivot_is_pinned_again_until_no_set_moves_alone(first_fits, discrete):
     """Cell (C, S) joins two blocks of levels no reference reaches, so every column that moves
     it is aliased: pinning a[D] leaves a[B] and a[C] up with b[Q] and b[R] down moving it
     alone, and the bridge drifted. The hold pins again until its free design moves no set.
@@ -561,8 +616,8 @@ def test_an_aliased_pivot_is_pinned_again_until_no_set_moves_alone(discrete):
     first, model = fits
     assert model._reml_result.converged
     assert model._reml_profile["reml_held_separated_labels"] == ("a[C] x b[S]",)
-    held = list(model.result.held_level_columns)
-    np.testing.assert_array_equal(model.result.beta[held], first.result.beta[held])
+    assert model.result.held_level_columns == first.result.held_level_columns
+    _held_to(first_fits[-1], model, X, [y.size - 1], response=1.0)
     free = inference_design(model)
     weights, unpenalized = np.ones(y.size), np.zeros(free.p, dtype=bool)
     assert (
@@ -665,7 +720,7 @@ def test_power_profile_publishes_the_separated_price_at_its_selected_power(route
     m = model(1.5)
     result = m.estimate_p(X, y, fit_mode="reml", p_bounds=(1.3, 1.7), xatol=0.03)
     direct = model(result.p_hat).fit_reml(X, y)
-    assert _effect(m, "r", "Z") == _effect(direct, "r", "Z")
+    assert _effect(m, "r", "Z") == pytest.approx(_effect(direct, "r", "Z"), abs=1e-6)
     assert m.result.effective_df == pytest.approx(direct.result.effective_df)
 
 
@@ -707,7 +762,7 @@ def test_power_profile_with_a_zero_level_matches_same_knot_deletion():
         assert model._reml_lambdas["x"] == pytest.approx(deleted._reml_lambdas["x"], rel=0.02)
 
 
-def test_a_qp_refit_keeps_the_separated_price(monkeypatch):
+def test_a_qp_refit_keeps_the_separated_price(monkeypatch, first_fits):
     import superglm.model.reml_finalize as final
     from superglm import BSplineSmooth, Constraint
 
@@ -734,21 +789,21 @@ def test_a_qp_refit_keeps_the_separated_price(monkeypatch):
             "x": BSplineSmooth(n_knots=5, constraint=Constraint.fit.increasing),
         },
     )
-    model.fit_reml(X, y, max_reml_iter=1)
-    price = _effect(model, "r", "Z")
-    np.testing.assert_array_equal(qp_offsets[-1], np.where(r == "Z", price, 0.0))
     model.fit_reml(X, y)
-    assert _effect(model, "r", "Z") == price
+    price = qp_offsets[-1][0]
+    np.testing.assert_array_equal(qp_offsets[-1], np.where(r == "Z", price, 0.0))
+    assert _effect(model, "r", "Z") == pytest.approx(price, abs=0.1)
+    _held_to(first_fits[-1], model, X, r == "Z")
     ref = SuperGLM(
         family="poisson",
         selection_penalty=0,
         features={"x": BSplineSmooth(n_knots=5, constraint=Constraint.fit.increasing)},
-    ).fit_reml(X[["x"]], y, offset=np.where(r == "Z", price, 0.0))
-    assert model._reml_result.objective == pytest.approx(ref._reml_result.objective, rel=2e-8)
+    ).fit_reml(X[["x"]], y, sample_weight=np.where(r == "Z", 0.0, 1.0))
+    np.testing.assert_allclose(model.predict(X)[9:], ref.predict(X[["x"]])[9:], rtol=2e-6)
 
 
 @pytest.mark.parametrize("semantics", ["prior", "frequency"])
-def test_fixed_lambda_tweedie_keeps_the_rows_in_the_profile(semantics):
+def test_fixed_lambda_tweedie_leaves_the_rows_out_of_the_profile(semantics):
     from superglm import LambdaPolicy
 
     rng = np.random.default_rng(45)
@@ -762,28 +817,26 @@ def test_fixed_lambda_tweedie_keeps_the_rows_in_the_profile(semantics):
     X = pd.DataFrame({"r": r, "x": x})
     for lam in (0.5, 20.0):
 
-        def fit(features, offset=None):
-            features["x"] = Spline(n_knots=5, lambda_policy=LambdaPolicy.fixed(lam))
+        def fit(features, rows, **knots):
+            features["x"] = Spline(lambda_policy=LambdaPolicy.fixed(lam), **knots)
             return SuperGLM(
                 family=Tweedie(p=1.4),
                 selection_penalty=0,
                 weight_semantics=semantics,
                 features=features,
-            ).fit_reml(X, y, sample_weight=weights, offset=offset)
+            ).fit_reml(X[rows:], y[rows:], sample_weight=weights[rows:])
 
-        m = fit({"r": Categorical(base="A")})
-        held = _effect(m, "r", "Z")
-        offset = np.where(r == "Z", held, 0.0)
-        reference = fit({}, offset)
-        assert m._reml_result.objective == pytest.approx(reference._reml_result.objective, rel=1e-9)
-        assert m.result.phi_likelihood == pytest.approx(reference.result.phi_likelihood, rel=1e-7)
+        m = fit({"r": Categorical(base="A")}, 0, n_knots=5)
+        own = m._specs["x"]
+        reference = fit({}, 30, knots=own.fitted_knots, boundary=own.fitted_boundary)
+        for scale in ("phi", "phi_likelihood"):
+            own, others = getattr(m.result, scale), getattr(reference.result, scale)
+            assert own == pytest.approx(others, rel=1e-7)
         assert m.result.effective_df == pytest.approx(reference.result.effective_df + 1, rel=1e-7)
-        np.testing.assert_allclose(m.predict(X), reference.predict(X, offset=offset), rtol=1e-7)
+        np.testing.assert_allclose(m.predict(X)[30:], reference.predict(X[30:]), rtol=1e-7)
 
 
-def test_auto_theta_uses_the_cold_reml_price_at_the_published_theta(monkeypatch):
-    import superglm.reml.direct as direct
-
+def test_auto_theta_uses_the_cold_reml_price_at_the_published_theta(first_fits):
     rng = np.random.default_rng(25)
     x = rng.uniform(size=1600)
     r = np.where(np.arange(x.size) < 18, "Z", "A")
@@ -791,24 +844,14 @@ def test_auto_theta_uses_the_cold_reml_price_at_the_published_theta(monkeypatch)
     y = rng.negative_binomial(2.0, 2.0 / (2 + mu)).astype(float)
     y[r == "Z"] = 0.0
     X = pd.DataFrame({"r": r, "x": x})
-    cold = []
-    solve = direct.fit_irls_direct
-
-    def record(**kwargs):
-        out = solve(**kwargs)
-        if (kwargs.get("debug_context") or {}).get("phase") == "bootstrap":
-            cold.append(out[0].beta[0])
-        return out
-
-    monkeypatch.setattr(direct, "fit_irls_direct", record)
     model = SuperGLM(
         family=NegativeBinomial(theta="auto"),
         selection_penalty=0,
         features={"r": Categorical(base="A"), "x": Spline(n_knots=5)},
         spline_penalty=1e4,
     ).fit_reml(X, y)
-    assert len(cold) > 1
-    assert _effect(model, "r", "Z") == cold[-1]
+    assert len(first_fits) > 1
+    _held_to(first_fits[-1], model, X, r == "Z")
 
 
 @pytest.mark.pins_behaviour
@@ -842,16 +885,17 @@ def test_a_capped_level_at_zero_is_left_to_the_constrained_fit():
     assert model.result.held_level_columns == ()
 
 
-@pytest.mark.pins_behaviour
 def test_a_held_direction_is_zero_on_columns_held_in_earlier_rounds():
     """Round one pins columns the next round's free design leaves empty; a basis found there
     may carry entries on them, which on the full design would move their rows. Only the
     separated cells (B, Q, Z), (B, R, Z) and (C, P, Y) are along a held direction; the
     balanced (A, S, W) is not. Mutation: lifting the basis unchanged moves (A, S, W) by -1
-    and leaves (B, R, Z) unmoved. Pins master's warnings, which come from its own rank
-    reader rather than held directions.
+    and leaves (B, R, Z) unmoved. Because ``predict`` already warns on levels R and Y, its
+    non-estimable warning names only the first cell.
     """
-    from superglm.model.estimability_ops import NonEstimablePredictionWarning
+    from superglm._frame import as_eager_frame
+    from superglm.model.base import _prediction_plan
+    from superglm.model.estimability_ops import NonEstimablePredictionWarning, held_direction_rows
 
     cells = [("A", "S", "W"), ("B", "P", "Z"), ("B", "Q", "X")]
     cells += [("B", "Q", "Z"), ("B", "R", "Z"), ("C", "P", "Y")]
@@ -872,9 +916,13 @@ def test_a_held_direction_is_zero_on_columns_held_in_earlier_rounds():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model.fit_reml(frame, y)
+    quotes = frame.iloc[::40]
+    plan = _prediction_plan(model)
+    moved = held_direction_rows(model, as_eager_frame(quotes), plan, "conditional")
+    assert np.flatnonzero(moved).tolist() == [3, 4, 5]
     with pytest.warns(NonEstimablePredictionWarning) as caught:
-        model.predict(frame.iloc[::40])
-    assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[3, 4, 5]]
+        model.predict(quotes)
+    assert [w.message.rows.tolist() for w in caught if hasattr(w.message, "rows")] == [[3]]
 
 
 def _claim_free_book():
@@ -1025,8 +1073,13 @@ def test_a_level_without_a_claim_counts_in_pearson_dispersion_and_drop1():
     def factor(summary):  # Combined EDF reported for factor ``g``.
         return next(row.edf for row in summary._coef_rows if row.name.startswith("g"))
 
-    held, free = _unheld_twin(X, y, features, family=Tweedie(p=1.5))
-    assert held.result.phi == pytest.approx(free.result.phi, rel=1e-6)
+    held, _ = _unheld_twin(X, y, features, family=Tweedie(p=1.5))
+    rest, x = ~X["g"].isin(["L9", "L10", "L11"]), held._specs["x"]
+    knots = Spline(kind="cr", knots=x.fitted_knots, boundary=x.fitted_boundary)
+    others = SuperGLM(
+        features=features() | {"x": knots}, family=Tweedie(p=1.5), selection_penalty=0
+    ).fit_reml(X[rest], y[rest])
+    assert held.result.phi == pytest.approx(others.result.phi, rel=1e-6)
     for summary in (held.summary(), held.metrics(X, y).summary()):
         assert factor(summary) == pytest.approx(11.0, abs=1e-6)
     held, _ = _unheld_twin(X, y, features)
@@ -1050,3 +1103,21 @@ def test_a_repair_counts_a_level_without_a_claim_as_an_unheld_fit_does():
     own, unheld = (edf_by_term(model.monotonize(X))["by_feature"] for model in (held, free))
     assert own == pytest.approx(unheld, abs=1e-4)
     assert own["g"] == pytest.approx(11.0, abs=1e-6)
+
+
+def test_a_repair_keeps_the_scale_of_the_policies_with_claims():
+    """Post-fit ``monotonize()`` on a Tweedie model with a claim-free level must keep the dispersion of the retained rows."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": rng.uniform(size=3000), "g": rng.choice(list("ABZ"), 3000)})
+    count = rng.poisson(np.exp(-0.5 + np.sin(6 * X["x"])))
+    y = np.where(X["g"].eq("Z") | (count == 0), 0.0, rng.gamma(2.0 * np.maximum(count, 1), 0.5))
+    rising = Spline(kind="cr", k=8, constraint=Constraint.postfit.increasing)
+    scales = []
+    for rows in (np.ones(3000, bool), X["g"].ne("Z").to_numpy()):
+        features = {"g": Categorical(base="A"), "x": rising}
+        model = SuperGLM(family=Tweedie(p=1.5), selection_penalty=0, features=features)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fitted = model.fit_reml(X[rows], y[rows], reml_tol=1e-10)
+            scales.append(fitted.monotonize(X[rows]).result.phi)
+    assert scales[0] == pytest.approx(scales[1], rel=1e-6)

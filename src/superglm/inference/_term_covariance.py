@@ -583,6 +583,8 @@ def blank_level(
     curve, or minus the base row on an ordered term. Returns ``se=None`` without
     ``covariance``, and ``NaN`` where ``determines`` marks the contrast undetermined.
     """
+    from superglm.model.separated_levels import separated_labels
+
     own, blank = [g for g in groups if g.feature_name == name], np.array([np.nan])
     row = spec.transform(blank)[0]
     if spec._term_kind == "ordered":
@@ -592,6 +594,8 @@ def blank_level(
     value = float(row @ np.concatenate([beta[g.sl] for g in own]))
     if covariance is None:
         return value, None
+    if spec._term_kind == "numeric" and row[0] != 0.0 and separated_labels(spec):
+        return value, np.nan  # Moves with the separated slope, which has no finite estimate.
     slopes, active = covariance
     se = _spline_se(
         spec, name, own, active, slopes, x_eval=blank, reference_x=centre, determines=determines
@@ -845,6 +849,14 @@ def feature_se_from_cov(
             center=center,
             determines=determines,
         )
+
+    if isinstance(spec, Numeric | Polynomial):
+        from superglm.model.separated_levels import separated_coefficients
+
+        # Blank where a separated numeric value or base-level slope moves the term.
+        moved = separated_coefficients(groups, dict(specs), dict(interaction_specs), flags=flags)
+        if moved is not None and moved[columns].any():
+            return np.full(n_points if isinstance(spec, Polynomial) else 1, np.nan)
 
     if isinstance(spec, Polynomial):
         x_grid = np.linspace(spec._lo, spec._hi, n_points)

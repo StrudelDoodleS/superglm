@@ -1038,18 +1038,23 @@ def _scan_separation(
     boundaries: tuple,
     selection_penalty: object | None,
     caps_enforced: bool,
-) -> tuple[Any, list, list] | None:
+) -> tuple[Any, list] | None:
     """Scan the terms the build recorded for separated levels, cells and curves.
 
     Each term's marks from an earlier fit are cleared first. Returns what the
-    caller discloses (``SeparatedLevels``, the held curves, the level curves),
-    or None when the build recorded no term. ``selection_penalty`` and
+    caller discloses (``SeparatedLevels``, the held curves), or None when the
+    build recorded no term. ``selection_penalty`` and
     ``caps_enforced`` are as ``build_design_matrix`` documents them;
     ``boundaries`` is the family and link's response-boundary tuple.
     """
     from superglm.features.categorical import Categorical
     from superglm.features.constraint import rule_reach
-    from superglm.model.separated_levels import record_separated_cells, record_separated_levels
+    from superglm.model.separated_levels import (
+        record_separated_cells,
+        record_separated_levels,
+        record_separated_slopes,
+        unnamed_curves,
+    )
 
     for spec in compiled.specs.values():
         if isinstance(spec, Categorical):
@@ -1060,12 +1065,13 @@ def _scan_separation(
             spec._occupied_cells_at_fit = None
         if hasattr(spec, "_bounded_groups_at_fit"):
             spec._bounded_groups_at_fit = (False, False, False)
-    if not compiled.separation_records:
+    if not boundaries:
         return None
     from superglm.diagnostics.separation import (
         SeparatedLevels,
         scan_categorical_term,
         scan_interaction_term,
+        separated_slopes,
     )
     from superglm.penalties.base import penalty_targets_group
 
@@ -1082,7 +1088,6 @@ def _scan_separation(
     capped = reach.held_from_below if caps_enforced else set()
     findings = []
     curves = []
-    level_curves = []
     for record in compiled.separation_records:
         term_name = record[1]
         if record[0] == "curve":
@@ -1091,16 +1096,10 @@ def _scan_separation(
             # nothing here: it is reported whatever bounds the term.
             curves.extend(record[2])
             continue
-        if record[0] != "inter" and (_penalised(term_name) or term_name in capped):
+        if record[0] != "inter" and _penalised(term_name):
             # A nonzero lambda1 reaches this block: the penalty grows
             # without bound along any recession direction, so the
             # penalised optimum is finite and the term is estimable.
-            # A reaching cap bounds a level's slope as well.
-            if record[0] == "level_curve":
-                compiled.interaction_specs[term_name]._separated_ranges = {}
-            continue
-        if record[0] == "level_curve":
-            level_curves.append(record[1:])
             continue
         if record[0] == "cat":
             _, name_c, spec_c, x_c = record
@@ -1153,15 +1152,32 @@ def _scan_separation(
             record_separated_cells(cross_spec, found)
             cross_spec._bounded_groups_at_fit = bounded
     compiled.scan_codes.clear()
+    blocked = np.zeros(1 + compiled.design.p, dtype=bool)
+    for g in compiled.groups:  # A reaching cap bounds a level's slope as well.
+        name = str(g.feature_name)
+        blocked[1 + g.start : 1 + g.end] = name in capped or _penalised(name)
+        if caps_enforced and isinstance(spec := compiled.specs.get(name), Categorical):
+            blocked[1 + g.start : 1 + g.end] |= spec._capped_levels()
+    slopes = separated_slopes(
+        compiled.specs,
+        compiled.interaction_specs,
+        compiled.groups,
+        compiled.design,
+        y,
+        sample_weight,
+        boundaries,
+        blocked,
+    )
+    findings += record_separated_slopes(slopes, compiled.specs, compiled.interaction_specs, X)
     levels = SeparatedLevels(
         findings=findings,
         specs={**compiled.specs, **compiled.interaction_specs},
         sample_weight=sample_weight,
         offset=offset,
-        exposure=offset is not None and is_multiplicative(link),
+        link=link,
         frame=X,
     )
-    return levels, curves, level_curves
+    return levels, unnamed_curves(curves, compiled.specs)
 
 
 def _level_claims(distribution, link, y, sample_weight, offset, weight_semantics, boundaries):
@@ -1242,7 +1258,7 @@ def build_design_matrix(
     :mod:`superglm.diagnostics.separation`): ``"warn"`` (default) records the
     offending levels and cells on their terms and holds them for the fit
     call's one ``SeparationWarning``, ``"error"`` refuses the design with a
-    ``SeparationError``, ``"ignore"`` skips the scan.
+    ``SeparationError``, ``"ignore"`` skips the scan and the level hold that rests on it.
     ``selection_penalty`` is the model's lambda1-style penalty object when a
     nonzero lambda1 will reach this fit, else ``None``; terms that penalty
     targets, a ``Categorical`` under a fit-time cap and the crosses that cap
@@ -1357,14 +1373,12 @@ def build_design_matrix(
         # Emitted here: the warnings name this builder's caller by a fixed stack level.
         from superglm.diagnostics.separation import (
             emit_curve_separation,
-            emit_level_curve_separation,
             emit_separation_findings,
         )
 
-        levels, curves, level_curves = scanned
+        levels, curves = scanned
         emit_separation_findings(levels, separation)
         emit_curve_separation(curves, separation)
-        emit_level_curve_separation(level_curves)
 
     from superglm.inference._number_slope import keep_averages
 

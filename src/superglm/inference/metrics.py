@@ -22,6 +22,7 @@ from superglm._weight_units import (
     likelihood_scale,
     scale_penalties,
     scaled_standard_errors,
+    solved_weights,
     solver_dispersion,
     unit_log_likelihood,
 )
@@ -71,6 +72,7 @@ from superglm.model.state_ops import (
     _rank_active_state,
     _rank_augmented_covariance,
     _solver_space_working_weights,
+    beside_held,
     fit_contrast_estimable,
     fit_intercept_centre,
     rank_intercept_centre,
@@ -869,8 +871,17 @@ class ModelMetrics:
         from types import SimpleNamespace
 
         return SimpleNamespace(
-            **self._result.__dict__, _geometry_weight_exponent=self._geometry_weight_exponent
+            **self._result.__dict__,
+            free_df=self._result.free_df,
+            _geometry_weight_exponent=self._geometry_weight_exponent,
         )
+
+    @cached_property
+    def _solve_counts(self):
+        """Return the weights and EDF of the solve on matching training rows, else all rows."""
+        if not self._fit_geometry_matches:
+            return self._weights, self.effective_df
+        return solved_weights(self._weights, self._result), self._result.free_df
 
     @cached_property
     def _held(self) -> HeldRows | None:
@@ -1551,6 +1562,8 @@ class ModelMetrics:
         else:
             eta, mu = self._working_eta_mu
             prior = self._geometry_prior_weights
+            if self._fit_geometry_matches:
+                prior = solved_weights(prior, self._result)
             W = fisher_working_weights(
                 distribution=self._family,
                 link=self._link,
@@ -1652,7 +1665,7 @@ class ModelMetrics:
             self.__dict__["_coefficient_estimable"] = rank_standard_error_mask(
                 self._model, rank_info
             )
-            self.__dict__["_contrast_estimable"] = rank_info.is_estimable
+            self.__dict__["_contrast_estimable"] = fit_contrast_estimable(self._model, {})
             self.__dict__["_intercept_centre"] = rank_intercept_centre(self._model, rank_info)
             return X_a, W, inverse, augmented, active_groups
 
@@ -1713,11 +1726,16 @@ class ModelMetrics:
             profile_rank,
             partial(_coefficient_estimability, data_rank, self._groups, active_groups, len(beta)),
         )
-        self.__dict__["_contrast_estimable"] = _contrast_estimability(
-            data_rank, self._groups, active_groups, len(beta), float(np.sum(W))
-        )
-        self.__dict__["_intercept_centre"] = _active_centre(
+        self.__dict__["_intercept_centre"] = centre = _active_centre(
             XtW1, W, self._groups, active_groups, len(beta), centre_shift
+        )
+        self.__dict__["_contrast_estimable"] = beside_held(
+            self._model,
+            _contrast_estimability(
+                data_rank, self._groups, active_groups, len(beta), float(np.sum(W))
+            ),
+            centre,
+            profile_rank,
         )
         augmented = _profiled_augmented_covariance(
             centered_data_gram,
@@ -1987,7 +2005,8 @@ class ModelMetrics:
         This is the influence of one weighted cell as represented in the
         compressed design, not the leverage of each literal expanded copy.
         It includes the intercept: ``sum(h)`` is the effective degrees of
-        freedom, and every value is invariant to a shift of a column.
+        freedom of the rows in the solve, and every value is invariant to a
+        shift of a column; rows excluded by the level hold have leverage 0.
         """
         return self._hat_diag
 
@@ -2004,10 +2023,12 @@ class ModelMetrics:
             if solver_dispersion(self._result) <= 0.0:
                 return np.zeros_like(h)
             return (
-                self.std_pearson_residuals**2 * h / (self.effective_df * np.maximum(1.0 - h, 1e-10))
+                self.std_pearson_residuals**2
+                * h
+                / (self._result.free_df * np.maximum(1.0 - h, 1e-10))
             )
         r_p = self.residuals("pearson")
-        p = self.effective_df
+        p = self._result.free_df
         phi = self.phi
         denom = (1.0 - h) ** 2 * p * phi
         denom = np.where(denom > 0, denom, np.inf)
@@ -2105,22 +2126,23 @@ class ModelMetrics:
         """Dispersion used by the explicitly quasi-likelihood SE accessor."""
         if not self._known_scale:
             return max(float(solver_dispersion(self._result)), 0.0)
+        return self._pearson_dispersion
+
+    @cached_property
+    def _pearson_dispersion(self) -> float:
+        """Return Pearson's statistic divided by its residual df, using solved rows on training data."""
         from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
 
-        if self._geometry_weight_exponent:
-            pearson = self._pearson_chi2(self._geometry_prior_weights)
-            denom_weights = (
-                self._geometry_prior_weights
-                if self._weight_semantics == CASE_WEIGHTS
-                else self._weights
-            )
+        denom_weights, edf = self._solve_counts
+        if exponent := self._geometry_weight_exponent:
+            scaled = np.ldexp(denom_weights, exponent)
+            pearson = self._pearson_chi2(scaled)
+            if self._weight_semantics == CASE_WEIGHTS:
+                denom_weights = scaled
         else:
-            pearson = self.pearson_chi2
-            denom_weights = self._weights
+            pearson = self._pearson_chi2(denom_weights)
         residual_df = pearson_dispersion_denominator(
-            denom_weights,
-            self.effective_df,
-            weight_semantics=self._weight_semantics,
+            denom_weights, edf, weight_semantics=self._weight_semantics
         )
         return max(float(pearson) / residual_df, 0.0)
 
@@ -2239,6 +2261,11 @@ class ModelMetrics:
             return np.nan
         if self._current_information_underflowed:
             return np.nan
+        if getattr(self._result, "held_directions", None) is not None:
+            # Uncentred intercept equals centred intercept minus ``centre @ beta``, as in summary().
+            centre = np.asarray(self._current_intercept_centre)
+            if not self._current_contrast_estimable(-centre, intercept=1.0):
+                return np.nan
         icpt_var = float(self._augmented_inverse(scaled)[0, 0])
         if icpt_var <= 0:
             return 0.0
@@ -2537,7 +2564,7 @@ class ModelMetrics:
             group_matrices=(
                 self._dm.group_matrices if self._uses_fit_design and self._dm is not None else None
             ),
-            sample_weights=self._weights,
+            sample_weights=self._solve_counts[0],
             weight_semantics=self._weight_semantics,
             selection_shrunk_group_names=selection_shrunk_group_names(
                 fitted_penalty(self._model), self._groups

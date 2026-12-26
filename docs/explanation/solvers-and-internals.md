@@ -1213,7 +1213,10 @@ a range with no rows.
   reference level it reports as separated; or a fit that ends with the
   separation warning the solver raises at runtime. Such a fit can stop where
   its penalised Hessian still has full rank, so the rank test would not catch
-  it.
+  it. A `fit_reml` fit whose every separated effect is held by the level hold is
+  exempt: those rows leave the solve, no coefficient drifts, and the held
+  directions are the penalised Hessian's only null directions, so everything
+  they do not move keeps its standard error.
 - **`metrics` on other rows or weights reads both fits.** The Hessian formed
   on those rows must pass the rank test, and so must the training fit's own:
   rows the fit never saw do not determine the coefficients it published.
@@ -1277,9 +1280,19 @@ So the design build scans for it before the solver runs
   it breaks none (Clarkson 1995). Two levels of 12,000 distinct values each
   took five programs between them.
 
-What the fit does with a separated level (`separation="warn"`, `"error"` or
+- **Numbers and per-level slopes.** A single numeric column is checked by exact
+  value comparison (no tolerance or scaling); `fit_reml` scales multiple
+  unpenalised numbers (and each level's slopes) to $[0, 1]$ and checks them with
+  Konis's (2007) LP, screening 4,096 rows per side first (well under 3% of
+  `fit_reml` time). Holding separated directions and dropping their rows
+  implements the limiting conditional model (Geyer 2009, *Electron. J. Statist.*
+  3, sec. 3.4; Correia, Guimarães & Zylkin 2019, arXiv:1903.01633; EDF after
+  Lun & Smyth 2017, *Stat. Appl. Genet. Mol. Biol.* 16(2)).
+
+What the fit does with separated terms (`separation="warn"`, `"error"` or
 `"ignore"`) is described in
-[the spline-by-factor separation migration note](../development/migrations/spline-factor-separation-hold.md).
+[the spline-by-factor separation migration note](../development/migrations/spline-factor-separation-hold.md)
+and in [Separated cells](../how-to/specify-interactions.md#separated-cells-exposure-without-response).
 
 ### 17.5 Post-fit shape repair and its intercept search
 

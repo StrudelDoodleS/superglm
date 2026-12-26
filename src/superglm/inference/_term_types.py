@@ -54,9 +54,9 @@ class MissingLevel:
     held_by : hashable or None
         Name of another term whose own column absorbs these blank rows' level, or ``None``.
     average : float or None
-        Training average of non-blank values on a linear numeric term (excluding a
-        separated endpoint on a two-value column unless held by a cap), or ``None``
-        on other terms.
+        Training average of non-blank values on a linear numeric term (or the
+        single value with off-boundary responses when only one has them, unless
+        a relativity cap holds the term), or ``None`` on other terms.
     log_against_average : float or None
         On a linear numeric term, log effect of a blank row relative to a row at ``average``.
     se_against_average : float or None

@@ -80,12 +80,11 @@ from superglm.features.missing import (
     placed,
     refuse_blanks,
     require_value,
-    shares,
     takes_blanks,
     unpaired,
     valued,
 )
-from superglm.features.numeric import NumberScale, Numeric, number_scale, two_values
+from superglm.features.numeric import NumberScale, Numeric, number_scale, value_with_claims
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent_of,
@@ -500,6 +499,10 @@ class _Build:
         """Whether varying-coefficient terms hold their levels' separated curves."""
         return self.separation_response is not None and bool(self.separation_boundaries)
 
+    def claims_at(self, z: NDArray) -> float | None:
+        """Return the single value of ``z`` with off-boundary responses, or ``None``."""
+        return value_with_claims(z, self.informative) if self.scan_curves else None
+
     def weight(self, term: Any) -> NDArray | None:
         """The weights a term's build learns from, by the stream its class declares.
 
@@ -570,7 +573,7 @@ def _number_of(build: _Build, name: Hashable) -> NumberScale | None:
         return None
     z = numbers_of(spec, build.X.column_array(cast(str, name)))
     rows = valued(spec, z)
-    return number_scale(z[rows], None if weight is None else weight[rows])
+    return number_scale(z[rows], None if weight is None else weight[rows], build.claims_at(z))
 
 
 def _adopt_level_universe(build: _Build, name: str, spec: Any) -> None:
@@ -754,8 +757,9 @@ def _average_row(
 ) -> NDArray:
     """Compute the average design row (or ordered level shares) over non-blank ``x``.
 
-    Excludes separating values on two-value numerics via ``shares``. Piecewise and
-    ordered terms with a fitted level use zeros so their level measures from base.
+    A numeric column whose off-boundary responses all sit at one value evaluates at
+    that value. Piecewise and ordered terms with a fitted level use zeros so their
+    level measures from base.
     """
     kind, level = spec._term_kind, has_level(spec)
     if kind == "ordered":
@@ -766,11 +770,8 @@ def _average_row(
     if kind == "piecewise" and level:
         return np.zeros(spec.transform(x[:1]).shape[1] - 1)
     x = numbers_of(spec, x)
-    ends = two_values(x if weight is None else x[weight > 0.0]) if kind == "numeric" else None
-    if ends is not None:
-        high = (x == ends[1]).astype(np.intp)
-        counts = np.bincount(high, weights=weight, minlength=2).astype(np.float64)
-        return np.array([shares(counts, high, informative) @ ends])
+    if kind == "numeric" and (at := value_with_claims(x, informative)) is not None:
+        return np.array([at])
     return np.average(spec.transform(x)[:, : -1 if level else None], axis=0, weights=weight)
 
 
@@ -1297,36 +1298,19 @@ def _interaction_blocks(
     return blocks
 
 
-def _built_separation_records(
-    build: _Build, iname: str, ispec: Any, x1: NDArray, x2: NDArray
-) -> list[tuple]:
+def _built_separation_records(iname: str, ispec: Any) -> list[tuple]:
     """The separation records a varying-coefficient interaction leaves once built.
 
-    A spline-by-factor term records the curves it held; a numeric or polynomial
-    by-factor term finds the level ranges whose slope separates.
+    A spline-by-factor term records the curves it held. A numeric-by-factor or
+    polynomial-by-factor term clears any earlier ranges because per-level slopes are
+    scanned from the built design (``separation.separated_slopes``).
     """
     if isinstance(ispec, SplineCategorical) and ispec._separated_curves:
         left_out, ispec._left_out = ispec._left_out, []
         return [("curve", iname, ispec._separated_curves, left_out)]
-    if not isinstance(ispec, NumericCategorical | PolynomialCategorical):
-        return []
-    from superglm.diagnostics.separation import separated_level_ranges
-
-    ispec._separated_ranges = (
-        separated_level_ranges(
-            ispec,
-            x1,
-            x2,
-            build.sample_weight,
-            cast(NDArray, build.separation_response),
-            build.separation_boundaries,
-        )
-        if build.scan_curves
-        else {}
-    )
-    if not ispec._separated_ranges:
-        return []
-    return [("level_curve", iname, list(ispec._separated_ranges))]
+    if isinstance(ispec, NumericCategorical | PolynomialCategorical):
+        ispec._separated_ranges, ispec._separated_places = {}, {}
+    return []
 
 
 def _on_a_zero_row(rows: NDArray, index: NDArray, gap: NDArray[np.bool_]) -> tuple:
@@ -1388,6 +1372,8 @@ def _build_interaction(
     # Centre the curve margin on the fitting weights for SplineNumeric.
     along = sample_weight if isinstance(ispec, SplineNumeric) else weight
     declared = (specs.get(p1), x1, along), (specs.get(p2), x2, weight)
+    if isinstance(ispec, SplineNumeric):
+        ispec._claims_at = build.claims_at(x2)
     read_given_crossing(ispec, iname, build.parameter, declared)
     records: list[tuple] = []
     if build.separation_boundaries and isinstance(ispec, CategoricalInteraction):
@@ -1448,7 +1434,7 @@ def _build_interaction(
         )
     else:
         result = _exact_interaction_build(build, ispec, x1, x2, parent_specs, weight, margins)
-    records.extend(_built_separation_records(build, iname, ispec, x1, x2))
+    records.extend(_built_separation_records(iname, ispec))
     if gap is not None:
         _zero_rows(result if isinstance(result, list) else [result], gap)
     blocks = _interaction_blocks(build, iname, ispec, result, binned)

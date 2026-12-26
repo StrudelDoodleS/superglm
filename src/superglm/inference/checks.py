@@ -106,7 +106,7 @@ from scipy import special
 
 from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
-from superglm._weight_units import dispersion_standard_deviation, likelihood_scale
+from superglm._weight_units import dispersion_standard_deviation, likelihood_scale, solved_size
 from superglm.features.missing import blanks_last
 from superglm.offset_input import offset_frame
 from superglm.solvers.dispersion import (
@@ -1036,7 +1036,7 @@ def _dispersion_ratios(model, count: int, rng: np.random.Generator) -> NDArray |
         if weights is None:
             return None
         size = observation_count(weights, weight_semantics=model_weight_semantics(model))
-    nu = max(float(size) - float(model.result.effective_df), 1.0)
+    nu = max(solved_size(size, model.result) - float(model.result.free_df), 1.0)
     return nu / rng.chisquare(nu, count)
 
 

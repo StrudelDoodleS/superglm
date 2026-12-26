@@ -726,12 +726,14 @@ def needs_factor_certification(
 
 def penalized_rank_certified(
     decomposition: RankDecomposition,
+    held: int = 0,
     *,
     policy: RankPolicy = SHARED_RANK_POLICY,
 ) -> bool:
     """Whether a decomposition of a penalized Hessian certifies it as positive definite.
 
-    Full rank, decided by the Gram outside the band that sends a Gram to its observation
+    Full rank (allowing for ``held`` directions known to be null), decided by the Gram
+    outside the band that sends a Gram to its observation
     factor (``needs_factor_certification``): ``pre_truncation_condition``, the square root of
     the Jacobi-scaled Gram's condition (its Cholesky factor's condition), under
     ``warning_condition / sqrt(certification_band)``.  Or decided by that row factor, the
@@ -741,7 +743,7 @@ def penalized_rank_certified(
     sections 2 and 3.1.2), whether or not the data alone determine it.
     """
     return bool(
-        decomposition.rank == decomposition.width
+        decomposition.rank == decomposition.width - held
         and not needs_factor_certification(decomposition, policy=policy)
     )
 

@@ -317,7 +317,7 @@ def plot_diagnostics(
     # sets each draw from their own (``superglm.inference.checks``).
     rng = np.random.default_rng(seed)
     found = _residual_rows(model, X, y, sample_weight, offset, seed)
-    rows, m, original_weights = found.rows, found.metrics, found.weights
+    rows, m = found.rows, found.metrics
     eta, qresid, n = rows.eta, rows.quantile, rows.n_rows
 
     fig, axes = plt.subplots(2, 2, figsize=figsize)
@@ -361,16 +361,9 @@ def plot_diagnostics(
     ax4.set_xlabel("Quantile residuals")
     ax4.set_ylabel("Density")
     # Annotate with phi and Pearson chi2/df
-    from superglm.solvers.dispersion import pearson_dispersion_denominator
-
     phi = m.phi_likelihood  # the scale the quantile residuals above were drawn at
-    resid_df = pearson_dispersion_denominator(
-        original_weights,
-        m.effective_df,
-        weight_semantics=m._weight_semantics,
-    )
-    chi2_ratio = m.pearson_chi2 / resid_df
-    ax4.set_title(f"Residual Distribution (φ={phi:.3g}, χ²/df={chi2_ratio:.2f})")
+    ratio = m._pearson_dispersion
+    ax4.set_title(f"Residual Distribution (φ={phi:.3g}, χ²/df={ratio:.2f})")
 
     for ax in axes.flat:
         _style_matplotlib_axis(ax)
