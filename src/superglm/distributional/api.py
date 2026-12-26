@@ -2551,6 +2551,13 @@ class SuperLSS:
                 censored=censored,
                 **kwargs,
             )
+        if not isinstance(candidate, DenseDistributionalModel):
+            # NEON: say what this takes and what compares the other pairs.
+            raise TypeError(
+                f"SuperLSS.compare compares two fitted SuperLSS models; got a "
+                f"{type(other).__name__}. Use superglm.compare(a, b, X, y), which also takes a "
+                'SuperGLM or a Splice; which="log" compares the two whole distributions.'
+            )
         return compare_models(
             self._require_fitted(),
             candidate,

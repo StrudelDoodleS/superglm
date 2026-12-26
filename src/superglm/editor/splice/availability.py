@@ -26,7 +26,7 @@ SPLICE_UNAVAILABLE: Mapping[str, str] = MappingProxyType(
         "metrics": "Compare splice fits in Validation, under Assess.",
         "refit_offset": "Refitting with an edited offset is not offered for a splice.",
         "profile_distribution": (
-            "A splice fits its pieces' distribution parameters in the fit itself."
+            "A splice fits its parts' distribution parameters in the fit itself."
         ),
         "export_structure": _JOBLIB,
         "export_python": "A splice is not written as Python yet. " + _JOBLIB,

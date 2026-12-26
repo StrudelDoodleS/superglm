@@ -564,7 +564,7 @@ test("the ridges and the fan mark a splice's threshold, and a SuperLSS panel's n
   assert.deepEqual(thresholdMark(model, SPLICE_AXIS), {
     log10: Math.log10(splice.threshold),
     label: `threshold ${formatAmount(splice.threshold, null)}`,
-    hover: `The threshold, ${formatAmount(splice.threshold, null)}: below it each row's law is the body's, above it the tail's.`,
+    hover: `The threshold, ${formatAmount(splice.threshold, null)}: below it each row follows the law of the values up to it, above it the law of the values above it.`,
   });
   assert.equal(thresholdMark(model, { scale: "log10", min: 4, max: 8, clipped_below: false }), null, "off the axis");
   const plain = panelModel(lognormalPanel(), line, "edited");

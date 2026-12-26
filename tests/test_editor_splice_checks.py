@@ -817,7 +817,9 @@ def test_each_input_a_piece_reads_is_asked_on_the_counted_rows(kind):
         held = age.copy()
         held[counted] = value
         X = validation.X.assign(age=held)
-        reason = NOT_FINITE_INPUT.format(split="Validation", column="age", piece="body")
+        reason = NOT_FINITE_INPUT.format(
+            split="Validation", column="age", piece="values up to the threshold"
+        )
         _refused(session, dataclasses.replace(validation, X=X), reason)
     held = age.copy()
     held[uncounted] = np.nan
@@ -825,11 +827,13 @@ def test_each_input_a_piece_reads_is_asked_on_the_counted_rows(kind):
     _same_pit(session, unread, validation)
 
     X = validation.X.drop(columns="age")
-    reason = MISSING_INPUT.format(split="Validation", column="age", piece="body")
+    reason = MISSING_INPUT.format(
+        split="Validation", column="age", piece="values up to the threshold"
+    )
     _refused(session, dataclasses.replace(validation, X=X), reason)
     if kind == "split":
         X = validation.X.drop(columns="region")
-        piece = "chance above the threshold"
+        piece = "chance of passing the threshold"
         reason = MISSING_INPUT.format(split="Validation", column="region", piece=piece)
         _refused(session, dataclasses.replace(validation, X=X), reason)
 
@@ -853,7 +857,9 @@ def test_text_in_a_column_a_piece_reads_as_a_number_is_refused_on_the_counted_ro
         return session, session._evaluation_data["validation"]
 
     session, validation = opened_with_text_at(counted)
-    reason = NOT_FINITE_INPUT.format(split="Validation", column="age", piece="body")
+    reason = NOT_FINITE_INPUT.format(
+        split="Validation", column="age", piece="values up to the threshold"
+    )
     _refused(session, validation, reason)
     session, validation = opened_with_text_at(uncounted)
     _same_pit(session, validation, _split(kind, "validation"))

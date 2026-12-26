@@ -40,6 +40,12 @@ from superglm.editor.widget import EditorWidget
 from tests._splice_editor_cases import book, build_case, layer_case, split_case
 
 U = 10_000.0
+# Each part's name at the threshold of the cases, which have no unit, and the line under it.
+PARTS = {
+    "body": ("Values up to 10,000", "How large an ordinary value is · Gamma"),
+    "exceedance": ("Chance of passing 10,000", "How often a value goes above · odds"),
+    "tail": ("Values above 10,000", "How large a large value is · generalised Pareto"),
+}
 ROOT = Path(__file__).resolve().parents[1]
 SPLICE_PACKAGE = ROOT / "src" / "superglm" / "editor" / "splice"
 NEUTRAL_COPY = ROOT / "tests" / "editor_frontend" / "neutral_copy.js"
@@ -325,7 +331,10 @@ def test_a_shape_at_a_limit_has_no_band_when_the_smoothing_search_stopped_early(
     summary = widget._summary("in_force")
     assert [p["converged"] for p in summary["pieces"] if p["piece"] == "tail"] == [False]
     shape = summary["tail_shape"]
-    assert shape["limit"] == f"At {where}. The tail fit did not converge, so no band is given."
+    assert (
+        shape["limit"]
+        == f"At {where}. The fit above the threshold did not converge, so no band is given."
+    )
     assert [shape["lower"], shape["upper"]] == [None, None]
 
 
@@ -361,18 +370,18 @@ def test_an_early_stop_away_from_a_shape_limit_keeps_the_band(widget_of):
         ),
         (
             WallDecision((970, 0), (0, 0), 970, settled=False),
-            "Near its lower limit 0. The tail fit did not converge, so no band is given.",
+            "Near its lower limit 0. The fit above the threshold did not converge, so no band is given.",
             False,
         ),
         (
             WallDecision((0, 12), (0, 0), 970, settled=False),
             "Near its upper limit 0.5 on 12 of the 970 rows above the threshold. "
-            "The tail fit did not converge, so no band is given.",
+            "The fit above the threshold did not converge, so no band is given.",
             False,
         ),
         (
             WallDecision((0, 0), (0, 970), 970, settled=False),
-            "Near its upper limit 0.5. The tail fit did not converge, so no band is given.",
+            "Near its upper limit 0.5. The fit above the threshold did not converge, so no band is given.",
             False,
         ),
     ],
@@ -428,7 +437,7 @@ def test_the_summary_tab_shows_the_splice_and_its_pieces(case, widget_of):
     payload = widget._summary("in_force")
     method = case.splice.method
     assert payload["kind"] == "splice"
-    assert payload["header"] == f"Splice · Gamma body · {method}"
+    assert payload["header"] == f"Splice · Gamma up to 10,000 · generalised Pareto above · {method}"
     assert payload["rows"] == int(np.count_nonzero(_positive(case)))
     library = case.splice.summary()
     assert payload["observed_share"] == library.observed_share
@@ -438,9 +447,7 @@ def test_the_summary_tab_shows_the_splice_and_its_pieces(case, widget_of):
     order = ["body", "exceedance", "tail"] if method == "split" else ["body", "tail"]
     assert [row["piece"] for row in payload["pieces"]] == order
     assert sorted(order) == sorted(pieces.index)
-    assert [row["label"] for row in payload["pieces"]] == [
-        {"body": "Body", "exceedance": "Chance above threshold", "tail": "Tail"}[p] for p in order
-    ]
+    assert [row["label"] for row in payload["pieces"]] == [PARTS[p][0] for p in order]
     assert [row["rows"] for row in payload["pieces"]] == [pieces.loc[p, "rows"] for p in order]
     assert [row["converged"] for row in payload["pieces"]] == [
         bool(pieces.loc[p, "converged"]) for p in order
@@ -457,21 +464,53 @@ def test_the_summary_tab_shows_the_splice_and_its_pieces(case, widget_of):
 # --------------------------------------------------------------------------- §6.1: the terms
 
 
+def test_the_parts_are_named_by_the_threshold_and_its_unit(widget_of):
+    """NEON: every payload gives a part the same name, which follows the model's own threshold and
+    the session's unit; the layer method has no chance part."""
+    split = widget_of(_session(split_case(), amount_unit="€"))
+    names = {
+        "body": "Values up to €10,000",
+        "exceedance": "Chance of passing €10,000",
+        "tail": "Values above €10,000",
+    }
+    terms = split._state()["terms"].values()
+    assert {term["piece"]: term["piece_label"] for term in terms} == names
+    summary = split._summary("in_force")
+    assert {row["piece"]: row["label"] for row in summary["pieces"]} == names
+    assert summary["header"] == "Splice · Gamma up to €10,000 · generalised Pareto above · split"
+    headings = split._state()["splice"]["pieces"]
+    assert [(h["piece"], h["label"], h["note"]) for h in headings] == [
+        (piece, names[piece], PARTS[piece][1]) for piece in names
+    ]
+
+    # Another threshold, a log-normal below it, no unit and no chance part.
+    X, y, counts = book()
+    family = sg.LogNormalLS()
+    other = sg.Splice(family, family.mean(sg.cat("group")), threshold=8_000.5, method="layer")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        other.fit_reml(X, y, counts)
+    layer = widget_of(ed.edit(other, train_data=(X, y, counts)))._state()["splice"]["pieces"]
+    assert [(h["piece"], h["label"], h["note"]) for h in layer] == [
+        ("body", "Values up to 8,000.5", "How large an ordinary value is · Log-normal"),
+        ("tail", "Values above 8,000.5", PARTS["tail"][1]),
+    ]
+
+
 def test_each_term_names_its_piece_and_switches_off_the_tools_that_refit(widget_of):
     session = _session(split_case())
     terms = widget_of(session)._state()["terms"]
     assert list(terms) == list(session.terms)
     expected = {
-        "body.mean:age": ("body", "Body", "up to the threshold", "Mean", "relativity"),
-        "body.scale:group": ("body", "Body", "up to the threshold", "CV", "relativity of the CV"),
+        "body.mean:age": ("body", *PARTS["body"], "Mean", "relativity"),
+        "body.scale:group": ("body", *PARTS["body"], "CV", "relativity of the CV"),
         "exceedance:region": (
             "exceedance",
-            "Chance above threshold",
-            "odds",
+            *PARTS["exceedance"],
             None,
             "relativity of the odds",
         ),
-        "tail.scale:age": ("tail", "Tail", "above the threshold", "Scale", None),
+        "tail.scale:age": ("tail", *PARTS["tail"], "Scale", None),
     }
     for key, (piece, label, note, parameter_label, y_label) in expected.items():
         term = terms[key]
@@ -519,9 +558,9 @@ def test_history_entries_name_their_piece_and_predictor(widget_of):
         for e in entries
     ]
     assert fields == [
-        ("body.scale:group", "body", "Body", "body.scale", "CV"),
-        ("exceedance:group", "exceedance", "Chance above threshold", "exceedance", None),
-        ("tail.scale:group", "tail", "Tail", "tail.scale", "Scale"),
+        ("body.scale:group", "body", PARTS["body"][0], "body.scale", "CV"),
+        ("exceedance:group", "exceedance", PARTS["exceedance"][0], "exceedance", None),
+        ("tail.scale:group", "tail", PARTS["tail"][0], "tail.scale", "Scale"),
         (None, None, None, None, None),
     ]
     assert entries[0]["term_label"] == "group"
@@ -697,7 +736,7 @@ def test_a_split_the_pieces_cannot_read_refuses_in_the_editors_own_sentences(wid
     splits = _splits(widget_of(session))
     assert splits["test"]["error"] == AMOUNTS.format(split="Test", rows=1)
     assert splits["validation"]["error"] == MISSING_INPUT.format(
-        split="Validation", column="age", piece="body"
+        split="Validation", column="age", piece="values up to the threshold"
     )
     assert _banned_in(splits["test"]["error"] + splits["validation"]["error"]) == []
 
@@ -743,9 +782,7 @@ def test_the_smoothing_search_shows_each_pieces_trace(case, widget_of):
     payload = widget_of(session)._report("diagnose")
     pieces = ["body", "exceedance", "tail"] if case.splice.method == "split" else ["body", "tail"]
     assert [fit["id"] for fit in payload["fits"]] == pieces
-    assert [fit["label"] for fit in payload["fits"]] == [
-        {"body": "Body", "exceedance": "Chance above threshold", "tail": "Tail"}[p] for p in pieces
-    ]
+    assert [fit["label"] for fit in payload["fits"]] == [PARTS[p][0] for p in pieces]
     for fit, piece in zip(payload["fits"], pieces, strict=True):
         own = fit_trace(session.model.piece_model(piece), fit_id=piece, label="")
         prefix = f"{piece}." if piece != "exceedance" else "exceedance:"

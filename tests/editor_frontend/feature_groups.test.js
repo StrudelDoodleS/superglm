@@ -80,27 +80,27 @@ const pieceView = (groups) => groups.map(([heading, names, role, piece, locked])
 test("a split splice groups by piece in the splice's order, then by parameter, whatever the payload order", () => {
   const groups = pieceGroups(splitTerms(), spliceState("split"));
   assert.deepEqual(pieceView(groups), [
-    ["Body", "Mean", ["body.mean:age", "body.mean:group"], "average", null],
-    ["Body", "CV", ["body.scale:group"], "spread", null],
-    ["Chance above threshold", "", ["exceedance:age", "exceedance:group", "exceedance:region"], "average", null],
-    ["Tail", "Scale", ["tail.scale:age", "tail.scale:group"], "average", null],
-    ["Tail", "Shape", [], null, "one value"],
+    ["Values up to 10,000", "Mean", ["body.mean:age", "body.mean:group"], null, null],
+    ["Values up to 10,000", "CV", ["body.scale:group"], null, null],
+    ["Chance of passing 10,000", "", ["exceedance:age", "exceedance:group", "exceedance:region"], null, null],
+    ["Values above 10,000", "Scale", ["tail.scale:age", "tail.scale:group"], null, null],
+    ["Values above 10,000", "Shape", [], null, "one value"],
   ]);
   // Every group of a piece shares one heading, with its note.
   assert.deepEqual(
     [...new Map(groups.map(([, , , piece]) => [piece.key, piece])).values()],
     [
-      { key: "body", label: "Body", note: "up to the threshold" },
-      { key: "exceedance", label: "Chance above threshold", note: "odds" },
-      { key: "tail", label: "Tail", note: "above the threshold" },
+      { key: "body", label: "Values up to 10,000", note: "How large an ordinary value is · Gamma" },
+      { key: "exceedance", label: "Chance of passing 10,000", note: "How often a value goes above · odds" },
+      { key: "tail", label: "Values above 10,000", note: "How large a large value is · generalised Pareto" },
     ],
   );
 });
 
-test("a layer splice has no Chance above threshold group", () => {
+test("a layer splice has no group for the chance of passing the threshold", () => {
   const groups = pieceGroups(layerTerms(), spliceState("layer"));
   assert.deepEqual(pieceView(groups).map(([piece, heading]) => `${piece} › ${heading}`), [
-    "Body › Mean", "Body › CV", "Tail › Scale", "Tail › Shape",
+    "Values up to 10,000 › Mean", "Values up to 10,000 › CV", "Values above 10,000 › Scale", "Values above 10,000 › Shape",
   ]);
 });
 

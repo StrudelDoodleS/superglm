@@ -264,7 +264,9 @@ def test_a_level_the_tail_never_saw_is_left_out_of_every_split_computation_and_n
     split, and a layer makes the whole ``/risk`` answer 400; under ``unseen="base"`` they read
     the level at the tail's base, and name nothing."""
     splice, (X, y), (held_X, held_y), session = _opened(name)
-    sentence = ROWS_LEFT_OUT.format(rows="300", pieces="tail", levels="group body-only")
+    sentence = ROWS_LEFT_OUT.format(
+        rows="300", pieces="values above the threshold", levels="group body-only"
+    )
     widget = EditorWidget(session)
     try:
         client = _client(widget)
@@ -312,7 +314,7 @@ def test_a_number_the_tail_reads_by_levels_is_swept_and_scored_at_its_levels(nam
     finally:
         widget.close()
     train, held = report["splits"]
-    pieces = "chance above the threshold and the tail"
+    pieces = "chance of passing the threshold and the values above the threshold"
     keep = held_X["x"] != 3.5
     expected = _scored_mean(splice, held_X[keep], held_y[keep])
     assert held["metrics"]["edited"]["log_score"] == pytest.approx(expected, rel=1e-10)

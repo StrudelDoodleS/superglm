@@ -50,7 +50,8 @@ from superglm.editor.lss.panel import (
 )
 from superglm.editor.lss.risk import MAX_RISKS, _complete
 from superglm.editor.lss.view import lss_key
-from superglm.editor.splice.levels import PIECE_WORDS, Unread, unread
+from superglm.editor.splice.levels import Unread, unread
+from superglm.editor.splice.summary import piece_words
 from superglm.editor.splice.view import (
     LSS_PIECES,
     SpliceModelView,
@@ -63,11 +64,12 @@ from superglm.editor.splice.view import (
 
 NOT_SPLICE = "This view reads a splice session."
 NOT_DRAWN = (
-    "Explain does not draw a splice with a {family} body yet; the rest of the editor works for it."
+    "Explain does not draw a splice with {family} up to the threshold yet; the rest of the editor "
+    "works for it."
 )
 LINKS_NOT_DRAWN = (
-    "Explain does not draw this splice: its {piece} uses a link this page does not draw. The rest "
-    "of the editor works for it."
+    "Explain does not draw this splice: the model of its {piece} uses a link this page does "
+    "not draw. The rest of the editor works for it."
 )
 LAYER_NOT_NUMBERS = (
     "A layer takes two numbers, where it starts and where it ends; got {attachment!r} and "
@@ -80,7 +82,7 @@ LAYER_EMPTY = (
 LAYER_NO_ROWS = "Observed against expected inside the layer needs rows: this session has no split."
 LEVELS_NOT_DRAWN = (
     "Not drawn: {levels}. The {pieces} had no rows at these levels when fitted, so the splice "
-    "cannot read them; refit with rows at them in the {pieces} to draw them."
+    "cannot read them; refit with rows at them there to draw them."
 )
 #: The binomial links a split splice's chance above is fitted under, as the browser names them.
 _EXCEEDANCE_LINKS = {
@@ -147,11 +149,15 @@ def _not_drawn(view: SpliceModelView, facts: Mapping[str, Any]) -> str | None:
     if facts["body_family"] not in _BODY_FAMILIES:
         family = type(_current(view.splice).body._require_fitted().family).__name__
         known = family in ("GammaLS", "LogNormalLS")
-        return LINKS_NOT_DRAWN.format(piece="body") if known else NOT_DRAWN.format(family=family)
+        return (
+            LINKS_NOT_DRAWN.format(piece=piece_words("body"))
+            if known
+            else NOT_DRAWN.format(family=family)
+        )
     if [link["kind"] for link in facts["tail_links"]] != ["log", "bounded_logit"]:
-        return LINKS_NOT_DRAWN.format(piece=PIECE_WORDS["tail"])
+        return LINKS_NOT_DRAWN.format(piece=piece_words("tail"))
     if view.method == "split" and facts["exceedance_link"] is None:
-        return LINKS_NOT_DRAWN.format(piece=PIECE_WORDS["exceedance"])
+        return LINKS_NOT_DRAWN.format(piece=piece_words("exceedance"))
     return None
 
 
@@ -363,7 +369,7 @@ def _amount_axis(laws: list[tuple[Any, np.ndarray]]) -> dict[str, Any]:
     if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
         raise EditorValueError(
             "Explain cannot draw these risks: a risk's amounts leave the range of float64. "
-            "Check the edited curves of the body's CV and the tail's scale."
+            "Check the edited curves of the CV up to the threshold and the scale above it."
         )
     top = math.ceil(math.log10(float(high.max())))
     lowest = float(low.min())

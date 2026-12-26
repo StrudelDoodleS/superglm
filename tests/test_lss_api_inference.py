@@ -25,6 +25,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
+import superglm
 from superglm import Categorical, Spline, SuperLSS
 from superglm.distributional import Predictor
 from superglm.distributional.checks.binned import BinnedCheck, BinnedCheck2D, binned_check
@@ -439,6 +440,18 @@ def test_compare_scores_two_candidates(case, flat_model):
     payload = model.compare(flat_model, frame, y, which="log")
     assert isinstance(payload, Comparison)
     assert payload.overall["n"] == len(frame)
+
+
+def test_compare_with_a_superglm_says_what_it_takes(case):
+    """NEON: the method pairs two SuperLSS fits; its message names the call that takes both, which
+    does compare them."""
+    model, frame, y = case
+    glm = superglm.SuperGLM(family="gaussian", features={"x": superglm.Numeric()}).fit(frame, y)
+    with pytest.raises(
+        TypeError, match=r"two fitted SuperLSS models; got a SuperGLM.*superglm\.compare"
+    ):
+        model.compare(glm, frame, y)
+    assert superglm.compare(model, glm, frame, y, which="log").overall["n"] == len(frame)
 
 
 def test_compare_explicitly_delegates_sample_weight(case, flat_model):

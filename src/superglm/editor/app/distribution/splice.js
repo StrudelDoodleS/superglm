@@ -111,10 +111,10 @@ import { normCdf, normSf } from "./math.js";
  */
 
 /** Not drawn: the exceedance link is one the browser does not invert. */
-export const LINK_NOT_DRAWN = "The chance above the threshold uses a link this page does not draw.";
+export const LINK_NOT_DRAWN = "The chance of passing the threshold uses a link this page does not draw.";
 /** Not drawn: the link has no mean at the row's predictor. */
 export const CHANCE_NOT_DRAWN =
-  "This row's predictor lies outside the range its link turns into a chance above the threshold.";
+  "This row's predictor lies outside the range its link turns into a chance of passing the threshold.";
 
 const LN_LN10 = Math.log(Math.LN10);
 // A binomial mean under a link other than logit, probit or cloglog is clipped to

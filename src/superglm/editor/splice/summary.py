@@ -27,14 +27,25 @@ from superglm.editor.splice.view import SpliceModelView, _current
 if TYPE_CHECKING:
     from superglm.distributional.results.fit import WallDecision
 
-#: Each piece's name and the note its heading carries, in the editor's order.
-PIECE_LABELS = {"body": "Body", "exceedance": "Chance above threshold", "tail": "Tail"}
-_PIECE_NOTES = {"body": "up to the threshold", "tail": "above the threshold"}
-#: The body families by name, as the Summary tab's header gives them.
+# NEON: the only place that names a splice's parts, in the editor's order. ``{at}`` is the model's
+# threshold with its unit in a label (``piece_label``), "the threshold" in a sentence and in Help.
+PIECE_NAMES = {
+    "body": "Values up to {at}",
+    "exceedance": "Chance of passing {at}",
+    "tail": "Values above {at}",
+}
+# NEON: what each part answers, the heading's second line; the family or "odds" follows it.
+_PIECE_ANSWERS = {
+    "body": "How large an ordinary value is",
+    "exceedance": "How often a value goes above",
+    "tail": "How large a large value is",
+}
+# NEON: the families of the two amounts, as the headings and the Summary tab's header give them.
 _FAMILY_NAMES = {
     "GammaLS": "Gamma",
     "LogNormalLS": "Log-normal",
-    "GeneralizedGammaLSS": "Generalized gamma",
+    "GeneralizedGammaLSS": "Generalised gamma",
+    "GeneralizedParetoLSS": "generalised Pareto",
 }
 #: What a piece's parameter with no term shows in its terms.
 ONE_VALUE = "one value"
@@ -42,29 +53,48 @@ ONE_VALUE = "one value"
 SHAPE_LEVEL = 0.95
 #: Where the tail cannot read some training rows (a level it never fitted, a missing input), the
 #: shape is read over the others, and the card says so.
-SHAPE_SCOPE = "at the threshold, over the {rows} rows whose inputs the tail can read"
+SHAPE_SCOPE = "at the threshold, over the {rows} rows whose inputs its model can read"
 
 # The tail shape of each published fit, read once: the fit is fixed while it lives.
 _TAIL_SHAPES: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
 _TAIL_SHAPES_LOCK = threading.Lock()
 
 
-def piece_note(view: SpliceModelView, piece: str) -> str:
-    """The note under a piece's heading. The chance above is a binomial model, whose curves
-    read as odds only on a logit link."""
-    if piece != "exceedance":
-        return _PIECE_NOTES[piece]
-    from superglm.editor.display import display_for
+def piece_words(piece: str) -> str:
+    """NEON: the piece's name inside a sentence, with no number: "values above the threshold"."""
+    name = PIECE_NAMES[piece].format(at="the threshold")
+    return name[0].lower() + name[1:]
 
-    model = view.piece_model("exceedance")
-    shown = display_for(model, next(iter(model._specs), ""))
-    return "odds" if shown.link == "logit" else ""
+
+def threshold_text(view: SpliceModelView) -> str:
+    """NEON: the threshold with its unit before it, as the charts write an amount: "€10,000"; the
+    number alone without a unit."""
+    return f"{view.amount_unit or ''}{view.threshold:,.12g}"
+
+
+def piece_label(view: SpliceModelView, piece: str) -> str:
+    """NEON: the piece's short name, the same in every panel: "Chance of passing €10,000"."""
+    return PIECE_NAMES[piece].format(at=threshold_text(view))
+
+
+def piece_note(view: SpliceModelView, piece: str) -> str:
+    """NEON: the line under a piece's heading: what it answers, then its family. The chance of
+    passing is a binomial model, whose curves read as odds only on a logit link."""
+    if piece != "exceedance":
+        kind = family_name(view, piece)
+    else:
+        from superglm.editor.display import display_for
+
+        model = view.piece_model("exceedance")
+        shown = display_for(model, next(iter(model._specs), ""))
+        kind = "odds" if shown.link == "logit" else ""
+    return " · ".join(filter(None, (_PIECE_ANSWERS[piece], kind)))
 
 
 def piece_headings(view: SpliceModelView) -> list[dict[str, str]]:
     """Each piece's heading, in the editor's order: its key, its name and its note."""
     return [
-        {"piece": piece, "label": PIECE_LABELS[piece], "note": piece_note(view, piece)}
+        {"piece": piece, "label": piece_label(view, piece), "note": piece_note(view, piece)}
         for piece in view.pieces
     ]
 
@@ -116,7 +146,10 @@ def shape_limit(
         where += " on every row above the threshold"
     if not converged:
         place = "At" if wall.settled else "Near"
-        return f"{place} {where}. The tail fit did not converge, so no band is given.", False
+        return (
+            f"{place} {where}. The fit above the threshold did not converge, so no band is given.",
+            False,
+        )
     if some:
         return f"At {where}. The band may be unreliable.", True
     return f"At {where}, so no band is given.", False
@@ -210,15 +243,17 @@ def _number(value: Any) -> float | None:
     return number if np.isfinite(number) else None
 
 
-def body_family_name(view: SpliceModelView) -> str:
-    """The body family's name, as the Summary tab's header gives it."""
-    name = type(view.splice.body_.family).__name__
+def family_name(view: SpliceModelView, piece: str) -> str:
+    """NEON: the name of the family of the ``"body"`` or the ``"tail"``, read from the fit."""
+    name = type(getattr(_current(view.splice), piece).family).__name__
     return _FAMILY_NAMES.get(name, name)
 
 
 def header(view: SpliceModelView) -> str:
-    """The line the Summary tab heads with: "Splice · Gamma body · split"."""
-    return f"Splice · {body_family_name(view)} body · {view.method}"
+    """NEON: the line the Summary tab heads with:
+    "Splice · Gamma up to €10,000 · generalised Pareto above · split"."""
+    body, tail = family_name(view, "body"), family_name(view, "tail")
+    return f"Splice · {body} up to {threshold_text(view)} · {tail} above · {view.method}"
 
 
 def piece_terms(view: SpliceModelView, piece: str) -> str:
@@ -247,7 +282,7 @@ def piece_rows(view: SpliceModelView) -> list[dict[str, Any]]:
     return [
         {
             "piece": piece,
-            "label": PIECE_LABELS[piece],
+            "label": piece_label(view, piece),
             "rows": int(state.record.counts[piece][0]),
             "converged": bool(_converged(getattr(state, piece))),
             "terms": piece_terms(view, piece),
@@ -287,13 +322,16 @@ def splice_summary_payload(view: SpliceModelView, in_force: Any) -> dict[str, An
 
 
 __all__ = [
-    "PIECE_LABELS",
-    "body_family_name",
+    "PIECE_NAMES",
+    "family_name",
     "header",
     "piece_headings",
+    "piece_label",
     "piece_note",
     "piece_rows",
+    "piece_words",
     "splice_state",
     "splice_summary_payload",
     "tail_shape",
+    "threshold_text",
 ]

@@ -86,7 +86,7 @@ function readoutLines(view, i) {
   const at = view.levels ? view.levels[i] : `${view.x_label} ${fmt(view.x[i])}`;
   return [at, ...view.bands.map((band, b) => {
     const gap = view.gap[b];
-    const said = gap ? `gap ${format(gap[i])}` : "reference";
+    const said = gap ? `gap ${format(gap[i])}` : "the gap is against this";
     return `${view.band_label} ${bandText(band)}: ${format(view.series[b][i])} · ${said}`;
   })];
 }
@@ -99,7 +99,7 @@ function readoutLines(view, i) {
 export function drawInteractionChart(view, { svg, selectionMenu = null, zoom }) {
   const { width, height } = chartSize(svg.clientWidth, svg.clientHeight);
   setAttributes(svg, { viewBox: `0 0 ${width} ${height}` });
-  const labels = view.bands.map((band) => (band === view.reference ? `${bandText(band)} (reference)` : bandText(band)));
+  const labels = view.bands.map((band) => (band === view.reference ? `${bandText(band)} (gap against this)` : bandText(band)));
   const key = keyItems(view.band_label, labels, MARGIN.left, width - MARGIN.right);
   const layout = interactionLayout(view, { width, height }, zoom, MARGIN.top + 14 * key[key.length - 1].row);
   const { innerW, xMin, xMax, curves, strip } = layout;

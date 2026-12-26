@@ -12,7 +12,7 @@ from typing import Any
 
 from superglm.editor.display import display_for
 from superglm.editor.splice.availability import STRUCTURAL, term_availability
-from superglm.editor.splice.summary import PIECE_LABELS, piece_note
+from superglm.editor.splice.summary import piece_label, piece_note
 from superglm.editor.splice.view import SpliceModelView, global_key, piece_key
 
 # The Knots tool of a splice term: off, with no knots or basis to show (``knots_payload``'s
@@ -65,7 +65,7 @@ def splice_term_fields(view: SpliceModelView, key: str) -> dict[str, Any]:
     shown = display_for(view, key)
     fields: dict[str, Any] = {
         "piece": piece,
-        "piece_label": PIECE_LABELS[piece],
+        "piece_label": piece_label(view, piece),
         "piece_note": piece_note(view, piece),
         "parameter": predictor,
         "term_label": column,
@@ -122,7 +122,7 @@ def splice_history_fields(view: SpliceModelView, key: str | None) -> dict[str, A
     predictor = key.partition(":")[0]
     fields: dict[str, Any] = {
         "piece": piece,
-        "piece_label": PIECE_LABELS[piece],
+        "piece_label": piece_label(view, piece),
         "term_label": view.column_of(key),
     }
     if piece == "exceedance":

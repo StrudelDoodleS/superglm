@@ -302,7 +302,9 @@ def test_a_level_only_the_body_fitted_is_left_out_of_the_panel_and_named(unseen)
     assert status == 200, payload
     assert payload["kind"] == "splice"
     assert [row["level"] for row in payload["rows"]] == ["both-1", "both-2"]
-    assert payload["cap_note"] == LEVELS_NOT_DRAWN.format(levels="body-only", pieces="tail")
+    assert payload["cap_note"] == LEVELS_NOT_DRAWN.format(
+        levels="body-only", pieces="values above the threshold"
+    )
 
 
 # --------------------------------------------------------------------------- not drawn
@@ -315,7 +317,7 @@ def test_a_generalized_gamma_body_is_not_drawn_and_says_so():
     payload = panel_payload(session, "body.mean:group")
     assert payload["kind"] == "unavailable"
     assert payload["empty_reason"] == (
-        "The distribution panel does not draw a splice with a GeneralizedGammaLSS body yet; the "
+        "The distribution panel does not draw a splice with GeneralizedGammaLSS up to the threshold yet; the "
         "rest of the editor works for it."
     )
     assert payload["feature"] == "group"

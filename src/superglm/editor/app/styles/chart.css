@@ -196,6 +196,19 @@
   pointer-events: none;
 }
 
+/* NEON: the open chart's edit, its points, interval and legend mark in its part's colour
+   (panels.css); a SuperGLM's column names no part and keeps the blue. */
+.plot-column[data-role] {
+  --build-end: var(--part);
+}
+.plot-column[data-role] .edited { stroke: var(--part); }
+.plot-column[data-role] .point:not(.selected),
+.plot-column[data-role] .spline-level-dot { fill: var(--part); }
+/* NEON: a selected point keeps its orange; on an orange part a dark ring tells it from the others. */
+.plot-column:is([data-role="spread"], [data-role="tail"]) .point.selected { stroke: var(--text); }
+.plot-column[data-role] .ci { fill: color-mix(in srgb, var(--part) 15%, transparent); }
+.plot-column[data-role] .ci-whisker { stroke: color-mix(in srgb, var(--part) 55%, transparent); }
+
 /* A level fitted free, behind the curve: an open diamond on its interval. A
    level whose interval misses the curve is filled, the smoothing overrides it. */
 .free-whisker { stroke: var(--unsmoothed); stroke-opacity: 0.6; stroke-width: 1.4; }

@@ -521,8 +521,12 @@ test("a splice's list heads each piece once, then its parameters, then their row
   assert.equal(pieces.length, nodes.rows.children.length);
   assert.deepEqual(pieces.map((section) => section.dataset.piece), ["body", "exceedance", "tail"]);
   assert.deepEqual(pieces.map(pieceTitle), [
-    ["Body", "up to the threshold"], ["Chance above threshold", "odds"], ["Tail", "above the threshold"],
+    ["Values up to 10,000", "How large an ordinary value is · Gamma"], ["Chance of passing 10,000", "How often a value goes above · odds"],
+    ["Values above 10,000", "How large a large value is · generalised Pareto"],
   ]);
+  // NEON: each part's section carries the role its colour follows, and nothing inside overrides it.
+  assert.deepEqual(pieces.map((section) => section.dataset.role), ["body", "exceedance", "tail"]);
+  assert.ok(pieces.every((section) => section.children.every((child) => child.dataset.role === undefined)));
   assert.deepEqual(pieces.map((section) => section.children[0].dataset.helpControl),
     ["splice_body", "splice_exceedance", "splice_tail"]);
   // The chance above has one parameter, so no subheading.
@@ -538,7 +542,7 @@ test("a splice's list heads each piece once, then its parameters, then their row
   );
 });
 
-test("a layer splice's list has no Chance above threshold piece", () => {
+test("a layer splice's list has no part for the chance of passing the threshold", () => {
   const { nodes } = renderSplice("layer");
   assert.deepEqual(pieceSections(nodes).map((section) => section.dataset.piece), ["body", "tail"]);
 });
@@ -577,7 +581,7 @@ test("a search keeps the piece and parameter headings of the rows it keeps", () 
   const groups = pieceGroups(terms, spliceState("split"));
   render({ groups, terms, activeTerm: "body.mean:age", query: "reg" });
   assert.deepEqual(rows().map((row) => row.dataset.term), ["exceedance:region"]);
-  assert.deepEqual(pieceSections(nodes).map(pieceTitle), [["Chance above threshold", "odds"]]);
+  assert.deepEqual(pieceSections(nodes).map(pieceTitle), [["Chance of passing 10,000", "How often a value goes above · odds"]]);
 
   render({ groups, terms, activeTerm: "body.mean:age", query: "AGE" });
   const pieces = pieceSections(nodes);
@@ -595,13 +599,13 @@ test("a search keeps the piece and parameter headings of the rows it keeps", () 
 
 test("the collapsed strip names a splice feature by term, piece and parameter", () => {
   const terms = splitTerms();
-  assert.equal(stripLabel(terms["body.mean:age"], "body.mean:age"), "age · Body · Mean");
-  assert.equal(stripLabel(terms["exceedance:region"], "exceedance:region"), "region · Chance above threshold");
-  assert.equal(stripLabel(terms["tail.scale:group"], "tail.scale:group"), "group · Tail · Scale");
+  assert.equal(stripLabel(terms["body.mean:age"], "body.mean:age"), "age · Values up to 10,000 · Mean");
+  assert.equal(stripLabel(terms["exceedance:region"], "exceedance:region"), "region · Chance of passing 10,000");
+  assert.equal(stripLabel(terms["tail.scale:group"], "tail.scale:group"), "group · Values above 10,000 · Scale");
   assert.equal(stripLabel(LSS_TERMS["scale:age"], "scale:age"), "age · CV");
   assert.equal(stripLabel(TERMS.age, "age"), "age");
   const { nodes } = renderSplice("split", { activeTerm: "tail.scale:age", open: false });
-  assert.equal(nodes.strip.textContent, "age · Tail · Scale");
+  assert.equal(nodes.strip.textContent, "age · Values above 10,000 · Scale");
 });
 
 test("every string a splice's list shows is neutral", () => {

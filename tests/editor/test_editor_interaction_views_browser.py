@@ -151,7 +151,7 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
             assert chart.locator(".interaction-gaps .band-line").count() == 9
             assert chart.evaluate("s => s._ruleFrame == null && s._knotFrame == null")
             assert page.locator("#termName").text_content() == "curve × territory"
-            assert page.locator("#termReference").text_content() == "reference territory T01"
+            assert page.locator("#termReference").text_content() == "gap against territory T01"
             for tool in ("move", "handles", "knots"):
                 button = page.locator(f'[data-tool="{tool}"]')
                 assert button.get_attribute("aria-disabled") == "true"
@@ -161,7 +161,10 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
             assert page.locator("#termViewToggle").is_hidden()
             page.mouse.move(*middle)
             readout = chart.locator(".interaction-readout")
-            assert "· gap " in readout.text_content() and "· reference" in readout.text_content()
+            assert (
+                "· gap " in readout.text_content()
+                and "· the gap is against this" in readout.text_content()
+            )
             # A move that stays at one point keeps the readout, and reads the screen matrix once.
             kept = readout.element_handle()
             chart.evaluate(
@@ -189,3 +192,27 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
             page.mouse.move(*middle)
             assert chart.locator(".interaction-readout, .interaction-guide").count() == 0
         assert errors == []
+
+
+def test_an_interaction_with_a_two_level_factor_names_no_second_reference(chromium_browser):
+    """NEON: the factor's own reference is its most exposed level and the gap is read against the
+    lowest one: the chart says what the gap is against and calls no level the reference."""
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"x": rng.uniform(0, 10, 600), "g": rng.choice(["a", "b"], 600, p=[0.3, 0.7])})
+    x, g = sg.s("x", k=5), sg.cat("g")
+    model = sg.SuperGLM(family="gamma", terms=[x, g, sg.interaction(x, g)])
+    session = EditorSession.from_model(model.fit(X, rng.gamma(5, 0.2, 600)))
+    assert model._specs["g"]._base_level == "b"
+    with ExitStack() as stack:
+        opened = {"viewport": VIEWPORT, "first_term": "x", "selected_term": "x"}
+        page = _open_session_page(stack, chromium_browser, session, prepare=None, **opened)
+        page.locator("#featureList [data-interaction]").first.click()
+        chart = page.locator("#chart")
+        chart.locator(".band-line").first.wait_for()
+        assert page.locator("#termReference").text_content() == "gap against g a"
+        assert chart.locator(".legend", has_text="a (gap against this)").count() == 1
+        box = chart.bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        said = chart.locator(".interaction-readout").text_content()
+        assert "the gap is against this" in said
+        assert "reference" not in chart.text_content().lower()

@@ -1304,7 +1304,7 @@ export function thresholdMark(model, axis) {
   return {
     log10,
     label: `threshold ${amount}`,
-    hover: `The threshold, ${amount}: below it each row's law is the body's, above it the tail's.`,
+    hover: `The threshold, ${amount}: below it each row follows the law of the values up to it, above it the law of the values above it.`,
   };
 }
 
