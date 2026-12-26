@@ -3,7 +3,8 @@
 An edited curve lives on the term's grid, on the link scale of its parameter.
 A categorical term takes each non-base level's coefficient straight from the
 edited curve. NEON: a random effect's levels, and an ordered term's special levels, are
-coefficients of their own: each takes its level's change, and no intercept moves. Every other term is projected onto its basis by weighted least
+coefficients of their own: each takes its level's change, and no intercept moves.
+Every other term is projected onto its basis by weighted least
 squares, as ``editor.apply`` projects a SuperGLM spline; where the basis cannot
 hold the drawn curve, the fitted coefficients stay unchanged and the term carries
 the change beside them (``features/hand_drawn.py``). The term's design
@@ -138,9 +139,16 @@ def _write_term(
     if isinstance(spec, RandomEffect):
         coefficients[term_slice] += editor_apply.level_moves(spec, term)
         return
+    without_rows = set(map(str, getattr(spec, "_pinned_specials", ())))
+    if (moved := sorted(without_rows & editor_apply.hand_set(term))) and not keep_pinned:
+        raise EditorValueError(
+            f"NEON: {term.name!r} special level(s) {moved} had no training rows with weight in "
+            "this fit, so they have no coefficient to edit. Undo the edit to them, or refit on "
+            "data that carries them."
+        )
     special = None if points_of(spec) else _free_level_slice(view._fitted, *split_key(term.name))
     if special is not None:
-        _write_beside_specials(view, term, coefficients, drawn, special, keep_pinned=keep_pinned)
+        _write_beside_specials(view, term, coefficients, drawn, special)
         return
     if isinstance(spec, Categorical):
         _require_unpinned(term, spec, keep_pinned=keep_pinned)
@@ -178,28 +186,16 @@ def _write_beside_specials(
     coefficients: NDArray[np.float64],
     drawn: dict[str, GivenCurve],
     special: slice,
-    *,
-    keep_pinned: bool,
 ) -> None:
     """NEON: an ordered term with special levels. Each special's own coefficient takes that
     level's change, in place, and a change to the ordered levels goes into ``drawn``."""
     label, state, _ = _editable_slice(view, term)
     change = term.edited_log_effect - term.original_log_effect
     own, _ = _grid_design(view, term, label, state, special)  # One indicator per special level.
-    spec, grid = view._specs[term.name], _grid(view, term)
-    off_curve = ~np.isfinite(spec._map_to_numeric(spec._resolved_labels(grid)))
-    pinned = off_curve & ~own.any(axis=1)
-    if np.any(change[pinned]) and not keep_pinned:
-        levels = [level for level, at in zip(term.levels or (), pinned) if at]
-        raise EditorValueError(
-            f"NEON: {term.name!r} special level(s) {levels} had no training rows with weight in "
-            "this fit, so they have no coefficient to edit. Undo the edit to them, or refit on "
-            "data that carries them."
-        )
     coefficients[special] += own.T @ change / own.sum(axis=0)
-    if np.any(change[~off_curve]):
-        beta = view.term_coefficients(term.name)
-        drawn[term.name] = editor_apply.drawn_beside_fit(spec, term, beta, grid)
+    if np.any(change[~own.any(axis=1)]):
+        spec, beta = view._specs[term.name], view.term_coefficients(term.name)
+        drawn[term.name] = editor_apply.drawn_beside_fit(spec, term, beta, _grid(view, term))
 
 
 def _editable_slice(view: LSSModelView, term: EditableTerm) -> tuple[str, Any, slice]:

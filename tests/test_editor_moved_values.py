@@ -140,14 +140,16 @@ def test_a_moved_random_effect_level_is_the_same_in_every_export(library):
 
 
 @pytest.mark.filterwarnings("ignore:.*effective training rows")
-def test_a_special_level_without_rows_has_no_coefficient_to_edit():
+@pytest.mark.parametrize("specials", [["none", "lost"], ["lost"]])
+def test_a_special_level_without_rows_has_no_coefficient_to_edit(specials):
     """NEON: users would see a special level move on the chart and its quote stay as it was."""
     X, y = _book()
+    column = "marked" if "none" in specials else "band"
     family = GammaLS()
-    spec = OrderedCategorical(order=_BANDS, specials=["none", "lost"], basis=_CURVE)
-    model = SuperLSS(family, family.mean(term("marked", spec)), family.scale()).fit_reml(X, y)
+    spec = OrderedCategorical(order=_BANDS, specials=specials, basis=_CURVE)
+    model = SuperLSS(family, family.mean(term(column, spec)), family.scale()).fit_reml(X, y)
     session = edit(model, train_data=(X, y))
-    session.select_levels("mean:marked", ["lost"])
-    session.shift("mean:marked", 0.1)
+    session.select_levels(f"mean:{column}", ["lost"])
+    session.shift(f"mean:{column}", 0.1)
     with pytest.raises(EditorValueError, match=r"\['lost'\]"):
         session.to_model()
