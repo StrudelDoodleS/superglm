@@ -728,6 +728,27 @@ def test_a_mean_too_small_for_the_counts_above_zero_has_no_law():
         assert np.isfinite(found[0]) and np.isnan(found[1])
 
 
+def test_the_draws_of_a_mean_too_small_for_its_counts_are_blank_too():
+    """Return ``NaN`` with one warning from ``posterior_bounds()`` for hurdle rows whose offset makes the mean impossible.
+
+    If this fails, rows with mean below ``P(Y > 0)`` print numeric bounds instead of ``NaN``, while
+    valid rows and the zero-part parameter alone must keep their estimates and bounds.
+    """
+    y = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [420, 40, 50, 45, 25, 15, 5])
+    law = sg.Hurdle(sg.PoissonLS(), "mean")
+    model = SuperLSS(law, law.mean(offset="log_cover"), law.zero())
+    model.fit(pd.DataFrame({"log_cover": np.zeros(600)}), y)
+    new = pd.DataFrame({"log_cover": np.log([1.0, 0.25])})
+    for quantity, annual in (("mean", 0.8), (lambda theta: 2 * theta[:, 0], 1.6)):
+        with pytest.warns(UserWarning, match="count above zero") as said:
+            found, draws = model.posterior_bounds(new, quantity, return_draws=True)
+        assert len(said) == 1 and np.isnan(draws[:, 1]).all() and found.iloc[1].isna().all()
+        assert found.estimate[0] == pytest.approx(annual, rel=1e-6)
+        assert found.lower[0] < annual < found.upper[0]
+    zero = model.posterior_bounds(new, ("parameter", "zero"))
+    np.testing.assert_allclose(zero.estimate, 0.7, rtol=1e-6)
+
+
 @pytest.mark.parametrize("discrete", [False, True])
 def test_a_fit_says_that_a_short_cover_has_no_count_law(discrete):
     """An overall-mean count hurdle whose zero rows violate ``E[Y] > P(Y > 0)`` under mismatched

@@ -7,7 +7,7 @@ import warnings
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from superglm.features._change_point_rows import change_point_rows
+from superglm.features._change_point_rows import PlacedRows, change_point_rows
 from superglm.features._interaction_rules import attach_interaction_rows
 from superglm.features._reach import attach_reaching_rows
 from superglm.features.constraint import rules_of
@@ -290,9 +290,9 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
         # A block with no map is fitted on its raw coefficients, so its raw rows
         # are the current ones.
         current_map = getattr(dm.group_matrices[group_index], "R_inv", None)
-        raw_constraints = change_point_rows(spec, positions).rows if finds else raw_builder()
+        placed = change_point_rows(spec, positions) if finds else PlacedRows(raw_builder(), [])
         name = group.feature_name
-        raw_constraints = level_in_cap(spec, name, of_term(raw_constraints, name))
+        raw_constraints = level_in_cap(spec, name, of_term(placed.rows, name), placed.base)
         current_constraints = (
             raw_constraints if current_map is None else raw_constraints.compose(current_map)
         )

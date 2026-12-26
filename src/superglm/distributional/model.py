@@ -18,6 +18,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import _has_free_lines
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.separation import disclose_levels_without_curves
+from superglm.distributional._common import no_law_rows
 from superglm.distributional.family import (
     AtomFamily,
     ChunkPreparedLikelihoodFamily,
@@ -791,13 +792,8 @@ class DenseDistributionalModel:
             from superglm.model.base import warn_no_value
 
             warn_no_value(outside.any(axis=1), self.no_value_parameters(outside))
-        family: Any = self.family
-        if warn and len(theta) and getattr(family, "mean_needs_law", False):
-            from superglm.model.base import warn_no_law
-
-            missing = ~family.has_law(theta) & ~outside.any(axis=1)
-            warn_no_law(missing, family.no_law_reason)
-            outside[missing, 0] = True
+        if warn:
+            outside[no_law_rows(self.family, theta, outside), 0] = True
         return theta, outside
 
     def no_value_parameters(self, outside: NDArray[np.bool_]) -> str:
@@ -1348,6 +1344,11 @@ def _fit_once(
     if certificate_problem is not None:
         raise UnsupportedLikelihoodContractError(certificate_problem)
     bound_rows = plan_observation(likelihood_plan).bounds
+    learned = resolved_weights
+    if (totals := getattr(likelihood_plan, "row_totals", None)) is not None:
+        # Weight geometry (averages, bases and knots) by each row's response total;
+        # likelihood weights stay unchanged.
+        learned = replace(learned, geometry_values=learned.geometry_values * totals)
     with measure_phase(phase_recorder, "predictor_compilation"):
         templates = _clone_predictor_templates(predictor_templates)
         # The scalar scanner reads each Categorical's level universe, so scan the
@@ -1367,7 +1368,7 @@ def _fit_once(
             check_numbers(retained_frame, read)
             compiled = compile_predictors(
                 retained_frame,
-                resolved_weights,
+                learned,
                 family.parameters,
                 templates,
                 offsets=retained_offsets,
@@ -1387,9 +1388,7 @@ def _fit_once(
             )
         warn_no_level(designs_of(compiled))
     if placements is None:
-        placements = _awaited_change_points(
-            compiled, retained_frame, resolved_weights.geometry_values
-        )
+        placements = _awaited_change_points(compiled, retained_frame, learned.geometry_values)
     separation_findings = []
     if separation_boundaries is not None:
         separation_findings = scan_predictor_separation(

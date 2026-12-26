@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import LinearConstraint, minimize
 
 import superglm as sg
 from superglm.features.interaction import (
@@ -1452,10 +1453,9 @@ def test_capped_levels_hold_against_the_base_everywhere(kind, method, discrete):
 def test_cap_reach_with_empty_and_pruned_cells():
     """Levels and cells the fit holds no rows of predict as the base does, inside any cap.
 
-    One cell has no rows, level S has none at ``q``'s base (so one of its
-    cells is the level's own effect and is left out), ``q = w`` is never seen
-    above ``a = 8``, level Z has rows of weight zero only, and level Q is not
-    in the training rows at all.
+    One cell has no rows, level S has none at ``q``'s base, ``q = w`` is never
+    seen above ``a = 8``, level Z has rows of weight zero only, and level Q is
+    not in the training rows at all.
     """
     df, y, rng = _capped_data()
     keep = ~((df["r"] == "E") & (df["q"] == "v")) & ~((df["r"] == "S") & (df["q"] == "u"))
@@ -1473,7 +1473,7 @@ def test_cap_reach_with_empty_and_pruned_cells():
     assert _against_base(fitted(False), _everywhere()).max() > CAP[1] + 0.1
     model = fitted(True)
     cells = model._interaction_specs["q:r"]
-    assert set(cells._pruned_pairs) >= {("v", "E")} and len(cells._pruned_pairs) == 2
+    assert cells._pruned_pairs == [("v", "E")]
     reach = _against_base(model, _everywhere())
     assert reach.min() >= CAP[0] - 1e-9 and reach.max() <= CAP[1] + 1e-9
     base = model.predict(_everywhere().assign(r="N"))
@@ -2049,3 +2049,40 @@ def test_the_screen_gives_a_shared_partner_the_margin_each_pair_refits_on():
     alone = {**scores([reaching]), **scores([plain])}
     assert scores([reaching, plain]) == alone
     assert scores([plain, reaching]) == alone
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_level_without_claims_is_the_best_one_inside_a_factors_cap_that_reaches_it(discrete):
+    """Fit an all-zero level without separation warning when a reaching factor cap ties it to a claim-bearing base.
+
+    If this fails, ``separation="error"`` wrongly refuses a finite capped optimum, while a range
+    where neither level has responses must still emit ``SeparationWarning``.
+    """
+    ages, knots = np.arange(1.0, 17.0), np.array([1.0, 6.0, 11.0, 16.0])
+    X = pd.DataFrame({"age": np.tile(ages, 2), "area": np.repeat(["A", "Z"], 16)})
+    y = np.concatenate([20 + 2 * ages, np.zeros(16)])
+
+    D = np.kron(np.eye(2), np.column_stack([np.interp(ages, knots, row) for row in np.eye(4)]))
+    cap = LinearConstraint(np.hstack([-np.eye(4), np.eye(4)]), np.log(0.75), np.log(1.25))
+    best = minimize(
+        lambda b: np.exp(D @ b).sum() - y @ (D @ b),
+        np.full(8, 3.0),
+        jac=lambda b: D.T @ (np.exp(D @ b) - y),
+        constraints=cap,
+        method="SLSQP",
+        tol=1e-13,
+        options={"maxiter": 500},
+    )
+
+    age = sg.s("age", kind="ps", degree=1, knots=[6.0, 11.0], boundary=(1.0, 16.0))
+    area = sg.cat("area", base="A", constraint=C.cap(0.75, 1.25).with_interactions)
+
+    def fitted(y, **options):
+        terms = [age, area, sg.interaction(age, area)]
+        options |= {"selection_penalty": 0.0, "spline_penalty": 1e-6, "discrete": discrete}
+        return sg.SuperGLM(family="poisson", terms=terms, **options).fit(X, y)
+
+    prices = fitted(y, separation="error").predict(X)
+    np.testing.assert_allclose(prices, np.exp(D @ best.x), rtol=1e-6)
+    with pytest.warns(sg.SeparationWarning, match="level 'Z': age 12 to 16"):
+        fitted(np.where(X.age <= 8, y, 0.0))

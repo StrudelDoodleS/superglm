@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from superglm._row_arrays import label_values
 from superglm.features.categorical import _codes_against
 from superglm.features.missing import refuse_option
 from superglm.types import GroupInfo, LambdaPolicy
@@ -152,7 +153,7 @@ class RandomEffect:
     ) -> GroupInfo:
         """Factorize all fitted levels without dropping a reference category."""
         del sample_weight
-        values = np.asarray(x).ravel()
+        values = label_values(np.asarray(x).ravel())
         if self._declared_levels is not None:
             self._levels = list(self._declared_levels)
             codes = self._declared_codes(values)

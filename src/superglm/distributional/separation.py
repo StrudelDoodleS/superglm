@@ -10,6 +10,7 @@ coefficients: ``OrderedCategorical`` specials and numeric columns.
 
 from __future__ import annotations
 
+import itertools
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -31,6 +32,7 @@ from superglm.diagnostics.separation import (
     SeparationError,
     SeparationWarning,
     _format_labels,
+    _held_rows,
     claims_held,
     emit_curve_separation,
     format_driven_curves,
@@ -58,7 +60,7 @@ from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, R
 from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import CategoricalInteraction, driven_curves
-from superglm.features.missing import numbers_of, valued
+from superglm.features.missing import BLOCK, numbers_of, valued
 from superglm.features.numeric import Numeric, two_values
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -258,6 +260,94 @@ def _scan_other_levels(
     return []
 
 
+# Budget of float64 entries (128 MB) for the comparison table in _moved_against_reference.
+_COMPARED_NUMBERS = 2**24
+
+
+def _moved_against_reference(
+    compiled: Sequence[CompiledPredictor],
+    free: Sequence[NDArray],
+    held: NDArray,
+    asked: NDArray,
+) -> tuple[NDArray, NDArray]:
+    """Return ``(place, moved)`` marking where a joint recession moves each class's log odds.
+
+    A direction ``d`` has one block per non-reference odds over its ``free`` columns
+    (intercept first) and zero on the reference class (last in ``held``). It recedes when
+    ``x_h d_h >= x_c d_c`` on each compared row for every held class ``h`` and other class
+    ``c`` (Albert and Anderson 1984); ``moved[place[row], a]`` is true when some such ``d``
+    moves class ``a`` strictly against the reference with one of them held. Only distinct
+    row patterns are compared (``asked`` first, then an even sample up to the table limit):
+    fewer rows only widen the cone, so ``False`` holds on all rows and unread patterns stay
+    ``True``.
+    """
+    # Hash each row's held classes and free columns with fixed random multipliers to deduplicate rows.
+    chance, reference = np.random.default_rng(0), held.shape[1] - 1
+    number = held @ chance.random(held.shape[1])
+    for predictor, own in zip(compiled, free):
+        number += predictor.compiled.design.matvec(own[1:] * chance.random(len(own) - 1))
+    _, first, place = np.unique(number, return_index=True, return_inverse=True)
+    width = sum(len(own) for own in free)
+    most = max(1, _COMPARED_NUMBERS // (held.shape[1] ** 2 * width))
+    wanted = np.unique(place[asked])[:most]
+    rest = np.setdiff1d(np.arange(len(first)), wanted)
+    spread = np.linspace(0, len(rest) - 1, min(most - len(wanted), len(rest))).astype(np.intp)
+    read = np.concatenate([wanted, rest[spread]])
+    row, up, down = np.nonzero(held[first[read]][:, :, None] & ~np.eye(reference + 1, dtype=bool))
+    ahead = []
+    for at, (predictor, own) in enumerate(zip(compiled, free)):
+        matrices = predictor.compiled.design.row_subset(first[read]).group_matrices
+        X = np.hstack([np.ones((len(read), 1)), *(matrix.toarray() for matrix in matrices)])
+        if own[0]:
+            # Shifting columns leaves the recession cone unchanged when an intercept is present.
+            X[:, 1:] -= X[:, 1:].min(axis=0)
+        size = np.abs(X).max(axis=0)
+        X = (X / np.where(size, size, 1.0))[:, own]
+        ahead.append(((up == at).astype(np.float64) - (down == at))[:, None] * X[row])
+    D = np.hstack(ahead)
+    strict = D.any(axis=1)
+    strict[strict] = _held_rows(D[strict])
+    strict &= (up == reference) | (down == reference)
+    moved = np.ones((len(first), reference), dtype=bool)
+    moved[read] = False
+    moved[read[row[strict]], (up + down - reference)[strict]] = True
+    return place, moved
+
+
+def _drop_finite(
+    scanned: list[tuple[list, list]],
+    compiled: Sequence[CompiledPredictor],
+    free: Sequence[NDArray],
+    held: NDArray,
+) -> None:
+    """Remove, in place, reference-side findings whose class's log odds cannot move jointly.
+
+    Filters ``"one"`` level and cell findings (lacking the reference class) and reference-side
+    slope findings (``slopes[1]``). A finding stays only when ``_moved_against_reference``
+    moves its class's log odds on at least one of its rows.
+    """
+    lacking = [
+        rows
+        for by_term, slopes in scanned
+        for rows in (
+            *(r for *_, found in by_term for f in found if f.boundary == "one" for r in f.rows),
+            *(item.rows for item in slopes[1]),
+        )
+    ]
+    if not lacking:
+        return
+    place, moved = _moved_against_reference(compiled, free, held, np.concatenate(lacking))
+    for at, (by_term, slopes) in enumerate(scanned):
+        slopes[1] = [item for item in slopes[1] if moved[place[item.rows], at].any()]
+        for *_, found in by_term:
+            for i, f in enumerate(found):
+                if f.boundary == "one":
+                    own = [k for k, rows in enumerate(f.rows) if moved[place[rows], at].any()]
+                    labels, rows = [f.labels[k] for k in own], tuple(f.rows[k] for k in own)
+                    found[i] = replace(f, labels=labels, rows=rows)
+            found[:] = [f for f in found if f.labels]
+
+
 def scan_predictor_separation(
     compiled: Sequence[CompiledPredictor],
     frame: EagerFrame,
@@ -282,6 +372,10 @@ def scan_predictor_separation(
     weight_values = np.asarray(weights, dtype=np.float64)
     findings: list[SeparatedTerm] = []
     curves: list = []
+    # Per-predictor scan results and their recorders, held until joint class filtering runs.
+    scanned: list[tuple[list, list]] = []
+    named_later: list[list] = []
+    free: list[NDArray] = []
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.
     from superglm.model.separated_levels import (
         record_separated_cells,
@@ -297,7 +391,7 @@ def scan_predictor_separation(
     for at, (predictor, predictor_boundaries) in enumerate(
         zip(compiled_tuple, boundary_tuple, strict=True)
     ):
-        response, own_curves = of_predictor(y, at), []
+        response, own_curves, by_term = of_predictor(y, at), [], []
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
         for term, spec in predictor.compiled.specs.items():
             if isinstance(spec, Numeric):  # Handled below by the shared slope scan.
@@ -312,8 +406,8 @@ def scan_predictor_separation(
                 intercept=predictor.intercept,
             )
             if found:
-                findings.extend(replace(f, term=f"{predictor.name}:{term}") for f in found)
-                record_separated_levels(spec, found)
+                found = [replace(f, term=f"{predictor.name}:{term}") for f in found]
+                by_term.append((record_separated_levels, spec, found))
         for record in predictor.compiled.separation_records:
             if record[0] == "curve":
                 own_curves += record[2]
@@ -333,9 +427,8 @@ def scan_predictor_separation(
                     # in the predictor can carry a constant (a numeric column of ones).
                     bounded=() if predictor.intercept or n_terms > 1 else (spec._base_level,),
                 )
-                findings.extend(found)
                 # An empty record too: it tells a scanned term from one saved before the record.
-                record_separated_levels(spec, found)
+                by_term.append((record_separated_levels, spec, found))
             else:
                 _, term, left_spec, right_spec, left, right, left_name, right_name = record
                 found = scan_interaction_term(
@@ -350,21 +443,24 @@ def scan_predictor_separation(
                     weight_values,
                     predictor_boundaries,
                 )
-                findings.extend(found)
-                record_separated_cells(predictor.compiled.interaction_specs[term], found)
+                crossed = predictor.compiled.interaction_specs[term]
+                by_term.append((record_separated_cells, crossed, found))
         blocked = np.zeros(1 + predictor.compiled.design.p, dtype=bool)
         blocked[0] = not predictor.intercept
         for g in predictor.compiled.groups:
             spec = predictor.compiled.specs.get(g.feature_name)
             blocked[1 + g.start : 1 + g.end] = not isinstance(spec, Categorical | Numeric | None)
-        of = predictor.compiled.specs, predictor.compiled.interaction_specs
+        # Ordered special levels and blank-row levels can separate on their own, so mark them free
+        # for the joint check even though their parent terms are blocked in the slope scan.
+        free.append(~blocked)
+        for g in predictor.compiled.groups:
+            free[-1][1 + g.start : 1 + g.end] |= g.subgroup_type in ("special", BLOCK)
         # For class families, test this class against all others, then the reference against all others.
         reads = [response] if y.ndim == 1 else [share[:, at], 1.0 - share[:, -1]]
         slopes = [
-            item
-            for read in reads
-            for item in separated_slopes(
-                *of,
+            separated_slopes(
+                predictor.compiled.specs,
+                predictor.compiled.interaction_specs,
                 predictor.compiled.groups,
                 predictor.compiled.design,
                 read,
@@ -373,11 +469,21 @@ def scan_predictor_separation(
                 blocked,
                 halfway=True,
             )
+            for read in reads
         ]
+        scanned.append((by_term, slopes))
+        named_later.append(own_curves)
+    if y.ndim > 1:
+        _drop_finite(scanned, compiled_tuple, free, there & (weight_values > 0.0)[:, None])
+    for predictor, own_curves, (by_term, slopes) in zip(compiled_tuple, named_later, scanned):
+        for record, spec, found in by_term:
+            findings.extend(found)
+            record(spec, found)
+        of = predictor.compiled.specs, predictor.compiled.interaction_specs
         # Deduplicate by (term, boundary, labels): both class-family scans can flag the same values.
         numbers = {
             (f.term, f.boundary, *f.labels): replace(f, term=f"{predictor.name}:{f.term}")
-            for f in record_separated_slopes(slopes, *of, frame)
+            for f in record_separated_slopes(itertools.chain(*slopes), *of, frame)
         }
         findings += numbers.values()
         curves += _on_parameter(predictor, unnamed_curves(own_curves, predictor.compiled.specs))

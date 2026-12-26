@@ -316,17 +316,27 @@ class TestThreeOrMoreClasses:
         assert clf.coef_.shape == (3, clf.coef_.shape[1]) and clf.intercept_.shape == (3,)
         assert set(clf.summary().parameter) == {"low", "mid", "top"} - {clf.classes_[most]}
 
-    @pytest.mark.parametrize("labels", [(0, 1, 2), (5.0, 7.0, 9.0), ("a", "b", "c")])
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            (0, 1, 2),
+            (5.0, 7.0, 9.0),
+            ("a", "b", "c"),
+            np.array(["2024-01-01", "2025-01-01", "2026-01-01"], dtype="datetime64[ns]"),
+        ],
+        ids=["integers", "decimals", "text", "dates"],
+    )
     def test_labels_of_any_kind_come_back(self, cover_data, labels):
-        """Integer, float and string labels must yield identical probabilities, mapped labels and mean intervals."""
+        """Integer, float, string and nanosecond date class labels must yield identical probabilities, mapped labels and mean intervals."""
         X, y = cover_data
         codes = np.searchsorted(["low", "mid", "top"], y)
         named = SuperGLMClassifier().fit(X, y)
         clf = SuperGLMClassifier().fit(X, np.array(labels)[codes])
         assert_array_equal(clf.predict_proba(X), named.predict_proba(X))
         assert_array_equal(clf.predict(X), np.array(labels)[named.predict_proba(X).argmax(1)])
-        interval = clf.mean_interval(X)
-        assert_allclose(interval[labels[1]]["mean"], clf.predict_proba(X)[:, 1])
+        assert clf.classes_.dtype == np.array(labels).dtype
+        second = clf.mean_interval(X).xs("mean", axis=1, level=1).iloc[:, 1]
+        assert_allclose(second, clf.predict_proba(X)[:, 1])
 
     def test_clone_pipeline_cross_validation_and_weights(self, cover_data):
         """Cloning, pipelines, stratified integer CV on sorted labels and sample weights must work for multiclass fits."""

@@ -82,7 +82,6 @@ from superglm.features.missing import (
     require_value,
     takes_blanks,
     unpaired,
-    valued,
 )
 from superglm.features.numeric import NumberScale, Numeric, number_scale, value_with_claims
 from superglm.features.ordered_categorical import (
@@ -567,14 +566,19 @@ class _Build:
         return build, [(spec, np.where(gap, x[first], x)) for spec, x in parents], gap
 
 
-def _number_of(build: _Build, name: Hashable) -> NumberScale | None:
-    """Return the scale summary of a ``Numeric`` column, or ``None`` for other terms."""
+def _number_of(build: _Build, kept: NDArray[np.bool_] | None, name: Hashable) -> NumberScale | None:
+    """Return the scale summary of a ``Numeric`` column over rows kept by ``kept`` that have a number.
+
+    Passing ``kept=None`` uses all rows with a number. Matching ``_Build.pair`` keeps
+    ``centre`` equal to the paired interaction's centre; returns ``None`` for other terms.
+    """
     spec, weight = build.specs.get(cast(str, name)), build.geometry_weight
     if not isinstance(spec, Numeric):
         return None
     z = numbers_of(spec, build.X.column_array(cast(str, name)))
-    rows = valued(spec, z)
-    return number_scale(z[rows], None if weight is None else weight[rows], build.claims_at(z))
+    rows = ~unpaired(z) if kept is None else kept & ~unpaired(z)
+    at = build.claims_at(np.where(rows, z, np.nan))
+    return number_scale(z[rows], None if weight is None else weight[rows], at)
 
 
 def _adopt_level_universe(build: _Build, name: str, spec: Any) -> None:
@@ -1188,9 +1192,10 @@ def _place_stretches(
 
 
 def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
-    """What a spline-by-factor build needs to hold its levels' separated curves, or None.
+    """What a spline-by-factor build needs to hold its levels' separated curves, or ``None``.
 
     A floor against another model's curves holds them where a flat curve could not follow them.
+    The final element is the factor's relativity cap when it reaches interactions, or ``None``.
     """
     parents = (rules_of(build.specs.get(name)) for name in ispec.parent_names)
     rules = [rules_of(ispec), *(each for each in parents if each.reaches_interactions)]
@@ -1198,6 +1203,8 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     if floored or not (build.scan_curves and isinstance(ispec, SplineCategorical)):
         return None
     spline = build.specs.get(ispec.spline_name)
+    factor = rules_of(build.specs.get(ispec.cat_name))
+    caps = [rule for rule in factor if rule.kind == "cap" and factor.reaches_interactions]
     return (
         build.separation_response,
         build.sample_weight,
@@ -1206,6 +1213,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
         spline if isinstance(spline, _SplineBase) else None,
         build.centre_held_as_scored,
         build.separation_offset,
+        next(iter(caps), None),
     )
 
 
@@ -1231,7 +1239,10 @@ def _exact_interaction_build(
     """
     kwargs: dict[str, Any] = {"sample_weight": weight}
     if getattr(ispec, "accepts_alias_prune_flag", False):
-        kwargs["alias_prune"] = build.alias_prune
+        # A fit-time rule (such as a relativity cap) on the crossing or either parent limits
+        # what a main effect can absorb from a cell, so no occupied cell is dropped as a copy.
+        capped = any(rules_of(parent_specs[each]) for each in ispec.parent_names) or rules_of(ispec)
+        kwargs["alias_prune"] = build.alias_prune and not capped
     separation = _curve_separation(build, ispec)
     if separation is not None:
         kwargs["separation"] = separation
@@ -1749,7 +1760,8 @@ def compile_predictor_design(
         # A build's messages are emitted from this frame, so they name the
         # compile's caller (``feature_build_messages``).
         with feature_build_messages(name, refuse):
-            read_given(term.spec, name, parameter, term.x_col, partial(_number_of, build))
+            number = partial(_number_of, build, term.kept)
+            read_given(term.spec, name, parameter, term.x_col, number)
             term.built = (
                 _exact_build(rows, assembly, term) if term.n_bins is None else _spline_knots(term)
             )

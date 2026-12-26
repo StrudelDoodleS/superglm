@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, partial
 from typing import Any, cast
 
 import numpy as np
@@ -24,6 +24,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
+from superglm._row_arrays import label_values
 from superglm._warn import warn_caller
 from superglm.distributional.prediction_design import (
     DesignReader,
@@ -155,7 +156,7 @@ class Side:
 
     def values(self, name: Any, at: NDArray[np.intp]) -> NDArray:
         """Return raw column values at block positions ``at``, broadcasting a single-row side."""
-        column = np.asarray(self.column(name), dtype=object)
+        column = np.asarray(label_values(self.column(name)), dtype=object)
         return column[at if len(column) > 1 else np.zeros(len(at), dtype=np.intp)]
 
 
@@ -452,14 +453,12 @@ def _cell_causes(
         i, j = first[i], second[j]
         return mask[np.where((i >= 0) & (j >= 0), i * width + j, -1)]
 
+    causes = [(cause, partial(has, mask=mask)) for cause, mask in _cell_masks(spec).items()]
+    if spec._open_blanks_at_fit is not None:
+        # Averaged blanks are absent from _own_levels and map to -1, the mask's last entry.
+        causes.append(("pair", lambda i, j: spec._open_blanks_at_fit[first[i], second[j]]))
     return [
-        (
-            cause,
-            name,
-            lambda i, j, mask=mask: has(i, j, mask),
-            lambda i, j: (one.labels[i], two.labels[j]),
-        )
-        for cause, mask in _cell_masks(spec).items()
+        (cause, name, mask, lambda i, j: (one.labels[i], two.labels[j])) for cause, mask in causes
     ]
 
 
@@ -568,6 +567,7 @@ def read_inputs(
                 _has_open_levels(specs[first])
                 or _has_open_levels(specs[second])
                 or _cell_masks(spec)
+                or spec._open_blanks_at_fit is not None
             ):
                 one, two = factor(first), factor(second)
                 causes = _level_causes(one, 0) + _level_causes(two, 1)

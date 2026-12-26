@@ -48,6 +48,7 @@ from typing import Any
 
 import numpy as np
 
+from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings
 from superglm.features._spline_ranges import SHAPE_NAMES, PolynomialRange, RangeError
 from superglm.features.constraint import declared_rules, read_rules, rules_data
@@ -685,7 +686,9 @@ def _native_levels(name: str, universe: list, spec, frame) -> dict[str, Any]:
     if frame is not None and name in frame.columns:
         import pandas as pd
 
-        column = pd.unique(np.asarray(frame.column_array(name), dtype=object)).tolist()
+        column = pd.unique(
+            np.asarray(label_values(frame.column_array(name)), dtype=object)
+        ).tolist()
     return native_by_text(universe, getattr(spec, "_declared_levels", None) or [], column)
 
 
@@ -751,7 +754,7 @@ def _placed_new_levels(
     """
     import pandas as pd
 
-    values = np.asarray(column, dtype=object).ravel()
+    values = np.asarray(label_values(column), dtype=object).ravel()
     values = values[~np.asarray(pd.isna(values), dtype=bool)]
     known = {str(level) for level in levels}
     unlisted = ~pd.Series(values, dtype=object).astype(str).isin(known).to_numpy()

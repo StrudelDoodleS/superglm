@@ -716,10 +716,12 @@ def _weights_by_level(
         if sample_weight is None
         else np.asarray(sample_weight, dtype=np.float64)
     )
+    # Box datetime/timedelta scalars so astype(str) matches str(level) on fitted levels.
+    text = pd.Series(values.astype(object), dtype=object) if values.dtype.kind in "mM" else values
     grouped = (
         pd.DataFrame(
             {
-                "level": pd.Series(values).astype(str),
+                "level": pd.Series(text).astype(str),
                 "weight": weights,
             }
         )

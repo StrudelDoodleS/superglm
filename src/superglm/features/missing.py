@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._row_arrays import LAST_SECOND, as_numbers, holds_dates, typed_end
+from superglm._row_arrays import LAST_SECOND, as_numbers, holds_dates, label_values, typed_end
 from superglm.types import LinearConstraintSet
 
 if TYPE_CHECKING:
@@ -395,20 +395,25 @@ def grouped(labels: NDArray | pd.Series) -> tuple[NDArray[np.intp], list[Any]]:
 
 
 def labelled(spec: Any, x: Any) -> Any:
-    """Replace blanks in ``x`` with ``"(missing)"`` when ``spec`` opts in.
+    """Return ``x`` as categorical labels for ``spec`` (blanks as ``"(missing)"`` when opted in).
 
-    Aligns whole-number columns to the int or ``.0`` spelling used by
-    ``spec._grouping`` (pandas and Polars cast integer columns with nulls to float).
-    Returns ``x`` unchanged when there are no blanks, except that whole-number
-    arrays are cast to match ``spec._grouping``'s integer or ``.0`` spelling.
+    Under ``spec._grouping``, a date or duration column is formatted as text from the values as
+    given (nanoseconds included) to match ``collapse_levels()``. Without a grouping, nanosecond
+    dates and durations become microseconds via ``label_values``. When ``spec`` opts in to blanks
+    under a grouping, whole-number arrays match the grouping's integer or ``.0`` spelling.
     """
-    if not takes_blanks(spec):
-        return x
     import pandas as pd
 
+    grouping = getattr(spec, "_grouping", None)
+    if grouping is None:
+        x = label_values(x, getattr(spec, "_levels", ()))
+    elif getattr(x, "dtype", np.dtype(object)).kind in "mM":
+        x = pd.Series(np.ravel(x)).astype(str).where(~pd.isna(np.ravel(x)), None).to_numpy()
+    if not takes_blanks(spec):
+        return x
     if isinstance(x, pd.arrays.ArrowStringArray):
         return x.fillna(LEVEL) if x.isna().any() else x
-    x, grouping = np.asarray(x).ravel(), getattr(spec, "_grouping", None)
+    x = np.asarray(x).ravel()
     gap = np.asarray(pd.isna(x))
     if grouping is not None and x.dtype.kind in "iuf":
         whole = np.where(gap, 0, x)
@@ -483,6 +488,30 @@ def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:
     return (labels == LEVEL) if reads_average(spec) else np.zeros(len(labels), dtype=bool)
 
 
+def main_rows(*parents: tuple[Any, Sequence[Hashable], NDArray]) -> NDArray[np.float64]:
+    """Return design rows for the intercept and each factor's non-base columns side by side.
+
+    Each parent is ``(spec, levels, indices)`` indexing into ``levels`` per row. Non-base
+    levels take their indicator, base levels take zeros, and an averaged ``"(missing)"``
+    entry (the last element of ``levels``) takes ``spec._blank.row``.
+    """
+    blocks = [np.ones((len(parents[0][2]), 1))]
+    for spec, levels, at in parents:
+        rows = np.array([[own == level for own in spec._non_base] for level in levels], float)
+        if reads_average(spec):
+            rows[-1] = spec._blank.row
+        blocks.append(rows[at])
+    return np.hstack(blocks)
+
+
+def averaged_cells(first: Any, second: Any, shape: tuple[int, int]) -> NDArray[np.bool_]:
+    """Return a boolean ``shape`` mask of crossed-table cells belonging to an averaged parent's trailing blank entry."""
+    cells = np.zeros(shape, dtype=bool)
+    cells[-1] |= reads_average(first)
+    cells[:, -1] |= reads_average(second)
+    return cells
+
+
 # ── Interaction pairs ───────────────────────────────────────────────────
 
 
@@ -547,11 +576,16 @@ def cap_on_level(spec: Any) -> Any:
     return None if cap.interactions or cap.against is not None else cap
 
 
-def level_in_cap(spec: Any, name: Hashable, rows: LinearConstraintSet) -> LinearConstraintSet:
+def level_in_cap(
+    spec: Any, name: Hashable, rows: LinearConstraintSet, base: NDArray | None = None
+) -> LinearConstraintSet:
     """Append linear constraints binding ``spec``'s blank-row level within its relativity cap.
 
-    Works in raw coordinates: the printed level is its own coefficient, minus the
-    curve at the base level for an ordered term. Categorical caps already include it.
+    Works in raw coordinates: the printed blank-row level is its own coefficient minus
+    the curve at its reference. For an ordered term that reference is its base level;
+    otherwise ``base`` (a row spanning ``rows.A`` followed by ``rows.linked``, as for a
+    ``Piecewise`` term with a placed break) is subtracted, or zero when ``base`` is
+    ``None``. Categorical caps already include the blank-row level.
     """
     cap = cap_on_level(spec)
     if cap is None or spec._term_kind == "categorical" or not has_level(spec):
@@ -559,15 +593,19 @@ def level_in_cap(spec: Any, name: Hashable, rows: LinearConstraintSet) -> Linear
     least, most = cap._log_bounds
     sign, bound = np.array([1.0, -1.0]), np.array([least, -most])
     sign, bound = sign[np.isfinite(bound)], bound[np.isfinite(bound)]
-    base = np.zeros(rows.n_params)
+    whole = np.hstack([rows.A, *(part for _, part in rows.linked)])
     if spec._term_kind == "ordered":
         base = spec._raw_rows([spec._level_to_value[spec._base_level]])[0]
+    elif base is None:
+        base = np.zeros(whole.shape[1])
     level = np.concatenate([np.zeros(rows.n_constraints), sign])[:, None]
-    linked = [(other, np.pad(part, ((0, len(sign)), (0, 0)))) for other, part in rows.linked]
+    ends = np.cumsum([rows.n_params, *(part.shape[1] for _, part in rows.linked)])[:-1]
+    A, *parts = np.hsplit(np.vstack([whole, -np.outer(sign, base)]), ends)
+    linked = [(other, part) for (other, _), part in zip(rows.linked, parts, strict=True)]
     bends = None if rows.bends is None else np.append(rows.bends, np.zeros(len(sign), dtype=bool))
     return replace(
         rows,
-        A=np.vstack([rows.A, -np.outer(sign, base)]),
+        A=A,
         b=np.append(rows.b, bound),
         linked=(*linked, (f"{name}[{LEVEL}]", level)),
         bends=bends,

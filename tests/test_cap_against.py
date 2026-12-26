@@ -9,6 +9,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import LinearConstraint, minimize
 
 import superglm as sg
 from superglm.diagnostics.separation import SeparationWarning
@@ -294,6 +295,62 @@ def test_a_slice_with_no_responses_past_an_age_stays_near_last_years():
     y = np.where((X["area"] == "B") & (X["age"] > 60), 0.0, y)
     held = _slices(_counts(_crossed("age", "area", cap), (X, y)), old, "age", "area")
     _inside(held, 0.95, 1.05)
+
+
+@pytest.mark.parametrize("by_region", [False, True])
+def test_a_jump_at_the_last_value_is_read_from_its_own_side(by_region):
+    """Keep a cap against last year's model on its own side of a jump at the top of the scale.
+
+    Without this, a curve capped within 5% of last year's prices either breaches the cap at the
+    top value (by 42% when the cap reaches regions) or is wrongly refused when it does not.
+    """
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame(
+        {"ncd": np.repeat(np.arange(10.0), 280), "region": rng.choice(["A", "B"], 2800)}
+    )
+    rate = 0.3 * np.exp(-0.05 * X.ncd - 0.3 * (X.ncd == 9.0))
+    then, now = (rng.poisson(rate).astype(float) for _ in range(2))
+
+    def fit(y, rule=None):
+        line = sg.s("ncd", kind="bs", degree=1, m=1, knots=[3.0, 6.0], constraint=rule).jump(at=9)
+        region = sg.cat("region", base="A")
+        terms = [line, region, sg.interaction(line, region)] if by_region else [line]
+        model = sg.SuperGLM(
+            family="poisson", terms=terms, selection_penalty=0.0, spline_penalty=0.0
+        )
+        return model.fit(X, y)
+
+    last = fit(then)
+    cap = C.cap(0.95, 1.05, against=last)
+    model = fit(now, cap.with_interactions if by_region else cap)
+
+    # In each region the values 0 to 9, then the price just below 9.
+    ncd, top = np.append(np.arange(10.0), np.nextafter(9.0, 0.0)), np.eye(11)[9]
+    line = np.column_stack([np.interp(ncd, [0, 3, 6, 9], hat) for hat in np.eye(4)])
+    own = np.kron(np.eye(2) if by_region else np.ones((2, 1)), line)
+    columns = np.column_stack([own, np.tile(top, 2)])
+    cells = pd.DataFrame({"region": np.repeat(["A", "B"], 11), "ncd": np.tile(ncd, 2)})
+    at = 11 * (X.region == "B") + X.ncd.astype(int)
+    rows, claims = np.bincount(at, minlength=22), np.bincount(at, now, minlength=22)
+    from_average = np.kron(np.eye(2), np.eye(11) - np.append(np.full(10, 0.1), 0.0))
+    old = from_average @ np.log(last.predict(cells))
+
+    def loss(eta):
+        return rows @ np.exp(eta) - claims @ eta
+
+    best = minimize(
+        lambda beta: loss(columns @ beta),
+        np.append(np.full(own.shape[1], -1.2), 0.0),
+        jac=lambda beta: columns.T @ (rows * np.exp(columns @ beta) - claims),
+        constraints=LinearConstraint(from_average @ columns, *(old + np.log([[0.95], [1.05]]))),
+        method="SLSQP",
+        options={"ftol": 1e-12, "maxiter": 500},
+    )
+    assert best.success
+    ratio = np.exp(from_average @ np.log(model.predict(cells)) - old)
+    _inside(ratio, 0.95, 1.05)
+    assert ratio.max() > 1.0499
+    assert 2 * loss(np.log(model.predict(cells))) == pytest.approx(2 * best.fun, abs=1e-3)
 
 
 def test_what_every_slice_refuses():

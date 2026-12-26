@@ -91,6 +91,11 @@ class MultinomialLikelihoodPlan:
         return self.exact_response[:, self.order]
 
     @property
+    def row_totals(self) -> NDArray[np.float64]:
+        """Total response count in each row (1 for single-label rows, sum of class counts for count-table rows)."""
+        return self.exact_response.sum(axis=1)
+
+    @property
     def plan_identifier(self) -> str:
         return "MultinomialLSS/v1:" + json.dumps(
             (self.classes, self.order, len(self.carrier), self.response_digest, self.weights.digest)

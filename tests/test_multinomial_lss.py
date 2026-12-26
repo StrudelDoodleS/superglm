@@ -1,6 +1,7 @@
 """Contract and accuracy tests for ``MultinomialLSS``: derivatives, binomial/Poisson identities, intervals, scoring and edge cases."""
 
 import pickle
+import warnings
 
 import mpmath as mp
 import numpy as np
@@ -265,6 +266,70 @@ def test_a_level_without_a_class_or_without_the_reference_is_named():
     np.testing.assert_allclose(interval["mean_se"], np.where(counts, error, np.nan), rtol=1e-3)
 
 
+def test_a_level_without_the_reference_is_finite_where_another_odds_is_shared():
+    """Keep finite standard errors for a multinomial level lacking the reference class when a shared odds anchors it.
+
+    If this fails, the level raises a false separation warning, is refused under ``separation="error"``,
+    and leaves its mean interval blank despite matching the closed-form shares and delta-method SEs.
+    """
+    counts = np.array([[210, 170, 120], [0, 7, 5]])
+    X, f = pd.DataFrame({"branch": ["main", "small"]}), sg.MultinomialLSS(CLASSES)
+    rows, plus = counts.sum(axis=1), counts[:, 1] / counts.sum(axis=1)
+    rest = (rows - counts[:, 1]).sum()
+    basic = counts[:, 0].sum() / rest  # The split of the other two classes, one for both branches.
+    shares = np.column_stack([(1 - plus) * basic, plus, (1 - plus) * (1 - basic)])
+    of_plus, of_basic = plus * (1 - plus) / rows, basic * (1 - basic) / rest
+    errors = np.sqrt(
+        np.column_stack(
+            [
+                basic**2 * of_plus + (1 - plus) ** 2 * of_basic,
+                of_plus,
+                (1 - basic) ** 2 * of_plus + (1 - plus) ** 2 * of_basic,
+            ]
+        )
+    )
+    odds = f.odds("Plus", sg.cat("branch")), f.odds("Top cover")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", sg.SeparationWarning)
+        fitted = sg.SuperLSS(f, *odds, separation="error").fit(X, counts)
+        interval = fitted.mean_interval(X).swaplevel(axis=1)
+    np.testing.assert_allclose(interval["mean"], shares, rtol=1e-6)
+    np.testing.assert_allclose(interval["mean_se"], errors, rtol=1e-6)
+    # With a branch effect in both odds they rise without limit together.
+    with pytest.warns(sg.SeparationWarning, match="branch"):
+        model(f, sg.cat("branch")).fit(X, counts)
+
+
+@pytest.mark.pins_behaviour
+def test_a_level_without_the_reference_is_named_where_other_terms_rise_with_it():
+    """Pin that a level lacking the reference class stays flagged when another odds' terms can rise with it.
+
+    Top cover can rise in the north and fall equally for agents, lifting Plus and Top cover
+    together on the small branch while lowering only the absent class elsewhere. If this fails,
+    true separation passes ``separation="error"`` without warning and reports a finite standard error.
+    """
+    X = pd.DataFrame(
+        {
+            "branch": ["main", "main", "small", "main"],
+            "region": ["S", "N", "N", "S"],
+            "channel": ["web", "agent", "web", "agent"],
+        }
+    )
+    counts = np.array([[170, 110, 50], [120, 80, 55], [0, 7, 5], [12, 3, 0]])
+    f = sg.MultinomialLSS(CLASSES)
+    odds = (
+        f.odds("Plus", sg.cat("branch")),
+        f.odds("Top cover", sg.cat("region"), sg.cat("channel")),
+    )
+    with pytest.raises(sg.SeparationError, match="branch"):
+        sg.SuperLSS(f, *odds, separation="error").fit(X, counts)
+    with pytest.warns(sg.SeparationWarning, match="branch"):
+        fitted = sg.SuperLSS(f, *odds).fit(X, counts)
+    with pytest.warns(UserWarning):
+        shown = fitted.predict_link(X, se_fit=True)[1]["Plus"]
+    np.testing.assert_array_equal(np.isnan(shown), X.branch == "small")
+
+
 @pytest.mark.parametrize("term", ["flag", sg.cat("flag")], ids=["number", "factor"])
 @pytest.mark.parametrize(
     "counts",
@@ -375,6 +440,39 @@ def test_the_calibration_table_of_each_class_counts_labels_and_tables_alike(fitt
         np.testing.assert_allclose(short[label].actual, whole[label].actual)
         band, wanted = (each[label].upper - each[label].lower for each in (short, whole))
         np.testing.assert_allclose(band, wanted, rtol=0.25)
+
+
+@pytest.mark.parametrize("term", ["cat", "numeric", "spline"])
+def test_blanks_read_the_average_customer_of_a_count_table(term):
+    """Weight ``missing="average"`` and spline geometry by row totals so a count table matches individual rows.
+
+    If this fails, unweighted table rows misprice blanks (28% instead of 13% for the third class)
+    and shift spline knots and centring away from the individual-observation fit.
+    """
+    counts = np.array([[540, 270, 90], [10, 30, 60], [40, 25, 15]])
+    X = pd.DataFrame({"channel": ["web", "broker", None], "x": [0.0, 1.0, np.nan]})
+    if term == "spline":
+        X = pd.DataFrame({"x": [*np.arange(20.0), np.nan]})
+        counts = np.random.default_rng(4).integers(5, 40, (21, 3)) * np.r_[1:21, 4][:, None]
+    each = np.repeat(np.arange(len(X)), counts.sum(axis=1))
+    labels = np.concatenate([np.repeat(CLASSES, row) for row in counts])
+    build = {
+        "cat": lambda: sg.cat("channel", missing="average"),
+        "numeric": lambda: sg.term("x", sg.Numeric(missing="average")),
+        "spline": lambda: sg.s("x", k=5, missing="average"),
+    }[term]
+    how = "fit_reml" if term == "spline" else "fit"
+    table, single = (
+        getattr(model(sg.MultinomialLSS(CLASSES), build()), how)(rows, y).predict(X).to_numpy()
+        for rows, y in ((X, counts), (X.iloc[each].reset_index(drop=True), labels))
+    )
+    np.testing.assert_allclose(table, single, rtol=1e-6)
+    if term != "spline":
+        left = counts - counts.sum(axis=1, keepdims=True) * table
+        design = np.array([[1.0, 0.0], [1.0, 1.0], [1.0, 0.1]])
+        np.testing.assert_allclose(design.T @ left, 0.0, atol=1e-4)
+        log_odds = np.log(table[:, 1:] / table[:, :1])
+        np.testing.assert_allclose(log_odds[2], 0.9 * log_odds[0] + 0.1 * log_odds[1], rtol=1e-6)
 
 
 def test_simulated_classes_follow_the_probabilities(fitted):

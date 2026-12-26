@@ -394,9 +394,9 @@ def read_given(
     """Attach ``parameter``'s comparator curve or level table to a capped term before building.
 
     ``x`` is the term's column as its curve reads it; ``number(column)`` returns a numeric term's
-    ``NumberScale`` in this model, or ``None``. When the model passed to ``against=`` pairs this
-    term with a number, its curve is shifted to this model's training average of that number so
-    both curves represent the same value.
+    ``NumberScale`` over training rows that hold both values, or ``None``. When the model passed
+    to ``against=`` pairs this term with a number, its curve is shifted to that average so both
+    curves represent the same value.
     """
     cap = next((rule for rule in rules_of(spec) if rule.against is not None), None)
     if cap is None:
@@ -470,8 +470,8 @@ def read_given_crossing(
     ``parents`` holds each parent's spec, column array and margin-centring weights.
     Both interactions are measured from the same baseline: a curve's mean over
     this model's rows (under its margin-centring weights), a number's training
-    average (plain over positive-weight rows, weighted only under
-    ``weight_semantics="frequency"``), a factor's base level, or outside a
+    average (plain over positive-weight rows that have both values, weighted only
+    under ``weight_semantics="frequency"``), a factor's base level, or outside a
     stretch.
     """
     cap = next((rule for rule in rules_of(ispec) if rule.against is not None), None)

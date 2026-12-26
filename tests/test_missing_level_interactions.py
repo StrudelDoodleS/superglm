@@ -224,6 +224,164 @@ def test_a_factors_blank_without_a_level_is_one_in_a_pair(beside):
     np.testing.assert_allclose(without, at_base, rtol=1e-12)
 
 
+def crossed_books(claims):
+    """Return ``(grid, rows, y, prices, link_se)`` with direct Poisson MLE predictions and link SEs.
+
+    ``claims`` maps ``{region: {cover: (count, positives)}}``, with base levels first and ``None``
+    for blanks; each blank carries the known levels' row shares and zero on every cross column.
+    """
+    cells = [(r, c, *claims[r][c]) for r in claims for c in claims[r]]
+    grid = pd.DataFrame(cells, columns=["region", "cover", "policies", "claims"])
+    rows = grid.loc[grid.index.repeat(grid.policies)].reset_index(drop=True)
+    y = np.concatenate([np.arange(n) < k for n, k in zip(grid.policies, grid.claims)]).astype(float)
+    n, k = grid.policies.to_numpy(float), grid.claims.to_numpy(float)
+    known, mains = grid[["region", "cover"]].notna().to_numpy(), []
+    for at, column in enumerate(["region", "cover"]):
+        own = np.array([grid[column] == level for level in grid[column].dropna().unique()[1:]]).T
+        mains.append(np.where(known[:, [at]], own, n @ own / n[known[:, at]].sum()))
+    crossed = np.einsum("ij,ik->ijk", *mains).reshape(len(n), -1) * known.all(axis=1)[:, None]
+    D = np.column_stack([np.ones(len(n)), *mains, crossed[:, crossed.any(axis=0)]])
+    b = np.r_[np.log(k.sum() / n.sum()), np.zeros(D.shape[1] - 1)]
+    for _ in range(50):
+        mean = n * np.exp(D @ b)
+        b = b + np.linalg.pinv(D.T @ (mean[:, None] * D), hermitian=True) @ D.T @ (k - mean)
+    inverse = np.linalg.pinv(D.T @ (mean[:, None] * D), hermitian=True)
+    errors = np.sqrt(np.sum(D @ inverse * D, axis=1))
+    return grid[["region", "cover"]], rows[["region", "cover"]], y, np.exp(D @ b), errors
+
+
+def crossed_fit(engine, rows, y, **options):
+    region, cover = (
+        sg.cat(name, base=rows[name][0], missing="average") for name in ("region", "cover")
+    )
+    terms, family = (region, cover, sg.interaction(region, cover)), sg.PoissonLS()
+    if engine == "lss":
+        return sg.SuperLSS(family, family.mean(*terms), **options).fit(rows, y)
+    return model(*terms, **options).fit(rows, y, tol=1e-10)
+
+
+@pytest.mark.parametrize("discrete", EITHER)
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_a_cell_without_claims_is_finite_where_averaged_blanks_have_some(engine, discrete):
+    """Keep finite estimates and standard errors for a zero-response crossed cell tied down by averaged blank rows.
+
+    If this fails, an identifiable cell raises a false separation warning, is refused under
+    ``separation="error"``, or loses its standard error; removing responses on those blanks restores the warning.
+    """
+    claims = {
+        "A": {"old": (400, 37), "new": (20, 0)},
+        "B": {"old": (400, 54), "new": (60, 6)},
+        None: {"old": (80, 10), "new": (30, 3)},
+    }
+    grid, rows, y, prices, errors = crossed_books(claims)
+    options = {"discrete": discrete}
+    fitted, said, _ = warned(lambda: crossed_fit(engine, rows, y, separation="error", **options))
+    link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
+    assert not said
+    np.testing.assert_allclose(np.exp(link), prices, rtol=1e-6)
+    np.testing.assert_allclose(shown, errors, rtol=1e-6)
+    y = np.where(rows.region.isna() & (rows.cover == "new"), 0.0, y)
+    with pytest.warns(sg.SeparationWarning, match="'A'.*'new'|'A:new'"):
+        crossed_fit(engine, rows, y, **options)
+
+
+ONE_COVER = {
+    "A": {"old": (400, 42), "new": (190, 17)},
+    "B": {"old": (300, 35), "new": (220, 26)},
+    "C": {"new": (210, 41)},
+    None: {"old": (120, 12), "new": (50, 4)},
+}
+# Blank-region claims fix a weighted sum of C and D, so both C:None and D:None remain
+# identifiable even though neither has claims of its own.
+TWO_NEW_REGIONS = {
+    "A": {"old": (400, 40), "new": (140, 17)},
+    "B": {"old": (290, 32), "new": (230, 29)},
+    "C": {"new": (200, 39), None: (18, 0)},
+    "D": {"new": (150, 21), None: (6, 0)},
+    None: {"old": (120, 11), "new": (70, 7)},
+}
+# Region C and cover Z occur on the same rows (with equal shares on blanks), so only keeping
+# their crossed cell distinguishes the blank rows from C:Z.
+SAME_ROWS = {
+    "A": {"X": (400, 40), "Y": (160, 16)},
+    "B": {"X": (300, 30), "Y": (220, 26)},
+    "C": {"Z": (200, 40)},
+    None: {None: (100, 7)},
+}
+
+# Only cover is blank on A and B, so no blank row distinguishes C or D from its crossed cell:
+# both crossed columns are data aliases and are dropped.
+STILL_COPIES = {
+    "A": {"old": (400, 40), "new": (140, 17), None: (90, 8)},
+    "B": {"old": (290, 32), "new": (230, 29), None: (60, 9)},
+    "C": {"new": (200, 39)},
+    "D": {"new": (150, 21)},
+}
+
+
+@pytest.mark.parametrize("discrete", EITHER)
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_it(
+    engine, discrete
+):
+    """Keep crossed columns that averaged blank rows distinguish and drop true data aliases.
+
+    If this fails, dropping an identifiable column biases blank-row predictions and understates their
+    standard errors, or keeping a true data alias leaves redundant cells to the solver.
+    """
+    for claims, kept in ((ONE_COVER, 2), (TWO_NEW_REGIONS, 3), (SAME_ROWS, 2), (STILL_COPIES, 1)):
+        grid, rows, y, prices, errors = crossed_books(claims)
+        fitted = crossed_fit(engine, rows, y, discrete=discrete)
+        if engine == "glm":
+            assert len(fitted._interaction_specs["region:cover"]._pairs) == kept
+        link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
+        np.testing.assert_allclose(np.exp(link), prices, rtol=1e-4)
+        np.testing.assert_allclose(shown, errors, rtol=1e-4)
+
+
+@pytest.mark.parametrize("discrete", EITHER)
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_a_new_blank_row_the_training_rows_leave_open_has_no_standard_error(engine, discrete):
+    """Warn and return NaN standard errors on averaged blank rows left open by nested levels.
+
+    Regions C and D occur only under "new", so new blank rows reading them stay open unless blank
+    training rows settle them; if this fails, an open price gets a confident standard error.
+    """
+    no_blanks = {name: {"old": (300, 31), "new": (200, 24)} for name in ("A", "B")}
+    no_blanks["C"] = {"new": (200, 39)}
+    average = [(None, "old"), (None, "new"), (None, None)]
+    for claims, asked, left_open in (
+        (no_blanks, [("B", None), ("C", None), *average], [1, 2, 3, 4]),
+        (STILL_COPIES, [("B", None), ("C", None), ("D", None), *average], [1, 2, 3, 4, 5]),
+        (ONE_COVER, [("B", None), ("C", None), *average], []),
+        (TWO_NEW_REGIONS, [("B", None), ("C", None), ("D", None), *average], []),
+    ):
+        _, rows, y, *_ = crossed_books(claims)
+        fitted = crossed_fit(engine, rows, y, discrete=discrete)
+        asked = pd.DataFrame(asked, columns=["region", "cover"])
+        (_, shown), said, _ = warned(lambda: fitted.predict_link(asked, se_fit=True))
+        assert np.flatnonzero(np.isnan(np.asarray(shown).ravel())).tolist() == left_open
+        assert bool(said) == bool(left_open)
+
+
+def test_a_cover_sold_ten_times_keeps_its_cell_beside_averaged_blanks():
+    """Keep a rare level's crossed cell when its one-in-a-million share in a blank row settles it.
+
+    If this fails, a blank row with 199,999 claims shows roughly half its 1 / sqrt(claims)
+    standard error (0.00108 instead of 0.00224).
+    """
+    sold = {("A", "X"): 458_000, ("A", "Z"): 90_000, ("C", "X"): 200_000, ("C", "Z"): 50_000}
+    sold |= {("B", "Z"): 2_000, ("C", "Y"): 1, (None, "X"): 199_999, ("B", None): 2_000}
+    grid, claims = pd.DataFrame([*sold], columns=["region", "cover"]), np.array([*sold.values()])
+    rows, y = pd.concat([grid, grid], ignore_index=True), np.repeat([1.0, 0.0], len(grid))
+    region, cover = (sg.cat(name, base=grid[name][0], missing="average") for name in grid)
+    terms = region, cover, sg.interaction(region, cover)
+    fitted = model(*terms, weight_semantics="frequency")
+    fitted.fit(rows, y, sample_weight=np.r_[claims, 9 * claims], tol=1e-10)
+    _, shown = fitted.predict_link(grid, se_fit=True)
+    np.testing.assert_allclose(shown, claims**-0.5, rtol=1e-3)
+
+
 @in_turn("kind, discrete", ["curve by level", "surface", "slope along a closed curve"], EITHER)
 def test_a_pair_of_each_parameter_is_priced_as_it_was_fitted(kind, discrete):
     X, y, rows = book()

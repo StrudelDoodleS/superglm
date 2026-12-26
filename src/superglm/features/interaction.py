@@ -15,6 +15,7 @@ Eight interaction types covering all supported feature combinations:
 from __future__ import annotations
 
 import copy
+import functools
 import inspect
 import itertools
 import warnings
@@ -26,6 +27,7 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.random
+import scipy.linalg
 import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
@@ -80,7 +82,15 @@ from superglm.features.constraint import (
     reaches_interactions,
 )
 from superglm.features.given_curve import logs_of_pairs
-from superglm.features.missing import Blank, off_every_level, paired, unpaired
+from superglm.features.missing import (
+    LEVEL,
+    Blank,
+    main_rows,
+    off_every_level,
+    paired,
+    reads_average,
+    unpaired,
+)
 from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
@@ -1090,7 +1100,7 @@ class SplineCategorical:
         """Hold each level's curve where its responses all sit on a boundary.
 
         ``separation`` is ``(response, prior weights, boundaries, level effect, main curve,
-        centre as scored, offset)``, ``binned`` the discrete path's ``(support basis, bin index,
+        centre as scored, offset, cap)``, ``binned`` the discrete path's ``(support basis, bin index,
         bin values)``. There only the level's penalty bounds its curve (``separated_curve_support``).
         Beyond the level's anchors (first and last values where responses vary) the curve is held
         (``_level_clip``), centred as scored when asked (``_centred_as_scored``); between anchors
@@ -1107,7 +1117,7 @@ class SplineCategorical:
         )
 
         response, prior_weights, boundaries, level_effect, main_curve = separation[:5]
-        centre_as_scored, offset = separation[5:]
+        centre_as_scored, offset, cap = separation[5:]
         y = np.asarray(response, dtype=np.float64)
         weights = (
             np.ones(len(y)) if prior_weights is None else np.asarray(prior_weights, np.float64)
@@ -1154,12 +1164,12 @@ class SplineCategorical:
             separated = None if result is None else result[0]
             return rows, support, idx, flags, separated, values
 
-        def scan_base(level):
+        def scan_base(*levels):
             # The base's curve is the main effect's: its raw basis on its own
             # knots, through its own projection, plus the constant the
             # factor's main effect moves.
             main_projection = getattr(main_curve, "_interaction_projection", None)
-            rows = np.flatnonzero(x_cat == level)
+            rows = np.flatnonzero(np.any([x_cat == level for level in levels], axis=0))
             if main_projection is None or not positive[rows].any():
                 return None
             if binned is None:
@@ -1181,6 +1191,20 @@ class SplineCategorical:
         base = self._base_level
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
+        floor, ceiling = (None, None) if cap is None else cap.bounds
+        # A reaching cap's floor ties each non-base curve to the base from below, and its
+        # ceiling ties the base to every level. A boundary-only level therefore separates only
+        # where the tied levels separate jointly; one-sided caps are skipped when upper boundaries exist.
+        if None in (floor, ceiling) and upper_rows.any():
+            floor = ceiling = None
+        together = functools.cache(scan_base)
+        for level, (*scanned, separated, values) in scans.items():
+            tie = ceiling if level == base else floor
+            if tie and separated is not None and not _anchors(separated, scanned[3]).size:
+                tied = together(*([base, *self._non_base] if ceiling else [base, level]))
+                left = np.empty(0) if tied is None or tied[4] is None else tied[5][tied[4]]
+                separated = separated[np.isin(values[separated], left)]
+                scans[level] = *scanned, separated if separated.size else None, values
         self._responses = {
             level: _level_responses(values, flags, idx, x_spline[rows], weights[rows], y[rows])
             for level, (rows, _, idx, flags, _, values) in scans.items()
@@ -2202,6 +2226,55 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
     return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
+def _unseen_shifts(nested: NDArray, blanks: NDArray) -> NDArray:
+    """Return orthonormal shifts of ``nested`` main effects unseen by ``blanks``, one per column.
+
+    A nested level has no non-blank training row at the other factor's base level, so its
+    crossed cells can cancel a shift of its main effect on every non-blank row. ``nested``
+    marks non-base main-effect columns of both parents; ``blanks`` holds the distinct
+    blank training rows over those columns (and may be empty).
+    """
+    shifts = np.zeros((len(nested), np.count_nonzero(nested)))
+    shifts[nested] = np.eye(shifts.shape[1])
+    # Use working precision so a rare level with a tiny blank-row share still counts as seen.
+    return shifts @ scipy.linalg.null_space(blanks[:, nested]) if len(blanks) else shifts
+
+
+def _copied_cells(shifts: NDArray, first: NDArray, second: NDArray) -> NDArray:
+    """Return indices of occupied crossed cells to drop, one per independent cell shift.
+
+    ``first`` and ``second`` give each occupied cell's two main-effect column indices in
+    ``shifts``. Two levels that occur only together shift oppositely and move no cell,
+    leaving that data alias to the solver.
+    """
+    moved = shifts[first] + shifts[second]
+    r, order = scipy.linalg.qr(moved.T, mode="r", pivoting=True)
+    # Columns of shifts have unit length, so compare |diag(r)| against factor_rcond directly.
+    return order[: np.count_nonzero(np.abs(np.diag(r)) > SHARED_RANK_POLICY.factor_rcond)]
+
+
+def _open_blanks(shifts: NDArray, *parents: Any) -> NDArray[np.bool_]:
+    """Return a boolean mask of averaged blank pairs whose prediction reads an unseen shift.
+
+    Each axis orders the base level first, then the non-base levels, then the blank slot
+    last. A blank pair reads the parents' main effects with no crossed cell, so a non-zero
+    projection onto ``shifts`` means the training rows leave its prediction undetermined.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    base = np.zeros((1, shifts.shape[1]))
+    one, two = (
+        np.vstack([base, own, spec._blank.row @ own if reads_average(spec) else base])
+        for spec, own in zip(parents, np.split(shifts, [len(parents[0]._non_base)]), strict=True)
+    )
+    found = np.zeros((len(one), len(two)), dtype=np.bool_)
+    if reads_average(parents[1]):
+        found[:, -1] = np.linalg.norm(one + two[-1], axis=1) > PREDICTION_TOLERANCE
+    if reads_average(parents[0]):
+        found[-1] = np.linalg.norm(one[-1] + two, axis=1) > PREDICTION_TOLERANCE
+    return found
+
+
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
     """A categorical interaction's non-base cells, ``raw[values]`` keyed by ``(level1, level2)``.
 
@@ -2266,14 +2339,16 @@ class CategoricalInteraction:
     all non-base level pairs.
     """
 
-    # The builder asks for this by name: only a spec that prunes ALIASED
-    # cells needs telling whether the fit's penalty makes that unsafe.
+    # The builder asks for this by name: only a spec that prunes aliased cells
+    # needs telling whether a selection penalty or fit-time rule makes that unsafe.
     accepts_alias_prune_flag = True
     # (pin_a, pin_b, pin_c) recorded by the build-time scan; unpickled models
     # saved before this field existed keep the unconstrained default.
     _bounded_groups_at_fit: tuple[bool, bool, bool] = (False, False, False)
     # The interaction its cap is against (``given_curve.read_given_crossing``).
     _given: Any = (None, None)
+    # Mask of averaged blank pairs left undetermined at fit time (``_open_blanks``), or None.
+    _open_blanks_at_fit: NDArray | None = None
 
     def __init__(
         self,
@@ -2371,46 +2446,59 @@ class CategoricalInteraction:
         # with no effective rows:
         # * empty cells (no positive-weight row): identically zero columns that each add
         #   a null direction to X'WX;
-        # * one aliased cell per exactly nested parent level: when every positive-weight
-        #   row at a non-base level of one parent sits on the other parent's non-base
-        #   grid, that level's main-effect indicator equals the sum of its occupied
-        #   cells under every working weight.  Dropping the cell at build time matches
-        #   the rank machinery's earliest-representative zeroing without forcing the
-        #   dense streamed-QR fallback.
+        # * aliased (copied) cells of nested parent levels (skipped when the caller passes
+        #   ``alias_prune=False``, as under a selection penalty or a relativity cap on the
+        #   crossing or either parent): when every non-blank positive-weight row at a
+        #   non-base level of one parent sits on the other parent's non-base grid, its
+        #   main effect matches the sum of its occupied cells on every non-blank row.
+        #   Dropping one cell per nested level matches earliest-representative zeroing
+        #   without forcing the dense streamed-QR fallback. When either parent reads
+        #   averaged blanks (which carry main-effect shares without a crossed cell),
+        #   ``_open_blanks`` records blank pairs that read any unseen nested shift, and
+        #   if blank training rows are present, ``_copied_cells`` drops one cell per
+        #   independent unseen shift that moves a cell.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)
         self._pruned_pairs = []
+        self._open_blanks_at_fit = None
         self._grid_to_col = None
-        n = len(codes)
-        weights = (
-            np.ones(n, dtype=np.float64)
-            if sample_weight is None
-            else np.asarray(sample_weight, dtype=np.float64)
+        positive = (
+            np.ones(len(codes), bool) if sample_weight is None else np.asarray(sample_weight) > 0
         )
-        on_grid, positive = codes >= 0, weights > 0.0
-        effective = np.bincount(codes[on_grid], weights=weights[on_grid], minlength=n_pairs)
-        grid_occupied = effective > 0.0
         # Record every observed cell, including base-level cells not represented by fitted columns.
         # Blank rows reading an averaged categorical parent belong to no cell.
-        out = off_every_level(cat1_spec, x_cat1) | off_every_level(cat2_spec, x_cat2)
+        blank1, blank2 = off_every_level(cat1_spec, x_cat1), off_every_level(cat2_spec, x_cat2)
+        out = blank1 | blank2
         cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
-        self._seen_cells_at_fit = np.flatnonzero(np.bincount(cells))
+        seen = np.bincount(cells, minlength=(len(self._non_base1) + 1) * (nb2 + 1)) > 0
+        self._seen_cells_at_fit = np.flatnonzero(seen)
+        seen = seen.reshape(-1, nb2 + 1)
+        grid_occupied = seen[1:, 1:].ravel()
         if bool(grid_occupied.any()):
             drop = ~grid_occupied
-            if alias_prune:
-                for i1 in range(len(self._non_base1)):
-                    rows = (idx1 == i1) & positive
-                    if rows.any() and bool(np.all(idx2[rows] >= 0)):
-                        cells = np.flatnonzero(grid_occupied[i1 * nb2 : (i1 + 1) * nb2])
-                        if cells.size:
-                            drop[i1 * nb2 + cells[-1]] = True
-                for i2 in range(nb2):
-                    rows = (idx2 == i2) & positive
-                    if rows.any() and bool(np.all(idx1[rows] >= 0)):
-                        cells = np.flatnonzero(grid_occupied[i2::nb2])
-                        if cells.size:
-                            drop[cells[-1] * nb2 + i2] = True
+            nested = np.r_[
+                seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
+            ]
+            pruned = alias_prune and nested.any()
+            if pruned and (reads_average(cat1_spec) or reads_average(cat2_spec)):
+                width, cells = nb2 + 2, np.flatnonzero(grid_occupied)
+                at1, at2 = np.where(blank1, -1, idx1 + 1), np.where(blank2, nb2 + 1, idx2 + 1)
+                met = np.unique((at1 * width + at2)[positive & out])
+                blanks = main_rows(
+                    (cat1_spec, [self._base1, *self._non_base1, LEVEL], met // width),
+                    (cat2_spec, [self._base2, *self._non_base2, LEVEL], met % width),
+                )[:, 1:]
+                shifts = _unseen_shifts(nested, blanks)
+                self._open_blanks_at_fit = _open_blanks(shifts, cat1_spec, cat2_spec)
+            if pruned and (positive & out).any():
+                mains = cells // nb2, len(self._non_base1) + cells % nb2
+                drop[cells[_copied_cells(shifts, *mains)]] = True
+            elif pruned:
+                grid = np.arange(n_pairs).reshape(-1, nb2)
+                lines = [*grid, *grid.T]
+                for level in np.flatnonzero(nested):
+                    drop[lines[level][grid_occupied[lines[level]]][-1]] = True
             kept = np.flatnonzero(~drop)
             if len(kept) == 0:
                 # The alias rule would empty the block (e.g. a fully nested
@@ -2420,7 +2508,7 @@ class CategoricalInteraction:
             if len(kept) < n_pairs:
                 remap = np.full(n_pairs, -1, dtype=np.intp)
                 remap[kept] = np.arange(len(kept), dtype=np.intp)
-                codes = np.where(on_grid, remap[np.maximum(codes, 0)], -1)
+                codes = np.where(codes >= 0, remap[np.maximum(codes, 0)], -1)
                 self._grid_to_col = remap
                 self._pruned_pairs = [self._pairs[i] for i in range(n_pairs) if remap[i] < 0]
                 self._pairs = [self._pairs[i] for i in kept]
@@ -4182,9 +4270,9 @@ class SplineNumeric(TensorInteraction):
     Built by ``interaction(value, year)``, this implements a varying-coefficient
     model (Hastie & Tibshirani, *JRSS B* 55(4), 1993) as a tensor product whose
     second margin is a straight line in spreads from the number's training
-    average (the plain average over positive-weight rows, weighted only under
-    ``weight_semantics="frequency"``; where off-boundary responses all sit at one
-    value of the number, that value replaces the average). The curve ``g`` takes the basis, ``k``,
+    average over rows that hold both values (the plain average over positive-weight
+    rows, weighted only under ``weight_semantics="frequency"``; where off-boundary
+    responses all sit at one value of the number, that value replaces the average). The curve ``g`` takes the basis, ``k``,
     single smoothing penalty order and optional stretch of its parent spline or
     ordered term, places its own knots, and carries one smoothing parameter of
     its own. Centring ``g`` on the fitting weights keeps the number's own row as
@@ -4246,7 +4334,7 @@ class SplineNumeric(TensorInteraction):
         return values / spread if spread > 0.0 else np.zeros_like(values)
 
     def _in_spreads(self, z: NDArray) -> NDArray:
-        """Evaluate the numeric margin at ``z`` in spreads from its training average."""
+        """Evaluate the numeric margin at ``z`` in spreads from its paired training average."""
         assert self._number is not None
         return self._per_spread(np.asarray(z, dtype=np.float64)[:, None] - self._number.centre)
 

@@ -314,17 +314,20 @@ two public Spanish books with every class taken as reference in turn:
 
 Choose the class customers naturally compare others against, provided it is
 large and appears in every level of every factor. When a level lacks the
-reference class, every other class's odds there have no finite estimate
-(emitting `SeparationWarning`) and the smoothing search runs longer.
-`SuperGLMClassifier` picks the class with the largest total weight (the most
-common class without `sample_weight`) automatically; `MultinomialLSS` uses
-`reference=` or the first entry of `classes`.
+reference class and the other present classes' terms can rise together there
+(as when every odds carries that factor), those odds have no finite estimate
+(emitting `SeparationWarning`) and the smoothing search runs longer; when
+another present class's odds tie the level down, the estimate and intervals
+stay finite with no warning. `SuperGLMClassifier` picks the class with the
+largest total weight (the most common class without `sample_weight`)
+automatically; `MultinomialLSS` uses `reference=` or the first entry of
+`classes`.
 
 Where a class never occurred in a factor level, crossed cell or numeric range
 during training (or was the only class present there), its standard error and
-interval are left blank (`NaN`). Any other classes that occurred together there
-keep their intervals, and `posterior_predictive()` holds absent classes at their
-fitted odds.
+interval are left blank (`NaN`) unless another class's odds tie it down. Any
+other classes that occurred together there keep their intervals, and
+`posterior_predictive()` holds absent classes at their fitted odds.
 
 ## When separate models per class are the better answer
 

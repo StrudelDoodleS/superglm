@@ -39,7 +39,7 @@ from superglm.diagnostics.convergence import (
     lss_corrected_covariance_substitute_message,
     lss_corrected_covariance_unavailable_message,
 )
-from superglm.distributional._common import row_index
+from superglm.distributional._common import no_law_rows, row_index
 from superglm.distributional._row_design import bounded_predictor_matrices
 from superglm.distributional.family import (
     ClassFamily,
@@ -1481,6 +1481,10 @@ def posterior_bounds(
     (``link_predictors.undetermined_rows``), ``estimate`` stays and summary columns are
     ``NaN`` with one consolidated warning. For ``"mean"``, draws where the law has no
     finite mean count as ``inf``, preserving ``lower`` while allowing ``upper`` to be ``inf``.
+    Rows whose fitted parameters form no valid law (``no_law_rows``) return ``NaN`` in
+    ``estimate``, all summary columns and returned draws (with one warning) unless
+    ``quantity`` requests a single parameter other than the first; individual posterior
+    draws are not checked, matching ``mean_interval``.
     """
     from superglm.distributional.link_predictors import (
         kept_at_the_end,
@@ -1509,6 +1513,10 @@ def posterior_bounds(
     with unseen_routing_quiet():  # undetermined_rows emits the consolidated level notice.
         theta_hat, outside_hat = fitted._predicted_parameters(frame, offsets, warn=False)
     read = None if callable(quantity) else _single_parameter(fitted.family, quantity)
+    no_law = np.zeros(n_observations, dtype=bool)
+    # Single non-first parameters keep their values, matching predict_parameters().
+    if read in (None, 0):
+        no_law = no_law_rows(fitted.family, theta_hat, outside_hat)
     if read is not None:
         outside_hat = outside_hat & (np.arange(outside_hat.shape[1]) == read)
     no_value = outside_hat.any(axis=1)
@@ -1532,7 +1540,7 @@ def posterior_bounds(
             f"non-finite plug-in values from named posterior quantity {quantity!r}; "
             "posterior bounds are undefined"
         )
-    estimate[no_value] = np.nan
+    estimate[no_value | no_law] = np.nan
 
     tail = 0.5 * (1.0 - coverage)
     summaries = {
@@ -1613,9 +1621,9 @@ def posterior_bounds(
             held=held,
         )
 
-    # Rows with no parameter value or undetermined contrasts have no posterior summary;
-    # their plug-in estimate stands where the fit defines one.
-    blank = no_value | undetermined
+    # Rows with no valid law, no parameter value or undetermined contrasts have no
+    # posterior summary; their plug-in estimate stands where the fit defines one.
+    blank = no_value | undetermined | no_law
     for summary in summaries.values():
         summary[blank] = np.nan
     if quantity_draws is not None:

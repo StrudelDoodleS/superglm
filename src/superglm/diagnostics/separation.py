@@ -477,8 +477,6 @@ def _level_codes(
     against the same universe, so coding the column again would only repeat
     them.
     """
-    from superglm.features.missing import reads_average
-
     levels = list(spec._levels)
     if codes is not None:
         source, codes = codes, row_array(len(codes), dtype=np.intp)
@@ -492,8 +490,6 @@ def _level_codes(
     if getattr(spec, "unseen", "error") == "base" and (codes < 0).any():
         base_index = levels.index(spec._base_level)
         codes = np.where(codes < 0, base_index, codes)
-    if reads_average(spec):  # Averaged ``(missing)`` has no fitted column to separate.
-        codes = np.where(codes == len(levels) - 1, -1, codes)
     return codes, levels
 
 
@@ -556,7 +552,11 @@ def scan_categorical_term(
     ``build_codes`` are the term's build codes, when the caller holds them;
     the scan reads them instead of coding the column again.
     """
+    from superglm.features.missing import reads_average
+
     codes, levels = _level_codes(x, spec, context=name, codes=build_codes)
+    if reads_average(spec):  # Averaged ``(missing)`` has no fitted column to separate.
+        codes = np.where(codes == len(levels) - 1, -1, codes)
     return scan_levels(name, levels, codes, y, sample_weight, boundaries, bounded=bounded)
 
 
@@ -632,10 +632,13 @@ def _crossed_boundary_flags(
     column adds ``r <-> k`` when healthy, ``r -> k`` when all-0, or ``k -> r`` when all-1;
     ``bounded = (pin_a, pin_b, pin_c)`` adds pinning edges and ignores cross columns under
     ``pin_c``. A boundary cell separates iff it has an unpinned cross column or its
-    endpoints lie in distinct strongly connected components.
+    endpoints lie in distinct strongly connected components. Averaged blank-row cells are
+    never flagged, and any that a recession direction moves are excluded from ``occ_mask``.
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
+
+    from superglm.features.missing import averaged_cells, main_rows
 
     n_l2 = len(levels2)
     n_grid = len(levels1) * n_l2
@@ -670,6 +673,8 @@ def _crossed_boundary_flags(
     zero = raw["zero"][occ_idx] if "zero" in raw else np.zeros(len(occ_idx), dtype=bool)
     one = raw["one"][occ_idx] if "one" in raw else np.zeros(len(occ_idx), dtype=bool)
     no_cross = np.ones(len(occ_idx), dtype=bool) if bounded[2] else ~has_cross
+    averaged = averaged_cells(spec1, spec2, (len(levels1), n_l2)).ravel()[occ_idx]
+    edge, no_cross = no_cross, no_cross & ~averaged
     healthy = no_cross & ~zero & ~one
     lower = no_cross & zero
     upper = no_cross & one
@@ -682,10 +687,19 @@ def _crossed_boundary_flags(
     )
     graph = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(offset + 1, offset + 1))
     _, scc = connected_components(graph, directed=True, connection="strong")
+    moved = ~edge | (scc[node_row] != scc[node_col])
+    # Averaged blank rows carry parent-level shares with no cross column, so they
+    # add no graph edge; re-check remaining uncrossed boundary cells on design rows.
+    if averaged.any() and (moved & no_cross & (zero | one)).any():
+        cells = occ_idx[edge]
+        rows = main_rows((spec1, levels1, cells // n_l2), (spec2, levels2, cells % n_l2))
+        free = np.repeat([True, not bounded[0], not bounded[1]], [1, n1, n2])
+        ends = zero[edge], one[edge], ~(zero | one)[edge]
+        found = separated_curve_support(rows, np.eye(len(free))[:, free], *ends)
+        moved[edge] = False if found is None else found[0]
+        occ_mask[occ_idx[averaged & moved]] = False
     can_sep = np.zeros(n_grid, dtype=bool)
-    can_sep[occ_idx] = (np.zeros(len(occ_idx), dtype=bool) if bounded[2] else has_cross) | (
-        scc[node_row] != scc[node_col]
-    )
+    can_sep[occ_idx] = moved & ~averaged
     return occ_mask, {b: f & can_sep for b, f in raw.items()}
 
 
@@ -704,6 +718,8 @@ def scan_interaction_term(
     bounded: tuple[bool, bool, bool] = (False, False, False),
 ) -> list[SeparatedTerm]:
     """Scan one CategoricalInteraction term for separated crossed cells."""
+    from superglm.features.missing import averaged_cells
+
     codes1, levels1 = _level_codes(x1, spec1, context=p1)
     codes2, levels2 = _level_codes(x2, spec2, context=p2)
     n2 = len(levels2)
@@ -722,7 +738,8 @@ def scan_interaction_term(
         bounded,
     )
     occupied = tuple((levels1[i // n2], levels2[i % n2]) for i in np.flatnonzero(occ_mask))
-    n_occupied = len(occupied)
+    averaged = averaged_cells(spec1, spec2, (len(levels1), n2)).ravel()
+    n_occupied = int(np.count_nonzero(occ_mask & ~averaged))
     findings: list[SeparatedTerm] = []
     for boundary in boundaries:
         flags = by_boundary[boundary]

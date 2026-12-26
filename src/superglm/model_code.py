@@ -24,11 +24,13 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
+from datetime import date, timedelta
 from typing import Any
 
 import numpy as np
 
 import superglm
+from superglm._row_arrays import label_values
 from superglm.distributional.binding import _helper_names
 from superglm.distributions import DISTRIBUTION_SHORTCUTS, resolve_distribution
 from superglm.features._spline_runtime import period_of
@@ -92,7 +94,7 @@ _COUNTED = (
     "this script on the same data reproduces the fit with a lower AIC."
 )
 # Names the text itself uses, which a term's variable must not take.
-_TAKEN = frozenset({"sg", "model", "y", "sample_weight", "offset", "family"})
+_TAKEN = frozenset({"sg", "pd", "model", "y", "sample_weight", "offset", "family"})
 _GLM_SETTINGS = (
     "active_set direct_solve discrete n_bins tol max_iter convergence retain_fit_state "
     "separation group_pricing weight_semantics"
@@ -139,6 +141,7 @@ def python_text(
         [
             f"# {said} hold the data the model is fitted on.",
             *(f"# {line}" for line in [*head, *text.head]),
+            *text.imports,
             "import superglm as sg",
             "",
             *text.preamble(),
@@ -154,7 +157,9 @@ def term_block(column: Hashable, spec) -> str:
     """The lines declaring ``spec`` on ``column``: its places, then its variable."""
     text = _Text()
     lines, _ = text.declare([("", {column: spec})])
-    return "\n".join([*(f"# {line}" for line in text.head), *text.preamble(), *lines])
+    return "\n".join(
+        [*(f"# {line}" for line in text.head), *text.imports, *text.preamble(), *lines]
+    )
 
 
 def _reads(model) -> tuple[bool, bool]:
@@ -297,6 +302,7 @@ class _Text:
         self.place_lines: list[str] = []
         self.head: list[str] = []
         self.ruled = False
+        self.imports: list[str] = []
         self.unnamed = 0
 
     def preamble(self) -> list[str]:
@@ -498,7 +504,11 @@ class _Text:
         if isinstance(x, _Code):
             return x
         if isinstance(x, np.ndarray | np.generic):
-            x = x.tolist()
+            x = label_values(x).tolist()
+        if isinstance(x, date | timedelta):
+            self.imports = ["import pandas as pd"]
+            kind = "Timedelta" if isinstance(x, timedelta) else "Timestamp"
+            return f"pd.{kind}({str(x)!r})" + ".date()" * (type(x) is date)
         if x is None or isinstance(x, bool | int | float | str):
             return repr(x)
         if isinstance(x, ChangePoint):

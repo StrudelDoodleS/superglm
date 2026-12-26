@@ -537,7 +537,7 @@ class Piecewise(RuledTerm):
         line._constraint_rules = rules_of(self).at(positions)
         line._base_knot = None
         if self._blank is not None:
-            # With a fitted level, blank rows sit at zero (the base knot) in the break columns.
+            # Blank rows carry zeros in the break columns when they have a fitted level, regardless of base.
             values, counts = self._support
             row = np.average(columns(line, values), axis=0, weights=counts)
             line._blank = replace(
@@ -553,14 +553,20 @@ class Piecewise(RuledTerm):
         with quiet_warnings():
             self._validate_support(x, seg, frac, weights, None)
 
-    def _rows_with(self, line: Piecewise) -> LinearConstraintSet:
-        """The rows of ``line``, on this term's columns and one for each break it has placed."""
+    def _rows_with(self, line: Piecewise) -> tuple[LinearConstraintSet, NDArray]:
+        """Return constraint rows for ``line`` and the design row at its base knot.
+
+        Both span this term's own columns followed by one column per placed break. The
+        base-knot row is the reference from which a relativity cap measures, and is
+        non-zero when a placed break moves the base knot.
+        """
         line._settle()
         own = curve_alone(self).transform(line._knots)
         values = np.hstack([own, columns(line, line._knots)])
-        rows = line._rule_rows(values - values[line._base_index])
+        base = values[line._base_index]
+        rows = line._rule_rows(values - base)
         A, found = np.hsplit(rows.A, [self._non_base_indices.size])
-        return replace(rows, A=A, linked=(("found", found),))
+        return replace(rows, A=A, linked=(("found", found),)), base
 
     # ── basis ────────────────────────────────────────────────────────
 
