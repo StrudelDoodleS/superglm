@@ -27,8 +27,9 @@ taking one of three or more named classes, see
 
 ## First Gaussian model
 
-NEON: Pass a family, then each of its parameters as a keyword with a list of terms.
-The keywords may be in any order. Results use the family's canonical order.
+Pass a family, then each modelled parameter as a keyword mapped to a list of
+terms. Keywords may appear in any order; results always use the family's
+canonical order.
 
 ```python
 from superglm import GaussianLS, SuperLSS, s
@@ -51,33 +52,34 @@ mean.
 ### Migrating existing construction
 
 The former `SuperLSS(family=family, predictors=...)` constructor is removed.
-NEON: Pass the family positionally, then each parameter as a keyword with its terms, or
-declarations bound to that same family. The [migration guide](../development/migrations/family-bound-predictors.md)
-shows the before and after forms, including term conversion, predictor controls
-and programmatic construction with `*declarations`.
+Pass the family positionally, followed by each modelled parameter as a keyword
+with its terms — or by declarations bound to that same family instance. The
+[migration guide](../development/migrations/family-bound-predictors.md) shows
+the before and after forms, including term conversion, predictor controls and
+programmatic construction with `*declarations`.
 
 ## Declaring terms and parameters
 
-NEON: A parameter left out, or given `[]`, is one number for the whole book (an
-intercept only). At least one parameter must be given. The model copies the
-declarations and family configuration at construction.
+Any parameter left out, or given `[]`, is estimated as one constant for the
+whole book (an intercept only). At least one parameter must be given. The model
+copies the declarations and family configuration at construction.
 
-NEON: Use `s("age")` for a spline, `cat("region")` for categories, `re("broker")` for
+Use `s("age")` for a spline, `cat("region")` for categories, `re("broker")` for
 a random effect, a bare column name (`"age"`) for a straight line, and
-`offset("log_exposure")` for the parameter's offset. A bare name never infers
-categories from the data. One term needs no list. A `{column: spec}`
-dict, such as a `features` dict written for `SuperGLM`, can stand among the
+`offset("log_exposure")` for a link-scale offset. A bare column name never
+infers categories from the data. A single term needs no list. A `{column: spec}`
+dict — such as a `features` dict written for `SuperGLM` — can stand among the
 terms and adds one term per entry, in the dict's order:
 `location=[{"age": Spline(k=10), "vehicle_age": Spline(k=8)}, ti("age", "vehicle_age")]`.
 
-NEON: The helper form declares the same model, by position:
-`SuperLSS(family, family.location(s("age")), family.scale())`, with `family` the same
-instance throughout. A helper is needed for another link or for no intercept, and its
-result can also be the keyword's value:
-`location=family.location(s("age"), link="log")`, `scale=family.scale(cat("region"),
-intercept=False)`.
-See
-[Declaring terms](specify-features.md#declaring-terms).
+Family helpers declare the same model positionally:
+`SuperLSS(family, family.location(s("age")), family.scale())`, using the same
+`family` instance throughout. A helper is needed only to change the link
+(`link=`) or drop the intercept (`intercept=False`), and its result can also be
+passed under the parameter's keyword:
+`location=family.location(s("age"), link="log")`,
+`scale=family.scale(cat("region"), intercept=False)`.
+See [Declaring terms](specify-features.md#declaring-terms).
 
 ```python
 from superglm import GaussianLS, Numeric, SuperLSS, cat, re, s, term, ti
@@ -131,11 +133,12 @@ Snapshots do not isolate arbitrary mutable globals or state captured by closures
 
 ## Family predictor names
 
-These are the currently supported helper names. Call each helper with its
-terms, or with no terms for an intercept-only predictor. The result names
-also identify parameters in offsets and penalty keys.
+Use the result column names as keywords in `SuperLSS`, as well as in offsets
+and penalty keys; omit any parameter to estimate it as an intercept only. Use
+the helper names when setting `link=` or `intercept=False` (calling a helper
+with no terms declares an intercept-only predictor).
 
-| Family | Helpers | Result columns | Parameter meanings |
+| Family | Helpers | Keywords and result columns | Parameter meanings |
 | --- | --- | --- | --- |
 | `GaussianLS` | `location`, `scale` | `location`, `scale` | Response mean and standard deviation |
 | `GammaLS` | `mean`, `scale` | `mean`, `scale` | Response mean and coefficient of variation |
@@ -149,8 +152,8 @@ also identify parameters in offsets and penalty keys.
 | `TwoPieceNormalLSS` | `location`, `scale`, `skew` | `location`, `scale`, `skew` | Two-piece location, scale and epsilon asymmetry |
 | `TwoPieceLogNormalLSS` | `mean`, `scale`, `skew` | `mean`, `scale`, `skew` | Response mean, log-response scale and epsilon asymmetry |
 | `PoissonLS` | `mean` | `mean` | Response mean |
-| `ZIP()`, `ZINB()`, `ZIT()` | helpers of `PoissonLS`, `NegativeBinomialLS`, `TweedieLSS`, plus `extra_zero` | columns of that family, then `extra_zero` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean) and extra-zero probability |
-| `ZIP(tied=True)`, `ZINB(tied=True)`, `ZIT(tied=True)` | helpers of `PoissonLS`, `NegativeBinomialLS`, `TweedieLSS` | columns of that family, then `zero_level`, `zero_slope` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean), log-odds of an extra zero at mean 1, and their fall per unit of `log(mean)` |
+| `ZIP()`, `ZINB()`, `ZIT()` | helpers of `PoissonLS`, `NegativeBinomialLS` or `TweedieLSS`, plus `extra_zero` | columns of that base law, plus `extra_zero` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean) and extra-zero probability |
+| `ZIP(tied=True)`, `ZINB(tied=True)`, `ZIT(tied=True)` | helpers of `PoissonLS`, `NegativeBinomialLS` or `TweedieLSS` | columns of that base law, plus `zero_level`, `zero_slope` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean), log-odds of an extra zero at mean 1, and their fall per unit of `log(mean)` |
 | `Hurdle(base)` | helpers of `base`, plus `zero` | columns of `base`, then `zero` | Overall `E[Y]` on amounts with a mean (base count mean on counts) and probability of zero |
 
 `LogNormalLS`, `GeneralizedGammaLSS` and `TwoPieceLogNormalLSS` also accept
@@ -369,8 +372,8 @@ not mistaken for a worse fit.
 When rows are at that limit and the fit's final curvature is singular in a size
 direction, the size coefficients are not identified, and the fit says so with a
 `ConvergenceWarning` kept in `result_.warnings`: it reports how many rows are at
-the limit and suggests a constant size (NEON: `theta` left out, and no
-size offset when that offset varies across rows) or the Poisson family; only the
+the limit and suggests a constant size (leaving `theta` out, with no size offset
+when that offset varies across rows) or the Poisson family; only the
 Poisson family is suggested when the size is already constant or no row
 identifies a constant size. Rows at the limit alone do not trigger it: when the
 other rows identify every size coefficient the fit is silent. The check does not
@@ -400,9 +403,8 @@ explicitly, `predict_cdf(new, 1, offsets={"mean": log_e, "theta": log_e})`.
 The fit and every check of the whole distribution refuse outcomes that are not
 whole counts on their row (the most common slip is forgetting `sample_weight`)
 and explain both supported ways to pass count data; `sg.mean_reliability`,
-which compares means only, does not. For books with more zeros than a negative binomial
-predicts, <!-- NEON --> fit `ZINB()` or
-`Hurdle(NegativeBinomialLS())` (see
+which compares means only, does not. For books with more zeros than a negative binomial predicts, fit `ZINB()` (or
+`ZINB(tied=True)`) or `Hurdle(NegativeBinomialLS())` (see
 [Fit a model with extra zeros](fit-a-model-with-extra-zeros.md));
 [Check claim-free policies](check-claim-free-policies.md) shows how to diagnose where
 claim-free counts miss.
@@ -1291,8 +1293,9 @@ zero), `NegativeBinomialLS` and `PoissonLS` (counts), `ZIP`,
 
 ## Tweedie mean–dispersion–power model
 
-`TweedieLSS` has response support `[0, ∞)`, including a point mass at zero. NEON: Its
-parameters are `mean`, `dispersion` and `power`; its helpers are named `mu`, `phi` and `p`:
+`TweedieLSS` has response support `[0, ∞)`, including a point mass at zero. Its
+parameters — and `SuperLSS` keywords — are `mean`, `dispersion` and `power`;
+its family helpers are `mu`, `phi` and `p`:
 
 ```python
 from superglm import LambdaPolicy, SuperLSS, TweedieLSS, s

@@ -93,7 +93,8 @@ model = SuperLSS(
 )
 ```
 
-NEON: The family comes first. Then each parameter is a keyword with a list of terms:
+The family comes first. Each modelled parameter then takes a keyword mapped to
+its list of terms:
 
 - `location=[...]` models the Gaussian conditional mean. Age has a smooth
   effect and region has a categorical effect.
@@ -104,19 +105,20 @@ These declarations are configuration. `model` owns the fit. The age smooths
 have separate coefficients because they belong to different predictors.
 
 `kind="cr"` selects a cubic regression spline. `k` sets its basis size;
-smoothing determines how much of that flexibility the fit uses. NEON: for a
+smoothing determines how much of that flexibility the fit uses. For a
 straight line instead of a curve, write the column name alone, `"age"`.
 Categories are always explicit with `cat(...)`, including categories stored
 as numbers.
 
-NEON: A parameter you leave out, or give `[]`, is one number for the whole book,
-estimated from the data (an intercept only). At least one parameter must be
-given. The keywords may be in any order.
+Any parameter you leave out, or pass as `[]`, is estimated as one constant for
+all rows (an intercept only). Pass at least one parameter; keywords may appear
+in any order.
 
-NEON: every parameter also has a helper on the family, such as
-`family.scale(...)`. It is needed only for another link (`link=`) or no intercept
-(`intercept=False`): make the family first, then pass
-`scale=family.scale(..., link=...)` with that same family as the first argument.
+Each parameter also has a helper on the family, such as `family.scale(...)`.
+You only need a helper to change the link (`link=`) or drop the intercept
+(`intercept=False`): create the family first, then pass
+`scale=family.scale(..., link=...)` alongside that same family instance as the
+first argument.
 
 ## Fit the model
 
@@ -186,9 +188,9 @@ scores the predicted distribution, so spread matters as well as mean. For
 your own data, make the split respect time or group boundaries when those
 matter.
 
-NEON: `scale` is left out, so it is one number for all rows. Constructing and
-fitting `constant_scale` leaves the first model's fit intact. The models each
-copy their configuration at construction.
+`scale` is left out, so the fit estimates one standard deviation for all rows.
+Constructing and fitting `constant_scale` leaves the first model's fit intact;
+each model copies its configuration at construction.
 
 ## Choose another response family
 
@@ -197,7 +199,8 @@ positive values. `TweedieLSS` admits both zeros and positive values.
 `NegativeBinomialLS` models overdispersed counts. Their predictor names differ
 because their parameters differ.
 
-NEON: For example, a Tweedie model has three parameters:
+For example, a Tweedie model has three parameters (`mean`, `dispersion` and
+`power`):
 
 ```{code-cell} ipython3
 from superglm import TweedieLSS
@@ -209,10 +212,10 @@ tweedie_model = SuperLSS(
 )
 ```
 
-NEON: This declares the mean and dispersion predictors. The third parameter,
-`power`, is left out, so one power value is estimated for all rows. The keywords
-are the names used in results and offsets. This code only constructs the model;
-fit it to a response for which the Tweedie law is appropriate.
+This declares the mean and dispersion predictors. The third parameter, `power`,
+is left out, so one power value is estimated for all rows. The keywords match
+the parameter names used in results and offsets. This code only constructs the
+model; fit it to a response for which the Tweedie law is appropriate.
 
 See [family predictor names](../how-to/fit-a-distributional-model.md#family-predictor-names)
 for all nine families, including what their scale and shape parameters mean.

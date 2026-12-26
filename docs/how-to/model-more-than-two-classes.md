@@ -146,11 +146,12 @@ are odds tables, not probability tables).
 
 `*family.all_odds(*terms)` gives every non-reference class the same terms, each
 with its own curve and smoothing parameter. To give each class different terms,
-or to add a log-odds offset, NEON: give each non-reference class its own keyword, named after
-the class with an underscore for each space (`family.class_parameters` lists the names). A
-class left out has one number for its odds. `family.odds(class, ...)` declares the same by
-position, and is the way for a class whose name is also an option of `SuperLSS`, such as
-`discrete`:
+or to add a log-odds offset, pass each non-reference class as its own keyword
+in `SuperLSS` using the Python names in `family.class_parameters` (spaces become
+underscores, so `"Fire and theft"` is `Fire_and_theft`). Any class left out is
+estimated as a constant log-odds intercept. To declare a class whose name
+matches a `SuperLSS` option (such as `discrete`), pass `family.odds(name, ...)`
+positionally instead:
 
 ```python
 by_class = sg.SuperLSS(

@@ -2,9 +2,7 @@
 
 You have fitted a frequency model and see far more zero-claim policies than it predicts, or you are modelling total claim cost per policy where roughly 95% of policies have zero cost. Start by comparing the observed share of zeros `(y == 0).mean()` against what your current model expects, `model.predict_zero(X)["zero"].mean()`, and checking by rating band with [Check claim-free policies](check-claim-free-policies.md).
 
-When a gap remains after giving the ordinary model good terms and overdispersion, two kinds of `SuperLSS` family add a separate predictor for the zeros: `sg.ZIP()`, `sg.ZINB()` and `sg.ZIT()`, and `sg.Hurdle(base)`. With `tied=True`, the first three use only the mean predictor and let the chance of an extra zero follow from the mean.
-
-<!-- NEON: rewrite the paragraph above. ZIP, ZINB and ZIT are the zero-inflated PoissonLS, NegativeBinomialLS and TweedieLSS; only Hurdle takes a base. -->
+When a gap remains after giving the ordinary model good terms and overdispersion, two kinds of `SuperLSS` family handle extra zeros. `sg.ZIP()`, `sg.ZINB()` and `sg.ZIT()` are the zero-inflated versions of `PoissonLS`, `NegativeBinomialLS` and `TweedieLSS` — each adds an `extra_zero` predictor by default, or lets the extra-zero chance follow the mean when you pass `tied=True`. `sg.Hurdle(base)` is the only one that wraps a base family you pass in, pairing a `zero` predictor with a law for positive outcomes.
 
 ## Two readings of extra zeros, and when to choose which
 
@@ -78,7 +76,7 @@ Observed mean: 0.8675, predicted: 0.8668
 Log-score gain over Poisson: 190.9 (SE 19.9)
 ```
 
-`predict_zero()` works on any family with a point mass at zero (`PoissonLS`, `NegativeBinomialLS`, `TweedieLSS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle`) and returns a table with column `zero` for $P(Y = 0)$. For `ZIP`, `ZINB` and `ZIT` it adds two columns that sum to `zero`: `extra` (the structural extra-zero probability — equal to `extra_zero` in `predict_parameters()`, or derived from the mean, level and slope with `tied=True`) and `own` (the base law's own zeros among the remaining rows). Here `0.323 + 0.216 = 0.539`, matching the observed 54.0% zeros, and the log-score gain over plain Poisson is nearly ten standard errors. Notice that `extra_zero` takes no exposure offset: a policy that can never claim stays zero regardless of cover length, while `mean` takes `offset="log_cover"`.
+`predict_zero()` works on any family with a point mass at zero (`PoissonLS`, `NegativeBinomialLS`, `TweedieLSS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle`) and returns a table with column `zero` for $P(Y = 0)$. For `ZIP`, `ZINB` and `ZIT` it adds two columns that sum to `zero`: `extra` (the structural extra-zero probability — equal to `extra_zero` in `predict_parameters()`, or derived from the mean, level and slope with `tied=True`) and `own` (the base law's own zeros among the remaining rows). Here `0.323 + 0.216 = 0.539`, matching the observed 54.0% zeros, and the log-score gain over plain Poisson is nearly ten standard errors. Notice that `extra_zero` takes no exposure offset: a policy that can never claim stays zero regardless of cover length, while `mean` includes `sg.offset("log_cover")` in its term list.
 
 ## What `mean` stands for, and why count hurdles differ
 
@@ -108,7 +106,7 @@ Overall-mean prediction: 0.8668, base-form prediction: 0.8668
 
 ## One predictor or two: tying extra zeros to the mean
 
-`sg.ZIP(tied=True)` fits the same zero-inflated law as `ZIP()` — likewise `ZINB` and `ZIT` — without a separate predictor for the extra zeros. Instead, each row's log-odds of an extra zero follow directly from its mean: `logit(p) = zero_level - zero_slope * log(mean)`. Both `zero_level` and `zero_slope` are single numbers shared across the whole book and estimated alongside the curves and factors, so you declare only the base predictors.
+`sg.ZIP(tied=True)` fits the same zero-inflated law as `ZIP()` — likewise `ZINB` and `ZIT` — without a separate predictor for the extra zeros. Instead, each row's log-odds of an extra zero follow directly from its mean: `logit(p) = zero_level - zero_slope * log(mean)`. Both `zero_level` and `zero_slope` are single numbers shared across the whole book and estimated alongside the curves and factors, so you only need to declare the base terms (for instance `mean=[...]`).
 
 Choose `tied=True` when:
 
@@ -160,7 +158,7 @@ On this book, two predictors are the right model (`ZIP()` beats the tied fit by 
 
 ## Total cost per policy with mostly zeros
 
-For a cost-per-policy book where about 94% of policies have zero cost, `Hurdle(GammaLS())` pairs the probability of no claim with a Gamma severity distribution for positive claims. Put `offset="log_cover"` on both parts: on `zero(..., link="cloglog")`, $-\log P(Y = 0)$ is the Poisson claim rate, which scales proportionally with cover; and on `mean` (overall expected cost for the row's cover), expected cost scales with cover too. Under `parametrisation="base"`, `mean` is the expected cost of a policy *given a claim*, which does not grow with cover, so the offset then belongs on `zero` alone.
+For a cost-per-policy book where about 94% of policies have zero cost, `Hurdle(GammaLS())` pairs the probability of no claim with a Gamma severity distribution for positive claims. Put the `"log_cover"` offset on both parts: `sg.offset("log_cover")` in `mean` (overall expected cost for the row's cover scales with cover), and `offset="log_cover"` on `family.zero(..., link="cloglog")` (where $-\log P(Y = 0)$ is the Poisson claim rate, which scales proportionally with cover). Under `parametrisation="base"`, `mean` is the expected cost of a policy *given a claim*, which does not grow with cover, so the offset then belongs on `zero` alone.
 
 ```python
 policies = people.copy()
@@ -189,7 +187,7 @@ Observed mean cost: 78.2, predicted: 77.8
 
 ## A hurdle on counts, and reading the zero link
 
-Fitting `Hurdle(PoissonLS())` to the count book uses `parametrisation="base"` by default and takes `offset="log_cover"` in both parts: on `zero(..., link="cloglog")` so the claim-free probability scales with cover, and on `mean` so longer covers also allow more multi-claim policies.
+Fitting `Hurdle(PoissonLS())` to the count book uses `parametrisation="base"` by default and puts the `"log_cover"` offset on both parts: `offset="log_cover"` on `hurdle_family.zero(..., link="cloglog")` so the claim-free probability scales with cover, and `sg.offset("log_cover")` in `mean` so longer covers also allow more multi-claim policies.
 
 ```python
 hurdle_family = sg.Hurdle(sg.PoissonLS())
@@ -248,10 +246,10 @@ SuperLSS ZIP fit: the data show no extra zeros in any row: PoissonLS() already p
 
 Nothing is broken when you see that notice — fit the base family directly (or remove terms from `extra_zero`). The same notice appears when only certain levels have no extra zeros, or in a hurdle when a level has no zero outcomes at all, counting the affected rows.
 
-With `tied=True`, the same notice appears when the extra-zero chance vanishes across every row (or across most rows while a few at one end of the mean keep a positive chance). A separate notice warns when `zero_slope` stops at its limit of 32 (the data ask for an extra-zero chance that jumps sharply at one mean): predictions remain usable, the slope has no standard error, and you should compare with the plain base family and with `ZIP()`. More often, a book without extra zeros finishes with no notice at all, leaving a small extra-zero chance at the lowest or highest means and wide standard errors for `zero_level` and `zero_slope`. Always run `compare()` against the plain base family before keeping a tied fit. On such books, default-form predictions still stay close to the base family — across 80 simulated books the typical row differs by 0.1% to 0.5% (4.8% in the worst book) and a single row by up to 20%, against the base family's own typical error of 3% to 7% — whereas under `parametrisation="base"` the rows with the lowest means can be predicted near zero. On a small book, `parametrisation="base"` can also have two good answers and stop at the first one reached; also fit the default form (or start from more data) and compare log-likelihoods or held-out scores.
+With `tied=True`, the same notice appears when the extra-zero chance vanishes across every row (or across most rows while a few at one end of the mean keep a positive chance). A separate notice warns when `zero_slope` stops at its limit of 32 (the data ask for an extra-zero chance that jumps sharply at one mean): predictions remain usable, the slope has no standard error, and you should compare with the plain base family and with the untied zero-inflated family (such as `ZIP()`). More often, a book without extra zeros finishes with no notice at all, leaving a small extra-zero chance at the lowest or highest means and wide standard errors for `zero_level` and `zero_slope`. Always run `compare()` against the plain base family before keeping a tied fit. On such books, default-form predictions still stay close to the base family — across 80 simulated books the typical row differs by 0.1% to 0.5% (4.8% in the worst book) and a single row by up to 20%, against the base family's own typical error of 3% to 7% — whereas under `parametrisation="base"` the rows with the lowest means can be predicted near zero. On a small book, `parametrisation="base"` can also have two good answers and stop at the first one reached; also fit the default form (or start from more data) and compare log-likelihoods or held-out scores.
 
 In simulation-based intervals and predictive draws (`posterior_predictive`, `posterior_bounds`, and `mean_interval` in the base form), a zero-part probability sitting right at 0 or 1 with no reliable standard error is held fixed at its fitted value, so the interval reflects uncertainty in the remaining parameters instead of swinging across the whole probability range (`posterior_predictive` emits a warning counting those rows). Anywhere inside the range, the zero probability is always drawn — even when its standard error is wide — so its uncertainty stays in the interval. In a base-form count hurdle, a level whose positive counts are all 1 has its base `mean` held at its fitted value in the same way, with a warning, so its interval comes from the probability of a zero alone.
 
 ## Weights and exposure
 
-Use `weight_semantics="case"` or `"frequency"` when rows carry observation weights or integer replication counts. Non-unit prior weights (`weight_semantics="prior"`) are refused because an average of zero-inflated or hurdle outcomes does not follow a distribution of the same family. Instead of fitting claims per year weighted by exposure, pass whole counts or whole costs and supply log cover as an `offset=` on the appropriate predictors.
+Use `weight_semantics="case"` or `"frequency"` when rows carry observation weights or integer replication counts. Non-unit prior weights (`weight_semantics="prior"`) are refused because an average of zero-inflated or hurdle outcomes does not follow a distribution of the same family. Instead of fitting claims per year weighted by exposure, pass whole counts or whole costs and supply log cover as an offset (`sg.offset("log_cover")`, or `offset="log_cover"` on a family helper) on the appropriate predictors.

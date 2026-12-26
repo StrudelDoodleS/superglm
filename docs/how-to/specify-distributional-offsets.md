@@ -1,8 +1,9 @@
 # Specify offsets in distributional predictors
 
 An offset is a known addition to a linear predictor, with coefficient fixed at
-one. NEON: Declare it with `offset(...)` in the parameter's list of terms. It adds no estimated term,
-penalty, effective degrees of freedom, or coefficient uncertainty.
+one. Declare it with `offset(...)` inside the parameter's list of terms. It
+adds no estimated term, penalty, effective degrees of freedom, or coefficient
+uncertainty.
 
 ```python
 import numpy as np
@@ -19,9 +20,9 @@ prediction = model.predict(new_rows)
 Here the mean predictor is `intercept + age_effect + log_exposure + adjustment`.
 The log link exponentiates that sum. Supply the logarithm yourself: an offset
 does not automatically log an exposure, implement an earning law, or evaluate
-an expression. NEON: Every parameter accepts offsets. Several in one list add up. The
-family helpers take the same sources as `offset=`, as in
-`family.mean(s("age"), offset="log_exposure")`.
+an expression. Every parameter accepts offsets, and multiple `offset(...)`
+entries in one list add up. Family helpers accept the same sources through
+`offset=`, as in `family.mean(s("age"), offset="log_exposure")`.
 
 `SuperLSS.fit` and `fit_reml` take no `offsets` argument, positional or keyword.
 The `SuperGLM` offset API is unchanged.
@@ -45,7 +46,7 @@ refused. For one constant offset, supply a full vector such as
 `np.full(len(train), 0.2)`. Sources may differ between predictors. Omitting
 terms gives an intercept-only predictor that can still have an offset.
 
-NEON: The generic binder takes `offset=`, as the family helpers do:
+The generic binder takes `offset=`, matching the family helpers:
 
 ```python
 from superglm import bind_predictor
