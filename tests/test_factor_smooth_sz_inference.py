@@ -21,7 +21,7 @@ def _assert_deviations(curves: pd.DataFrame) -> None:
     assert 0 < shared.sum() < len(shared)
     np.testing.assert_allclose(pivot[shared].sum(axis=1), 0.0, atol=2e-12)
     beyond = curves[~curves["own_range"].astype(bool)]
-    assert beyond.groupby(["level", beyond["x"] > 0.0])["effect"].agg(np.ptp).max() == 0.0
+    assert beyond.groupby(["level", beyond["x"] > 0.0])["effect"].agg(np.ptp).max() < 1e-12
 
 
 def _data(

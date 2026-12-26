@@ -1730,7 +1730,7 @@ class FactorSmooth:
 
         Under ``basis="sz"`` without ``select=True``, ``b(x) @ coef`` matches predictions inside
         each level's positive-weight training range only; beyond that range the deviation holds
-        constant at the nearest endpoint (:meth:`_on_own_rows`), as :meth:`factor_smooth` reports.
+        constant at the nearest endpoint (``_on_own_rows``), as ``factor_smooth()`` reports.
         """
         blocks = self._level_blocks(beta)
         extra: dict[str, Any] = {}
