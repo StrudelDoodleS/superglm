@@ -304,8 +304,8 @@ class _Reader:
         prepared, spec = row.prepared, self.specs[group.feature_name]
         statistic, rank, p = (row.cells[key] for key in ("statistic", "rank", "p_value"))
         why = "no test: a break was found on these rows" if prepared.found else ""
-        # NEON: a level the fit held out altogether leaves a test of the others: as many degrees of
-        # NEON: freedom as levels printed with an error. A level tied to another term leaves more.
+        # A level dropped on its own leaves a test of the rest (rank == told).
+        # A level collinear with another term raises rank above told and mixes both terms.
         untold = sum(line.words == _UNTOLD for line in values)
         told = sum(len(line.figures) > 1 for line in values)
         if values and (rank == 0.0 or (untold and rank != told)) and math.isfinite(p):

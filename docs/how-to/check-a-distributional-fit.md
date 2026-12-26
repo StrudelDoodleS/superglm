@@ -348,7 +348,9 @@ How to read the report:
   2013 for curves and random effects; Wald chi-square for factors, ordered factors,
   cells and slopes). `no test` appears for a searched change point, a separated base or
   all non-base levels separated, collinear terms, a common curve beside an `sz` smooth,
-  or a post-fit repair. Under a smooth, `edf` and `λ` appear, plus `error a to b`
+  or a post-fit repair. Where some levels or cells are dropped on their own alongside
+  others with standard errors, the test covers the others and notes how many it leaves
+  out. Under a smooth, `edf` and `λ` appear, plus `error a to b`
   (smallest to largest standard error along the curve) on an ordinary curve or
   polynomial (not ordered factors, curves by level or surfaces).
 - **Levels, cells, slopes and knots:** each line is the link-scale contrast against the
@@ -364,9 +366,12 @@ How to read the report:
   cell (excluded from the test) or a level whose cell at the other factor's base has
   none; when the **base level** itself lies on the boundary, every other level and the
   intercept print `SEP`, the term prints `no test`, and the note asks for a healthy
-  base. `not determined by the training rows` marks an aliased coefficient (collinear
-  with another term, an `sz` smooth with a thin level, or the intercept). `no training
-  rows: read as the base` marks a declared level absent from training.
+  base. `not determined by the training rows` marks an aliased coefficient (dropped on
+  its own by the fit, or collinear with another term, an `sz` smooth with a thin level,
+  or the intercept). A level or cell dropped on its own is left out of the term test
+  with a note when other levels or cells have standard errors; one tied to another term
+  makes the term print `no test`. `no training rows: read as the base` marks a declared
+  level absent from training.
 - **Underlying `DataFrame`:** ten columns (`parameter`, `term`, `edf`, `lambda`,
   `statistic`, `rank`, `p_value`, `estimate`, `se`, `note`) with one row per intercept
   and per term, plus rows for special levels, non-categorical `(missing)`, jumps, kinks

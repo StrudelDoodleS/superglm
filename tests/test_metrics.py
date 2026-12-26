@@ -3530,7 +3530,7 @@ class TestModelSummaryAPI:
                 assert abs(r1.coef - r2.coef) < 1e-10
 
     def test_metrics_summary_says_how_the_model_was_fitted(self, fitted):
-        """NEON: `metrics().summary()` called a REML fit `MLE` with a group lasso, and counted other iterations."""
+        """``metrics().summary()`` would disagree with ``summary()`` on the fitting method, selection penalty, convergence or iteration count of a REML fit."""
         _, X, y = fitted
         smooth = SuperGLM(
             features={"x": Spline(kind="ps", n_knots=8)}, selection_penalty=0.0

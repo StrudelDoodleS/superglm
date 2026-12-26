@@ -409,7 +409,7 @@ def test_two_factors_that_say_the_same_have_no_errors(book):
 
 
 def test_a_factor_with_one_level_held_out_prints_the_test_of_the_others(book):
-    """NEON: One level the fit held out made the summary print "no test" for a factor `term_test` tests on the others."""
+    """A factor with one level dropped on its own would print ``no test`` instead of testing the remaining levels and noting how many were left out."""
     X, _ = book
     rng = np.random.default_rng(3)
     rows = X.assign(area=rng.choice(["A", "B", "C"], len(X)))

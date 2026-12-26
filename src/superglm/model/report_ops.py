@@ -342,7 +342,7 @@ def diagnostics(model) -> dict[str, Any]:
 
 
 def how_fitted(model) -> dict[str, Any]:
-    """NEON: Return the summary header's entries on the fit: its method, its penalty, and how it stopped."""
+    """Return the summary-header fit entries: method, selection penalty and stopping state."""
     penalty = fitted_penalty(model)
     if penalty.lambda1 == 0:
         penalty_name = "None"
