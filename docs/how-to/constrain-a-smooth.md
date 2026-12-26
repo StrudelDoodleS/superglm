@@ -286,10 +286,10 @@ Limits:
   a table is left free with a warning.
 - When `last_year` pairs the curve with a numeric term
   (`sg.interaction(value, year)`), its curve is evaluated at this year's
-  training average of that number (the plain average over positive-weight rows,
-  weighted only under `weight_semantics="frequency"`) rather than its own, so
-  both curves represent the same year. Count years from one fixed origin across
-  models (such as calendar year or years since 2020), never relative to the year
+  training average of that number over the positive-weight rows that have both
+  values (the plain average, weighted only under
+  `weight_semantics="frequency"`) rather than its own, so both curves represent
+  the same year. Count years from one fixed origin across models (such as calendar year or years since 2020), never relative to the year
   being rated; otherwise both models share the same average and the cap silently
   compares different years. If the two models' training ranges share no value
   (for instance, calendar years in `last_year` and years since 2020 here), the

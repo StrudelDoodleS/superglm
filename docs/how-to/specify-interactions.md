@@ -150,12 +150,13 @@ Both parent terms must be declared in the same model. The older
   line shows the fitting-weight average over the training rows whenever the
   total slope is shown.
 - **`value`'s own curve:** the effect of `value` at the average year — the plain
-  average over the positive-weight training rows (weighted only under
-  `weight_semantics="frequency"`), not the first or last year. Note that these
-  are two different averages: the average *trend* is weighted by the fit's
-  weights (such as exposure), whereas the average *year* counts each training
-  row once. Where only one year has claims, `value`'s own curve is the effect at
-  that year, keeping its smoothing and standard errors.
+  average over the positive-weight training rows that have both values
+  (weighted only under `weight_semantics="frequency"`), not the first or last
+  year. Note that these are two different averages: the average *trend* is
+  weighted by the fit's weights (such as exposure), whereas the average *year*
+  counts each such training row once. Where only one year has claims, `value`'s
+  own curve is the effect at that year, keeping its smoothing and standard
+  errors.
 - **`value:year` in `summary()`:** one smooth row with one smoothing parameter;
   its test asks whether the yearly change differs by `value` at all.
 - **`model.plot("value:year", X=df, sample_weight=exposure)`:** plots the total
@@ -1236,7 +1237,10 @@ A crossed cell whose separating directions are all blocked by capped or
 penalised parents (or a selection penalty on the crossed term, or a cap that
 reaches it with `.with_interactions`) is exempt as
 well; a cell that can still separate through unpenalised, uncapped parents or
-its own free cross column is still reported.
+its own free cross column is still reported. Where a parent reads blank rows as
+the average (`missing="average"`), blank rows with responses can also tie down
+a cell that has no free cross column of its own, leaving it estimable with
+standard errors and no warning.
 That exemption covers these categorical cells only: the spline-by-factor hold
 described below applies to a term whatever penalty bounds it.
 A cell with few rows but at least one positive response is *not* separated
@@ -1305,11 +1309,17 @@ least once in 1,000, the curve is held at one value across the level.
 A `SeparationWarning` names the term, the level and the range, for example
 `'VehAge:VehBrand', level 'B12': VehAge 23 to 48 (21 rows, total weight 15.04,
 every response 0): held at its value at VehAge 22`. A range the fit cannot hold
-is named too, as "left to the smoothing penalty". The hold applies whatever
-else bounds the term, a selection penalty included; `separation="ignore"` turns it off.
-`separation="error"` refuses the design in `SuperGLM` (in `SuperLSS` it warns and
-fits). To let the data shape these ranges, merge the level into a similar one or
-drop the interaction.
+is named too, as "left to the smoothing penalty". In `SuperGLM`, a level with no
+responses off the boundary anywhere is not named when a reaching cap on its
+factor (`Constraint.fit.cap(...).with_interactions`, with a floor, or both ends
+where responses also have an upper boundary) ties it to a base level that has
+them. `SuperLSS` still names such a level on the factor because its standard
+errors do not account for the cap, and a level with responses on part of the
+range is still held and named beyond them. Elsewhere the hold applies whatever
+bounds the term, a selection penalty included; `separation="ignore"` turns it
+off. `separation="error"` refuses the design in `SuperGLM` (in `SuperLSS` it
+warns and fits). To let the data shape these ranges, merge the level into a
+similar one or drop the interaction.
 
 #### A range the build does not hold
 

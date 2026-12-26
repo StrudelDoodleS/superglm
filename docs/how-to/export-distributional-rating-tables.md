@@ -57,8 +57,8 @@ as for a SuperGLM workbook in [Deployment](deploy-a-fitted-model.md); a closed s
 emits bounded `[lower, upper)` rows with the first piece repeated one turn on and writes the same
 whole-turn lookup note above its table (under the block's title) as in `SuperGLM`. A categorical is one factor per level
 against its reference level. A random effect has one factor per fitted level followed by a trailing
-`(any other level)` row at `1.0` for any unlisted level (omitted under `unseen="error"`). NEON:
-random-effect levels keep their raw values, so look them up by value, as in a SuperGLM workbook;
-the levels of a categorical are text (`str(level)`). A training
+`(any other level)` row at `1.0` for any unlisted level (omitted under `unseen="error"`).
+Random-effect levels keep their raw values, so look them up by value as in a `SuperGLM` workbook,
+whereas categorical levels are stored as text (`str(level)`). A training
 level that is not found is a lookup mistake, not an unseen level. The tables follow the curves the
 model predicts with, so a model whose curves were changed by hand is tabulated as drawn.

@@ -264,8 +264,10 @@ Rules a loader must implement (and one it must not assume):
      `predict()` uses). Both `RandomEffect` rows and `FactorSmooth` column
      headings keep their raw values; only a spline-by-categorical interaction
      uses text headings.
-   - NEON: In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values: look up by
-     value, as in a `SuperGLM` workbook. The levels of a categorical are text (`str(level)`).
+   - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values, so
+     look them up by value as in a `SuperGLM` workbook. Categorical levels are
+     stored as text (`str(level)`, so `"100"` for a whole number and `"100.0"`
+     for a decimal): compare those as text.
 
    Always rate the training data once from the workbook and compare with
    `predict()` (or `predict_parameters()` for `SuperLSS`): a training level that
