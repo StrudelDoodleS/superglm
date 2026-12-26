@@ -165,7 +165,9 @@ class _ZeroFamily(
     _TIE: ClassVar[tuple[ParameterSpec, ...]] = ()  # Extra parameter specs after _ZERO when tied.
     _BASE_MEAN: ClassVar[tuple[str, str]]
     _NO_ZEROS: ClassVar[str]
-    _SOME_LEFT: ClassVar[str] = ""  # Suffix appended to _NO_ZEROS when only some rows hit zero.
+    # NEON: what _NO_ZEROS ends with where every row, or only some rows, hit zero.
+    _EVERY_ROW: ClassVar[str] = ""
+    _SOME_LEFT: ClassVar[str] = ""
 
     base: Any  # Wrapped base family instance (must belong to _BASES).
     parametrisation: Literal["mean", "base"] | None = None
@@ -568,7 +570,7 @@ class _ZeroFamily(
         if not none:
             return None
         where = "any row" if none == n_rows else f"{none} of the {n_rows} rows"
-        text = self._NO_ZEROS + self._SOME_LEFT * (none < n_rows)
+        text = self._NO_ZEROS + (self._EVERY_ROW if none == n_rows else self._SOME_LEFT)
         text = text.format(where=where, base=f"{type(self.base).__name__}()")
         return f"SuperLSS {type(self).__name__} fit: {text}"
 
@@ -629,10 +631,12 @@ class _ZeroFamily(
         zero, base, kept = self._parts(theta)
         p = np.broadcast_to(np.asarray(p, dtype=np.float64), kept.shape)
         none = np.asarray(self.base.cdf(0.0, base))
-        own = none if self._law.cut else 0.0
+        own = none if self._law.cut else np.zeros_like(none)
         at_zero = p <= zero + kept * (none - own)
-        level = np.where(at_zero, 0.5, np.minimum(own + (p - zero) / kept, 1.0))
-        value = np.where(at_zero, 0.0, self.base.quantile(level, base))
+        value, above = np.zeros(p.shape), ~at_zero
+        if np.any(above):
+            level = own[above] + (p[above] - zero[above]) / kept[above]
+            value[above] = self.base.quantile(np.minimum(level, 1.0), base[above])
         if self.count_response:  # Step down by 1 if rounding pushed the count quantile past p.
             below = np.maximum(value - 1.0, 0.0)
             value = np.where(self.cdf(below, theta) >= p, below, value)
@@ -731,6 +735,13 @@ class TiedZeroInflated(_ZeroFamily):
     constant_unless_given: ClassVar[tuple[str, ...]] = ("zero_level", "zero_slope")
     # When extra zeros vanish, zero_level and zero_slope leave the coefficient step together.
     vanishes_at_walls = (-2, -1)
+    # NEON: what the two become when no row keeps an extra zero: a chance of e**-64 at every mean,
+    # so a new row with a mean outside the data has none either.
+    vanished_at: ClassVar[tuple[float, ...]] = (-64.0, 0.0)
+    # NEON: size at which a constant zero_slope stops while the data push it further out. There the
+    # chance falls from 90% to 10% over a 15% rise in the mean: a step. Data without extra zeros can
+    # push it to infinity, each unit adding less.
+    slope_limit: ClassVar[float] = 32.0
     _BASES = (*_COUNTS, TweedieLSS)
     _ZERO = ParameterSpec(
         "zero_level",
@@ -758,15 +769,27 @@ class TiedZeroInflated(_ZeroFamily):
     _BASE_MEAN = ZeroInflated._BASE_MEAN
     _NO_ZEROS = (
         "the data show no extra zeros in {where}: {base} already produces at least as many zeros, "
-        "so the extra-zero probability went to zero and predictions there stay usable, "
-        "matching {base} alone. zero_level and zero_slope have no finite estimate and their "
-        "standard errors are unreliable. Fit {base} directly."
+        "so the extra-zero probability went to zero and predictions there match {base} alone."
+    )
+    _EVERY_ROW = (
+        " NEON: zero_level and zero_slope have no finite estimate and no standard error. "
+        "Fit {base} directly."
     )
     _SOME_LEFT = (
-        " Note that the other rows keep a positive extra-zero probability; when that occurs only "
-        "at one end of the mean, data without extra zeros behave the same way, so compare with "
-        "{base} before relying on those rows."
+        " NEON: the other rows keep a positive extra-zero probability. Where these are few rows at "
+        "one end of the mean, data without extra zeros behave the same way: compare with {base} "
+        "before you rely on them."
     )
+
+    def slope_disclosure(self) -> str:
+        """NEON: the notice for a zero_slope the fit stopped at ``slope_limit``."""
+        return (
+            f"SuperLSS {type(self).__name__} fit: NEON: zero_slope stopped at its limit, "
+            f"{self.slope_limit:g}: the data ask for a chance of an extra zero that jumps at one "
+            "value of the mean. Its standard error is not an estimate. Compare the fit with "
+            f"{type(self.base).__name__}(), and with ZeroInflated, whose extra zeros have terms of "
+            "their own."
+        )
 
     def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:
         """Validate natural parameters without nudging the unbounded level and slope."""

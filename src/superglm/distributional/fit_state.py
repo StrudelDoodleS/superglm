@@ -55,7 +55,7 @@ from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.telemetry import CurvatureTelemetry
-from superglm.distributional.walls import PRESSED_STEP, outward_step, wall_rows
+from superglm.distributional.walls import PRESSED_STEP, limited_slope, outward_step, wall_rows
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     WeightContract,
@@ -1118,6 +1118,11 @@ def _disclosures(
                             excluded[state.coefficient_slice] = True
                 except Exception:  # noqa: BLE001 - a failed lookup must not fail the fit
                     pass
+    if layout is not None and (tie := limited_slope(family, layout)):
+        if abs(solver_result.coefficients[tie[1]]) == tie[2]:  # NEON: held there by the solver.
+            messages.append(family.slope_disclosure())
+            if excluded is not None:
+                excluded[tie[1]] = True
     if layout is not None:
         try:
             message = _dropped_direction_disclosure(

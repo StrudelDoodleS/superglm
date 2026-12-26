@@ -33,10 +33,6 @@ from superglm.distributional.kernels._curvature_direction import compose_derivat
 
 # Row block size for compiled evaluations; at least as wide as one solver request.
 BLOCK_ROWS = 2**14
-# Magnitude of a tied zero slope from which its derivatives are zeroed. At 32 the extra-zero
-# probability drops from 90% to 10% over a 15% rise in the mean, effectively a step; without
-# this cut-off, data with no extra zeros can drive the slope upward without limit.
-SLOPE_END = 2.0**5
 # Maximum log base mean for uncut overall-mean laws. Because the base mean is E[Y] / (1 - p),
 # a zero probability near 1 can push it beyond the base law's numerical range even though the
 # row's likelihood no longer depends on it.
@@ -135,8 +131,7 @@ class ZeroLaw(NamedTuple):
         """Reparametrise a jet from ``(first, ..., zero)`` to ``(first, ..., level, slope)``.
 
         Applies the chain rule for ``zero = level - slope * first`` (whose sole non-zero second
-        derivative is ``-1`` with respect to ``first`` and ``slope``) and zeroes slope
-        derivatives wherever ``|slope| >= SLOPE_END``.
+        derivative is ``-1`` with respect to ``first`` and ``slope``).
         """
         k = self.k
         inner: dict[int, dict] = {1: {(j, (j,)): 1.0 for j in range(k)}, 2: {(k, (0, k + 1)): -1.0}}
@@ -144,7 +139,6 @@ class ZeroLaw(NamedTuple):
         tied = [jet[0]]
         for m in range(1, len(jet)):
             tied.append(compose_derivatives(jet, inner, m, k + 2, components=k + 1))
-        forget(tied, np.flatnonzero(np.abs(eta[:, -1]) >= SLOPE_END), k + 1, k + 2)
         return tied
 
     def base_first(self, first: NDArray, share: Jet, at_zero: Callable) -> NDArray:

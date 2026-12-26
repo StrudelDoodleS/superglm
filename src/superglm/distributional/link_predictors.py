@@ -287,12 +287,15 @@ def open_at_an_end(
     return loose
 
 
-def kept_at_the_end(n: int, name: str) -> str:
+def kept_at_the_end(n: int, name: str, tied: bool = False) -> str:
     """Return the draw warning text for ``n`` rows held at fitted ``name`` by ``open_at_an_end``."""
+    remedy = "simplify that predictor's terms and refit if you need its uncertainty in draws"
+    if tied:
+        name = "chance of an extra zero"  # NEON: level and slope are single numbers.
+        remedy = "NEON: compare the fit with the base family before you rely on those rows"
     return (
         f"{n} row{'s' * (n != 1)} kept at the fitted {name} in every draw "
-        "(the training data do not determine it precisely there); simplify that "
-        "predictor's terms and refit if you need its uncertainty in draws"
+        f"(the training data do not determine it precisely there); {remedy}"
     )
 
 
@@ -339,7 +342,8 @@ def held_in_draws(
         if parameter.role in ("mean", "location", "zero"):
             claimless = claimless_rows(predictor.compiled, frame)
             if n := int(np.count_nonzero(held[:, at] & ~claimless)):
-                kept_at_fit.append(kept_at_the_end(n, parameter.name))
+                tied = hasattr(fitted.family, "tied_chance") and parameter.role == "zero"
+                kept_at_fit.append(kept_at_the_end(n, parameter.name, tied))
             held[:, at] |= claimless
             if n := int(claimless.sum()):
                 kept_at_fit.append(

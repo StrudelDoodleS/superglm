@@ -1523,6 +1523,8 @@ def posterior_bounds(
     lost_parameters = outside_hat.any(axis=0)
     undetermined = undetermined_rows(fitted, frame, read)
     loose = open_at_an_end(fitted, frame, offsets)
+    if read is not None and hasattr(fitted.family, "tied_chance"):
+        loose = np.zeros_like(loose)  # NEON: a parameter itself, not the chance the two give a row.
     # Parameter 0 has no fit-time wall notice, unlike a zero-part probability.
     if n := int(np.count_nonzero(loose[:, 0])):
         warn_caller(kept_at_the_end(n, fitted.family.parameters[0].name))

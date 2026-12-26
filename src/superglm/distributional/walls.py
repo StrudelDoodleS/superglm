@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -38,6 +38,15 @@ class WallRows(NamedTuple):
         """Return the coefficient slice covering the predictor(s) that move the bounded parameter."""
         last = self.state if self.slope is None else self.slope[0]
         return slice(self.state.coefficient_slice.start, last.coefficient_slice.stop)
+
+
+def limited_slope(family: Any, layout: StackedLayout) -> tuple[int, int, float] | None:
+    """NEON: the coefficients of a tied chance's level and slope and the slope's largest size, where
+    both are constants and the family gives a ``slope_limit``."""
+    if (limit := getattr(family, "slope_limit", None)) is None:
+        return None
+    level, slope = (layout.predictors[i].coefficient_slice for i in family.vanishes_at_walls)
+    return (level.start, slope.start, limit) if slope.stop - level.start == 2 else None
 
 
 def predictor_values(state: PredictorState, coefficients: NDArray) -> NDArray[np.float64]:

@@ -142,6 +142,25 @@ def test_a_fit_is_the_likelihoods_own_maximum(law, form):
 
 
 @FORMS
+def test_a_steep_slope_is_fitted_and_not_passed(form):
+    """NEON: covers of 0.8 to 1 year only and a true slope of 16. A fit that cannot turn back once
+    the search has passed a slope of 32 stops there, far below the likelihood at the true numbers."""
+    draws = np.random.default_rng(1).random((3, 2000))
+    cover = np.log(0.8 + 0.2 * draws[0])
+    mean, chance = np.exp(0.25 + cover), expit(2.5 - 16.0 * (0.25 + cover))
+    own = mean / (1 - chance) if form == "mean" else mean
+    y = np.where(draws[1] < chance, 0.0, stats.poisson(own).ppf(draws[2]))
+    family = sg.TiedZeroInflated(sg.PoissonLS(), form)
+    model = _model(family).fit(pd.DataFrame({"cover": cover}), y)
+    assert model.result_.converged and not model.result_.warnings
+    true = np.where(y == 0, np.log(chance + (1 - chance) * np.exp(-own)), 0.0)
+    true += np.where(y > 0, np.log1p(-chance) + stats.poisson(own).logpmf(y), 0.0)
+    assert 0.0 < model.result_.log_likelihood - true.sum() < 8.0
+    error = np.sqrt(model.covariance_[-1, -1])
+    assert model.coef_["zero_slope:(intercept)"] == pytest.approx(16.0, abs=4.0 * error)
+
+
+@FORMS
 def test_one_predictor_is_all_a_user_writes(form):
     """Omitting ``zero_level`` and ``zero_slope`` would change predictions, leak them into ``to_python()`` or missing-predictor errors, or compute ``predict_zero`` without the offset-included mean."""
     frame, y = _book(COUNT["nb"], form)
@@ -198,6 +217,9 @@ def test_a_book_without_extra_zeros_gets_the_base_law(form, discrete):
     assert df == pytest.approx(plain_df, abs=1e-6)
     some = frame.iloc[:5]
     np.testing.assert_allclose(tied.mean_interval(some), own.mean_interval(some), rtol=0.02)
+    # NEON: extra zeros that vanished stay away on covers shorter than any in the data.
+    short = some.assign(cover=np.log(1 / 365))
+    np.testing.assert_allclose(tied.predict_zero(short)["extra"], 0.0, atol=1e-12)
 
 
 @FORMS
@@ -207,9 +229,10 @@ def test_a_slope_without_an_end_stops(form):
     lowest = frame["first"] <= np.quantile(frame["first"], 0.01)
     y = np.where(lowest, 0.0, y)
     tied, own = _beside_poisson(form, y, frame)
-    (notice,) = tied.result_.warnings
+    notice, stopped = tied.result_.warnings
     assert "of the 3000 rows" in notice and "the other rows keep" in notice
-    assert abs(tied.coef_["zero_slope:(intercept)"]) >= 32
+    assert "zero_slope stopped at its limit, 32" in stopped
+    assert abs(tied.coef_["zero_slope:(intercept)"]) == 32.0
     rest = frame[tied.predict_zero(frame)["extra"] < 1e-6]
     assert len(rest) > 0.9 * len(frame)
     np.testing.assert_allclose(tied.predict(rest), own.predict(rest), rtol=0.02)
@@ -240,3 +263,16 @@ def test_a_level_without_claims_leaves_the_rest_alone(form):
     np.testing.assert_allclose(whole.predict(frame[~empty]), rest.predict(frame[~empty]), rtol=1e-4)
     for name in ("zero_level:(intercept)", "zero_slope:(intercept)"):
         assert whole.coef_[name] == pytest.approx(rest.coef_[name], abs=1e-3)
+    # NEON: the slope is one number for the book, so its draws are the same on every row.
+    one_of_each = pd.concat([frame[empty][:1], frame[~empty][:1]])
+    bounds = whole.posterior_bounds(one_of_each, ("parameter", "zero_slope"), n_draws=200, seed=1)
+    assert bounds["sd"].iloc[0] == pytest.approx(bounds["sd"].iloc[1]) and bounds["sd"].iloc[0] > 0
+
+
+def test_a_level_without_claims_has_quantiles():
+    """NEON: a row certain to be an extra zero, beside an ordinary row, both under Tweedie. The first
+    one's base mean is beyond any quantile search, and its quantile is 0 without one."""
+    family, own = sg.TiedZeroInflated(sg.TweedieLSS()), sg.TweedieLSS()
+    theta = np.array([[1e-19, 1.0, 1.5, -0.4, 1.9], [2.0, 1.0, 1.5, -20.0, 0.0]])
+    found = family.quantile(0.95, theta)
+    np.testing.assert_allclose(found, [0.0, own.quantile(0.95, theta[1:, :3])[0]], rtol=1e-6)
