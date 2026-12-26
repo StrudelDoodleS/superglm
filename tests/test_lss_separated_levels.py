@@ -2,6 +2,7 @@
 
 import copy
 import pickle
+import re
 import warnings
 
 import joblib
@@ -65,6 +66,18 @@ def separated_fit(separated_book):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SeparationWarning)
         return _model(smooth=True).fit_reml(*separated_book, retain_rows=False)
+
+
+def test_the_grouping_a_separation_warning_offers_names_the_column(separated_book):
+    """NEON: The call the warning offers read ``X['mean:lev']``, a column no frame has."""
+    X, y = separated_book
+    with pytest.warns(SeparationWarning) as said:
+        _model().fit(X, y)
+    (call,) = re.findall(
+        r"Categorical\(grouping=(collapse_levels\(.*?\}\))\)", str(said[0].message)
+    )
+    grouping = eval(call, {"collapse_levels": collapse_levels, "X": X})
+    assert "E" in str(grouping)
 
 
 def test_joint_wald_uses_the_healthy_marginal_covariance(separated_fit, separated_book):

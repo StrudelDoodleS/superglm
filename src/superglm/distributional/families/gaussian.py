@@ -6,6 +6,7 @@ import hashlib
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, ClassVar, Literal
 
 import numpy as np
@@ -21,8 +22,7 @@ from superglm.distributional.families._base import (
     readonly,
     second_direction_arrays,
     typed_plan,
-    validated_float_response,
-    validated_observation_response,
+    validated_response,
 )
 from superglm.distributional.families._compiled_rows import CompiledThirdRows, LawRows
 from superglm.distributional.families._links import ROW_LINKS
@@ -430,16 +430,7 @@ def _validated_plan(
     return gaussian_plan
 
 
-def _validated_response(y: NDArray, observation=None, weights=None) -> NDArray[np.float64]:
-    bounds = getattr(observation, "bounds", None)
-    if bounds is not None:
-        return validated_observation_response(
-            y,
-            censored=bounds.side != 0,
-            exact_validator=_validated_response,
-            input_positions=getattr(weights, "input_positions", None),
-        )
-    return validated_float_response(y, message="y must be a non-empty finite vector")
+_validated_response = partial(validated_response, message="y must be a non-empty finite vector")
 
 
 @dataclass(frozen=True)
