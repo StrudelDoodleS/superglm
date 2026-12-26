@@ -31,9 +31,10 @@ the predictor for that parameter.
   `NegativeBinomialLS` or `TweedieLSS`) and adds `extra_zero`, the probability of a
   structural zero beside the base law's own zeros. See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
-- {py:class}`~superglm.TiedZeroInflated`: NEON: `ZeroInflated` with one predictor: the chance of an
-  extra zero is a function of the mean, `logit(p) = zero_level - zero_slope * log(mean)`, one
-  level and one slope for the book. See
+- {py:class}`~superglm.TiedZeroInflated`: wraps a count or Tweedie family (`PoissonLS`,
+  `NegativeBinomialLS` or `TweedieLSS`) without a separate zero predictor, tying the
+  extra-zero log-odds to the mean as `logit(p) = zero_level - zero_slope * log(mean)` with
+  one scalar level and slope by default. See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
 - {py:class}`~superglm.Hurdle`: pairs `zero`, the probability of a zero outcome, with a
   base family for positive outcomes (`GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,

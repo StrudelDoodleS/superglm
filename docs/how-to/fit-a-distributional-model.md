@@ -162,7 +162,7 @@ also identify parameters in offsets and penalty keys.
 | `TwoPieceLogNormalLSS` | `mean`, `scale`, `skew` | `mean`, `scale`, `skew` | Response mean, log-response scale and epsilon asymmetry |
 | `PoissonLS` | `mean` | `mean` | Response mean |
 | `ZeroInflated(base)` | helpers of `base`, plus `extra_zero` | columns of `base`, then `extra_zero` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean) and extra-zero probability |
-| `TiedZeroInflated(base)` | helpers of `base` | columns of `base`, then `zero_level`, `zero_slope` | NEON: overall `E[Y]` by default (`parametrisation="base"` for the base mean); log-odds of an extra zero at a mean of 1, and their fall per unit of log(mean) |
+| `TiedZeroInflated(base)` | helpers of `base` | columns of `base`, then `zero_level`, `zero_slope` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean), log-odds of an extra zero at mean 1, and their fall per unit of `log(mean)` |
 | `Hurdle(base)` | helpers of `base`, plus `zero` | columns of `base`, then `zero` | Overall `E[Y]` on amounts with a mean (base count mean on counts) and probability of zero |
 
 `LogNormalLS`, `GeneralizedGammaLSS` and `TwoPieceLogNormalLSS` also accept
@@ -2310,7 +2310,7 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `GeneralizedParetoLSS` | smooth to every order on `0 < ξ < 1` | yes | yes | yes |
 | `LomaxLSS`, `LogLogisticLSS` | smooth on the interior of their density support | yes | within numerical admission | within numerical admission |
 | `PoissonLS` | smooth to every order | yes | yes (log link only) | yes (log link only) |
-| `ZeroInflated`, `TiedZeroInflated`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`) | the same |
+| `ZeroInflated`, `TiedZeroInflated`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`), or default links on `mean`, `zero_level` and `zero_slope` for `TiedZeroInflated` | the same |
 | `TwoPieceNormalLSS`, `TwoPieceLogNormalLSS` | `C¹` only: the curvature jumps at the mode `w = 0` | yes, away from the kink | yes away from the kink; a path through the kink is refused and differenced, because there the third derivative is a point mass | yes away from the kink, with a certificate near it; refused and differenced on it |
 
 For the two-piece families a path through the kink takes the differenced

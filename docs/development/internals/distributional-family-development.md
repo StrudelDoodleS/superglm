@@ -13,8 +13,8 @@ tuple is the executable contract. The built-ins currently expose:
 - one parameter: `PoissonLS`;
 - base-family parameters plus one zero-part probability: `ZeroInflated` and `Hurdle`,
   whose row likelihood and derivatives compose over the wrapped family (`kernels/zeros.py`);
-- NEON: base-family parameters plus the level and slope of a zero part tied to the mean:
-  `TiedZeroInflated`, the same kernel with one more chain-rule step (`ZeroLaw.tie`);
+- base-family parameters plus a tied zero-part level and slope: `TiedZeroInflated`,
+  reusing `kernels/zeros.py` with one additional chain-rule step (`ZeroLaw.tie`);
 - two parameters: `GaussianLS`, `GammaLS`, `LogNormalLS`,
   `NegativeBinomialLS`, `GeneralizedParetoLSS`, `LomaxLSS`, and `LogLogisticLSS`;
 - three parameters: `TweedieLSS`, `GeneralizedGammaLSS`,
@@ -242,8 +242,10 @@ protocols below. Do not add family-name branches to a solver or facade.
 | `CoefficientOfVariationFamily` | `coefficient_of_variation(theta)` gives the standard deviation over the mean directly, for a family whose CV is finite at every valid row; an infinite value means the ratio itself left float64. | The editor's Explain tab divides the square root of `variance(theta)` by the mean. It shows no CV where the variance underflows, or where it is infinite and the mean or a quartile is too large to square in float64; any other infinite variance is shown as an infinite CV, so implement this where a finite variance can overflow at smaller amounts. |
 | `PriorWeightedVarianceFamily` | `variance_prior_weighted(theta, weights)` gives the same second moment when a prior weight is inside the row's law. | The table falls back to simulation on the weighted law where the family has one (`"prior_weighted_draws"`), and only then to the unit-weight variance (`"family_unit_law"`), which ignores the weight and says so. |
 
-NEON: the class attribute `constant_unless_given` names parameters that need no predictor from the
-user: a missing one gets a constant (`TiedZeroInflated`'s level and slope).
+The class attribute `constant_unless_given` lists parameter names that a caller
+need not declare; any omitted parameter is bound automatically as an
+intercept-only predictor (used for `TiedZeroInflated`'s `zero_level` and
+`zero_slope`), and `to_python()` omits those untouched defaults.
 
 Two class attributes say what the response is. `response_support` is the
 `ParameterSupport` a scalar response lies in, such as `lower=0.0` for amounts
