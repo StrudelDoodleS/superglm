@@ -11,7 +11,7 @@ from scipy import stats
 from scipy.special import expit, gammaln, logit
 
 import superglm as sg
-from superglm import SuperLSS, cat, s
+from superglm import SuperLSS, bind_predictor, cat, s
 from tests.test_zero_laws import COUNT, LAWS, _plan
 
 FORMS = pytest.mark.parametrize("form", ["mean", "base"])
@@ -80,7 +80,9 @@ def _log_likelihood(at, frame, y, form, size):
     eta = at[0] + at[1] * frame["x"] + at[2] * frame["z"] + frame["cover"]
     chance = expit(at[-2] - at[-1] * eta)
     mean = np.exp(eta) / (1 - chance) if form == "mean" else np.exp(eta)
-    law = stats.nbinom(np.exp(at[3]), 1 / (1 + mean / np.exp(at[3]))) if size else stats.poisson(mean)
+    law = (
+        stats.nbinom(np.exp(at[3]), 1 / (1 + mean / np.exp(at[3]))) if size else stats.poisson(mean)
+    )
     own = law.logpmf(y)
     zero = np.log(chance + (1 - chance) * np.exp(own))
     return np.sum(np.where(y == 0, zero, np.log1p(-chance) + own))
@@ -123,7 +125,7 @@ def test_one_predictor_is_all_a_user_writes(form):
     frame, y = _book(COUNT["nb"], form)
     family = sg.TiedZeroInflated(sg.NegativeBinomialLS(), form)
     mean = lambda: family.mean(s("x"), cat("group"), offset="cover")  # noqa: E731
-    parts = family.theta(), family.zero_level(), family.zero_slope()
+    parts = [bind_predictor(family, spec.name) for spec in family.parameters[1:]]
     model = SuperLSS(family, mean(), family.theta(), discrete=True).fit_reml(frame, y)
     declared = SuperLSS(family, mean(), *parts, discrete=True).fit_reml(frame, y)
     assert model.result_.converged and not model.result_.warnings

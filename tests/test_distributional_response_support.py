@@ -10,10 +10,11 @@ from superglm.distributional.family import ParameterSupport
 
 _REAL_LINE = {"GaussianLS", "TwoPieceNormalLSS"}
 _ZERO_INCLUDED = {"GeneralizedParetoLSS", "NegativeBinomialLS", "TweedieLSS", "LomaxLSS"}
-_ZERO_INCLUDED |= {"PoissonLS", "Hurdle", "ZeroInflated"}
+_ZERO_INCLUDED |= {"PoissonLS", "Hurdle", "TiedZeroInflated", "ZeroInflated"}
 # A law with a zero part wraps another; it counts where that one does.
-_BASES = {"Hurdle": (GammaLS(),), "ZeroInflated": (PoissonLS(),)}
-_COUNTS = {"NegativeBinomialLS", "PoissonLS", "ZeroInflated"}
+_BASES = {"Hurdle": (GammaLS(),)}
+_BASES |= dict.fromkeys(("TiedZeroInflated", "ZeroInflated"), (PoissonLS(),))
+_COUNTS = {"NegativeBinomialLS", "PoissonLS", "TiedZeroInflated", "ZeroInflated"}
 SCALAR_FAMILIES = sorted(
     name
     for name in families.__all__

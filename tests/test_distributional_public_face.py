@@ -34,6 +34,7 @@ from tests.bound_predictor_fixtures import model_from_templates
         "TwoPieceLogNormalLSS",
         "TwoPieceNormalLSS",
         "PoissonLS",
+        "TiedZeroInflated",
         "ZeroInflated",
         "Hurdle",
         "Predictor",

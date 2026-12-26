@@ -38,10 +38,10 @@ _TABLES = ("DirichletLSS", "MultinomialLSS")
 #: Arguments of the families that need some to be built.
 _ARGUMENTS = {
     **dict.fromkeys(_TABLES, (("a", "b", "c"),)),
-    "ZeroInflated": (families.PoissonLS(),),
+    **dict.fromkeys(("TiedZeroInflated", "ZeroInflated"), (families.PoissonLS(),)),
     "Hurdle": (families.GammaLS(),),
 }
-_COUNTS = ("NegativeBinomialLS", "PoissonLS", "ZeroInflated")
+_COUNTS = ("NegativeBinomialLS", "PoissonLS", "TiedZeroInflated", "ZeroInflated")
 
 
 def _family_names() -> list[str]:

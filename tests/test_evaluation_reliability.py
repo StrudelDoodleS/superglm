@@ -719,7 +719,8 @@ def test_a_binomial_law_without_whole_trials_keeps_its_mean_checks() -> None:
 
 
 #: The law wrapped by each family with a zero part.
-_WRAPPED = {"ZeroInflated": (sg.PoissonLS(),), "Hurdle": (sg.GammaLS(),)}
+_WRAPPED = {"Hurdle": (sg.GammaLS(),)}
+_WRAPPED |= dict.fromkeys(("TiedZeroInflated", "ZeroInflated"), (sg.PoissonLS(),))
 
 
 @pytest.mark.pins_behaviour

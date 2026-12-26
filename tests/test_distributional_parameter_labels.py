@@ -17,6 +17,7 @@ from superglm.distributional.families import (
     LogNormalLS,
     MultinomialLSS,
     NegativeBinomialLS,
+    TiedZeroInflated,
     TweedieLSS,
     ZeroInflated,
 )
@@ -39,6 +40,7 @@ def _exported_families():
         if getattr(family, "parametrisation", None) == "mean":
             yield cls(parametrisation="location")
     yield from (ZeroInflated(TweedieLSS()), Hurdle(GammaLS(), "base"))
+    yield TiedZeroInflated(TweedieLSS())
 
 
 def _labels(family) -> dict[str, str | None]:
@@ -47,8 +49,8 @@ def _labels(family) -> dict[str, str | None]:
 
 def test_every_built_in_parameter_has_a_label():
     built = list(_exported_families())
-    # 14 exported families, 3 of them with a location form too, and 2 that wrap another.
-    assert len(built) == 19
+    # 14 exported families, 3 of them with a location form too, and 3 that wrap another.
+    assert len(built) == 20
     for family in built:
         for parameter in family.parameters:
             where = f"{type(family).__name__}.{parameter.name}"

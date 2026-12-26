@@ -163,9 +163,7 @@ def _jets(function, at, order):
                 total += prod(signs) * value(tuple(moves))
             return float(total / step ** len(axes))
 
-        return [
-            np.array([partial(axes) for axes in _tuples(len(at), d)]) for d in range(order + 1)
-        ]
+        return [np.array([partial(axes) for axes in _tuples(len(at), d)]) for d in range(order + 1)]
 
 
 @pytest.mark.parametrize(

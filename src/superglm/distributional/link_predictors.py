@@ -273,7 +273,9 @@ def open_at_an_end(
     if tied and own[1].stop - own[0].start == 2:
         # NEON: a tied chance, both its numbers constant: error of level + each * slope; near an end
         # and loose, a row holds both numbers.
-        block = principal_block(kept(fitted.inference, "covariance"), slice(own[0].start, own[1].stop))
+        block = principal_block(
+            kept(fitted.inference, "covariance"), slice(own[0].start, own[1].stop)
+        )
         with prediction_design.unseen_routing_quiet():
             chance, each = tied(fitted._predicted_parameters(frame, offsets, warn=False)[0])
         level, cross, slope = np.asarray(block @ np.eye(2))[[0, 0, 1], [0, 1, 1]]

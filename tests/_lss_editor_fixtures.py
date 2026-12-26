@@ -25,6 +25,7 @@ from superglm import (
     NegativeBinomialLS,
     SuperLSS,
     TweedieLSS,
+    bind_predictor,
     cat,
     s,
 )
@@ -36,6 +37,7 @@ from superglm.distributional.families import (
     LogLogisticLSS,
     LomaxLSS,
     PoissonLS,
+    TiedZeroInflated,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
     ZeroInflated,
@@ -253,13 +255,14 @@ _SCALAR_LAWS = {
     "TweedieLSS": (TweedieLSS, {}, (100.0, 2.0, 1.5), None),
     "PoissonLS": (PoissonLS, {}, (3.0,), None),
     "ZeroInflated": (ZeroInflated, {"base": PoissonLS()}, (3.0, 0.3), None),
+    "TiedZeroInflated": (TiedZeroInflated, {"base": PoissonLS()}, (3.0, -0.4, 0.9), None),
     "Hurdle": (Hurdle, {"base": GammaLS()}, (100.0, 0.6, 0.6), None),
 }
 EXAMPLE_FAMILIES = tuple(_SCALAR_LAWS)
 # The browser draws these four from its own maths; the panel and Explain tab tabulate the rest.
 _DRAWN_IN_THE_BROWSER = frozenset({"LogNormalLS", "GammaLS", "NegativeBinomialLS", "TweedieLSS"})
 # The panel draws no counts, so of these laws only the Explain tab has tables.
-_COUNTS = frozenset({"PoissonLS", "ZeroInflated"})
+_COUNTS = frozenset({"PoissonLS", "TiedZeroInflated", "ZeroInflated"})
 SCALAR_FAMILIES = tuple(
     name for name in _SCALAR_LAWS if name not in _DRAWN_IN_THE_BROWSER | _COUNTS
 )
@@ -300,11 +303,12 @@ def scalar_family_case(
         (s("age", k=4),),
         *(((s("age", k=4),),) if third else ()),
     )
-    # A family may name its predictor helpers apart from its parameters (Tweedie's ``mu``).
-    helpers = getattr(family, "_predictor_helpers", {})
     predictors = [
-        getattr(family, helpers.get(spec.name, spec.name))(
-            *(terms[i] if i < len(terms) else ()), link=links[i] if i < len(links) else None
+        bind_predictor(
+            family,
+            spec.name,
+            *(terms[i] if i < len(terms) else ()),
+            link=links[i] if i < len(links) else None,
         )
         for i, spec in enumerate(family.parameters)
     ]

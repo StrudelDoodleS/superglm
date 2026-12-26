@@ -38,7 +38,6 @@ from superglm.distributional.families._predictors import (
     ShapePredictor,
     SkewPredictor,
     ThetaPredictor,
-    TiedZeroPredictors,
     TweediePredictors,
     ZeroPredictor,
 )
@@ -686,13 +685,14 @@ class ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
 
 
 @dataclass(frozen=True)
-class TiedZeroInflated(TiedZeroPredictors, _ZeroFamily):
+class TiedZeroInflated(_ZeroFamily):
     """NEON: zero-inflated family with one predictor: the chance of an extra zero is a function of the mean.
 
     NEON: law of ZeroInflated with logit(p) = zero_level - zero_slope * log(m); p = chance of an
     extra zero, m = the row's own mean, its offset included. zero_slope > 0: a higher mean, fewer
     extra zeros; its sign is not constrained. zero_level and zero_slope are one number each for
-    the book and need no predictor from the user.
+    the book and need no predictor from the user; bind_predictor(family, "zero_level", ...) gives
+    one terms.
 
     Parameters
     ----------

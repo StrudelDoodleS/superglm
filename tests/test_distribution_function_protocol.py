@@ -16,7 +16,7 @@ from superglm.distributional.families.negative_binomial import NegativeBinomialL
 from superglm.distributional.families.poisson import PoissonLS
 from superglm.distributional.families.tweedie import TweedieLSS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
-from superglm.distributional.families.zeros import Hurdle, ZeroInflated
+from superglm.distributional.families.zeros import Hurdle, TiedZeroInflated, ZeroInflated
 from superglm.features import Numeric
 from tests.bound_predictor_fixtures import model_from_templates
 
@@ -60,6 +60,7 @@ def test_protocol_membership_is_structural():
         NegativeBinomialLS(),
         PoissonLS(),
         ZeroInflated(TweedieLSS()),
+        TiedZeroInflated(TweedieLSS()),
         Hurdle(GammaLS()),
     )
     assert all(isinstance(family, DistributionFunctionFamily) for family in distribution_families)
@@ -100,6 +101,7 @@ def test_expected_shortfall_protocols_are_independent_and_structural():
         NegativeBinomialLS(),
         PoissonLS(),
         ZeroInflated(TweedieLSS()),
+        TiedZeroInflated(TweedieLSS()),
         Hurdle(GammaLS()),
         _DistributionFunctionsOnly(),
     )
