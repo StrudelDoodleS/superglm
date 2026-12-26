@@ -268,6 +268,18 @@ def open_at_an_end(
                 fill([(predictors[at], None, error)], frame)
                 near = np.abs(theta[:, [at]] - np.array(limits)).min(axis=1) <= LINK_TAIL
                 loose[:, at] = near & ~((0.0 < error[:, 0]) & (error[:, 0] <= _LOOSE_END))
+    own = [state.coefficient_slice for state in fitted.layout.predictors[-2:]]
+    tied = getattr(fitted.family, "tied_chance", None)
+    if tied and own[1].stop - own[0].start == 2:
+        # NEON: a tied chance, both its numbers constant: error of level + each * slope; near an end
+        # and loose, a row holds both numbers.
+        block = principal_block(kept(fitted.inference, "covariance"), slice(own[0].start, own[1].stop))
+        with prediction_design.unseen_routing_quiet():
+            chance, each = tied(fitted._predicted_parameters(frame, offsets, warn=False)[0])
+        level, cross, slope = np.asarray(block @ np.eye(2))[[0, 0, 1], [0, 1, 1]]
+        error = level + each * (2.0 * cross + each * slope)
+        near = np.minimum(chance, 1.0 - chance) <= LINK_TAIL
+        loose[:, -2:] = (near & ~((0.0 < error) & (error <= _LOOSE_END**2)))[:, None]
     return loose
 
 
@@ -318,6 +330,8 @@ def held_in_draws(
     layout, family = fitted.layout.predictors, fitted.family.parameters
     parameters = zip(family, fitted.compiled_predictors, layout, strict=True)
     for at, (parameter, predictor, state) in enumerate(parameters):
+        if at == len(layout) - 1 and hasattr(fitted.family, "tied_chance"):
+            continue  # NEON: a tied chance's slope is held with its level, which says so.
         if parameter.role in ("mean", "location", "zero"):
             claimless = claimless_rows(predictor.compiled, frame)
             if n := int(np.count_nonzero(held[:, at] & ~claimless)):
