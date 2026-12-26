@@ -3,6 +3,7 @@
 import { escapeHTML, fmt } from "../format.js";
 import { defineMachine } from "../state/machine.js";
 import { clockText, foldColour } from "./cv_tab.js";
+import { isRole } from "./part.js";
 
 /**
  * @typedef {object} DiagnoseCell
@@ -107,9 +108,18 @@ function textHead(title, hint) {
   return head(title, escapeHTML(hint));
 }
 
-/** The fold's own colour, as on the Cross-validation tab, whichever folds failed. @param {DiagnoseFit} fit */
-function fitColour(fit) {
-  return fit.id === "model" ? "var(--text)" : foldColour(Number(fit.id.slice("fold-".length)) - 1);
+/** @param {DiagnoseFit} fit */
+const isFold = (fit) => fit.id.startsWith("fold-");
+
+/**
+ * NEON: the attributes that draw a mark in its fit's colour, on the CSS `property` named: a fold's as
+ * on the Cross-validation tab, whichever folds failed; a splice's part's as in the feature list.
+ * @param {DiagnoseFit} fit @param {"background"|"fill"|"stroke"} property
+ */
+function fitPaint(fit, property) {
+  if (isRole(fit.id)) return `data-role="${fit.id}" style="${property}: var(--part)"`;
+  const colour = isFold(fit) ? foldColour(Number(fit.id.slice("fold-".length)) - 1) : "var(--text)";
+  return `style="${property}: ${colour}"`;
 }
 
 /**
@@ -119,7 +129,7 @@ function fitColour(fit) {
  * @returns {Set<string>}
  */
 export function slowFits(fits) {
-  const folds = fits.filter((fit) => fit.id !== "model");
+  const folds = fits.filter(isFold);
   const rounds = folds.map((fit) => fit.rounds).sort((a, b) => a - b);
   if (rounds.length < 3) return new Set();
   const middle = rounds[Math.floor(rounds.length / 2)];
@@ -134,7 +144,7 @@ function pressed(fit, selected) {
 /** A fit's button, which shows that fit below. @param {DiagnoseFit} fit @param {string} selected */
 function fitButton(fit, selected) {
   return `<button type="button" class="diagnose-fit" data-diagnose-fit="${escapeHTML(fit.id)}" aria-pressed="${pressed(fit, selected)}">
-        <span class="diagnose-swatch" style="background: ${fitColour(fit)}"></span>${escapeHTML(fit.label)}</button>`;
+        <span class="diagnose-swatch" ${fitPaint(fit, "background")}></span>${escapeHTML(fit.label)}</button>`;
 }
 
 /** A fit named inside a sentence, as a link that shows it. @param {DiagnoseFit} fit */
@@ -337,12 +347,12 @@ export function searchPathMarkup(payload, selected, width = CHART.width) {
     const unfinished = fit.status === "not_converged";
     const cross = 4;
     const end = unfinished
-      ? `<path class="diagnose-end" data-selected="${pressed(fit, selected)}" d="M${(ex - cross).toFixed(1)},${(ey - cross).toFixed(1)}L${(ex + cross).toFixed(1)},${(ey + cross).toFixed(1)}M${(ex - cross).toFixed(1)},${(ey + cross).toFixed(1)}L${(ex + cross).toFixed(1)},${(ey - cross).toFixed(1)}" style="stroke: ${fitColour(fit)}"></path>`
-      : list.length === 1 ? `<circle class="diagnose-end" data-selected="${pressed(fit, selected)}" cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="3" style="fill: ${fitColour(fit)}"></circle>` : "";
+      ? `<path class="diagnose-end" data-selected="${pressed(fit, selected)}" d="M${(ex - cross).toFixed(1)},${(ey - cross).toFixed(1)}L${(ex + cross).toFixed(1)},${(ey + cross).toFixed(1)}M${(ex - cross).toFixed(1)},${(ey + cross).toFixed(1)}L${(ex + cross).toFixed(1)},${(ey - cross).toFixed(1)}" ${fitPaint(fit, "stroke")}></path>`
+      : list.length === 1 ? `<circle class="diagnose-end" data-selected="${pressed(fit, selected)}" cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="3" ${fitPaint(fit, "fill")}></circle>` : "";
     const title = unfinished
       ? `${fit.label}: stopped before it converged (its last round gained ${fmt(list[list.length - 1])})`
       : `${fit.label}: ${fit.rounds} smoothing rounds`;
-    return `<path class="diagnose-line" data-selected="${pressed(fit, selected)}" d="${d}" style="stroke: ${fitColour(fit)}"><title>${escapeHTML(title)}</title></path>${end}`;
+    return `<path class="diagnose-line" data-selected="${pressed(fit, selected)}" d="${d}" ${fitPaint(fit, "stroke")}><title>${escapeHTML(title)}</title></path>${end}`;
   }).join("");
   const axes = `<text class="cv-axis-title" x="${left + (width - left - right) / 2}" y="${height - 4}" text-anchor="middle">Smoothing round</text>
     <text class="cv-axis-title" transform="translate(12 ${top + (height - top - bottom) / 2}) rotate(-90)" text-anchor="middle">REML score gained per round</text>`;

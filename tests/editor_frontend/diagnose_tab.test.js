@@ -118,6 +118,20 @@ test("a fold keeps its own colour when an earlier fold failed", () => {
   assert.doesNotMatch(html, new RegExp(`background: ${foldColour(0).replace(/[()]/g, "\\$&")}`));
 });
 
+test("a splice's parts are drawn in their own colours and are no folds of one another", () => {
+  const parts = payload([
+    fit("body", "Values up to €10,000", { rounds: 40 }), fit("exceedance", "Chance of passing €10,000", { rounds: 12 }),
+    fit("tail", "Values above €10,000", { rounds: 3 }),
+  ]);
+  const html = fitsTableMarkup(parts, "body") + searchPathMarkup(parts, "body");
+  assert.doesNotMatch(html, /NaN/);
+  for (const part of ["body", "exceedance", "tail"]) {
+    assert.match(html, new RegExp(`data-role="${part}" style="background: var\\(--part\\)"`));
+    assert.match(html, new RegExp(`data-role="${part}" style="stroke: var\\(--part\\)"`));
+  }
+  assert.equal(slowFits(parts.fits).size, 0);
+});
+
 /** A book of four fits where folds 1 and 2 did not converge and fold 3 stopped on a looser rule. */
 const failing = () => payload([
   fit("model", "All rows"),

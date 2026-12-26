@@ -604,6 +604,26 @@ def test_the_smoothing_search_keeps_each_fits_name_clear_of_its_result(open_spli
         assert all(right <= left for _, right, left in rows), rows
 
 
+def test_the_smoothing_search_draws_each_part_in_its_own_colour(open_splice):
+    """NEON: every part that searched has a line in the plot, in the colour of its name in the table.
+    Mutation check: a colour read from a fold's number draws no line at all."""
+    with open_splice("split") as opened:
+        page = opened.page
+        open_report(page, "diagnose")
+        page.locator(".diagnose-line").first.wait_for(state="attached")
+        dots, lines = (
+            page.locator(selector).evaluate_all(
+                f"(marks) => marks.map((mark) => getComputedStyle(mark).{field})"
+            )
+            for selector, field in (
+                (".diagnose-swatch", "backgroundColor"),
+                (".diagnose-line", "stroke"),
+            )
+        )
+        assert len(set(dots)) == 3, dots
+        assert lines and set(lines) <= set(dots), (lines, dots)
+
+
 def test_calibration_by_threshold_marks_the_splice_threshold(open_splice):
     with open_splice("layer") as opened:
         page = opened.page

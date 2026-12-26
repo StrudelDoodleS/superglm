@@ -12,7 +12,7 @@ import { escapeHTML } from "../format.js";
  */
 
 /** @param {unknown} role @returns {role is PartRole} */
-const isRole = (role) => ["body", "exceedance", "tail", "average", "spread"].includes(String(role));
+export const isRole = (role) => ["body", "exceedance", "tail", "average", "spread"].includes(String(role));
 
 /**
  * NEON: the part's colour role and its name, "Values above €10,000 · Scale" or "CV". The role is a
