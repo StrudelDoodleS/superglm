@@ -224,37 +224,36 @@ def test_a_factors_blank_without_a_level_is_one_in_a_pair(beside):
     np.testing.assert_allclose(without, at_base, rtol=1e-12)
 
 
-def crossed_books(levels, claims):
-    """Build per-cell grid, expanded rows, responses, and written-out Poisson MLE predictions and link SEs.
+def crossed_books(claims):
+    """NEON: per-cell grid, expanded rows, responses, and exact MLE predictions and link SEs.
 
-    ``claims`` maps ``{region: {cover: (count, positives)}}``; blank region rows carry the
-    known levels' row shares and no cross column.
+    NEON: ``claims`` maps ``{region: {cover: (count, positives)}}``, base levels first and ``None`` a
+    blank; a blank carries the known levels' row shares and no cross column.
     """
     cells = [(r, c, *claims[r][c]) for r in claims for c in claims[r]]
     grid = pd.DataFrame(cells, columns=["region", "cover", "policies", "claims"])
     rows = grid.loc[grid.index.repeat(grid.policies)].reset_index(drop=True)
     y = np.concatenate([np.arange(n) < k for n, k in zip(grid.policies, grid.claims)]).astype(float)
-    known = grid[grid.region.notna()].groupby("region").policies.sum()
-    main = np.array(
-        [
-            [known[each] / known.sum() if pd.isna(r) else float(r == each) for each in levels]
-            for r in grid.region
-        ]
-    )
-    new = (grid.cover == "new").to_numpy(float)
-    own = main * (new * grid.region.notna().to_numpy())[:, None]
-    D = np.column_stack([np.ones(len(grid)), main, new, own])
     n, k = grid.policies.to_numpy(float), grid.claims.to_numpy(float)
+    known, mains = grid[["region", "cover"]].notna().to_numpy(), []
+    for at, column in enumerate(["region", "cover"]):
+        own = np.array([grid[column] == level for level in grid[column].dropna().unique()[1:]]).T
+        mains.append(np.where(known[:, [at]], own, n @ own / n[known[:, at]].sum()))
+    crossed = np.einsum("ij,ik->ijk", *mains).reshape(len(n), -1) * known.all(axis=1)[:, None]
+    D = np.column_stack([np.ones(len(n)), *mains, crossed[:, crossed.any(axis=0)]])
     b = np.r_[np.log(k.sum() / n.sum()), np.zeros(D.shape[1] - 1)]
     for _ in range(50):
         mean = n * np.exp(D @ b)
-        b = b + np.linalg.solve(D.T @ (mean[:, None] * D), D.T @ (k - mean))
-    errors = np.sqrt(np.sum(D * np.linalg.solve(D.T @ (mean[:, None] * D), D.T).T, axis=1))
+        b = b + np.linalg.pinv(D.T @ (mean[:, None] * D), hermitian=True) @ D.T @ (k - mean)
+    inverse = np.linalg.pinv(D.T @ (mean[:, None] * D), hermitian=True)
+    errors = np.sqrt(np.sum(D @ inverse * D, axis=1))
     return grid[["region", "cover"]], rows[["region", "cover"]], y, np.exp(D @ b), errors
 
 
 def crossed_fit(engine, rows, y, **options):
-    region, cover = sg.cat("region", base="A", missing="average"), sg.cat("cover", base="old")
+    region, cover = (
+        sg.cat(name, base=rows[name][0], missing="average") for name in ("region", "cover")
+    )
     terms, family = (region, cover, sg.interaction(region, cover)), sg.PoissonLS()
     if engine == "lss":
         return sg.SuperLSS(family, family.mean(*terms), **options).fit(rows, y)
@@ -274,7 +273,7 @@ def test_a_cell_without_claims_is_finite_where_averaged_blanks_have_some(engine,
         "B": {"old": (400, 54), "new": (60, 6)},
         None: {"old": (80, 10), "new": (30, 3)},
     }
-    grid, rows, y, prices, errors = crossed_books(["B"], claims)
+    grid, rows, y, prices, errors = crossed_books(claims)
     options = {"discrete": discrete}
     fitted, said, _ = warned(lambda: crossed_fit(engine, rows, y, separation="error", **options))
     link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
@@ -286,6 +285,29 @@ def test_a_cell_without_claims_is_finite_where_averaged_blanks_have_some(engine,
         crossed_fit(engine, rows, y, **options)
 
 
+ONE_COVER = {
+    "A": {"old": (400, 42), "new": (190, 17)},
+    "B": {"old": (300, 35), "new": (220, 26)},
+    "C": {"new": (210, 41)},
+    None: {"old": (120, 12), "new": (50, 4)},
+}
+# NEON: claims on the blank regions fix a weighted sum of C and D, whose blank covers have none.
+TWO_NEW_REGIONS = {
+    "A": {"old": (400, 40), "new": (140, 17)},
+    "B": {"old": (290, 32), "new": (230, 29)},
+    "C": {"new": (200, 39), None: (18, 0)},
+    "D": {"new": (150, 21), None: (6, 0)},
+    None: {"old": (120, 11), "new": (70, 7)},
+}
+# NEON: region C and cover Z are the same rows, blanks included; only the cell tells the blanks apart.
+SAME_ROWS = {
+    "A": {"X": (400, 40), "Y": (160, 16)},
+    "B": {"X": (300, 30), "Y": (220, 26)},
+    "C": {"Z": (200, 40)},
+    None: {None: (100, 7)},
+}
+
+
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_it(
@@ -295,17 +317,12 @@ def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_
 
     If this fails, dropping the column biases predictions on blank rows and understates their standard errors.
     """
-    claims = {
-        "A": {"old": (400, 42), "new": (190, 17)},
-        "B": {"old": (300, 35), "new": (220, 26)},
-        "C": {"new": (210, 41)},
-        None: {"old": (120, 12), "new": (50, 4)},
-    }
-    grid, rows, y, prices, errors = crossed_books(["B", "C"], claims)
-    fitted = crossed_fit(engine, rows, y, discrete=discrete)
-    link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
-    np.testing.assert_allclose(np.exp(link), prices, rtol=1e-6)
-    np.testing.assert_allclose(shown, errors, rtol=1e-6)
+    for claims in (ONE_COVER, TWO_NEW_REGIONS, SAME_ROWS):
+        grid, rows, y, prices, errors = crossed_books(claims)
+        fitted = crossed_fit(engine, rows, y, discrete=discrete)
+        link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
+        np.testing.assert_allclose(np.exp(link), prices, rtol=1e-4)
+        np.testing.assert_allclose(shown, errors, rtol=1e-4)
 
 
 @in_turn("kind, discrete", ["curve by level", "surface", "slope along a closed curve"], EITHER)

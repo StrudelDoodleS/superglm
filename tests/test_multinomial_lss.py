@@ -300,6 +300,35 @@ def test_a_level_without_the_reference_is_finite_where_another_odds_is_shared():
         model(f, sg.cat("branch")).fit(X, counts)
 
 
+@pytest.mark.pins_behaviour
+def test_a_level_without_the_reference_is_named_where_other_terms_rise_with_it():
+    """NEON: pins that a level without the reference class is named and refused when another odds' terms can rise with it.
+
+    NEON: Top rises in the north and falls for agents by as much, so on the small branch Top and Plus
+    rise together, only the absent Top falls elsewhere, and the likelihood grows without limit.
+    """
+    X = pd.DataFrame(
+        {
+            "branch": ["main", "main", "small", "main"],
+            "region": ["S", "N", "N", "S"],
+            "channel": ["web", "agent", "web", "agent"],
+        }
+    )
+    counts = np.array([[170, 110, 50], [120, 80, 55], [0, 7, 5], [12, 3, 0]])
+    f = sg.MultinomialLSS(CLASSES)
+    odds = (
+        f.odds("Plus", sg.cat("branch")),
+        f.odds("Top cover", sg.cat("region"), sg.cat("channel")),
+    )
+    with pytest.raises(sg.SeparationError, match="branch"):
+        sg.SuperLSS(f, *odds, separation="error").fit(X, counts)
+    with pytest.warns(sg.SeparationWarning, match="branch"):
+        fitted = sg.SuperLSS(f, *odds).fit(X, counts)
+    with pytest.warns(UserWarning):
+        shown = fitted.predict_link(X, se_fit=True)[1]["Plus"]
+    np.testing.assert_array_equal(np.isnan(shown), X.branch == "small")
+
+
 @pytest.mark.parametrize("term", ["flag", sg.cat("flag")], ids=["number", "factor"])
 @pytest.mark.parametrize(
     "counts",

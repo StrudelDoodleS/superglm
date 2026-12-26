@@ -1240,7 +1240,6 @@ def _exact_interaction_build(
     kwargs: dict[str, Any] = {"sample_weight": weight}
     if getattr(ispec, "accepts_alias_prune_flag", False):
         kwargs["alias_prune"] = build.alias_prune
-        kwargs["informative"] = lambda: build.informative
     separation = _curve_separation(build, ispec)
     if separation is not None:
         kwargs["separation"] = separation

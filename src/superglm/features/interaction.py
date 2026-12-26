@@ -27,7 +27,6 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.random
-import scipy.linalg
 import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
@@ -82,7 +81,7 @@ from superglm.features.constraint import (
     reaches_interactions,
 )
 from superglm.features.given_curve import logs_of_pairs
-from superglm.features.missing import LEVEL, Blank, main_rows, off_every_level, paired, unpaired
+from superglm.features.missing import Blank, off_every_level, paired, unpaired
 from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
@@ -2218,30 +2217,6 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
     return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
-def _still_aliased(
-    levels: NDArray, first: tuple, second: tuple, told: Sequence[NDArray]
-) -> NDArray:
-    """Return indices into ``levels`` that averaged blank rows do not distinguish from their cells.
-
-    ``levels`` indexes both parents' non-base columns side by side; ``first`` and ``second``
-    each hold ``(spec, non-base index per row, averaged-blank mask)``. A blank-by-level
-    combination counts only when every mask in ``told`` contains at least one row on it.
-    """
-    named = [[spec._base_level, *spec._non_base, LEVEL] for spec, _, _ in (first, second)]
-    place1, place2 = (np.where(blank, -1, index + 1) for _, index, blank in (first, second))
-    width = len(named[1])
-    pairs = (place1 % len(named[0])) * width + place2 % width
-    met: NDArray[np.intp] = functools.reduce(
-        np.intersect1d, [np.unique(pairs[mask]) for mask in told]
-    )
-    if not met.size:
-        return np.arange(len(levels))
-    rows = main_rows((first[0], named[0], met // width), (second[0], named[1], met % width))
-    r, order = scipy.linalg.qr(rows[:, 1 + levels], mode="r", pivoting=True)
-    size = np.abs(np.diag(r))
-    return order[np.count_nonzero(size > SHARED_RANK_POLICY.factor_rcond * size[0]) :]
-
-
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
     """A categorical interaction's non-base cells, ``raw[values]`` keyed by ``(level1, level2)``.
 
@@ -2361,15 +2336,7 @@ class CategoricalInteraction:
         parent_specs: dict,
         sample_weight: NDArray | None = None,
         alias_prune: bool = True,
-        informative: Callable[[], Sequence[NDArray]] | None = None,
     ) -> GroupInfo:
-        """Build the indicator group for all kept non-base level pairs.
-
-        When ``alias_prune`` is true, empty cells and structurally aliased cells are dropped
-        at build time. ``informative``, when given, returns one boolean mask per response
-        boundary of positive-weight rows off that boundary (as in ``_Build.informative``);
-        only averaged blank rows present in every mask can break an alias.
-        """
         from superglm.features.categorical import Categorical, _codes_against
 
         cat1_spec = parent_specs[self.cat1_name]
@@ -2425,9 +2392,9 @@ class CategoricalInteraction:
         #   cells under every working weight.  Dropping the cell at build time matches
         #   the rank machinery's earliest-representative zeroing without forcing the
         #   dense streamed-QR fallback.
-        #   Averaged blank rows carry a share of a parent's main effect without any
-        #   cross cell, so they break as many of these aliases as their main-effect
-        #   rows have rank on those levels.
+        #   NEON: no alias is pruned where a positive-weight averaged blank row exists: it carries
+        #   a share of a parent's main effect and no cell, so it can tell the two apart, and
+        #   the solver's rank rule handles the columns that are still copies.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)
@@ -2438,8 +2405,7 @@ class CategoricalInteraction:
         )
         # Record every observed cell, including base-level cells not represented by fitted columns.
         # Blank rows reading an averaged categorical parent belong to no cell.
-        blank1, blank2 = off_every_level(cat1_spec, x_cat1), off_every_level(cat2_spec, x_cat2)
-        out = blank1 | blank2
+        out = off_every_level(cat1_spec, x_cat1) | off_every_level(cat2_spec, x_cat2)
         cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
         seen = np.bincount(cells, minlength=(len(self._non_base1) + 1) * (nb2 + 1)) > 0
         self._seen_cells_at_fit = np.flatnonzero(seen)
@@ -2447,21 +2413,13 @@ class CategoricalInteraction:
         grid_occupied = seen[1:, 1:].ravel()
         if bool(grid_occupied.any()):
             drop = ~grid_occupied
-            if alias_prune:
+            if alias_prune and not (positive & out).any():
                 nested = np.r_[
                     seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
                 ]
-                levels = np.flatnonzero(nested)
-                if levels.size and out.any():
-                    told = [out & rows for rows in (informative or (lambda: [positive]))()]
-                    levels = levels[
-                        _still_aliased(
-                            levels, (cat1_spec, idx1, blank1), (cat2_spec, idx2, blank2), told
-                        )
-                    ]
                 grid = np.arange(n_pairs).reshape(-1, nb2)
                 lines = [*grid, *grid.T]
-                for level in levels:
+                for level in np.flatnonzero(nested):
                     drop[lines[level][grid_occupied[lines[level]]][-1]] = True
             kept = np.flatnonzero(~drop)
             if len(kept) == 0:

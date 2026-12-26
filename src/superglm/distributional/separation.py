@@ -17,9 +17,7 @@ from dataclasses import replace
 from typing import Any, Literal, cast
 
 import numpy as np
-import scipy.sparse as sp
 from numpy.typing import NDArray
-from scipy.sparse.csgraph import connected_components
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import CompiledPredictorDesign
@@ -62,7 +60,7 @@ from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, R
 from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import CategoricalInteraction, driven_curves
-from superglm.features.missing import numbers_of, valued
+from superglm.features.missing import BLOCK, numbers_of, valued
 from superglm.features.numeric import Numeric, two_values
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -262,79 +260,88 @@ def _scan_other_levels(
     return []
 
 
-def _lifted_together(raised: Sequence[tuple[int, NDArray, NDArray]], there: NDArray) -> NDArray:
-    """Return which single-class recession candidates participate in a joint recession direction.
+#: NEON: most numbers in the table of class comparisons ``_moved_against_reference`` holds (128 MB).
+_COMPARED_NUMBERS = 2**24
 
-    Each entry in ``raised`` is ``(predictor, rows, moves)`` for a direction found against
-    the reference class alone; ``there`` marks which classes appear in each row (reference
-    last). A non-negative combination is a joint recession direction when every present
-    class rises at least as much as every other class on each row (Albert and Anderson
-    1984); candidates given zero weight in all such combinations are dropped.
+
+def _moved_against_reference(
+    compiled: Sequence[CompiledPredictor],
+    free: Sequence[NDArray],
+    held: NDArray,
+    asked: NDArray,
+) -> tuple[NDArray, NDArray]:
+    """NEON: ``(place, moved)``: ``moved[place[row], a]`` says whether a joint direction of recession moves class ``a``'s log odds on ``row``.
+
+    NEON: a direction ``d`` has one block per odds over its ``free`` columns (intercept first), and
+    the reference (last in ``held``) none. It recedes when ``x_h d_h >= x_c d_c`` on every row for
+    each class ``h`` held there and every other ``c`` (Albert and Anderson 1984); moved means strictly
+    so for ``a`` and the reference, one of them held. Only distinct rows are compared: those of
+    ``asked`` and an even spread of the rest, to a fixed size. Fewer rows widen the cone, so ``False``
+    is proven for all rows; a pattern not read is ``True``.
     """
-    at, rows, moves = zip(*raised)
-    shape = len(there), len(raised)
-    which = np.repeat(np.arange(len(raised)), [len(own) for own in rows])
-    moved = sp.csr_array((np.concatenate(moves), (np.concatenate(rows), which)), shape)
-    asked = np.flatnonzero(abs(moved).max(axis=1).toarray())
-    moved, there = moved[asked], there[asked]
-    moved = sp.diags_array(1.0 / abs(moved).max(axis=1).toarray().ravel()) @ moved
-    # Deduplicate rows with identical scaled move vectors and present classes.
-    key = np.column_stack([moved @ np.random.default_rng(0).random(len(raised)), there])
-    distinct = np.unique(key, axis=0, return_index=True)[1]
-    moved, there = moved[distinct], there[distinct]
-    kept = np.zeros(len(raised), dtype=bool)
-    part = connected_components(moved.T @ moved, directed=False)[1]
-    for own in (np.flatnonzero(part == label) for label in np.unique(part)):
-        used = np.flatnonzero(abs(moved[:, own]).sum(axis=1))
-        rise = np.zeros((len(used), there.shape[1], len(own)))
-        rise[:, np.array(at)[own], np.arange(len(own))] = moved[used][:, own].toarray()
-        row, held, other = np.nonzero(there[used][:, :, None] & ~np.eye(there.shape[1], dtype=bool))
-        ahead = rise[row, held] - rise[row, other]
-        ahead = np.vstack([ahead[ahead.any(axis=1)], np.eye(len(own))])
-        kept[own] = _held_rows(ahead)[-len(own) :]
-    return kept
+    # NEON: equal rows get equal numbers under fixed random weights, and different rows different ones.
+    chance, reference = np.random.default_rng(0), held.shape[1] - 1
+    number = held @ chance.random(held.shape[1])
+    for predictor, own in zip(compiled, free):
+        number += predictor.compiled.design.matvec(own[1:] * chance.random(len(own) - 1))
+    _, first, place = np.unique(number, return_index=True, return_inverse=True)
+    width = sum(len(own) for own in free)
+    most = max(1, _COMPARED_NUMBERS // (held.shape[1] ** 2 * width))
+    wanted = np.unique(place[asked])[:most]
+    rest = np.setdiff1d(np.arange(len(first)), wanted)
+    spread = np.linspace(0, len(rest) - 1, min(most - len(wanted), len(rest))).astype(np.intp)
+    read = np.concatenate([wanted, rest[spread]])
+    row, up, down = np.nonzero(held[first[read]][:, :, None] & ~np.eye(reference + 1, dtype=bool))
+    ahead = []
+    for at, (predictor, own) in enumerate(zip(compiled, free)):
+        matrices = predictor.compiled.design.row_subset(first[read]).group_matrices
+        X = np.hstack([np.ones((len(read), 1)), *(matrix.toarray() for matrix in matrices)])
+        if own[0]:  # NEON: with an intercept, a shift of a column (a year) changes no direction.
+            X[:, 1:] -= X[:, 1:].min(axis=0)
+        size = np.abs(X).max(axis=0)
+        X = (X / np.where(size, size, 1.0))[:, own]
+        ahead.append(((up == at).astype(np.float64) - (down == at))[:, None] * X[row])
+    D = np.hstack(ahead)
+    strict = D.any(axis=1)
+    strict[strict] = _held_rows(D[strict])
+    strict &= (up == reference) | (down == reference)
+    moved = np.ones((len(first), reference), dtype=bool)
+    moved[read] = False
+    moved[read[row[strict]], (up + down - reference)[strict]] = True
+    return place, moved
 
 
-def _without_unlifted(scanned: list[tuple[list, list]], there: NDArray) -> list[tuple[list, list]]:
-    """Filter a class-family scan to drop reference-only candidates without a joint recession direction.
+def _drop_finite(
+    scanned: list[tuple[list, list]],
+    compiled: Sequence[CompiledPredictor],
+    free: Sequence[NDArray],
+    held: NDArray,
+) -> None:
+    """NEON: drop from a class family's scan, in place, what lacks the reference class but has a finite estimate.
 
-    Drops levels, cells and slopes flagged only for lacking the reference class when
-    ``_lifted_together`` shows no joint direction across present classes can lift them.
+    NEON: a level, cell or slope found against the reference alone stays when
+    ``_moved_against_reference`` moves its class's log odds on one of its rows.
     """
-    raised = [
-        (at, rows, moves)
-        for at, (by_term, slopes) in enumerate(scanned)
-        for rows, moves in (
-            *(
-                (r, np.ones(len(r)))
-                for *_, fs in by_term
-                for f in fs
-                if f.boundary == "one"
-                for r in f.rows
-            ),
-            *((item.rows, item.moves[:, -1]) for item in slopes[1]),
-        )
-    ]
-    if not raised:
-        return scanned
-    kept = iter(_lifted_together(raised, there).tolist())
-
-    def left(found: list[SeparatedTerm]) -> list[SeparatedTerm]:
-        out = []
-        for f in found:
-            own = [(a, r) for a, r in zip(f.labels, f.rows) if f.boundary != "one" or next(kept)]
-            if own:
-                labels, rows = zip(*own)
-                out.append(replace(f, labels=list(labels), rows=rows))
-        return out
-
-    return [
-        (
-            [(record, spec, left(found)) for record, spec, found in by_term],
-            [slopes[0], [item for item in slopes[1] if next(kept)]],
-        )
+    lacking = [
+        rows
         for by_term, slopes in scanned
+        for rows in (
+            *(r for *_, found in by_term for f in found if f.boundary == "one" for r in f.rows),
+            *(item.rows for item in slopes[1]),
+        )
     ]
+    if not lacking:
+        return
+    place, moved = _moved_against_reference(compiled, free, held, np.concatenate(lacking))
+    for at, (by_term, slopes) in enumerate(scanned):
+        slopes[1] = [item for item in slopes[1] if moved[place[item.rows], at].any()]
+        for *_, found in by_term:
+            for i, f in enumerate(found):
+                if f.boundary == "one":
+                    own = [k for k, rows in enumerate(f.rows) if moved[place[rows], at].any()]
+                    labels, rows = [f.labels[k] for k in own], tuple(f.rows[k] for k in own)
+                    found[i] = replace(f, labels=labels, rows=rows)
+            found[:] = [f for f in found if f.labels]
 
 
 def scan_predictor_separation(
@@ -364,6 +371,7 @@ def scan_predictor_separation(
     # Per-predictor scan results and their recorders, held until joint class filtering runs.
     scanned: list[tuple[list, list]] = []
     named_later: list[list] = []
+    free: list[NDArray] = []
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.
     from superglm.model.separated_levels import (
         record_separated_cells,
@@ -438,6 +446,10 @@ def scan_predictor_separation(
         for g in predictor.compiled.groups:
             spec = predictor.compiled.specs.get(g.feature_name)
             blocked[1 + g.start : 1 + g.end] = not isinstance(spec, Categorical | Numeric | None)
+        # NEON: an ordered term's special levels and a term's own blank level are free as well.
+        free.append(~blocked)
+        for g in predictor.compiled.groups:
+            free[-1][1 + g.start : 1 + g.end] |= g.subgroup_type in ("special", BLOCK)
         # For class families, test this class against all others, then the reference against all others.
         reads = [response] if y.ndim == 1 else [share[:, at], 1.0 - share[:, -1]]
         slopes = [
@@ -457,7 +469,7 @@ def scan_predictor_separation(
         scanned.append((by_term, slopes))
         named_later.append(own_curves)
     if y.ndim > 1:
-        scanned = _without_unlifted(scanned, there)
+        _drop_finite(scanned, compiled_tuple, free, there & (weight_values > 0.0)[:, None])
     for predictor, own_curves, (by_term, slopes) in zip(compiled_tuple, named_later, scanned):
         for record, spec, found in by_term:
             findings.extend(found)

@@ -395,19 +395,19 @@ def grouped(labels: NDArray | pd.Series) -> tuple[NDArray[np.intp], list[Any]]:
 
 
 def labelled(spec: Any, x: Any) -> Any:
-    """Normalise ``x`` as categorical labels and replace blanks with ``"(missing)"`` when ``spec`` opts in.
+    """NEON: ``x`` as ``spec``'s categorical labels; a blank reads ``"(missing)"`` when ``spec`` opts in.
 
-    Nanosecond dates and durations are converted to microseconds (``label_values``),
-    and date or duration columns under ``spec._grouping`` are formatted as strings
-    matching ``collapse_levels()`` whether or not blanks are present. When ``spec``
-    opts in to blanks, whole-number arrays are also aligned to ``spec._grouping``'s
-    integer or ``.0`` spelling.
+    NEON: under ``spec._grouping`` a date or duration column becomes the text ``collapse_levels()``
+    reads, of the values as given, nanoseconds included. Without a grouping, nanosecond dates
+    become microseconds (``label_values``). When ``spec`` opts in to blanks, a whole-number
+    column takes the grouping's spelling, integer or ``.0``.
     """
     import pandas as pd
 
-    x, grouping = label_values(x, getattr(spec, "_levels", ())), getattr(spec, "_grouping", None)
-    if grouping is not None and getattr(x, "dtype", np.dtype(object)).kind in "mM":
-        # Match the string spelling collapse_levels() produces, with or without blanks.
+    grouping = getattr(spec, "_grouping", None)
+    if grouping is None:
+        x = label_values(x, getattr(spec, "_levels", ()))
+    elif getattr(x, "dtype", np.dtype(object)).kind in "mM":
         x = pd.Series(np.ravel(x)).astype(str).where(~pd.isna(np.ravel(x)), None).to_numpy()
     if not takes_blanks(spec):
         return x

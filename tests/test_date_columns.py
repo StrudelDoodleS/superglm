@@ -482,6 +482,25 @@ def test_a_grouped_nanosecond_week_reads_the_groupings_text():
     np.testing.assert_allclose(m.predict(X.iloc[:2]), CLAIMS.sum(axis=0)[:2] / 200, rtol=1e-6)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("missing", ["error", "level"])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_grouping_of_closing_instants_reads_their_nanoseconds(engine, missing):
+    """NEON: pins that a grouping matches a month's last nanosecond in fit and scoring.
+
+    NEON: read in microseconds, the instant is not in the grouping: the fit is refused and a saved
+    model prices every month at the base.
+    """
+    ends = pd.date_range("2025-02-01", periods=4, freq="MS", unit="ns") - pd.Timedelta(1, unit="ns")
+    X, claims = pd.DataFrame({"month": ends.repeat(100)}), [12, 8, 28, 32]
+    y = np.concatenate([np.arange(100) < n for n in claims]).astype(float)
+    groups = {"early": [*map(str, ends[:2])], "late": [*map(str, ends[2:])]}
+    grouping = sg.collapse_levels(X["month"], groups=groups)
+    month = sg.cat("month", base="early", unseen="base", grouping=grouping, missing=missing)
+    m = pickle.loads(pickle.dumps(built(engine, [month]).fit(X, y)))
+    np.testing.assert_allclose(m.predict(X.iloc[::100]), [0.1, 0.1, 0.3, 0.3], rtol=1e-6)
+
+
 def test_a_model_saved_with_integer_weeks_still_scores():
     """Score nanosecond date columns on saved models whose fitted levels were stored as integer counts.
 

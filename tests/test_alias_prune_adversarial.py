@@ -43,9 +43,7 @@ from superglm.types import GroupInfo
 _PRUNED_BUILD = CategoricalInteraction.build
 
 
-def _unpruned_build(
-    self, x_cat1, x_cat2, parent_specs, sample_weight=None, alias_prune=True, informative=None
-):
+def _unpruned_build(self, x_cat1, x_cat2, parent_specs, sample_weight=None, alias_prune=True):
     """The pre-pruning contract: every non-base cell gets a column.
 
     Runs the real build first so all level bookkeeping (bases, non-base sets,
