@@ -408,6 +408,24 @@ def test_two_factors_that_say_the_same_have_no_errors(book):
     assert str(table).count("no test: the training rows do not tell it from the other") == 2
 
 
+def test_a_factor_with_one_level_held_out_prints_the_test_of_the_others(book):
+    """NEON: One level the fit held out made the summary print "no test" for a factor `term_test` tests on the others."""
+    X, _ = book
+    rng = np.random.default_rng(3)
+    rows = X.assign(area=rng.choice(["A", "B", "C"], len(X)))
+    zero = rng.random(len(X)) < rows["area"].map({"A": 0.3, "B": 0.35, "C": 0.0})
+    y = np.where(zero, 0, rng.poisson(1.5, len(X)))
+    y[(rows["area"] == "C") & (y == 0)] = 1
+    model = _quiet(sg.SuperLSS(sg.ZIP(), extra_zero=[sg.cat("area", base="A")]).fit_reml, rows, y)
+    table = model.summary()
+    test = model.term_test("extra_zero", "area")
+    words = {line.name: line.words for line in _lines(table, 1) if line.kind != "note"}
+    assert test.rank == 1.0
+    assert words["area"] == f"3 levels, chi2(1) = {test.statistic:.1f}, p = {test.p_value:.3f}"
+    assert (words["B"], words["C"]) == ("", "not determined by the training rows")
+    assert "the test leaves out 1 level not determined by the training rows" in str(table)
+
+
 @pytest.mark.pins_behaviour
 def test_a_broken_line_beside_the_curves_of_a_thin_level(book):
     """Piecewise knots beside an ``sz`` factor smooth would miss the shared smooth contribution or show a test when a group's curve is undetermined.

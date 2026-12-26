@@ -304,8 +304,11 @@ class _Reader:
         prepared, spec = row.prepared, self.specs[group.feature_name]
         statistic, rank, p = (row.cells[key] for key in ("statistic", "rank", "p_value"))
         why = "no test: a break was found on these rows" if prepared.found else ""
-        untold = rank == 0.0 or any(line.words == _UNTOLD for line in values)
-        if values and untold and math.isfinite(p):
+        # NEON: a level the fit held out altogether leaves a test of the others: as many degrees of
+        # NEON: freedom as levels printed with an error. A level tied to another term leaves more.
+        untold = sum(line.words == _UNTOLD for line in values)
+        told = sum(len(line.figures) > 1 for line in values)
+        if values and (rank == 0.0 or (untold and rank != told)) and math.isfinite(p):
             why, p = "no test: the training rows do not tell it from the other terms", math.nan
         test = "no test"
         if math.isfinite(p):
@@ -322,12 +325,14 @@ class _Reader:
             against = "test is against the ordered levels' average; levels below use the base"
             why = _join_notes(why, against)
         yield from _notes(row, why)
+        noun = "cell" if isinstance(spec, CategoricalInteraction) else "level"
         if prepared.identified is not None:
-            noun = "cell" if isinstance(spec, CategoricalInteraction) else "level"
             named = _count(len(prepared.beta) - len(prepared.identified), noun)
             yield Line(
                 "note", words=f"the test leaves out {named} marked SEP, with no finite estimate"
             )
+        if untold and math.isfinite(p):
+            yield Line("note", words=f"the test leaves out {_count(untold, noun)} {_UNTOLD}")
         if pruned := getattr(spec, "_pruned_pairs", ()):
             yield Line("note", words=_cells_left_out(pruned))
         edit = self.fitted.fit_state.hand_edit

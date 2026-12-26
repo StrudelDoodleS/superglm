@@ -341,6 +341,44 @@ def diagnostics(model) -> dict[str, Any]:
     return out
 
 
+def how_fitted(model) -> dict[str, Any]:
+    """NEON: Return the summary header's entries on the fit: its method, its penalty, and how it stopped."""
+    penalty = fitted_penalty(model)
+    if penalty.lambda1 == 0:
+        penalty_name = "None"
+    else:
+        penalty_name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", type(penalty).__name__)
+
+    has_select = any(
+        getattr(model._specs.get(g.feature_name), "select", False) for g in model._groups
+    )
+    penalty_abbrevs: dict[str, str] = {}
+    if has_select:
+        short = {"Group Lasso": "GL", "Sparse Group Lasso": "SGL", "Group Elastic Net": "GEN"}
+        abbrev = short.get(penalty_name)
+        if abbrev is not None:
+            penalty_abbrevs[abbrev] = penalty_name
+            penalty_name = abbrev
+        penalty_abbrevs["SEL"] = "double penalty selection (Wood, 2011)"
+        penalty_name += " + SEL"
+
+    meta = model._last_fit_meta or {}
+    method_parts = [fit_method.traits_of(model).summary_label]
+    if meta.get("discrete"):
+        method_parts.append("discrete")
+
+    reml = getattr(model, "_reml_result", None)
+    stopped = model.result if reml is None else reml
+    return {
+        "penalty": penalty_name,
+        "penalty_abbrevs": penalty_abbrevs,
+        "method": ", ".join(method_parts),
+        "lambda1": penalty.lambda1,
+        "converged": stopped.converged,
+        "n_iter": stopped.n_iter if reml is None else stopped.n_reml_iter,
+    }
+
+
 def summary(
     model,
     alpha: float = 0.05,
@@ -454,43 +492,16 @@ def summary(
         ),
     }
 
-    penalty = fitted_penalty(model)
     link_name = type(model._link).__name__
     if link_name.endswith("Link"):
         link_name = link_name[:-4]
-    lam1 = penalty.lambda1
-    if lam1 is not None and lam1 == 0:
-        penalty_name = "None"
-    else:
-        penalty_name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", type(penalty).__name__)
-
-    has_select = any(
-        getattr(model._specs.get(g.feature_name), "select", False) for g in model._groups
-    )
-    penalty_abbrevs: dict[str, str] = {}
-    if has_select:
-        short = {"Group Lasso": "GL", "Sparse Group Lasso": "SGL", "Group Elastic Net": "GEN"}
-        abbrev = short.get(penalty_name)
-        if abbrev is not None:
-            penalty_abbrevs[abbrev] = penalty_name
-            penalty_name = abbrev
-        penalty_abbrevs["SEL"] = "double penalty selection (Wood, 2011)"
-        penalty_name += " + SEL"
-
-    meta = model._last_fit_meta or {}
-    method_parts = [fit_method.traits_of(model).summary_label]
-    if meta.get("discrete"):
-        method_parts.append("discrete")
-    method_str = ", ".join(method_parts)
 
     model_info = {
         "family": {"NegativeBinomial": "Neg. Binomial"}.get(
             type(model._distribution).__name__, type(model._distribution).__name__
         ),
         "link": link_name,
-        "penalty": penalty_name,
-        "penalty_abbrevs": penalty_abbrevs,
-        "method": method_str,
+        **how_fitted(model),
         "n_obs": n,
         "effective_df": edf,
         **counted.summary_info(likelihood_size),
@@ -506,7 +517,6 @@ def summary(
             )
             else None
         ),
-        "lambda1": lam1,
         # The scale this summary's standard errors read: 1 for a known-scale family,
         # whose ``fit_path`` result still carries Pearson's statistic in ``phi``.
         "phi": 1.0 if scale_is_known(model._distribution) else res.phi,
@@ -515,16 +525,6 @@ def summary(
         "deviance": res.deviance,
         "log_likelihood": ll,
         **criteria,
-        "converged": (
-            model._reml_result.converged
-            if getattr(model, "_reml_result", None) is not None
-            else res.converged
-        ),
-        "n_iter": (
-            model._reml_result.n_reml_iter
-            if getattr(model, "_reml_result", None) is not None
-            else res.n_iter
-        ),
     }
     from superglm.inference.summary import shared_cell_row_notes
 
