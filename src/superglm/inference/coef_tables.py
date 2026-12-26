@@ -12,7 +12,7 @@ import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
 
-from superglm._weight_units import coefficient_covariance, standard_errors
+from superglm._weight_units import coefficient_covariance, solved_size, standard_errors
 from superglm.features._spline_runtime import closes
 from superglm.features._stretch import stretch_texts
 from superglm.features.constraint import declared_rules, held_with, rule_reach, rules_of
@@ -427,7 +427,12 @@ class _CoefTable:
         self.errors = {g.name: self._group_errors(g) for g in self.groups}
         # The coefficients a separated level or cell moves (``separated_coefficients``,
         # the intercept last): each keeps its estimate, with its Wald fields blank.
-        self.separated = separated_coefficients(self.groups, self.specs, self.interaction_specs)
+        self.separated = separated_coefficients(
+            self.groups,
+            self.specs,
+            self.interaction_specs,
+            held=getattr(result, "held_directions", None),
+        )
         self.level_diag = _level_diagnostics(
             self.groups, self.group_matrices, self.specs, self.sample_weights, self.weight_semantics
         )
@@ -633,14 +638,15 @@ class _CoefTable:
         """
         from scipy.stats import chi2 as chi2_dist
 
-        b_block = self.beta[g.sl][own]
-        ref_df = float(b_block.size)
+        tested = np.arange(g.start, g.end)[own]
+        b_block, ref_df = self.beta[tested], float(tested.size)
+        if any(self.moves(column) for column in tested):
+            return _GroupTest(None, None, None)
         # Coefficients already marked estimable need no dense identity-matrix check.
-        shown = np.all(self.estimable[g.sl][own])
+        shown = np.all(self.estimable[tested])
         if not (shown or np.all(self.block_determines(g)(np.eye(g.size)[own]))):
             return _WITHHELD
         if self.is_sandwich:
-            tested = np.arange(g.start, g.end)[own]
             return self._robust_block_wald(b_block, V_block, tested, g.name, ref_df)
         try:
             stat = covariance_wald_statistic(b_block, V_block)
@@ -652,11 +658,7 @@ class _CoefTable:
         from superglm.inference._sandwich_core import wald_block_statistic
 
         # The penalty that voids an ordinary Wald test is the one on this block.
-        if (
-            group_name in self.sandwich_penalized
-            or not np.all(self.estimable[tested])
-            or any(self.moves(idx) for idx in tested)
-        ):
+        if group_name in self.sandwich_penalized or not np.all(self.estimable[tested]):
             return _GroupTest(None, None, None)
         stat, p = wald_block_statistic(b_block, V_block, df_limit=self.wald_df_limit)
         return _GroupTest(None, None, None) if stat is None else _GroupTest(stat, p, ref_df)
@@ -777,7 +779,9 @@ class _CoefTable:
     def wood_residual_df(self, edf: NDArray) -> float:
         if self.known_scale:
             return -1.0
-        effective_df = 1.0 + float(np.sum(edf))
+        # Exclude held columns and their rows, which were outside the coefficient solve.
+        held_df = self.result.effective_df - self.result.free_df
+        effective_df = 1.0 + float(np.sum(edf)) - held_df
         if self.weight_semantics is not None and self.sample_weights is not None:
             from superglm.solvers.dispersion import pearson_residual_degrees_of_freedom
 
@@ -791,7 +795,7 @@ class _CoefTable:
         # row count for a prior-contract fit carrying zero weights, and ``sum(w)`` is not
         # the row count under ``"frequency"`` either.
         if self.recorded_likelihood_size is not None:
-            return max(float(self.recorded_likelihood_size) - effective_df, 1.0)
+            return max(solved_size(self.recorded_likelihood_size, self.result) - effective_df, 1.0)
         return max(float(self.n_obs) - effective_df, 1.0)
 
     # ── Lazily formed design quantities (only Wood's test and EDF read them) ──
@@ -908,17 +912,16 @@ class _CoefTable:
         name: str,
         group: str,
         *,
-        blank: bool = False,
         withheld: bool = False,
         **fields: Any,
     ) -> _CoefRow:
         """Coefficient ``i`` of group ``g`` with its standard error, z, p and interval.
 
-        ``blank`` (a separated level or cell) keeps only the estimate; ``withheld``
-        keeps the error but not z, p or the interval.
+        A coefficient moved by a separated level, cell, numeric value or slope (``moves``)
+        keeps only the estimate; ``withheld`` keeps the standard error without z, p or interval.
         """
         coef = float(self.beta[g.start + i])
-        if blank:
+        if self.moves(g.start + i):
             return _CoefRow(name=name, group=group, coef=coef, separated=True, **fields)
         se = float(self.errors[g.name][i])
         z, p, ci_lo, ci_hi = (None,) * 4 if withheld else self.coef_stats(coef, se, g.name)
@@ -1269,19 +1272,17 @@ class _CoefTable:
         engine = self.engine_tag(spec, g.monotone_engine if rules else None)
         rows = []
         for i, level in enumerate(spec._non_base):
-            blank = self.moves(g.start + i)
             n_obs, exposure_share, thin = diag.get(i, (None, None, False))
             if level == LEVEL and spec._blank is not None:
                 n_obs = spec._blank.n_rows
             # a blank row's interval is not shown, so no note about it is either
-            thin = thin and not blank
+            thin = thin and not self.moves(g.start + i)
             rows.append(
                 self.coefficient_row(
                     g,
                     i,
                     f"{g.name}[{level}]",
                     g.name,
-                    blank=blank,
                     edf=edf if i == 0 else None,
                     level_n_obs=n_obs,
                     level_exposure_share=exposure_share,
@@ -1356,9 +1357,7 @@ class _CoefTable:
     def crossed_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """One row per crossed cell, a separated cell blank."""
         rows = [
-            self.coefficient_row(
-                g, i, f"{g.name}[{lev1}:{lev2}]", g.name, blank=self.moves(g.start + i)
-            )
+            self.coefficient_row(g, i, f"{g.name}[{lev1}:{lev2}]", g.name)
             for i, (lev1, lev2) in enumerate(spec._pairs)
         ]
         return self.with_level_test(g, "cells", rows)

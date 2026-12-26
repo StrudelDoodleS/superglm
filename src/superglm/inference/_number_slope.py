@@ -84,13 +84,13 @@ def _open_levels(
     """Return a boolean mask of levels with no identified numeric slope.
 
     A level is marked when its positive-weight rows take only one value of ``z``
-    or when separation checks flagged it in ``_separated_ranges``.
+    or when separation checks flagged it in ``_separated_places``.
     """
     lowest, highest = np.full(len(levels), np.inf), np.full(len(levels), -np.inf)
     seen = weight > 0.0
     np.minimum.at(lowest, codes[seen], z[seen])
     np.maximum.at(highest, codes[seen], z[seen])
-    separated = getattr(ispec, "_separated_ranges", None) or {}
+    separated = getattr(ispec, "_separated_places", None) or {}
     return (lowest == highest) | np.array([level in separated for level in levels])
 
 

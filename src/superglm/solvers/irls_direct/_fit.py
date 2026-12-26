@@ -1947,7 +1947,9 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 self.working_response_eta,
             )
         if it == 0:
-            inspect_initial_precision(self.groups, working_rows, self.eta_unclipped, link)
+            inspect_initial_precision(
+                self.groups, working_rows, self.eta_unclipped, link, self.weights
+            )
         W = working_rows.weights
         z = working_rows.response
         # the mean space's Newton rows once engaged, in score form

@@ -35,6 +35,7 @@ from superglm.model.fit_state import (
     move_public_intercept,
     publish_revised_coefficients,
 )
+from superglm.model.separated_levels import separated_labels
 from superglm.solvers.dispersion import model_weight_semantics
 from superglm.solvers.mode_score import linear_predictor
 
@@ -260,10 +261,31 @@ def _stage_glm_revision(model, changed_terms: list[EditableTerm], *, keep_pinned
         beta_before = np.array(edited._result.beta, dtype=np.float64)
         for term in changed_terms:
             _apply_term_edit(edited, term, keep_pinned=keep_pinned)
+            _release_hand_set(edited._specs[term.name], term)
         publish_revised_coefficients(edited, beta_before)
         _stamp_stale_inference(edited, [term.name for term in changed_terms])
         _invalidate_model_caches(edited)
     return revision
+
+
+def hand_set(term: EditableTerm) -> set[str]:
+    """Return level names altered by an edit (or inherited from the source curve if carried)."""
+    moved = term.edited_log_effect != term.original_log_effect
+    own = {str(level) for level, at in zip(term.levels or (), moved) if at}
+    return term.metadata.get("hand_set", own)
+
+
+def _release_hand_set(spec, term: EditableTerm) -> None:
+    """Clear separation records on values edited by hand so they are scored as user-supplied."""
+    held = separated_labels(spec)
+    if isinstance(spec, Numeric):
+        vars(spec).pop("_separated_levels_at_fit", None)
+    elif held:
+        grouping, own = getattr(spec, "_grouping", None), hand_set(term)
+        members = {} if grouping is None else grouping.group_to_originals
+        spec._separated_levels_at_fit = tuple(
+            label for label in held if own.isdisjoint(map(str, members.get(label, [label])))
+        )
 
 
 def model_for_split_scoring(model, terms: dict[str, EditableTerm], dataset=None):
@@ -813,6 +835,7 @@ def _invalidate_model_caches(model) -> None:
     model._fit_metrics_cache = None
     model._fit_metrics_cache_signature = None
     model._summary_cache = None
+    model.__dict__.pop("_unclaimed_directions", None)
     model._fit_mu = None
     model._fit_null_mu = None
     model._fit_stats = None

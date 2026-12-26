@@ -111,6 +111,7 @@ def model_with_edited_curves(
         target = session.terms[name]
         grouping = getattr(session.model._specs[name], "_grouping", None)
         target.edited_log_effect = _carried_values(source, target, grouping)
+        target.metadata["hand_set"] = apply.hand_set(source)
         if target.levels is None and not apply.written_whole(session.model, name):
             session.terms[name] = _where_it_was_drawn(source, target, session.model)
     return apply.apply_edits_to_model_copy_with_data(

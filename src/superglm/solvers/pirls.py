@@ -9,7 +9,7 @@ import time
 import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, fields, is_dataclass, replace
-from typing import Literal, cast, get_args
+from typing import Any, Literal, cast, get_args
 
 import numpy as np
 import scipy.linalg
@@ -423,14 +423,32 @@ class PIRLSResult:
     separation_groups: tuple[str, ...] = ()
     # Fixed level contrasts enter the conditional design through the offset.
     held_level_columns: tuple[int, ...] = ()
-    # The held separated sets' directions, ``(1 + p, k)`` with the intercept part first
-    # (``REMLLevelHold.directions``): no contrast along one is determined.
-    held_directions: NDArray | None = None
+    # Held directions, ``(1 + p, K)`` with the intercept first, one per held column
+    # (``REMLLevelHold.directions``): no contrast along one is determined. Sparse; dense
+    # (covering sets alone) on results saved before ``held_level_lines``.
+    held_directions: Any = None
+    # Column indices within ``held_directions`` not named by a term record (sets or joint numbers).
+    held_unnamed: tuple[int, ...] | None = None
     # Redundant held-set directions, ``(p, m)`` (``REMLLevelHold.repeats``):
     # ``effective_df`` adds ``len(held_level_columns) - m`` beyond the free
     # design's rank record (distributed by ``held_level_edf``). ``None`` on
     # results saved before this field, whose ``effective_df`` omitted them.
     held_level_repeats: NDArray | None = None
+    # ``(2, p)`` counts of penalty null-space lines for curves emptied by the hold
+    # (``REMLLevelHold.lines``): row 0 total, row 1 independent of held directions.
+    held_level_lines: NDArray | None = None
+    # Training row indices excluded from the coefficient solve by the level hold
+    # (``REMLLevelHold.left``): counted in full-book deviance/AIC, not in solve diagnostics.
+    separated_rows: NDArray | None = None
+
+    @property
+    def free_df(self) -> float:
+        """Return ``effective_df`` minus the held-direction share: EDF of the solved rows."""
+        repeats, lines = self.held_level_repeats, self.held_level_lines
+        if self.separated_rows is None or repeats is None or lines is None:
+            return self.effective_df
+        held = len(self.held_level_columns) - repeats.shape[1]
+        return self.effective_df - held - float(lines[1].sum())
 
     def __setattr__(self, name: str, value: object) -> None:
         if self.__dict__.get("_publication_locked", False):
@@ -1563,7 +1581,7 @@ def _fit_pirls_inner(
             prefer_observed=False,
         )
         if outer == 0:
-            inspect_initial_precision(groups, working_rows, eta_unclipped, link)
+            inspect_initial_precision(groups, working_rows, eta_unclipped, link, weights)
         W = working_rows.weights
         z = working_rows.response
         if clip_rows.state == "likelihood":

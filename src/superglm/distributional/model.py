@@ -96,6 +96,7 @@ from superglm.distributional.separation import (
     scan_predictor_separation,
     scanned_response,
     validate_separation_policy,
+    warn_on_separated_prediction,
 )
 from superglm.distributional.smoothing.loop import fit_distributional_efs
 from superglm.distributional.solver.chunks import ChunkSize
@@ -922,6 +923,7 @@ class DenseDistributionalModel:
         like every other row's, and the caller blanks masked entries to NaN.
         """
         theta, outside = self._predicted_parameters(X, offsets)
+        warn_on_separated_prediction(self.compiled_predictors, X)
         amounts = np.broadcast_to(np.asarray(values, dtype=np.float64), (len(theta),))
         missing = outside.any(axis=1)
         if not len(theta):  # Families need not accept zero-row parameter arrays.
@@ -1358,7 +1360,7 @@ def _fit_once(
         )
     separation_findings = []
     if separation_boundaries is not None:
-        findings = scan_predictor_separation(
+        separation_findings = scan_predictor_separation(
             compiled,
             retained_frame,
             retained_y,
@@ -1366,10 +1368,8 @@ def _fit_once(
             boundaries=separation_boundaries,
             bounds=bound_rows,
         )
-        if separation_policy == "warn":
-            separation_findings = findings
-        else:
-            apply_separation_policy(findings, separation_policy, stacklevel=4)
+        if separation_policy == "error":
+            apply_separation_policy(separation_findings, separation_policy, stacklevel=4)
     if bound_rows is not None and separation_policy != "ignore":
         apply_separation_policy(
             scan_censored_separation(

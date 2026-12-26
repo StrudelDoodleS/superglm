@@ -168,7 +168,7 @@ windows may touch zero; no epsilon is added to observations.
 One-sided censored intercepts and categorical levels are checked for scale
 separation, including with truncation, using the existing `separation` policy.
 The default warns that no finite scale estimate exists; `"error"` raises and
-`"ignore"` suppresses the separation warning. Other convergence disclosures remain.
+`"ignore"` disables the check (rather than merely silencing warnings). Other convergence disclosures remain.
 
 Numerical derivative admission is narrower than the mathematical shape domain.
 For log-logistic finite windows with positive endpoints, derivatives are declined

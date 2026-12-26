@@ -118,10 +118,11 @@ def release_capped_separation_records(model) -> None:
     """
     if not fit_method.traits_of(model).enforces_caps:
         return
+    from superglm.features.categorical import Categorical
     from superglm.model.separated_levels import record_separated_levels
 
     for spec in (model.__dict__.get("_specs") or {}).values():
-        separated = getattr(spec, "_separated_levels_at_fit", ())
+        separated = isinstance(spec, Categorical) and spec._separated_levels_at_fit
         if separated and set(separated) <= set(spec._bounded_levels()):
             record_separated_levels(spec)
 

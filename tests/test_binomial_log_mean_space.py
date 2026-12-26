@@ -5408,7 +5408,7 @@ def _random_effect_distances(
     a set it passes by distance is within ``bar``; one it passes by its
     relative score has ``|g| <= bar (sum_R |s| + lam |beta_l|)``, so ``|t*| <=
     |g| / lam`` is within that over ``lam``.  Doubled for this oracle's own
-    rounding.
+    rounding. Rows excluded by a REML level hold are outside the solve and contribute nothing.
     """
     dm = model._dm
     beta = np.asarray(model.result.beta, dtype=np.float64)
@@ -5416,8 +5416,10 @@ def _random_effect_distances(
     start = sum(matrix.shape[1] for matrix in dm.group_matrices[:-1])
     levels = dm.group_matrices[-1]
     out = []
+    solved = np.ones(dm.n, dtype=bool)
+    solved[model.result.separated_rows] = False
     for level in range(levels.n_levels):
-        rows = levels.codes == level
+        rows = solved & (levels.codes == level)
         events, base = y[rows] > 0.0, eta[rows]
         coefficient = float(beta[start + level])
         with np.errstate(under="ignore"):

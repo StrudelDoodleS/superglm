@@ -251,7 +251,11 @@ class SuperGLM:
             response the fit gives them, and the remedies; ``summary()`` flags
             them and leaves their standard errors and p-values blank.
             ``"error"`` raises ``SeparationError`` before fitting;
-            ``"ignore"`` disables the check and its notices. Terms under an
+            ``"ignore"`` turns off both the check and the level hold, so
+            ``fit_reml`` keeps separated rows in its smoothing search where they
+            can move other rows' predictions and standard errors. To silence the
+            warning without disabling the hold, filter ``SeparationWarning`` with
+            Python's ``warnings`` module. Terms under an
             active selection penalty, and a ``Categorical`` under a
             ``Constraint.fit.cap`` in ``fit`` and ``fit_reml`` (which enforce
             it, unlike ``fit_path``), are exempt.
@@ -1136,7 +1140,8 @@ class SuperGLM:
             component names (the keys of ``ncv_diagnostics()["lambdas"]``) or
             term names to finite positive values. Unnamed estimated components
             use the default data-scaled start, or ``fit_reml()``'s smoothing
-            when a categorical level or crossed cell has only zero responses
+            when a categorical level, crossed cell, or numeric value beside the
+            single value with off-boundary responses has only zero responses
             (with any such level's own interaction curve starting nearly
             straight), unless ``separation="ignore"`` is set. Fixed components
             keep their values, and unknown keys are ignored with a

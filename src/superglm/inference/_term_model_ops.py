@@ -446,7 +446,7 @@ def drop1(
     dev_full = model._result.deviance
     edf_full = model._result.effective_df
     n = len(y)
-    from superglm._weight_units import solver_dispersion
+    from superglm._weight_units import solved_weights, solver_dispersion
     from superglm.diagnostics.separation import left_out_notes
     from superglm.model.input_validation import check_offset_index
 
@@ -560,8 +560,8 @@ def drop1(
             ):
                 stat = float(np.ldexp(stat, -exponent))
             resid_df = pearson_residual_degrees_of_freedom(
-                diagnostic_weights,
-                edf_full,
+                solved_weights(diagnostic_weights, model._result),
+                model._result.free_df,
                 weight_semantics=model_weight_semantics(model),
             )
             p_value = (

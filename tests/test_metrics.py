@@ -85,30 +85,33 @@ def test_held_level_influence_matches_an_explicit_offset_on_any_rows(discrete):
         ).fit_reml(X, y, offset=offset)
 
     model = fit({"r": Categorical(base="A")})
-    offset = np.where(singleton, model.result.beta[0], 0.0)
+    offset = np.where(
+        singleton, -40.0, 0.0
+    )  # Large negative offset removes Z's row from the oracle.
     oracle = fit({}, offset)
     reference = oracle.metrics(X, y, offset=offset)
+    own = model.metrics(X, y)
+    assert own.leverage[0] == own.cooks_distance[0] == 0.0  # Z's row was excluded from the solve.
     restored = pickle.loads(pickle.dumps(model))
     rows = np.arange(0, len(y), 2)
-    for observed, expected in [
-        (model.metrics(X, y), reference),
-        (model.metrics(X.copy(), y.copy()), reference),
-        (restored.metrics(X, y), reference),
-        (
+    for observed, expected, rtol in [
+        (own, reference, 1e-9),
+        (model.metrics(X.copy(), y.copy()), reference, 1e-9),
+        (restored.metrics(X, y), reference, 1e-9),
+        (  # On a non-training slice, Z's row enters at its fitted ~6e-5 prediction.
             restored.metrics(X.iloc[rows], y[rows]),
             oracle.metrics(X.iloc[rows], y[rows], offset=offset[rows]),
+            1e-5,
         ),
     ]:
-        for key in ("leverage", "std_pearson_residuals", "std_deviance_residuals"):
+        residuals = "std_pearson_residuals", "std_deviance_residuals"
+        for key in ("leverage", *residuals, "cooks_distance"):
             np.testing.assert_allclose(
-                getattr(observed, key), getattr(expected, key), rtol=2e-5, atol=1e-9
+                getattr(observed, key)[1:], getattr(expected, key)[1:], rtol=rtol, atol=1e-9
             )
-        # Cook's distance divides by effective_df; only the held fit counts the claim-free level.
-        assert observed.effective_df == pytest.approx(expected.effective_df + 1, rel=1e-6)
-        total, whole = (m.cooks_distance * m.effective_df for m in (observed, expected))
-        np.testing.assert_allclose(total, whole, rtol=2e-5, atol=1e-9)
+        assert observed.effective_df == pytest.approx(expected.effective_df + 1, rel=rtol)
         np.testing.assert_allclose(
-            observed.coefficient_se_raw["x"], expected.coefficient_se_raw["x"], rtol=2e-5
+            observed.coefficient_se_raw["x"], expected.coefficient_se_raw["x"], rtol=rtol
         )
 
 

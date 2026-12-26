@@ -38,6 +38,7 @@ from superglm.links import (
     Link,
     eta_domain_text,
     interior_eta,
+    is_multiplicative,
     outside_eta_domain,
     stabilize_eta,
 )
@@ -539,7 +540,8 @@ def _scored_eta(
         # A callable, so a compensated sum need not hold the term's rows.
         eta.add(lambda: _score_prediction_term_exact(term, frame, beta_all))
 
-    separated_levels: list[str] = []
+    separated_levels: list[tuple[str, str]] = []
+    beyond: list[str] = []
     for term in plan["features"]:
         if random_effects == "population" and isinstance(term["spec"], RandomEffect):
             term["spec"].validate_prediction_values(frame.column_array(term["name"]))
@@ -547,12 +549,13 @@ def _scored_eta(
         score(term)
         held = getattr(term["spec"], "_separated_levels_at_fit", ())
         if held and not fitted and warn:
-            from superglm.model.separated_levels import predicted_separated_levels
+            from superglm.model.separated_levels import predicted_beyond, predicted_separated_levels
 
-            name = term["name"]
-            named = predicted_separated_levels(name, term["spec"], frame.column_array(name))
-            if named:
+            told = term["name"], term["spec"], frame.column_array(term["name"])
+            if named := predicted_separated_levels(*told):
                 separated_levels.append(named)
+            if past := predicted_beyond(*told):
+                beyond.append(past)
     if not fitted:
         from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
 
@@ -589,14 +592,15 @@ def _scored_eta(
             named = [cell for cell in held_cells if tuple(cell) in met_cells]
             if named:
                 cells = ", ".join(f"{first} x {second}" for first, second in named)
-                separated_levels.append(f"{term['name']!r} cells {cells}")
+                separated_levels.append(("cells", f"{term['name']!r} cells {cells}"))
     if unidentified and warn:
         warn_caller(SZ_POPULATION_PREDICTION + "; ".join(unidentified) + ".")
     # A prediction warning names the caller of ``predict``, however deep the call.
-    if separated_levels:
+    if separated_levels or beyond:
         from superglm.model.separated_levels import warn_separated_predictions
 
-        warn_separated_predictions(separated_levels)
+        caps = is_multiplicative(model._link)
+        warn_separated_predictions(separated_levels, beyond, caps=caps)
 
     total = eta.finish(consume=True)
     return total if offset is None else total + offset

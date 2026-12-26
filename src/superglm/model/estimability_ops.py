@@ -77,12 +77,17 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._roundoff import SQRT_EPS, UNIT_ROUNDOFF
+from superglm._row_arrays import row_blocks
 
 # ``predict.lm``'s ``tol`` (R >= 4.3, ``rankdeficient = "warnif"``), on the
 # share ``||r N|| / ||r||`` of Lenth (2015).  Training rows read rounding,
 # about ``u`` times the record's null-space error; a constructed row off the
 # span reads order one.  The gap between the two is reported by the tests.
 PREDICTION_TOLERANCE = 1e-6
+
+#: Relative tolerance for exact REML level-hold directions (which shift excluded rows by
+#: order 1): a projection below this fraction of 1 and of the contrast's term sum is rounding.
+HELD_TOLERANCE = 1e-12
 
 # A data-null direction is free when its squared sine to the penalised Hessian's
 # null space is at most this: a shared direction reads the two recorded bases'
@@ -495,7 +500,9 @@ def prediction_shares(model, frame, plan, random_effects: str) -> NDArray | None
     (``unseen_routing_quiet``, a context variable: no warning filter moves).
     """
     null = data_null_directions(model)
-    if null is None:
+    lines = getattr(model._solver_pirls_result(), "held_level_lines", None)
+    # the line of a curve that lost its rows moves those alone, which ``predict`` names
+    if null is None or lines is not None and not np.any(null.dual[lines[0] == 0.0]):
         return None
     from superglm.features.categorical import unseen_routing_quiet
     from superglm.features.random_effect import RandomEffect
@@ -543,35 +550,36 @@ def prediction_shares(model, frame, plan, random_effects: str) -> NDArray | None
 
 
 def held_direction_rows(model, frame, plan, random_effects: str) -> NDArray | None:
-    """Which predicted rows a held separated set's direction moves, or ``None`` without one.
+    """Which predicted rows a held direction that no record names moves, or ``None`` without one.
 
-    A direction ``(d_0, d)`` (``PIRLSResult.held_directions``) moves a row ``[1, x]`` by
+    A direction ``(d_0, d)`` (``unnamed_directions``) moves a row ``[1, x]`` by
     ``d_0 + x @ d``, one on its set's rows and none on the fit's other rows; the data do not
     determine a row it moves (``reml_level_hold.held_direction_moves``). One pass forms the
     design rows of the terms a direction reaches, in blocks.
     """
-    held = getattr(getattr(model, "_result", None), "held_directions", None)
-    if held is None:
-        return None
     from superglm.features.categorical import unseen_routing_quiet
     from superglm.model.base import _term_columns
+    from superglm.model.separated_levels import unnamed_directions
 
-    n = len(frame)
-    moved = np.repeat(held[:1], n, axis=0)
-    size = np.abs(moved)
+    held = unnamed_directions(model)
+    if held is None:
+        return None
+    found, terms = np.zeros(len(frame), dtype=bool), []
     with unseen_routing_quiet():
         for term in (*plan["features"], *plan["interactions"]):
             slopes = held[1:][np.asarray(term["beta_idx"], dtype=np.intp)]
-            if not np.any(slopes) or _population_skipped(term["spec"], random_effects):
-                continue
-            columns = _term_columns(term, frame)
-            block = max(1, _BLOCK_ENTRIES // max(1, slopes.shape[0]))
-            for start in range(0, n, block):
-                rows = slice(start, min(n, start + block))
-                design = _dense_rows(term["spec"].transform(*(column[rows] for column in columns)))
-                moved[rows] += design @ slopes
-                size[rows] += np.abs(design) @ np.abs(slopes)
-    return np.any(np.abs(moved) > PREDICTION_TOLERANCE * size, axis=1)
+            if np.any(slopes) and not _population_skipped(term["spec"], random_effects):
+                terms.append((term["spec"], _term_columns(term, frame), slopes))
+        widest = max((max(slopes.shape) for _, _, slopes in terms), default=1)
+        for rows in row_blocks(len(frame), max(1, _BLOCK_ENTRIES // widest)):
+            moved = np.repeat(held[:1], rows.stop - rows.start, axis=0)
+            size = np.abs(moved)
+            for spec, columns, slopes in terms:
+                design = _dense_rows(spec.transform(*(column[rows] for column in columns)))
+                moved += design @ slopes
+                size += np.abs(design) @ np.abs(slopes)
+            found[rows] = np.any(np.abs(moved) > HELD_TOLERANCE * (1.0 + size), axis=1)
+    return found
 
 
 def unseen_curve_rows(frame, plan) -> NDArray | None:
@@ -596,6 +604,8 @@ def disclose_non_estimable(model, frame, random_effects: str) -> None:
     ``non_estimable_warning_quiet``, or when every row is on the space.  A
     row a held separated set's direction moves is off it (``held_direction_rows``),
     and so is one on a part of a level's curve the fit left out (``unseen_curve_rows``).
+    Rows already named by ``predict`` at a separated level, value or cell are excluded
+    (``named_rows``) so they are not reported twice.
     """
     if _QUIET.get():
         return
@@ -610,7 +620,9 @@ def disclose_non_estimable(model, frame, random_effects: str) -> None:
     off = np.zeros(len(frame), dtype=bool) if shares is None else shares > PREDICTION_TOLERANCE
     for found in (held, unseen):
         off = off if found is None else off | found
-    rows = np.flatnonzero(off)
+    from superglm.model.separated_levels import named_rows
+
+    rows = np.flatnonzero(off & ~named_rows(model, frame) if off.any() else off)
     if rows.size == 0:
         return
     from superglm._warn import warn_caller

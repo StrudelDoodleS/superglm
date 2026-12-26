@@ -400,14 +400,16 @@ _LOW_CREDIBILITY_NOTE = (
 # carries the note's body beside its own Warning cell.
 _SEPARATED_TAG = "SEP"
 _SEPARATED_NOTE_BODY = (
-    "Separated — every response on this level's, or cell's, rows is 0, or every one\n"
-    "is 1, so the data give its effect no finite estimate. The estimate shown is where\n"
-    "the fit stopped, and its standard error, z, p-value and interval are left blank:\n"
+    "Separated — every response on the rows of this level, value, cell, set, or\n"
+    "per-level slope beyond its non-boundary values is 0, or every one is 1, so\n"
+    "the data give its effect no finite estimate. The value shown is where the\n"
+    "fit stopped, and its standard error, z, p-value and interval are left blank:\n"
     "a Wald statistic has no finite reference there (Hauck and Donner, JASA 72, 1977).\n"
-    "A coefficient the other rows do not determine moves with it and is flagged too:\n"
-    "every level against a separated base, the intercept, a parent's main effect\n"
-    "beside a separated cell. Group the level with similar levels, or fit the term\n"
-    "as a RandomEffect, to estimate it."
+    "Any coefficient the other rows do not determine moves with it and is flagged\n"
+    "too: every level against a separated base, the intercept, or a parent's main\n"
+    "effect beside a separated cell. To get a finite estimate — level: group it\n"
+    "with a similar level; number: drop the column; cell or slope: group the\n"
+    "level or drop the interaction."
 )
 _SEPARATED_NOTE = f"{_SEPARATED_TAG}: " + _SEPARATED_NOTE_BODY[0].lower() + _SEPARATED_NOTE_BODY[1:]
 _PARAMETRIC_WALD_NOTE = (

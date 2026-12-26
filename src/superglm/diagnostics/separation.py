@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import sys
 import warnings
+from collections import Counter
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -29,12 +30,14 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import numpy as np
+import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._roundoff import UNIT_ROUNDOFF, gamma
 from superglm._row_arrays import row_array, row_blocks
 from superglm._warn import _PACKAGE_PREFIX, warn_caller
-from superglm.distributions import Gaussian
+from superglm.distributions import Gaussian, scale_is_known
+from superglm.links import is_multiplicative
 
 _CONTEXTLIB = contextlib.__file__
 
@@ -52,6 +55,14 @@ class SeparationWarning(UserWarning):
     """A term contains cells whose maximum-likelihood estimate is infinite."""
 
 
+#: How a caller silences ``SeparationWarning`` while keeping the separation hold (``separation="ignore"`` turns both off).
+SILENCED = (
+    "To silence this warning without turning off separation handling: "
+    "warnings.filterwarnings('ignore', category=superglm.SeparationWarning)."
+)
+_FIT_ANYWAY = "Pass separation='warn' to fit with a warning."
+
+
 class SeparationError(ValueError):
     """Refusal to fit (or certify) a design containing separated cells.
 
@@ -61,7 +72,9 @@ class SeparationError(ValueError):
     """
 
     def __init__(self, *args: object, levels: bool = False) -> None:
-        super().__init__(*args)
+        # A refusal replaces the silencing note with the warn-mode instruction.
+        said = [a.replace(SILENCED, _FIT_ANYWAY) if isinstance(a, str) else a for a in args]
+        super().__init__(*said)
         self.levels = levels
 
 
@@ -110,7 +123,7 @@ def disclosure_scope(model: Any) -> Iterator[None]:
         _DISCLOSED.reset(token)
         if held:
             lines = [line for line, _, _ in held_lines(held)]
-            message = format_separated_levels(lines, example=lines_example(lines, held[-1].specs))
+            message = format_separated_levels(lines, held[-1])
             warnings.warn(message, SeparationWarning, stacklevel=_caller_level())
 
 
@@ -166,19 +179,20 @@ def disclose_runtime_separation(message: str | None, mode: str) -> None:
     warn_caller(message, SeparationWarning)
 
 
-#: The runtime warnings a caller holds back to decide on later; ``None`` when none does.
-_HELD: ContextVar[list[str] | None] = ContextVar("superglm_separation_held", default=None)
+#: Separation warnings held back by an active ``held_warnings`` scope, or ``None``.
+_HELD: ContextVar[list | None] = ContextVar("superglm_separation_held", default=None)
 
 
 @contextmanager
-def held_runtime_warnings() -> Iterator[list[str]]:
-    """Collect, rather than emit, the runtime warnings of the fits run inside.
+def held_warnings() -> Iterator[list]:
+    """Collect, rather than emit, the separation warnings of fits run inside this block.
 
-    For a caller that revises the fit before returning it (the editor's Final
-    fit carrying edits), which then warns about what it returns.  A refusal
-    under ``"error"`` is not held.
+    Used by callers that revise a fit before returning it (such as an editor final fit
+    carrying edits), so the caller can warn about the result it returns. Refusals under
+    ``"error"`` are not held. Runtime findings are stored as message strings and
+    build-time findings as ``SeparatedLevels``; prediction warnings are dropped.
     """
-    held: list[str] = []
+    held: list = []
     token = _HELD.set(held)
     try:
         yield held
@@ -258,7 +272,8 @@ class SeparatedTerm:
 
     term: str
     # "levels" (Categorical), "cells" (crossed), "intercept",
-    # "specials" (OrderedCategorical specials), or "values" (two-value Numeric)
+    # "specials" (OrderedCategorical specials), "values" (Numeric), "slopes" (a level's own slope
+    # of a number), or "sets" (rows that levels of several terms share: its term is its label)
     kind: str
     boundary: str  # "zero" or "one"
     labels: list[Any]  # level names, or (level1, level2) pairs
@@ -742,6 +757,8 @@ UNITS = {
     "cells": "occupied cells",
     "specials": "occupied special levels",
     "values": "occupied values",
+    "sets": "occupied sets",
+    "slopes": "occupied levels",
 }
 
 #: Singular noun for each kind in the fit warning; ``_counted`` appends ``"s"`` for plurals.
@@ -750,7 +767,46 @@ NOUNS = {
     "specials": "special level",
     "values": "numeric value",
     "cells": "crossed cell",
+    "sets": "set",
+    "slopes": "per-level slope",
 }
+
+#: Separation kinds that ``separation="error"`` refuses.
+REFUSED = frozenset({"levels", "cells", "specials", "values"})
+
+#: Plain-English remedies per separation kind (log-link relativity caps are in ``CAPS``).
+REMEDIES = {
+    "levels": "group it with a similar level ({group})",
+    "specials": "fit the term as a RandomEffect",
+    "values": "drop the column",
+    "cells": "group one of its levels with a similar one, or drop the interaction",
+    "sets": "drop one of the terms that carry it",
+    "slopes": "group the level with a similar one, or drop the interaction",
+}
+CAPS = {
+    "levels": ", or bound it with Constraint.fit.cap(...).with_interactions against a base "
+    "with non-zero responses",
+    "values": ", or enter it as a Categorical with Constraint.fit.cap",
+    "cells": ", or bound one of its two terms with Constraint.fit.cap(...).with_interactions",
+}
+
+
+def remedies(
+    kinds, example: str | None = None, *, caps: bool = False, uncrossed: bool = False
+) -> str:
+    """Return the action sentence naming remedies for each separation kind in ``kinds``.
+
+    ``example`` supplies a concrete ``collapse_levels`` call for a categorical level,
+    ``caps`` adds fit-time relativity caps (valid on log links in ``SuperGLM``), and
+    ``uncrossed`` adds ``RandomEffect`` when no interaction uses the separated factor.
+    """
+    ways = [
+        f"{NOUNS[kind]}: {REMEDIES[kind].format(group=example or 'collapse_levels')}"
+        + (CAPS.get(kind, "") if caps else "")
+        + (", or fit the term as a RandomEffect" if uncrossed and kind == "levels" else "")
+        for kind in dict.fromkeys(kinds)
+    ]
+    return f"To get an estimate — {'; '.join(ways)}."
 
 
 def format_separation_message(findings: list[SeparatedTerm]) -> str:
@@ -768,12 +824,8 @@ def format_separation_message(findings: list[SeparatedTerm]) -> str:
             f"  {f.term!r}: {len(f.labels)} of {f.n_occupied} {UNITS[f.kind]} have rows with "
             f"{response}: {_format_labels(f.labels)}"
         )
-    lines.append(
-        "Remedies: fit the term as a RandomEffect (its ridge bounds every level or value), "
-        "or — for categorical levels and crossed cells only — group affected levels with "
-        "neighbours (collapse_levels / Categorical(grouping=...)). Pass separation='warn' "
-        "to fit with a warning, or separation='ignore' to disable this check."
-    )
+    lines.append(remedies([f.kind for f in findings]))
+    lines.append(_FIT_ANYWAY)
     return "\n".join(lines)
 
 
@@ -786,16 +838,17 @@ class SeparatedLevels:
 
     ``specs`` holds every term of the build by name, main effects and
     interactions, and ``frame`` the build's training frame, which the disclosure
-    scores.  ``exposure`` says the build had an offset under a log link, whose
-    exponent is a row's exposure.  Totals weight each row by its
-    ``sample_weight``, whatever its semantics; exposure counts each row once.
+    scores. Under a log ``link``, ``exp(offset)`` is row exposure and fit-time
+    relativity caps are offered; ``link`` is ``None`` in ``SuperLSS``. Totals weight
+    each row by its ``sample_weight``, whatever its semantics; exposure counts each
+    row once.
     """
 
     findings: list[SeparatedTerm]
     specs: dict[str, Any]
     sample_weight: NDArray
     offset: NDArray | None
-    exposure: bool
+    link: Any
     frame: Any
 
 
@@ -812,7 +865,7 @@ class SeparatedLine:
     # (exp(offset) summed, each row once) under a log link with an offset.
     weight: float | None
     exposure: float | None
-    base: Any  # the base level, or the base cell
+    base: Any  # the base level, the base cell, or the value of a number that has the claims
     # Read from a published fit: the response total the rows expect at the base's
     # rate, when the base is priced (not for the base itself, nor a separated base,
     # nor when the move reaches an unoccupied crossed cell), and the fitted response
@@ -831,11 +884,15 @@ def level_lines(found: SeparatedLevels) -> list[SeparatedLine]:
     """One line per separated label of ``found``, with what its build counted."""
     lines = []
     for finding in found.findings:
-        spec = found.specs[finding.term]
+        spec: Any = found.specs.get(finding.term)
+        base: Any = None  # Specials, per-level slopes and joint sets have no base value.
         if finding.kind == "cells":
             base = (spec._base1, spec._base2)
-        else:  # Specials and two-value numeric columns have no reference level.
-            base = spec._base_level if finding.kind == "levels" else None
+        elif finding.kind == "levels":
+            base = spec._base_level
+        elif finding.kind == "values":  # Single value with off-boundary responses, if any.
+            ends = spec._centred_values([-np.inf, np.inf])
+            base = next((float(end) for end in ends if np.isfinite(end)), None)
         for label, rows in zip(finding.labels, finding.rows, strict=True):
             weights = found.sample_weight[rows]
             # a total past float64's range is stated so (``_total``), never raised
@@ -843,7 +900,7 @@ def level_lines(found: SeparatedLevels) -> list[SeparatedLine]:
                 weight = None if np.all(weights == 1.0) else float(np.sum(weights))
                 exposure = (
                     float(np.sum(np.exp(found.offset[rows])))
-                    if found.exposure and found.offset is not None
+                    if found.offset is not None and is_multiplicative(found.link)
                     else None
                 )
             lines.append(
@@ -924,10 +981,15 @@ def _line_text(line: SeparatedLine, *, parameter_effects: bool = False) -> str:
     if line.kind == "cells":
         name = f"{line.term!r} cell {line.label[0]!r} x {line.label[1]!r}"
         base = f"base cell {line.base[0]!r} x {line.base[1]!r}"
+    elif line.kind == "sets":
+        name, base = f"{line.label}", ""
+    elif line.kind == "values":
+        name = f"{line.term!r} value {line.label}"
+        base = "" if line.base is None else f"value {line.base:.12g}"
     else:
         name, base = f"{line.term!r} level {line.label!r}", f"base level {line.base!r}"
     every = "0" if line.boundary == "zero" else "1"
-    counted = f"{line.rows} rows"
+    counted = _counted(line.rows, "row")
     if line.weight is not None:
         counted += f", weight {_total(line.weight, '.4g')}"
     if line.exposure is not None:
@@ -966,23 +1028,22 @@ def _rank(line: SeparatedLine) -> tuple[float, float]:
 
 def format_separated_levels(
     lines: Sequence[SeparatedLine],
+    found: SeparatedLevels,
     *,
     mode: str = "warn",
-    fitted: bool = False,
-    example: str | None = None,
+    family: Any = None,
     parameter_effects: bool = False,
-    reml_scale_note: str | None = None,
 ) -> str:
-    """The disclosure of separated levels and cells, one line each, and what to do.
+    """Format the separation disclosure listing each affected item and its remedies.
 
-    ``fitted`` says the lines carry a published fit's numbers; a refusal
-    (``mode="error"``) and a build outside a fit call carry what the build counted.
-    Every line is listed: each names a fitted value that is not an estimate.
+    ``found`` is the latest build that reported the findings; ``family`` is the published
+    fit's distribution when ``lines`` carry fitted totals, or ``None`` for a refusal
+    (``mode="error"``) or a standalone build. Every line is listed because each marks a
+    fitted value that is not an estimate.
     """
-    count = {kind: sum(line.kind == kind for line in lines) for kind in NOUNS}
-    # Only Categorical levels are flagged in inference; only they and crossed cells can be grouped.
-    n_levels, n_cells = count["levels"], count["cells"]
-    what = " and ".join(_counted(n, NOUNS[kind]) for kind, n in count.items() if n)
+    count = Counter(line.kind for line in lines)
+    kinds = [kind for kind in NOUNS if count[kind]]
+    what = " and ".join(_counted(count[kind], NOUNS[kind]) for kind in kinds)
     one = len(lines) == 1
     boundaries = {line.boundary for line in lines}
     every = (
@@ -994,12 +1055,12 @@ def format_separated_levels(
     )
     if parameter_effects:
         opening += " Each affected effect is where the fit stopped."
-        if n_levels:
+        if count["levels"]:  # Only Categorical levels are flagged in inference.
             opening += (
                 " Inference flags the separated levels and limits their terms' joint tests "
                 "to the identified contrasts."
             )
-    elif fitted:
+    elif family is not None:
         opening += (
             f" The fitted value for {'it' if one else 'each'} is where the fit stopped, not an "
             "estimate, and predict, summary() and the rating tables carry it; summary() leaves "
@@ -1016,32 +1077,27 @@ def format_separated_levels(
             _line_text(line, parameter_effects=parameter_effects)
             for line in sorted(term_lines, key=_rank)
         )
-    group = "group a categorical level or crossed cell with similar levels " + (
-        f"({example})" if example else "(collapse_levels builds the grouping)"
+    claims = [line for line in lines if line.expected is not None and line.boundary == "zero"]
+    if claims and scale_is_known(family):  # Count or binary total, not a continuous scale.
+        body.append(
+            "A small expected total (about 3 or fewer) can happen by chance; a large one "
+            "suggests responses for these rows are missing or unjoined, so leave them out "
+            "until the data are complete."
+        )
+    crossed = tuple(p for spec in found.specs.values() for p in getattr(spec, "parent_names", ()))
+    todo = remedies(
+        kinds,
+        lines_example(lines, found.specs),
+        caps=is_multiplicative(found.link),
+        uncrossed=not any(line.term.endswith(crossed) for line in lines if line.kind == "levels"),
     )
-    random_effect = "fit the term as a RandomEffect"
-    if parameter_effects:
-        remedies = f"{group} or {random_effect}" if n_levels or n_cells else random_effect
-    elif n_levels:
-        remedies = (
-            f"{group}, {random_effect}, or bound it with Constraint.fit.cap "
-            "or a selection penalty on the term"
-        )
-    else:
-        remedies = f"{group}, {random_effect}, or put a selection penalty on the crossed term"
-    remedy = f"To estimate {'it' if one else 'them'}: {remedies}."
     if mode == "error":
-        remedy += (
-            " Pass separation='warn' to fit with this as a warning, or separation='ignore' to "
-            "fit without it."
-        )
-    else:
-        remedy += " separation='error' refuses such fits; separation='ignore' silences this."
-    parts = [opening, *body]
-    if reml_scale_note:
-        parts.append(reml_scale_note)
-    parts.append(remedy)
-    return "\n".join(parts)
+        return "\n".join([opening, *body, todo, _FIT_ANYWAY])
+    if not parameter_effects:
+        todo += " Or leave these rows in the fit: other rows' predictions do not depend on them."
+    if REFUSED.intersection(kinds):
+        todo += " separation='error' refuses such fits."
+    return "\n".join([opening, *body, todo, SILENCED])
 
 
 def runtime_finding(
@@ -1190,8 +1246,7 @@ def format_runtime_message(
         "categorical cells, and holds spline-by-factor curves over separated "
         "ranges, before fitting; separation this check reports at runtime "
         "involves structure that check cannot see. Remove it (collapse levels, "
-        "RandomEffect, or a selection penalty on the term), or pass "
-        "separation='ignore' to silence this."
+        f"RandomEffect, or a selection penalty on the term). {SILENCED}"
     )
 
 
@@ -1200,18 +1255,19 @@ def emit_separation_findings(found: SeparatedLevels, mode: str) -> None:
 
     Held in the public call's ``disclosure_scope`` and disclosed when it returns,
     with the values of the fit it published; a build outside any such call warns now,
-    with what the build counted.
+    with what the build counted. A per-level slope finding on its own is never refused.
     """
-    if not found.findings or mode == "ignore":
+    kinds = {finding.kind for finding in found.findings}
+    if not kinds or mode == "ignore":
         return
-    held = _PENDING.get()
-    if mode != "error" and held is not None:
+    held, refused = _PENDING.get(), mode == "error" and bool(kinds & REFUSED)
+    if held is not None and not refused:
         held.append(found)
         return
-    lines = level_lines(found)
-    message = format_separated_levels(lines, mode=mode, example=lines_example(lines, found.specs))
-    if mode == "error":
-        raise SeparationError(message, levels=True)
+    lines, mode = level_lines(found), "error" if refused else "warn"
+    message = format_separated_levels(lines, found, mode=mode)
+    if refused:
+        raise SeparationError(message, levels=bool(kinds & {"levels", "cells"}))
     # stacklevel points past the builder into the user's fit call region; the
     # exact frame depth varies by entrypoint, so the message carries the term
     # names rather than relying on the reported line.
@@ -1243,226 +1299,275 @@ def validate_solver_separation_mode(mode: str) -> str:
     return mode
 
 
-# ── sz factor smooths: each level's unpenalized line ───────────────────────
+# ── slopes of numbers without a penalty: alone, together, and by level ─────
 
 
-def _recedes(sign: NDArray, natural: NDArray, null_space: NDArray, free: NDArray) -> bool:
-    """Whether some ``g = b(x)' N_P Z h`` has ``sign * g >= 0`` on every row, ``> 0`` on one.
+#: Sample size per response side for the initial slope scan; if the sample already
+#: yields finite estimates for every slope, the full table need not be read.
+_FIRST_ROWS = 4096
 
-    ``natural`` are the boundary rows' natural basis rows, ``sign`` the side each must keep
-    (``-1`` at the lower boundary, ``+1`` at the upper), and ``free`` (``Z``) spans the
-    directions of ``N_P`` the level's interior rows do not see. A least-squares direction with
-    ``sign * g = 1`` settles complete separation; one free direction is its two signs;
-    otherwise a linear program (Konis 2007; Geyer 2009) maximizes ``sum sign * g`` within
-    ``|h| <= 1``. A direction counts only when its evaluation clears its own rounding,
-    ``gamma_(k + m + q) |b| |N_P| |Z| |h|`` (Higham 2002, section 3.5).
+
+@dataclass(frozen=True)
+class Recession:
+    """Directions of recession held together and the training rows they move.
+
+    ``pins`` names one coefficient column per direction; ``at`` holds the indices in
+    ``[intercept, beta]`` reached by ``directions`` (shape ``(len(at), k + 1)``).
+    ``rows`` are the rows moved, ``leaves`` masks those sitting on the boundary they are
+    driven towards, and ``moves`` (shape ``(len(rows), k + 1)``) gives each direction's
+    shift; the final column moves every row of ``leaves`` strictly towards its boundary.
+    ``terms`` names the terms contributing to each of the ``k`` directions, ``place`` is
+    the factor level index (``len(non_base)`` for the base, ``None`` for main-effect
+    numbers), and ``read`` holds the scanned row indices.
     """
-    rows = natural @ null_space @ free
-    D = sign[:, None] * rows
-    k, m, q = natural.shape[1], null_space.shape[1], free.shape[1]
-    scale = np.abs(natural) @ (np.abs(null_space) @ np.abs(free))
-    slack = gamma(k + m + q)
 
-    def certified(h: NDArray) -> bool:
-        g = D @ h
-        rho = slack * (scale @ np.abs(h))
-        return bool(np.all(g >= -rho) and np.any(g > rho))
-
-    direction = np.linalg.lstsq(D, np.ones(len(D)), rcond=None)[0]
-    if certified(direction):
-        return True
-    if q == 1:
-        return certified(np.ones(1)) or certified(-np.ones(1))
-    from scipy.optimize import linprog
-
-    program = linprog(
-        -D.sum(axis=0),
-        A_ub=-D,
-        b_ub=np.zeros(len(D)),
-        bounds=[(-1.0, 1.0)] * q,
-        method="highs",
-    )
-    return bool(program.status == 0 and certified(np.asarray(program.x, dtype=np.float64)))
+    pins: NDArray
+    at: NDArray
+    directions: NDArray
+    rows: NDArray
+    leaves: NDArray
+    moves: NDArray
+    terms: Sequence[tuple[str, ...]] = ()
+    place: int | None = None
+    read: NDArray | None = None
 
 
-def _recession_span(sign: NDArray, natural: NDArray, null_space: NDArray, free: NDArray) -> NDArray:
-    """``H`` ``(q, r)``, orthonormal: the span of a separated level's directions of recession.
-
-    Arguments as in ``_recedes``. The directions form the cone ``C = {h : D h >= 0}``, ``D``
-    the boundary rows' ``sign * b(x)' N_P Z``; its span is ``{h : D_I h = 0}`` for the implicit
-    equalities ``I``, and the likelihood is flat along it (Geyer 2009, section 3; Correia,
-    Guimaraes and Zylkin 2021, Proposition 3). One linear program (maximize ``sum t`` under
-    ``t <= D h``, ``0 <= t <= 1``) finds a relative-interior direction, which clears every row
-    outside ``I`` at once. With one free direction the cone is a ray; if the program cannot be
-    solved the span is the whole of ``Z``.
-    """
-    q = free.shape[1]
-    if q == 1:
-        return np.ones((1, 1))
-    from scipy.optimize import linprog
-
-    D = sign[:, None] * (natural @ null_space @ free)
-    n = len(D)
-    from scipy import sparse
-
-    # the slack identity is sparse: ``n (q + 1)`` stored entries, not ``n (q + n)``
-    program = linprog(
-        np.concatenate([np.zeros(q), -np.ones(n)]),
-        A_ub=sparse.hstack([sparse.csr_matrix(-D), sparse.identity(n, format="csr")], format="csr"),
-        b_ub=np.zeros(n),
-        bounds=[(None, None)] * q + [(0.0, 1.0)] * n,
-        method="highs",
-    )
-    if program.status != 0:
-        return np.eye(q)
-    implicit = D[np.asarray(program.x, dtype=np.float64)[q:] < 0.5]
-    if not len(implicit):
-        return np.eye(q)
-    return _rank_and_null_space(implicit)[1]
-
-
-def _numerical_rank(values: NDArray, shape: tuple[int, ...]) -> int:
-    """Rank from singular ``values``: the rule of ``numpy.linalg.matrix_rank``, ``max(shape) eps`` of the largest."""
-    return int(np.sum(values > 2.0 * max(shape) * gamma(1) * values[0])) if len(values) else 0
-
-
-def _rank_and_null_space(rows: NDArray) -> tuple[int, NDArray]:
-    """The rank of ``rows`` and an orthonormal basis ``(width, width - rank)`` of its null space.
-
-    The columns are scaled to unit length first (equilibration: van der
-    Sluis 1969; Higham 2002, section 7.3), so the rank does not depend on a
-    column's units: a covariate at ``1e8`` beside the constant otherwise puts
-    two anchors one apart below the cut, a unit-free fact decided by the
-    scale.  A null vector of the scaled rows is mapped back by the column
-    scales and orthonormalised.  Only the right factor is read: a tall matrix
-    takes the economy factorization, since its ``M x M`` left factor is never
-    used; a wide one needs full matrices for its null directions.
-    """
-    width = rows.shape[1]
-    if rows.shape[0] == 0:
-        return 0, np.eye(width)
-    scale = np.linalg.norm(rows, axis=0)
-    scale[scale == 0.0] = 1.0
-    _, values, right = np.linalg.svd(rows / scale, full_matrices=rows.shape[0] < width)
-    rank = _numerical_rank(values, rows.shape)
-    null = right[rank:].T / scale[:, None]
-    return rank, np.ascontiguousarray(np.linalg.qr(null)[0]) if null.size else null
-
-
-def _level_recession(
-    natural: NDArray,
-    lower: NDArray,
-    upper: NDArray,
-    inside: NDArray,
-    null_space: NDArray,
+def separated_slopes(
+    specs: Mapping[str, Any],
+    interaction_specs: Mapping[str, Any],
+    groups: Sequence,
+    design: Any,
+    y: NDArray,
+    weights: NDArray,
+    boundaries: Collection[str],
+    blocked: NDArray,
+    pinned: Collection[int] = (),
     *,
-    span: bool = True,
-) -> NDArray | None:
-    """One level's directions of recession, read from its rows: ``None`` when it has none.
+    together: bool = False,
+) -> list[Recession]:
+    """Find directions of recession for unpenalised numeric terms and per-level slopes.
 
-    ``natural`` holds the level's rows ``b(x)'`` and ``lower``, ``upper`` and
-    ``inside`` their responses' sides; ``null_space`` the unpenalized
-    coordinates.  Some ``g = b(x)' N_P h`` recedes when it is ``<= 0`` on the
-    rows at the lower boundary, ``>= 0`` on those at the upper one, zero on
-    the interior rows and not zero throughout (Geyer 2009, Theorem 4):
-    ``_recedes`` on the level's distinct rows.  Returns the span of the
-    directions in natural coordinates (``_recession_span``).  With ``span``
-    false only whether there is one is decided (``_recedes`` alone), and the
-    array returned is the free directions it was decided on, not their span.
+    Reads the design's own blocks and level codes. Rows with ``NaN`` responses or zero
+    weights do not anchor any slope. Each term is scanned alone; when ``together`` is
+    true (for the REML level hold), ``Polynomial``, ``Piecewise``, numeric interactions
+    and joint combinations of terms or slopes on a level are also scanned. ``blocked``
+    (length ``1 + p``) marks indices in ``[intercept, beta]`` that no direction may use;
+    ``pinned`` lists coefficient columns already held.
     """
-    nullity = null_space.shape[1]
-    unique, inverse = np.unique(natural, axis=0, return_inverse=True)
-    inverse = np.asarray(inverse).reshape(-1)
-    at_lower = np.zeros(len(unique), dtype=bool)
-    at_upper = np.zeros(len(unique), dtype=bool)
-    within = np.zeros(len(unique), dtype=bool)
-    np.logical_or.at(at_lower, inverse, lower)
-    np.logical_or.at(at_upper, inverse, upper)
-    np.logical_or.at(within, inverse, inside)
-    # an x with responses on both boundaries holds g at zero as an interior one does
-    anchor = within | (at_lower & at_upper)
-    anchored = unique[anchor] @ null_space
-    # the anchors' rank, not their count: a gapped ``Polynomial(powers=...)``
-    # has distinct anchors that are linearly dependent in ``b(x)' N_P``
-    held, free = _rank_and_null_space(anchored)
-    if held >= nullity:
-        return None
-    side = np.where(anchor, 0.0, np.where(at_lower, -1.0, 1.0))
-    edge = side != 0.0
-    if not (np.any(edge) and _recedes(side[edge], unique[edge], null_space, free)):
-        return None
-    if not span:
-        return null_space @ free
-    directions = _recession_span(side[edge], unique[edge], null_space, free)
-    return np.ascontiguousarray(null_space @ free @ directions)
+    from superglm.features.categorical import Categorical
+    from superglm.features.missing import own_blocks
 
+    found: list[Recession] = []
+    blocks, blocked = own_blocks(groups, design), blocked.copy()
+    for g in groups:  # Averaged blank rows couple a level's indicator to the blank average.
+        if isinstance(specs.get(g.feature_name), Categorical):
+            blocked[1 + g.start : 1 + g.end] |= not hasattr(blocks[g.feature_name], "codes")
+    taken = blocked.copy()
+    taken[1 + np.array(list(pinned), dtype=np.intp)] = True
+    families = _slope_families(specs, interaction_specs, groups, blocks, weights, together)
+    for terms, numbers, place, at, rows in families if boundaries else ():
+        owner = np.repeat(np.arange(len(terms)), [blocks[name].shape[1] for name in numbers])
+        one_by_one = [[i] for i in range(len(terms))]
+        for asked in [*one_by_one, *([range(len(terms))] if len(terms) > 1 and together else [])]:
+            free = np.isin(owner, asked) & ~blocked[at[:, 1:]].any(axis=0) & ~taken[at[0, 1:]]
+            picks = np.flatnonzero(free)
+            if len(asked) > 1 and len(np.unique(owner[picks])) < 2:
+                continue  # Fewer than two free terms remain for a joint scan.
 
-def separated_level_ranges(
-    spec: Any, x: NDArray, x_cat: NDArray, prior_weights: NDArray | None, y: NDArray, boundaries
-) -> dict[Any, tuple[float, float]]:
-    """The levels of a varying-coefficient term whose own curve separates, with their ``x`` range.
+            def read(at_rows, asked=asked, free=free[np.isin(owner, asked)]):
+                parts = [blocks[numbers[i]].row_subset(at_rows).toarray() for i in asked]
+                return np.column_stack(parts)[:, free]
 
-    ``NumericCategorical`` and ``PolynomialCategorical`` give each non-base
-    level an unpenalized curve ``phi(x)' theta``, ``phi(x) = (1, x)`` or
-    ``(1, P(x))`` with the ``Categorical`` main effect's constant.  A level
-    whose curve has a direction of recession (``_level_recession``, every
-    coordinate unpenalized) has no finite estimate, and its fitted curve is
-    where its walk stopped: inside the range of its rows the walk only takes
-    fitted values toward the boundary its responses sit on, but beyond it the
-    curve runs on toward the other.  Returns ``{level: (min x, max x)}``,
-    which prediction holds the level's ``x`` to.
-    """
-    from superglm.features.interaction import PolynomialCategorical, _categorical_predict_labels
-
-    x = np.asarray(x, dtype=np.float64).ravel()
-    labels = _categorical_predict_labels(
-        x_cat,
-        grouping=spec._cat_grouping,
-        universe=spec._cat_levels,
-        unseen=spec._cat_unseen,
-        context=spec.cat_name,
-    )
-    phi = spec._poly_basis(x) if isinstance(spec, PolynomialCategorical) else x[:, None]
-    basis = np.column_stack([np.ones(len(x)), phi])
-    weights = np.ones(len(x)) if prior_weights is None else np.asarray(prior_weights, np.float64)
-    response = np.asarray(y, dtype=np.float64)
-    positive = weights > 0.0
-    lower = positive & (response <= 0.0) if "zero" in boundaries else np.zeros(len(x), bool)
-    upper = positive & (response >= 1.0) if "one" in boundaries else np.zeros(len(x), bool)
-    inside = positive & ~lower & ~upper
-    ranges = {}
-    for level in spec._non_base:
-        rows = np.flatnonzero(positive & (labels == level))
-        if np.any(lower[rows] | upper[rows]) and (
-            _level_recession(
-                basis[rows],
-                lower[rows],
-                upper[rows],
-                inside[rows],
-                np.eye(basis.shape[1]),
-                span=False,
+            constant = not blocked[at[:, 0]].any()
+            hit = _recession(read, rows, y, boundaries, constant) if picks.size else None
+            if hit is None:
+                continue
+            pins, directions, leaves, moves = hit
+            reach = at[:, np.r_[0, 1 + picks]]
+            taken[reach[0, 1 + pins]] = True
+            values = np.vstack([directions, *[-directions] * (len(reach) - 1)])
+            used = values.any(axis=1)
+            taking = [owner[picks[slopes != 0.0]] for slopes in directions[1:, :-1].T]
+            names = [tuple(terms[i] for i in np.unique(own)) for own in taking]
+            found.append(
+                Recession(
+                    reach[0, 1 + pins] - 1,
+                    reach.ravel()[used],
+                    values[used],
+                    rows[moved := moves.any(axis=1)],
+                    leaves[moved],
+                    moves[moved],
+                    names,
+                    place,
+                    rows,
+                )
             )
-            is not None
-        ):
-            ranges[level] = (float(x[rows].min()), float(x[rows].max()))
-    return ranges
+    return found
 
 
-def emit_level_curve_separation(terms: list) -> None:
-    """Name the varying-coefficient levels whose curve separates (``separated_level_ranges``).
+def _slope_families(specs, interaction_specs, groups, blocks, weights, together: bool) -> list:
+    """Group slopes that share row support and a constant: main-effect numbers and per-level slopes.
 
-    Never refused: prediction holds each such level's curve to its rows' range.
+    Returns ``(terms, numbers, place, at, rows)`` tuples. ``at`` (shape ``(s, 1 + m)``)
+    lists ``[intercept, beta]`` indices shifted up in row 0 and down in any remaining rows
+    (for a factor base, every non-base level's constant and slope).
     """
-    if terms:
-        lines = "; ".join(f"{name!r} levels {_format_labels(labels)}" for name, labels in terms)
-        warn_separation(
-            "Separation in a varying-coefficient term: these levels' own curves separate the "
-            f"response and have no finite estimate: {lines}. Predictions hold each such curve "
-            "at its values over the x range of the level's rows, as extrapolation='clip' "
-            "does; merging the levels (Categorical(grouping=...)) or a penalized term "
-            "(FactorSmooth) gives them finite curves.",
-            stacklevel=3,
-        )
+    from superglm.features.interaction import (
+        NumericCategorical,
+        NumericInteraction,
+        PolynomialCategorical,
+        PolynomialInteraction,
+    )
+    from superglm.features.missing import level_codes, takes_blanks
+    from superglm.features.numeric import Numeric
+    from superglm.features.piecewise import Piecewise
+    from superglm.features.polynomial import Polynomial
+
+    first = {g.feature_name: 1 + g.start for g in reversed(groups)}
+
+    def places(constant: int, names, numbers, place: int = 0) -> NDArray:
+        widths = [blocks[number].shape[1] for number in numbers]
+        slopes = [first[name] + m * place + np.arange(m) for name, m in zip(names, widths)]
+        return np.concatenate([[constant], *slopes])
+
+    products = NumericInteraction, PolynomialInteraction
+    kinds = (Numeric, Polynomial, Piecewise, *products) if together else (Numeric,)
+    every = [*specs.items(), *interaction_specs.items()]
+    numbers = [name for name, spec in every if isinstance(spec, kinds)]
+    families: list[tuple] = []
+    if numbers:
+        at = places(0, numbers, numbers)[None]
+        families.append((numbers, numbers, None, at, np.flatnonzero(weights > 0.0)))
+    by_factor: dict[str, list[str]] = {}
+    for name, spec in interaction_specs.items():
+        number, factor = spec.parent_names
+        # Blank values in a Polynomial act on the main term, not on its per-level slope.
+        if isinstance(spec, NumericCategorical) or (
+            isinstance(spec, PolynomialCategorical) and not takes_blanks(specs[number])
+        ):
+            by_factor.setdefault(factor, []).append(name)
+    for factor, terms in by_factor.items():
+        numbers = [interaction_specs[name].parent_names[0] for name in terms]
+        n_levels = blocks[factor].shape[1]
+        own = [places(first[factor] + j, terms, numbers, j)[None] for j in range(n_levels)]
+        own.append(np.concatenate([places(0, numbers, numbers)[None], *own]))
+        every = np.ones(n_levels + 1, dtype=bool)
+        by_level = _flagged_rows(level_codes(blocks[factor]), every, weights)
+        families += [
+            (terms, numbers, place, at, rows)
+            for place, (at, rows) in enumerate(zip(own, by_level, strict=True))
+        ]
+    return families
+
+
+def _recession(
+    read: Callable, rows: NDArray, y: NDArray, boundaries: Collection[str], constant: bool
+) -> tuple[NDArray, NDArray, NDArray, NDArray] | None:
+    """Return ``(pins, directions, leaves, moves)`` for one slope family, or ``None``.
+
+    Scans over the family constant (fixed when ``constant`` is false) and the columns
+    returned by ``read``, screening on a stratified sample before reading all rows.
+    """
+    known, claims = None, y[rows] > 0.0
+    some = [part[:: -(-part.size // _FIRST_ROWS) or 1] for part in (rows[claims], rows[~claims])]
+    for asked in (np.concatenate(some), rows) if rows.size > 2 * _FIRST_ROWS else (rows,):
+        if not asked.size:
+            return None
+        columns, out = read(asked), np.isnan(y[asked])
+        down = out | (y[asked] <= 0.0) if "zero" in boundaries else out
+        up = out | (y[asked] >= 1.0) if "one" in boundaries else out
+        slopes = _one_slope if columns.shape[1] == 1 else _several_slopes
+        hit = slopes(columns, down, up, constant, known)
+        if hit is None:
+            return None
+        pins, directions, moves, known = hit
+    # A direction moving no row is a design alias, handled by the solver.
+    kept = moves[:, :-1].any(axis=0)
+    if not kept.any():
+        return None
+    leaves, kept = ~out & (moves[:, -1] != 0.0), np.append(kept, True)
+    return pins[kept[:-1]], directions[:, kept], leaves, moves[:, kept]
+
+
+def _one_slope(x: NDArray, down: NDArray, up: NDArray, constant: bool, _known: None):
+    """Return ``(pins, directions, moves, None)`` for a single column by value comparison, or ``None``.
+
+    Tests whether ``+/-(x - c)`` moves no row away from its response boundary, comparing
+    raw values with no tolerance or rescaling. ``c`` is the boundary endpoint (or ``0``
+    when the constant is fixed).
+    """
+    x = x[:, 0]
+    for sign in (1.0, -1.0):
+        top = float(np.max(sign * x[~up], initial=-np.inf if constant else 0.0))
+        low = float(np.min(sign * x[~down], initial=np.inf if constant else 0.0))
+        if top <= low:
+            at = sign * next((end for end in (low, top) if np.isfinite(end)), 0.0)
+            directions = np.array([[-at], [1.0]]) * [1.0, sign]
+            return np.zeros(1, dtype=np.intp), directions, (x - at)[:, None] * [1.0, sign], None
+    return None
+
+
+def _several_slopes(
+    columns: NDArray, down: NDArray, up: NDArray, constant: bool, known: tuple | None
+):
+    """Find joint directions of recession for multiple columns via ``separated_curve_support``.
+
+    Rescales columns to ``[0, 1]``, zeroes entries within ``1e-9`` of scale, and returns
+    directions normalised to 1 at their own pin and 0 at the others. Constant-only
+    directions are left to the level scan; ``known`` carries the subspace left open by
+    the initial sample pass.
+    """
+    width = columns.shape[1]
+    if known is None:
+        least = np.min(columns, axis=0) if constant else np.zeros(width)
+        known = least, np.ones(width), np.eye(1 + width)[:, 0 if constant else 1 :]
+    least, size, free = known
+    columns = columns - least
+    wide = np.max(np.abs(columns), axis=0)
+    wide[wide == 0.0] = 1.0
+    rows = np.column_stack([np.ones(len(columns)), columns / wide])
+    free = np.linalg.qr(free * np.r_[1.0, wide / size][:, None])[0]
+    fitted = ~(down & up)
+    free = free @ _unseen_directions(_cut(rows[fitted & ~down & ~up] @ free))
+    if not np.any(np.abs(free[1:]) > 1e-9):
+        return None
+    seen = _cut(rows @ free)
+    asked = np.flatnonzero(fitted & seen.any(axis=1))
+    points, lower, upper = _by_point(seen[asked], down[asked], up[asked])
+    nowhere = np.zeros(len(points), dtype=bool)
+    found = separated_curve_support(points, np.eye(free.shape[1]), lower, upper, nowhere)
+    gone, turn = found or (nowhere, _unseen_directions(points))
+    free = free @ turn
+    _, sizes, turned = np.linalg.svd(free[1:])
+    span = free @ turned[: np.count_nonzero(sizes > 1e-9)].T
+    if not span.shape[1]:
+        return None
+    pins = scipy.linalg.qr(span[1:].T, mode="r", pivoting=True)[1][: span.shape[1]]
+    sign = np.where(lower[gone], -1.0, 1.0)
+    push = np.zeros(turn.shape[1])
+    _held_rows(sign[:, None] * (points[gone] @ turn), push)
+    directions = np.column_stack([np.linalg.solve(span[1 + pins].T, span.T).T, free @ push])
+    largest = np.max(np.abs(directions), axis=0)
+    directions = _cut(directions, largest)
+    moves = _cut(rows @ directions, largest)
+    directions[1:] /= wide[:, None]
+    size = np.abs(directions[0]) + np.abs(least) @ np.abs(directions[1:])
+    directions[0] = _cut(directions[0] - least @ directions[1:], size)
+    return pins, directions, moves, (least, wide, free)
+
+
+def _cut(values: NDArray, size: NDArray | float = 1.0) -> NDArray:
+    """Zero entries of ``values`` within ``1e-9 * size`` (rounding noise relative to scale)."""
+    return np.where(np.abs(values) <= 1e-9 * size, 0.0, values)
+
+
+def _by_point(rows: NDArray, *masks: NDArray) -> tuple[NDArray, ...]:
+    """Deduplicate ``rows`` and aggregate each boolean mask by whether any row at a point is true."""
+    points, at = np.unique(rows, axis=0, return_inverse=True)
+    return points, *(np.bincount(np.ravel(at)[mask], minlength=len(points)) > 0 for mask in masks)
+
+
+# ── sz factor smooths: each level's unpenalized line ───────────────────────
 
 
 def separated_factor_smooth_spans(
@@ -1475,7 +1580,7 @@ def separated_factor_smooth_spans(
     """The ``sz`` levels whose unpenalized line separates the response, each with its span.
 
     Returns ``{level: S}`` in level order, ``S`` ``(k, r)`` an orthonormal basis, in natural
-    coordinates, of the level's directions of recession (``_recession_span``).
+    coordinates, of the level's directions of recession.
 
     An ``sz`` level's polynomial part ``b(x)' N_P f`` is unpenalized, and shifting it with
     every level by ``-1/K`` and the main effect's by ``+1/K`` changes that level's predictor
@@ -1484,7 +1589,7 @@ def separated_factor_smooth_spans(
     zero throughout (Geyer 2009, Theorem 4). Only a level with fewer than ``m`` distinct
     interior ``x`` values can have one. A level whose rows all sit on one boundary separates
     along the constant when the basis reproduces it, tested for all such levels by one sparse
-    product; any other candidate is decided on its own rows (``_recedes``).
+    product; any other candidate is decided on its own rows (``separated_curve_support``).
     """
     from superglm.solvers._structured.layout import (
         first_distinct_level_rows,
@@ -1511,7 +1616,6 @@ def separated_factor_smooth_spans(
     if not np.any(candidates):
         return {}
     separated = np.zeros(n_levels, dtype=bool)
-    spans: dict[int, NDArray] = {}
 
     one_sided = candidates & (count == 0) & ((n_lower == 0) | (n_upper == 0))
     if np.any(one_sided):
@@ -1535,26 +1639,16 @@ def separated_factor_smooth_spans(
             unclear = np.bincount(codes[positive & ~clear], minlength=n_levels)
             separated |= one_sided & (unclear == 0)
 
-    general = np.flatnonzero(candidates & ~separated)
-    if len(general):
-        rows = np.flatnonzero(positive & np.isin(codes, general))
-        rows = rows[np.argsort(codes[rows], kind="stable")]
-        starts = np.searchsorted(codes[rows], general, side="left")
-        stops = np.searchsorted(codes[rows], general, side="right")
-        for level, start, stop in zip(general, starts, stops, strict=True):
-            level_rows = rows[start:stop]
-            found = _level_recession(
-                level_natural_rows(dominant, level_rows),
-                lower[level_rows],
-                upper[level_rows],
-                inside[level_rows],
-                null_space,
-            )
-            if found is not None:
-                separated[level] = True
-                spans[int(level)] = found
-    whole = np.ascontiguousarray(null_space)
-    return {int(level): spans.get(int(level), whole) for level in np.flatnonzero(separated)}
+    spans = dict.fromkeys(np.flatnonzero(separated).tolist(), np.ascontiguousarray(null_space))
+    general = candidates & ~separated
+    by_level = _flagged_rows(codes, general, weights)
+    for level, own in zip(np.flatnonzero(general).tolist(), by_level, strict=True):
+        points, *sides = _by_point(
+            level_natural_rows(dominant, own), lower[own], upper[own], inside[own]
+        )
+        if (found := separated_curve_support(points, null_space, *sides)) is not None:
+            spans[level] = np.ascontiguousarray(null_space @ found[1])
+    return dict(sorted(spans.items()))
 
 
 #: What a term whose ``sz`` lines are unpenalized can do about it (#444): the
@@ -1575,8 +1669,7 @@ def format_factor_smooth_separation(name: str, labels: list[Any], n_levels: int)
         "the response boundary for as long as the fit runs. They are left out of the "
         "population curve, the mean of the levels the data identify, and predict follows "
         "the population curve along each such line, where the fit has no finite estimate. "
-        f"{SZ_SELECT_REMEDY} "
-        "separation='ignore' silences this warning."
+        f"{SZ_SELECT_REMEDY} {SILENCED}"
     )
 
 
@@ -1828,30 +1921,36 @@ def _furthest_direction(D: NDArray, rows: NDArray, near: NDArray) -> tuple[NDArr
         near = np.append(near, broken[np.argsort(move[broken])[: 2 * width]])
 
 
-def _held_rows(D: NDArray) -> NDArray:
-    """The rows some direction ``a`` moves strictly the right way, ``D a > 0``, with the others unmoved.
+def _held_rows(D: NDArray, push: NDArray | None = None) -> NDArray:
+    """Return a mask of rows some direction ``a`` moves strictly (``D a > 0``) with others unmoved.
 
-    These directions form a cone whose moved rows are the complement of the linearity (Geyer
-    2009, section 3.12). The direction that moves the rows furthest in all (Konis 2007) holds
-    those it moves, and the rest are asked again without them. When they move by no more than
-    ``_PROGRAM_TOL`` in all, none is held; when they do but no one row does, or the program fails,
-    each half is asked. A direction that breaks a row by more than its rounding may only be
-    solver tolerance: the held rows moved least are then dropped where ``_unmoved_rows``
-    certifies them. Rows are scaled to unit length, and are those the free directions see by
-    more than the rank cut.
+    These directions form a cone whose moved rows complement the linearity (Geyer 2009,
+    sec. 3.12). Iteratively solves the Konis (2007) linear program for the furthest
+    direction, adding each direction into ``push`` when provided, and splits unresolved
+    sets by half. Rows whose direction breaks feasibility beyond rounding are filtered
+    by ``_unmoved_rows`` certificates. Rows are scaled to unit length and restricted to
+    those seen by the free directions above the rank cutoff.
     """
     D = D / np.linalg.norm(D, axis=1, keepdims=True)
     n_rows, width = D.shape
+    if width == 1 and n_rows:  # A single direction (or its negative) is settled by sign alone.
+        alike = bool(np.all(D * D[0] > 0.0))
+        if push is not None and alike:
+            push += D[0]
+        return np.full(n_rows, alike)
     reach = np.full(n_rows, np.inf)  # how far each held row is moved
-    near = np.unique(np.linspace(0, n_rows - 1, 2 * width).astype(int))
+    # 32 or fewer rows (such as an sz factor-smooth level) are solved in one LP.
+    near = np.unique(np.linspace(0, n_rows - 1, max(32, 2 * width)).astype(int))
     breaks = False
-    unasked = [np.arange(n_rows)]
+    unasked = [np.arange(n_rows)] if n_rows else []
     while unasked:
         rows = unasked.pop()
         direction, near = _furthest_direction(D, rows, near)
         if direction is None:
             unasked.extend(np.array_split(rows, 2) if len(rows) > 1 else [])
             continue
+        if push is not None:
+            push += direction
         move = D @ direction
         breaks |= bool(np.any(move < -gamma(width) * (np.abs(D) @ np.abs(direction))))
         move = move[rows]
@@ -2043,8 +2142,7 @@ def format_driven_curves(
         "The rows beside such a range hold the curve on it only weakly, through the spline they "
         "share, so the smoothing and not the data sets how far it goes: do not read it as an "
         "estimate. To keep the curve from following the range, merge the level into a similar "
-        "one (Categorical(grouping=...)) or drop the interaction. separation='ignore' silences "
-        "this."
+        f"one (Categorical(grouping=...)) or drop the interaction. {SILENCED}"
     )
     return "\n".join([head, *_curve_lines(findings), tail])
 
@@ -2076,11 +2174,7 @@ def format_curve_separation(
         if any(item.refusable for item in findings)
         else ", except on a factor base's range, which it names and does not refuse"
     )
-    earlier = (
-        ""
-        if parameter_effects
-        else f", as earlier versions did; separation='error' refuses the design{refuses}"
-    )
+    policy = "" if parameter_effects else f"separation='error' refuses the design{refuses}. "
     held = any(r.held_at is not None for item in findings for r in item.ranges)
     tail = (
         (
@@ -2098,6 +2192,6 @@ def format_curve_separation(
         )
         + "To let the data shape these "
         "ranges, merge the level into a similar one (Categorical(grouping=...)) or drop the "
-        f"interaction. separation='ignore' leaves the curves free there{earlier}."
+        f"interaction. {policy}{SILENCED}"
     )
     return "\n".join([head, *_curve_lines(findings), tail])

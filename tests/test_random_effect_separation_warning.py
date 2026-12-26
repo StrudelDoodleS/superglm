@@ -2,11 +2,9 @@
 
 A ``Categorical`` level with exposure but no positive response has no finite
 MLE under a log link with a zero-mass family. ``fit_reml`` emits one
-``SeparationWarning`` (from the post-fit level disclosure), appending an
-estimated-dispersion REML clause only when the family has an estimated scale
-(such as Tweedie 1 < p < 2) and a REML-estimated ``RandomEffect`` is present
-(#694). Known-scale families (Poisson, NegativeBinomial) and fixed-lambda
-random effects keep the single level disclosure without that clause.
+``SeparationWarning`` (from the post-fit level disclosure). Because the level's
+rows leave the REML smoothing search, the variance component and estimated
+dispersion beside it match the book without them.
 """
 
 import warnings
@@ -40,6 +38,10 @@ def _frame(claim_free_level: bool) -> tuple[pd.DataFrame, np.ndarray]:
     return pd.DataFrame({"band": band, "cell": cell}), y
 
 
+def _terms():
+    return {"band": Categorical(base="u"), "cell": RandomEffect()}
+
+
 def _fit(df, y, *, family=None, features=None, separation="warn"):
     model = SuperGLM(
         family=family if family is not None else Tweedie(p=1.5),
@@ -58,20 +60,21 @@ def _sep_messages(caught):
     return [str(item.message) for item in caught if issubclass(item.category, SeparationWarning)]
 
 
-def test_warns_on_tweedie_random_effect_beside_claim_free_level():
-    """#694b: estimated-scale Tweedie REML emits one warning with level totals and RE clause."""
+def test_a_tweedie_random_effect_beside_a_claim_free_level_is_that_of_the_book_without_it():
+    """In a Tweedie REML fit beside a claim-free level, the random-effect variance and dispersion would shift if the separated rows stayed in the search."""
     df, y = _frame(claim_free_level=True)
+    fits = []
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        _fit(df, y)
-    messages = _sep_messages(caught)
-    assert len(messages) == 1
-    message = messages[0]
+        for rows in (slice(None), slice(6, None)):  # rows 0 to 5 are level z
+            fits.append(SuperGLM(family=Tweedie(p=1.5), selection_penalty=0.0, features=_terms()))
+            fits[-1].fit_reml(df[rows], y[rows], reml_tol=1e-10)
+    (message,) = _sep_messages(caught)
     assert "'band' level 'z'" in message
-    assert "With an estimated dispersion" in message
-    assert "'cell'" in message
-    assert "Gaussian-style" not in message
-    assert "RandomEffect variance component(s)" not in message
+    assert "dispersion" not in message
+    model, others = fits
+    assert model._reml_lambdas["cell"] == pytest.approx(others._reml_lambdas["cell"], rel=1e-5)
+    assert model.result.phi == pytest.approx(others.result.phi, rel=1e-6)
 
 
 def test_warns_for_poisson_without_the_tweedie_scale_clause():
@@ -187,8 +190,8 @@ def test_the_hazard_is_a_separation_warning_and_obeys_the_separation_seam():
     with warnings.catch_warnings(record=True) as caught_warn:
         warnings.simplefilter("always")
         _fit(df, y, separation="warn")
-    messages = _sep_messages(caught_warn)
-    assert len(messages) == 1 and "With an estimated dispersion" in messages[0]
+    (message,) = _sep_messages(caught_warn)
+    assert "dispersion" not in message
 
     with warnings.catch_warnings(record=True) as caught_ign:
         warnings.simplefilter("always")

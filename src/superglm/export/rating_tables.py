@@ -146,6 +146,20 @@ def per_unit_note(number, centre: float = 0.0, per: float = 1.0) -> str:
 ONE_TURN = "Closed curve"
 
 
+def number_stops(name, spec) -> str:
+    """Return the rating-table clamping clause for numeric term ``name``, or ``""``."""
+    ends = spec._centred_values([-np.inf, np.inf]) if isinstance(spec, Numeric) else ()
+    sides = zip(("at least", "at most"), ends)
+    return "".join(f"; take {name} as {at} {_fmt(x)}" for at, x in sides if np.isfinite(x))
+
+
+def number_note(model, name, *, parameter_effects: bool = False) -> str:
+    """Return the rating-table note for a numeric row: power rule, clamping and separation."""
+    note = per_unit_note(name) + number_stops(name, model._specs[name])
+    separated = separated_block_note(model, name, [name], parameter_effects=parameter_effects)
+    return f"{note}. {separated}" if separated else note
+
+
 def one_turn_note(curves: Mapping[str, Any], x: NDArray | None = None) -> str | None:
     """Return the table note for closed columns in ``curves``, or None if none has a period.
 
@@ -190,23 +204,27 @@ def _banded_note(model, frame: EagerFrame, name: Hashable | None, n_bins: int) -
     return one_turn_note({name: spec}, None if each else x)
 
 
-def separated_block_note(model, name: str, marked: list[str]) -> str | None:
+def separated_block_note(
+    model, name: str, marked: list[str], *, parameter_effects: bool = False
+) -> str | None:
     """The note a block carries for its factors ``marked``, which a separated level or cell moves.
 
     Marked by the flags ``summary()`` reads (``separated_levels``), a factor fixed at 1
     left out, and named with the separated levels and cells they move with
     (``separated_sources``).  The factors are exported as fitted: where the fit stopped.
     """
+    from superglm.diagnostics.separation import remedies
     from superglm.model.separated_levels import separated_sources
 
-    if not marked:
+    found = separated_sources(model, name) if marked else ()
+    if not found:
         return None
+    kinds, sources = zip(*found)
     return (
         f"Not estimates: {', '.join(marked)}. Every response on the rows of separated "
-        f"{', '.join(separated_sources(model, name))} is 0, or every one is 1, so the data "
-        "give these factors no finite estimate; each is where the fit stopped. Group the "
-        "separated levels with similar levels, or fit the term as a RandomEffect, before "
-        "rating on them."
+        f"{', '.join(sources)} is 0, or every one is 1, so the data give these factors no "
+        "finite estimate; each is where the fit stopped. "
+        + remedies(kinds, caps=not parameter_effects)
     )
 
 
@@ -855,7 +873,7 @@ def _numeric_block(model: SuperGLM, name: str, centering: str) -> RatingTableBlo
         # agree with what the block's values actually carry, and a lie here
         # moves every prediction in the workbook.
         centering_shift=float(ti.centering_shift),
-        note=per_unit_note(name),
+        note=number_note(model, name),
     )
 
 
@@ -1795,15 +1813,16 @@ def _continuous_interaction_block(
 
 
 def _per_step_block(
-    name, parent, keys, log_relativity: NDArray, number, centre: float, per: float, kind: str
+    model, name, parent, keys, log_relativity: NDArray, number, scale, kind: str
 ) -> InteractionTableBlock:
     """Build a single-column interaction block with per-step factors and a power-rule note."""
-    header = _row_key_header(parent, ["Relativity"])
+    header, centre, per = _row_key_header(parent, ["Relativity"]), scale.centre, scale.step
     return InteractionTableBlock(
         name=name,
         table=pd.DataFrame({header: keys, "Relativity": np.exp(log_relativity)}),
         kind=kind,
-        note=f"{per_unit_note(number, centre, per)}, on top of the {number!r} row",
+        note=f"{per_unit_note(number, centre, per)}, on top of the {number!r} row"
+        + number_stops(number, model._specs.get(number)),
         centre=centre,
         per=per,
     )
@@ -1823,10 +1842,10 @@ def _number_by_factor_block(
     scale = _scale_of(model, number, frame, sample_weight)
     levels, slopes = list(ispec._cat_levels), raw["log_relativities_per_unit"]
     log_relativity = scale.step * np.array([slopes.get(level, 0.0) for level in levels])
-    block = _per_step_block(
-        name, parent, levels, log_relativity, number, scale.centre, scale.step, "cells"
-    )
-    if held := raw["held_ranges"]:
+    block = _per_step_block(model, name, parent, levels, log_relativity, number, scale, "cells")
+    # Base-level rows read the numeric main block; this interaction block is 1.0 there.
+    held = {at: ends for at, ends in raw["held_ranges"].items() if at != ispec._base_level}
+    if held:
         # Predictions clamp the numeric column to a separated level's observed range.
         ranges = ", ".join(f"{_fmt(lo)} to {_fmt(hi)} at {at}" for at, (lo, hi) in held.items())
         block = replace(
@@ -1910,9 +1929,9 @@ def _spline_categorical_block(
         kind = "spline_cells"
     note = None if frame is None else _banded_note(model, frame, axis, n_bins)
     if isinstance(ispec, SplineNumeric):  # One column: factor for one display step of the number.
-        slopes, scale = ispec.per_step(log_deviation), ispec._number
+        slopes = ispec.per_step(log_deviation)
         block = _per_step_block(
-            name, parent1, keys, slopes, ispec.feat2_name, scale.centre, scale.step, kind
+            model, name, parent1, keys, slopes, ispec.feat2_name, ispec._number, kind
         )
         return block if note is None else replace(block, note=f"{block.note}. {note}")
     curves, ones = np.exp(log_deviation).T, np.ones(len(keys))

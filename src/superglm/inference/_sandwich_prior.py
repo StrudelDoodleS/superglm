@@ -43,6 +43,7 @@ from superglm.features.missing import averaged_codes
 from superglm.group_matrix import DesignMatrix
 from superglm.inference.covariance import _active_penalty_components
 from superglm.model.fit_state import fitted_penalty
+from superglm.model.separated_levels import separated_coefficients
 from superglm.penalties.base import penalty_targets_group
 
 GROUPED = (RandomEffectGroupMatrix, FactorSmoothGroupMatrix)
@@ -192,6 +193,9 @@ class LevelShares:
             return sum(column.shape[1] for column in columns[:-1])
 
         add(np.zeros(len(clusters), dtype=np.intp), 1)
+        # Columns of separated levels, whose standard errors are already blank.
+        blank: list[int] = []
+        separated = separated_coefficients(groups, model._specs, model._interaction_specs)
         self.first: dict[int, int] = {}
         #: Entries ``(feature_name, first_column, n_levels, last_is_base)`` for cluster notes.
         self.terms: list[tuple[Any, int, int, bool]] = []
@@ -212,6 +216,9 @@ class LevelShares:
                 self.terms.append((name, first, matrix.n_levels + based, based))
                 if isinstance(matrix, GROUPED):
                     self.first[group.start] = first
+                elif separated is not None:
+                    flags = np.append(separated[group.sl], separated[-1])
+                    blank.extend(first + np.flatnonzero(flags))
             elif group.subgroup_type == "level":
                 self.first[group.start] = first = add(matrix.bin_idx, group.size + 1)
                 self.terms.append((name, first, group.size, False))
@@ -232,6 +239,7 @@ class LevelShares:
         shares.data = np.divide(shares.data, total, out=np.zeros_like(total), where=total > 0.0)
         #: Sum of squared cluster shares per level (1 inside one cluster, 0.5 in two equal halves).
         self.inside = np.bincount(shares.indices, shares.data**2, shares.shape[1])
+        self.inside[blank] = 0.0
 
     def note(self, beside_groups: bool) -> str | None:
         """Describe levels concentrated in one or two clusters, or return ``None`` if none are.

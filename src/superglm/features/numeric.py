@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -37,6 +38,21 @@ def two_values(x: NDArray[np.float64]) -> tuple[float, float] | None:
     return (low, high) if low < high and np.all((x == low) | (x == high)) else None
 
 
+def value_with_claims(x: NDArray[np.float64], off: Iterable[NDArray[np.bool_]]) -> float | None:
+    """Return the unique value of ``x`` present in every mask of ``off``, or ``None``.
+
+    Each mask in ``off`` selects rows with responses off one response boundary; blanks
+    are ignored. Returns the value only when every off-boundary row across all masks
+    sits at that single value.
+    """
+    low, high = -np.inf, np.inf
+    for rows in off:
+        own = x[rows]
+        low = max(low, float(np.fmin.reduce(own, initial=np.inf)))
+        high = min(high, float(np.fmax.reduce(own, initial=-np.inf)))
+    return low if low == high else None
+
+
 class NumberScale(NamedTuple):
     """Summary of a numeric column over positive-weight rows for slope terms."""
 
@@ -47,14 +63,16 @@ class NumberScale(NamedTuple):
     step: float  # Step size used when reporting slopes for this column.
 
 
-def number_scale(z: NDArray, weight: NDArray | None) -> NumberScale:
+def number_scale(z: NDArray, weight: NDArray | None, at: float | None = None) -> NumberScale:
     """Return the range, centre, spread and display step of numeric column ``z``.
 
     ``centre`` is the mean of ``z`` over positive-weight rows (plain when
     ``weight`` is ``None``, as under prior weights; weighted by ``weight`` under
     frequency weights), rounded to nine decimals below the leading digit of
-    ``spread`` so calendar years print cleanly. ``step`` is the largest power of
-    ten not exceeding ``spread``, and at least 1 for whole-number data.
+    ``spread`` so calendar years print cleanly. When ``at`` is given (the single value
+    with off-boundary responses, ``value_with_claims``), it overrides ``centre``.
+    ``step`` is the largest power of ten not exceeding ``spread``, and at least 1 for
+    whole-number data.
     """
     if weight is not None:
         z, weight = z[weight > 0], weight[weight > 0]
@@ -67,7 +85,20 @@ def number_scale(z: NDArray, weight: NDArray | None) -> NumberScale:
     step = float(f"1e{digit}")
     if np.array_equal(z, np.rint(z)):
         step = max(step, 1.0)
-    return NumberScale(lo, hi, round(centre, 9 - digit), spread, step)
+    return NumberScale(lo, hi, round(centre, 9 - digit) if at is None else at, spread, step)
+
+
+def _read_values(spec: Any, x: NDArray) -> NDArray[np.float64]:
+    """Read ``x`` on ``spec``'s numeric scale, clamping beyond its single off-boundary value.
+
+    Blanks remain ``NaN``. When all off-boundary training responses sat at one value on
+    one side of the separated values, inputs past that value are clamped to it.
+    """
+    x, held = _numeric_values(x, spec), getattr(spec, "_separated_levels_at_fit", ())
+    if not isinstance(held, dict):
+        return x
+    lows, highs = zip(*held.values())
+    return np.clip(x, min(lows), max(highs))
 
 
 def _as_column(spec: Numeric, x: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -112,6 +143,8 @@ class Numeric:
     # Blank-value policy and the built term's blank-row state (``features.missing``).
     missing: Literal["error", "level", "average"] = "error"
     _blank: Blank | None = None
+    # Separated numeric value ranges keyed by display label: ``{label: (low, high)}`` open intervals.
+    _separated_levels_at_fit: Any = ()
 
     def __init__(
         self,
@@ -149,28 +182,39 @@ class Numeric:
         sample_weight: NDArray[np.floating] | None = None,
     ) -> GroupInfo:
         """Build a single-column design matrix."""
+        if getattr(self, "_separated_levels_at_fit", ()):  # Clear any prior fit's record.
+            del self._separated_levels_at_fit
         x = _numeric_values(x, self)
         return GroupInfo(columns=x.reshape(-1, 1), n_cols=1)
 
     def transform(self, x: NDArray) -> NDArray:
-        """Transform new data (pass-through)."""
-        x = _numeric_values(x, self)
+        """Transform ``x`` into a design column, clamping separated tails and filling blanks."""
+        x = _read_values(self, x)
         return with_level(self, x, rows_at(self, x, _as_column))
 
     def score(self, x: NDArray, beta: NDArray[np.floating]) -> NDArray[np.floating]:
         """Score the fitted numeric contribution directly on new data."""
         if self._blank is not None:
             return self.transform(x) @ np.asarray(beta, dtype=np.float64)
-        x = _numeric_values(x, self)
-        return x * float(beta[0])
+        return _read_values(self, x) * float(beta[0])
+
+    def _separated_rows(self, x: NDArray) -> dict[Any, NDArray[np.bool_]]:
+        """Return ``{label: row_mask}`` for rows of ``x`` in each recorded separated range."""
+        values, held = _numeric_values(x, self), self._separated_levels_at_fit
+        if isinstance(held, dict):
+            return {at: (values > low) & (values < high) for at, (low, high) in held.items()}
+        return {at: values == at for at in held}  # Legacy tuple record from older saved models.
 
     def _predicted_levels(self, x: NDArray) -> set:
-        """Return the distinct numeric values present in ``x`` for separation checks."""
-        return set(np.unique(_numeric_values(x, self)).tolist())
+        """Return separated labels reached by ``x``, plus raw values when censored findings exist."""
+        met = {at for at, rows in self._separated_rows(x).items() if rows.any()}
+        if getattr(self, "_censored_at_fit", ()):
+            met.update(np.unique(_numeric_values(x, self)).tolist())
+        return met
 
     def _centred_values(self, x: NDArray) -> NDArray[np.float64]:
         """The column ``_score_centred`` differences about its centre."""
-        return rows_at(self, _numeric_values(x, self), _as_column)[:, 0]
+        return rows_at(self, _read_values(self, x), _as_column)[:, 0]
 
     def _score_centred(
         self, x: NDArray, beta: NDArray[np.floating], centre: NDArray[np.floating]

@@ -8,7 +8,7 @@ import hashlib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from types import MappingProxyType
+from types import MappingProxyType, MethodType
 from typing import Any, ClassVar, Literal, NamedTuple
 
 import numpy as np
@@ -801,15 +801,19 @@ def _layout(model: object) -> tuple | None:
     reference level, or a spline on other knots, keeps its width and its names. The
     digest records a level value such as a date by its class alone, so the values
     themselves (``_level_values``, compared by their own equality) and the GLM's
-    coefficient labels are compared too. Hand edits carried beside a term's coefficients
-    do not alter coefficient meaning and are omitted from the digest.
+    coefficient labels are compared too. Hand edits carried beside a term's coefficients,
+    and records of separated levels or values (which an edit may clear), do not alter
+    coefficient meaning and are omitted from the digest.
     """
     from superglm.features.hand_drawn import carrying
     from superglm.inference.sandwich import _feed_state, _settings, _terms_digest
     from superglm.reml.identified import coefficient_labels
 
     def as_fitted(specs: Mapping[Any, Any]) -> dict[Any, Any]:
-        return {name: carrying(spec, None) for name, spec in specs.items()}
+        fitted = {name: carrying(spec, None) for name, spec in specs.items()}
+        for spec in fitted.values():
+            vars(spec).pop("_separated_levels_at_fit", None)
+        return fitted
 
     if isinstance(model, SuperLSS) and model._model is not None:
         fitted: Any = model._model
@@ -862,7 +866,7 @@ def _level_values(value: Any, enclosing: frozenset[int] = frozenset()) -> Iterat
     elif isinstance(value, list | tuple | np.ndarray):
         for item in value:
             yield from _level_values(item, enclosing)
-    elif isinstance(value, type) or id(value) in enclosing:
+    elif isinstance(value, type | MethodType) or id(value) in enclosing:
         return
     elif getattr(value, "__dict__", None):
         for _, attribute in sorted(vars(value).items()):

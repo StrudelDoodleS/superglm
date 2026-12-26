@@ -473,8 +473,8 @@ class SuperLSS:
         by feature name. Check sensitivity to the grid for your data.
     separation : {"warn", "error", "ignore"}, default="warn"
         How to handle categorical levels, crossed cells, ``OrderedCategorical``
-        specials and two-value ``Numeric`` columns whose responses sit on a
-        boundary the family declares for a predictor.
+        specials and ``Numeric`` values whose responses sit on a boundary the
+        family declares for a predictor.
     coefficient_curvature : {"observed", "fisher"}, default="observed"
         Curvature used for coefficient updates. ``"fisher"`` requires a
         family that supplies expected information and complete (non-truncated,
@@ -620,13 +620,13 @@ class SuperLSS:
         """Return the build-time policy for separated levels, values and cells.
 
         A ``Categorical`` level, ``CategoricalInteraction`` cell,
-        ``OrderedCategorical`` special value or value of a two-value ``Numeric``
-        column whose training rows all sit on a response boundary declared by
-        the family for that predictor has no finite effect (in a predictor
-        without an intercept, value ``0`` is excluded). ``"warn"`` (the default)
-        names separated levels and values after a complete-response fit,
-        ``"error"`` raises ``SeparationError`` at build time, and ``"ignore"``
-        skips the scan.
+        ``OrderedCategorical`` special value or ``Numeric`` value (lying on one
+        side of the single value with off-boundary responses) whose training
+        rows all sit on a response boundary declared by the family for that
+        predictor has no finite effect (in a predictor without an intercept,
+        value ``0`` is excluded). ``"warn"`` (the default) names separated
+        levels and values after a complete-response fit, ``"error"`` raises
+        ``SeparationError`` at build time, and ``"ignore"`` skips the scan.
         """
         return self._separation
 
@@ -1472,6 +1472,7 @@ class SuperLSS:
             errors = link_standard_errors(model, frame, covariance=covariance)
         else:
             values = model.predict_eta(frame, offsets=offsets)
+            warn_on_separated_prediction(model.compiled_predictors, X)
         index = row_index(X, len(values))
         link = pd.DataFrame(values, columns=self.parameter_names_, index=index)
         if errors is None:
@@ -1584,7 +1585,7 @@ class SuperLSS:
         ``"location"`` and ``"scale"``; Tweedie columns are ``"mean"``,
         ``"dispersion"`` and ``"power"``. Frame indices are preserved.
         Rows scored at a separated categorical level, ``OrderedCategorical``
-        special or two-value numeric column value use the fitted value and
+        special or numeric value use the fitted value and
         produce a ``SeparationWarning``, as in :meth:`predict`. Missing or
         non-finite values in any column read as a number raise ``ValueError``
         naming the column, here and in every other method that scores rows.
@@ -1634,7 +1635,7 @@ class SuperLSS:
         of such a row is refused.
 
         Rows scored at a separated categorical level, ``OrderedCategorical``
-        special or two-value numeric column value in a parameter used by the
+        special or numeric value in a parameter used by the
         default prediction produce one ``SeparationWarning``.
         """
         model = self._require_fitted()

@@ -742,7 +742,8 @@ If `fit_ncv` does not converge, or a curve has an odd end, start it at
 `fit_reml()`'s smoothing:
 `model.fit_ncv(..., lambda2_init=reml.reml_diagnostics()["lambdas"])`, where
 `reml` is the same specification fitted with `fit_reml()`. Where a categorical
-level or a crossed cell has no claim in training, `fit_ncv` starts from
+level or crossed cell has no claim in training — or a numeric column has claims
+at one value only — `fit_ncv` starts from
 `fit_reml()`'s smoothing automatically (starting any such level's own
 interaction curve nearly straight), unless `lambda2_init` names every estimated
 component or `separation="ignore"` is set.
