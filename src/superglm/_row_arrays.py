@@ -115,11 +115,13 @@ def as_numbers(values: Any, unit: str | None = "s") -> NDArray[np.float64]:
 
 
 def label_values(values: Any, levels: Iterable[Any] = ()) -> Any:
-    """NEON: return a column read as labels; nanosecond dates and durations in microseconds.
+    """Return ``values`` ready to read as categorical labels, converting nanosecond dates and durations to microseconds.
 
-    NEON: Python has no nanosecond date, so NumPy turns such a value into an integer; in
-    microseconds it is a ``datetime``. Integer ``levels`` (a model saved before this rule) get
-    the integers they were fitted on.
+    Python has no nanosecond datetime, so NumPy boxes ``datetime64[ns]`` and
+    ``timedelta64[ns]`` values as integers; converting to microseconds keeps them as
+    ``datetime`` or ``timedelta`` scalars. When ``levels`` contains ``int`` entries
+    (as in saved models fitted with integer nanosecond labels), returns an object
+    array of integers so those levels still match.
     """
     if getattr(values, "dtype", None) not in ("datetime64[ns]", "timedelta64[ns]"):
         return values

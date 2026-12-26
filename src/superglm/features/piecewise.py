@@ -537,7 +537,7 @@ class Piecewise(RuledTerm):
         line._constraint_rules = rules_of(self).at(positions)
         line._base_knot = None
         if self._blank is not None:
-            # NEON: with a fitted level, blank rows are zero in the break columns, whatever the base.
+            # Blank rows carry zeros in the break columns when they have a fitted level, regardless of base.
             values, counts = self._support
             row = np.average(columns(line, values), axis=0, weights=counts)
             line._blank = replace(
@@ -554,9 +554,12 @@ class Piecewise(RuledTerm):
             self._validate_support(x, seg, frac, weights, None)
 
     def _rows_with(self, line: Piecewise) -> tuple[LinearConstraintSet, NDArray]:
-        """NEON: the rows of ``line``, on this term's columns and one for each break it has placed;
-        and ``line``'s base knot as a row on the same columns, which a cap is measured from. It is
-        not zero when a placed break moves the base."""
+        """Return constraint rows for ``line`` and the design row at its base knot.
+
+        Both span this term's own columns followed by one column per placed break. The
+        base-knot row is the reference from which a relativity cap measures, and is
+        non-zero when a placed break moves the base knot.
+        """
         line._settle()
         own = curve_alone(self).transform(line._knots)
         values = np.hstack([own, columns(line, line._knots)])

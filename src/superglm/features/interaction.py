@@ -1184,11 +1184,9 @@ class SplineCategorical:
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
         floor, ceiling = (None, None) if cap is None else cap.bounds
-        # NEON: a cap's floor ties a level's curve to the base's, and its ceiling the base's to every
-        # level's. A level with no response off the boundary, which nothing holds, then goes there
-        # only with the others: its separated values are those the main effect's curve separates on
-        # the rows of all of them together. A cap with one end ties them on the way down only, so
-        # it is not used where responses can run up.
+        # A reaching cap's floor ties each non-base curve to the base from below, and its
+        # ceiling ties the base to every level. A boundary-only level therefore separates only
+        # where the tied levels separate jointly; one-sided caps are skipped when upper boundaries exist.
         if None in (floor, ceiling) and upper_rows.any():
             floor = ceiling = None
         together = functools.cache(scan_base)
@@ -2223,11 +2221,12 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
 def _still_aliased(
     levels: NDArray, first: tuple, second: tuple, told: Sequence[NDArray]
 ) -> NDArray:
-    """NEON: which of ``levels`` no blank row tells from its cells, as indices into it.
+    """Return indices into ``levels`` that averaged blank rows do not distinguish from their cells.
 
-    ``levels`` indexes the two parents' non-base columns side by side; ``first`` and ``second`` are
-    each parent's (spec, non-base index per row, averaged blank rows). A combination of blank and
-    level counts when every mask of ``told`` has a row on it."""
+    ``levels`` indexes both parents' non-base columns side by side; ``first`` and ``second``
+    each hold ``(spec, non-base index per row, averaged-blank mask)``. A blank-by-level
+    combination counts only when every mask in ``told`` contains at least one row on it.
+    """
     named = [[spec._base_level, *spec._non_base, LEVEL] for spec, _, _ in (first, second)]
     place1, place2 = (np.where(blank, -1, index + 1) for _, index, blank in (first, second))
     width = len(named[1])
@@ -2364,8 +2363,13 @@ class CategoricalInteraction:
         alias_prune: bool = True,
         informative: Callable[[], Sequence[NDArray]] | None = None,
     ) -> GroupInfo:
-        """NEON: ``informative`` gives, per response boundary, the rows with a response off it (as
-        ``_Build.informative``); only they count as blank rows that tell two columns apart."""
+        """Build the indicator group for all kept non-base level pairs.
+
+        When ``alias_prune`` is true, empty cells and structurally aliased cells are dropped
+        at build time. ``informative``, when given, returns one boolean mask per response
+        boundary of positive-weight rows off that boundary (as in ``_Build.informative``);
+        only averaged blank rows present in every mask can break an alias.
+        """
         from superglm.features.categorical import Categorical, _codes_against
 
         cat1_spec = parent_specs[self.cat1_name]
@@ -2421,9 +2425,9 @@ class CategoricalInteraction:
         #   cells under every working weight.  Dropping the cell at build time matches
         #   the rank machinery's earliest-representative zeroing without forcing the
         #   dense streamed-QR fallback.
-        #   NEON: not where blank rows read a parent's average: they carry a share of the
-        #   level's main effect and no cell, so they tell as many such levels apart as
-        #   their main-effect rows have rank on them.
+        #   Averaged blank rows carry a share of a parent's main effect without any
+        #   cross cell, so they break as many of these aliases as their main-effect
+        #   rows have rank on those levels.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)
@@ -4230,9 +4234,9 @@ class SplineNumeric(TensorInteraction):
     Built by ``interaction(value, year)``, this implements a varying-coefficient
     model (Hastie & Tibshirani, *JRSS B* 55(4), 1993) as a tensor product whose
     second margin is a straight line in spreads from the number's training
-    average (the plain average over positive-weight rows, weighted only under
-    ``weight_semantics="frequency"``; where off-boundary responses all sit at one
-    value of the number, that value replaces the average). The curve ``g`` takes the basis, ``k``,
+    average over rows that hold both values (the plain average over positive-weight
+    rows, weighted only under ``weight_semantics="frequency"``; where off-boundary
+    responses all sit at one value of the number, that value replaces the average). The curve ``g`` takes the basis, ``k``,
     single smoothing penalty order and optional stretch of its parent spline or
     ordered term, places its own knots, and carries one smoothing parameter of
     its own. Centring ``g`` on the fitting weights keeps the number's own row as
@@ -4294,7 +4298,7 @@ class SplineNumeric(TensorInteraction):
         return values / spread if spread > 0.0 else np.zeros_like(values)
 
     def _in_spreads(self, z: NDArray) -> NDArray:
-        """Evaluate the numeric margin at ``z`` in spreads from its training average."""
+        """Evaluate the numeric margin at ``z`` in spreads from its paired training average."""
         assert self._number is not None
         return self._per_spread(np.asarray(z, dtype=np.float64)[:, None] - self._number.centre)
 

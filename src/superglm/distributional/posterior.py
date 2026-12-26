@@ -1481,8 +1481,10 @@ def posterior_bounds(
     (``link_predictors.undetermined_rows``), ``estimate`` stays and summary columns are
     ``NaN`` with one consolidated warning. For ``"mean"``, draws where the law has no
     finite mean count as ``inf``, preserving ``lower`` while allowing ``upper`` to be ``inf``.
-    NEON: a row that forms no law at the fitted coefficients (``no_law_rows``) reads NaN
-    throughout, as in ``predict``; draws are not checked, as ``mean_interval`` does not.
+    Rows whose fitted parameters form no valid law (``no_law_rows``) return ``NaN`` in
+    ``estimate``, all summary columns and returned draws (with one warning) unless
+    ``quantity`` requests a single parameter other than the first; individual posterior
+    draws are not checked, matching ``mean_interval``.
     """
     from superglm.distributional.link_predictors import (
         kept_at_the_end,
@@ -1512,7 +1514,7 @@ def posterior_bounds(
         theta_hat, outside_hat = fitted._predicted_parameters(frame, offsets, warn=False)
     read = None if callable(quantity) else _single_parameter(fitted.family, quantity)
     no_law = np.zeros(n_observations, dtype=bool)
-    # NEON: another parameter alone keeps its value, as in predict_parameters()
+    # Single non-first parameters keep their values, matching predict_parameters().
     if read in (None, 0):
         no_law = no_law_rows(fitted.family, theta_hat, outside_hat)
     if read is not None:
@@ -1619,8 +1621,8 @@ def posterior_bounds(
             held=held,
         )
 
-    # Rows with no parameter value or undetermined contrasts have no posterior summary;
-    # their plug-in estimate stands where the fit defines one.
+    # Rows with no valid law, no parameter value or undetermined contrasts have no
+    # posterior summary; their plug-in estimate stands where the fit defines one.
     blank = no_value | undetermined | no_law
     for summary in summaries.values():
         summary[blank] = np.nan

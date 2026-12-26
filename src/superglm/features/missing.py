@@ -395,20 +395,19 @@ def grouped(labels: NDArray | pd.Series) -> tuple[NDArray[np.intp], list[Any]]:
 
 
 def labelled(spec: Any, x: Any) -> Any:
-    """Replace blanks in ``x`` with ``"(missing)"`` when ``spec`` opts in.
+    """Normalise ``x`` as categorical labels and replace blanks with ``"(missing)"`` when ``spec`` opts in.
 
-    Aligns whole-number columns to the int or ``.0`` spelling used by
-    ``spec._grouping`` (pandas and Polars cast integer columns with nulls to float).
-    Returns ``x`` unchanged when there are no blanks, except that whole-number
-    arrays are cast to match ``spec._grouping``'s integer or ``.0`` spelling.
-    NEON: nanosecond dates come back in microseconds (``label_values``), and dates under a
-    grouping as the text ``collapse_levels`` reads.
+    Nanosecond dates and durations are converted to microseconds (``label_values``),
+    and date or duration columns under ``spec._grouping`` are formatted as strings
+    matching ``collapse_levels()`` whether or not blanks are present. When ``spec``
+    opts in to blanks, whole-number arrays are also aligned to ``spec._grouping``'s
+    integer or ``.0`` spelling.
     """
     import pandas as pd
 
     x, grouping = label_values(x, getattr(spec, "_levels", ())), getattr(spec, "_grouping", None)
     if grouping is not None and getattr(x, "dtype", np.dtype(object)).kind in "mM":
-        # NEON: the text collapse_levels() reads, whether or not the column has blanks
+        # Match the string spelling collapse_levels() produces, with or without blanks.
         x = pd.Series(np.ravel(x)).astype(str).where(~pd.isna(np.ravel(x)), None).to_numpy()
     if not takes_blanks(spec):
         return x
@@ -490,10 +489,12 @@ def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:
 
 
 def main_rows(*parents: tuple[Any, Sequence[Hashable], NDArray]) -> NDArray[np.float64]:
-    """NEON: design rows over the intercept and each factor's non-base columns, side by side.
+    """Return design rows for the intercept and each factor's non-base columns side by side.
 
-    Each parent is (spec, levels, one index into levels per row). A level reads its own column, the
-    base none, and an averaged ``"(missing)"`` (last of ``levels``) the shares stored on the spec."""
+    Each parent is ``(spec, levels, indices)`` indexing into ``levels`` per row. Non-base
+    levels take their indicator, base levels take zeros, and an averaged ``"(missing)"``
+    entry (the last element of ``levels``) takes ``spec._blank.row``.
+    """
     blocks = [np.ones((len(parents[0][2]), 1))]
     for spec, levels, at in parents:
         rows = np.array([[own == level for own in spec._non_base] for level in levels], float)
@@ -504,7 +505,7 @@ def main_rows(*parents: tuple[Any, Sequence[Hashable], NDArray]) -> NDArray[np.f
 
 
 def averaged_cells(first: Any, second: Any, shape: tuple[int, int]) -> NDArray[np.bool_]:
-    """NEON: the cells of a crossed table that blank rows reading a parent's average fall in: its last level's."""
+    """Return a boolean ``shape`` mask of crossed-table cells belonging to an averaged parent's trailing blank entry."""
     cells = np.zeros(shape, dtype=bool)
     cells[-1] |= reads_average(first)
     cells[:, -1] |= reads_average(second)
@@ -578,12 +579,13 @@ def cap_on_level(spec: Any) -> Any:
 def level_in_cap(
     spec: Any, name: Hashable, rows: LinearConstraintSet, base: NDArray | None = None
 ) -> LinearConstraintSet:
-    """NEON: append linear constraints binding ``spec``'s blank-row level within its relativity cap.
+    """Append linear constraints binding ``spec``'s blank-row level within its relativity cap.
 
-    Works in raw coordinates: the printed level is its own coefficient, minus the curve at the
-    base: ``base``, a row on the columns of ``rows`` and then of its linked blocks (a line with a
-    break placed), or an ordered term's base level; zero otherwise. Categorical caps already
-    include it.
+    Works in raw coordinates: the printed blank-row level is its own coefficient minus
+    the curve at its reference. For an ordered term that reference is its base level;
+    otherwise ``base`` (a row spanning ``rows.A`` followed by ``rows.linked``, as for a
+    ``Piecewise`` term with a placed break) is subtracted, or zero when ``base`` is
+    ``None``. Categorical caps already include the blank-row level.
     """
     cap = cap_on_level(spec)
     if cap is None or spec._term_kind == "categorical" or not has_level(spec):

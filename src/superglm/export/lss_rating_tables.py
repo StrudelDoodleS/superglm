@@ -500,7 +500,7 @@ def build_lss_rating_table_payload(
     ``omitted`` that gives its value where it has no terms; so is one holding a term that has
     no exact table (a ``Polynomial`` or ``Piecewise`` term, a surface interaction, a
     spline-by-categorical interaction, a ``FactorSmooth``, or a grouped categorical). A
-    ``RandomEffect`` exports one row per fitted level (NEON: at its raw value), followed by a trailing
+    ``RandomEffect`` exports one row per fitted level at its raw value, followed by a trailing
     ``ANY_OTHER`` row at ``1.0`` for any unlisted level (omitted under ``unseen="error"``; a
     fitted level named ``ANY_OTHER`` leaves the parameter out). Splines always use the exact
     piecewise-polynomial form. A model with no qualifying parameter raises ``ValueError`` with

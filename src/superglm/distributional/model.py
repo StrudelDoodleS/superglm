@@ -1346,7 +1346,8 @@ def _fit_once(
     bound_rows = plan_observation(likelihood_plan).bounds
     learned = resolved_weights
     if (totals := getattr(likelihood_plan, "row_totals", None)) is not None:
-        # NEON: averages, bases and knots read customers, not rows; the likelihood weights stay
+        # Weight geometry (averages, bases and knots) by each row's response total;
+        # likelihood weights stay unchanged.
         learned = replace(learned, geometry_values=learned.geometry_values * totals)
     with measure_phase(phase_recorder, "predictor_compilation"):
         templates = _clone_predictor_templates(predictor_templates)

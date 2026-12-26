@@ -263,13 +263,14 @@ def _scan_other_levels(
 
 
 def _lifted_together(raised: Sequence[tuple[int, NDArray, NDArray]], there: NDArray) -> NDArray:
-    """NEON: which of the candidates against the reference some joint direction of the classes moves.
+    """Return which single-class recession candidates participate in a joint recession direction.
 
-    Each candidate is (predictor, rows, moves): a direction of that class's own coefficients, found
-    against the reference alone. ``there`` says which classes each row holds, the reference last. A
-    sum of candidates with weights >= 0 is a direction of recession when every class a row holds
-    rises there at least as much as every other class (Albert and Anderson 1984); a candidate that
-    no such sum gives a weight has a finite estimate."""
+    Each entry in ``raised`` is ``(predictor, rows, moves)`` for a direction found against
+    the reference class alone; ``there`` marks which classes appear in each row (reference
+    last). A non-negative combination is a joint recession direction when every present
+    class rises at least as much as every other class on each row (Albert and Anderson
+    1984); candidates given zero weight in all such directions have finite estimates.
+    """
     at, rows, moves = zip(*raised)
     shape = len(there), len(raised)
     which = np.repeat(np.arange(len(raised)), [len(own) for own in rows])
@@ -277,7 +278,7 @@ def _lifted_together(raised: Sequence[tuple[int, NDArray, NDArray]], there: NDAr
     asked = np.flatnonzero(abs(moved).max(axis=1).toarray())
     moved, there = moved[asked], there[asked]
     moved = sp.diags_array(1.0 / abs(moved).max(axis=1).toarray().ravel()) @ moved
-    # NEON: rows with the same moves up to scale and the same classes ask the same.
+    # Deduplicate rows with identical scaled move vectors and present classes.
     key = np.column_stack([moved @ np.random.default_rng(0).random(len(raised)), there])
     distinct = np.unique(key, axis=0, return_index=True)[1]
     moved, there = moved[distinct], there[distinct]
@@ -295,8 +296,11 @@ def _lifted_together(raised: Sequence[tuple[int, NDArray, NDArray]], there: NDAr
 
 
 def _without_unlifted(scanned: list[tuple[list, list]], there: NDArray) -> list[tuple[list, list]]:
-    """NEON: a class family's scan without the levels, cells and slopes that lack only the reference
-    and that the classes present cannot leave together (``_lifted_together``)."""
+    """Filter a class-family scan to drop reference-only candidates without a joint recession direction.
+
+    Drops levels, cells and slopes flagged only for lacking the reference class when
+    ``_lifted_together`` shows no joint direction across present classes can lift them.
+    """
     raised = [
         (at, rows, moves)
         for at, (by_term, slopes) in enumerate(scanned)
@@ -357,7 +361,7 @@ def scan_predictor_separation(
     weight_values = np.asarray(weights, dtype=np.float64)
     findings: list[SeparatedTerm] = []
     curves: list = []
-    # NEON: what each predictor's scan found, by where it is recorded, before any is.
+    # Per-predictor scan results and their recorders, held until joint class filtering runs.
     scanned: list[tuple[list, list]] = []
     named_later: list[list] = []
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.

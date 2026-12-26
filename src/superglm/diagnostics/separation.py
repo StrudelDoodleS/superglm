@@ -632,8 +632,8 @@ def _crossed_boundary_flags(
     column adds ``r <-> k`` when healthy, ``r -> k`` when all-0, or ``k -> r`` when all-1;
     ``bounded = (pin_a, pin_b, pin_c)`` adds pinning edges and ignores cross columns under
     ``pin_c``. A boundary cell separates iff it has an unpinned cross column or its
-    endpoints lie in distinct strongly connected components. NEON: an averaged cell is never flagged,
-    and the mask of occupied cells leaves out one that a direction moves.
+    endpoints lie in distinct strongly connected components. Averaged blank-row cells are
+    never flagged, and any that a recession direction moves are excluded from ``occ_mask``.
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -688,8 +688,8 @@ def _crossed_boundary_flags(
     graph = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(offset + 1, offset + 1))
     _, scc = connected_components(graph, directed=True, connection="strong")
     moved = ~edge | (scc[node_row] != scc[node_col])
-    # NEON: averaged blank rows carry shares of a parent's levels and no cross column: no edge of
-    # the graph. Where it leaves a cell without a column separated, the design rows decide.
+    # Averaged blank rows carry parent-level shares with no cross column, so they
+    # add no graph edge; re-check remaining uncrossed boundary cells on design rows.
     if averaged.any() and (moved & no_cross & (zero | one)).any():
         cells = occ_idx[edge]
         rows = main_rows((spec1, levels1, cells // n_l2), (spec2, levels2, cells % n_l2))

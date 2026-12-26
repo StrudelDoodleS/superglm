@@ -99,9 +99,10 @@ def row_index(X: FrameLike | EagerFrame, n_observations: int) -> pd.Index:
 
 
 def no_law_rows(family: Any, theta: NDArray, outside: NDArray[np.bool_]) -> NDArray[np.bool_]:
-    """NEON: mark, with one warning, rows whose parameters each have a value but form no law.
+    """Return a boolean mask of rows whose parameters all have values but form no valid law.
 
-    NEON: only for a family whose mean needs the law (``mean_needs_law``); none otherwise.
+    Emits one warning when any such row exists. Applies only when ``family`` sets
+    ``mean_needs_law``; returns all ``False`` otherwise.
     """
     if not len(theta) or not getattr(family, "mean_needs_law", False):
         return np.zeros(len(theta), dtype=bool)

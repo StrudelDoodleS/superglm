@@ -389,14 +389,14 @@ def _cross_null(
     """``(free, kept, N)``: the null space of a crossed block's healthy indicator rows.
 
     Coordinates: ``0`` the intercept, ``1..n1`` and the next ``n2`` the parents', then the
-    cross's.  A healthy cell has ones at ``0``, ``node_row`` (``0`` on the base row),
+    cross's. A healthy cell has ones at ``0``, ``node_row`` (``0`` on the base row),
     ``node_col`` (``1 + n1 + n2`` on the base column) and its column ``cross`` (``-1``:
-    none).  Pinning constraints ``bounded = (pin_a, pin_b, pin_c)`` merge pinned parent
-    nodes to their base and treat all cross columns as absent under ``pin_c``.  When
-    ``sep_row`` and ``sep_col`` are supplied, only components touched by at least one
-    separated cell whose endpoints lie in distinct components are kept, excluding pure
-    collinearity directions in ``ker X_all`` (e.g. under ``alias_prune=False``). NEON: ``averaged``,
-    healthy blank rows over the intercept and the parents, keeps all and then restricts them."""
+    none). ``bounded = (pin_a, pin_b, pin_c)`` merges pinned parent nodes to their base
+    and ignores cross columns under ``pin_c``. With ``sep_row`` and ``sep_col`` (and
+    ``averaged is None``), keeps only components touched by a separated cell across
+    distinct components, excluding ``ker X_all`` collinearities. When ``averaged`` supplies
+    healthy blank rows over ``0..offset-1``, keeps all components and restricts to their null space.
+    """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 

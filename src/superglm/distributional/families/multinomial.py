@@ -92,7 +92,7 @@ class MultinomialLikelihoodPlan:
 
     @property
     def row_totals(self) -> NDArray[np.float64]:
-        """NEON: each row's number of responses; a count row stands for that many customers."""
+        """Total response count in each row (1 for single-label rows, sum of class counts for count-table rows)."""
         return self.exact_response.sum(axis=1)
 
     @property

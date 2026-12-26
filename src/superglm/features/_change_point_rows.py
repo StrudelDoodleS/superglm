@@ -53,8 +53,10 @@ type Nesting = Literal["free", "stronger_above", "stronger_below"]
 
 
 class PlacedRows(NamedTuple):
-    """NEON: a term's rows on raw coefficients at one combination, the flats wider than they say,
-    and for a ``Piecewise`` the row of the base knot there (``Piecewise._rows_with``)."""
+    """Constraint rows on raw coefficients at one combination, widened flats, and any base-knot row.
+
+    ``base`` is the base-knot design row from ``Piecewise._rows_with``, or ``None`` for other terms.
+    """
 
     rows: LinearConstraintSet
     widened: list[_spline_subclass_ops.WidenedFlat]

@@ -567,9 +567,11 @@ class _Build:
 
 
 def _number_of(build: _Build, kept: NDArray[np.bool_] | None, name: Hashable) -> NumberScale | None:
-    """NEON: the scale summary of a ``Numeric`` column over the rows that ``kept`` keeps (None: all)
-    and that have a number, which are the rows an interaction of the two terms is built on
-    (``_Build.pair``), so its ``centre`` is that interaction's; ``None`` for other terms."""
+    """Return the scale summary of a ``Numeric`` column over rows kept by ``kept`` that have a number.
+
+    Passing ``kept=None`` uses all rows with a number. Matching ``_Build.pair`` keeps
+    ``centre`` equal to the paired interaction's centre; returns ``None`` for other terms.
+    """
     spec, weight = build.specs.get(cast(str, name)), build.geometry_weight
     if not isinstance(spec, Numeric):
         return None
@@ -1190,10 +1192,10 @@ def _place_stretches(
 
 
 def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
-    """What a spline-by-factor build needs to hold its levels' separated curves, or None.
+    """What a spline-by-factor build needs to hold its levels' separated curves, or ``None``.
 
     A floor against another model's curves holds them where a flat curve could not follow them.
-    NEON: last in the tuple, the cap of the factor where it reaches the curves.
+    The final element is the factor's relativity cap when it reaches interactions, or ``None``.
     """
     parents = (rules_of(build.specs.get(name)) for name in ispec.parent_names)
     rules = [rules_of(ispec), *(each for each in parents if each.reaches_interactions)]
