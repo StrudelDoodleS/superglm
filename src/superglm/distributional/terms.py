@@ -144,6 +144,7 @@ from superglm.features.factor_smooth import (
 from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part, point_change
 from superglm.features.interaction import SplineNumeric, declared_group_names
 from superglm.features.missing import BLOCK, LEVEL, numbers_of
+from superglm.features.numeric import Numeric
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
 from superglm.features.random_effect import RandomEffect
@@ -462,7 +463,6 @@ def _special_domain(spec: Any) -> tuple[str, ...]:
 
 
 def _term_kind(spec: Any) -> TermKind:
-    from superglm.features.numeric import Numeric
     from superglm.features.polynomial import Polynomial
     from superglm.features.spline import _SplineBase
 
@@ -783,8 +783,6 @@ def _held_as_number(fitted: Any, frame: EagerFrame, name: Hashable) -> bool:
     a ``Numeric`` term reads and is not stored as booleans.  A boolean column keeps
     its levels, so it is held at a value it takes, never at a median such as 0.5.
     """
-    from superglm.features.numeric import Numeric
-
     if _fitted_levels(fitted, name) is not None:
         return False
     kind = frame.column_kind(name)
@@ -1017,7 +1015,7 @@ def _blank_contrast(
     column = _feature_label(fitted, parameter, term)
     row = _own_columns(fitted, state, column, np.array([np.nan]), *blocks)[0]
     columns, held = _coefficient_columns(*blocks), separated_labels(spec)
-    if _level_domain(spec) is None:  # Only a two-value numeric slope can separate at 0.
+    if _level_domain(spec) is None:  # A separated numeric slope moves any non-zero blank value.
         runs_off = bool(held) and row[0] != 0.0
     else:
         row = row - _own_columns(fitted, state, column, np.array([spec._base_level]), *blocks)[0]
@@ -1582,6 +1580,11 @@ def _prepare_term_test(
             "SEP: standard error omitted because the reference value is separated "
             "(responses there are all 0, all 1, or all right-censored)."
         )
+    elif at_blank is None and isinstance(spec, Numeric) and (held := separated_labels(spec)):
+        labels = ", ".join(map(str, held))
+        separation_note = (
+            f"SEP: Every response at {labels} is 0 or 1, so the effect has no finite estimate."
+        )
     unrecorded_note = ""
     if isinstance(spec, Categorical) and _scanned_without_record(fitted, parameter, spec):
         unrecorded_note = (
@@ -1854,11 +1857,11 @@ def _size_note(prepared: _PreparedTermTest, state: Any, size: float) -> str:
 
 
 def _separated_intercept_note(fitted: Any, parameter: str) -> str:
-    from superglm.model.separated_levels import separated_coefficients, separated_labels
+    from superglm.model.separated_levels import separated_labels, separation_flags
 
     compiled = _compiled_predictor(fitted, parameter).compiled
-    flags = separated_coefficients(compiled.groups, compiled.specs, compiled.interaction_specs)
-    if flags is None or not flags[-1]:
+    flags = separation_flags(compiled.groups, compiled.specs, compiled.interaction_specs)
+    if flags is None or not flags.coefficients()[-1]:
         return ""
     names = [
         f"{name!r} ({spec._base_level!r})"
@@ -1869,7 +1872,10 @@ def _separated_intercept_note(fitted: Any, parameter: str) -> str:
     for name, spec in compiled.interaction_specs.items():
         cell = (getattr(spec, "_base1", None), getattr(spec, "_base2", None))
         names += [f"{name!r} {cell!r}"] if cell in separated_labels(spec) else []
-    return f"SEP: The intercept depends on separated reference levels {', '.join(names)}."
+    for block in flags.blocks:  # Numeric terms and per-level slopes that move the intercept.
+        if flags.width - 1 in block.free:
+            names += map(repr, block.terms - compiled.specs.keys() or block.terms)
+    return f"SEP: The intercept depends on separated {', '.join(names)}."
 
 
 def _summary_label(term: str, *, special_parent: str | None = None) -> str:

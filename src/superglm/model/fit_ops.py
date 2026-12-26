@@ -4068,6 +4068,7 @@ def _fit_reml_in_workspace(
         max_pirls_iter=max_pirls_iter,
     )
 
+    from superglm._frame import as_eager_frame
     from superglm.model.reml_level_hold import REMLLevelHold
 
     if not reml_groups and not _has_monotone:
@@ -4207,14 +4208,15 @@ def _fit_reml_in_workspace(
             {} if level_anchors is None else level_anchors,
             y=y,
             penalties=reml_penalties,
+            frame=as_eager_frame(X),
         )
         if hold is not None:
-            model._dm = hold.design(model._dm)
+            model._dm = hold.free
             offset_arr = hold.offset
         best = optimize_reml_best(
             model,
             y=y,
-            sample_weight=sample_weight,
+            sample_weight=sample_weight if hold is None else hold.weights,
             offset_arr=offset_arr,
             reml_groups=reml_groups,
             penalty_ranks=penalty_ranks,

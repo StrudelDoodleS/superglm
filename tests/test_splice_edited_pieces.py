@@ -531,6 +531,21 @@ def test_a_reference_level_of_any_level_type_is_part_of_the_layout(kind, data):
             opened._with_edited_pieces(X, counts, **{role: same(getattr(opened, f"{role}_"))})
 
 
+def test_a_copy_of_a_piece_with_a_slope_along_a_curve_is_the_same_layout(data):
+    """A slope of ``v`` varying along ``x`` keeps a method of its own basis inside its
+    fitted term. A copied model carries a copy of that method, which compares unequal;
+    the layout skips methods so a copied piece is not refused as another model."""
+    X, y, counts = data
+    rng = np.random.default_rng(3)
+    X = X.assign(x=rng.uniform(0.0, 1.0, len(X)), v=rng.uniform(0.0, 1.0, len(X)))
+    x, v = sg.s("x", k=5), sg.term("v", sg.Numeric())
+    terms = [x, v, sg.interaction(x, v)]
+    opened = sg.Splice(sg.GammaLS(), threshold=U, terms=terms).fit_reml(X, y, counts)
+    for role in ("body", "exceedance"):
+        copied = copy.deepcopy(getattr(opened, f"{role}_"))
+        opened._with_edited_pieces(X, counts, **{role: copied})
+
+
 def _shift_b(model, shift):
     term = term_from_inference(model.term_inference("g"))
     term.edited_log_effect = term.edited_log_effect + shift * (np.array(term.levels) == "B")

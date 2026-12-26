@@ -376,6 +376,7 @@ _HOLES = {
         "region == 'A' and fuel == 'diesel'",
         "'region:fuel' ('A', 'diesel')",
     ),
+    "number": ("petrol == 1", ("region", "petrol"), "petrol == 1", "'petrol'"),
     "town": (None, ("town", "county"), "(town < 'w') != (county == 'N')", "'town', 'county'"),
     "level read as the base": (None, ("region", "fuel"), "region == 'Z'", "'region' 'Z'"),
     "level read as a base without a claim": (
@@ -399,12 +400,12 @@ def test_the_rows_the_training_rows_leave_open_are_blank_for_every_reader(hole):
     n = 4000
     X = pd.DataFrame({"region": rng.choice(REGIONS, n), "fuel": rng.choice(FUELS, n)})
     X["age"], X["town"] = rng.uniform(18.0, 75.0, n), rng.choice(list("tuvwxy"), n)
-    X["county"] = np.where(X.town < "w", "N", "S")
+    X["county"], X["petrol"] = np.where(X.town < "w", "N", "S"), X.fuel.eq("petrol") * 1.0
     y = rng.negative_binomial(2.0, 2.0 / (2.0 + np.exp(-0.5 + 0.01 * X.age))).astype(float)
     if claimless is not None:
         y[X.eval(claimless).to_numpy()] = 0.0
     specs = {name: Categorical(base="first") for name in terms if ":" not in name}
-    specs = {**specs, "age": Numeric()}
+    specs = {**specs, "age": Numeric()} | ({"petrol": Numeric()} if hole == "number" else {})
     if "read as" in hole:
         specs["region"] = Categorical(base="first", unseen="base")
     crossed = {"region:fuel": CategoricalInteraction("region", "fuel")}

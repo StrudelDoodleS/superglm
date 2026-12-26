@@ -239,13 +239,14 @@ def _unpriced_region(case: str):
     by which the fit says so.  What differs is which of the fit's own records holds it:
 
     - ``separated_level``: Poisson, the region a factor: the build-time scan counts its claims;
-    - ``weak_numeric_level``: Poisson, the region a 0/1 column, which the scan does not read;
+    - ``weak_numeric_level``: Poisson, the region a 0/1 column with the separation scan turned off;
     - ``weak_unscanned_level``: Poisson, the region a factor, the scan turned off;
     - ``weak_gaussian_level``: Gaussian under a log link, the region's response zero: no
       boundary for the scan to count.  In these three REML's diagnostics name the slope as
-      weakly identified, and nothing else does; under ``separation="ignore"`` its warning is
-      silenced (``event`` is ``None``), since the region's responses are all 0;
-    - ``not_converged``: binomial, the region a 0/1 column whose rows are all ones, limited to
+      weakly identified, and nothing else does; under ``separation="ignore"`` a level's warning
+      is silenced (``event`` is ``None``), since the region's responses are all 0;
+    - ``not_converged``: binomial, the region a 0/1 column whose rows are all ones, with the
+      separation scan turned off, limited to
       one smoothing round (``max_reml_iter=1``, passed by the test) and five iterations per
       coefficient solve (``max_iter=5``). The region's coefficient is still moving when they
       run out, so no record names the region and the fit ends without meeting its convergence
@@ -263,9 +264,9 @@ def _unpriced_region(case: str):
     if case in ("weak_numeric_level", "not_converged"):
         frame, region = frame.assign(region=in_b.astype(float)), Numeric()
     if case.startswith("weak"):
-        event = "WeakIdentificationWarning"
-    if case == "weak_unscanned_level":
-        options["separation"], event = "ignore", None
+        event = None if case == "weak_unscanned_level" else "WeakIdentificationWarning"
+    if case in ("weak_numeric_level", "weak_unscanned_level", "not_converged"):
+        options["separation"] = "ignore"
     model = SuperGLM(
         **options, features={"region": region, "branch": RandomEffect()}, selection_penalty=0
     )
@@ -618,7 +619,6 @@ def test_a_fully_penalized_factor_smooth_shows_every_standard_error(basis, selec
 
 # ------------------------------------------------------- row K: fits the rule does not reach
 _UNPRICED_REGION_CASES = (
-    "separated_level",
     "weak_numeric_level",
     "weak_unscanned_level",
     "weak_gaussian_level",
@@ -635,7 +635,6 @@ _RECORDED_SEPARATION_CASES = (
     "varying_slope",
     "curve",
     "crossed_cell",
-    "base_cell",
     "crossed_cell_fit",
 )
 
@@ -649,7 +648,6 @@ _RECORDED_SEPARATION_CASES = (
         "shape_repair",
         "selection_penalty",
         "exact_alias",
-        "separated_level",
         "scanned_level",
         "runtime_finding",
         "weak_numeric_level",
@@ -677,7 +675,7 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
     - ``selection_penalty``: the recorded Hessian carries the selection penalty's local
       curvature, which is not a quadratic penalty's.
     - ``exact_alias``: a copied column leaves the penalised Hessian singular.
-    - ``separated_level`` and the cases after it: a level or region with rows and no finite
+    - ``scanned_level`` and the cases after it: a level or region with rows and no finite
       estimate (``_unpriced_region``, ``_unpriced_level``).  Its coefficient walks towards
       infinity and stops where the penalised Hessian is positive definite and well
       conditioned (the region's record has condition 3): no factorisation shows it, and each
@@ -686,7 +684,7 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
       coefficient is one the data rule already left blank, behind an exact alias with a
       penalised term.  The penalty breaks the alias and holds every data-null direction, so
       the rank certificate does not see the walk.  Where the walk runs to rounding (the
-      ``reference`` cases and ``base_cell``) the rows' weights span thirteen orders, where
+      ``reference`` cases) the rows' weights span thirteen orders, where
       an SVD and the fit's data rank can cut differently, so the reference is the fit's own
       record of its data rank, which this rule does not write.
     """
@@ -695,7 +693,7 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
         frame, y, model, method, options = _recorded_separation(case)
         _fit(model, frame, y, method=method, **options)
         assert model.result.converged
-        if case.startswith("reference") or case == "base_cell":
+        if case.startswith("reference"):
             open_to_the_data = ~model.result.rank_info.coefficient_estimable()
         options = {key: value for key, value in options.items() if key == "offset"}
     elif case in _UNPRICED_REGION_CASES:
@@ -757,6 +755,22 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
         np.testing.assert_array_equal(np.isnan(se), open_to_the_data)
 
 
+@pytest.mark.parametrize("case", ["separated_level", "base_cell"])
+def test_a_held_region_without_a_claim_takes_no_other_standard_error(case):
+    """When ``fit_reml`` holds a claim-free region or base-by-base cell, only coupled coefficients may lose their SEs while random-effect branches keep penalised SEs."""
+    if case == "base_cell":
+        frame, y, model, *_ = _recorded_separation(case)
+    else:
+        frame, y, model, _ = _unpriced_region(case)
+    assert "SeparationWarning" in {type(w.message).__name__ for w in _fit(model, frame, y)}
+    raw = _flat(model, model.metrics(frame, y).coefficient_se_raw)
+    moved = np.array([g.feature_name in ("region", "a", "b", "a:b") for g in model._groups])
+    moved = np.repeat(moved, [g.size for g in model._groups])
+    np.testing.assert_array_equal(np.isnan(raw), moved)
+    own = dense_raw_standard_errors(model, frame)[~moved]
+    np.testing.assert_allclose(raw[~moved], own, rtol=1e-6)
+
+
 @pytest.mark.pins_behaviour
 @pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize(
@@ -764,6 +778,7 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
     [
         *(pytest.param("no_claims", "auto", seed, id=f"no_claims-{seed}") for seed in range(1, 9)),
         pytest.param("one_row", "auto", 1, id="one_row"),
+        pytest.param("beside_a_flag", "auto", 1, id="beside_a_flag"),
         pytest.param("five_levels", "gram", 5, id="five_levels-gram"),
     ],
 )
@@ -780,6 +795,7 @@ def test_an_sz_level_the_data_cannot_price_keeps_its_term_blank(levels, solve, s
     these, and the dense Gram of ``five_levels`` has full rank at a record condition of 7.9e6,
     under the 1.19e7 bar, with one OpenBLAS kernel and rank 32 of 33 with another.  What names
     the level is the count made when the design is built, which is the same on every machine.
+    A claim-free flag beside ``one_row`` is held directly, so it does not test the unheld path.
     """
     if levels == "five_levels":
         rng = np.random.default_rng(seed)
@@ -791,12 +807,16 @@ def test_an_sz_level_the_data_cannot_price_keeps_its_term_blank(levels, solve, s
         frame, features = pd.DataFrame({"x": x, "g": g}), {}
     else:
         frame, y = _factor_smooth(
-            40, int(levels == "no_claims"), one_row=int(levels == "one_row"), seed=seed
+            40, int(levels == "no_claims"), one_row=int(levels != "no_claims"), seed=seed
         )
         features = {"z": Numeric()}
+    held = {"flag": Numeric()} if levels == "beside_a_flag" else {}
+    if held:
+        frame["flag"] = frame["z"].gt(2).astype(float)
+        y = np.where(frame["flag"] > 0, 0.0, y)
     model = SuperGLM(
         family="poisson",
-        features={**features, "x": Spline(kind="ps", n_knots=6)},
+        features={**features, **held, "x": Spline(kind="ps", n_knots=6)},
         interactions=[FactorSmooth("x", group="g", basis="sz", k=6)],
         selection_penalty=0,
         direct_solve=solve,
@@ -805,7 +825,7 @@ def test_an_sz_level_the_data_cannot_price_keeps_its_term_blank(levels, solve, s
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         se = model.metrics(frame, y).coefficient_se
-    term = next(group.name for group in model._groups if group.name not in ("x", "z"))
+    term = next(group.name for group in model._groups if group.name not in ("x", "z", "flag"))
     assert all(np.isfinite(se[name]).all() for name in features)
     assert np.isnan(se["x"]).all(), f"main spline: {np.isfinite(se['x']).sum()} shown"
     assert np.isnan(se[term]).all(), f"{term}: {np.isfinite(se[term]).sum()} shown"

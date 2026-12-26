@@ -5,7 +5,7 @@ Reuses the scalar path's exact indicator-block scan
 each compiled predictor recorded while its ``Categorical`` specs learned
 their levels, using the response boundaries the family declares for that
 predictor, along with the other main-effect levels carrying their own
-coefficients: ``OrderedCategorical`` specials and two-value numeric columns.
+coefficients: ``OrderedCategorical`` specials and numeric columns.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from superglm.diagnostics.separation import (
     _format_labels,
     claims_held,
     emit_curve_separation,
-    emit_level_curve_separation,
     format_driven_curves,
     format_factor_smooth_canonical,
     format_factor_smooth_separation,
@@ -43,6 +42,7 @@ from superglm.diagnostics.separation import (
     scan_categorical_term,
     scan_interaction_term,
     scan_levels,
+    separated_slopes,
 )
 from superglm.distributional.family import (
     CensoredSeparationFamily,
@@ -245,11 +245,10 @@ def scan_predictor_separation(
 
     Each compiled predictor records its scannable terms with their built specs
     and raw columns, delegating the scan itself to the scalar path.
-    ``OrderedCategorical`` specials and two-value numeric columns are read from
-    ``frame``, the rows the predictors were compiled on (``_scan_other_levels``).
-    Varying-coefficient levels already held by the build (spline-by-factor
-    curves, and numeric or polynomial levels that ``predict`` holds to their
-    observed range) are reported via ``SeparationWarning`` rather than refused.
+    ``OrderedCategorical`` specials and numeric terms are scanned from ``frame``, the
+    training rows used to compile the predictors (``_scan_other_levels``,
+    ``separated_slopes``). Per-level numeric slopes produce ``"slopes"`` findings that
+    no separation policy refuses; held spline-by-factor curves are warned of here.
     """
     compiled_tuple = tuple(compiled)
     boundary_tuple = tuple(tuple(boundary) for boundary in boundaries)
@@ -259,13 +258,20 @@ def scan_predictor_separation(
     weight_values = np.asarray(weights, dtype=np.float64)
     findings: list[SeparatedTerm] = []
     curves: list = []
-    level_curves: list = []
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.
-    from superglm.model.separated_levels import record_separated_cells, record_separated_levels
+    from superglm.model.separated_levels import (
+        record_separated_cells,
+        record_separated_levels,
+        record_separated_slopes,
+        unnamed_curves,
+    )
 
     for predictor, predictor_boundaries in zip(compiled_tuple, boundary_tuple, strict=True):
+        own_curves: list = []
         n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
         for term, spec in predictor.compiled.specs.items():
+            if isinstance(spec, Numeric):  # Handled below by the shared slope scan.
+                continue
             found = _scan_other_levels(
                 predictor.compiled,
                 term,
@@ -280,9 +286,7 @@ def scan_predictor_separation(
                 record_separated_levels(spec, found)
         for record in predictor.compiled.separation_records:
             if record[0] == "curve":
-                curves.extend(_on_parameter(predictor, record[2]))
-            elif record[0] == "level_curve":
-                level_curves.append((f"{predictor.name}:{record[1]}", record[2]))
+                own_curves += record[2]
             elif record[0] == "cat":
                 _, term, spec, column = record
                 codes = predictor.compiled.scan_codes.pop(term, None)
@@ -318,10 +322,30 @@ def scan_predictor_separation(
                 )
                 findings.extend(found)
                 record_separated_cells(predictor.compiled.interaction_specs[term], found)
+        blocked = np.zeros(1 + predictor.compiled.design.p, dtype=bool)
+        blocked[0] = not predictor.intercept
+        for g in predictor.compiled.groups:
+            spec = predictor.compiled.specs.get(g.feature_name)
+            blocked[1 + g.start : 1 + g.end] = not isinstance(spec, Categorical | Numeric | None)
+        slopes = separated_slopes(
+            predictor.compiled.specs,
+            predictor.compiled.interaction_specs,
+            predictor.compiled.groups,
+            predictor.compiled.design,
+            response,
+            weight_values,
+            predictor_boundaries,
+            blocked,
+        )
+        of = predictor.compiled.specs, predictor.compiled.interaction_specs
+        findings += [
+            replace(f, term=f"{predictor.name}:{f.term}")
+            for f in record_separated_slopes(slopes, *of, frame)
+        ]
+        curves += _on_parameter(predictor, unnamed_curves(own_curves, predictor.compiled.specs))
     for predictor in compiled_tuple:
         predictor.compiled.scan_codes.clear()
     emit_curve_separation(curves, "warn", parameter_effects=True)
-    emit_level_curve_separation(level_curves)
     return findings
 
 
@@ -366,8 +390,9 @@ def disclose_predictor_separation(
             for terms in (predictor.compiled.specs, predictor.compiled.interaction_specs)
             for term, spec in terms.items()
         }
-        lines = level_lines(SeparatedLevels(findings, specs, weights, None, False, None))
-        warn_caller(format_separated_levels(lines, parameter_effects=True), SeparationWarning)
+        found = SeparatedLevels(findings, specs, weights, None, None, None)
+        message = format_separated_levels(level_lines(found), found, parameter_effects=True)
+        warn_caller(message, SeparationWarning)
 
 
 def warn_on_separated_prediction(
@@ -388,22 +413,23 @@ def warn_on_separated_prediction(
         return
 
     from superglm.model.separated_levels import (
+        predicted_beyond,
         predicted_separated_levels,
         warn_separated_predictions,
     )
 
     frame = as_eager_frame(X)
-    hits: list[str] = []
-    censored: list[SeparatedTerm] = []
-    for parameter, name, spec in recorded:
-        values = frame.column_array(name)
-        hit = predicted_separated_levels(f"{parameter}:{name}", spec, values)
-        if hit:
-            hits.append(hit)
-        if held := getattr(spec, "_censored_at_fit", ()):
-            met = spec._predicted_levels(values)
-            censored += [finding for finding in held if met.intersection(finding.labels)]
-    warn_separated_predictions(hits)
+    told = [(f"{at}:{name}", spec, frame.column_array(name)) for at, name, spec in recorded]
+    warn_separated_predictions(
+        [hit for each in told if (hit := predicted_separated_levels(*each))],
+        [past for each in told if (past := predicted_beyond(*each))],
+    )
+    censored = [
+        finding
+        for _, spec, values in told
+        for finding in getattr(spec, "_censored_at_fit", ())
+        if spec._predicted_levels(values).intersection(finding.labels)
+    ]
     if censored:
         warn_caller(format_censored_separation_message(censored), SeparationWarning)
 
@@ -666,8 +692,7 @@ def format_censored_separation_message(findings: list[SeparatedTerm]) -> str:
         "Remedies: fit the term as a RandomEffect (its ridge bounds every level or value), "
         "group categorical levels or crossed cells with neighbours "
         "(collapse_levels / Categorical(grouping=...)), or add rows whose response was observed. "
-        "Set separation='warn' to fit with a warning, 'error' to refuse, or 'ignore' to disable "
-        "this check."
+        "Set separation='warn' to fit with a warning, or 'error' to refuse."
     )
     return "\n".join(lines)
 
@@ -679,7 +704,9 @@ def apply_separation_policy(
     stacklevel: int,
     formatter: Callable[[list[SeparatedTerm]], str] = format_separation_message,
 ) -> None:
-    """Warn, refuse, or do nothing, exactly as the scalar builder does."""
+    """Warn, refuse, or ignore separation findings as on the scalar path; per-level slopes are never refused."""
+    if policy == "error":
+        findings = [finding for finding in findings if finding.kind != "slopes"]
     if not findings or policy == "ignore":
         return
     message = formatter(list(findings))

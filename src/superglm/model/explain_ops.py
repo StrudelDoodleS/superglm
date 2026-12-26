@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import warnings
-from functools import partial
+from functools import cache, partial
 
 import numpy as np
 
@@ -131,9 +131,12 @@ def _default_determinacy(model, names):
     if not any(reads_determinacy(model._specs.get(name)) for name in names):
         return None
 
+    @cache
+    def decider():
+        return fit_contrast_estimable(model, model._fit_inference_info)
+
     def decide(*args, **kwargs) -> bool:
-        decider = fit_contrast_estimable(model, model._fit_inference_info)
-        return decider is not None and bool(decider(*args, **kwargs))
+        return decider() is not None and bool(decider()(*args, **kwargs))
 
     rule = FitRule(decide, partial(fit_data_contrast_estimable, model))
     return Determinacy(fit_coefficient_mask(model), rule)

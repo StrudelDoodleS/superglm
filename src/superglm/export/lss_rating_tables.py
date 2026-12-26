@@ -53,7 +53,7 @@ from superglm.export.rating_tables import (
     _row_key_header,
     _weights_array,
     _weights_by_level,
-    per_unit_note,
+    number_note,
     require_no_level_named_any_other,
     separated_block_note,
     with_any_other,
@@ -242,12 +242,12 @@ def _log_floor(link) -> float:
 
 
 def _categorical_block(
-    prepared, name, frame, column, sample_weight, sign, compiled
+    prepared, name, frame, column, sample_weight, sign, model
 ) -> RatingTableBlock:
     from superglm.model.separated_levels import separated_labels
 
     levels = list(prepared.levels)
-    labels = labelled(compiled.specs[name], frame.column_array(column))
+    labels = labelled(model._specs[name], frame.column_array(column))
     table = pd.DataFrame(
         {
             name: levels,
@@ -266,11 +266,8 @@ def _categorical_block(
             )
             if flag
         ]
-        specs = SimpleNamespace(
-            _specs=compiled.specs, _interaction_specs=compiled.interaction_specs
-        )
-        note = separated_block_note(specs, name, marked)
-        spec = compiled.specs[name]
+        note = separated_block_note(model, name, marked, parameter_effects=True)
+        spec = model._specs[name]
         if spec._base_level in separated_labels(spec):
             base_note = f"The reference level {spec._base_level!r} is separated. Choose a healthy base before rating."
             note = f"{note} {base_note}" if note else base_note
@@ -306,6 +303,11 @@ def _parameter_table(
     beta = np.asarray(fitted.prediction_coefficients, dtype=np.float64)
     compiled = _compiled_predictor(fitted, parameter).compiled
     require_no_level_named_any_other(compiled.specs)
+    read = SimpleNamespace(  # Model-like view expected by separation block-note helpers.
+        _specs=compiled.specs,
+        _interaction_specs=compiled.interaction_specs,
+        _groups=compiled.groups,
+    )
     curves = _SignedCurves(fitted, frame, parameter, sign)
     log_base = 0.0 if state.intercept_index is None else float(beta[state.intercept_index])
     main_effects: list[RatingTableBlock] = []
@@ -330,7 +332,7 @@ def _parameter_table(
                 @ beta[_coefficient_columns(*blocks)]
             ) + drawn_at_base(spec)
             main_effects.append(
-                _categorical_block(prepared, name, frame, column, sample_weight, sign, compiled)
+                _categorical_block(prepared, name, frame, column, sample_weight, sign, read)
             )
         elif isinstance(spec, _SplineBase):
             if _build_spline_metadata(spec).extrapolation == "extend":
@@ -358,9 +360,8 @@ def _parameter_table(
             table = pd.DataFrame(
                 {name: ["per_unit"], "Relativity": [np.exp(sign * slope)], "Weight": [0.0]}
             )
-            main_effects.append(
-                RatingTableBlock(name=name, kind="numeric", table=table, note=per_unit_note(name))
-            )
+            note = number_note(read, name, parameter_effects=True)
+            main_effects.append(RatingTableBlock(name=name, kind="numeric", table=table, note=note))
         else:
             raise ValueError(
                 f"its term {name!r} is a {type(spec).__name__}, which has no exact rating table "

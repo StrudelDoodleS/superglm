@@ -91,14 +91,20 @@ def initial_precision_advisory(model, *, enabled: bool):
         _INITIAL_PRECISION.reset(token)
 
 
-def inspect_initial_precision(groups, rows, eta_unclipped, link) -> None:
-    """Inspect the first working-row carrier of the active scalar fit."""
+def inspect_initial_precision(groups, rows, eta_unclipped, link, weights=None) -> None:
+    """Inspect the first working-row carrier of the active scalar fit.
+
+    ``weights``, when supplied, are the solver's row weights (zero on rows excluded
+    by the separation hold, so held rows do not trigger an advisory).
+    """
     capture = _INITIAL_PRECISION.get()
     if capture is None or groups is not capture[0]._groups:
         return
     model, findings = capture
     _INITIAL_PRECISION.set(None)
-    findings.update(_scan_initial_precision(model._fit_weights, rows.weights, eta_unclipped, link))
+    given = model._fit_weights
+    given = given if weights is None else np.where(weights > 0.0, given, 0.0)
+    findings.update(_scan_initial_precision(given, rows.weights, eta_unclipped, link))
     for kind, finding in findings.items():
         if kind.endswith("information") or kind == "information_spread":
             finding["curvature_source"] = rows.curvature_source

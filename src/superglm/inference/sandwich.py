@@ -6,6 +6,7 @@ import hashlib
 import math
 import pickle
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Literal
 
 import numpy as np
@@ -14,7 +15,7 @@ from numpy.typing import NDArray
 from superglm._family_link import pair_of
 from superglm._parallel import parallel_config, pool_workers
 from superglm._warn import warn_caller
-from superglm._weight_units import scale_penalties
+from superglm._weight_units import scale_penalties, solved_weights
 from superglm.distributions import (
     _VARIANCE_FLOOR,
     Binomial,
@@ -59,6 +60,11 @@ from superglm.links import (
     _declared_with,
 )
 from superglm.model.fit_state import fitted_lambda2, fitted_penalty
+from superglm.model.reml_level_hold import (
+    held_direction_moves,
+    held_direction_support,
+    open_directions,
+)
 from superglm.model.report_ops import shape_repaired_feature_names
 from superglm.model.retired_state import retained_linear_state
 from superglm.model.separated_levels import separated_coefficients
@@ -946,6 +952,7 @@ def compute_superglm_sandwich_covariance(
             weight_semantics=weight_semantics,
         )
 
+    w_phys = solved_weights(w_phys, solver)
     cluster_codes: NDArray[np.intp] | None = None
     n_clusters: int | None = None
     clustered = cluster is not None
@@ -1336,6 +1343,19 @@ def compute_superglm_sandwich_covariance(
         else bread_full_rank
     )
     undetermined = _undetermined_directions(bread_solver, delta_shift, p_active, bread_full_rank)
+    if (opened := open_directions(model)) is not None:  # Held REML directions retain their columns.
+        moved = np.asarray(held_direction_support(opened))
+        coef_estimable &= ~moved
+        intercept_stays = not held_direction_moves(opened, np.zeros(p_full), 1.0)
+        intercept_estimable &= intercept_stays
+        found = undetermined or UndeterminedDirections(
+            delta_shift, np.ones(p_full), np.zeros((p_full, 0))
+        )
+        undetermined = replace(
+            found,  # Where the intercept stays determined, moved columns' shifts cancel in it.
+            shift=np.where(moved & intercept_stays, 0.0, found.shift),
+            scale=np.where(moved, 0.0, found.scale),
+        )
 
     leaf_parts = _design_leaf_parts(X_active) if p_active > 0 else None
     parts_tuple = () if leaf_parts is None else leaf_parts.parts

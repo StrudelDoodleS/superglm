@@ -12,7 +12,8 @@ as it was.  Its steps, in order:
    :func:`_refuse_removed_levels`).
 2. **The search** over the estimated smoothing parameters, by the criterion of
    :mod:`superglm.ncv.engine` (``search.search_smoothing``).  When a categorical
-   level or crossed cell has only zero training responses, the search starts from
+   level, crossed cell, or numeric value beside its single off-boundary value has
+   only zero training responses, the search starts from
    ``fit_reml``'s smoothing (:func:`_reml_start`) and trusts a stationary start
    rather than retrying another.  Rows that stop identifying the model once a
    neighbourhood is removed are refused there, after its first two coefficient

@@ -2866,8 +2866,10 @@ def test_run_cv_gives_level_advice_only_for_a_separated_level(monkeypatch):
 
 
 @pytest.mark.parametrize("slope_scale", [0.0, 1.5])
-def test_final_fit_warns_about_separation_in_the_model_it_returns(slope_scale):
+def test_final_fit_warns_about_separation_in_the_model_it_returns(slope_scale, monkeypatch):
     """Final fit's runtime warning describes the model after the carried edits.
+
+    The numeric build scan is disabled here so the runtime backstop triggers instead.
 
     The refit of a claim-free numeric indicator walks its slope to the log
     link's guard.  An edit setting the slope to zero makes every returned
@@ -2876,9 +2878,11 @@ def test_final_fit_warns_about_separation_in_the_model_it_returns(slope_scale):
     and it warns once.  Mutation check: with the refit's warning given before
     the edits, the zero-slope model was said to have collapsed.
     """
+    import superglm.diagnostics.separation as separation_module
     from superglm import SeparationWarning
     from superglm.editor.cv import capture_final_fit, run_final_fit
 
+    monkeypatch.setattr(separation_module, "separated_slopes", lambda *_a, **_k: [])
     z = np.repeat([0.0, 1.0], 64)
     X, y = pd.DataFrame({"z": z}), 1.0 - z
     with warnings.catch_warnings():

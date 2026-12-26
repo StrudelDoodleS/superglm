@@ -93,7 +93,6 @@ from superglm.screening._structured import (
 )
 from superglm.solvers.dispersion import (
     model_weight_semantics,
-    pearson_dispersion_denominator,
 )
 
 _RESULT_COLUMNS = [
@@ -1414,7 +1413,7 @@ def screen_interactions(
     eta = stabilize_eta(eta_raw, link)
     mu = np.asarray(link.inverse(eta), dtype=np.float64)
     score = working_score(y, mu, eta, weights, distribution, link)
-    from superglm.solvers.working_rows import fisher_working_weights, pearson_chi2
+    from superglm.solvers.working_rows import fisher_working_weights
 
     working_weights = fisher_working_weights(
         distribution=distribution,
@@ -1430,16 +1429,8 @@ def screen_interactions(
     if phi is not None:
         phi_hat = float(phi)
     else:
-        edf_mains = float(getattr(model._result, "effective_df", float("nan")))
-        resolved_edf = edf_mains if np.isfinite(edf_mains) else 0.0
-        semantics = model_weight_semantics(model)
-        denom = pearson_dispersion_denominator(
-            weights,
-            resolved_edf,
-            weight_semantics=semantics,
-        )
-        phi_hat = pearson_chi2(distribution=distribution, y=y, mu=mu, sample_weight=weights) / denom
-        phi_hat = max(phi_hat, float(np.finfo(np.float64).tiny))
+        read = model.metrics(X, y, sample_weight=sample_weight, offset=offset)
+        phi_hat = max(read._pearson_dispersion, float(np.finfo(np.float64).tiny))
 
     margins.attach_geometry(weights)
     screener = _InteractionScreener(

@@ -29,7 +29,9 @@ coefficient keeps its fitted value exactly.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, cast
 
 import numpy as np
@@ -52,12 +54,13 @@ from superglm.editor.controls import point_sizes
 from superglm.editor.display import display_for, is_edited
 from superglm.editor.errors import EditorValueError
 from superglm.editor.lss.rules import TermRows, holds_rules, term_rows
-from superglm.editor.lss.view import LSSModelView, split_key
+from superglm.editor.lss.view import LSSModelView, lss_key, split_key
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
 from superglm.features.given_curve import GivenCurve
 from superglm.features.hand_drawn import drawn_part
 from superglm.features.points import columns, points_of
+from superglm.model.separated_levels import separated_labels
 from superglm.solvers.irls_direct._qp import (
     _QP_FEASIBILITY_TOL,
     _solve_constrained_qp_with_cold_retry,
@@ -81,6 +84,8 @@ def lss_model_with_edits(
     changed = [term for name, term in terms.items() if _is_edited(view, name, term)]
     if not changed:
         return view.lss
+    if any(separated_labels(view._specs[term.name]) for term in changed):
+        view = _released(view, {term.name: term for term in changed})
     coefficients = np.array(view._fitted.coefficients, dtype=np.float64)
     drawn: dict[str, GivenCurve] = {}
     for term in changed:
@@ -94,6 +99,22 @@ def lss_model_with_edits(
         drawn=drawn,
         refresh_training_rows=refresh_training_rows,
     )
+
+
+def _released(view: LSSModelView, changed: Mapping[str, EditableTerm]) -> LSSModelView:
+    """Return a view over a model copy whose separation records omit any hand-edited values."""
+    fitted, predictors = view._fitted, []
+    for predictor in fitted.compiled_predictors:
+        specs = dict(predictor.compiled.specs)
+        for name in specs:
+            if (term := changed.get(lss_key(predictor.name, name))) is not None:
+                specs[name] = copy.copy(specs[name])
+                editor_apply._release_hand_set(specs[name], term)
+        predictors.append(replace(predictor, compiled=replace(predictor.compiled, specs=specs)))
+    view, state = copy.copy(view), replace(fitted.fit_state, compiled_predictors=tuple(predictors))
+    view.lss = copy.copy(view.lss)
+    view.lss._model = replace(fitted, _fit_state=state)
+    return view
 
 
 def _is_edited(view: LSSModelView, name: str, term: EditableTerm) -> bool:

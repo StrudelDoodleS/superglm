@@ -42,7 +42,14 @@ from superglm.features.interaction import (
     PolynomialCategorical,
     SplineCategorical,
 )
-from superglm.features.missing import LEVEL, averaged_codes, numbers_of, reads_average
+from superglm.features.missing import (
+    LEVEL,
+    averaged_codes,
+    numbers_of,
+    reads_average,
+    without_level,
+)
+from superglm.features.numeric import Numeric
 from superglm.features.random_effect import RandomEffect
 
 #: Sentinel key for whole-row figures; per-term figures are keyed by term name.
@@ -53,6 +60,7 @@ _SAID = {
     "aliased": "terms the training rows cannot tell apart",
     "unclaimed": "terms separated only by training rows whose responses are all 0 or all 1 (no finite effect)",
     "no_claims": "training responses are all 0 or all 1 (no finite effect)",
+    "beyond": "value past the last with responses off the boundary, read at that value",
     "base": "unseen level predicted at the base level",
     "group": "unseen level predicted at the group named by unseen=",
     "no_rows": "declared level with no training rows, predicted with no level effect",
@@ -83,7 +91,9 @@ class Directions:
     A contrast ``t`` is flagged when ``||t N|| > tol * ||t||`` with
     ``||t||^2 = max(size @ t^2 - 2 * t_0 * (t @ cross), floor * t_0^2)``.
     ``terms`` names the terms moved by ``null``; ``cause`` is ``"aliased"`` or
-    ``"unclaimed"`` (directions separated only by boundary-only rows).
+    ``"unclaimed"`` (directions separated only by boundary-only rows). When ``size``
+    has the same shape as ``null`` (its elementwise squares), each direction is exact
+    and tested individually.
     """
 
     terms: tuple[Any, ...]
@@ -94,9 +104,11 @@ class Directions:
     cause: str = "aliased"
 
     def open_in(self, rows: DesignRows) -> NDArray[np.bool_]:
-        from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+        from superglm.model.estimability_ops import HELD_TOLERANCE, PREDICTION_TOLERANCE
 
         along, size = rows @ self.null, rows.squares() @ self.size
+        if size.ndim == 2:
+            return np.any(np.abs(along) > HELD_TOLERANCE * (1.0 + np.sqrt(size)), axis=1)
         if self.cross is not None:
             first = rows @ np.eye(1, rows.width)[0]
             size = np.maximum(size - 2.0 * first * (rows @ self.cross), self.floor * first**2)
@@ -293,7 +305,9 @@ def claimless_rows(compiled: Any, frame: EagerFrame | None = None) -> NDArray[np
 
     When ``frame`` is ``None``, masks the training rows; otherwise masks ``frame``
     using each row's scored level (so a level routed to a separated base is marked,
-    while blank rows scored at the average are not).
+    while blank rows scored at the average are not). On ``frame``, also marks rows
+    at separated numeric values; on training rows, ``recorded_directions`` supplies
+    the numeric directions instead.
     """
     design = compiled.design
     blocks = zip(compiled.groups, design.group_matrices, strict=True)
@@ -320,12 +334,31 @@ def claimless_rows(compiled: Any, frame: EagerFrame | None = None) -> NDArray[np
             place = _place([spec._base_level, *spec._non_base])
             held = [place[level] for level in spec._separated_levels_at_fit if level in place]
             found |= np.isin(places(name), held)
+        elif isinstance(spec, Numeric) and spec._separated_levels_at_fit and frame is not None:
+            found |= np.any([*spec._separated_rows(frame.column_array(name)).values()], axis=0)
     for spec in compiled.interaction_specs.values():
         if isinstance(spec, CategoricalInteraction) and "no_claims" in (masks := _cell_masks(spec)):
             first, second = map(places, spec.parent_names)
             cells = first * (len(spec._non_base2) + 1) + second
             found |= masks["no_claims"][np.where((first < 0) | (second < 0), -1, cells)]
     return found
+
+
+def recorded_directions(predictor: Any) -> NDArray | None:
+    """Return ``(k, m)`` directions of recession for recorded numeric terms and per-level slopes, or ``None``."""
+    compiled, ways = predictor.predictor.compiled, []
+    for group in without_level(compiled.groups):
+        spec = compiled.specs.get(group.feature_name)
+        if isinstance(spec, Numeric) and isinstance(spec._separated_levels_at_fit, dict):
+            low, high = next(iter(spec._separated_levels_at_fit.values()))
+            ways.append({0: -(low if np.isfinite(low) else high), 1 + group.start: 1.0})
+    for spec in compiled.interaction_specs.values():
+        ways += (getattr(spec, "_separated_places", None) or {}).values()
+    first = int(predictor.predictor.intercept)
+    null = np.zeros((1 + len(predictor.coefficients) - first, len(ways)))
+    for column, way in enumerate(ways):
+        null[list(way), column] = list(way.values())
+    return null[1 - first :] if ways else None
 
 
 def unclaimed_directions(
@@ -507,6 +540,12 @@ def read_inputs(
             _new_levels(found, predictor, name, sides, codes)
         elif getattr(specs[name], "_pinned_specials", ()):
             _empty_specials(found, name, specs[name], sides)
+        elif isinstance(specs[name], Numeric) and specs[name]._separated_levels_at_fit:
+            for side in sides:
+                x = numbers_of(specs[name], side.values(name, np.arange(n)))
+                read = specs[name]._centred_values(x)
+                at = np.flatnonzero((x < read) | (x > read))
+                found.name("beyond", name, [f"{value:.12g}" for value in read[at]], at)
     for name in compiled.interaction_order:
         spec = compiled.interaction_specs[name]
         if isinstance(spec, FactorSmooth):

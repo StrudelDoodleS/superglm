@@ -91,12 +91,16 @@ the stored AIC and `log(n)` per level above the stored BIC (section 2 below).
 
 - `fit_reml()` now counts 1 per independent claim-free level or interaction cell in `effective_df`
   and the term's EDF, matching `fit()`. Most appear in interactions (freMTPL2 region by brand has
-  13 claim-free cells; region alone has none).
-- Coefficients, smoothing and predictions do not move. AIC rises by 2 per counted level and BIC by
-  `log(n)`. Quantities dividing by residual degrees of freedom (such as Pearson `phi` and
-  estimated-scale tests) shift by about `1/n` per counted level, moving Gaussian, Gamma and Tweedie
-  standard errors by about 0.075% for three such levels in 2,000 rows. Cook's distance divides by
-  `effective_df`, so going from `p` to `p + 1` reduces it by a share of `1 / (p + 1)`.
+  13 claim-free cells; region alone has none), as well as 1 per separated
+  numeric term, per-level numeric slope, or multi-term set. A curve that loses
+  all its rows alongside a held flag adds what those rows could identify of it
+  (0 if all sit at one covariate value, 1 if at two or more).
+- AIC rises by 2 per counted direction and BIC by `log(n)`.
+- The same release excludes those rows from `fit_reml()`'s smoothing search and
+  coefficient solve (see [Separated cells](../../how-to/specify-interactions.md#separated-cells-exposure-without-response)),
+  so other rows' coefficients, smoothing, predictions and standard errors move
+  to those of the book without them. Pearson's `phi`, residual-df tests and
+  Cook's distance count neither these rows nor the held degrees of freedom.
 - Previously, `drop1()` subtracted 1 df per claim-free level from every other term's row in every
   family (on freMTPL2 region by brand, four splines and `VehGas` stood at `0.0001` df and a useless
   curve gave `p = 0.00004`; it reads `1.29` df and `p = 0.48` now). Review earlier `drop1()` tables

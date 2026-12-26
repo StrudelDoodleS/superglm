@@ -1545,16 +1545,21 @@ A categorical level that carries exposure but whose responses all sit on the
 response boundary (every burn cost zero for Tweedie, every count zero for
 NB2) has no finite effect: the likelihood keeps increasing as the level's
 predictor walks to infinity. `separation="warn"` (the default)
-scans every `Categorical` term, every `CategoricalInteraction`, the `specials=`
-of every `OrderedCategorical`, and every two-value numeric column read by a
-`Numeric` term or bare column name (such as a yes/no indicator) on every
-predictor the family says can escape (mean and dispersion for `TweedieLSS`,
-mean and theta for `NegativeBinomialLS`) before any coefficient is fitted and
-emits a `SeparationWarning` naming the levels and the remedies; `"error"`
-refuses the design; `"ignore"` skips the scan. In a predictor without an
-intercept, a value of a two-value `Numeric` term is scanned only when the other
-value is `0` (so value `0` itself is not named, as no single coefficient moves
-its rows alone). `GaussianLS` and `GammaLS`
+scans every `Categorical`, `CategoricalInteraction`, `OrderedCategorical`
+`specials=`, `Numeric` term whose off-boundary responses all sit at one value
+with other rows on one side (such as a flag or start year), and per-level
+numeric slope on every escaping predictor (mean and dispersion for `TweedieLSS`;
+mean and theta for `NegativeBinomialLS`). It warns with remedies (no cap: group
+a level, use `RandomEffect` in the mean, or drop a numeric column). Unlike
+`SuperGLM.fit_reml()`, `SuperLSS` holds only spline-by-factor curves and leaves
+other separated rows in the fit, so they can move other predictions; affected
+numeric (and coupled intercept) standard errors are blank in `summary()`, and
+values past a separated number's claim-bearing value clamp to it across
+`predict()`, `predict_link()`, `predict_cdf()`, quantiles, rating tables and
+saved models (hand-editing clears the notice and stop). `"error"` refuses
+levels, cells, specials and single numbers; `"ignore"` disables the scan, held
+curves, clamping and held draws. Without an intercept, a number is flagged only
+when its off-boundary responses sit at `0`. `GaussianLS` and `GammaLS`
 have no reachable boundary and are never scanned for it.
 
 Censoring has the same failure. A level whose rows are all censored on the

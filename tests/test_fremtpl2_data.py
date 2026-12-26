@@ -141,4 +141,5 @@ def test_reml_exports_the_held_r42_price_on_the_corrected_book(tmp_path):
     np.testing.assert_allclose(from_sheet, prediction, rtol=1e-12)
     r42 = (X.Region == "R42").to_numpy()
     assert r42.sum() == 58
-    assert prediction[r42].sum() == pytest.approx(0.000898, rel=0.05)
+    # Held so no row of R42 exceeds the search's first-fit predictor.
+    assert prediction[r42].sum() == pytest.approx(0.000756, rel=0.05)

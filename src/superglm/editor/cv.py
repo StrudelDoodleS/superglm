@@ -37,7 +37,7 @@ from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
     SeparationError,
     SeparationWarning,
-    held_runtime_warnings,
+    held_warnings,
 )
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.cross_validation import parts_ratio
@@ -85,6 +85,7 @@ from superglm.features.rebuild import (
 from superglm.links import stabilize_eta
 from superglm.model.base import NoPredictedMeanError
 from superglm.model.fit_state import configured_family, configured_lambda2, configured_penalty
+from superglm.model.separated_levels import separated_levels_message
 from superglm.model_selection import (
     FINGERPRINT_VERSION,
     REFUSED_COLUMN,
@@ -1763,11 +1764,11 @@ def run_final_fit(plan: FinalFitPlan, context) -> FinalFit:
         model = plan.model.lss._clone_with_replaced_terms(covering) if covering else plan.template
     else:
         model = _covering_template(plan.template, X, "Final fit").clone_unfitted()
-    # The edits carried below revise the refit, so its runtime separation
-    # warning waits for the model Final fit returns.
-    held = contextlib.nullcontext([]) if lss or not plan.edited else held_runtime_warnings()
+    # The edits carried below revise the refit, so its separation
+    # warnings wait for the model Final fit returns.
+    held = contextlib.nullcontext([]) if lss or not plan.edited else held_warnings()
     try:
-        with held as runtime_warnings:
+        with held as waiting:
             fit_refit_model(
                 plan.model,
                 model,
@@ -1794,12 +1795,14 @@ def run_final_fit(plan: FinalFitPlan, context) -> FinalFit:
     # An edit can only answer a finding the refit's rows at the guard gave; one from a
     # stagnant fit short of the guard stands whatever the edit does.
     held_back = False
+    runtime_warnings = [found for found in waiting if isinstance(found, str)]
     if plan.edited:
         refit_at_guard = runtime_warnings and _predictor_at_guard(model, X, sample_weight, offset)
         context.progress("carrying", terms=sorted(plan.edited))
-        model = model_with_edited_curves(
-            model, plan.edited, X, y, sample_weight, offset, n_points=plan.n_points
-        )
+        with held_warnings():  # Prediction notices during statistics refresh are emitted below.
+            model = model_with_edited_curves(
+                model, plan.edited, X, y, sample_weight, offset, n_points=plan.n_points
+            )
         context.check()
         held_back = bool(refit_at_guard) and not _predictor_at_guard(
             model, X, sample_weight, offset
@@ -1807,6 +1810,9 @@ def run_final_fit(plan: FinalFitPlan, context) -> FinalFit:
     if runtime_warnings and not held_back:
         for message in runtime_warnings:
             warn_caller(message, SeparationWarning)
+    levels = [found for found in waiting if not isinstance(found, str)]
+    if levels and (named := separated_levels_message(levels, model)) is not None:
+        warn_caller(named, SeparationWarning)
     return FinalFit(
         model=model,
         model_revision=plan.model_revision,

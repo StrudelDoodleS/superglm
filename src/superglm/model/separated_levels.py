@@ -12,7 +12,9 @@ covers for the notices that must not report them twice.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
+from itertools import product
 from typing import Any
 
 import numpy as np
@@ -20,17 +22,28 @@ from numpy.typing import NDArray
 
 from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
+    _HELD,
+    SeparatedCurve,
     SeparatedLevels,
     SeparatedLine,
+    SeparatedTerm,
     SeparationWarning,
     format_driven_curves,
     format_separated_levels,
     held_lines,
-    lines_example,
+    remedies,
     take_held_levels,
 )
-from superglm.distributions import Binomial, scale_is_known
-from superglm.features.missing import averaged_codes, centred_on, reads_average
+from superglm.distributions import Binomial
+from superglm.features.missing import (
+    averaged_codes,
+    centred_on,
+    numbers_of,
+    reads_average,
+    without_level,
+)
+from superglm.features.numeric import Numeric
+from superglm.features.ordered_categorical import resolve_interaction_parent
 from superglm.links import LogLink
 from superglm.model import fit_method
 
@@ -40,6 +53,12 @@ def separated_labels(spec: Any) -> tuple:
     return tuple(getattr(spec, "_separated_levels_at_fit", ()) or ()) or tuple(
         getattr(spec, "_separated_cells_at_fit", ()) or ()
     )
+
+
+def reads_stopped(specs: Mapping[str, Any], name: str) -> bool:
+    """Return whether term ``name`` is a numeric term with a separation record or reads one."""
+    parents = [specs[parent] for parent in getattr(specs[name], "parent_names", (name,))]
+    return any(isinstance(spec, Numeric) and bool(separated_labels(spec)) for spec in parents)
 
 
 def record_separated_levels(spec: Any, findings=()) -> None:
@@ -53,32 +72,151 @@ def record_separated_cells(spec: Any, findings=()) -> None:
     spec._occupied_cells_at_fit = findings[0].occupied if findings else None
 
 
-def predicted_separated_levels(name, spec, values: NDArray) -> str | None:
-    """Name the recorded levels that the fitted categorizer actually scores."""
+def record_separated_slopes(
+    found, specs: Mapping[str, Any], interaction_specs: Mapping[str, Any], frame
+) -> list[SeparatedTerm]:
+    """Record directions of recession from ``separated_slopes`` on specs and return findings.
+
+    A standalone ``Numeric`` stores its separated value ranges as open intervals; a
+    per-level slope stores the observed numeric range and ``[intercept, beta]`` direction
+    on the interaction spec. Terms already covered by a level or numeric record are
+    omitted from the returned findings.
+    """
+    known = {name for name, spec in specs.items() if separated_labels(spec)}
+    findings: list[SeparatedTerm] = []
+    for item in found:
+        if item.place is None:
+            findings += _number_findings(item, specs, interaction_specs, known, frame)
+            continue
+        for term in {name for terms in item.terms for name in terms}:
+            spec = interaction_specs[term]
+            number, factor = spec.parent_names
+            level = [*spec._non_base, spec._base_level][item.place]
+            if level not in spec._separated_ranges:
+                x = resolve_interaction_parent(specs[number], frame.column_array(number))[1]
+                spec._separated_ranges[level] = float(x[item.read].min()), float(x[item.read].max())
+            way = zip(item.at.tolist(), item.directions[:, -1].tolist())
+            spec._separated_places.setdefault(level, {}).update(way)
+        if level in separated_labels(specs[factor]):
+            continue
+        for terms, boundary, rows in _carried(item):
+            name, kind, label = terms[0], "slopes", level
+            if len(terms) > 1:
+                kind = "sets"
+                name = label = " with ".join(f"'{t}'" for t in terms) + f" at level {level!r}"
+            elif separated_labels(specs[interaction_specs[name].parent_names[0]]):
+                continue
+            findings.append(
+                SeparatedTerm(name, kind, boundary, [label], 1, rows=(item.rows[rows],))
+            )
+    for pair in interaction_specs.values():
+        number = specs.get(pair.parent_names[0])
+        if isinstance(number, Numeric) and separated_labels(number):
+            pair._separated_ranges = {}  # The parent numeric record already bounds every level.
+    return findings
+
+
+def _carried(item) -> Iterator[tuple[tuple[str, ...], str, NDArray]]:
+    """Yield ``(terms, boundary, row_mask)`` for rows ``item`` drives towards each response boundary."""
+    for terms, side in product(dict.fromkeys(item.terms), (-1.0, 1.0)):
+        own = [mine == terms for mine in item.terms] + [False]
+        rows = item.leaves & item.moves[:, own].any(axis=1) & (side * item.moves[:, -1] > 0.0)
+        if rows.any():
+            yield terms, "zero" if side < 0.0 else "one", rows
+
+
+def _number_findings(
+    item, specs: Mapping[str, Any], interaction_specs: Mapping[str, Any], known, frame
+) -> Iterator[SeparatedTerm]:
+    """Build findings for numeric terms, recording open intervals on standalone ``Numeric`` specs.
+
+    Terms already in ``known`` and products of recorded numeric terms are skipped.
+    """
+    for terms, boundary, rows in _carried(item):
+        leaves, spec = item.rows[rows], specs.get(terms[0]) if len(terms) == 1 else None
+        name = label = " with ".join(f"'{term}'" for term in terms)
+        if spec is None:  # Joint set of numbers or a numeric interaction.
+            parents = interaction_specs[terms[0]].parent_names if len(terms) == 1 else ()
+            if not any(separated_labels(specs[parent]) for parent in parents):
+                yield SeparatedTerm(name, "sets", boundary, [label], 1, rows=(leaves,))
+            continue
+        if terms[0] in known:
+            continue
+        whole = numbers_of(spec, frame.column_array(terms[0]))
+        low, high = (f"{end.reduce(whole[leaves]):.12g}" for end in (np.fmin, np.fmax))
+        label = low if low == high else f"{low} to {high}"
+        if len(item.terms) > 1 or not isinstance(spec, Numeric):
+            yield SeparatedTerm(name, "sets", boundary, [f"{name} {label}"], 1, rows=(leaves,))
+            continue
+        edge = -float(item.directions[0, 0]) if item.at[0] == 0 else 0.0
+        up = (item.directions[-1, -1] > 0.0) == (boundary == "one")
+        record = vars(spec).setdefault("_separated_levels_at_fit", {})
+        record[label] = (edge, np.inf) if up else (-np.inf, edge)
+        rest = whole[np.setdiff1d(item.read, leaves)]
+        occupied = 1 + np.unique(rest[~np.isnan(rest)]).size
+        yield SeparatedTerm(terms[0], "values", boundary, [label], occupied, rows=(leaves,))
+
+
+def unnamed_curves(curves, specs: Mapping[str, Any]) -> list[SeparatedCurve]:
+    """Return ``curves`` excluding levels already recorded on their parent factor."""
+
+    def named(curve) -> bool:
+        factor = curve.term.removeprefix(f"{curve.covariate}:")
+        return curve.level in separated_labels(specs[factor])
+
+    return [curve for curve in curves if not named(curve)]
+
+
+def predicted_separated_levels(name, spec, values: NDArray) -> tuple[str, str] | None:
+    """Return ``(kind, label_text)`` for recorded separated labels reached by ``values``, or ``None``."""
     met = spec._predicted_levels(values)
     named = [label for label in separated_labels(spec) if label in met]
-    return f"{name!r} levels {', '.join(map(str, named))}" if named else None
+    kind = {"numeric": "values", "categorical": "levels"}.get(spec._term_kind, "specials")
+    noun = "values" if kind == "values" else "levels"
+    return (kind, f"{name!r} {noun} {', '.join(map(str, named))}") if named else None
 
 
-def warn_separated_predictions(hits: list[str]) -> None:
-    """Send one advisory for all of a prediction call's affected terms."""
+def predicted_beyond(name, spec, values: NDArray) -> str | None:
+    """Return a count string for ``values`` clamped to the last off-boundary value, or ``None``."""
+    if not isinstance(spec, Numeric):
+        return None
+    x, read = numbers_of(spec, values), spec._centred_values(values)
+    rows = np.flatnonzero((x < read) | (x > read))
+    side = "" if not rows.size else "above" if x[rows[0]] > read[rows[0]] else "below"
+    return f"{name!r}: {rows.size} {side} {read[rows[0]]:.12g}" if rows.size else None
+
+
+def warn_separated_predictions(hits, beyond: list[str], *, caps: bool = False) -> None:
+    """Emit one ``SeparationWarning`` for a prediction call naming separated hits and clamped rows.
+
+    ``hits`` holds ``(kind, text)`` pairs per term; ``beyond`` lists clamped-value counts;
+    ``caps`` controls whether log-link relativity cap remedies are included.
+    """
+    said = []
     if hits:
-        warn_caller(
+        kinds, named = zip(*hits)
+        said.append(
             "These rows reach levels, values or crossed cells whose training rows all had "
             "a response of 0, or all of 1, so the data give their effect no finite estimate: "
-            + "; ".join(hits)
+            + "; ".join(named)
             + ". Their predictions use the fitted value, which is where the fit stopped, not "
-            "an estimate. Fit the term as a RandomEffect — or, for categorical levels or "
-            "crossed cells, group them with similar levels — and refit.",
-            SeparationWarning,
+            "an estimate. " + remedies(kinds, caps=caps)
         )
+    if beyond:
+        said.append(
+            "Rows past the last value with responses off the boundary are read at that value: "
+            + "; ".join(beyond)
+            + "."
+        )
+    if said and _HELD.get() is None:
+        warn_caller(" ".join(said), SeparationWarning)
 
 
 def separated_terms(model) -> set[str]:
-    """The terms a recorded separated level or cell belongs to: its own, and a cell's parents."""
+    """Return the term names (including parents) carrying a recorded level, cell or slope."""
     terms = {name for name, spec in model._specs.items() if separated_labels(spec)}
     for name, spec in model._interaction_specs.items():
-        if separated_labels(spec):
+        if separated_labels(spec) or getattr(spec, "_separated_places", ()):
             terms.update({name, *spec.parent_names})
     return terms
 
@@ -189,8 +327,8 @@ class SeparationFlags:
 
 
 def _term_group(groups, name: str, width: int):
-    """``name``'s one group when it is ``width`` columns wide, else ``None``."""
-    found = [group for group in groups if group.feature_name == name]
+    """``name``'s one group, its blank-row level aside, when it is ``width`` columns wide, else ``None``."""
+    found = [group for group in without_level(groups) if group.feature_name == name]
     return found[0] if len(found) == 1 and found[0].size == width else None
 
 
@@ -209,6 +347,27 @@ def _level_block(name: str, spec, group, held: frozenset, intercept: int) -> _Bl
         null = np.full((len(columns), 1), -1.0 / np.sqrt(len(columns)))
         null[0, 0] = -null[0, 0]
     return _Block(frozenset({name}), free, columns, null) if free.size or columns.size else None
+
+
+def _slopes(interaction_specs: Mapping[str, Any], groups=(), factor: str = "") -> list[tuple]:
+    """Return ``(term, level, places)`` for recorded per-level slopes.
+
+    When ``factor`` is given, filter to slopes sharing at least one column of ``factor``
+    in ``groups``.
+    """
+    own = {1 + j for g in groups if g.feature_name == factor for j in range(g.start, g.end)}
+    return [
+        (name, level, places)
+        for name, spec in interaction_specs.items()
+        for level, places in (getattr(spec, "_separated_places", None) or {}).items()
+        if not factor or own.intersection(places)
+    ]
+
+
+def _free_block(terms, places, intercept: int) -> _Block:
+    """Build a ``_Block`` whose ``[intercept, beta]`` indices in ``places`` all vary freely."""
+    free = np.array([place - 1 if place else intercept for place in places], dtype=np.intp)
+    return _Block(frozenset(terms), free, _NONE, np.zeros((0, 1)))
 
 
 def _cross_null(
@@ -362,10 +521,13 @@ def separation_flags(
     from superglm.features.interaction import CategoricalInteraction
 
     record = _spec_record(specs, interaction_specs) if record is None else record
-    if not (record.levels or record.cells):
-        return None
     intercept = max((group.end for group in groups), default=0)
-    blocks = []
+    blocks = [
+        _free_block({name, *interaction_specs[name].parent_names}, places, intercept)
+        for name, _, places in _slopes(interaction_specs)
+    ]
+    if not (record.levels or record.cells or blocks):
+        return None
     for name, held in record.levels.items():
         spec = specs.get(name)
         group = (
@@ -374,6 +536,11 @@ def separation_flags(
             else None
         )
         block = None if group is None else _level_block(name, spec, group, held, intercept)
+        if isinstance(sides := getattr(spec, "_separated_levels_at_fit", ()), dict):
+            # Numeric slope always separates; intercept moves too unless 0 lies in the separated range.
+            at_zero = any(0.0 in interval for interval in sides.values())
+            place = 1 + _term_group(groups, name, 1).start
+            block = _free_block({name}, [place] if at_zero else [0, place], intercept)
         if block is not None:
             blocks.append(block)
     for name in record.cells:
@@ -417,17 +584,23 @@ def _moved(blocks: list[_Block], column: NDArray, weight: NDArray | None = None)
 
 
 def separated_coefficients(
-    groups, specs: dict, interaction_specs: dict, *, flags: SeparationFlags | None = None
+    groups, specs: dict, interaction_specs: dict, *, flags: SeparationFlags | None = None, held=None
 ) -> NDArray | None:
     """Which coefficients' Wald statistics a recorded separated level or cell voids.
 
     Over ``[beta, intercept]`` (the intercept last); ``None`` when nothing is recorded.
     A coefficient is its own contrast ``e_j``: a separated level's own, every
     contrast against a separated base, a parent's main effect beside a separated cell
-    in its base row or column, the intercept when it moves.
+    in its base row or column, the intercept when it moves. ``held`` supplies the
+    directions held by REML (``PIRLSResult.held_directions``), covering joint sets
+    across multiple terms.
     """
     flags = separation_flags(groups, specs, interaction_specs) if flags is None else flags
-    return None if flags is None else flags.coefficients()
+    voids = None if flags is None else flags.coefficients()
+    if held is None:
+        return voids
+    moved = np.roll(np.asarray(abs(held).sum(axis=1)).ravel() > 0.0, -1)
+    return moved if voids is None else voids | moved
 
 
 def level_flags(
@@ -460,6 +633,7 @@ def level_flags(
     valued = centred_on(spec, len(levels))
     flags = separation_flags(groups, specs, interaction_specs) if flags is None else flags
     held = frozenset() if flags is None else flags.record.levels.get(name, frozenset())
+    held |= {level for _, level, _ in _slopes(interaction_specs, groups, name)}
     blocks = [] if flags is None else flags.of(name)
     if not (held or blocks):
         return None, valued
@@ -529,24 +703,26 @@ def marked_cells(model, name: str) -> list[str]:
     return [f"{a} x {b}" for (a, b), flag in zip(pairs, flags, strict=True) if flag]
 
 
-def separated_sources(model, name: str) -> list[str]:
+def separated_sources(model, name: str) -> list[tuple[str, str]]:
     """The recorded separated levels and cells whose directions reach term ``name``'s factors.
 
     A main effect's own levels and the cells of every crossed term it is a parent of; a
     crossed term's own cells and, beside them, its parents' levels (``_cross_block``).
+    Also includes numeric terms or per-level slopes that move the factor, and joint sets
+    held by REML that include a numeric term. Each entry is ``(kind, label)`` keyed by
+    ``diagnostics.separation.NOUNS``.
     """
     record = _spec_record(model._specs, model._interaction_specs)
 
-    def levels(term: str, of: str = "") -> list[str]:
-        held = record.levels.get(term, ())
-        return [
-            f"level {level}{of}" for level in separated_labels(model._specs[term]) if level in held
-        ]
+    def levels(term: str, of: str = "") -> list[tuple[str, str]]:
+        held, spec = record.levels.get(term, ()), model._specs[term]
+        kind, noun = ("levels", "level") if hasattr(spec, "_non_base") else ("values", "value")
+        return [(kind, f"{noun} {level}{of}") for level in separated_labels(spec) if level in held]
 
-    def cells(term: str, of: str = "") -> list[str]:
+    def cells(term: str, of: str = "") -> list[tuple[str, str]]:
         held = record.cells.get(term, ())
         labels = separated_labels(model._interaction_specs[term])
-        return [f"cell {a} x {b}{of}" for a, b in map(tuple, labels) if (a, b) in held]
+        return [("cells", f"cell {a} x {b}{of}") for a, b in map(tuple, labels) if (a, b) in held]
 
     if name in model._interaction_specs:
         if name not in record.cells:
@@ -561,7 +737,16 @@ def separated_sources(model, name: str) -> list[str]:
         if name in getattr(spec, "parent_names", ()) and term in record.cells
         for label in cells(term, f" of {term!r}")
     ]
-    return levels(name) + crossed
+    carried = []
+    for term, level, _ in _slopes(model._interaction_specs, model._groups, name):
+        number = model._interaction_specs[term].parent_names[0]
+        if named := levels(number, f" of {number!r}"):
+            carried += named
+        elif level not in record.levels.get(name, ()):
+            carried.append(("slopes", f"level {level} of {term!r} beyond its non-boundary values"))
+    sets = (getattr(model, "_reml_profile", None) or {}).get("reml_held_separated_labels", ())
+    joint = [("sets", label) for label in sets if f"'{name}'" in label]
+    return levels(name) + crossed + list(dict.fromkeys(carried)) + joint
 
 
 def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
@@ -712,6 +897,40 @@ def predicted_cells(model, term: str, frame) -> set[tuple]:
     return {(levels1[code // n2], levels2[code % n2]) for code in np.unique(codes[codes >= 0])}
 
 
+def _separated_codes(model, term: str) -> list[int]:
+    """Return ``_cell_codes`` indices for the separated cells recorded on ``term``."""
+    spec = model._interaction_specs[term]
+    first, second = (list(model._specs[parent]._levels) for parent in spec.parent_names)
+    cells = [(a, b) for a, b in separated_labels(spec) if a in first and b in second]
+    return [first.index(a) * len(second) + second.index(b) for a, b in cells]
+
+
+def named_rows(model, frame) -> NDArray:
+    """Return a boolean mask of rows in ``frame`` reaching any recorded separated level, value or cell."""
+    named = np.zeros(len(frame), dtype=bool)
+    for name, spec in (*model._specs.items(), *model._interaction_specs.items()):
+        held = separated_labels(spec)
+        if held and isinstance(spec, Numeric):
+            for rows in spec._separated_rows(frame.column_array(name)).values():
+                named |= rows
+        elif held and name in model._specs:
+            codes = [spec._levels.index(level) for level in held]
+            named |= np.isin(spec._scored_codes(frame.column_array(name)), codes)
+        elif held:
+            columns = {parent: frame.column_array(parent) for parent in spec.parent_names}
+            named |= np.isin(_cell_codes(model, name, columns), _separated_codes(model, name))
+    return named
+
+
+def unnamed_directions(model) -> NDArray | None:
+    """Return dense held directions not named by a term record (``held_unnamed``), or ``None``."""
+    result = getattr(model, "_result", None)
+    held, unnamed = (getattr(result, f"held_{name}", None) for name in ("directions", "unnamed"))
+    if held is None or unnamed is None:
+        return held  # Model saved when only unnamed directions were stored.
+    return held[:, list(unnamed)].toarray() if unnamed else None
+
+
 def _raw_base(spec) -> Any | None:
     """A raw value ``spec`` scores at its base level: the base, or a member of the base group."""
     grouping = getattr(spec, "_grouping", None)
@@ -725,9 +944,13 @@ def _at_base(line: SeparatedLine, specs: dict[str, Any]) -> dict[str, Any] | Non
     """The raw values that score ``line``'s rows at its base, by column; ``None`` if unpriced.
 
     A level is moved to its term's base level, a crossed cell to the base cell (both
-    parents at their base levels).  There is no base rate to state when the base is
-    itself separated.
+    parents at their base levels). There is no base rate to state when the base is
+    itself separated. A numeric term moves to its single off-boundary value.
     """
+    if line.kind == "values" and line.base is not None:
+        return {line.term: line.base}
+    if line.kind not in ("levels", "cells"):
+        return None
     spec = specs[line.term]
     if line.is_base or line.base in separated_labels(spec):
         return None
@@ -757,21 +980,9 @@ def _reaches_unpriced_cell(
         if term not in cache:
             live = found.sample_weight > 0
             held = {parent: found.frame.column_array(parent)[live] for parent in spec.parent_names}
-            priced = np.unique(_cell_codes(model, term, held))
-            sep_cells = separated_labels(spec)
-            if sep_cells:
-                p1, p2 = spec.parent_names
-                idx1 = {level: i for i, level in enumerate(model._specs[p1]._levels)}
-                idx2 = {level: j for j, level in enumerate(model._specs[p2]._levels)}
-                n2 = len(idx2)
-                unpriced = [
-                    idx1[a] * n2 + idx2[b]
-                    for a, b in map(tuple, sep_cells)
-                    if a in idx1 and b in idx2
-                ]
-                if unpriced:
-                    priced = np.setdiff1d(priced, unpriced)
-            cache[term] = priced
+            cache[term] = np.setdiff1d(
+                _cell_codes(model, term, held), _separated_codes(model, term)
+            )
         reached = _cell_codes(model, term, {name: moved[name][span] for name in spec.parent_names})
         if not np.isin(reached, cache[term]).all():
             return True
@@ -847,7 +1058,10 @@ def _priced(
         values = _at_base(line, specs)
         for name, value in (values or {}).items():
             if moved[name] is columns[name]:
-                moved[name] = columns[name].astype(object)
+                spec, own = specs[name], columns[name]
+                # Copy as float64 (converting date columns to seconds) before overwriting base values.
+                number = numbers_of(spec, own) + 0.0 if isinstance(spec, Numeric) else None
+                moved[name] = own.astype(object) if number is None else number
             base = np.empty(end - start, dtype=object)
             base.fill(value)  # one value per row, a tuple-valued level among them
             moved[name][start:end] = base
@@ -873,30 +1087,6 @@ def _priced(
         ]
 
 
-def _reml_scale_note(model) -> str | None:
-    """Estimated-dispersion REML clause when an estimated RandomEffect sits beside separated levels."""
-    from superglm.features.random_effect import RandomEffect
-
-    if getattr(model, "_reml_result", None) is None:
-        return None
-    if scale_is_known(model._distribution):
-        return None
-    re_names = [
-        name
-        for name, spec in model._specs.items()
-        if isinstance(spec, RandomEffect)
-        and (spec._lambda_policy is None or spec._lambda_policy.mode == "estimate")
-    ]
-    if not re_names:
-        return None
-    joined = ", ".join(repr(name) for name in re_names)
-    return (
-        "With an estimated dispersion, keeping separated unpenalised levels shifts "
-        f"the profiled REML scale and the REML-estimated variance component(s) of {joined} "
-        "(larger when separated levels are many relative to positive-response rows)."
-    )
-
-
 def separated_levels_message(held: list[SeparatedLevels], model) -> str | None:
     """The one disclosure of a fit call whose builds found ``held``, with ``model``'s values.
 
@@ -905,22 +1095,19 @@ def separated_levels_message(held: list[SeparatedLevels], model) -> str | None:
     holds none of them.
     """
     specs = {**model._specs, **model._interaction_specs}
+    sets = (getattr(model, "_reml_profile", None) or {}).get("reml_held_separated_labels", ())
     by_build: dict[int, tuple[SeparatedLevels, list[tuple[SeparatedLine, NDArray]]]] = {}
     for line, found, rows in held_lines(held):
         spec = specs.get(line.term)
-        if spec is not None and line.label in separated_labels(spec):
+        slopes = getattr(spec, "_separated_ranges", ())
+        if line.label in {"sets": sets, "slopes": slopes}.get(line.kind, separated_labels(spec)):
             by_build.setdefault(id(found), (found, []))[1].append((line, rows))
     priced = [
         line for found, entries in by_build.values() for line in _priced(model, entries, found)
     ]
     if not priced:
         return None
-    return format_separated_levels(
-        priced,
-        fitted=True,
-        example=lines_example(priced, specs),
-        reml_scale_note=_reml_scale_note(model),
-    )
+    return format_separated_levels(priced, held[-1], family=model._distribution)
 
 
 def disclose_held_levels(model) -> None:
@@ -929,12 +1116,12 @@ def disclose_held_levels(model) -> None:
     ``model`` is the candidate a fit call is about to publish: the warning is formed
     and emitted before it is installed, so a warning raised as an error leaves the
     model's previous fit in place (``diagnostics.separation.disclosure_scope``).
+    Inside ``held_warnings()``, appends the raw build findings for the caller instead of emitting.
     """
-    held = take_held_levels()
-    if not held:
-        return
-    message = separated_levels_message(held, model)
-    if message is not None:
+    held, later = take_held_levels(), _HELD.get()
+    if later is not None:
+        later += held
+    elif held and (message := separated_levels_message(held, model)) is not None:
         warn_caller(message, SeparationWarning)
 
 
@@ -964,6 +1151,7 @@ __all__ = [
     "disclose_held_levels",
     "level_flags",
     "marked_cells",
+    "named_rows",
     "pair_flags",
     "predicted_cells",
     "separated_coefficients",
@@ -973,4 +1161,6 @@ __all__ = [
     "separated_sources",
     "separated_terms",
     "separation_flags",
+    "unnamed_curves",
+    "unnamed_directions",
 ]

@@ -41,6 +41,7 @@ from superglm.inference.undetermined import (
     Directions,
     LevelPrior,
     claimless_rows,
+    recorded_directions,
     unclaimed_directions,
     warn_of,
 )
@@ -137,6 +138,9 @@ def with_aliases(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredi
         if dual is not None and np.max(np.abs(dual[own]), initial=0.0) > PREDICTION_TOLERANCE:
             share = dual[own] / scale[own, None]
             open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
+        if (exact := recorded_directions(predictor)) is not None:
+            moved = predictor.moved(exact)
+            open_ones.append(Directions(moved, exact, exact**2, cause="unclaimed"))
         found.append(replace(predictor, directions=tuple(open_ones)))
     return found
 
@@ -213,9 +217,9 @@ def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArr
 
     Marks two cases:
 
-    - A ``mean`` or ``location`` predictor on rows scored at a separated categorical level
-      or pair (every training response is 0), where the effect has no finite estimate and
-      the boundary limit is a valid prediction.
+    - A ``mean`` or ``location`` predictor on rows scored at a separated categorical level,
+      pair, or numeric value (every training response is 0), where the effect has no
+      finite estimate and the boundary limit is a valid prediction.
     - A scalar ``size`` predictor (intercept-only, unfloored ``LogLink``) whose log-scale
       standard error is missing or exceeds ``_LOOSE_SIZE``, marked across all rows or none.
 
@@ -238,8 +242,8 @@ def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArr
                     f"{n} row{'s' * (n != 1)} kept at the fitted {parameter.name} in every draw "
                     "(every training response there is 0): the draws and their total do not carry "
                     "the risk of those rows — merge each affected level with a level that has "
-                    "responses above 0, or fit the term as a RandomEffect with fit_reml(), "
-                    "and refit, to include it"
+                    "responses above 0, fit the term as a RandomEffect with fit_reml(), or drop "
+                    "an affected numeric column, and refit, to include it"
                 )
         elif parameter.role == "size" and predictor.compiled.groups:
             if n := int(claimless_rows(predictor.compiled, frame).sum()):

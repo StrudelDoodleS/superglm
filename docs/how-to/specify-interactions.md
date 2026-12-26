@@ -154,7 +154,8 @@ Both parent terms must be declared in the same model. The older
   `weight_semantics="frequency"`), not the first or last year. Note that these
   are two different averages: the average *trend* is weighted by the fit's
   weights (such as exposure), whereas the average *year* counts each training
-  row once.
+  row once. Where only one year has claims, `value`'s own curve is the effect at
+  that year, keeping its smoothing and standard errors.
 - **`value:year` in `summary()`:** one smooth row with one smoothing parameter;
   its test asks whether the yearly change differs by `value` at all.
 - **`model.plot("value:year", X=df, sample_weight=exposure)`:** plots the total
@@ -968,8 +969,10 @@ move toward zero (or one) for as long as the fit runs.
 
 - The fit warns with a `SeparationWarning` that names these levels and the
   remedy, `select=True` on the term.
-- `separation="ignore"` silences the warning; `separation="error"` does not
-  refuse the fit for this case.
+- Filter `superglm.SeparationWarning` with
+  `warnings.filterwarnings("ignore", category=superglm.SeparationWarning)` to
+  silence the warning while keeping separation handling. `separation="error"`
+  does not refuse the fit for this case.
 - The population curve leaves these levels out of its average, so it does not
   follow their lines. The reported main curve and printed intercept settle the
   constant between them in the same way as for thin levels (see
@@ -1130,19 +1133,42 @@ Compare these specifications by cross-validation, not AIC.
 
 ## Separated cells: exposure without response
 
-A crossed categorical cell that carries exposure but whose responses all sit
-on the response boundary — no positive claim under a log-link Tweedie or
-Poisson fit — has **no finite maximum-likelihood effect**. The likelihood
-keeps improving as the cell's coefficient walks toward −∞, so IRLS drifts
-until the objective stagnates and the cell's fitted values collapse to zero.
-The same applies to a main-effect level with exposure and no positive
-response; interactions just make such cells far more common. This is the
-classical nonexistence problem for log-linear MLEs (Haberman 1974; Fienberg &
-Rinaldo 2012), the binomial version of which is complete/quasi-complete
-separation (Albert & Anderson 1984).
+A crossed categorical cell with exposure whose responses all sit on the response
+boundary (no positive claim under a log-link Tweedie or Poisson fit) has **no
+finite maximum-likelihood effect**: IRLS drifts towards −∞ until the objective
+stagnates and fitted values collapse to zero. The same happens to a claim-free
+main-effect level, a numeric column whose claims all sit at one value with all
+other rows on one side (a yes/no flag, a start year, a `Polynomial` or
+`Piecewise` term; a count with claims at 0 and 1 does not separate alone), one
+level's slope of a number (`bonus:region`) whose claims all lie at one value,
+and rows singled out only by several terms together (such as two yes/no
+columns). This is nonexistence of exponential-family MLEs (Haberman 1974;
+Fienberg & Rinaldo 2012; Albert & Anderson 1984).
 
-The fit is checked for this **at build time, before any IRLS iteration**,
-controlled by the `separation` constructor parameter:
+**What `fit_reml()` does with these policies.** `fit_reml()` finds these rows,
+leaves them out of the smoothing search and coefficient solve, and holds their
+effect. **Every other policy keeps the prediction, standard error and smoothing
+it has in the book without them** (with the same knots, kept where the whole
+book placed them). Held policies get a finite small prediction — at or below
+where the search's first fit on the whole book left it (or at or above it when
+every binomial response is 1) — which depends on `tol` and is not an estimate.
+Deviance, log-likelihood, AIC and `metrics()` still include every row, with
+`effective_df` counting 1 per independent held effect; Pearson's dispersion,
+leverage, Cook's distance, robust standard errors and residual-df F tests
+(`summary()`, `drop1()`) read only the solved rows. `fit()` (and `fit_reml()`
+with no smoothed terms) holds nothing: those rows stay in its solve.
+
+For a separated number whose claims all sit at one value, any value past it on
+the other side reads as that value (claims in 2024 and none in 2023 means 2025
+and blanks under `missing=` read as 2024) across `predict()`, `predict_link()`,
+`mean_interval()`, relativities, rating tables, saved models and the editor,
+after both `fit_reml()` and `fit()`. Each scoring call counts clamped rows in
+its notice and rating tables note the limit (still refusing unshifted origins
+like raw calendar year whose intercept underflows: shift to `year - 2024`).
+Editing the term by hand in the editor clears its notice and stop.
+
+**Policy and notices.** The `separation` constructor parameter runs the scan
+before IRLS:
 
 ```python
 model = SuperGLM(
@@ -1152,63 +1178,58 @@ model = SuperGLM(
 )
 ```
 
-- `"warn"` (default) fits anyway and, before the fit is installed on the
-  model, emits one `SeparationWarning`. For each separated level or cell it
-  gives its rows, their weight total when the weights are not all one, its
-  exposure (the sum of `exp(offset)` over its rows, each row once, under a
-  log link with an offset), the response total its rows would expect at the
-  base level's rate, and the response total the fit gives them, which is
-  where the fit stopped, not an estimate. The base-rate figure is what
-  `predict` gives those rows with the level set to the base (both parents to
-  their base for a cell); it is left out when the base is itself separated,
-  or when the move takes a row into an empty or separated crossed cell,
-  whose rate the data do not set. Both totals weight each row by its
-  `sample_weight`, whatever `weight_semantics` says, and the line says so when
-  the weights are not all one. On a log link, a level no crossed term
-  involves also states its fitted factor against the base. A total past
-  float64's range reads "beyond float64". It says what to do, with a
-  grouping call for the first separated level. Raised as an error, the
-  warning leaves the model's previous fit in place.
-- `"error"` refuses the design with a `SeparationError`, before any fit.
-- `"ignore"` disables the check and every notice of it.
+- `"warn"` (default) fits and emits one `SeparationWarning` before installing
+  the fit, listing each affected term with its rows, non-unit weight, exposure
+  (`sum(exp(offset))` on a log link), expected total at the base or
+  claim-bearing value's rate (omitted for a separated base, slope, set, or an
+  empty/separated base cell), fitted total, fitted factor (uncrossed log-link
+  levels), and remedies. On counts or yes/no data, about 3 or fewer expected may
+  be chance; many point to missing or unjoined responses. Totals past float64
+  read `"beyond float64"`. Raised as an error, the warning leaves the prior fit
+  in place.
+- `"error"` refuses separated levels, cells and single numeric columns with
+  `SeparationError` before fitting (slopes and joint sets are not refused at
+  build time).
+- `"ignore"` turns off **both** the check and the level hold, leaving separated
+  rows in the search where they move other predictions and standard errors. To
+  silence the warning while keeping the hold, filter `SeparationWarning` with
+  `warnings.filterwarnings("ignore", category=superglm.SeparationWarning)`.
 
-The fit keeps the level: its coefficient, its prediction in `predict` and its
-factor in the rating tables are what the fit reached. `summary()` flags its
-row `SEP` (the workbook's Warning cell reads `Separated`, the editor's
-summary `SEP`) and leaves its standard error, z, p-value and interval blank,
-as do `term_inference()` and `relativities(with_se=True)`, for main effects
-and crossed cells: a Wald statistic has no finite reference there (Hauck and
-Donner 1977). Any other reported contrast that the rows outside separated
-levels and cells leave undetermined moves with it, and is flagged and
-blanked the same way: every relativity against a separated base, the
-intercept then, a parent's main effect beside a separated cell in its base
-row or column. The test is Lenth's estimability test (as `predict` reads its
-rows) on the term, its categorical parents and the intercept. Every other
-number is unchanged. `centering="mean"` centres on the levels whose contrast
-against the base is determined. With a separated base, every level — native
-and centred — stays blank because their covariance is measured through the
-walked base (entries around `1e14`). Choose a healthy base with responses
-off the boundary (such as the default `base="most_exposed"`) to get the
-other levels' standard errors; the post-fit warning names this remedy. A
-rating-table block notes the factors `summary()` flags (a factor fixed at 1
-is never one) and the separated levels or cells they move with, and
-`predict` warns once per call that reaches one, a row an `unseen="base"`
-label or a declared level with no rows sends there included.
+`summary()` flags affected rows `SEP` (workbooks write `Separated`) and blanks
+standard errors, z, p-values and intervals — as do `term_inference()` and
+`relativities(with_se=True)` — since a Wald statistic has no finite reference
+there (Hauck & Donner 1977). Any contrast undetermined by the remaining rows is
+blanked too (levels against a separated base, a coupled intercept, a parent
+effect beside a separated base-row/column cell); `centering="mean"` keeps every
+level blank against a separated base, so choose a base with claims
+(`base="most_exposed"`). Rating tables note flagged factors, and `predict()`
+warns once per call reaching a separated value or clamped tail (unclamped
+slopes, joint sets and `Polynomial` terms raise `NonEstimablePredictionWarning`).
 
-Limits. A level separated only jointly with another term (two factors that
-coincide on the claim-free rows, or a slope by a claim-free category) is not
-flagged: the test covers a term, its categorical parents and the crossed
-terms beside it, and such cases keep the figures an unflagged fit shows. A
-model saved before these flags existed keeps its crossed-cell figures and
-its REML weak-identification labels until it is refitted. A binned
-(`discrete=True`) fit's totals score the level's rows exactly, as `predict`
-does, not through the fitted bins.
+**Limits.** `fit()` checks levels, cells, numbers and per-level slopes one at
+a time; `fit_reml()` also catches multi-term sets, joint numbers and joint
+slopes on one level. Neither catches a number and factor level that separate
+only together, or two groups of levels joined only by claim-free rows across
+multiple cells (only the runtime backstop below can name those). Cross-validating
+a single-claim level scores the held-out claim where that fold stopped (set by
+`tol`). Filling blanks by hand with the column average hides a claim-free flag
+and biases predictions; leave blanks as `NaN` with [`missing=`](rate-blank-values.md)
+so the flag is caught and blanks read as the claim-bearing value (`missing="level"`
+measures blanks against 0 and blanks their error when claims sit away from 0).
+Beside a claim-free base region, other regions' spline-by-factor curves lose
+standard errors past their last claim (choose a base with claims); any curve
+past the last value where *any* policy has a claim still runs off.
 
-Remedies: collapse the affected levels into neighbours
-(`Categorical(grouping=collapse_levels(X["make"], groups={"B+C": ["B", "C"]}))`),
-model the crossed factor with a `RandomEffect` (its ridge bounds every cell),
-or bound a main effect with a fit-time cap (`Constraint.fit.cap`) or the term
-with a selection penalty. Penalised terms, and capped levels in `fit` and
+**Remedies.** Grouping gives the group's rate, a cap gives the cap, a
+`RandomEffect` shrinks towards zero, and leaving the term alone leaves other
+rows unchanged in `fit_reml()`:
+
+- **Level:** collapse with a neighbour (`Categorical(grouping=collapse_levels(X["make"], groups={"B+C": ["B", "C"]}))`), bound with `Constraint.fit.cap(...).with_interactions` against a base with claims (log link), or fit as `RandomEffect` if uncrossed.
+- **Number:** drop the column, or fit as `Categorical` with `Constraint.fit.cap` (log link).
+- **Crossed cell / per-level slope:** collapse a level, drop the interaction, or (for a cell, log link) bound a parent with `Constraint.fit.cap(...).with_interactions`.
+- **Multi-term set:** drop one term. **Missing responses:** leave those rows out until complete. A selection penalty bounds a term in `fit()` only.
+
+Penalised terms, and capped levels in `fit` and
 `fit_reml`, are exempt from the check because their optima are finite;
 `fit_path` fits without its caps, so it reports a capped level as separated.
 A crossed cell whose separating directions are all blocked by capped or
@@ -1235,8 +1256,8 @@ Always include out-of-sample deviance (or another proper scoring rule)
 when interactions are on the table.
 ```
 
-Separation the design scan cannot see — for example a numeric 0/1 indicator
-column whose active rows have no positive response — is caught on the fitted
+Separation the design scan cannot see — for example a yes/no flag and a factor
+level that separate only together — is caught on the fitted
 model instead: a fit whose returned linear predictor is pinned at the link's
 overflow guard with an extreme working-weight range reports the same
 `SeparationWarning` once (or `SeparationError` under `separation="error"`).
@@ -1285,11 +1306,10 @@ A `SeparationWarning` names the term, the level and the range, for example
 `'VehAge:VehBrand', level 'B12': VehAge 23 to 48 (21 rows, total weight 15.04,
 every response 0): held at its value at VehAge 22`. A range the fit cannot hold
 is named too, as "left to the smoothing penalty". The hold applies whatever
-else bounds the term, a selection penalty included. `separation="ignore"`
-leaves these curves free, as earlier versions did, and `separation="error"`
-refuses the design in `SuperGLM` (in `SuperLSS` it warns and fits). To let the
-data shape these ranges, merge the level into a similar one or drop the
-interaction.
+else bounds the term, a selection penalty included; `separation="ignore"` turns it off.
+`separation="error"` refuses the design in `SuperGLM` (in `SuperLSS` it warns and
+fits). To let the data shape these ranges, merge the level into a similar one or
+drop the interaction.
 
 #### A range the build does not hold
 

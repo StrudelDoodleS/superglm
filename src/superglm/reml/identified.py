@@ -895,7 +895,8 @@ def _column_label(spec: Any, group, column: int) -> str:
 
     A ``Categorical`` column is a non-base level and a ``CategoricalInteraction`` column a
     cell of non-base levels, in emitted order; any other column, or a group whose width
-    is not its spec's, is named by its position within the group.
+    is not its spec's, is named by its position within the group. An
+    ``OrderedCategorical`` special column is named by its special level.
     """
     from superglm.features.categorical import Categorical
     from superglm.features.interaction import CategoricalInteraction
@@ -908,6 +909,9 @@ def _column_label(spec: Any, group, column: int) -> str:
     if isinstance(spec, CategoricalInteraction) and group.size == len(spec._pairs):
         first, second = spec._pairs[column]
         return f"{group.name}[{first}×{second}]"
+    if spec is not None and group.subgroup_type == "special":
+        level = spec._special_display[spec._active_special_cols[column]]
+        return f"{group.feature_name}[{level}]"
     return f"{group.name}[{column}]"
 
 
