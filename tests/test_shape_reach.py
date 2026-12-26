@@ -11,7 +11,6 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.optimize import LinearConstraint, minimize
 
 import superglm as sg
 from superglm.features.interaction import (
@@ -2062,17 +2061,13 @@ def test_a_level_without_claims_is_the_best_one_inside_a_factors_cap_that_reache
     X = pd.DataFrame({"age": np.tile(ages, 2), "area": np.repeat(["A", "Z"], 16)})
     y = np.concatenate([20 + 2 * ages, np.zeros(16)])
 
-    D = np.kron(np.eye(2), np.column_stack([np.interp(ages, knots, row) for row in np.eye(4)]))
-    cap = LinearConstraint(np.hstack([-np.eye(4), np.eye(4)]), np.log(0.75), np.log(1.25))
-    best = minimize(
-        lambda b: np.exp(D @ b).sum() - y @ (D @ b),
-        np.full(8, 3.0),
-        jac=lambda b: D.T @ (np.exp(D @ b) - y),
-        constraints=cap,
-        method="SLSQP",
-        tol=1e-13,
-        options={"maxiter": 500},
-    )
+    # With no claims, Z's best price is as low as the cap allows: 0.75 times A at every knot.
+    # That leaves one Poisson curve for both areas, so Newton steps give an exact reference.
+    line = np.column_stack([np.interp(ages, knots, row) for row in np.eye(4)])
+    best = np.full(4, 3.0)
+    for _ in range(30):
+        mean = 1.75 * np.exp(line @ best)
+        best += np.linalg.solve(line.T @ (mean[:, None] * line), line.T @ (y[:16] - mean))
 
     age = sg.s("age", kind="ps", degree=1, knots=[6.0, 11.0], boundary=(1.0, 16.0))
     area = sg.cat("area", base="A", constraint=C.cap(0.75, 1.25).with_interactions)
@@ -2083,6 +2078,6 @@ def test_a_level_without_claims_is_the_best_one_inside_a_factors_cap_that_reache
         return sg.SuperGLM(family="poisson", terms=terms, **options).fit(X, y)
 
     prices = fitted(y, separation="error").predict(X)
-    np.testing.assert_allclose(prices, np.exp(D @ best.x), rtol=1e-6)
+    np.testing.assert_allclose(prices, np.kron([1.0, 0.75], np.exp(line @ best)), rtol=1e-6)
     with pytest.warns(sg.SeparationWarning, match="level 'Z': age 12 to 16"):
         fitted(np.where(X.age <= 8, y, 0.0))
