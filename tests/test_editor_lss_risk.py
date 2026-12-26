@@ -322,6 +322,25 @@ def test_a_superglm_session_has_no_risk_view(editor_model):  # noqa: F811
         risk_row(session)
 
 
+def test_the_original_after_a_refit_and_an_edit_is_the_model_the_editor_opened():
+    """NEON: users would read a cut where the quote rose: Explain's "Edited ÷ original" was
+    measured from the last Refit, not from the opened model."""
+    case = gamma_case()
+    session = open_case(case)
+    session.stage_structural("collapse", "mean:region", {"levels": ["R5", "R6"]})
+    session.refit_pending()
+    _shift(session, "mean:age", np.log(0.95))
+    row = {"age": 45.0, "region": "R6"}
+    frame = session.model.reference_row().assign(**row)
+    quoted = session.to_model().predict(frame)[0] / case.model.predict(frame)[0]
+    assert abs(quoted / 0.95 - 1.0) > 0.01  # The refit itself moved this quote.
+
+    (risk,) = _risks(session, [row])["risks"]
+
+    shown = risk["moments"]["edited"]["mean"] / risk["moments"]["fitted"]["mean"]
+    assert shown == pytest.approx(quoted, rel=1e-10)
+
+
 def test_risk_row_is_a_training_row():
     case = lognormal_case()
     session = open_case(case)

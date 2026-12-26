@@ -641,14 +641,15 @@
  * @property {{fitted:DistributionLawTable|RiskCountTable|null,
  *   edited:DistributionLawTable|RiskCountTable|null}|null} law where `family` is null, the
  *   risk's law as a table, of its amounts on a "risk" reply and of its counts on a "counts" one:
- *   the fitted model's, and the edited one's where an edit moved the model (null where the
+ *   the opened model's, and the edited one's where an edit moved the model (null where the
  *   parameters cannot be formed); null for the browser's own maths
  */
 /** @typedef {RiskRowOwn & RiskDescription} RiskRow */
 /**
  * The /risk response (SuperLSS sessions only): each risk asked for, completed with the reference
- * row's values, and its link-scale predictors under the fitted and the edited model, in
- * `parameters` order and with every offset at zero. `kind` is "counts" for a family of counts,
+ * row's values, and its link-scale predictors under the opened and the edited model, in
+ * `parameters` order and with every offset at zero. NEON: every `fitted` field of this reply is
+ * the model the editor was opened on, not the last Refit, and is shown as "original". `kind` is "counts" for a family of counts,
  * which has no amount axis, and "unavailable", with its `reason`, where the family has no
  * distribution function. A family the browser has maths for is named in `family`; for every
  * other, `family` is null and each risk carries its `law`.

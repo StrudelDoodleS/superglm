@@ -1633,7 +1633,7 @@ class EditorWidget:
 
     @_catch_superseded
     def _risk(self, risks: list[Any], layer: dict[str, Any] | None = None) -> dict[str, Any]:
-        """The one-risk view's data for ``risks``, the model in force beside the fitted one;
+        """The one-risk view's data for ``risks``, the model in force beside the opened one;
         for a splice, ``layer`` names the layer whose observed and expected it gives."""
         splice = is_splice(self.session.model)
         if not splice and not is_lss(self.session.model):

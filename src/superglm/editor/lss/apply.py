@@ -2,7 +2,8 @@
 
 An edited curve lives on the term's grid, on the link scale of its parameter.
 A categorical term takes each non-base level's coefficient straight from the
-edited curve. Every other term is projected onto its basis by weighted least
+edited curve. NEON: a random effect's levels, and an ordered term's special levels, are
+coefficients of their own: each takes its level's change, and no intercept moves. Every other term is projected onto its basis by weighted least
 squares, as ``editor.apply`` projects a SuperGLM spline; where the basis cannot
 hold the drawn curve, the fitted coefficients stay unchanged and the term carries
 the change beside them (``features/hand_drawn.py``). The term's design
@@ -60,6 +61,7 @@ from superglm.features.categorical import Categorical
 from superglm.features.given_curve import GivenCurve
 from superglm.features.hand_drawn import drawn_part
 from superglm.features.points import columns, points_of
+from superglm.features.random_effect import RandomEffect
 from superglm.model.separated_levels import separated_labels
 from superglm.solvers.irls_direct._qp import (
     _QP_FEASIBILITY_TOL,
@@ -133,6 +135,13 @@ def _write_term(
     label, state, term_slice = _editable_slice(view, term)
     spec = view._specs[term.name]
     rows = term_rows(view, term.name)
+    if isinstance(spec, RandomEffect):
+        coefficients[term_slice] += editor_apply.level_moves(spec, term)
+        return
+    special = None if points_of(spec) else _free_level_slice(view._fitted, *split_key(term.name))
+    if special is not None:
+        _write_beside_specials(view, term, coefficients, drawn, special, keep_pinned=keep_pinned)
+        return
     if isinstance(spec, Categorical):
         _require_unpinned(term, spec, keep_pinned=keep_pinned)
     if isinstance(spec, Categorical) and rows is None:
@@ -163,16 +172,51 @@ def _write_term(
         coefficients[view._fitted.layout.term_slices[block]] = point_sizes(view, term)
 
 
+def _write_beside_specials(
+    view: LSSModelView,
+    term: EditableTerm,
+    coefficients: NDArray[np.float64],
+    drawn: dict[str, GivenCurve],
+    special: slice,
+    *,
+    keep_pinned: bool,
+) -> None:
+    """NEON: an ordered term with special levels. Each special's own coefficient takes that
+    level's change, in place, and a change to the ordered levels goes into ``drawn``."""
+    label, state, _ = _editable_slice(view, term)
+    change = term.edited_log_effect - term.original_log_effect
+    own, _ = _grid_design(view, term, label, state, special)  # One indicator per special level.
+    spec, grid = view._specs[term.name], _grid(view, term)
+    off_curve = ~np.isfinite(spec._map_to_numeric(spec._resolved_labels(grid)))
+    pinned = off_curve & ~own.any(axis=1)
+    if np.any(change[pinned]) and not keep_pinned:
+        levels = [level for level, at in zip(term.levels or (), pinned) if at]
+        raise EditorValueError(
+            f"NEON: {term.name!r} special level(s) {levels} had no training rows with weight in "
+            "this fit, so they have no coefficient to edit. Undo the edit to them, or refit on "
+            "data that carries them."
+        )
+    coefficients[special] += own.T @ change / own.sum(axis=0)
+    if np.any(change[~off_curve]):
+        beta = view.term_coefficients(term.name)
+        drawn[term.name] = editor_apply.drawn_beside_fit(spec, term, beta, grid)
+
+
 def _editable_slice(view: LSSModelView, term: EditableTerm) -> tuple[str, Any, slice]:
     """The term's column, predictor state and coefficient slice, refusing a term none is written to."""
     parameter, label = split_key(term.name)
     fitted = view._fitted
     _, state, term_slice = _resolve_term(fitted, parameter, label)
     beside = _free_level_slice(fitted, parameter, label)
-    if beside is not None and not points_of(view._specs[term.name]):
+    if (
+        beside is not None
+        and not points_of(view._specs[term.name])
+        and holds_rules(view, term.name)
+    ):
         raise EditorValueError(
-            f"{term.name!r} has special levels, whose coefficients the editor does not write yet. "
-            "Edit a term without specials, or refit with the change."
+            f"NEON: {term.name!r} has special levels and a shape rule, and the editor cannot keep an "
+            "edit of such a term inside its rule yet. Edit a term without specials, or refit with "
+            "the change."
         )
     if state.intercept_index is None:
         raise EditorValueError(
