@@ -34,12 +34,14 @@ from superglm.distributional.families.negative_binomial import (
     NegativeBinomialLikelihoodPlan,
     NegativeBinomialLS,
 )
+from superglm.distributional.families.poisson import PoissonLS
 from superglm.distributional.families.tweedie import TweedieLikelihoodPlan, TweedieLSS
 from superglm.distributional.families.two_piece import (
     TwoPieceLikelihoodPlan,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
 )
+from superglm.distributional.families.zeros import Hurdle, ZeroInflated
 from superglm.distributional.family import (
     ObservationContract,
     _likelihood_reuse_contract,
@@ -58,14 +60,17 @@ _BUILTIN_FAMILIES = (
     GammaLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
+    Hurdle,
     LogLogisticLSS,
     LogNormalLS,
     LomaxLSS,
     MultinomialLSS,
     NegativeBinomialLS,
+    PoissonLS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
+    ZeroInflated,
 )
 _DATACLASSES = (
     *_BUILTIN_FAMILIES,

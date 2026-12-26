@@ -6,6 +6,7 @@ import math
 import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 
 import numpy as np
 from numpy.typing import NDArray
@@ -238,14 +239,16 @@ def _check_face_direction(
 ) -> _FaceDirectionAttempt:
     """Evaluate one τ = 0+ direction, refusing unstable fit provenance.
 
-    ``endpoint_fit`` is the fit on ``endpoint_face`` at ``lambdas`` when the
-    caller already stands on it. A search on a face fits every state it
-    accepts to this authority's standard, so a recheck judges that fit: solving
-    the same problem again from its own solution moves the coefficients only
-    by round-off, and a verdict that read those moves would differ from one
-    machine to the next.
+    ``endpoint_fit`` is reused on ``endpoint_face`` when already stationary at ``lambdas``:
+    refitting from its own solution moves coefficients only by round-off, which would make
+    verdicts platform-dependent. When ``endpoint_fit`` has a higher objective than the later
+    finite-face fit (for example because a separated coefficient keeps drifting across refits),
+    the endpoint face is refitted from the finite fit as at a promotion.
     """
     authority_config = _face_authority_config(solver_config)
+    objective_at = partial(
+        _laplace_objective, layout=layout, lambdas=lambdas, objective_tolerance=objective_tolerance
+    )
 
     def refused(
         reason: EndpointAssessmentFailureReason | None,
@@ -288,13 +291,19 @@ def _check_face_direction(
     if not cap_stationary and not allow_nonstationary_cap:
         return refused("cap_not_stationary", cap_fit)
     with measure_phase(phase_recorder, "efs_update_backtracking"):
-        cap_objective = _laplace_objective(
-            cap_fit,
-            layout=layout,
-            lambdas=lambdas,
-            face=finite_face,
-            objective_tolerance=objective_tolerance,
-        )
+        cap_objective = objective_at(cap_fit, face=finite_face)
+        if (
+            endpoint_fit is not None
+            and cap_stationary
+            and not no_higher_within_rounding(
+                objective_at(endpoint_fit, face=endpoint_face),
+                endpoint_fit,
+                cap_objective,
+                cap_fit,
+                objective_tolerance,
+            )
+        ):
+            endpoint_fit = None
     if endpoint_fit is None:
         endpoint_fit = _fit_endpoint_authority_stationary(
             family,
@@ -334,13 +343,7 @@ def _check_face_direction(
     if _endpoint_shared_provenance(endpoint_fit) != _endpoint_shared_provenance(cap_fit):
         return refused("provenance_changed", cap_fit, endpoint_fit)
     with measure_phase(phase_recorder, "efs_update_backtracking"):
-        resolved_endpoint_objective = _laplace_objective(
-            endpoint_fit,
-            layout=layout,
-            lambdas=lambdas,
-            face=endpoint_face,
-            objective_tolerance=objective_tolerance,
-        )
+        resolved_endpoint_objective = objective_at(endpoint_fit, face=endpoint_face)
         try:
             analytic = (derivatives or _EndpointDerivativeMemo()).derivative(
                 family,

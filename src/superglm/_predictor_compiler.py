@@ -1465,8 +1465,7 @@ def _curves_with_claims(
     from superglm.diagnostics.separation import levels_short_of_claims
 
     design, weights = cast(FactorSmoothGroupMatrix, block.matrix), build.sample_weight
-    response = cast(NDArray, build.separation_response)
-    short, held = levels_short_of_claims(design, claims, response, weights)
+    short, held = levels_short_of_claims(design, claims, weights)
     short |= pd.Index(spec._levels).isin(claims.without.get(spec.group, ()))
     curves = spec._leave_curves(design, short)
     if spec._curveless:

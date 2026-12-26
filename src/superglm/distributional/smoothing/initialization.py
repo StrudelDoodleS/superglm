@@ -125,7 +125,8 @@ def prepare_distributional_initialization(
 
     Families without expected information, families that set
     ``information_scaled_start = False``, and blocks with unresolved numerical
-    rank retain the previous 0.1 start, clipped to the requested bounds.
+    rank retain the fallback start (``family.starting_lambda`` if declared,
+    otherwise ``0.1``), clipped to the requested bounds.
 
     The third value, under ``config.relative_box``, is each penalty's
     information unit (``_lambda_box``): the mean expected information of its
@@ -138,7 +139,8 @@ def prepare_distributional_initialization(
     if config.initial_lambda is not None:
         resolved = initialize_distributional_lambdas(layout, supplied, config)
     else:
-        fallback = float(np.clip(0.1, config.minimum_lambda, config.maximum_lambda))
+        start = getattr(family, "starting_lambda", 0.1)
+        fallback = float(np.clip(start, config.minimum_lambda, config.maximum_lambda))
         resolved = initialize_distributional_lambdas(
             layout, supplied, replace(config, initial_lambda=fallback)
         )

@@ -19,9 +19,11 @@ from superglm._roundoff import gamma
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional._score import ScoreUnits
 from superglm.distributional.family import (
+    COMPLETE_OBSERVATION,
     DistributionalFamily,
     ExpectedInformationFamily,
     FamilyLikelihoodPlan,
+    InitialParameterState,
     WallDisclosingFamily,
     _likelihood_reuse_contract,
     expected_information_provider,
@@ -105,6 +107,7 @@ from superglm.solvers._structured.arrow import (
     proved_indefinite,
     raised,
     row_maxima,
+    scaled,
 )
 from superglm.solvers.rank import (
     RankDecomposition,
@@ -123,6 +126,10 @@ _StopPolicy = Literal["ordinary", "score_only"]
 # The row block of an inverse link the package owns; rows that fill two blocks or less stay on
 # the calling thread, which reads them in well under a millisecond.
 _THETA_BLOCK_ROWS = 2**15
+# Below this data curvature and score, per unit of the linear predictor and per mean case weight,
+# a coefficient whose parameter reached a boundary leaves the step: a unit move changes the
+# log-likelihood by less.
+_UNSEEN = 2.0**-20
 
 
 def _readonly(values: NDArray) -> NDArray[np.float64]:
@@ -815,7 +822,7 @@ def _evaluate_fused_trial(
         penalized_optimizing_log_likelihood=optimizing,
         penalized_log_likelihood=reported,
     )
-    return state, geometry
+    return state, _seen(context, geometry)
 
 
 def _repair_initial_domains(
@@ -904,16 +911,64 @@ def _repair_initial_domains(
     return _readonly(repaired if repaired is not None else coefficients)
 
 
-def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
-    """Starting coefficients: the family's starting parameters, projected with the penalty.
+def _start_law_parameters(context: _SolverContext) -> InitialParameterState | None:
+    """Return starting parameters from a short fit of ``family.start_law``, if declared.
 
-    Each predictor's link-scale start, less its offset, is fitted by penalized
-    weighted least squares with the starting penalty, as the first working
-    regression of penalized IRLS and GAMLSS's RS algorithm (Stasinopoulos and
-    Rigby 2007, §1.5). The penalty stops a sparse-tailed spline from absorbing
-    a varying offset with huge coefficients.
+    Fits the paired parametrisation from constant starts and maps its expected response
+    to this family's first natural parameter.
     """
-    initialized = context.family.initialize(context.response, context.likelihood_plan)
+    law = getattr(context.family, "start_law", None)
+    if law is None:
+        return None
+    plan = law.bind_likelihood(
+        context.response, context.likelihood_plan.weights, COMPLETE_OBSERVATION
+    )
+    context = replace(context, family=law, likelihood_plan=plan, likelihood_cache=None)
+    state = _evaluate_state(context, _initial_coefficients(context))
+    if state is None:
+        return None
+    short = DenseSolverConfig(max_iterations=25, tolerance=1e-6)
+    state = _run_iterations(context, state, short, stop_policy="ordinary").state
+    theta = state.theta
+    if context.chunk_size is not None:
+        _, theta = chunking.materialize_terminal_predictions(
+            context.layout,
+            state.coefficients,
+            chunk_size=context.chunk_size,
+            pass_factors=context.pass_factors,
+        )
+    theta = np.array(theta)
+    theta[:, 0] = law.default_prediction(theta)
+    return InitialParameterState(theta)
+
+
+def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
+    """Return starting coefficients by projecting starting parameters with the smoothing penalty.
+
+    Tries ``family.start_law`` first, scaling the first parameter upwards if needed to clear
+    a lower domain bound (such as a hurdle count mean), and falls back to ``family.initialize``.
+    """
+    if (found := _start_law_parameters(context)) is not None:
+        for lift in (1.0, 2.0, 4.0):
+            theta = np.array(found.theta)
+            theta[:, 0] *= lift
+            start = _projected_start(context, InitialParameterState(theta))
+            if _evaluate_state(context, start, derivative_order=0) is not None:
+                return start
+    own = context.family.initialize(context.response, context.likelihood_plan)
+    return _projected_start(context, own)
+
+
+def _projected_start(
+    context: _SolverContext, initialized: InitialParameterState
+) -> NDArray[np.float64]:
+    """Project starting parameters onto coefficients by penalised weighted least squares.
+
+    Each predictor's link-scale start, less its offset, is fitted with the starting
+    smoothing penalty, as in the first working regression of GAMLSS's RS algorithm
+    (Stasinopoulos and Rigby 2007, §1.5). The penalty stops a sparse-tailed spline from
+    absorbing a varying offset with large coefficients.
+    """
     initialized.validate_shape(
         n_observations=len(context.response),
         k_parameters=len(context.layout.predictors),
@@ -971,6 +1026,36 @@ def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
         rhs = weighted_matrix.T @ (target * square_root_weight)
         coefficients[state.coefficient_slice] = decompose_gram(gram).solve(rhs)
     return _repair_initial_domains(context, coefficients, initialized.theta)
+
+
+def _seen(context: _SolverContext, geometry: DenseJointGeometry) -> DenseJointGeometry:
+    """Zero data score and curvature on wall-bound coefficients in ``vanishes_at_walls`` predictors.
+
+    An all-zero or all-positive level drives these predictors to a boundary where data curvature
+    decays each step and may change sign, distorting the smoothing objective and shortening every
+    other coefficient's step. Thresholds scale by predictor unit and mean case weight so column
+    units and constant case weights do not change the decision.
+    """
+    if not (vanishing := getattr(context.family, "vanishes_at_walls", ())):
+        return geometry
+    out = np.zeros(context.layout.n_coefficients, dtype=bool)
+    for index in vanishing:
+        out[context.layout.predictors[index].coefficient_slice] = True
+    units = context.score_units
+    size = np.abs(units.centre) + units.spread
+    unseen = _UNSEEN * units.unit_scale * size
+    out &= np.abs(geometry.data_curvature.diagonal()) < unseen * size
+    out &= np.abs(geometry.score_data) < unseen
+    if not np.any(out):
+        return geometry
+    pull = geometry.score_penalized - geometry.score_data
+    return DenseJointGeometry.taking(
+        score_data=np.where(out, 0.0, geometry.score_data),
+        score_penalized=np.where(out, pull, geometry.score_penalized),
+        data_curvature=scaled(geometry.data_curvature, np.where(out, np.inf, 1.0)),
+        penalty=geometry.penalty,
+        formation=geometry.formation,
+    )
 
 
 def _geometry(
@@ -1043,7 +1128,7 @@ def _measured_geometry(
     phase_recorder: FitPhaseRecorder | None,
 ) -> DenseJointGeometry:
     with measure_phase(phase_recorder, "curvature_gradient_assembly"):
-        return _geometry(context, state, source)
+        return _seen(context, _geometry(context, state, source))
 
 
 def _half_penalty_quadratic(
@@ -2349,7 +2434,9 @@ def _fit_dense_fixed_lambda_core(
             None,
         )
         if initial_state is None:
-            raise ValueError("initial coefficients do not define a finite valid likelihood state")
+            message = "initial coefficients do not define a finite valid likelihood state"
+            reason = getattr(context.family, "no_start_reason", "")
+            raise ValueError(f"{message}. {reason}" if reason else message)
     initial_optimizing_objective = initial_state.penalized_optimizing_log_likelihood
     initial_reported_objective = initial_state.penalized_log_likelihood
 

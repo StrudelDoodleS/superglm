@@ -32,6 +32,7 @@ from superglm._blas_threads import pooled_blas_threads
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._parallel import parallel_config, pooled_row_blocks
 from superglm._utils import declared
+from superglm._warn import warn_caller
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
     lss_corrected_covariance_nonstationary_message,
@@ -1048,7 +1049,7 @@ def _posterior_blocks(
     beside = _beside_coefficients(fitted, frame, offsets)
     if held is None:
         # Emit one consolidated notice for the whole frame rather than per design block.
-        held = held_in_draws(fitted, frame, said=name_levels)
+        held = held_in_draws(fitted, frame, said=name_levels, offsets=offsets)
     if shift is not None:
         shift = np.asarray(shift, dtype=np.float64)
         if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
@@ -1481,7 +1482,11 @@ def posterior_bounds(
     ``NaN`` with one consolidated warning. For ``"mean"``, draws where the law has no
     finite mean count as ``inf``, preserving ``lower`` while allowing ``upper`` to be ``inf``.
     """
-    from superglm.distributional.link_predictors import undetermined_rows
+    from superglm.distributional.link_predictors import (
+        kept_at_the_end,
+        open_at_an_end,
+        undetermined_rows,
+    )
 
     coverage = float(level)
     if not 0.0 < coverage < 1.0:
@@ -1509,7 +1514,11 @@ def posterior_bounds(
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
     undetermined = undetermined_rows(fitted, frame, read)
-    held = np.broadcast_to(undetermined[:, None], outside_hat.shape)
+    loose = open_at_an_end(fitted, frame, offsets)
+    # Parameter 0 has no fit-time wall notice, unlike a zero-part probability.
+    if n := int(np.count_nonzero(loose[:, 0])):
+        warn_caller(kept_at_the_end(n, fitted.family.parameters[0].name))
+    held = undetermined[:, None] | loose
     mean_asked = not callable(quantity) and quantity in ("mean", ("mean",))
 
     def answered(values: NDArray[np.float64]) -> NDArray[np.bool_]:

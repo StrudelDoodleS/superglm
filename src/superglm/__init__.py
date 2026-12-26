@@ -46,6 +46,7 @@ if _typing.TYPE_CHECKING:
     from superglm.diagnostics.spline_checks import SplineRedundancyReport
     from superglm.distributional.api import SuperLSS
     from superglm.distributional.binding import BoundPredictor, bind_predictor
+    from superglm.distributional.families._links import ZeroCloglogLink
     from superglm.distributional.families.dirichlet import DirichletLSS
     from superglm.distributional.families.gamma import GammaLS
     from superglm.distributional.families.gaussian import GaussianLS
@@ -56,11 +57,13 @@ if _typing.TYPE_CHECKING:
     from superglm.distributional.families.lomax import LomaxLSS
     from superglm.distributional.families.multinomial import MultinomialLSS
     from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+    from superglm.distributional.families.poisson import PoissonLS
     from superglm.distributional.families.tweedie import TweedieLSS
     from superglm.distributional.families.two_piece import (
         TwoPieceLogNormalLSS,
         TwoPieceNormalLSS,
     )
+    from superglm.distributional.families.zeros import Hurdle, ZeroInflated
     from superglm.distributional.predictor import Predictor
     from superglm.distributional.splice import Splice
     from superglm.distributional.tail_checks import (
@@ -278,6 +281,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.diagnostics.spline_checks": ("SplineRedundancyReport",),
     "superglm.distributional.api": ("SuperLSS",),
     "superglm.distributional.binding": ("BoundPredictor", "bind_predictor"),
+    "superglm.distributional.families._links": ("ZeroCloglogLink",),
     "superglm.distributional.families.dirichlet": ("DirichletLSS",),
     "superglm.distributional.families.gamma": ("GammaLS",),
     "superglm.distributional.families.gaussian": ("GaussianLS",),
@@ -288,8 +292,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.families.log_logistic": ("LogLogisticLSS",),
     "superglm.distributional.families.multinomial": ("MultinomialLSS",),
     "superglm.distributional.families.negative_binomial": ("NegativeBinomialLS",),
+    "superglm.distributional.families.poisson": ("PoissonLS",),
     "superglm.distributional.families.tweedie": ("TweedieLSS",),
     "superglm.distributional.families.two_piece": ("TwoPieceLogNormalLSS", "TwoPieceNormalLSS"),
+    "superglm.distributional.families.zeros": ("Hurdle", "ZeroInflated"),
     "superglm.distributional.predictor": ("Predictor",),
     "superglm.distributional.splice": ("Splice",),
     "superglm.distributional.tail_checks": (
@@ -612,9 +618,12 @@ __all__ = [
     "LogLogisticLSS",
     "MultinomialLSS",
     "NegativeBinomialLS",
+    "PoissonLS",
     "TweedieLSS",
     "TwoPieceLogNormalLSS",
     "TwoPieceNormalLSS",
+    "ZeroInflated",
+    "Hurdle",
     "Predictor",
     "PathResult",
     "NearPoissonDispersionError",
@@ -646,6 +655,7 @@ __all__ = [
     "IdentityLink",
     "ProbitLink",
     "CloglogLink",
+    "ZeroCloglogLink",
     "CauchitLink",
     "InverseLink",
     "InverseSquaredLink",

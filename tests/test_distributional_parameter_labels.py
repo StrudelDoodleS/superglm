@@ -13,10 +13,12 @@ import superglm.distributional.families as families
 from superglm.distributional.families import (
     DirichletLSS,
     GammaLS,
+    Hurdle,
     LogNormalLS,
     MultinomialLSS,
     NegativeBinomialLS,
     TweedieLSS,
+    ZeroInflated,
 )
 from superglm.distributional.family import ParameterSpec, ParameterSupport
 from superglm.editor.display import average_parameter
@@ -36,6 +38,7 @@ def _exported_families():
         yield family
         if getattr(family, "parametrisation", None) == "mean":
             yield cls(parametrisation="location")
+    yield from (ZeroInflated(TweedieLSS()), Hurdle(GammaLS(), "base"))
 
 
 def _labels(family) -> dict[str, str | None]:
@@ -44,7 +47,8 @@ def _labels(family) -> dict[str, str | None]:
 
 def test_every_built_in_parameter_has_a_label():
     built = list(_exported_families())
-    assert len(built) == 16  # 13 exported families, 3 with a location form
+    # 14 exported families, 3 of them with a location form too, and 2 that wrap another.
+    assert len(built) == 19
     for family in built:
         for parameter in family.parameters:
             where = f"{type(family).__name__}.{parameter.name}"

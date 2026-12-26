@@ -12,6 +12,7 @@ the predictor for that parameter.
   log-normal response.
 - {py:class}`~superglm.NegativeBinomialLS`: mean and NB2 size of a count
   response.
+- {py:class}`~superglm.PoissonLS`: mean of a Poisson count response.
 - {py:class}`~superglm.GeneralizedGammaLSS`: mean (or location), scale and
   shape of a generalized gamma, which nests the log-normal, Weibull and gamma.
 - {py:class}`~superglm.GeneralizedParetoLSS`: scale and shape of threshold
@@ -26,6 +27,14 @@ the predictor for that parameter.
   skew of a two-piece log-normal.
 - {py:class}`~superglm.TwoPieceNormalLSS`: location, scale and skew of a
   two-piece normal on the real line.
+- {py:class}`~superglm.ZeroInflated`: wraps a count or Tweedie family (`PoissonLS`,
+  `NegativeBinomialLS` or `TweedieLSS`) and adds `extra_zero`, the probability of a
+  structural zero beside the base law's own zeros. See
+  [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
+- {py:class}`~superglm.Hurdle`: pairs `zero`, the probability of a zero outcome, with a
+  base family for positive outcomes (`GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
+  `LogLogisticLSS`, or zero-truncated `PoissonLS` and `NegativeBinomialLS`). See
+  [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
 - {py:class}`~superglm.DirichletLSS`: one positive concentration parameter
   per named component of a strictly positive continuous composition. See
   [Fit a Dirichlet distributional model](../../how-to/fit-a-dirichlet-distributional-model.md)
@@ -49,6 +58,7 @@ a class and gives the evidence.
    superglm.GammaLS
    superglm.LogNormalLS
    superglm.NegativeBinomialLS
+   superglm.PoissonLS
    superglm.GeneralizedGammaLSS
    superglm.GeneralizedParetoLSS
    superglm.LomaxLSS
@@ -56,13 +66,17 @@ a class and gives the evidence.
    superglm.TweedieLSS
    superglm.TwoPieceLogNormalLSS
    superglm.TwoPieceNormalLSS
+   superglm.ZeroInflated
+   superglm.Hurdle
+   superglm.ZeroCloglogLink
    superglm.DirichletLSS
    superglm.MultinomialLSS
 ```
 
 ## Observation and weight support
 
-All eleven scalar families bind exact observations, left/right censoring,
+`PoissonLS`, `ZeroInflated` and `Hurdle` accept complete observations only. The eleven other scalar
+families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
 This does not add general interval censoring.
@@ -86,6 +100,7 @@ responses additionally require matching row indices and component identities.
 | `LogLogisticLSS` | refused | yes | restricted at small shape, below |
 | `TwoPieceNormalLSS` | refused | yes | refused |
 | `TwoPieceLogNormalLSS` | refused | yes | refused |
+| `PoissonLS`, `ZeroInflated`, `Hurdle` | refused | yes | complete observations only |
 
 Integer frequency weights multiply the entire normalized row contribution
 once, including its truncation denominator. Unit prior and unit frequency

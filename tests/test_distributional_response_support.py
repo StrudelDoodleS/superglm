@@ -5,11 +5,15 @@ from __future__ import annotations
 import pytest
 
 import superglm.distributional.families as families
-from superglm.distributional.families import DirichletLSS
+from superglm.distributional.families import DirichletLSS, GammaLS, PoissonLS
 from superglm.distributional.family import ParameterSupport
 
 _REAL_LINE = {"GaussianLS", "TwoPieceNormalLSS"}
 _ZERO_INCLUDED = {"GeneralizedParetoLSS", "NegativeBinomialLS", "TweedieLSS", "LomaxLSS"}
+_ZERO_INCLUDED |= {"PoissonLS", "Hurdle", "ZeroInflated"}
+# A law with a zero part wraps another; it counts where that one does.
+_BASES = {"Hurdle": (GammaLS(),), "ZeroInflated": (PoissonLS(),)}
+_COUNTS = {"NegativeBinomialLS", "PoissonLS", "ZeroInflated"}
 SCALAR_FAMILIES = sorted(
     name
     for name in families.__all__
@@ -20,12 +24,12 @@ SCALAR_FAMILIES = sorted(
 
 @pytest.mark.parametrize("name", SCALAR_FAMILIES)
 def test_every_scalar_family_declares_its_response_support(name):
-    family = getattr(families, name)()
+    family = getattr(families, name)(*_BASES.get(name, ()))
     support = getattr(family, "response_support", None)
     assert isinstance(support, ParameterSupport), f"declare response_support on {name}"
     assert (support.lower, support.upper) == (None if name in _REAL_LINE else 0.0, None)
     assert support.lower_inclusive == (name in _ZERO_INCLUDED)
-    assert getattr(family, "count_response", False) is (name == "NegativeBinomialLS")
+    assert getattr(family, "count_response", False) is (name in _COUNTS)
 
 
 @pytest.mark.pins_behaviour

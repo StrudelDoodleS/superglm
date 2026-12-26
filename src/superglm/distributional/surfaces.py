@@ -992,7 +992,7 @@ def portfolio(
     if parameter_uncertainty:
         from superglm.distributional.link_predictors import held_in_draws
 
-        rows = held_in_draws(fitted, frame, said=False).sum(axis=0)
+        rows = held_in_draws(fitted, frame, said=False, offsets=offsets).sum(axis=0)
         held = {p.name: int(n) for p, n in zip(fitted.family.parameters, rows, strict=True) if n}
     return Portfolio(
         quantiles=asked,

@@ -424,7 +424,7 @@ def _parameter_table(
             f"{quantity} = base x product of the relativities; the model's {parameter} is "
             f"1 / {quantity}."
         ),
-    }[rule] + _NOTES.get(key, "")
+    }[rule] + _NOTES.get((type(fitted.family).__name__, parameter), "")
     return ParameterRatingTable(
         parameter=parameter,
         quantity=quantity,
@@ -521,6 +521,8 @@ def build_lss_rating_table_payload(
     require_columns(rows, fitted.compiled_predictors)
     resolved = prediction_offsets(fitted.fit_state.predictor_templates, frame, offsets)
     family = type(fitted.family).__name__
+    # A zero-part wrapper inherits its base family's parameter labels and directions.
+    owner = type(getattr(fitted.family, "base", fitted.family)).__name__
     tables: list[ParameterRatingTable] = []
     omitted: dict[str, str] = {}
     templates = {p.name: p for p in fitted.fit_state.predictor_templates}
@@ -536,7 +538,7 @@ def build_lss_rating_table_payload(
                     sample_weight,
                     parameter,
                     resolved[parameter] if has_offset else None,
-                    family,
+                    owner,
                     offset_kind,
                     offset_max_exact_levels,
                 )
@@ -551,7 +553,8 @@ def build_lss_rating_table_payload(
     if not tables:
         raise ValueError(" ".join(omitted.values()))
     found = (" ".join(point.sentences) for point in found_change_points(fitted))
-    notes = (_WEIGHT_NOTE, *_family_notes(family, model), *_postfit_notes(fitted), *found)
+    own = (*_family_notes(family, model), *getattr(fitted.family, "rating_notes", ()))
+    notes = (_WEIGHT_NOTE, *own, *_postfit_notes(fitted), *found)
     return LSSRatingTablePayload(parameters=tuple(tables), omitted=omitted, notes=notes)
 
 

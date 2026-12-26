@@ -33,8 +33,15 @@ from superglm.editor.evaluation import EvaluationDataset
 
 SEED = 20261128
 N_FIT, N_HELD = 200, 100
+#: The families whose response is a table.
+_TABLES = ("DirichletLSS", "MultinomialLSS")
 #: Arguments of the families that need some to be built.
-_ARGUMENTS = dict.fromkeys(("DirichletLSS", "MultinomialLSS"), (("a", "b", "c"),))
+_ARGUMENTS = {
+    **dict.fromkeys(_TABLES, (("a", "b", "c"),)),
+    "ZeroInflated": (families.PoissonLS(),),
+    "Hurdle": (families.GammaLS(),),
+}
+_COUNTS = ("NegativeBinomialLS", "PoissonLS", "ZeroInflated")
 
 
 def _family_names() -> list[str]:
@@ -52,13 +59,14 @@ def _family_names() -> list[str]:
 def _responses(name: str, rng: np.random.Generator) -> np.ndarray:
     """Responses each family takes: counts, compositions, else positive amounts."""
     n = N_FIT + N_HELD
-    if name == "NegativeBinomialLS":
+    if name in _COUNTS:
         return stats.nbinom.rvs(2, 0.3, size=n, random_state=rng).astype(np.float64)
     if name == "DirichletLSS":
         return stats.dirichlet.rvs([2.0, 3.0, 4.0], size=n, random_state=rng)
     if name == "MultinomialLSS":
         return rng.choice(["a", "b", "c"], size=n)
-    return stats.gamma.rvs(4.0, scale=0.5, size=n, random_state=rng)
+    y = stats.gamma.rvs(4.0, scale=0.5, size=n, random_state=rng)
+    return np.where(rng.uniform(size=n) < 0.2, 0.0, y) if name == "Hurdle" else y
 
 
 @pytest.mark.parametrize("name", _family_names())
@@ -200,7 +208,7 @@ def _spread_responses(name: str, x: np.ndarray, rng: np.random.Generator) -> np.
     if name == "MultinomialLSS":
         drawn = 0.5 * x[:, None] * np.arange(3) + rng.gumbel(size=(x.size, 3))
         return np.array(["a", "b", "c"])[drawn.argmax(axis=1)]
-    if name == "NegativeBinomialLS":
+    if name in _COUNTS:
         size, mean = np.exp(-2.0 * x), np.exp(x)
         return stats.nbinom.rvs(size, size / (size + mean), random_state=rng).astype(np.float64)
     if name in ("GaussianLS", "TwoPieceNormalLSS"):
@@ -208,7 +216,8 @@ def _spread_responses(name: str, x: np.ndarray, rng: np.random.Generator) -> np.
     if name == "LogLogisticLSS":
         return np.exp(np.exp(x) * special.logit(rng.uniform(size=x.size)))
     y = np.exp(np.exp(x) * rng.normal(size=x.size))
-    return np.where(rng.uniform(size=x.size) < 0.2, 0.0, y) if name == "TweedieLSS" else y
+    zeros = name in ("TweedieLSS", "Hurdle")
+    return np.where(rng.uniform(size=x.size) < 0.2, 0.0, y) if zeros else y
 
 
 def _far_bodies(name: str, options: dict, far: float = _FAR) -> tuple[SuperLSS, dict]:
@@ -222,7 +231,7 @@ def _far_bodies(name: str, options: dict, far: float = _FAR) -> tuple[SuperLSS, 
     predictors = [bind_predictor(family, p, *(["x"] if p in on_x else [])) for p in names]
     x = np.linspace(-1.0, 1.0, N_FIT)
     y = _spread_responses(name, x, np.random.default_rng(123))
-    if name in _ARGUMENTS:
+    if name in _TABLES:
         held_y = np.full((20, 3), 1.0 / 3.0)
     else:
         held_y = np.full(20, 0.0 if name in ("GaussianLS", "TwoPieceNormalLSS") else 1.0)

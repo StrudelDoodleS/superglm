@@ -259,6 +259,12 @@ def _restore_plan(state):
 
 class DeclaredScalarFamily:
     spec: ClassVar[DeclaredScalarSpec]
+    prior_weight_refusal: ClassVar[str] = (
+        "is not closed under arithmetic averaging, so non-unit "
+        "prior weights have no likelihood law; use weight_semantics='case' for "
+        "fractional observation weights or weight_semantics='frequency' for integer "
+        "replication"
+    )
     _parameters: tuple[ParameterSpec, ...]
 
     def __post_init__(self):
@@ -399,10 +405,7 @@ class DeclaredScalarFamily:
         semantics = weights.provenance.contract.semantics
         if semantics == "prior" and not weights.provenance.all_unit:
             raise UnsupportedLikelihoodContractError(
-                f"{type(self).__name__} is not closed under arithmetic averaging, so non-unit "
-                "prior weights have no likelihood law; use weight_semantics='case' for "
-                "fractional observation weights or weight_semantics='frequency' for integer "
-                "replication"
+                f"{type(self).__name__} {self.prior_weight_refusal}"
             )
         if semantics not in ("frequency", "prior", "case"):
             raise UnsupportedLikelihoodContractError(

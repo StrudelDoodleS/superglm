@@ -32,10 +32,13 @@ from superglm.distributional.families import (
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
+    Hurdle,
     LogLogisticLSS,
     LomaxLSS,
+    PoissonLS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
+    ZeroInflated,
 )
 from superglm.editor import EditorSession, edit
 from superglm.editor.evaluation import EvaluationDataset
@@ -248,11 +251,18 @@ _SCALAR_LAWS = {
     "GammaLS": (GammaLS, {}, (1000.0, 0.6), None),
     "NegativeBinomialLS": (NegativeBinomialLS, {}, (3.0, 2.0), _negative_binomial_draws),
     "TweedieLSS": (TweedieLSS, {}, (100.0, 2.0, 1.5), None),
+    "PoissonLS": (PoissonLS, {}, (3.0,), None),
+    "ZeroInflated": (ZeroInflated, {"base": PoissonLS()}, (3.0, 0.3), None),
+    "Hurdle": (Hurdle, {"base": GammaLS()}, (100.0, 0.6, 0.6), None),
 }
 EXAMPLE_FAMILIES = tuple(_SCALAR_LAWS)
 # The browser draws these four from its own maths; the panel and Explain tab tabulate the rest.
 _DRAWN_IN_THE_BROWSER = frozenset({"LogNormalLS", "GammaLS", "NegativeBinomialLS", "TweedieLSS"})
-SCALAR_FAMILIES = tuple(name for name in _SCALAR_LAWS if name not in _DRAWN_IN_THE_BROWSER)
+# The panel draws no counts, so of these laws only the Explain tab has tables.
+_COUNTS = frozenset({"PoissonLS", "ZeroInflated"})
+SCALAR_FAMILIES = tuple(
+    name for name in _SCALAR_LAWS if name not in _DRAWN_IN_THE_BROWSER | _COUNTS
+)
 EXAMPLE_FAMILY_CLASSES = frozenset(law[0].__name__ for law in _SCALAR_LAWS.values())
 
 
@@ -275,7 +285,7 @@ def scalar_family_case(
     wave = np.sin(np.pi * (X["age"].to_numpy() - 18.0) / 72.0)
     theta = np.tile(np.asarray(natural, dtype=np.float64), (n, 1))
     theta[:, 0] *= np.exp(0.3 * wave)
-    theta[:, 1] *= np.exp(0.2 * wave)
+    theta[:, 1:2] *= np.exp(0.2 * wave)[:, None]
     if levels:
         # Drawn from a stream of their own, so the rows without levels stay as they were.
         region = np.random.default_rng(20261113).choice(len(REGIONS), size=n, p=_REGION_FREQUENCIES)

@@ -54,6 +54,8 @@ _FAMILY_HELPERS = tuple(
     for name, method in vars(cls).items()
     if inspect.isfunction(method) and not name.startswith("_")
 )
+_PROBABILITY_HELPERS = tuple(m for m in _FAMILY_HELPERS if m.__name__ in {"zero", "extra_zero"})
+_OTHER_HELPERS = tuple(m for m in _FAMILY_HELPERS if m not in _PROBABILITY_HELPERS)
 
 _KNOT_STRATEGIES = set(KNOT_STRATEGIES)
 _TAKE_PERIOD = (superglm.s, superglm.Spline, spline.CubicRegressionSpline)
@@ -86,7 +88,7 @@ _CASES = [
     ((superglm.FactorSmooth,), "basis", set(factor_smooth.BASES), False),
     ((superglm.FactorSmooth,), "kind", set(factor_smooth.KINDS), False),
     ((superglm.FactorSmooth,), "unseen", set(factor_smooth.UNSEEN_POLICIES), False),
-    ((*_FAMILY_HELPERS, bind_predictor), "link", set(_LINK_SHORTCUTS), False),
+    ((*_OTHER_HELPERS, bind_predictor), "link", set(_LINK_SHORTCUTS), False),
     ((superglm.OrderedCategorical,), "base", set(categorical._BASE_POLICIES), True),
     ((superglm.Piecewise,), "base", set(categorical._BASE_POLICIES), True),
     ((superglm.Piecewise,), "strategy", set(piecewise._STRATEGIES), False),
@@ -141,7 +143,19 @@ def test_option_literal_matches_the_values_the_runtime_takes(targets, option, ac
 
 
 def test_every_family_helper_is_checked():
-    assert len(_FAMILY_HELPERS) == 9
+    assert len(_FAMILY_HELPERS) == 11
+
+
+def test_a_chance_of_a_zero_offers_the_links_that_stay_between_0_and_1():
+    import numpy as np
+
+    eta = np.linspace(-3.0, 3.0, 12)
+    with np.errstate(invalid="ignore"):
+        means = {name: link().inverse(eta) for name, link in _LINK_SHORTCUTS.items()}
+    inside = {name for name, mean in means.items() if np.all((mean > 0.0) & (mean < 1.0))}
+    assert len(_PROBABILITY_HELPERS) == 2
+    for helper in _PROBABILITY_HELPERS:
+        assert _literal_values(_annotation(helper, "link")) == (inside, False)
 
 
 def test_knot_strategy_literal_matches_the_editor_list():

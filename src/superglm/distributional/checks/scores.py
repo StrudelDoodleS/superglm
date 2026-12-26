@@ -37,13 +37,13 @@ from superglm.distributional._common import row_index
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.tweedie import (
-    TweedieLSS,
     _compound_poisson_parameters,
     _poisson_terms,
     _series_blocks,
     _SeriesBlock,
 )
 from superglm.distributional.family import (
+    AtomFamily,
     ClassFamily,
     DistributionFunctionFamily,
     PriorWeightedDistributionFunctionFamily,
@@ -456,6 +456,30 @@ def _negative_binomial_shortfall(
     return np.where(smaller, direct - recurrent, (response - mean) * cdf + partial)
 
 
+def _poisson_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """Return closed-form CRPS for Poisson counts via scaled Bessel functions (Wei and Held 2014)."""
+    response, parameters = _validated_scoring_inputs(y, theta)
+    mean, count = parameters[:, 0], np.floor(response)
+    below = np.where(count < 0.0, 0.0, special.pdtr(np.maximum(count, 0.0), mean))
+    chance = below - np.where(count < 1.0, 0.0, special.pdtr(np.maximum(count - 1.0, 0.0), mean))
+    spread = special.ive(0, 2.0 * mean) + special.ive(1, 2.0 * mean)
+    return (response - mean) * (2.0 * below - 1.0) + mean * (2.0 * chance - spread)
+
+
+def _zero_part_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """Return CRPS for a zero-inflated or hurdle law from its base law's CRPS ``C(y)``.
+
+    On ``y >= 0`` the survival function is ``k * S_base(y)``, which yields
+    ``CRPS(y) = k * C(y) + (1 - k) * (y - k * C(0))``.
+    """
+    response, parameters = _validated_scoring_inputs(y, theta)
+    _, base, kept = family._parts(parameters)
+    law = family.base
+    own = _CLOSED_FORMS.get(type(law).__name__, crps_numeric)
+    none = own(law, np.zeros(len(response)), base)
+    return kept * own(law, response, base) + (1.0 - kept) * (response - kept * none)
+
+
 #: Closed-form CRPS by family class name.  A family absent from the catalogue is
 #: scored numerically when an established tail bound or correction is available.
 _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64]]] = {
@@ -465,6 +489,9 @@ _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64
     "GeneralizedGammaLSS": _generalized_gamma_crps,
     "TweedieLSS": _tweedie_crps,
     "NegativeBinomialLS": _negative_binomial_crps,
+    "PoissonLS": _poisson_crps,
+    "ZeroInflated": _zero_part_crps,
+    "Hurdle": _zero_part_crps,
 }
 
 
@@ -770,7 +797,7 @@ def _finite_crps_numeric(
     response_scale = q75 - q25
     interior = [_panel_boundary(cdf_y, upper)]
     law = family._family if isinstance(family, _PriorWeightedRowLaw) else family
-    if type(law) is TweedieLSS:
+    if isinstance(law, AtomFamily):
         # The quantile is zero up to the zero mass and bends there, so that
         # probability (of the unit or prior-weighted law, as the quantile) is a panel edge.
         # Below power 1.5 it also rises like (u - zero mass)^(1/alpha), alpha > 1, which

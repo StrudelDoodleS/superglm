@@ -323,8 +323,9 @@ def test_superglm_family_works_in_the_editor(name, link, glm_rows):
 def test_superlss_family_works_in_the_editor(name):
     case = scalar_family_case(name, levels=True)
     session = open_case(case)
-    first, second, *_ = case.model.parameter_names_
-    assert list(session.terms) == [f"{first}:age", f"{first}:region", f"{second}:age"]
+    first, *others = case.model.parameter_names_
+    second = [f"{name}:age" for name in others[:1]]
+    assert list(session.terms) == [f"{first}:age", f"{first}:region", *second]
     cv_rows = (case.model, case.X, case.y) if ("lss", name, None) in CV_CASES else None
     _walk(session, lss=True, cv_rows=cv_rows)
 

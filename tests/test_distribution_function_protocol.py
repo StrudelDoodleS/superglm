@@ -13,8 +13,10 @@ from superglm.distributional.families.generalized_gamma import GeneralizedGammaL
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+from superglm.distributional.families.poisson import PoissonLS
 from superglm.distributional.families.tweedie import TweedieLSS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
+from superglm.distributional.families.zeros import Hurdle, ZeroInflated
 from superglm.features import Numeric
 from tests.bound_predictor_fixtures import model_from_templates
 
@@ -56,6 +58,9 @@ def test_protocol_membership_is_structural():
         TweedieLSS(),
         GeneralizedGammaLSS(),
         NegativeBinomialLS(),
+        PoissonLS(),
+        ZeroInflated(TweedieLSS()),
+        Hurdle(GammaLS()),
     )
     assert all(isinstance(family, DistributionFunctionFamily) for family in distribution_families)
     assert all(
@@ -93,6 +98,9 @@ def test_expected_shortfall_protocols_are_independent_and_structural():
         TwoPieceNormalLSS(),
         TwoPieceLogNormalLSS(),
         NegativeBinomialLS(),
+        PoissonLS(),
+        ZeroInflated(TweedieLSS()),
+        Hurdle(GammaLS()),
         _DistributionFunctionsOnly(),
     )
     assert all(isinstance(family, expected_shortfall) for family in supported)

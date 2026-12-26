@@ -160,6 +160,9 @@ also identify parameters in offsets and penalty keys.
 | `GeneralizedGammaLSS` | `mean`, `scale`, `shape` | `mean`, `scale`, `shape` | Response mean, Prentice's sigma and Q |
 | `TwoPieceNormalLSS` | `location`, `scale`, `skew` | `location`, `scale`, `skew` | Two-piece location, scale and epsilon asymmetry |
 | `TwoPieceLogNormalLSS` | `mean`, `scale`, `skew` | `mean`, `scale`, `skew` | Response mean, log-response scale and epsilon asymmetry |
+| `PoissonLS` | `mean` | `mean` | Response mean |
+| `ZeroInflated(base)` | helpers of `base`, plus `extra_zero` | columns of `base`, then `extra_zero` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean) and extra-zero probability |
+| `Hurdle(base)` | helpers of `base`, plus `zero` | columns of `base`, then `zero` | Overall `E[Y]` on amounts with a mean (base count mean on counts) and probability of zero |
 
 `LogNormalLS`, `GeneralizedGammaLSS` and `TwoPieceLogNormalLSS` also accept
 `parametrisation="location"`. In that form, replace the first `mean` helper
@@ -410,10 +413,12 @@ explicitly, `predict_cdf(new, 1, offsets={"mean": log_e, "theta": log_e})`.
 The fit and every check of the whole distribution refuse outcomes that are not
 whole counts on their row (the most common slip is forgetting `sample_weight`)
 and explain both supported ways to pass count data; `sg.mean_reliability`,
-which compares means only, does not. This family has no
-zero-inflated variant: [Check claim-free policies](check-claim-free-policies.md)
-shows how to diagnose excess claim-free policies and what to fit when a single
-model cannot account for them.
+which compares means only, does not. For books with more zeros than a negative binomial
+predicts, wrap it with `ZeroInflated(NegativeBinomialLS())` or
+`Hurdle(NegativeBinomialLS())` (see
+[Fit a model with extra zeros](fit-a-model-with-extra-zeros.md));
+[Check claim-free policies](check-claim-free-policies.md) shows how to diagnose where
+claim-free counts miss.
 
 ## Generalized gamma mean–scale–shape model
 
@@ -1302,7 +1307,8 @@ straight line with slope $\xi / (1 - \xi) = 2.566$ (reaching 124,788.02 at
 ```
 
 Families without a continuous scalar density — `TweedieLSS` (point mass at
-zero), `NegativeBinomialLS` (counts), `DirichletLSS` (shares) and `MultinomialLSS`
+zero), `NegativeBinomialLS` and `PoissonLS` (counts), `ZeroInflated` and
+`Hurdle` (a chance of zero), `DirichletLSS` (shares) and `MultinomialLSS`
 (named classes) — refuse
 `predict_pdf`, `predict_mean_excess`, `distribution_curve` and
 `plot_distribution` with a `NotImplementedError` pointing to `predict_cdf()`
@@ -1506,7 +1512,8 @@ are for complete rows and refuse bounded ones, so ask for
 read every row as complete. Each of these warns when the model was fitted with
 bounds and is called without them.
 
-All eleven scalar families take these bounds, including `NegativeBinomialLS`,
+`PoissonLS`, `ZeroInflated` and `Hurdle` accept complete observations only. The eleven
+other scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
 censoring numerator and truncation denominator. General interval censoring is
@@ -1978,7 +1985,7 @@ generic quantile quadrature. The certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
 `GeneralizedParetoLSS` and `LomaxLSS`. Only Gaussian and gamma also certify non-unit
 prior-weighted expected shortfall. `TweedieLSS`, both two-piece families,
-`NegativeBinomialLS` and `LogLogisticLSS` refuse it. Structural support does not promise that every
+`NegativeBinomialLS`, `PoissonLS`, `ZeroInflated`, `Hurdle` and `LogLogisticLSS` refuse it. Structural support does not promise that every
 float64 tail is resolvable: Gamma, log-normal and generalized-gamma rows refuse
 when their numerical tail certificate fails. Generalized-gamma location form
 returns `+∞` when the first moment does not exist, while mean form rejects that
@@ -2301,6 +2308,8 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `GeneralizedGammaLSS` | smooth to every order; `Q = 0` is removable and the kernel's series cover it | yes | yes | yes |
 | `GeneralizedParetoLSS` | smooth to every order on `0 < ξ < 1` | yes | yes | yes |
 | `LomaxLSS`, `LogLogisticLSS` | smooth on the interior of their density support | yes | within numerical admission | within numerical admission |
+| `PoissonLS` | smooth to every order | yes | yes (log link only) | yes (log link only) |
+| `ZeroInflated`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`) | the same |
 | `TwoPieceNormalLSS`, `TwoPieceLogNormalLSS` | `C¹` only: the curvature jumps at the mode `w = 0` | yes, away from the kink | yes away from the kink; a path through the kink is refused and differenced, because there the third derivative is a point mass | yes away from the kink, with a certificate near it; refused and differenced on it |
 
 For the two-piece families a path through the kink takes the differenced
@@ -2437,17 +2446,19 @@ order you are likely to meet them.
   response you logged by hand returns the mean of the logged response;
   turning that into a mean of `y` is your modelling decision, and
   `LogNormalLS` is the supported way to make it.
-- **All eleven scalar families support truncation and left/right censoring.**
+- **Truncation and left/right censoring cover eleven scalar families**, excluding
+  `PoissonLS`, `ZeroInflated` and `Hurdle` (which take complete observations only).
   General interval censoring, bounded Dirichlet compositions and bounded
   multinomial class responses are unsupported.
   Optional higher derivatives and diagnostics have narrower capabilities than
   the core likelihood.
 - **Bounded rows have no CRPS.** The log score covers truncated and censored
   rows; the CRPS scores, `actual_expected`, `calibration` and `compare` do not.
-- **Negative binomial has no zero-inflated variant** (see
-  [Check claim-free policies](check-claim-free-policies.md)), and its size
-  parameter
-  cannot run to infinity to become an exact Poisson.
+- **Negative binomial's size cannot run to an exact Poisson face automatically**;
+  use `PoissonLS` when you want a Poisson model in `SuperLSS`.
+- **Zero-inflated and hurdle families (`ZeroInflated`, `Hurdle`)** accept complete
+  observations only, refuse non-unit prior weights and Fisher curvature, and do not
+  implement expected shortfall.
 - **Tweedie has no Fisher approximation.** Dense, chunked and discrete
   designs all work. If a fit ends where the exact curvature does not describe
   a proper maximum, its standard errors and effective degrees of freedom use

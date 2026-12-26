@@ -164,6 +164,7 @@ _ROW_LAWS = (
     "log_normal_mean",
     "lomax",
     "log_logistic",
+    "poisson",
     "two_piece_location",
     "two_piece_mean",
 )

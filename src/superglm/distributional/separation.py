@@ -128,33 +128,38 @@ def level_claims(
     On the mean predictor, the fixed ridge weight is ``TEN_CLAIMS`` times the family's
     per-event log-mean Fisher information at its starting values (``_claim_information``);
     on other parameters it is ``TEN_CLAIMS`` directly, because per-event information on
-    overdispersion or scale is too small to stabilise empty levels. For unbounded families
-    without a named ``mean_parameter``, the first parameter acts as the mean.
+    overdispersion or scale is too small to stabilise empty levels. For families without a
+    named ``mean_parameter``, the first parameter acts as the mean.
     For class families, each class predictor acts as a binary logit on that class's weighted
     counts against the reference class's, with ``("zero", "one")`` boundaries and ridge weight
-    scaled by the larger class's share.
+    scaled by the larger class's share. A zero-part predictor uses the same binary pair on
+    positive responses against zeros: hurdle ``zero`` follows the mean-predictor rule, while
+    ``extra_zero`` applies the stricter non-mean rule (more than ``TEN_CLAIMS`` of both)
+    because only some of an inflated family's zeros are extra.
     """
-    names = [parameter.name for parameter in family.parameters]
+    names, weights = [parameter.name for parameter in family.parameters], plan.weights.values
+
+    def pair(own: NDArray, other: NDArray, on_mean: bool = True) -> LevelClaims:
+        rarer, more = sorted((own.sum(), other.sum()))
+        weight = TEN_CLAIMS * more / (rarer + more)
+        return LevelClaims((own, other), ("zero", "one"), lambda: weight, on_mean)
+
     if isinstance(family, ClassFamily):
-        counts = plan.weights.values[:, None] * cast(Any, plan).counts
-
-        def pair(own: NDArray) -> LevelClaims:
-            rarer, other = sorted((own.sum(), counts[:, -1].sum()))
-            ends = own, counts[:, -1]
-            return LevelClaims(ends, ("zero", "one"), lambda: TEN_CLAIMS * other / (rarer + other))
-
-        return dict(zip(names, map(pair, counts.T), strict=False))
-    mean, bounds = getattr(family, "mean_parameter", None), plan_observation(plan).bounds
+        counts = weights[:, None] * cast(Any, plan).counts
+        return {name: pair(own, counts[:, -1]) for name, own in zip(names, counts.T, strict=False)}
+    mean, bounds = (
+        getattr(family, "mean_parameter", None) or names[0],
+        plan_observation(plan).bounds,
+    )
     seen = np.ones(len(y)) if bounds is None else (bounds.side == 0).astype(np.float64)
     if not isinstance(family, ResponseBoundaryFamily):
-        mean = mean or names[0]
         return {name: LevelClaims((seen,), (), lambda: TEN_CLAIMS, name == mean) for name in names}
     edges = dict(zip(names, response_ends, strict=True)).get(mean, ())
     if not edges:
         return {}
     held = claims_held(
         y * seen,
-        plan.weights.values,
+        weights,
         edges,
         amounts=not getattr(family, "count_response", False),
         replicated=plan.weights.provenance.contract.semantics == "frequency",
@@ -165,7 +170,10 @@ def level_claims(
         return TEN_CLAIMS * told(family.initialize(y, plan).theta[0])
 
     found = {name: LevelClaims(held, edges, lambda: TEN_CLAIMS, on_mean=False) for name in names}
-    return found | {cast(str, mean): LevelClaims(held, edges, on_the_mean)}
+    found[mean] = LevelClaims(held, edges, on_the_mean)
+    for name in [parameter.name for parameter in family.parameters if parameter.role == "zero"]:
+        found[name] = pair(weights * (y > 0.0), weights * (y == 0.0), on_mean=name == "zero")
+    return found
 
 
 def scanned_response(

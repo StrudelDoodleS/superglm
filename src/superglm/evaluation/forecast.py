@@ -816,10 +816,9 @@ def _lss_score(family: Any, theta: NDArray[np.float64]) -> BregmanScore:
     """The family's score: Poisson for counts, the Tweedie power, Gamma for amounts above
     zero, Tweedie 1.5 for amounts whose support includes zero (the Gamma score is undefined
     there), and squared error where outcomes can be negative or the family declares no support."""
-    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
     from superglm.distributional.families.tweedie import TweedieLSS
 
-    if isinstance(family, NegativeBinomialLS):
+    if getattr(family, "count_response", False):
         return BregmanScore(1.0)
     if isinstance(family, TweedieLSS):
         names = [spec.name for spec in family.parameters]

@@ -18,7 +18,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy.special import expit
 
-from superglm.links import IdentityLink, LogLink, between_walls
+from superglm.links import CloglogLink, IdentityLink, LogLink, between_walls
 
 
 def _finite_wall(value: object, *, name: str) -> float:
@@ -126,6 +126,43 @@ class BoundedLogitLink:
         return self._span * product * (complement - probability) * (1.0 - 12.0 * product)
 
 
+class ZeroCloglogLink:
+    """Complementary log-log link for a probability of zero: ``eta = log(-log(z))``.
+
+    Equals :class:`CloglogLink` applied to ``1 - z`` (the probability of a positive
+    outcome), with inverse values clamped strictly inside ``(0, 1)``. For a Poisson
+    count law, ``-log(z)`` is the expected count, so multiplicative effects on
+    ``exp(eta)`` scale that rate and a log exposure or observation-period offset enters
+    additively; a larger linear predictor means fewer zeros. Unlike a log-log link,
+    ``eta`` has the opposite sign.
+    """
+
+    _complement = CloglogLink()
+
+    def link(self, mu: NDArray) -> NDArray[np.float64]:
+        return np.log(-np.log(np.asarray(mu, dtype=np.float64)))
+
+    def inverse(self, eta: NDArray) -> NDArray[np.float64]:
+        with np.errstate(over="ignore"):
+            value = np.exp(-np.exp(np.asarray(eta, dtype=np.float64)))
+        return between_walls(value, 0.0, 1.0)
+
+    def deriv(self, mu: NDArray) -> NDArray[np.float64]:
+        return 1.0 / (mu * np.log(mu))
+
+    def deriv_inverse(self, eta: NDArray) -> NDArray[np.float64]:
+        return -self._complement.deriv_inverse(eta)
+
+    def deriv2_inverse(self, eta: NDArray) -> NDArray[np.float64]:
+        return -self._complement.deriv2_inverse(eta)
+
+    def deriv3_inverse(self, eta: NDArray) -> NDArray[np.float64]:
+        return -self._complement.deriv3_inverse(eta)
+
+    def deriv4_inverse(self, eta: NDArray) -> NDArray[np.float64]:
+        return -self._complement.deriv4_inverse(eta)
+
+
 # The links a compiled row kernel applies, by exact class: each gives the kind of its inverse and
 # the open interval its values fill.
 ROW_LINKS: dict[type, Callable[..., tuple[str, float, float]]] = {
@@ -135,4 +172,4 @@ ROW_LINKS: dict[type, Callable[..., tuple[str, float, float]]] = {
 }
 
 
-__all__ = ["BoundedLogitLink", "ROW_LINKS"]
+__all__ = ["BoundedLogitLink", "ZeroCloglogLink", "ROW_LINKS"]
