@@ -455,7 +455,7 @@ def _cell_causes(
 
     causes = [(cause, partial(has, mask=mask)) for cause, mask in _cell_masks(spec).items()]
     if spec._open_blanks_at_fit is not None:
-        # NEON: a blank has no place in the crossing (-1), which is the mask's last entry.
+        # Averaged blanks are absent from _own_levels and map to -1, the mask's last entry.
         causes.append(("pair", lambda i, j: spec._open_blanks_at_fit[first[i], second[j]]))
     return [
         (cause, name, mask, lambda i, j: (one.labels[i], two.labels[j])) for cause, mask in causes

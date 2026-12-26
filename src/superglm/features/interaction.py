@@ -2227,35 +2227,38 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
 
 
 def _unseen_shifts(nested: NDArray, blanks: NDArray) -> NDArray:
-    """NEON: orthonormal shifts of ``nested`` levels' effects no averaged blank row sees, one a column.
+    """Return orthonormal shifts of ``nested`` main effects unseen by ``blanks``, one per column.
 
-    NEON: a nested level has no row at the other factor's base level, so its crossed cells can take a
-    shift of its effect back on every row that is not blank. ``nested`` marks the main-effect columns
-    of both parents, ``blanks`` has the distinct blank training rows over them (none is allowed).
+    A nested level has no non-blank training row at the other factor's base level, so its
+    crossed cells can cancel a shift of its main effect on every non-blank row. ``nested``
+    marks non-base main-effect columns of both parents; ``blanks`` holds the distinct
+    blank training rows over those columns (and may be empty).
     """
     shifts = np.zeros((len(nested), np.count_nonzero(nested)))
     shifts[nested] = np.eye(shifts.shape[1])
-    # NEON: null to working precision only: a blank row sees a level of share 1e-8 too.
+    # Use working precision so a rare level with a tiny blank-row share still counts as seen.
     return shifts @ scipy.linalg.null_space(blanks[:, nested]) if len(blanks) else shifts
 
 
 def _copied_cells(shifts: NDArray, first: NDArray, second: NDArray) -> NDArray:
-    """NEON: crossed columns to drop, one for each independent way ``shifts`` move the cells.
+    """Return indices of occupied crossed cells to drop, one per independent cell shift.
 
-    NEON: ``first`` and ``second`` give each crossed column's two main-effect columns. Two levels that
-    occur only together shift against each other and move no cell: the solver resolves that.
+    ``first`` and ``second`` give each occupied cell's two main-effect column indices in
+    ``shifts``. Two levels that occur only together shift oppositely and move no cell,
+    leaving that data alias to the solver.
     """
     moved = shifts[first] + shifts[second]
     r, order = scipy.linalg.qr(moved.T, mode="r", pivoting=True)
-    # NEON: the shifts have unit length, so the cut is absolute.
+    # Columns of shifts have unit length, so compare |diag(r)| against factor_rcond directly.
     return order[: np.count_nonzero(np.abs(np.diag(r)) > SHARED_RANK_POLICY.factor_rcond)]
 
 
 def _open_blanks(shifts: NDArray, *parents: Any) -> NDArray[np.bool_]:
-    """NEON: mask of blank pairs whose prediction reads a shift no training row sees.
+    """Return a boolean mask of averaged blank pairs whose prediction reads an unseen shift.
 
-    NEON: each axis has the base level first, then the other levels, then the blank last. Such a pair
-    reads the main effects and no cell, so the data leave its price open.
+    Each axis orders the base level first, then the non-base levels, then the blank slot
+    last. A blank pair reads the parents' main effects with no crossed cell, so a non-zero
+    projection onto ``shifts`` means the training rows leave its prediction undetermined.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
@@ -2336,15 +2339,15 @@ class CategoricalInteraction:
     all non-base level pairs.
     """
 
-    # The builder asks for this by name: only a spec that prunes ALIASED
-    # cells needs telling whether the fit's penalty makes that unsafe.
+    # The builder asks for this by name: only a spec that prunes aliased cells
+    # needs telling whether a selection penalty or fit-time rule makes that unsafe.
     accepts_alias_prune_flag = True
     # (pin_a, pin_b, pin_c) recorded by the build-time scan; unpickled models
     # saved before this field existed keep the unconstrained default.
     _bounded_groups_at_fit: tuple[bool, bool, bool] = (False, False, False)
     # The interaction its cap is against (``given_curve.read_given_crossing``).
     _given: Any = (None, None)
-    # NEON: blank pairs the fit leaves open (``_open_blanks``), or None.
+    # Mask of averaged blank pairs left undetermined at fit time (``_open_blanks``), or None.
     _open_blanks_at_fit: NDArray | None = None
 
     def __init__(
@@ -2443,15 +2446,17 @@ class CategoricalInteraction:
         # with no effective rows:
         # * empty cells (no positive-weight row): identically zero columns that each add
         #   a null direction to X'WX;
-        # * one aliased cell per exactly nested parent level: when every positive-weight
-        #   row at a non-base level of one parent sits on the other parent's non-base
-        #   grid, that level's main-effect indicator equals the sum of its occupied
-        #   cells under every working weight.  Dropping the cell at build time matches
-        #   the rank machinery's earliest-representative zeroing without forcing the
-        #   dense streamed-QR fallback.
-        #   Beside averaged blank rows, which carry a share of a parent's main effect
-        #   without any crossed cell, ``_copied_cells`` drops one cell per independent
-        #   nested shift that moves a cell and goes unseen by every blank row.
+        # * aliased (copied) cells of nested parent levels (skipped when the caller passes
+        #   ``alias_prune=False``, as under a selection penalty or a relativity cap on the
+        #   crossing or either parent): when every non-blank positive-weight row at a
+        #   non-base level of one parent sits on the other parent's non-base grid, its
+        #   main effect matches the sum of its occupied cells on every non-blank row.
+        #   Dropping one cell per nested level matches earliest-representative zeroing
+        #   without forcing the dense streamed-QR fallback. When either parent reads
+        #   averaged blanks (which carry main-effect shares without a crossed cell),
+        #   ``_open_blanks`` records blank pairs that read any unseen nested shift, and
+        #   if blank training rows are present, ``_copied_cells`` drops one cell per
+        #   independent unseen shift that moves a cell.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)

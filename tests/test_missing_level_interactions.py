@@ -342,9 +342,10 @@ def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_a_new_blank_row_the_training_rows_leave_open_has_no_standard_error(engine, discrete):
-    """NEON: C and D were sold only under "new". Unless blank training rows settle their own effect, a
-    new blank row that reads it is named and has no standard error; every other blank row has one.
-    If this fails, a price the data leave open is shown with a confident standard error.
+    """Warn and return NaN standard errors on averaged blank rows left open by nested levels.
+
+    Regions C and D occur only under "new", so new blank rows reading them stay open unless blank
+    training rows settle them; if this fails, an open price gets a confident standard error.
     """
     no_blanks = {name: {"old": (300, 31), "new": (200, 24)} for name in ("A", "B")}
     no_blanks["C"] = {"new": (200, 39)}
@@ -364,8 +365,10 @@ def test_a_new_blank_row_the_training_rows_leave_open_has_no_standard_error(engi
 
 
 def test_a_cover_sold_ten_times_keeps_its_cell_beside_averaged_blanks():
-    """NEON: a cover with one row in a million still has a share in a blank row, which settles its cell.
-    If this fails, a blank row with 199,999 claims shows half its standard error, 1 / sqrt(claims).
+    """Keep a rare level's crossed cell when its one-in-a-million share in a blank row settles it.
+
+    If this fails, a blank row with 199,999 claims shows roughly half its 1 / sqrt(claims)
+    standard error (0.00108 instead of 0.00224).
     """
     sold = {("A", "X"): 458_000, ("A", "Z"): 90_000, ("C", "X"): 200_000, ("C", "Z"): 50_000}
     sold |= {("B", "Z"): 2_000, ("C", "Y"): 1, (None, "X"): 199_999, ("B", None): 2_000}

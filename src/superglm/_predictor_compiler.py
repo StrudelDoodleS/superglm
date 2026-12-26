@@ -1239,8 +1239,8 @@ def _exact_interaction_build(
     """
     kwargs: dict[str, Any] = {"sample_weight": weight}
     if getattr(ispec, "accepts_alias_prune_flag", False):
-        # NEON: a cap on the crossing or on a parent limits what a copy could take over, so then
-        # none is one.
+        # A fit-time rule (such as a relativity cap) on the crossing or either parent limits
+        # what a main effect can absorb from a cell, so no occupied cell is dropped as a copy.
         capped = any(rules_of(parent_specs[each]) for each in ispec.parent_names) or rules_of(ispec)
         kwargs["alias_prune"] = build.alias_prune and not capped
     separation = _curve_separation(build, ispec)

@@ -1051,9 +1051,10 @@ class TestDegradationPaths:
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 @pytest.mark.parametrize("capped", ["region", "region with its cells", "cells"])
 def test_a_cap_leaves_every_crossed_cell_its_own_effect(capped, engine):
-    """NEON: a cap limits what a level's effect can take over from its cells, so no cell is a copy.
-    Every book has a fit inside the cap that meets each cell's own rate. If this fails, a price depends
-    on the order the covers are listed in: 0.21 instead of 0.30 for region C under Z.
+    """Keep occupied crossed cells under a relativity cap so prices ignore level order.
+
+    If this fails, dropping a cell as a copy misses the optimum inside the cap and prices
+    region C under Z at 0.23 instead of 0.30 depending on the order the covers are listed in.
     """
     cap = sg.Constraint.fit.cap(0.7, 1.3)
     if capped == "region with its cells":  # Z is not sold in the base region
