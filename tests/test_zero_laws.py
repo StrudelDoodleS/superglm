@@ -865,7 +865,7 @@ def test_the_summary_and_the_code_name_the_family_as_written():
     model = SuperLSS(family, family.mean("x")).fit(frame, y)
     assert "ZIP(tied=True)" in repr(model.summary())
     assert model.training_telemetry().family == "ZIP(tied=True)"
-    assert "sg.SuperLSS(sg.ZIP(tied=True), mean=" in model.to_python()
+    assert "    sg.ZIP(tied=True),\n    mean=" in model.to_python()
 
 
 def test_what_the_zero_inflated_names_refuse():

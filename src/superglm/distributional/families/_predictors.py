@@ -518,14 +518,13 @@ class ZeroPredictor:
         predictor helpers.
         """
         from superglm.distributional.binding import bind_predictor
-        from superglm.distributional.families._links import ZeroCloglogLink
 
         return bind_predictor(
             cast("DistributionalFamily", self),
             "zero",
             *terms,
             intercept=intercept,
-            link=ZeroCloglogLink() if link == "cloglog" else link,
+            link=link,
             offset=offset,
         )
 

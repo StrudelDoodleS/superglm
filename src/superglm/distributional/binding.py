@@ -165,6 +165,10 @@ def bind_predictor(
             else ""
         ),
     )
+    if isinstance(
+        link, str
+    ):  # NEON: a family can give a link's name its own meaning for one parameter
+        link = getattr(family, "named_links", {}).get((name, link), link)
     bound = BoundPredictor(
         family,
         Predictor(
@@ -383,5 +387,6 @@ def resolve_predictors(
     if not by_name:
         raise ValueError(_missing_message(owned_family))
     for name in names:  # Omitted parameters default to an intercept-only predictor.
-        by_name.setdefault(name, bind_predictor(owned_family, name))
+        if name not in by_name:
+            by_name[name] = bind_predictor(owned_family, name)
     return owned_family, tuple(by_name[name].template for name in names)

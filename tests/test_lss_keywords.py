@@ -112,7 +112,9 @@ def test_offsets_in_a_list_add_up_and_take_what_the_helper_takes(book):
 
 FAMILY, GAUSSIAN = sg.GammaLS(), sg.GaussianLS()
 CLASSES = sg.MultinomialLSS(("no", "discrete", "class", "Fire and theft"))
+OPTION, HURDLE = sg.MultinomialLSS(("no", "discrete")), sg.Hurdle(sg.GammaLS())
 REFUSED = {
+    "a yes or no given as text": (lambda: sg.ZIP(tied="False"), TypeError, "tied must be bool"),
     "a parameter of another family": (
         lambda: sg.SuperLSS(FAMILY, shape=[]),
         TypeError,
@@ -188,6 +190,18 @@ ROUND_TRIPS = {
         lambda: sg.SuperLSS(FAMILY, mean=[]),
         "    sg.GammaLS(),\n    mean=[],\n)",
     ),
+    "nothing but constants, the first a class named as an option": (
+        lambda: sg.SuperLSS(OPTION, sg.bind_predictor(OPTION, "discrete"), discrete=True),
+        "    family,\n    sg.bind_predictor(family, 'discrete'),\n    discrete=True,\n)",
+    ),
+    "a class spelt with a separate accent": (
+        lambda: sg.SuperLSS(sg.MultinomialLSS(("non", "vole\u0301")), **{"vol\u00e9": "age"}),
+        "    vol\u00e9=[age],\n)",
+    ),
+    "a hurdle's cloglog link, by name": (
+        lambda: sg.SuperLSS(HURDLE, sg.bind_predictor(HURDLE, "zero", "age", link="cloglog")),
+        "    zero=family.zero(age, link=",
+    ),
     "a class named as an option": (
         lambda: sg.SuperLSS(
             CLASSES,
@@ -213,12 +227,9 @@ def test_the_text_of_a_model_is_the_keyword_form_and_rebuilds_it(case):
     again = run["model"]
     assert again.to_python() == text
     for one, other in zip(model.predictors, again.predictors, strict=True):
-        assert (one.name, one.intercept, one.link, one.offset) == (
-            other.name,
-            other.intercept,
-            other.link,
-            other.offset,
-        )
+        assert (one.name, one.intercept, one.offset) == (other.name, other.intercept, other.offset)
+        # A link given as an object has no equality of its own.
+        assert one.link == other.link or type(one.link) is type(other.link) is sg.ZeroCloglogLink
         assert list(one.features) == list(other.features)
 
 

@@ -295,7 +295,11 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         else:
             keywords[p.name] = call
     if not bound and not keywords:  # SuperLSS requires at least one declared parameter.
-        keywords[predictors[0].name] = "[]"
+        first = predictors[0].name
+        if helped := first in built:
+            bound.append(f"sg.bind_predictor(family, {text.lit(first)})")
+        else:
+            keywords[first] = "[]"
     if (beside := model.free_levels_model_) is not None:
         written = []
         for p, q, mine in zip(predictors, beside.predictors, variables, strict=True):

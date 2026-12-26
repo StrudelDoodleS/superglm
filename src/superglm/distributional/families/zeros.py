@@ -785,6 +785,7 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
     ZIP, ZINB, ZIT : Structural extra zeros alongside a base law's own zeros.
     """
 
+    named_links: ClassVar = {("zero", "cloglog"): ZeroCloglogLink()}
     _BASES: ClassVar = (GammaLS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, *_COUNTS)
     _ZERO = ParameterSpec(
         "zero",
@@ -818,6 +819,12 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
                 "omit parametrisation or pass 'base'."
             )
         super().__post_init__()
+
+
+def _inflated(base, tied: bool, parametrisation: Literal["mean", "base"]) -> _ZeroInflated:
+    if not isinstance(tied, bool):
+        raise TypeError("tied must be bool")
+    return (_TiedZeroInflated if tied else _ZeroInflated)(base, parametrisation)
 
 
 def ZIP(*, tied: bool = False, parametrisation: Literal["mean", "base"] = "mean") -> _ZeroInflated:
@@ -857,7 +864,7 @@ def ZIP(*, tied: bool = False, parametrisation: Literal["mean", "base"] = "mean"
     ZIT : Zero-inflated Tweedie family.
     Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
     """
-    return (_TiedZeroInflated if tied else _ZeroInflated)(PoissonLS(), parametrisation)
+    return _inflated(PoissonLS(), tied, parametrisation)
 
 
 def ZINB(*, tied: bool = False, parametrisation: Literal["mean", "base"] = "mean") -> _ZeroInflated:
@@ -882,7 +889,7 @@ def ZINB(*, tied: bool = False, parametrisation: Literal["mean", "base"] = "mean
     ZIT : Zero-inflated Tweedie family.
     Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
     """
-    return (_TiedZeroInflated if tied else _ZeroInflated)(NegativeBinomialLS(), parametrisation)
+    return _inflated(NegativeBinomialLS(), tied, parametrisation)
 
 
 def ZIT(
@@ -918,8 +925,7 @@ def ZIT(
     ZINB : Zero-inflated negative binomial family.
     Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
     """
-    base = TweedieLSS(power_lower, power_upper)
-    return (_TiedZeroInflated if tied else _ZeroInflated)(base, parametrisation)
+    return _inflated(TweedieLSS(power_lower, power_upper), tied, parametrisation)
 
 
 for _kind in (_ZeroInflated, _TiedZeroInflated, Hurdle):

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import keyword
 import re
+import unicodedata
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, cast
@@ -108,6 +109,8 @@ class MultinomialLikelihoodPlan:
 
 def _identifiers(labels: Sequence[str]) -> list[str]:
     """Convert class labels to unique non-keyword Python identifiers, falling back to ``class_0``, ..."""
+    # NEON: Python reads identifiers in this normal form, so a keyword typed as the label matches.
+    labels = [unicodedata.normalize("NFKC", label) for label in labels]
     names = [re.sub(r"\W+", "_", label).strip("_") for label in labels]
     names = [n if n.isidentifier() and not keyword.iskeyword(n) else f"class_{n}" for n in names]
     if len(set(names)) == len(names) and "class_" not in names:
