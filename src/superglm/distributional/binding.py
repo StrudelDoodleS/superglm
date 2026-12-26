@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from types import MethodType
 from typing import Any, Literal, cast
 
-from superglm.distributional.family import DistributionalFamily, validate_family
+from superglm.distributional.family import DistributionalFamily, family_label, validate_family
 from superglm.distributional.predictor import Predictor
 from superglm.features._spline_config import warn_open_factor_smooths
 from superglm.features.factor_smooth import FactorSmooth, check_terms_on_factor_smooth_groups
@@ -55,7 +55,7 @@ class BoundPredictor:
         names = tuple(parameter.name for parameter in validate_family(self.family))
         if self._template.name not in names:
             raise ValueError(
-                f"Unknown predictor {self._template.name!r} for {type(self.family).__name__}; "
+                f"Unknown predictor {self._template.name!r} for {family_label(self.family)}; "
                 f"valid predictors: {', '.join(names)}"
             )
         object.__setattr__(self, "_template", _copy_template(self._template))
@@ -173,7 +173,7 @@ def bind_predictor(
     # Checked after the name and controls, so their errors come first.
     if not intercept and not normalized.features and not normalized.interaction_specs:
         raise ValueError(
-            f"The {name!r} predictor of {type(family).__name__} was declared with no "
+            f"The {name!r} predictor of {family_label(family)} was declared with no "
             "terms and intercept=False, so it has no coefficients to fit. Keep its "
             "intercept (intercept=True) or give it at least one term."
         )
@@ -230,7 +230,7 @@ def _missing_message(
 ) -> str:
     helpers = _helper_names(family)
     lines = [
-        f"{type(family).__name__} is missing a predictor for {', '.join(missing)}.",
+        f"{family_label(family)} is missing a predictor for {', '.join(missing)}.",
         "",
         "SuperLSS(",
         "    family,",

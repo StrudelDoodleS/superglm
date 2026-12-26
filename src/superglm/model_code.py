@@ -32,6 +32,7 @@ import numpy as np
 import superglm
 from superglm._row_arrays import label_values
 from superglm.distributional.binding import _helper_names
+from superglm.distributional.families.zeros import _ZeroInflated
 from superglm.distributional.predictor import Predictor
 from superglm.distributions import DISTRIBUTION_SHORTCUTS, resolve_distribution
 from superglm.features._spline_runtime import period_of
@@ -540,6 +541,8 @@ class _Text:
 
     def object(self, x: Any, **known: Any) -> str:
         """``x`` as a call of its public class."""
+        if isinstance(x, _ZeroInflated):
+            return f"sg.{x!r}"
         kind = type(x)
         if getattr(superglm, kind.__name__, None) is not kind:
             raise _UnwrittenError(kind.__name__)

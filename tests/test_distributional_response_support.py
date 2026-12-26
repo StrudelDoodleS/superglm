@@ -5,27 +5,29 @@ from __future__ import annotations
 import pytest
 
 import superglm.distributional.families as families
-from superglm.distributional.families import DirichletLSS, GammaLS, PoissonLS
+from superglm.distributional.families import ZIP, DirichletLSS, GammaLS, Hurdle
 from superglm.distributional.family import ParameterSupport
 
 _REAL_LINE = {"GaussianLS", "TwoPieceNormalLSS"}
 _ZERO_INCLUDED = {"GeneralizedParetoLSS", "NegativeBinomialLS", "TweedieLSS", "LomaxLSS"}
-_ZERO_INCLUDED |= {"PoissonLS", "Hurdle", "TiedZeroInflated", "ZeroInflated"}
+_ZERO_INCLUDED |= {"PoissonLS", "Hurdle", "ZIP", "ZIP(tied=True)"}
 # A law with a zero part wraps another; it counts where that one does.
-_BASES = {"Hurdle": (GammaLS(),)}
-_BASES |= dict.fromkeys(("TiedZeroInflated", "ZeroInflated"), (PoissonLS(),))
-_COUNTS = {"NegativeBinomialLS", "PoissonLS", "TiedZeroInflated", "ZeroInflated"}
+_WRAPPING = {"Hurdle": Hurdle(GammaLS()), "ZIP": ZIP(), "ZIP(tied=True)": ZIP(tied=True)}
+_COUNTS = {"NegativeBinomialLS", "PoissonLS", "ZIP", "ZIP(tied=True)"}
 SCALAR_FAMILIES = sorted(
-    name
-    for name in families.__all__
-    if hasattr(getattr(families, name), "parameters")
-    and name not in ("DirichletLSS", "MultinomialLSS")
+    set(_WRAPPING)
+    | {
+        name
+        for name in families.__all__
+        if hasattr(getattr(families, name), "parameters")
+        and name not in ("DirichletLSS", "MultinomialLSS")
+    }
 )
 
 
 @pytest.mark.parametrize("name", SCALAR_FAMILIES)
 def test_every_scalar_family_declares_its_response_support(name):
-    family = getattr(families, name)(*_BASES.get(name, ()))
+    family = _WRAPPING.get(name) or getattr(families, name)()
     support = getattr(family, "response_support", None)
     assert isinstance(support, ParameterSupport), f"declare response_support on {name}"
     assert (support.lower, support.upper) == (None if name in _REAL_LINE else 0.0, None)

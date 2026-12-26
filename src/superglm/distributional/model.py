@@ -31,6 +31,7 @@ from superglm.distributional.family import (
     ResponseBoundaryFamily,
     _likelihood_reuse_contract,
     bounded_observation,
+    family_label,
     plan_observation,
 )
 from superglm.distributional.fit_state import (
@@ -972,8 +973,8 @@ class DenseDistributionalModel:
         at = np.zeros(1)
         if not (isinstance(family, AtomFamily) and family.response_support.contains(at)[0]):
             raise NotImplementedError(
-                f"{type(family).__name__} has no point mass at zero. Use Hurdle, ZeroInflated, "
-                "TiedZeroInflated, a count family or TweedieLSS."
+                f"{family_label(family)} has no point mass at zero. Use ZIP, ZINB, ZIT, "
+                "Hurdle, a count family or TweedieLSS."
             )
         chances = getattr(family, "zero_chances", lambda theta: {"zero": family.cdf(at, theta)})
         found = {"zero": np.empty(0)}
@@ -1299,8 +1300,8 @@ def _fit_once(
         getattr(family, "capabilities", None), "censored_response", False
     ):
         raise UnsupportedLikelihoodContractError(
-            f"{type(family).__name__} does not fit truncated or censored rows. "
-            "Every built-in scalar family except PoissonLS, ZeroInflated, TiedZeroInflated and "
+            f"{family_label(family)} does not fit truncated or censored rows. "
+            "Every built-in scalar family except PoissonLS, ZIP, ZINB, ZIT and "
             "Hurdle supports these observations; use a compatible family or drop "
             "truncation= and censored= to read every row as complete"
         )
@@ -1336,7 +1337,7 @@ def _fit_once(
         getattr(likelihood_plan, "observation", None), ObservationContract
     ):
         raise UnsupportedLikelihoodContractError(
-            f"{type(family).__name__} bound truncated or censored rows into a plan with no "
+            f"{family_label(family)} bound truncated or censored rows into a plan with no "
             "observation contract; a bounds-aware plan exposes it as plan.observation, which "
             "the diagnostics, the corrected covariance and the curvature choice read"
         )

@@ -33,6 +33,7 @@ from superglm.distributional.family import (
     LimitRowDisclosingFamily,
     ObservationContract,
     WallDisclosingFamily,
+    family_label,
     plan_observation,
 )
 from superglm.distributional.inference import JointInference, compute_joint_inference
@@ -979,7 +980,7 @@ def _dropped_direction_disclosure(
         return None
     names = tuple(layout.coefficient_names[i] for i in np.flatnonzero(selected))
     zero_se = bool(np.all(cov_diag[selected] == 0.0))
-    return lss_dropped_direction_message(type(family).__name__, names, zero_se=zero_se)
+    return lss_dropped_direction_message(family_label(family), names, zero_se=zero_se)
 
 
 def _separated(layout: StackedLayout, predictors: Sequence[CompiledPredictor]) -> NDArray[np.bool_]:
@@ -1052,9 +1053,9 @@ def _disclosures(
         family, "diagnoses_any_curvature_fallback", False
     )
     if projected:
-        messages.append(lss_semidefinite_curvature_message(type(family).__name__))
+        messages.append(lss_semidefinite_curvature_message(family_label(family)))
     elif used_to_refuse and telemetry.actual_source == "fisher":
-        messages.append(lss_fisher_curvature_message(type(family).__name__))
+        messages.append(lss_fisher_curvature_message(family_label(family)))
     # A failed coefficient fit also benefits from the family's existing
     # diagnosis (e.g. an unbounded concentration), even before a fallback.
     diagnosed = projected or used_to_refuse or not solver_result.converged
@@ -1289,7 +1290,7 @@ def prepare_distributional_fit_state(
         exact_face_components=exact_face_components,
         warnings=(
             *(
-                (lss_no_ascent_direction_message(type(family).__name__),)
+                (lss_no_ascent_direction_message(family_label(family)),)
                 if solver_result.convergence_reason == "no_ascent_direction"
                 else ()
             ),
@@ -1308,7 +1309,7 @@ def prepare_distributional_fit_state(
                 if compact_null.converged
                 else (
                     lss_null_model_nonconvergence_message(
-                        type(family).__name__, compact_null.convergence_reason
+                        family_label(family), compact_null.convergence_reason
                     ),
                 )
             ),

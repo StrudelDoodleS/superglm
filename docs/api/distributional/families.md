@@ -27,12 +27,11 @@ the predictor for that parameter.
   skew of a two-piece log-normal.
 - {py:class}`~superglm.TwoPieceNormalLSS`: location, scale and skew of a
   two-piece normal on the real line.
-- {py:class}`~superglm.ZeroInflated`: wraps a count or Tweedie family (`PoissonLS`,
-  `NegativeBinomialLS` or `TweedieLSS`) and adds `extra_zero`, the probability of a
+- {py:func}`~superglm.ZIP`, {py:func}`~superglm.ZINB` and {py:func}`~superglm.ZIT`: take `PoissonLS`,
+  `NegativeBinomialLS` or `TweedieLSS` and add `extra_zero`, the probability of a
   structural zero beside the base law's own zeros. See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
-- {py:class}`~superglm.TiedZeroInflated`: wraps a count or Tweedie family (`PoissonLS`,
-  `NegativeBinomialLS` or `TweedieLSS`) without a separate zero predictor, tying the
+- <!-- NEON: reword this item and the one above --> The same three with `tied=True`: without a separate zero predictor, tying the
   extra-zero log-odds to the mean as `logit(p) = zero_level - zero_slope * log(mean)` with
   one scalar level and slope by default. See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
@@ -71,8 +70,9 @@ a class and gives the evidence.
    superglm.TweedieLSS
    superglm.TwoPieceLogNormalLSS
    superglm.TwoPieceNormalLSS
-   superglm.ZeroInflated
-   superglm.TiedZeroInflated
+   superglm.ZIP
+   superglm.ZINB
+   superglm.ZIT
    superglm.Hurdle
    superglm.ZeroCloglogLink
    superglm.DirichletLSS
@@ -81,7 +81,7 @@ a class and gives the evidence.
 
 ## Observation and weight support
 
-`PoissonLS`, `ZeroInflated`, `TiedZeroInflated` and `Hurdle` accept complete observations only. The eleven other scalar
+`PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven other scalar
 families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
@@ -106,7 +106,7 @@ responses additionally require matching row indices and component identities.
 | `LogLogisticLSS` | refused | yes | restricted at small shape, below |
 | `TwoPieceNormalLSS` | refused | yes | refused |
 | `TwoPieceLogNormalLSS` | refused | yes | refused |
-| `PoissonLS`, `ZeroInflated`, `TiedZeroInflated`, `Hurdle` | refused | yes | complete observations only |
+| `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` | refused | yes | complete observations only |
 
 Integer frequency weights multiply the entire normalized row contribution
 once, including its truncation denominator. Unit prior and unit frequency

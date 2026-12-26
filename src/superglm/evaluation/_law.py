@@ -366,6 +366,7 @@ def distribution_function_reason(family: Any, prior: NDArray | None) -> str | No
     from superglm.distributional.family import (
         DistributionFunctionFamily,
         PriorWeightedDistributionFunctionFamily,
+        family_label,
     )
 
     if prior is None and isinstance(family, DistributionFunctionFamily):
@@ -374,7 +375,7 @@ def distribution_function_reason(family: Any, prior: NDArray | None) -> str | No
         return None
     weighted = "" if prior is None else " under prior weights other than 1"
     return (
-        f"{type(family).__name__}{weighted} gives no distribution function here, and the "
+        f"{family_label(family)}{weighted} gives no distribution function here, and the "
         "Brier score of each threshold reads one; compare the models' CRPS with "
         "superglm.compare(..., which='crps') instead"
     )
@@ -588,9 +589,11 @@ def _refuse_lss_outside_support(family: Any, rows: Any) -> float:
 
     ``rows`` is a ``_ScoringRows`` holding the retained observations.
     """
+    from superglm.distributional.family import family_label
+
     floor = _lss_support_lower(family)
     positions = np.asarray(rows.positions, dtype=np.intp)
-    _refuse_outside_support(type(family).__name__, rows.response, positions, floor, np.inf)
+    _refuse_outside_support(family_label(family), rows.response, positions, floor, np.inf)
     if getattr(family, "count_response", False):
         weights = np.ones(len(rows.response)) if rows.prior_law is None else rows.prior_law
         refuse_broken_counts(rows.response, weights, positions)

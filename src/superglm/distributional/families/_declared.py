@@ -43,6 +43,7 @@ from superglm.distributional.family import (
     ObservationContract,
     ParameterSpec,
     ParameterSupport,
+    family_label,
     validated_derivative_order,
     validated_parameter_matrix,
 )
@@ -351,16 +352,14 @@ class DeclaredScalarFamily:
         def exact_response(values):
             response = validated_float_response(
                 values,
-                message=f"{type(self).__name__} requires a non-empty finite response vector in its support",
+                message=f"{family_label(self)} requires a non-empty finite response vector in its support",
                 lower=self.spec.response_lower,
                 lower_inclusive=True,
             )
             if not self.spec.response_lower_inclusive and np.any(
                 response == self.spec.response_lower
             ):
-                raise ValueError(
-                    f"{type(self).__name__} exact response is outside its open support"
-                )
+                raise ValueError(f"{family_label(self)} exact response is outside its open support")
             return response
 
         bounds = getattr(observation, "bounds", None)
@@ -390,7 +389,7 @@ class DeclaredScalarFamily:
             theta,
             n_observations=n_observations,
             parameters=self.parameters,
-            family_name=type(self).__name__,
+            family_name=family_label(self),
         )
 
     def bind_likelihood(self, y, weights, observation):
@@ -405,7 +404,7 @@ class DeclaredScalarFamily:
         semantics = weights.provenance.contract.semantics
         if semantics == "prior" and not weights.provenance.all_unit:
             raise UnsupportedLikelihoodContractError(
-                f"{type(self).__name__} {self.prior_weight_refusal}"
+                f"{family_label(self)} {self.prior_weight_refusal}"
             )
         if semantics not in ("frequency", "prior", "case"):
             raise UnsupportedLikelihoodContractError(
@@ -420,7 +419,7 @@ class DeclaredScalarFamily:
             response,
             weights,
             support_lower=self.spec.response_lower,
-            family_name=type(self).__name__,
+            family_name=family_label(self),
         )
         carrier = censored_carrier(
             self._kernel.carrier(self._density_response(response, observation), weights.values),
@@ -440,7 +439,7 @@ class DeclaredScalarFamily:
 
     def _plan(self, plan, n_observations):
         candidate = typed_plan(
-            plan, DeclaredScalarPlan, n_observations, family_name=type(self).__name__
+            plan, DeclaredScalarPlan, n_observations, family_name=family_label(self)
         )
         if (
             candidate.law_key != self.spec.law_key

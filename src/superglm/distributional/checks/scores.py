@@ -50,6 +50,7 @@ from superglm.distributional.family import (
     PriorWeightedVarianceFamily,
     VarianceFamily,
     bounded_observation,
+    family_label,
     plan_observation,
     validated_parameter_matrix,
 )
@@ -490,8 +491,8 @@ _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64
     "TweedieLSS": _tweedie_crps,
     "NegativeBinomialLS": _negative_binomial_crps,
     "PoissonLS": _poisson_crps,
-    "ZeroInflated": _zero_part_crps,
-    "TiedZeroInflated": _zero_part_crps,
+    "_ZeroInflated": _zero_part_crps,
+    "_TiedZeroInflated": _zero_part_crps,
     "Hurdle": _zero_part_crps,
 }
 
@@ -507,8 +508,8 @@ def crps_closed_form(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.floa
     ``theta`` is the ``(n, k)`` natural-parameter matrix in the family's own
     coordinates and must lie inside its support; ``y`` broadcasts to ``n``.
     """
-    name = type(family).__name__
-    formula = _CLOSED_FORMS.get(name)
+    name = family_label(family)
+    formula = _CLOSED_FORMS.get(type(family).__name__)
     if formula is None:
         raise NotImplementedError(
             f"{name} has no catalogued closed-form CRPS; score it with the numeric "
@@ -1019,7 +1020,7 @@ def _row_law(fitted: Any, rows: _ScoringRows) -> DistributionFunctionFamily:
             rows.response, rows.resolved, bounded_observation(rows.bounds)
         )
         raise UnsupportedLikelihoodContractError(
-            f"{type(family).__name__} has no prior-weighted distribution function, so "
+            f"{family_label(family)} has no prior-weighted distribution function, so "
             "non-unit prior weights cannot be scored"
         )
     return _PriorWeightedRowLaw(family, rows.prior_law)
@@ -1168,7 +1169,7 @@ def _retained_crps(
         )
     if method == "closed":
         raise NotImplementedError(
-            f"{type(fitted.family).__name__} has no catalogued prior-weighted closed-form CRPS"
+            f"{family_label(fitted.family)} has no catalogued prior-weighted closed-form CRPS"
         )
     return crps_numeric(row_law, rows.response, theta, n_nodes=n_nodes)
 

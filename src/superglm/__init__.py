@@ -63,7 +63,7 @@ if _typing.TYPE_CHECKING:
         TwoPieceLogNormalLSS,
         TwoPieceNormalLSS,
     )
-    from superglm.distributional.families.zeros import Hurdle, TiedZeroInflated, ZeroInflated
+    from superglm.distributional.families.zeros import ZINB, ZIP, ZIT, Hurdle
     from superglm.distributional.predictor import Predictor
     from superglm.distributional.splice import Splice
     from superglm.distributional.tail_checks import (
@@ -295,7 +295,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.families.poisson": ("PoissonLS",),
     "superglm.distributional.families.tweedie": ("TweedieLSS",),
     "superglm.distributional.families.two_piece": ("TwoPieceLogNormalLSS", "TwoPieceNormalLSS"),
-    "superglm.distributional.families.zeros": ("Hurdle", "TiedZeroInflated", "ZeroInflated"),
+    "superglm.distributional.families.zeros": ("Hurdle", "ZINB", "ZIP", "ZIT"),
     "superglm.distributional.predictor": ("Predictor",),
     "superglm.distributional.splice": ("Splice",),
     "superglm.distributional.tail_checks": (
@@ -622,8 +622,9 @@ __all__ = [
     "TweedieLSS",
     "TwoPieceLogNormalLSS",
     "TwoPieceNormalLSS",
-    "ZeroInflated",
-    "TiedZeroInflated",
+    "ZIP",
+    "ZINB",
+    "ZIT",
     "Hurdle",
     "Predictor",
     "PathResult",

@@ -38,10 +38,17 @@ _TABLES = ("DirichletLSS", "MultinomialLSS")
 #: Arguments of the families that need some to be built.
 _ARGUMENTS = {
     **dict.fromkeys(_TABLES, (("a", "b", "c"),)),
-    **dict.fromkeys(("TiedZeroInflated", "ZeroInflated"), (families.PoissonLS(),)),
     "Hurdle": (families.GammaLS(),),
 }
-_COUNTS = ("NegativeBinomialLS", "PoissonLS", "TiedZeroInflated", "ZeroInflated")
+#: Functions build these, so the walk over the exported classes misses them.
+_INFLATED = {"ZIP": families.ZIP(), "ZIP(tied=True)": families.ZIP(tied=True)}
+_COUNTS = ("NegativeBinomialLS", "PoissonLS", "ZIP", "ZIP(tied=True)")
+
+
+def _family(name: str, **options):
+    if name in _INFLATED:
+        return _INFLATED[name]
+    return getattr(families, name)(*_ARGUMENTS.get(name, ()), **options)
 
 
 def _family_names() -> list[str]:
@@ -53,7 +60,7 @@ def _family_names() -> list[str]:
             continue
         if isinstance(kind(*_ARGUMENTS.get(name, ())), DistributionalFamily):
             names.append(name)
-    return names
+    return [*names, *_INFLATED]
 
 
 def _responses(name: str, rng: np.random.Generator) -> np.ndarray:
@@ -75,7 +82,7 @@ def test_every_check_answers_or_says_why_for_each_family(name):
     is unavailable with a sentence, and a check not offered is never answered. Mutation check:
     without the variance capability in ``_unsupported`` NegativeBinomialLS offers actual over
     expected and its body raises ``NotImplementedError``."""
-    family = getattr(families, name)(*_ARGUMENTS.get(name, ()))
+    family = _family(name)
     rng = np.random.default_rng(SEED)
     X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, N_FIT + N_HELD)})
     y = _responses(name, rng)
@@ -225,7 +232,7 @@ def _far_bodies(name: str, options: dict, far: float = _FAR) -> tuple[SuperLSS, 
 
     Every parameter but the first is on ``x``; Dirichlet's first concentration is.
     """
-    family = getattr(families, name)(*_ARGUMENTS.get(name, ()), **options)
+    family = _family(name, **options)
     names = [parameter.name for parameter in family.parameters]
     on_x = names[:1] if name == "DirichletLSS" else names[1:]
     predictors = [bind_predictor(family, p, *(["x"] if p in on_x else [])) for p in names]

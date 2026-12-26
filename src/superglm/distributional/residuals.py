@@ -38,6 +38,7 @@ from superglm.distributional.family import (
     PriorWeightedDistributionFunctionFamily,
     ResponseWindowFamily,
     bounded_observation,
+    family_label,
     plan_observation,
 )
 
@@ -546,7 +547,7 @@ def _evaluate_residuals(
     prior_law = None if not prior or resolved.provenance.all_unit else resolved.values
     if prior_law is not None and not isinstance(family, PriorWeightedDistributionFunctionFamily):
         raise NotImplementedError(
-            f"{type(family).__name__} has no prior-weighted distribution function, so the "
+            f"{family_label(family)} has no prior-weighted distribution function, so the "
             "row law under non-unit prior weights is unavailable; fit with unit weights, "
             "declare frequency semantics, or implement "
             "PriorWeightedDistributionFunctionFamily"
@@ -571,14 +572,14 @@ def _evaluate_residuals(
     if bounds is not None:
         if getattr(family, "count_response", False):
             raise NotImplementedError(
-                f"Residuals of a count model ({type(family).__name__}) are not available "
+                f"Residuals of a count model ({family_label(family)}) are not available "
                 "for censored or truncated rows. Score bounded rows with "
                 "scores(..., which=('log',)) or check conditional probabilities directly "
                 "with predict_cdf()."
             )
         if not isinstance(family, ResponseWindowFamily) or isinstance(family, AtomFamily):
             raise NotImplementedError(
-                f"{type(family).__name__} has no tail-safe window probability for continuous "
+                f"{family_label(family)} has no tail-safe window probability for continuous "
                 "rows, so residuals of its truncated or censored rows are unavailable"
             )
 

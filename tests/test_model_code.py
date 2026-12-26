@@ -157,7 +157,7 @@ def _hurdle():
 
 def _tied():
     X, y = _counts()
-    family = sg.TiedZeroInflated(sg.PoissonLS())
+    family = sg.ZIP(tied=True)
     model = sg.SuperLSS(family, family.mean(sg.s("x", k=6), sg.cat("area")))
     return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
 

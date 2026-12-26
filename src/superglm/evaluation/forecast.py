@@ -877,7 +877,7 @@ def _lss_sampler(
     """The family's draw at each row's parameters, or ``None`` and the reason there is none:
     a family with no quantile function for these rows, or masses that are not whole rows."""
     from superglm.distributional.checks.calibration import _row_law
-    from superglm.distributional.family import DistributionFunctionFamily
+    from superglm.distributional.family import DistributionFunctionFamily, family_label
 
     direct_precision = (
         np.ones(len(rows.positions), dtype=np.float64)
@@ -893,7 +893,7 @@ def _lss_sampler(
         has_one = isinstance(family, DistributionFunctionFamily)
         weighted = " under prior weights other than 1" if has_one else ""
         return None, (
-            f"{type(family).__name__} has no quantile function{weighted} to draw from; pass "
+            f"{family_label(family)} has no quantile function{weighted} to draw from; pass "
             "replicates= with outcomes drawn under the law you claim"
         )
     frequency = rows.semantics == "frequency"
@@ -988,16 +988,14 @@ def _lss_forecast(
 ) -> Forecast:
     from superglm._frame import as_eager_frame
     from superglm.distributional.checks.calibration import _retained_rows
-    from superglm.distributional.family import DefaultPredictionFamily
+    from superglm.distributional.family import DefaultPredictionFamily, family_label
     from superglm.distributional.observation import unvalidated_bound_arrays
     from superglm.distributional.response import require_scalar_response
 
     family = fitted.family
     require_scalar_response(family, "a mean check")
     if not isinstance(family, DefaultPredictionFamily):
-        raise ValueError(
-            f"{type(family).__name__} names no predicted mean, so it has no mean check"
-        )
+        raise ValueError(f"{family_label(family)} names no predicted mean, so it has no mean check")
     n = len(as_eager_frame(X))
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
     if censored is not None:

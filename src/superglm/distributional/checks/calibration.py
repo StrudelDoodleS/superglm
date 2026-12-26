@@ -53,6 +53,7 @@ from superglm.distributional.family import (
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedVarianceFamily,
     VarianceFamily,
+    family_label,
 )
 
 # The response and offset shapes are checked before zero-weight rows are
@@ -428,7 +429,7 @@ def _row_law(family: Any, prior_law: NDArray | None) -> tuple[Any, Any]:
         return family.cdf, family.quantile
     if not isinstance(family, PriorWeightedDistributionFunctionFamily):
         raise NotImplementedError(
-            f"{type(family).__name__} has no prior-weighted distribution function, so the row "
+            f"{family_label(family)} has no prior-weighted distribution function, so the row "
             "law under non-unit prior weights is unavailable; fit with unit weights, declare "
             "frequency semantics, or implement PriorWeightedDistributionFunctionFamily"
         )

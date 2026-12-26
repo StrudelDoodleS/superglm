@@ -718,25 +718,26 @@ def test_a_binomial_law_without_whole_trials_keeps_its_mean_checks() -> None:
     assert compared.overall == sg.compare(model.predict(X), flat, None, y, sample_weight=w).overall
 
 
-#: The law wrapped by each family with a zero part.
-_WRAPPED = {"Hurdle": (sg.GammaLS(),)}
-_WRAPPED |= dict.fromkeys(("TiedZeroInflated", "ZeroInflated"), (sg.PoissonLS(),))
+def _built_in_families():
+    """Yield each exported family that needs no names of its own, with ``ZIP`` tied and untied."""
+    import superglm.distributional.families as families
+
+    for name in families.__all__:
+        kind = getattr(families, name)
+        if isinstance(kind, type) and name not in _TAKE_ARGUMENTS:
+            yield name, kind(sg.GammaLS()) if name == "Hurdle" else kind()
+    yield from (("ZIP", sg.ZIP()), ("ZIP(tied=True)", sg.ZIP(tied=True)))
 
 
 @pytest.mark.pins_behaviour
 def test_the_default_score_is_defined_across_each_familys_support() -> None:
     """Every family a mean check reads defaults to a score defined on outcomes inside its
     support: squared error where they can be negative, a deviance where they are amounts."""
-    import superglm.distributional.families as families
     from superglm.distributional.family import DefaultPredictionFamily
     from superglm.evaluation.forecast import _lss_score
 
     checked = []
-    for name in families.__all__:
-        kind = getattr(families, name)
-        if not isinstance(kind, type) or name in _TAKE_ARGUMENTS:
-            continue
-        family = kind(*_WRAPPED.get(name, ()))
+    for name, family in _built_in_families():
         support = getattr(family, "response_support", None)
         if not isinstance(family, DefaultPredictionFamily) or support is None:
             continue
@@ -834,7 +835,6 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
     rows (under prior weights, every family without a prior-weighted one) has no sampler and
     says why, as an unsampleable binomial does, and its chart has no band. NegativeBinomialLS
     draws from its own generator, with or without prior weights."""
-    import superglm.distributional.families as families
     from superglm.distributional.family import (
         DefaultPredictionFamily,
         DistributionFunctionFamily,
@@ -845,11 +845,7 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
     n = 120
     X = pd.DataFrame({"g": rng.choice(list("ab"), n)})
     walked, unsampled = [], []
-    for name in families.__all__:
-        kind = getattr(families, name)
-        if not isinstance(kind, type) or name in _TAKE_ARGUMENTS:
-            continue
-        family = kind(*_WRAPPED.get(name, ()))
+    for name, family in _built_in_families():
         if not isinstance(family, DefaultPredictionFamily):
             continue
         y = _outcomes_for(family, rng, n)

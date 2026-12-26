@@ -32,6 +32,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from superglm._frame import EagerFrame, FrameLike
 from superglm._link_display import link_name
+from superglm.distributional.family import family_label
 from superglm.distributional.link_predictors import with_aliases
 from superglm.distributional.posterior import CovarianceKind
 from superglm.distributional.prediction_design import DesignRows, build_feature_rows
@@ -179,7 +180,7 @@ def summary(
     result, state = fitted.fitted_result, fitted.fit_state
     fit = "REML" if fitted.smoothing is not None else "given smoothing" if fitted.lambdas else "ML"
     heading = [
-        ("Family", _in_words(type(fitted.family).__name__)),
+        ("Family", _in_words(family_label(fitted.family))),
         ("Rows", f"{fitted.null_model.n_observations:,}"),
         ("Log-likelihood", f"{result.log_likelihood:,.1f}"),
         ("Effective df", f"{result.total_effective_df:,.1f}"),
@@ -501,9 +502,9 @@ def _lambda(value: float) -> str:
 
 
 def _in_words(name: str) -> str:
-    """Convert a family class name such as ``NegativeBinomialLS`` into words (``"Negative binomial"``)."""
-    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", re.sub(r"LSS?$", "", name))
-    return words[:1] + words[1:].lower()
+    """NEON: ``NegativeBinomialLS`` becomes ``"Negative binomial"``; ``ZIP(tied=True)`` stays."""
+    name = re.sub(r"LSS?$", "", name)
+    return re.sub(r"(?<=[a-z])[A-Z]", lambda capital: f" {capital[0].lower()}", name)
 
 
 def _meaning(spec: Any) -> str:
