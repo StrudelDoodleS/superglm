@@ -434,7 +434,7 @@ CLAIMS = np.array([[10, 40, 12], [10, 20, 18]])  # of 100 policies each, by grou
 
 
 def weekly(third=WEEKS[2]):
-    """NEON: 600 policies over three renewal weeks and two groups; ``third`` is the last week, blank by default."""
+    """Return 600 rows across three weeks and two groups, with ``third`` in the last week (blank by default)."""
     X = pd.DataFrame(
         {
             "week": np.tile(np.where(np.isnat(WEEKS), third, WEEKS), 200),
@@ -448,9 +448,11 @@ def weekly(third=WEEKS[2]):
 @pytest.mark.parametrize("blanks", [True, False])
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_nanosecond_week_is_one_label_wherever_it_is_read(engine, blanks):
-    """NEON: fact: a datetime64[ns] week in cat() is priced at its cell mean, alone or beside a blank, after
-    pickle, in any unit; its table row has its weight. Before: a known week was called unseen and, in a complete
-    column, its interaction read 0."""
+    """Treat nanosecond dates as the same categorical labels across fitting, scoring, pickling and rating tables.
+
+    If this fails, a known week is treated as unseen when scored without blanks, an interaction on
+    a complete nanosecond column silently reads as zero, or rating-table weights drop to zero.
+    """
     X, y = weekly() if blanks else weekly(np.datetime64("2024-01-15"))
     opted = {"missing": "level"} if blanks else {}
     week, group = sg.cat("week", base="first", **opted), sg.cat("group")
@@ -468,7 +470,10 @@ def test_a_nanosecond_week_is_one_label_wherever_it_is_read(engine, blanks):
 
 
 def test_a_grouped_nanosecond_week_reads_the_groupings_text():
-    """NEON: fact: collapse_levels() on a nanosecond column covers the same weeks with and without blanks."""
+    """Match nanosecond dates against ``collapse_levels()`` groups whether or not the scored batch has blanks.
+
+    If this fails, grouped nanosecond dates are misclassified or rejected when blanks are absent.
+    """
     X, y = weekly()
     groups = {"early": ["2024-01-01"], "next": ["2024-01-08"]}
     week = sg.cat("week", grouping=sg.collapse_levels(X["week"], groups=groups), missing="level")
@@ -478,7 +483,10 @@ def test_a_grouped_nanosecond_week_reads_the_groupings_text():
 
 
 def test_a_model_saved_with_integer_weeks_still_scores():
-    """NEON: fact: older saves hold a nanosecond level as its integer count; they price a nanosecond column."""
+    """Score nanosecond date columns on saved models whose fitted levels were stored as integer counts.
+
+    If this fails, loading an older saved model and scoring new nanosecond dates rejects known levels.
+    """
     X, y = weekly()
     m = sg.SuperGLM(terms=[sg.cat("week", missing="level", base="first")]).fit(X, y)
     spec = m._specs["week"]
@@ -494,8 +502,11 @@ def test_a_model_saved_with_integer_weeks_still_scores():
 
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_nanosecond_random_effect_shrinks_each_week_by_its_own_claims(engine):
-    """NEON: fact: with precision 4, each week's effect b solves claims - 200 exp(a + b) = 4 b with sum(b) = 0,
-    also when scored; before, scored weeks read the population."""
+    """Keep each nanosecond week's shrunk random effect when scoring after pickle.
+
+    If this fails, known nanosecond weeks fall back to the population effect instead of solving
+    their own score equations ``claims - 200 exp(a + b) = 4 b`` with ``sum(b) = 0``.
+    """
     X, y = weekly(np.datetime64("2024-01-15"))
     week = sg.re("week", lambda_policy=sg.LambdaPolicy.fixed(4.0))
     m = pickle.loads(pickle.dumps(built(engine, [week]).fit_reml(X, y)))

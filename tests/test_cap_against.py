@@ -299,11 +299,11 @@ def test_a_slice_with_no_responses_past_an_age_stays_near_last_years():
 
 @pytest.mark.parametrize("by_region", [False, True])
 def test_a_jump_at_the_last_value_is_read_from_its_own_side(by_region):
-    """NEON: discount years 0 to 9, where 9 stands for 9 and over and has a jump of its own. The fit
-    is the best there is within 5% of last year's prices, in every region and at every value, found
-    by SciPy: a line through the knots 0, 3, 6 and 9 (one in each region) and one jump. Comparing
-    the line below 9 with last year's price at 9 let a price stand 42% over last year's where the
-    cap reaches the regions, and refused every curve where it does not."""
+    """Keep a cap against last year's model on its own side of a jump at the top of the scale.
+
+    Without this, a curve capped within 5% of last year's prices either breaches the cap at the
+    top value (by 42% when the cap reaches regions) or is wrongly refused when it does not.
+    """
     rng = np.random.default_rng(42)
     X = pd.DataFrame(
         {"ncd": np.repeat(np.arange(10.0), 280), "region": rng.choice(["A", "B"], 2800)}

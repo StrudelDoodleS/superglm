@@ -267,8 +267,11 @@ def test_a_level_without_a_class_or_without_the_reference_is_named():
 
 
 def test_a_level_without_the_reference_is_finite_where_another_odds_is_shared():
-    """NEON: no customer of the small branch is of the reference class, and only one of the two odds has a
-    branch effect. Its shares then follow from pooled counts: a closed form and its delta-method SE."""
+    """Keep finite standard errors for a multinomial level lacking the reference class when a shared odds anchors it.
+
+    If this fails, the level raises a false separation warning, is refused under ``separation="error"``,
+    and leaves its mean interval blank despite matching the closed-form shares and delta-method SEs.
+    """
     counts = np.array([[210, 170, 120], [0, 7, 5]])
     X, f = pd.DataFrame({"branch": ["main", "small"]}), sg.MultinomialLSS(CLASSES)
     rows, plus = counts.sum(axis=1), counts[:, 1] / counts.sum(axis=1)
@@ -411,9 +414,11 @@ def test_the_calibration_table_of_each_class_counts_labels_and_tables_alike(fitt
 
 @pytest.mark.parametrize("term", ["cat", "numeric", "spline"])
 def test_blanks_read_the_average_customer_of_a_count_table(term):
-    """NEON: fact: a table of counts gives the prices of its customers one by one when blanks read the average.
-    900 web, 100 broker, 80 blank: the blank row reads 0.1 broker (reference: the score equations at that
-    design). Before, 0.5: 28% instead of 13% for the third class."""
+    """Weight ``missing="average"`` and spline geometry by row totals so a count table matches individual rows.
+
+    If this fails, unweighted table rows misprice blanks (28% instead of 13% for the third class)
+    and shift spline knots and centring away from the individual-observation fit.
+    """
     counts = np.array([[540, 270, 90], [10, 30, 60], [40, 25, 15]])
     X = pd.DataFrame({"channel": ["web", "broker", None], "x": [0.0, 1.0, np.nan]})
     if term == "spline":

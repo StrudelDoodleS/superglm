@@ -225,9 +225,11 @@ def test_a_factors_blank_without_a_level_is_one_in_a_pair(beside):
 
 
 def crossed_books(levels, claims):
-    """NEON: one row per (region, cover) of ``claims`` ({region: {cover: (policies, claims)}}), the policy rows,
-    and the maximum-likelihood price and link SE of each cell written out: a blank carries the levels'
-    shares of the policies and no cross column."""
+    """Build per-cell grid, expanded rows, responses, and exact MLE predictions and link SEs.
+
+    ``claims`` maps ``{region: {cover: (count, positives)}}``; blank region rows carry the
+    known levels' row shares and no cross column.
+    """
     cells = [(r, c, *claims[r][c]) for r in claims for c in claims[r]]
     grid = pd.DataFrame(cells, columns=["region", "cover", "policies", "claims"])
     rows = grid.loc[grid.index.repeat(grid.policies)].reset_index(drop=True)
@@ -262,9 +264,11 @@ def crossed_fit(engine, rows, y, **options):
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_a_cell_without_claims_is_finite_where_averaged_blanks_have_some(engine, discrete):
-    """NEON: no claims in region A under the new cover. The blanks sold it do have some, and their rows
-    tie the direction down: no warning, and price and SE are the written-out ones. Where those blanks
-    have none either, the cell is named."""
+    """Keep finite estimates and standard errors for a zero-response crossed cell tied down by averaged blank rows.
+
+    If this fails, an identifiable cell raises a false separation warning, is refused under
+    ``separation="error"``, or loses its standard error; removing responses on those blanks restores the warning.
+    """
     claims = {
         "A": {"old": (400, 37), "new": (20, 0)},
         "B": {"old": (400, 54), "new": (60, 6)},
@@ -287,9 +291,10 @@ def test_a_cell_without_claims_is_finite_where_averaged_blanks_have_some(engine,
 def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_it(
     engine, discrete
 ):
-    """NEON: region C is sold under the new cover only. On policies with a region its cross column copies
-    its own column; averaged blanks carry a share of C and no cross column, so both are estimable and the
-    prices and SEs are the written-out ones."""
+    """Retain a nested level's crossed column when averaged blank rows distinguish it from the main effect.
+
+    If this fails, dropping the column biases predictions on blank rows and understates their standard errors.
+    """
     claims = {
         "A": {"old": (400, 42), "new": (190, 17)},
         "B": {"old": (300, 35), "new": (220, 26)},

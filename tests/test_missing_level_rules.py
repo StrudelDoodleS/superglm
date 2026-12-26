@@ -172,10 +172,11 @@ def test_a_cap_reads_last_years_curve_at_the_average_of_the_years_that_are_known
 
 @in_turn("engine, discrete", ENGINES, EITHER)
 def test_a_cap_against_a_model_holds_in_the_year_the_pair_is_measured_from(engine, discrete):
-    """NEON: ages were first recorded in 2022, so the pair of age and year averages the years 2022
-    to 2024 and the whole book 2019 to 2024. The new prices over last year's, along age and each
-    from its average, stay in the cap of 0.98 to 1.02 in the pair's average year, and reach it.
-    Read at the whole book's average year, the cap let them run from 0.64 to 1.49."""
+    """Evaluate a comparator curve paired with a numeric term at the average year of rows holding both values.
+
+    If this fails, a 2% cap against last year's model compares two different years when blanks are
+    present, letting relative predictions move from 0.64 to 1.49 instead of staying inside [0.98, 1.02].
+    """
     rng = np.random.default_rng(3)
     X = pd.DataFrame({"age": rng.integers(18, 81, 3000), "year": rng.integers(2019, 2025, 3000)})
     X = X.astype(float)
@@ -293,11 +294,11 @@ def test_a_place_is_judged_as_if_it_had_been_typed(kind, missing):
 
 
 def test_a_break_under_a_cap_is_judged_from_the_base_it_has_there():
-    """NEON: each candidate's deviance is that of the best line under the cap, found by SciPy: a
-    straight line on each side of the break, and three log ratios to the busiest knot (two knots and
-    the blank level) in log(0.75) to log(1.3). The busiest knot is the break at most candidates and
-    an end of the line without it. Measuring the blanks from that end put the deviances out by up to
-    22 and chose 41, not 30."""
+    """Measure a capped ``Piecewise`` blank-row level from each candidate break's own base knot during search.
+
+    If this fails, measuring from the unplaced base puts candidate deviances out by up to 22 and
+    selects the wrong break (41 instead of 30).
+    """
     rng = np.random.default_rng(42)
     age = rng.integers(18, 79, 3000).astype(float)
     age[rng.random(len(age)) < 0.17] = np.nan

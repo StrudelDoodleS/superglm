@@ -152,7 +152,7 @@ def test_every_parameter_of_a_distribution_has_the_same_last_row(tmp_path, famil
         _, blocks = _read(sheet)
         new = pytest.approx(np.sum(w[X.region == NEW_REGION]))
         assert blocks["region"][-1] == (ANY_OTHER, 1.0, new)
-    # NEON: integer codes stay integers: text "100" is an unlisted broker, as in predict()
+    # Integer codes keep their raw type: string "100" falls through to ANY_OTHER, matching predict().
     text = X.astype({"broker": str})
     rated = _rate(book.worksheets[0], text)
     np.testing.assert_allclose(rated, model.predict_parameters(text).iloc[:, 0], rtol=1e-13)

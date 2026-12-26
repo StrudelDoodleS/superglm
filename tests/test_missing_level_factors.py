@@ -245,11 +245,11 @@ def test_a_level_held_in_a_search_beside_an_average_counts_as_in_a_fit(base, dis
 @pytest.mark.parametrize("base", ["A", "D"])
 @pytest.mark.parametrize("quiet", ["a level", "a level, crossed", "a cell"])
 def test_a_search_that_ignores_rows_without_a_claim_ignores_them_beside_an_average(quiet, base):
-    """Under ``separation="ignore"``, zero-response levels and cells are still detected quietly.
+    """Detect genuinely separated levels and cells quietly under ``separation="ignore"`` beside an averaged factor.
 
-    Blank rows read at the average do not hide separated columns or trigger warnings on ``region``.
-    NEON: a cell of the base level has no column of its own, only that of ``area``; the blank rows of its
-    area have claims and that column, so nothing is separated.
+    Averaged blank rows neither hide truly separated columns nor trigger warnings on ``region``;
+    where a base-level cell shares only ``area``'s column and averaged blank rows in that area
+    carry responses, no column is separated.
     """
     X, y, rows = book()
     X["area"] = np.where(np.arange(len(X)) % 3, "east", "west")

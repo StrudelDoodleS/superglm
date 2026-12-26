@@ -327,7 +327,7 @@ class TestThreeOrMoreClasses:
         ids=["integers", "decimals", "text", "dates"],
     )
     def test_labels_of_any_kind_come_back(self, cover_data, labels):
-        """NEON (dates added): integer, float, string and nanosecond date labels must yield identical probabilities, mapped labels and mean intervals."""
+        """Integer, float, string and nanosecond date class labels must yield identical probabilities, mapped labels and mean intervals."""
         X, y = cover_data
         codes = np.searchsorted(["low", "mid", "top"], y)
         named = SuperGLMClassifier().fit(X, y)

@@ -729,8 +729,11 @@ def test_a_mean_too_small_for_the_counts_above_zero_has_no_law():
 
 
 def test_the_draws_of_a_mean_too_small_for_its_counts_are_blank_too():
-    """NEON: fact: 600 annual policies, 480 claims on 180 of them. A quarter's mean 0.2 is below P(Y > 0) = 0.3:
-    posterior_bounds() reads NaN with the warning, as predict() does; the annual row and P(Y = 0) keep theirs."""
+    """Return ``NaN`` with one warning from ``posterior_bounds()`` for hurdle rows whose offset makes the mean impossible.
+
+    If this fails, rows with mean below ``P(Y > 0)`` print numeric bounds instead of ``NaN``, while
+    valid rows and the zero-part parameter alone must keep their estimates and bounds.
+    """
     y = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [420, 40, 50, 45, 25, 15, 5])
     law = sg.Hurdle(sg.PoissonLS(), "mean")
     model = SuperLSS(law, law.mean(offset="log_cover"), law.zero())

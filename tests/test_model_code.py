@@ -619,8 +619,11 @@ def test_a_refit_replays_only_the_arguments_that_still_apply(given, drafts, aske
 
 @pytest.mark.parametrize("unit", ["ns", "us", "D"])
 def test_a_date_is_written_as_a_date(unit):
-    """NEON: fact: a Piecewise break and declared levels given as dates run again from to_python() and price each
-    date at its mean; before, a nanosecond break was written as an integer that the fit refuses."""
+    """Emit ``pd.Timestamp`` literals in ``to_python()`` for date breaks and declared date levels across units.
+
+    If this fails, exported scripts write integers for nanosecond dates and either fail to run or
+    produce wrong predictions.
+    """
     days = np.array(["2023-01-01", "2024-01-01", "2025-01-01"], dtype=f"datetime64[{unit}]")
     X = pd.DataFrame({"date": np.tile(days, 200)})
     y = np.column_stack([np.arange(200) < k for k in (24, 55, 33)]).ravel().astype(float)

@@ -2054,10 +2054,11 @@ def test_the_screen_gives_a_shared_partner_the_margin_each_pair_refits_on():
 
 @pytest.mark.parametrize("discrete", [False, True])
 def test_a_level_without_claims_is_the_best_one_inside_a_factors_cap_that_reaches_it(discrete):
-    """NEON: level Z has no claims at any age. The cap ties its curve to A's, which has claims at every
-    age, so the fit is finite: ``separation="error"`` fits, and the prices are those of a direct
-    maximisation under the cap. Where A has no claims past 8 either, only the last
-    knot's coefficients are free, which ages 12 to 16 read: there Z is still named."""
+    """Fit an all-zero level without separation warning when a reaching factor cap ties it to a claim-bearing base.
+
+    If this fails, ``separation="error"`` wrongly refuses a finite capped optimum, while a range
+    where neither level has responses must still emit ``SeparationWarning``.
+    """
     ages, knots = np.arange(1.0, 17.0), np.array([1.0, 6.0, 11.0, 16.0])
     X = pd.DataFrame({"age": np.tile(ages, 2), "area": np.repeat(["A", "Z"], 16)})
     y = np.concatenate([20 + 2 * ages, np.zeros(16)])
