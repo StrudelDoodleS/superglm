@@ -866,11 +866,11 @@ contrast stops identifying the deviations once a level carries nothing. With
 `select=True` every level's line is penalized, and an empty level is predicted
 at the population curve.
 
-A customer the model has not met gets no customer effect, which on a log link
+A customer the model has not met gets the middle level (no customer effect), which on a log link
 is not the average customer (actual over expected on simulated renewals: 1.01
 counts, 1.38 claim amounts, 1.67 pure premium). Work out actual over expected
 on the training rows with every row given a label not in the book —
-`model.predict(X.assign(customer="not in the book"))` — and multiply
+`model.predict(X.assign(customer="not in the book"), offset=log_exposure)` for a count model with a log-exposure offset (or without `offset=` for claim amounts) — and multiply
 new-customer predictions by it (0.99, 1.02, 1.00). In an exported workbook,
 multiply the customer table's `(any other level)` factor by that ratio rather
 than overwriting it, because under `centering="mean"` the factor need not be

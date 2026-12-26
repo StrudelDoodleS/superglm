@@ -2033,8 +2033,8 @@ from scipy.stats import chi2, norm
 from superglm import GaussianLS, SuperLSS
 
 data_dir = Path("data")
-frequency = pd.read_csv(data_dir / "freMTPL2freq.csv")
-severity = pd.read_csv(data_dir / "freMTPL2sev.csv")
+frequency = pd.read_parquet(data_dir / "freMTPL2freq.parquet")
+severity = pd.read_parquet(data_dir / "freMTPL2sev.parquet")
 
 severity = severity.groupby("IDpol", as_index=False)["ClaimAmount"].sum()
 data = severity.merge(frequency, on="IDpol", validate="one_to_one")
@@ -2090,11 +2090,8 @@ likelihood_ratio = 2.0 * (
 p_value = chi2.sf(likelihood_ratio, df=4)
 ```
 
-Using local FreMTPL2 CSVs with SHA-256
-`0f363eca0bd43d3ab83c0f54bf99e7d0a328814cd6c0a1a3d1380de3032f471d`
-(frequency) and
-`7328d2ac07bfbb72aec7723982b8c60cfa626dbfd4946a10f75832d5d65a6f84`
-(severity), the deterministic 20,000/4,944 split produced:
+Using the FreMTPL2 Parquet files fetched with `uv run python scripts/fetch_fremtpl.py --dest data/`,
+the deterministic 20,000/4,944 split produced:
 
 | Measure | Constant scale | Location–scale |
 | --- | ---: | ---: |

@@ -1,11 +1,13 @@
-"""What the one-risk view draws: a few named risks, each predicted by the fitted and edited model.
+"""What the one-risk view draws: a few named risks, each predicted by the opened and edited model.
 
 A risk is a value for each feature column of the model. The browser names the
 columns it changes and the rest take the reference row's value
 (``LSSModelView.reference_row``). The payload carries each risk's link-scale
-predictors, for the fitted model and for the model in force, in
-``parameter_names_`` order with every offset at zero, so the browser rebuilds
-the risk's distribution from them, as it does for the distribution panel.
+predictors for both the opened model (keyed as ``fitted`` from
+``session.reference_model``, shown as "original" in the browser rather than the
+latest Refit) and the model in force (``edited``), in ``parameter_names_`` order
+with every offset at zero, so the browser rebuilds the risk's distribution from
+them, as it does for the distribution panel.
 
 Each risk, and the reference risk, also carries its natural parameters and its
 mean and spread (``laws.law_moments``), fitted and edited. A family the browser
@@ -202,10 +204,10 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
     """The one-risk view's features, completed risks and link-scale predictors.
 
     ``edited`` is the model in force, as in ``distribution_panel_payload``. The
-    fitted and the edited model are each asked once for all risks, in one
-    frame, and the fitted answer is reused when nothing is edited.
+    opened and the edited model are each asked once for all risks, in one
+    frame, and the opened model's answer is reused while it is the one in force.
     """
-    view = _lss_view(session)
+    view, opened = _lss_view(session), session.reference_model
     if not isinstance(risks, list) or not 1 <= len(risks) <= MAX_RISKS:
         raise EditorValueError(f"Give between 1 and {MAX_RISKS} risks to compare.")
     columns = _required_columns(view._fitted.compiled_predictors)
@@ -221,9 +223,9 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
     frame = view.reference_row().loc[np.zeros(len(rows), dtype=np.intp)].reset_index(drop=True)
     for column in columns:
         frame[column] = [native[column].get(row[column], row[column]) for row in rows]
-    fitted = _eta_of_frame(view.lss, frame)
+    fitted = _eta_of_frame(opened.lss, frame)
     revised = edited.lss if isinstance(edited, LSSModelView) else edited
-    edited_eta = fitted if revised is view.lss else _eta_of_frame(revised, frame)
+    edited_eta = fitted if revised is opened.lss else _eta_of_frame(revised, frame)
     n = len(completed)
     own = slice(1, 1 + n)
 
@@ -237,7 +239,7 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
     kind = "counts" if counts else "risk" if amounts else "unavailable"
     scale = amount_scale(family)
     # The reference risk, then each risk. A row whose parameters cannot be formed is null.
-    theta, formed = natural_rows(view, fitted[: 1 + n])
+    theta, formed = natural_rows(opened, fitted[: 1 + n])
     edited_theta, shown_formed = None, formed
     if edited_eta is not fitted:
         edited_theta, shown_formed = natural_rows(view, edited_eta[: 1 + n])

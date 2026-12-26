@@ -979,12 +979,19 @@ def grouping_example(term: str, spec: Any, separated: Sequence[Any]) -> str | No
     return None
 
 
-def lines_example(lines: Sequence[SeparatedLine], specs: dict[str, Any]) -> str | None:
-    """``grouping_example`` for the first term of ``lines`` that has one."""
+def lines_example(
+    lines: Sequence[SeparatedLine], specs: dict[str, Any], *, parameter_effects: bool
+) -> str | None:
+    """Return ``grouping_example`` for the first term of ``lines`` that has one.
+
+    When ``parameter_effects`` is true, term names have the form
+    ``parameter:column`` and the suggested call reads ``column``.
+    """
     for line in lines:
         if line.kind == "levels" and line.term in specs:
             held = [other.label for other in lines if other.term == line.term]
-            example = grouping_example(line.term, specs[line.term], held)
+            column = line.term.partition(":")[2] if parameter_effects else line.term
+            example = grouping_example(column, specs[line.term], held)
             if example is not None:
                 return example
     return None
@@ -1109,7 +1116,7 @@ def format_separated_levels(
     crossed = tuple(p for spec in found.specs.values() for p in getattr(spec, "parent_names", ()))
     todo = remedies(
         kinds,
-        lines_example(lines, found.specs),
+        lines_example(lines, found.specs, parameter_effects=parameter_effects),
         caps=is_multiplicative(found.link),
         uncrossed=not any(line.term.endswith(crossed) for line in lines if line.kind == "levels"),
     )

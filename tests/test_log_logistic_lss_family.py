@@ -50,7 +50,7 @@ def test_log_logistic_reuses_adapter_without_false_optional_capabilities(family)
     assert not isinstance(family, ExpectedInformationFamily)
     assert not isinstance(family, ExpectedShortfallFamily)
     assert not family.capabilities.expected_information
-    with pytest.raises(ValueError, match="support"):
+    with pytest.raises(ValueError, match="above 0"):
         family.bind_likelihood(np.zeros(1), weights([1]), COMPLETE_OBSERVATION)
     # Right censoring at zero is whole support, and never an exact zero density.
     obs = bounded_observation(

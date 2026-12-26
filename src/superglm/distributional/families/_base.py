@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from functools import partial
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -82,6 +84,38 @@ def validated_float_response(
         if np.any(below):
             raise ValueError(message)
     return response
+
+
+def validated_response(
+    y: NDArray,
+    observation: Any = None,
+    weights: Any = None,
+    *,
+    message: str,
+    lower: float | None = None,
+    lower_inclusive: bool = True,
+) -> NDArray[np.float64]:
+    """Return finite float64 responses for uncensored rows, naming the first bad input row on refusal.
+
+    Censored rows (when ``observation`` carries bounds) are checked separately
+    as finite limits. ``weights.input_positions`` maps reported row numbers
+    back to the caller's input order.
+    """
+    exact = partial(
+        validated_float_response, message=message, lower=lower, lower_inclusive=lower_inclusive
+    )
+    bounds = getattr(observation, "bounds", None)
+    if bounds is None:
+        try:
+            return exact(y)
+        except ValueError:
+            pass  # Fall through so validated_observation_response reports the first bad row.
+    return validated_observation_response(
+        y,
+        censored=None if bounds is None else bounds.side != 0,
+        exact_validator=exact,
+        input_positions=getattr(weights, "input_positions", None),
+    )
 
 
 def validated_observation_response(

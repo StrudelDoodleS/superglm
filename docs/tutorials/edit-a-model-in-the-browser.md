@@ -172,7 +172,9 @@ level. Special levels (`specials=`) are drawn as separate dots.
 
 - **Handles** works as it does on a numeric spline. Each handle is one spline coefficient, and
   moving it sets every level to the spline the handles draw, so a handle can sit off the curve.
-- Special levels do not move with the handles.
+- Special levels do not move with the handles. Moving a special level directly changes predictions
+  for that level alone in both SuperGLM and SuperLSS (except on a SuperLSS term that also has a
+  fit-time shape rule).
 - **Contrib** and **Build** show the spline's basis between the levels.
 - Handles is off while some of the term's levels are collapsed into a group.
 - Handles is off while the term holds a shaped range.
@@ -477,8 +479,12 @@ In the editor, select the thin levels, choose **Collapse** and **Refit**, then c
 under **New levels →**. In Python you can name the group yourself, such as "Other"; see
 [Unseen levels at predict time](../how-to/specify-features.md#unseen-levels-at-predict-time).
 
-A `RandomEffect` term needs no choice: it already gives a level it never saw the population
-average.
+A `RandomEffect` term needs no choice: it predicts a level it never saw at the middle level (zero
+random effect), with intervals widened for the estimated spread between levels. On a log link, that
+middle level sits below the average new level; see
+[A level the book never had](../how-to/how-sure-is-a-quote.md#a-level-the-book-never-had).
+Moving one of its levels changes predictions for that level alone — leaving other fitted levels and
+unseen levels unchanged — in both SuperGLM and SuperLSS.
 
 ## Shape a Range
 
@@ -1425,8 +1431,9 @@ one unit of exposure.
   not a multiplier of the parameter. The start, moved by every row in turn, is the end. Where the
   model has interactions, what the features add only together is a row of its own. A risk that
   differs from its start in nothing gets one line saying so in place of the rows.
-- **After an edit**, one risk is read beside the original model's distribution for it, and a row
-  of the walk that the edit moved says what it was.
+- **After an edit or a Refit**, a single risk is read beside the original model's distribution (the
+  model the editor was opened with), drawn in grey, and any row of the walk that changed says what
+  it was.
 
 The tab fits one screen on a 16:9 window and in a notebook cell with a few risks. Each risk adds a
 row, so with more the page scrolls, and the plots keep a height that stays readable. At eight risks

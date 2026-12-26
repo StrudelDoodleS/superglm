@@ -882,6 +882,7 @@ def _quote_book() -> dict[str, object]:
     rate = np.exp(-0.7 + 0.02 * (book["BonusMalus"].to_numpy() - 50.0) + by_region)
     claims = book.sample(900, replace=True, random_state=2)[["DrivAge", "VehBrand"]]
     amount = rng.gamma(2.0, 500.0 * np.exp(0.004 * claims["DrivAge"].to_numpy()))
+    claims["ClaimAmount"] = amount
     return {
         "book": book,
         "log_exposure": log_exposure,

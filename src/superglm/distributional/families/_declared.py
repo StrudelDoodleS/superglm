@@ -24,8 +24,7 @@ from superglm.distributional.families._base import (
     natural_curvature_second_direction,
     readonly,
     typed_plan,
-    validated_float_response,
-    validated_observation_response,
+    validated_response,
 )
 from superglm.distributional.families._response_bounds import (
     bind_observation,
@@ -349,27 +348,15 @@ class DeclaredScalarFamily:
         return json.dumps((self.to_config(), static), sort_keys=True)
 
     def _response(self, y, observation=None, weights=None):
-        def exact_response(values):
-            response = validated_float_response(
-                values,
-                message=f"{family_label(self)} requires a non-empty finite response vector in its support",
-                lower=self.spec.response_lower,
-                lower_inclusive=True,
-            )
-            if not self.spec.response_lower_inclusive and np.any(
-                response == self.spec.response_lower
-            ):
-                raise ValueError(f"{family_label(self)} exact response is outside its open support")
-            return response
-
-        bounds = getattr(observation, "bounds", None)
-        if bounds is None:
-            return exact_response(y)
-        return validated_observation_response(
+        lower, inclusive = self.spec.response_lower, self.spec.response_lower_inclusive
+        limit = f"{'at least' if inclusive else 'above'} {lower:g}"
+        return validated_response(
             y,
-            censored=bounds.side != 0,
-            exact_validator=exact_response,
-            input_positions=getattr(weights, "input_positions", None),
+            observation,
+            weights,
+            message=f"{family_label(self)} response values must be finite numbers {limit}",
+            lower=lower,
+            lower_inclusive=inclusive,
         )
 
     def _density_response(self, response, observation):

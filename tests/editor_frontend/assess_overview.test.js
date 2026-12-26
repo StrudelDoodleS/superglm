@@ -30,7 +30,7 @@ const LSS_VALIDATION_SPLIT = {
 };
 const LSS_VALIDATION = {
   available: true, report: "validation",
-  note: "Each split scored by the model as edited. Δ is the change from the last fit.",
+  note: "Each split is scored by the model as edited. Δ is the change from the original model, the one the editor was opened with.",
   metric_labels: LSS_LABELS, compares_edit: false, splits: [LSS_TRAIN, LSS_VALIDATION_SPLIT]
 };
 const TRAIN_ONLY_NOTE = "No explicit split data supplied; metrics are in-sample on retained fit data.";

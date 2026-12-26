@@ -67,6 +67,9 @@ Use `select=True` on spline terms when you want REML to decide whether a smooth
 should stay nonlinear, collapse toward linear, or shrink toward zero.
 
 ```python
+import numpy as np
+from superglm import Categorical, Spline, SuperGLM
+
 features = {
     "DrivAge": Spline(kind="ps", k=14, select=True),
     "VehAge": Spline(kind="cr", k=10, select=True),

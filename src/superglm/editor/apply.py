@@ -28,6 +28,7 @@ from superglm.features.ordered_categorical import (
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import points_of
 from superglm.features.polynomial import Polynomial
+from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import _SplineBase
 from superglm.inference.information import counted_parameters
 from superglm.model.fit_state import (
@@ -447,6 +448,11 @@ def _apply_term_edit(model, term: EditableTerm, *, keep_pinned: bool = False) ->
         _patch_beta_block(model, groups, native_log_effect_values(term))
         return
 
+    if isinstance(spec, RandomEffect):
+        beta = _term_coefficients(model, term.name) + level_moves(spec, term)
+        _patch_beta_block(model, groups, beta)
+        return
+
     if isinstance(spec, Polynomial | _SplineBase):
         if term.x is None:
             raise NotImplementedError(f"Term {term.name!r} does not expose an editable x grid.")
@@ -736,6 +742,18 @@ def _ordered_spline_x(term: EditableTerm) -> NDArray:
     if native_levels is not None and len(native_levels) == len(term.levels):
         return np.asarray(native_levels, dtype=object)
     return np.asarray(term.levels, dtype=object)
+
+
+def level_moves(spec: RandomEffect, term: EditableTerm) -> NDArray[np.float64]:
+    """Return each level's link-scale shift in the fitted level order.
+
+    Every fitted level has its own coefficient and unseen levels contribute zero,
+    so applying these shifts leaves the intercept and unseen levels' predictions
+    unchanged.
+    """
+    moved = term.edited_log_effect - term.original_log_effect
+    by_level = dict(zip(term.levels or (), moved, strict=True))
+    return np.array([by_level[str(level)] for level in spec._levels], dtype=np.float64)
 
 
 def _level_target_map(term: EditableTerm, spec) -> dict[str, float]:

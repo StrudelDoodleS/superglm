@@ -641,17 +641,18 @@
  * @property {{fitted:DistributionLawTable|RiskCountTable|null,
  *   edited:DistributionLawTable|RiskCountTable|null}|null} law where `family` is null, the
  *   risk's law as a table, of its amounts on a "risk" reply and of its counts on a "counts" one:
- *   the fitted model's, and the edited one's where an edit moved the model (null where the
+ *   the opened model's, and the edited one's where an edit moved the model (null where the
  *   parameters cannot be formed); null for the browser's own maths
  */
 /** @typedef {RiskRowOwn & RiskDescription} RiskRow */
 /**
  * The /risk response (SuperLSS sessions only): each risk asked for, completed with the reference
- * row's values, and its link-scale predictors under the fitted and the edited model, in
- * `parameters` order and with every offset at zero. `kind` is "counts" for a family of counts,
- * which has no amount axis, and "unavailable", with its `reason`, where the family has no
- * distribution function. A family the browser has maths for is named in `family`; for every
- * other, `family` is null and each risk carries its `law`.
+ * row's values, and its link-scale predictors under the opened and the edited model, in
+ * `parameters` order and with every offset at zero. Every `fitted` field in this reply comes from
+ * the model the editor was opened with, not the latest Refit, and is labelled "original". `kind`
+ * is "counts" for a family of counts, which has no amount axis, and "unavailable", with its
+ * `reason`, where the family has no distribution function. A family the browser has maths for is
+ * named in `family`; for every other, `family` is null and each risk carries its `law`.
  * `reference` is the reference risk's predictors, and a risk's `effects` how far each feature,
  * in `features` order, moves them when it alone takes the risk's value.
  * A reply overtaken by a newer model revision is `{status:"superseded", model_revision}` instead.
