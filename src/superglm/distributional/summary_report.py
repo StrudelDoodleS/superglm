@@ -502,7 +502,11 @@ def _lambda(value: float) -> str:
 
 
 def _in_words(name: str) -> str:
-    """NEON: ``NegativeBinomialLS`` becomes ``"Negative binomial"``; ``ZIP(tied=True)`` stays."""
+    """Format a family label for the summary heading.
+
+    Splits camel-case names and strips trailing ``LS``/``LSS``; short labels
+    such as ``ZIP(tied=True)`` pass through unchanged.
+    """
     name = re.sub(r"LSS?$", "", name)
     return re.sub(r"(?<=[a-z])[A-Z]", lambda capital: f" {capital[0].lower()}", name)
 

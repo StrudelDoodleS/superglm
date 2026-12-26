@@ -162,7 +162,7 @@ def test_a_steep_slope_is_fitted_and_not_passed(form):
 
 @FORMS
 def test_one_predictor_is_all_a_user_writes(form):
-    """Omitting ``zero_level`` and ``zero_slope`` would change predictions, leak them into ``to_python()`` or missing-predictor errors, or compute ``predict_zero`` without the offset-included mean."""
+    """Omitting ``zero_level`` and ``zero_slope`` would change predictions, print them in ``to_python()``, fail to default omitted parameters to constants, or compute ``predict_zero`` without the offset-included mean."""
     frame, y = _book(COUNT["nb"], form)
     family = sg.ZINB(tied=True, parametrisation=form)
     mean = lambda: family.mean(s("x"), cat("group"), offset="cover")  # noqa: E731

@@ -961,9 +961,9 @@ def normalize_terms(
             )
         elif isinstance(declaration, BoundOffset):
             raise TypeError(
-                "sg.offset(...) goes in the list of a SuperLSS parameter, as in "
-                'mean=[..., sg.offset("log_cover")]. For a SuperGLM, pass offset= to the fit; '
-                "in a family helper such as family.mean(...), pass offset= to the helper"
+                "sg.offset(...) belongs in a SuperLSS parameter list, such as "
+                'mean=[..., sg.offset("offset_col")]. For SuperGLM, pass offset= to the fit '
+                "call; inside a family helper such as family.mean(...), pass offset= to the helper."
             )
         elif isinstance(declaration, _INTERACTION_TYPES):
             raise TypeError(

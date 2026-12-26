@@ -47,6 +47,7 @@ def _fitted_alike(keyword, helper, X, y):
 @pytest.mark.filterwarnings("ignore::superglm.ConvergenceWarning")
 @pytest.mark.parametrize("discrete", [False, True])
 def test_keywords_fit_the_model_the_helpers_declare(book, discrete):
+    """Keyword declarations would produce different coefficients, covariances or predictions from helper declarations."""
     X, counts, amounts = book
     age, area, both = _terms()
     options = {"discrete": discrete, "n_bins": 32}
@@ -81,6 +82,7 @@ def test_keywords_fit_the_model_the_helpers_declare(book, discrete):
 
 
 def test_a_parameter_left_out_is_the_empty_helper():
+    """Leaving a parameter out or passing ``[]`` would differ from an intercept-only helper declaration."""
     family = sg.GammaLS()
     mean = family.mean(sg.s("age"))
     declared = sg.SuperLSS(family, mean, family.scale())
@@ -94,6 +96,7 @@ def test_a_parameter_left_out_is_the_empty_helper():
 
 
 def test_offsets_in_a_list_add_up_and_take_what_the_helper_takes(book):
+    """Multiple ``offset(...)`` entries in a parameter list would fail to sum, mutate caller arrays, or accept invalid offset inputs."""
     X, *_ = book
     rows = X.extra.to_numpy(copy=True)
     declared = [sg.offset("log_cover"), sg.offset(["extra", rows])]
@@ -158,6 +161,7 @@ REFUSED = {
 
 @pytest.mark.parametrize("case", list(REFUSED))
 def test_what_the_keyword_form_refuses(case):
+    """Invalid keywords, misplaced offsets or shadowed option names would fail silently or without clear guidance."""
     write, error, message = REFUSED[case]
     with pytest.raises(error, match=message):
         write()
@@ -199,6 +203,7 @@ ROUND_TRIPS = {
 
 @pytest.mark.parametrize("case", list(ROUND_TRIPS))
 def test_the_text_of_a_model_is_the_keyword_form_and_rebuilds_it(case):
+    """``to_python()`` would emit invalid keyword code or fail to reconstruct the same predictors."""
     declare, written = ROUND_TRIPS[case]
     model = declare()
     text = model.to_python()
@@ -218,6 +223,7 @@ def test_the_text_of_a_model_is_the_keyword_form_and_rebuilds_it(case):
 
 
 def test_a_keyword_model_is_saved_and_its_declarations_pickle(book):
+    """Pickling ``BoundOffset`` declarations or a keyword-constructed ``SuperLSS`` would fail or change predictions."""
     X, counts, _ = book
     terms = pickle.loads(pickle.dumps([sg.cat("area"), sg.offset("log_cover")]))
     model = sg.SuperLSS(sg.NegativeBinomialLS(), mean=terms).fit(X, counts)

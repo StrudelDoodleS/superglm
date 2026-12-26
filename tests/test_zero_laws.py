@@ -850,7 +850,7 @@ def test_what_a_law_with_a_zero_part_refuses():
     ],
 )
 def test_a_family_is_named_as_it_is_written(written):
-    """NEON: repr is the call that builds the family, a pickle keeps it, and errors use the short name."""
+    """Zero-inflated families would print internal class names in repr or errors, or change after pickling."""
     family = eval(written, dict(vars(sg)))
     assert repr(family) == written and pickle.loads(pickle.dumps(family)) == family
     short = written.partition("(")[0] + "(tied=True)" * ("tied" in written)
@@ -859,7 +859,7 @@ def test_a_family_is_named_as_it_is_written(written):
 
 
 def test_the_summary_and_the_code_name_the_family_as_written():
-    """NEON: the summary heading, telemetry and to_python() show ``ZIP(tied=True)``."""
+    """Summaries, telemetry or ``to_python()`` output for a tied fit would show an internal name instead of ``ZIP(tied=True)``."""
     frame, y = _book(COUNT["poisson"], 300)
     family = sg.ZIP(tied=True)
     model = SuperLSS(family, family.mean("x")).fit(frame, y)
@@ -869,7 +869,7 @@ def test_the_summary_and_the_code_name_the_family_as_written():
 
 
 def test_what_the_zero_inflated_names_refuse():
-    """NEON: a base family or an unknown argument is a TypeError; ``extra_zero`` on a tied family names the predictors it has."""
+    """Passing a base family positionally or an unsupported keyword to ``ZIP``/``ZINB`` would fail unclearly, or calling ``extra_zero`` on a tied family would omit its valid predictors."""
     with pytest.raises(TypeError, match=r"ZIP\(\) takes 0 positional arguments"):
         sg.ZIP(sg.PoissonLS())
     with pytest.raises(TypeError, match="unexpected keyword argument 'power_lower'"):

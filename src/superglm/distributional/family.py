@@ -1037,7 +1037,7 @@ def _validated_derivative_order(value: object) -> int:
 
 
 def family_label(family: object) -> str:
-    """NEON: Return the family's name as a user writes it: ``_label`` where the family has one, else its class name."""
+    """Return the short display name of ``family``: ``_label`` when set, else its class name."""
     return getattr(family, "_label", type(family).__name__)
 
 

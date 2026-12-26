@@ -71,8 +71,8 @@ _BOUNDED = (
     "fit call the same truncation= and censored=."
 )
 _ROW_OFFSET = (
-    "The offset of {name} holds rows, which the text cannot write: add them to its declaration "
-    "as sg.offset(...), or as offset= where it is a family helper."
+    "The offset of {name} holds row values, which this script cannot write: add them to its "
+    "declaration as sg.offset(...), or as offset= where a family helper is used."
 )
 _DETECTED = (
     "The model finds its terms in the rows when it is fitted (splines=), so this text declares "
@@ -268,7 +268,7 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
     keywords: dict[str, str] = {}
     for p, mine in zip(predictors, variables, strict=True):
         if p == Predictor(p.name, {}):
-            continue  # one number for the whole book, which a parameter left out is
+            continue  # Omitted parameters default to an intercept-only predictor.
         pairs = [(name, p.interaction_specs[name]) for name in p.interaction_order]
         pairs += [(pair, pair) for pair in p.interactions]
         terms = [*mine.values(), *text.interactions(pairs, p.features, mine)]
@@ -290,11 +290,11 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         else:
             call = text.call(f"family.{helper}", getattr(family, helper), *terms, **options)
         helped = True
-        if p.name in built:  # as a keyword this name sets the option
+        if p.name in built:  # Passing this parameter as a keyword would shadow the SuperLSS option.
             bound.append(call)
         else:
             keywords[p.name] = call
-    if not bound and not keywords:  # every parameter is constant, and one must be given
+    if not bound and not keywords:  # SuperLSS requires at least one declared parameter.
         keywords[predictors[0].name] = "[]"
     if (beside := model.free_levels_model_) is not None:
         written = []

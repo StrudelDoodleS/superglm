@@ -443,28 +443,30 @@ def warn_bounds_unread(
 class SuperLSS:
     """Fit several parameters of a response distribution jointly.
 
-    Pass a family, then the terms of each of its parameters under that
-    parameter's name. For example, a Gaussian model has a ``location``
-    parameter for its conditional mean and a ``scale`` parameter for its
-    standard deviation. Each parameter can use its own linear terms, smooths,
-    categorical effects and offset. A parameter left out is one number for the
-    whole book.
+    Pass a family, then each modelled parameter as a keyword mapped to its
+    terms. For example, a Gaussian model has ``location`` for its conditional
+    mean and ``scale`` for its standard deviation. Each parameter can use its
+    own linear terms, smooths, categorical effects and offsets. Any parameter
+    left out is estimated as a constant across all rows.
 
     Parameters
     ----------
     family : DistributionalFamily
         Response family, passed as the first positional argument.
     *predictors : BoundPredictor
-        Declarations made by the helpers of this same family instance, such as
-        ``family.location(s("age"), link="log")``, in any order. A helper is
-        needed only for ``link=`` or ``intercept=False``.
-    **parameters : term, list of terms, or BoundPredictor
-        The terms of one family parameter, under its name, as in
-        ``mean=[s("age"), cat("region"), offset("log_cover")]``. A bare column
-        name is a straight line in a numeric column. An empty list
-        is one number for the whole book, as is a parameter left out. A
-        helper's result is accepted too. Each parameter may be given once, by
-        keyword or by position, and at least one must be given.
+        Declarations built by helpers on this same ``family`` instance (such
+        as ``family.location(s("age"), link="log")``) or
+        :func:`bind_predictor`, in any order. A helper is needed only for
+        ``link=`` or ``intercept=False``, or for a parameter whose name
+        matches a ``SuperLSS`` option.
+    **parameters : term, list of terms, mapping, or BoundPredictor
+        Terms for a family parameter under its name, as in
+        ``mean=[s("age"), cat("region"), offset("log_cover")]``. Accepts one
+        term, a list or tuple of terms, a ``{column: spec}`` mapping, or a
+        ``BoundPredictor`` for that parameter. A bare column name declares a
+        numeric linear term. An empty list estimates an intercept only, as
+        does leaving the parameter out. Each parameter may be given at most
+        once (by keyword or position), and at least one must be given.
     weight_semantics : {"prior", "frequency", "case"}, default="prior"
         Meaning of ``sample_weight`` during fitting and scoring. Prior
         weights enter the observation law of a reproductive exponential
@@ -508,8 +510,8 @@ class SuperLSS:
     GaussianLS : Gaussian location and standard deviation.
     GammaLS : Positive responses with mean and coefficient of variation.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
-    ZIP, ZINB, ZIT : NEON: Poisson, NB2 or Tweedie family with extra zeros, with their own
-        predictor or following the mean (``tied=True``).
+    ZIP, ZINB, ZIT : Zero-inflated Poisson, negative binomial and Tweedie families,
+        with an ``extra_zero`` predictor or tied to the mean (``tied=True``).
     Hurdle : Zero-probability predictor paired with a positive-outcome or truncated-count law.
     bind_predictor : Declare predictors for a custom family.
 

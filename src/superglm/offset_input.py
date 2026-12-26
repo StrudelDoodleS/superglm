@@ -14,9 +14,10 @@ free slope), or keep a bend.
 The column exists only inside the library: every boundary that receives an
 offset (a fit's input validation and prediction) reads the caller's frame
 with one more column, ``"(offset)"``, holding the offset passed with it.
-Downstream code sees an ordinary numeric column. A SuperLSS declares each
-predictor's offset as a column of X, so there the term is a term on that
-column (``predictor_offset_features``) and no frame changes.
+Downstream code sees an ordinary numeric column. A ``SuperLSS`` declares each
+predictor's offset as a column of ``X`` (or through :func:`offset` /
+:class:`BoundOffset` inside a parameter's term list), so there the term is a
+term on that column (``predictor_offset_features``) and no frame changes.
 """
 
 from __future__ import annotations
@@ -45,33 +46,36 @@ _LIBRARY_FRAMES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictio
 
 @dataclass(frozen=True, eq=False)
 class BoundOffset:
-    """The offset of one ``SuperLSS`` parameter, made by ``offset``.
+    """Offset declaration for one ``SuperLSS`` parameter, returned by :func:`offset`.
 
-    ``sources`` holds its column names and read-only row arrays, which add up.
+    ``sources`` holds the normalised column names and read-only row arrays,
+    which are summed on the link scale.
     """
 
     sources: tuple[Any, ...] = field(repr=False)
 
 
 def offset(source: Any) -> BoundOffset:
-    """Declare the offset of one ``SuperLSS`` parameter, inside that parameter's list of terms.
+    """Return an offset declaration for a ``SuperLSS`` parameter's term list.
 
-    An offset is a fixed addition on the link scale, with coefficient one. No
-    logarithm is taken, and it adds no coefficient or EDF. Several in one list
-    add up. It does what ``offset=`` does on a family helper. ``SuperGLM``
-    takes its offset in the fit call instead.
+    An offset is added on the link scale with fixed coefficient 1; no
+    logarithm is taken, and it adds no fitted coefficient or EDF. Multiple
+    ``offset(...)`` entries in one list sum. Equivalent to passing ``offset=``
+    to a family helper; for ``SuperGLM``, pass ``offset=`` to the fit call
+    instead.
 
     Parameters
     ----------
-    source : column name, array-like, or list of sources
-        A column of ``X``, one value per row (copied), or a list of these to
-        add. Predictions on new rows read a column from the new frame, and need
-        a replacement for an array.
+    source : column name, array-like, or sequence of sources
+        A column of ``X``, a one-dimensional row array (copied and made
+        read-only), or a list or tuple of these to sum. On new rows, columns
+        are read from the prediction frame while array sources require a
+        replacement in ``offsets=``.
 
     Returns
     -------
     BoundOffset
-        A declaration for a parameter's list in ``SuperLSS``.
+        Offset declaration for a parameter's term list in ``SuperLSS``.
 
     Examples
     --------

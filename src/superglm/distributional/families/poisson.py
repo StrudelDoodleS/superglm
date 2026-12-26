@@ -72,15 +72,16 @@ class PoissonLS(
 ):
     """Poisson count distribution for ``SuperLSS`` with a single log-linked ``mean`` predictor.
 
-    Models non-negative integer counts with variance equal to the mean. Primarily
-    intended as a NEON: base family for :func:`ZIP` and :class:`Hurdle`, though it also fits standalone Poisson models through ``SuperLSS``.
-    Non-unit prior weights are refused; pass whole counts with a log offset on ``mean``, or
-    use ``weight_semantics="case"`` or ``"frequency"``.
+    Models non-negative integer counts with variance equal to the mean. Used
+    as the count component inside :func:`ZIP` or as the base of :class:`Hurdle`,
+    and also fits standalone Poisson models through ``SuperLSS``. Non-unit
+    prior weights are refused; pass whole counts with a log offset on ``mean``,
+    or use ``weight_semantics="case"`` or ``"frequency"``.
 
     See Also
     --------
     NegativeBinomialLS : Count family with a separate overdispersion (``theta``) predictor.
-    ZIP : NEON: Add extra zeros, with their own predictor or tied to the mean.
+    ZIP : Zero-inflated Poisson family, with an ``extra_zero`` predictor or ``tied=True``.
     Hurdle : Pair a zero-probability predictor with a zero-truncated count or positive law.
     """
 

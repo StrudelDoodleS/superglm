@@ -130,8 +130,8 @@ def bind_predictor(
     Returns
     -------
     BoundPredictor
-        A declaration for one parameter. A parameter ``SuperLSS`` is not given
-        is one number for the whole book.
+        Declaration for one parameter. Any parameter omitted from ``SuperLSS``
+        is estimated as an intercept only.
 
     Examples
     --------
@@ -233,12 +233,12 @@ def comparison_predictor_name(family: DistributionalFamily, selector) -> str:
     return name
 
 
-#: What ``SuperLSS`` takes for one parameter written as a keyword.
+#: Value accepted for one parameter keyword in ``SuperLSS``.
 type ParameterInput = TermInput | BoundOffset | Sequence[TermInput | BoundOffset] | BoundPredictor
 
 
 def _parameter_list(family: DistributionalFamily) -> str:
-    """The family's parameters for an error, each with its label where that says more."""
+    """Format parameter names for error messages, noting distinct labels in brackets."""
     return ", ".join(
         p.name if p.label is None or p.label.lower() == p.name else f"{p.name} ({p.label})"
         for p in family.parameters
@@ -249,7 +249,7 @@ def _keyword_predictor(family: DistributionalFamily, name: str, given: object) -
     if isinstance(given, BoundPredictor):
         if given.name != name:
             raise ValueError(
-                f"{name}= was given the declaration of {given.name!r}; pass it as {given.name}="
+                f"{name}= received a declaration for {given.name!r}; pass it as {given.name}="
             )
         return given
     entries = given if isinstance(given, list | tuple) else (given,)
@@ -260,8 +260,8 @@ def _keyword_predictor(family: DistributionalFamily, name: str, given: object) -
             or (isinstance(entry, Iterable) and not isinstance(entry, str | Mapping))
         ):
             raise TypeError(
-                f"{name}= takes one term, a list of terms such as [sg.s('age'), sg.cat('area')], "
-                f"or the result of the family's own helper; got {type(entry).__name__}"
+                f"{name}= takes a term, a list of terms such as [sg.s('age'), sg.cat('area')], "
+                f"or a predictor declaration from this family; got {type(entry).__name__}"
                 f"{' in the list' if entries is given else ''}"
             )
     sources = [x for entry in entries if isinstance(entry, BoundOffset) for x in entry.sources]
@@ -272,10 +272,10 @@ def _keyword_predictor(family: DistributionalFamily, name: str, given: object) -
 def keyword_predictors(
     family: DistributionalFamily, given: Mapping[str, object], options: Mapping[str, object]
 ) -> tuple[BoundPredictor, ...]:
-    """Return the declarations written as ``<parameter>=[terms]`` keywords of ``SuperLSS``.
+    """Build predictor declarations from ``<parameter>=...`` keywords passed to ``SuperLSS``.
 
-    ``options`` holds the constructor's own keywords, which win over a parameter of the
-    same name: one given terms is refused.
+    Constructor keyword names in ``options`` take precedence over any parameter
+    with the same name; passing terms under such a name raises ``TypeError``.
     """
     names = [parameter.name for parameter in validate_family(family)]
     kind = family_label(family)
@@ -283,14 +283,14 @@ def keyword_predictors(
         if name not in names:
             raise TypeError(
                 f"SuperLSS has no keyword {name!r}. The parameters of {kind} are "
-                f"{_parameter_list(family)}. The other options are {', '.join(options)}"
+                f"{_parameter_list(family)}. Its other options are {', '.join(options)}."
             )
     declared = list | tuple | BoundTerm | BoundInteraction | BoundOffset | BoundPredictor
     for name in names:
         if isinstance(options.get(name), declared):
             raise TypeError(
-                f"{name}= is an option of SuperLSS, so it cannot declare the {name!r} parameter "
-                f"of {kind}. Declare that one by position, after the family: "
+                f"{name}= is a SuperLSS option, so it cannot declare the {name!r} parameter "
+                f"of {kind}. Pass it positionally after the family instead: "
                 f"sg.bind_predictor(family, {name!r}, ...)"
             )
     return tuple(_keyword_predictor(family, name, value) for name, value in given.items())
@@ -299,14 +299,14 @@ def keyword_predictors(
 def _missing_message(family: DistributionalFamily) -> str:
     return "\n".join(
         [
-            f"No parameter of {family_label(family)} was given. Give at least one its terms:",
+            f"No parameter of {family_label(family)} was given. Pass terms for at least one:",
             "",
             "sg.SuperLSS(",
             "    family,",
             *(f"    {p.name}=[...]," for p in family.parameters),
             ")",
             "",
-            "A parameter left out, or given [], is one number for the whole book.",
+            "Any parameter left out, or given [], is estimated as a constant across all rows.",
         ]
     )
 
@@ -382,6 +382,6 @@ def resolve_predictors(
         by_name[predictor.name] = predictor
     if not by_name:
         raise ValueError(_missing_message(owned_family))
-    for name in names:  # a parameter left out is one number for the whole book
+    for name in names:  # Omitted parameters default to an intercept-only predictor.
         by_name.setdefault(name, bind_predictor(owned_family, name))
     return owned_family, tuple(by_name[name].template for name in names)
