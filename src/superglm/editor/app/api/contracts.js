@@ -461,9 +461,8 @@
  * @property {string} [term_label]
  * @property {Record<string, string>} [unavailable] SuperLSS and splice terms only: the reason for each term tool that is off
  * @property {SplicePiece} [piece] splice terms only: the piece the term acts in
- * @property {string} [piece_label] NEON: splice terms only: the part's name with the threshold, "Chance of passing €10,000"
- * @property {string} [piece_note] NEON: splice terms only: what the part answers, then its family, or
- *   for the chance above the threshold "odds" on a logit link and nothing on any other
+ * @property {string} [piece_label] splice terms only: part heading with the formatted threshold, such as "Chance of passing €10,000"
+ * @property {string} [piece_note] splice terms only: short part description followed by its family name, or "odds" on a logit link for the chance part
  */
 /**
  * A spline term fitted with its smoothing switched off (/unsmoothed). Its line
@@ -902,7 +901,7 @@
 /**
  * The /summary answer for a splice session. `in_force_share` is the edited splice's share
  * above the threshold, `fitted_share` the opened fit's; the card and the Summary tab both
- * read it. `header` is the line the tab heads with (NEON: "Splice · Gamma up to €10,000 · generalised Pareto above · split").
+ * read it. `header` is the Summary tab header line (for example "Splice · Gamma up to €10,000 · generalised Pareto above · split").
  * @typedef {Object} SpliceSummaryPayload
  * @property {"splice"} kind
  * @property {boolean} available

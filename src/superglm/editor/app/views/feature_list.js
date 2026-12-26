@@ -15,7 +15,7 @@ import { partOf } from "./part.js";
  * A heading and its terms; a distributional model's group also names the
  * parameter's role, which colours the heading and the rows' mini curves. A
  * splice's group also carries its piece's heading, which every group of the
- * piece shares and which gives the colour (NEON), and the tail's shape group its locked row. An empty heading
+ * piece shares and which sets the section's colour role, and the tail's shape group its locked row. An empty heading
  * draws no subheading.
  * @typedef {[string, string[]]|[string, string[], "average"|"spread"]|
  *   [string, string[], "average"|"spread"|undefined, FeaturePiece, LockedRow|null]} FeatureGroup
@@ -243,7 +243,7 @@ function groupNodes(doc, groups, rowState) {
   return nodes;
 }
 
-/** NEON: a splice piece's section, in its part's colour, and heading: its name, then what it answers. @param {Document} doc @param {FeaturePiece} piece */
+/** Build a splice part's coloured section and two-line heading. @param {Document} doc @param {FeaturePiece} piece */
 function pieceNode(doc, piece) {
   const section = doc.createElement("section");
   section.className = "feature-piece";

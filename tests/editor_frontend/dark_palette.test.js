@@ -136,8 +136,8 @@ const TEXT_ON_GROUND = [
   ["--blue", ["--surface", "--surface-subtle", "--blue-soft"]],
   // The spread parameter's group heading and chip: the list's ground, the chip's own.
   ["--orange-text", ["--surface", "--surface-subtle", "--orange-soft"]],
-  // NEON: a part's heading in the feature list, its soft chip in History, and its solid chip
-  // before the open chart's name, whose text is the ground's own colour.
+  // Part headings in the feature list, soft chips in History, and solid chips above the open
+  // chart (where the text colour is --surface).
   ["--part-blue-text", ["--surface", "--surface-subtle", "--blue-soft"]],
   ["--part-teal-text", ["--surface", "--surface-subtle", "--part-teal-soft"]],
   ["--part-orange-text", ["--surface", "--surface-subtle", "--orange-soft"]],
@@ -181,11 +181,10 @@ const STYLESHEETS = [
     .map((name) => `styles/${name}`),
 ];
 
-// NEON: --part-text and --part-soft stand for one part's tokens each, chosen by the element's
-// data-role; panels.css is the only file that sets them.
+// --part, --part-text and --part-soft resolve to each role's tokens in panels.css alone.
 const PART_ROLES = declaredParts(appFile("styles/panels.css"));
 
-/** @param {string} css @returns {Map<string, string[]>} NEON: the tokens each role-dependent property takes. */
+/** @param {string} css @returns {Map<string, string[]>} Role-dependent custom properties and the tokens they take. */
 function declaredParts(css) {
   /** @type {Map<string, string[]>} */
   const parts = new Map();
@@ -206,7 +205,7 @@ test("each of a splice's three parts takes its own colour, and only the styleshe
   }
 });
 
-test("a splice's three parts stay apart in every vision and legible on both grounds, in both themes", () => {
+test("a splice's three parts stay apart under normal vision, protanopia and deuteranopia, and legible on both grounds in both themes", () => {
   const failures = [];
   const tokens = ["--part-blue", "--part-teal", "--part-orange"];
   for (const [themeName, theme] of THEMES) {
@@ -241,7 +240,7 @@ test("the text check lists every text colour and text ground the stylesheets set
       if (!text) continue;
       const ground = /(?<![-\w])background(?:-color)?\s*:\s*var\((--[\w-]+)\)\s*(?:;|$)/.exec(body)?.[1];
       const rule = `${file}: ${selector.trim().replace(/\s+/g, " ")}`;
-      // NEON: a rule that takes the part's text and the part's ground pairs one role's tokens.
+      // When both colour and background use role-dependent tokens, pair each role's text token with its own ground.
       const texts = PART_ROLES.get(text) ?? [text];
       const grounds = ground ? PART_ROLES.get(ground) ?? [ground] : [];
       for (const [i, one] of texts.entries()) {

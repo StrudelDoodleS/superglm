@@ -151,7 +151,7 @@ test("the splice payloads carry the fields of their contracts", () => {
   // The chance above is labelled as a binomial SuperGLM's under its link: odds only on a logit link.
   const exceedance = (/** @type {Record<string, import('../../src/superglm/editor/app/api/contracts.js').TermPayload>} */ terms) =>
     [terms["exceedance:age"].display, terms["exceedance:age"].y_label, terms["exceedance:age"].piece_note];
-  const answers = "How often a value goes above";
+  const answers = "How often values go above";
   assert.deepEqual(exceedance(splitTerms()), [{ kind: "relativity", link: "logit" }, "relativity of the odds", `${answers} · odds`]);
   assert.deepEqual(exceedance(probitTerms()), [{ kind: "additive", link: "probit" }, "effect on the probit scale", answers]);
   const entry = spliceEdit("exceedance:region", "1a2b3c4");

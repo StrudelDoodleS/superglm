@@ -521,10 +521,10 @@ test("a splice's list heads each piece once, then its parameters, then their row
   assert.equal(pieces.length, nodes.rows.children.length);
   assert.deepEqual(pieces.map((section) => section.dataset.piece), ["body", "exceedance", "tail"]);
   assert.deepEqual(pieces.map(pieceTitle), [
-    ["Values up to 10,000", "How large an ordinary value is · Gamma"], ["Chance of passing 10,000", "How often a value goes above · odds"],
-    ["Values above 10,000", "How large a large value is · generalised Pareto"],
+    ["Values up to 10,000", "How large ordinary values are · Gamma"], ["Chance of passing 10,000", "How often values go above · odds"],
+    ["Values above 10,000", "How far values go above · generalised Pareto"],
   ]);
-  // NEON: each part's section carries the role its colour follows, and nothing inside overrides it.
+  // Each splice part section sets its own data-role and no child overrides it.
   assert.deepEqual(pieces.map((section) => section.dataset.role), ["body", "exceedance", "tail"]);
   assert.ok(pieces.every((section) => section.children.every((child) => child.dataset.role === undefined)));
   assert.deepEqual(pieces.map((section) => section.children[0].dataset.helpControl),
@@ -581,7 +581,7 @@ test("a search keeps the piece and parameter headings of the rows it keeps", () 
   const groups = pieceGroups(terms, spliceState("split"));
   render({ groups, terms, activeTerm: "body.mean:age", query: "reg" });
   assert.deepEqual(rows().map((row) => row.dataset.term), ["exceedance:region"]);
-  assert.deepEqual(pieceSections(nodes).map(pieceTitle), [["Chance of passing 10,000", "How often a value goes above · odds"]]);
+  assert.deepEqual(pieceSections(nodes).map(pieceTitle), [["Chance of passing 10,000", "How often values go above · odds"]]);
 
   render({ groups, terms, activeTerm: "body.mean:age", query: "AGE" });
   const pieces = pieceSections(nodes);

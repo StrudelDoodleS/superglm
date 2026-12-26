@@ -452,9 +452,8 @@ export function chipRole(entry) {
 }
 
 /**
- * The parameter a distributional model's step acted in, as a chip before the
- * term name; a SuperGLM step has none. NEON: a splice's chip leads with the part
- * (views/part.js).
+ * Return the HTML chip naming which part or parameter a history step acted on, or an empty string
+ * for a SuperGLM step. Splice steps lead with the part name (see views/part.js).
  * @param {TimelineEntry} entry
  */
 export function parameterChip(entry) {

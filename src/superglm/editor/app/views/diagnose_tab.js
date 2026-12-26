@@ -112,8 +112,9 @@ function textHead(title, hint) {
 const isFold = (fit) => fit.id.startsWith("fold-");
 
 /**
- * NEON: the attributes that draw a mark in its fit's colour, on the CSS `property` named: a fold's as
- * on the Cross-validation tab, whichever folds failed; a splice's part's as in the feature list.
+ * Return inline HTML attributes painting a fit mark on CSS `property`.
+ * Folds use their Cross-validation colours regardless of failed folds; splice parts inherit their
+ * part colour via `data-role`.
  * @param {DiagnoseFit} fit @param {"background"|"fill"|"stroke"} property
  */
 function fitPaint(fit, property) {
@@ -123,8 +124,8 @@ function fitPaint(fit, property) {
 }
 
 /**
- * The fits whose search took at least twice the middle fold's rounds. A short
- * search is not worth a mark, so it takes ten rounds as well.
+ * Return the fold ids whose smoothing search took at least ten rounds and at least twice the
+ * median fold's rounds. Non-fold fits, such as splice parts, are excluded.
  * @param {DiagnoseFit[]} fits
  * @returns {Set<string>}
  */

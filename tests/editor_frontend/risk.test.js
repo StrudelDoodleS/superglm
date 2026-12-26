@@ -1463,8 +1463,8 @@ test("Explain says where each method's chance above the threshold comes from, in
   const expected = {
     split: ["The chance of passing the threshold comes from its own model.",
       "The chance of an amount above the threshold, from its own model."],
-    layer: ["The chance of passing the threshold comes from the law of the values up to it: that law's own chance of an amount above it.",
-      "The chance of an amount above the threshold, from the law of the values up to it."],
+    layer: ["The chance of passing the threshold comes from the model for values up to the threshold: its own chance of an amount above it.",
+      "The chance of an amount above the threshold, from the model for values up to the threshold."],
   };
   for (const splice of [SPLIT, LAYER]) {
     const { root } = drawSplice(t, spliceReply(splice));

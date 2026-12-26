@@ -47,7 +47,7 @@ export const SPLICE_SESSION_OFF = Object.freeze({
   structural: STRUCTURAL,
   metrics: "Compare splice fits in Validation, under Assess.",
   refit_offset: "Refitting with an edited offset is not offered for a splice.",
-  profile_distribution: "A splice fits its pieces' distribution parameters in the fit itself.",
+  profile_distribution: "A splice fits its parts' distribution parameters in the fit itself.",
   export_structure: "Export a splice as joblib; it keeps its history.",
   export_xlsx: "Export a splice as joblib; it keeps its history.",
   export_final: "A final fit is not offered for a splice yet.",
@@ -77,14 +77,14 @@ function knotsOff() {
  * @type {Readonly<Record<"logit"|"probit", {display:DisplaySpec, y_label:string, note:string}>>}
  */
 export const EXCEEDANCE_DISPLAY = Object.freeze({
-  logit: { display: { kind: "relativity", link: "logit" }, y_label: "relativity of the odds", note: "How often a value goes above · odds" },
-  probit: { display: { kind: "additive", link: "probit" }, y_label: "effect on the probit scale", note: "How often a value goes above" },
+  logit: { display: { kind: "relativity", link: "logit" }, y_label: "relativity of the odds", note: "How often values go above · odds" },
+  probit: { display: { kind: "additive", link: "probit" }, y_label: "effect on the probit scale", note: "How often values go above" },
 });
 
 const PIECES = Object.freeze({
-  body: { piece: /** @type {SplicePiece} */ ("body"), label: "Values up to 10,000", note: "How large an ordinary value is · Gamma" },
-  exceedance: { piece: /** @type {SplicePiece} */ ("exceedance"), label: "Chance of passing 10,000", note: "How often a value goes above · odds" },
-  tail: { piece: /** @type {SplicePiece} */ ("tail"), label: "Values above 10,000", note: "How large a large value is · generalised Pareto" },
+  body: { piece: /** @type {SplicePiece} */ ("body"), label: "Values up to 10,000", note: "How large ordinary values are · Gamma" },
+  exceedance: { piece: /** @type {SplicePiece} */ ("exceedance"), label: "Chance of passing 10,000", note: "How often values go above · odds" },
+  tail: { piece: /** @type {SplicePiece} */ ("tail"), label: "Values above 10,000", note: "How far values go above · generalised Pareto" },
 });
 
 /** @type {DisplaySpec} */

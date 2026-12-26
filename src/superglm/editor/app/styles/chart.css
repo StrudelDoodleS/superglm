@@ -196,15 +196,14 @@
   pointer-events: none;
 }
 
-/* NEON: the open chart's edit, its points, interval and legend mark in its part's colour
-   (panels.css); a SuperGLM's column names no part and keeps the blue. */
+/* Open chart marks take their part's colour from panels.css; a SuperGLM sets no role and stays blue. */
 .plot-column[data-role] {
   --build-end: var(--part);
 }
 .plot-column[data-role] .edited { stroke: var(--part); }
 .plot-column[data-role] .point:not(.selected),
 .plot-column[data-role] .spline-level-dot { fill: var(--part); }
-/* NEON: a selected point keeps its orange; on an orange part a dark ring tells it from the others. */
+/* Selected points stay orange; on an orange part, a ring in the text colour separates them from unselected points. */
 .plot-column:is([data-role="spread"], [data-role="tail"]) .point.selected { stroke: var(--text); }
 .plot-column[data-role] .ci { fill: color-mix(in srgb, var(--part) 15%, transparent); }
 .plot-column[data-role] .ci-whisker { stroke: color-mix(in srgb, var(--part) 55%, transparent); }

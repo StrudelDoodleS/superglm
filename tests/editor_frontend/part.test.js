@@ -1,5 +1,5 @@
 // @ts-nocheck
-// NEON: which part of the model a curve belongs to: its colour role, its name and its chip.
+// Unit tests for resolving a model part's colour role, display label and chip markup.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

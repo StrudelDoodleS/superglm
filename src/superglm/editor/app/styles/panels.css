@@ -64,8 +64,8 @@
   color: var(--muted);
 }
 
-/* NEON: the one place that gives a part its colour, by the `data-role` views/part.js names: the
-   sidebar, the chips, the open chart (chart.css) and the smoothing search read it from here. */
+/* Single mapping from data-role (set by views/part.js) to part colour tokens, shared by the
+   sidebar, chips, open chart (chart.css) and smoothing search. */
 [data-role="average"],
 [data-role="body"] {
   --part: var(--part-blue);
@@ -180,7 +180,7 @@
   fill: var(--text);
 }
 
-/* The parameter chip before a history row's term name; NEON: solid before the open chart's. */
+/* Part chip before a term name: soft in History, solid above the open chart. */
 .parameter-chip {
   display: inline-block;
   padding: 0 6px;
@@ -608,8 +608,7 @@
   color: var(--muted);
 }
 
-/* NEON: a splice's part: a bar in its colour down its whole section, its heading, then its
-   parameter groups. */
+/* Splice part section in the feature list: coloured side bar, heading and parameter groups. */
 .feature-piece {
   margin: 8px 0 0 2px;
   padding-left: 4px;

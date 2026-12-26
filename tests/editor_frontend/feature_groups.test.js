@@ -90,9 +90,9 @@ test("a split splice groups by piece in the splice's order, then by parameter, w
   assert.deepEqual(
     [...new Map(groups.map(([, , , piece]) => [piece.key, piece])).values()],
     [
-      { key: "body", label: "Values up to 10,000", note: "How large an ordinary value is · Gamma" },
-      { key: "exceedance", label: "Chance of passing 10,000", note: "How often a value goes above · odds" },
-      { key: "tail", label: "Values above 10,000", note: "How large a large value is · generalised Pareto" },
+      { key: "body", label: "Values up to 10,000", note: "How large ordinary values are · Gamma" },
+      { key: "exceedance", label: "Chance of passing 10,000", note: "How often values go above · odds" },
+      { key: "tail", label: "Values above 10,000", note: "How far values go above · generalised Pareto" },
     ],
   );
 });

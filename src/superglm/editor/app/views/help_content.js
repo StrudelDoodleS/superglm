@@ -420,25 +420,25 @@ export const CONTROL_HELP = Object.freeze({
     body: "A model that fits keeps the whole plot inside, about 19 times in 20. Outside is evidence of a miss; "
       + "it does not say whether the miss matters.",
   }),
-  // NEON: splice_threshold to splice_tail speak of the parts by those names.
+  // Splice help entries use the editor's part names rather than internal piece keys.
   splice_threshold: Object.freeze({
     title: "Threshold",
-    body: "A splice joins two laws at this value: one for the values up to it, one for the values above it. Above gives the share "
-      + "of rows above the threshold, each row counted by its weight: a row of weight 3 counts as three rows. "
-      + "Fitted is the chance of passing it from its own model (split method); From values up to it is what the "
-      + "law of those values puts above it (layer method). An arrow gives the share as edited, and a dash while it cannot be read for the "
-      + "edits in force. The card shows the fitted tail shape and its 95% band. If the shape is at a limit of its "
-      + "range on every row above the threshold, the card names the limit and omits the band. If only some rows "
-      + "reach a limit, the card warns that the band may be unreliable. It omits the band in this case too if "
-      + "the fit above the threshold did not converge. The threshold is read-only here.",
+    body: "A splice joins two laws at this value: one for values up to the threshold and one for values above the threshold. "
+      + "Above gives the share of rows above the threshold, each row counted by its weight: a row of weight 3 counts as three rows. "
+      + "Fitted is the chance of passing the threshold from its own model (split method); From values up to it is what the "
+      + "model for values up to the threshold puts above it (layer method). An arrow gives the share as edited, and a dash while it "
+      + "cannot be read for the edits in force. The card shows the fitted tail shape and its 95% band. If the shape is at a limit of its "
+      + "range on every row above the threshold, the card names the limit and omits the band. If only some rows reach a limit, "
+      + "the card warns that the band may be unreliable. It also omits the band if the fit above the threshold stopped at or near a limit "
+      + "without converging. The threshold is read-only here.",
   }),
-  // NEON: the three titles are the names of splice/summary.py `PIECE_NAMES`, with "the threshold".
+  // Titles match PIECE_NAMES in splice/summary.py with "the threshold" in place of the number.
   splice_body: Object.freeze({
     title: "Values up to the threshold",
-    body: "The law of the values up to the threshold. Its Mean and CV terms are edited as in any distributional "
-      + "model. In the split method it is fitted to those values alone, and an edit to it leaves the chance of "
-      + "passing the threshold alone. In the layer method that chance is what this law puts above the "
-      + "threshold, so an edit here moves it, and the threshold card shows the move.",
+    body: "The law for values up to the threshold. Its terms are edited as in any distributional "
+      + "model. In the split method it is fitted to values up to the threshold alone, so an edit here leaves the chance of "
+      + "passing the threshold unchanged. In the layer method it is fitted to every row and sets that chance itself, so an edit "
+      + "here moves it and the threshold card shows the move.",
   }),
   splice_exceedance: Object.freeze({
     title: "Chance of passing the threshold",

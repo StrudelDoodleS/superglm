@@ -24,7 +24,7 @@ import { escapeHTML } from "../format.js";
  * @property {string|null} unit
  * @property {string} method "Split" or "Layer"
  * @property {string} observed
- * @property {string} fittedLabel NEON: where the fitted share comes from (`shareLabel`)
+ * @property {string} fittedLabel label for the fitted share above the threshold (`shareLabel`)
  * @property {string} fitted the opened fit's share
  * @property {string|null} inForce the share in force, only where it differs from `fitted` as shown;
  *   "—" where the page has no share for the model in force
@@ -49,8 +49,8 @@ export function sharePercent(share) {
 }
 
 /**
- * NEON: what the fitted share is called: "Fitted" from its own model (split), or that it is read
- * from the law of the values up to the threshold (layer).
+ * Return the label for the fitted share above the threshold: "Fitted" for a split model's own
+ * chance part, or "From values up to it" when read from the layer model's lower part.
  * @param {"exceedance"|"body"} source
  */
 export const shareLabel = (source) => (source === "body" ? "From values up to it" : "Fitted");

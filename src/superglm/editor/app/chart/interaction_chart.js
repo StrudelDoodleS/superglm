@@ -78,7 +78,7 @@ function interactionLayout(view, { width, height }, zoom, top) {
 
 /**
  * What the readout says at the `i`th point along the axis: where it is, then each band's value
- * and its gap against the reference band.
+ * and its gap against the baseline band.
  * @param {InteractionView} view @param {number} i
  */
 function readoutLines(view, i) {

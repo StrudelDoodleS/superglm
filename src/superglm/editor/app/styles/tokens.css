@@ -32,9 +32,9 @@
      under colour-vision deficiency, each 3:1 on the ground. */
   --param-average: #2457c5;
   --param-spread: #ea580c;
-  /* NEON: the parts of a model, one colour each, for marks and (-text) for text: the values up to a
-     splice's threshold and a Mean blue, the chance of passing it teal, the values above it and a
-     second parameter orange. The three stay apart under colour-vision deficiency on both themes. */
+  /* Part colours for marks and (-text) labels: blue for values up to the threshold and Mean,
+     teal for chance of passing, orange for values above and a second parameter. The three stay
+     distinct under protanopia and deuteranopia on both themes. */
   --part-blue: #2457c5;
   --part-blue-text: #1d4bb0;
   --part-teal: #0f8a7a;
