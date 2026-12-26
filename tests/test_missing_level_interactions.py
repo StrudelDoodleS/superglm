@@ -309,6 +309,14 @@ SAME_ROWS = {
     None: {None: (100, 7)},
 }
 
+# NEON: no blank row tells C or D from its cells: both are copies, and one cell of each goes.
+STILL_COPIES = {
+    "A": {"old": (400, 40), "new": (140, 17), None: (90, 8)},
+    "B": {"old": (290, 32), "new": (230, 29), None: (60, 9)},
+    "C": {"new": (200, 39)},
+    "D": {"new": (150, 21)},
+}
+
 
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
@@ -319,9 +327,11 @@ def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_
 
     If this fails, dropping a column biases predictions on blank rows and understates their standard errors.
     """
-    for claims in (ONE_COVER, TWO_NEW_REGIONS, SAME_ROWS):
+    for claims, kept in ((ONE_COVER, 2), (TWO_NEW_REGIONS, 3), (SAME_ROWS, 2), (STILL_COPIES, 1)):
         grid, rows, y, prices, errors = crossed_books(claims)
         fitted = crossed_fit(engine, rows, y, discrete=discrete)
+        if engine == "glm":
+            assert len(fitted._interaction_specs["region:cover"]._pairs) == kept
         link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
         np.testing.assert_allclose(np.exp(link), prices, rtol=1e-4)
         np.testing.assert_allclose(shown, errors, rtol=1e-4)

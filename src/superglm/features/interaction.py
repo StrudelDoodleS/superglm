@@ -27,6 +27,7 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.random
+import scipy.linalg
 import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
@@ -81,7 +82,7 @@ from superglm.features.constraint import (
     reaches_interactions,
 )
 from superglm.features.given_curve import logs_of_pairs
-from superglm.features.missing import Blank, off_every_level, paired, unpaired
+from superglm.features.missing import LEVEL, Blank, main_rows, off_every_level, paired, unpaired
 from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
@@ -2217,6 +2218,26 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
     return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
+def _copied_cells(nested: NDArray, first: NDArray, second: NDArray, blanks: NDArray) -> NDArray:
+    """NEON: which crossed columns to drop beside averaged blank rows, as indices into them.
+
+    NEON: a shift of a ``nested`` level's effect, taken back in each of its cells, moves only blank
+    rows. ``nested`` marks the main-effect columns of both parents, ``first`` and ``second`` give each
+    crossed column's two, ``blanks`` has the distinct blank rows over them. The shifts no blank row
+    sees are the copies; one cell goes for each that moves a cell. Two levels that occur only
+    together shift against each other and move none: the solver resolves that.
+    """
+    from superglm.diagnostics.separation import _unseen_directions
+
+    unseen = _unseen_directions(blanks[:, nested])
+    shifts = np.zeros((len(nested), unseen.shape[1]))
+    shifts[nested] = unseen
+    moved = shifts[first] + shifts[second]
+    r, order = scipy.linalg.qr(moved.T, mode="r", pivoting=True)
+    # NEON: the shifts have unit length, so the cut is absolute.
+    return order[: np.count_nonzero(np.abs(np.diag(r)) > SHARED_RANK_POLICY.factor_rcond)]
+
+
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
     """A categorical interaction's non-base cells, ``raw[values]`` keyed by ``(level1, level2)``.
 
@@ -2392,10 +2413,8 @@ class CategoricalInteraction:
         #   cells under every working weight.  Dropping the cell at build time matches
         #   the rank machinery's earliest-representative zeroing without forcing the
         #   dense streamed-QR fallback.
-        #   Alias pruning is skipped whenever any positive-weight row is an averaged
-        #   blank: such a row carries a share of a parent's main effect without any
-        #   crossed cell, so it can distinguish them, and the solver's rank handling
-        #   resolves any columns that remain aliased.
+        #   NEON: beside averaged blank rows, which carry a share of a parent's main effect and no
+        #   cell, only what no such row tells apart is a copy (``_copied_cells``).
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)
@@ -2406,7 +2425,8 @@ class CategoricalInteraction:
         )
         # Record every observed cell, including base-level cells not represented by fitted columns.
         # Blank rows reading an averaged categorical parent belong to no cell.
-        out = off_every_level(cat1_spec, x_cat1) | off_every_level(cat2_spec, x_cat2)
+        blank1, blank2 = off_every_level(cat1_spec, x_cat1), off_every_level(cat2_spec, x_cat2)
+        out = blank1 | blank2
         cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
         seen = np.bincount(cells, minlength=(len(self._non_base1) + 1) * (nb2 + 1)) > 0
         self._seen_cells_at_fit = np.flatnonzero(seen)
@@ -2414,10 +2434,20 @@ class CategoricalInteraction:
         grid_occupied = seen[1:, 1:].ravel()
         if bool(grid_occupied.any()):
             drop = ~grid_occupied
-            if alias_prune and not (positive & out).any():
-                nested = np.r_[
-                    seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
-                ]
+            nested = np.r_[
+                seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
+            ]
+            if alias_prune and nested.any() and (positive & out).any():
+                width, cells = nb2 + 2, np.flatnonzero(grid_occupied)
+                at1, at2 = np.where(blank1, -1, idx1 + 1), np.where(blank2, nb2 + 1, idx2 + 1)
+                met = np.unique((at1 * width + at2)[positive & out])
+                blanks = main_rows(
+                    (cat1_spec, [self._base1, *self._non_base1, LEVEL], met // width),
+                    (cat2_spec, [self._base2, *self._non_base2, LEVEL], met % width),
+                )[:, 1:]
+                mains = cells // nb2, len(self._non_base1) + cells % nb2
+                drop[cells[_copied_cells(nested, *mains, blanks)]] = True
+            elif alias_prune:
                 grid = np.arange(n_pairs).reshape(-1, nb2)
                 lines = [*grid, *grid.T]
                 for level in np.flatnonzero(nested):
