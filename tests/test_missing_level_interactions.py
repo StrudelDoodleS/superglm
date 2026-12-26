@@ -225,7 +225,7 @@ def test_a_factors_blank_without_a_level_is_one_in_a_pair(beside):
 
 
 def crossed_books(levels, claims):
-    """Build per-cell grid, expanded rows, responses, and exact MLE predictions and link SEs.
+    """Build per-cell grid, expanded rows, responses, and written-out Poisson MLE predictions and link SEs.
 
     ``claims`` maps ``{region: {cover: (count, positives)}}``; blank region rows carry the
     known levels' row shares and no cross column.
