@@ -1466,6 +1466,7 @@ _FIRST_USE: dict[str, str] = {
             for module in (
                 "generalized_pareto",
                 "log_normal_mean",
+                "poisson",
                 "two_piece_location",
                 "two_piece_mean",
             )

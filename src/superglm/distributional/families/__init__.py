@@ -3,6 +3,7 @@
 _EXPORTS = {
     "DirichletLSS": ("superglm.distributional.families.dirichlet", "DirichletLSS"),
     "BoundedLogitLink": ("superglm.distributional.families._links", "BoundedLogitLink"),
+    "ZeroCloglogLink": ("superglm.distributional.families._links", "ZeroCloglogLink"),
     "GammaLS": ("superglm.distributional.families.gamma", "GammaLS"),
     "GaussianLS": ("superglm.distributional.families.gaussian", "GaussianLS"),
     "GeneralizedGammaLSS": (
@@ -29,6 +30,7 @@ _EXPORTS = {
         "superglm.distributional.families.negative_binomial",
         "NegativeBinomialPoissonBoundaryError",
     ),
+    "PoissonLS": ("superglm.distributional.families.poisson", "PoissonLS"),
     "TweedieLSS": ("superglm.distributional.families.tweedie", "TweedieLSS"),
     "TwoPieceLogNormalLSS": (
         "superglm.distributional.families.two_piece",
@@ -38,6 +40,8 @@ _EXPORTS = {
         "superglm.distributional.families.two_piece",
         "TwoPieceNormalLSS",
     ),
+    "Hurdle": ("superglm.distributional.families.zeros", "Hurdle"),
+    "ZeroInflated": ("superglm.distributional.families.zeros", "ZeroInflated"),
 }
 
 __all__ = sorted(_EXPORTS)

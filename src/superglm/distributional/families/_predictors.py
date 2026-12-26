@@ -495,3 +495,72 @@ class SkewPredictor:
             link=link,
             offset=offset,
         )
+
+
+class ZeroPredictor:
+    """Typed helper for a hurdle's chance of a zero."""
+
+    _predictor_helpers = {"zero": "zero"}
+
+    def zero(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal["logit", "cloglog", "probit", "cauchit"] | Link | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for ``P(Y = 0)`` (parameter name ``"zero"``).
+
+        Defaults to the logit link, where a positive effect increases the odds of a zero.
+        Passing ``link="cloglog"`` selects :class:`ZeroCloglogLink`
+        (``log(-log P(Y = 0))``), where a positive effect scales ``-log P(Y = 0)``
+        upwards and lowers ``P(Y = 0)``; for Poisson counts this matches a log offset for
+        observation period or exposure. Accepts the same term specifications,
+        ``{column: spec}`` mappings, ``intercept`` and ``offset`` options as other
+        predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+        from superglm.distributional.families._links import ZeroCloglogLink
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "zero",
+            *terms,
+            intercept=intercept,
+            link=ZeroCloglogLink() if link == "cloglog" else link,
+            offset=offset,
+        )
+
+
+class ExtraZeroPredictor:
+    """Typed helper for an inflated law's share of extra zeros."""
+
+    _predictor_helpers = {"extra_zero": "extra_zero"}
+
+    def extra_zero(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal["logit", "probit", "cloglog", "cauchit"] | Link | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for the extra-zero probability (parameter name ``"extra_zero"``).
+
+        Defaults to the logit link, where a positive effect increases the odds of an extra
+        zero. This models only the structural extra-zero share, not total ``P(Y = 0)``
+        (the base distribution also contributes zeros). Calling ``family.extra_zero()``
+        with no terms fits one constant share across all rows; adding covariates requires
+        enough information to separate extra zeros from the base distribution's zeros.
+        Accepts the same term specifications, ``{column: spec}`` mappings, ``intercept``
+        and ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "extra_zero",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )

@@ -321,7 +321,6 @@ def _lss_law(
         _retained_log_score,
         _scoring_rows,
     )
-    from superglm.distributional.families.negative_binomial import NegativeBinomialLS
     from superglm.distributional.response import require_scalar_response
 
     family = fitted.family
@@ -347,7 +346,7 @@ def _lss_law(
         n_input=rows.n_observations,
         weight_reading=rows.resolved.provenance.contract.semantics,
         censored=flags,
-        lattice=isinstance(family, NegativeBinomialLS) and prior is None,
+        lattice=getattr(family, "count_response", False) and prior is None,
         support_lower=floor,
         quasi_log=np.zeros(len(rows.positions), dtype=bool),
         cdf=cdf,

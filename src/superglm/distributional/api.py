@@ -500,6 +500,8 @@ class SuperLSS:
     GaussianLS : Gaussian location and standard deviation.
     GammaLS : Positive responses with mean and coefficient of variation.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
+    ZeroInflated : Count or Tweedie family with an extra-zero probability predictor.
+    Hurdle : Zero-probability predictor paired with a positive-outcome or truncated-count law.
     bind_predictor : Declare predictors for a custom family.
 
     Examples
@@ -907,9 +909,10 @@ class SuperLSS:
 
         With ``truncation`` or ``censored`` the fit estimates the parent law
         of the uncut response, so ``predict`` and the distribution functions
-        describe that law, not the law within the bounds. All eleven built-in
-        scalar families support these observations; ``DirichletLSS`` accepts
-        complete compositions only.
+        describe that law, not the law within the bounds. Every built-in
+        scalar family except ``PoissonLS``, ``ZeroInflated`` and ``Hurdle``
+        supports these observations; ``DirichletLSS`` and ``MultinomialLSS``
+        accept complete observations only.
 
         See Also
         --------
@@ -1004,8 +1007,9 @@ class SuperLSS:
             bound emits a ``ConvergenceWarning``.
         initial_lambda : float, optional
             Starting smoothing strength. ``None`` (default) chooses a
-            data-scaled start per penalty component (``0.1`` when expected
-            information is unavailable, under truncation/censoring, or when
+            data-scaled start per penalty component (``1.0`` for
+            ``ZeroInflated`` and ``Hurdle``; ``0.1`` for other families without
+            expected information, under truncation or censoring, or when
             numerical rank is unresolved), clipped to the smoothing bounds. A
             float sets a common start; ``lambdas`` and fixed penalty policies
             take precedence.
@@ -1696,6 +1700,40 @@ class SuperLSS:
         """
         return self._require_fitted().predict_cdf(X, y, offsets=offsets)
 
+    def predict_zero(
+        self, X: FrameLike | EagerFrame, *, offsets: Mapping[str, NDArray] | None = None
+    ) -> pd.DataFrame:
+        """Return each row's predicted probability of zero, ``P(Y = 0)``, under the unit-weight law.
+
+        Available for any scalar family with a point mass at zero (``Hurdle``,
+        ``ZeroInflated``, ``PoissonLS``, ``NegativeBinomialLS`` and ``TweedieLSS``).
+        Rows whose predicted parameters leave the link or distribution domain return
+        ``NaN`` with a warning, as in :meth:`predict_cdf`.
+
+        Parameters
+        ----------
+        X : DataFrame or mapping
+            Feature values for the rows to predict.
+        offsets : mapping of str to array-like, optional
+            Per-predictor link-scale offsets aligned to ``X``.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Indexed like ``X``, with column ``zero`` for ``P(Y = 0)``. For
+            ``ZeroInflated``, also includes ``extra`` (the structural extra-zero
+            probability, equal to ``extra_zero`` from :meth:`predict_parameters`)
+            and ``own`` (the base distribution's zeros among the remaining rows),
+            with ``zero = extra + own``.
+
+        Raises
+        ------
+        NotImplementedError
+            If the fitted family has no point mass at zero.
+        """
+        values = self._require_fitted().predict_zero(X, offsets=offsets)
+        return pd.DataFrame(values, index=row_index(X, len(values["zero"])))
+
     def predict_pdf(
         self,
         X: FrameLike | EagerFrame,
@@ -1733,7 +1771,8 @@ class SuperLSS:
         ------
         NotImplementedError
             If the family has no continuous scalar density (``TweedieLSS``,
-            ``NegativeBinomialLS``, or ``DirichletLSS``); use
+            ``NegativeBinomialLS``, ``PoissonLS``, ``ZeroInflated``,
+            ``Hurdle``, or ``DirichletLSS``); use
             :meth:`predict_cdf` where available or :meth:`predict_parameters`.
         ValueError
             If any amount in ``y`` is missing (``NaN``), or if an in-support
@@ -1786,7 +1825,8 @@ class SuperLSS:
         ------
         NotImplementedError
             If the family does not support mean excess (``TweedieLSS``,
-            ``NegativeBinomialLS``, or ``DirichletLSS``); use
+            ``NegativeBinomialLS``, ``PoissonLS``, ``ZeroInflated``,
+            ``Hurdle``, or ``DirichletLSS``); use
             :meth:`predict_cdf` where available or :meth:`predict_parameters`.
         ValueError
             If any amount in ``v`` is missing (``NaN``) or infinite.

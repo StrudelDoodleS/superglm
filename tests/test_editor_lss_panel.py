@@ -15,6 +15,7 @@ import pytest
 
 from superglm import Categorical, GammaLS, LogNormalLS, SuperLSS, TweedieLSS, cat, term
 from superglm.distributional.families import BoundedLogitLink, GaussianLS, LomaxLSS
+from superglm.distributional.family import AtomFamily
 from superglm.editor import edit, notebook
 from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.editor.lss.apply import lss_model_with_edits
@@ -709,9 +710,11 @@ def test_every_family_s_panel_draws(name):
     assert (len(rows), len(columns)) == (8, 96)
     assert all(table["u"] and table["error"] <= TOLERANCE for table in rows)
     assert all(table["unchecked"] == 0 for table in rows) and panel["accuracy_note"] is None
-    # Each row's table is its own law: the family's median and mean at the row's parameters.
+    # Each row's table is its own law: the family's median and mean at the row's parameters,
+    # the median of the amounts above zero where the law has a mass there.
     theta = session.model._fitted.parameters_from_eta(np.asarray(panel["eta"]["fitted"]["rows"]))
-    median = np.asarray(family.quantile(np.full(len(theta), 0.5), theta), dtype=np.float64)
+    zero = family.cdf(0.0, theta) if isinstance(family, AtomFamily) else np.zeros(len(theta))
+    median = np.asarray(family.quantile(0.5 + 0.5 * zero, theta), dtype=np.float64)
     shown = [_knot(table, 0.0) for table in rows]
     np.testing.assert_allclose(shown, np.log10(median) if scale == "log10" else median, rtol=1e-12)
     assert [table["mean"] for table in rows] == [

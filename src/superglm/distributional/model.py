@@ -19,6 +19,7 @@ from superglm._predictor_compiler import _has_free_lines
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.separation import disclose_levels_without_curves
 from superglm.distributional.family import (
+    AtomFamily,
     ChunkPreparedLikelihoodFamily,
     ClassFamily,
     DefaultPredictionFamily,
@@ -790,6 +791,13 @@ class DenseDistributionalModel:
             from superglm.model.base import warn_no_value
 
             warn_no_value(outside.any(axis=1), self.no_value_parameters(outside))
+        family: Any = self.family
+        if warn and len(theta) and getattr(family, "mean_needs_law", False):
+            from superglm.model.base import warn_no_law
+
+            missing = ~family.has_law(theta) & ~outside.any(axis=1)
+            warn_no_law(missing, family.no_law_reason)
+            outside[missing, 0] = True
         return theta, outside
 
     def no_value_parameters(self, outside: NDArray[np.bool_]) -> str:
@@ -958,6 +966,28 @@ class DenseDistributionalModel:
         require_scalar_response(self.family, "CDF")
         family = self._distribution_function_family()
         return _readonly(*self._on_predicted_laws(X, offsets, y, family.cdf))
+
+    def predict_zero(
+        self, X: FrameLike | EagerFrame, *, offsets: Mapping[str, NDArray] | None = None
+    ) -> dict[str, NDArray[np.float64]]:
+        """Return ``P(Y = 0)`` per row under key ``"zero"``, plus ``"extra"`` and ``"own"`` for zero-inflated families."""
+        require_scalar_response(self.family, "chance of a zero")
+        family: Any = self._distribution_function_family()
+        at = np.zeros(1)
+        if not (isinstance(family, AtomFamily) and family.response_support.contains(at)[0]):
+            raise NotImplementedError(
+                f"{type(family).__name__} has no point mass at zero. Use Hurdle, ZeroInflated, "
+                "a count family or TweedieLSS."
+            )
+        chances = getattr(family, "zero_chances", lambda theta: {"zero": family.cdf(at, theta)})
+        found = {"zero": np.empty(0)}
+
+        def read(_, theta):
+            found.update(chances(theta))
+            return found["zero"]
+
+        _, missing = self._on_predicted_laws(X, offsets, 0.0, read)
+        return {name: _readonly(each, missing) for name, each in found.items()}
 
     def predict_pdf(
         self,
@@ -1274,7 +1304,8 @@ def _fit_once(
     ):
         raise UnsupportedLikelihoodContractError(
             f"{type(family).__name__} does not fit truncated or censored rows. "
-            "All built-in scalar families support these observations; use a compatible family or drop "
+            "Every built-in scalar family except PoissonLS, ZeroInflated and Hurdle supports "
+            "these observations; use a compatible family or drop "
             "truncation= and censored= to read every row as complete"
         )
     # Inherited capability must not bypass a custom family's ordinary binder.

@@ -152,6 +152,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "documents two-step drift and feature comparisons across SuperGLM and SuperLSS; "
         "exercised with real APIs in tests/docs/test_model_check_guides.py"
     ),
+    "docs/how-to/fit-a-model-with-extra-zeros.md": (
+        "chains real SuperLSS fits on one made book, which the doubles do not hold; executed in "
+        "test_the_extra_zeros_guide_runs_as_written"
+    ),
     "docs/how-to/check-claim-free-policies.md": (
         "chains SuperLSS fits across two public datasets; exercised sequentially with real APIs "
         "on small synthetic books in tests/docs/test_claim_free_policies_guide.py"
@@ -931,6 +935,21 @@ def test_the_blank_values_guide_runs_as_written(capsys) -> None:
     assert shown["bad"].term_inference("VehAge").missing.relativity < 0.5
     printed = capsys.readouterr().out
     assert "VehAge[(missing)]" in printed and "scale | a blank over the average" in printed
+
+
+def test_the_extra_zeros_guide_runs_as_written() -> None:
+    """The extra-zeros guide's code blocks run in order, converge and match the simulated averages."""
+    page = _ROOT / "docs/how-to/fit-a-model-with-extra-zeros.md"
+    shown: dict[str, object] = {}
+    for index, block in enumerate(_python_blocks(page), 1):
+        exec(compile(block, f"{page}#python-{index}", "exec"), shown)
+        fitted = shown["same_form_as_elsewhere" if index == 2 else "model"]
+        rows, y = (
+            shown[name] for name in (("policies", "cost") if index == 3 else ("people", "visits"))
+        )
+        assert fitted.result_.converged
+        assert fitted.predict(rows).mean() == pytest.approx(y.mean(), rel=0.02)
+        assert fitted.predict_zero(rows)["zero"].mean() == pytest.approx((y == 0).mean(), rel=0.02)
 
 
 @pytest.mark.filterwarnings("ignore")

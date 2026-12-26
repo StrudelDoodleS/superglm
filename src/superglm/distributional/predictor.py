@@ -857,8 +857,11 @@ def compile_predictors(
                     claims=told and told._replace(without={} if told.on_mean else without),
                     response_ends=() if response_ends is None else response_ends[parameter_index],
                     # Non-mean parameters require at least ten informative blank rows for
-                    # stability; every class-odds predictor carries role "mean".
-                    least_blank_rows=10 if parameter_index and parameter.role != "mean" else 1,
+                    # stability; every class-odds predictor carries role "mean", and hurdle
+                    # "zero" is a standalone binary predictor so it follows the mean rule too.
+                    least_blank_rows=1
+                    if not parameter_index or parameter.role == "mean" or parameter.name == "zero"
+                    else 10,
                 )
                 break
             except FeatureBuildError as exc:

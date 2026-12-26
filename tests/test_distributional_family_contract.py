@@ -15,12 +15,15 @@ from superglm.distributional import (
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
+    Hurdle,
     LikelihoodPlanValidatingFamily,
     LogNormalLS,
     NegativeBinomialLS,
+    PoissonLS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
+    ZeroInflated,
 )
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
@@ -77,6 +80,9 @@ def _capabilities(**overrides: object) -> FamilyCapabilities:
         (LogNormalLS(), [2.0, 0.9]),
         (TwoPieceNormalLSS(), [2.0, 0.9, 0.2]),
         (TwoPieceLogNormalLSS(), [2.0, 0.9, 0.2]),
+        (PoissonLS(), [2.0]),
+        (ZeroInflated(NegativeBinomialLS()), [2.0, 1.5, 0.2]),
+        (Hurdle(GammaLS()), [2.0, 0.9, 0.2]),
     ],
 )
 @pytest.mark.parametrize("semantics", ["prior", "frequency"])
@@ -322,7 +328,7 @@ def _built_in_family_classes() -> dict[str, type]:
     return found
 
 
-def test_only_negative_binomial_implements_the_limit_row_protocol_among_the_built_ins() -> None:
+def test_which_built_ins_implement_the_limit_row_protocol() -> None:
     """Every built-in family is checked, so a new implementer has to be a deliberate change."""
     built_ins = _built_in_family_classes()
     assert {
@@ -341,7 +347,8 @@ def test_only_negative_binomial_implements_the_limit_row_protocol_among_the_buil
         for name, cls in built_ins.items()
         if issubclass(cls, distributional.LimitRowDisclosingFamily)
     ]
-    assert implementers == ["NegativeBinomialLS"]
+    # Hurdle and ZeroInflated implement limit rows for a NegativeBinomialLS base and return 0 otherwise.
+    assert implementers == ["Hurdle", "NegativeBinomialLS", "ZeroInflated"]
 
 
 def test_mandatory_family_protocol_does_not_require_prediction_or_capability_bag() -> None:

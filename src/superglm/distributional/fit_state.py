@@ -736,6 +736,8 @@ def _wall_decision(
         slope = float(direction @ score)
         if abs(slope) > resolution * float(np.abs(direction) @ np.abs(score)):
             pressed |= carried & (np.sign(slope) * move > 0.0)
+        elif getattr(family, "vanishes_at_walls", False):
+            pressed |= carried  # Dropped from the fit at the wall together with its score.
     # a clipped row the step still presses has a link derivative left but its shape is
     # held by rounding, so the shape's standard errors are not reliable there either
     unresolved |= pressed & clipped
@@ -980,6 +982,22 @@ def _dropped_direction_disclosure(
     return lss_dropped_direction_message(type(family).__name__, names, zero_se=zero_se)
 
 
+def _separated(layout: StackedLayout, predictors: Sequence[CompiledPredictor]) -> NDArray[np.bool_]:
+    """Return a boolean mask of coefficients named by the separation scan as having no finite estimate."""
+    from superglm.model.separated_levels import separated_coefficients
+
+    named = np.zeros(layout.n_coefficients, dtype=bool)
+    for state, predictor in zip(layout.predictors, predictors, strict=True):
+        terms: Any = predictor.compiled
+        flags = separated_coefficients(terms.groups, terms.specs, terms.interaction_specs)
+        if flags is not None:
+            end = state.coefficient_slice.stop
+            named[end - len(flags) + 1 : end] = flags[:-1]
+            if state.intercept_index is not None:
+                named[state.intercept_index] = flags[-1]
+    return named
+
+
 def _curvature_disclosures(
     family: DistributionalFamily,
     solver_result: DenseSolverResult,
@@ -1019,8 +1037,13 @@ def _disclosures(
     *,
     covariance: Matrix | None = None,
     covariance_source: DenseSolverResult | None = None,
+    separated: NDArray[np.bool_] | None = None,
 ) -> tuple[tuple[str, ...], WallDecision | None]:
-    """The messages of ``_curvature_disclosures``, and the wall decision behind the last."""
+    """Return curvature and wall disclosures alongside the wall decision behind the last.
+
+    Coefficients marked in ``separated`` are omitted from the dropped-direction warning
+    because the separation warning already reports them.
+    """
     telemetry = solver_result.terminal_curvature
     messages: list[str] = []
     wall: WallDecision | None = None
@@ -1053,6 +1076,8 @@ def _disclosures(
         if isinstance(diagnosis, Exception) and str(diagnosis):
             messages.append(str(diagnosis))
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
+    if excluded is not None and separated is not None:
+        excluded |= separated
     if (
         isinstance(family, LimitRowDisclosingFamily)
         and solver_result.theta is not None
@@ -1230,6 +1255,7 @@ def prepare_distributional_fit_state(
         layout,
         covariance=kept(inference, "covariance"),
         covariance_source=rule_free_solver_result,
+        separated=_separated(layout, compiled_predictors),
     )
     result = DistributionalFitResult(
         coefficients=solver_result.coefficients,

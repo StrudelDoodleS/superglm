@@ -355,7 +355,7 @@ def claims_held(
 
 
 def levels_short_of_claims(
-    design: Any, claims: LevelClaims, y: NDArray, weights: NDArray
+    design: Any, claims: LevelClaims, weights: NDArray
 ) -> tuple[NDArray[np.bool_], NDArray[np.float64] | None]:
     """Identify ``sz`` levels that cannot support a curve and return per-level counts.
 
@@ -386,6 +386,9 @@ def levels_short_of_claims(
         few = number <= TEN_CLAIMS * (1.0 + 1e-9)
         short |= (places < least) | (few & ((places == 2) | (not claims.on_mean)))
     if len(claims.held) > 1:
+        own, other = claims.held
+        with np.errstate(invalid="ignore"):
+            y = own / (own + other)
         parted = separated_factor_smooth_spans(design, null_space, weights, y, claims.boundaries)
         short[list(parted)] = True
     return short, np.asarray(numbers, dtype=np.float64)
@@ -448,6 +451,7 @@ def disclose_levels_without_curves(
     warn_caller(
         "FactorSmooth levels with too few non-zero responses for a curve of their own (binary: "
         "too few 0s or 1s; class models: too few observations of the class or of the reference; "
+        "zero part: too few zeros or non-zero responses; "
         "Tweedie: each positive-response row counts as 1): "
         f"{'; '.join(lines)}. Each follows the population curve with its own level shrunk "
         f"towards it (prior weight equivalent to 10 counts). {missing}{listed}Pass select=True "

@@ -18,14 +18,17 @@ from superglm import (
     GammaLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
+    Hurdle,
     LogLogisticLSS,
     LogNormalLS,
     LomaxLSS,
     MultinomialLSS,
     NegativeBinomialLS,
+    PoissonLS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
+    ZeroInflated,
     _parallel,
 )
 from superglm._frame import as_eager_frame
@@ -37,7 +40,7 @@ from superglm.distributional.predictor import Predictor, compile_predictors
 from superglm.features import Numeric, Spline
 from superglm.group_matrix import DesignMatrix
 
-from ._distributional_weights import resolved_prior
+from ._distributional_weights import resolved_case, resolved_prior
 
 
 def _problem(*, discrete=True, scale_intercept=True):
@@ -241,13 +244,20 @@ _ARRAY_FAMILIES = (
 )
 
 
+_TAKES = {
+    **dict.fromkeys((DirichletLSS, MultinomialLSS), ("a", "b")),
+    ZeroInflated: PoissonLS(),
+    Hurdle: GammaLS(),
+}
+
+
 def _family_problem(family_type):
     n = 400
+    zero_law = family_type in (ZeroInflated, Hurdle)
     x = np.linspace(-0.9, 1.1, n)
     frame = as_eager_frame(pd.DataFrame({"x": x}))
-    tables = DirichletLSS, MultinomialLSS
-    family = family_type(("a", "b")) if family_type in tables else family_type()
-    weights = resolved_prior(np.ones(n))
+    family = family_type(_TAKES[family_type]) if family_type in _TAKES else family_type()
+    weights = (resolved_case if zero_law else resolved_prior)(np.ones(n))
     layout = build_stacked_layout(
         compile_predictors(
             frame,
@@ -257,10 +267,12 @@ def _family_problem(family_type):
         )
     )
     response = 0.5 + np.exp(np.sin(3.0 * x))
-    if family_type is NegativeBinomialLS:
+    if family_type in (NegativeBinomialLS, PoissonLS, ZeroInflated):
         response = np.round(response)
-    elif family_type in tables:
+    elif family_type in (DirichletLSS, MultinomialLSS):
         response = np.column_stack((response, np.ones(n))) / (1.0 + response)[:, None]
+    if zero_law:
+        response[::5] = 0.0
     plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)
     return family, layout, response, plan, np.full(layout.n_coefficients, 0.05)
 

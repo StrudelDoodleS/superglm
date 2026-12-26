@@ -576,13 +576,13 @@ def _law_sampler(
     return pieces
 
 
-def _count_dispersion(forecast: Forecast, split: _Split) -> float | None:
-    """The Pearson dispersion of counts against their own NB2 law, ``sum w (y - m)^2 / V`` over
-    the rows' mass with ``V = m + m^2 / theta`` (Pearson's statistic over the law's variance):
-    near 1 when the counts vary as the model says. The library's is relative to the Poisson
-    score's ``V = m``, which a correct NB2 law exceeds by ``1 + m / theta``."""
-    mean, size = split.estimate[:, 0], split.estimate[:, 1]
-    variance = mean + mean * mean / size
+def _count_dispersion(forecast: Forecast, variance: NDArray[np.float64]) -> float | None:
+    """Return Pearson dispersion ``sum w (y - m)^2 / V`` for counts using the family's ``variance``.
+
+    Values near 1 indicate dispersion consistent with the fitted count law (for example
+    ``V = m + m^2 / theta`` for NB2); the default Poisson score uses ``V = m``, which an
+    overdispersed count model exceeds.
+    """
     denom = (
         float(
             np.sum(
@@ -645,7 +645,8 @@ def _mean(model: Any, fit: Any, dataset: EvaluationDataset, scored: Any) -> dict
     kind = response_kind(scored.family)
     reliability = _reliability_json(chart, forecast)
     if kind == "count":
-        reliability["pearson_dispersion"] = _count_dispersion(forecast, split)
+        variance = np.asarray(scored.family.variance(split.estimate))
+        reliability["pearson_dispersion"] = _count_dispersion(forecast, variance)
     body = {
         **used.fields(),
         "reliability": reliability,

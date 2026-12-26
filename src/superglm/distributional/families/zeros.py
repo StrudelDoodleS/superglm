@@ -1,0 +1,716 @@
+"""Zero-inflated and hurdle distributional families wrapping a base ``SuperLSS`` family.
+
+``ZeroInflated`` adds a structural extra-zero probability beside a base law that already
+puts mass at zero; ``Hurdle`` models ``P(Y = 0)`` separately from a positive-outcome or
+zero-truncated count law.
+
+Not here: row-level derivative composition (``superglm.distributional.kernels.zeros``).
+
+Method: Modelling overall ``E[Y]`` directly is the marginalised parametrisation of
+Long et al. (2014, *Statistics in Medicine*, doi:10.1002/sim.6293) and Smith et al.
+(2014, *Statistics in Medicine*, doi:10.1002/sim.6263).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from math import comb
+from typing import Any, ClassVar, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+
+from superglm.distributional.families._base import readonly, second_direction_arrays
+from superglm.distributional.families._declared import (
+    DeclaredScalarFamily,
+    DeclaredScalarPlan,
+    DeclaredScalarSpec,
+)
+from superglm.distributional.families._links import ZeroCloglogLink
+from superglm.distributional.families._predictors import (
+    ExtraZeroPredictor,
+    LocationPredictor,
+    MeanPredictor,
+    ScalePredictor,
+    ShapePredictor,
+    SkewPredictor,
+    ThetaPredictor,
+    TweediePredictors,
+    ZeroPredictor,
+)
+from superglm.distributional.families.gamma import GammaLS
+from superglm.distributional.families.gaussian import LowerBoundedLogLink
+from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
+from superglm.distributional.families.log_logistic import LogLogisticLSS
+from superglm.distributional.families.log_normal import LogNormalLS
+from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+from superglm.distributional.families.poisson import PoissonLS
+from superglm.distributional.families.tweedie import BoundedPowerLink, TweedieLSS
+from superglm.distributional.family import (
+    COMPLETE_OBSERVATION,
+    FamilyCapabilities,
+    InitialParameterState,
+    ParameterSpec,
+    ParameterSupport,
+    _register_likelihood_reuse_contract,
+)
+from superglm.distributional.kernels._curvature_direction import (
+    curvature_second_direction,
+    packed_tuples,
+)
+from superglm.distributional.kernels._declared_adapter import ScalarJetResult
+from superglm.distributional.kernels.zeros import (
+    BLOCK_ROWS,
+    BaseRows,
+    ZeroLaw,
+    ZeroRows,
+    compose_first,
+    forget,
+    zero_part,
+)
+from superglm.distributional.likelihood_identity import LGAMMA_ERROR_UNITS
+from superglm.distributional.weights import (
+    UnsupportedLikelihoodContractError,
+    WeightContract,
+    resolve_likelihood_weights,
+)
+from superglm.links import Link, LogitLink, LogLink, between_walls, compiled_link_eligible
+
+_COUNTS = (PoissonLS, NegativeBinomialLS)
+# Homogeneous weights that recover log P_base(0) from a zero row's predictor-scale score.
+_LOG_ZERO = {PoissonLS: (1.0,), NegativeBinomialLS: (1.0, 1.0), TweedieLSS: (0.0, -1.0, 0.0)}
+# NB2 size threshold at or above which a row drops size derivatives and follows its Poisson limit.
+# A uniform threshold switches all rows together for a constant size; per-row thresholds would
+# switch staggered rows and can produce negative size curvature in between.
+_POISSON_SIZE = 2.0**40
+_ZERO_LINKS: dict[type, str] = {LogitLink: "logit", ZeroCloglogLink: "cloglog"}
+# Inclusive endpoints allow zero-part probabilities that round to 0 or 1 (e.g. stacked all-zero
+# effects) to pass support validation before ``_theta`` moves them strictly inside (0, 1).
+_CHANCE = ParameterSupport(lower=0.0, upper=1.0, lower_inclusive=True, upper_inclusive=True)
+_CUT_MEAN = (
+    "Mean of the count law",
+    "Mean of the untruncated count distribution (including its zeros); the mean of positive "
+    "counts is this divided by P(Y > 0) under that count distribution.",
+)
+
+
+@lru_cache(maxsize=64)
+def _spec(kind: type[_ZeroFamily], base: Any, overall: bool) -> DeclaredScalarSpec:
+    first, *others = base.parameters
+    if first.name == "mean" and not overall:
+        label, description = (
+            _CUT_MEAN if kind is Hurdle and type(base) in _COUNTS else kind._BASE_MEAN
+        )
+        first = replace(first, label=label, description=description)
+    return DeclaredScalarSpec(
+        law_key=f"{kind.__name__}/{type(base).__name__}/{'mean' if overall else 'base'}/v1",
+        schema_version=1,
+        kernel_module=kind.__module__,
+        parameters=(first, *others, kind._ZERO),
+        response_lower=0.0,
+        response_lower_inclusive=True,
+        capabilities=FamilyCapabilities(2, False, True, True, False, True),
+        default_prediction_name="conditional_mean",
+        # Inherited from base log or lgamma carrier.
+        carrier_rounding_parameters=(LGAMMA_ERROR_UNITS, 1.0),
+    )
+
+
+@dataclass(frozen=True)
+class _ZeroFamily(
+    DeclaredScalarFamily,
+    MeanPredictor,
+    TweediePredictors,
+    LocationPredictor,
+    ScalePredictor,
+    ThetaPredictor,
+    ShapePredictor,
+    SkewPredictor,
+):
+    """Shared adapter for :class:`ZeroInflated` and :class:`Hurdle`.
+
+    Natural parameters follow the base family's order, with the zero-part probability last.
+    """
+
+    stacked_curvature_directions: ClassVar[bool] = True
+    # Parameter indices whose wall-bound coefficients drop out of data curvature (``solver._seen``).
+    vanishes_at_walls: ClassVar[tuple[int, ...]] = (-1,)
+    # Higher starting lambda than the 0.1 fallback for families without expected information,
+    # keeping small groups from separating in the zero predictor during the first coefficient fit.
+    starting_lambda: ClassVar[float] = 1.0
+    default_prediction_name: ClassVar[str] = "conditional_mean"
+    prior_weight_refusal: ClassVar[str] = (
+        "does not support non-unit prior weights because an average of responses does not follow "
+        "this distribution. Pass raw counts or totals with a log offset, or use "
+        "weight_semantics='case' or 'frequency'."
+    )
+    _BASES: ClassVar[tuple[type, ...]]
+    _ZERO: ClassVar[ParameterSpec]
+    _BASE_MEAN: ClassVar[tuple[str, str]]
+    _NO_ZEROS: ClassVar[str]
+
+    base: Any  # Wrapped base family instance (must belong to _BASES).
+    parametrisation: Literal["mean", "base"] | None = None
+
+    def __post_init__(self) -> None:
+        name = type(self).__name__
+        if type(self.base) not in self._BASES:
+            taken = ", ".join(f"{kind.__name__}()" for kind in self._BASES)
+            message = f"{name} requires one of {taken}, not {self.base!r}."
+            if type(self.base) is TweedieLSS:
+                message += (
+                    " TweedieLSS() already has a point mass at zero; use "
+                    "ZeroInflated(TweedieLSS()) instead."
+                )
+            raise TypeError(message)
+        if self.parametrisation not in (None, "mean", "base"):
+            raise ValueError("parametrisation must be 'mean' or 'base'.")
+        if self.parametrisation == "mean" and self.base.parameters[0].name != "mean":
+            raise ValueError(
+                f"{self.base!r} has no mean parameter, so {name} cannot use parametrisation='mean'; "
+                "omit parametrisation or pass 'base'."
+            )
+        object.__setattr__(self, "_parameters", deepcopy(self.spec.parameters))
+
+    @property
+    def _cut(self) -> bool:
+        return isinstance(self, Hurdle) and self.count_response
+
+    @property
+    def _overall(self) -> bool:
+        """Return whether the first predictor models overall ``E[Y]``.
+
+        Defaults to ``True`` whenever the base family has a ``mean`` parameter, except for a
+        hurdle on counts where ``E[Y] > P(Y > 0)`` makes overall-mean fits fragile on rare counts.
+        """
+        if self.parametrisation is None:
+            return self.base.parameters[0].name == "mean" and not self._cut
+        return self.parametrisation == "mean"
+
+    @property
+    def spec(self) -> DeclaredScalarSpec:  # ty: ignore[invalid-attribute-override] -- by base law
+        return _spec(type(self), self.base, self._overall)
+
+    @property
+    def _law(self) -> ZeroLaw:
+        inflated = isinstance(self, ZeroInflated)
+        return ZeroLaw(len(self.base.parameters), inflated, self._cut, self._overall)
+
+    @property
+    def count_response(self) -> bool:
+        return type(self.base) in _COUNTS
+
+    @property
+    def mean_parameter(self) -> str | None:
+        return "mean" if self._overall else None
+
+    def to_config(self) -> dict[str, Any]:
+        config = {"type": type(self).__name__, "base": self.base.to_config()}
+        return {**config, "parametrisation": "mean" if self._overall else "base"}
+
+    @property
+    def rating_notes(self) -> tuple[str, ...]:
+        """Return rating-table notes when the tabulated mean is the base law's rather than overall ``E[Y]``."""
+        if self._overall:
+            return ()
+        zero, kept = self._ZERO.name, f"(1 - {self._ZERO.name})"
+        cut = " / P(Y > 0 under the base count law)" if self._law.cut else ""
+        return (
+            f"These rating tables describe {type(self.base).__name__}() alone. Each row's expected "
+            f"value is {kept} times that distribution's mean{cut}; {zero} has no rating table and "
+            "can be read with predict_parameters().",
+        )
+
+    def response_boundaries(self, links: Sequence[Link]) -> tuple[tuple[str, ...], ...]:
+        """Declare zero-boundary separation rules per predictor.
+
+        An all-zero level drives the zero-part probability to 1; for hurdles it also leaves every
+        base-law predictor without positive observations, while inflated laws keep the base rules.
+        """
+        *own, _ = links
+        if not self._law.inflated:
+            return (("zero",),) * (len(own) + 1)
+        return (*self.base.response_boundaries(own), ("zero",))
+
+    def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:
+        """Validate natural parameters and nudge boundary zero-part probabilities inside ``(0, 1)``.
+
+        Values that rounded to exact 0 or 1 move to the adjacent float64 inside the open interval.
+        """
+        values = np.array(super()._theta(theta, n_observations))
+        values[:, -1] = between_walls(values[:, -1], 0.0, 1.0)
+        return values
+
+    def _claim_information(self, start: NDArray) -> float:
+        """Return the base family's per-event information at its own starting parameters."""
+        told = getattr(self.base, "_claim_information", lambda own: 1.0)
+        return told(self._base_theta(start[None])[0])
+
+    # -- the likelihood --------------------------------------------------------------------------
+
+    def _response(self, y, observation=None, weights=None):
+        response = super()._response(y, observation, weights)
+        if self.count_response:
+            PoissonLS()._response(response)
+        return response
+
+    def _bound(self, y: NDArray, weight: NDArray):
+        contract = WeightContract("case")
+        weights = resolve_likelihood_weights(weight, n_observations=len(y), contract=contract)
+        return self.base.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+
+    @property
+    def _kernel(self) -> Any:
+        return self
+
+    def carrier(self, y: NDArray, multiplier: NDArray) -> NDArray[np.float64]:
+        """Return the base family's parameter-independent carrier on positive rows and zero at ``y == 0``."""
+        above, result = y > 0.0, np.zeros(len(y))
+        if above.any():
+            plan = self._bound(y[above], multiplier[above])
+            result[above] = getattr(plan, "parameter_independent_carrier", 0.0)
+        return result
+
+    def _natural_jet(self, y, theta, weight, order: int):
+        """Return ``(jet, valid)`` for the base family, reparametrising column 0 to ``log(mean)`` when ``_overall``."""
+        found = self.base.evaluate_natural(y, theta, self._bound(y, weight), derivative_order=order)
+        jet = [found.optimizing_log_likelihood[:, None], found.score, found.hessian_packed]
+        jet, mean = [np.array(part) for part in jet[: order + 1]], theta[:, 0]
+        if type(self.base) is NegativeBinomialLS:
+            forget(jet, np.flatnonzero(theta[:, 1] >= _POISSON_SIZE), 1, theta.shape[1])
+        if self._overall:
+            jet = compose_first(jet, {1: {(0,): mean}, 2: {(0, 0): mean}}, theta.shape[1])
+        return jet, np.ones(len(y), bool) if found.valid is None else found.valid
+
+    def _log_zero(self, theta: NDArray, order: int):
+        """Return the base family's ``_natural_jet`` evaluated at ``y = 0`` (``log P_base(Y = 0)``)."""
+        return self._natural_jet(np.zeros(len(theta)), theta, np.ones(len(theta)), order)
+
+    def _base_theta(self, theta: NDArray) -> NDArray[np.float64]:
+        """Return base-law natural parameters, with ``NaN`` in column 0 where no truncated count achieves ``E[Y]``."""
+        base = np.array(theta[:, :-1], dtype=np.float64)
+        if self._overall:
+
+            def at_zero(rows, first):
+                moved = base[rows]
+                moved[:, 0] = np.exp(first)
+                return self._log_zero(moved, 1)[0]
+
+            share = zero_part("natural", theta[:, -1])[1]
+            base[:, 0] = np.exp(self._law.base_first(np.log(base[:, 0]), share, at_zero))
+        return base
+
+    def density_jets(self, y, theta, multiplier, *, order: int) -> ScalarJetResult:
+        """Return natural-coordinate density jets up to ``order`` (at most 2) for ``_declared_adapter``."""
+        law, k = self._law, theta.shape[1]
+        jets = [np.zeros((len(y), comb(k + m - 1, m))) for m in range(order + 1)]
+        valid = np.zeros(len(y), bool)
+        with np.errstate(all="ignore"):
+            whole = self._base_theta(theta)
+            usable = np.isfinite(whole).all(axis=1)
+            for above in (True, False):
+                rows = np.flatnonzero(usable & ((y > 0.0) == above))
+                if not len(rows):
+                    continue
+                base, weight = whole[rows], multiplier[rows]
+                zero, h = zero_part("natural", theta[rows, -1]), None
+                good = np.ones(len(rows), bool)
+                if law.cut if above else law.inflated:
+                    h, good = self._log_zero(base, order)
+                if above:
+                    jet, held = self._natural_jet(y[rows], base, weight, order)
+                    jet, good = law.above(jet, h, zero[1], weight[:, None]), good & held
+                else:
+                    jet = law.at_zero(h, zero, weight[:, None], order)
+                if law.overall:
+                    inverse = 1.0 / theta[rows, 0]
+                    jet = compose_first(jet, {1: {(0,): inverse}, 2: {(0, 0): -(inverse**2)}}, k)
+                for entry, part in zip(jets, jet):
+                    entry[rows] = part
+                    good = good & np.isfinite(part).all(axis=1)
+                valid[rows] = good
+        return ScalarJetResult((jets[0][:, 0], *jets[1:]), np.zeros(len(y)), valid)
+
+    # -- a fit's rows ----------------------------------------------------------------------------
+
+    def predictor_rows(
+        self, y: NDArray, plan, links: Sequence[Link], shared_last: bool
+    ) -> ZeroRows | None:
+        """Return compiled predictor-scale rows composed over the base family, or ``None`` if unsupported."""
+        del shared_last
+        *own, last = links
+        kind = _ZERO_LINKS.get(type(last)) if compiled_link_eligible(last) else None
+        if kind is None or (self._overall and type(own[0]) is not LogLink):
+            return None
+        y, plan, law = np.asarray(y, dtype=np.float64), self._plan(plan, len(y)), self._law
+        above, weight = y > 0.0, plan.multiplier
+        parts = [(y[above], weight[above])]
+        if law.cut or law.inflated:
+            parts.append((np.zeros(BLOCK_ROWS), np.ones(BLOCK_ROWS)))
+        base = [self._base_rows(*part, own) for part in parts]
+        if any(rows is None for rows in base):
+            return None
+        value = np.array(_LOG_ZERO.get(type(self.base), ()))
+        carrier = float(np.sum(plan.parameter_independent_carrier))
+        limit = None
+        if type(self.base) is NegativeBinomialLS:
+            limit = 1, float(own[1].link(np.array([_POISSON_SIZE]))[0])
+        return ZeroRows(law, kind, y, weight, carrier, base[0], base[-1], value, limit)
+
+    def predictor_third_rows(self, y, plan, links: Sequence[Link]) -> ZeroRows | None:
+        """Return compiled predictor-scale rows for third-derivative gradient passes."""
+        return self.predictor_rows(y, plan, links, False)
+
+    def _base_rows(self, y: NDArray, weight: NDArray, links) -> BaseRows | None:
+        plan = self._bound(y, weight)
+        second = self.base.predictor_rows(y, plan, links, False)
+        third = self.base.predictor_third_rows(y, plan, links)
+        k = len(links)
+        pairs = packed_tuples(k, 2)
+        axes = np.eye(k)[:, None]
+        left, right = (axes[[pair[side] for pair in pairs]] for side in (0, 1))
+
+        def fourth(rows: slice, eta: NDArray) -> NDArray[np.float64]:
+            values = self.base.predictor_curvature_second_directional_derivative(
+                y[rows], eta, left, right, links, plan.take(np.arange(rows.start, rows.stop))
+            )
+            at = pairs.index
+            entries = [-values[at((c, d)), :, at((a, b))] for a, b, c, d in packed_tuples(k, 4)]
+            return np.stack(entries, axis=1)
+
+        return None if second is None or third is None else BaseRows(second, third, fourth)
+
+    def _composed_rows(self, y, links, plan) -> ZeroRows:
+        rows = self.predictor_rows(y, plan, links, False)
+        if rows is None:
+            raise UnsupportedLikelihoodContractError(
+                "the zero part's higher derivatives need the family's own links"
+            )
+        return rows
+
+    def predictor_curvature_directional_derivative(self, y, eta, eta_direction, links, plan):
+        """Return the directional derivative of predictor-scale negative Hessian along ``eta_direction``."""
+        k = eta.shape[1]
+        values = np.empty((k, len(eta), comb(k + 1, 2)))
+        if not self._composed_rows(y, links, plan).blocks(eta, values)(0, len(eta)):
+            raise UnsupportedLikelihoodContractError("a row is outside the compiled range")
+        return np.einsum("...iq,qic->...ic", np.asarray(eta_direction, dtype=np.float64), values)
+
+    def predictor_curvature_second_directional_derivative(
+        self, y, eta, direction_a, direction_b, links, plan
+    ):
+        """Return the second directional derivative of predictor-scale negative Hessian along ``direction_a`` and ``direction_b``."""
+        single = np.ndim(direction_a) == 2
+        eta, first, second = second_direction_arrays(y, eta, direction_a, direction_b, len(links))
+        fourth = self._composed_rows(y, links, plan).fourth(eta)
+        if fourth is None:
+            raise UnsupportedLikelihoodContractError("a row is outside the compiled range")
+        result = curvature_second_direction(fourth, first, second)
+        return result[0] if single else result
+
+    # -- starting values -------------------------------------------------------------------------
+
+    @property
+    def start_law(self) -> _ZeroFamily | None:
+        """Return the base-parametrised companion family for solver initialisation, or ``None``.
+
+        All-zero levels carry little direct signal about overall ``E[Y]`` beside their zero
+        probability, so starting from a short base-form fit puts their initial mean near zero.
+        """
+        return replace(self, parametrisation="base") if self._overall else None
+
+    def initialize(self, y: NDArray, plan) -> InitialParameterState:
+        """Return constant starting parameters from the base start and observed zero proportion.
+
+        Continuous hurdles initialise the base law on positive rows; inflated laws subtract the
+        base start's own zero probability from the observed zero share.
+        """
+        response = self.validate_likelihood_plan(y, plan)
+        weight, law = plan.multiplier, self._law
+        rows = np.ones(len(response), bool) if law.inflated or law.cut else response > 0.0
+        start = self.base.initialize(response[rows], self._bound(response[rows], weight[rows]))
+        theta = np.append(start.theta[0], 0.5)
+        share = float(np.average(response == 0.0, weights=weight))
+        if law.inflated:
+            own = float(np.exp(self._log_zero(theta[None, :-1], 0)[0][0][0, 0]))
+            share = max((share - own) / (1.0 - own), 0.02)
+        theta[-1] = min(max(share, 0.5 / len(response)), 1.0 - 0.5 / len(response))
+        if (
+            self.mean_needs_law
+        ):  # Ensure initial E[Y] > P(Y > 0) for any shared log-exposure offset.
+            theta[0] = max(theta[0], -1.05 * np.log(theta[-1]))
+        elif self._overall and not law.inflated:
+            theta[0] *= 1.0 - theta[-1]
+        elif not self._overall and law.inflated:
+            theta[0] /= 1.0 - theta[-1]
+        return InitialParameterState(np.tile(theta, (len(response), 1)))
+
+    # -- the law's functions ---------------------------------------------------------------------
+
+    def has_law(self, theta: NDArray) -> NDArray[np.bool_]:
+        """Return per-row validity: base validity plus ``E[Y] > P(Y > 0)`` for overall-mean count hurdles."""
+        values = self._theta(theta)
+        own = getattr(self.base, "has_law", None)
+        lawful = np.ones(len(values), bool) if own is None else own(values[:, :-1])
+        return lawful & (values[:, 0] > 1.0 - values[:, -1]) if self.mean_needs_law else lawful
+
+    def with_law(self, theta: NDArray) -> NDArray[np.float64]:
+        """Return substitute valid parameters on invalid rows so downstream callers can evaluate and blank them."""
+        values = np.array(self._theta(theta), dtype=np.float64)
+        if self.mean_needs_law:
+            values[:, 0] = np.maximum(values[:, 0], 1.0)
+        else:
+            values[:, :-1] = self.base.with_law(values[:, :-1])
+        return values
+
+    @property
+    def mean_needs_law(self) -> bool:
+        """Return whether the family enforces the count-hurdle bound ``E[Y] > P(Y > 0)``."""
+        return self._overall and self._cut
+
+    @property
+    def no_law_reason(self) -> str:
+        return self.no_start_reason or self.base.no_law_reason
+
+    @property
+    def no_start_reason(self) -> str:
+        """Return extra guidance appended when starting coefficients leave some rows outside the law's domain."""
+        if not self.mean_needs_law:
+            return ""
+        return (
+            "Every count above zero is at least 1, so a row's mean must exceed its probability of a "
+            "count above zero; where most positive counts are 1, the two are nearly equal. Give mean "
+            "and zero the same terms and offsets, or omit parametrisation='mean': the base count "
+            "parametrisation has no such bound and predict() still returns the overall mean."
+        )
+
+    def diagnose_repeated_curvature_failure(self, y, weights) -> Exception | None:
+        """Return the count-hurdle domain diagnosis for ``FitFailureDiagnosingFamily``, or ``None``."""
+        return ValueError(self.no_start_reason) if self.mean_needs_law else None
+
+    def limit_row_count(self, theta: NDArray, plan) -> tuple[int, int]:
+        """Return the NB2 size index and count of rows at ``_POISSON_SIZE`` for ``LimitRowDisclosingFamily``."""
+        if type(self.base) is not NegativeBinomialLS:
+            return 0, 0
+        return 1, int(np.count_nonzero(theta[:, 1] >= _POISSON_SIZE))
+
+    def limit_row_disclosure(
+        self, n_limit: int, n_rows: int, constant_offered: bool, offset_varies: bool = False
+    ) -> str:
+        del constant_offered, offset_varies
+        name = type(self).__name__
+        return (
+            f"SuperLSS {name} fit: outside the zero part, counts in {n_limit} of {n_rows} rows show "
+            f"no overdispersion beyond Poisson, so theta has no finite estimate and the fit matches "
+            f"the Poisson limit there. Use {name}(PoissonLS()) instead, or remove terms from theta."
+        )
+
+    @property
+    def run_to(self) -> dict[int, tuple[float, ...]]:
+        """Return boundary values per parameter index where sparse levels can leave it undetermined.
+
+        Always includes ``(0.0, 1.0)`` for the zero-part probability (all-positive or all-zero
+        levels), and adds ``0.0`` for ``mean`` on base-form count hurdles (levels whose positive
+        counts are all 1).
+        """
+        own = {0: (0.0,)} if self._cut and not self._overall else {}
+        return own | {len(self.base.parameters): (0.0, 1.0)}
+
+    def walls(self) -> tuple[int, float, float]:
+        """Return the zero-part parameter index and probability walls ``(0.0, 1.0)`` for ``WallDisclosingFamily``."""
+        return len(self.base.parameters), 0.0, 1.0
+
+    def wall_disclosure(
+        self, pressed, clipped, n_rows: int, *, unresolved: bool = False, settled: bool = True
+    ) -> str | None:
+        """Return a notice when the zero-part probability fell to zero, or ``None``.
+
+        Probabilities driven to 1 correspond to all-zero levels and are reported by the
+        separation scan instead.
+        """
+        del unresolved, settled
+        none = max(pressed[0], clipped[0])
+        if not none:
+            return None
+        where = "any row" if none == n_rows else f"{none} of the {n_rows} rows"
+        text = self._NO_ZEROS.format(where=where, base=f"{type(self.base).__name__}()")
+        return f"SuperLSS {type(self).__name__} fit: {text}"
+
+    def _parts(self, theta: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+        """Return ``(zero_prob, base_theta, positive_scale)`` where ``positive_scale`` is ``1 - z`` or ``(1 - z) / P_base(Y > 0)``."""
+        values = self._theta(theta)
+        base, zero = self._base_theta(values), values[:, -1]
+        kept = 1.0 - zero
+        return zero, base, kept / self._base_above(0.0, base) if self._law.cut else kept
+
+    def _base_above(self, y, theta: NDArray) -> NDArray[np.float64]:
+        if hasattr(self.base, "survival"):
+            return self.base.survival(y, theta)
+        return np.exp(self.base.log_window_probability(y, np.inf, theta))
+
+    def default_prediction(self, theta: NDArray) -> NDArray[np.float64]:
+        if self._overall:
+            return readonly(self._theta(theta)[:, 0])
+        _, base, kept = self._parts(theta)
+        return readonly(kept * self.base.default_prediction(base))
+
+    def variance(self, theta: NDArray) -> NDArray[np.float64]:
+        _, base, kept = self._parts(theta)
+        mean = self.base.default_prediction(base)
+        return readonly(kept * (self.base.variance(base) + (1.0 - kept) * mean**2))
+
+    def survival(self, y, theta: NDArray, weights=None) -> NDArray[np.float64]:
+        """Return ``P(Y > y)`` per row."""
+        _, base, kept = self._parts(theta)
+        y = np.broadcast_to(np.asarray(y, dtype=np.float64), kept.shape)
+        return readonly(np.where(y < 0.0, 1.0, kept * self._base_above(np.maximum(y, 0.0), base)))
+
+    def cdf(self, y, theta: NDArray) -> NDArray[np.float64]:
+        """Return ``P(Y <= y)`` per row."""
+        zero, base, kept = self._parts(theta)
+        y = np.broadcast_to(np.asarray(y, dtype=np.float64), kept.shape)
+        below = np.asarray(self.base.cdf(np.maximum(y, 0.0), base))
+        if self._law.cut:
+            below = below - np.asarray(self.base.cdf(0.0, base))
+        return readonly(np.where(y < 0.0, 0.0, np.minimum(zero + kept * below, 1.0)))
+
+    def cdf_left_limit(self, y, theta: NDArray, weights=None) -> NDArray[np.float64]:
+        """Return ``P(Y < y)`` per row (zero for ``y <= 0``)."""
+        y = np.asarray(y, dtype=np.float64)
+        below = np.nextafter(y, -np.inf) if self.count_response else y
+        return readonly(np.where(y <= 0.0, 0.0, self.cdf(below, theta)))
+
+    def zero_chances(self, theta: NDArray) -> dict[str, NDArray[np.float64]]:
+        """Return ``P(Y = 0)`` under ``"zero"``, plus ``"extra"`` and ``"own"`` for zero-inflated families."""
+        if not self._law.inflated:
+            return {"zero": self._theta(theta)[:, -1]}
+        zero, base, kept = self._parts(theta)
+        own = kept * np.asarray(self.base.cdf(0.0, base))
+        return {"zero": zero + own, "extra": zero, "own": own}
+
+    def quantile(self, p, theta: NDArray) -> NDArray[np.float64]:
+        """Return the smallest ``y`` with ``P(Y <= y) >= p``, equal to 0 up to ``P(Y = 0)``."""
+        zero, base, kept = self._parts(theta)
+        p = np.broadcast_to(np.asarray(p, dtype=np.float64), kept.shape)
+        none = np.asarray(self.base.cdf(0.0, base))
+        own = none if self._law.cut else 0.0
+        at_zero = p <= zero + kept * (none - own)
+        level = np.where(at_zero, 0.5, np.minimum(own + (p - zero) / kept, 1.0))
+        value = np.where(at_zero, 0.0, self.base.quantile(level, base))
+        if self.count_response:  # Step down by 1 if rounding pushed the count quantile past p.
+            below = np.maximum(value - 1.0, 0.0)
+            value = np.where(self.cdf(below, theta) >= p, below, value)
+        return readonly(value)
+
+
+@dataclass(frozen=True)
+class ZeroInflated(ExtraZeroPredictor, _ZeroFamily):
+    """Zero-inflated family adding a structural extra-zero probability to a base family.
+
+    Each observation is a structural zero with probability ``extra_zero``; otherwise it
+    follows ``base``, which already puts mass at zero. Total ``P(Y = 0)`` is therefore
+    ``extra_zero + (1 - extra_zero) * P_base(Y = 0)``. Declare predictors for both the
+    base parameters and ``extra_zero`` on this family instance.
+
+    Parameters
+    ----------
+    base : PoissonLS, NegativeBinomialLS or TweedieLSS
+        Base family for non-extra-zero observations. Its predictor helpers are called on
+        this ``ZeroInflated`` instance rather than on ``base``.
+    parametrisation : {"mean", "base"}, default="mean"
+        Controls what the ``mean`` predictor models. ``"mean"`` (marginalised form) models
+        overall ``E[Y]`` including extra zeros, so relativities and rating tables behave
+        like other families. ``"base"`` models the base family's own mean, matching
+        standard software; :meth:`SuperLSS.predict` still returns overall ``E[Y]``.
+
+    See Also
+    --------
+    Hurdle : Separate zero probability paired with a positive-outcome or truncated-count law.
+    """
+
+    # An all-zero level can drive mean to 0 alongside extra_zero, so both leave the step at walls.
+    vanishes_at_walls = (0, -1)
+    _BASES = (*_COUNTS, TweedieLSS)
+    _ZERO = ParameterSpec(
+        "extra_zero",
+        LogitLink(),
+        "zero",
+        _CHANCE,
+        label="Extra zeros",
+        description=(
+            "Probability that an observation is an extra zero, in addition to zeros from the "
+            "base distribution."
+        ),
+        raising="neither",
+    )
+    _BASE_MEAN = (
+        "Mean without the extra zeros",
+        "Mean of the base distribution: expected response for observations that are not extra zeros.",
+    )
+
+    _NO_ZEROS = (
+        "the data show no extra zeros in {where}: {base} already produces at least as many zeros, "
+        "so extra_zero went to zero and predictions match {base} alone. Standard errors for "
+        "extra_zero are unreliable there. Fit {base} directly, or remove terms from extra_zero."
+    )
+
+
+@dataclass(frozen=True)
+class Hurdle(ZeroPredictor, _ZeroFamily):
+    """Hurdle family pairing a zero probability with a law for positive outcomes.
+
+    An observation is zero with probability ``zero``; positive observations follow ``base``
+    (zero-truncated when ``base`` is a count family). Declare predictors for both the base
+    parameters and ``zero`` on this family instance.
+
+    Parameters
+    ----------
+    base : GammaLS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, PoissonLS or NegativeBinomialLS
+        Distribution for positive outcomes. Its predictor helpers are called on this
+        ``Hurdle`` instance rather than on ``base``.
+    parametrisation : {"mean", "base"}, optional
+        Controls what the ``mean`` predictor models. ``"mean"`` models overall ``E[Y]``
+        including zeros; this is the default for positive-amount bases that have a ``mean``
+        parameter. ``"base"`` models the base law's own mean (for amounts, ``E[Y | Y > 0]``;
+        for counts, the untruncated count mean) and decouples the fit into two separate
+        models; this is the default for count bases and for bases without a ``mean``
+        parameter. :meth:`SuperLSS.predict` returns overall ``E[Y]`` in both forms. For
+        counts with ``parametrisation="mean"``, ``E[Y]`` must exceed ``P(Y > 0)`` on every
+        row, which can prevent convergence when most positive counts are 1.
+
+    See Also
+    --------
+    ZeroInflated : Structural extra zeros alongside a base law's own zeros.
+    """
+
+    _BASES = (GammaLS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, *_COUNTS)
+    _ZERO = ParameterSpec(
+        "zero",
+        LogitLink(),
+        "zero",
+        _CHANCE,
+        label="Chance of zero",
+        description="Probability that the response is zero.",
+        raising="neither",
+    )
+    _BASE_MEAN = (
+        "Mean above zero",
+        "Mean of the base distribution: expected response given a positive outcome.",
+    )
+
+    _NO_ZEROS = (
+        "no response is zero in {where}, so zero went to zero and its standard errors are "
+        "unreliable there. Merge any level with no zero responses, or remove terms from zero."
+    )
+
+
+for _kind in (ZeroInflated, Hurdle):
+    _register_likelihood_reuse_contract(
+        _kind,
+        DeclaredScalarPlan,
+        prepared_array_fields=("exact_response", "parameter_independent_carrier"),
+        link_types=(LogitLink, ZeroCloglogLink, LowerBoundedLogLink, BoundedPowerLink),
+    )

@@ -718,6 +718,10 @@ def test_a_binomial_law_without_whole_trials_keeps_its_mean_checks() -> None:
     assert compared.overall == sg.compare(model.predict(X), flat, None, y, sample_weight=w).overall
 
 
+#: The law wrapped by each family with a zero part.
+_WRAPPED = {"ZeroInflated": (sg.PoissonLS(),), "Hurdle": (sg.GammaLS(),)}
+
+
 @pytest.mark.pins_behaviour
 def test_the_default_score_is_defined_across_each_familys_support() -> None:
     """Every family a mean check reads defaults to a score defined on outcomes inside its
@@ -731,7 +735,7 @@ def test_the_default_score_is_defined_across_each_familys_support() -> None:
         kind = getattr(families, name)
         if not isinstance(kind, type) or name in _TAKE_ARGUMENTS:
             continue
-        family = kind()
+        family = kind(*_WRAPPED.get(name, ()))
         support = getattr(family, "response_support", None)
         if not isinstance(family, DefaultPredictionFamily) or support is None:
             continue
@@ -811,11 +815,11 @@ def test_a_law_with_no_spread_redraws_its_mean(case: str) -> None:
 
 def _outcomes_for(family, rng: np.random.Generator, n: int) -> np.ndarray:
     """Outcomes inside ``family``'s support: counts, real values, or amounts with zeros."""
-    from superglm.distributional.families import NegativeBinomialLS, TweedieLSS
+    from superglm.distributional.families import TweedieLSS
 
-    if isinstance(family, NegativeBinomialLS):
+    if getattr(family, "count_response", False):
         return rng.poisson(2.0, n).astype(float)
-    if isinstance(family, TweedieLSS):
+    if isinstance(family, TweedieLSS | sg.Hurdle):
         return rng.gamma(2.0, 1.0, n) * rng.binomial(1, 0.7, n)
     if family.response_support.lower is None:
         return rng.normal(1.0, 1.0, n)
@@ -844,7 +848,7 @@ def test_every_lss_family_keeps_its_mean_checks_without_a_quantile_law() -> None
         kind = getattr(families, name)
         if not isinstance(kind, type) or name in _TAKE_ARGUMENTS:
             continue
-        family = kind()
+        family = kind(*_WRAPPED.get(name, ()))
         if not isinstance(family, DefaultPredictionFamily):
             continue
         y = _outcomes_for(family, rng, n)

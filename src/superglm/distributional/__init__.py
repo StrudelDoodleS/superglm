@@ -26,6 +26,7 @@ _EXPORTS = {
         "superglm.distributional.families.negative_binomial",
         "NegativeBinomialPoissonBoundaryError",
     ),
+    "PoissonLS": ("superglm.distributional.families.poisson", "PoissonLS"),
     "TweedieLSS": ("superglm.distributional.families.tweedie", "TweedieLSS"),
     "TwoPieceLogNormalLSS": (
         "superglm.distributional.families.two_piece",
@@ -35,6 +36,8 @@ _EXPORTS = {
         "superglm.distributional.families.two_piece",
         "TwoPieceNormalLSS",
     ),
+    "Hurdle": ("superglm.distributional.families.zeros", "Hurdle"),
+    "ZeroInflated": ("superglm.distributional.families.zeros", "ZeroInflated"),
     "Predictor": ("superglm.distributional.predictor", "Predictor"),
     "Splice": ("superglm.distributional.splice", "Splice"),
     "SuperLSSTrainingTelemetry": (

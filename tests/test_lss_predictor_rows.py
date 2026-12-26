@@ -19,7 +19,10 @@ from superglm.distributional.families.generalized_pareto import GeneralizedParet
 from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.families.lomax import LomaxLSS
+from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+from superglm.distributional.families.poisson import PoissonLS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
+from superglm.distributional.families.zeros import Hurdle, ZeroInflated
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
 from superglm.distributional.kernels import _predictor_rows
 from superglm.distributional.observation import ResponseBounds
@@ -43,6 +46,13 @@ FAMILIES = {
     "generalized_gamma": GeneralizedGammaLSS(),
     "generalized_gamma_location": GeneralizedGammaLSS(parametrisation="location"),
 }
+# A count law, and laws with a zero part, whose rows compose on their base law's.
+ZEROS = {
+    "poisson": PoissonLS(),
+    "zero_inflated": ZeroInflated(NegativeBinomialLS()),
+    "hurdle": Hurdle(GammaLS()),
+    "hurdle_count": Hurdle(PoissonLS(), "base"),
+}
 # The laws whose kernels carry third derivatives.
 THIRD = (*list(FAMILIES)[:7], "generalized_gamma", "generalized_gamma_location")
 # More than one block, so a block's rows are read from its own place.
@@ -62,8 +72,11 @@ def _plan(family, y, weights=None, semantics="frequency", observation=COMPLETE_O
 
 def _book(name, seed=5):
     """Rows near a severity book's: ``(family, response, predictors, rng)``."""
-    family, rng = FAMILIES[name], np.random.default_rng(seed)
+    family, rng = (FAMILIES | ZEROS)[name], np.random.default_rng(seed)
     y = rng.gamma(3.0, 1.5, N)
+    if name in ZEROS:
+        y = y if name == "hurdle" else rng.poisson(1.5, N).astype(float)
+        y[::3] = 0.0
     if name in ("gaussian", "two_piece_normal"):
         y = rng.normal(0.5, 1.5, N)
     elif name in ("generalized_pareto", "lomax"):
@@ -89,7 +102,8 @@ def _weights(semantics, rng):
 
 @pytest.mark.parametrize(
     ("name", "semantics"),
-    [(name, "frequency") for name in FAMILIES] + [("gaussian", "prior"), ("gamma", "prior")],
+    [(name, "frequency") for name in FAMILIES | ZEROS]
+    + [("gaussian", "prior"), ("gamma", "prior")],
 )
 def test_the_rows_are_the_natural_rows_through_the_chain_rule(name, semantics):
     """Columns 5 to the end of a stack that starts at row 30, so rows 35 on. Mutation checks: a
@@ -121,7 +135,8 @@ def test_the_rows_are_the_natural_rows_through_the_chain_rule(name, semantics):
 
 @pytest.mark.parametrize(
     ("name", "semantics"),
-    [(name, "frequency") for name in THIRD] + [("gaussian", "prior"), ("gamma", "prior")],
+    [(name, "frequency") for name in (*THIRD, *ZEROS)]
+    + [("gaussian", "prior"), ("gamma", "prior")],
 )
 def test_a_gradient_pass_takes_the_compiled_third_rows(monkeypatch, name, semantics):
     """Blocks of 97 rows, at one worker and four: the natural route's derivative along every

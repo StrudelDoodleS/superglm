@@ -147,6 +147,14 @@ def _tweedie():
     return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
 
 
+def _hurdle():
+    X, y = _counts()
+    family = sg.Hurdle(sg.GammaLS(), parametrisation="base")
+    zero = family.zero(sg.cat("area"), link="cloglog")
+    model = sg.SuperLSS(family, family.mean(sg.s("x", k=6)), family.scale(), zero)
+    return open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
+
+
 def _path():
     model = sg.SuperGLM(family="poisson", terms=[sg.s("x", k=6), sg.cat("area")])
     model.fit_path(*_counts(), n_lambda=5)
@@ -238,6 +246,7 @@ ROUND_TRIPS = {
     "SuperLSS fit settings and no theta intercept": _lss_settings,
     "SuperLSS named factor smooth at held smoothing": _named_factor_smooth,
     "TweedieLSS": _tweedie,
+    "a law that wraps another": _hurdle,
 }
 
 

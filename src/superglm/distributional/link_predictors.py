@@ -29,6 +29,7 @@ from superglm.distributional._common import row_index
 from superglm.distributional.family import ClassFamily
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
 from superglm.distributional.predictor import designs_of
+from superglm.distributional.walls import LINK_TAIL
 from superglm.features.missing import blanks_pass, warn_blanks
 from superglm.inference.prediction_errors import (
     INTERCEPT,
@@ -53,6 +54,11 @@ from superglm.solvers._structured.arrow import Matrix, kept, principal_block
 #: fixed at its fitted value: beyond 1, the overdispersion ``1 / theta`` is less than one SE
 #: from zero and normal log-scale draws push ``theta`` near zero, producing extreme totals.
 _LOOSE_SIZE = 1.0
+#: Link-scale SE threshold above which posterior draws hold a boundary-adjacent parameter at its
+#: fitted value (within ``LINK_TAIL`` of a range end in ``open_at_an_end``): a level with one zero
+#: and one positive response has logit SE below 1.5, whereas above 2 near a boundary normal draws
+#: spill far away from that boundary. Parameters away from the boundary are drawn regardless of SE.
+_LOOSE_END = 2.0
 
 
 def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkPredictor]:
@@ -136,12 +142,12 @@ def with_aliases(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredi
     found = []
     for predictor in predictors:
         own, open_ones = predictor.state.coefficient_slice, []
-        if dual is not None and np.max(np.abs(dual[own]), initial=0.0) > PREDICTION_TOLERANCE:
-            share = dual[own] / scale[own, None]
-            open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
         if (exact := recorded_directions(predictor)) is not None:
             moved = predictor.moved(exact)
             open_ones.append(Directions(moved, exact, exact**2, cause="unclaimed"))
+        if dual is not None and np.max(np.abs(dual[own]), initial=0.0) > PREDICTION_TOLERANCE:
+            share = dual[own] / scale[own, None]
+            open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
         found.append(replace(predictor, directions=tuple(open_ones)))
     return found
 
@@ -160,12 +166,34 @@ def _unclaimed(fitted: Any, predictors: list[LinkPredictor]) -> tuple:
             claimless |= claimless.any(axis=0)
         found: list = [None] * len(predictors)
         for at, predictor in enumerate(predictors if claimless.any() else []):
-            own = predictor.predictor.penalties
-            pairs = zip(own, predictor.state.penalties, strict=True)
-            lambdas = {its.name: state.lambdas[full.name] for its, full in pairs}
-            found[at] = unclaimed_directions(predictor, ~claimless[at], lambdas, own)
+            found[at] = _open_in(fitted, predictor, ~claimless[at])
         object.__setattr__(state, "unclaimed", tuple(found))
     return state.unclaimed
+
+
+def _open_in(fitted: Any, predictor: LinkPredictor, rows: NDArray[np.bool_]) -> tuple | None:
+    """Return ``unclaimed_directions`` of ``rows`` under the fit's smoothing parameters."""
+    own = predictor.predictor.penalties
+    pairs = zip(own, predictor.state.penalties, strict=True)
+    lambdas = {its.name: fitted.fit_state.lambdas[full.name] for its, full in pairs}
+    return unclaimed_directions(predictor, rows, lambdas, own)
+
+
+def _as_designed(fitted: Any, predictor: LinkPredictor) -> LinkPredictor:
+    """Replace fit-level aliases on a zero-part ``predictor`` with design-level null directions.
+
+    Wall-bound coefficients dropped by the solver leave no row blank; posterior draws hold them
+    at their fitted value instead, while genuine design aliases remain blanked.
+    """
+    ways = []
+    for way in predictor.directions:
+        if way.cause == "aliased":
+            found = _open_in(fitted, predictor, np.ones(predictor.state.design.n, dtype=np.bool_))
+            if found is None:
+                continue
+            way = Directions(predictor.moved(found[0]), *found)
+        ways.append(way)
+    return replace(predictor, directions=tuple(ways))
 
 
 def _figures(
@@ -185,6 +213,11 @@ def _figures(
     predictors = _with_directions(fitted, link_predictors(fitted, covariance))
     if index is not None:
         predictors = predictors[index : index + 1]
+    elif covariance is None and beside is None:
+        predictors = [
+            _as_designed(fitted, predictor) if parameter.role == "zero" else predictor
+            for predictor, parameter in zip(predictors, fitted.family.parameters, strict=True)
+        ]
     shape = len(frame), len(predictors)
     values = None if beside is None else np.empty(shape)
     errors = None if covariance is None else np.empty(shape)
@@ -216,16 +249,56 @@ def undetermined_rows(
     return _figures(fitted, frame, index=index, drawn=drawn)[2]
 
 
-def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArray[np.bool_]:
+def open_at_an_end(
+    fitted: Any, frame: EagerFrame, offsets: Mapping[str, NDArray] | None
+) -> NDArray[np.bool_]:
+    """Return a ``(rows, parameters)`` mask of boundary-adjacent parameters with loose link SEs.
+
+    Marks entries whose fitted parameter lies within ``LINK_TAIL`` of a boundary declared in
+    ``family.run_to`` and whose link-scale standard error is missing, non-positive, or above
+    ``_LOOSE_END``. Returns all ``False`` for families without ``run_to``.
+    """
+    loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
+    if ends := getattr(fitted.family, "run_to", None):
+        predictors = link_predictors(fitted, kept(fitted.inference, "covariance"))
+        with prediction_design.unseen_routing_quiet():
+            theta = fitted._predicted_parameters(frame, offsets, warn=False)[0]
+            for at, limits in ends.items():
+                error = np.empty((len(frame), 1))
+                fill([(predictors[at], None, error)], frame)
+                near = np.abs(theta[:, [at]] - np.array(limits)).min(axis=1) <= LINK_TAIL
+                loose[:, at] = near & ~((0.0 < error[:, 0]) & (error[:, 0] <= _LOOSE_END))
+    return loose
+
+
+def kept_at_the_end(n: int, name: str) -> str:
+    """Return the draw warning text for ``n`` rows held at fitted ``name`` by ``open_at_an_end``."""
+    return (
+        f"{n} row{'s' * (n != 1)} kept at the fitted {name} in every draw "
+        "(the training data do not determine it precisely there); simplify that "
+        "predictor's terms and refit if you need its uncertainty in draws"
+    )
+
+
+def held_in_draws(
+    fitted: Any,
+    frame: EagerFrame,
+    *,
+    said: bool = True,
+    offsets: Mapping[str, NDArray] | None = None,
+) -> NDArray[np.bool_]:
     """Return a ``(rows, parameters)`` mask of predictors held at their fitted values in draws.
 
-    Marks two cases:
+    Marks three cases:
 
-    - A ``mean`` or ``location`` predictor on rows scored at a separated categorical level,
-      pair, or numeric value (every training response is 0), where the effect has no
+    - A ``mean``, ``location`` or ``zero`` predictor on rows scored at a separated categorical
+      level, pair, or numeric value (every training response is 0), where the effect has no
       finite estimate and the boundary limit is a valid prediction.
     - A scalar ``size`` predictor (intercept-only, unfloored ``LogLink``) whose log-scale
       standard error is missing or exceeds ``_LOOSE_SIZE``, marked across all rows or none.
+    - A parameter near a declared range boundary whose link-scale standard error is missing,
+      non-positive, or above ``_LOOSE_END`` (``open_at_an_end``): a zero-part probability near
+      0 or 1, or a base-form count hurdle's ``mean`` near 0, marked row by row.
 
     Rows with only zero training responses in a ``size`` predictor with terms are drawn
     rather than held: their ``size`` sits near 0 with a huge error, so each draw gives
@@ -234,7 +307,7 @@ def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArr
     parameter support). When ``said`` is ``True``, emits the consolidated draw warning
     via ``undetermined_rows``, including that notice when such rows are present.
     """
-    held = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
+    held = open_at_an_end(fitted, frame, offsets)
     kept_at_fit = []
     empty, other = "every training response there is 0", "responses above 0"
     if isinstance(fitted.family, ClassFamily):
@@ -245,9 +318,12 @@ def held_in_draws(fitted: Any, frame: EagerFrame, *, said: bool = True) -> NDArr
     layout, family = fitted.layout.predictors, fitted.family.parameters
     parameters = zip(family, fitted.compiled_predictors, layout, strict=True)
     for at, (parameter, predictor, state) in enumerate(parameters):
-        if parameter.role in ("mean", "location"):
-            held[:, at] = claimless_rows(predictor.compiled, frame)
-            if n := int(held[:, at].sum()):
+        if parameter.role in ("mean", "location", "zero"):
+            claimless = claimless_rows(predictor.compiled, frame)
+            if n := int(np.count_nonzero(held[:, at] & ~claimless)):
+                kept_at_fit.append(kept_at_the_end(n, parameter.name))
+            held[:, at] |= claimless
+            if n := int(claimless.sum()):
                 kept_at_fit.append(
                     f"{n} row{'s' * (n != 1)} kept at the fitted {parameter.name} in every draw "
                     f"({empty}): the draws and their total do not carry "

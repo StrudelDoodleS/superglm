@@ -610,6 +610,13 @@ LOG_LOGISTIC = Declaration(
     doc="Log-logistic (Fisk), natural scale/median and positive tail exponent; carrier -log(y).",
 )
 
+POISSON = Declaration(
+    name="poisson",
+    parameters=("mean",),
+    log_density=lambda y, mean: y * sp.log(mean) - mean,
+    doc="The Poisson law in its mean, zero counts included; the caller's carrier holds ``-log(y!)``.",
+)
+
 DECLARATIONS = (
     GAMMA,
     GAMMA_LOG,
@@ -620,6 +627,7 @@ DECLARATIONS = (
     TWO_PIECE_MEAN,
     LOMAX,
     LOG_LOGISTIC,
+    POISSON,
 )
 
 
