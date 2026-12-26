@@ -339,6 +339,46 @@ def test_a_level_sold_under_one_cover_keeps_its_cell_where_averaged_blanks_tell_
         np.testing.assert_allclose(shown, errors, rtol=1e-4)
 
 
+@pytest.mark.parametrize("discrete", EITHER)
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_a_new_blank_row_the_training_rows_leave_open_has_no_standard_error(engine, discrete):
+    """NEON: C and D were sold only under "new". Unless blank training rows settle their own effect, a
+    new blank row that reads it is named and has no standard error; every other blank row has one.
+    If this fails, a price the data leave open is shown with a confident standard error.
+    """
+    no_blanks = {name: {"old": (300, 31), "new": (200, 24)} for name in ("A", "B")}
+    no_blanks["C"] = {"new": (200, 39)}
+    average = [(None, "old"), (None, "new"), (None, None)]
+    for claims, asked, left_open in (
+        (no_blanks, [("B", None), ("C", None), *average], [1, 2, 3, 4]),
+        (STILL_COPIES, [("B", None), ("C", None), ("D", None), *average], [1, 2, 3, 4, 5]),
+        (ONE_COVER, [("B", None), ("C", None), *average], []),
+        (TWO_NEW_REGIONS, [("B", None), ("C", None), ("D", None), *average], []),
+    ):
+        _, rows, y, *_ = crossed_books(claims)
+        fitted = crossed_fit(engine, rows, y, discrete=discrete)
+        asked = pd.DataFrame(asked, columns=["region", "cover"])
+        (_, shown), said, _ = warned(lambda: fitted.predict_link(asked, se_fit=True))
+        assert np.flatnonzero(np.isnan(np.asarray(shown).ravel())).tolist() == left_open
+        assert bool(said) == bool(left_open)
+
+
+def test_a_cover_sold_ten_times_keeps_its_cell_beside_averaged_blanks():
+    """NEON: a cover with one row in a million still has a share in a blank row, which settles its cell.
+    If this fails, a blank row with 199,999 claims shows half its standard error, 1 / sqrt(claims).
+    """
+    sold = {("A", "X"): 458_000, ("A", "Z"): 90_000, ("C", "X"): 200_000, ("C", "Z"): 50_000}
+    sold |= {("B", "Z"): 2_000, ("C", "Y"): 1, (None, "X"): 199_999, ("B", None): 2_000}
+    grid, claims = pd.DataFrame([*sold], columns=["region", "cover"]), np.array([*sold.values()])
+    rows, y = pd.concat([grid, grid], ignore_index=True), np.repeat([1.0, 0.0], len(grid))
+    region, cover = (sg.cat(name, base=grid[name][0], missing="average") for name in grid)
+    terms = region, cover, sg.interaction(region, cover)
+    fitted = model(*terms, weight_semantics="frequency")
+    fitted.fit(rows, y, sample_weight=np.r_[claims, 9 * claims], tol=1e-10)
+    _, shown = fitted.predict_link(grid, se_fit=True)
+    np.testing.assert_allclose(shown, claims**-0.5, rtol=1e-3)
+
+
 @in_turn("kind, discrete", ["curve by level", "surface", "slope along a closed curve"], EITHER)
 def test_a_pair_of_each_parameter_is_priced_as_it_was_fitted(kind, discrete):
     X, y, rows = book()

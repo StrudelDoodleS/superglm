@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, partial
 from typing import Any, cast
 
 import numpy as np
@@ -453,14 +453,12 @@ def _cell_causes(
         i, j = first[i], second[j]
         return mask[np.where((i >= 0) & (j >= 0), i * width + j, -1)]
 
+    causes = [(cause, partial(has, mask=mask)) for cause, mask in _cell_masks(spec).items()]
+    if spec._open_blanks_at_fit is not None:
+        # NEON: a blank has no place in the crossing (-1), which is the mask's last entry.
+        causes.append(("pair", lambda i, j: spec._open_blanks_at_fit[first[i], second[j]]))
     return [
-        (
-            cause,
-            name,
-            lambda i, j, mask=mask: has(i, j, mask),
-            lambda i, j: (one.labels[i], two.labels[j]),
-        )
-        for cause, mask in _cell_masks(spec).items()
+        (cause, name, mask, lambda i, j: (one.labels[i], two.labels[j])) for cause, mask in causes
     ]
 
 
@@ -569,6 +567,7 @@ def read_inputs(
                 _has_open_levels(specs[first])
                 or _has_open_levels(specs[second])
                 or _cell_masks(spec)
+                or spec._open_blanks_at_fit is not None
             ):
                 one, two = factor(first), factor(second)
                 causes = _level_causes(one, 0) + _level_causes(two, 1)

@@ -82,7 +82,15 @@ from superglm.features.constraint import (
     reaches_interactions,
 )
 from superglm.features.given_curve import logs_of_pairs
-from superglm.features.missing import LEVEL, Blank, main_rows, off_every_level, paired, unpaired
+from superglm.features.missing import (
+    LEVEL,
+    Blank,
+    main_rows,
+    off_every_level,
+    paired,
+    reads_average,
+    unpaired,
+)
 from superglm.features.numeric import NumberScale, Numeric, number_scale
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
@@ -2218,27 +2226,50 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
     return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
-def _copied_cells(nested: NDArray, first: NDArray, second: NDArray, blanks: NDArray) -> NDArray:
-    """Return indices of occupied crossed columns to drop as data aliases beside averaged blanks.
+def _unseen_shifts(nested: NDArray, blanks: NDArray) -> NDArray:
+    """NEON: orthonormal shifts of ``nested`` levels' effects no averaged blank row sees, one a column.
 
-    ``nested`` marks nested non-base parent columns, ``first`` and ``second`` give each occupied
-    cell's parent indices, and ``blanks`` holds the distinct blank rows over all non-base parent
-    columns. Shifting ``nested`` main effects and subtracting each cell's parent shifts leaves
-    ordinary rows unchanged and moves only ``blanks``. Directions unseen by ``blanks`` move no
-    row; one crossed column is dropped for each linearly independent cell shift they produce. Two
-    levels that occur only together can shift oppositely without moving any cell, leaving that
-    data alias to the solver.
+    NEON: a nested level has no row at the other factor's base level, so its crossed cells can take a
+    shift of its effect back on every row that is not blank. ``nested`` marks the main-effect columns
+    of both parents, ``blanks`` has the distinct blank training rows over them (none is allowed).
     """
-    from superglm.diagnostics.separation import _unseen_directions
+    shifts = np.zeros((len(nested), np.count_nonzero(nested)))
+    shifts[nested] = np.eye(shifts.shape[1])
+    # NEON: null to working precision only: a blank row sees a level of share 1e-8 too.
+    return shifts @ scipy.linalg.null_space(blanks[:, nested]) if len(blanks) else shifts
 
-    unseen = _unseen_directions(blanks[:, nested])
-    shifts = np.zeros((len(nested), unseen.shape[1]))
-    shifts[nested] = unseen
+
+def _copied_cells(shifts: NDArray, first: NDArray, second: NDArray) -> NDArray:
+    """NEON: crossed columns to drop, one for each independent way ``shifts`` move the cells.
+
+    NEON: ``first`` and ``second`` give each crossed column's two main-effect columns. Two levels that
+    occur only together shift against each other and move no cell: the solver resolves that.
+    """
     moved = shifts[first] + shifts[second]
     r, order = scipy.linalg.qr(moved.T, mode="r", pivoting=True)
-    # Each unseen shift has unit length, so compare against factor_rcond directly rather
-    # than scaling by |r[0, 0]|; directions that cancel on every cell then stay below it.
+    # NEON: the shifts have unit length, so the cut is absolute.
     return order[: np.count_nonzero(np.abs(np.diag(r)) > SHARED_RANK_POLICY.factor_rcond)]
+
+
+def _open_blanks(shifts: NDArray, *parents: Any) -> NDArray[np.bool_]:
+    """NEON: mask of blank pairs whose prediction reads a shift no training row sees.
+
+    NEON: each axis has the base level first, then the other levels, then the blank last. Such a pair
+    reads the main effects and no cell, so the data leave its price open.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    base = np.zeros((1, shifts.shape[1]))
+    one, two = (
+        np.vstack([base, own, spec._blank.row @ own if reads_average(spec) else base])
+        for spec, own in zip(parents, np.split(shifts, [len(parents[0]._non_base)]), strict=True)
+    )
+    found = np.zeros((len(one), len(two)), dtype=np.bool_)
+    if reads_average(parents[1]):
+        found[:, -1] = np.linalg.norm(one + two[-1], axis=1) > PREDICTION_TOLERANCE
+    if reads_average(parents[0]):
+        found[-1] = np.linalg.norm(one[-1] + two, axis=1) > PREDICTION_TOLERANCE
+    return found
 
 
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
@@ -2313,6 +2344,8 @@ class CategoricalInteraction:
     _bounded_groups_at_fit: tuple[bool, bool, bool] = (False, False, False)
     # The interaction its cap is against (``given_curve.read_given_crossing``).
     _given: Any = (None, None)
+    # NEON: blank pairs the fit leaves open (``_open_blanks``), or None.
+    _open_blanks_at_fit: NDArray | None = None
 
     def __init__(
         self,
@@ -2423,6 +2456,7 @@ class CategoricalInteraction:
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs = list(self._pairs)
         self._pruned_pairs = []
+        self._open_blanks_at_fit = None
         self._grid_to_col = None
         positive = (
             np.ones(len(codes), bool) if sample_weight is None else np.asarray(sample_weight) > 0
@@ -2441,7 +2475,8 @@ class CategoricalInteraction:
             nested = np.r_[
                 seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
             ]
-            if alias_prune and nested.any() and (positive & out).any():
+            pruned = alias_prune and nested.any()
+            if pruned and (reads_average(cat1_spec) or reads_average(cat2_spec)):
                 width, cells = nb2 + 2, np.flatnonzero(grid_occupied)
                 at1, at2 = np.where(blank1, -1, idx1 + 1), np.where(blank2, nb2 + 1, idx2 + 1)
                 met = np.unique((at1 * width + at2)[positive & out])
@@ -2449,9 +2484,12 @@ class CategoricalInteraction:
                     (cat1_spec, [self._base1, *self._non_base1, LEVEL], met // width),
                     (cat2_spec, [self._base2, *self._non_base2, LEVEL], met % width),
                 )[:, 1:]
+                shifts = _unseen_shifts(nested, blanks)
+                self._open_blanks_at_fit = _open_blanks(shifts, cat1_spec, cat2_spec)
+            if pruned and (positive & out).any():
                 mains = cells // nb2, len(self._non_base1) + cells % nb2
-                drop[cells[_copied_cells(nested, *mains, blanks)]] = True
-            elif alias_prune:
+                drop[cells[_copied_cells(shifts, *mains)]] = True
+            elif pruned:
                 grid = np.arange(n_pairs).reshape(-1, nb2)
                 lines = [*grid, *grid.T]
                 for level in np.flatnonzero(nested):

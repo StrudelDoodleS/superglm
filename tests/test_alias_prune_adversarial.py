@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import superglm as sg
 import superglm.features.interaction as interaction_mod
 from superglm import Adaptive, GroupLasso, SparseGroupLasso, SuperGLM
 from superglm.features.categorical import Categorical
@@ -1045,3 +1046,36 @@ class TestDegradationPaths:
         second = ci.build(x1, x2, {"c1": cat1, "c2": cat2})
         state2 = (list(ci._pairs), list(ci._pruned_pairs), list(ci._all_pairs), second.n_cols)
         assert state1 == state2
+
+
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+@pytest.mark.parametrize("capped", ["region", "region with its cells", "cells"])
+def test_a_cap_leaves_every_crossed_cell_its_own_effect(capped, engine):
+    """NEON: a cap limits what a level's effect can take over from its cells, so no cell is a copy.
+    Every book has a fit inside the cap that meets each cell's own rate. If this fails, a price depends
+    on the order the covers are listed in: 0.21 instead of 0.30 for region C under Z.
+    """
+    cap = sg.Constraint.fit.cap(0.7, 1.3)
+    if capped == "region with its cells":  # Z is not sold in the base region
+        rates = {"AX": 0.1, "AY": 0.1, "BX": 0.1, "BY": 0.1, "BZ": 0.15, "CX": 0.1, "CZ": 0.25}
+        cap = cap.with_interactions
+    else:  # C is not sold under the base cover
+        last = 0.3 if capped == "region" else 0.125
+        rates = {"AX": 0.1, "AY": 0.1, "AZ": 0.1, "BX": 0.1, "BY": 0.1, "BZ": 0.1}
+        rates |= {"CY": 0.1 if capped == "region" else 0.075, "CZ": last}
+    sold = np.where(np.array([*rates]) == "CY", 2000, 400)
+    grid = pd.DataFrame([[*pair] for pair in rates], columns=["region", "cover"])
+    rows = grid.loc[grid.index.repeat(sold)].reset_index(drop=True)
+    y = np.concatenate([np.arange(n) < round(n * r) for n, r in zip(sold, rates.values())])
+    y = y.astype(float)
+    region = sg.cat("region", base="A", constraint=None if capped == "cells" else cap)
+    for covers in ("XYZ", "XZY"):
+        cover = sg.cat("cover", base="X", levels=[*covers])
+        crossed = sg.interaction(region, cover, constraint=cap if capped == "cells" else None)
+        terms, family = [region, cover, crossed], sg.PoissonLS()
+        if engine == "lss":
+            fitted = sg.SuperLSS(family, family.mean(*terms)).fit(rows, y)
+        else:
+            fitted = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms)
+            fitted.fit(rows, y, tol=1e-10)
+        np.testing.assert_allclose(np.ravel(fitted.predict(grid)), [*rates.values()], rtol=1e-5)

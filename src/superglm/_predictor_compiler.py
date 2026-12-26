@@ -1239,7 +1239,10 @@ def _exact_interaction_build(
     """
     kwargs: dict[str, Any] = {"sample_weight": weight}
     if getattr(ispec, "accepts_alias_prune_flag", False):
-        kwargs["alias_prune"] = build.alias_prune
+        # NEON: a cap on the crossing or on a parent limits what a copy could take over, so then
+        # none is one.
+        capped = any(rules_of(parent_specs[each]) for each in ispec.parent_names) or rules_of(ispec)
+        kwargs["alias_prune"] = build.alias_prune and not capped
     separation = _curve_separation(build, ispec)
     if separation is not None:
         kwargs["separation"] = separation
