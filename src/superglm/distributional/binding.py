@@ -317,7 +317,12 @@ def resolve_predictors(
         if predictor.name not in names:
             raise ValueError(f"Unknown predictor name: {predictor.name}")
         by_name[predictor.name] = predictor
+    # NEON: a family's constant_unless_given names the parameters that need no declaration.
+    optional = getattr(owned_family, "constant_unless_given", ())
+    for name in optional:
+        by_name.setdefault(name, bind_predictor(owned_family, name))
     missing = tuple(name for name in names if name not in by_name)
     if missing:
-        raise ValueError(_missing_message(owned_family, names, missing))
+        asked = tuple(name for name in names if name not in optional)
+        raise ValueError(_missing_message(owned_family, asked, missing))
     return owned_family, tuple(by_name[name].template for name in names)

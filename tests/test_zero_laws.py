@@ -79,6 +79,9 @@ LAWS = {
     "hurdle Gamma": (sg.Hurdle, sg.GammaLS(), _gamma, (2.0, 0.7), 1.1),
     "hurdle log-normal": (sg.Hurdle, sg.LogNormalLS(), _log_normal, (2.0, 0.9), 1.1),
     "hurdle log-logistic": (sg.Hurdle, sg.LogLogisticLSS(), _log_logistic, (2.0, 1.8), 1.1),
+    "tied Poisson": (sg.TiedZeroInflated, sg.PoissonLS(), _poisson, (1.4,), 3.0),
+    "tied NB": (sg.TiedZeroInflated, sg.NegativeBinomialLS(), _negative_binomial, (1.4, 0.8), 2.0),
+    "tied Tweedie": (sg.TiedZeroInflated, sg.TweedieLSS(), _tweedie, (1.2, 1.5, 1.6), 0.7),
 }
 FORMS = [
     (name, form)
@@ -87,6 +90,12 @@ FORMS = [
     if form == "base" or base.parameters[0].name == "mean"
 ]
 SHARE = 0.35
+LEVEL, SLOPE = -0.3, 0.8  # NEON: logit of the chance of an extra zero = LEVEL - SLOPE * log(mean)
+
+
+def _zero_part_of(name):
+    """NEON: natural parameters of the zero part that the tests evaluate a law at."""
+    return (LEVEL, SLOPE) if LAWS[name][0] is sg.TiedZeroInflated else (SHARE,)
 
 
 def _family(name, form):
@@ -96,6 +105,8 @@ def _family(name, form):
 
 def _inverse(link, x):
     """A default link's inverse in mpmath."""
+    if isinstance(link, sg.IdentityLink):
+        return x
     if isinstance(link, sg.LogLink):
         return mp.exp(x)
     if isinstance(link, sg.ZeroCloglogLink):
@@ -109,6 +120,9 @@ def _inverse(link, x):
 def _log_density(name, form, y, *theta):
     """The law from its definition: ``theta`` holds the family's own parameters."""
     kind, base, density, *_ = LAWS[name]
+    if kind is sg.TiedZeroInflated:
+        *theta, level, slope = theta
+        theta = (*theta, 1 / (1 + mp.exp(slope * mp.log(theta[0]) - level)))
     (first, *rest), zero = theta[:-1], theta[-1]
     cut = kind is sg.Hurdle and getattr(base, "count_response", False)
     if form == "mean":
@@ -138,7 +152,7 @@ def _plan(family, y, semantics="case", weights=None):
     + [(*each, "cloglog") for each in FORMS if LAWS[each[0]][0] is sg.Hurdle],
 )
 def test_derivatives_match_the_definition(name, form, zero_link):
-    family, theta = _family(name, form), (*LAWS[name][3], SHARE)
+    family, theta = _family(name, form), (*LAWS[name][3], *_zero_part_of(name))
     links = [spec.default_link for spec in family.parameters]
     links[-1] = sg.ZeroCloglogLink() if zero_link == "cloglog" else links[-1]
     k, y = len(theta), np.array([LAWS[name][4], 0.0])

@@ -41,6 +41,7 @@ _EXPORTS = {
         "TwoPieceNormalLSS",
     ),
     "Hurdle": ("superglm.distributional.families.zeros", "Hurdle"),
+    "TiedZeroInflated": ("superglm.distributional.families.zeros", "TiedZeroInflated"),
     "ZeroInflated": ("superglm.distributional.families.zeros", "ZeroInflated"),
 }
 

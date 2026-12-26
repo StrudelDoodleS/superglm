@@ -717,7 +717,7 @@ def _wall_decision(
         # the direction in the rank decision's equilibrated coordinates; a column with no
         # curvature at all counts at face value
         equilibrated = np.where(column_scale > 0.0, column_scale * direction, direction)
-        shape_part = equilibrated[rows.state.coefficient_slice]
+        shape_part = equilibrated[rows.coefficients]
         if float(shape_part @ shape_part) <= threshold * float(equilibrated @ equilibrated):
             continue  # another predictor's direction, in the shape only on round-off
         move = outward_step(rows, direction)
@@ -1111,9 +1111,11 @@ def _disclosures(
             if wall is not None and (any(wall.pressed) or wall.unresolved):
                 try:
                     index, _, _ = family.walls()
-                    state = next(s for s in layout.predictors if s.parameter_index == index)
+                    last = index + hasattr(family, "tied_chance")  # NEON: level and slope.
                     assert excluded is not None
-                    excluded[state.coefficient_slice] = True
+                    for state in layout.predictors:
+                        if index <= state.parameter_index <= last:
+                            excluded[state.coefficient_slice] = True
                 except Exception:  # noqa: BLE001 - a failed lookup must not fail the fit
                     pass
     if layout is not None:
