@@ -251,6 +251,11 @@ that declares no support. The editor draws amounts bounded below by 0 on a log
 axis, other amounts on a linear one, and counts as bars. A family that declares
 no support is drawn on a linear axis.
 
+A family can also set the class attribute `named_links`, mapping
+`(parameter_name, link_name)` to a `Link` (as `Hurdle` does for
+`("zero", "cloglog")`), so `bind_predictor()` and family helpers give that link
+name the same meaning.
+
 Implementing `ExpectedInformationFamily` does not change how a family is
 fitted by default; it adds the indefiniteness fallback and the opt-in Fisher
 scoring request.

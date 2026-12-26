@@ -165,9 +165,8 @@ def bind_predictor(
             else ""
         ),
     )
-    if isinstance(
-        link, str
-    ):  # NEON: a family can give a link's name its own meaning for one parameter
+    # A family may give a link name its own meaning for a parameter.
+    if isinstance(link, str):
         link = getattr(family, "named_links", {}).get((name, link), link)
     bound = BoundPredictor(
         family,
