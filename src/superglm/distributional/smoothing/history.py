@@ -12,7 +12,7 @@ from superglm.distributional.results.solver import DenseSolverResult
 
 
 def _released(fit: DenseSolverResult, **released: object) -> DenseSolverResult:
-    """NEON: a copy of ``fit`` with the arrays ``released`` names replaced."""
+    """Return a shallow copy of ``fit`` with the named attributes replaced."""
     # The solver already validated this frozen result and published its
     # arrays with immutable byte backing. Only private history references
     # lose arrays; rebuilding would copy geometry and recertify the stop.
@@ -25,9 +25,9 @@ def _released(fit: DenseSolverResult, **released: object) -> DenseSolverResult:
 def release_rows(
     fit: DenseSolverResult, smoothing: DistributionalEFSResult | None
 ) -> tuple[DenseSolverResult, DistributionalEFSResult | None]:
-    """NEON: copies of an accepted fit and its search with no array of one entry a row.
+    """Return copies of ``fit`` and ``smoothing`` with per-row ``eta`` and ``theta`` arrays cleared.
 
-    NEON: a search told to keep its history's rows is returned as it is.
+    When ``smoothing`` has ``retain_history_rows=True``, both objects are returned unchanged.
     """
     if smoothing is None:
         return _released(fit, eta=None, theta=None), None

@@ -74,19 +74,18 @@ def _refuse_unseen_categorical_levels(unseen: set, known_levels: set, *, context
 
 
 def _validate_missing_only(x: NDArray, *, context: str = "") -> None:
-    """NEON: raise for a blank in a categorical column, saying nothing about levels.
+    """Raise ``ValueError`` if ``x`` contains any missing value, ignoring unseen levels.
 
-    Split out so `unseen="base"` can keep rejecting broken columns while it
-    stops rejecting novel levels: the two checks are independent questions and
-    only one of them is governed by the policy.
+    Separated from unseen-level validation so ``unseen="base"`` and named-group
+    policies still reject missing values while routing unseen levels.
     """
-    # NEON: a blank is missing in every spelling (None, NaN, pd.NA, pd.NaT) and never an unseen
-    # level. A column's distinct values answer for all of its rows.
+    # Every missing sentinel (None, NaN, pd.NA, pd.NaT) is missing rather than an unseen level;
+    # checking distinct values avoids scanning repeated levels row by row.
     import pandas as pd
 
     try:
         distinct = pd.unique(np.asarray(x).ravel())
-    except TypeError:  # an unhashable label: scan every element
+    except TypeError:  # Fall back to scanning every element when a label is unhashable.
         distinct = x
     if np.any(pd.isna(distinct)):
         msg = "Categorical column contains missing values (NaN or None)."

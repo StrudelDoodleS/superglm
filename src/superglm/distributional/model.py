@@ -1101,8 +1101,8 @@ def _fixed_fit_lambdas(
         )
     if missing:
         raise ValueError(
-            "NEON: fit estimates no smoothing strength: call fit_reml, which does, or give fit a "
-            f"value for each in lambdas=; missing penalty lambda names: {sorted(missing)}"
+            "fit() does not estimate smoothing parameters; call fit_reml() to estimate them, "
+            f"or supply every value in lambdas=; missing penalty lambda names: {sorted(missing)}"
         )
     _refuse_aliased_level_constants(resolved, level_constant_floors or {})
     return resolved

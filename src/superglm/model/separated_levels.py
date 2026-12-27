@@ -1027,17 +1027,15 @@ def _factor(model, line: SeparatedLine) -> float | None:
 def _priced(
     model, entries: list[tuple[SeparatedLine, NDArray]], found: SeparatedLevels
 ) -> list[SeparatedLine]:
-    """``entries``' lines with the published fit's response totals over their rows.
+    """Return ``entries``' lines with fitted and base-rate response totals over their rows.
 
-    Every line's rows are scored through the fit's own prediction path, offset
-    included and every other term kept (an interaction the level enters, a
-    spline): as they are, for the fitted total, and with the term's label set to
-    its base (``_at_base``), for the total expected at the base's rate.  NEON: a row
-    that lines of two terms name is moved to both bases, for both lines.  Both are
-    finite for every link and weight each row by its ``sample_weight``.  The
-    expected total is omitted when the move takes a row into an empty or separated
-    crossed cell (``_reaches_unpriced_cell``).  A total float64 cannot hold is
-    stated so, and never stops the fit.
+    Each line's rows are predicted through the fit's own path with offsets and
+    other terms kept: as observed for the fitted total, and with separated
+    terms set to their base (``_at_base``) for the base-rate total. A row
+    shared by separated lines of multiple non-cell terms is moved to every such
+    term's base. Totals are weighted by ``sample_weight``; the base-rate total
+    is omitted when the move enters an empty or separated crossed cell, and
+    overflowing totals are reported without stopping the fit.
     """
     import pandas as pd
 

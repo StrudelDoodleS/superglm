@@ -237,7 +237,7 @@ def _winsorized_edges(x: NDArray, sample_weight: NDArray, n_bins: int) -> NDArra
 
 
 def require_bin_strategy(strategy: str) -> None:
-    """NEON: Raise ``ValueError`` for a ``bin_strategy`` that does not exist, whatever terms the model has."""
+    """Raise ``ValueError`` if ``strategy`` is not a supported binning strategy."""
     if strategy not in ("exposure_quantile", "uniform", "winsorized", "exact"):
         raise ValueError(
             f"Unknown bin_strategy: {strategy!r}. "
@@ -1055,14 +1055,18 @@ def unidentified_factor_smooths(model) -> dict[Hashable, str]:
     return named
 
 
-#: NEON: a rating band is cut when a curve moves inside it by more than ``band_max_error`` and by more
-#: than this many times its fair share, the curve's whole movement over ``n_bins``.
+#: A rating band is split when a curve's movement across it exceeds both ``band_max_error`` and
+#: this multiple of an even share of the curve's total movement over ``n_bins``.
 _STARVED = 4.0
 
 
 def _curves_on_bands(model, covariate: Hashable, x: NDArray) -> NDArray:
-    """NEON: log curves at ``x`` that a table reads on the bands of ``covariate``, one column each:
-    the main effect, and the main effect plus each level of every interaction banded on it."""
+    """Return the log-scale curves evaluated on the rating bands of ``covariate`` at ``x``.
+
+    Columns hold the main effect followed by the main effect plus each level's
+    deviation for every interaction banded on ``covariate``
+    (``is_spline_categorical``).
+    """
     from superglm.model import base
 
     plan, beta, main = base._prediction_plan(model), model.result.beta, np.zeros(len(x))
@@ -1087,16 +1091,20 @@ def rating_edges(
     band_max_error: float,
     ends: StretchEnds,
 ) -> NDArray:
-    """NEON: band edges of ``covariate``, whose values are ``x``: the strategy's, one at each of
-    ``ends``, and each band halved while a curve read on it (``_curves_on_bands``) moves too much
-    inside it, at five points: over ``band_max_error`` and over ``_STARVED`` fair shares. So a gap or a
-    thin tail gets bands of its own, past ``n_bins``. Whole-number columns are cut at whole numbers."""
+    """Return ascending rating-band edges for ``covariate`` after splitting high-variation bands.
+
+    Starts from ``bin_strategy``'s edges and ``ends``, then repeatedly halves any band where
+    a curve on ``covariate`` (see ``_curves_on_bands``) varies across five points by more than
+    both ``log1p(band_max_error)`` and ``_STARVED`` times an even share of its initial total
+    movement over ``n_bins``. Splits can push the band count past ``n_bins`` across data gaps
+    or sparse tails. Whole-number columns are split only at whole numbers.
+    """
     edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
     whole, limit = bool(np.all(x == np.floor(x))), None
     while True:
         lower, top = edges[:-1], np.nextafter(edges[1:], edges[:-1])
         if ends.circle is None:
-            top[-1] = edges[-1]  # NEON: the last band holds its upper end
+            top[-1] = edges[-1]  # Open curves close their last band at its upper edge.
         points = [(1.0 - share) * lower + share * top for share in (0.0, 0.25, 0.5, 0.75, 1.0)]
         middle = np.ceil(points[2]) if whole else points[2]
         inside = np.clip(np.floor(points) if whole else points, lower, top)
@@ -1504,8 +1512,9 @@ def discretization_impact(
         Link-scale offset aligned to ``X``. Used when comparing original and
         discretized predictions for offset-fitted models.
     n_bins : int, default 100
-        Number of bins per feature (or maximum band count under ``"exact"``). NEON: cuts
-        for ``band_max_error`` go past it.
+        Bin budget per feature (or hard maximum band count under ``"exact"``).
+        Under non-``"exact"`` strategies, splitting bands that exceed
+        ``band_max_error`` can increase the band count beyond ``n_bins``.
         Where a spline-by-categorical interaction is on a stretch of the
         feature, an edge at each stretch end keeps every bin on one side of it;
         each adds at most one bin to ``n_bins``, but counts towards the maximum
@@ -1551,8 +1560,9 @@ def discretization_impact(
         term's log relativity (native centering).
     band_max_error : float, default 0.10
         Under ``"exact"``: the largest relative error of a band factor against
-        the curve. NEON: under the others, the most a curve may move inside a band before
-        the band is cut (or four times its share of the whole movement, if larger).
+        the curve. Under other strategies: the relative curve variation across a
+        band above which the band is split, provided it also exceeds four times
+        an even share of the curve's total variation over ``n_bins``.
 
     Returns
     -------

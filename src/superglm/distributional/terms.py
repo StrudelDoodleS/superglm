@@ -816,8 +816,8 @@ def _numeric_range(
     """
     if not len(frame):
         raise ValueError(
-            f"NEON: the frame has no rows, so {name!r} has no range to read a curve on: pass the "
-            "rows the model was fitted on"
+            f"Cannot evaluate {name!r} because the frame has no rows. Pass a non-empty "
+            "DataFrame, such as the rows the model was fitted on."
         )
     values = numbers_of(spec, frame.column_array(name))
     return np.linspace(float(np.nanmin(values)), float(np.nanmax(values)), n_points)

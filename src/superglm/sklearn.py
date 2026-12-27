@@ -1148,11 +1148,12 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
     ) -> SuperGLMClassifier:
         """Fit the classifier to ``X`` and ``y`` and return ``self``.
 
-        ``y`` may hold two or more distinct class labels (such as strings, dates
-        or numbers). For two classes, integer ``0`` and ``1`` stay integers in
-        ``classes_``, whereas float ``0.0`` and ``1.0`` are stored as
-        ``[0.0, 1.0]``; :meth:`predict` returns integer ``0`` and ``1`` for both.
-        NEON: booleans stay booleans, in ``classes_`` and from :meth:`predict`. Any other
+        ``y`` may hold two or more distinct class labels (such as strings, dates,
+        booleans or numbers). For two classes, boolean labels stay booleans in
+        ``classes_`` and from :meth:`predict`; integer ``0`` and ``1`` stay
+        integers in ``classes_``, whereas float ``0.0`` and ``1.0`` are stored as
+        ``[0.0, 1.0]``, and :meth:`predict` returns integer ``0`` and ``1`` for
+        both. Any other
         two labels are stored sorted in ``classes_`` and the model estimates the
         probability of ``classes_[1]``. For three or more labels, ``classes_``
         stores them in sorted order and each class receives a probability, with
@@ -1167,8 +1168,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         assert_all_finite(classes, input_name="y")
         if set(classes.tolist()) <= {0, 1}:
             y = np.asarray(y, dtype=np.float64)
-            # NEON: whole-number and boolean labels stay as given, out of an object column too:
-            # scikit-learn indexes probability columns with them.
+            # Preserve integer and boolean label dtypes (including from object columns)
+            # so scikit-learn can index probability columns and boolean predictions work as masks.
             classes = np.array(classes.tolist())
         elif len(classes) == 2:
             # Map missing labels (-1 from factorize) to NaN so validate_response rejects them.
@@ -1244,8 +1245,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         """Return predicted class labels.
 
         For two classes, chooses ``classes_[1]`` at or above ``threshold``
-        (returning integer ``0`` and ``1`` when ``classes_`` is ``[0.0, 1.0]``, NEON: and booleans
-        after a fit on booleans).
+        (returning booleans when fitted on booleans, and integer ``0`` and ``1``
+        when ``classes_`` is ``[0.0, 1.0]``).
         For three or more classes, returns the class with the highest predicted
         probability.
         """

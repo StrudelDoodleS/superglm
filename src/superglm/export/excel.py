@@ -141,8 +141,13 @@ def _add_excel_table(
 
 
 def _put(ws, row: int, column: int, value):
-    """NEON: write one cell and return it. A label Excel cannot hold (a band of ``pd.cut``, a whole number
-    past 2**53) goes in as its text. Text is never a formula, also after it is typed again."""
+    """Write ``value`` into one worksheet cell and return the cell.
+
+    Integers outside ``[-2**53, 2**53]`` and values openpyxl refuses (such as
+    ``pd.Interval`` labels) are written as text. All strings keep data type ``"s"``
+    so error-like labels stay literal text, and strings starting with ``=``, ``+``,
+    ``-`` or ``@`` set ``quotePrefix`` so spreadsheets never run them as formulas.
+    """
     if isinstance(value, Integral) and abs(int(value)) > 2**53:
         value = str(value)
     cell = ws.cell(row=row, column=column)

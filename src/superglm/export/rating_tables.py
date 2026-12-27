@@ -121,9 +121,9 @@ class InteractionTableBlock:
     of the number (documented in ``note``).
     A ``FactorSmooth`` also exports as ``"spline_cells"``, with one column per
     fitted level (keyed by the level value) and a trailing ``ANY_OTHER`` column
-    at ``1.0`` for unlisted levels (omitted under ``unseen="error"``). NEON: a ``Categorical``
-    parent that prices a new level gives its blocks an ``ANY_OTHER`` row or column too, equal
-    to the one of the level it prices the new level at.
+    at ``1.0`` for unlisted levels (omitted under ``unseen="error"``). A ``Categorical``
+    parent that predicts unseen levels adds an ``ANY_OTHER`` row or column copying the
+    level it routes unseen levels to.
     Recording ``kind`` here lets ``_gridded_interaction_names`` read
     the approximation set directly from the built blocks.
     """
@@ -264,10 +264,10 @@ def _preflight_rating_table_terms(model: SuperGLM) -> None:
 
 
 def _require_excel_format(file_path: Path, format: str | None) -> None:
-    """Refuse a folder, and any export format but Excel, named by ``format`` or the file suffix."""
+    """Raise ``ValueError`` if ``file_path`` is a folder or the export format is not Excel."""
     if file_path.is_dir():
         raise ValueError(
-            f"NEON: {str(file_path)!r} is a folder: name the workbook, such as 'rates.xlsx' in it"
+            f"{str(file_path)!r} is a folder, not a file. Pass a workbook path such as 'rates.xlsx' inside it."
         )
     fmt = (format if format is not None else file_path.suffix).lower().lstrip(".")
     if fmt in {"xlsx", "xlsm", "excel"}:
@@ -723,8 +723,10 @@ def _require_ppform_exportable(
 
 
 def _read_at_new(spec: Any) -> str | None:
-    """NEON: the level, as text, a ``Categorical`` prices a level new to it at (its base, or the group
-    ``unseen=`` names); ``None`` where it refuses one, and for any other term."""
+    """Return the level name (as text) that a ``Categorical`` routes unseen levels to.
+
+    Returns ``None`` when ``spec`` is not a ``Categorical`` or refuses unseen levels.
+    """
     if not isinstance(spec, Categorical) or spec.unseen == "error":
         return None
     return str(spec._base_level if spec.unseen == "base" else spec.unseen)
@@ -739,10 +741,14 @@ def level_table(
     weights: NDArray | None,
     shift: float = 0.0,
 ) -> pd.DataFrame:
-    """NEON: a factor's rows: level, ``Relativity``, ``Weight`` of the rows of ``column`` priced there
-    (matched as ``predict`` does: by value, or by text under a grouping). Then ``ANY_OTHER``, unless
-    the term refuses a new level: the factor it prices one at (``exp(-shift)`` on a random effect) and
-    the weight of the unlisted rows, blanks left out."""
+    """Return a factor rating table with level, ``Relativity`` and ``Weight`` columns.
+
+    Row weights match ``column`` to ``levels`` using the same value-matching rules as
+    prediction (by text when grouped), excluding blank entries. When the term accepts
+    unseen levels, appends an ``ANY_OTHER`` row holding the unseen-level relativity
+    (``exp(-shift)`` for random effects, or the routed level's relativity for a
+    ``Categorical``) and the total weight of unlisted non-blank rows.
+    """
     rows, distinct = pd.factorize(labelled(spec, column))
     spelled = getattr(spec, "_canonical", None) or getattr(spec, "_canonical_level_labels", None)
     labels = np.asarray(distinct if spelled is None else spelled(distinct))
@@ -946,7 +952,7 @@ def _unlisted_note(spec: RandomEffect | FactorSmooth) -> str:
 
 
 def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
-    """Raise ``ValueError`` if any term that prices a new level has a fitted level named ``ANY_OTHER``.
+    """Raise ``ValueError`` if any term that predicts unseen levels has a fitted level named ``ANY_OTHER``.
 
     That label is reserved for the unlisted-level entry, so a fitted level
     with the same name would leave a loader with two entries under one key.
@@ -961,7 +967,7 @@ def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
 
 
 def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
-    """NEON: ``block`` with the sentence on how a level that is not listed is priced."""
+    """Return ``block`` with a note stating how unlisted levels are predicted."""
     if isinstance(spec, RandomEffect):
         read = (
             "Fitted-level factors (already pulled towards 1 by credibility); "
@@ -972,15 +978,18 @@ def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
         return block
     return replace(
         block,
-        note=_joined(block.note, f"NEON: {ANY_OTHER}: a level not listed, priced at {read!r}"),
+        note=_joined(block.note, f"{ANY_OTHER}: unlisted levels are predicted as {read!r}."),
     )
 
 
 def with_blank_cells(
     block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any]
 ) -> InteractionTableBlock:
-    """Add 1.0 ``"(missing)"`` row/column entries and numeric-blank notes to an interaction block.
-    NEON: and an ``ANY_OTHER`` row or column, of the level a ``Categorical`` parent prices a new one at.
+    """Return ``block`` with any ``"(missing)"`` or ``ANY_OTHER`` rows, columns and notes.
+
+    Appends ``1.0`` ``"(missing)"`` entries for parents that opt in to blanks (or a
+    training-average note for numeric slopes), and an ``ANY_OTHER`` row or column
+    copying the routed level for any ``Categorical`` parent that predicts unseen levels.
     """
     if isinstance(ispec, FactorSmooth):
         return block  # Prediction refuses blanks in either FactorSmooth column.
@@ -2414,11 +2423,11 @@ def build_rating_table_payload(
       averages (geometry-weighted under ``"frequency"``, unweighted per
       positive-weight physical row under ``"prior"``); a bin that no row of
       positive weight falls in, which ``bin_strategy="uniform"`` can leave, has
-      the curve's relativity inside it. ``n_bins`` is a BUDGET, not a target.
-      NEON: a band is halved while a curve read on it (the main effect, or it plus one
-      level's curve) moves by over ``band_max_error`` and over four times its share of
-      the curve's whole movement, so a gap or thin tail gets rows of its own past
-      ``n_bins``.
+      the curve's relativity inside it. ``n_bins`` is a BUDGET, not a target,
+      though a rating band is halved while the main curve (or the main curve
+      plus an interaction level's deviation) varies across it by more than
+      ``band_max_error`` and more than four times an even share of its total
+      variation, so gaps or sparse tails can push the row count past ``n_bins``.
       Under ``"exposure_quantile"`` and ``"winsorized"``, a column of whole
       numbers with at most ``n_bins`` distinct values gets a band for each
       number, reading the curve at that value. Every other banded column is an
@@ -2491,11 +2500,12 @@ def build_rating_table_payload(
     with ``NotImplementedError``. ``SplineCategorical`` interactions on
     numeric parents export as ``"spline_cells"`` blocks keyed on covariate bins
     and categorical level text (base level ``1.0``; distinct levels sharing one
-    text raise ``ValueError``). A level unseen in training has no column and
-    would be rated as the base level (``1.0``), which matches the model only
-    under ``unseen="base"``; the parent's other unseen-level policies still
-    apply when scoring with the model (the default ``unseen="error"`` raises
-    ``ValueError``, and a named group routes unseen levels to that group). Under
+    text raise ``ValueError``). When the categorical parent predicts unseen
+    levels (``unseen="base"`` or a named group), the block ends with an
+    ``(any other level)`` column matching the base level (``1.0``) or that
+    group's column; under the default ``unseen="error"``, there is no
+    ``(any other level)`` column because the model raises ``ValueError`` on
+    unseen levels. Under
     non-``"exact"`` strategies, cells are evaluated at bin representatives
     (exact at representatives, approximate between them). When the spline parent
     is an ``OrderedCategorical``, the interaction exports as an exact
@@ -2555,8 +2565,8 @@ def build_rating_table_payload(
         or an editor-edited model; if the model link is not ``log`` or the
         family is ``Binomial``; if a ``SplineCategorical`` or ``FactorSmooth``
         has distinct levels sharing the same string text; if a ``RandomEffect``
-        or ``FactorSmooth`` with ``unseen="population"`` (NEON: or a
-        ``Categorical`` that prices a new level) has a fitted level
+        or ``FactorSmooth`` with ``unseen="population"``, or a ``Categorical``
+        that predicts unseen levels, has a fitted level
         named ``"(any other level)"``; if ``offset`` or ``offset_source`` is missing, mismatched,
         non-proportional (``OffsetRelationError``), or exceeds
         ``offset_max_exact_levels`` under ``offset_kind="discrete"``; if
@@ -2922,8 +2932,9 @@ def export_rating_tables(
         Relative tolerance when verifying an ``offset_source`` relation.
     n_bins : int, default 150
         Bin budget for binned continuous terms, sampled interaction grids, and
-        maximum band count under ``bin_strategy="exact"``. NEON: other strategies
-        go past it to cut a band a curve moves in (``band_max_error``).
+        hard maximum band count under ``bin_strategy="exact"``. Under other
+        strategies, splitting bands that exceed ``band_max_error`` can increase
+        the band count past ``n_bins``.
     impact_bins : tuple of int, default (20, 50, 100, 200, 250)
         Bin counts swept on the discretization-impact sheet alongside ``n_bins``.
         Passing an empty tuple ``()`` leaves the impact table and sheet empty
@@ -2942,9 +2953,10 @@ def export_rating_tables(
     band_se : float, default 1.0
         Pointwise standard-error tolerance under ``bin_strategy="exact"``.
     band_max_error : float, default 0.10
-        Maximum relative error tolerance under ``bin_strategy="exact"``. NEON: under the
-        others, the most a curve may move inside a band before the band is cut (or
-        four times the band's share of the curve's whole movement, if larger).
+        Maximum relative error tolerance under ``bin_strategy="exact"``. Under
+        other strategies, the relative curve variation across a band above which
+        the band is split, provided it also exceeds four times an even share of
+        the curve's total variation over ``n_bins``.
     format : str or None, default None
         Optional explicit output format (``"xlsx"``, ``"xlsm"``, or ``"excel"``;
         inferred from ``file_path`` when ``None``).

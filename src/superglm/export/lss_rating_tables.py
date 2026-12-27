@@ -149,8 +149,8 @@ class ParameterRatingTable:
     ``rule`` says how the model's parameter follows from ``base_relativity`` times one relativity
     per block: ``"identity"`` (the parameter is the product), ``"floor_plus_product"`` (the
     parameter is ``floor`` plus the product) or ``"reciprocal"`` (the parameter is one over the
-    product).  ``floor`` is zero unless the rule is ``"floor_plus_product"``. NEON: ``label`` is the
-    family's name for the parameter, as the editor shows it.
+    product). ``floor`` is zero unless the rule is ``"floor_plus_product"``. ``label`` is the
+    family's display name for the parameter (falling back to the capitalised parameter name).
     """
 
     parameter: str
