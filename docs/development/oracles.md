@@ -2,50 +2,65 @@
 
 ## The rule
 
-NEON: A pull request that adds a family, a term, an option or a number a user reads adds or changes its row here. A row says "none" where nothing outside has checked it. A copyleft library is run and its answers kept; its source is never opened.
+Every pull request that adds or changes a family, term, option or user-facing number adds or updates its row here. Where nothing outside checks a part of the library, its row says "none". Copyleft libraries are run as black boxes and their answers kept; their source code is never opened.
 
-NEON: *Outside* means another program, or a reference of our own that shares no code with the library: high-precision arithmetic, a published series, or SciPy's optimiser on the likelihood written out by hand. Those are marked "own reference". A test that compares superglm with its own earlier output, with a refit of itself or with another of its classes is not outside, and does not count here.
+*Outside* means another library, or an independent reference that shares no code with superglm: high-precision arithmetic, a published series, or SciPy's optimiser on a likelihood written out by hand. Those independent references are marked "own reference". Comparing superglm with its own earlier output, a refit of itself or another of its classes is not an outside check and does not count here.
 
-NEON: The *Runs* column uses six words.
+The *Runs* column uses six words, alone or paired (for example, `PR, real data` when checks span both, or `by hand` paired with `never` when a written test passed once locally while GitHub skips it).
 
 | Word | What it means |
 |---|---|
-| PR | Every pull request, on all five GitHub machines. Answers from R were computed once and are kept in the test or its fixture; Python libraries are run live |
-| Windows PR | Every pull request, but only on the Windows machine, the one that has R |
-| real data | The `Real data` workflow, which fetches the French motor book (freMTPL2). It runs on pull requests that change code or tests, and is not a required check |
-| sweep | Once, on 27 December 2026, on master `ac4df0918`: 319 simulated books, one random seed for each design, against mgcv 1.9-5 and glmmTMB. The runner is not in the repository, so nothing repeats it |
-| by hand | Once, on the date given. Nothing repeats it |
-| never | A comparison is written, but no machine runs it |
+| PR | Every pull request, on all five GitHub machines. Answers from R were computed once and kept in the test or its fixture; Python libraries run live |
+| Windows PR | Every pull request, on the Windows machine only (the only GitHub machine with R installed) |
+| real data | The `Real data` workflow, which fetches the French motor book (freMTPL2). It runs on pull requests that change code, tests or dependencies, and is not a required check |
+| sweep | Once, on 27 December 2026, on master `ac4df0918`: 319 simulated books, one random seed per design, against mgcv 1.9-5 and glmmTMB. The runner is not in the repository, so nothing repeats it |
+| by hand | Run once on the date given, with nothing repeating it. Paired with `never` when a test exists in the repository and passed locally on that date, but no GitHub machine runs it |
+| never | A test is written in the repository, but no GitHub machine runs it (for example, because no GitHub machine installs R's `gamlss`). Paired with `by hand` when run once locally |
 
-NEON: In the sweep "agree" means that, with each side choosing its own smoothing, the worst row is within 0.2 of the outside standard error or 0.2% of the mean. The counts are for one distribution over all its terms and books, with `SuperGLM` and `SuperLSS` together.
+In the sweep, "agree" means that with each library choosing its own smoothing, the worst row stays within 0.2 of the outside standard error or 0.2% of the mean. Each sweep count combines `SuperGLM` and `SuperLSS` across all terms and books for that distribution.
 
-NEON: File names are in `tests/` unless a folder is given. The scripts that made the kept answers are in `tests/oracles/`; each row names its own.
+Test file names are in `tests/` unless another folder is given. Where a script in `tests/oracles/` produced the kept answers, the row names it.
+
+## Where nobody checks
+
+- **Rating tables and the workbook:** none; checked only by multiplying back to our own `predict`, so a shared fault would pass.
+- **Automatic term drop (`select=True`):** none.
+- **Yes/no models (`Binomial`):** checked loosely on pull requests (coefficients within 0.05, probabilities within 0.01; only a complementary log-log hurdle half is checked to 1e-6); tighter checks exist only as one-off runs (24 December by hand and the 27 December sweep).
+- **Curve p-values:** only two numbers checked (a Poisson P-spline and a closed curve); none for `SuperLSS`, random effects, factor smooths or tensors.
+- **Curves by group, tensors, ordered factors and simpler terms:** REML fits ran only in the 27 December sweep (pull requests check one gamma curve by group at given smoothing and one month-by-age tensor); none for steps between ordered levels, polynomials, change points, joined levels or broken lines beyond one rising line.
+- **Shape rules with `fit_reml` and their standard errors:** none (nor for their AIC and BIC); at given smoothing they match SciPy's optimiser to 1e-6 and unpenalised scam to 2%.
+- **Negative binomial size and Tweedie power:** size is within 5% to 10% of mgcv on pull requests and only required to pass 100 on the French book (where mgcv gets 17,541); Tweedie power is checked only through one curve-free AIC, with none beside curves or for its interval.
+- **Binned fits (`discrete=True`):** checked against mgcv only for Poisson with a random effect, `"fs"` and `"sz"` factor smooths, the AIC count and `curve_check`; everything else is checked only against our unbinned fit.
+- **Large-loss laws and splices as whole fits:** none for `TwoPieceLogNormalLSS`, `ZIT` or whole `Splice` fits; generalised gamma and `TwoPieceNormalLSS` have only single-term `gamlss` tests run once by hand and never on GitHub; generalised Pareto, Lomax, log-logistic, log-normal with limits and `Splice` pieces use SciPy on small curve-free fits.
+- **Intervals for a quantile, chance or layer, and `portfolio`:** none.
+- **Hold-out smoothing (`fit_ncv`):** checked against mgcv only for Gaussian and Poisson without an offset; none for other families, models with an offset, or AIC and BIC after `fit_ncv`.
+- **Hurdles, Dirichlet, tied zeros and remaining tools:** none for hurdles outside Poisson's `"base"` form (Dirichlet and tied zeros use only our own written-out likelihood), and none for lift, Gini, `cross_validate` scores, lasso penalties (`fit_path`), term importance or interaction ranking.
 
 ## The libraries
 
-NEON: Versions are those the kept answers were made with (R) or the lock file holds (Python). R is 4.5.0.
+Versions are those used to produce the kept or hand-run answers (R and `mssm`) or pinned in `uv.lock` (the other Python libraries). R is 4.5.0.
 
 | Library | Language, version | Licence | Read its source? | What it can judge | What to watch for |
 |---|---|---|---|---|---|
-| mgcv | R, 1.9-5 (one test uses the runner's own) | GPL (>= 2) | Never | Curves, tensors, random effects, REML, smoothing by hold-out, standard errors, multinomial, Gaussian, gamma and Tweedie with two parameters | Give it our knots, our centring and the penalty's own scale; see the last section |
+| mgcv | R, 1.9-5 (one test uses the runner's own) | GPL (>= 2) | Never | Curves, tensors, random effects, REML, smoothing by hold-out, standard errors, multinomial, Gaussian, gamma and Tweedie with two parameters | Give it our knots, our centring and the smoothing penalty's own scale; see the last section |
 | scam | R, 1.2-23 | GPL (>= 2) | Never | Rising, falling, convex and concave curves | It states each shape on the coefficients, which is stricter than on the curve |
-| glmmTMB | R, 1.1.15.2 | AGPL-3 | Never | Random effects, negative binomial with a modelled size, zero-inflated counts, AIC | Its standard errors of a prediction include the uncertainty of the spread |
-| gamlss, gamlss.dist | R, 5.5-5 and 6.1-11 | GPL-2 or GPL-3 | Never | Generalised gamma, generalised Pareto, log-normal, two-piece laws; AIC | Other parameters than ours; the tests hold the maps |
+| glmmTMB | R, 1.1.15.2 | AGPL-3 | Never | Random effects, negative binomial with a modelled size, zero-inflated counts, AIC | Its prediction standard errors include the uncertainty of the spread |
+| gamlss, gamlss.dist | R, 5.5-5 and 6.1-11 | GPL-2 or GPL-3 | Never | Generalised gamma, generalised Pareto, log-normal, two-piece laws; AIC | Different parameters from ours; the tests hold the maps |
 | pscl | R, 1.5.9 | GPL-2 | Never | Count hurdles | No curves |
 | MASS | R, 7.3-65 | GPL-2 or GPL-3 | Never | Negative binomial, AIC | No curves |
-| sandwich | R, 3.1-3 | GPL-2 or GPL-3 | Never | Errors by cluster | Say which small-sample factor is meant |
-| R itself (`glm`, `ppois`, `binom.test`, `pnbinom`) | R, 4.5.0 | GPL | Never | Plain GLMs, exact limits, chances | |
+| sandwich | R, 3.1-3 | GPL-2 or GPL-3 | Never | Standard errors by cluster | Say which small-sample factor is meant |
+| R itself (`glm`, `ppois`, `binom.test`, `pnbinom`) | R, 4.5.0 | GPL | Never | Plain GLMs, exact confidence limits, probabilities | |
 | jsonlite | R, 2.1.0 | MIT | Yes | Nothing: it carries the answers | |
 | statsmodels | Python, 0.15.0 | BSD-3-Clause | Yes | Plain GLMs, robust errors, multinomial, zero-inflated counts, score tests | Two weight arguments: `freq_weights` and `var_weights` |
-| mssm | Python, 1.2.5 | GPL-3 | Never | Curves by group | Its REML is an approximation: compare at one smoothing |
+| mssm | Python, 1.2.5 | GPL-3 | Never | Curves by group | Its REML is an approximation: compare at fixed smoothing |
 | glum | Python, 3.5.0 | BSD-3-Clause | Yes | Plain GLMs | Its covariance carries n / (n − p) |
-| scikit-learn | Python, 1.9.0 | BSD-3-Clause | Yes | Multinomial | Set its penalty to nothing |
+| scikit-learn | Python, 1.9.0 | BSD-3-Clause | Yes | Multinomial | Turn its regularisation penalty off |
 | patsy | Python, 1.0.2 | BSD-2-Clause | Yes | The basis of a closed curve | |
 | SciPy | Python, 1.18.0 | BSD-3-Clause | Yes | Densities and quantiles; its optimisers fit a likelihood written by hand | It fits nothing by itself: the likelihood is ours to state |
 | mpmath | Python, 1.3.0 | BSD | Yes | Densities, chances and derivatives to 50 digits and more | |
 | SymPy | Python, 1.14.0 | BSD | Yes | Derivatives of each density | |
 
-NEON: Not used yet, and the gap each could close:
+Libraries not used yet, and the gap each could close:
 
 | Library | Gap |
 |---|---|
@@ -90,11 +105,11 @@ NEON: Not used yet, and the gap each could close:
 | | mgcv | The density, its slope and curvature | `test_tweedie_lss_kernel.py`; `tweedie_density_mgcv_reference.R` | PR |
 | | mgcv | All terms, power 1.5: 30 of 34 agree | | sweep |
 | `SuperGLMRegressor` | none of its own | It hands the fit to `SuperGLM` | | |
-| `SuperGLMClassifier` | none of its own | It hands the fit to `SuperGLM` with `Binomial`, or to `SuperLSS` with `MultinomialLSS` for three classes and more | | |
+| `SuperGLMClassifier` | none of its own | It hands the fit to `SuperGLM` with `Binomial`, or to `SuperLSS` with `MultinomialLSS` for three or more classes | | |
 
 ### Families of `SuperLSS`
 
-NEON: Every density here, with its derivatives, is checked on every pull request against mpmath, SymPy or SciPy (own reference: `test_all_scalar_observations.py`, `test_zero_laws.py`, `test_family_derivatives_symbolic.py`, `test_multinomial_lss.py`, `test_dirichlet_lss_family.py`). The rows below are about whole fits: what comes out when the distribution meets data.
+Every density below, together with its derivatives, is checked on every pull request against mpmath, SymPy or SciPy (own reference: `test_all_scalar_observations.py`, `test_zero_laws.py`, `test_family_derivatives_symbolic.py`, `test_multinomial_lss.py`, `test_dirichlet_lss_family.py`). The table below covers whole fits: what comes out when each distribution is fitted to data.
 
 | Family | Outside check | Compared, and how closely | Where | Runs |
 |---|---|---|---|---|
@@ -156,7 +171,7 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 | | mgcv | Tweedie: spread 0.5% and 5% on two books | `test_tweedie_reml_exact_scale.py`; `dispersion_mgcv_reference.R` | PR |
 | | glmmTMB | Quote for a dealer never seen: 0.1% | `test_outside_pins.py` | PR |
 | | none | Two random effects at once, or one inside another | | |
-| `FactorSmooth`, `"fs"` | mgcv, given our penalties | Gaussian and Poisson: predictions 0.07% to 0.9% | `test_factor_smooth_mgcv_parity.py`; `factor_smooth_mgcv_reference.py`, `factor_smooth_mgcv_reference.R` | PR |
+| `FactorSmooth`, `"fs"` | mgcv, given our smoothing penalties | Gaussian and Poisson: predictions 0.07% to 0.9% | `test_factor_smooth_mgcv_parity.py`; `factor_smooth_mgcv_reference.py`, `factor_smooth_mgcv_reference.R` | PR |
 | | mgcv, mssm | `m=1`, Poisson by REML, two books: log predictions 1e-4 | | by hand, 24 December 2026 |
 | `FactorSmooth`, `"sz"` | mgcv | Gaussian and Poisson by REML: 0.1% to 1.2% | `test_factor_smooth_sz_mgcv_parity.py`; `factor_smooth_sz_mgcv_reference.R` | PR |
 | | mgcv | Thin groups, smoothing given, Poisson and Tweedie: 1e-8 | `test_sz_thin_groups.py`; `sz_thin_groups_mgcv_reference.R` | PR |
@@ -173,7 +188,7 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 
 | Way | Outside check | Compared, and how closely | Where | Runs |
 |---|---|---|---|---|
-| `fit`, no penalty | statsmodels, glum | See the families | | PR |
+| `fit`, unpenalised | statsmodels, glum | See the families | | PR |
 | `fit`, smoothing given | mgcv | See `"cr"`, `"sz"` and curve by group | | PR |
 | `fit_reml`, `SuperGLM` | mgcv | Poisson, gamma, Gaussian and Tweedie above | | PR |
 | `fit_reml`, `SuperLSS` | mgcv | Gaussian, multinomial and Poisson hurdle above | | PR |
@@ -195,7 +210,7 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 | Frequency weights | statsmodels, glum | 3e-6 | `test_audit_cross_oracles.py` | PR |
 | Prior weights | statsmodels | Poisson curves and errors; Tweedie | `test_plot_api.py`, `test_statsmodels_coef_consistency.py` | PR |
 | | own reference | The likelihood of weighted rows against SciPy: 1e-10 | `test_weight_semantics.py` | PR |
-| | mgcv | A smoothed fit with weights | | sweep |
+| | mgcv | A smoothed fit with sample weights | | sweep |
 | Offset | statsmodels, glmmTMB | Tweedie; the size of a negative binomial | `test_statsmodels_coef_consistency.py`, `test_outside_pins.py` | PR |
 | Shape rules, smoothing given | own reference | SciPy's general optimiser: 1e-6 | `test_shape_rules_reference.py` | PR |
 | | scam | Four shapes, Poisson, no smoothing: 2% | the same; `scam_shape_rules_data.py`, `scam_shape_rules.R` | PR |
@@ -203,7 +218,7 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 | `select=True` | none | | | |
 | `missing=` | mgcv, glmmTMB, R's `glm` | Poisson and negative binomial: 1e-6 | `test_missing_level_lss.py`; `missing_values_reference.R` | PR |
 | Binned fits (`discrete=True`) | mgcv | Poisson with a random effect, `"fs"` and `"sz"`; the AIC count; `curve_check` | the tests of those | PR |
-| | none | Everything else: compared only with our exact fit | | |
+| | none | Everything else: compared only with our unbinned fit | | |
 | Links other than log, logit and identity | statsmodels | Robust errors with probit, complementary log-log and inverse | `test_sandwich_covariance.py` | PR |
 | | none | Cauchit, inverse squared, square root and power links | | |
 | Censored and truncated amounts | own reference | Gaussian, log-normal, generalised Pareto, no curves: 1e-4 to 1e-6 | `test_lss_response_bounds.py` | PR |
@@ -216,7 +231,7 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 | Standard errors, no curves | statsmodels, glum | 3e-6 | `test_audit_cross_oracles.py` | PR |
 | Standard errors, with curves | mgcv | Gamma at a given smoothing, and the default curve: 1e-6 | `test_penalized_standard_errors.py`, `test_outside_pins.py` | PR |
 | | mgcv | French claim amounts, 614 coefficients | `test_penalized_standard_errors_book.py` | real data |
-| | mgcv | Middle ratio 1.00 over all families | | sweep |
+| | mgcv | Median ratio 1.00 across all families | | sweep |
 | | mgcv, own reference | Predictions and their errors for about 15 models with curves, French counts with four curves by REML among them: inside 0.1% | | by hand, 24 December 2026 |
 | Robust and cluster errors | statsmodels, sandwich | No curves: 1e-6 | `test_sandwich_covariance.py`, `test_outside_pins.py` | PR |
 | | mgcv | Robust errors beside a random effect, Poisson: 1e-6 | `test_random_effect_mgcv_parity.py` | PR |
@@ -231,7 +246,7 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 | `curve_check` (is `k` large enough) | mgcv | The saving in AIC | `test_curve_check.py`, `test_curve_check_fremtpl2.py` | PR, real data |
 | Interval of a mean, difference of two quotes | mgcv, sandwich | 1e-6 | `test_outside_pins.py` | PR |
 | Actual against expected, and its limits | R | 1e-6 | `test_outside_pins.py` | PR |
-| Relativities and their bands | statsmodels | Each term's effect and error, Poisson | `test_plot_api.py` | PR |
+| Relativities and their confidence bands | statsmodels | Each term's effect and error, Poisson | `test_plot_api.py` | PR |
 | Rating tables and the workbook | none | Multiplied together they give our own `predict` | | |
 | Quantiles, chances, layers, expected shortfall | own reference | SciPy and mpmath, parameters given | `test_distribution_function_protocol.py`, `test_lss_expected_shortfall.py`, `test_splice_law.py` | PR |
 | Interval of a quantile, a chance or a layer; `portfolio` | none | | | |
@@ -246,17 +261,17 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 
 ## Differences that are not faults
 
-NEON: Each of these has looked like a fault before.
+These known differences between libraries can look like faults when comparing fits.
 
 **mgcv**
 
-- It divides each penalty by a scale of its own. Divide its smoothing by `S.scale` before comparing.
-- It spaces the knots of a P-spline evenly over a widened range; we space them over the data and widen each end by 0.1%. State the knots, or the smoothing moves by 0.35%.
-- Our interactions, tensors and varying slopes put their knots at quantiles, and a varying slope measures its number from the average. Give mgcv the same knots and the same centre.
-- Its `bs="fs"` depends on the order of the rows, so we hand it our penalties through `paraPen`.
-- Where one group of a curve by group has a range without a claim, we hold the curve and warn; mgcv lets it run towards zero. Predictions there have differed by up to 11 times, and ours were usually nearer the truth.
-- `gaussian()` reads weights as precisions and `multinom()` ignores them. Give it k rows for a weight of k.
-- Since 1.9-5 its hold-out score includes the offset; 1.9-3 left it out. Its default errors after a hold-out search carry a correction for neighbours: set `jackknife=FALSE`.
+- It divides each smoothing penalty by a scale of its own. Divide its smoothing parameter by `S.scale` before comparing.
+- It spaces P-spline knots evenly over a widened range; superglm spaces them over the data range and widens each end by 0.1%. Pass the same knots explicitly, or the smoothing parameter shifts by 0.35%.
+- Our interactions, tensors and varying slopes place knots at quantiles, and a varying slope centres its numeric term at the average. Give mgcv the same knots and the same centre.
+- Its `bs="fs"` depends on row order, so we pass it our smoothing penalties through `paraPen`.
+- Where one group of a curve by group has a range with no claims, superglm holds the curve and warns; mgcv lets it run towards zero. Predictions there have differed by up to 11 times, and ours were usually nearer the truth.
+- `gaussian()` reads sample weights as precisions and `multinom()` ignores them. Repeat a row k times for a frequency weight of k.
+- From 1.9-5 onwards, its hold-out score includes the offset (1.9-3 left it out). Its default standard errors after a hold-out search carry a correction for neighbours: set `jackknife=FALSE`.
 - `gam()` adds a second-order term to its AIC; `bam()` counts as we do.
 - `gam()` reports Fletcher's dispersion; ours is Pearson's. They are the same for gamma with a log link.
 - The log-likelihood it prints for a multinomial is higher than ours by one for each row of the reference class.
@@ -266,8 +281,8 @@ NEON: Each of these has looked like a fault before.
 
 **glmmTMB**
 
-- Its errors for zero-inflated and negative binomial models are 4% to 12% above ours. The likely reason, not tested, is that it counts the uncertainty of the smoothing.
-- To compare the error of a prediction, refit it with the spread held.
+- Its standard errors for zero-inflated and negative binomial models sit 4% to 12% above ours. The likely reason, not yet tested, is that it includes the uncertainty of the smoothing.
+- To compare prediction standard errors, refit glmmTMB with the spread fixed.
 
 **gamlss**
 
@@ -280,5 +295,5 @@ NEON: Each of these has looked like a fault before.
 **Any of them**
 
 - On small books two answers can score almost the same. mgcv stopped at the worse one on one book of the sweep and glmmTMB on two; superglm has done it too, and that is a known fault.
-- `SuperLSS` takes the spread of a gamma from the likelihood; `SuperGLM` and mgcv take it from the residuals. On claims much heavier than gamma the errors differ by 27%.
+- `SuperLSS` estimates gamma spread from the likelihood; `SuperGLM` and mgcv estimate it from the residuals. On claims much heavier than gamma, standard errors can differ by 27%.
 - A richer family on data of a simpler one can be 22% away at one row of a 300-row book: it has more to estimate.
