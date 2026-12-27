@@ -13,15 +13,15 @@ restored = joblib.load("severity.joblib")
 A restored model predicts exactly what the saved one predicted. It carries no
 training frame, so the reading methods need `X_train=`.
 
-The file does hold row-level fit state, one value per training row. With the
-default `retain_rows=True` that is the response, the likelihood weights, the
-offsets, and the fitted and null linear predictors and parameters, those of the
-last few fits in the smoothing history among them. With any setting it is each
-predictor's offsets and NEON: its design (each row's level or bin, and the basis values of a
-curve fitted without `discrete=True`), which `summary()` reads.
-Treat the file as you treat the training data. Fitting with
-`retain_rows=False` leaves out the first group; no option leaves out the
-second.
+The file holds row-level fit state, one entry per training row. With the
+default `retain_rows=True`, that includes the response, the likelihood weights,
+the offsets, and the fitted and null linear predictors and parameters (including
+those kept for the smoothing history's plateau checks). Under every setting, the
+file keeps each predictor's offsets and compiled design — each row's level code
+or bin index, plus the basis values of any curve fitted without
+`discrete=True` — which `summary()` reads.
+Treat the file as you treat the training data. Fitting with `retain_rows=False`
+omits the first group; no option omits the second.
 
 Load files only from sources you trust: joblib files are pickles, and a hostile
 pickle can run code.

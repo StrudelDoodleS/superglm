@@ -166,8 +166,10 @@ Under the default `"exposure_quantile"` (or `"winsorized"`) binning, a column of
 whole numbers with at most `n_bins` distinct values gets one rating band per
 value and matches the fitted curve at each — on the French motor book at
 `n_bins=150`, `DrivAge` exports as 83 bands, `VehAge` as 87, `BonusMalus` as
-123 and `VehPower` as 12, each right at every value (`0.00%` error). NEON: `VehAge` has 78 values and
-`BonusMalus` 115: the other rows are ages and scores no policy has, where the curve moves by over 10%. Every other
+123 and `VehPower` as 12, each right at every observed value (`0.00%` error).
+`VehAge` has 78 observed values and `BonusMalus` has 115; the extra rows split
+gaps where no policy appears and the curve varies by more than `band_max_error`
+(10% by default). Every other
 binned smooth — a column with decimals, or a whole-number column with more
 distinct values than `n_bins` — is an approximation by construction: on the same
 book, `LogDensity` (1,607 distinct values) exports as 145 bands, with the worst
@@ -245,7 +247,7 @@ Rules a loader must implement (and one it must not assume):
    [20.0, 20.0]    0.600714  5354.0
       (missing)    0.982691 33757.0
    ```
-6. **Handle `(any other level)` on random effects and factor smooths, and match
+6. **Handle `(any other level)` on terms that predict unseen levels, and match
    each level by the workbook's type.** A `RandomEffect` table ends with a
    trailing `(any other level)` row, and a `FactorSmooth` grid ends with a
    trailing `(any other level)` column. Match that label by its text (available
@@ -256,10 +258,11 @@ Rules a loader must implement (and one it must not assume):
    random effect shifts every row of its table together), with `Weight` equal
    to the weight of unlisted non-blank rows in the exported data.
 
-   NEON: a `Categorical` that prices a new level (`unseen="base"`, or a group's name) has the
-   same last row, at the factor of the base level or the group, and a note above its table
-   naming that level. Its interactions have the matching row or column. Under the default
-   `unseen="error"` it has none.
+   A `Categorical` term that predicts unseen levels (`unseen="base"` or a named
+   group) ends with the same `(any other level)` row, holding the relativity of
+   the base level or that group, with a note above the block naming that level.
+   Its interaction blocks carry a matching `(any other level)` row or column.
+   Under the default `unseen="error"`, no `(any other level)` entry is emitted.
 
    Look up every listed level using the type stored in the sheet, because a
    missed lookup silently falls through to `(any other level)`:
@@ -267,9 +270,11 @@ Rules a loader must implement (and one it must not assume):
    - In a `SuperGLM` workbook, look up by the level's value — numbers stay
      numbers, dates stay dates, and booleans stay booleans (in Python, `100`
      and `100.0` match the same row, while `"100"` does not — the same rule
-     `predict()` uses). NEON: whole numbers past 2^53, which Excel cannot hold, and `pd.cut`
-     bands are written as text; text starting with `=`, `+`, `-` or `@` is stored as text and
-     never runs as a formula. Both `RandomEffect` rows and `FactorSmooth` column
+     `predict()` uses). Whole numbers outside `[-2**53, 2**53]`, which Excel
+     rounds as numbers, and `pd.cut` interval labels are written as text; text
+     labels such as `#N/A` or values starting with `=`, `+`, `-` or `@` stay
+     literal text and never become errors or formulas. Both `RandomEffect` rows
+     and `FactorSmooth` column
      headings keep their raw values; only a spline-by-categorical interaction
      uses text headings.
    - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values, so

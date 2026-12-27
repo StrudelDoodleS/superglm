@@ -293,14 +293,13 @@ puts every risk in the same bin the model did.
 
 ### Exact continuous blocks with `continuous_kind="ppform"`
 
-The default `n_bins=150` is a **budget** rather than a target: the exporter emits at most that many
-intervals (and at most one more for each end of
-[an interaction on a stretch](specify-interactions.md#rating-tables)).
-
-NEON: except: a band is halved while a curve read on it (the main effect, or the main effect plus one level's
-curve) moves by more than `band_max_error` (10%) inside it and by more than four times its share of the
-curve's whole movement. So a gap in the column, or a thin tail, gets rows of its own past `n_bins`; bands
-that are not cut stay as they are.
+The default `n_bins=150` is a **budget** rather than a target for the initial intervals (plus at
+most one extra interval for each end of
+[an interaction on a stretch](specify-interactions.md#rating-tables)). Under non-`"exact"`
+strategies, any rating band in which the main curve — or the main curve plus an interaction
+level's deviation — varies by more than `band_max_error` (10% by default) and more than four
+times an even share of its total variation is repeatedly halved. Data gaps and sparse tails can
+therefore add rows beyond `n_bins`, while bands that stay within that threshold are untouched.
 
 Under `bin_strategy="exposure_quantile"` (the default) and `"winsorized"`, a column of whole numbers
 with at most `n_bins` distinct values gets a rating band for each value — `[30.0, 31.0)` and so on,

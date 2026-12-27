@@ -56,9 +56,10 @@ the call raises `ValueError` with every sentence.
 as for a SuperGLM workbook in [Deployment](deploy-a-fitted-model.md); a closed spline (`period=`)
 emits bounded `[lower, upper)` rows with the first piece repeated one turn on and writes the same
 whole-turn lookup note above its table (under the block's title) as in `SuperGLM`. A categorical is one factor per level
-against its reference level. A random effect has one factor per fitted level followed by a trailing
-`(any other level)` row at `1.0` for any unlisted level (omitted under `unseen="error"`).
-NEON: a categorical with `unseen="base"` ends with the same row, at its base level's factor.
+against its reference level, with a trailing `(any other level)` row at its base level's factor when
+`unseen="base"` (and a matching row or column in its interactions). A random effect has one factor per
+fitted level followed by a trailing `(any other level)` row at `1.0` for any unlisted level (omitted
+under `unseen="error"`).
 Random-effect levels keep their raw values, so look them up by value as in a `SuperGLM` workbook,
 whereas categorical levels are stored as text (`str(level)`). A training
 level that is not found is a lookup mistake, not an unseen level. The tables follow the curves the
