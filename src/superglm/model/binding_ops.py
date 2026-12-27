@@ -153,9 +153,12 @@ def bind_feature_templates(
     See :func:`resolve_level_bindings`, which reads a SuperGLM's templates; a
     SuperLSS passes each predictor's.
     """
+    from superglm.model.input_validation import validate_x_columns
+
     bindable = [(name, spec) for name, spec in templates if hasattr(spec, "resolve_binding")]
     if strict:
         frame.require_columns(tuple(name for name, _ in bindable))
+        validate_x_columns(frame, (name for name, _ in bindable), dict(bindable))
 
     available = set(frame.columns)
     bindings: dict[Any, Any] = {}

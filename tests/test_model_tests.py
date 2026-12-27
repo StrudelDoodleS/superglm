@@ -108,6 +108,15 @@ class TestZeroInflationIndexUnsupported:
             zero_inflation_index(np.array([1, 2, 3]), np.array([1, 2, 3]), family="gamma")
 
 
+def test_zero_inflation_index_says_which_argument_comes_first():
+    """NEON: the counts come first. Swapped arrays gave an index of about -0.4 and no word; a model
+    and a frame gave a refusal that did not say the order."""
+    y, mu = np.array([0.0, 1.0, 0.0, 2.0]), np.array([0.3, 0.9, 0.4, 1.2])
+    for wrong in ((mu, y), (1.0, y)):
+        with pytest.raises(ValueError, match=r"zero_inflation_index\(y, mu\)"):
+            zero_inflation_index(*wrong)
+
+
 # ── T16: score_test_zi — calibration under H0 ────────────────────
 
 

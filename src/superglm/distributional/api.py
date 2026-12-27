@@ -1314,7 +1314,11 @@ class SuperLSS:
 
     @property
     def result_(self) -> DistributionalFitResult:
-        """Detailed fit result object for the accepted model revision."""
+        """Detailed fit result object for the accepted model revision.
+
+        NEON: ``result_.converged`` says whether the fit converged; on a ``SuperGLM`` it is
+        ``result.converged``.
+        """
         return self._require_fitted().fitted_result
 
     @property

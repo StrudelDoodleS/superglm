@@ -1264,6 +1264,14 @@ class TestGroupedBindingEndToEnd:
         assert spec._level_source == "full-frame"
         assert spec._pinned_levels == []
 
+    def test_bind_levels_names_a_column_of_lists_as_the_fit_does(self):
+        """NEON: before, ``unhashable type: 'list'`` with no column."""
+        X = pd.DataFrame({"g": ["a", "b", ["x"]] * 20})
+        model = SuperGLM(family="poisson", features={"g": Categorical()})
+        for refused in (lambda: model.bind_levels(X), lambda: model.fit(X, np.ones(60))):
+            with pytest.raises(ValueError, match="X column 'g' must contain only scalar values"):
+                refused()
+
     def test_every_fold_completes_and_shares_the_universe(self):
         from sklearn.model_selection import KFold
 

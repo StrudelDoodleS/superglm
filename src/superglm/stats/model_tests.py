@@ -337,12 +337,18 @@ def zero_inflation_index(
 
     y_raw = np.asarray(y)
     if y_raw.ndim != 1 or y_raw.size == 0:
-        raise ValueError("y must be a non-empty one-dimensional array")
+        raise ValueError(
+            "y must be a non-empty one-dimensional array; NEON: call zero_inflation_index(y, mu)"
+        )
     n = len(y_raw)
     y = _finite_vector("y", y_raw, n)
     mu = _finite_vector("mu", mu, n)
     if np.any(mu < 0.0):
         raise ValueError("mu must be nonnegative")
+    if np.any(y % 1) and not np.any(mu % 1):
+        raise ValueError(
+            "NEON: mu holds counts and y does not: call zero_inflation_index(y, mu), counts first"
+        )
     weights, likelihood_size = _frequency_weights(sample_weight, n)
 
     family_lower = family.lower()
