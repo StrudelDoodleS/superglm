@@ -58,6 +58,7 @@ from superglm.editor.controls import point_sizes
 from superglm.editor.display import display_for, is_edited
 from superglm.editor.errors import EditorValueError
 from superglm.editor.lss.rules import TermRows, holds_rules, term_rows
+from superglm.editor.lss.terms import levels_without_rows_here
 from superglm.editor.lss.view import LSSModelView, lss_key, split_key
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
@@ -233,7 +234,7 @@ def _editable_slice(view: LSSModelView, term: EditableTerm) -> tuple[str, Any, s
 def _require_unpinned(term: EditableTerm, spec: Categorical, *, keep_pinned: bool) -> None:
     """Refuse an edit of a categorical term with pinned levels, unless they keep their pin."""
     pinned = sorted(getattr(spec, "_pinned_levels", ()), key=str)
-    if pinned and not keep_pinned:
+    if pinned and not keep_pinned and not levels_without_rows_here(spec):
         raise EditorValueError(
             f"Editable term {term.name!r} cannot be edited: level(s) {pinned} had no effective "
             "training rows in this fit and are pinned to the base level, so they have no fitted "

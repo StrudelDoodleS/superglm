@@ -255,18 +255,19 @@ def _scored_mean(splice, X, y, which: str = "log") -> float:
     return float(splice.scores(X, y, which=(which,))[which].mean())
 
 
-@pytest.mark.parametrize("name", ["scale", "scale-base", "shape"])
-def test_a_level_the_tail_never_saw_is_left_out_of_every_split_computation_and_named(name):
-    """Validation, the six checks, Calibration by threshold and the layer line read the rows
-    every piece fitted, as the
-    splice scores them there, and each names the rows it left out. Mutation check: on
-    ``fc271caf0`` under ``unseen="error"`` Validation refuses both splits, every check its
-    split, and a layer makes the whole ``/risk`` answer 400; under ``unseen="base"`` they read
-    the level at the tail's base, and name nothing."""
+@pytest.mark.parametrize("name", ["scale", "scale-base", "shape", "x", "x-base"])
+def test_every_split_computation_reads_a_trained_level_and_names_a_value_no_row_had(name):
+    """NEON: Validation, the six checks, Calibration by threshold and the layer line read every
+    row at a level the tail has no rows at but the splice was trained on, as the splice's own
+    ``scores`` and ``predict_layer`` do, and leave out a value no training row had (``x`` 3.5),
+    naming it. Mutation check: on ``617a73092`` the splice's ``scores`` refuses ``body-only``
+    (``unseen="error"``), and the editor leaves its 300 rows out of both splits."""
     splice, (X, y), (held_X, held_y), session = _opened(name)
-    sentence = ROWS_LEFT_OUT.format(
-        rows="300", pieces="values above the threshold", levels="group body-only"
-    )
+    keep, sentence = np.ones(len(held_X), dtype=bool), None
+    if name.startswith("x"):
+        keep = (held_X["x"] != 3.5).to_numpy()
+        pieces = "chance of passing the threshold and the values above the threshold"
+        sentence = ROWS_LEFT_OUT.format(rows="40", pieces=pieces, levels="x 3.5")
     widget = EditorWidget(session)
     try:
         client = _client(widget)
@@ -279,21 +280,20 @@ def test_a_level_the_tail_never_saw_is_left_out_of_every_split_computation_and_n
             }
             layer = {"attachment": 300.0, "end": 2000.0}
             risk = client.post("/risk", json={"risks": [{}], "layer": layer}).json()
+            read = held_X[keep], held_y[keep]
+            scored = _scored_mean(splice, X, y), _scored_mean(splice, *read)
+            expected = float(np.sum(splice.predict_layer(read[0], layer["attachment"], 1700.0)))
     finally:
         widget.close()
-    for split, (rows, amounts) in zip(report["splits"], ((X, y), (held_X, held_y)), strict=True):
-        keep = rows["group"] != "body-only"
-        expected = _scored_mean(splice, rows[keep], amounts[keep])
-        assert split["metrics"]["edited"]["log_score"] == pytest.approx(expected, rel=1e-10)
-        assert split["left_out"] == sentence, split
+    for split, score, said in zip(report["splits"], scored, (None, sentence), strict=True):
+        assert split["metrics"]["edited"]["log_score"] == pytest.approx(score, rel=1e-10)
+        assert split.get("left_out") == said, split
     for check, payload in checks.items():
         assert payload["available"] is True, (check, payload["reason"])
-        assert payload["split"]["left_out"] == sentence, check
-    keep = held_X["group"] != "body-only"
+        assert payload["split"].get("left_out") == sentence, check
     check = risk["layer_check"]
-    expected = splice.predict_layer(held_X[keep], layer["attachment"], 1700.0)
-    assert (check["reason"], check["left_out"]) == (None, sentence)
-    assert check["expected"] == pytest.approx(float(np.sum(expected)), rel=1e-10)
+    assert (check["reason"], check.get("left_out")) == (None, sentence)
+    assert check["expected"] == pytest.approx(expected, rel=1e-10)
 
 
 @pytest.mark.parametrize("name", ["x", "x-base"])

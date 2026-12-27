@@ -7,6 +7,9 @@ body only to the rows up to the threshold and its tail only to those above, so a
 one piece's and not another's, and a column one piece reads as a number another may read by
 levels.
 
+NEON: a level some other row of the splice's fit has is one the piece can read: the fit gave it
+a reading there (``distributional.splice_levels``), and predict and this editor use that one.
+
 :func:`unread` says which rows of a frame some piece cannot read. Explain and the distribution
 panel offer only the values every piece reads; every computation over a split's rows reads
 those rows alone (:func:`readable_split`), and says how many it left out (``ROWS_LEFT_OUT``).
@@ -81,7 +84,12 @@ def unread(models: Mapping[str, Any], frame: Any, pieces: Collection[str] | None
             if not specs:
                 continue
             codes, labels = pd.factorize(frame.column_array(column))
-            read = _read_by_all([_strict(spec) for spec in specs], list(labels))
+            read = np.ones(len(labels), dtype=bool)
+            for spec in specs:
+                trained = getattr(spec, "_levels_elsewhere", ())
+                read &= _read_by_all([_strict(spec)], list(labels)) | np.array(
+                    [label in trained for label in labels], dtype=bool
+                )
             # A missing value (code -1) is the split's own refusal to make, not a level here.
             present = codes >= 0
             missing[present] |= ~read[codes[present]]

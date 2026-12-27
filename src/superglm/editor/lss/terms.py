@@ -60,6 +60,15 @@ def _smoothing_lambda(lambdas: Mapping[str, float]) -> float | dict[str, float] 
     return {name: float(value) for name, value in lambdas.items()}
 
 
+def levels_without_rows_here(spec: Any) -> set[str]:
+    """NEON: the levels of a splice piece's categorical term that the piece has no rows at and
+    reads at its reference level (``distributional.splice_levels``). They have no value of their
+    own, so the editor does not show them on the term, and the others stay editable."""
+    if not getattr(spec, "_levels_elsewhere", ()):
+        return set()
+    return {str(level) for level in getattr(spec, "_pinned_levels", ())}
+
+
 def _original_levels(
     effect: ParameterTermEffect, spec: Any
 ) -> tuple[list[str] | None, list[int] | slice]:
@@ -71,12 +80,13 @@ def _original_levels(
     """
     if effect.levels is None:
         return None, slice(None)
-    grouping = getattr(spec, "_grouping", None)
+    grouping, hidden = getattr(spec, "_grouping", None), levels_without_rows_here(spec)
+    position = {str(level): i for i, level in enumerate(effect.levels) if str(level) not in hidden}
     if grouping is None:
-        return list(effect.levels), slice(None)
-    position = {str(level): i for i, level in enumerate(effect.levels)}
-    shown = [str(level) for level in grouping.all_original_levels]
-    return shown, [position[str(grouping.original_to_group[level])] for level in shown]
+        return [effect.levels[i] for i in position.values()], list(position.values())
+    group_of = grouping.original_to_group
+    shown = [str(v) for v in grouping.all_original_levels if str(group_of[v]) in position]
+    return shown, [position[str(group_of[level])] for level in shown]
 
 
 def lss_term_inference(
