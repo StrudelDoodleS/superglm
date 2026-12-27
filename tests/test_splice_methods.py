@@ -31,6 +31,8 @@ from superglm import (
     GeneralizedParetoLSS,
     LogNormalLS,
     Numeric,
+    OrderedCategorical,
+    Polynomial,
     Splice,
     SuperGLM,
     SuperLSS,
@@ -1379,6 +1381,18 @@ def test_a_trained_group_with_no_large_claim_reads_the_tails_population_value(gr
     )
     with pytest.raises(ValueError, match=r"unseen .* levels: \['d'\]"):
         splice.predict(ROWS.assign(region="d"))
+
+
+def test_an_ordered_level_with_no_large_claim_is_named_and_read_on_the_tails_curve():
+    """NEON: the fit says that an ordered region with no large claim is read at its place on the
+    tail's curve, which a polynomial carries on past the last region with rows. Mutation check:
+    ``617a73092`` gives the same value and says nothing."""
+    region = term("region", OrderedCategorical(order=["a", "b", "c"], basis=Polynomial(degree=1)))
+    splice = Splice(GammaLS(), threshold=2000.0, terms=[region])
+    with pytest.warns(UserWarning, match=r"tail \(scale\): column 'region' .*\['c'\].* place on"):
+        splice.fit(*_claims_missing_above(["c"]))
+    a, b, c = np.log(splice.tail_.predict_parameters(ROWS)["scale"])
+    assert c - b == pytest.approx(b - a, rel=1e-9)
 
 
 def test_the_observed_share_is_kaplan_meier_under_limits_below_u():

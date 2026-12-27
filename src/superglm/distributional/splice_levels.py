@@ -64,7 +64,8 @@ def _reading(
     if len(own) < 2 and not pooled:
         return None, others
     spec = copy.copy(spec)
-    spec._levels_elsewhere = tuple(elsewhere.tolist())
+    ordered = isinstance(spec, OrderedCategorical)
+    spec._levels_elsewhere = tuple(others if ordered else elsewhere.tolist())
     if isinstance(spec, Categorical):
         routed = spec.unseen not in _UNSEEN_POLICIES and spec.unseen in own
         if not (declared or routed):
@@ -169,6 +170,10 @@ def warn_piece_levels(piece: str, levels: PieceLevels, compiled: Sequence[Any]) 
                 read = f"the {piece}'s reference level {spec._base_level!r}"
             elif isinstance(spec, RandomEffect | FactorSmooth) and spec.unseen == "error":
                 absent = spec._levels_elsewhere
+            elif isinstance(spec, OrderedCategorical):  # the fit itself names a special level
+                free = {str(level) for level in spec._special_display}
+                absent = [v for v in getattr(spec, "_levels_elsewhere", ()) if str(v) not in free]
+                read = f"their place on the {piece}'s curve"
             if absent:
                 text = (
                     f"column {column!r} has no rows at levels {sorted(absent, key=str)}, which "
