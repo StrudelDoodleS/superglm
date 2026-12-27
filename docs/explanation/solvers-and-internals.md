@@ -1204,9 +1204,9 @@ a range with no rows.
   penalised Hessian short of full rank, and keeps the fit on the data rank.
 - **Otherwise the data rank decides.** A coefficient outside it is reported as
   not estimable, and its standard error is shown as missing.
-- **A fit with a selection penalty or a shape repair always uses the data
-  rank.** NEON: a shape rule does not: its errors are those of the same model
-  without the rule.
+- **A fit with a selection penalty or a post-fit shape repair always uses the
+  data rank.** A fit-time shape rule does not disqualify the fit: its standard
+  errors come from the penalised Hessian of the same model without the rule.
 - **So does a fit whose coefficient solve did not converge.** A `fit_reml`
   that stops before its smoothing parameters settle is still eligible when
   its last coefficient solve converged: its standard errors are those of the
@@ -1222,9 +1222,11 @@ a range with no rows.
   exempt: those rows leave the solve, no coefficient drifts, and the held
   directions are the penalised Hessian's only null directions, so everything
   they do not move keeps its standard error.
-- **`metrics` on other rows or weights shows the training fit's errors.** NEON:
-  the coefficients in its table are the fit's, so their errors are too; only the
-  rows' own figures (deviance, residuals, leverage) are worked out on those rows.
+- **`metrics` on other rows or weights shows the training fit's errors.** The
+  coefficients in its table belong to the training fit, so their standard
+  errors, tests and intervals do too; only the row-level diagnostics (counts,
+  deviance, log-likelihood, residuals and leverage) are evaluated on the
+  supplied rows and weights.
 - **A saved model keeps the standard errors it was saved with.** Its summary
   says when a refit would show more.
 

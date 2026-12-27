@@ -1119,11 +1119,13 @@ Compare these specifications by cross-validation, not AIC.
   curve. When a level's claims cannot fix it, the fit warns, and `predict` and
   the reported curves hold that level's curve flat beyond the values its rows
   covered.
-- NEON: beside a factor's own main effect, a slope by level is measured from 0 of
-  the number, so the main effect alone is each level's level at 0 (year 0 for a
-  calendar year). `summary()`, `relativities()`, `term_inference()`, the rating
-  tables and the editor read each level at the training average of the number,
-  and say so in a note. Predictions are unaffected.
+- When a categorical main effect has a per-level numeric slope beside it, the
+  interaction is measured from 0 of the numeric input, so the raw main-effect
+  coefficient would evaluate each level at 0 (for example, year 0 for a
+  calendar year). `summary()`, `relativities()`, `term_inference()`,
+  `reconstruct_feature()`, the rating tables and the editor therefore evaluate
+  each level at the numeric input's training average, and `summary()` and the
+  rating tables note that value. Predictions are unaffected.
 - To keep a categorical term, merge sparse levels into similar ones with
   `Categorical(grouping=...)`.
 - In unbounded `SuperGLM` fits (normal, gamma), terms beside a main term on their own
