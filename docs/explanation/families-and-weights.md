@@ -256,9 +256,12 @@ no smoothing selection and use the fixed-mean profile likelihood.
 When a model includes a random effect with very few rows per level (around four
 or fewer), the data barely separate the negative binomial size from variation
 across levels, because a larger size with wider spread between levels fits
-almost as well. In that regime `fit_reml()` still returns the REML optimum,
-warns naming the random effect, and estimates how much wider the size's
-confidence interval should be on the log scale. The reported interval treats
+almost as well. In that regime `fit_reml()` warns, naming the random effect.
+NEON: When the search has finished, the fit is still the REML optimum and the
+warning estimates how much wider the size's confidence interval should be on the
+log scale, read at the published size. When the search has not finished, or its
+last steps give different widths, the warning says only that the interval is too
+narrow. The reported interval treats
 the fitted means as known: it is well calibrated from about 20 rows per level,
 and roughly 1.4 to 1.8 times too narrow on the log scale at two rows per level.
 

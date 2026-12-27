@@ -17,6 +17,7 @@ Fixture provenance (all synthetic):
 """
 
 import math
+import re
 import warnings
 from pathlib import Path
 
@@ -531,6 +532,60 @@ class TestThetaBesideARandomEffect:
         assert bound == model._nb_profile_result.warnings and len(bound) == 1
         assert "Poisson limit" in bound[0]
         assert not model._nb_profile_result.converged
+
+    @staticmethod
+    def _single_policy_brokers(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+        """NEON: 64 brokers, 57 with one row and 7 with two; true size 3, spread 0.6."""
+        rng = np.random.default_rng([810, 1, seed])
+        broker = np.r_[np.arange(64), np.arange(7)]
+        rng.random(broker.size)
+        mu = 6.0 * np.exp(rng.normal(0.0, 0.6, 64)[broker])
+        y = rng.negative_binomial(3, 3 / (3 + mu)).astype(float)
+        return pd.DataFrame({"broker": broker.astype(str)}), y
+
+    @pytest.mark.parametrize("seed, warns", [(2, False), (3, True)])
+    def test_the_interval_factor_is_the_solutions_not_the_searchs(self, seed, warns):
+        """NEON: The factor in the warning is the criterion's own at the size found, from any start.
+
+        NEON: If this fails, the factor is read off the way to the size: 3.0 and 2.6 for seed 2,
+        whose brokers shrink away (1.008), and 2.8 and 1.9 for seed 3 (2.1).
+        """
+        X, y = self._single_policy_brokers(seed)
+
+        def fit(theta, start=0.1):
+            features = {"broker": RandomEffect()}
+            family = NegativeBinomial(theta)
+            return SuperGLM(features=features, family=family, spline_penalty=start).fit_reml(X, y)
+
+        for start in (2.0, 100.0):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                result = fit("auto", start)._nb_profile_result
+            assert result.converged
+            near = [result.theta_hat * math.exp(step) for step in (-0.015, 0.0, 0.015)]
+            joint = np.diff([fit(theta)._reml_result.objective for theta in near], n=2)[0]
+            fixed_mean = result._size * np.diff([result._profile_nll(t) for t in near], n=2)[0]
+            told = re.findall(r"about ([\d.]+) times as wide", " ".join(result.warnings))
+            assert len(told) == len(result.warnings) == int(warns)
+            for factor in told:
+                assert float(factor) == pytest.approx(math.sqrt(fixed_mean / joint), rel=0.05)
+
+    def test_an_unfinished_search_gives_no_factor(self, monkeypatch):
+        """NEON: A search stopped short says that size and brokers are hard to tell apart, and no more.
+
+        NEON: If this fails, a search that ran out of refits states how much wider the interval
+        should be (10.0 times here), or calls the fit usable.
+        """
+        import superglm.model.fit_ops as fit_ops
+
+        monkeypatch.setattr(fit_ops, "_NB_JOINT_MAX_REFITS", 2)
+        X, y = self._single_policy_brokers(3)
+        with pytest.warns(UserWarning, match="did not reach a joint fixed point"):
+            model = self._fit(X, y, "auto")
+        result = model._nb_profile_result
+        assert not result.converged
+        (said,) = (text for text in result.warnings if "barely separate" in text)
+        assert "times as wide" not in said and "can still be used" not in said
 
 
 class TestTheSizeSearchSmoothsAsTheFit:
