@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import pickle
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -792,3 +793,40 @@ def test_a_stop_slope_over_a_substituted_curvature_is_withheld_with_its_reason(
     assert ("efs_stop_gradient", "slope not certified: terminal curvature substituted") in {
         (item.metric, item.value) for item in termination.evidence
     }
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("law", [superglm.GaussianLS, superglm.TwoPieceNormalLSS])
+def test_a_fit_whose_noise_is_under_the_scale_floor_says_so(law, discrete):
+    """NEON: noise of 0.003 under scale_floor=0.01 is warned about, in the summary and in diagnose()."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"x": rng.uniform(0, 1, 400)})
+    rate = 0.05 + 0.004 * np.sin(6 * X.x.to_numpy()) + 0.003 * rng.normal(size=400)
+
+    def fitted(floor):
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            model = SuperLSS(
+                law(scale_floor=floor), location=[superglm.s("x", k=8)], discrete=discrete
+            )
+            model.fit_reml(X, rate)
+        notes = [str(item.message) for item in said if "scale_floor" in str(item.message)]
+        codes = {finding.code for finding in model.diagnose().findings}
+        return model, notes, "scale_floor" in str(model.summary()), "numerics.scale_floor" in codes
+
+    model, notes, *shown = fitted(0.01)
+    assert notes == [model.result_.floor_note] and "400 of 400" in notes[0]
+    assert shown == [True, True]
+    model, notes, *shown = fitted(0.0)
+    assert notes == [] and model.result_.floor_note is None and shown == [False, False]
+
+
+def test_a_scale_curve_under_the_floor_on_part_of_the_rows_says_how_many():
+    """NEON: noise from 0.004 to 0.06 along z is held at scale_floor=0.01 on the quiet rows only."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"z": rng.uniform(0, 1, 1000)})
+    y = 0.004 * np.exp(2.7 * X.z.to_numpy()) * rng.normal(size=1000)
+    with pytest.warns(match="scale_floor"):
+        model = SuperLSS(GaussianLS(), location=[], scale=[superglm.s("z", k=8)]).fit_reml(X, y)
+    held = int((model.predict_parameters(X)["scale"] <= 0.0101).sum())
+    assert 0 < held < 1000 and f" {held} of 1000 " in model.result_.floor_note

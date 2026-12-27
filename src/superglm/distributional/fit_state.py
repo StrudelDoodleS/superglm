@@ -23,7 +23,11 @@ from superglm.diagnostics.convergence import (
     lss_semidefinite_curvature_message,
 )
 from superglm.distributional._common import frozen_float_mapping, readonly_finite
-from superglm.distributional.families.gaussian import GaussianLikelihoodPlan, GaussianLS
+from superglm.distributional.families.gaussian import (
+    GaussianLikelihoodPlan,
+    GaussianLS,
+    LowerBoundedLogLink,
+)
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
     ClassFamily,
@@ -758,6 +762,30 @@ def _wall_decision(
     )
 
 
+#: NEON: a row counts as held at its scale floor within this share of the floor. A constant scale the
+#: data press down stops within 1e-7 of it; a scale curve pressed down on part of the rows, 1e-4 to 1e-2.
+_HELD_AT_FLOOR = 0.01
+
+
+def _floor_note(
+    family: DistributionalFamily, solver_result: DenseSolverResult, layout: StackedLayout
+) -> str | None:
+    """NEON: the warning for a fit with rows whose scale is held at the family's ``scale_floor``, or None."""
+    for state in layout.predictors:
+        if solver_result.theta is None or not isinstance(state.link, LowerBoundedLogLink):
+            continue
+        scale, floor = solver_result.theta[:, state.parameter_index], state.link.floor
+        if held := int(np.count_nonzero(scale <= floor * (1.0 + _HELD_AT_FLOOR))):
+            return (
+                f"NEON: {family_label(family)}: {held} of {len(scale)} rows have their "
+                f"{state.name} within 1% of the lower limit scale_floor={floor:g}. Where the data's "
+                "noise is below the limit it is overstated: the standard errors are too wide and "
+                "the curves too smooth. Refit with scale_floor=0, or a limit well below the noise "
+                "(a level whose responses are all equal has no finite scale without a limit)."
+            )
+    return None
+
+
 def _face_functional(
     face: Any,
     dense_basis: NDArray[np.float64] | None,
@@ -1266,6 +1294,7 @@ def prepare_distributional_fit_state(
         covariance_source=rule_free_solver_result,
         separated=_separated(layout, compiled_predictors),
     )
+    floor_note = _floor_note(family, solver_result, layout)
     result = DistributionalFitResult(
         coefficients=solver_result.coefficients,
         coefficient_names=layout.coefficient_names,
@@ -1304,6 +1333,7 @@ def prepare_distributional_fit_state(
             ),
             *shape_disclosures(shape_fit),
             *disclosures,
+            *((floor_note,) if floor_note else ()),
             *(
                 ()
                 if compact_null.converged
@@ -1315,6 +1345,7 @@ def prepare_distributional_fit_state(
             ),
         ),
         wall=wall,
+        floor_note=floor_note,
     )
     rows = None
     if retain_rows:

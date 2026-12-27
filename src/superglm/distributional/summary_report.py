@@ -203,6 +203,7 @@ def summary(
     why = _convergence_note(fitted)
     warnings = [f"{why[0].upper()}{why[1:]}. Every figure below is the last step's."] if why else []
     warnings += [note] if (note := _covariance_note(covariance, resolved)) else []
+    warnings += [result.floor_note] if result.floor_note else []
     cut = {"truncated": state.truncated_row_count, "censored": state.censored_row_count}
     if named := " and ".join(f"{count:,} {how}" for how, count in cut.items() if count):
         warnings.append(f"Fit includes {named} rows: parameters describe the uncut response.")

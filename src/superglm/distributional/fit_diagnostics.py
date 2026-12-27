@@ -1908,6 +1908,27 @@ def _analyze_smoothing_identification(
     )
 
 
+def _analyze_scale_floor(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
+    """NEON: the fit's warning about rows held at ``scale_floor``, as a finding."""
+    note = context.fitted_result.floor_note
+    if note is None:
+        return ()
+    return (
+        _finding(
+            "numerics.scale_floor",
+            priority=1,
+            impacts=("fit_reliability", "prediction_reliability"),
+            headline="NEON: the scale is held at the family's lower limit on some rows.",
+            observed=note,
+            interpretation="NEON: on those rows the limit sets the noise, not the data.",
+            evidence=_evidence_set("fit_result", ("scale_held_at_floor", True)),
+            action_kind="lower_scale_floor",
+            action_question="NEON: refit with scale_floor=0 and compare curves and errors.",
+            action_metrics=("fitted scale", "standard errors", _ALL_FITTED_PARAMETERS),
+        ),
+    )
+
+
 def _analyze_flat_reach(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
     """One sentence per term whose flat stretches reach and whose rules have no rows.
 
@@ -2165,6 +2186,7 @@ _ANALYZERS = (
     _analyze_smoothing_identification,
     _analyze_shape_rules,
     _analyze_change_points,
+    _analyze_scale_floor,
     _analyze_flat_reach,
     _analyze_shape_repairs,
 )
