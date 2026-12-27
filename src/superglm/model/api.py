@@ -2328,7 +2328,7 @@ class SuperGLM:
         with fit_record(self, "estimate_p", locals()):
             from superglm.diagnostics.separation import disclosure_scope
 
-            with self._parallel_scope(), disclosure_scope(self):
+            with solver_blas_threads(), self._parallel_scope(), disclosure_scope(self):
                 return profile_ops.estimate_p(
                     self,
                     X,
@@ -2410,7 +2410,7 @@ class SuperGLM:
         with fit_record(self, "estimate_theta", locals()):
             from superglm.diagnostics.separation import disclosure_scope
 
-            with self._parallel_scope(), disclosure_scope(self):
+            with solver_blas_threads(), self._parallel_scope(), disclosure_scope(self):
                 return profile_ops.estimate_theta(
                     self,
                     X,

@@ -616,6 +616,38 @@ def test_a_dense_fit_holds_blas_at_one_thread_throughout(monkeypatch):
     assert _blas_thread_counts() == before
 
 
+@pytest.mark.parametrize("parameter", ["p", "theta"])
+def test_the_fit_at_an_estimated_parameter_holds_blas_at_one_thread(monkeypatch, parameter):
+    """During the final fit of ``estimate_p`` and ``estimate_theta``, BLAS stays at one thread so
+    its threads do not compete with superglm's own and slow the fit down. The process's BLAS
+    thread counts are restored afterwards."""
+    import pandas as pd
+
+    import superglm.model.profile_ops as profile_ops
+    from superglm import Numeric, SuperGLM
+    from superglm.families import nb2, tweedie
+
+    monkeypatch.delenv("SUPERGLM_BLAS_THREADS", raising=False)
+    before = _native_blas_counts()
+    seen: list[list[int]] = []
+    refit = profile_ops._refit_selected
+
+    def probe(*args, **kwargs):
+        seen.append(_blas_thread_counts())
+        return refit(*args, **kwargs)
+
+    monkeypatch.setattr(profile_ops, "_refit_selected", probe)
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"x": rng.normal(size=400)})
+    counts = rng.poisson(rng.gamma(2.0, 0.5 * np.exp(0.3 * X["x"]))).astype(float)
+    family = tweedie(p=1.5) if parameter == "p" else nb2(theta=1.0)
+    model = SuperGLM(family=family, selection_penalty=0.0, features={"x": Numeric()})
+    y = counts * rng.gamma(3.0, 1.0, 400) if parameter == "p" else counts
+    getattr(model, f"estimate_{parameter}")(X, y, fit_mode="fit")
+    assert len(seen) == 1 and all(count == 1 for count in seen[0])
+    assert _blas_thread_counts() == before
+
+
 def test_table_jobs_run_on_one_blas_thread_at_any_worker_count(monkeypatch):
     """Serial or pooled, a lookup-table job runs on one BLAS thread under an explicit policy too."""
     from superglm._group_matrix import _lookup_tables as lookup_tables
