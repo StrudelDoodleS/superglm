@@ -257,13 +257,13 @@ When a model includes a random effect with very few rows per level (around four
 or fewer), the data barely separate the negative binomial size from variation
 across levels, because a larger size with wider spread between levels fits
 almost as well. In that regime `fit_reml()` warns, naming the random effect.
-NEON: When the search has finished, the fit is still the REML optimum and the
-warning estimates how much wider the size's confidence interval should be on the
-log scale, read at the published size. When the search has not finished, or its
-last steps give different widths, the warning says only that the interval is too
-narrow. The reported interval treats
-the fitted means as known: it is well calibrated from about 20 rows per level,
-and roughly 1.4 to 1.8 times too narrow on the log scale at two rows per level.
+When the search converges, the fit still reaches the REML optimum and the
+warning estimates how much wider the size's confidence interval should be on
+the log scale, measured at the published size. If the search does not converge,
+or its final steps do not agree on that width, the warning omits the factor and
+notes only that the interval is too narrow. The reported interval treats the
+fitted means as known: it is well calibrated from about 20 rows per level, and
+roughly 1.4 to 1.8 times too narrow on the log scale at two rows per level.
 
 `estimate_theta()` uses the classical alternating scheme (Venables & Ripley
 2002, ch. 7.4): fit the GLM at the current theta, then update theta by a
@@ -277,9 +277,8 @@ published as a converged interior value.
 On a model last fitted with `fit_reml()`, both `estimate_theta()` and
 `estimate_p()` publish a REML refit by default (`fit_mode="inherit"` for
 `estimate_theta()`, and `fit_mode=None` for `estimate_p()`), so smoothing
-parameters are re-selected rather than reset to the configured default. Under a
-REML refit, `estimate_theta()` uses the ordinary-fit alternation above only as
-a starting value and then solves jointly for theta and the smoothing parameters
+parameters are re-selected rather than reset to the configured default. Under a REML refit, `estimate_theta()` uses a fixed-smoothing alternation as a
+starting value and then solves jointly for theta and the smoothing parameters
 just as `fit_reml()` does with `NegativeBinomial("auto")`. By default,
 `estimate_p()` searches candidate powers with ordinary fits before publishing
 a REML refit at the chosen power. Pass `fit_mode="fit"` to publish an ordinary

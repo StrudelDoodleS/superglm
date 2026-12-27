@@ -884,10 +884,10 @@ With `families.nb2()` (`NegativeBinomial("auto")`) beside a customer
 REML criterion alongside the smoothing, so overfitted customer effects do not
 push the size toward the Poisson limit. Below about four rows per customer, the
 data still barely separate the size from customer-to-customer spread: the fit
-warns, naming the random effect. NEON: When the search has finished, the fit
-remains usable and the warning usually states how much wider the size's
-confidence interval should be on the log scale (the reported interval treats the
-fitted means as known).
+warns, naming the random effect. When the search converges, the fit remains
+usable and the warning usually states how much wider the size's confidence
+interval should be on the log scale, since the reported interval treats the
+fitted means as known.
 
 ## OrderedCategorical
 
