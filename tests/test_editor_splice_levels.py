@@ -25,6 +25,7 @@ from superglm.editor.checks import CHECK_REPORTS, GRAPH_ARGUMENTS, GRAPH_FACETS
 from superglm.editor.splice.levels import ROWS_LEFT_OUT
 from superglm.editor.splice.panel import VALUES_SWEPT
 from superglm.editor.widget import EditorWidget
+from superglm.features.grouping import collapse_levels
 from tests.test_editor_splice_payloads import _client
 
 THRESHOLD = 250.0
@@ -255,18 +256,21 @@ def _scored_mean(splice, X, y, which: str = "log") -> float:
     return float(splice.scores(X, y, which=(which,))[which].mean())
 
 
-@pytest.mark.parametrize("name", ["scale", "scale-base", "shape"])
-def test_a_level_the_tail_never_saw_is_left_out_of_every_split_computation_and_named(name):
-    """Validation, the six checks, Calibration by threshold and the layer line read the rows
-    every piece fitted, as the
-    splice scores them there, and each names the rows it left out. Mutation check: on
-    ``fc271caf0`` under ``unseen="error"`` Validation refuses both splits, every check its
-    split, and a layer makes the whole ``/risk`` answer 400; under ``unseen="base"`` they read
-    the level at the tail's base, and name nothing."""
+@pytest.mark.parametrize("name", ["scale", "scale-base", "shape", "x", "x-base"])
+def test_every_split_computation_reads_a_trained_level_and_names_a_value_no_row_had(name):
+    """Validation, model checks and the layer check include trained body-only levels and exclude unseen values.
+
+    If this fails, editor reports either drop rows whose level was fitted in the body only or
+    silently accept values unseen during training instead of leaving them out and naming them.
+    Mutation check: on ``617a73092`` ``splice.scores`` rejects ``body-only`` under
+    ``unseen="error"``, and the editor drops its 300 rows from both splits.
+    """
     splice, (X, y), (held_X, held_y), session = _opened(name)
-    sentence = ROWS_LEFT_OUT.format(
-        rows="300", pieces="values above the threshold", levels="group body-only"
-    )
+    keep, sentence = np.ones(len(held_X), dtype=bool), None
+    if name.startswith("x"):
+        keep = (held_X["x"] != 3.5).to_numpy()
+        pieces = "chance of passing the threshold and the values above the threshold"
+        sentence = ROWS_LEFT_OUT.format(rows="40", pieces=pieces, levels="x 3.5")
     widget = EditorWidget(session)
     try:
         client = _client(widget)
@@ -279,21 +283,56 @@ def test_a_level_the_tail_never_saw_is_left_out_of_every_split_computation_and_n
             }
             layer = {"attachment": 300.0, "end": 2000.0}
             risk = client.post("/risk", json={"risks": [{}], "layer": layer}).json()
+            read = held_X[keep], held_y[keep]
+            scored = _scored_mean(splice, X, y), _scored_mean(splice, *read)
+            expected = float(np.sum(splice.predict_layer(read[0], layer["attachment"], 1700.0)))
     finally:
         widget.close()
-    for split, (rows, amounts) in zip(report["splits"], ((X, y), (held_X, held_y)), strict=True):
-        keep = rows["group"] != "body-only"
-        expected = _scored_mean(splice, rows[keep], amounts[keep])
-        assert split["metrics"]["edited"]["log_score"] == pytest.approx(expected, rel=1e-10)
-        assert split["left_out"] == sentence, split
+    for split, score, said in zip(report["splits"], scored, (None, sentence), strict=True):
+        assert split["metrics"]["edited"]["log_score"] == pytest.approx(score, rel=1e-10)
+        assert split.get("left_out") == said, split
     for check, payload in checks.items():
         assert payload["available"] is True, (check, payload["reason"])
-        assert payload["split"]["left_out"] == sentence, check
-    keep = held_X["group"] != "body-only"
+        assert payload["split"].get("left_out") == sentence, check
     check = risk["layer_check"]
-    expected = splice.predict_layer(held_X[keep], layer["attachment"], 1700.0)
-    assert (check["reason"], check["left_out"]) == (None, sentence)
-    assert check["expected"] == pytest.approx(float(np.sum(expected)), rel=1e-10)
+    assert (check["reason"], check.get("left_out")) == (None, sentence)
+    assert check["expected"] == pytest.approx(expected, rel=1e-10)
+
+
+@pytest.mark.parametrize("reads", ["factor", "grouped", "effect"])
+def test_a_tail_term_shows_and_edits_the_levels_the_tail_has_rows_at(reads):
+    """A tail term shows only levels with tail rows, stays editable, and keeps all rows in Validation.
+
+    If this fails, a level absent from the tail locks or breaks the tail term card in the editor
+    or causes Validation to drop its rows after editing. Mutation check: with the ``617a73092``
+    editor on this library, the plain factor lists ``body-only`` and refuses edits, the grouped
+    factor fails to open, and Validation drops 300 rows for the random effect.
+    """
+    (X, y), held = _group_rows(869), _group_rows(4)
+    one = collapse_levels(X["group"], groups={"one": ["both-1"]})
+    term = {
+        "factor": sg.cat("group"),
+        "grouped": sg.cat("group", grouping=one, unseen="one"),
+        "effect": sg.re("group", unseen="error"),
+    }[reads]
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    declared = body.mean(sg.cat("group")), tail.scale(term)
+    splice = sg.Splice(body, *declared, tail=tail, threshold=THRESHOLD, method="layer")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit_reml(X, y)
+        session = ed.edit(splice, train_data=(X, y), validation_data=held, with_se=False)
+        widget = EditorWidget(session)
+        try:
+            assert session.terms["tail.scale:group"].levels == ["both-1", "both-2"]
+            session.select_indices("tail.scale:group", np.array([0]))
+            session.shift("tail.scale:group", 0.05)
+            report = _client(widget).post("/report", json={"report": "validation"}).json()
+        finally:
+            widget.close()
+    assert [split.get("left_out") for split in report["splits"]] == [None, None]
+    train = report["splits"][0]["metrics"]
+    assert train["edited"]["log_score"] != train["original"]["log_score"]
 
 
 @pytest.mark.parametrize("name", ["x", "x-base"])

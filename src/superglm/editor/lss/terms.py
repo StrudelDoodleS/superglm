@@ -60,23 +60,36 @@ def _smoothing_lambda(lambdas: Mapping[str, float]) -> float | dict[str, float] 
     return {name: float(value) for name, value in lambdas.items()}
 
 
+def levels_without_rows_here(spec: Any) -> set[str]:
+    """Return categorical levels pinned to a splice piece's reference level for lack of rows there.
+
+    These levels are recorded from other pieces of the splice by
+    ``distributional.splice_levels`` and have no coefficient of their own, so the
+    editor omits them from the piece's term while keeping the remaining levels editable.
+    """
+    if not getattr(spec, "_levels_elsewhere", ()):
+        return set()
+    return {str(level) for level in getattr(spec, "_pinned_levels", ())}
+
+
 def _original_levels(
     effect: ParameterTermEffect, spec: Any
 ) -> tuple[list[str] | None, list[int] | slice]:
-    """The levels the editor shows and, for each, the position of its fitted level.
+    """Return the levels shown in the editor and each level's index in ``effect``.
 
-    A collapsed term shows every original level, each at its group's effect, as a
-    SuperGLM term does; that is what lets a member be selected, ungrouped or
-    given an exposure of its own.
+    Levels pinned from other pieces of a splice have no rows in this piece and are
+    omitted. A collapsed term lists every remaining original level at its group's
+    effect so individual members can be selected, ungrouped or weighted on their own.
     """
     if effect.levels is None:
         return None, slice(None)
-    grouping = getattr(spec, "_grouping", None)
+    grouping, hidden = getattr(spec, "_grouping", None), levels_without_rows_here(spec)
+    position = {str(level): i for i, level in enumerate(effect.levels) if str(level) not in hidden}
     if grouping is None:
-        return list(effect.levels), slice(None)
-    position = {str(level): i for i, level in enumerate(effect.levels)}
-    shown = [str(level) for level in grouping.all_original_levels]
-    return shown, [position[str(grouping.original_to_group[level])] for level in shown]
+        return [effect.levels[i] for i in position.values()], list(position.values())
+    group_of = grouping.original_to_group
+    shown = [str(v) for v in grouping.all_original_levels if str(group_of[v]) in position]
+    return shown, [position[str(group_of[level])] for level in shown]
 
 
 def lss_term_inference(

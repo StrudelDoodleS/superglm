@@ -31,9 +31,11 @@ from tests._splice_editor_cases import (
     _fit,
     book,
     build_case,
+    forget_levels_elsewhere,
     gg_body_case,
     layer_case,
     split_case,
+    tail_term,
 )
 
 CASES = {"split": split_case, "layer": layer_case}
@@ -272,12 +274,14 @@ def _post(widget, path: str, body: dict) -> tuple[int, dict]:
         return response.code, json.loads(response.read())
 
 
-@pytest.mark.parametrize("unseen", ["error", "base"])
-def test_a_level_only_the_body_fitted_is_left_out_of_the_panel_and_named(unseen):
-    """A split splice whose tail saw no row at a body level: ``/distribution`` draws the levels
-    every piece fitted and names the left-out one in its caption, whether the tail refuses an
-    unseen level or reads it at its base. Mutation check: the unfiltered sweep answers 500 under
-    ``unseen="error"`` and draws the level at the tail's base under ``unseen="base"``."""
+@pytest.mark.parametrize("tail_reads", ["error", "base", "saved before"])
+def test_a_level_only_the_body_fitted_is_drawn_unless_the_splice_was_saved_before(tail_reads):
+    """The distribution panel draws trained body-only levels when cross-piece records are present.
+
+    If this fails, the distribution panel either hides a trained level that has no tail rows or
+    crashes on a saved splice that lacks cross-piece level records instead of omitting and naming
+    the level. Mutation check: on ``617a73092`` ``body-only`` is omitted in all three cases.
+    """
     rng = np.random.default_rng(515)
     group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
     X = pd.DataFrame({"group": group})
@@ -287,13 +291,18 @@ def test_a_level_only_the_body_fitted_is_left_out_of_the_panel_and_named(unseen)
     body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
     splice = sg.Splice.from_models(
         body=sg.SuperLSS(body, body.mean(sg.cat("group")), body.scale()),
-        tail=sg.SuperLSS(tail, tail.scale(sg.cat("group", unseen=unseen)), tail.shape()),
+        tail=sg.SuperLSS(tail, tail.scale(tail_term(tail_reads)), tail.shape()),
         exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
         threshold=250.0,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        splice.fit(X, y)
+        splice.fit_reml(X, y)
+    drawn, note = ["body-only", "both-1", "both-2"], None
+    if tail_reads == "saved before":
+        forget_levels_elsewhere(splice)
+        drawn = drawn[1:]
+        note = LEVELS_NOT_DRAWN.format(levels="body-only", pieces="values above the threshold")
     widget = EditorWidget(ed.edit(splice, train_data=(X, y), with_se=False))
     try:
         status, payload = _post(widget, "/distribution", {"feature": "body.mean:group"})
@@ -301,10 +310,8 @@ def test_a_level_only_the_body_fitted_is_left_out_of_the_panel_and_named(unseen)
         widget.close()
     assert status == 200, payload
     assert payload["kind"] == "splice"
-    assert [row["level"] for row in payload["rows"]] == ["both-1", "both-2"]
-    assert payload["cap_note"] == LEVELS_NOT_DRAWN.format(
-        levels="body-only", pieces="values above the threshold"
-    )
+    assert [row["level"] for row in payload["rows"]] == drawn
+    assert payload["cap_note"] == note
 
 
 # --------------------------------------------------------------------------- not drawn

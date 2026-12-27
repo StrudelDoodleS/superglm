@@ -69,6 +69,9 @@ class RandomEffect:
     _term_kind = "random_effect"
 
     requires_reml = True
+    # Trained levels from other pieces of a splice (``distributional.splice_levels``);
+    # they use the population value even when ``unseen="error"``.
+    _levels_elsewhere: tuple = ()
 
     def __init__(
         self,
@@ -187,8 +190,9 @@ class RandomEffect:
         codes = _codes_against(values, self._levels)
         unseen_mask = codes < 0
         if self.unseen == "error" and np.any(unseen_mask):
-            unseen = pd.unique(values[unseen_mask]).tolist()
-            raise ValueError(f"Encountered unseen RandomEffect levels: {unseen}.")
+            unseen_mask &= _codes_against(values, list(self._levels_elsewhere)) < 0
+            if unseen := pd.unique(values[unseen_mask]).tolist():
+                raise ValueError(f"Encountered unseen RandomEffect levels: {unseen}.")
         return codes
 
     def score(

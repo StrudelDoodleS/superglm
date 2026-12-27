@@ -139,11 +139,13 @@ def test_the_state_carries_the_threshold_card(case, widget_of):
         assert shape[field] == pytest.approx(row[column], rel=1e-8)
 
 
-def test_a_shape_read_by_a_level_the_tail_never_saw_is_read_over_the_rows_it_did(widget_of):
-    """A split splice whose tail shape reads ``group``, one level of which has no row above the
-    threshold: the editor opens, and the card's shape is its mean over the rows at levels the
-    tail was fitted on, saying so. Mutation check: on ``cf9a3ea73`` the state request raises the
-    tail's unseen-level error, and the whole editor fails to open."""
+def test_a_shape_read_by_a_level_the_tail_never_saw_is_read_over_every_row(widget_of):
+    """The tail-shape card averages across all rows when a trained level has no tail rows.
+
+    If this fails, the summary card excludes rows from body-only levels instead of evaluating them
+    at the tail's reference level. Mutation check: on ``617a73092`` the card averages over only
+    the 300 rows at levels seen by the tail.
+    """
     import pandas as pd
 
     rng = np.random.default_rng(869)
@@ -165,12 +167,10 @@ def test_a_shape_read_by_a_level_the_tail_never_saw_is_read_over_the_rows_it_did
     shape = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))._state()["splice"][
         "tail_shape"
     ]
-    from superglm.editor.splice.summary import SHAPE_SCOPE
-
-    keep = group != "body-only"
-    row = sg.threshold_stability(X[keep], y[keep], thresholds=[250.0], tail=splice).table.iloc[0]
+    named = X.astype({"group": "category"})
+    row = sg.threshold_stability(named, y, thresholds=[250.0], tail=splice).table.iloc[0]
     assert shape["varies"] == ["group"]
-    assert shape["scope"] == SHAPE_SCOPE.format(rows="300")
+    assert shape["scope"] is None
     for field, column in (("value", "shape"), ("lower", "shape_lower"), ("upper", "shape_upper")):
         assert shape[field] == pytest.approx(row[column], rel=1e-8)
 

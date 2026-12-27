@@ -8,6 +8,7 @@ import hashlib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cache
 from types import MappingProxyType, MethodType
 from typing import Any, ClassVar, Literal, NamedTuple
 
@@ -37,6 +38,7 @@ from superglm.distributional.offsets import (
     sum_offset_sources,
     take_offset,
 )
+from superglm.distributional.predictor import Predictor
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.response import unvalidated_response, validated_response_array
 from superglm.distributional.row_law import (
@@ -50,6 +52,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
+from superglm.distributional.splice_levels import PieceLevels
 from superglm.distributional.splice_scores import (
     _body_layer,
     _gpd_log_survival,
@@ -104,14 +107,19 @@ def _kept_offset(frame: EagerFrame, key: str, value: object, positions: NDArray)
 
 
 @contextmanager
-def _split_offsets(model: SuperLSS, rows: NDArray) -> Iterator[None]:
-    """Give the component fit its row subset and keep the original declarations."""
+def _split_offsets(
+    model: SuperLSS, rows: NDArray, predictors: Sequence[Predictor] | None = None
+) -> Iterator[None]:
+    """Slice array offsets to ``rows`` for the piece fit and restore the declared predictors on exit.
+
+    When ``predictors`` is supplied, it replaces the model's declared predictors for the piece fit.
+    """
     templates = model._predictors
     model._predictors = tuple(
         replace(predictor, offset=take_offset(sources_of(predictor), rows))
         if any(not isinstance(source, str) for source in sources_of(predictor))
         else predictor
-        for predictor in templates
+        for predictor in (templates if predictors is None else predictors)
     )
     try:
         yield
@@ -1510,6 +1518,10 @@ class Splice:
 
         exceedance, lambdas_ = None, {}
         rows_X = X if len(positions) == len(frame) else frame.take_rows(positions)
+        kept = frame if len(positions) == len(frame) else as_eager_frame(rows_X)
+        coded = cache(
+            lambda column: pd.factorize(kept.column_labels(column), use_na_sentinel=False)
+        )
         if config.method == "split":
             exceedance, fitted = self._fit_exceedance(
                 fit_method,
@@ -1525,13 +1537,17 @@ class Splice:
         def piece(role, template, rows, response, **bounds) -> SuperLSS:
             model = copy.deepcopy(template)
             inputs = positions[rows]
-            with _split_offsets(model, inputs):
+            levels = PieceLevels(role, model._predictors, kept, rows, coded)
+            with (
+                quiet_warnings(message="Feature .*: Categorical levels with no effective training"),
+                _split_offsets(model, inputs, levels.predictors),
+            ):
                 try:
                     getattr(model, fit_method)(
                         frame.take_rows(inputs),
                         response,
                         None if weights is None else weights[rows],
-                        lambdas=parts[role] or None,
+                        lambdas=levels.lambdas(parts[role]) or None,
                         **bounds,
                         **options,
                     )
@@ -1540,6 +1556,7 @@ class Splice:
                     if restated is None:
                         raise
                     raise restated from error
+            levels.teach(model._require_fitted().compiled_predictors)
             return model
 
         counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)

@@ -554,6 +554,9 @@ class FactorSmooth:
     _level_claims: NDArray | None = None
     _level_totals: NDArray | None = None
     _group_factors: tuple[Hashable, ...] = ()
+    # Trained levels from other pieces of a splice (``distributional.splice_levels``);
+    # they use the population value even when ``unseen="error"``.
+    _levels_elsewhere: tuple = ()
 
     def __init__(
         self,
@@ -1206,8 +1209,9 @@ class FactorSmooth:
         codes = pd.Index(self._levels).get_indexer(group_values).astype(np.intp, copy=False)
         unseen_mask = codes < 0
         if self.unseen == "error" and np.any(unseen_mask):
-            unseen = pd.unique(group_values[unseen_mask]).tolist()
-            raise ValueError(f"Encountered unseen FactorSmooth levels: {unseen}.")
+            found = pd.unique(group_values[unseen_mask]).tolist()
+            if unseen := [level for level in found if level not in self._levels_elsewhere]:
+                raise ValueError(f"Encountered unseen FactorSmooth levels: {unseen}.")
         return numeric, codes
 
     def marginal_basis(self, x: NDArray) -> NDArray[np.float64]:

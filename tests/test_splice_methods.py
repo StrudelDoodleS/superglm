@@ -24,19 +24,28 @@ from scipy import integrate, stats
 
 import superglm
 from superglm import (
+    FactorSmooth,
     GammaLS,
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     LogNormalLS,
+    Numeric,
+    OrderedCategorical,
+    Polynomial,
     Splice,
+    Spline,
     SuperGLM,
     SuperLSS,
     cat,
+    interaction,
+    re,
     s,
+    term,
 )
 from superglm.distributional.splice import MOVES, _advance
 from superglm.distributional.weights import LikelihoodWeightError
+from superglm.features.grouping import collapse_levels
 from superglm.model import fit_method
 from tests._generalized_gamma_lss_oracles import mp_log_mean_loading, mp_size_biased_tails
 
@@ -1295,6 +1304,251 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
     filed = str(pickle.loads(pickle.dumps(report)))
     assert "SuperLSS Results" not in filed
     assert pd.DataFrame(report.tables["body"]).to_string() in filed
+
+
+def _claims_missing_above(regions):
+    """Generate 900 synthetic observations where none of ``regions`` exceeds 2,000."""
+    rng = np.random.default_rng(20261227)
+    X = pd.DataFrame({"x": rng.uniform(size=900), "region": rng.choice(["a", "b", "c"], 900)})
+    large = ~X["region"].isin(regions).to_numpy() & (rng.uniform(size=900) < 0.35)
+    small = np.minimum(rng.gamma(2.0, 500.0, 900), 1999.0)
+    return X, np.where(large, 2000.0 + 1500.0 * rng.pareto(3.0, 900), small)
+
+
+def _crossed(method, *declared, **settings):
+    x, region = term("x", Numeric()), cat("region")
+    terms = [x, region, interaction(x, region)]
+    return Splice(GammaLS(), *declared, threshold=2000.0, terms=terms, method=method, **settings)
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_trained_level_with_no_large_claim_reads_the_tails_reference_level(method):
+    """A trained level absent above the threshold uses the tail's reference level and warns at fit time.
+
+    If this fails, predicting or scoring a trained level with no tail rows breaks or diverges from
+    a category-typed column, or an unseen level is silently accepted instead of raising. Mutation
+    check: on ``617a73092`` ``predict`` rejects region ``'c'``.
+    """
+    X, y = _claims_missing_above(["c"])
+    splice = _crossed(method)
+    with pytest.warns(UserWarning, match=r"tail \(scale\): column 'region' .*\['c'\].* 'b'"):
+        splice.fit(X, y)
+    named = X.astype({"region": "category"})
+    reference = _quiet(_crossed(method).fit, named, y)
+    for made in (splice, pickle.loads(pickle.dumps(splice))):
+        np.testing.assert_array_equal(_quiet(made.predict, X), _quiet(reference.predict, named))
+        expected = _quiet(reference.scores, named, y)
+        pd.testing.assert_frame_equal(_quiet(made.scores, X, y), expected)
+    tail = splice.tail_.predict_parameters(ROWS.assign(x=0.5))
+    assert tail.iloc[2].tolist() == tail.iloc[1].tolist() != tail.iloc[0].tolist()
+    with pytest.raises(ValueError, match=r"unseen categorical levels.*\['d'\]"):
+        splice.predict(ROWS.assign(region="d"))
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_factor_with_one_level_above_the_threshold_is_left_out_of_the_tail(method):
+    """A factor with one level above the threshold is omitted from the tail with its interactions.
+
+    If this fails, fitting stops when every large observation sits in one level, or refitting the
+    same splice on richer data fails to restore the omitted terms. Mutation check: on ``617a73092``
+    fitting raises ``"Categorical needs >= 2 levels, got 1"``.
+    """
+    X, y = _claims_missing_above(["b", "c"])
+    splice, tail = _crossed(method), GeneralizedParetoLSS()
+    with pytest.warns(
+        UserWarning, match=r"tail \(scale\): column 'region' .*'a'.* region, x:region"
+    ):
+        splice.fit(X, y)
+    without = _quiet(_crossed(method, tail.scale(term("x", Numeric())), tail=tail).fit, X, y)
+    np.testing.assert_array_equal(_quiet(splice.predict, X), _quiet(without.predict, X))
+    every = _claims_missing_above([])
+    np.testing.assert_array_equal(
+        _quiet(splice.fit, *every).predict(ROWS), _quiet(_crossed(method).fit, *every).predict(ROWS)
+    )
+
+
+@pytest.mark.parametrize("kind", ["blank", "curve"])
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_tail_says_when_it_no_longer_reads_the_column_of_a_factor_it_leaves_out(method, kind):
+    """Omitting a single-level factor works with body-only blanks and reports whether the column stays read.
+
+    If this fails, fitting stops when only blanks appear in another level below the threshold, or
+    the omission warning falsely claims the column is unread beside a per-level smooth. Mutation
+    check: on ``617a73092`` both cases stop; on ``de19179d2`` the blank case stops.
+    """
+    X, y = _claims_missing_above(["b"])
+    curves = interaction(FactorSmooth("x", group="region", basis="fs"))
+    other = None if kind == "blank" else "b"
+    X["region"] = X["region"].map({"a": "a", "b": other, "c": "a"})
+    region = cat("region", missing="level" if kind == "blank" else "error")
+    rest, tail = [] if kind == "blank" else [curves], GeneralizedParetoLSS()
+
+    def fitted(*terms):
+        declared = tail.scale(*terms)
+        splice = Splice(GammaLS(), declared, tail=tail, threshold=2000.0, method=method)
+        return splice.fit_reml(X, y)
+
+    with pytest.warns(UserWarning, match=r"only one level \('a'\)") as said:
+        splice = fitted(region, *rest)
+    text = next(str(w.message) for w in said if "only one level" in str(w.message))
+    assert ("does not read this column" in text) == (kind == "blank")
+    np.testing.assert_array_equal(splice.predict(X), _quiet(fitted, *rest).predict(X))
+
+
+@pytest.mark.parametrize("grouped, dates", [("effect", False), ("curve", False), ("curve", True)])
+def test_a_trained_group_with_no_large_claim_reads_the_tails_population_value(grouped, dates):
+    """Random effects and factor smooths score absent trained levels at the tail's population value.
+
+    If this fails, predicting a trained group that has no tail rows raises an unseen-level error,
+    or a level absent from all training rows is accepted instead of raising. Mutation check: on
+    ``617a73092`` ``predict`` rejects region ``'c'``.
+    """
+    X, y = _claims_missing_above(["c"])
+    new = pd.Timestamp("2023-01-01") if dates else "d"
+    if dates:
+        years = X["region"].map({"a": "2020", "b": "2021", "c": "2022"})
+        X["region"] = pd.to_datetime(years).astype("datetime64[ns]")
+
+    def fitted(unseen):
+        curve = FactorSmooth("x", group="region", basis="sz", unseen=unseen)
+        terms = (
+            [re("region", unseen=unseen)] if grouped == "effect" else [s("x"), interaction(curve)]
+        )
+        return _quiet(Splice(GammaLS(), threshold=2000.0, terms=terms).fit_reml, X, y)
+
+    splice = fitted("error")
+    np.testing.assert_array_equal(
+        _quiet(splice.predict, X), _quiet(fitted("population").predict, X)
+    )
+    with pytest.raises(ValueError, match=r"unseen .* levels: \[(datetime.*2023.*|'d')\]"):
+        splice.predict(ROWS.assign(region=new))
+
+
+_BLANKS_AND_C = collapse_levels(list("abc") + ["(missing)"], groups={"other": ["c", "(missing)"]})
+_NUMBERED = collapse_levels(list("123"), groups={"one": ["1"], "two": ["2"]})
+_CURVE, _PAIR, _FIRST = s("x", kind="ps", k=6), cat("region"), cat("region", base="first")
+_RULE = superglm.Constraint.fit.increasing_differences
+_ORDERED = OrderedCategorical(order=["a", "b", "c"], basis=Spline(kind="ps", k=5))
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+@pytest.mark.parametrize(
+    "absent, codes, terms",
+    [
+        pytest.param("a", "acb", [_CURVE, _FIRST, interaction(_CURVE, _FIRST)], id="first"),
+        pytest.param(
+            "a",
+            "abc",
+            [_CURVE, _PAIR, interaction(_CURVE, _PAIR, constraint=_RULE)],
+            id="rule on two levels",
+        ),
+        pytest.param(
+            "a",
+            ["a", "b", None],
+            [cat("region", grouping=_BLANKS_AND_C, missing="level")],
+            id="blanks in a group",
+        ),
+        pytest.param(
+            "a",
+            ["a", "b", None],
+            [cat("region", grouping=_BLANKS_AND_C, missing="average")],
+            id="averaged blanks in a group",
+        ),
+        pytest.param(
+            "a",
+            [1.0, 2.0, 3.0],
+            [cat("region", grouping=_NUMBERED, missing="level")],
+            id="numbers as floats",
+        ),
+        pytest.param(
+            "a",
+            "abc",
+            [cat("region", levels=["c", "b"], unseen="base")],
+            id="declared levels",
+        ),
+        pytest.param(
+            "ab",
+            "abc",
+            [term("region", _ORDERED)],
+            id="one level on a curve",
+        ),
+    ],
+)
+def test_a_tail_is_the_fit_of_its_own_rows_alone(method, absent, codes, terms):
+    """A splice tail matches fitting the same tail alone on its rows across term declarations.
+
+    If this fails, a level present only in the body stops the tail fit or moves its fitted values,
+    standard errors or smoothing parameters. Mutation check: on ``de19179d2`` every case fails; on
+    ``617a73092`` all but the last two fail when ``predict`` rejects region ``'a'``.
+    """
+    X, y = _claims_missing_above(list(absent))
+    X["region"] = X["region"].map(dict(zip("abc", codes, strict=True)))
+    large, tail = y > 2000.0, GeneralizedParetoLSS()
+    splice = Splice(GammaLS(), tail.scale(*terms), tail=tail, threshold=2000.0, method=method)
+    alone = SuperLSS(tail, tail.scale(*terms), **FREQUENCY)
+    _quiet(splice.fit_reml, X, y)
+    _quiet(alone.fit_reml, X[large], y[large] - 2000.0)
+    for ours, theirs in zip(
+        *(_quiet(m.predict_link, X[large], se_fit=True) for m in (splice.tail_, alone)), strict=True
+    ):
+        np.testing.assert_array_equal(ours, theirs)
+    assert splice.tail_.smoothing_parameters_ == alone.smoothing_parameters_
+    assert np.isfinite(_quiet(splice.predict, X)).all()
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_named_reference_level_with_no_large_claim_falls_back(method):
+    """A named ``base=`` absent from the tail falls back to the tail's default reference level and warns.
+
+    If this fails, naming a body-only reference level stops the splice fit or diverges from
+    leaving ``base=`` unset, or a base absent from all training rows is accepted instead of
+    raising. Mutation check: on ``617a73092`` the fit stops with ``"Base 'a' not found in levels"``.
+    """
+    X, y = _claims_missing_above(["a"])
+
+    def fitted(**base):
+        region = cat("region", **base)
+        terms = [_CURVE, region, interaction(_CURVE, region)]
+        tail = GeneralizedParetoLSS()
+        splice = Splice(GammaLS(), tail.scale(*terms), tail=tail, threshold=2000.0, method=method)
+        return splice.fit_reml(X, y)
+
+    with pytest.warns(UserWarning, match=r"levels \['a'\]\. They use the tail's reference level"):
+        splice = fitted(base="a")
+    np.testing.assert_array_equal(splice.predict(X), _quiet(fitted).predict(X))
+    with pytest.raises(ValueError, match="Base 'd' not found"):
+        fitted(base="d")
+
+
+@pytest.mark.pins_behaviour
+def test_the_declared_levels_of_a_tail_term_stand():
+    """Pin that a tail term's explicit ``levels=`` declaration keeps its levels and their order.
+
+    If this fails, fitting a splice widens a user-declared ``levels=`` list with body-only levels
+    or reorders the declared levels.
+    """
+    X, y = _claims_missing_above(["a"])
+    tail = GeneralizedParetoLSS()
+    region = cat("region", levels=["c", "b"])
+    splice = _quiet(Splice(GammaLS(), tail.scale(region), tail=tail, threshold=2000.0).fit, X, y)
+    with pytest.raises(ValueError, match=r"unseen categorical levels.*\['a'\]"):
+        splice.predict(X)
+    (scale, _) = splice.tail_._require_fitted().compiled_predictors
+    assert scale.compiled.specs["region"]._levels == ["c", "b"]
+
+
+def test_an_ordered_level_with_no_large_claim_is_named_and_read_on_the_tails_curve():
+    """An ordered factor warns when a trained level has no tail rows and follows the tail's fitted curve.
+
+    If this fails, an ordered level extrapolated along a polynomial tail receives no fit warning
+    or leaves the fitted curve. Mutation check: ``617a73092`` gives the same prediction silently.
+    """
+    region = term("region", OrderedCategorical(order=["a", "b", "c"], basis=Polynomial(degree=1)))
+    splice = Splice(GammaLS(), threshold=2000.0, terms=[region])
+    with pytest.warns(UserWarning, match=r"tail \(scale\): column 'region' .*\['c'\].* place on"):
+        splice.fit(*_claims_missing_above(["c"]))
+    a, b, c = np.log(splice.tail_.predict_parameters(ROWS)["scale"])
+    assert c - b == pytest.approx(b - a, rel=1e-9)
 
 
 def test_the_observed_share_is_kaplan_meier_under_limits_below_u():

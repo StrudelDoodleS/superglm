@@ -50,6 +50,23 @@ class SpliceCase:
         return (self.X, self.y, self.counts, self.offsets)
 
 
+def tail_term(reads: str) -> Any:
+    """Return the tail term for ``group``: a categorical with ``unseen=reads`` or a random effect.
+
+    ``"saved before"`` returns ``re("group")`` so :func:`forget_levels_elsewhere` can strip
+    its cross-piece level record.
+    """
+    return sg.re("group") if reads == "saved before" else cat("group", unseen=reads)
+
+
+def forget_levels_elsewhere(splice: Any) -> None:
+    """Remove ``_levels_elsewhere`` from the tail specs to mimic a saved splice without those
+    records."""
+    for predictor in splice.tail_._require_fitted().compiled_predictors:
+        for spec in predictor.compiled.specs.values():
+            spec.__dict__.pop("_levels_elsewhere", None)
+
+
 def book(n: int = N, seed: int = SEED) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """The mock-up's generator at ``n`` rows: the frame, the amounts and the counts."""
     rng = np.random.default_rng(seed)

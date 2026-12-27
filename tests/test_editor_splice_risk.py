@@ -25,7 +25,15 @@ from superglm.editor.errors import EditorValueError
 from superglm.editor.splice import risk as splice_risk
 from superglm.editor.splice.panel import LEVELS_NOT_DRAWN
 from superglm.editor.widget import EditorWidget
-from tests._splice_editor_cases import book, build_case, gg_body_case, layer_case, split_case
+from tests._splice_editor_cases import (
+    book,
+    build_case,
+    forget_levels_elsewhere,
+    gg_body_case,
+    layer_case,
+    split_case,
+    tail_term,
+)
 
 U = 10_000.0
 
@@ -260,13 +268,16 @@ def _post(widget, path: str, body: dict) -> tuple[int, dict]:
         return response.code, json.loads(response.read())
 
 
-@pytest.mark.parametrize("unseen", ["error", "base"])
-def test_explain_offers_only_the_levels_every_piece_fitted_and_names_the_others(unseen, widget_of):
-    """A split splice whose tail saw no row at a body level: ``/risk`` offers the levels every
-    piece fitted and names the left-out one, refuses a risk at it in that sentence, and
-    ``/risk_row`` neither draws nor takes a row at it; no route answers 500. Mutation check: on
-    the unfiltered levels the risk raises the tail's unseen-level error (500) under
-    ``unseen="error"``, and reads the level at the tail's base under ``unseen="base"``."""
+@pytest.mark.parametrize("tail_reads", ["error", "base", "saved before"])
+def test_explain_offers_every_trained_level_unless_the_splice_was_saved_before(
+    tail_reads, widget_of
+):
+    """Explain offers trained body-only levels, and omits them only when cross-piece records are absent.
+
+    If this fails, Explain either blocks predictions for a trained level absent from the tail or
+    fails with a server error on a saved splice lacking cross-piece level records. Mutation check:
+    on ``617a73092`` ``body-only`` is refused in all three cases.
+    """
     rng = np.random.default_rng(515)
     group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
     X = pd.DataFrame({"group": group})
@@ -276,19 +287,26 @@ def test_explain_offers_only_the_levels_every_piece_fitted_and_names_the_others(
     body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
     splice = sg.Splice.from_models(
         body=sg.SuperLSS(body, body.mean(sg.cat("group")), body.scale()),
-        tail=sg.SuperLSS(tail, tail.scale(sg.cat("group", unseen=unseen)), tail.shape()),
+        tail=sg.SuperLSS(tail, tail.scale(tail_term(tail_reads)), tail.shape()),
         exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
         threshold=250.0,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        splice.fit(X, y)
+        splice.fit_reml(X, y)
+    if tail_reads == "saved before":
+        forget_levels_elsewhere(splice)
     widget = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))
     sentence = LEVELS_NOT_DRAWN.format(levels="body-only", pieces="values above the threshold")
 
     status, answer = _post(widget, "/risk", {"risks": [{}]})
     assert status == 200, answer
     (feature,) = answer["features"]
+    if tail_reads != "saved before":
+        assert (feature["levels"], feature["note"]) == (["body-only", "both-1", "both-2"], None)
+        assert _post(widget, "/risk", {"risks": [{"group": "body-only"}]})[0] == 200
+        assert _post(widget, "/risk_row", {"index": 0})[0] == 200
+        return
     assert feature["levels"] == ["both-1", "both-2"]
     assert feature["note"] == sentence
     for risk in ({"group": "both-1"}, {"group": "both-2"}):
