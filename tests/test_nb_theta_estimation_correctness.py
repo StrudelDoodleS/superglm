@@ -128,11 +128,10 @@ class TestThetaWrongRootAndClamp:
 
     @pytest.mark.parametrize("fit_mode", ["fit", "reml"])
     def test_a_bound_the_user_set_says_nothing_about_the_data(self, fit_mode):
-        """NEON: A size stopped at ``theta_bounds`` is said to be on the bound, not to be Poisson.
+        """A narrow caller-supplied ``theta_bounds`` reports where the search stopped, not a data limit.
 
-        NEON: If this fails, a book far from Poisson (best size 1.0) is called at most
-        Poisson-dispersed because the user searched up to 0.2, or beyond the searchable range
-        because they searched from 5.
+        If this fails, an overdispersed dataset (optimum near 1.0) is misreported as at most
+        Poisson-dispersed when capped at 0.2, or as beyond the searchable range when floored at 5.
         """
         from superglm.profiling.nb import NBThetaBoundWarning
 
@@ -559,7 +558,7 @@ class TestThetaBesideARandomEffect:
 
     @staticmethod
     def _single_policy_brokers(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
-        """NEON: 64 brokers, 57 with one row and 7 with two; true size 3, spread 0.6."""
+        """Simulate 64 broker levels (57 single-row, 7 two-row) with true size 3 and log-SD 0.6."""
         rng = np.random.default_rng([810, 1, seed])
         broker = np.r_[np.arange(64), np.arange(7)]
         rng.random(broker.size)
@@ -569,10 +568,11 @@ class TestThetaBesideARandomEffect:
 
     @pytest.mark.parametrize("seed, warns", [(2, False), (3, True)])
     def test_the_interval_factor_is_the_solutions_not_the_searchs(self, seed, warns):
-        """NEON: The factor in the warning is the criterion's own at the size found, from any start.
+        """The warning's interval factor reflects local curvature at the solution, independent of start.
 
-        NEON: If this fails, the factor is read off the way to the size: 3.0 and 2.6 for seed 2,
-        whose brokers shrink away (1.008), and 2.8 and 1.9 for seed 3 (2.1).
+        If this fails, the factor depends on the starting smoothing strength: a collapsed random
+        effect (seed 2, local factor 1.008) warns with 2.6x-3.0x, and seed 3 (local factor 2.1)
+        shifts between 1.9x and 2.8x.
         """
         X, y = self._single_policy_brokers(seed)
 
@@ -595,10 +595,10 @@ class TestThetaBesideARandomEffect:
                 assert float(factor) == pytest.approx(math.sqrt(fixed_mean / joint), rel=0.05)
 
     def test_an_unfinished_search_gives_no_factor(self, monkeypatch):
-        """NEON: A search stopped short says that size and brokers are hard to tell apart, and no more.
+        """An unfinished joint search warns that size and levels barely separate, omitting any factor.
 
-        NEON: If this fails, a search that ran out of refits states how much wider the interval
-        should be (10.0 times here), or calls the fit usable.
+        If this fails, a search that exhausts its refit budget still prints a spurious widening
+        factor (10.0x here) or tells the user the fit can still be used.
         """
         import superglm.model.fit_ops as fit_ops
 
@@ -613,7 +613,7 @@ class TestThetaBesideARandomEffect:
 
 
 class TestTheSizeSearchSmoothsAsTheFit:
-    """NEON: The mean fits that start the size search use the strengths the published fit uses."""
+    """The starting mean fits in an NB2 size search use the same smoothing parameters as the published fit."""
 
     @staticmethod
     def _curve() -> tuple[pd.DataFrame, np.ndarray]:
@@ -635,10 +635,11 @@ class TestTheSizeSearchSmoothsAsTheFit:
     @pytest.mark.parametrize("rule", [Constraint.fit.increasing, Constraint.fit.cap(0.8, 1.3)])
     @pytest.mark.parametrize("method", ["fit_reml", "estimate_theta"])
     def test_a_fixed_strength_under_a_shape_rule_is_searched_at(self, rule, method):
-        """NEON: The size is the one found when ``spline_penalty`` repeats the fixed strength.
+        """A shape-constrained spline with a fixed smoothing parameter ignores ``spline_penalty`` in the size search.
 
-        NEON: If this fails, the size is found on the curve at ``spline_penalty`` (5.51 for 1.53
-        under the increasing rule), lies outside its own interval and is called converged.
+        If this fails, the search uses ``spline_penalty`` instead of ``LambdaPolicy.fixed`` (giving
+        theta 5.51 instead of 1.53 under an increasing rule), leaving ``theta_hat`` outside its own
+        confidence interval while reporting ``converged=True``.
         """
         X, y = self._curve()
         sizes = []
@@ -654,10 +655,10 @@ class TestTheSizeSearchSmoothsAsTheFit:
         assert sizes[0] == pytest.approx(sizes[1], rel=1e-3)
 
     def test_a_size_that_misses_at_the_published_fit_is_not_converged(self, monkeypatch):
-        """NEON: Under a rule with every strength fixed, the size is judged at the published fit.
+        """With every smoothing parameter fixed under a shape rule, theta is checked at the published fit.
 
-        NEON: ``xatol=10`` ends the start after one mean fit. If this fails, that first size is
-        published, and as converged.
+        ``xatol=10.0`` stops the starting alternation after one mean fit. If this fails, that
+        unrefined starting size is published as converged without checking the constrained fit.
         """
         import superglm.model.fit_ops as fit_ops
 
@@ -681,10 +682,10 @@ class TestTheSizeSearchSmoothsAsTheFit:
         ],
     )
     def test_a_smoothing_dictionary_names_terms(self, method, term):
-        """NEON: ``spline_penalty={"x": 15}`` finds the size ``spline_penalty=15`` does.
+        """A term-keyed ``spline_penalty`` dictionary matches the equivalent scalar in NB2 size searches.
 
-        NEON: If this fails, a term with several penalties or a fixed one stops the fit with
-        ``KeyError: 'x:null'`` or ``'x:wiggle'``.
+        If this fails, models with multi-component or fixed-policy splines crash during the
+        starting size search with ``KeyError: 'x:null'`` or ``'x:wiggle'``.
         """
         X, y = self._curve()
         sizes = [

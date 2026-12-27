@@ -436,10 +436,10 @@ def test_an_unconverged_reml_candidate_leaves_the_estimate_unconverged(
 def test_theta_steps_reach_the_progress_callback_while_the_search_runs(
     characterisation_case, fit_mode
 ):
-    """NEON: Pins that every step is heard and the size announced last is the one returned.
+    """Pin that ``progress_callback`` receives every evaluation and announces the returned ``theta_hat`` last.
 
-    NEON: It held before the size and the smoothing were searched together, and must still hold
-    now that the REML refits move the size after the starting search.
+    If this fails under REML or ordinary fits, live progress listeners miss joint refit steps or
+    display an intermediate starting size as the final estimate.
     """
     model, X, y = characterisation_case("nb_worst")
     events = []

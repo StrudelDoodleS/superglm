@@ -868,7 +868,8 @@ test("censored Tweedie profile interval is marked censored", async () => {
   assert.match(nodes.profileTraceLegend.innerHTML, /CI \[1\.6, 1\.7\] censored/);
 });
 
-// NEON: the trace of a size found with the smoothing: the loss is each step's own, and rises at the end.
+// Each step of a size search records NLL at its own fitted mean, so loss can rise at the end;
+// if this fails, the editor highlights an earlier step instead of the final size estimate.
 test("a size search marks its last step, a power search its least loss", async () => {
   for (const { parameter, name, marked } of [{ parameter: "nb2_theta", name: "theta", marked: 2 }, { parameter: "tweedie_p", name: "p", marked: 1 }]) {
     const nodes = profileTraceNodes();
