@@ -762,7 +762,7 @@ def test_default_selected_bins_are_150():
     assert isinstance(payload.summary, SummaryExportPayload)
     assert not hasattr(payload, "summary_lines")
     # NEON: 150 bands, and the cuts of those in which this noisy curve moves by over 10%.
-    assert 150 <= len(age_block.table) < 1.1 * 150
+    assert 150 < len(age_block.table) < 1.1 * 150
     assert {"age", "Relativity", "Weight"} <= set(age_block.table.columns)
 
 
@@ -1251,6 +1251,7 @@ def test_both_export_entry_points_document_the_continuous_kind_mode(entry_point)
     assert ", ".join(f"``{column}``" for column in _PPFORM_COLUMNS) in doc
 
 
+@pytest.mark.pins_behaviour
 def test_the_continuous_kind_documentation_states_what_the_payload_emits():
     """Every claim asserted here is measured here and stated there.
 

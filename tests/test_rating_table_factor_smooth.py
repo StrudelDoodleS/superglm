@@ -143,6 +143,7 @@ def test_the_grid_reads_its_column_as_the_data_hold_it_whatever_the_main_effect_
     assert sheet.loc["hour:region:fs", "max_abs_prediction_change_pct"].max() < 1e-9
 
 
+@pytest.mark.pins_behaviour
 def test_the_impact_sheet_measures_the_grid_of_a_decimal_column(book):
     """The impact sheet would omit or mismeasure the binning error of a decimal-column factor smooth."""
     X, y = book
