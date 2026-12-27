@@ -126,6 +126,30 @@ class TestThetaWrongRootAndClamp:
         assert result.theta_hat == pytest.approx(0.1, rel=1e-6)
         assert not result.converged
 
+    @pytest.mark.parametrize("fit_mode", ["fit", "reml"])
+    def test_a_bound_the_user_set_says_nothing_about_the_data(self, fit_mode):
+        """NEON: A size stopped at ``theta_bounds`` is said to be on the bound, not to be Poisson.
+
+        NEON: If this fails, a book far from Poisson (best size 1.0) is called at most
+        Poisson-dispersed because the user searched up to 0.2, or beyond the searchable range
+        because they searched from 5.
+        """
+        from superglm.profiling.nb import NBThetaBoundWarning
+
+        data = pd.read_csv(FIXTURES / "nb_worst.csv")
+        for bounds, best in (((0.05, 0.2), "above"), ((5.0, 9.0), "below")):
+            model = SuperGLM(
+                features={"x": CubicRegressionSpline(n_knots=20)}, family=NegativeBinomial(1.0)
+            )
+            with pytest.warns(NBThetaBoundWarning, match=f"best size is {best} it") as caught:
+                result = model.estimate_theta(
+                    data[["x"]], data["y"], fit_mode=fit_mode, theta_bounds=bounds
+                )
+            assert not result.converged
+            assert not re.search(
+                "Poisson|searchable range", " ".join(str(w.message) for w in caught)
+            )
+
 
 class TestLargeThetaScoreStability:
     """Review round 2, P1: the naive profile score cancels catastrophically

@@ -505,7 +505,15 @@ def warn_unsettled(result: NBProfileResult) -> None:
 
 
 def bound_meaning(solve: ThetaSolve) -> str:
-    """Return the dispersion interpretation for a theta estimate on a search bound."""
+    """Return the dispersion interpretation for a theta estimate on a search bound.
+
+    NEON: Only the library's own bounds say something about the data. A nearer one, set by the
+    caller, says where the search stopped.
+    """
+    lowest, highest = _THETA_DEFAULT_BOUNDS
+    if lowest < solve.theta < highest:
+        side = "below" if solve.at_lower else "above"
+        return f"NEON: the search stopped at the bound it was given; the best size is {side} it"
     if solve.at_lower:
         return "the data show overdispersion beyond the searchable range"
     return (

@@ -2412,6 +2412,8 @@ class SuperGLM:
         theta_bounds : tuple of float, default (1e-8, 1e8)
             Search range for theta. An estimate on a bound warns with
             ``NBThetaBoundWarning`` and reports ``converged=False``.
+            NEON: The warning reads the default bounds as a statement about
+            the data, and any nearer bound as where the search stopped.
         xatol : float, default 1e-2
             Relative move in theta at which the starting alternation stops
             between successive mean fits. Under REML this controls only that
