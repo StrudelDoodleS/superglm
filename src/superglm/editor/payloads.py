@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import pickle
+from collections import defaultdict
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -17,7 +21,8 @@ from superglm.editor.controls import (
     ordered_control_points,
     spline_fits_levels,
 )
-from superglm.editor.display import DisplayTransform, display_for, y_label_for
+from superglm.editor.cv import _fit_in_force
+from superglm.editor.display import DisplayTransform, display_for, is_edited, y_label_for
 from superglm.editor.group_display import build_group_display
 from superglm.editor.interaction_view import reached_payload
 from superglm.editor.knots import knots_payload, pending_knots
@@ -40,6 +45,7 @@ from superglm.editor.unseen import unseen_payload
 from superglm.editor.unsmoothed import unsmoothed_available
 from superglm.features._spline_runtime import period_of
 from superglm.features.categorical import Categorical
+from superglm.features.constraint import reaches_interactions
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.points import TermPoint
 from superglm.features.rebuild import base_names_level
@@ -47,103 +53,180 @@ from superglm.features.rebuild import base_names_level
 _MAX_INTERACTIVE_HANDLES = 420
 
 
+class KeptTerms:
+    """Per-term cache of built editor payloads keyed by their input objects and values.
+
+    A stored payload is returned unchanged while its identity-checked inputs (models, fits,
+    waiting changes and term history) and equality-checked inputs (term state, selection,
+    handle count and display settings) match. Splice sessions also store each piece's cache in
+    ``pieces``.
+    """
+
+    def __init__(self) -> None:
+        self._kept: dict[str, tuple[tuple[Any, ...], tuple[Any, ...], dict[str, Any]]] = {}
+        self.pieces: defaultdict[str, KeptTerms] = defaultdict(KeptTerms)
+
+    def payload(
+        self,
+        name: str,
+        objects: tuple[Any, ...],
+        values: tuple[Any, ...],
+        build: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Return ``name``'s cached payload, or call ``build`` when inputs differ.
+
+        Reuses the stored payload only when every entry in ``objects`` is identical (``is``) to
+        the previous call and ``values`` compares equal.
+        """
+        kept = self._kept.get(name)
+        if (
+            kept is None
+            or len(kept[0]) != len(objects)
+            or any(a is not b for a, b in zip(kept[0], objects, strict=True))
+            or kept[1] != values
+        ):
+            kept = self._kept[name] = (objects, values, build())
+        return kept[2]
+
+
 def session_payload(
-    session,
-    control_counts: dict[str, int] | None = None,
+    session, control_counts: dict[str, int] | None = None, kept: KeptTerms | None = None
 ) -> dict[str, dict[str, Any]]:
+    """Return every term's editor payload, keyed by term name.
+
+    When ``kept`` is supplied, an unchanged term returns the same dict object as the previous call
+    (terms whose rules reach interactions or whose state cannot be pickled are always rebuilt).
+    Callers must treat payloads returned through ``kept`` as read-only.
+    """
     # This is the sole shape consumed by the browser. It intentionally converts
     # link-scale session state to relativity-scale display arrays and includes
     # only JSON-safe primitives.
+    kept = KeptTerms() if kept is None else kept
     if is_splice(session.model):
         from superglm.editor.splice.payloads import splice_session_payload
 
-        return splice_session_payload(session, control_counts)
+        return splice_session_payload(session, control_counts, kept)
     session._follow_fit_in_place()
+    counts = control_counts or {}
+    # Shared inputs every term reads: both models, their active fits (an in-place refit keeps
+    # the model object) and all waiting changes.
+    models = (session.model, getattr(session, "reference_model", session.model))
+    shared = (*models, *map(_fit_in_force, models), *getattr(session, "pending", ()))
+    records = defaultdict(list)
+    for record in getattr(session, "history", ()):
+        records[record.term].append(record)
+    smoothing = functools.cache(lambda: smoothing_components(session))
     payload: dict[str, dict[str, Any]] = {}
-    edited = set(session.edited_terms())
-    lss = is_lss(session.model)
-    smoothing = smoothing_components(session)
     for name, term in session.terms.items():
-        display = display_for(session.model, name)
-        draft = _draft(session, name)
-        x_values = list(range(term.size)) if term.x is None else [float(v) for v in term.x]
-        weights = _term_weights(term)
-        edit_delta = np.asarray(term.edited_log_effect - term.original_log_effect, dtype=np.float64)
-        reference_log_effect = _reference_log_effect(session, name, term)
-        ci_lower, ci_upper = _ci_payload(term, edit_delta, display)
-        n_handles = None if control_counts is None else control_counts.get(name)
-        ordered_controls, spline_view = _ordered_spline_payloads(
-            session, name, term, n_handles, display
+        build = functools.partial(_term_payload, session, name, term, counts.get(name), smoothing)
+        if reaches_interactions(session.model._specs[name]):
+            payload[name] = build()  # Slices read interaction partners too.
+            continue
+        values = (
+            _fingerprint(term),
+            session.selection(name).tobytes(),
+            counts.get(name),
+            session.centering,
+            session.n_points,
         )
-        term_payload = {
-            "kind": term.kind,
-            "term_type": str(term.metadata.get("term_type", term.kind)),
-            "x": x_values,
-            "x_domain": _x_domain(x_values, pad_discrete=term.levels is not None),
-            "y": [float(v) for v in display.to_display(term.edited_log_effect)],
-            "original_y": [float(v) for v in display.to_display(reference_log_effect)],
-            "previous_y": _previous_y(session, name, term, display),
-            "controls": (
-                ordered_controls
-                if spline_view is not None
-                else _controls_payload(session, name, term, n_handles, display)
-            ),
-            "spline_view": spline_view,
-            "ci_lower_y": ci_lower,
-            "ci_upper_y": ci_upper,
-            "weights": weights,
-            "exposure": _exposure_payload(term, x_values, weights),
-            "handle_indices": _handle_indices(term).astype(int).tolist(),
-            "impact": _impact_payload(
-                term, weights, session.selection(name), reference_log_effect, display
-            ),
-            "n_points": int(term.size),
-            "levels": term.levels,
-            "level_groups": _level_groups(session, name, term),
-            "level_order_changed": _level_order_changed(session, name),
-            "reference": _reference_payload(session, name),
-            "shape": shape_payload(session.model, name, term.metadata.get("shape_support"), draft),
-            "rules": rule_payload(session.model, name),
-            "marks": marks_payload(
-                session.model, term, as_fitted=name not in edited and draft is None
-            ),
-            "knots": {**knots_payload(session, name, term), **basis_payload(session, name)},
-            "pending": _pending_term_payload(session, name),
-            "unseen": None if lss else unseen_payload(session, name),
-            "unsmoothed": False if lss else unsmoothed_available(session.model._specs[name]),
-            "effective_df": _finite_float(term.metadata.get("edf")),
-            "edited": name in edited,
-            "x_label": name,
-            "y_label": y_label_for(display, "mean"),
-            "title": name,
-        }
-        if (period := period_of(session.model._specs[name])) is not None:
-            term_payload["period"] = period
-        if name in smoothing:
-            term_payload["smoothing"] = smoothing[name]
-        if not lss and display.kind != "relativity":
-            # A relativity is what a term without ``display`` shows.
-            term_payload["display"] = display.to_payload()
-        if "points" in term.metadata:
-            term_payload["points"] = [
-                {
-                    **point_payload(TermPoint(**point), display),
-                    "index": point_index(term_payload["marks"], point["kind"], point["at"]),
-                }
-                for point in term.metadata["points"]
-            ]
-        term_payload["rule_tools"] = rule_tools(session.model, term, draft)
-        if reached := reached_payload(session, name):
-            term_payload["reached"] = reached
-        if draft is not None:
-            waiting = waiting_marks(session.model, term, draft, term_payload)
-            term_payload["pending"].update(waiting)
-        if lss:
-            term_payload.update(lss_term_fields(session.model, name))
-            term_payload = lss_availability(term_payload)
-        term_payload["group_display"] = build_group_display(term_payload)
-        payload[name] = term_payload
+        payload[name] = kept.payload(name, (*shared, *records[name]), values, build)
     return payload
+
+
+def _fingerprint(term) -> Any:
+    """Return a comparable snapshot of ``term``'s content, or a unique sentinel if unpicklable.
+
+    A term whose labels cannot be pickled (such as a class defined inside a function) receives
+    a fresh ``object()`` each time, so it never matches a cached entry and is always rebuilt.
+    """
+    try:
+        return pickle.dumps(term)
+    except (pickle.PicklingError, AttributeError, TypeError):
+        return object()
+
+
+def _term_payload(
+    session, name: str, term, n_handles: int | None, smoothing: Callable[[], dict]
+) -> dict[str, Any]:
+    """Build the frontend payload dict for ``term`` from the current session state."""
+    lss = is_lss(session.model)
+    display = display_for(session.model, name)
+    draft = _draft(session, name)
+    edited = is_edited(display, term.original_log_effect, term.edited_log_effect)
+    x_values = list(range(term.size)) if term.x is None else [float(v) for v in term.x]
+    weights = _term_weights(term)
+    edit_delta = np.asarray(term.edited_log_effect - term.original_log_effect, dtype=np.float64)
+    reference_log_effect = _reference_log_effect(session, name, term)
+    ci_lower, ci_upper = _ci_payload(term, edit_delta, display)
+    ordered_controls, spline_view = _ordered_spline_payloads(
+        session, name, term, n_handles, display
+    )
+    term_payload = {
+        "kind": term.kind,
+        "term_type": str(term.metadata.get("term_type", term.kind)),
+        "x": x_values,
+        "x_domain": _x_domain(x_values, pad_discrete=term.levels is not None),
+        "y": [float(v) for v in display.to_display(term.edited_log_effect)],
+        "original_y": [float(v) for v in display.to_display(reference_log_effect)],
+        "previous_y": _previous_y(session, name, term, display),
+        "controls": (
+            ordered_controls
+            if spline_view is not None
+            else _controls_payload(session, name, term, n_handles, display)
+        ),
+        "spline_view": spline_view,
+        "ci_lower_y": ci_lower,
+        "ci_upper_y": ci_upper,
+        "weights": weights,
+        "exposure": _exposure_payload(term, x_values, weights),
+        "handle_indices": _handle_indices(term).astype(int).tolist(),
+        "impact": _impact_payload(
+            term, weights, session.selection(name), reference_log_effect, display
+        ),
+        "n_points": int(term.size),
+        "levels": term.levels,
+        "level_groups": _level_groups(session, name, term),
+        "level_order_changed": _level_order_changed(session, name),
+        "reference": _reference_payload(session, name),
+        "shape": shape_payload(session.model, name, term.metadata.get("shape_support"), draft),
+        "rules": rule_payload(session.model, name),
+        "marks": marks_payload(session.model, term, as_fitted=not edited and draft is None),
+        "knots": {**knots_payload(session, name, term), **basis_payload(session, name)},
+        "pending": _pending_term_payload(session, name),
+        "unseen": None if lss else unseen_payload(session, name),
+        "unsmoothed": False if lss else unsmoothed_available(session.model._specs[name]),
+        "effective_df": _finite_float(term.metadata.get("edf")),
+        "edited": edited,
+        "x_label": name,
+        "y_label": y_label_for(display, "mean"),
+        "title": name,
+    }
+    if (period := period_of(session.model._specs[name])) is not None:
+        term_payload["period"] = period
+    if name in (penalties := smoothing()):
+        term_payload["smoothing"] = penalties[name]
+    if not lss and display.kind != "relativity":
+        # A relativity is what a term without ``display`` shows.
+        term_payload["display"] = display.to_payload()
+    if "points" in term.metadata:
+        term_payload["points"] = [
+            {
+                **point_payload(TermPoint(**point), display),
+                "index": point_index(term_payload["marks"], point["kind"], point["at"]),
+            }
+            for point in term.metadata["points"]
+        ]
+    term_payload["rule_tools"] = rule_tools(session.model, term, draft)
+    if reached := reached_payload(session, name):
+        term_payload["reached"] = reached
+    if draft is not None:
+        waiting = waiting_marks(session.model, term, draft, term_payload)
+        term_payload["pending"].update(waiting)
+    if lss:
+        term_payload.update(lss_term_fields(session.model, name))
+        term_payload = lss_availability(term_payload)
+    term_payload["group_display"] = build_group_display(term_payload)
+    return term_payload
 
 
 def timeline_payload(session) -> list[dict[str, Any]]:

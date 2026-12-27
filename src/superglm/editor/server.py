@@ -19,13 +19,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from superglm.editor.assets import app_asset_content_type, read_app_asset
 from superglm.editor.errors import EditorClientError, EditorValueError
-from superglm.editor.io import jsonable
-from superglm.editor.term_delta import KNOWN_STATE_HEADER, TermDeltas
+from superglm.editor.term_delta import KNOWN_STATE_HEADER, TermDeltas, reply_text
 
 _LOGGER = logging.getLogger(__name__)
 
 # How this request's state reply is cut to what its client lacks, where it asked.
-_state_reply: contextvars.ContextVar[Callable[[Any], Any] | None] = contextvars.ContextVar(
+_state_reply: contextvars.ContextVar[Callable[[Any], str] | None] = contextvars.ContextVar(
     "superglm_editor_state_reply", default=None
 )
 
@@ -402,6 +401,9 @@ class EditorAppServer:
 def _bound_local_socket() -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # Reply headers and bodies are written in separate sends; disabling Nagle's algorithm here
+    # (inherited by accepted connections) stops the body waiting for a delayed TCP ACK.
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock.bind(("127.0.0.1", 0))
     sock.listen(socket.SOMAXCONN)
     return sock
@@ -453,10 +455,8 @@ def _guarded_json(
     response_metadata: dict[str, Any] | None = None,
 ) -> Response:
     metadata = {} if response_metadata is None else dict(response_metadata)
-    reply = _state_reply.get()
     try:
-        payload = factory()
-        return _json_response(payload if reply is None else reply(payload))
+        return _json_response(factory(), encode=_state_reply.get() or reply_text)
     except EditorClientError as exc:
         return _json_response(
             {**metadata, "error": exc.public_message},
@@ -635,11 +635,11 @@ def _evidence_metadata(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _json_response(payload: dict[str, Any], *, status_code: int = 200) -> Response:
-    import json
-
+def _json_response(
+    payload: dict[str, Any], *, status_code: int = 200, encode: Callable[[Any], str] = reply_text
+) -> Response:
     json_started = time.perf_counter()
-    body = json.dumps(jsonable(payload), allow_nan=False).encode("utf-8")
+    body = encode(payload).encode("utf-8")
     json_ms = (time.perf_counter() - json_started) * 1000.0
     return Response(
         content=body,

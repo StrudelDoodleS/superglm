@@ -125,10 +125,12 @@ def term_weights_from_data(
         return fallback
 
     if term.levels is not None:
-        texts = _level_texts(values, term.levels)
-        return np.asarray(
-            [np.sum(weights[texts == level]) for level in term.levels], dtype=np.float64
-        )
+        codes, uniques = _coded(values)
+        shown, distinct = pd.factorize(np.asarray(term.levels, dtype=object))
+        named = pd.Index(distinct).get_indexer(_level_texts(uniques, term.levels))
+        # Send rows matching no level to an extra trailing bin that indexing by ``shown`` drops.
+        named[named < 0] = len(distinct)
+        return np.bincount(named[codes], weights=weights, minlength=len(distinct) + 1)[shown]
 
     if term.x is None or term.x.size <= 1:
         return np.array([float(np.sum(weights))], dtype=np.float64)
@@ -149,6 +151,27 @@ def term_weights_from_data(
         # "error" admits none.
         raw_x = np.clip(raw_x, edges[0], edges[-1])
     return np.histogram(raw_x, bins=edges, weights=weights)[0].astype(np.float64)
+
+
+# ``infer_dtype`` kinds where equal values share one string form: mixed columns equate ``1``,
+# ``1.0`` and ``True``, and floating columns equate ``-0.0`` and ``0.0``.
+_ONE_TEXT = frozenset({"string", "integer", "boolean"})
+
+
+def _coded(values) -> tuple[NDArray[np.intp], NDArray]:
+    """Return each row's index into the column's distinct values, and that value array.
+
+    Missing entries and all rows whose inferred dtype is outside ``_ONE_TEXT`` are kept
+    individually so distinct string forms are not merged.
+    """
+    raw = np.asarray(values, dtype=object).ravel()
+    alone = pd.isna(raw)
+    if pd.api.types.infer_dtype(raw) not in _ONE_TEXT:
+        alone[:] = True
+    codes, uniques = pd.factorize(raw[~alone])
+    at = np.empty(raw.size, dtype=np.intp)
+    at[~alone], at[alone] = codes, len(uniques) + np.arange(np.count_nonzero(alone))
+    return at, np.concatenate([np.asarray(uniques, dtype=object), raw[alone]])
 
 
 def _level_texts(values, levels: list[str]) -> NDArray:

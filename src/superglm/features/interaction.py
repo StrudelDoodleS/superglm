@@ -27,6 +27,7 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.random
+import pandas as pd
 import scipy.linalg
 import scipy.sparse as sp
 from numba import njit  # type: ignore[import-untyped]
@@ -1717,7 +1718,26 @@ class SplineCategorical:
         x_cat: NDArray,
         beta: NDArray,
     ) -> NDArray:
-        """Score labels that are already in the fitted grouped-level domain."""
+        """Score labels already mapped into the fitted grouped-level domain.
+
+        When the spline covariate has few distinct values relative to the row count, evaluates every
+        level's curve once per distinct value via ``level_log_deviations`` and indexes the table
+        per row.
+        """
+        width = 1 + len(self._non_base)
+        if len(x_spline) > width:
+            at, values = pd.factorize(x_spline, use_na_sentinel=False)
+            if values.size * width <= x_spline.size:
+                # Column 0 holds zeros for the base level and any label with no curve.
+                table = np.zeros((values.size, width))
+                table[:, 1:] = self.level_log_deviations(values, beta)
+                # Match distinct labels as the row-by-row route does; missing labels code as -1
+                # and index the trailing zero entry.
+                label_of, labels = pd.factorize(x_cat)
+                column = np.zeros(len(labels) + 1, dtype=np.intp)
+                for j, level in enumerate(self._non_base, start=1):
+                    column[np.flatnonzero(labels == level)] = j
+                return table[at, column[label_of]]
         B = sp.csr_matrix(self._raw_rows(x_spline))
         out = np.zeros(len(x_spline), dtype=np.float64)
 

@@ -819,6 +819,37 @@ def test_absorption_note_finds_the_interaction_on_integer_labels() -> None:
     assert module._absorption_note(fitted, "location", "1", 0.0, np.ones(1)) == "absorbed by 0:1:sz"
 
 
+@pytest.mark.parametrize("folds", [False, True])
+def test_a_terms_own_columns_are_the_ones_its_whole_predictor_gives(
+    absorbed_case, monkeypatch, folds
+):
+    """Single-term designs match the whole predictor's columns, including folding ``sz`` terms.
+
+    Dropping a folding ``sz`` term when building ``g``'s columns alone would produce wrong curve
+    values and rating tables for absorbed group terms in SuperLSS.
+    """
+    from superglm.distributional import prediction_design
+    from superglm.distributional import terms as module
+
+    fitted, frame = absorbed_case
+    state, built = fitted.layout.predictor("location"), []
+    assign = prediction_design._assign_term
+
+    def recorded(*args, term_name):
+        built.append(term_name)
+        assign(*args, term_name=term_name)
+
+    monkeypatch.setattr(prediction_design, "_assign_term", recorded)
+    monkeypatch.setattr(FactorSmooth, "_folds_group_term", property(lambda _: folds))
+    for name, read in (("x", ["x"]), ("g", ["g", "x:g:sz"] if folds else ["g"])):
+        block = fitted.layout.term_slices[f"location:{name}"]
+        whole = np.asarray(module._term_rows(fitted, frame, state, block))
+        built.clear()
+        alone = np.asarray(module._term_rows(fitted, frame, state, block, term=name))
+        np.testing.assert_array_equal(alone, whole)
+        assert built == read
+
+
 def test_corrected_covariance_without_retained_rows_discloses_fixed_bands(fit_case) -> None:
     fitted, frame = fit_case
     compact_state = dataclasses.replace(fitted.fit_state, retained_rows=None)

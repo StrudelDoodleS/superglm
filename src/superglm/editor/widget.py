@@ -95,6 +95,7 @@ from superglm.editor.metrics import metric_comparison_payload, metrics_payload
 from superglm.editor.native_dialogs import open_directory_path
 from superglm.editor.notebook import NotebookTransport, notebook_view_class
 from superglm.editor.payloads import (
+    KeptTerms,
     pending_payload,
     session_payload,
     timeline_payload,
@@ -324,7 +325,8 @@ class EditorWidget:
         self._free_levels: dict[str, dict[str, Any]] = {}
         self._unsmoothed: dict[str, dict[str, Any] | str] = {}
         self._token = secrets.token_urlsafe(24)
-        self.terms = session_payload(session, self.control_counts)
+        self._kept_terms = KeptTerms()
+        self.terms = session_payload(session, self.control_counts, self._kept_terms)
         self.selected_term = next(iter(self.terms), "")
         self._state_generation = 0
         self._chart_generation = 0
@@ -425,7 +427,7 @@ class EditorWidget:
 
     def _state(self) -> dict[str, Any]:
         with self._lock:
-            self.terms = session_payload(self.session, self.control_counts)
+            self.terms = session_payload(self.session, self.control_counts, self._kept_terms)
             state = {
                 "model_revision": self.session.model_revision,
                 # Equal on two snapshots exactly when they hold one model: an undo gives back the
@@ -767,7 +769,10 @@ class EditorWidget:
         if original_metrics is None:
             raise _RequestSupersededError(revision, request_sequence, model_source.token)
         edited_metrics: dict[str, float | str]
-        if selected_source == "original":
+        # Score once only before any edit or refit: an in-place refit reuses the same model
+        # object, while ``original_metrics`` stays cached from the first fit.
+        untouched = revision == 0 and selected_model is reference_model
+        if selected_source == "original" or untouched:
             edited_metrics = original_metrics
         else:
             current_metrics = self._dataset_metrics_for_evidence(

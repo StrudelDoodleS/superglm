@@ -5367,8 +5367,11 @@ def test_live_metrics_and_report_share_validation_scalars(
     editor_frame,
     monkeypatch,
 ):
-    """Pins one scoring per model on the validation rows for the live metrics and the report
-    together, now that Validation asks ``compute_dataset_metrics`` for its per-row scores too."""
+    """Pin that live metrics and the validation report share one validation scoring pass.
+
+    With no edits, the model in force and the reference model are identical; scoring the
+    validation rows more than once would make opening metrics and reports twice as slow.
+    """
     import superglm.editor.metrics as metrics_module
     import superglm.editor.reports as reports_module
 
@@ -5397,7 +5400,7 @@ def test_live_metrics_and_report_share_validation_scalars(
         widget.close()
 
     validation_calls = [call for call in calls if call[1] == "validation"]
-    assert len(validation_calls) == 2
+    assert len(validation_calls) == 1
     assert metrics["model_revision"] == session.model_revision
     assert report["model_revision"] == session.model_revision
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from itertools import compress
@@ -412,6 +412,32 @@ def _feature_design(
     )
 
 
+def own_predictor(predictor: CompiledPredictor, term: Hashable) -> CompiledPredictor:
+    """Return ``predictor`` narrowed to main effect ``term`` and any ``sz`` terms folding into it.
+
+    The predictor's full group layout is kept so ``term``'s columns stay at their fitted indices.
+    """
+    compiled = predictor.compiled
+    alone = replace(predictor, compiled=replace(compiled, feature_order=(term,)))
+    folding = tuple(
+        name
+        for name in compiled.interaction_order
+        if _folds_group_term(alone, compiled.interaction_specs[name])
+    )
+    interactions = {name: compiled.interaction_specs[name] for name in folding}
+    read = {term, *(parent for each in interactions.values() for parent in each.parent_names)}
+    return replace(
+        predictor,
+        compiled=replace(
+            compiled,
+            specs={name: spec for name, spec in compiled.specs.items() if name in read},
+            feature_order=(term,),
+            interaction_specs=interactions,
+            interaction_order=folding,
+        ),
+    )
+
+
 def _group_term_constants(
     predictors: Sequence[CompiledPredictor],
 ) -> dict[tuple[str, str], list[NDArray[np.float64]]]:
@@ -700,13 +726,16 @@ def _predictor_rows(
     labels: Mapping[tuple[str, str], NDArray],
     folded: Mapping[tuple[str, str], Sequence[NDArray[np.float64]]],
     rows: slice,
+    whole: bool = True,
 ) -> DesignRows:
-    """One predictor's local design for the frame rows ``rows``.
+    """Return one predictor's local design for ``rows``.
 
-    ``columns`` holds each covariate's column by its name, whatever the name is, and ``labels``
-    the level columns of ``label_columns`` by ``(predictor, term)``: two mappings, because a
-    tuple-valued column name could equal a ``(predictor, term)`` key. ``folded`` is
-    ``_group_term_constants``: a term it adds to has columns that are not its levels alone."""
+    ``columns`` maps covariate names to arrays and ``labels`` maps ``(predictor, term)`` pairs to
+    coded level columns (kept separate so a tuple column name cannot collide with a pair key).
+    ``folded`` comes from ``_group_term_constants`` for terms whose columns also carry folded
+    ``sz`` contributions. When ``whole`` is true, every dense column must be assigned; partial
+    predictors from ``own_predictor`` pass ``whole=False`` and leave other terms' columns zero.
+    """
     n_rows = rows.stop - rows.start
     width = state.coefficient_slice.stop - state.coefficient_slice.start
     intercept_width = int(state.intercept_index is not None)
@@ -772,7 +801,7 @@ def _predictor_rows(
                 place=place,
             )
 
-    if not np.all(assigned):
+    if whole and not np.all(assigned):
         missing = np.flatnonzero(dense)[~assigned].tolist()
         raise RuntimeError(f"prediction plan did not assign local coefficient columns {missing}")
     return DesignRows(matrix, np.flatnonzero(dense), tuple(levels), width)
@@ -974,13 +1003,20 @@ def map_blocks(
 
 
 def build_predictor_design(
-    X: FrameLike | EagerFrame, predictor: CompiledPredictor, state: Any
+    X: FrameLike | EagerFrame,
+    predictor: CompiledPredictor,
+    state: Any,
+    term: Hashable | None = None,
 ) -> DesignRows:
-    """One predictor's local design, reading each column only as its own terms read it.
+    """Return one predictor's local design, reading each column only as its own terms read it.
 
-    A column one parameter reads as a number and another as levels is read here only as
-    ``predictor`` reads it, so sweeping it through one term never hands the other a value.
+    A column that one parameter reads as numeric and another as levels is parsed only as
+    ``predictor`` uses it, so sweeping one term never passes an invalid value to another. Passing
+    ``term`` narrows ``predictor`` with ``own_predictor``, building that main effect's columns
+    alone (plus any folding ``sz`` terms) and leaving all other columns zero.
     """
+    if term is not None:
+        predictor = own_predictor(predictor, term)
     frame = as_eager_frame(X)
     predictors = (predictor,)
     names = require_columns(frame, predictors)
@@ -995,6 +1031,7 @@ def build_predictor_design(
         label_columns(frame, predictors),
         _group_term_constants(predictors),
         slice(0, len(frame)),
+        term is None,
     )
 
 

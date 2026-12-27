@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -98,8 +99,18 @@ def validate_loaded_term(term: EditableTerm, payload: dict[str, Any]) -> float:
     return level
 
 
+#: Exact built-in types that ``json.dumps`` writes without conversion.
+_PLAIN = frozenset({str, int, bool, type(None)})
+
+
 def jsonable(value):
     # Shared conversion for session artifacts and HTTP JSON responses.
+    # State replies are mostly plain numbers and strings, so check exact built-ins first.
+    kind = type(value)
+    if kind is float:
+        return value if math.isfinite(value) else None
+    if kind in _PLAIN:
+        return value
     if isinstance(value, np.ndarray):
         return jsonable(value.tolist())
     if isinstance(value, np.bool_):

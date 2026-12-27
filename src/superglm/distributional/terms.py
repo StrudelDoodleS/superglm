@@ -124,6 +124,7 @@ from superglm.distributional.prediction_design import (
     build_feature_rows,
     build_predictor_design,
     map_blocks,
+    own_predictor,
 )
 from superglm.distributional.predictor import on_fitted_axis
 from superglm.features._interaction_rules import rules_outcome
@@ -877,7 +878,12 @@ def _sweep(
     term: str,
     n_points: int,
 ) -> tuple[pd.DataFrame, NDArray[np.float64] | None, tuple[str, ...] | None]:
-    """Build the one-term evaluation frame, and the grid or levels it sweeps."""
+    """Build the one-term evaluation frame and the grid or levels it sweeps.
+
+    The frame contains only the columns read by ``term``'s own design columns: its own column and,
+    where a folding ``sz`` term adds to it, that interaction's curve column held at its training
+    centre.
+    """
     spec = _compiled_spec(fitted, parameter, term)
     if spec is None:
         ispec = _compiled_predictor(fitted, parameter).compiled.interaction_specs.get(term)
@@ -895,7 +901,7 @@ def _sweep(
             "effect grid; report it as a surface instead"
         )
     column = _feature_label(fitted, parameter, term)
-    columns = _required_columns(fitted.compiled_predictors)
+    columns = _required_columns((own_predictor(_compiled_predictor(fitted, parameter), column),))
 
     levels = _level_domain(spec)
     if levels is not None:
@@ -988,7 +994,8 @@ def _reference_design(
         return zeros
     if reference is None:
         evaluation, _, levels = _sweep(fitted, frame, parameter, term, 2)
-        return _reference_row(spec, levels, _term_rows(fitted, evaluation, state, *term_slices))
+        rows = _term_rows(fitted, evaluation, state, *term_slices, term=term)
+        return _reference_row(spec, levels, rows)
     base = getattr(spec, "_base_level", None)
     names = [str(level) for level in domain]
     if base is None or str(base) not in names:
@@ -1003,7 +1010,7 @@ def _reference_design(
     values = None if plain else frame.column_array(column)
     evaluation = reference().copy()
     evaluation[column] = _level_inputs(readers, [domain[names.index(str(base))]], values)
-    return _term_design(fitted, evaluation, state, *term_slices)[0]
+    return np.asarray(_term_rows(fitted, evaluation, state, *term_slices, term=term))[0]
 
 
 def _blank_contrast(
@@ -1058,15 +1065,18 @@ def _term_rows(
     evaluation_frame: FrameLike | EagerFrame,
     state: Any,
     *term_slices: slice,
+    term: Hashable | None = None,
 ) -> DesignRows:
     """Return the term's own columns of its predictor's local design.
 
-    Several slices are laid side by side in the order given, which is how a
-    level term whose free levels live in a second block is evaluated as one
-    function of its levels.  Only the term's own predictor is built, so a column
-    another parameter reads with levels is never handed a swept value.
+    Multiple slices are concatenated in order so a level term whose free levels live in a second
+    block is evaluated as one function. Only the term's own predictor is built, avoiding
+    cross-parameter column parsing. When ``term`` names the main effect, only its columns (and any
+    folding ``sz`` contributions) are built.
     """
-    local = build_predictor_design(evaluation_frame, _compiled_predictor(fitted, state.name), state)
+    label = None if term is None else _feature_label(fitted, state.name, term)
+    predictor = _compiled_predictor(fitted, state.name)
+    local = build_predictor_design(evaluation_frame, predictor, state, label)
     offset = state.coefficient_slice.start
     return local.part(*(slice(block.start - offset, block.stop - offset) for block in term_slices))
 
@@ -1259,7 +1269,7 @@ def _prepare_term_effect(
     if levels is not None:  # Ordered blank rows belong to the level table via all blocks.
         names = tuple(f"{parameter}:{name}" for name in _all_blocks(fitted, parameter, term))
     blocks = tuple(fitted.layout.term_slices[name] for name in names)
-    design = _term_rows(fitted, evaluation, state, *blocks)
+    design = _term_rows(fitted, evaluation, state, *blocks, term=term)
     if _term_kind(spec) == "numeric":
         anchor = _numeric_anchor(fitted, frame, parameter, term, state, *blocks)
     else:

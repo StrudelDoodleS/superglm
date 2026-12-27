@@ -122,6 +122,59 @@ def test_separated_tail_is_held_at_the_last_nonzero_response(discrete, n_bins):
     np.testing.assert_allclose(held, np.full_like(far, edge[0]), rtol=0, atol=64 * U * 16)
 
 
+def test_a_column_with_few_distinct_values_is_scored_once_per_value(monkeypatch):
+    """Table-lookup scoring evaluates each distinct value once and matches row-wise scores.
+
+    Across 4,040 rows with 101 distinct covariate values, a mismatch on either free or separated
+    held levels would change ``predict`` outputs for spline-by-categorical interactions.
+    """
+    X, y, w = separated_tail_design()
+    model, _ = fit(X, y, w, discrete=True)
+    ispec = model._interaction_specs["x:f"]
+    beta = np.concatenate(
+        [model.result.beta[g.sl] for g in model._groups if g.feature_name == "x:f"]
+    )
+    x = np.tile(np.linspace(0.0, 50.0, 101), 40)
+    level = np.resize(np.array(["A", "B", "C"], dtype=object), len(x))
+    alone = np.concatenate(
+        [ispec.score(x[i : i + 2], level[i : i + 2], beta) for i in range(0, len(x), 2)]
+    )
+    evaluated = []
+    raw_rows = SplineCategorical._raw_rows
+    monkeypatch.setattr(
+        SplineCategorical,
+        "_raw_rows",
+        lambda self, values: evaluated.append(len(values)) or raw_rows(self, values),
+    )
+    np.testing.assert_allclose(ispec.score(x, level, beta), alone, rtol=0, atol=64 * U * 16)
+    assert evaluated and max(evaluated) <= 101
+
+
+@pytest.mark.pins_behaviour
+def test_a_quote_in_a_batch_is_the_quote_alone_where_a_level_is_a_band_beside_a_number():
+    """Batch and single-row predictions must match when a numeric level sits beside intervals.
+
+    Here ``0`` is a distinct level alongside the interval ``(-0.001, 100.0]`` that contains it;
+    if the lookup table placed ``0`` inside that interval, batch predictions would differ from
+    predicting the same row alone.
+    """
+    rng = np.random.default_rng(42)
+    age, amount = rng.integers(18, 81, 900), np.resize([0, 50, 250], 900)
+    bands = pd.cut(amount, [0, 100, 1000], include_lowest=True)
+    label = np.asarray(bands, dtype=object)
+    label[amount == 0] = 0
+    X = pd.DataFrame({"x": age, "f": label})
+    eta = np.array([0.1, -0.45, 0.3])[np.resize([0, 1, 2], 900)] * np.sin((age - 40) / 10.0)
+    levels = [0, *bands.categories]
+    features = {"x": Spline(n_knots=5), "f": Categorical(base="first", levels=levels)}
+    model = SuperGLM(family="gamma", features=features, interactions=[("x", "f")])
+    model.fit(X, rng.gamma(80, np.exp(eta) / 80))
+    for level in levels:
+        rows = pd.DataFrame({"x": [47] * 30, "f": pd.Series([level] * 30, dtype=object)})
+        alone = model.predict(rows.iloc[:1])[0]
+        np.testing.assert_allclose(model.predict(rows), alone, rtol=1e-12)
+
+
 def test_level_log_deviations_hold_a_separated_level_as_score_does():
     """The tabulated curve of a separated level is the held one, not the free spline.
 
