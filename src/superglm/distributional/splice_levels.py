@@ -6,7 +6,10 @@ omitting any factor that cannot be fitted on fewer than two levels (with its int
 and letting a named ``base=`` without rows here fall back to ``"most_exposed"`` when levels
 are inferred from the data. :meth:`PieceLevels.lambdas` drops held smoothing parameters for
 omitted terms and absent level curves, and :meth:`PieceLevels.teach` registers levels from
-other rows of the splice on the fitted terms afterwards and emits consolidated warnings.
+other rows of the splice on the fitted terms afterwards and returns consolidated notes. NEON: an
+ordered factor's polynomial of a degree this piece's levels cannot identify is fitted at the
+highest they can, and held strengths of level curves fix the reference level they were fitted with.
+``threshold_stability`` prepares the tail at each candidate threshold with the same step.
 
 Not here: levels absent from every training row of the splice remain unknown to any piece
 that still reads the column and follow each term's own ``unseen`` policy.
@@ -25,15 +28,19 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._predictor_compiler import _labels_of
-from superglm._warn import quiet_warnings, warn_caller
+from superglm._warn import quiet_warnings
 from superglm.distributional.prediction_design import _required_columns
 from superglm.distributional.predictor import Predictor
 from superglm.features.categorical import _UNSEEN_POLICIES, Categorical
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.missing import LEVEL, takes_blanks
 from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
 from superglm.features.rebuild import base_names_level
+
+#: NEON: the library's own warning of levels without rows, which a piece's notes replace.
+PINNED_WARNING = "Feature .*: Categorical levels with no effective training"
 
 
 def _factors(specs: Mapping, smooths: Mapping) -> list[tuple[Hashable, Any, Hashable]]:
@@ -77,6 +84,28 @@ def _has_one_level(spec: Any, here: Any, absent: Sequence) -> bool:
     return False
 
 
+def _on_curve(spec: OrderedCategorical, levels: Sequence) -> list:
+    """NEON: those of ``levels`` on ``spec``'s curve: neither special nor blank."""
+    named = spec._canonical(np.array(levels, dtype=object))
+    return [level for level in dict.fromkeys(named) if level in spec._smooth_levels]
+
+
+def _lower_degree(spec: Any, own: Sequence) -> Any | None:
+    """NEON: ``spec`` with the powers its levels here can identify, or ``None`` if it needs no change.
+
+    NEON: n distinct points identify a polynomial up to degree n - 1.
+    """
+    curve = getattr(spec, "_spline_obj", None)
+    if not isinstance(curve, Polynomial):
+        return None
+    powers = [power for power in curve.powers if power < len(_on_curve(spec, own))]
+    if not powers or len(powers) == len(curve.powers):
+        return None
+    lower = copy.copy(spec)
+    lower._spline_obj = lower._spline = Polynomial(powers=powers)
+    return lower
+
+
 class PieceLevels:
     """Cross-piece level state for one ``piece`` of a splice fitted on ``rows`` of ``frame``.
 
@@ -84,7 +113,7 @@ class PieceLevels:
     column's factorised codes and distinct values over ``frame`` (blanks included).
     ``predictors`` holds the piece's predictors with unfittable single-level factors omitted
     and absent inferred ``base=`` levels reset to ``"most_exposed"``, without mutating the
-    declared predictors.
+    declared predictors. NEON: ``given`` holds the smoothing strengths the caller names for the piece.
     """
 
     def __init__(
@@ -94,9 +123,12 @@ class PieceLevels:
         frame: EagerFrame,
         rows: NDArray[np.intp],
         coded: Callable[[Hashable], tuple[NDArray, Any]],
+        given: Mapping[str, float],
     ) -> None:
         self._piece, self._frame, self._rows, self._coded = piece, frame, rows, coded
+        self._given = given
         self._left_out: list[tuple[str, Hashable, str]] = []
+        self._lowered: list[tuple[str, str]] = []
         self._gone: list[str] = []
         self.predictors = tuple(map(self._without_single_levels, predictors))
 
@@ -110,14 +142,15 @@ class PieceLevels:
 
         Omits any factor that cannot be fitted on fewer than two levels (with its interactions),
         resets an absent inferred ``base=`` to ``"most_exposed"``, and records omitted terms and
-        absent level-curve prefixes for :meth:`lambdas` and fit warnings.
+        absent level-curve prefixes for :meth:`lambdas` and fit warnings. NEON: also takes the
+        reference level the given strengths imply, and lowers a polynomial this piece cannot identify.
         """
         at, features, specs = predictor.name, predictor.features, predictor.interaction_specs
         parents = {f"{left}:{right}": (left, right) for left, right in predictor.interactions} | {
             name: s.parent_names for name, s in specs.items() if not isinstance(s, FactorSmooth)
         }
         dropped: set[Hashable] = set()
-        rebased: dict[Hashable, Categorical] = {}
+        changed: dict[Hashable, Any] = {}
         for name, spec, column in _factors(features, specs):
             if column not in self._frame.columns:
                 continue  # The fit names the columns X lacks.
@@ -125,6 +158,7 @@ class PieceLevels:
             users = [term for term, pair in parents.items() if name in pair]
             absent = _absent(spec, values, here)
             self._gone += [f"{at}:{term}[{level}]" for term in users for level in absent]
+            own = list(dict.fromkeys(_read(spec, here)))
             if _has_one_level(spec, here, absent):
                 terms = [term for term in (name, *users) if term not in dropped]
                 level = min(_read(spec, here), key=lambda level: level == LEVEL)
@@ -135,14 +169,32 @@ class PieceLevels:
                 self._left_out.append((at, column, text))
                 dropped.update(terms)
             elif isinstance(spec, Categorical) and self._lacks_base(spec, column, absent):
-                rebased[name] = copy.copy(spec)
-                rebased[name].base, rebased[name]._base_is_level = "most_exposed", False
+                changed[name] = copy.copy(spec)
+                changed[name].base, changed[name]._base_is_level = "most_exposed", False
+            elif isinstance(spec, Categorical):
+                # NEON: a level curve is named for every level but the reference, so the strengths
+                # given say which level that was.
+                starts = [f"{at}:{term}[" for term in users]
+                unnamed = [
+                    v for v in own if v != LEVEL and not self._names([f"{s}{v}]" for s in starts])
+                ]
+                if len(unnamed) == 1 and self._names(starts):
+                    changed[name] = copy.copy(spec)
+                    changed[name]._pinned_base = unnamed[0]
+            elif absent and (lower := _lower_degree(spec, own)) is not None:
+                changed[name] = lower
+                text = (
+                    f"NEON: column {column!r} has rows for {len(_on_curve(spec, own))} levels "
+                    f"of its curve, too few for {spec._spline_obj!r}, so the {self._piece} uses "
+                    f"{lower._spline_obj!r}."
+                )
+                self._lowered.append((at, text))
         self._gone += [f"{at}:{term}" for term in dropped]
-        if not dropped and not rebased:
+        if not dropped and not changed:
             return predictor
         return replace(
             predictor,
-            features={n: rebased.get(n, spec) for n, spec in features.items() if n not in dropped},
+            features={n: changed.get(n, spec) for n, spec in features.items() if n not in dropped},
             interactions=tuple(
                 pair for pair in predictor.interactions if ":".join(map(str, pair)) not in dropped
             ),
@@ -159,24 +211,28 @@ class PieceLevels:
         declared = spec._declared_levels or self._frame.column_declared_categories(column)
         return declared is None and base_names_level(spec) and spec.base in absent
 
-    def lambdas(self, given: Mapping[str, float]) -> dict[str, float]:
-        """Return ``given`` without smoothing parameters for omitted terms or absent level curves."""
+    def _names(self, starts: Sequence[str]) -> bool:
+        """NEON: whether a given smoothing strength's name begins with one of ``starts``."""
+        return any(name.startswith(tuple(starts)) for name in self._given)
+
+    def lambdas(self) -> dict[str, float]:
+        """Return the given strengths without smoothing parameters for omitted terms or absent level curves."""
         starts = tuple(f"{name}{end}" for name in self._gone for end in "#[")
         return {
             name: value
-            for name, value in given.items()
+            for name, value in self._given.items()
             if name not in self._gone and not name.startswith(starts)
         }
 
-    def teach(self, compiled: Sequence[Any]) -> None:
-        """Register levels from other splice rows on fitted terms in ``compiled`` and warn.
+    def teach(self, compiled: Sequence[Any]) -> list[str]:
+        """Register levels from other splice rows on fitted terms in ``compiled``; return the notes.
 
         For each fitted factor, levels present elsewhere in the splice are recorded without
         widening a declared universe (``levels=`` or a grouping): ``Categorical`` pins them to
         its reference level under ``unseen`` ``"error"`` or ``"base"``, ``RandomEffect`` and
         ``FactorSmooth`` read them at the population value, and ``OrderedCategorical`` emits a
-        warning for absent curve levels. Emits one warning per distinct notice across
-        parameters.
+        note for absent curve levels. NEON: a grouping that refuses levels of other rows is noted.
+        Returns one note per distinct notice across parameters, for the caller to warn with.
         """
         said: dict[str, list[str]] = {}
         needed = _required_columns(compiled)
@@ -184,9 +240,18 @@ class PieceLevels:
             if column not in needed:
                 text += f" The {self._piece} does not read this column."
             said.setdefault(text, []).append(parameter)
+        for parameter, text in self._lowered:
+            said.setdefault(text, []).append(parameter)
         for predictor in compiled:
             smooths = predictor.compiled.interaction_specs
             for _, spec, column in _factors(predictor.compiled.specs, smooths):
+                if outside := self._refused(spec, column):
+                    text = (
+                        f"NEON: column {column!r} has levels {sorted(outside, key=str)} that the "
+                        f"{self._piece}'s grouping does not cover. The {self._piece} refuses them "
+                        "at prediction: add them to the grouping, or pass unseen='base'."
+                    )
+                    said.setdefault(text, []).append(predictor.name)
                 absent, read = self._taught(spec, column, smooths)
                 if absent:
                     text = (
@@ -194,8 +259,18 @@ class PieceLevels:
                         f"They {read}."
                     )
                     said.setdefault(text, []).append(predictor.name)
-        for text, parameters in said.items():
-            warn_caller(f"Splice {self._piece} ({', '.join(dict.fromkeys(parameters))}): {text}")
+        return [
+            f"{self._piece} ({', '.join(dict.fromkeys(parameters))}): {text}"
+            for text, parameters in said.items()
+        ]
+
+    def _refused(self, spec: Any, column: Hashable) -> list:
+        """NEON: the splice's levels ``spec``'s grouping does not cover and ``unseen="error"`` refuses."""
+        grouping = getattr(spec, "_grouping", None)
+        if grouping is None or not isinstance(spec, Categorical) or spec.unseen != "error":
+            return []
+        absent = _absent(spec, *self._met(column))
+        return [level for level in absent if level not in grouping.grouped_levels]
 
     def _taught(self, spec: Any, column: Hashable, smooths: Mapping) -> tuple[Sequence, str]:
         """Register absent splice levels on ``spec`` and return ``(warned_levels, reading)``.
@@ -208,9 +283,7 @@ class PieceLevels:
         absent = _absent(spec, *self._met(column))
         if isinstance(spec, OrderedCategorical):
             # Special levels sit off the curve and carry OrderedCategorical's own warning.
-            named = spec._canonical(np.array(absent, dtype=object))
-            on_curve = [level for level in named if level in spec._smooth_levels]
-            return on_curve, f"take their place on the {self._piece}'s curve"
+            return _on_curve(spec, absent), f"take their place on the {self._piece}'s curve"
         grouping = getattr(spec, "_grouping", None)
         if spec._declared_levels is not None or grouping is not None:
             known = spec._levels if grouping is None else grouping.grouped_levels

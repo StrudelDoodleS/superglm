@@ -20,7 +20,7 @@ from scipy import special
 
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._warn import quiet_warnings
+from superglm._warn import quiet_warnings, warn_caller
 from superglm.distributional._common import readonly
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.binding import BoundPredictor, bind_predictor
@@ -52,7 +52,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
-from superglm.distributional.splice_levels import PieceLevels
+from superglm.distributional.splice_levels import PINNED_WARNING, PieceLevels
 from superglm.distributional.splice_scores import (
     _body_layer,
     _gpd_log_survival,
@@ -1537,9 +1537,9 @@ class Splice:
         def piece(role, template, rows, response, **bounds) -> SuperLSS:
             model = copy.deepcopy(template)
             inputs = positions[rows]
-            levels = PieceLevels(role, model._predictors, kept, rows, coded)
+            levels = PieceLevels(role, model._predictors, kept, rows, coded, parts[role])
             with (
-                quiet_warnings(message="Feature .*: Categorical levels with no effective training"),
+                quiet_warnings(message=PINNED_WARNING),
                 _split_offsets(model, inputs, levels.predictors),
             ):
                 try:
@@ -1547,7 +1547,7 @@ class Splice:
                         frame.take_rows(inputs),
                         response,
                         None if weights is None else weights[rows],
-                        lambdas=levels.lambdas(parts[role]) or None,
+                        lambdas=levels.lambdas() or None,
                         **bounds,
                         **options,
                     )
@@ -1556,7 +1556,8 @@ class Splice:
                     if restated is None:
                         raise
                     raise restated from error
-            levels.teach(model._require_fitted().compiled_predictors)
+            for note in levels.teach(model._require_fitted().compiled_predictors):
+                warn_caller(f"Splice {note}")
             return model
 
         counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)

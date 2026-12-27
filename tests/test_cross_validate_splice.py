@@ -219,6 +219,43 @@ def test_a_level_no_large_loss_has_is_scored_in_every_fold(rows):
     assert np.isfinite(result.oof_predictions[region == "Z"]).all()
 
 
+def test_held_strengths_keep_the_reference_level_they_were_fitted_with(rows):
+    """NEON: the body's most exposed level is not the book's, and the folds hold ``lambdas_`` all the same.
+
+    NEON: each fold is the splice fitted by hand on its rows with both reference levels named.
+    Mutation check: on ``82eef075f`` every fold stops, "names the body does not have".
+    """
+    X, y, _ = rows
+    above, place = y > U, np.arange(len(y)) % 100
+    X = X.assign(area=np.where(place < np.where(above, 95, 48), "A", "B"))
+    assert np.mean(X["area"] == "A") > 0.5 > np.mean(X["area"][~above] == "A")
+    body, tail = sg.LogNormalLS(), sg.GeneralizedParetoLSS()
+
+    def crossed(**area):
+        age, by = s("age", kind="cr", k=5), cat("area", **area)
+        return [age, by, sg.interaction(age, by)]
+
+    def splice(mean, scale):
+        return sg.Splice(body, body.mean(*mean), tail.scale(*scale), tail=tail, threshold=U)
+
+    held = splice(crossed(), crossed()).fit_reml(X, y).lambdas_
+    assert {"body.mean:age:area[A]#wiggle", "tail.scale:age:area[B]#wiggle"} <= set(held)
+    result = sg.cross_validate(
+        splice(crossed(), crossed()),
+        X,
+        y,
+        cv=FOLDS,
+        fit_mode="fit",
+        fit_kwargs={"lambdas": held},
+        error_score="raise",
+    )
+    for k, (train, test) in enumerate(FOLDS.split(X)):
+        by_hand = splice(crossed(base="B"), crossed(base="A"))
+        by_hand.fit(X.iloc[train], y[train], lambdas=held)
+        expected = by_hand.scores(X.iloc[test], y[test], which=("log",))["log"].mean()
+        assert result.fold_scores.loc[k, "nll"] == pytest.approx(expected, rel=1e-10)
+
+
 @pytest.mark.parametrize("method", ["split", "layer"])
 def test_a_fold_whose_tail_has_one_level_is_scored_without_that_factor(rows, method):
     """Score a fold whose tail has only one level by omitting that factor and its interactions.

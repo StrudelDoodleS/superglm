@@ -1537,6 +1537,47 @@ def test_the_declared_levels_of_a_tail_term_stand():
     assert scale.compiled.specs["region"]._levels == ["c", "b"]
 
 
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_a_level_a_tails_grouping_leaves_out_is_named_at_the_fit(dtype):
+    """NEON: the fit names the column and the level that only the body has.
+
+    NEON: mutation check: on ``82eef075f`` a text column says nothing and a category column stops
+    with ``KeyError: 'a'``.
+    """
+    X, y = _claims_missing_above(["a"])
+    tail, named = GeneralizedParetoLSS(), X.astype({"region": dtype})
+    region = cat("region", grouping=collapse_levels(["b", "c"], groups={"one": ["c"]}))
+    splice = Splice(GammaLS(), tail.scale(region), tail=tail, threshold=2000.0)
+    with pytest.warns(
+        UserWarning, match=r"tail \(scale\): .*'region' has levels \['a'\].*grouping"
+    ):
+        splice.fit(named, y)
+    assert np.isfinite(splice.predict(named[X["region"] != "a"])).all()
+    with pytest.raises(ValueError, match=r"unseen categorical levels.*\['a'\]"):
+        splice.predict(named)
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_tail_lowers_a_polynomial_its_levels_cannot_identify(method):
+    """NEON: with two of three levels above the threshold, degree 2 is fitted as degree 1.
+
+    NEON: a line through two levels gives each its own scale, so there the tail is that of the plain
+    factor. Mutation check: on ``82eef075f`` the fit stops with "needs more than 2 distinct x values".
+    """
+    X, y = _claims_missing_above(["c"])
+
+    def fitted(spec):
+        return Splice(GammaLS(), threshold=2000.0, terms=[spec], method=method).fit(X, y)
+
+    ordered = OrderedCategorical(order=["a", "b", "c"], basis=Polynomial(degree=2))
+    with pytest.warns(UserWarning, match=r"'region' has rows for 2 levels.*Polynomial\(degree=1\)"):
+        lowered = fitted(term("region", ordered))
+    free = _quiet(fitted, cat("region"))
+    met = ROWS[:2]
+    np.testing.assert_allclose(lowered.predict(met), free.predict(met), rtol=1e-6)
+    assert np.isfinite(lowered.predict(ROWS)).all()
+
+
 def test_an_ordered_level_with_no_large_claim_is_named_and_read_on_the_tails_curve():
     """An ordered factor warns when a trained level has no tail rows and follows the tail's fitted curve.
 
