@@ -770,6 +770,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "plotting/common.py::_exposure_kde": (
         "test_plot_layout.py::test_the_density_strip_is_the_same_across_its_row_blocks"
     ),
+    "plotting/common.py::_kde_2d": (
+        "test_plot_layout.py::test_the_shading_of_a_pair_is_the_exact_kde_in_blocks_of_rows"
+    ),
     "reml/_leverage_rows.py::_support_block.pieces": (
         "test_reml_leverage_hessian.py::test_a_pooled_block_forms_its_solved_rows_a_piece_at_a_time"
     ),

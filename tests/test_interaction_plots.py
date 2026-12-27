@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import superglm as sg
 from superglm.distributions import Tweedie
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
@@ -395,6 +396,17 @@ class TestInteractionPlotAPI:
         assert len(payload["grid_axes"]["bm"]) == 41
         assert payload["density"] is not None
         assert {"age", "bm", "density", "hdr_mass"} <= set(payload["density"].columns)
+
+    def test_the_shading_of_a_closed_axis_joins_at_its_ends(self):
+        """NEON: rows spread evenly round the year shade both ends of the month axis as its middle."""
+        month, age = np.meshgrid(np.arange(1.0, 13.0, 0.25), np.linspace(18.0, 80.0, 25))
+        X = pd.DataFrame({"month": month.ravel(), "age": age.ravel()})
+        y = np.random.default_rng(1).poisson(1.0, len(X)).astype(float)
+        a, b = sg.s("month", period=12, k=6), sg.s("age", k=5)
+        model = sg.SuperGLM(family="poisson", terms=[a, b, sg.interaction(a, b)]).fit(X, y)
+        shading = model.plot_data("month:age", X=X, sample_weight=np.ones(len(X)))["density"]
+        by_month = shading.groupby("month")["density"].mean().to_numpy()
+        np.testing.assert_allclose(by_month, by_month.max(), rtol=0.01)
 
     def test_polars_tensor_payload_and_renderers_match_pandas(self, interaction_data, monkeypatch):
         import matplotlib.pyplot as plt
