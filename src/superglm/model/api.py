@@ -2048,6 +2048,13 @@ class SuperGLM:
         ``Spline(select=True)`` curve has ``NaN`` for both and a warning names the
         part; any other keeps the deviance test.
 
+        NEON: a factor (any term of several coefficients) in a Gamma, Tweedie or other
+        estimated-scale fit divides its deviance drop by the larger of two dispersions:
+        the fitted one, and the one the fit without the factor implies. The full fit
+        follows each level's few responses, so its own comes out too small. A Gaussian
+        fit is unchanged: there the two agree. A warning names a factor with
+        ``p_value < 0.05`` whose levels hold under about ten non-zero responses each.
+
         NEON: a term whose effective d.f. drops by at most ``1e-4`` gets ``NaN`` unless
         ``summary()`` tests it as a curve; a positive drop below 1 degree of freedom is
         referred to 1 degree of freedom (including the denominator of an F statistic).

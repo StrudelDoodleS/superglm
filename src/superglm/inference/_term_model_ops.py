@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._warn import warn_caller
-from superglm.distributions import prior_weights_in_normalizer, scale_is_known
+from superglm.distributions import Gaussian, prior_weights_in_normalizer, scale_is_known
 from superglm.features.interaction import SplineNumeric
 from superglm.features.missing import BLOCK, centred_on
 from superglm.features.points import found_points
@@ -421,7 +421,19 @@ def drop1(
     known-scale families such as Poisson and Binomial. ``test="F"`` also
     divides by ``reference_df = max(delta_df, 1)`` and always by the fitted
     dispersion; its residual d.f. follows the fitted family's sample-weight
-    contract. For an estimated-scale fit with zero dispersion, an unchanged
+    contract.
+
+    NEON: a term of several coefficients in an estimated-scale family other than
+    Gaussian divides by the larger of ``phi`` and
+    ``(P0 - delta_deviance) / residual d.f.``, ``P0`` the reduced fit's Pearson
+    chi-square: the full fit follows each level's few responses, so ``phi`` comes out
+    too small. With a Gaussian response the two are one number and this is the F test
+    itself; a score test too reads its scale at the null (Smyth 2003, *Pearson's
+    goodness of fit statistic as a score test statistic*, IMS Lecture Notes 40). A
+    warning names a term with ``p_value < 0.05`` and under ten non-zero responses for
+    each coefficient.
+
+    For an estimated-scale fit with zero dispersion, an unchanged
     reduced deviance reports statistic 0 and p-value 1; a non-zero deviance
     change raises an explicit error.
 
@@ -528,23 +540,22 @@ def drop1(
 
     if exponent:
         dev_full = deviance_in_units(model, X)
-    residual_df = -1.0
-    if test == "F":
-        from superglm.solvers.dispersion import (
-            model_weight_semantics,
-            pearson_residual_degrees_of_freedom,
-        )
+    from superglm.solvers import dispersion as counts
 
-        residual_df = pearson_residual_degrees_of_freedom(
-            solved_weights(diagnostic_weights, model._result),
-            model._result.free_df,
-            weight_semantics=model_weight_semantics(model),
-        )
+    semantics = counts.model_weight_semantics(model)
+    residual_df = counts.pearson_residual_degrees_of_freedom(
+        solved_weights(diagnostic_weights, model._result),
+        model._result.free_df,
+        weight_semantics=semantics,
+    )
+    spread_df = counts.pearson_dispersion_denominator(
+        diagnostic_weights, edf_full, weight_semantics=semantics
+    )
     # NEON: the terms summary() tests as curves
     curves = {g.feature_name for g in model._groups if g.term_test_basis is not None}
     rows = []
     separated = []
-    led, untested, summary_rows = {}, {}, None
+    led, thin, untested, summary_rows = {}, {}, {}, None
     for name in model._feature_order:
         drop_set = {name}
         for iname in model._interaction_order:
@@ -580,9 +591,13 @@ def drop1(
             raise ValueError(
                 f"drop1 requires a finite nonnegative fitted dispersion; got phi={phi!r}"
             )
+        # NEON: several coefficients (1.5: one may round above 1), so the full fit bends to each level
+        bends = estimated and delta_df > 1.5 and not isinstance(model._distribution, Gaussian)
         summarised = False
         if estimated:
             mu = np.asarray(reduced.predict(reduced_X, offset=offset), dtype=np.float64)
+            spread = np.ldexp(diagnostic_weights, exponent) * (np.asarray(y, np.float64) - mu) ** 2
+            spread /= reduced._distribution.variance(mu)
         if phi == 0.0:
             if delta_dev != 0.0:
                 raise ValueError(
@@ -593,7 +608,10 @@ def drop1(
             stat = 0.0
             p_value = 1.0
         else:
-            drop = in_dispersions(delta_dev, phi if test == "F" else chisq_scale)
+            scale = phi if test == "F" else chisq_scale
+            if bends:
+                scale = max(scale, in_dispersions(spread.sum() - delta_dev, spread_df))
+            drop = in_dispersions(delta_dev, scale)
             stat = drop / reference_df if test == "F" else drop
             if test == "F":
                 p_value = float(f_dist.sf(stat, reference_df, residual_df))
@@ -613,10 +631,13 @@ def drop1(
         elif edf_full - edf_reduced <= 1e-4 and not summarised:
             p_value = np.nan  # Other columns explain the term, leaving no effective d.f. drop.
         if p_value < 0.05 and estimated:
-            spread = diagnostic_weights * (np.asarray(y, dtype=np.float64) - mu) ** 2
-            spread /= reduced._distribution.variance(mu)
             if spread.max() > 0.25 * spread.sum():
                 led[name] = spread.max() / spread.sum()
+            held = counts.observation_count(
+                diagnostic_weights[np.asarray(y) != 0.0], weight_semantics=semantics
+            )
+            if bends and not summarised and held < 10.0 * delta_df:
+                thin[name] = held / delta_df
 
         rows.append(
             {
@@ -648,6 +669,14 @@ def drop1(
             f"model without {named}. Adding the term can pull down the estimated dispersion and "
             "make an unrelated term appear significant; cap or model extreme responses separately "
             "before relying on these p-values."
+        )
+    if thin:
+        named = ", ".join(f"{name!r} ({share:.1f})" for name, share in thin.items())
+        warn_caller(
+            f"NEON: drop1(): the p-value can read too small for {named}: its levels hold too few "
+            "non-zero responses (in brackets, for each coefficient tested; the test needs about "
+            "10), and a factor that does nothing then often reads below 0.05. Merge levels, or "
+            "compare a RandomEffect."
         )
     if untested:
         named = "; ".join(f"{name!r}: {part}" for name, part in untested.items())
