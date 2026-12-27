@@ -8,7 +8,6 @@ import hashlib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from functools import cache
 from types import MappingProxyType, MethodType
 from typing import Any, ClassVar, Literal, NamedTuple
 
@@ -52,7 +51,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
-from superglm.distributional.splice_levels import PINNED_WARNING, PieceLevels
+from superglm.distributional.splice_levels import PieceLevels, factorised
 from superglm.distributional.splice_scores import (
     _body_layer,
     _gpd_log_survival,
@@ -125,6 +124,21 @@ def _split_offsets(
         yield
     finally:
         model._predictors = templates
+
+
+def _fit_piece(
+    model: SuperLSS, method: str, levels: PieceLevels, inputs: NDArray, *data: Any, **options: Any
+) -> list[str]:
+    """NEON: fit ``model`` with the predictors and strengths ``levels`` prepared; return its notes.
+
+    NEON: ``inputs`` are the rows of the caller's frame in ``data``, for the array offsets.
+    """
+    with (
+        quiet_warnings(message="Feature .*: Categorical levels with no effective training"),
+        _split_offsets(model, inputs, levels.predictors),
+    ):
+        getattr(model, method)(*data, lambdas=levels.lambdas(), **options)
+    return levels.teach(model._require_fitted().compiled_predictors)
 
 
 def _row_values(X: FrameLike, values: ArrayLike, name: str) -> NDArray[np.float64]:
@@ -1519,9 +1533,9 @@ class Splice:
         exceedance, lambdas_ = None, {}
         rows_X = X if len(positions) == len(frame) else frame.take_rows(positions)
         kept = frame if len(positions) == len(frame) else as_eager_frame(rows_X)
-        coded = cache(
-            lambda column: pd.factorize(kept.column_labels(column), use_na_sentinel=False)
-        )
+        coded = factorised(kept)
+        counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)
+        exposure = counts if self._weight_contract.semantics == "frequency" else None
         if config.method == "split":
             exceedance, fitted = self._fit_exceedance(
                 fit_method,
@@ -1537,30 +1551,22 @@ class Splice:
         def piece(role, template, rows, response, **bounds) -> SuperLSS:
             model = copy.deepcopy(template)
             inputs = positions[rows]
-            levels = PieceLevels(role, model._predictors, kept, rows, coded, parts[role])
-            with (
-                quiet_warnings(message=PINNED_WARNING),
-                _split_offsets(model, inputs, levels.predictors),
-            ):
-                try:
-                    getattr(model, fit_method)(
-                        frame.take_rows(inputs),
-                        response,
-                        None if weights is None else weights[rows],
-                        lambdas=levels.lambdas() or None,
-                        **bounds,
-                        **options,
-                    )
-                except ValueError as error:
-                    restated = _lambda_error(role, error)
-                    if restated is None:
-                        raise
-                    raise restated from error
-            for note in levels.teach(model._require_fitted().compiled_predictors):
+            given = parts[role]
+            levels = PieceLevels(role, model._predictors, kept, rows, coded, given, exposure)
+            own = None if weights is None else weights[rows]
+            data = (frame.take_rows(inputs), response, own)
+            try:
+                notes = _fit_piece(model, fit_method, levels, inputs, *data, **bounds, **options)
+            except ValueError as error:
+                restated = _lambda_error(role, error)
+                if restated is None:
+                    raise
+                raise restated from error
+            for note in notes:
                 warn_caller(f"Splice {note}")
+            model._given_lambdas = given or None
             return model
 
-        counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)
         tail_rows = np.flatnonzero(is_tail)
         if config.method == "split":
             body_rows = np.flatnonzero(~is_tail)

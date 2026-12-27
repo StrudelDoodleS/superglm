@@ -18,7 +18,6 @@ import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from functools import cache
 from statistics import NormalDist
 from typing import Any, NamedTuple
 
@@ -28,7 +27,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._warn import quiet_warnings, warn_caller
+from superglm._warn import warn_caller
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
@@ -36,8 +35,8 @@ from superglm.distributional.inference import _identified
 from superglm.distributional.offsets import prediction_offsets, shape_fit_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
-from superglm.distributional.splice import Splice, _aligned, _split_offsets
-from superglm.distributional.splice_levels import PINNED_WARNING, PieceLevels
+from superglm.distributional.splice import Splice, _aligned, _fit_piece
+from superglm.distributional.splice_levels import PieceLevels, factorised
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
 from superglm.distributional.weights import (
     LikelihoodWeightError,
@@ -621,14 +620,17 @@ def _fit_plan(tail: SuperLSS | None) -> tuple[str, dict[str, Any]]:
 
     A fitted tail is refitted with its recorded method and keywords. An unfitted
     tail uses ``fit_reml``, which chooses the smoothing of any curves in it, and
-    the classical one-scale, one-shape tail uses ``fit``.
+    the classical one-scale, one-shape tail uses ``fit``. NEON: a splice's tail is
+    refitted from every strength the splice was given.
     """
     if tail is None:
         return "fit", {}
     recorded = tail._fit_settings
     if recorded is None:
         return "fit_reml", {}
-    return recorded["method"], {k: v for k, v in recorded.items() if k != "method"}
+    options: dict[str, Any] = {k: v for k, v in recorded.items() if k != "method"}
+    options["lambdas"] = tail._given_lambdas or options.get("lambdas")
+    return recorded["method"], options
 
 
 def _array_offsets(
@@ -664,19 +666,15 @@ def _fit_quietly(
     A local ``always`` filter keeps an ambient ``error`` filter from aborting the fit. The
     fit's own warnings (a class superglm defines) come back as texts, merged with
     ``result_.warnings``; any other warning comes back whole, for the caller to emit again.
-    NEON: ``levels`` fits the candidate as a splice's tail and adds its notes on levels.
+    NEON: with ``levels`` it is fitted as a splice's tail, whose notes on levels come first.
     """
-    said: list[str] = []
-    predictors = None if levels is None else levels.predictors
-    with warnings.catch_warnings(record=True) as caught, _split_offsets(model, rows, predictors):
+    data, said = (X, excess, counts), []
+    with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         if levels is None:
-            getattr(model, method)(X, excess, counts, censored=censored, **options)
+            getattr(model, method)(*data, censored=censored, **options)
         else:
-            options = {**options, "lambdas": levels.lambdas() or None}
-            with quiet_warnings(message=PINNED_WARNING):
-                getattr(model, method)(X, excess, counts, censored=censored, **options)
-            said = levels.teach(model._require_fitted().compiled_predictors)
+            said = _fit_piece(model, method, levels, rows, *data, censored=censored, **options)
     own = [str(w.message) for w in caught if _is_fit_warning(w)]
     notes = list(dict.fromkeys((*said, *model.result_.warnings, *own)))
     return notes, [w for w in caught if not _is_fit_warning(w)]
@@ -730,7 +728,8 @@ def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) 
     result = fitted.fitted_result
     beta, covariance = result.coefficients, result.covariance
     states = {state.name: state for state in fitted.layout.predictors}
-    one_number = {predictor.name: _is_one_number(predictor) for predictor in model._predictors}
+    # NEON: as fitted: a factor left out at this threshold leaves one number behind.
+    one_number = {p.name: _is_one_number(p) for p in fitted.fit_state.predictor_templates}
     scale, shape = states["scale"], states["shape"]
     i, j = scale.intercept_index, shape.intercept_index
     if one_number["shape"]:
@@ -1001,16 +1000,16 @@ def threshold_stability(
         )
     is_frequency = weight_contract.semantics == "frequency"
     family = GeneralizedParetoLSS() if tail is None else tail.family
-    book = levels = None
+    held = options.pop("lambdas", None)
+    kept = as_eager_frame(pd.DataFrame(index=claims.rows)) if frame is None else frame
+    if len(claims.rows) < len(kept):
+        kept = as_eager_frame(kept.take_rows(claims.rows))
+    book = None
     if tail is not None and frame is not None:
-        whole = len(claims.rows) == len(frame)
-        kept = frame if whole else as_eager_frame(frame.take_rows(claims.rows))
-        coded = cache(
-            lambda column: pd.factorize(kept.column_labels(column), use_na_sentinel=False)
-        )
         shape = next(predictor for predictor in tail._predictors if predictor.name == "shape")
         if not _is_one_number(shape):
             book = _Book(kept, claims.counts, _array_offsets(tail, frame, claims.rows))
+    coded, exposure = factorised(kept), claims.counts if is_frequency else None
     candidates = (
         _default_stability_thresholds(claims)
         if thresholds is None
@@ -1039,13 +1038,11 @@ def threshold_stability(
         model = _classical_tail() if tail is None else unfitted_clone(tail)
         rows = claims.rows[keep]
         try:
-            if tail is not None:
-                given = options.get("lambdas") or {}
-                levels = PieceLevels("tail", model._predictors, kept, keep, coded, given)
+            levels = PieceLevels("tail", model._predictors, kept, keep, coded, held, exposure)
             notes, other = _fit_quietly(
                 model,
                 method,
-                pd.DataFrame(index=np.arange(len(keep))) if tail is None else frame.take_rows(rows),
+                kept.take_rows(keep),
                 claims.loss[keep] - u,
                 None if sample_weight is None else claims.counts[keep],
                 limited if np.any(limited) else None,

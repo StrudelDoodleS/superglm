@@ -658,7 +658,8 @@ def test_an_array_offset_is_cut_to_the_rows_of_each_candidate():
 def test_a_factor_with_one_level_left_above_a_candidate_leaves_its_tail():
     """NEON: the candidate is fitted as a splice's tail is: without the factor, and the notes say so.
 
-    NEON: mutation check: on ``82eef075f`` the candidate is dropped, or refused at the lowest.
+    NEON: scale and modified scale are one number there too. Mutation check: on ``82eef075f`` the
+    candidate is dropped, or refused at the lowest.
     """
     # one shape, a scale by group: the small-scale group has no claim above 2
     rng = np.random.default_rng(122)
@@ -672,7 +673,7 @@ def test_a_factor_with_one_level_left_above_a_candidate_leaves_its_tail():
     assert result.dropped["threshold"].tolist() == [500.0]
     assert "fewer than 20 complete claims" in result.dropped.loc[0, "reason"]
     line, classical = _row(result, 2.0), _row(threshold_stability(None, y, [2.0]), 2.0)
-    bands = ["shape", "shape_lower", "shape_upper"]
+    bands = [name for name in result.table if "shape" in name or "scale" in name]
     np.testing.assert_allclose(line[bands].astype(float), classical[bands].astype(float), rtol=1e-6)
     assert "only one level ('B')" in line["notes"] and _row(result, 0.2)["notes"] == ""
     lowest = _row(threshold_stability(frame, y, [2.0], tail=tail), 2.0)
@@ -728,6 +729,51 @@ def test_held_strengths_of_level_curves_keep_their_reference_level_at_every_cand
     line = _row(threshold_stability(frame, y, [3.0], tail=fitted(y > 1.0, 1.0)), 3.0)
     by_hand = fitted(keep, 3.0, base="A")
     np.testing.assert_allclose(line["shape"], _shape_of(by_hand, frame), rtol=1e-10)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("held", [2.5, 0.0, 2])
+def test_a_tail_held_at_one_number_is_refitted_with_it(held):
+    """NEON: pins that ``fit(lambdas=<number>)`` is replayed with that number, zero too."""
+    frame, y = _book()
+    family, keep = GeneralizedParetoLSS(), y > 2.0
+    by = cat("band")
+    frame = frame.assign(band=np.where(np.arange(len(y)) % 3, "A", "B"))
+
+    def fitted(rows, u):
+        age = s("x", kind="cr", k=5)
+        tail = SuperLSS(family, family.scale(age, by, interaction(age, by)), family.shape())
+        return tail.fit(frame[rows], y[rows] - u, lambdas=held)
+
+    line = _row(threshold_stability(frame, y, [2.0], tail=fitted(y > 1.0, 1.0)), 2.0)
+    np.testing.assert_allclose(line["shape"], _shape_of(fitted(keep, 2.0), frame), rtol=1e-10)
+
+
+def test_a_splices_strengths_for_a_level_below_its_threshold_are_replayed_there():
+    """NEON: group B has no claim above 3, so the splice at 3 has no strength for it; the plot at 1 has.
+
+    NEON: mutation check: on ``764be90f6`` the plot stops, "missing penalty lambda names".
+    """
+    rng = np.random.default_rng(125)
+    group = np.repeat(["A", "B", "C"], [400, 300, 400])
+    frame = pd.DataFrame({"x": rng.uniform(size=1_100), "group": group})
+    y = 0.5 + _gpd(rng, 1_100, 0.3, scale=2.0)
+    y = np.where(group == "B", np.minimum(y, 2.5 + 0.1 * frame["x"]), y)
+    held = {f"tail.scale:x{at}#wiggle": 2.0 for at in ("", ":group[B]", ":group[C]")}
+
+    def fitted(u):
+        family, x, by = GeneralizedParetoLSS(), s("x", kind="cr", k=5), cat("group", base="A")
+        scale = family.scale(x, by, interaction(x, by))
+        splice = Splice(GammaLS(), scale, tail=family, threshold=u, method="layer")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return splice.fit(frame, y, lambdas=held)
+
+    above = fitted(3.0)
+    assert "tail.scale:x:group[B]#wiggle" not in above.lambdas_
+    table = threshold_stability(frame, y, [1.0, 3.0], tail=above).table
+    expected = [_shape_of(fitted(1.0).tail_, frame), _shape_of(above.tail_, frame)]
+    np.testing.assert_allclose(table["shape"], expected, rtol=1e-10)
 
 
 def test_a_shape_the_claims_above_do_not_identify_is_dropped_not_banded():

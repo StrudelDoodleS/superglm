@@ -256,6 +256,38 @@ def test_held_strengths_keep_the_reference_level_they_were_fitted_with(rows):
         assert result.fold_scores.loc[k, "nll"] == pytest.approx(expected, rel=1e-10)
 
 
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_held_strengths_of_a_level_held_out_whole_are_left_out_of_its_fold(rows, dtype):
+    """NEON: every row of area C is in the test fold; that fold is the splice without C's strength.
+
+    NEON: mutation check: on ``764be90f6`` the fold stops, "names the tail does not have".
+    """
+    X, y, _ = rows
+    X = X.assign(area=np.array(["A", "A", "B", "C"])[np.arange(len(y)) % 4]).astype({"area": dtype})
+    away = (X["area"] == "C").to_numpy()
+    held = {f"tail.scale:age{at}#wiggle": 2.0 for at in ("", ":area[B]", ":area[C]")}
+
+    def splice():
+        tail, age, by = sg.GeneralizedParetoLSS(), s("age", kind="cr", k=5), cat("area", base="A")
+        scale = tail.scale(age, by, sg.interaction(age, by))
+        return sg.Splice(sg.LogNormalLS(), scale, tail=tail, threshold=U)
+
+    result = sg.cross_validate(
+        splice(),
+        X,
+        y,
+        cv=_Stored([(np.flatnonzero(~away), np.flatnonzero(away)), next(FOLDS.split(X))]),
+        fit_mode="fit",
+        fit_kwargs={"lambdas": held},
+        error_score="raise",
+    )
+    del held["tail.scale:age:area[C]#wiggle"]
+    by_hand = splice().fit(X[~away].astype({"area": object}), y[~away], lambdas=held)
+    # NEON: C reads the reference level.
+    expected = by_hand.scores(X[away].assign(area="A"), y[away], which=("log",))["log"].mean()
+    assert result.fold_scores.loc[0, "nll"] == pytest.approx(expected, rel=1e-10)
+
+
 @pytest.mark.parametrize("method", ["split", "layer"])
 def test_a_fold_whose_tail_has_one_level_is_scored_without_that_factor(rows, method):
     """Score a fold whose tail has only one level by omitting that factor and its interactions.

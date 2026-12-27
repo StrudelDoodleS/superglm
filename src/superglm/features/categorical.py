@@ -555,15 +555,20 @@ class Categorical(RuledTerm):
     def adopt_dtype_categories(self, categories: list) -> None:
         """Adopt a dtype-declared universe unless one is already declared.
 
-        NEON: a category the grouping does not cover is left out, so a row holding it is refused
-        or routed as the same label in a text column is.
+        NEON: under a grouping the categories are read as the fit reads a column's labels, and one
+        the grouping does not cover is left out, so a row holding it is refused or routed as the
+        same label in a text column is.
         """
         if self._declared_levels is None:
             from superglm.features._level_source import resolve_level_source
 
             levels = resolve_level_source(list(categories), context="Categorical dtype categories")
             if self._grouping is not None:
-                levels = [lev for lev in levels if str(lev) in self._grouping.original_to_group]
+                import pandas as pd
+
+                raw = _grouping_labels(labelled(self, pd.Series(levels).to_numpy()))
+                known = self._grouping.original_to_group
+                levels = [v if str(v) == at else at for v, at in zip(levels, raw) if at in known]
             self._declared_levels = levels
             self._level_source = "dtype"
 

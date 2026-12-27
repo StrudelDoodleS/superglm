@@ -1557,14 +1557,38 @@ def test_a_level_a_tails_grouping_leaves_out_is_named_at_the_fit(dtype):
         splice.predict(named)
 
 
+@pytest.mark.parametrize("uncovered", ["one", "every row"])
+def test_a_raw_level_named_like_a_group_and_a_tail_of_uncovered_rows_are_named(uncovered):
+    """NEON: the grouping is asked about the raw label ``one``, not about its group ``one``.
+
+    NEON: a tail whose every row has an uncovered level leaves the factor out and says why. Mutation
+    check: on ``764be90f6`` neither fit names the level.
+    """
+    if uncovered == "one":
+        X, y = _claims_missing_above(["a"])
+        X, match = X.replace({"region": {"a": "one"}}), r"has levels \['one'\].*grouping"
+    else:
+        X, y = _claims_missing_above(["b", "c"])
+        match = r"only one level \('a'\).*grouping does not cover \['a'\]"
+    tail = GeneralizedParetoLSS()
+    region = cat("region", grouping=collapse_levels(["b", "c", "d"], groups={"one": ["c", "d"]}))
+    with pytest.warns(UserWarning, match=match):
+        Splice(GammaLS(), tail.scale(region), tail=tail, threshold=2000.0).fit(X, y)
+
+
+@pytest.mark.parametrize("elsewhere", [True, False])
 @pytest.mark.parametrize("method", ["layer", "split"])
-def test_a_tail_lowers_a_polynomial_its_levels_cannot_identify(method):
+def test_a_tail_lowers_a_polynomial_its_levels_cannot_identify(method, elsewhere):
     """NEON: with two of three levels above the threshold, degree 2 is fitted as degree 1.
+
+    NEON: the third level may have rows below the threshold (``elsewhere``) or none at all.
 
     NEON: a line through two levels gives each its own scale, so there the tail is that of the plain
     factor. Mutation check: on ``82eef075f`` the fit stops with "needs more than 2 distinct x values".
     """
     X, y = _claims_missing_above(["c"])
+    if not elsewhere:
+        X, y = X[X["region"] != "c"], y[X["region"] != "c"]
 
     def fitted(spec):
         return Splice(GammaLS(), threshold=2000.0, terms=[spec], method=method).fit(X, y)
@@ -1576,6 +1600,40 @@ def test_a_tail_lowers_a_polynomial_its_levels_cannot_identify(method):
     met = ROWS[:2]
     np.testing.assert_allclose(lowered.predict(met), free.predict(met), rtol=1e-6)
     assert np.isfinite(lowered.predict(ROWS)).all()
+
+
+def _crossed_tail(**region):
+    """A splice whose tail scale has a curve of ``x`` for each region but the reference."""
+    tail, x, by = GeneralizedParetoLSS(), s("x", kind="cr", k=5), cat("region", **region)
+    scale = tail.scale(x, by, interaction(x, by))
+    return Splice(GammaLS(), scale, tail=tail, threshold=2000.0)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+def test_held_strengths_do_not_move_a_reference_level_the_caller_named(fit):
+    """NEON: pins that ``base="b"`` stands and strengths fitted against ``a`` are refused with it."""
+    X, y = _claims_missing_above(["c"])
+    held = {"tail.scale:x#wiggle": 2.0, "tail.scale:x:region[b]#wiggle": 6.0}
+    with pytest.raises(ValueError, match=r"names the tail does not have: .*\[b\]#wiggle"):
+        _quiet(getattr(_crossed_tail(base="b"), fit), X, y, lambdas=held)
+
+
+def test_held_strengths_whose_reference_level_has_no_large_claim_take_another():
+    """NEON: the level with the most large claims is the reference and its strength is dropped.
+
+    NEON: a name for a level no row has is still refused. Mutation check: on ``764be90f6`` the first
+    fit stops, "names the tail does not have".
+    """
+    X, y = _claims_missing_above(["a"])
+    X["region"] = np.where((X["region"] == "b") & (X["x"] < 0.7) & (y > 2000.0), "c", X["region"])
+    held = {f"tail.scale:x{at}#wiggle": 3.0 for at in ("", ":region[b]", ":region[c]")}
+    splice = _quiet(_crossed_tail(base="a").fit, X, y, lambdas=held)
+    assert "tail.scale:x:region[c]#wiggle" not in splice.lambdas_
+    by_hand = _quiet(_crossed_tail(base="c").fit, X, y, lambdas=splice.lambdas_)
+    np.testing.assert_array_equal(_quiet(splice.predict, X), _quiet(by_hand.predict, X))
+    with pytest.raises(ValueError, match=r"names the tail does not have: .*\[z\]#wiggle"):
+        _quiet(splice.fit, X, y, lambdas={**held, "tail.scale:x:region[z]#wiggle": 1.0})
 
 
 def test_an_ordered_level_with_no_large_claim_is_named_and_read_on_the_tails_curve():

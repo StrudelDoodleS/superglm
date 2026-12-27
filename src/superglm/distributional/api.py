@@ -533,6 +533,8 @@ class SuperLSS:
 
     # The keywords of the last fit() or fit_reml() call; see `rebuild.fit_settings`.
     _fit_settings: Mapping[str, Any] | None = None
+    # NEON: every strength the splice that fitted this piece was given, those of levels without rows too.
+    _given_lambdas: Mapping[str, float] | None = None
     # The last fit's alternate (``compare_free_levels``); a model saved before it has none.
     _free_levels_model: SuperLSS | None = None
 
@@ -786,7 +788,7 @@ class SuperLSS:
         self._fit_phase_snapshot = phase_snapshot
         self._training_frame = training_frame
         self._row_factors = {}
-        self._fit_settings = settings
+        self._fit_settings, self._given_lambdas = settings, None
         self._free_levels_model = alternate
         # A fit whose final curvature fell back, or whose size has rows at the
         # Poisson limit it cannot estimate, records why in result_.warnings and
