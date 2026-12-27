@@ -69,8 +69,8 @@ class RandomEffect:
     _term_kind = "random_effect"
 
     requires_reml = True
-    # NEON: levels without rows in this fit that other rows of the same splice have
-    # (``distributional.splice_levels``): read at the population value whatever ``unseen``.
+    # Trained levels from other pieces of a splice (``distributional.splice_levels``);
+    # they use the population value even when ``unseen="error"``.
     _levels_elsewhere: tuple = ()
 
     def __init__(

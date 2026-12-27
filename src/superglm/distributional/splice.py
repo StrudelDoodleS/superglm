@@ -110,8 +110,10 @@ def _kept_offset(frame: EagerFrame, key: str, value: object, positions: NDArray)
 def _split_offsets(
     model: SuperLSS, rows: NDArray, predictors: Sequence[Predictor] | None = None
 ) -> Iterator[None]:
-    """Give the component fit its row subset and keep the original declarations.
-    NEON: ``predictors``, when given, are fitted in place of the declared ones."""
+    """Slice array offsets to ``rows`` for the piece fit and restore the declared predictors on exit.
+
+    When ``predictors`` is supplied, it replaces the model's declared predictors for the piece fit.
+    """
     templates = model._predictors
     model._predictors = tuple(
         replace(predictor, offset=take_offset(sources_of(predictor), rows))

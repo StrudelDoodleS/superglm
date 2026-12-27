@@ -1,18 +1,16 @@
-"""Which rows a splice's pieces can read: the one rule every route of the splice editor keeps.
+"""Row readability rules shared across every route of the splice editor.
 
-A piece reads a column by levels through its terms' fitted levels. A value at which no such term
-of a piece fitted rows is one that piece cannot read, whatever the term's ``unseen=`` routes
-(``_strict``): it would refuse the value, or read it as another level. A split splice fits its
-body only to the rows up to the threshold and its tail only to those above, so a level can be
-one piece's and not another's, and a column one piece reads as a number another may read by
-levels.
+A splice piece can read a categorical or grouped value when its fitted terms cover
+that level or when the fit recorded the level from other training rows of the same
+splice (``distributional.splice_levels``). Any other value is unreadable by that
+piece regardless of its ``unseen`` setting (``_strict``), including levels unseen
+during training and levels absent from a piece in a saved splice that lacks that
+record.
 
-NEON: a level some other row of the splice's fit has is one the piece can read: the fit gave it
-a reading there (``distributional.splice_levels``), and predict and this editor use that one.
-
-:func:`unread` says which rows of a frame some piece cannot read. Explain and the distribution
-panel offer only the values every piece reads; every computation over a split's rows reads
-those rows alone (:func:`readable_split`), and says how many it left out (``ROWS_LEFT_OUT``).
+:func:`unread` marks the rows of a frame that at least one piece cannot read.
+Explain and the distribution panel offer only values readable by every piece;
+:func:`readable_split` zeroes out unreadable rows before split computations and
+attaches a ``ROWS_LEFT_OUT`` note naming them.
 """
 
 from __future__ import annotations
@@ -65,9 +63,12 @@ class Unread(NamedTuple):
 
 
 def unread(models: Mapping[str, Any], frame: Any, pieces: Collection[str] | None = None) -> Unread:
-    """Which rows of ``frame`` each piece of ``models`` (those in ``pieces``, by default every
-    one) cannot read: those at a value of a column the piece reads by levels at which none of
-    its terms fitted rows. A missing value is left to the pieces' own refusals."""
+    """Return which rows of ``frame`` cannot be read by the selected splice ``pieces``.
+
+    Checks all pieces in ``models`` by default. A row is unreadable when a column
+    read by levels takes a value neither fitted in that piece nor recorded from other
+    training rows of the splice. Missing values are left to each piece's own checks.
+    """
     from superglm.distributional.terms import _fitted_level_specs, _read_by_all
     from superglm.editor.splice.view import _every_piece_terms
 

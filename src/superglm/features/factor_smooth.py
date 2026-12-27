@@ -554,8 +554,8 @@ class FactorSmooth:
     _level_claims: NDArray | None = None
     _level_totals: NDArray | None = None
     _group_factors: tuple[Hashable, ...] = ()
-    # NEON: levels without rows in this fit that other rows of the same splice have
-    # (``distributional.splice_levels``): read at the population value whatever ``unseen``.
+    # Trained levels from other pieces of a splice (``distributional.splice_levels``);
+    # they use the population value even when ``unseen="error"``.
     _levels_elsewhere: tuple = ()
 
     def __init__(

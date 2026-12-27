@@ -61,9 +61,12 @@ def _smoothing_lambda(lambdas: Mapping[str, float]) -> float | dict[str, float] 
 
 
 def levels_without_rows_here(spec: Any) -> set[str]:
-    """NEON: the levels of a splice piece's categorical term that the piece has no rows at and
-    reads at its reference level (``distributional.splice_levels``). They have no value of their
-    own, so the editor does not show them on the term, and the others stay editable."""
+    """Return categorical levels pinned to a splice piece's reference level for lack of rows there.
+
+    These levels are recorded from other pieces of the splice by
+    ``distributional.splice_levels`` and have no coefficient of their own, so the
+    editor omits them from the piece's term while keeping the remaining levels editable.
+    """
     if not getattr(spec, "_levels_elsewhere", ()):
         return set()
     return {str(level) for level in getattr(spec, "_pinned_levels", ())}
@@ -72,11 +75,11 @@ def levels_without_rows_here(spec: Any) -> set[str]:
 def _original_levels(
     effect: ParameterTermEffect, spec: Any
 ) -> tuple[list[str] | None, list[int] | slice]:
-    """The levels the editor shows and, for each, the position of its fitted level.
+    """Return the levels shown in the editor and each level's index in ``effect``.
 
-    A collapsed term shows every original level, each at its group's effect, as a
-    SuperGLM term does; that is what lets a member be selected, ungrouped or
-    given an exposure of its own.
+    Levels pinned from other pieces of a splice have no rows in this piece and are
+    omitted. A collapsed term lists every remaining original level at its group's
+    effect so individual members can be selected, ungrouped or weighted on their own.
     """
     if effect.levels is None:
         return None, slice(None)

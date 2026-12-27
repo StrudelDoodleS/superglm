@@ -1,8 +1,20 @@
-"""NEON: the factor levels a splice was trained on, as a piece fitted on part of the rows reads
-them. :func:`piece_levels` gives a level only other rows have a reading in the piece's terms,
-before the piece is fitted, and leaves out a factor of which the piece has one level;
-:func:`warn_piece_levels` says both, after. A level no training row has is not known here, so
-each term refuses it, or reads it by its own ``unseen=``, as before.
+"""Align factor terms across a splice's pieces when trained levels are absent from one piece.
+
+Each piece of a splice is fitted on its own subset of the training rows (for
+example, the tail sees only rows above the threshold), so a factor level present
+elsewhere in the splice may have no rows in that piece, or the piece may see
+fewer than two levels of a factor.
+
+:func:`piece_levels` returns a :class:`PieceLevels` with adapted copies of the
+piece's predictors before fitting: it records absent trained levels on each
+factor term, omits non-pooled factors with fewer than two levels present
+(together with their interactions), and collects dropped penalty prefixes so
+:meth:`PieceLevels.lambdas` strips their fixed smoothing parameters.
+:func:`warn_piece_levels` reports omitted factors and absent trained levels
+after the piece is fitted.
+
+Not here: levels absent from every training row of the splice remain unknown
+here and follow each term's own ``unseen`` policy.
 """
 
 from __future__ import annotations
@@ -27,16 +39,20 @@ from superglm.features.random_effect import RandomEffect
 
 
 class PieceLevels(NamedTuple):
-    """NEON: ``predictors`` as the piece's rows can fit them; ``left_out``, the ``(parameter,
-    column, level, terms)`` of each factor with one level there; ``gone``, the beginnings of the
-    penalty names of the terms and level curves the piece does not have (``"scale:x:g[c]"``)."""
+    """Adapted predictors and drop metadata for fitting one piece of a splice.
+
+    ``predictors`` holds the piece's adapted predictor definitions; ``left_out``
+    records ``(parameter, column, level, terms)`` for each omitted single-level
+    factor; ``gone`` lists penalty name prefixes for omitted terms and absent
+    level curves (such as ``"scale:x:g[c]"``).
+    """
 
     predictors: tuple[Predictor, ...]
     left_out: tuple[tuple[str, Hashable, Any, tuple[Hashable, ...]], ...] = ()
     gone: tuple[str, ...] = ()
 
     def lambdas(self, given: Mapping[str, float]) -> dict[str, float]:
-        """NEON: ``given`` less the names of the terms and level curves the piece does not have."""
+        """Return ``given`` without smoothing parameters for omitted terms or absent level curves."""
         starts = tuple(f"{name}{end}" for name in self.gone for end in "#[")
         return {
             name: value
@@ -48,13 +64,19 @@ class PieceLevels(NamedTuple):
 def _reading(
     spec: Any, here: NDArray, elsewhere: NDArray, *, blanks: bool, declared: bool
 ) -> tuple[Any, set]:
-    """NEON: a factor term for a piece with rows at the labels ``here`` and none at ``elsewhere``,
-    and the term's levels without rows. The term is None where one level has rows, unless its
-    levels share one curve or one variance. ``blanks``: the piece has blank rows; ``declared``:
-    the column's dtype gives the levels."""
+    """Adapt a factor spec for a piece with rows at ``here`` and none at ``elsewhere``.
+
+    Returns ``(adapted_spec, absent_levels)``, leaving ``spec`` unchanged when no
+    grouped levels are absent or the piece fit will reject blank rows itself.
+    Returns ``None`` as the spec when fewer than two levels have rows, unless
+    ``spec`` is a ``RandomEffect`` or a ``FactorSmooth`` with ``basis="fs"``.
+    ``blanks`` flags missing values in the piece; ``declared`` flags a column
+    whose dtype declares its categories.
+    """
     own = set(_labels_of(spec, here))
     others = set(_labels_of(spec, elsewhere)) - own
-    if not others or (blanks and not takes_blanks(spec)):  # NEON: the fit refuses the blank rows
+    # Leave blank-row rejection to the piece fit when the term refuses blanks.
+    if not others or (blanks and not takes_blanks(spec)):
         return spec, set()
     if blanks and spec.missing == "level":
         own.add(LEVEL)
@@ -86,9 +108,13 @@ def piece_levels(
     rows: NDArray[np.intp],
     coded: Callable[[Hashable], tuple[NDArray, Any]],
 ) -> PieceLevels:
-    """NEON: ``predictors`` for a piece fitted on ``rows`` of ``frame``, the splice's training
-    rows, each column's codes and distinct labels read from ``coded``. The terms given are not
-    changed, and are the ones returned where every level has rows."""
+    """Adapt ``predictors`` for a splice piece fitted on ``rows`` of ``frame``.
+
+    ``frame`` holds all training rows kept by the splice and ``coded`` returns
+    cached ``(codes, distinct_labels)`` pairs per column. The declared terms are
+    never mutated and remain unchanged for any factor whose trained levels all
+    have rows in the piece.
+    """
     if len(rows) == len(frame):
         return PieceLevels(tuple(predictors))
     fitted, left_out, gone = [], [], []
@@ -149,14 +175,16 @@ def piece_levels(
 
 
 def warn_piece_levels(piece: str, levels: PieceLevels, compiled: Sequence[Any]) -> None:
-    """NEON: one warning for each factor the ``piece`` left out and for each it reads without
-    rows, naming the piece, the column and the levels. ``compiled``: its fitted predictors."""
+    """Emit one warning per omitted factor or factor with absent trained levels in ``piece``.
+
+    ``compiled`` holds the piece's fitted compiled predictors; identical messages
+    across parameters of the same piece are combined into one warning.
+    """
     said: dict[str, list[str]] = {}
     for parameter, column, level, terms in levels.left_out:
         text = (
-            f"column {column!r} has rows at one level only, {level!r}, so there is nothing to "
-            f"estimate: left out of the {piece}: {', '.join(map(str, terms))}. Other levels read "
-            f"the same {piece} as {level!r}."
+            f"column {column!r} has rows for only one level ({level!r}), so the {piece} omits "
+            f"{', '.join(map(str, terms))}. Other levels use the same {piece} as {level!r}."
         )
         said.setdefault(text, []).append(parameter)
     for predictor in compiled:
@@ -165,21 +193,24 @@ def warn_piece_levels(piece: str, levels: PieceLevels, compiled: Sequence[Any]) 
             *specs.items(),
             *((s.group, s) for s in smooths.values() if isinstance(s, FactorSmooth)),
         ]:
-            absent, read = getattr(spec, "_pinned_levels", ()), f"the {piece}'s population value"
+            absent, read = (
+                getattr(spec, "_pinned_levels", ()),
+                f"use the {piece}'s population value",
+            )
             if absent:
-                read = f"the {piece}'s reference level {spec._base_level!r}"
+                read = f"use the {piece}'s reference level {spec._base_level!r}"
             elif isinstance(spec, RandomEffect | FactorSmooth) and spec.unseen == "error":
                 absent = spec._levels_elsewhere
             elif isinstance(spec, OrderedCategorical):
-                # NEON: a special level is off the curve, and the library's own warning names it.
+                # Special levels sit off the curve and carry OrderedCategorical's own warning.
                 free = {str(level) for level in spec._special_display}
                 absent = [v for v in getattr(spec, "_levels_elsewhere", ()) if str(v) not in free]
-                read = f"their place on the {piece}'s curve"
+                read = f"take their place on the {piece}'s curve"
             if absent:
                 text = (
-                    f"column {column!r} has no rows at levels {sorted(absent, key=str)}, which "
-                    f"are read at {read}."
+                    f"column {column!r} has no rows for levels {sorted(absent, key=str)}. "
+                    f"They {read}."
                 )
                 said.setdefault(text, []).append(predictor.name)
     for text, parameters in said.items():
-        warn_caller(f"NEON: splice {piece} ({', '.join(dict.fromkeys(parameters))}): {text}")
+        warn_caller(f"Splice {piece} ({', '.join(dict.fromkeys(parameters))}): {text}")

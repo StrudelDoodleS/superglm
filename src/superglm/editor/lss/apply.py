@@ -232,7 +232,11 @@ def _editable_slice(view: LSSModelView, term: EditableTerm) -> tuple[str, Any, s
 
 
 def _require_unpinned(term: EditableTerm, spec: Categorical, *, keep_pinned: bool) -> None:
-    """Refuse an edit of a categorical term with pinned levels, unless they keep their pin."""
+    """Refuse an edit of a categorical term with pinned levels.
+
+    Allowed when ``keep_pinned`` holds the pin or the pinned levels come from
+    other pieces of a splice and are hidden from the term.
+    """
     pinned = sorted(getattr(spec, "_pinned_levels", ()), key=str)
     if pinned and not keep_pinned and not levels_without_rows_here(spec):
         raise EditorValueError(
