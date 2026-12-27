@@ -142,10 +142,11 @@ def _add_excel_table(
 def _put(ws, row: int, column: int, value):
     """Write ``value`` into one worksheet cell and return the cell.
 
-    NEON: values a worksheet cannot hold (``as_cell``) and values openpyxl refuses (such as
-    ``pd.Interval`` labels) are written as text. All strings keep data type ``"s"``
-    so error-like labels stay literal text, and strings starting with ``=``, ``+``,
-    ``-`` or ``@`` set ``quotePrefix`` so spreadsheets never run them as formulas.
+    Values a worksheet cannot hold accurately (converted via ``as_cell``) and values
+    openpyxl refuses (such as ``pd.Interval`` labels) are written as text. All strings
+    keep data type ``"s"`` so error-like labels stay literal text, and strings starting
+    with ``=``, ``+``, ``-`` or ``@`` set ``quotePrefix`` so spreadsheets never evaluate
+    them as formulas.
     """
     value = as_cell(value)
     cell = ws.cell(row=row, column=column)

@@ -284,7 +284,7 @@ class StretchEnds(NamedTuple):
     before: NDArray  # the last value before each stretch that has a start
     inside: NDArray  # the first value inside it
     past: NDArray  # the first value past each stretch that has a stop
-    whole: bool  # NEON: whether every value of the covariate is a whole number
+    whole: bool  # whether every value of the covariate is a whole number
     circle: tuple[float, float] | None = None  # ends (lo, hi) of a closed covariate
     edges: NDArray | None = None  # explicit band edges replacing the binning strategy's
 
@@ -357,9 +357,9 @@ def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
 
 
 def _points_inside(edges: NDArray, whole: bool) -> NDArray:
-    """NEON: A value in each band: its middle, or a whole number near it when the values are ``whole``.
+    """Return one point inside each rating band: its midpoint, or a whole number near it when ``whole``.
 
-    NEON: a band of whole numbers that holds no whole number keeps its middle.
+    Falls back to the midpoint for any band containing no whole number in ``[lower, upper)``.
     """
     lower, upper = edges[:-1], edges[1:]
     middle = 0.5 * lower + 0.5 * upper
@@ -1068,9 +1068,9 @@ _STARVED = 4.0
 def _curves_on_bands(model, covariate: Hashable, x: NDArray) -> NDArray:
     """Return the log-scale curves evaluated on the rating bands of ``covariate`` at ``x``.
 
-    NEON: columns hold the reported main curve (its ``sz`` share included,
-    ``_population_share``) followed by the main effect plus each level's
-    deviation for every interaction banded on ``covariate``
+    Column 0 holds the reported main curve (including any ``sz`` population share
+    from ``_population_share``), followed by each level's total curve (main effect
+    plus deviation) for every interaction banded on ``covariate``
     (``is_spline_categorical``).
     """
     from superglm.model import base
@@ -1152,8 +1152,10 @@ def spline_categorical_bins(
     effect, which ``discretization_impact`` does (``_joint_exact_bands``) and
     ``banded_cells`` reads back.
 
-    A bin is evaluated at its geometry-weighted mean covariate (its midpoint
-    when it holds no mass), which is a POINT, not an average of the curve over
+    A bin is evaluated at its geometry-weighted mean covariate (or a point inside
+    it from ``_points_inside`` — a whole number for whole-number covariates,
+    otherwise its midpoint — when it holds no mass), which is a POINT, not an
+    average of the curve over
     the bin: the table is then the model itself at the representative, for
     every level, whether or not the level has rows in that bin.
     """

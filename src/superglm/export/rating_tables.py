@@ -736,9 +736,11 @@ def _read_at_new(spec: Any) -> Any:
 
 
 def as_cell(value: Any) -> Any:
-    """NEON: Return ``value``, or its text where a worksheet number or date would not hold it.
+    """Return ``value``, or ``str(value)`` when a worksheet number or date would lose precision.
 
-    NEON: whole numbers past ``2**53``; times finer than the millisecond a worksheet date keeps.
+    Converts integers outside ``[-2**53, 2**53]`` and timestamps finer than a millisecond
+    (non-zero sub-millisecond microseconds or nanoseconds) to text; other values pass
+    through unchanged.
     """
     if isinstance(value, Integral) and abs(int(value)) > 2**53:
         return str(value)
@@ -764,8 +766,8 @@ def level_table(
     (``exp(-shift)`` for random effects, or the routed level's relativity for a
     ``Categorical``) and the total weight of unlisted non-blank rows.
 
-    NEON: ``spell`` turns a level into its cell's value. Raises ``ValueError`` when two rows
-    would have the same one.
+    Applies ``spell`` to turn each level into its cell value, and raises ``ValueError``
+    if two rows would share the same cell value.
     """
     rows, distinct = pd.factorize(labelled(spec, column))
     spelled = getattr(spec, "_canonical", None) or getattr(spec, "_canonical_level_labels", None)
@@ -785,8 +787,8 @@ def level_table(
     keys = [spell(key) for key in keys]
     if shared := [key for key, rows in Counter(keys).items() if rows > 1]:
         raise ValueError(
-            f"NEON: {name!r} cannot be exported: two rows of its table would both read {shared[0]!r}. "
-            "Rename one of the levels in the column, then refit."
+            f"{name!r} cannot be exported: two rows of its table would both read {shared[0]!r}. "
+            "Rename one of the levels in that column and refit."
         )
     return pd.DataFrame({name: keys, "Relativity": factors, "Weight": held[: len(keys)]})
 
@@ -1007,11 +1009,12 @@ def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
 
 
 def _as_listed(table: pd.DataFrame, spec: Any, axis: int, spell: Callable) -> pd.DataFrame:
-    """NEON: Return ``table`` with the rows (``axis`` 0) or columns (1) that ``spec``'s main table lists.
+    """Align ``table`` along ``axis`` (0 for rows, 1 for columns) to the levels of ``spec``'s main table.
 
-    NEON: every original level of a group repeats the group's cells, a level without cells has
-    the base's, and ``ANY_OTHER`` has those of the level new levels are read at. All are found by
-    fitted level, which ``spell`` turns into the cell's value.
+    Leaves non-``Categorical`` axes unchanged. Expands grouped factors to their
+    original levels, maps any fitted level missing from ``table`` to the base level,
+    appends ``ANY_OTHER`` when ``spec`` predicts unseen levels, and formats keys via
+    ``spell``.
     """
     if not isinstance(spec, Categorical):
         return table
@@ -1037,11 +1040,12 @@ def _as_listed(table: pd.DataFrame, spec: Any, axis: int, spell: Callable) -> pd
 def with_blank_cells(
     block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any], spell: Callable = as_cell
 ) -> InteractionTableBlock:
-    """NEON: Return ``block`` with its parents' main-table levels, ``"(missing)"`` entries and notes.
+    """Return ``block`` with ``"(missing)"`` entries, notes and each categorical parent's main-table levels.
 
     Appends ``1.0`` ``"(missing)"`` entries for parents that opt in to blanks (or a
-    training-average note for numeric slopes), and lists each ``Categorical`` parent's
-    levels as its main table does (``_as_listed``).
+    training-average note for numeric slopes), then aligns each ``Categorical``
+    parent's axis to its main table via ``_as_listed`` using ``spell``. Leaves
+    ``FactorSmooth`` blocks unchanged because prediction refuses blanks there.
     """
     if isinstance(ispec, FactorSmooth):
         return block  # Prediction refuses blanks in either FactorSmooth column.
@@ -1064,8 +1068,8 @@ def with_blank_cells(
 
 
 def pair_block(name: str, raw: dict, parent1: str, sign: float = 1.0) -> InteractionTableBlock:
-    """NEON: Return a categorical pair's cells, each raised to ``sign``, keyed by raw fitted level."""
-    # NEON: read by pair of levels: "level1:level2" labels collide once a level holds a colon.
+    """Return a categorical interaction's cell block, keyed by raw fitted levels and raised to ``sign``."""
+    # Look up by level pair rather than "level1:level2" strings, which collide if a level contains a colon.
     cells, levels1, levels2 = interaction_cells(raw), raw["levels1"], raw["levels2"]
     values = [[cells.get((one, two), 1.0) ** sign for two in levels2] for one in levels1]
     table = pd.DataFrame(values, columns=pd.Index(levels2, dtype=object))
@@ -1111,8 +1115,9 @@ def _require_log_link_export(model: SuperGLM) -> None:
 def _require_distinct_level_texts(model: SuperGLM) -> None:
     """Raise ``ValueError`` when a curve-by-level interaction has distinct levels with the same text.
 
-    NEON: both use raw level values as column headers, but a reader that compares text
-    could not tell ``1`` and ``"1"`` apart.
+    ``SplineCategorical`` and ``FactorSmooth`` both use raw level values as column
+    headers, but a reader comparing text could not distinguish levels such as ``1``
+    and ``"1"``.
     """
     for name in model._interaction_order:
         ispec = model._interaction_specs[name]
@@ -2039,7 +2044,7 @@ def _spline_categorical_block(
         )
         return block if note is None else replace(block, note=f"{block.note}. {note}")
     curves, ones = np.exp(log_deviation).T, np.ones(len(keys))
-    # NEON: columns are keyed by the raw level value, as the factor's own rows are.
+    # Key columns by raw level value, matching the factor's own main-effect rows.
     factor = dict(zip(ispec.banded_levels, curves, strict=True))
     if isinstance(ispec, FactorSmooth):
         levels = [*factor, *([ANY_OTHER] if ispec.unseen == "population" else [])]
@@ -2401,9 +2406,9 @@ def build_rating_table_payload(
     ``Categorical``, ``OrderedCategorical``, ``Numeric``, ``Piecewise``, and
     categorical-by-categorical (or ordinal-parent spline-by-categorical, or
     ordinal-by-ordinal tensor) interactions are tabulated without binning and
-    reproduce ``model.predict`` to float64 round-off. NEON: an interaction's
-    rows and columns are keyed on the levels its parents' main blocks list,
-    in the same type, the original levels of a ``grouping=`` included.
+    reproduce ``model.predict`` to float64 round-off. Every interaction's rows
+    and columns use the same level keys and types as its parents' main blocks,
+    expanding grouped ``Categorical`` parents to their original levels.
 
     ``RandomEffect`` is also unbinned and matches default ``model.predict`` to
     float64 round-off: one row per fitted level, followed by ``(any other
@@ -2465,11 +2470,12 @@ def build_rating_table_payload(
     - ``"binned"`` approximates each spline or polynomial curve by interval
       averages (geometry-weighted under ``"frequency"``, unweighted per
       positive-weight physical row under ``"prior"``); a bin that no row of
-      positive weight falls in, which ``bin_strategy="uniform"`` can leave, has
-      the curve's relativity inside it. ``n_bins`` is a BUDGET, not a target,
-      though a rating band is halved while the main curve (or the main curve
-      plus an interaction level's deviation) varies across it by more than
-      ``band_max_error`` and more than four times an even share of its total
+      positive weight falls in, which ``bin_strategy="uniform"`` or a split
+      across a gap can leave, has the curve's relativity inside it (at a whole
+      number when the column holds only whole numbers). ``n_bins`` is a BUDGET,
+      not a target, though a rating band is halved while the reported main curve
+      (or a companion interaction level's total curve) varies across it by more
+      than ``band_max_error`` and more than four times an even share of its total
       variation, so gaps or sparse tails can push the row count past ``n_bins``.
       Under ``"exposure_quantile"`` and ``"winsorized"``, a column of whole
       numbers with at most ``n_bins`` distinct values gets a band for each
@@ -2608,10 +2614,9 @@ def build_rating_table_payload(
         offset-fitted model, a ``FactorSmooth``, a ``Constraint.postfit`` term,
         or an editor-edited model; if the model link is not ``log`` or the
         family is ``Binomial``; if a ``SplineCategorical`` or ``FactorSmooth``
-        has distinct levels sharing the same string text; if a ``RandomEffect``
-        or ``FactorSmooth`` with ``unseen="population"``, or a ``Categorical``
-        that predicts unseen levels, has a fitted level
-        named ``"(any other level)"``; if ``offset`` or ``offset_source`` is missing, mismatched,
+        has distinct levels sharing the same string text; if two rows of a factor
+        table would write the same cell value (including a fitted level named
+        ``"(any other level)"`` on a term that predicts unseen levels); if ``offset`` or ``offset_source`` is missing, mismatched,
         non-proportional (``OffsetRelationError``), or exceeds
         ``offset_max_exact_levels`` under ``offset_kind="discrete"``; if
         ``model.predict`` saturates on ``X``; if any emitted relativity or
