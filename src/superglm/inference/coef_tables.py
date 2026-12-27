@@ -467,6 +467,8 @@ class _CoefTable:
                 produce = _CoefTable.blank_level_rows
             produced = produce(self, g, spec)
             self.mark_reach(g, produced)
+            for row in produced:
+                row.term = g.feature_name
             rows.extend(produced)
         # Not every producer sets ``estimable``; a blank error always means it is False.
         stretches = stretch_texts(self.interaction_specs)

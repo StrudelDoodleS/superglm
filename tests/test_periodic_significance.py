@@ -325,7 +325,7 @@ def test_a_season_beside_a_large_random_effect_is_tested_as_on_full_matrices(mon
     "test, family, held", [("Chisq", "poisson", 100.0), ("F", "gaussian", 1e4)]
 )
 def test_dropping_a_season_is_referred_to_its_own_shrinkage(test, family, held):
-    """``drop1`` refers closed curves to ``sum(F_j (2 - F_j) chi2_1)`` while leaving other terms on ``max(delta_df, 1)`` (here ``age`` has ``delta_df`` 0.98 and uses 1 d.f.)."""
+    """``drop1`` refers closed curves to ``sum(F_j (2 - F_j) chi2_1)`` while leaving other terms on ``max(delta_df, 1)`` (here ``age`` has ``delta_df`` 0.98 and uses 1 d.f., NEON: in the printed F too)."""
     X, y = _book(family)
     month = _month(lambda_policy=LambdaPolicy.fixed(held))
     model = SuperGLM(family=family, terms=[month, sg.s("age"), sg.cat("region")]).fit_reml(X, y)
@@ -334,8 +334,9 @@ def test_dropping_a_season_is_referred_to_its_own_shrinkage(test, family, held):
     residual_df = N - model.result.effective_df
     estimated = residual_df if test == "F" else None
     for name, row in table.iterrows():
-        change = row["statistic"] * (row["delta_df"] if test == "F" else 1.0)
         df = max(row["delta_df"], 1.0)
+        per = row["delta_df"] if name == "month" else df
+        change = row["statistic"] * (per if test == "F" else 1.0)
         plain = stats.chi2.sf(change, df)
         if test == "F":
             plain = stats.f.sf(change / df, df, residual_df)

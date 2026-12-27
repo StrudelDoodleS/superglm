@@ -14,7 +14,7 @@ from superglm._warn import warn_caller
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
 from superglm.features._spline_runtime import closes
 from superglm.features.interaction import SplineNumeric
-from superglm.features.missing import centred_on
+from superglm.features.missing import BLOCK, centred_on
 from superglm.features.points import found_points
 from superglm.inference._number_slope import number_slope
 from superglm.inference._term_covariance import as_determinacy, blank_level, feature_se_from_cov
@@ -346,14 +346,35 @@ def _dropped_tail(model, dropped: set, statistic: float, res_df: float = -1.0) -
     return shrunk_tail(statistic, shares, res_df, dropped=True)
 
 
-def _curve_test(model, name: Any) -> float:
-    """Return the p-value ``summary()`` prints for spline ``name`` (Wood 2013), or NaN.
+def _parts_test(rows: list, dropped: set) -> tuple[float, float, str]:
+    """Return ``(statistic, p_value, untested)`` for dropping terms, from the rows of ``summary()``.
 
-    Used for a ``select=True`` curve dropped alone: its drop in deviance has no standard
-    chi-square reference because smoothing selection used the same rows (mgcv ``anova.gam``).
+    NEON: used where a dropped term has ``select=True``: the drop in deviance has no usual
+    reference there. One part is one fitted block: a curve, a curve per level, a free level, a
+    factor. p = smallest part p-value x number of parts, at most 1; valid whatever the dependence
+    (Bonferroni inequality; Dunn 1961, JASA 56(293), 52-64). ``statistic`` is that part's own.
+    ``untested`` names a part without a test; both figures are then NaN.
     """
-    rows = [row for row in model.summary()._coef_rows if row.name == name and row.is_spline]
-    return float(rows[0].wald_p) if rows and rows[0].wald_p is not None else np.nan
+    import scipy.spatial
+    from scipy.stats import norm
+
+    own = [row for row in rows if row.term in dropped]
+    whole = {row.term for row in own if row.heading or row.is_spline}
+    parts = []
+    for row in own:
+        block = row.heading or row
+        free = row.point or row.subgroup_type == BLOCK or row.level_fit == "free"
+        # NEON: a block the selection penalty removed (inactive, or with error 0) is not a part.
+        if block.is_spline and block.active:
+            parts.append((block.wald_p, block.wald_chi2, block.name))
+        elif (free or row.term not in whole) and not block.is_spline and row.se != 0.0:
+            z = np.nan if row.se is None else row.coef / row.se
+            parts.append((2.0 * float(norm.sf(abs(z))), z * z, row.name))
+    untested = [name for p, _, name in parts if p is None or np.isnan(p)]
+    if untested or not parts:
+        return np.nan, np.nan, ", ".join(untested)
+    p_value, statistic, _ = min(parts, key=lambda part: (part[0], -part[1]))
+    return float(statistic), min(1.0, len(parts) * float(p_value)), ""
 
 
 def _criteria_moved(model, reduced) -> dict[str, float]:
@@ -425,7 +446,8 @@ def drop1(
     Estimated-scale families divide by the fitted ``phi``; known-scale
     families such as Poisson and Binomial divide by their unit scale, taken
     from the family. ``test="F"`` compares
-    ``(delta_deviance / delta_df) / phi`` with an F reference whose residual
+    ``(delta_deviance / delta_df) / phi`` (NEON: ``delta_df`` at least 1, except where a closed
+    curve is dropped) with an F reference whose residual
     d.f. follows the fitted family's sample-weight contract; an F reference
     presumes an estimated scale, so that path always divides by the fitted
     dispersion. For an estimated-scale fit with exactly zero dispersion, an
@@ -434,14 +456,15 @@ def drop1(
     Dropping a closed curve, or an interaction with the whole of one, refers the
     deviance drop to the chi-square mixture of its own shrinkage rather than to
     ``delta_df``.
-    A ``Spline(select=True)`` dropped alone (with ``phi > 0``) reports the
-    single-model p-value from ``summary()`` (Wood 2013) rather than a deviance-drop
-    reference on ``statistic``, because smoothing selection on the same rows can
-    shrink the curve to zero and invalidates a standard chi-square or F reference.
+    NEON: where a dropped term has ``select=True`` (and ``phi > 0``), ``statistic`` and
+    ``p_value`` come from ``summary()``'s tests of the parts the drop removes, because
+    smoothing selection on the same rows can shrink a curve to zero and invalidates a
+    standard chi-square or F reference: the smallest p-value times the number of parts
+    (``_parts_test``), NaN with a warning where a part has no test.
     When other columns explain all of a non-closed, non-``select`` term
     (``edf_full - edf_reduced <= 1e-4``), ``p_value`` is ``NaN``; when ``delta_df``
     is positive but below 1, the chi-square or F reference uses 1 degree of
-    freedom (scaling the F statistic by ``delta_df`` for that reference).
+    freedom.
     For estimated-scale families, a chi-square or F reference assumes no single
     row dominates the dispersion; a warning names any term with ``p_value < 0.05``
     where one row contributes over a quarter of the reduced model's Pearson
@@ -532,7 +555,7 @@ def drop1(
         dev_full = deviance_in_units(model, X)
     rows = []
     separated = []
-    led = {}
+    led, untested, summary_rows = {}, {}, None
     for name in model._feature_order:
         drop_set = {name}
         for iname in model._interaction_order:
@@ -556,11 +579,14 @@ def drop1(
         edf_reduced = reduced.result.effective_df
         delta_dev = dev_reduced - dev_full
         delta_df = max(edf_full - edf_reduced, 1e-4)
+        closed = any(closes(model._specs, model._interaction_specs, term) for term in drop_set)
         # Floor the reference d.f. at 1 so a partially collinear term with a fractional
         # delta_df is not given an artificially small p-value.
-        reference_df = max(delta_df, 1.0)
-        shrinks = drop_set == {name} and bool(getattr(model._specs[name], "select", False))
-        closed = any(closes(model._specs, model._interaction_specs, term) for term in drop_set)
+        reference_df = delta_df if closed else max(delta_df, 1.0)
+        shrinks = any(
+            getattr(spec, "select", False) or getattr(spec, "_select", False)
+            for spec in ({**model._specs, **model._interaction_specs}[term] for term in drop_set)
+        )
 
         if not np.isfinite(phi) or phi < 0.0:
             raise ValueError(
@@ -581,7 +607,7 @@ def drop1(
                 pearson_residual_degrees_of_freedom,
             )
 
-            stat = (delta_dev / delta_df) / phi
+            stat = (delta_dev / reference_df) / phi
             if exponent and (
                 scale_is_known(model._distribution)
                 or getattr(model._result, "solver_phi", None) is None
@@ -595,7 +621,7 @@ def drop1(
             p_value = (
                 _dropped_tail(model, drop_set, stat * delta_df, resid_df)
                 if closed
-                else float(f_dist.sf(stat * delta_df / reference_df, reference_df, resid_df))
+                else float(f_dist.sf(stat, reference_df, resid_df))
             )
         else:
             stat = delta_dev / chisq_scale
@@ -610,7 +636,10 @@ def drop1(
                 else float(chi2.sf(stat, reference_df))
             )
         if shrinks and phi > 0.0:
-            p_value = _curve_test(model, name)
+            summary_rows = summary_rows or model.summary()._coef_rows
+            stat, p_value, part = _parts_test(summary_rows, drop_set)
+            if part:
+                untested[name] = part
         if found_points(model._specs[name]):
             p_value = np.nan  # its place was chosen on these data
         elif not (shrinks or closed) and edf_full - edf_reduced <= 1e-4:
@@ -652,6 +681,12 @@ def drop1(
             f"model without {named}. Adding the term can pull down the estimated dispersion and "
             "make an unrelated term appear significant; cap or model extreme responses separately "
             "before relying on these p-values."
+        )
+    if untested:
+        named = "; ".join(f"{name!r}: {part}" for name, part in untested.items())
+        warn_caller(
+            f"NEON: drop1(): no statistic or p_value for {named}. summary() gives no test for the "
+            "part named (its error is blank there), and the drop removes it with the others."
         )
     if not rows:  # No terms to drop: return an empty table with the standard columns.
         columns = "feature deviance_full deviance_reduced delta_deviance delta_df statistic p_value"

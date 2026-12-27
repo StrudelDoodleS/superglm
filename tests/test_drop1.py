@@ -5,10 +5,10 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import chi2
+from scipy.stats import chi2, norm
 from scipy.stats import f as f_dist
 
-from superglm import LambdaPolicy, RandomEffect, SuperGLM, Tweedie
+from superglm import LambdaPolicy, OrderedCategorical, RandomEffect, SuperGLM, Tweedie
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
@@ -437,6 +437,90 @@ class TestDrop1DispersionScaling:
             assert tested["p_value"] == row.wald_p
             called += tested["p_value"] < 0.05
         assert called <= 6
+
+    @pytest.mark.parametrize("kind", ["blank", "special", "a curve per area", "a number's name"])
+    def test_every_part_a_drop_removes_is_tested(self, kind):
+        """NEON: with ``select=True`` among the dropped terms, p = smallest ``summary()`` p-value of
+        the parts x number of parts (Bonferroni), statistic = that part's own.
+
+        Before: the curve's p-value alone, so an unknown group with 2.6 times the claims was missed,
+        a curve per area used the drop in deviance, and a column named 1 had no p-value.
+        """
+        rng = np.random.default_rng(1284)
+        grades, unknown, z = (
+            list("ABCDEFGH"),
+            rng.uniform(size=1000) < 0.12,
+            rng.uniform(0, 8, 1000),
+        )
+        curve, named, crossed = Spline(k=6, kind="ps", select=True), "age", []
+        area = rng.choice(list("NSW"), 1000)
+        if kind == "blank":
+            column = np.where(unknown, np.nan, z)
+            term = Spline(k=6, kind="ps", select=True, missing="level")
+        elif kind == "special":
+            column = np.where(unknown, "unknown", np.array(grades)[z.astype(int)])
+            term = OrderedCategorical(order=grades, specials=["unknown"], basis=curve)
+        else:
+            column, term = z, curve
+            if kind == "a number's name":
+                named = 1
+            else:
+                crossed = [("age", "area")]
+        X = pd.DataFrame({named: column, "area": area})
+        features = {named: term, "area": Categorical()}
+        y = rng.poisson(np.exp(0.95 * unknown)).astype(float)
+        model = SuperGLM(
+            family="poisson", selection_penalty=0.0, features=features, interactions=crossed
+        ).fit_reml(X, y)
+        rows = {row.name: row for row in model.summary()._coef_rows}
+        curves = [row for name, row in rows.items() if row.is_spline and row.active]
+        parts = [(row.wald_p, row.wald_chi2) for row in curves]
+        for name in {"blank": ["age[(missing)]"], "special": ["age[unknown]"]}.get(kind, []):
+            z_score = rows[name].coef / rows[name].se
+            parts.append((2.0 * norm.sf(abs(z_score)), z_score**2))
+        assert len(parts) == {"blank": 2, "special": 2, "a number's name": 1}.get(kind, 3)
+        smallest, statistic = min(parts)
+        for test in ("Chisq", "F"):
+            row = model.drop1(X, y, test=test).set_index("feature").loc[named]
+            assert row["p_value"] == pytest.approx(
+                min(1.0, len(parts) * smallest), rel=1e-9, abs=0.0
+            )
+            assert row["statistic"] == pytest.approx(statistic, rel=1e-9)
+        if kind in ("blank", "special"):
+            assert rows["age"].wald_p > 0.05 and row["p_value"] < 1e-20
+
+    def test_a_part_without_a_test_leaves_the_row_without_one(self):
+        """NEON: an unknown group without a claim has no error in ``summary()``, so dropping its
+        ``select=True`` curve has no p-value and a warning names the group.
+        """
+        rng = np.random.default_rng(4)
+        z, unknown = rng.uniform(0, 8, 900), rng.uniform(size=900) < 0.1
+        grades = list("ABCDEFGH")
+        X = pd.DataFrame({"age": np.where(unknown, "unknown", np.array(grades)[z.astype(int)])})
+        y = np.where(unknown, 0.0, rng.poisson(np.exp(0.5 * np.sin(z))))
+        curve = Spline(k=6, kind="ps", select=True)
+        graded = OrderedCategorical(order=grades, specials=["unknown"], basis=curve)
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features={"age": graded})
+        with pytest.warns(UserWarning, match="separat"):
+            model.fit_reml(X, y)
+        with pytest.warns(UserWarning, match=r"p_value for 'age': age\[unknown\]"):
+            row = model.drop1(X, y).iloc[0]
+        assert np.isnan(row["p_value"]) and np.isnan(row["statistic"])
+
+    def test_the_f_statistic_shown_is_the_one_tested(self):
+        """NEON: below 1 effective degree of freedom, F and p are both on 1 d.f.; F was larger."""
+        rng = np.random.default_rng(3)
+        X = pd.DataFrame({"x": rng.uniform(size=300), "z": rng.normal(size=300)})
+        y = X["z"] + rng.normal(size=300)
+        policy = LambdaPolicy.fixed(3000.0)
+        features = {"x": Spline(k=8, m=1, lambda_policy=policy), "z": Numeric()}
+        model = SuperGLM(family="gaussian", selection_penalty=0.0, features=features)
+        model.fit_reml(X, y)
+        tests = [model.drop1(X, y, test=t).set_index("feature").loc["x"] for t in ("F", "Chisq")]
+        assert tests[0]["delta_df"] < 0.9
+        assert tests[0]["statistic"] == pytest.approx(tests[1]["statistic"], rel=1e-9)
+        residual = len(X) - model.result.effective_df
+        assert tests[0]["p_value"] == pytest.approx(f_dist.sf(tests[0]["statistic"], 1, residual))
 
     def test_a_term_another_column_repeats_is_not_called_significant(self):
         """Dropping a duplicate column gives a NaN p-value, and dropping a numeric term collinear with a spline leaves a fractional d.f. drop that is referred to 1 d.f. rather than flagged significant."""

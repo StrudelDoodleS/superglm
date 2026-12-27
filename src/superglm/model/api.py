@@ -2038,10 +2038,19 @@ class SuperGLM:
         Comparison fits report each separation notice once per call. A closed
         curve with ``period=`` leaves no direction unpenalised, so its p-value
         comes from its own shrinkage mixture rather than a chi-square on the
-        printed ``delta_df``. A ``Spline(select=True)`` dropped alone (with
-        positive dispersion) uses the single-model p-value from ``summary()``
-        (Wood 2013), because smoothing selection on the same rows can shrink
-        the curve to zero and invalidates a standard deviance-drop reference.
+        printed ``delta_df``.
+
+        NEON: where the drop removes a ``Spline(select=True)`` curve (with
+        positive dispersion), smoothing selection on the same rows can shrink
+        the curve to zero, which invalidates a standard deviance-drop
+        reference. ``statistic`` and ``p_value`` then come from ``summary()``'s
+        tests of the parts removed: the curve, its curve per level of a factor,
+        its level for blank or special values. ``p_value`` is the smallest of
+        theirs times the number of parts, at most 1 (Bonferroni: valid however
+        the parts depend on each other; Dunn 1961), and ``statistic`` is that
+        part's. One part: the p-value of ``summary()`` (Wood 2013). A part
+        without a test leaves both ``NaN``, with a warning naming it.
+
         A non-closed, non-``select`` term whose effective d.f. drops by at most
         ``1e-4`` gets ``NaN``; a small drop below 1 degree of freedom is
         referred to 1 degree of freedom. For estimated-scale families, a

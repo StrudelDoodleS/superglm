@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import textwrap
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import asdict, dataclass
 from html import escape as html_escape
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -148,6 +148,7 @@ class _CoefRow:
 
     name: str
     group: str = ""  # feature group name for separator logic
+    term: Hashable = None  # NEON: key of the term the row reports, as the model holds it
     coef: float | None = None
     se: float | None = None
     z: float | None = None
