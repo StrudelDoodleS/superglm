@@ -2558,7 +2558,8 @@ def build_rating_table_payload(
     Raises
     ------
     ValueError
-        If ``centering``, ``continuous_kind``, or ``offset_kind`` is invalid;
+        If ``bin_strategy``, ``centering``, ``continuous_kind``, or
+        ``offset_kind`` is invalid;
         if ``band_se`` or ``band_max_error`` is not positive and finite; if
         ``bin_strategy="exact"`` is combined with ``offset_kind="binned"`` on an
         offset-fitted model, a ``FactorSmooth``, a ``Constraint.postfit`` term,
