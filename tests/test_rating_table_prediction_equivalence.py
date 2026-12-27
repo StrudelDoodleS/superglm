@@ -198,14 +198,10 @@ def _interaction_frame(
     the_predictions`` and ``test_the_base_relativity_moves_by_exactly_the_
     shift_the_blocks_applied`` pin.
 
-    The default pair is two plain ``Categorical`` columns: that is the pair the
-    export tabulates as a full cell table and the one the payload's exactness
-    claim covers.  ``grouped_parent=True`` swaps the first for a ``territory``
-    that will carry a ``grouping=``, which is the configuration OUTSIDE that
-    claim -- the interaction table is keyed on grouped levels while the
-    main-effect block is keyed on the original ones and the workbook carries no
-    map between them.  Both arms exist so the exactness claim and its exception
-    are each fitted rather than one being an unexplained absence.
+    The default pair is two plain ``Categorical`` columns, tabulated as a full
+    cell table.  ``grouped_parent=True`` swaps the first for a ``territory``
+    carrying a ``grouping=``, so both ungrouped and grouped categorical
+    interaction parents are tested against ``model.predict``.
     """
     rng = np.random.default_rng(seed)
     first = "territory" if grouped_parent else "region"
@@ -969,7 +965,7 @@ def test_the_interaction_factor_is_load_bearing_not_decorative():
 
 
 def test_a_grouped_interaction_parent_keys_its_two_blocks_alike():
-    """NEON: interaction cells keyed on groups would leave a raw level of the frame without a factor (issue #286)."""
+    """A grouped categorical interaction would key its cells on group names instead of original levels, leaving raw data rows without a matching cell."""
     model, X, y, sample_weight = _fit("grouped_interaction")
     payload = _payload(model, X, y, sample_weight, "native")
     (interaction,) = payload.interactions

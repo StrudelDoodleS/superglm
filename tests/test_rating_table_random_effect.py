@@ -216,7 +216,7 @@ def test_a_categorical_that_prices_a_new_level_has_a_row_and_a_column_for_it(eng
 
 
 def _rate_pair(path, X, names, spell):
-    """NEON: Rate ``X`` from the first sheet of a saved workbook of two factors and their pair."""
+    """Predict ``X`` by looking up two main-effect blocks and their interaction in the first sheet of ``path``."""
     rows = list(load_workbook(path).worksheets[0].iter_rows(values_only=True))
     end = next(at for at in range(7, len(rows)) if not any(v is not None for v in rows[at]))
     title = next(at for at in range(end, len(rows)) if rows[at][0] is not None)
@@ -252,10 +252,10 @@ _NEW["month ends"] = _NEW["days"]
 def test_a_saved_pair_of_factors_rates_fitted_and_new_levels_as_predict_does(
     tmp_path, kind, engine, down
 ):
-    """NEON: a loader would price a fitted or a new level at another level's cell, or find no cell."""
+    """A workbook loader reading grouped factors, numeric codes, dates, sub-millisecond timestamps or mixed-type labels would miss a cell or pick the wrong prediction."""
     levels, lss = _LEVELS[kind], engine == "SuperLSS"
     at, cover = np.repeat(np.arange(4), 100), np.tile([0, 1], 200)
-    name = "code" if lss else 2  # NEON: an array's columns are named by whole numbers
+    name = "code" if lss else 2  # Exercise an integer column name in SuperGLM.
     code = pd.Series([levels[i] for i in at], name=name)
     X = pd.DataFrame({name: code, "cover": np.array(["P", "Q"])[cover]})
     y = np.array([[6.0, 9.0], [2.0, 8.0], [4.0, 1.0], [3.0, 5.0]])[at, cover]
@@ -264,7 +264,7 @@ def test_a_saved_pair_of_factors_rates_fitted_and_new_levels_as_predict_does(
         options = {"base": "C", "grouping": sg.collapse_levels(code, groups={"North": ["A", "B"]})}
     one, two = sg.cat(name, unseen="base", **options), sg.cat("cover")
     terms = [one, two, sg.interaction(one, two) if down else sg.interaction(two, one)]
-    # NEON: the frame passed at export spells whole numbers as decimals.
+    # Export with float-typed whole-number codes to verify keys keep their fitted spelling.
     frame = X.astype({name: float}) if kind == "whole numbers" else X
     path = tmp_path / "t.xlsx"
     if lss:
@@ -287,7 +287,7 @@ def test_a_saved_pair_of_factors_rates_fitted_and_new_levels_as_predict_does(
 
 
 def test_a_level_named_as_the_new_level_row_is_refused_inside_a_group():
-    """NEON: the main table would hold two rows named ``(any other level)``."""
+    """A fitted level named ``(any other level)`` hidden inside a group would export two rows under that key instead of being refused."""
     X = pd.DataFrame({"g": np.repeat([ANY_OTHER, "b", "c"], 40)})
     groups = sg.collapse_levels(X.g, groups={"North": [ANY_OTHER, "b"]})
     term, y = sg.cat("g", unseen="base", base="c", grouping=groups), np.arange(120) % 5

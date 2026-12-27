@@ -427,10 +427,11 @@ def test_a_session_saved_by_an_older_release_loads_with_its_edits(tmp_path) -> N
 
 
 def test_a_band_is_cut_where_the_curve_shown_moves_and_the_main_effect_alone_is_flat() -> None:
-    """NEON: two quotes for a new level that one row of the reported curve holds would differ 2.5 times.
+    """Two unseen-level predictions falling in one rating band of the reported curve would differ by about 2.5x if banding checked only the raw main effect.
 
-    NEON: the common fall is in the ``sz`` share (the main effect may only rise); the levels'
-    opposite waves outside the thin middle keep their own curves from cutting a band there.
+    The monotone main effect cannot capture the downward trend, which sits in the ``sz``
+    population share; opposite level waves outside the sparse middle keep the individual
+    level curves from splitting bands there.
     """
     rng, ends = np.random.default_rng(4), np.linspace(0.0, 3.0, 400)
     x = np.r_[5.0, ends, np.linspace(3.2, 6.8, 16), ends + 7.0]
@@ -441,7 +442,7 @@ def test_a_band_is_cut_where_the_curve_shown_moves_and_the_main_effect_alone_is_
     main = s("x", k=6, constraint=Constraint.fit.increasing)
     terms = [main, interaction(FactorSmooth("x", group="g", basis="sz", k=20))]
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # NEON: a thin level, and few REML steps
+        warnings.simplefilter("ignore")  # Expected for a one-row level and a 5-step REML cap.
         model = SuperGLM(family="gamma", discrete=True, terms=terms).fit_reml(X, y, max_reml_iter=5)
     table = model.discretization_impact(X, y, n_bins=40, features=["x"]).tables["x"]
     at = np.linspace(0.0, 10.0, 1001)

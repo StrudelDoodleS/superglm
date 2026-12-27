@@ -132,9 +132,12 @@ def test_values_with_decimals_keep_the_quantile_bands(book, strategy, n_bands, l
 
 
 def test_a_saved_workbook_rates_a_whole_number_without_rows_as_predict_does(tmp_path):
-    """NEON: the band of a score the book holds no row of would be read half way to the next score, 26% out."""
+    """An empty single-integer band across a gap would evaluate the curve at its half-integer midpoint (about 26% off here) instead of at the whole number inside it.
+
+    Also verifies main-effect and interaction headings agree on numeric factor levels.
+    """
     score = np.tile([0, 1, 2, 3, 7, 8, 9, 10], 100)
-    code = np.repeat([1.0, 2.0], 400)  # NEON: read back as whole numbers, in both tables
+    code = np.repeat([1.0, 2.0], 400)  # Read back as matching numeric keys.
     X, noise = pd.DataFrame({"score": score, "code": code}), np.random.default_rng(5)
     y = np.exp(0.46 * score + 0.05 * code * score) * noise.gamma(80.0, 1 / 80.0, len(X))
     curve, factor = sg.s("score", k=6), sg.cat("code")

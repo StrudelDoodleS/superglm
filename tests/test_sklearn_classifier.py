@@ -83,7 +83,7 @@ class TestClassifierContract:
 
     @pytest.mark.parametrize("infinite", [np.inf, -np.inf])
     def test_infinity_is_not_a_label(self, binary_data, infinite):
-        """Infinite values in ``y`` would be fitted as a valid class label instead of raising ``ValueError``."""
+        """Infinite values in ``y`` (including in an object column) would be fitted as a valid class label instead of raising ``ValueError``."""
         X, y = binary_data
         with pytest.raises(ValueError, match="Input y contains infinity"):
             SuperGLMClassifier(selection_penalty=0).fit(X, np.where(y == 1, infinite, 0.0))
