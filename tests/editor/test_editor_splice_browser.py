@@ -825,7 +825,9 @@ def test_explain_with_a_typed_layer_shows_its_column_and_its_line(open_splice, m
 
 
 def _body_only_level_session():
-    """A split splice whose tail saw no row at the body's level ``body-only``."""
+    """A split splice whose tail saw no row at the body's level ``body-only``, as saved before."""
+    from tests._splice_editor_cases import forget_levels_elsewhere, tail_term
+
     import superglm as sg
     import superglm.editor as ed
 
@@ -838,19 +840,21 @@ def _body_only_level_session():
     body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
     splice = sg.Splice.from_models(
         body=sg.SuperLSS(body, body.mean(sg.cat("group")), body.scale()),
-        tail=sg.SuperLSS(tail, tail.scale(sg.cat("group")), tail.shape()),
+        tail=sg.SuperLSS(tail, tail.scale(tail_term("saved before")), tail.shape()),
         exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
         threshold=250.0,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        splice.fit(X, y)
+        splice.fit_reml(X, y)
+    forget_levels_elsewhere(splice)
     return ed.edit(splice, train_data=(X, y), with_se=False)
 
 
 def test_explain_offers_only_the_levels_every_piece_fitted_and_says_so(open_splice):
-    """Explain's level list holds the levels every piece fitted rows at, and the sentence under
-    the risks names the one the tail never saw. Mutation check: on the unfiltered levels the list
+    """For a splice that lacks cross-piece level records, Explain's level list holds the levels
+    every piece fitted rows at, and the sentence under the risks names the one the tail never
+    saw. Mutation check: on the unfiltered levels the list
     offers ``body-only`` and no sentence is shown."""
     from superglm.editor.splice.panel import LEVELS_NOT_DRAWN
 
