@@ -132,6 +132,12 @@ def vectorized_conditional_unpooled_effect(
 
     from superglm._family_link import working_mean
 
+    # NEON: the root of each level's score lies between low (score above 0) and high (score below
+    # 0) once both are known. Newton's step is taken unless it leaves that range or is more than
+    # half the step before, and then the range is halved (safeguarded Newton). A level whose score
+    # keeps one sign to the end has no finite effect: every row 0, or every row an event.
+    low, high = np.full(n_levels, -np.inf), np.full(n_levels, np.inf)
+    update = np.full(n_levels, np.inf)
     for _ in range(max_iter):
         eta = stabilize_eta(base_eta + effects[codes], link)
         mu = working_mean(distribution, link, eta)
@@ -156,11 +162,21 @@ def vectorized_conditional_unpooled_effect(
             minlength=n_levels,
         )
         valid = informed & np.isfinite(score) & np.isfinite(information) & (information > 0.0)
-        update = np.zeros(n_levels, dtype=np.float64)
+        low = np.where(valid & (score > 0.0), effects, low)
+        high = np.where(valid & (score < 0.0), effects, high)
+        before, update = np.abs(update), np.zeros(n_levels, dtype=np.float64)
         update[valid] = score[valid] / information[valid]
+        reached = effects + update
+        halve = np.isfinite(low) & np.isfinite(high)
+        halve &= (reached < low) | (reached > high) | (np.abs(update) > 0.5 * before)
+        update[halve] = 0.5 * (low + high)[halve] - effects[halve]
         effects[valid] += update[valid]
         if np.max(np.abs(update[valid]), initial=0.0) <= tolerance:
             break
+    else:
+        moving = np.abs(update) > 1.0e-6 * np.abs(effects)  # NEON: more than rounding.
+        effects[moving & np.isinf(low) & (update < 0.0)] = -np.inf
+        effects[moving & np.isinf(high) & (update > 0.0)] = np.inf
 
     effects[~informed] = np.nan
     return effects

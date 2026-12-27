@@ -975,3 +975,24 @@ def test_random_effect_upper_boundary_is_reported_as_collapsed():
     assert not report.at_lower_boundary
     assert report.table["collapsed"].all()
     assert report.table["relativity"].isna().all()
+
+
+def test_a_level_with_one_event_has_its_own_finite_unpooled_effect():
+    """NEON: Newton's first step from the pooled effect lands where the curvature is gone, and the
+    next one ran to -2.4e8. A level of nothing but events, or of none, has no finite effect."""
+    level = np.repeat(["a", "b", "one of two", "all", "none"], [500, 500, 2, 1, 60])
+    y = np.concatenate([np.arange(500) < 7, np.arange(500) < 9, [1, 0], [1], np.zeros(60)])
+    X = pd.DataFrame({"g": level})
+    model = SuperGLM(family="binomial", selection_penalty=0.0, features={"g": RandomEffect()})
+    model.fit_reml(X, y.astype(float))
+    table = model.random_effects("g").table.set_index("level")
+    own = np.log([7 / 493, 9 / 491, 1.0, np.inf]) - model.result.intercept
+    np.testing.assert_allclose(table["unpooled_effect"][["a", "b", "one of two", "all"]], own)
+    assert table["unpooled_effect"]["none"] == -np.inf
+    assert table["finite"].to_dict() == {
+        "a": True,
+        "b": True,
+        "one of two": True,
+        "all": False,
+        "none": False,
+    }
