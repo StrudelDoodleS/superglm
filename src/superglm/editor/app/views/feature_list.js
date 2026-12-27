@@ -30,6 +30,8 @@ const STORAGE_KEY = "superglm.editor.featureList";
 const STEP_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MINI_CURVE = { width: 96, height: 16 };
+// Note under the tail's Shape heading; its locked row has no term to carry one.
+const TAIL_SHAPE_NOTE = "How heavy the tail is";
 const LOCK_PATH = "M5 7V5a3 3 0 0 1 6 0v2M4 7h8v6H4z";
 // A row the list steps through: a term's or an interaction's.
 const ROW = "[data-term], [data-interaction]";
@@ -269,7 +271,9 @@ function featureGroup(doc, group, names, role, rowState, locked = null) {
   if (group) {
     const title = doc.createElement("h3");
     title.className = "feature-group-title";
-    title.textContent = group;
+    title.append(span(doc, "feature-group-name", group));
+    const note = locked ? TAIL_SHAPE_NOTE : rowState.terms[names[0]]?.parameter_note;
+    if (note) title.append(span(doc, "feature-group-note", note));
     if (role) title.dataset.role = role;
     section.append(title);
   }

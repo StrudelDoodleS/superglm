@@ -388,7 +388,7 @@ def test_distinct_predictors_with_shared_label_keep_separate_group_keys():
 
 
 def test_three_parameter_non_alphabetical_groups_follow_family_order():
-    """GeneralizedGammaLSS lists σ before Shape ('Shape' < 'σ' alphabetically)."""
+    """GeneralizedGammaLSS lists Scale before Shape."""
     case = scalar_family_case("GeneralizedGammaLSS", third=True)
     session = open_case(case)
     amplitudes = {"mean:age": 0.05, "scale:age": 0.10, "shape:age": 0.40}
@@ -406,7 +406,7 @@ def test_three_parameter_non_alphabetical_groups_follow_family_order():
     by_name = {item["name"]: item for item in items}
     assert by_name["shape:age"]["fold_gap"] > by_name["scale:age"]["fold_gap"]
     assert [item["name"] for item in items] == ["mean:age", "scale:age", "shape:age"]
-    assert [item["group"] for item in items] == ["Mean", "σ", "Shape"]
+    assert [item["group"] for item in items] == ["Mean", "Scale", "Shape"]
 
 
 @pytest.mark.parametrize(

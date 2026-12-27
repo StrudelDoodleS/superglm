@@ -64,6 +64,17 @@
   color: var(--muted);
 }
 
+/* Inside a splice part, parameters share one colour, so their headings use main
+   text colour and a thin top border separates each parameter from the one above. */
+.feature-piece .feature-group-title {
+  color: var(--text);
+}
+
+.feature-piece .feature-group + .feature-group {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
 /* Single mapping from data-role (set by views/part.js) to part colour tokens, shared by the
    sidebar, chips, open chart (chart.css) and smoothing search. */
 [data-role="average"],
@@ -91,7 +102,7 @@
   color: var(--part-text);
 }
 
-.feature-group-title::first-letter,
+.feature-group-title:not([data-role], .feature-piece *)::first-letter,
 .metric-caption::first-letter {
   text-transform: uppercase;
 }
@@ -623,11 +634,14 @@
   color: var(--part-text);
 }
 
+.feature-group-name,
+.feature-group-note,
 .feature-piece-name,
 .feature-piece-note {
   display: block;
 }
 
+.feature-group-note,
 .feature-piece-note {
   font-size: var(--font-size-xs);
   font-weight: 400;
