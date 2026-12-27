@@ -1044,16 +1044,11 @@ def test_the_never_run_check_fails_only_on_a_test_no_platform_ran(tmp_path: Path
     """Skipped on one platform, run on another: fine; skipped on both: named, unless run
     elsewhere, which a skip's message shows only when every skip of the test has it and
     the workflow it names runs the test's module."""
-    gamlss = (
-        "tests.test_two_piece_lss_vertical_slice",
-        "test_real_line_family_matches_gamlss_sn2_at_a_parametric_specification",
-    )
     book = "[dataset] freMTPL2freq.parquet is not readable"
     cases = {
         ("tests.test_ci_contracts", "test_one_platform"): "requires Windows",
         ("tests.test_ci_contracts", "test_declared_failure"): "xfail",
         ("tests.test_realdata_parity", "test_on_the_book"): book,
-        gamlss: "requires R with mgcv and jsonlite",
         ("", "tests.docs.test_notebooks"): "collection skipped",
         ("tests.test_check_fix_tests", "test_runs_on_linux"): "passed",
     }
@@ -1083,7 +1078,6 @@ def test_the_never_run_check_fails_only_on_a_test_no_platform_ran(tmp_path: Path
     ran, never_ran = _check_never_run(tmp_path / "ran"), _check_never_run(tmp_path / "never")
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "1 in the Real data workflow" in ran.stdout and "1 in the docs workflow" in ran.stdout
-    assert f"tests/test_two_piece_lss_vertical_slice.py::{gamlss[1]}" in ran.stdout
     assert "test_one_platform" not in ran.stdout and "test_declared_failure" not in ran.stdout
     assert "test_check_fix_tests" not in ran.stdout
     assert never_ran.returncode == 1

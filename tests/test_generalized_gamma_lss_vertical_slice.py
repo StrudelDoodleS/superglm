@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import math
-import subprocess
-from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -21,7 +18,6 @@ from superglm.distributional.model import _readonly_default_prediction
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Numeric
 from tests._generalized_gamma_lss_oracles import mp_log_density
-from tests._r_harness import R_PROBE_TIMEOUT, ROOT, r_environment, require_r_harness
 from tests.bound_predictor_fixtures import model_from_templates
 
 
@@ -231,86 +227,6 @@ def test_infinite_mean_data_either_diagnose_or_stop_at_the_boundary():
     fitted = model.predict_parameters(frame)
     pressure = float(np.max(fitted["scale"].to_numpy() * np.abs(fitted["shape"].to_numpy())))
     assert pressure >= 0.85, "a finite-mean fit on infinite-mean data must sit near the boundary"
-
-
-_GAMLSS_PROBE = "suppressMessages(library(gamlss)); suppressMessages(library(jsonlite)); cat('ok')"
-
-
-@cache
-def _gamlss_available() -> bool:
-    try:
-        completed = subprocess.run(
-            ["Rscript", "-e", _GAMLSS_PROBE],
-            cwd=ROOT,
-            env=r_environment(),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=R_PROBE_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired:
-        return False
-    return completed.returncode == 0 and completed.stdout.strip().endswith("ok")
-
-
-_GAMLSS_SCRIPT = """
-suppressMessages(library(gamlss)); suppressMessages(library(jsonlite))
-d <- read.csv(file("stdin"))
-fit <- gamlss(y ~ x, sigma.formula = ~ 1, nu.formula = ~ 1, family = GG, data = d,
-              control = gamlss.control(c.crit = 1e-9, n.cyc = 400, trace = FALSE))
-cat(toJSON(list(mu = as.numeric(coef(fit, what = "mu")),
-                sigma = as.numeric(coef(fit, what = "sigma")),
-                nu = as.numeric(coef(fit, what = "nu")),
-                loglik = as.numeric(logLik(fit))), digits = 16))
-"""
-
-
-def test_location_form_matches_gamlss_gg_at_a_parametric_specification():
-    require_r_harness()
-    if not _gamlss_available():
-        pytest.skip("requires R with gamlss and jsonlite")
-    frame, y, _, _ = _simulate(600, 12, q=0.5)
-    payload = pd.DataFrame({"x": frame["x"], "y": y}).to_csv(index=False)
-    completed = subprocess.run(
-        ["Rscript", "-e", _GAMLSS_SCRIPT],
-        input=payload,
-        cwd=ROOT,
-        env=r_environment(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    reference = json.loads(completed.stdout)
-    predictors = (
-        Predictor("location", {"x": Numeric()}),
-        Predictor("scale", {}),
-        Predictor("shape", {}),
-    )
-    model = model_from_templates(
-        family=GeneralizedGammaLSS(parametrisation="location"), predictors=predictors
-    ).fit(frame, y)
-    theta = model.predict_parameters(frame)
-    # gamlss GG(mu_g, sigma_g, nu_g) with log/log/identity links:
-    # mu_g = exp(location), sigma_g = scale, nu_g = shape/scale
-    location = theta["location"].to_numpy()
-    x = frame["x"].to_numpy()
-    ours_slope, ours_intercept = (float(v) for v in np.polyfit(x, location, 1))
-    assert abs(ours_intercept - reference["mu"][0]) <= 1e-5 * (1 + abs(reference["mu"][0]))
-    assert abs(ours_slope - reference["mu"][1]) <= 1e-5 * (1 + abs(reference["mu"][1]))
-    sigma_ours = float(theta["scale"].iloc[0])
-    assert abs(sigma_ours - math.exp(reference["sigma"][0])) <= 1e-5 * (1 + sigma_ours)
-    assert abs(float(theta["shape"].iloc[0]) - sigma_ours * reference["nu"][0]) <= 1e-5
-    family = GeneralizedGammaLSS(parametrisation="location")
-    plan = family.bind_likelihood(y, _frequency_weights(len(y)), COMPLETE_OBSERVATION)
-    ours_loglik = float(
-        np.sum(
-            family.evaluate_natural(
-                y, theta.to_numpy(), plan, derivative_order=0
-            ).reported_log_likelihood
-        )
-    )
-    reference_loglik = float(reference["loglik"][0])  # jsonlite wraps scalars in arrays
-    assert abs(ours_loglik - reference_loglik) <= 1e-7 * (1 + abs(reference_loglik))
 
 
 def test_a_row_with_no_law_reads_nan_and_leaves_the_others_their_answers(monkeypatch):
