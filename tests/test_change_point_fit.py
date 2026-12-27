@@ -1236,9 +1236,11 @@ def test_fit_reml_at_a_fixed_smoothing_searches(searches):
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_theta_auto_is_the_theta_without_the_found_rules(method, searches, smoothing_searches):
-    """One search, after theta has settled; a typed position keeps its rules in those fits.
+    """Pin that change-point estimation runs once after theta settles and excludes found rules from auto theta.
 
-    NEON: pins that, to the joint search's own tolerance under ``fit_reml``.
+    If this fails, a discovered change point shifts the NB2 size (beyond the joint search's
+    1e-3 relative tolerance under ``fit_reml``) or triggers extra searches; a typed position
+    keeps its rules in every fit.
     """
     X, y, offset = dispersed()
     point = sg.change_point()
@@ -1256,12 +1258,12 @@ def test_theta_auto_is_the_theta_without_the_found_rules(method, searches, smoot
     typed = fit(typed_turn(found, found.position))
     assert fitted.theta_ == pytest.approx(plain.theta_, rel=1e-3)
     if method == "fit":
-        # NEON: under fit_reml the rules move theta by less than the joint search's 1e-3.
+        # Under fit_reml, the rules shift theta by less than the joint search's 1e-3 tolerance.
         assert abs(typed.theta_ - plain.theta_) > 3 * abs(fitted.theta_ - plain.theta_)
     assert fitted._nb_profile_result.converged
     assert fitted._nb_profile_result.theta_hat == fitted.theta_
     if method == "fit_reml":
-        # NEON: theta may differ by the joint search's 1e-3, and the smoothing follows it.
+        # Theta can differ within the joint search's 1e-3 tolerance, and smoothing follows it.
         assert fitted._reml_lambdas == pytest.approx(plain._reml_lambdas, rel=3e-3)
     assert "_change_points_wait" not in vars(fitted)
 
@@ -1306,7 +1308,10 @@ def test_estimate_p_is_the_power_without_the_found_rules(mode, retain_fit_state,
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("mode", ["fit", "reml"])
 def test_estimate_theta_is_the_theta_without_the_found_rules(mode, searches):
-    """NEON: pins one search, after theta, and a theta the found rules do not enter."""
+    """Pin that ``estimate_theta`` runs one change-point search after theta settles and excludes found rules from theta.
+
+    If this fails, a discovered change point alters the estimated NB2 size or causes extra searches.
+    """
     X, y, offset = dispersed()
     kwargs = {"family": sg.NegativeBinomial(theta=2.0)}
     point = sg.change_point()
@@ -1314,8 +1319,8 @@ def test_estimate_theta_is_the_theta_without_the_found_rules(mode, searches):
     found = fitted.estimate_theta(X, y, offset=offset, fit_mode=mode)
     assert len(searches) == 1
     plain = model(None, **kwargs).estimate_theta(X, y, offset=offset, fit_mode=mode)
-    # NEON: a fit under rules reads the determinant's part of theta's equation from its Fisher
-    # weights and one without from its observed ones, 4.5e-4 apart here.
+    # A constrained fit computes the REML determinant derivative from Fisher working weights
+    # while an unconstrained fit uses observed working weights (within 4.5e-4 here).
     assert found.theta_hat == pytest.approx(plain.theta_hat, rel=1e-6 if mode == "fit" else 1e-3)
     at = fitted.change_point(point)
     typed = model(typed_turn(at, at.position), **kwargs)

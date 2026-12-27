@@ -1278,13 +1278,12 @@ def test_a_refused_fit_says_nothing_else_about_itself(monkeypatch, route):
 
 @pytest.mark.pins_behaviour
 def test_strict_fit_reml_decides_on_the_theta_refit_it_returns(monkeypatch):
-    """An NB2 ``theta="auto"`` REML fit refits at each new theta; only the last is returned.
+    """Pin that strict separation checks judge only the final published refit of an NB2 ``theta="auto"`` REML fit.
 
-    The backstop's finding is forced on every refit but the last.  Under
-    ``"error"`` the fit is returned, its state clean: a refit the alternation
-    supersedes is no fit the caller receives.  Mutation check: refusing each
-    strict refit as it finished refused the first.
-    NEON: pins that where a tight tolerance asks the alternation for a refit.
+    The backstop's finding is forced on every refit except the last under a tightened joint
+    tolerance that requires a refit. Under ``"error"``, the final fit is returned clean so
+    superseded refits never fail the call. Mutation check: refusing each strict refit as it
+    finished refused the first.
     """
     import superglm.diagnostics.separation as separation_module
     from superglm.distributions import NegativeBinomial
@@ -1311,7 +1310,7 @@ def test_strict_fit_reml_decides_on_the_theta_refit_it_returns(monkeypatch):
 
     monkeypatch.setattr(fit_ops, "finalize_reml_fit", finalize)
     monkeypatch.setattr(separation_module, "runtime_finding", finding)
-    # NEON: the start is already within 1e-3 of the joint fixed point; this asks for a refit.
+    # Tighten the joint tolerance so the alternation performs a refit from the REML-adjusted start.
     monkeypatch.setattr(fit_ops, "_NB_JOINT_RELATIVE_TOL", 1e-5)
 
     def fit():

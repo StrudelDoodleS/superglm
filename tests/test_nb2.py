@@ -1269,9 +1269,10 @@ class TestNB2AutoTheta:
 
     @pytest.mark.parametrize("direct_solve", ["auto", "structured"])
     def test_reml_theta_is_the_score_root_at_the_penalized_mean(self, direct_solve):
-        """The alternation's mean fits carry the RandomEffect penalty that fit_reml publishes.
+        """Under REML, ``estimate_theta`` solves the REML criterion's theta derivative at the penalised mean.
 
-        NEON: the score is the REML criterion's, less its determinant's part.
+        If this fails, the published NB2 size ignores either the random-effect penalty or the
+        REML log-determinant adjustment.
         """
         rng = np.random.default_rng(422)
         g = np.repeat(np.arange(20), 10)
@@ -1291,7 +1292,7 @@ class TestNB2AutoTheta:
 
         result = model.estimate_theta(X, y, fit_mode="reml")
 
-        # NEON: the joint search stops within 1e-3 of that root.
+        # The joint theta/REML search stops within 1e-3 relative of that root.
         root = solve_theta(
             y,
             model.predict(X),

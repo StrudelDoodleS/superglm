@@ -464,8 +464,8 @@ def test_estimate_theta_matches_master(row, characterisation_case):
         warnings.simplefilter("always")
         result = model.estimate_theta(X, y, fit_mode=row["fit_mode"])
     if row["fit_mode"] == "reml":
-        # NEON: master published the ordinary fits' theta with a REML fit; it is now the one the
-        # REML criterion finds with the smoothing, as mgcv's nb() does.
+        # Under REML, theta is estimated jointly with smoothing by the REML criterion,
+        # matching mgcv's nb().
         mgcv = {"nb_clamp005": 0.05067559, "nb_worst": 0.9957376}
         assert result.theta_hat == pytest.approx(mgcv[row["case"]], rel=1e-3)
         assert result.converged and result.warnings == []
@@ -648,8 +648,8 @@ def test_estimate_theta_interval_is_the_crossing_at_the_published_mean(character
     assert installed._ci_cache[0.1] == result._ci_cache[0.1]
     cutoff = chi2.ppf(0.9, 1)
     y = np.asarray(y, dtype=float)
-    # The published REML mean's own profile optimum, which the interval is
-    # inverted from; NEON: the profile carries the REML criterion's determinant part.
+    # The published REML mean's profile optimum (including the REML log-determinant term),
+    # from which the likelihood-ratio interval is inverted.
     optimum, optimum_nll = result._optimum()
     assert result.theta_hat == pytest.approx(optimum, rel=1e-3)
 
@@ -660,7 +660,8 @@ def test_estimate_theta_interval_is_the_crossing_at_the_published_mean(character
     # sign across a 1e-5 relative neighbourhood of it.
     for end in result.ci(0.1):
         assert excess(end * (1.0 - 1e-5)) * excess(end * (1.0 + 1e-5)) < 0.0
-    # NEON: master's theta_hat, 0.554, lay outside them and the summary said so.
+    # Joint REML estimation keeps theta_hat inside its interval with no mismatch caution
+    # (a fixed-mean ordinary-fit estimate of 0.554 fell outside the REML interval).
     assert result.ci(0.1)[0] < result.theta_hat < result.ci(0.1)[1]
     assert model.summary(alpha=0.1)._info["nb_theta_ci_status"] != "caution"
 

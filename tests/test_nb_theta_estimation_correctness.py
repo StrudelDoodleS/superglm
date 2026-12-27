@@ -450,7 +450,7 @@ class TestThetaBesideARandomEffect:
 
     @staticmethod
     def _brokers(rows: int, brokers: int) -> tuple[pd.DataFrame, np.ndarray]:
-        """NEON: brokers with ``rows`` policies each, spread 0.3 between them, true size 1.2."""
+        """Generate ``brokers`` groups of ``rows`` count observations each, with spread 0.3 and true NB2 size 1.2."""
         rng = np.random.default_rng([1, rows, 5, 3])
         broker = np.repeat(np.arange(brokers), rows)
         mu = 0.5 * np.exp(rng.normal(0.0, 0.3, brokers)[broker])
@@ -464,10 +464,11 @@ class TestThetaBesideARandomEffect:
 
     @pytest.mark.parametrize("rows, brokers", [(2, 200), (20, 60)])
     def test_the_size_minimises_the_criterion_that_chose_the_smoothing(self, rows, brokers):
-        """NEON: the size is where the REML criterion, over fits at fixed sizes, is least.
+        """Under ``fit_reml``, the estimated NB2 size minimises the REML criterion across fixed-size fits.
 
-        NEON: with the plug-in score root, size 13.84 against 1.18 on 2 rows a broker (1.52 off in
-        log size) and 1.079 against 0.967 on 20 (0.11 off). 0.02 allows for the parabola.
+        If this fails, overfitted random-effect means bias theta sharply upward (13.84 instead of
+        1.18 at 2 rows per level, and 1.079 instead of 0.967 at 20 rows per level). The 0.02 bound
+        allows for the quadratic interpolation step.
         """
         X, y = self._brokers(rows, brokers)
         with warnings.catch_warnings():
@@ -480,13 +481,19 @@ class TestThetaBesideARandomEffect:
         )
         least = 0.05 * (below - above) / (below - 2.0 * at + above)
         assert abs(least) < 0.02
-        # NEON: the published fit is the one at that size.
+        # Published predictions match a fixed-theta fit_reml at the estimated size.
         given = self._fit(X, y, model.theta_)
         np.testing.assert_allclose(given.predict(X), model.predict(X), rtol=1e-4)
 
     def test_a_size_the_rows_cannot_tell_from_the_random_effect_is_said(self):
-        """NEON: one warning, kept on the result, with 2 rows a broker; none with 20."""
-        with pytest.warns(UserWarning, match="hardly tell the NB2 size from 'broker'") as caught:
+        """Thin random-effect count models emit one warning kept on the result; dense ones stay quiet.
+
+        If this fails, users either miss the disclosure when rows barely separate the NB2 size
+        from a random effect (2 rows per level) or receive a spurious warning with 20 rows per level.
+        """
+        with pytest.warns(
+            UserWarning, match=r"barely separate the negative binomial size.*from 'broker'"
+        ) as caught:
             thin = self._fit(*self._brokers(2, 200), "auto")
         assert [str(w.message) for w in caught] == thin._nb_profile_result.warnings
         with warnings.catch_warnings():
@@ -495,7 +502,11 @@ class TestThetaBesideARandomEffect:
         assert ordinary._nb_profile_result.warnings == []
 
     def test_estimate_theta_by_reml_finds_the_size_fit_reml_does(self):
-        """NEON: ``estimate_theta`` refitted by REML at the ordinary fits' size, 5.77 here."""
+        """``estimate_theta(fit_mode="reml")`` matches ``fit_reml`` with ``NegativeBinomial("auto")``.
+
+        If this fails, ``estimate_theta`` publishes the biased ordinary-fit size (5.77 here)
+        instead of solving jointly under the REML criterion.
+        """
         X, y = self._brokers(5, 200)
         model = self._fit(X, y, 1.0)
         result = model.estimate_theta(X, y, fit_mode="reml")

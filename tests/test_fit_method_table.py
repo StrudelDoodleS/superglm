@@ -190,8 +190,11 @@ def test_an_estimate_theta_publication_refit_is_the_fit_it_inherits(prior):
 
 @pytest.mark.parametrize("estimate", ("estimate_theta", "estimate_p"))
 def test_estimating_the_family_after_fit_reml_keeps_the_smoothing(estimate):
-    """NEON: by default the refit is a REML fit too; it was an ordinary fit at the configured
-    smoothing, 25.5 and 26.2 degrees of freedom for 5.8 and 5.3."""
+    """After ``fit_reml()``, ``estimate_theta()`` and ``estimate_p()`` publish a REML refit by default.
+
+    If this fails, estimating the family parameter resets smoothing to the configured default
+    and inflates effective degrees of freedom (from ~5.8 / 5.3 to ~25.5 / 26.2 here).
+    """
     rng = np.random.default_rng(4)
     X = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 1200)})
     counts = rng.poisson(np.exp(0.4 + np.sin(2.0 * X["x"])) * rng.gamma(2.0, 0.5, 1200))
@@ -209,7 +212,7 @@ def test_estimating_the_family_after_fit_reml_keeps_the_smoothing(estimate):
     assert _owner().method_of(model) == "fit_reml"
     assert model.result.effective_df == pytest.approx(chosen, rel=0.05)
     if not theta:
-        # NEON: the search is the one a fit() model runs, to the digit.
+        # Candidate powers are searched with ordinary fits, producing the same power as after fit().
         assert result.p_hat == fitted("fit").estimate_p(X, y).p_hat
 
 
