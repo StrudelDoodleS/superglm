@@ -54,7 +54,7 @@ def _reading(
     the column's dtype gives the levels."""
     own = set(_labels_of(spec, here))
     others = set(_labels_of(spec, elsewhere)) - own
-    if not others or (blanks and not takes_blanks(spec)):  # the fit refuses the blank rows
+    if not others or (blanks and not takes_blanks(spec)):  # NEON: the fit refuses the blank rows
         return spec, set()
     if blanks and spec.missing == "level":
         own.add(LEVEL)
@@ -170,7 +170,8 @@ def warn_piece_levels(piece: str, levels: PieceLevels, compiled: Sequence[Any]) 
                 read = f"the {piece}'s reference level {spec._base_level!r}"
             elif isinstance(spec, RandomEffect | FactorSmooth) and spec.unseen == "error":
                 absent = spec._levels_elsewhere
-            elif isinstance(spec, OrderedCategorical):  # the fit itself names a special level
+            elif isinstance(spec, OrderedCategorical):
+                # NEON: a special level is off the curve, and the library's own warning names it.
                 free = {str(level) for level in spec._special_display}
                 absent = [v for v in getattr(spec, "_levels_elsewhere", ()) if str(v) not in free]
                 read = f"their place on the {piece}'s curve"
