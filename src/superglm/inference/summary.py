@@ -148,7 +148,7 @@ class _CoefRow:
 
     name: str
     group: str = ""  # feature group name for separator logic
-    term: Hashable = None  # NEON: key of the term the row reports, as the model holds it
+    term: Hashable = None  # Model key of the feature or interaction this row reports.
     coef: float | None = None
     se: float | None = None
     z: float | None = None

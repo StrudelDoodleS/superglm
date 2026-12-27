@@ -257,8 +257,9 @@ class LinkPredictor:
     ) -> dict[Any, DesignRows]:
         """Split ``contrast`` by term, moving any ``sz`` common curve onto its main effect.
 
-        NEON: ``tables`` also moves each level's own slope, at the average of its number, onto the
-        factor, where the rating tables read the level (``average_numbers``).
+        When ``tables`` is ``True``, also shifts each per-level numeric slope at its
+        evaluation point (``average_numbers``) from the interaction onto the parent
+        factor, matching ``relativities()`` and ``summary()``.
         """
         found = {name: contrast.only(own) for name, own in self.columns.items()}
         moved = [(name, *self.shared_curves[name][:2], curve) for name, curve in common.items()]

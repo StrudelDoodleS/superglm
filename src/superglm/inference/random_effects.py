@@ -178,7 +178,8 @@ def vectorized_conditional_unpooled_effect(
         effects[moving & np.isinf(low) & (update < 0.0)] = -np.inf
         effects[moving & np.isinf(high) & (update > 0.0)] = np.inf
     if isinstance(distribution, Binomial) and isinstance(link, LogLink):
-        # NEON: log of a probability is at most 0, so a level of events only stops there.
+        # Under a log link, probabilities cannot exceed 1 (eta <= 0), so each level's
+        # effect cannot exceed ``-base_eta`` on any of its positive-weight rows.
         own = sample_weight > 0.0
         np.minimum.at(effects, codes[own], -base_eta[own])
 

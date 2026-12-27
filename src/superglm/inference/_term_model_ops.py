@@ -347,13 +347,14 @@ def _dropped_tail(model, dropped: set, statistic: float, res_df: float = -1.0) -
 
 
 def _parts_test(rows: list, dropped: set) -> tuple[float, float, str]:
-    """Return ``(statistic, p_value, untested)`` for dropping terms, from the rows of ``summary()``.
+    """Return ``(statistic, p_value, untested)`` for ``dropped`` from ``summary()`` rows.
 
-    NEON: used where a dropped term has ``select=True``: the drop in deviance has no usual
-    reference there. One part is one fitted block: a curve, a curve per level, a free level, a
-    factor. p = smallest part p-value x number of parts, at most 1; valid whatever the dependence
-    (Bonferroni inequality; Dunn 1961, JASA 56(293), 52-64). ``statistic`` is that part's own.
-    ``untested`` names a part without a test; both figures are then NaN.
+    Used when a dropped term has ``select=True`` and a deviance-drop reference does
+    not apply. Combines the active parts removed (each curve, per-level curve, factor
+    block or free level) via Bonferroni (Dunn 1961, *JASA* 56(293), 52-64): ``p_value``
+    is the smallest part p-value times the number of parts, at most 1, and ``statistic``
+    is that part's statistic. If any part lacks a test, returns ``NaN`` for both and
+    names the untested parts in ``untested``; returns ``(NaN, NaN, "")`` if no part is active.
     """
     import scipy.spatial
     from scipy.stats import norm
@@ -364,7 +365,7 @@ def _parts_test(rows: list, dropped: set) -> tuple[float, float, str]:
     for row in own:
         block = row.heading or row
         free = row.point or row.subgroup_type == BLOCK or row.level_fit == "free"
-        # NEON: a block the selection penalty removed (inactive, or with error 0) is not a part.
+        # Exclude blocks shrunk out by the selection penalty (inactive or zero standard error).
         if block.is_spline and block.active:
             parts.append((block.wald_p, block.wald_chi2, block.name))
         elif (free or row.term not in whole) and not block.is_spline and row.se != 0.0:
@@ -446,29 +447,28 @@ def drop1(
     Estimated-scale families divide by the fitted ``phi``; known-scale
     families such as Poisson and Binomial divide by their unit scale, taken
     from the family. ``test="F"`` compares
-    ``(delta_deviance / delta_df) / phi`` (NEON: ``delta_df`` at least 1, except where a closed
-    curve is dropped) with an F reference whose residual
-    d.f. follows the fitted family's sample-weight contract; an F reference
-    presumes an estimated scale, so that path always divides by the fitted
-    dispersion. For an estimated-scale fit with exactly zero dispersion, an
-    unchanged reduced deviance is reported as statistic 0 and p-value 1; a
-    nonzero deviance change is undefined and raises an explicit error.
-    Dropping a closed curve, or an interaction with the whole of one, refers the
-    deviance drop to the chi-square mixture of its own shrinkage rather than to
-    ``delta_df``.
-    NEON: where a dropped term has ``select=True`` (and ``phi > 0``), ``statistic`` and
-    ``p_value`` come from ``summary()``'s tests of the parts the drop removes, because
-    smoothing selection on the same rows can shrink a curve to zero and invalidates a
-    standard chi-square or F reference: the smallest p-value times the number of parts
-    (``_parts_test``), NaN with a warning where a part has no test.
+    ``(delta_deviance / reference_df) / phi`` (where ``reference_df`` is
+    ``max(delta_df, 1)``, or ``delta_df`` when a closed curve is dropped) with
+    an F reference whose residual d.f. follows the fitted family's
+    sample-weight contract; an F reference presumes an estimated scale, so
+    that path always divides by the fitted dispersion. For an estimated-scale
+    fit with zero dispersion, an unchanged reduced deviance reports statistic
+    0 and p-value 1; a non-zero deviance change raises an explicit error.
+
+    Dropping a closed curve, or an interaction with the whole of one, refers
+    the deviance drop to the chi-square mixture of its own shrinkage rather
+    than to ``delta_df``. When a dropped term has ``select=True`` (and
+    ``phi > 0``), smoothing selection on the same rows can shrink a curve to
+    zero and invalidates a standard chi-square or F reference; ``statistic``
+    and ``p_value`` then come from ``summary()``'s tests of the active parts
+    removed via ``_parts_test`` (Bonferroni: smallest p-value times the number
+    of parts, at most 1; ``NaN`` with a warning if any part lacks a test).
     When other columns explain all of a non-closed, non-``select`` term
-    (``edf_full - edf_reduced <= 1e-4``), ``p_value`` is ``NaN``; when ``delta_df``
-    is positive but below 1, the chi-square or F reference uses 1 degree of
-    freedom.
-    For estimated-scale families, a chi-square or F reference assumes no single
-    row dominates the dispersion; a warning names any term with ``p_value < 0.05``
-    where one row contributes over a quarter of the reduced model's Pearson
-    chi-square.
+    (``edf_full - edf_reduced <= 1e-4``), ``p_value`` is ``NaN``; when
+    ``delta_df`` is positive but below 1, both the F statistic and the
+    chi-square or F reference use 1 degree of freedom. For estimated-scale
+    families, a warning names any term with ``p_value < 0.05`` where one row
+    contributes over a quarter of the reduced model's Pearson chi-square.
     Pass ``criteria=True`` to append ``delta_aic`` and ``delta_bic`` columns
     (via ``_criteria_moved``).
     """
@@ -685,8 +685,9 @@ def drop1(
     if untested:
         named = "; ".join(f"{name!r}: {part}" for name, part in untested.items())
         warn_caller(
-            f"NEON: drop1(): no statistic or p_value for {named}. summary() gives no test for the "
-            "part named (its error is blank there), and the drop removes it with the others."
+            f"drop1(): no statistic or p_value for {named}. Every listed part lacks a test in "
+            "summary(), and dropping the feature removes it alongside the other parts. Check "
+            "summary() to see why it has no test and to inspect the remaining parts."
         )
     if not rows:  # No terms to drop: return an empty table with the standard columns.
         columns = "feature deviance_full deviance_reduced delta_deviance delta_df statistic p_value"

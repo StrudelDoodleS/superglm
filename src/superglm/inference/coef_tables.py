@@ -1301,11 +1301,11 @@ class _CoefTable:
         return self.with_level_test(g, "factor", rows)
 
     def at_averages(self, g: GroupSlice, spec: Any) -> _CoefTable:
-        """Return this table with factor ``g``'s coefficients read at its slopes' numeric averages.
+        """Return a copy of this table with factor ``g`` evaluated at its slopes' numeric averages.
 
-        Evaluating at zero instead would report level effects at an arbitrary origin (such as
-        year 0 for calendar years). NEON: a copy; ``g``'s effects, errors, separation and
-        covariance replace its coefficients'. The table itself without per-level slopes.
+        Returns ``self`` when ``g`` has no per-level numeric slopes; otherwise replaces
+        ``g``'s effects, standard errors, separation flags and block covariance so level
+        effects are not reported at an arbitrary origin (such as year 0).
         """
         slopes = slopes_beside(
             g.feature_name, self.interaction_specs, self.active_groups, self.groups
@@ -1317,7 +1317,8 @@ class _CoefTable:
         read.errors = {**self.errors, g.name: errors}
         read.beta, read.estimable = self.beta.copy(), self.estimable.copy()
         read.estimable[g.sl] = ~np.isnan(errors)
-        read.contrast_estimable = read.sandwich_covariance = None  # the errors have decided
+        # Estimability and robust covariance are already applied in ``errors``.
+        read.contrast_estimable = read.sandwich_covariance = None
         if self.separated is not None:
             read.separated = self.separated.copy()
         for average, _, own in slopes:
