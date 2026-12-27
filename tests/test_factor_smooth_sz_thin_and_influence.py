@@ -3808,6 +3808,46 @@ def test_a_holdout_drop_term_starts_from_the_predicted_predictor() -> None:
     assert abs(reported - (dropped - full)) <= bound
 
 
+def test_a_broker_of_one_claim_leaves_the_other_brokers_figures_alone() -> None:
+    """NEON: two brokers of one claim each, beside a curve per broker: what dropping the common
+    curve costs held-out rows of the other brokers, and what banding it moves, read as they do
+    without those two (1e36 and 24,161% before)."""
+    from superglm.diagnostics.term_diagnostics import term_drop_diagnostics
+
+    rng = np.random.default_rng(7)
+    broker = np.concatenate([rng.integers(0, 6, 900), [6, 7]])
+    frame = pd.DataFrame(
+        {"age": rng.uniform(18, 80, 902), "broker": [f"b{code}" for code in broker]}
+    )
+    mean = np.exp(1.0 + 0.4 * np.sin(frame["age"] / 12.0) + 0.1 * (broker % 3))
+    y = rng.gamma(3.0, mean / 3.0)
+
+    def read(rows):
+        rows, target = frame.iloc[rows].reset_index(drop=True), y[rows]
+        model = SuperGLM(
+            family="gamma",
+            link="log",
+            selection_penalty=0,
+            features={"age": Spline(k=7, lambda_policy=LambdaPolicy.fixed(5.0))},
+            interactions=[
+                FactorSmooth(
+                    "age", group="broker", basis="sz", lambda_policy=LambdaPolicy.fixed(5.0)
+                )
+            ],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit_reml(rows, target)
+            held = dict(X_val=frame[:300], y_val=y[:300], sample_weight_val=np.ones(300))
+            table = term_drop_diagnostics(model, rows, target, None, mode="holdout", **held)
+            impact = model.discretization_impact(rows, target, n_bins=20)
+        costs = table.set_index("feature")["delta_deviance"]
+        return costs["age"], impact.metrics["mean_abs_prediction_change_pct"]
+
+    with_them, without = read(np.arange(902)), read(np.flatnonzero(broker < 6))
+    np.testing.assert_allclose(with_them, without, rtol=0.1)
+
+
 def test_sz_aliased_levels_converge_beside_a_laplace_excluded_column(monkeypatch) -> None:
     """Two weightless levels beside ``xt``, which only two rows of weight 1e-15 move (#432 e).
 

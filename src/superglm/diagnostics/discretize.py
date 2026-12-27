@@ -1338,6 +1338,22 @@ def _nearest_grid_index(grid: NDArray, x: NDArray) -> NDArray:
     return np.where(take_left, right - 1, right).astype(np.intp)
 
 
+def _population_share(model, name: str, spec, x: NDArray) -> NDArray | float:
+    """NEON: what ``sz`` terms add to the main curve ``name`` at ``x``; 0.0 for most models."""
+    from superglm.features.factor_smooth import population_curve_shift
+
+    return population_curve_shift(
+        name, spec, x, model._interaction_specs, model._groups, model.result.beta
+    )
+
+
+def _reported_curve(model, name: str, spec, own: NDArray, x: NDArray) -> NDArray:
+    """NEON: main curve ``name`` as reported at ``x``: its coefficients ``own`` plus the share."""
+    from superglm.model import base
+
+    return base._score_feature(spec, x, beta=own) + _population_share(model, name, spec, x)
+
+
 def _weighted_correlation(x: NDArray, y: NDArray, weights: NDArray) -> float:
     """Correlation under frequency mass or unit physical-row mass."""
     positive = weights > 0.0
@@ -1347,6 +1363,9 @@ def _weighted_correlation(x: NDArray, y: NDArray, weights: NDArray) -> float:
     # squared deviations finite for means near the top of the float64 range.
     x_active = x_active / np.max(np.abs(x_active))
     y_active = y_active / np.max(np.abs(y_active))
+    # NEON: one price for every row, up to the rounding of exp(eta): no correlation is defined
+    if min(np.ptp(x_active), np.ptp(y_active)) <= 64 * np.finfo(np.float64).eps:
+        return float("nan")
     mass = np.asarray(weights[positive], dtype=np.float64)
     mass /= np.sum(mass, dtype=np.float64)
     x_centered = x_active - float(np.sum(mass * x_active))
@@ -1683,8 +1702,10 @@ def discretization_impact(
         if term is None:
             raise RuntimeError(f"prediction plan does not define fitted term {name!r}")
         beta_feature = beta[np.asarray(term["beta_idx"], dtype=np.intp)]
-        log_rel_smooth = scored(term)[rows]
-        main_at = partial(base._score_feature, term["spec"], beta=beta_feature)
+        # NEON: the curve reported, main effect plus its sz terms' population share: beside
+        # levels without a curve of their own the main effect alone is not determined
+        main_at = partial(_reported_curve, model, name, term["spec"], beta_feature)
+        log_rel_smooth = scored(term)[rows] + _population_share(model, name, term["spec"], x_raw)
 
         # Compute bin edges using the selected strategy
         if bin_strategy == "exact":
@@ -1978,9 +1999,11 @@ def discretization_impact(
             evaluation_weight, dist.deviance_unit, y, predictions
         )
         deviance_change = deviance_discretized - deviance_original
-        deviance_change_pct = (
-            100.0 * deviance_change / deviance_original if deviance_original > 0 else 0.0
-        )
+        # NEON: from a deviance of zero, no change is 0% and any change has no percentage (NaN)
+        if deviance_original > 0:
+            deviance_change_pct = 100.0 * deviance_change / deviance_original
+        else:
+            deviance_change_pct = float("nan") if deviance_change else 0.0
         # Prediction-only summaries follow the geometry mass: replication rows
         # under the frequency contract, physical rows under the prior one.
         safe_orig = np.maximum(np.abs(original_predictions), 1e-300)

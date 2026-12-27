@@ -1849,3 +1849,21 @@ class TestExactlyTabulatedInteractionIsNotDiscretized:
         model, df, y = self._model()
         with pytest.raises(ValueError, match="not continuous-by-continuous"):
             model.discretization_impact(df, y, features=["region:band"])
+
+
+def test_a_figure_with_nothing_to_divide_by_is_blank():
+    """NEON: one band gives every row one price, which has no correlation with anything; a tariff
+    fitted exactly has no deviance to be a percentage of."""
+    years = np.repeat(np.arange(4.0), 64)
+    X = pd.DataFrame({"years": years})
+    claims = np.random.default_rng(25).poisson(0.2 + 0.1 * years).astype(float)
+    model = SuperGLM(selection_penalty=0.0, features={"years": Polynomial(2)}).fit(X, claims)
+    assert np.isnan(
+        model.discretization_impact(X, claims, n_bins=1).metrics["prediction_correlation"]
+    )
+
+    tariff = 100.0 + 10.0 * years
+    exact = SuperGLM(family="gaussian", selection_penalty=0.0, features={"years": Polynomial(1)})
+    impact = exact.fit(X, tariff).discretization_impact(X, tariff, n_bins=2, bin_strategy="uniform")
+    assert impact.metrics["deviance_discretized"] == pytest.approx(64 * 4 * 25.0)
+    assert np.isnan(impact.metrics["deviance_change_pct"])

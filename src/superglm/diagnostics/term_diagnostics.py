@@ -380,7 +380,7 @@ def _drop_term_holdout(
     # Each term's ``EtaSum`` handles: the drop removes them all, a compensated
     # pair's carried ``c' beta`` included.
     contributions: dict[str, list] = {}
-    from superglm.features.factor_smooth import FactorSmooth
+    from superglm.features.factor_smooth import FactorSmooth, population_curve_shift
     from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
 
     _ensure_factor_smooth_levels_recorded(model)
@@ -393,10 +393,15 @@ def _drop_term_holdout(
         centre_shifts[term["name"]] = 0.0
         if isinstance(spec, FactorSmooth) and spec._has_population_offset:
             # as ``predict`` scores it (#432): thin and unseen levels from the population
-            contribution, _ = base._score_unidentified_factor_smooth(
-                term, X_val, beta, population=False, features=features
+            own, shared = (
+                base._score_unidentified_factor_smooth(
+                    term, X_val, beta, population=population, features=features
+                )[0]
+                for population in (False, True)
             )
-            handle = accumulated.add(contribution)
+            handle = accumulated.add(own - shared)
+            # NEON: the population curve stays when the sz term goes: it is the main curve's
+            accumulated.add(shared)
         elif block is not None and np.any(block != 0.0):
             if accumulated.compensated:
                 handle = base._add_centred_term(accumulated, term, X_val, beta, block)
@@ -407,6 +412,18 @@ def _drop_term_holdout(
             handle = accumulated.add(base._score_prediction_term_exact(term, X_val, beta))
         contributions[term["name"]] = [handle]
         if term["name"] in main_names:
+            share = population_curve_shift(
+                term["name"],
+                spec,
+                X_val.column_array(term["name"]),
+                model._interaction_specs,
+                model._groups,
+                beta,
+            )
+            if np.any(share != 0.0):
+                # NEON: ``shared`` above holds this share: it goes when the main curve goes
+                contributions[term["name"]].append(accumulated.add(share))
+                accumulated.add(-share)
             shift = base._held_level_shift(
                 term,
                 X_val,
@@ -465,9 +482,9 @@ def _drop_term_holdout(
                 "rows_without_mean": n_missing,
             }
         )
-    table = pd.DataFrame(rows)
+    table = pd.DataFrame(rows, columns=["feature", "delta_deviance", "rows_without_mean"])
     if not unavailable:
-        return table.drop(columns="rows_without_mean", errors="ignore")
+        return table.drop(columns="rows_without_mean")
     warn_caller(
         f"Without {', '.join(unavailable)} the model has no predicted mean under the "
         f"{type(model._link).__name__} on that many held-out rows of positive weight that "
