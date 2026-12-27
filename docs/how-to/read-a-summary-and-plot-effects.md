@@ -297,6 +297,11 @@ The default `n_bins=150` is a **budget** rather than a target: the exporter emit
 intervals (and at most one more for each end of
 [an interaction on a stretch](specify-interactions.md#rating-tables)).
 
+NEON: except: a band is halved while a curve read on it (the main effect, or the main effect plus one level's
+curve) moves by more than `band_max_error` (10%) inside it and by more than four times its share of the
+curve's whole movement. So a gap in the column, or a thin tail, gets rows of its own past `n_bins`; bands
+that are not cut stay as they are.
+
 Under `bin_strategy="exposure_quantile"` (the default) and `"winsorized"`, a column of whole numbers
 with at most `n_bins` distinct values gets a rating band for each value — `[30.0, 31.0)` and so on,
 with the last band closed on the largest value, `[47.0, 47.0]` (except on a closed curve with
@@ -307,7 +312,7 @@ seen in the data or not, with the curve's own factor). Thus 30 distinct ages exp
 Every other banded column is an approximation: a column with decimals is binned even when it has fewer
 distinct values than the budget, and a whole-number column with more than `n_bins` values groups
 several values into one band. On freMTPL2's log density (1,607 distinct values, 145 bands), the worst
-value reads **13.5% out** (7 policies, in the least dense communes) and 1% of the book reads more than
+value reads **6.4% out** (7 policies, in the least dense communes) and 0.3% of the book reads more than
 1% out — concentrated in the wide intervals the quantile strategy opens in the sparse tails, where
 exposure is thinnest and a single large risk absorbs all of it.
 

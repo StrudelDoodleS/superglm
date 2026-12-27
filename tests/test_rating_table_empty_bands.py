@@ -74,6 +74,25 @@ def _payload_blocks(payload):
     return {block.name: block.table.set_index(block.table.columns[0]) for block in blocks}
 
 
+@pytest.mark.parametrize("column, step", [("age", 1.0), ("power", 0.25)])
+def test_a_row_over_a_gap_is_near_the_prediction_anywhere_in_its_band(book, column, step):
+    """NEON: no value has rows from 41 to 69 (age), 3 to 7 (power): every row still within 10% of predict, by area too."""
+    X, y = book
+    curve, area = sg.s(column, k=8), sg.cat("area", base="A")
+    terms = [curve, area, sg.interaction(curve, area, name="pair")]
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms).fit_reml(X, y)
+    payload = model.rating_table_payload(X, y, impact_bins=())
+    tables = _payload_blocks(payload)
+    low = np.array([float(key[1:].split(",")[0]) for key in tables[column].index])
+    values = np.arange(np.ceil(low[0]), X[column].max(), step)
+    band = np.searchsorted(low, values, side="right") - 1
+    for level in "AB":
+        factor = tables[column]["Relativity"] * tables["pair"][level]
+        factor *= payload.base_relativity * tables["area"].loc[level, "Relativity"]
+        predicted = model.predict(pd.DataFrame({column: values, "area": level}))
+        np.testing.assert_allclose(factor.iloc[band], predicted, rtol=0.1)
+
+
 def _workbook_blocks(path, payload):
     """The payload's tables as the workbook holds them: a title, and two rows below it a header."""
     sheet = load_workbook(path, data_only=True)["Rating Tables"]

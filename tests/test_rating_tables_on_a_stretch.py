@@ -154,7 +154,8 @@ def test_the_tables_multiply_to_the_prediction(book, fitted, stretch, strategy):
 @pytest.mark.parametrize("strategy", STRATEGIES[:3])
 @pytest.mark.parametrize("n_bins", [7, 40])
 def test_a_stretch_adds_its_ends_to_the_bands_and_moves_none(book, fitted, n_bins, strategy):
-    options = {"n_bins": n_bins, "bin_strategy": strategy}
+    # NEON: a loose band_max_error, so that no band is cut for the curve's movement in it.
+    options = {"n_bins": n_bins, "bin_strategy": strategy, "band_max_error": 1.0}
     whole, part = (
         _edges(_block(_payload(fitted(s), book, **options), "DrivAge")) for s in (None, WITHIN)
     )

@@ -165,12 +165,13 @@ count, as a summary of the fitted exposure rather than something to rate from.
 Under the default `"exposure_quantile"` (or `"winsorized"`) binning, a column of
 whole numbers with at most `n_bins` distinct values gets one rating band per
 value and matches the fitted curve at each — on the French motor book at
-`n_bins=150`, `DrivAge` exports as 83 bands, `VehAge` as 78, `BonusMalus` as
-115 and `VehPower` as 12, each right at every value (`0.00%` error). Every other
+`n_bins=150`, `DrivAge` exports as 83 bands, `VehAge` as 87, `BonusMalus` as
+123 and `VehPower` as 12, each right at every value (`0.00%` error). NEON: `VehAge` has 78 values and
+`BonusMalus` 115: the other rows are ages and scores no policy has, where the curve moves by over 10%. Every other
 binned smooth — a column with decimals, or a whole-number column with more
 distinct values than `n_bins` — is an approximation by construction: on the same
 book, `LogDensity` (1,607 distinct values) exports as 145 bands, with the worst
-value **13.51% out** (7 policies; 6,728 policies more than 1% out).
+value **6.42% out** (7 policies; 1,808 policies more than 1% out).
 `continuous_kind="ppform"` exports any fitted spline as the piecewise cubic
 polynomial it already is: across the five curves of that book it matches
 `model.predict` within **4.9e-15**, in 13 rows rather than 145 for `LogDensity`.

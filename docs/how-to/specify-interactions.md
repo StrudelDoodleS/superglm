@@ -476,7 +476,8 @@ $1.042 \times 1.078 \times 1.000 = 1.123$.
   `age.above(70)` leaves 70 outside, integer ages start the inside band at 71
   (`[67.0, 71.0)`, `[71.0, 79.0)`); continuous ages start at
   `70.00000000000001`.
-- **Band count:** each edge adds at most one band to `n_bins`. Under
+- **Band count:** each edge adds at most one band to `n_bins`. NEON: a band in which a curve moves by over
+  10% (`band_max_error`) and over four times its share is cut, past `n_bins`. Under
   `bin_strategy="exact"`, `n_bins` stays the hard cap (raising `ValueError` if
   too small to separate the two sides).
 - **Tensors, ordered terms and short export frames:** two-spline grids place a

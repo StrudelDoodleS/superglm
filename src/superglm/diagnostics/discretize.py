@@ -1052,14 +1052,70 @@ def unidentified_factor_smooths(model) -> dict[Hashable, str]:
     return named
 
 
+#: NEON: a rating band is cut when a curve moves inside it by more than ``band_max_error`` and by more
+#: than this many times its fair share, the curve's whole movement over ``n_bins``.
+_STARVED = 4.0
+
+
+def _curves_on_bands(model, covariate: Hashable, x: NDArray) -> NDArray:
+    """NEON: log curves at ``x`` that a table reads on the bands of ``covariate``, one column each:
+    the main effect, and the main effect plus each level of every interaction banded on it."""
+    from superglm.model import base
+
+    plan, beta, main = base._prediction_plan(model), model.result.beta, np.zeros(len(x))
+    for term in plan["features"]:
+        if term["name"] == covariate:
+            main = base._score_feature(term["spec"], x, beta=beta[term["beta_idx"]])
+    columns = [main[:, None]]
+    for term in plan["interactions"]:
+        ispec = term["spec"]
+        if ispec.parent_names[0] == covariate and is_spline_categorical(ispec):
+            columns.append(main[:, None] + ispec.level_log_deviations(x, beta[term["beta_idx"]]))
+    return np.hstack(columns)
+
+
+def rating_edges(
+    model,
+    covariate: Hashable,
+    x: NDArray,
+    geometry_weight: NDArray,
+    n_bins: int,
+    bin_strategy: str,
+    band_max_error: float,
+    ends: StretchEnds,
+) -> NDArray:
+    """NEON: band edges of ``covariate``, whose values are ``x``: the strategy's, one at each of
+    ``ends``, and each band halved while a curve read on it (``_curves_on_bands``) moves too much
+    inside it, at five points: over ``band_max_error`` and over ``_STARVED`` fair shares. So a gap or a
+    thin tail gets bands of its own, past ``n_bins``. Whole-number columns are cut at whole numbers."""
+    edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
+    whole, limit = bool(np.all(x == np.floor(x))), None
+    while True:
+        lower, top = edges[:-1], np.nextafter(edges[1:], edges[:-1])
+        if ends.circle is None:
+            top[-1] = edges[-1]  # NEON: the last band holds its upper end
+        points = [(1.0 - share) * lower + share * top for share in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        middle = np.ceil(points[2]) if whole else points[2]
+        inside = np.clip(np.floor(points) if whole else points, lower, top)
+        curves = _curves_on_bands(model, covariate, ends.on_curve(inside.ravel()))
+        moves = np.ptp(curves.reshape(*inside.shape, -1), axis=0)
+        if limit is None:
+            limit = np.maximum(np.log1p(band_max_error), _STARVED * moves.sum(axis=0) / n_bins)
+        cut = np.any(moves > limit, axis=1) & (middle > lower) & (middle <= top)
+        if not np.any(cut):
+            return edges
+        edges = np.insert(edges, np.flatnonzero(cut) + 1, middle[cut])
+
+
 def spline_categorical_bins(
+    model,
     ispec,
     beta: NDArray,
     x: NDArray,
     geometry_weight: NDArray,
     n_bins: int,
     bin_strategy: str,
-    ends: StretchEnds,
+    band_max_error: float,
 ) -> tuple[NDArray, NDArray]:
     """Bin a ``SplineCategorical`` covariate and tabulate each level's curve.
 
@@ -1070,7 +1126,7 @@ def spline_categorical_bins(
     workbook ships and the table the sheet measures are one computation.
 
     The bins are the main effect's: the same covariate, geometry weights,
-    ``n_bins`` and strategy through the same ``_compute_edges``, so a binned
+    ``n_bins`` and strategy through the same ``rating_edges``, so a binned
     main effect on this covariate and this block carry identical intervals.
     ``bin_strategy="exact"`` has no edges to compute from the covariate alone:
     it bands curves against their standard errors, jointly with the main
@@ -1081,11 +1137,19 @@ def spline_categorical_bins(
     when it holds no mass), which is a POINT, not an average of the curve over
     the bin: the table is then the model itself at the representative, for
     every level, whether or not the level has rows in that bin.
-
-    ``ends`` is the covariate's ``stretch_ends``, which the bins keep an edge at.
     """
     x = np.asarray(x, dtype=np.float64)
-    edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
+    ends = stretch_ends(model, axis_term(ispec), x, n_bins)
+    edges = rating_edges(
+        model,
+        ispec.parent_names[0],
+        x,
+        geometry_weight,
+        n_bins,
+        bin_strategy,
+        band_max_error,
+        ends,
+    )
     n_edge_bins = len(edges) - 1
     index = np.clip(np.digitize(x, edges, right=False), 1, n_edge_bins) - 1
 
@@ -1437,7 +1501,8 @@ def discretization_impact(
         Link-scale offset aligned to ``X``. Used when comparing original and
         discretized predictions for offset-fitted models.
     n_bins : int, default 100
-        Number of bins per feature (or maximum band count under ``"exact"``).
+        Number of bins per feature (or maximum band count under ``"exact"``). NEON: cuts
+        for ``band_max_error`` go past it.
         Where a spline-by-categorical interaction is on a stretch of the
         feature, an edge at each stretch end keeps every bin on one side of it;
         each adds at most one bin to ``n_bins``, but counts towards the maximum
@@ -1483,7 +1548,8 @@ def discretization_impact(
         term's log relativity (native centering).
     band_max_error : float, default 0.10
         Under ``"exact"``: the largest relative error of a band factor against
-        the curve.
+        the curve. NEON: under the others, the most a curve may move inside a band before
+        the band is cut (or four times its share of the whole movement, if larger).
 
     Returns
     -------
@@ -1725,8 +1791,8 @@ def discretization_impact(
             band_diagnostics.update(banded.diagnostics)
         else:
             ends = stretch_ends(model, name, x_raw, n_bins)
-            edges = _edges_at_stretch_ends(
-                _compute_edges(x_raw, band_geometry, n_bins, bin_strategy), ends
+            edges = rating_edges(
+                model, name, x_raw, band_geometry, n_bins, bin_strategy, band_max_error, ends
             )
             exact_factors = None
         actual_n_bins = len(edges) - 1
@@ -1920,13 +1986,14 @@ def discretization_impact(
             log_deviation = joint_bands[parent1].cells[name]
         else:
             edges, log_deviation = spline_categorical_bins(
+                model,
                 ispec,
                 beta_term,
                 x_values,
                 geometry_weight[rows],
                 n_bins,
                 bin_strategy,
-                stretch_ends(model, axis, x_values, n_bins),
+                band_max_error,
             )
         band = np.clip(np.digitize(x_values, edges, right=False), 1, len(edges) - 1) - 1
         total_delta[rows] += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact

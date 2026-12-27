@@ -1881,6 +1881,7 @@ def _spline_categorical_block(
     sample_weight: NDArray | None,
     n_bins: int,
     bin_strategy: str,
+    band_max_error: float,
     banded: pd.DataFrame | None = None,
 ) -> InteractionTableBlock:
     """A per-level spline deviation as one relativity per row key and level.
@@ -1908,7 +1909,6 @@ def _spline_categorical_block(
         has_ordinal_parent,
         ordinal_parent_cells,
         spline_categorical_bins,
-        stretch_ends,
     )
 
     parent1, axis = ispec.parent_names[0], axis_term(ispec)
@@ -1932,13 +1932,14 @@ def _spline_categorical_block(
         rows = paired(ispec, x)
         x = x[rows]
         edges, log_deviation = spline_categorical_bins(
+            model,
             ispec,
             _interaction_beta(model, name),
             x,
             geometry_weight[rows],
             n_bins,
             bin_strategy,
-            stretch_ends(model, axis, x, n_bins),
+            band_max_error,
         )
         keys = _interval_keys(edges[:-1], edges[1:], closed=closed)
         kind = "spline_cells"
@@ -1971,6 +1972,7 @@ def _interaction_blocks(
     frame: EagerFrame | None = None,
     sample_weight: NDArray | None = None,
     bin_strategy: str = "exposure_quantile",
+    band_max_error: float = 0.10,
     banded_tables: dict[str, pd.DataFrame] | None = None,
 ) -> list[InteractionTableBlock]:
     from superglm.diagnostics.discretize import is_spline_categorical
@@ -1988,7 +1990,15 @@ def _interaction_blocks(
             banded = banded_tables.get(name) if banded_tables is not None else None
             blocks.append(
                 _spline_categorical_block(
-                    model, name, ispec, frame, sample_weight, n_bins, bin_strategy, banded
+                    model,
+                    name,
+                    ispec,
+                    frame,
+                    sample_weight,
+                    n_bins,
+                    bin_strategy,
+                    band_max_error,
+                    banded,
                 )
             )
             continue
@@ -2388,6 +2398,10 @@ def build_rating_table_payload(
       positive-weight physical row under ``"prior"``); a bin that no row of
       positive weight falls in, which ``bin_strategy="uniform"`` can leave, has
       the curve's relativity inside it. ``n_bins`` is a BUDGET, not a target.
+      NEON: a band is halved while a curve read on it (the main effect, or it plus one
+      level's curve) moves by over ``band_max_error`` and over four times its share of
+      the curve's whole movement, so a gap or thin tail gets rows of its own past
+      ``n_bins``.
       Under ``"exposure_quantile"`` and ``"winsorized"``, a column of whole
       numbers with at most ``n_bins`` distinct values gets a band for each
       number, reading the curve at that value. Every other banded column is an
@@ -2396,8 +2410,8 @@ def build_rating_table_payload(
       their average. In every binned block (main effect, interaction or banded
       offset, under every ``bin_strategy``), the last band's key is right-closed
       at the largest value, such as ``[81.0, 90.0]``. On freMTPL2's log density
-      (1,607 distinct values) at ``n_bins=150``, the worst value reads 13.5% out
-      and 1% of policies read more than 1% out. Under
+      (1,607 distinct values) at ``n_bins=150``, the worst value reads 6.4% out
+      and 0.3% of policies read more than 1% out. Under
       ``bin_strategy="exact"``, the fewest bands up to ``n_bins`` are placed to
       keep the band average within
       ``min(band_se * SE, log(1 + band_max_error))`` of the curve at every
@@ -2769,6 +2783,7 @@ def build_rating_table_payload(
         frame=frame,
         sample_weight=sample_weight,
         bin_strategy=bin_strategy,
+        band_max_error=band_max_error,
         banded_tables=selected.interaction_tables if selected is not None else None,
     )
 
@@ -2891,7 +2906,8 @@ def export_rating_tables(
         Relative tolerance when verifying an ``offset_source`` relation.
     n_bins : int, default 150
         Bin budget for binned continuous terms, sampled interaction grids, and
-        maximum band count under ``bin_strategy="exact"``.
+        maximum band count under ``bin_strategy="exact"``. NEON: other strategies
+        go past it to cut a band a curve moves in (``band_max_error``).
     impact_bins : tuple of int, default (20, 50, 100, 200, 250)
         Bin counts swept on the discretization-impact sheet alongside ``n_bins``.
         Passing an empty tuple ``()`` leaves the impact table and sheet empty
@@ -2910,7 +2926,9 @@ def export_rating_tables(
     band_se : float, default 1.0
         Pointwise standard-error tolerance under ``bin_strategy="exact"``.
     band_max_error : float, default 0.10
-        Maximum relative error tolerance under ``bin_strategy="exact"``.
+        Maximum relative error tolerance under ``bin_strategy="exact"``. NEON: under the
+        others, the most a curve may move inside a band before the band is cut (or
+        four times the band's share of the curve's whole movement, if larger).
     format : str or None, default None
         Optional explicit output format (``"xlsx"``, ``"xlsm"``, or ``"excel"``;
         inferred from ``file_path`` when ``None``).
@@ -2930,7 +2948,7 @@ def export_rating_tables(
           (under ``"exposure_quantile"`` and ``"winsorized"``, a whole-number
           column with at most ``n_bins`` distinct values gets a band for each
           number; every other column is approximated — on freMTPL2's log density
-          at ``n_bins=150``, the worst value reads 13.5% out).
+          at ``n_bins=150``, the worst value reads 6.4% out).
         - ``"ppform"`` writes each spline of ``degree <= 3`` in its exact
           piecewise-polynomial form as SEVEN columns rather than three:
           ``<feature>``, ``Relativity``, and ``Weight`` followed by ``a``,

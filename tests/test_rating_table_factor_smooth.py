@@ -151,7 +151,7 @@ def test_the_impact_sheet_measures_the_grid_of_a_decimal_column(book):
 
     change = 100 * np.abs(_rate(payload, X, "density") / model.predict(X) - 1)
     sheet = payload.discretization_impact.set_index("feature").loc["density:region:fs"]
-    assert sheet["actual_bins"] == 12 * 3
+    assert sheet["actual_bins"] == len(payload.interactions[0].table) * 3
     assert sheet["max_abs_prediction_change_pct"] == pytest.approx(change.max(), rel=1e-9)
     assert (
         change.max() > 1

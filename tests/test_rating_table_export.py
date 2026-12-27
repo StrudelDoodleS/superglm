@@ -760,7 +760,8 @@ def test_default_selected_bins_are_150():
     assert payload.selected_n_bins == 150
     assert isinstance(payload.summary, SummaryExportPayload)
     assert not hasattr(payload, "summary_lines")
-    assert len(age_block.table) <= 150
+    # NEON: 150 bands, and the cuts of those in which this noisy curve moves by over 10%.
+    assert 150 <= len(age_block.table) < 1.1 * 150
     assert {"age", "Relativity", "Weight"} <= set(age_block.table.columns)
 
 
@@ -1185,7 +1186,7 @@ _CONTINUOUS_KIND_CLAIMS = (
     # ``to - from`` has no such column to divide by.
     "u = (x - lower) / (upper - lower)",
     "a band for each number",
-    "13.5% out",
+    "6.4% out",
     "SEVEN columns rather than three",
     "both bounds back out of the interval key",
     "un-upgraded loader still reads it as a step function",
@@ -1273,15 +1274,18 @@ def test_the_continuous_kind_documentation_states_what_the_payload_emits():
 
     # ``n_bins`` is a budget: 30 whole ages under it get one row each, a budget of
     # 29 forces binning, and 30 ages with half-integer decimals bin into fewer rows.
-    def ages(model, X, n_bins):
-        payload = build_rating_table_payload(model, X, y, n_bins=n_bins)
+    def ages(model, X, n_bins, band_max_error=0.10):
+        payload = build_rating_table_payload(
+            model, X, y, n_bins=n_bins, band_max_error=band_max_error
+        )
         return next(block for block in payload.main_effects if block.name == "age")
 
     assert ages(model, X, 150).kind == "continuous"
     assert len(ages(model, X, 150).table) == X["age"].nunique() == 30
     assert len(ages(model, X, 29).table) < 30
     halved, X_halved, _ = _fit_ppform_doc_model(age_step=0.5)
-    assert len(ages(halved, X_halved, 150).table) < X_halved["age"].nunique() == 30
+    # NEON: at the default 10% this noisy curve's bands are cut, into 47 rows.
+    assert len(ages(halved, X_halved, 150, 1.0).table) < X_halved["age"].nunique() == 30
 
     for function in _CONTINUOUS_KIND_ENTRY_POINTS.values():
         assert "``Polynomial`` terms stay binned" in _flat(function.__doc__ or "")
@@ -1348,7 +1352,7 @@ def test_the_unbounded_tails_survive_the_workbook_as_text(tmp_path):
         "content digest",
         "`Polynomial` terms stay binned",
         "30 distinct ages export as 30 rows",
-        "13.5% out",
+        "6.4% out",
         "`Constraint.postfit`",
         "allow_unbounded_extrapolation=True",
     ):

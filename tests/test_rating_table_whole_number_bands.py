@@ -122,7 +122,9 @@ def test_values_with_decimals_keep_the_quantile_bands(book, strategy, n_bands, l
     X, y, weight = book
     X = X.assign(month=X["month"] + np.where(X["month"] == 6, 0.5, 0.0))
     halved = X, y, weight
-    _, tables = _tables(_model(halved, lambda month: month), halved, bin_strategy=strategy)
+    model = _model(halved, lambda month: month)
+    # NEON: band_max_error=1.0, so that no band is cut for the curve's movement in it.
+    _, tables = _tables(model, halved, bin_strategy=strategy, band_max_error=1.0)
     keys = list(tables["month"].index)
     assert len(keys) == n_bands and "[6.5, 7.0)" in keys
     assert keys[-1].startswith(f"[{last}.0, 12.0")

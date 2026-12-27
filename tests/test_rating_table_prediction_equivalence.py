@@ -1213,7 +1213,7 @@ def test_the_printed_bin_edges_are_the_edges_the_model_binned_on():
     (Steele and White 1990's first free-format property), so there is no
     round-off here to allow for.
     """
-    from superglm.diagnostics.discretize import _compute_edges
+    from superglm.diagnostics.discretize import rating_edges, stretch_ends
 
     model, X, y, sample_weight = _fit("all")
     geometry_weight = _geometry_weight(model, sample_weight)
@@ -1225,8 +1225,15 @@ def test_the_printed_bin_edges_are_the_edges_the_model_binned_on():
     exact_edges = {}
     for block in binned:
         values = X[block.name].to_numpy(dtype=np.float64)
-        exact = _compute_edges(
-            values, geometry_weight, payload.selected_n_bins, "exposure_quantile"
+        exact = rating_edges(
+            model,
+            block.name,
+            values,
+            geometry_weight,
+            payload.selected_n_bins,
+            "exposure_quantile",
+            0.10,
+            stretch_ends(model, block.name, values, payload.selected_n_bins),
         )
         printed = _printed_edges(block)
         exact_edges[block.name] = exact
