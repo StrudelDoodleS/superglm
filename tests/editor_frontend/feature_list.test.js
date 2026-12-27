@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   bindFeatureList,
   filterFeatures,
+  foldKeys,
   readFeatureListOpen,
   renderFeatureList,
   storeFeatureListOpen,
@@ -83,6 +84,8 @@ class FakeElement {
     const row = this.dataset.term !== undefined || this.dataset.interaction !== undefined;
     if (selector === "[data-term]") return this.dataset.term !== undefined;
     if (selector === "[data-term], [data-interaction]") return row;
+    if (selector === "[data-fold]") return this.dataset.fold !== undefined;
+    if (selector === "[data-term], [data-interaction], [data-fold]") return row || this.dataset.fold !== undefined;
     if (selector === ':is([data-term], [data-interaction])[tabindex="0"]') return row && this.tabIndex === 0;
     if (selector === '[aria-current="true"]') return this.getAttribute("aria-current") === "true";
     throw new Error(`fake DOM cannot match ${selector}`);
@@ -401,7 +404,8 @@ test("the waiting dot sits right after the term's name, ahead of its mini curve,
 });
 
 // The spans of a group's heading: its name, then its note where it has one.
-const headingOf = (section) => section.children[0].children.map((part) => part.textContent).join(" | ");
+const headingTexts = (section) => textParts(section.children[0].children[0]).map((part) => part.textContent);
+const headingOf = (section) => headingTexts(section).join(" | ");
 const LSS_TERMS = {
   "mean:age": {
     kind: "spline", term_type: "spline", effective_df: 4, x: [0, 1, 2], y: [1, 2, 1.5], levels: null,
@@ -518,9 +522,9 @@ function renderSplice(method = "split", overrides = {}) {
   return fixed;
 }
 const pieceSections = (nodes) => nodes.rows.children.filter((node) => node.className === "feature-piece");
-const pieceTitle = (section) => section.children[0].children.map((part) => part.textContent);
+const pieceTitle = headingTexts;
 const subheadings = (section) => section.children.slice(1)
-  .map((group) => group.children.find((child) => child.className === "feature-group-title")?.children[0].textContent ?? null);
+  .map((group) => (group.children[0].className === "feature-group-title" ? headingTexts(group)[0] : null));
 const lockedRows = (nodes) => nodes.rows.descendants().filter((node) => /feature-row-locked/.test(node.className));
 // Every string a node shows or names, its own and its children's.
 const allText = (node) => [node.textContent, node.title ?? "", node.getAttribute?.("aria-label") ?? "",
@@ -618,6 +622,92 @@ test("the collapsed strip names a splice feature by term, piece and parameter", 
   assert.equal(stripLabel(TERMS.age, "age"), "age");
   const { nodes } = renderSplice("split", { activeTerm: "tail.scale:age", open: false });
   assert.equal(nodes.strip.textContent, "age · Values above 10,000 · Scale");
+});
+
+// Simulate the page's collapse state: track collapsed heading keys and re-render the list.
+function foldable(fixed, state) {
+  const folded = new Set();
+  const show = (overrides = {}) => fixed.render({ ...state, folded, ...overrides });
+  bindFeatureList(fixed.nodes, {
+    onSelect: () => {}, onQuery: () => {}, onToggle: () => {},
+    onFold: (key) => {
+      if (!folded.delete(key)) folded.add(key);
+      show({ reveal: false });
+    },
+  });
+  show();
+  const heading = (key) => fixed.nodes.rows.querySelectorAll("[data-fold]").find((node) => node.dataset.fold === key);
+  return { ...fixed, folded, show, heading };
+}
+
+test("clicking a heading collapses its rows and shows its term count; clicking again expands them", () => {
+  const { doc, nodes, rows, heading } = foldable(fixture(), { groups: LSS_GROUPS, terms: LSS_TERMS, activeTerm: "mean:age" });
+  assert.deepEqual([heading("CV").tagName, heading("CV").type], ["BUTTON", "button"]);
+  heading("CV").focus();
+  heading("CV").children[0].emit("click");
+  assert.deepEqual(rows().map((row) => row.dataset.term), ["mean:age"]);
+  assert.deepEqual(nodes.rows.children.map(headingOf), ["Mean", "CV | 2 terms"]);
+  assert.deepEqual(["Mean", "CV"].map((key) => heading(key).getAttribute("aria-expanded")), ["true", "false"]);
+  assert.equal(doc.activeElement, heading("CV"));
+
+  heading("CV").emit("click");
+  assert.deepEqual(rows().map((row) => row.dataset.term), ["mean:age", "scale:age", "scale:region"]);
+  assert.deepEqual(nodes.rows.children.map(headingOf), ["Mean", "CV"]);
+});
+
+test("collapsing a heading keeps the scroll position and moves the tab stop to the first visible row", () => {
+  const { nodes, rows, heading } = foldable(fixture(), { groups: LSS_GROUPS, terms: LSS_TERMS, activeTerm: "scale:age" });
+  assert.deepEqual(rows()[1].scrolls, [{ block: "nearest" }]);
+  heading("Mean").emit("click");
+  assert.deepEqual(rows().map((row) => [row.dataset.term, row.tabIndex, row.scrolls]), [["scale:age", 0, []], ["scale:region", -1, []]]);
+  heading("Mean").emit("click");
+  heading("CV").emit("click");
+  assert.deepEqual(rows().map((row) => [row.dataset.term, row.tabIndex]), [["mean:age", 0]]);
+  nodes.search.emit("keydown", { key: "ArrowDown" });
+  assert.equal(nodes.root.ownerDocument.activeElement, rows()[0]);
+});
+
+test("a collapsed heading counts the hidden terms waiting for refit", () => {
+  const { nodes, show, heading } = foldable(fixture(), { groups: LSS_GROUPS, terms: LSS_TERMS, activeTerm: "mean:age" });
+  heading("Mean").emit("click");
+  heading("CV").emit("click");
+  show({ waiting: new Set(["scale:region"]) });
+  assert.deepEqual(nodes.rows.children.map(headingOf), ["Mean | 1 term", "CV | 2 terms · 1 waiting for refit"]);
+});
+
+test("search shows matches inside collapsed headings and disables collapsing until cleared", () => {
+  const { nodes, rows, show, heading } = foldable(fixture(), { groups: LSS_GROUPS, terms: LSS_TERMS, activeTerm: "mean:age" });
+  heading("CV").emit("click");
+  show({ query: "region" });
+  assert.deepEqual(rows().map((row) => row.dataset.term), ["scale:region"]);
+  assert.deepEqual([heading("CV").getAttribute("aria-expanded"), heading("CV").disabled], ["true", true]);
+  show();
+  assert.deepEqual(nodes.rows.children.map(headingOf), ["Mean", "CV | 2 terms"]);
+  assert.equal(heading("CV").disabled, false);
+});
+
+test("a splice collapses a whole part or a single parameter independently", () => {
+  const terms = splitTerms();
+  const groups = pieceGroups(terms, spliceState("split"));
+  assert.deepEqual(groups.map(foldKeys), [
+    ["body", "body/Mean"], ["body", "body/CV"], ["exceedance"], ["tail", "tail/Scale"], ["tail", "tail/Shape"],
+  ]);
+  const { nodes, rows, heading } = foldable(fixture(), { groups, terms, activeTerm: "body.mean:age" });
+  heading("exceedance").emit("click");
+  heading("body/CV").emit("click");
+  heading("tail/Shape").emit("click");
+  const [body, exceedance, tail] = pieceSections(nodes);
+  assert.deepEqual(rows().map((row) => row.dataset.term), ["body.mean:age", "body.mean:group", "tail.scale:age", "tail.scale:group"]);
+  assert.deepEqual([body, tail].map(subheadings), [["Mean", "CV"], ["Scale", "Shape"]]);
+  assert.deepEqual([pieceTitle(exceedance), exceedance.children.length], [["Chance of passing 10,000", "3 terms"], 1]);
+  assert.deepEqual(headingTexts(body.children[2]), ["CV", "1 term"]);
+  // Tail shape is a locked row rather than a term, so its collapsed heading shows no count.
+  assert.deepEqual([headingTexts(tail.children[2]), lockedRows(nodes)], [["Shape"], []]);
+
+  heading("body").emit("click");
+  assert.deepEqual([pieceTitle(pieceSections(nodes)[0])[1], pieceSections(nodes)[0].children.length], ["3 terms", 1]);
+  heading("body").emit("click");
+  assert.deepEqual(headingTexts(pieceSections(nodes)[0].children[2]), ["CV", "1 term"]);
 });
 
 test("every string a splice's list shows is neutral", () => {

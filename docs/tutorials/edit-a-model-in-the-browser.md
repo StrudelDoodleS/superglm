@@ -133,6 +133,9 @@ colour. A plain `SuperGLM` has no chip and stays blue.
 - Type in the search box to filter the list. Enter opens the first match and Escape clears the
   search.
 - The arrow keys step between features; Enter or a click opens one.
+- Click a heading to collapse or expand its terms. A collapsed heading shows how many terms it
+  holds and how many are waiting for refit. Search looks inside collapsed headings too, and opening
+  a term expands the headings above it.
 - The toggle at the top collapses the list to a thin strip that names the current term, so the
   plot keeps its width. The editor remembers your choice.
 - In a window narrower than about 1280 pixels, the list starts collapsed until you open it.
