@@ -1204,8 +1204,9 @@ a range with no rows.
   penalised Hessian short of full rank, and keeps the fit on the data rank.
 - **Otherwise the data rank decides.** A coefficient outside it is reported as
   not estimable, and its standard error is shown as missing.
-- **A fit with a selection penalty, a shape rule or a shape repair always uses
-  the data rank.**
+- **A fit with a selection penalty or a shape repair always uses the data
+  rank.** NEON: a shape rule does not: its errors are those of the same model
+  without the rule.
 - **So does a fit whose coefficient solve did not converge.** A `fit_reml`
   that stops before its smoothing parameters settle is still eligible when
   its last coefficient solve converged: its standard errors are those of the

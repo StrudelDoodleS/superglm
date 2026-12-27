@@ -643,8 +643,6 @@ _RECORDED_SEPARATION_CASES = (
 @pytest.mark.parametrize(
     "case",
     [
-        "monotone",
-        "monotone_reml",
         "shape_repair",
         "selection_penalty",
         "exact_alias",
@@ -665,9 +663,6 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
     certified fit reaches none of them.  The reference is the data's null space from a dense
     SVD, not the fit's record.
 
-    - ``monotone``, ``monotone_reml``: a shape-constrained fit, with a row binding and with
-      none.  Its penalised Hessian is positive definite (Cholesky, condition about 100), but the
-      published coefficients are the constrained optimum.
     - ``shape_repair``: an unconstrained fit of a rising curve that dips twice, which
       ``apply_shape_postfit`` then projects onto an increasing one.  Its groups carry no shape
       rule and the Gamma weights do not move, so the fit's rank record survives the repair,
@@ -735,13 +730,8 @@ def test_a_fit_outside_the_rule_keeps_the_data_rule(case):
         assert decomposition.rank < decomposition.width
     else:
         frame, y = _thin_level()
-        monotone = Spline(kind="ps", n_knots=8, constraint=Constraint.fit.increasing)
-        model = (
-            _thin_level_model(selection_penalty=0.001)
-            if case == "selection_penalty"
-            else _thin_level_model(monotone)
-        )
-        _fit(model, frame, y, method="fit_reml" if case == "monotone_reml" else "fit")
+        model = _thin_level_model(selection_penalty=0.001)
+        _fit(model, frame, y, method="fit")
     if open_to_the_data is None:
         open_to_the_data = data_undetermined(model, frame)
     from superglm.model.separated_levels import separated_coefficients
@@ -1097,3 +1087,22 @@ def test_a_saved_models_note_counts_the_standard_errors_a_refit_shows():
         warnings.simplefilter("ignore")
         model.fit_reml(frame, y)
     assert [read(rows)[0] for rows in (frame, without_f, constant)] == [0, 0, 7]
+
+
+@pytest.mark.parametrize("beside", ["regions", "curves"])
+def test_a_rule_that_binds_leaves_the_standard_errors_beside_it(beside):
+    """NEON: a rising curve held flat beside a random effect, or as the common curve of a curve per
+    group: the summary's own errors and the common curve's were blank, where other readers show them."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"bonus": rng.uniform(50, 150, 3000), "g": rng.choice(list("ABCDE"), 3000)})
+    y = rng.poisson(np.exp(-1.0 + 0.4 * np.sin(X["bonus"] / 15.0))).astype(float)
+    rising = Spline(kind="ps", k=8, constraint=Constraint.fit.increasing)
+    features = {"bonus": rising, **({"g": RandomEffect()} if beside == "regions" else {})}
+    curves = [] if beside == "regions" else [FactorSmooth("bonus", group="g", basis="fs", k=5)]
+    model = SuperGLM(family="poisson", selection_penalty=0, features=features, interactions=curves)
+    _fit(model, X, y)
+    if beside == "regions":
+        shown = model.summary()["standard_errors"]["coefficient_se"]["g"]
+        np.testing.assert_allclose(shown, model.random_effects("g").table["posterior_se"])
+    assert np.all(np.isfinite(model.term_inference("bonus").se_log_relativity))
+    assert np.all(np.isfinite(model.relativities(with_se=True)["bonus"]["se_log_relativity"]))
