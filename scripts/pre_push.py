@@ -74,13 +74,13 @@ TY_EXTRAS = ("dev", "bench", "plotting")
 # before the gate has no script, and one from before the stamps has a script
 # without --verify-push; both push as they did then.
 # NEON: --no-project: --no-sync makes an empty .venv in a worktree that has none, and the check
-# needs only the standard library.
+# needs only the standard library, on any Python the package supports.
 HOOK_MARK = "# Installed by scripts/pre_push.py --install."
 HOOK = f"""#!/bin/sh
 {HOOK_MARK}
 [ -f scripts/pre_push.py ] || exit 0
 grep -q -- --verify-push scripts/pre_push.py || exit 0
-exec uv run --no-project python scripts/pre_push.py --verify-push
+exec uv run --no-project --python '>=3.12' python scripts/pre_push.py --verify-push
 """
 # A pre-push hook reads "<local ref> <local sha> <remote ref> <remote sha>" lines;
 # a deletion pushes this all-zero sha.
@@ -152,6 +152,14 @@ def _runnable_kernels() -> list[str | None]:
     if skipped:
         print(f"pre-push: this CPU cannot run OpenBLAS {', '.join(skipped)}; CI's runners do")
     return kernels or [None]
+
+
+def _native_kernel() -> str | None:
+    """NEON: the kernel OpenBLAS takes on this host when none is forced."""
+    import numpy  # noqa: F401  (loads the OpenBLAS asked about)
+    from threadpoolctl import threadpool_info
+
+    return next((lib["architecture"] for lib in threadpool_info() if "architecture" in lib), None)
 
 
 def _install() -> None:
@@ -444,12 +452,16 @@ def _tests(options: argparse.Namespace, start: str | None, selection=None) -> No
     """Run the tests on the tree, and stamp ``start`` if it is still what is checked out."""
     pytest = ["uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-p", "no:randomly"]
     changed = _changed_tests()
+    # NEON: the quick suite runs the changed files' quick tests on the host's own kernel, so here
+    # that kernel is left with their slow, browser and docs tests.
+    native = None if options.no_suite or not changed else _native_kernel()
     for kernel in _runnable_kernels() if changed else ():
         env = dict(os.environ) if kernel is None else {**os.environ, "OPENBLAS_CORETYPE": kernel}
+        left = ["-m", f"not ({QUICK})"] if kernel is not None and kernel == native else []
         # Every selected test skipping (an optional dependency missing) collects nothing.
         _run(
             f"changed tests on OpenBLAS {kernel or 'native dispatch'}",
-            [*pytest, "-n", str(options.workers), *changed],
+            [*pytest, "-n", str(options.workers), *left, *changed],
             env=env,
             passing=frozenset({0, NO_TESTS_COLLECTED}),
         )

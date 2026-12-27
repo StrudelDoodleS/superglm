@@ -245,6 +245,28 @@ def test_the_hook_makes_no_environment_in_a_worktree_without_one(tmp_path):
     assert not (tmp_path / ".venv").exists()
 
 
+def test_the_quick_suites_own_kernel_runs_only_the_changed_tests_the_suite_leaves(
+    tmp_path, monkeypatch
+):
+    """NEON: mutation: the changed files' quick tests ran twice on the host's own kernel."""
+    monkeypatch.setattr(pre_push, "ROOT", _repo(tmp_path))
+    _quiet_gate(monkeypatch)
+    monkeypatch.setattr(pre_push, "_changed_tests", lambda: ["tests/test_a.py"])
+    monkeypatch.setattr(pre_push, "_runnable_kernels", lambda: ["Haswell", "SkylakeX"])
+    monkeypatch.setattr(pre_push, "_native_kernel", lambda: "SkylakeX")
+    left = {}
+
+    def run(label, command, env=None, **kwargs):
+        if env is not None:
+            left[env["OPENBLAS_CORETYPE"]] = f"not ({pre_push.QUICK})" in command
+
+    monkeypatch.setattr(pre_push, "_run", run)
+    pre_push.main([])
+    assert left == {"Haswell": False, "SkylakeX": True}
+    pre_push.main(["--no-suite"])  # with no suite after it, every kernel runs them all
+    assert left == {"Haswell": False, "SkylakeX": False}
+
+
 def test_a_passing_gate_stamps_a_clean_head_and_only_a_clean_one(tmp_path, monkeypatch):
     monkeypatch.setattr(pre_push, "ROOT", _repo(tmp_path))
     _quiet_gate(monkeypatch)
