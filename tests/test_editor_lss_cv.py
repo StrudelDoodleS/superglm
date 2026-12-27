@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import pickle
 from functools import partial
 
 import numpy as np
@@ -531,6 +532,11 @@ def test_run_cv_puts_hand_edits_back_on_each_fold_before_scoring():
     assert run.result.fold_scores.loc[1, "nll"] == pytest.approx(expected, rel=1e-9)
     # The edit moved the score: the unedited fold scores otherwise.
     assert abs(run.result.mean_scores["nll"] - cv.mean_scores["nll"]) > 1e-3
+    # Reopening the saved edited model scores folds with the same hand edit.
+    saved = pickle.loads(pickle.dumps(session.to_model()))
+    reopened = edit(saved, train_data=(case.X, case.y), cv=cv)
+    again = run_cv(capture_cv_run(reopened), _Context())
+    assert again.result.mean_scores["nll"] == pytest.approx(run.result.mean_scores["nll"], rel=1e-9)
 
 
 def test_an_ordered_term_is_folded_scored_and_drawn_like_any_level_term():

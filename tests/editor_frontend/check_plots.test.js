@@ -219,16 +219,16 @@ test("A/E compare draws every band of both models when they bin predicted Mean d
     const case_ = `${ke} against ${kf}`;
     // Each model's points read its own groups, named as its own.
     const marks = (model) => scene.marks.filter((m) => m.text.startsWith(`${model} · `));
-    assert.equal(marks("As edited").length, ke, case_);
-    assert.equal(marks("As fitted").length, kf, case_);
-    for (const [i, mark] of marks("As edited").entries()) {
+    assert.equal(marks("Current").length, ke, case_);
+    assert.equal(marks("Original").length, kf, case_);
+    for (const [i, mark] of marks("Current").entries()) {
       assert.ok(Math.abs(mark.x - ordinal(i, ke)) <= 4.011, case_);
       near(mark.y, y(payload.models.edited.tables[0].ratio[i]), 0.02);
-      assert.ok(mark.text.startsWith(`As edited · predicted Mean band ${i + 1} `), mark.text);
+      assert.ok(mark.text.startsWith(`Current · predicted Mean band ${i + 1} `), mark.text);
     }
-    for (const [i, mark] of marks("As fitted").entries()) {
+    for (const [i, mark] of marks("Original").entries()) {
       near(mark.y, y(fitted.ratio[i]), 0.02);
-      assert.ok(mark.text.startsWith(`As fitted · predicted Mean band ${i + 1} · ${fmt(fitted.ratio[i])} `), mark.text);
+      assert.ok(mark.text.startsWith(`Original · predicted Mean band ${i + 1} · ${fmt(fitted.ratio[i])} `), mark.text);
     }
     // The fit's points and its intervals are drawn in their own roles, so each takes its own stroke.
     const dots = subpaths(layer(scene, "original").d);
@@ -336,7 +336,7 @@ test("compare keeps both models' quantile points at their quantile, inside the b
   const band = absolutePoints(layer(scene, "band").d).map(([x]) => x).filter((x) => x !== null);
   const [left, right] = [Math.min(...band), Math.max(...band)];
   const fitted = subpaths(layer(scene, "original").d).map(([x]) => x);
-  const edited = scene.marks.filter((m) => m.text.startsWith("As edited · "));
+  const edited = scene.marks.filter((m) => m.text.startsWith("Current · "));
   assert.equal(edited.length, q.p.length);
   assert.equal(scene.marks.length, 2 * q.p.length);
   assert.equal(fitted.length, q.p.length);
@@ -474,7 +474,7 @@ test("nearestMark is the closest mark by x, or in the plane when given y", () =>
   const median = calibration.marks.filter((m) => m.text.includes("Quantile 50%"));
   assert.equal(median.length, 2);
   assert.deepEqual([median[1].x, median[1].y], [median[0].x, median[0].y], "the fixture's two medians share a spot");
-  assert.match(calibration.marks[nearestMark(calibration.marks, median[0].x + 0.004, median[0].y)].text, /^As edited · /);
+  assert.match(calibration.marks[nearestMark(calibration.marks, median[0].x + 0.004, median[0].y)].text, /^Current · /);
 });
 
 test("axis titles and readouts use neutral words", () => {

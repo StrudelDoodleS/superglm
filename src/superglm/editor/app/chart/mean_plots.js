@@ -482,7 +482,7 @@ export function compareDiagram(body, mode) {
 }
 
 /** The side labels of Edit against fit's difference panel, above zero and below. */
-export const PREFERS = Object.freeze({ edit: "these rows prefer the edit", fit: "these rows prefer the fit" });
+export const PREFERS = Object.freeze({ edit: "these rows prefer the current model", fit: "these rows prefer the original" });
 
 /**
  * Edit against fit: above, the edit's (`edited`) and the fit's (`original`) score at each cut-off;
@@ -572,7 +572,7 @@ export function compareScene(editedBody, _original, box, { label: placed, mode }
     const s = se(i);
     marks.push({
       x: sx(tf(cut(i))), y: sd(d),
-      text: `Cut-off ${word(cut(i))} · fit minus edit ${signed(d)}${finite(s) ? ` ± ${fmt(s)}` : ""} · ${d > 0 ? PREFERS.edit : d < 0 ? PREFERS.fit : "no difference"}`,
+      text: `Cut-off ${word(cut(i))} · original minus current ${signed(d)}${finite(s) ? ` ± ${fmt(s)}` : ""} · ${d > 0 ? PREFERS.edit : d < 0 ? PREFERS.fit : "no difference"}`,
     });
   }
   if (!thumb) {
@@ -605,7 +605,7 @@ export function compareScene(editedBody, _original, box, { label: placed, mode }
     }
     labels.push({ x: (rect.left + rect.right) / 2, y: bottom.bottom + 36, text: curve.functional === "quantile" ? "Cut-off (quantile)" : "Cut-off", anchor: "middle", axis: true });
     labels.push({ x: 8, y: top.top - 14, text: "Score at each cut-off", anchor: "start", axis: true });
-    labels.push({ x: 8, y: bottom.top - 14, text: "Fit minus edit", anchor: "start", axis: true });
+    labels.push({ x: 8, y: bottom.top - 14, text: "Original minus current", anchor: "start", axis: true });
     labels.push({ x: bottom.left + 6, y: bottom.top + 14, text: PREFERS.edit, anchor: "start" });
     labels.push({ x: bottom.left + 6, y: bottom.bottom - 6, text: PREFERS.fit, anchor: "start" });
   }

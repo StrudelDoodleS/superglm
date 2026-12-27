@@ -233,7 +233,7 @@ function tableOf(risks, columns, unit) {
   if (sides.length === 2) {
     rows.push({
       swatch: null,
-      label: sides[0].swatch === "original" ? "Edited ÷ original" : `${sides[1].label} ÷ ${sides[0].label}`,
+      label: sides[0].swatch === "original" ? "Current ÷ original" : `${sides[1].label} ÷ ${sides[0].label}`,
       cells: columns.map((_, c) => ratioText(values[1][c], values[0][c])),
     });
   }

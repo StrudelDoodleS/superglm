@@ -50,6 +50,11 @@ _KNOTS_OFF: dict[str, Any] = {
 WEIGHT_LABEL = "rows"
 
 
+def weight_label(view: SpliceModelView) -> str:
+    """Return the label the page uses for the weights of ``view``'s terms."""
+    return "weight" if view.splice.weight_semantics == "case" else WEIGHT_LABEL
+
+
 def _rows_labelled(term: dict[str, Any], label: str = WEIGHT_LABEL) -> dict[str, Any]:
     """Return a copy of ``term`` with its weight layer (and grouped view) labelled ``label``."""
     if term.get("exposure") is not None:
@@ -129,8 +134,8 @@ def _splice_term_payload(view: SpliceModelView, key: str, term: dict[str, Any]) 
     """Wrap a piece payload with splice metadata, read-only shape state and its weight label."""
     # The palette's ranges in force are shown; no new one can be drawn.
     shape = {**term["shape"], "available": False, "reason": STRUCTURAL}
-    weight_label = "weight" if view.splice.weight_semantics == "case" else WEIGHT_LABEL
-    return _rows_labelled({**term, **splice_term_fields(view, key), "shape": shape}, weight_label)
+    fields = splice_term_fields(view, key)
+    return _rows_labelled({**term, **fields, "shape": shape}, weight_label(view))
 
 
 def splice_history_fields(view: SpliceModelView, key: str | None) -> dict[str, Any]:

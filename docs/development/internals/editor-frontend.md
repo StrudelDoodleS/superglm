@@ -406,7 +406,8 @@ count                  the count a rule was asked for, or the number of stated k
                        out a quantile knot that falls on an end of its range
 strategy, alpha        the rule that placed them, or "explicit"; the tempered quantiles' power
 from_editor            the knots in force were set in the editor
-lo, hi                 knots lie strictly inside (lo, hi)
+lo, hi                 placed knots lie strictly inside (lo, hi); a "ps", "bs" or "ns" knot
+                       that a quantile rule placed on an end is shown there and may stay
 min_gap                an ordered term's grid and least gap, a tenth of a level; null when numeric
 max_count              an ordered term's most knots, one fewer than its levels on the curve
 resettable             the knots in force or waiting differ from the opened model's

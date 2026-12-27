@@ -163,4 +163,4 @@ export function graphPayload(report, name = "calm") {
 }
 
 /** Edit against fit's sentence where the model is as fitted. */
-export const NO_EDIT = "There is no edit to compare: the model is as fitted. Change it in the Editor and this view shows where these rows prefer the edit or the fit.";
+export const NO_EDIT = "There is nothing to compare: the current model is the original. Change it in the Editor and this view shows where these rows prefer the current model or the original.";

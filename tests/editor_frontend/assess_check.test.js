@@ -1,6 +1,7 @@
 // @ts-nocheck
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { CHECK_REPORTS } from "../../src/superglm/editor/app/api/contracts.js";
@@ -8,6 +9,7 @@ import { countText } from "../../src/superglm/editor/app/reports.js";
 import { fmt, fmtCount } from "../../src/superglm/editor/app/format.js";
 import { CHECK_UNANSWERED } from "../../src/superglm/editor/app/state/assess.js";
 import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
+import { MODEL_NAMES } from "../../src/superglm/editor/app/chart/scene_kit.js";
 import { checkScene, nearestMark } from "../../src/superglm/editor/app/chart/check_plots.js";
 import {
   CHECK_READOUT,
@@ -118,13 +120,13 @@ function editedSnapshot() {
   return { ...held, terms: { x: { ...held.terms.x, edited: true } } };
 }
 
-const COMPARES = "Draws the model as fitted in grey beside the model as edited in blue, on every check. "
+const COMPARES = "Draws the original in grey beside the current model in blue, on every check. "
   + "It changes only what is drawn.";
 
 test("Compare with the fit is ready only when an offered check draws the fit beside an edit", () => {
   const calm = compareSwitch(evidenceFrom(FIXTURE.calm), CHECK_REPORTS, true, snapshot());
   assert.deepEqual(calm,
-    { state: "asFitted", disabled: true, checked: false, body: "The model is as fitted; there is no edit to compare." });
+    { state: "asFitted", disabled: true, checked: false, body: "The current model is the original; there is nothing to compare." });
   const edited = evidenceFrom(FIXTURE.edited);
   assert.deepEqual(compareSwitch(edited, CHECK_REPORTS, false, editedSnapshot()),
     { state: "ready", disabled: false, checked: false, body: COMPARES });
@@ -149,11 +151,19 @@ test("Edit against fit draws the fit on its own: Compare with the fit is hidden 
     compareSwitch(calm, CHECK_REPORTS, true, editedSnapshot()).state);
 });
 
+test("the legend's chips and the readouts name the two models alike: the original, and the one in force", () => {
+  const page = readFileSync(new URL("../../src/superglm/editor/app/index.html", import.meta.url), "utf8");
+  const chip = (role) => new RegExp(`check-swatch-${role}" aria-hidden="true"></span>([^<]+)<`).exec(page)?.[1];
+  assert.deepEqual({ fitted: chip("original"), edited: chip("edited") }, { ...MODEL_NAMES });
+  // A Refit is no hand edit, so neither name says "fitted" or "edited".
+  for (const name of Object.values(MODEL_NAMES)) assert.doesNotMatch(name, /fitted|edited/i);
+});
+
 test("after Undo, Compare is off while the checks still hold the edited model's payloads", () => {
   // The model in force is the fit again; the evidence kept from the edit still draws the fit.
   const kept = evidenceFrom(FIXTURE.edited);
   assert.deepEqual(compareSwitch(kept, CHECK_REPORTS, true, snapshot()),
-    { state: "asFitted", disabled: true, checked: false, body: "The model is as fitted; there is no edit to compare." });
+    { state: "asFitted", disabled: true, checked: false, body: "The current model is the original; there is nothing to compare." });
   assert.equal(compareSwitch(kept, CHECK_REPORTS, true, null).state, "asFitted");
 });
 
@@ -165,7 +175,7 @@ test("right after an edit, Compare waits for the edited model's check instead of
   assert.equal(waiting.state, "waitingForComparison");
   assert.equal(waiting.disabled, true);
   assert.equal(waiting.checked, false);
-  assert.notEqual(waiting.body, "The model is as fitted; there is no edit to compare.");
+  assert.notEqual(waiting.body, "The current model is the original; there is nothing to compare.");
   // A check never answered yet waits too; one lapsed and not yet asked again as well.
   const empty = createInitialEditorState(snapshot()).request.evidence;
   assert.equal(compareSwitch(empty, ["check_qq"], true, editedSnapshot()).state, "waitingForComparison");
@@ -276,7 +286,7 @@ test("under Compare a fitted bar reads the model as fitted, and an edited bar th
   const band = "band 2 to 20";
   const [fitted] = drawn(scene, "original");
   const [edited] = drawn(scene, "edited");
-  for (const [path, text] of [[fitted, `As fitted · 0 to 0.05 · 10 values · ${band}`], [edited, `As edited · 0 to 0.05 · 8 values · ${band}`]]) {
+  for (const [path, text] of [[fitted, `Original · 0 to 0.05 · 10 values · ${band}`], [edited, `Current · 0 to 0.05 · 8 values · ${band}`]]) {
     const { x, y } = centreOf(path, true);
     dom.pointerMove(x, y); dom.flushFrame();
     assert.equal(dom.readoutText(), text);
@@ -291,7 +301,7 @@ test("under Compare every point or bar of either model reads its own values and 
     const scene = renderCheckView(dom.nodes, report, payload, { ...VIEW, compare: true });
     bindCheckHover(dom.nodes.frame, () => scene);
     const bars = report === "check_pit";
-    for (const [role, name] of [["original", "As fitted · "], ["edited", "As edited · "]]) {
+    for (const [role, name] of [["original", "Original · "], ["edited", "Current · "]]) {
       const paths = drawn(scene, role);
       assert.ok(paths.length > 0, `${report} ${role}`);
       for (const path of paths) {
@@ -523,10 +533,10 @@ test("compared, the split line names the one model whose band took its parameter
   };
   const level = (payload, compare) => splitLine(payload, compare).level;
   // The edit alone fell back: named once the fit is drawn beside it.
-  assert.equal(level(fellBack("edited"), true), "parameters taken as exact (as edited)");
+  assert.equal(level(fellBack("edited"), true), "parameters taken as exact (Current)");
   assert.equal(level(fellBack("edited"), false), "parameters taken as exact");
   // The fit alone fell back: named while it is drawn, and nothing to say while it is not.
-  assert.equal(level(fellBack("original"), true), "parameters taken as exact (as fitted)");
+  assert.equal(level(fellBack("original"), true), "parameters taken as exact (Original)");
   assert.deepEqual(splitLine(fellBack("original"), true).note, note);
   assert.equal(level(fellBack("original"), false), null);
   // Both fell back: the line holds for both.
@@ -535,7 +545,7 @@ test("compared, the split line names the one model whose band took its parameter
   const dom = fakeFrame();
   renderCheckView(dom.nodes, "check_pit", fellBack("original"), { ...VIEW, compare: true });
   const html = dom.nodes.split.innerHTML;
-  assert.match(html, />parameters taken as exact \(as fitted\)<\/span>$/);
+  assert.match(html, />parameters taken as exact \(Original\)<\/span>$/);
   assert.match(html, new RegExp(`data-popover-body="${note}"`));
 });
 
@@ -547,7 +557,7 @@ test("compared, the marker gives each drawn model's reason, and only drawn model
   Object.assign(payload.models.original, { level_source: "known", n_draws: 0, level_note: fitted });
   // Different reasons: both, each named.
   assert.deepEqual(splitLine(payload, true),
-    { text: "Validation, 200 rows", level: "parameters taken as exact", note: `As edited: ${edited} As fitted: ${fitted}` });
+    { text: "Validation, 200 rows", level: "parameters taken as exact", note: `Current: ${edited} Original: ${fitted}` });
   // Without the fit drawn, only the edit's reason.
   assert.equal(splitLine(payload, false).note, edited);
   // The same reason: given once.
@@ -570,13 +580,13 @@ test("compared, a fitted body that draws nothing is not named in the split line"
   const dom = fakeFrame();
   // Drawn, the fit's fallback is named.
   renderCheckView(dom.nodes, "check_ae", payload, { ...VIEW, compare: true });
-  assert.match(dom.nodes.split.innerHTML, />parameters taken as exact \(as fitted\)<\/span>$/);
+  assert.match(dom.nodes.split.innerHTML, />parameters taken as exact \(Original\)<\/span>$/);
   // With no finite interval the fit draws nothing, so there is no fitted series to mark.
   for (const table of payload.models.original.tables) table.lower = table.lower.map(() => null);
   const scene = renderCheckView(dom.nodes, "check_ae", payload, { ...VIEW, compare: true });
   assert.ok(!scene.layers.some((l) => l.role === "original"));
   assert.equal(dom.nodes.legend.hidden, true);
-  assert.doesNotMatch(dom.nodes.split.innerHTML, /as fitted|check-level/);
+  assert.doesNotMatch(dom.nodes.split.innerHTML, /Original|check-level/);
   // The edit's own fallback is still given, naming no model.
   Object.assign(payload.models.edited, { level_source: "known", n_draws: 0, level_note: note });
   renderCheckView(dom.nodes, "check_ae", payload, { ...VIEW, compare: true });
@@ -596,7 +606,7 @@ test("compared, the legend and split line stay as they are whatever a zoom shows
   const zoomed = renderCheckView(dom.nodes, "check_qq", payload, { ...options, domain: corner });
   assert.ok(!zoomed.layers.some((l) => l.role === "original"));
   assert.equal(dom.nodes.legend.hidden, false);
-  assert.match(dom.nodes.split.innerHTML, />parameters taken as exact \(as fitted\)<\/span>$/);
+  assert.match(dom.nodes.split.innerHTML, />parameters taken as exact \(Original\)<\/span>$/);
   // Shown whole again, the fitted points return under the same legend.
   const whole = redrawCheckPlot(dom.nodes.frame, "check_qq", payload, { ...options, domain: null });
   assert.ok(whole.layers.some((l) => l.role === "original"));
@@ -604,7 +614,7 @@ test("compared, the legend and split line stay as they are whatever a zoom shows
   // And the full render, whole, agrees with the zoomed one.
   renderCheckView(dom.nodes, "check_qq", payload, options);
   assert.equal(dom.nodes.legend.hidden, false);
-  assert.match(dom.nodes.split.innerHTML, />parameters taken as exact \(as fitted\)<\/span>$/);
+  assert.match(dom.nodes.split.innerHTML, />parameters taken as exact \(Original\)<\/span>$/);
 });
 
 test("a zoom's redraw writes the plot's svg in place, as its scene draws it", () => {
@@ -818,16 +828,16 @@ test("Exceedance reliability's face reads its MCB against its luck on one scale"
 
 test("Edit against fit's face says which side these rows prefer, never flags, and says when there is no edit", () => {
   const face = checkFace("check_compare", graphPayload("check_compare", "edited"), "current");
-  assert.deepEqual(face, { value: "These data prefer the fit by 0.219 ± 0.097", note: "Gamma deviance per row · t 2.3", flagged: false });
-  assert.equal(preferenceText({ mean_diff: -0.219, se: 0.0996 }), "These data prefer the edit by 0.22 ± 0.10");
-  assert.equal(preferenceText({ mean_diff: 0, se: 0.1 }), "These data score the edit and the fit alike");
+  assert.deepEqual(face, { value: "These data prefer the original by 0.219 ± 0.097", note: "Gamma deviance per row · t 2.3", flagged: false });
+  assert.equal(preferenceText({ mean_diff: -0.219, se: 0.0996 }), "These data prefer the current model by 0.22 ± 0.10");
+  assert.equal(preferenceText({ mean_diff: 0, se: 0.1 }), "These data score the current model and the original alike");
   assert.equal(preferenceText({ mean_diff: null, se: null }), "—");
   // A body that says it is flagged is still not flagged: a cost on these rows is no verdict.
   const flaggedBody = { ...compareBody("edited"), flagged: true, outside: 3 };
   assert.equal(checkFace("check_compare", meanPayload("check_compare", flaggedBody, { compares_edit: true }), "current").flagged, false);
   const unedited = checkFace("check_compare", graphPayload("check_compare", "calm"), "current");
   assert.deepEqual(unedited, { ...NO_EDIT_FACE, flagged: false });
-  assert.deepEqual([NO_EDIT_FACE.value, NO_EDIT_FACE.note], ["No edit to compare", "The model is as fitted."]);
+  assert.deepEqual([NO_EDIT_FACE.value, NO_EDIT_FACE.note], ["Nothing to compare", "The current model is the original."]);
   assert.deepEqual(neutralCopy([face.value, face.note, unedited.value, unedited.note].join(" ")), []);
 });
 

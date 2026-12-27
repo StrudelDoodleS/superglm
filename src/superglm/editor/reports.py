@@ -293,7 +293,7 @@ def _validation_note(session, splits: list[dict[str, Any]]) -> str:
             return "Live editor metrics use test data because no training or validation rows are available."
         return "No validation split supplied; live editor metrics fall back to train data."
     return (
-        "Each split is scored by the model as edited. Δ is the change from the original model, "
+        "Each split is scored by the current model. Δ is the change from the original model, "
         "the one the editor was opened with."
     )
 

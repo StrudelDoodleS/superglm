@@ -3198,7 +3198,7 @@ checkRemove.addEventListener("click", () => {
   void showView("assess");
   assessRows.querySelector('[data-assess-entry="assess"]')?.focus();
 });
-// Compare with the fit draws the fitted model beside the edit; it asks Python for nothing.
+// Compare with the original draws the original model beside the current one; it asks Python for nothing.
 // The large view's switch is the same one view flag.
 for (const button of [overviewCompare, checkCompare]) {
   button.addEventListener("click", () => {
@@ -3674,8 +3674,8 @@ store.subscribe(
   (next, previous) => next.evidence === previous.evidence
 );
 // The cards redraw when the evidence of a report or offered check they read moves, the offer
-// changes, Compare with the fit or Highlight outside the band is turned, or the model in force
-// comes to differ from the fit or stops differing.
+// changes, Compare with the original or Highlight outside the band is turned, or the model in force
+// comes to differ from the original or stops differing.
 store.subscribe(
   (state) => [
     state.view.compareOriginal,

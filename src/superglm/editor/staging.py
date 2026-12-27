@@ -26,7 +26,7 @@ from superglm.editor._types import (
     StructuralStep,
 )
 from superglm.editor.basis import basis_feature_spec
-from superglm.editor.carry import carried_curve
+from superglm.editor.carry import carried_curve, standing_edits
 from superglm.editor.collapse import (
     collapsed_feature_spec,
     reference_feature_spec,
@@ -453,11 +453,15 @@ def put_in_force(
     calls) is one step that one Undo takes back, so its carry-over is part of
     that step; a Refit's carry-over is an entry of its own.
     """
-    previous = session.terms
-    held = [name for name in session.edited_terms() if name not in restructured]
+    edits = standing_edits(session)
     session._push_structure(model, **step)
     pushed = session.structure_history[-1]
-    _carry_edits(session, {name: previous[name] for name in held}, own_entry=not at_once)
+    held = {
+        name: term
+        for name, term in edits.items()
+        if name not in restructured and name in session.terms
+    }
+    _carry_edits(session, held, own_entry=not at_once)
     return pushed
 
 

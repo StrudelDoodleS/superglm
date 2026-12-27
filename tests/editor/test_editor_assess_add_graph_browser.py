@@ -379,7 +379,7 @@ def test_compare_after_edit_and_undo(graph_page, choose_feature):
         box = page.locator("#checkFrame svg.check-plot").bounding_box()
         page.mouse.move(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
         page.wait_for_function(
-            "() => /as fitted z/.test(document.querySelector('#checkFrame .check-readout')?.textContent ?? '')"
+            "() => /original z/.test(document.querySelector('#checkFrame .check-readout')?.textContent ?? '')"
         )
         page.mouse.move(2, 2)
         held = hold_requests(page, "**/report")

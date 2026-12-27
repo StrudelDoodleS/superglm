@@ -1345,6 +1345,7 @@ class CardinalCRSpline(_SplineBase):
         reads the curve's average.
     """
 
+    _ends_on_boundary = True
     _penalty_semantics = "fixed"
     _max_penalty_order = 2
     _multi_m_supported = False

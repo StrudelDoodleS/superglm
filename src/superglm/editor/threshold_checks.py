@@ -100,8 +100,8 @@ _NON_FINITE_CRPS = (
     "The predicted distribution's CRPS is not finite on some rows of {split}, so it has no {label}."
 )
 _NO_MOVE = (
-    "The edit moves no prediction on the rows of {split}, so the edit and the fit read the same "
-    "at every threshold."
+    "The current model predicts the rows of {split} as the original does, so the two read "
+    "the same at every threshold."
 )
 #: The checks' sentences for a held-out split that keeps the known level, said of a luck line.
 _LUCK_NOTES = {
@@ -122,10 +122,10 @@ _UNRESOLVED = (
 _MISSED = "{who}'s CRPS on these thresholds misses its CRPS from the row scores by {share}%{split}."
 #: What either sentence adds where the body splits the CRPS: its parts can carry the grid's error.
 _SPLIT_ERROR = ", and its MCB, DSC and UNC can carry the grid's error too"
-#: Whose curve each model's totals are, in each view's words.
+#: Model name used in grid-error notes; capitalised when it opens a sentence.
 _WHO = {
     "check_threshold_calibration": {"a": "the model"},
-    "check_compare_threshold": {"a": "the edit", "b": "the fit"},
+    "check_compare_threshold": {"a": "the current model", "b": "the original"},
 }
 
 

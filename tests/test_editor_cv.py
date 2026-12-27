@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import pickle
 import threading
 import urllib.error
 import urllib.request
@@ -1109,6 +1110,57 @@ def test_run_cv_job_puts_the_hand_edits_back_on_every_fold(cv_frame, cv_fit, fit
     age, held = report["relativities"]["terms"]
     assert (age["name"], age["held"], held["name"]) == ("age", False, "region")
     assert age["fold_gap"] > 0.0
+
+
+def test_a_reopened_model_keeps_the_edits_it_was_saved_with(cv_frame, cv_fit):
+    """Reopening a saved edited model drops its saved hand edits in Run CV, further edits or Refit."""
+    from superglm.editor.cv import capture_cv_run, run_cv
+
+    model, supplied = cv_fit
+
+    def opened(m):
+        return EditorSession.from_model(m, cv=supplied, **_splits(cv_frame))
+
+    def edit(session, level, by):
+        session.select_levels("region", [level])
+        session.shift("region", by)
+
+    def deviance(session):
+        return run_cv(capture_cv_run(session), _Context()).result.mean_scores["deviance"]
+
+    session = opened(model)
+    edit(session, "C", 0.4)
+    reopened = opened(pickle.loads(pickle.dumps(session.to_model())))
+    assert deviance(reopened) == pytest.approx(deviance(session), rel=1e-9)
+    assert deviance(session) != pytest.approx(supplied.mean_scores["deviance"], rel=1e-3)
+
+    for each in (session, reopened):
+        edit(each, "B", 0.3)
+    assert deviance(reopened) == pytest.approx(deviance(session), rel=1e-9)
+
+    for each in (session, reopened):
+        each.stage_structural("knots", "age", {"count": 3, "strategy": "uniform"})
+        each.refit_pending(method="fit")
+    X = cv_frame[0]
+    np.testing.assert_allclose(
+        reopened.to_model().predict(X), session.to_model().predict(X), rtol=1e-9
+    )
+
+
+def test_the_tab_says_when_a_saved_model_lost_the_curves_of_its_edits(cv_frame, cv_fit):
+    """Reopening a model saved without stored edited curves leaves Run CV silent about omitted edits."""
+    from superglm.editor.cv import EDITS_NOT_KEPT, capture_cv_view, cv_tab_payload
+
+    model, supplied = cv_fit
+    session = EditorSession.from_model(model, cv=supplied, **_splits(cv_frame))
+    session.select_levels("region", ["C"])
+    session.shift("region", 0.4)
+    saved = pickle.loads(pickle.dumps(session.to_model()))
+    del saved._editor_edits["curves"]
+    reopened = EditorSession.from_model(saved, cv=supplied, **_splits(cv_frame))
+    report = cv_tab_payload(capture_cv_view(reopened, run=None, final_fit=None), jobs={})
+    assert report["run_cv"]["available"]
+    assert report["run_cv"]["note"] == EDITS_NOT_KEPT.format(names="'region'")
 
 
 def test_least_stable_first_puts_a_term_without_a_spread_after_the_measured_ones():

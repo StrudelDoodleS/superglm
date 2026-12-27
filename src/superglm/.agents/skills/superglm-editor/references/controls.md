@@ -113,7 +113,7 @@ From Python, declare shape rules directly on the term with `constraint=` (`sg.Co
 | **Residual map** | whether two inputs interact |
 | **Edit against fit** | whether held-out rows prefer the edited model or the fitted one, and by how much |
 | **Explain** (`SuperLSS` and `Splice`) | one risk's full distribution and its drivers beside up to seven others |
-| **Compare with the fit**, **Highlight outside the band**, **Reading guide** | plot overlays and reading notes |
+| **Compare with the original**, **Highlight outside the band**, **Reading guide** | plot overlays and reading notes |
 
 On a `SuperGLM`, **Assess** shows the first four rows only; checks from **Actual over expected** to **Edit against fit** apply to `SuperLSS` (including `NegativeBinomialLS` count models; for `SuperGLM`, use the Python check functions in the `superglm` skill).
 

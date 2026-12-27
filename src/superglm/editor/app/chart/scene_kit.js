@@ -301,11 +301,17 @@ export function bandLabel(rect, upper, lower, marks) {
 }
 
 /**
+ * Labels for the two models Assess draws: `fitted` is the model the editor was opened with,
+ * and `edited` is the model in force, whether changed by hand edits or by a Refit.
+ */
+export const MODEL_NAMES = Object.freeze({ fitted: "Original", edited: "Current" });
+
+/**
  * A readout's text with the model it reads named, when the fit is drawn beside the edit: under
  * Compare every series a reader can point at says whose values it shows.
  * @param {boolean} compared @param {'fitted'|'edited'} model @param {string} text @returns {string}
  */
-export const named = (compared, model, text) => (compared ? `${model === "fitted" ? "As fitted" : "As edited"} · ${text}` : text);
+export const named = (compared, model, text) => (compared ? `${MODEL_NAMES[model]} · ${text}` : text);
 
 /** @param {Rect} rect @param {number} x @param {number} y whether px (x, y) lies in `rect` */
 export const within = (rect, x, y) => x >= rect.left - 1e-6 && x <= rect.right + 1e-6 && y >= rect.top - 1e-6 && y <= rect.bottom + 1e-6;

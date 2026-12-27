@@ -357,9 +357,9 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
   }),
   check_compare: Object.freeze({
     title: "Edit against fit",
-    body: "The model as edited against the model as fitted, cut-off by cut-off: each model's score at every "
-      + "cut-off, and below, fit minus edit with a band that holds for every cut-off at once. Above zero these rows "
-      + "prefer the edit. The card says which side these rows prefer and by how much, ± its standard error: a cost "
+    body: "The current model against the original, cut-off by cut-off: each model's score at every "
+      + "cut-off, and below, original minus current with a band that holds for every cut-off at once. Above zero these rows "
+      + "prefer the current model. The card says which side these rows prefer and by how much, ± its standard error: a cost "
       + "on these rows, never a verdict, and never orange. Mode switches to a quantile, or to By threshold: each "
       + "model's Brier score at every threshold, computed when you choose it; the CRPS gap and its ± come from the row "
       + "scores, which the curves' areas only approximate. Split the gap by "
@@ -382,7 +382,7 @@ export const CHECK_HELP = Object.freeze(Object.fromEntries(Object.entries({
       + "splits the CRPS on the thresholds into MCB, DSC and UNC, CRPS = MCB − DSC + UNC, and gives the CRPS from the "
       + "row scores beside it; below it, the MCB the luck line reads, against its luck with p. It reads every row at each "
       + "count, or at 200 thresholds for an amount and for a count under weights other than 1 or past 2,048 counts, "
-      + "so it is computed only when you open it, and it reads the model as edited. Thresholds: Gneiting "
+      + "so it is computed only when you open it, and it reads the current model. Thresholds: Gneiting "
       + "and Resin (2023); the luck line: Myllymäki et al. (2017).",
   }),
 }).map(([check, entry]) => [check, Object.freeze({ ...entry, body: `${entry.body} ${GUIDE_END}`, guide: check })])));
@@ -402,8 +402,8 @@ export const CONTROL_HELP = Object.freeze({
     body: "Show this view in a second browser window, for another monitor. It follows every change made here.",
   }),
   compare_original: Object.freeze({
-    title: "Compare with the fit",
-    body: "Draws the model as fitted in grey beside the model as edited in blue, on every check. "
+    title: "Compare with the original",
+    body: "Draws the original in grey beside the current model in blue, on every check. "
       + "It changes only what is drawn.",
   }),
   highlight_outside: Object.freeze({
@@ -569,7 +569,7 @@ export const HELP_SECTIONS = Object.freeze([
       "A SuperLSS model has more than one curve per feature. The feature list groups them by the parameter they describe: the mean, or the parameter the family leads with (blue), and the others, such as the CV or overdispersion (orange). The CV is the coefficient of variation, standard deviation ÷ mean; overdispersion is 1/θ, where variance = mean + mean²/θ. A feature that acts in both appears in both groups, with a small curve of its effect on each row.",
       "On their usual links the log-normal, gamma, negative binomial and Tweedie draw every curve as a relativity: the factor the feature multiplies its parameter by, and 1.00 is no effect. A mean curve is the relativity of the mean; a CV curve (gamma) is the relativity of the CV; a log-normal scale curve is the relativity of σ above its floor; an overdispersion curve (negative binomial) is the relativity of the overdispersion 1/θ, so it rises where overdispersion rises; a Tweedie dispersion curve is the relativity of the dispersion. Moving a point sets the relativity to the value you drag to. No curve is read at a reference row, so editing one curve never moves another, and Cross-validation draws these same values.",
       "On a CV or overdispersion curve, Increase and Decrease move the selected points by about 5% of the value shown, and Make increasing, Make decreasing and the snaps act on the curve as drawn: on an overdispersion curve, Increase raises overdispersion.",
-      "Refit keeps the hand edits made in this session. A model exported with hand edits and opened again holds those edits in its coefficients, and Refit estimates those terms again from the data.",
+      "Refit keeps the hand edits made in this session and those saved with the model on terms that are not restructured. For a model saved by an earlier version without its edited curves, Refit estimates those terms again from the data.",
       "History marks each step with the parameter it acted in. Undo, Redo, Revert and Refit cover both parameters in one history.",
       "Validation scores each split by log score, CRPS and actual over expected. Pass a cross_validate() result to edit(model, cv=result) to score the same model across folds in Cross-validation, where every mean, CV and overdispersion curve has its relativities by fold, listed under its parameter's heading with the mean curves first. Each chart's heading names its parameter and what the curve is a relativity of, for example 'Area · CV · relativity of the CV'; higher means more variation on every CV and overdispersion curve. The in-force curve is the one the Editor tab draws, value for value. Validation shows a change (Δ) only once you have edited the model, and leaves out the CRPS for a family with none. Final fit runs from Cross-validation as well.",
       "A term with a shape rule declared with constraint=Constraint.fit names it in the term bar, such as 'rule increasing'. Edits keep to the rule on every parameter: after each drag, handle move or menu action the curve moves to the nearest curve the rule allows, which is the curve the model takes, and Undo puts back the curve before the edit. An edit the rule takes back entirely records nothing and says why. On a term with levels, the base stays unless the edit moves it, and on a categorical term so do the other levels an edit does not touch; an edit of the base moves only the levels its rule makes give way. On an ordered term the levels an edit does not touch follow the nearest smooth curve. An overdispersion term names its rule on 1/θ, the curve it draws.",

@@ -150,8 +150,8 @@ test("under Compare the fit's staircase is drawn grey beside the edit's, each st
   const scene = checkScene("check_mean", p, BOX, { compare: true, highlight: false });
   assert.ok(layer(scene, "original") && layer(scene, "line"));
   const named = scene.marks.map((m) => m.text.split(" · ")[0]);
-  assert.equal(named.filter((t) => t === "As fitted").length, staircaseSteps(p.models.original.reliability).length);
-  assert.equal(named.filter((t) => t === "As edited").length, staircaseSteps(p.models.edited.reliability).length);
+  assert.equal(named.filter((t) => t === "Original").length, staircaseSteps(p.models.original.reliability).length);
+  assert.equal(named.filter((t) => t === "Current").length, staircaseSteps(p.models.edited.reliability).length);
   // The band is the edit's alone, and Compare off draws no fit.
   assert.equal(layer(checkScene("check_mean", p, BOX, OFF), "original"), "");
 });
@@ -213,7 +213,7 @@ test("Edit against fit has no outside role in either mode, and draws the diagram
       assert.ok(cuts[i].text.endsWith(d < 0 ? PREFERS.edit : d > 0 ? PREFERS.fit : "no difference"), `${d}: ${cuts[i].text}`);
     }
     assert.ok(scene.labels.some((l) => l.text === PREFERS.edit) && scene.labels.some((l) => l.text === PREFERS.fit));
-    assert.ok(scene.marks.some((m) => m.text.startsWith("As fitted · Cut-off")) && scene.marks.some((m) => m.text.startsWith("As edited · Cut-off")));
+    assert.ok(scene.marks.some((m) => m.text.startsWith("Original · Cut-off")) && scene.marks.some((m) => m.text.startsWith("Current · Cut-off")));
     assert.equal(scene.zoom, null);
     assert.equal(scene.band?.text, "95% band");
   }

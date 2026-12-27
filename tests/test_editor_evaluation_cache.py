@@ -11,6 +11,7 @@ import pytest
 
 from superglm import FractionalFrequencyWeightWarning, Numeric, SuperGLM
 from superglm.distributions import Gaussian, Tweedie
+from superglm.editor import EditorSession
 from superglm.editor.evaluation import EvaluationDataset, coerce_dataset
 from superglm.editor.evaluation_cache import (
     EvaluationCache,
@@ -684,3 +685,23 @@ def test_dataset_metric_fallback_rejects_column_vector_weights(
     assert np.isfinite(flat_metrics["deviance"])
     with pytest.raises(ValueError, match="sample_weight must be one-dimensional"):
         compute_dataset_metrics(model, column)
+
+
+def test_the_original_is_scored_again_once_python_refits_it_in_place():
+    """Validation keeps the old fit's score for the original model after Python refits it in place."""
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 400)})
+    y = rng.poisson(np.exp(0.6 + 0.7 * X["x"])).astype(float)
+    turned = rng.poisson(np.exp(0.6 - 0.7 * X["x"])).astype(float)
+    model = SuperGLM(family="poisson", selection_penalty=0, features={"x": Numeric()}).fit(X, y)
+    widget = EditorSession.from_model(
+        model, train_data=(X, y), validation_data=(X, turned)
+    ).widget()
+    try:
+        first = widget._metrics("deviance", "in_force", dataset="validation")["original"]
+        model.fit(X, turned)
+        again = widget._metrics("deviance", "in_force", dataset="validation")["original"]
+    finally:
+        widget.close()
+    assert again == pytest.approx(model.metrics(X, turned).deviance, rel=1e-9)
+    assert again < first

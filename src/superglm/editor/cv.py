@@ -43,7 +43,8 @@ from superglm.distributional.api import SuperLSS
 from superglm.distributional.cross_validation import parts_ratio
 from superglm.distributional.rebuild import bind_replay_offsets
 from superglm.distributions import NegativeBinomial
-from superglm.editor.carry import model_with_edited_curves, weighted_mean
+from superglm.editor.apply import unkept_edits
+from superglm.editor.carry import model_with_edited_curves, standing_edits, weighted_mean
 from superglm.editor.diagnose import (
     all_rows_worst_rows,
     diagnose_tab_payload,
@@ -158,6 +159,10 @@ OTHER_SCORERS = (
 NO_SCORERS = (
     "This result was made before cross_validate recorded which scorers were built in, so Run "
     "CV takes its {names} columns for the built-in scorers of those names."
+)
+EDITS_NOT_KEPT = (
+    "This model was saved with hand edits to {names} by a version that did not keep their "
+    "curves. Run CV and Final fit leave those edits out; make them again here to include them."
 )
 NO_ESTIMATORS = (
     "Fold curves need the fold models: pass return_estimators=True to cross_validate, "
@@ -852,6 +857,7 @@ def _term_item(
         "x": None if grid.kind == "levels" else grid.points,
         "levels": grid.labels,
         "weights": weights,
+        "weight_label": shown.weight,
         "folds": [
             {"fold": index, "label": label, "values": values}
             for index, (label, values) in zip(curves, folds.items(), strict=True)
@@ -888,6 +894,7 @@ class CVTabView:
     has_validation: bool
     has_test: bool
     replay_note: str | None = None
+    left_out: str | None = None
     metrics: tuple[tuple[str, str, str, bool | None], ...] = _METRICS
     display: Callable[[str], FoldTermDisplay] = _plain_display
 
@@ -919,18 +926,27 @@ def capture_cv_view(session, *, run: CVRun | None, final_fit: FinalFit | None) -
         run=run,
         final_fit=final_fit,
         model_revision=session.model_revision,
-        model_changed=not _on_the_opened_fit(session) or bool(session.edited_terms()),
+        model_changed=not _on_the_opened_fit(session)
+        or bool(standing_edits(session) or unkept_edits(session.model)),
         run_stale=run is not None and not run.source.describes(session),
         final_stale=final_fit is not None and not final_fit.source.describes(session),
         pending=len(session.pending),
         run_reason=run_cv_reason(session),
         replay_note=_replay_note(session),
         final_reason=final_fit_reason(session),
+        left_out=_left_out_note(session),
         has_validation="validation" in session._evaluation_data,
         has_test="test" in session._evaluation_data,
         metrics=_metrics_of(session.model),
         display=_term_display(session.model),
     )
+
+
+def _left_out_note(session) -> str | None:
+    """Return a note naming saved hand-edited terms that lack stored curves, or ``None``."""
+    live = session.edited_terms()
+    names = [name for name in unkept_edits(session.model) if name not in live]
+    return EDITS_NOT_KEPT.format(names=", ".join(map(repr, names))) if names else None
 
 
 def _replay_note(session) -> str | None:
@@ -1122,7 +1138,10 @@ def cv_tab_payload(
         "run_cv": {
             "available": view.run_reason is None,
             "reason": view.run_reason,
-            "note": " ".join(note for note in (view.check.note, view.replay_note) if note) or None,
+            "note": " ".join(
+                note for note in (view.check.note, view.replay_note, view.left_out) if note
+            )
+            or None,
         },
         "final_fit": {
             "available": view.final_reason is None,
@@ -1316,7 +1335,7 @@ def capture_cv_run(session) -> CVRunPlan:
             for train, test in cv.fold_indices
         ),
         terms=terms,
-        edited={name: terms[name] for name in session.edited_terms()},
+        edited=standing_edits(session),
         fit_mode=_replay_method(session),
         # As the supplied folds were fitted; a result that records neither
         # predates both, so its folds were fitted cold with no extra arguments.
@@ -1775,7 +1794,7 @@ def capture_final_fit(session) -> FinalFitPlan:
         source=InForce.of(session),
         datasets=datasets,
         test=session._evaluation_data.get("test"),
-        edited={name: session.terms[name].copy() for name in session.edited_terms()},
+        edited=standing_edits(session),
         pending=len(session.pending),
         n_points=session.n_points,
     )

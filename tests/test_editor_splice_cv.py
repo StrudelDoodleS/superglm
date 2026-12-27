@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import pickle
 import re
 
 import numpy as np
@@ -105,6 +106,7 @@ def test_the_tab_shows_a_supplied_result_part_by_part():
         ("tail:scale", "Values above 10,000 · Scale", "tail"),
     ]
     assert all(len(item["folds"]) == 3 for item in items)
+    assert {item["weight_label"] for item in items} == {"rows"}
     assert_cv_tab_draws_the_editor_curves(session, items)
 
 
@@ -220,6 +222,19 @@ def test_run_cv_puts_an_edit_of_every_part_back_on_each_fold():
     for piece in ("body_", "exceedance_", "tail_"):
         assert getattr(fold, piece) is not getattr(result.estimators[1], piece)
     assert abs(run.result.mean_scores["nll"] - result.mean_scores["nll"]) > 1e-3
+
+
+def test_run_cv_scores_a_reopened_splice_with_the_edits_it_was_saved_with():
+    """Reopening a saved edited splice drops its saved hand edits in Run CV."""
+    case, result = _case("split")
+    session = _open("split")
+    _shift(session, "exceedance:region", [1], 0.6)
+    _shift(session, "body.mean:age", list(range(60, 120)), 0.4)
+    saved = pickle.loads(pickle.dumps(session.to_model()))
+    reopened = edit(saved, train_data=case.train_data, cv=result)
+    before, after = (run_cv(capture_cv_run(s), _Context()).result for s in (session, reopened))
+    assert after.mean_scores["nll"] == pytest.approx(before.mean_scores["nll"], rel=1e-9)
+    assert abs(after.mean_scores["nll"] - result.mean_scores["nll"]) > 1e-3
 
 
 def test_the_widget_runs_cv_in_the_background_and_undo_makes_it_current_again():

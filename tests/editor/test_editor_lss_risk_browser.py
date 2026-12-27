@@ -356,10 +356,10 @@ def test_after_an_edit_the_risk_is_read_beside_the_original_model(open_lss_edito
 
         _open_explain(page)
         table = _table(page)
-        assert list(table) == ["A, original", "A", "Edited ÷ original"]
+        assert list(table) == ["A, original", "A", "Current ÷ original"]
         # The edit moved the CV's age curve, so the mean stays and the CV does not.
-        assert table["Edited ÷ original"]["Mean"] == "×1.00"
-        assert table["Edited ÷ original"]["CV"] != "×1.00"
+        assert table["Current ÷ original"]["Mean"] == "×1.00"
+        assert table["Current ÷ original"]["CV"] != "×1.00"
         assert page.locator("#riskPanel .risk-line-original").count() == 2
 
 

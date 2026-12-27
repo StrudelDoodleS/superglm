@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * A check's face on the Assess overview and in its list: the count of what left the band, one
- * figure under it, the orange flag, and the thumbnail. Compare with the fit lives here too, as
+ * figure under it, the orange flag, and the thumbnail. Compare with the original lives here too, as
  * the overview and the large view share it, and so does the large view with its hover readout.
  */
 
@@ -9,6 +9,7 @@ import { BAND_TEXT, checkScene, drawsFit, momentBand, nearestMark, patchScene, s
 import { ON_OPEN_REPORTS, parseFacetKey, parseGraphKey, reportKindOf } from "../api/contracts.js";
 import { escapeHTML, fmt, fmtCount, fmtEstimate, fmtFigures } from "../format.js";
 import { calibrationAxis, thresholdText } from "../chart/threshold_plots.js";
+import { MODEL_NAMES } from "../chart/scene_kit.js";
 import { countText } from "../reports.js";
 import { CHECK_UNANSWERED, assessEntry } from "../state/assess.js";
 import { CONTROL_HELP } from "./help_content.js";
@@ -45,7 +46,7 @@ import { defineMachine } from "../state/machine.js";
  */
 /** @typedef {{value: string, note: string, flagged: boolean}} CheckFace */
 /**
- * Compare with the fit's control: whether it can be turned, whether it is on, and its help.
+ * Compare with the original's control: whether it can be turned, whether it is on, and its help.
  * @typedef {'hidden'|'asFitted'|'waitingForComparison'|'comparisonUnavailable'|'ready'} CompareState
  * @typedef {{state: CompareState, disabled: boolean, checked: boolean, body: string}} CompareSwitch
  */
@@ -53,11 +54,11 @@ import { defineMachine } from "../state/machine.js";
 const MISSING = "—";
 /** A card's thumbnail box, which `.assess-card-plot` holds at this size. */
 export const THUMB_BOX = Object.freeze({ width: 160, height: 62, thumb: true });
-const NO_EDIT = "The model is as fitted; there is no edit to compare.";
-const COMPARES = "Draws the model as fitted in grey beside the model as edited in blue, on every check. "
+const NO_EDIT = "The current model is the original; there is nothing to compare.";
+const COMPARES = "Draws the original in grey beside the current model in blue, on every check. "
   + "It changes only what is drawn.";
 /**
- * Each state of Compare with the fit, with whether it is disabled and its help, together: hidden
+ * Each state of Compare with the original, with whether it is disabled and its help, together: hidden
  * where no check is offered; as fitted where the model in force is the fit; waiting while the
  * edited model's checks are still being asked; unavailable where none of them has the fit to
  * draw beside the edit, failed included; and ready.
@@ -67,10 +68,10 @@ export const COMPARE_CONTROL = Object.freeze({
   hidden: Object.freeze({ disabled: true, body: COMPARES }),
   asFitted: Object.freeze({ disabled: true, body: NO_EDIT }),
   waitingForComparison: Object.freeze({
-    disabled: true, body: "Waiting for the edited model's answer; the comparison is ready once it has loaded.",
+    disabled: true, body: "Waiting for the current model's answer; the comparison is ready once it has loaded.",
   }),
   comparisonUnavailable: Object.freeze({
-    disabled: true, body: "No check shown has the model as fitted to draw beside the edit.",
+    disabled: true, body: "No check shown has the original to draw beside the current model.",
   }),
   ready: Object.freeze({ disabled: false, body: COMPARES }),
 });
@@ -122,10 +123,10 @@ function scaledPair(a, b) {
 export function preferenceText(overall) {
   const { mean_diff: d, se } = overall;
   if (typeof d !== "number" || !Number.isFinite(d)) return MISSING;
-  if (d === 0) return "These data score the edit and the fit alike";
+  if (d === 0) return "These data score the current model and the original alike";
   const text = fmtEstimate(Math.abs(d), typeof se === "number" ? se : NaN);
   // The difference is the edit's score minus the fit's: above zero the fit scores better.
-  return `These data prefer the ${d > 0 ? "fit" : "edit"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
+  return `These data prefer the ${d > 0 ? "original" : "current model"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
 }
 
 /** The face of a graph asked on open (`ON_OPEN_REPORTS`) that holds no answer yet. */
@@ -198,7 +199,7 @@ export function aboveLuckText(stats) {
 }
 
 /** Edit against fit's face where the model in force is the fit. */
-export const NO_EDIT_FACE = Object.freeze({ value: "No edit to compare", note: "The model is as fitted." });
+export const NO_EDIT_FACE = Object.freeze({ value: "Nothing to compare", note: "The current model is the original." });
 
 /** The name of each moment of Residuals by input, as its card's note gives it. */
 const MOMENT_NAMES = Object.freeze({ mean: "Mean", sd: "SD", skew: "Skewness" });
@@ -327,7 +328,7 @@ export function checkFace(report, payload, status, error = null) {
 /** What each body asked on open reads, as its loading line says. */
 export const ON_OPEN_READING = Object.freeze({
   check_threshold_calibration: ", with 39 redraws behind the luck line",
-  check_compare_threshold: " for the edit and the fit",
+  check_compare_threshold: " for the current model and the original",
 });
 
 /** @param {number} ms a duration, as m:ss */
@@ -442,14 +443,14 @@ const NOT_ASKED = Object.freeze({ status: "idle", revision: null, inForce: null,
 const stillAsked = ({ status, error }) => status === "idle" || status === "updating" || (status === "stale" && error === null);
 
 /**
- * Whether a graph of `kind` reads Compare with the fit: Edit against fit draws the fit on its
+ * Whether a graph of `kind` reads Compare with the original: Edit against fit draws the fit on its
  * own, and Calibration by threshold reads the model in force only.
  * @param {string|undefined} kind
  */
 const readsSwitch = (kind) => kind !== "check_compare" && kind !== "check_threshold_calibration";
 
 /**
- * Compare with the fit, derived from the snapshot and the offered checks' evidence
+ * Compare with the original, derived from the snapshot and the offered checks' evidence
  * (`COMPARE_CONTROL`): ready while the model in force differs from the fit and an offered check
  * draws the fit beside it, and on when the analyst turned it on while ready. A payload kept from
  * an edit since undone draws no fit. A graph that never reads the switch (`readsSwitch`) is no
@@ -575,11 +576,11 @@ export function splitLine(payload, fitDrawn) {
   const edited = levelNote(drawn);
   const fitted = fitDrawn && payload.models.original?.available ? levelNote(payload.models.original) : undefined;
   // `fitted` is undefined when the fit is not drawn, and null when it is drawn and simulated.
-  const note = edited && fitted && edited !== fitted ? `As edited: ${edited} As fitted: ${fitted}` : edited ?? fitted ?? null;
+  const note = edited && fitted && edited !== fitted ? `${MODEL_NAMES.edited}: ${edited} ${MODEL_NAMES.fitted}: ${fitted}` : edited ?? fitted ?? null;
   if (note === null) return { text: rows, level: null, note: null };
   // The model is named only when the fit is drawn and exactly one of the two fell back.
   const one = fitted !== undefined && (edited === null) !== (fitted === null);
-  const named = !one ? "" : edited === null ? " (as fitted)" : " (as edited)";
+  const named = !one ? "" : ` (${edited === null ? MODEL_NAMES.fitted : MODEL_NAMES.edited})`;
   return { text: rows, level: `${LEVEL_TEXT}${named}`, note };
 }
 

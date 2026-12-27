@@ -1101,8 +1101,8 @@
  * @property {boolean} showFreeLevels Free levels is on; turned off, the comparison
  *   is kept, so turning it on again for the same term and fit draws it at once
  * @property {boolean} showUnsmoothed the Unsmoothed toggle, off until turned on
- * @property {boolean} compareOriginal Compare with the fit: the checks draw the fitted model
- *   beside the edited one; off until turned on
+ * @property {boolean} compareOriginal Compare with the original: the checks draw the original model
+ *   beside the current one; off until turned on
  * @property {boolean} highlightOutside Highlight outside the band: the checks colour what left
  *   its band; off until turned on, and it moves no count or flag
  * @property {import('../chart/threshold_plots.js').ThresholdReading} thresholdReading how
@@ -1228,6 +1228,7 @@
  * @property {number[]|null} x
  * @property {string[]|null} levels
  * @property {number[]} weights
+ * @property {string} [weight_label] label for the weight bars; defaults to "exposure" when absent
  * @property {CVFoldCurve[]} folds
  * @property {number[]} fit
  * @property {number[]|null} edited

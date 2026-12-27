@@ -842,8 +842,8 @@ def test_count_family_has_no_quantile_mode():
 def test_no_edit_and_the_fitted_rows_are_said(calm):
     body = compare_body(calm.lss, calm.lss, calm.validation, None)
     assert body["reason"] == (
-        "There is no edit to compare: the model is as fitted. Change it in the Editor and this "
-        "view shows where these rows prefer the edit or the fit."
+        "There is nothing to compare: the current model is the original. Change it in the "
+        "Editor and this view shows where these rows prefer the current model or the original."
     )
 
 

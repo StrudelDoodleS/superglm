@@ -150,7 +150,7 @@ def test_named_spline_knots_revalidate_an_explicit_boundary() -> None:
         )
     # The codex case: the last level's value (1.0) falls outside a narrower
     # stated boundary.
-    with pytest.raises(ValueError, match="strictly inside boundary"):
+    with pytest.raises(ValueError, match="must lie inside boundary"):
         OrderedCategorical(
             order=LEVELS,
             basis=Spline(kind="cr", knots=["Mi007"], boundary=(0.0, 0.75)),

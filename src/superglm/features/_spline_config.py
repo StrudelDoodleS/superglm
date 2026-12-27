@@ -563,15 +563,32 @@ def configure_knots(
 
     spec.knot_strategy = knot_strategy
     spec.knot_alpha = knot_alpha
-    spec._explicit_boundary = _coerce_boundary(boundary, spec._explicit_knots)
+    spec._explicit_boundary = _coerce_boundary(
+        boundary, spec._explicit_knots, takes_end_knots(spec)
+    )
     spec._knot_strategy_actual = knot_strategy
+
+
+def takes_end_knots(spec: Any) -> bool:
+    """Return whether a knot may sit on ``lo`` or ``hi``.
+
+    True for open-ended ``ps``, ``bs`` and ``ns`` splines, whose knot vectors extend past
+    both boundaries and where a quantile rule can place a knot on an end; false for kinds
+    whose own knots sit on the boundary or for closed curves.
+    """
+    return not spec._ends_on_boundary and spec.period is None
 
 
 def _coerce_boundary(
     boundary: tuple[float, float] | None,
     explicit_knots: NDArray | None,
+    end_knots: bool,
 ) -> tuple[float, float] | None:
-    """Validate and normalize an explicit fit boundary, if any."""
+    """Validate and normalise an explicit fit boundary, if any.
+
+    When ``end_knots`` is true (from :func:`takes_end_knots`), stated knots may sit on the
+    boundary itself rather than strictly inside it.
+    """
     if boundary is None:
         return None
 
@@ -579,11 +596,12 @@ def _coerce_boundary(
     if lo_bound >= hi_bound:
         raise ValueError(f"boundary must satisfy lo < hi, got boundary=({lo_bound}, {hi_bound})")
     if explicit_knots is not None:
-        if explicit_knots[0] <= lo_bound or explicit_knots[-1] >= hi_bound:
-            raise ValueError(
-                f"explicit knots must lie strictly inside boundary=({lo_bound}, {hi_bound}), "
-                f"got knots in [{explicit_knots[0]}, {explicit_knots[-1]}]"
-            )
+        first, last = explicit_knots[0], explicit_knots[-1]
+        bounds = f"boundary=({lo_bound}, {hi_bound}), got knots in [{first}, {last}]"
+        if first < lo_bound or last > hi_bound:
+            raise ValueError(f"explicit knots must lie inside {bounds}")
+        if not end_knots and (first == lo_bound or last == hi_bound):
+            raise ValueError(f"explicit knots must lie strictly inside {bounds}")
     return (lo_bound, hi_bound)
 
 

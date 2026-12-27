@@ -217,13 +217,13 @@ test("Average selection's popover weighs by rows on a splice and by exposure on 
   assert.doesNotMatch(SPLICE_HELP_WORDING[AVERAGE.body], /exposure/);
 });
 
-const WAITING = "Waiting for the edited model's answer; the comparison is ready once it has loaded.";
+const WAITING = "Waiting for the current model's answer; the comparison is ready once it has loaded.";
 
 /** The Compare switch, disabled with `body` its reason. */
 function compareButton(body) {
   return new FakeElement({
     id: "checkCompare", role: "switch", "aria-disabled": "true", "data-help-control": "compare_original",
-    "data-popover-title": "Compare with the fit", "data-popover-body": body,
+    "data-popover-title": "Compare with the original", "data-popover-body": body,
   });
 }
 
@@ -236,12 +236,12 @@ test("a shown popover reads its anchor again when the anchor's help is updated u
   assert.equal(body.textContent, WAITING);
   // The check lands and the switch turns live, under a pointer that did not move.
   button.setAttribute("aria-disabled", "false");
-  button.dataset.popoverBody = "Draws the model as fitted in grey beside the model as edited in blue, on every check. "
+  button.dataset.popoverBody = "Draws the original in grey beside the current model in blue, on every check. "
     + "It changes only what is drawn.";
   button.rect = { ...button.rect, left: 300, right: 340 };
   owner.anchorUpdated();
   assert.equal(popover.hidden, false);
-  assert.match(body.textContent, /^Draws the model as fitted/);
+  assert.match(body.textContent, /^Draws the original/);
   assert.equal(button.getAttribute("aria-describedby"), "uiPopover");
 });
 
@@ -292,11 +292,11 @@ test("help waiting its delay shows its anchor's newest text, and an update shows
   const button = compareButton(WAITING);
   root.append(button);
   root.send(new FakePointerEvent("pointerover", { target: button }));
-  button.dataset.popoverBody = "No check shown has the model as fitted to draw beside the edit.";
+  button.dataset.popoverBody = "No check shown has the original to draw beside the current model.";
   owner.anchorUpdated();
   assert.equal(popover.hidden, true);
   scheduler.flush();
-  assert.equal(body.textContent, "No check shown has the model as fitted to draw beside the edit.");
+  assert.equal(body.textContent, "No check shown has the original to draw beside the current model.");
 });
 
 // Each event of the popover's table, sent to a delay held in the state it names.

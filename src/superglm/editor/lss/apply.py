@@ -89,6 +89,7 @@ def lss_model_with_edits(
     changed = [term for name, term in terms.items() if _is_edited(view, name, term)]
     if not changed:
         return view.lss
+    curves = editor_apply.with_kept_edits(view, changed)
     if any(separated_labels(view._specs[term.name]) for term in changed):
         view = _released(view, {term.name: term for term in changed})
     coefficients = np.array(view._fitted.coefficients, dtype=np.float64)
@@ -97,13 +98,15 @@ def lss_model_with_edits(
         _write_term(view, term, coefficients, drawn, keep_pinned=keep_pinned)
     edited = [term.name for term in changed]
     points = [_block_beside(view._fitted, *split_key(name)) for name in edited]
-    return view.lss._with_revised_coefficients(
+    revised = view.lss._with_revised_coefficients(
         coefficients,
         edited_terms=[*edited, *filter(None, points)],
         X_train=view.X_train if refresh_training_rows else None,
         drawn=drawn,
         refresh_training_rows=refresh_training_rows,
     )
+    revised._editor_curves = (revised._model, curves)
+    return revised
 
 
 def _released(view: LSSModelView, changed: Mapping[str, EditableTerm]) -> LSSModelView:

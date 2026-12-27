@@ -463,8 +463,8 @@ def test_each_refusal_is_a_sentence(calm, halved, monkeypatch):
     )
     unmoved = copy.deepcopy(calm.lss)
     assert compare_threshold_body(unmoved, calm.lss, rows, None)["reason"] == (
-        "The edit moves no prediction on the rows of Validation, so the edit and the fit read "
-        "the same at every threshold."
+        "The current model predicts the rows of Validation as the original does, so the two "
+        "read the same at every threshold."
     )
 
     with monkeypatch.context() as patch:
@@ -599,7 +599,7 @@ def test_a_missed_share_names_the_two_crps_it_compares():
     body = compare_threshold_body(edit, fit, held, None)
     assert body["notes"] == [
         f"The {who}'s CRPS on these thresholds misses its CRPS from the row scores by 8%."
-        for who in ("edit", "fit")
+        for who in ("current model", "original")
     ]
 
 

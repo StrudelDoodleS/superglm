@@ -29,6 +29,21 @@ def term_to_payload(term: EditableTerm) -> dict[str, Any]:
     }
 
 
+def term_from_payload(payload: dict[str, Any]) -> EditableTerm:
+    """Rebuild an :class:`EditableTerm` from a dict written by :func:`term_to_payload`."""
+    arrays = {
+        key: None if payload[key] is None else np.asarray(payload[key], dtype=np.float64)
+        for key in payload.keys() - {"name", "kind", "levels", "metadata"}
+    }
+    return EditableTerm(
+        name=payload["name"],
+        kind=payload["kind"],
+        levels=payload["levels"] and list(payload["levels"]),
+        metadata=dict(payload["metadata"]),
+        **arrays,
+    )
+
+
 def record_to_payload(record: EditRecord) -> dict[str, Any]:
     return {
         "term": record.term,

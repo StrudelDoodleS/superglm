@@ -725,7 +725,7 @@ function residualScene(editedBody, originalBody, box, { highlight }) {
     const fit = fits[p];
     const left = outer.left + (p % cols) * (colW + PANEL_GAP.col);
     const blockTop = outer.top + Math.floor(p / cols) * (blockH + PANEL_GAP.row);
-    const title = original && !fit ? `${panel.name} · not in the fitted model` : panel.name;
+    const title = original && !fit ? `${panel.name} · not in the original` : panel.name;
     labels.push({ x: left, y: blockTop + RESIDUAL_TITLE - 6, text: title, anchor: "start", axis: true });
     for (const [r, row] of MOMENT_ROWS.entries()) {
       const top = blockTop + RESIDUAL_TITLE + r * (rowRoom + plotH) + RESIDUAL_ROW_TITLE;
@@ -860,7 +860,7 @@ function residualMapScene(editedBody, originalBody, box, { highlight }) {
       const mean = edited.mean[i]?.[j] ?? null;
       const alike = original !== null && fitX[i] >= 0 && fitY[j] >= 0;
       const fit = alike ? original.z[fitX[i]]?.[fitY[j]] : null;
-      const fitText = finite(fit) ? ` · as fitted z ${fmt(fit)}` : original && !alike ? " · no fitted cell alike" : "";
+      const fitText = finite(fit) ? ` · original z ${fmt(fit)}` : original && !alike ? " · no cell alike in the original" : "";
       const text = !finite(z) || !finite(mean)
         ? `${where} · no rows`
         : `${where} · mean ${fmt(mean)} over ${fmtCount(count)} rows · z ${fmt(z)}${fitText}`;
@@ -1053,7 +1053,7 @@ function wormScene(editedBody, originalBody, box, { highlight }) {
       labels.push({ x: rect.left - 6, y: sy(yTicks[i]) + 4, text, anchor: "end" });
     }
     for (const [i, text] of tickTexts(xTicks).entries()) labels.push({ x: sx(xTicks[i]), y: rect.bottom + 16, text, anchor: "middle" });
-    const missing = original && !fits[p] ? " · not in the fitted model" : "";
+    const missing = original && !fits[p] ? " · not in the original" : "";
     labels.push({ x: rect.left, y: rect.top - 8, text: `${readoutName(panel.label)} · ${fmtCount(panel.n)} rows${missing}`, anchor: "start", axis: true });
     const edges = wormPanel(parts, marks, rect, domain, panel, fits[p], edited.input, box, highlight);
     // The first panel carries the band's label.

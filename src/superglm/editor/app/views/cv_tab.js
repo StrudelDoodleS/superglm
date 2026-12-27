@@ -611,7 +611,9 @@ export function foldTableMarkup(payload, job = null) {
   const rounds = results.some((run) => run.folds.some((fold) => isNumber(fold.n_reml_iter)));
   const heldCell = (/** @type {number} */ fold, /** @type {"done"|"now"|"waiting"} */ stage) =>
     (picture ? `<td class="cv-held-col">${heldOutCells(count, fold, stage)}</td>` : "");
-  const middle = [...result.folds.map((fold) => fold.n_reml_iter ?? 0)].sort((a, b) => a - b)[Math.floor(result.folds.length / 2)] ?? 0;
+  // Failed folds have no round count, so take the middle of the folds that have one.
+  const counted = result.folds.map((fold) => fold.n_reml_iter).filter(isNumber).sort((a, b) => a - b);
+  const middle = counted[Math.floor(counted.length / 2)] ?? 0;
   const roundsCell = (/** @type {unknown} */ value, /** @type {number|null} */ fold = null) => {
     if (!rounds) return "";
     const slow = fold !== null && !result.live && result.folds.length >= 3 && isNumber(value) && value >= 10 && value >= 2 * middle;
@@ -737,7 +739,7 @@ function legendMarkup(term) {
     ["cv-legend-fit", "all-rows fit"],
     ...(term.edited ? [["cv-legend-edited", "edited"]] : []),
     ["cv-legend-range", "fold range"],
-    ["cv-legend-exposure", "exposure"]
+    ["cv-legend-exposure", term.weight_label ?? "exposure"]
   ].map(([kind, text]) => `<span class="cv-key"><span class="cv-key-swatch ${kind}"></span>${escapeHTML(text)}</span>`)
     .join("");
   return `<div class="cv-legend" role="group" aria-label="Legend: hover or focus a fold to pick it out">`
@@ -955,7 +957,7 @@ export function relativitiesMarkup(payload, state) {
   const relativities = payload.relativities;
   const head = sectionHead(
     "Relativities across folds",
-    "levels in the model's order · each curve re-centred on its exposure-weighted mean"
+    "levels in the model's order · each curve re-centred on its weighted mean"
   );
   if (!relativities.available) {
     return `<section class="report-section cv-relativities">${head}

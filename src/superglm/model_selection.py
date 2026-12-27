@@ -19,6 +19,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
+from superglm._row_arrays import as_numbers
 from superglm._weight_units import unit_log_likelihood
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.cross_validation import LSSFolds, parts_ratio
@@ -321,7 +322,8 @@ def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None) -> st
     name order, leaving out any that are all zero, as no offset is.
     """
     frame = as_eager_frame(X)
-    response = np.asarray(y, dtype=np.float64)
+    # Convert missing values in nullable columns to NaN, matching float64 columns.
+    response = as_numbers(y)
     n = len(response)
     weights = np.ones(n) if sample_weight is None else sample_weight
     by_parameter = offset if isinstance(offset, Mapping) else {}
@@ -342,7 +344,7 @@ def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None) -> st
     for name in sorted(by_parameter):
         # Zero-weight rows never enter a fit or score and may hold missing offsets, so mask them
         # to 0.
-        values = np.ascontiguousarray(by_parameter[name], dtype="<f8").ravel()
+        values = np.ascontiguousarray(as_numbers(by_parameter[name]), dtype="<f8").ravel()
         values = np.where(np.asarray(weights) == 0.0, 0.0, values)
         if np.any(values != 0.0):
             digest.update(_framed(repr(name).encode("utf-8")))

@@ -593,7 +593,9 @@ def test_by_threshold_asks_once_draws_two_panels_and_is_kept(threshold_page):
         assert (
             page.locator("#checkFreshness")
             .inner_text()
-            .startswith("Reading every row at 200 thresholds for the edit and the fit.")
+            .startswith(
+                "Reading every row at 200 thresholds for the current model and the original."
+            )
         )
         _release(page, held)
         _drawn(page)
@@ -605,7 +607,8 @@ def test_by_threshold_asks_once_draws_two_panels_and_is_kept(threshold_page):
         assert "outside" not in drawn
         score = page.locator("#checkNotes .check-score").inner_text()
         assert re.fullmatch(
-            r"these data prefer the (fit|edit) by \S+( ± \S+)? · t \d+\.\d", score
+            r"these data prefer the (original|current model) by \S+( ± \S+)? · t \d+\.\d",
+            score,
         ), score
         assert page.locator("#checkNotes").inner_text().count("CRPS from the row scores:") == 1
         _mode(page, "mean")
@@ -761,7 +764,7 @@ def test_undo_to_the_fit_takes_by_threshold_back_to_mean(threshold_page, choose_
         _mode(page, "threshold")
         page.locator("#checkFrame svg.check-plot path.check-original").wait_for(state="attached")
         page.keyboard.press("Control+z")
-        page.locator("#checkFrame", has_text="There is no edit to compare").wait_for()
+        page.locator("#checkFrame", has_text="There is nothing to compare").wait_for()
         pressed = page.locator(
             '#checkMeanControls button[data-mode="threshold"][aria-pressed="true"]'
         )
