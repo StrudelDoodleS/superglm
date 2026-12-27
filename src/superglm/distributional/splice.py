@@ -52,7 +52,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
-from superglm.distributional.splice_levels import piece_levels, warn_piece_levels
+from superglm.distributional.splice_levels import PieceLevels
 from superglm.distributional.splice_scores import (
     _body_layer,
     _gpd_log_survival,
@@ -1519,7 +1519,9 @@ class Splice:
         exceedance, lambdas_ = None, {}
         rows_X = X if len(positions) == len(frame) else frame.take_rows(positions)
         kept = frame if len(positions) == len(frame) else as_eager_frame(rows_X)
-        coded = cache(lambda column: pd.factorize(kept.column_labels(column)))
+        coded = cache(
+            lambda column: pd.factorize(kept.column_labels(column), use_na_sentinel=False)
+        )
         if config.method == "split":
             exceedance, fitted = self._fit_exceedance(
                 fit_method,
@@ -1535,7 +1537,7 @@ class Splice:
         def piece(role, template, rows, response, **bounds) -> SuperLSS:
             model = copy.deepcopy(template)
             inputs = positions[rows]
-            levels = piece_levels(model._predictors, kept, rows, coded)
+            levels = PieceLevels(role, model._predictors, kept, rows, coded)
             with (
                 quiet_warnings(message="Feature .*: Categorical levels with no effective training"),
                 _split_offsets(model, inputs, levels.predictors),
@@ -1554,7 +1556,7 @@ class Splice:
                     if restated is None:
                         raise
                     raise restated from error
-            warn_piece_levels(role, levels, model._require_fitted().compiled_predictors)
+            levels.teach(model._require_fitted().compiled_predictors)
             return model
 
         counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import itertools
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -613,6 +613,15 @@ class Categorical(RuledTerm):
         return self._with_blank_last(
             dict.fromkeys(to_group[str(lev)] for lev in self._declared_levels)
         )
+
+    def add_levels_without_rows(self, levels: Iterable) -> None:
+        """NEON: make ``levels`` known to the fitted term: no column, read at the base level."""
+        import pandas as pd
+
+        if new := [level for level in levels if level not in self._levels]:
+            every = pd.factorize(np.array([*self._levels, *new], dtype=object), sort=True)[1]
+            self._levels = self._with_blank_last(every)
+            self._pinned_levels = [*self._pinned_levels, *new]
 
     def _with_blank_last(self, levels: Any) -> list:
         """Return ``levels`` as a list with ``"(missing)"`` placed last when opted in.

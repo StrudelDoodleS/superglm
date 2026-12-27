@@ -1,17 +1,11 @@
-"""Align factor terms across a splice's pieces when trained levels are absent from one piece.
+"""NEON: which levels of a factor one piece of a splice knows.
 
-Each piece of a splice is fitted on its own subset of the training rows (for
-example, the tail sees only rows above the threshold), so a factor level present
-elsewhere in the splice may have no rows in that piece, or the piece may see
-fewer than two levels of a factor.
-
-:func:`piece_levels` returns a :class:`PieceLevels` with adapted copies of the
-piece's predictors before fitting: it records absent trained levels on each
-factor term, omits non-pooled factors with fewer than two levels present
-(together with their interactions), and collects dropped smoothing-penalty
-prefixes so :meth:`PieceLevels.lambdas` strips their fixed smoothing parameters.
-:func:`warn_piece_levels` reports omitted factors and absent trained levels
-after the piece is fitted.
+NEON: each piece is fitted on its own rows with its terms as declared, so it is the fit of
+that piece alone. :class:`PieceLevels` does two things around that fit. Before it, a factor
+that cannot be fitted because the piece's rows have one of its levels is left out with its
+interactions, and held strengths of terms and level curves the piece lacks are dropped.
+After it, :meth:`PieceLevels.teach` tells the fitted terms the levels that other rows of the
+splice have, and warns.
 
 Not here: levels absent from every training row of the splice remain unknown
 here and follow each term's own ``unseen`` policy.
@@ -22,14 +16,16 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
+import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._predictor_compiler import _labels_of
-from superglm._warn import warn_caller
+from superglm._warn import quiet_warnings, warn_caller
+from superglm.distributional.prediction_design import _required_columns
 from superglm.distributional.predictor import Predictor
 from superglm.features.categorical import _UNSEEN_POLICIES, Categorical
 from superglm.features.factor_smooth import FactorSmooth
@@ -38,179 +34,165 @@ from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
 
 
-class PieceLevels(NamedTuple):
-    """Adapted predictors and drop metadata for fitting one piece of a splice.
+def _factors(specs: Mapping, smooths: Mapping) -> list[tuple[Hashable, Any, Hashable]]:
+    """NEON: ``(term, spec, column)`` of each term of one parameter that reads a column by levels."""
+    kinds = Categorical | OrderedCategorical | RandomEffect
+    return [(name, spec, name) for name, spec in specs.items() if isinstance(spec, kinds)] + [
+        (name, spec, spec.group) for name, spec in smooths.items() if isinstance(spec, FactorSmooth)
+    ]
 
-    ``predictors`` holds the piece's adapted predictor definitions; ``left_out``
-    records ``(parameter, column, level, terms)`` for each omitted single-level
-    factor; ``gone`` lists smoothing-penalty name prefixes for omitted terms and
-    absent level curves (such as ``"scale:x:g[c]"``).
+
+def _read(spec: Any, values: Any) -> list:
+    """NEON: the level ``spec`` reads each of ``values`` at, without the blanks it refuses."""
+    return _labels_of(spec, values if takes_blanks(spec) else values[~pd.isna(values)])
+
+
+def _absent(spec: Any, values: Any, here: Any) -> list:
+    """NEON: the levels ``spec`` reads among ``values`` and not among ``here``."""
+    own = set(_read(spec, here))
+    return [level for level in dict.fromkeys(_read(spec, values)) if level not in own]
+
+
+def _has_one_level(spec: Any, here: Any, absent: Sequence) -> bool:
+    """NEON: whether ``here`` has one level of several and ``spec`` cannot be fitted on it.
+
+    NEON: ``absent`` are the levels the splice's other rows have. The term itself is asked, by
+    a build on the distinct values ``here`` that are not blank: a pooled term, and an ordered
+    P-spline, can be fitted on one level. False where ``here`` has a blank the term refuses,
+    which the fit reports.
+    """
+    own = _read(spec, here)
+    # NEON: a blank that reads the average has no level of its own.
+    averaged = {LEVEL} if spec.missing == "average" else set()
+    if not len({*own} - averaged) < 2 <= len({*own, *absent} - averaged) or len(own) < len(here):
+        return False
+    build = getattr(spec, "resolve_binding", None) or copy.deepcopy(spec).build
+    try:
+        with quiet_warnings():
+            build(here[np.array([level != LEVEL for level in own])])
+    except ValueError:
+        return True
+    return False
+
+
+class PieceLevels:
+    """NEON: the levels of one ``piece`` of a splice, fitted on ``rows`` of ``frame``.
+
+    NEON: ``frame`` holds all the training rows the splice keeps; ``coded`` gives a column's
+    codes and distinct values over them, blanks included. ``predictors`` are the declared
+    ones, less the terms left out of this piece.
     """
 
-    predictors: tuple[Predictor, ...]
-    left_out: tuple[tuple[str, Hashable, Any, tuple[Hashable, ...]], ...] = ()
-    gone: tuple[str, ...] = ()
+    def __init__(
+        self,
+        piece: str,
+        predictors: Sequence[Predictor],
+        frame: EagerFrame,
+        rows: NDArray[np.intp],
+        coded: Callable[[Hashable], tuple[NDArray, Any]],
+    ) -> None:
+        self._piece, self._frame, self._rows, self._coded = piece, frame, rows, coded
+        self._left_out: list[tuple[str, Hashable, str]] = []
+        self._gone: list[str] = []
+        self.predictors = tuple(map(self._without_single_levels, predictors))
 
-    def lambdas(self, given: Mapping[str, float]) -> dict[str, float]:
-        """Return ``given`` without smoothing parameters for omitted terms or absent level curves."""
-        starts = tuple(f"{name}{end}" for name in self.gone for end in "#[")
-        return {
-            name: value
-            for name, value in given.items()
-            if name not in self.gone and not name.startswith(starts)
-        }
+    def _met(self, column: Hashable) -> tuple[Any, Any]:
+        """NEON: the distinct values of ``column`` over the splice's rows, and over the piece's."""
+        codes, values = self._coded(column)
+        return values, values[np.bincount(codes[self._rows], minlength=len(values)) > 0]
 
-
-def _reading(
-    spec: Any, here: NDArray, elsewhere: NDArray, *, blanks: bool, declared: bool
-) -> tuple[Any, set]:
-    """Adapt a factor spec for a piece with rows at ``here`` and none at ``elsewhere``.
-
-    Returns ``(adapted_spec, absent_levels)``, leaving ``spec`` unchanged when no
-    grouped levels are absent or the piece fit will reject blank rows itself.
-    Returns ``None`` as the spec when fewer than two levels have rows, unless
-    ``spec`` is a ``RandomEffect`` or a ``FactorSmooth`` with ``basis="fs"``.
-    ``blanks`` flags missing values in the piece; ``declared`` flags a column
-    whose dtype declares its categories.
-    """
-    own = set(_labels_of(spec, here))
-    others = set(_labels_of(spec, elsewhere)) - own
-    # Leave blank-row rejection to the piece fit when the term refuses blanks.
-    if not others or (blanks and not takes_blanks(spec)):
-        return spec, set()
-    if blanks and spec.missing == "level":
-        own.add(LEVEL)
-    pooled = isinstance(spec, RandomEffect) or (
-        isinstance(spec, FactorSmooth) and spec.basis == "fs"
-    )
-    if len(own) < 2 and not pooled:
-        return None, others
-    spec = copy.copy(spec)
-    ordered = isinstance(spec, OrderedCategorical)
-    spec._levels_elsewhere = tuple(others if ordered else elsewhere.tolist())
-    if isinstance(spec, Categorical):
-        routed = spec.unseen not in _UNSEEN_POLICIES and spec.unseen in own
-        if not (declared or routed):
-            distinct = np.concatenate([here, elsewhere])
-            if spec._grouping is not None:
-                covered = spec._grouping.original_to_group
-                distinct = distinct[[str(label) in covered for label in distinct]]
-            spec.apply_level_binding(replace(spec.resolve_binding(distinct), base=None))
-    elif isinstance(spec, FactorSmooth) and spec._declared_levels and not pooled:
-        if not spec._selects_lines:
-            spec._declared_levels = [level for level in spec._declared_levels if level in own]
-    return spec, others
-
-
-def piece_levels(
-    predictors: Sequence[Predictor],
-    frame: EagerFrame,
-    rows: NDArray[np.intp],
-    coded: Callable[[Hashable], tuple[NDArray, Any]],
-) -> PieceLevels:
-    """Adapt ``predictors`` for a splice piece fitted on ``rows`` of ``frame``.
-
-    ``frame`` holds all training rows kept by the splice and ``coded`` returns
-    cached ``(codes, distinct_labels)`` pairs per column. The declared terms are
-    never mutated and remain unchanged for any factor whose trained levels all
-    have rows in the piece.
-    """
-    if len(rows) == len(frame):
-        return PieceLevels(tuple(predictors))
-    fitted, left_out, gone = [], [], []
-    for predictor in predictors:
-        at, features = predictor.name, dict(predictor.features)
-        specs = dict(predictor.interaction_specs)
-        factors = [
-            (features, name, name)
-            for name, spec in features.items()
-            if isinstance(spec, Categorical | OrderedCategorical | RandomEffect)
-        ] + [(specs, name, s.group) for name, s in specs.items() if isinstance(s, FactorSmooth)]
+    def _without_single_levels(self, predictor: Predictor) -> Predictor:
+        """NEON: ``predictor`` without the factors the piece has one level of; records what is gone."""
+        at, features, specs = predictor.name, predictor.features, predictor.interaction_specs
         parents = {f"{left}:{right}": (left, right) for left, right in predictor.interactions} | {
             name: s.parent_names for name, s in specs.items() if not isinstance(s, FactorSmooth)
         }
-        dropped: dict[Hashable, Hashable] = {}
-        only: dict[Hashable, Any] = {}
-        for terms, name, column in factors:
-            if column not in frame.columns:
-                continue
-            codes, distinct = coded(column)
-            counts = np.bincount(codes[rows] + 1, minlength=len(distinct) + 1)
-            met = counts[1:] > 0
-            if met.all():
-                continue
-            labels = np.asarray(distinct)
-            terms[name], others = _reading(
-                terms[name],
-                labels[met],
-                labels[~met],
-                blanks=bool(counts[0]),
-                declared=frame.column_declared_categories(column) is not None,
-            )
-            users = [term for term, pair in parents.items() if terms is features and name in pair]
-            gone += [f"{at}:{term}[{level}]" for term in users for level in others]
-            if terms[name] is None:
-                own = _labels_of(predictor.features.get(column), labels[met])
-                only[column] = own[0] if own else LEVEL
-                dropped |= {term: column for term in (name, *users) if term not in dropped}
-        gone += [f"{at}:{term}" for term in dropped]
-        left_out += [
-            (at, column, level, tuple(term for term, of in dropped.items() if of == column))
-            for column, level in only.items()
-        ]
-        fitted.append(
-            replace(
-                predictor,
-                features={name: spec for name, spec in features.items() if name not in dropped},
-                interactions=tuple(
-                    pair
-                    for pair in predictor.interactions
-                    if ":".join(map(str, pair)) not in dropped
-                ),
-                interaction_specs={n: spec for n, spec in specs.items() if n not in dropped},
-                interaction_order=tuple(n for n in predictor.interaction_order if n not in dropped),
-            )
-        )
-    return PieceLevels(tuple(fitted), tuple(left_out), tuple(gone))
-
-
-def warn_piece_levels(piece: str, levels: PieceLevels, compiled: Sequence[Any]) -> None:
-    """Emit one warning per omitted factor or factor with absent trained levels in ``piece``.
-
-    ``compiled`` holds the piece's fitted compiled predictors; identical messages
-    across parameters of the same piece are combined into one warning.
-    """
-    said: dict[str, list[str]] = {}
-    for parameter, column, level, terms in levels.left_out:
-        text = (
-            f"column {column!r} has rows for only one level ({level!r}), so the {piece} omits "
-            f"{', '.join(map(str, terms))}. Other levels use the same {piece} as {level!r}."
-        )
-        said.setdefault(text, []).append(parameter)
-    for predictor in compiled:
-        specs, smooths = predictor.compiled.specs, predictor.compiled.interaction_specs
-        for column, spec in [
-            *specs.items(),
-            *((s.group, s) for s in smooths.values() if isinstance(s, FactorSmooth)),
-        ]:
-            absent, read = (
-                getattr(spec, "_pinned_levels", ()),
-                f"use the {piece}'s population value",
-            )
-            if absent:
-                read = f"use the {piece}'s reference level {spec._base_level!r}"
-            elif isinstance(spec, RandomEffect | FactorSmooth) and spec.unseen == "error":
-                absent = spec._levels_elsewhere
-            elif isinstance(spec, OrderedCategorical):
-                # Special levels sit off the curve and carry OrderedCategorical's own warning.
-                free = {str(level) for level in spec._special_display}
-                absent = [v for v in getattr(spec, "_levels_elsewhere", ()) if str(v) not in free]
-                read = f"take their place on the {piece}'s curve"
-            if absent:
+        dropped: set[Hashable] = set()
+        for name, spec, column in _factors(features, specs):
+            if column not in self._frame.columns:
+                continue  # The fit names the columns X lacks.
+            values, here = self._met(column)
+            users = [term for term, pair in parents.items() if name in pair]
+            absent = _absent(spec, values, here)
+            self._gone += [f"{at}:{term}[{level}]" for term in users for level in absent]
+            if _has_one_level(spec, here, absent):
+                terms = [term for term in (name, *users) if term not in dropped]
+                level = min(_read(spec, here), key=lambda level: level == LEVEL)
                 text = (
-                    f"column {column!r} has no rows for levels {sorted(absent, key=str)}. "
-                    f"They {read}."
+                    f"column {column!r} has rows for only one level ({level!r}), so the "
+                    f"{self._piece} omits {', '.join(map(str, terms))}."
                 )
-                said.setdefault(text, []).append(predictor.name)
-    for text, parameters in said.items():
-        warn_caller(f"Splice {piece} ({', '.join(dict.fromkeys(parameters))}): {text}")
+                self._left_out.append((at, column, text))
+                dropped.update(terms)
+        self._gone += [f"{at}:{term}" for term in dropped]
+        if not dropped:
+            return predictor
+        return replace(
+            predictor,
+            features={name: spec for name, spec in features.items() if name not in dropped},
+            interactions=tuple(
+                pair for pair in predictor.interactions if ":".join(map(str, pair)) not in dropped
+            ),
+            interaction_specs={name: s for name, s in specs.items() if name not in dropped},
+            interaction_order=tuple(n for n in predictor.interaction_order if n not in dropped),
+        )
+
+    def lambdas(self, given: Mapping[str, float]) -> dict[str, float]:
+        """Return ``given`` without smoothing parameters for omitted terms or absent level curves."""
+        starts = tuple(f"{name}{end}" for name in self._gone for end in "#[")
+        return {
+            name: value
+            for name, value in given.items()
+            if name not in self._gone and not name.startswith(starts)
+        }
+
+    def teach(self, compiled: Sequence[Any]) -> None:
+        """NEON: tell the fitted terms of ``compiled`` the levels other rows of the splice have.
+
+        NEON: a level the term would refuse as unseen becomes one without rows: a
+        ``Categorical`` pins it to its base, ``RandomEffect`` and ``FactorSmooth`` read it at
+        the population value. A universe the user declared (``levels=``, a grouping) is not
+        widened. One warning per factor left out or with absent levels.
+        """
+        said: dict[str, list[str]] = {}
+        needed = _required_columns(compiled)
+        for parameter, column, text in self._left_out:
+            if column not in needed:
+                text += f" NEON: The {self._piece} does not read this column."
+            said.setdefault(text, []).append(parameter)
+        for predictor in compiled:
+            smooths = predictor.compiled.interaction_specs
+            for _, spec, column in _factors(predictor.compiled.specs, smooths):
+                absent, read = self._taught(spec, column, smooths)
+                if absent:
+                    text = (
+                        f"column {column!r} has no rows for levels {sorted(absent, key=str)}. "
+                        f"They {read}."
+                    )
+                    said.setdefault(text, []).append(predictor.name)
+        for text, parameters in said.items():
+            warn_caller(f"Splice {self._piece} ({', '.join(dict.fromkeys(parameters))}): {text}")
+
+    def _taught(self, spec: Any, column: Hashable, smooths: Mapping) -> tuple[Sequence, str]:
+        """NEON: teach one term; the levels its warning names, and how the piece reads them."""
+        absent = _absent(spec, *self._met(column))
+        if isinstance(spec, OrderedCategorical):
+            # Special levels sit off the curve and carry OrderedCategorical's own warning.
+            named = spec._canonical(np.array(absent, dtype=object))
+            on_curve = [level for level in named if level in spec._smooth_levels]
+            return on_curve, f"take their place on the {self._piece}'s curve"
+        grouping = getattr(spec, "_grouping", None)
+        if spec._declared_levels is not None or grouping is not None:
+            known = spec._levels if grouping is None else grouping.grouped_levels
+            absent = [level for level in absent if level in known]
+        spec._levels_elsewhere = tuple(absent)
+        if not isinstance(spec, Categorical):
+            named = absent if spec.unseen == "error" else ()
+            return named, f"use the {self._piece}'s population value"
+        if spec.unseen in _UNSEEN_POLICIES:
+            spec.add_levels_without_rows(absent)
+            for smooth in smooths.values():
+                for side in ("cat", "cat1", "cat2"):
+                    if getattr(smooth, f"{side}_name", None) == column:
+                        setattr(smooth, f"_{side}_levels", list(spec._levels))
+        return spec._pinned_levels, f"use the {self._piece}'s reference level {spec._base_level!r}"

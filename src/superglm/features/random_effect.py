@@ -190,8 +190,8 @@ class RandomEffect:
         codes = _codes_against(values, self._levels)
         unseen_mask = codes < 0
         if self.unseen == "error" and np.any(unseen_mask):
-            found = pd.unique(values[unseen_mask]).tolist()
-            if unseen := [level for level in found if level not in self._levels_elsewhere]:
+            unseen_mask &= _codes_against(values, list(self._levels_elsewhere)) < 0
+            if unseen := pd.unique(values[unseen_mask]).tolist():
                 raise ValueError(f"Encountered unseen RandomEffect levels: {unseen}.")
         return codes
 

@@ -69,6 +69,7 @@ def unread(models: Mapping[str, Any], frame: Any, pieces: Collection[str] | None
     read by levels takes a value neither fitted in that piece nor recorded from other
     training rows of the splice. Missing values are left to each piece's own checks.
     """
+    from superglm._predictor_compiler import _labels_of
     from superglm.distributional.terms import _fitted_level_specs, _read_by_all
     from superglm.editor.splice.view import _every_piece_terms
 
@@ -89,7 +90,7 @@ def unread(models: Mapping[str, Any], frame: Any, pieces: Collection[str] | None
             for spec in specs:
                 trained = getattr(spec, "_levels_elsewhere", ())
                 read &= _read_by_all([_strict(spec)], list(labels)) | np.array(
-                    [label in trained for label in labels], dtype=bool
+                    [level in trained for level in _labels_of(spec, labels)], dtype=bool
                 )
             # A missing value (code -1) is the split's own refusal to make, not a level here.
             present = codes >= 0
