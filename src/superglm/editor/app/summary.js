@@ -612,8 +612,9 @@ function profileObjectiveRows(trace, estimate) {
 }
 
 /**
- * NEON: The step a trace marks as best. A size search ends on its answer, and each step's loss is
- * measured at its own mean, so theta's is the last one; a power search's is the least loss.
+ * Return the trace step to highlight for a distribution profile search.
+ * A Tweedie power search marks the lowest loss; an NB2 size search marks the
+ * last step, because each step's loss is evaluated at its own fitted mean.
  * @template {{ index: number }} Row
  * @param {Row[]} rows
  * @param {string} parameter
@@ -671,7 +672,7 @@ function profileTraceLegendHTML(trace, estimate, label) {
     ? `<div class="profile-estimate">
         <strong>${escapeHTML(profileEstimateShortText(estimate))}</strong>
         <span>${escapeHTML(profileEstimateCIText(estimate))}</span>
-        <em>${label === "theta" ? "NEON: the last step of the search" : "outer profile objective minimum"}</em>
+        <em>${label === "theta" ? "final step of the search" : "outer profile objective minimum"}</em>
       </div>`
     : "";
   const rows = trace

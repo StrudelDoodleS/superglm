@@ -2404,16 +2404,17 @@ class SuperGLM:
         fit_mode : {"fit", "reml", "inherit"}, default "inherit"
             Fitting regime for the published final fit. ``"inherit"`` uses REML
             if this model was last fitted with :meth:`fit_reml`, and ordinary
-            :meth:`fit` otherwise. Under REML, the ordinary-fit alternation is
-            only a starting value, and theta and the smoothing parameters are
-            then chosen together by the REML criterion as in :meth:`fit_reml`
-            with ``theta="auto"``. Under ``"fit"``, the alternation uses
-            ordinary fits and the fixed-mean profile score.
+            :meth:`fit` otherwise. Under REML, a fixed-smoothing alternation
+            supplies a starting value, and theta and the smoothing parameters
+            are then chosen together by the REML criterion as in
+            :meth:`fit_reml` with ``theta="auto"``. Under ``"fit"``, the
+            alternation uses ordinary fits and the fixed-mean profile score.
         theta_bounds : tuple of float, default (1e-8, 1e8)
             Search range for theta. An estimate on a bound warns with
-            ``NBThetaBoundWarning`` and reports ``converged=False``.
-            NEON: The warning reads the default bounds as a statement about
-            the data, and any nearer bound as where the search stopped.
+            ``NBThetaBoundWarning`` and reports ``converged=False``. Only
+            bounds at or beyond the default range are interpreted as extreme
+            overdispersion or the Poisson limit; a narrower bound reports only
+            that the search stopped there.
         xatol : float, default 1e-2
             Relative move in theta at which the starting alternation stops
             between successive mean fits. Under REML this controls only that
@@ -2434,10 +2435,11 @@ class SuperGLM:
             and never changes a step before it.
         progress_callback : callable, optional
             Called as ``progress_callback(phase, payload)``: ``"profiling"``
-            with ``{"profile_trace": [row]}`` for each alternation step, then
+            with ``{"profile_trace": [row]}`` for each step, then
             ``"best_found"`` and ``"final_refit"`` with ``{"profile_estimate": ...}``.
-            NEON: Under REML the steps include each refit of the joint search,
-            and the last two phases follow the last refit.
+            Under REML, ``"profiling"`` also includes each refit of the joint
+            search, and ``"best_found"`` and ``"final_refit"`` follow the final
+            refit with the returned estimate.
 
         Returns
         -------

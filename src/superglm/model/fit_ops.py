@@ -2935,7 +2935,7 @@ _NB_JOINT_RELATIVE_TOL = 1e-3
 #: Above one third, the fixed-mean confidence interval understates the log-size width by over 1.2x.
 _NB_TRADED_SHARE = 1.0 / 3.0
 
-#: NEON: Relative difference up to which two readings of the interval's factor count as the same.
+#: Maximum relative difference between the two interval-factor estimates for the warning to print a number.
 _NB_FACTOR_AGREES = 0.05
 
 
@@ -2999,17 +2999,19 @@ def _next_theta(theta: float, to: float, last: tuple[float, float] | None, bound
 def _size_traded_for_levels(model, theta: float, pairs, finished: bool) -> str | None:
     """Return a warning when smoothing selection absorbs too much NB2 size information, else None.
 
-    NEON: ``pairs`` are the alternation's ``(theta, root)`` pairs. In ``1 / theta`` the slope of the
-    root is the share of the size's information lost to re-selecting the smoothing. It is taken
-    at the last pair, by the parabola through the last three. Where the slope over the last two
-    gives another factor, or the search did not finish, the warning has no number.
+    ``pairs`` are the alternation's ``(theta, root)`` iterates. In ``1 / theta``,
+    the local slope of ``root`` estimates the share of size information lost to
+    re-selecting smoothing, evaluated at the final iterate from the quadratic
+    through the last three pairs (or the secant of two). Omits the widening factor
+    unless ``finished`` is true and the last-two-pair factor agrees within
+    ``_NB_FACTOR_AGREES``.
     """
     from superglm.features.random_effect import RandomEffect
 
     if len(pairs) < 2:
         return None
     at, root = 1.0 / np.array(pairs[-3:]).T
-    # NEON: equal sizes, or a share of one or more, leave no number and stop nothing.
+    # Equal iterates or a share >= 1 yield NaN/Inf, omitting the factor without failing.
     with np.errstate(divide="ignore", invalid="ignore"):
         slopes = np.diff(root) / np.diff(at)
         share = slope = slopes[-1]
@@ -3020,11 +3022,11 @@ def _size_traded_for_levels(model, theta: float, pairs, finished: bool) -> str |
     if not (share if known else slope) > _NB_TRADED_SHARE:
         return None
     levels = [repr(name) for name, spec in model._specs.items() if isinstance(spec, RandomEffect)]
-    usable = "The fit can still be used, though the" if finished else "NEON: The"
+    usable = "The fit can still be used, though the" if finished else "The"
     interval = (
-        f"and should be about {wider:.1f} times as wide on the log scale"
+        f" and should be about {wider:.1f} times as wide on the log scale"
         if known
-        else "NEON: and is too narrow"
+        else ", so it is too narrow"
     )
     return (
         "The data barely separate the negative binomial size — which sets how much "
@@ -3032,7 +3034,7 @@ def _size_traded_for_levels(model, theta: float, pairs, finished: bool) -> str |
         f"{', '.join(levels) or 'the smooth terms'}, because a larger size with wider "
         f"variation in those effects fits almost as well. {usable} size and that variation "
         "are uncertain together; the reported interval for the size treats those effects as "
-        f"known {interval}. More rows per level would settle them."
+        f"known{interval}. More rows per level would settle them."
     )
 
 
@@ -3056,9 +3058,10 @@ def _refine_nb_theta_to_reml_fixed_point(
 
     Starts from the initial estimate in ``_nb_profile_result`` and solves the REML
     criterion's theta derivative (using ``_nb_half_leverage``) at each fitted mean,
-    accelerating with a secant step (``_next_theta``) from the second refit. On exit,
-    ``family.theta`` and ``_nb_profile_result`` describe the final refit.
-    NEON: ``on_evaluation`` receives each refit's ``{"theta", "nll"}`` as it ends.
+    accelerating with a secant step (``_next_theta``) from the second refit.
+    ``on_evaluation``, if given, receives each refit's ``{"theta", "nll"}`` dict as
+    it finishes. On exit, ``family.theta`` and ``_nb_profile_result`` describe the
+    final refit.
     """
 
     import pandas as pd
@@ -3076,7 +3079,7 @@ def _refine_nb_theta_to_reml_fixed_point(
     if nb_seed is None:
         return debug_recorder
     if getattr(model, "_nb_half_leverage", None) is None:
-        # NEON: only plain terms: the initial theta estimate is published as-is.
+        # No REML-eligible or shape-constrained terms: publish the initial theta estimate as-is.
         warn_unsettled(nb_seed)
         return debug_recorder
     family = configured_family(model)
@@ -3124,7 +3127,7 @@ def _refine_nb_theta_to_reml_fixed_point(
         theta = float(f"{_next_theta(*pairs[-1], last, bounds):.6g}")
         refits += 1
         model.family = NegativeBinomial(theta=theta)
-        # NEON: with every strength fixed under a shape rule there is no REML result to start from.
+        # Fixed-lambda constrained fits leave no _reml_result to warm-start from.
         warm_lambdas = live_reml_lambdas(model) if model._reml_result is not None else None
         debug_recorder = _fit_reml_in_workspace(
             model,
@@ -3157,8 +3160,8 @@ def _refine_nb_theta_to_reml_fixed_point(
             "and the profile result reports converged=False."
         )
         warn_caller(warned[-1], NBThetaBoundWarning)
-    # NEON: converged only at a joint fixed point: theta stationary at a fit that itself
-    # converged. With every strength fixed under a shape rule there is no REML result.
+    # Converged only at an interior joint fixed point whose published fit converged
+    # (fixed-lambda constrained fits have no _reml_result and check _result instead).
     published = getattr(model, "_reml_result", None) or model._result
     converged = joint_converged and not solve.at_bound and bool(published.converged)
     traded = _size_traded_for_levels(model, theta, pairs, converged)

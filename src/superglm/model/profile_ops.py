@@ -314,9 +314,9 @@ def _publish_profiled_family(
     ``synchronize(final_model)`` restates the refit around the profile estimate
     while it still holds its fitted rows; durable state is compacted only
     afterwards. When ``nb_start`` is given, a REML refit alternates theta from
-    that estimate within ``theta_bounds`` as in ``fit_reml``, and publishes the
-    resulting family. Returns what ``synchronize`` returns.
-    NEON: ``on_evaluation`` receives each step of that alternation.
+    that estimate within ``theta_bounds`` as in ``fit_reml``, forwarding each
+    refit step to ``on_evaluation`` if given, and publishes the resulting family.
+    Returns what ``synchronize`` returns.
     """
     from superglm.model import fit_method, fit_ops
     from superglm.model.fit_workspace import FitWorkspace
@@ -626,7 +626,7 @@ def estimate_theta(
             y=validated[1],
             result=result,
             ci_alpha=ci_alpha,
-            # NEON: under REML the size is known only once its refits end.
+            # Under REML, defer winner announcements until the joint refits finish.
             announce=announce_winner if alternates else None,
         ),
         max_reml_iter=reml_budget,
@@ -681,8 +681,9 @@ def _install_nb_profile(final_model, *, y, result, ci_alpha, announce=None):
 
     The NLL and interval belong to the published mean rather than the last
     alternation step. A REML refit stores its joint-search estimate on
-    ``final_model._nb_profile_result``, which supersedes ``result``.
-    NEON: ``announce`` receives the estimate before it is installed.
+    ``final_model._nb_profile_result``, which supersedes ``result``. If given,
+    ``announce`` is called with the restated estimate before intervals are
+    computed or the copy is installed.
     """
     result = final_model._nb_profile_result or result
     published = result._at_mean(y, final_model._fit_mu, final_model._fit_weights)

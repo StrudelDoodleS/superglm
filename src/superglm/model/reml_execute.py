@@ -145,7 +145,7 @@ def run_fixed_monotone_reml(
     debug_recorder=None,
 ) -> None:
     """Run the fixed-lambda monotone REML path and update the model in place."""
-    # NEON: read only by the NB2 size search, which judges its size at this fit.
+    # Retained only during an NB2 size search so the search can judge theta at this fit.
     working: dict | None = {} if getattr(model, "_nb_theta_search", False) else None
     result, factor = fit_irls_direct(
         X=model._dm,

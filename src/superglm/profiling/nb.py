@@ -87,10 +87,12 @@ class NBThetaBoundWarning(UserWarning):
 
     The reported ``theta_hat`` is the constrained boundary value, not an
     interior maximum-likelihood estimate, and the accompanying result carries
-    ``converged=False``. An active upper bound usually means the data are no
-    more dispersed than Poisson at the fitted mean (the profile likelihood
-    increases toward the Poisson limit ``theta -> inf``); an active lower
-    bound means overdispersion beyond the searchable range.
+    ``converged=False``. At the default bounds, an active upper bound means the
+    data are no more dispersed than Poisson at the fitted mean (the profile
+    likelihood increases toward the Poisson limit ``theta -> inf``), and an
+    active lower bound means overdispersion beyond the searchable range. At a
+    narrower caller-supplied bound, the warning states only that the search
+    stopped at that bound.
     """
 
 
@@ -316,10 +318,12 @@ def nb_nll(
 
 
 class _MeanFit:
-    """NEON: The NB2 mean at a given theta on one design, each fit warm-started from the last.
+    """Warm-started NB2 mean solver on one design for successive values of theta.
 
-    NEON: It is smoothed as the fit it starts: ``reml`` as ``fit_reml`` starts, with fixed
-    strengths held; otherwise as ``fit``.
+    With ``reml=True`` on a direct-IRLS model with REML-eligible groups, builds
+    the penalty components, expands term-keyed smoothing parameters and applies
+    fixed policies just as ``fit_reml`` starts, retaining ``working`` state for
+    the determinant slope. Otherwise matches ``fit``.
     """
 
     def __init__(self, model, X, y, sample_weight, offset, *, reml: bool):
@@ -345,7 +349,7 @@ class _MeanFit:
         self.reml_penalties = None
         # Last direct-solver factor and centring state, retained only for REML starts.
         self.working: dict | None = None
-        # NEON: once per design. The published ordinary fit passes no components either.
+        # Build REML penalty components once per design; ordinary fit() passes none.
         if (
             reml
             and direct
@@ -505,15 +509,16 @@ def warn_unsettled(result: NBProfileResult) -> None:
 
 
 def bound_meaning(solve: ThetaSolve) -> str:
-    """Return the dispersion interpretation for a theta estimate on a search bound.
+    """Return the clause explaining why a theta estimate stopped on a search bound.
 
-    NEON: Only the library's own bounds say something about the data. A nearer one, set by the
-    caller, says where the search stopped.
+    Only bounds at or beyond ``_THETA_DEFAULT_BOUNDS`` are interpreted as
+    statements about the data (extreme overdispersion or the Poisson limit).
+    Any narrower bound set by the caller reports only where the search stopped.
     """
     lowest, highest = _THETA_DEFAULT_BOUNDS
     if lowest < solve.theta < highest:
         side = "below" if solve.at_lower else "above"
-        return f"NEON: the search stopped at the bound it was given; the best size is {side} it"
+        return f"the search stopped at the given bound, and the best size is {side} it"
     if solve.at_lower:
         return "the data show overdispersion beyond the searchable range"
     return (
