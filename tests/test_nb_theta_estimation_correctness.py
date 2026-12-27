@@ -25,7 +25,7 @@ import pandas as pd
 import pytest
 from scipy.stats import chi2
 
-from superglm import RandomEffect, SuperGLM
+from superglm import Constraint, LambdaPolicy, PSpline, RandomEffect, SuperGLM
 from superglm.distributions import NegativeBinomial
 from superglm.features.spline import CubicRegressionSpline
 
@@ -531,6 +531,88 @@ class TestThetaBesideARandomEffect:
         assert bound == model._nb_profile_result.warnings and len(bound) == 1
         assert "Poisson limit" in bound[0]
         assert not model._nb_profile_result.converged
+
+
+class TestTheSizeSearchSmoothsAsTheFit:
+    """NEON: The mean fits that start the size search use the strengths the published fit uses."""
+
+    @staticmethod
+    def _curve() -> tuple[pd.DataFrame, np.ndarray]:
+        rng = np.random.default_rng(863)
+        x = rng.random(380)
+        mu = np.exp(-1 + 4 / (1 + np.exp(-30 * (x - 0.5))))
+        return pd.DataFrame({"x": x}), rng.negative_binomial(5, 5 / (mu + 5)).astype(float)
+
+    @staticmethod
+    def _model(theta="auto", spline_penalty=0.1, held=None, **spline) -> SuperGLM:
+        if held is not None:
+            spline["lambda_policy"] = LambdaPolicy.fixed(held)
+        return SuperGLM(
+            features={"x": PSpline(n_knots=10, **spline)},
+            family=NegativeBinomial(theta),
+            spline_penalty=spline_penalty,
+        )
+
+    @pytest.mark.parametrize("rule", [Constraint.fit.increasing, Constraint.fit.cap(0.8, 1.3)])
+    @pytest.mark.parametrize("method", ["fit_reml", "estimate_theta"])
+    def test_a_fixed_strength_under_a_shape_rule_is_searched_at(self, rule, method):
+        """NEON: The size is the one found when ``spline_penalty`` repeats the fixed strength.
+
+        NEON: If this fails, the size is found on the curve at ``spline_penalty`` (5.51 for 1.53
+        under the increasing rule), lies outside its own interval and is called converged.
+        """
+        X, y = self._curve()
+        sizes = []
+        for start in (0.1, 1e4):
+            theta = "auto" if method == "fit_reml" else 1.0
+            model = self._model(theta, start, held=1e4, constraint=rule).fit_reml(X, y)
+            if method == "estimate_theta":
+                model.estimate_theta(X, y)
+            result = model._nb_profile_result
+            assert result.converged
+            assert result._optimum()[0] == pytest.approx(result.theta_hat, rel=1e-3)
+            sizes.append(result.theta_hat)
+        assert sizes[0] == pytest.approx(sizes[1], rel=1e-3)
+
+    def test_a_size_that_misses_at_the_published_fit_is_not_converged(self, monkeypatch):
+        """NEON: Under a rule with every strength fixed, the size is judged at the published fit.
+
+        NEON: ``xatol=10`` ends the start after one mean fit. If this fails, that first size is
+        published, and as converged.
+        """
+        import superglm.model.fit_ops as fit_ops
+
+        X, y = self._curve()
+        given = {"held": 1e4, "constraint": Constraint.fit.increasing}
+        settled = self._model(**given).fit_reml(X, y).theta_
+        result = self._model(1.0, **given).fit_reml(X, y).estimate_theta(X, y, xatol=10.0)
+        assert result.converged
+        assert result.theta_hat == pytest.approx(settled, rel=2e-3)
+        monkeypatch.setattr(fit_ops, "_NB_JOINT_MAX_REFITS", 0)
+        model = self._model(1.0, **given).fit_reml(X, y)
+        with pytest.warns(UserWarning, match="did not reach a joint fixed point"):
+            assert not model.estimate_theta(X, y, xatol=10.0).converged
+
+    @pytest.mark.parametrize(
+        "method, term",
+        [
+            ("fit", {"select": True}),
+            ("fit_reml", {"select": True}),
+            ("fit_reml", {"held": 21.0}),
+        ],
+    )
+    def test_a_smoothing_dictionary_names_terms(self, method, term):
+        """NEON: ``spline_penalty={"x": 15}`` finds the size ``spline_penalty=15`` does.
+
+        NEON: If this fails, a term with several penalties or a fixed one stops the fit with
+        ``KeyError: 'x:null'`` or ``'x:wiggle'``.
+        """
+        X, y = self._curve()
+        sizes = [
+            getattr(self._model("auto", penalty, **term), method)(X, y).theta_
+            for penalty in (15.0, {"x": 15.0})
+        ]
+        assert sizes[0] == sizes[1]
 
 
 class TestThetaFrozenBeforeReml:

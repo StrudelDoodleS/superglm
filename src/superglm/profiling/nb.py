@@ -44,7 +44,7 @@ from superglm.model.fit_ops import (
     _uses_direct_solver,
 )
 from superglm.model.fit_state import configured_family, configured_lambda2, configured_penalty
-from superglm.model.reml_setup import collect_reml_groups
+from superglm.model.reml_setup import collect_reml_groups, initialize_component_lambdas
 from superglm.profiling._scalar import (
     Interval,
     RecordedObjective,
@@ -316,9 +316,13 @@ def nb_nll(
 
 
 class _MeanFit:
-    """The NB2 mean at a given theta on one design, each fit warm-started from the last."""
+    """NEON: The NB2 mean at a given theta on one design, each fit warm-started from the last.
 
-    def __init__(self, model, X, y, sample_weight, offset):
+    NEON: It is smoothed as the fit it starts: ``reml`` as ``fit_reml`` starts, with fixed
+    strengths held; otherwise as ``fit``.
+    """
+
+    def __init__(self, model, X, y, sample_weight, offset, *, reml: bool):
         if model._splines is not None and not model._specs:
             model._auto_detect_features(X, sample_weight)
         # The design does not depend on theta, and the family may still read
@@ -337,16 +341,21 @@ class _MeanFit:
         _reject_monotone_fit_conflicts(model, self.penalty, self.has_lambda1_targets)
         direct = _uses_direct_solver(model, self.penalty, self.has_lambda1_targets)
         self.tol = min(model._tol, _DIRECT_MEAN_FIT_TOL) if direct else model._tol
-        # Once per design: RandomEffect and FactorSmooth penalties reach the
-        # direct solver only as REML components.
-        reml_groups = collect_reml_groups(model._groups, model._dm.group_matrices) if direct else []
-        self.reml_penalties = (
-            build_penalty_context(model._dm.group_matrices, reml_groups)[0] if reml_groups else None
-        )
-        self.offset = np.zeros_like(self.y) if offset is None else offset
-        self.warm_beta = self.warm_intercept = None
+        self.lambda2 = configured_lambda2(model)
+        self.reml_penalties = None
         # Last direct-solver factor and centring state, retained only for REML starts.
         self.working: dict | None = None
+        # NEON: once per design. The published ordinary fit passes no components either.
+        if (
+            reml
+            and direct
+            and (groups := collect_reml_groups(model._groups, model._dm.group_matrices))
+        ):
+            self.reml_penalties = build_penalty_context(model._dm.group_matrices, groups)[0]
+            self.lambda2, _ = initialize_component_lambdas(self.reml_penalties, self.lambda2)
+            self.working = {}
+        self.offset = np.zeros_like(self.y) if offset is None else offset
+        self.warm_beta = self.warm_intercept = None
 
     def fit(self, theta: float) -> NDArray:
         model = self.model
@@ -357,7 +366,7 @@ class _MeanFit:
             self.w,
             self.offset,
             penalty=self.penalty,
-            lambda2=configured_lambda2(model),
+            lambda2=self.lambda2,
             has_lambda1_targets=self.has_lambda1_targets,
             max_iter=model._max_iter,
             tol=self.tol,
@@ -416,9 +425,7 @@ def estimate_nb_theta(
     penalised groups each step solves the REML criterion's theta derivative at
     the last mean rather than the fixed-mean profile score.
     """
-    mean = _MeanFit(model, X, y, sample_weight, offset)
-    if not announce and mean.reml_penalties is not None:
-        mean.working = {}
+    mean = _MeanFit(model, X, y, sample_weight, offset, reml=not announce)
     semantics = model_weight_semantics(model)
     theta, rows, settled, half_leverage = 1.0, [], False, 0.0
     for _ in range(maxiter):

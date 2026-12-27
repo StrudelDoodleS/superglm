@@ -3057,8 +3057,8 @@ def _refine_nb_theta_to_reml_fixed_point(
     nb_seed = getattr(model, "_nb_profile_result", None)
     if nb_seed is None:
         return debug_recorder
-    if getattr(model, "_reml_result", None) is None:
-        # No REML search ran, so the initial theta estimate is published as-is.
+    if getattr(model, "_nb_half_leverage", None) is None:
+        # NEON: only plain terms: the initial theta estimate is published as-is.
         warn_unsettled(nb_seed)
         return debug_recorder
     family = configured_family(model)
@@ -3107,7 +3107,8 @@ def _refine_nb_theta_to_reml_fixed_point(
         last = pair
         refits += 1
         model.family = NegativeBinomial(theta=theta)
-        warm_lambdas = live_reml_lambdas(model)
+        # NEON: with every strength fixed under a shape rule there is no REML result to start from.
+        warm_lambdas = live_reml_lambdas(model) if model._reml_result is not None else None
         debug_recorder = _fit_reml_in_workspace(
             model,
             X,
@@ -3137,18 +3138,18 @@ def _refine_nb_theta_to_reml_fixed_point(
             "and the profile result reports converged=False."
         )
         warn_caller(warned[-1], NBThetaBoundWarning)
+    # NEON: converged only at a joint fixed point: theta stationary at a fit that itself
+    # converged. With every strength fixed under a shape rule there is no REML result.
+    published = getattr(model, "_reml_result", None) or model._result
+    converged = joint_converged and not solve.at_bound and bool(published.converged)
     traded = _size_traded_for_levels(model, theta, first, (theta, solve.theta))
     if traded is not None:
         warned.append(traded)
         warn_caller(traded)
-    # Converged only at a joint fixed point: theta stationary at a REML fit
-    # that itself converged.
-    final_reml = getattr(model, "_reml_result", None)
-    reml_converged = bool(getattr(final_reml, "converged", False))
     refreshed = replace(
         nb_seed,
         theta_hat=theta,
-        converged=joint_converged and not solve.at_bound and reml_converged,
+        converged=converged,
         evaluations=pd.DataFrame(rows, columns=["theta", "nll"]),
         warnings=warned,
         _bound_side=solve.side,
