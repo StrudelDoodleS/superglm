@@ -5,7 +5,7 @@ method's chance above the threshold as a SuperGLM session; the composite session
 The refusals are checked in a fixed order, so a splice that breaks several rules is told about
 the first: a splice never fitted, a piece refitted outside the splice, censored rows, a column
 named by something other than a string, missing training rows, a centering other than native,
-cross-validation, the offsets, training rows that are not the fit's, then the terms asked for.
+the offsets, training rows that are not the fit's, then the terms asked for.
 """
 
 from __future__ import annotations
@@ -17,8 +17,13 @@ from typing import Any
 import numpy as np
 
 from superglm._frame import as_eager_frame
+from superglm.distributional.splice import Splice, censored_rows
 from superglm.editor.errors import EditorKeyError, EditorValueError
-from superglm.editor.evaluation import EvaluationDataset, coerce_evaluation_data
+from superglm.editor.evaluation import (
+    EvaluationDataset,
+    coerce_dataset,
+    coerce_evaluation_data,
+)
 from superglm.editor.lss.open import refuse_blank_terms
 from superglm.editor.lss.view import rows_describe_fit
 from superglm.editor.splice.rows import counts_order_reason
@@ -64,7 +69,10 @@ OFFSETS_BY_NAME = (
     "{given}."
 )
 NATIVE_ONLY = "Splice terms open on their native scale; pass centering='native'."
-NO_CV = "Cross-validation is not offered for a splice yet; open it without cv= and cv_data=."
+OTHER_SPLICE_FOLDS = (
+    "cv= holds the folds of another model ({folds}), while this splice is {splice}. "
+    "Run cross_validate on the splice you are opening and pass that result as cv=."
+)
 OTHER_ROW_COUNT = (
     "The editor needs the rows the splice was fitted on: train_data has {given} rows, and the "
     "splice was fitted on {fitted}. Pass the frame the splice was fitted on."
@@ -103,22 +111,12 @@ INTERACTION = "Interactions are not editable in v1: {name!r}"
 NOT_FOUND = "Term not found: {name!r}"
 
 
-def _censored_rows(state: Any, method: str) -> int:
-    """The rows the splice was fitted with as censored. In the layer method the body also
-    counts every row above the threshold as censored there, which the tail's rows count."""
-    counts = state.record.counts
-    censored = counts["tail"][1]
-    if method == "layer":
-        censored += counts["body"][1] - counts["tail"][0]
-    return censored
-
-
-def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv_data: Any) -> Any:
+def _refuse_unopenable(splice: Any, train_data: Any, centering: str) -> Any:
     """The splice's published fit, once nothing refuses it."""
     if splice._state.tag != "fitted":
         raise RuntimeError(UNFITTED)
     state = _current(splice)
-    censored = _censored_rows(state, splice.method)
+    censored = censored_rows(state, splice.method)
     if censored:
         raise EditorValueError(CENSORED.format(n=censored))
     for piece in (state.body, state.exceedance, state.tail):
@@ -144,8 +142,6 @@ def _refuse_unopenable(splice: Any, train_data: Any, centering: str, cv: Any, cv
         raise EditorValueError(NEEDS_ROWS)
     if centering != "native":
         raise EditorValueError(NATIVE_ONLY)
-    if cv is not None or cv_data is not None:
-        raise EditorValueError(NO_CV)
     return state
 
 
@@ -360,15 +356,13 @@ def open_splice_pieces(
     with_se: bool = True,
     amount_unit: str | None = None,
     centering: str = "native",
-    cv: Any = None,
-    cv_data: Any = None,
 ) -> tuple[SpliceModelView, dict[str, EvaluationDataset], dict[str, Any]]:
     """The view of a fitted splice, its splits, and one ``EditorSession`` per piece, in the
     editor's piece order. Each piece session holds the terms of ``terms`` in its piece, under
     the piece's own keys, over the rows that piece was fitted on; a piece with none of them
     holds no term. ``terms`` names splice keys or bare columns; ``None`` opens every term of
     the opened parameters (``_OPENED_PARAMETERS``)."""
-    state = _refuse_unopenable(splice, train_data, centering, cv, cv_data)
+    state = _refuse_unopenable(splice, train_data, centering)
     accepted, _ = splice._offset_keys(state)
     for name, data in (("train", train_data), ("validation", validation_data), ("test", test_data)):
         reason = counts_order_reason(name, data)
@@ -398,6 +392,40 @@ def open_splice_pieces(
     if "exceedance" in pieces and exceedance_rows_unchecked(view.piece_model("exceedance")):
         warnings.warn(UNCHECKED_EXCEEDANCE_ROWS, UserWarning, stacklevel=2)
     return view, splits, pieces
+
+
+def _named(model: Any) -> str:
+    """Return a splice's families, method and threshold in words, or another model's class name."""
+    if not isinstance(model, Splice):
+        return f"a {type(model).__name__}"
+    config = model._config
+    families = f"{type(config.body.family).__name__} and {type(config.tail.family).__name__}"
+    return f"a Splice of {families}, method={model.method!r}, threshold={model.threshold:,.12g}"
+
+
+def refuse_other_folds(splice: Any, cv: Any) -> None:
+    """Refuse a ``cv`` result whose kept fold models do not match ``splice``'s families, method
+    or threshold, so another model's curves are not drawn under this splice's parts."""
+    own = _named(splice)
+    for fold in getattr(cv, "estimators", None) or ():
+        if fold is not None and _named(fold) != own:
+            raise EditorValueError(OTHER_SPLICE_FOLDS.format(folds=_named(fold), splice=own))
+
+
+def cv_rows(splice: Any, cv_data: Any) -> EvaluationDataset | None:
+    """Coerce ``cv_data`` into a splice split, with counts and splice-keyed offsets."""
+    if (reason := counts_order_reason("cv", cv_data)) is not None:
+        raise EditorValueError(reason)
+    state = _current(splice)
+    accepted, _ = splice._offset_keys(state)
+    _refuse_offset_form({"cv": cv_data}, accepted)
+    return coerce_dataset(
+        "cv",
+        cv_data,
+        family=state.body.family,
+        weight_semantics=splice.weight_semantics,
+        offset_parameters=accepted,
+    )
 
 
 def piece_sessions(

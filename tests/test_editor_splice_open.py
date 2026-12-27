@@ -235,12 +235,12 @@ def test_a_column_not_named_by_a_string_is_refused():
         open_splice_pieces(splice, None, train_data=(X, y, counts))
 
 
+@pytest.mark.pins_behaviour
 def test_opening_arguments_the_editor_does_not_take_are_refused():
+    """Pins splice opening refusals for missing ``train_data`` and non-native centring."""
     case = split_case()
     _refused(case, splice_open.NEEDS_ROWS, train_data=None)
     _refused(case, splice_open.NATIVE_ONLY, centering="mean")
-    _refused(case, splice_open.NO_CV, cv=object())
-    _refused(case, splice_open.NO_CV, cv_data=case.train_data)
 
 
 def test_offsets_the_splice_needs_are_refused_in_the_librarys_words():

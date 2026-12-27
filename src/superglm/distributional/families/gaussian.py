@@ -483,7 +483,6 @@ class GaussianLS(CompiledThirdRows, LocationPredictor, ScalePredictor):
                 curvature="fisher",
                 label="Standard deviation",
                 description="Standard deviation (σ): how widely the response spreads.",
-                quantity="σ",
                 raising="widens",
             ),
         )

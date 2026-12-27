@@ -259,6 +259,34 @@ def test_a_label_on_a_dropped_row_cannot_fail_its_fold(label):
         )
 
 
+def test_a_dropped_row_is_predicted_with_its_own_offset():
+    """Out-of-fold predictions on zero-weight rows use each row's declared array offset, and
+    return NaN with a warning when that offset is missing."""
+    X, y = _rows()
+    offset, weights = np.linspace(-0.5, 0.5, N), np.where(np.arange(N) % 50 == 0, 0.0, 1.0)
+
+    def folds(values):
+        law = GammaLS()
+        mean = law.mean(s("age", kind="cr", k=5), cat("region"), offset=values)
+        return cross_validate(
+            SuperLSS(law, mean),
+            X,
+            y,
+            cv=FOLDS,
+            sample_weight=weights,
+            return_oof=True,
+            return_estimators=True,
+        )
+
+    result = folds(offset)
+    for fold, (_train, test) in zip(result.estimators, result.fold_indices, strict=True):
+        expected = fold.predict(X.iloc[test], offsets={"mean": offset[test]})
+        np.testing.assert_allclose(result.oof_predictions[test], expected, rtol=1e-12)
+    with pytest.warns(UserWarning, match="could not be predicted"):
+        missing = folds(np.where(np.arange(N) == 50, np.nan, offset))
+    np.testing.assert_array_equal(np.flatnonzero(np.isnan(missing.oof_predictions)), [50])
+
+
 @pytest.mark.parametrize("repeats", [1, 2])
 def test_a_dropped_row_that_cannot_be_priced_leaves_a_priceable_one_in_its_fold_alone(repeats):
     # Mutation check: leaving every dropped row of a failing fold NaN fails this.

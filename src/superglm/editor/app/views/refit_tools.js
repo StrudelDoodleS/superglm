@@ -1,10 +1,11 @@
 // @ts-check
-// The tools that refit, for a session that offers no change that refits (a
-// splice's, whose `unavailable.structural` says why). Every control that makes
-// such a change carries `data-refits` in the page, and the stylesheet hides
-// them all while the root carries the sentence as `data-structural-off`. The
-// rail's Knots tool is also off, with the sentence as its reason, so neither
-// its key nor a stored mode turns it on.
+// Controls that make structural changes requiring a refit, hidden when a
+// session does not offer them (a splice, whose `unavailable.structural` says
+// why). Each such control carries `data-refits` and is hidden while the root
+// holds `data-structural-off`. Run CV does not carry `data-refits`: it refits
+// copies on folds without changing any term. The rail's Knots tool is also
+// disabled with the same sentence, so neither its shortcut nor a stored mode
+// turns it on.
 
 /** @typedef {{available:boolean, reason:string|null}} KnotTool */
 

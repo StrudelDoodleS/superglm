@@ -1223,7 +1223,7 @@
  * @property {string} [short] its name within its group's list
  * @property {string|null} [group] the heading it is listed under; a SuperGLM term has none
  * @property {string|null} [group_key] stable group identity; distinct predictors sharing a label keep separate headings
- * @property {'average'|'spread'|null} [role]
+ * @property {'average'|'spread'|SplicePiece|null} [role] term colour role: SuperLSS parameter or splice piece
  * @property {'levels'|'continuous'} kind
  * @property {number[]|null} x
  * @property {string[]|null} levels

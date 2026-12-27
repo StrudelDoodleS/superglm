@@ -43,7 +43,6 @@ export const STRUCTURAL = "Changes that refit are not offered for a splice yet."
 export const SPLICE_SESSION_OFF = Object.freeze({
   refit: STRUCTURAL,
   final_fit: "A final fit is not offered for a splice yet.",
-  cv: "Cross-validation is not offered for a splice yet.",
   structural: STRUCTURAL,
   metrics: "Compare splice fits in Validation, under Assess.",
   refit_offset: "Refitting with an edited offset is not offered for a splice.",

@@ -132,6 +132,9 @@ test("Run CV is disabled with its reason while changes wait", () => {
   }), idle());
 
   assert.match(markup, /data-cv-start="cv"\s+disabled/);
+  // A page that offers no change that refits (a splice's) hides Final fit alone.
+  assert.deepEqual(markup.match(/data-cv-start="\w+"[^>]*data-refits/g)?.length, 1);
+  assert.match(markup, /data-cv-start="final_fit"[^>]*\sdata-refits/);
   assert.doesNotMatch(markup, /data-cv-start="final_fit"\s+disabled/);
   assert.match(markup, /<p class="cv-reason">Refit first: 2 changes are waiting\.<\/p>/);
   assert.match(markup, /2 changes waiting for refit/);

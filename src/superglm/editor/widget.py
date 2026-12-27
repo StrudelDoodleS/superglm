@@ -112,7 +112,7 @@ from superglm.editor.splice.availability import (
 )
 from superglm.editor.splice.payloads import splice_notice, splice_state_fields
 from superglm.editor.splice.summary import splice_summary_payload
-from superglm.editor.splice.validation import splice_cv_payload, splice_diagnose_payload
+from superglm.editor.splice.validation import splice_diagnose_payload
 from superglm.editor.splice.view import is_splice
 from superglm.editor.summaries import offset_label_payload, summary_payload
 from superglm.editor.threshold_checks import THRESHOLD_REPORTS
@@ -1052,7 +1052,7 @@ class EditorWidget:
                 request_sequence=request_sequence,
                 in_force=in_force,
             )
-        if is_splice(asked.model) and report in ("cv", "final", "diagnose"):
+        if is_splice(asked.model) and report in ("final", "diagnose"):
             return self._splice_report(report, revision, request_sequence, asked)
         if report in ("cv", "diagnose"):
             # Each captures what it reads, and the model in force with it, under one hold of
@@ -1148,17 +1148,11 @@ class EditorWidget:
     def _splice_report(
         self, report: str, revision: int, request_sequence: int | None, asked: InForce
     ) -> dict[str, Any]:
-        """A splice's Cross-validation and Final fit pages, which say they are not offered yet,
-        and its Smoothing search: each piece's own search."""
+        """A splice's Final fit page, which says it is not offered yet, and its Smoothing search:
+        each piece's own search."""
         if report == "diagnose":
             payload = splice_diagnose_payload(
                 asked.model, model_revision=revision, request_sequence=request_sequence
-            )
-        elif report == "cv":
-            payload = splice_cv_payload(
-                model_revision=revision,
-                request_sequence=request_sequence,
-                has_test_split=self.session._evaluation_data.get("test") is not None,
             )
         else:
             payload = splice_unavailable_evidence(
@@ -2252,8 +2246,9 @@ class EditorWidget:
 
 
 def _refuse_for_splice(model: Any, tool: str) -> None:
-    """Refuse ``tool`` with its sentence when ``model`` is a splice (``SPLICE_UNAVAILABLE``)."""
-    if is_splice(model):
+    """Refuse ``tool`` with its sentence when ``model`` is a splice that does not offer it
+    (``SPLICE_UNAVAILABLE``)."""
+    if is_splice(model) and tool in SPLICE_UNAVAILABLE:
         raise EditorValueError(SPLICE_UNAVAILABLE[tool])
 
 

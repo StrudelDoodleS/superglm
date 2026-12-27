@@ -64,7 +64,7 @@ from superglm.distributional.weights import (
 )
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.model.api import SuperGLM
-from superglm.model.base import model_build_design_matrix
+from superglm.model.base import NoPredictedMeanError, model_build_design_matrix
 from superglm.model.fit_state import edited_statistics_unavailable, fitted_lambda2
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.penalty_algebra import build_penalty_components
@@ -471,6 +471,17 @@ class _Fitted:
 
 
 type _State = _Unfitted | _Fitted
+
+
+def censored_rows(fitted: _Fitted, method: _Method) -> int:
+    """The rows the splice was fitted with as censored. In the layer method the body also
+    counts every row above the threshold as censored there, which the tail's rows count."""
+    counts = fitted.record.counts
+    censored = counts["tail"][1]
+    if method == "layer":
+        censored += counts["body"][1] - counts["tail"][0]
+    return censored
+
 
 #: The splice's lifecycle as (state, event) -> next state. ``fit`` and ``fit_reml``
 #: publish a fit from either state. Unpickling a fitted splice, or the editor's copy with
@@ -1984,9 +1995,14 @@ class Splice:
         law = self._law(kept, kept_offsets)
         if lawless == "refuse" and not np.all(law[-1]):
             invalid = positions[~law[-1]]
-            raise ValueError(
+            raise NoPredictedMeanError(
                 f"{caller}: rows {invalid[:5].tolist()} have no valid predicted law "
-                f"({NO_LAW_REASON}); check those rows' inputs and offsets."
+                f"({NO_LAW_REASON}); check those rows' inputs and offsets.",
+                positions=invalid,
+                n_rows=n,
+                link="splice",
+                what=caller,
+                value="law",
             )
         return _ScoredRows(n, positions, counts[positions], response, right, law)
 

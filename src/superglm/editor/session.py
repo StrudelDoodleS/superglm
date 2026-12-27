@@ -614,7 +614,8 @@ class EditorSession:
         was fitted on, with its offsets a dict keyed as its ``offsets=`` takes
         them. It opens as its pieces, each term keyed ``"<predictor>:<term>"``
         with the predictor ``body.<parameter>``, ``exceedance`` or
-        ``tail.scale``, under one history (``SpliceSession``).
+        ``tail.scale``, under one history (``SpliceSession``). It accepts
+        ``cv=`` and ``cv_data=`` like other models and refuses ``cv_report=``.
         """
         if is_splice(model):
             from superglm.editor.splice.session import open_splice

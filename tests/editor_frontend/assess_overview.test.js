@@ -187,13 +187,14 @@ test("a card with nothing yet says it is loading, or unavailable", () => {
     ["—", "Report unavailable.", "error"], ["—", "Report unavailable.", "error"]]);
 });
 
-test("a splice's Cross-validation and Final fit cards say they are not offered, whatever the cv report holds", () => {
+test("a splice's Cross-validation card reads the cv report and its Final fit card says it is not offered, whatever that report holds", () => {
   const evidence = createInitialEditorState(snapshot(0)).request.evidence;
   const held = { ...evidence, cv: { ...evidence.cv, status: "current", payload: finalDone(LSS_CV, 400, false) } };
   const cards = overviewCards(held, { offered: [], compare: false, off: SPLICE_SESSION_OFF, splice: true });
-  assert.deepEqual(cards.filter((c) => c.id === "cv" || c.id === "final").map((c) => [c.id, c.value, c.note, c.freshness]), [
-    ["cv", "—", "Cross-validation is not offered for a splice yet.", "current"],
-    ["final", "—", "A final fit is not offered for a splice yet.", "current"]]);
+  const [cv, final] = cards.filter((c) => c.id === "cv" || c.id === "final");
+  assert.deepEqual([cv.value, cv.note], [cvCard(held.cv.payload).value, cvCard(held.cv.payload).note]);
+  assert.deepEqual([final.value, final.note, final.freshness],
+    ["—", "A final fit is not offered for a splice yet.", "current"]);
   // A session that offers both reads the cv report as before.
   const offered = overviewCards(held, { offered: [], compare: false, off: {} });
   assert.deepEqual(offered.filter((c) => c.id === "final").map((c) => c.value), ["400 rows"]);

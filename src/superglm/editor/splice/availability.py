@@ -21,7 +21,6 @@ SPLICE_UNAVAILABLE: Mapping[str, str] = MappingProxyType(
     {
         "refit": STRUCTURAL,
         "final_fit": _FINAL_FIT,
-        "cv": "Cross-validation is not offered for a splice yet.",
         "structural": STRUCTURAL,
         "metrics": "Compare splice fits in Validation, under Assess.",
         "refit_offset": "Refitting with an edited offset is not offered for a splice.",

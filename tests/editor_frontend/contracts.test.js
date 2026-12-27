@@ -128,7 +128,7 @@ test("the splice payloads carry the fields of their contracts", () => {
   // §6.1: the session tools a splice does not offer, each with its sentence.
   const unavailable = spliceSnapshot("split").unavailable ?? {};
   assert.deepEqual(sorted(unavailable), [
-    "cv", "export_final", "export_structure", "export_xlsx", "final_fit", "metrics", "profile_distribution",
+    "export_final", "export_structure", "export_xlsx", "final_fit", "metrics", "profile_distribution",
     "rating_table", "refit", "refit_offset", "save_session", "structural",
   ]);
   assert.equal(unavailable.structural, STRUCTURAL);
