@@ -26,6 +26,8 @@ from superglm.inference._term_covariance import (
     feature_se_from_cov,
     function_determined,
     intercept_determined,
+    level_covariance,
+    slopes_beside,
 )
 from superglm.inference._term_helpers import (
     _resolve_group_lambda,
@@ -306,6 +308,15 @@ class _GroupTest(NamedTuple):
 
 
 _WITHHELD = _GroupTest(None, None, None, undetermined=True)
+
+
+class _LevelsAtAverages(NamedTuple):
+    """NEON: a factor's non-base levels where its slopes by level are at their numbers' averages."""
+
+    effects: NDArray
+    errors: NDArray
+    moved: NDArray  # NEON: a separated level or slope moves it (``_CoefTable.moves``)
+    covariance: NDArray
 
 
 @cache
@@ -667,7 +678,34 @@ class _CoefTable:
         """The chi-square on an active group's whole block (``block_wald``)."""
         return self.block_wald(g, self.group_block(self.active_by_name[g.name]))
 
-    def with_level_test(self, g: GroupSlice, kind: str, rows: list[_CoefRow]) -> list[_CoefRow]:
+    def averaged_wald(self, g: GroupSlice, value: _LevelsAtAverages) -> _GroupTest:
+        """NEON: ``block_wald`` of the level effects ``levels_at_averages`` reports."""
+        from scipy.stats import chi2 as chi2_dist
+
+        from superglm.inference._sandwich_core import wald_block_statistic
+
+        own = ~value.moved
+        effects, covariance = value.effects[own], value.covariance[np.ix_(own, own)]
+        if np.isnan(value.errors[own]).any():
+            return _WITHHELD
+        if self.is_sandwich:
+            stat, p = (None, None)
+            if g.name not in self.sandwich_penalized:
+                stat, p = wald_block_statistic(effects, covariance, df_limit=self.wald_df_limit)
+            return _GroupTest(stat, p, None if stat is None else float(own.sum()))
+        try:
+            stat = covariance_wald_statistic(effects, covariance)
+        except np.linalg.LinAlgError:
+            return _GroupTest(float("nan"), float("nan"), float(own.sum()))
+        return _GroupTest(stat, chi2_dist.sf(stat, own.sum()), float(own.sum()))
+
+    def with_level_test(
+        self,
+        g: GroupSlice,
+        kind: str,
+        rows: list[_CoefRow],
+        value: _LevelsAtAverages | None = None,
+    ) -> list[_CoefRow]:
         """Attach a block Wald test heading to the first row of ``rows`` for group ``g``.
 
         Excludes separated columns (``moves``) from the test, matching ``SuperLSS.summary``.
@@ -679,7 +717,11 @@ class _CoefTable:
         if g.name in self.selected:
             own = np.flatnonzero([not self.moves(column) for column in range(g.start, g.end)])
             test = _GroupTest(None, None, None)
-            if own.size and g.name not in (self.selection_shrunk_group_names or ()):
+            if g.name in (self.selection_shrunk_group_names or ()):
+                pass
+            elif value is not None:
+                test = test if value.moved.all() else self.averaged_wald(g, value)
+            elif own.size:
                 test = self.block_wald(g, self.group_block(self.active_by_name[g.name], own), own)
         rows[0].heading = self.group_row(g, test, subgroup_type=kind)
         return rows
@@ -913,6 +955,7 @@ class _CoefTable:
         group: str,
         *,
         withheld: bool = False,
+        value: _LevelsAtAverages | None = None,
         **fields: Any,
     ) -> _CoefRow:
         """Coefficient ``i`` of group ``g`` with its standard error, z, p and interval.
@@ -920,10 +963,10 @@ class _CoefTable:
         A coefficient moved by a separated level, cell, numeric value or slope (``moves``)
         keeps only the estimate; ``withheld`` keeps the standard error without z, p or interval.
         """
-        coef = float(self.beta[g.start + i])
-        if self.moves(g.start + i):
+        coef = float(self.beta[g.start + i] if value is None else value.effects[i])
+        if self.moves(g.start + i) if value is None else value.moved[i]:
             return _CoefRow(name=name, group=group, coef=coef, separated=True, **fields)
-        se = float(self.errors[g.name][i])
+        se = float((self.errors[g.name] if value is None else value.errors)[i])
         z, p, ci_lo, ci_hi = (None,) * 4 if withheld else self.coef_stats(coef, se, g.name)
         return _CoefRow(
             name=name,
@@ -1270,7 +1313,7 @@ class _CoefTable:
         diag = self.level_diag.get(g.name, {})
         rules = self.rules_text(spec)
         engine = self.engine_tag(spec, g.monotone_engine if rules else None)
-        rows = []
+        rows, value = [], self.levels_at_averages(g, spec)
         for i, level in enumerate(spec._non_base):
             n_obs, exposure_share, thin = diag.get(i, (None, None, False))
             if level == LEVEL and spec._blank is not None:
@@ -1283,6 +1326,7 @@ class _CoefTable:
                     i,
                     f"{g.name}[{level}]",
                     g.name,
+                    value=value,
                     edf=edf if i == 0 else None,
                     level_n_obs=n_obs,
                     level_exposure_share=exposure_share,
@@ -1292,7 +1336,30 @@ class _CoefTable:
                     monotone_engine=engine,
                 )
             )
-        return self.with_level_test(g, "factor", rows)
+        return self.with_level_test(g, "factor", rows, value)
+
+    def levels_at_averages(self, g: GroupSlice, spec: Any) -> _LevelsAtAverages | None:
+        """NEON: factor ``g``'s levels where a slope by level is at its number's average, or ``None``
+        without one: at zero, the effect of an area beside calendar years is of the year 0."""
+        slopes = slopes_beside(
+            g.feature_name, self.interaction_specs, self.active_groups, self.groups
+        )
+        if not slopes:
+            return None
+        levels = list(spec._levels)
+        errors = self.feature_se(g.feature_name)[[levels.index(level) for level in spec._non_base]]
+        effects, moved = (
+            self.beta[g.sl].copy(),
+            np.array([self.moves(c) for c in range(g.start, g.end)]),
+        )
+        for average, _, own in slopes:
+            effects += average * self.beta[own]
+            moved |= np.array([self.moves(column) for column in own])
+        active = self.active_by_name.get(g.name)
+        indices = np.arange(0) if active is None else np.arange(active.start, active.end)
+        slope_covariance = self.cov_from_aug(covariance_slope_view(self.XtWX_inv_aug))
+        covariance = level_covariance(slope_covariance, indices, slopes)
+        return _LevelsAtAverages(effects, errors, moved, covariance)
 
     def blank_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """Build the summary coefficient row for a term's fitted blank-row level."""

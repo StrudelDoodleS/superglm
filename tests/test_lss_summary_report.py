@@ -130,7 +130,7 @@ def _said(table, parameter=0):
 
 
 @pytest.mark.parametrize("covariance", ["fixed", "corrected"])
-def test_every_printed_value_is_term_contributions(every_kind, covariance):
+def test_every_printed_value_is_term_contributions(every_kind, book, covariance):
     """Printed level, cell, slope, knot, numeric and intercept estimates or standard errors would disagree with ``term_contributions()``."""
     table = every_kind.summary(covariance=covariance)
     text, html = str(table), table._repr_html_()
@@ -144,8 +144,15 @@ def test_every_printed_value_is_term_contributions(every_kind, covariance):
     rows, base = pd.DataFrame([row for _, _, row in asked]), pd.DataFrame([BASE])
     options = {"se_fit": True, "covariance": covariance}
     effects, errors = _quiet(every_kind.term_contributions, rows, reference=base, **options)
+    # NEON: each area has its own slope in value, so its levels are printed where value is average
+    average = {"value": book[0]["value"].mean()}
+    whole, its = _quiet(
+        every_kind.predict_link, rows.assign(**average), reference=base.assign(**average), **options
+    )
     for i, (term, line, _) in enumerate(asked):
         coef, se = effects["mean", term].iloc[i], errors["mean", term].iloc[i]
+        if term == "area":
+            coef, se = whole["mean"].iloc[i], its["mean"].iloc[i]
         if line.words == "base":
             assert coef == 0.0
         elif line.words:

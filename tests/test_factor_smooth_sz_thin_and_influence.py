@@ -2444,7 +2444,8 @@ def test_the_reported_curve_of_a_held_level_is_the_one_predict_prices(kind) -> N
         difference = eta[: len(grid)] - eta[len(grid) :]
         if kind == "numeric":
             slope = raw["log_relativities_per_unit"][level]
-            curve = slope * np.clip(grid, lo, hi)
+            # NEON: the factor's own levels are read at the average ``x``, held to the range too
+            curve = slope * (np.clip(grid, lo, hi) - np.clip(round(frame["x"].mean(), 10), lo, hi))
         else:
             curve = raw["per_level"][level]["log_relativity"]
         # below the rows' largest x the walked eta sits at the link guard

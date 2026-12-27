@@ -2083,6 +2083,10 @@ class NumericCategorical:
     Group lasso selects/deselects the entire interaction as a unit.
     """
 
+    # NEON: the number's training average, where the factor's levels are reported;
+    # 0.0, as before, in a model saved without it
+    _num_average = 0.0
+
     def __init__(self, num_name: str, cat_name: str):
         self.num_name = num_name
         self.cat_name = cat_name
@@ -2130,6 +2134,9 @@ class NumericCategorical:
             cat_spec,
             context=self.cat_name,
         )
+        there = np.isfinite(x_num)
+        mass = None if sample_weight is None else np.asarray(sample_weight)[there]
+        self._num_average = number_scale(x_num[there], mass).centre
 
         # A cap on the factor that reaches this term is stated at the ends of this range.
         if reaches_interactions(cat_spec):
@@ -2143,6 +2150,11 @@ class NumericCategorical:
 
         columns = np.column_stack(cols)
         return GroupInfo(columns=columns, n_cols=len(self._non_base))
+
+    def level_averages(self) -> NDArray:
+        """NEON: the number's training average as ``predict`` reads it at each non-base level."""
+        at = np.full(len(self._non_base), float(self._num_average))
+        return _held_to_level_ranges(self, at, np.array(self._non_base, dtype=object))
 
     def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This term's corners for a cap on its factor that reaches it (``_reach.Corners``).
@@ -2216,6 +2228,39 @@ class NumericCategorical:
             "held_ranges": dict(getattr(self, "_separated_ranges", None) or {}),
             "interaction": True,
         }
+
+
+def average_numbers(name: Any, interaction_specs: Any) -> dict[Any, NDArray]:
+    """NEON: the training average of each number whose slope differs by factor ``name``'s levels, by
+    interaction, one per non-base level: a level held to its rows' range is read inside it. Empty
+    for most factors. The levels are reported there, not at zero."""
+    return {
+        pair: spec.level_averages()
+        for pair, spec in (interaction_specs or {}).items()
+        if isinstance(spec, NumericCategorical) and spec.cat_name == name and spec._num_average
+    }
+
+
+def average_note(name: Any, interaction_specs: Any) -> str:
+    """NEON: where factor ``name``'s levels are reported, in words; ``""`` for most factors."""
+    return "; ".join(
+        f"NEON: {name}'s levels are at {interaction_specs[pair].num_name} = "
+        f"{interaction_specs[pair]._num_average:.6g}, its training average; {pair} gives each "
+        f"level's own slope away from there"
+        for pair in average_numbers(name, interaction_specs)
+    )
+
+
+def slopes_at_averages(
+    name: Any, interaction_specs: Any, groups: Any, beta: NDArray
+) -> dict[Any, float]:
+    """NEON: what those slopes add to each level's log effect at ``average_numbers``."""
+    added: dict[Any, float] = {}
+    for pair, average in average_numbers(name, interaction_specs).items():
+        slopes = np.concatenate([beta[g.sl] for g in groups if g.feature_name == pair])
+        for level, at in zip(interaction_specs[pair]._non_base, average * slopes, strict=True):
+            added[level] = added.get(level, 0.0) + float(at)
+    return added
 
 
 # ── CategoricalInteraction ────────────────────────────────────

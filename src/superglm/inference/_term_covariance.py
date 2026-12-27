@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -524,6 +524,34 @@ def _determined_rows(determines: Determinacy, columns: NDArray, rows: Iterable[N
     return np.fromiter(map(decide, rows), dtype=bool)
 
 
+def slopes_beside(
+    name: Any, interaction_specs: Any, active_groups: list, groups: list
+) -> list[tuple[NDArray, NDArray, NDArray]]:
+    """NEON: the active slopes by level that move factor ``name``'s reported levels: the number's
+    average, and the slopes' places in the covariance and among the fitted coefficients."""
+    from superglm.features.interaction import average_numbers
+
+    at = {g.feature_name: np.arange(g.start, g.end) for g in groups}
+    averages = average_numbers(name, interaction_specs)
+    return [
+        (averages[g.feature_name], np.arange(g.start, g.end), at[g.feature_name])
+        for g in active_groups
+        if g.feature_name in averages
+    ]
+
+
+def level_covariance(covariance: Any, indices: NDArray, slopes: Sequence[tuple]) -> NDArray:
+    """NEON: the covariance of a factor's non-base level effects at the averages of ``slopes``;
+    ``indices`` are the factor's own places in ``covariance``, none for one selected away."""
+    from superglm.inference.covariance import covariance_selected_block
+
+    blocks = [(1.0, indices)] * bool(len(indices)) + [(at, own) for at, own, _ in slopes]
+    read = np.concatenate([own for _, own in blocks])
+    unit = np.eye(len(blocks[0][1]))
+    added = np.vstack([at * unit for at, _ in blocks])
+    return added.T @ covariance_selected_block(covariance, read) @ added
+
+
 def _withhold_undetermined_levels(
     se: NDArray,
     determines: Determinacy | None,
@@ -531,14 +559,17 @@ def _withhold_undetermined_levels(
     levels: list,
     non_base: list,
     centre_weights: NDArray | None,
+    slopes: Sequence[tuple[NDArray, NDArray, NDArray]] = (),
 ) -> NDArray:
     """``withhold_undetermined`` of a level table, its map formed one row at a time.
 
     Level ``l``'s row reads the coefficient at ``columns`` that ``non_base`` names it by
     (none for the base or a pinned level), less ``centre_weights`` over the levels when
     centring: the map ``_scatter_centered_variance`` reads, never formed whole.
+    NEON: ``slopes`` (``slopes_beside``) adds each level's slope at its number's average.
     """
-    if determines is None or np.all(determines.coefficient_estimable[columns]):
+    read = np.concatenate([columns, *(own for _, _, own in slopes)])
+    if determines is None or np.all(determines.coefficient_estimable[read]):
         return se
     row_of = {level: row for row, level in enumerate(levels)}
     row_of_column = np.array([row_of[level] for level in non_base], dtype=np.intp)
@@ -551,6 +582,8 @@ def _withhold_undetermined_levels(
         contrast = -centre
         if row in column_of_row:
             contrast[column_of_row[row]] += 1.0
+        for at, _, own in slopes:
+            contrast[own] = at * contrast[columns]
         determined[row] = contrast_determined(
             contrast, determines.coefficient_estimable, determines.contrast_estimable
         )
@@ -792,7 +825,8 @@ def feature_se_from_cov(
         return se_all
 
     active_subs = without_level(ag for ag in active_groups if ag.feature_name == name)
-    if not active_subs:
+    slopes = slopes_beside(name, interaction_specs, active_groups, groups)
+    if not active_subs and not slopes:
         if isinstance(spec, _SplineBase | Polynomial):
             return np.zeros(n_points)
         if isinstance(spec, Categorical):
@@ -805,7 +839,9 @@ def feature_se_from_cov(
             return np.zeros(spec._knots.size)
         return np.zeros(1)
 
-    indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs])
+    indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs] or [[]]).astype(
+        int
+    )
 
     if isinstance(spec, RandomEffect):
         from superglm.inference.covariance import covariance_selected_diagonal
@@ -821,8 +857,14 @@ def feature_se_from_cov(
             variance = mean_centered_variance(variance, column[indices], float(weights @ column))
         return cast(NDArray, np.sqrt(variance))
 
-    Cov_g = Cov_active[np.ix_(indices, indices)]
-    columns = feature_groups[0].start + _active_subgroup_columns(name, feature_groups, active_subs)
+    if slopes:
+        Cov_g = level_covariance(Cov_active, indices, slopes)
+        columns = np.arange(feature_groups[0].start, feature_groups[-1].end)
+    else:
+        Cov_g = Cov_active[np.ix_(indices, indices)]
+        columns = feature_groups[0].start + _active_subgroup_columns(
+            name, feature_groups, active_subs
+        )
 
     if isinstance(spec, _SplineBase):
         shifted = _population_curve_se(
@@ -908,7 +950,7 @@ def feature_se_from_cov(
         se_all[levels_without_rows(spec)] = np.nan
         centre = _centre_weights(len(levels), centre_on) if center else None
         return _withhold_undetermined_levels(
-            se_all, determines, columns, levels, spec._non_base, centre
+            se_all, determines, columns, levels, spec._non_base, centre, slopes
         )
 
     if isinstance(spec, Piecewise):

@@ -47,6 +47,7 @@ from superglm.distributional.terms import (
     _population_columns,
     _special_domain,
     _term_lambdas,
+    average_slopes,
     summary_rows,
     table_of,
 )
@@ -254,6 +255,15 @@ class _Reader:
                 levels = spec._levels[: -1 if reads_average(spec) else None]
                 place = dict(zip(spec._non_base, at, strict=True))
                 rows = self._units([place.get(level, -1) for level in levels])
+                for average, block in average_slopes(
+                    self.fitted, self.predictor.name, group.feature_name
+                ):
+                    # NEON: each level where its own slope is at the number's average
+                    slopes = np.arange(block.start, block.stop) - self.own.start
+                    added = average * np.array(
+                        [[level == own for own in spec._non_base] for level in levels]
+                    )
+                    rows = rows.plus(slopes, added)
                 return _count(len(levels), "level"), self._values(row, levels, rows, _known(spec))
             case OrderedCategorical():
                 # A blank-row level on an ordered factor is appended last and reported on its own row.

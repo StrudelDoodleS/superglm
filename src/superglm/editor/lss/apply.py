@@ -51,6 +51,7 @@ from superglm.distributional.terms import (
     _resolve_term,
     _term_design,
     _term_kind,
+    average_slopes,
 )
 from superglm.editor import apply as editor_apply
 from superglm.editor._types import EditableTerm
@@ -159,6 +160,9 @@ def _write_term(
         _require_unpinned(term, spec, keep_pinned=keep_pinned)
     if isinstance(spec, Categorical) and rows is None:
         block, shift = _level_block(term, spec)
+        for average, slopes in average_slopes(view._fitted, *split_key(term.name)):
+            # NEON: levels with their own slope in a number are drawn at its average, not at zero
+            block = block - average * coefficients[slopes]
     else:
         design, centre = _grid_design(view, term, label, state, term_slice)
         target = native_log_effect_values(term) + centre
@@ -297,6 +301,8 @@ def _grid_design(
                 at_centre = _population_columns(view._fitted, state.name, label, at)
                 added = added - cast(tuple, at_centre)[0]
             centre = centre - added @ (parts.T @ view._fitted.coefficients)
+    for average, slopes in average_slopes(view._fitted, state.name, label):  # NEON: as drawn
+        centre = centre - design @ (average * view._fitted.coefficients[slopes])
     return design, centre
 
 

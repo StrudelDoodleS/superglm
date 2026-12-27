@@ -825,8 +825,10 @@ def _at_average_numbers(
     for pair, ispec in model._interaction_specs.items():
         if isinstance(ispec, NumericCategorical) and ispec.cat_name == name:
             centre = _scale_of(model, ispec.num_name, frame, sample_weight).centre
-            slopes = dict(zip(ispec._non_base, _interaction_beta(model, pair), strict=True))
-            added += centre * np.array([slopes.get(key, 0.0) for key in keys])
+            # NEON: the levels read so far are already at the training average
+            moved = (centre - ispec.level_averages()) * _interaction_beta(model, pair)
+            slopes = dict(zip(ispec._non_base, moved, strict=True))
+            added += np.array([slopes.get(key, 0.0) for key in keys])
             at.append(f"{ispec.num_name} = {_fmt(centre)}, where {pair} is 1")
     return added, f"Factors at {'; '.join(at)}." if at else None
 

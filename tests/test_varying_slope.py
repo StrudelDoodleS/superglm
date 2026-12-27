@@ -1128,3 +1128,72 @@ def test_what_the_pair_does_not_take_is_said(data):
         SuperGLM(family="poisson", terms=[value, YEAR, sg.ti("value", "year")])
     with pytest.raises(ValueError, match=r"sg\.term\('year', sg\.Numeric\(\)\)"):
         SuperGLM(family="poisson", terms=[value, sg.interaction(value, YEAR)])
+
+
+def _sloped(distributional):
+    """NEON: a gamma book with a slope of the year for each area, and the model on the years as
+    dates and as steps from their average."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame(
+        {
+            "year": rng.integers(2018, 2025, 1500),
+            "area": rng.choice(["north", "south", "city"], 1500),
+        }
+    )
+    height = X["area"].map({"north": 0.0, "south": 0.25, "city": 0.45})
+    y = rng.gamma(4.0, np.exp(6.0 + 0.03 * (X["year"] - 2021) + height) / 4.0)
+    area, average = sg.cat("area", base="north"), X["year"].mean()
+    terms, family = [YEAR, area, sg.interaction(YEAR, area)], sg.GammaLS()
+
+    def fitted(frame):
+        if distributional:
+            return SuperLSS(family, family.mean(*terms), family.scale()).fit(frame, y)
+        return SuperGLM(family="gamma", link="log", selection_penalty=0.0, terms=terms).fit(
+            frame, y
+        )
+
+    return X, y, fitted(X), fitted(X.assign(year=X["year"] - average)), average
+
+
+@pytest.mark.parametrize("distributional", [False, True])
+def test_a_factor_with_its_own_slopes_is_read_at_the_average_year(distributional):
+    """NEON: the levels, their errors, the test and the printed table are those of the same model on
+    years centred by hand; they were read at the year 0 (4e-34 and 153,000 for 1.2 and 1.5)."""
+    _, _, dates, steps, _ = _sloped(distributional)
+
+    def read(model):
+        if distributional:
+            levels = model.term_inference("mean", "area", simultaneous=False)
+            test, table = model.term_test("mean", "area"), model.summary()._report.parameters[0]
+            shown = [(line.coef, line.se) for line in table.lines if line.name in ("south", "city")]
+            return levels.effect, levels.se, [test.statistic], np.ravel(shown)
+        levels = model.relativities(with_se=True)["area"]
+        rows = [row for row in model.summary()._coef_rows if row.group == "area"]
+        return (
+            np.log(levels["relativity"]),
+            levels["se_log_relativity"],
+            [next(row.heading.wald_chi2 for row in rows if row.heading is not None)],
+            [value for row in rows if not row.is_reference for value in (row.coef, row.se)],
+        )
+
+    for of_dates, of_steps in zip(read(dates), read(steps), strict=True):
+        np.testing.assert_allclose(of_dates, of_steps, rtol=1e-6, atol=1e-9)
+    assert "2020.9" in str(dates.summary()) or "2021.0" in str(dates.summary())
+
+
+@pytest.mark.parametrize("distributional", [False, True])
+def test_a_level_with_its_own_slope_is_edited_at_the_average_year(distributional):
+    """NEON: the editor draws the level where the readers do, and the edited model prices it there:
+    a level set to 0.5 was priced at exp(38) times the base."""
+    from superglm.editor import edit
+
+    X, y, model, _, average = _sloped(distributional)
+    session = edit(model, train_data=(X, y), with_se=False)
+    name = "mean:area" if distributional else "area"
+    drawn = session.terms[name]
+    session.select_indices(name, [[str(level) for level in drawn.levels].index("south")])
+    session.set_value(name, 0.5)
+    asked = pd.DataFrame({"year": average, "area": ["north", "south", "city"]})
+    before, after = (np.log(np.ravel(m.predict(asked))) for m in (model, session.to_model()))
+    np.testing.assert_allclose(after[1] - after[0], 0.5, atol=1e-9)
+    np.testing.assert_allclose(after[[0, 2]], before[[0, 2]], atol=1e-9)
