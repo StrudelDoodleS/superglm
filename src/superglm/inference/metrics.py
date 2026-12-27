@@ -2324,10 +2324,12 @@ class ModelMetrics:
             Feature name (e.g. "DrivAge"); a ``select=True`` spline's subgroups are gathered.
         """
         from superglm.features.categorical import Categorical
+        from superglm.features.interaction import average_numbers
 
         groups = self._model._feature_groups(name)
         spec = self._model._specs[name]
-        if isinstance(spec, Categorical):
+        factor = isinstance(spec, Categorical)
+        if factor and not average_numbers(name, self._model._interaction_specs):
             return {
                 "levels": spec._non_base,
                 "base_level": spec._base_level,
@@ -2369,7 +2371,7 @@ class ModelMetrics:
             self._groups,
             penalty=fitted_penalty(self._model),
         )
-        if isinstance(spec, OrderedCategorical) and spec.basis == "spline":
+        if factor or (isinstance(spec, OrderedCategorical) and spec.basis == "spline"):
             XtWX_inv_aug, active_groups = self._augmented_inverse(phi_scale), self._error_record[1]
             phi = (
                 phi_unit
@@ -2389,11 +2391,10 @@ class ModelMetrics:
                     self._current_coefficient_estimable, self._current_contrast_estimable
                 ),
             )
-            return {
-                "levels": spec._ordered_levels,
-                "base_level": spec._base_level,
-                "se_log_relativity": se,
-            }
+            levels = spec._non_base if factor else spec._ordered_levels
+            if factor:
+                se = se[[list(spec._levels).index(level) for level in levels]]
+            return {"levels": levels, "base_level": spec._base_level, "se_log_relativity": se}
 
         if not any(group.name in selected_names for group in groups):
             if isinstance(spec, _SplineBase):

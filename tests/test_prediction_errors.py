@@ -244,6 +244,9 @@ def test_rows_parts_and_differences_are_the_dense_contrasts(path) -> None:
     )[0, band]
     if path == "selection":
         assert np.any(np.diag(V) == 0.0)
+    # NEON: without a reference, fuel is read where its table reads it, at the average density.
+    pair = columns_of(model, "density:fuel")
+    at_average = design_by_predict(model, rows.assign(density=X["density"].mean()))[:, pair]
 
     link, error = model.predict_link(rows, offset[:40], se_fit=True)
     np.testing.assert_allclose(link, T @ beta + offset[:40], atol=1e-10)
@@ -259,6 +262,8 @@ def test_rows_parts_and_differences_are_the_dense_contrasts(path) -> None:
         for term in own:
             only = np.zeros_like(contrast)
             only[:, columns_of(model, term)] = contrast[:, columns_of(model, term)]
+            if reference is None and term in ("fuel", "density:fuel"):
+                only[:, pair] += at_average if term == "fuel" else -at_average
             np.testing.assert_allclose(parts[term], only @ beta, atol=1e-10)
             np.testing.assert_allclose(errors[term], errors_of(only, V), rtol=1e-8, atol=1e-13)
         whole = model.predict_link(rows, reference=reference)

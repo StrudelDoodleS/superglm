@@ -2083,9 +2083,11 @@ class NumericCategorical:
     Group lasso selects/deselects the entire interaction as a unit.
     """
 
-    # Training average of the numeric input where the factor's levels are reported;
-    # defaults to 0.0 for models saved without it.
-    _num_average = 0.0
+    # NEON: number's average under prior weights is over rows, as ``number_scale`` states.
+    _build_weight = "geometry"
+    # NEON: number's average, where the factor's levels are read, and its display step; None on
+    # a model saved without it, whose levels are read at zero.
+    _number: NumberScale | None = None
 
     def __init__(self, num_name: str, cat_name: str):
         self.num_name = num_name
@@ -2136,7 +2138,7 @@ class NumericCategorical:
         )
         there = np.isfinite(x_num)
         mass = None if sample_weight is None else np.asarray(sample_weight)[there]
-        self._num_average = number_scale(x_num[there], mass).centre
+        self._number = number_scale(x_num[there], mass)
 
         # A cap on the factor that reaches this term is stated at the ends of this range.
         if reaches_interactions(cat_spec):
@@ -2150,11 +2152,6 @@ class NumericCategorical:
 
         columns = np.column_stack(cols)
         return GroupInfo(columns=columns, n_cols=len(self._non_base))
-
-    def level_averages(self) -> NDArray:
-        """Return the numeric input's training average as ``predict`` reads it at each non-base level."""
-        at = np.full(len(self._non_base), float(self._num_average))
-        return _held_to_level_ranges(self, at, np.array(self._non_base, dtype=object))
 
     def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This term's corners for a cap on its factor that reaches it (``_reach.Corners``).
@@ -2231,15 +2228,22 @@ class NumericCategorical:
 
 
 def average_numbers(name: Any, interaction_specs: Any) -> dict[Any, NDArray]:
-    """Return per-level numeric training averages for slope interactions on factor ``name``.
+    """Return where every reader reads factor ``name``'s levels: the average of each number beside it.
 
-    Keyed by interaction name, with one value per non-base level (clamped to a level's own
-    training range where held). Empty when no per-level slope has a non-zero average.
+    Keyed by interaction name, with one value per non-base level: the number's training average
+    (``number_scale``), clamped as ``predict`` clamps it to a level's own training range where held.
+    NEON: empty for a factor without per-level slopes, and for a model saved without averages.
     """
     return {
-        pair: spec.level_averages()
+        pair: _held_to_level_ranges(
+            spec,
+            np.full(len(spec._non_base), spec._number.centre),
+            np.array(spec._non_base, object),
+        )
         for pair, spec in (interaction_specs or {}).items()
-        if isinstance(spec, NumericCategorical) and spec.cat_name == name and spec._num_average
+        if isinstance(spec, NumericCategorical)
+        and spec.cat_name == name
+        and spec._number is not None
     }
 
 
@@ -2247,7 +2251,7 @@ def average_note(name: Any, interaction_specs: Any) -> str:
     """Return the summary note stating where factor ``name``'s levels are evaluated, or ``""``."""
     return "; ".join(
         f"{name} levels are reported at the training average "
-        f"{interaction_specs[pair].num_name} = {interaction_specs[pair]._num_average:.6g} "
+        f"{interaction_specs[pair].num_name} = {interaction_specs[pair]._number.centre + 0.0:.6g} "
         f"because {pair} fits a separate slope per level"
         for pair in average_numbers(name, interaction_specs)
     )

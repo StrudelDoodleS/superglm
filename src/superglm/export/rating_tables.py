@@ -20,7 +20,12 @@ from superglm.features._spline_runtime import on_table, period_of
 from superglm.features.categorical import Categorical, _codes_against
 from superglm.features.constraint import _fmt, rules_of
 from superglm.features.factor_smooth import FactorSmooth
-from superglm.features.interaction import NumericCategorical, SplineCategorical, SplineNumeric
+from superglm.features.interaction import (
+    NumericCategorical,
+    SplineCategorical,
+    SplineNumeric,
+    average_numbers,
+)
 from superglm.features.missing import (
     LEVEL,
     NUMBER_KINDS,
@@ -803,14 +808,18 @@ def _categorical_block(
     )
 
 
-def _scale_of(model, number: str, frame: EagerFrame, sample_weight: NDArray | None) -> NumberScale:
+def _scale_of(
+    model, ispec: NumericCategorical, frame: EagerFrame, sample_weight: NDArray | None
+) -> NumberScale:
+    """NEON: scale kept at the fit; that of ``frame`` for a model saved without one."""
     from superglm.diagnostics.discretize import _validated_discretization_weights
 
+    number = ispec.num_name
     _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
     z = numbers_of(model._specs[number], frame.column_array(number))
     rows = valued(model._specs[number], z)
     require_value(number, geometry_weight[rows])
-    return number_scale(z[rows], geometry_weight[rows])
+    return ispec._number or number_scale(z[rows], geometry_weight[rows])
 
 
 def _at_average_numbers(
@@ -822,11 +831,13 @@ def _at_average_numbers(
     ``NumericCategorical`` pairs with ``name``.
     """
     added, at = np.zeros(len(keys)), []
+    received = average_numbers(name, model._interaction_specs)
     for pair, ispec in model._interaction_specs.items():
         if isinstance(ispec, NumericCategorical) and ispec.cat_name == name:
-            centre = _scale_of(model, ispec.num_name, frame, sample_weight).centre
-            # Reported levels are already at the training average; shift only by the difference.
-            moved = (centre - ispec.level_averages()) * _interaction_beta(model, pair)
+            centre = _scale_of(model, ispec, frame, sample_weight).centre
+            # NEON: take off what the reported level received; a held level received its slope
+            # at the end of its range, and the power rule starts at ``centre``.
+            moved = (centre - received.get(pair, 0.0)) * _interaction_beta(model, pair)
             slopes = dict(zip(ispec._non_base, moved, strict=True))
             added += np.array([slopes.get(key, 0.0) for key in keys])
             at.append(f"{ispec.num_name} = {_fmt(centre)}, where {pair} is 1")
@@ -1843,7 +1854,7 @@ def _number_by_factor_block(
     ispec = model._interaction_specs[name]
     number, parent = ispec.parent_names
     assert frame is not None
-    scale = _scale_of(model, number, frame, sample_weight)
+    scale = _scale_of(model, ispec, frame, sample_weight)
     levels, slopes = list(ispec._cat_levels), raw["log_relativities_per_unit"]
     log_relativity = scale.step * np.array([slopes.get(level, 0.0) for level in levels])
     block = _per_step_block(model, name, parent, levels, log_relativity, number, scale, "cells")

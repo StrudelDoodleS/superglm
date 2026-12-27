@@ -815,7 +815,11 @@ def feature_groups(model, name: str) -> list[GroupSlice]:
 
 
 def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
-    from superglm.features.interaction import PolynomialCategorical, SplineCategorical
+    from superglm.features.interaction import (
+        PolynomialCategorical,
+        SplineCategorical,
+        slopes_at_averages,
+    )
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.piecewise import Piecewise
     from superglm.inference._ordered_reference import ordered_reference_intercept
@@ -1003,12 +1007,15 @@ def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
         # column count IS len(_non_base), and a mismatch must fail loudly
         # rather than silently truncate and mislabel coefficient rows.
         if non_base is not None and len(non_base) == g.size:
+            added = slopes_at_averages(
+                g.feature_name, model._interaction_specs, model._groups, model.result.beta
+            )
             for i, level in enumerate(non_base):
                 rows.append(
                     _CoefRow(
                         name=f"{g.name}[{level}]",
                         group=g.name,
-                        coef=float(beta_g[i]),
+                        coef=float(beta_g[i]) + added.get(level, 0.0),
                         edf=edf if i == 0 else None,
                     )
                 )

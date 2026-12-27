@@ -42,6 +42,7 @@ from superglm.distributional.predictor import designs_of
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part
+from superglm.features.interaction import average_numbers
 from superglm.features.missing import blanks_pass, check_numbers, naming_blanks, warn_blanks
 from superglm.features.random_effect import RandomEffect
 from superglm.inference import undetermined
@@ -251,11 +252,22 @@ class LinkPredictor:
             contrast = contrast.plus(self.shared_curves[name][1], curve)
         return contrast
 
-    def parts(self, contrast: DesignRows, common: Mapping[Any, NDArray]) -> dict[Any, DesignRows]:
-        """Split ``contrast`` by term, moving any ``sz`` common curve onto its main effect."""
+    def parts(
+        self, contrast: DesignRows, common: Mapping[Any, NDArray], *, tables: bool = False
+    ) -> dict[Any, DesignRows]:
+        """Split ``contrast`` by term, moving any ``sz`` common curve onto its main effect.
+
+        NEON: ``tables`` also moves each level's own slope, at the average of its number, onto the
+        factor, where the rating tables read the level (``average_numbers``).
+        """
         found = {name: contrast.only(own) for name, own in self.columns.items()}
-        for name, curve in common.items():
-            main, at, _ = self.shared_curves[name]
+        moved = [(name, *self.shared_curves[name][:2], curve) for name, curve in common.items()]
+        compiled = self.predictor.compiled
+        for main in compiled.feature_order if tables else ():
+            for name, average in average_numbers(main, compiled.interaction_specs).items():
+                level = np.asarray(found[main])[:, self.columns[main]]
+                moved.append((name, main, np.flatnonzero(self.columns[name]), level * average))
+        for name, main, at, curve in moved:
             found[name] = found[name].plus(at, -curve)
             found[main] = found[main].plus(at, curve)
         return found
@@ -352,7 +364,9 @@ def fill(
                 common[name] = curve - predictor.origin[predictor.shared_curves[name][1]]
         if population:
             contrast = predictor.without_shrunk(contrast, common)
-        return predictor.parts(contrast, common) if parts else {ROW: contrast}
+        if not parts:
+            return {ROW: contrast}
+        return predictor.parts(contrast, common, tables=beside is None)
 
     def block(rows: slice, local: dict[str, DesignRows]) -> Counter:
         its_rows = rows if single is None else first
