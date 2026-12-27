@@ -525,7 +525,8 @@ def test_term_effect_and_surfaces_hold_and_sweep_one_reference_row(gaussian_case
     curves = risk_curves(fitted, X, {}, "x", n_points=5, n_draws=60, seed=1)
     # A tie goes to the level first in the fitted order; the range ignores the NaN.
     assert curves.reference == {"g": "a"}
-    assert list(term_frame["g"]) == ["a"] * 5
+    assert list(term_frame) == ["x"]
+    assert terms._reference_value(fitted, as_eager_frame(X), "g") == "a"
     np.testing.assert_array_equal(grid, np.linspace(-0.6, 0.8, 5))
     np.testing.assert_array_equal(curves.x, grid)
 

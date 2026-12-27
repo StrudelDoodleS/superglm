@@ -36,47 +36,73 @@ def _is_state(value: Any) -> bool:
     return isinstance(value, dict) and "terms" in value and "state_generation" in value
 
 
+def reply_text(value: Any) -> str:
+    """Serialise ``value`` to strict JSON text for an HTTP reply."""
+    return json.dumps(jsonable(value), allow_nan=False)
+
+
+def _object(texts: dict[str, str]) -> str:
+    """Assemble a JSON object from keys mapped to pre-serialised JSON value strings."""
+    return "{" + ", ".join(f"{json.dumps(str(key))}: {text}" for key, text in texts.items()) + "}"
+
+
 class TermDeltas:
-    """The term hashes of recent replies, by state generation, across a server's clients."""
+    """Recent reply hashes by state generation, shared across a server's clients.
+
+    ``_hashes`` caches the last ``(object, digest)`` seen for each ``(field, name)`` entry so a
+    reused payload object is not re-hashed, and is not re-serialised when the client already holds
+    that version. Callers must not mutate a payload object once sent.
+    """
 
     def __init__(self) -> None:
         self._versions: OrderedDict[int, dict[str, dict[str, str]]] = OrderedDict()
+        self._hashes: dict[tuple[str, str], tuple[Any, str]] = {}
         self._lock = threading.Lock()
 
-    def reply(self, payload: Any, known: str) -> Any:
-        """``payload`` with its state cut to what a client holding reply ``known`` lacks."""
+    def reply(self, payload: Any, known: str) -> str:
+        """Serialise ``payload`` to JSON, omitting state entries already held at ``known``."""
         if _is_state(payload):
             return self._cut(payload, known)
         if isinstance(payload, dict) and _is_state(payload.get("state")):
-            return {**payload, "state": self._cut(payload["state"], known)}
-        return payload
+            texts = {key: reply_text(value) for key, value in payload.items() if key != "state"}
+            return _object({**texts, "state": self._cut(payload["state"], known)})
+        return reply_text(payload)
 
-    def _cut(self, state: dict[str, Any], known: str) -> dict[str, Any]:
-        cut = {field: jsonable(state[field]) for field in _DIFFED if field in state}
+    def _cut(self, state: dict[str, Any], known: str) -> str:
+        fields = {field: state[field] for field in _DIFFED if field in state}
+        texts: dict[tuple[str, str], str] = {}
         versions = {
-            field: {
-                name: hashlib.blake2b(
-                    json.dumps(value, allow_nan=False).encode("utf-8"), digest_size=8
-                ).hexdigest()
-                for name, value in values.items()
-            }
-            for field, values in cut.items()
+            field: {name: self._hash(field, name, value, texts) for name, value in values.items()}
+            for field, values in fields.items()
         }
         with self._lock:
-            base = self._versions.get(int(known)) if known.isdecimal() else None
+            base = self._versions.get(int(known), {}) if known.isdecimal() else {}
             self._versions[int(state["state_generation"])] = versions
             while len(self._versions) > _REMEMBERED_REPLIES:
                 self._versions.popitem(last=False)
-        if base is not None:
-            cut = {
-                field: {
-                    k: v
-                    for k, v in values.items()
-                    if base.get(field, {}).get(k) != versions[field][k]
+        sent = {
+            field: _object(
+                {
+                    name: texts.get((field, name)) or reply_text(value)
+                    for name, value in values.items()
+                    if base.get(field, {}).get(name) != versions[field][name]
                 }
-                for field, values in cut.items()
-            }
-        return {**state, **cut, **{_DIFFED[field]: versions[field] for field in cut}}
+            )
+            for field, values in fields.items()
+        }
+        rest = {key: reply_text(value) for key, value in state.items() if key not in _DIFFED}
+        named = {_DIFFED[field]: reply_text(versions[field]) for field in fields}
+        return _object({**rest, **sent, **named})
+
+    def _hash(self, field: str, name: str, value: Any, texts: dict[tuple[str, str], str]) -> str:
+        """Return ``value``'s digest, recording its JSON in ``texts`` when newly encoded."""
+        held = self._hashes.get((field, name))
+        if held is not None and held[0] is value:
+            return held[1]
+        text = texts[field, name] = reply_text(value)
+        found = hashlib.blake2b(text.encode("utf-8"), digest_size=8).hexdigest()
+        self._hashes[field, name] = (value, found)
+        return found
 
 
-__all__ = ["KNOWN_STATE_HEADER", "TermDeltas"]
+__all__ = ["KNOWN_STATE_HEADER", "TermDeltas", "reply_text"]

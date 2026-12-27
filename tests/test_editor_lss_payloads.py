@@ -223,14 +223,13 @@ def test_a_linear_term_reads_its_own_column_alone_for_its_anchor(monkeypatch):
         action()
         return dict(counts)
 
-    # One sweep and one design per term, each holding the two other columns, as at
-    # 0.43.0; each linear term then reads its own column once for its curve's anchor
-    # and once for the anchor the editor carries through a Refit.
+    # One sweep and one single-term design per term; each of the two linear terms reads its own
+    # reference value twice (once for its curve anchor and once for the anchor kept across Refit).
     opened = measured(lambda: session_payload(edit(model, train_data=(X, y))))
-    assert opened == {"_reference_value": 3 * 2 + 2 * 2, "_term_rows": 3, "_sweep": 3}
+    assert opened == {"_reference_value": 2 * 2, "_term_rows": 3, "_sweep": 3}
     # The tables add the categorical term's base row, and read each anchor once.
     tables = measured(lambda: model.rating_table_payload(X))
-    assert tables == {"_reference_value": 4 * 2 + 2, "_term_rows": 4, "_sweep": 4}
+    assert tables == {"_reference_value": 2, "_term_rows": 4, "_sweep": 4}
 
 
 def test_nb_theta_is_the_relativity_of_the_overdispersion():

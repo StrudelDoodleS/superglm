@@ -8,6 +8,7 @@ and the tools that refit switched off. History entries name the piece the same w
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 from superglm.editor.display import display_for
@@ -49,12 +50,15 @@ _KNOTS_OFF: dict[str, Any] = {
 WEIGHT_LABEL = "rows"
 
 
-def _rows_labelled(term: dict[str, Any], label: str = WEIGHT_LABEL) -> None:
-    """Name the weight layer of ``term`` and of its grouped view by what a splice's weights are."""
-    collapsed = (term.get("group_display") or {}).get("collapsed") or {}
-    for holder in (term, collapsed):
-        if holder.get("exposure") is not None:
-            holder["exposure"] = {**holder["exposure"], "label": label}
+def _rows_labelled(term: dict[str, Any], label: str = WEIGHT_LABEL) -> dict[str, Any]:
+    """Return a copy of ``term`` with its weight layer (and grouped view) labelled ``label``."""
+    if term.get("exposure") is not None:
+        term = {**term, "exposure": {**term["exposure"], "label": label}}
+    grouped = term.get("group_display") or {}
+    if grouped.get("collapsed"):
+        shown = _rows_labelled(grouped["collapsed"], label)
+        term = {**term, "group_display": {**grouped, "collapsed": shown}}
+    return term
 
 
 def splice_term_fields(view: SpliceModelView, key: str) -> dict[str, Any]:
@@ -90,10 +94,16 @@ def splice_term_fields(view: SpliceModelView, key: str) -> dict[str, Any]:
     return fields
 
 
-def splice_session_payload(session, control_counts: dict[str, int] | None = None) -> dict:
-    """Every splice term's payload, in piece order: the piece session's own, re-keyed."""
-    from superglm.editor.payloads import session_payload
+def splice_session_payload(
+    session, control_counts: dict[str, int] | None = None, kept=None
+) -> dict:
+    """Return every splice term's payload in piece order, re-keyed from its piece session.
 
+    Reuses unchanged piece and splice payloads through ``kept`` (a ``KeptTerms`` instance).
+    """
+    from superglm.editor.payloads import KeptTerms, session_payload
+
+    kept = KeptTerms() if kept is None else kept
     session._follow_fit_in_place()
     view = session.model
     # The handle counts the page chose, by splice key, given to each piece by its own key.
@@ -105,15 +115,22 @@ def splice_session_payload(session, control_counts: dict[str, int] | None = None
             by_piece[piece][local] = count
     payload: dict[str, dict[str, Any]] = {}
     for piece, piece_session in session.pieces.items():
-        for local, term in session_payload(piece_session, by_piece[piece]).items():
+        own = session_payload(piece_session, by_piece[piece], kept.pieces[piece])
+        for local, term in own.items():
             key = global_key(piece, local)
-            term.update(splice_term_fields(view, key))
-            # The palette's ranges in force are shown; no new one can be drawn.
-            term["shape"] = {**term["shape"], "available": False, "reason": STRUCTURAL}
-            weight_label = "weight" if view.splice.weight_semantics == "case" else WEIGHT_LABEL
-            _rows_labelled(term, weight_label)
-            payload[key] = term
+            build = functools.partial(_splice_term_payload, view, key, term)
+            payload[key] = kept.payload(
+                key, (term, view, view.fit_in_force), (view.amount_unit,), build
+            )
     return payload
+
+
+def _splice_term_payload(view: SpliceModelView, key: str, term: dict[str, Any]) -> dict[str, Any]:
+    """Wrap a piece payload with splice metadata, read-only shape state and its weight label."""
+    # The palette's ranges in force are shown; no new one can be drawn.
+    shape = {**term["shape"], "available": False, "reason": STRUCTURAL}
+    weight_label = "weight" if view.splice.weight_semantics == "case" else WEIGHT_LABEL
+    return _rows_labelled({**term, **splice_term_fields(view, key), "shape": shape}, weight_label)
 
 
 def splice_history_fields(view: SpliceModelView, key: str | None) -> dict[str, Any]:
