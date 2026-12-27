@@ -18,6 +18,7 @@ import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
+from functools import cache
 from statistics import NormalDist
 from typing import Any, NamedTuple
 
@@ -27,7 +28,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._warn import warn_caller
+from superglm._warn import quiet_warnings, warn_caller
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
@@ -36,6 +37,7 @@ from superglm.distributional.offsets import prediction_offsets, shape_fit_offset
 from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.splice import Splice, _aligned, _split_offsets
+from superglm.distributional.splice_levels import PINNED_WARNING, PieceLevels
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
 from superglm.distributional.weights import (
     LikelihoodWeightError,
@@ -655,18 +657,28 @@ def _fit_quietly(
     censored: NDArray | None,
     rows: NDArray[np.intp],
     options: Mapping[str, Any],
+    levels: PieceLevels | None = None,
 ) -> tuple[list[str], list[warnings.WarningMessage]]:
     """Fit ``model`` on one candidate's rows with every warning recorded instead of shown.
 
     A local ``always`` filter keeps an ambient ``error`` filter from aborting the fit. The
     fit's own warnings (a class superglm defines) come back as texts, merged with
     ``result_.warnings``; any other warning comes back whole, for the caller to emit again.
+    NEON: ``levels`` fits the candidate as a splice's tail and adds its notes on levels.
     """
-    with warnings.catch_warnings(record=True) as caught, _split_offsets(model, rows):
+    said: list[str] = []
+    predictors = None if levels is None else levels.predictors
+    with warnings.catch_warnings(record=True) as caught, _split_offsets(model, rows, predictors):
         warnings.simplefilter("always")
-        getattr(model, method)(X, excess, counts, censored=censored, **options)
+        if levels is None:
+            getattr(model, method)(X, excess, counts, censored=censored, **options)
+        else:
+            options = {**options, "lambdas": levels.lambdas() or None}
+            with quiet_warnings(message=PINNED_WARNING):
+                getattr(model, method)(X, excess, counts, censored=censored, **options)
+            said = levels.teach(model._require_fitted().compiled_predictors)
     own = [str(w.message) for w in caught if _is_fit_warning(w)]
-    notes = list(dict.fromkeys((*model.result_.warnings, *own)))
+    notes = list(dict.fromkeys((*said, *model.result_.warnings, *own)))
     return notes, [w for w in caught if not _is_fit_warning(w)]
 
 
@@ -938,9 +950,11 @@ def threshold_stability(
     lower wall) remain in ``table``, flagged by ``converged`` and ``wall``;
     per-fit superglm warnings are collected into ``notes`` and summarised by a
     single ``ConvergenceWarning`` after the loop. Non-superglm warnings are
-    re-emitted. At candidates above the lowest, a ``ValueError`` from the fit
-    (such as a categorical level disappearing) moves that candidate to
-    ``dropped`` with the engine's message.
+    re-emitted. NEON: factor levels without a claim above a candidate are read as
+    :class:`~superglm.Splice` reads them in its tail (reference level, population
+    value, place on the curve, or the term omitted), and ``notes`` says so. At
+    candidates above the lowest, a ``ValueError`` from the fit moves that
+    candidate to ``dropped`` with the engine's message.
 
     When scale has terms or an offset, no threshold-free scale exists and
     ``scale`` / ``modified_scale`` are ``NaN``; a log-link scale model does not
@@ -987,16 +1001,16 @@ def threshold_stability(
         )
     is_frequency = weight_contract.semantics == "frequency"
     family = GeneralizedParetoLSS() if tail is None else tail.family
-    book = None
-    if tail is not None and not _is_one_number(
-        next(predictor for predictor in tail._predictors if predictor.name == "shape")
-    ):
+    book = levels = None
+    if tail is not None and frame is not None:
         whole = len(claims.rows) == len(frame)
-        book = _Book(
-            frame if whole else as_eager_frame(frame.take_rows(claims.rows)),
-            claims.counts,
-            _array_offsets(tail, frame, claims.rows),
+        kept = frame if whole else as_eager_frame(frame.take_rows(claims.rows))
+        coded = cache(
+            lambda column: pd.factorize(kept.column_labels(column), use_na_sentinel=False)
         )
+        shape = next(predictor for predictor in tail._predictors if predictor.name == "shape")
+        if not _is_one_number(shape):
+            book = _Book(kept, claims.counts, _array_offsets(tail, frame, claims.rows))
     candidates = (
         _default_stability_thresholds(claims)
         if thresholds is None
@@ -1025,6 +1039,9 @@ def threshold_stability(
         model = _classical_tail() if tail is None else unfitted_clone(tail)
         rows = claims.rows[keep]
         try:
+            if tail is not None:
+                given = options.get("lambdas") or {}
+                levels = PieceLevels("tail", model._predictors, kept, keep, coded, given)
             notes, other = _fit_quietly(
                 model,
                 method,
@@ -1034,6 +1051,7 @@ def threshold_stability(
                 limited if np.any(limited) else None,
                 rows,
                 options,
+                levels,
             )
             # The reference book can name a level this candidate's claims no longer reach.
             estimates = _estimates(model, float(u), z, book)

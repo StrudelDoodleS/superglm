@@ -27,6 +27,7 @@ from superglm import (
     SuperGLM,
     SuperLSS,
     cat,
+    interaction,
     s,
     term,
 )
@@ -654,7 +655,11 @@ def test_an_array_offset_is_cut_to_the_rows_of_each_candidate():
     assert "scale ~ 1 + offset" in result.tail
 
 
-def test_a_level_with_no_claim_left_drops_that_candidate_with_the_fits_reason():
+def test_a_factor_with_one_level_left_above_a_candidate_leaves_its_tail():
+    """NEON: the candidate is fitted as a splice's tail is: without the factor, and the notes say so.
+
+    NEON: mutation check: on ``82eef075f`` the candidate is dropped, or refused at the lowest.
+    """
     # one shape, a scale by group: the small-scale group has no claim above 2
     rng = np.random.default_rng(122)
     y = 0.2 + np.r_[_gpd(rng, 100, 0.3, scale=0.1), _gpd(rng, 300, 0.3, scale=3.0)]
@@ -663,17 +668,22 @@ def test_a_level_with_no_claim_left_drops_that_candidate_with_the_fits_reason():
     family = GeneralizedParetoLSS()
     tail = SuperLSS(family, family.scale(cat("group")), family.shape())
     result = threshold_stability(frame, y, [0.2, 2.0, 500.0], tail=tail)
-    assert result.table["threshold"].tolist() == [0.2] and result.table["wall"].isna().all()
-    dropped = result.dropped.set_index("threshold")
-    assert dropped.loc[2.0, "n_above"] == np.sum(y > 2.0)
-    assert "Categorical needs" in dropped.loc[2.0, "reason"]
-    assert "fewer than 20 complete claims" in dropped.loc[500.0, "reason"]
-    # at the lowest candidate the same error is the caller's to see
-    with pytest.raises(ValueError, match="Categorical needs"):
-        threshold_stability(frame, y, [2.0], tail=tail)
+    assert result.table["threshold"].tolist() == [0.2, 2.0] and result.table["wall"].isna().all()
+    assert result.dropped["threshold"].tolist() == [500.0]
+    assert "fewer than 20 complete claims" in result.dropped.loc[0, "reason"]
+    line, classical = _row(result, 2.0), _row(threshold_stability(None, y, [2.0]), 2.0)
+    bands = ["shape", "shape_lower", "shape_upper"]
+    np.testing.assert_allclose(line[bands].astype(float), classical[bands].astype(float), rtol=1e-6)
+    assert "only one level ('B')" in line["notes"] and _row(result, 0.2)["notes"] == ""
+    lowest = _row(threshold_stability(frame, y, [2.0], tail=tail), 2.0)
+    pd.testing.assert_series_equal(lowest, line, check_names=False)
 
 
-def test_a_shape_level_lost_above_a_candidate_drops_only_that_candidate():
+def test_a_shape_level_lost_above_a_candidate_reads_the_reference_level():
+    """NEON: the book's mean shape reads group C, which has no claim above 2, at the reference level.
+
+    NEON: mutation check: on ``82eef075f`` the candidate is dropped for the unseen level 'C'.
+    """
     # a shape by group over three groups: C has no claim above 2, A and B still do
     rng = np.random.default_rng(123)
     y = (
@@ -689,9 +699,35 @@ def test_a_shape_level_lost_above_a_candidate_drops_only_that_candidate():
     family = GeneralizedParetoLSS()
     tail = SuperLSS(family, family.scale(), family.shape(cat("group")))
     result = threshold_stability(frame, y, [0.2, 2.0], tail=tail)
-    assert result.table["threshold"].tolist() == [0.2]
-    assert result.dropped["threshold"].tolist() == [2.0]
-    assert result.dropped.loc[0, "n_above"] == np.sum(y > 2.0)
+    assert result.table["threshold"].tolist() == [0.2, 2.0] and result.dropped.empty
+    keep, line = y > 2.0, _row(result, 2.0)
+    by_hand = SuperLSS(family, family.scale(), family.shape(cat("group", base="A")))
+    by_hand.fit(frame[keep], y[keep] - 2.0)
+    shape = by_hand.predict_parameters(frame.replace({"group": {"C": "A"}}))["shape"]
+    assert "['C']" in line["notes"] and "reference level 'A'" in line["notes"]
+    np.testing.assert_allclose(line["shape"], shape.mean(), rtol=1e-6)
+
+
+def test_held_strengths_of_level_curves_keep_their_reference_level_at_every_candidate():
+    """NEON: above a candidate another level may hold the most claims; the strengths' names do not move.
+
+    NEON: mutation check: on ``82eef075f`` the candidate is dropped, "unknown penalty lambda names".
+    """
+    rng = np.random.default_rng(124)
+    frame = pd.DataFrame({"x": rng.uniform(size=900), "group": np.repeat(["A", "B"], [540, 360])})
+    y = 1.0 + np.r_[_gpd(rng, 540, 0.3), _gpd(rng, 360, 0.3, scale=4.0)]
+    keep, family = y > 3.0, GeneralizedParetoLSS()
+    assert np.sum(keep[:540]) < np.sum(keep[540:])
+    strengths = {"scale:x#wiggle": 2.5, "scale:x:group[B]#wiggle": 5.0}
+
+    def fitted(rows, u, **group):
+        x, by = s("x", kind="cr", k=5), cat("group", **group)
+        tail = SuperLSS(family, family.scale(x, by, interaction(x, by)), family.shape())
+        return tail.fit(frame[rows], y[rows] - u, lambdas=strengths)
+
+    line = _row(threshold_stability(frame, y, [3.0], tail=fitted(y > 1.0, 1.0)), 3.0)
+    by_hand = fitted(keep, 3.0, base="A")
+    np.testing.assert_allclose(line["shape"], _shape_of(by_hand, frame), rtol=1e-10)
 
 
 def test_a_shape_the_claims_above_do_not_identify_is_dropped_not_banded():
