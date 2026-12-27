@@ -307,6 +307,7 @@ def _publish_profiled_family(
     max_reml_iter=None,
     nb_start=None,
     theta_bounds=None,
+    on_evaluation=None,
 ):
     """Refit at the selected parameter on a private candidate, then install it atomically.
 
@@ -315,6 +316,7 @@ def _publish_profiled_family(
     afterwards. When ``nb_start`` is given, a REML refit alternates theta from
     that estimate within ``theta_bounds`` as in ``fit_reml``, and publishes the
     resulting family. Returns what ``synchronize`` returns.
+    NEON: ``on_evaluation`` receives each step of that alternation.
     """
     from superglm.model import fit_method, fit_ops
     from superglm.model.fit_workspace import FitWorkspace
@@ -349,6 +351,7 @@ def _publish_profiled_family(
                 durable_retain_fit_state=bool(model._retain_fit_state),
                 debug_recorder=debug_recorder,
                 refit_kwargs=_reml_publication_limits(final_model, max_reml_iter),
+                on_evaluation=on_evaluation,
             )
     except ObservedModeNotCertifiedError as exc:
         value = float(getattr(final_model.family, parameter))
@@ -595,16 +598,22 @@ def estimate_theta(
     fit_ops._check_random_effect_nesting(model, validated[0])
     # A REML publication refit continues into the joint search, so suppress initial warnings.
     alternates = publish_mode == "fit_reml"
+    on_evaluation = lambda row: report("profiling", {"profile_trace": [row]})  # noqa: E731
+
+    def announce_winner(estimate) -> None:
+        for phase in ("best_found", "final_refit"):
+            report(phase, {"profile_estimate": _theta_estimate_payload(estimate)})
+
     result = _search_theta_privately(
         model,
         validated,
         theta_bounds=theta_bounds,
         xatol=xatol,
-        report=report,
+        on_evaluation=on_evaluation,
         announce=not alternates,
     )
-    report("best_found", {"profile_estimate": _theta_estimate_payload(result)})
-    report("final_refit", {"profile_estimate": _theta_estimate_payload(result)})
+    if not alternates:
+        announce_winner(result)
     return _publish_profiled_family(
         model,
         validated,
@@ -612,10 +621,18 @@ def estimate_theta(
         fit_mode=publish_mode,
         family=NegativeBinomial(theta=result.theta_hat),
         parameter="theta",
-        synchronize=partial(_install_nb_profile, y=validated[1], result=result, ci_alpha=ci_alpha),
+        synchronize=partial(
+            _install_nb_profile,
+            y=validated[1],
+            result=result,
+            ci_alpha=ci_alpha,
+            # NEON: under REML the size is known only once its refits end.
+            announce=announce_winner if alternates else None,
+        ),
         max_reml_iter=reml_budget,
         nb_start=result if alternates else None,
         theta_bounds=theta_bounds,
+        on_evaluation=on_evaluation,
     )
 
 
@@ -638,7 +655,7 @@ def _resolve_theta_request(model, *, fit_mode, theta_bounds, xatol, ci_alpha):
     return publish_mode
 
 
-def _search_theta_privately(model, validated, *, theta_bounds, xatol, report, announce):
+def _search_theta_privately(model, validated, *, theta_bounds, xatol, on_evaluation, announce):
     """The theta alternation on an attempt-local copy of the model.
 
     Returning drops the copy's design before the publication refit builds its own.
@@ -654,21 +671,24 @@ def _search_theta_privately(model, validated, *, theta_bounds, xatol, report, an
         *validated,
         theta_bounds=theta_bounds,
         xatol=xatol,
-        on_evaluation=lambda row: report("profiling", {"profile_trace": [row]}),
+        on_evaluation=on_evaluation,
         announce=announce,
     )
 
 
-def _install_nb_profile(final_model, *, y, result, ci_alpha):
+def _install_nb_profile(final_model, *, y, result, ci_alpha, announce=None):
     """Restate the estimate at the published mean and attach it; the caller gets its own copy.
 
     The NLL and interval belong to the published mean rather than the last
     alternation step. A REML refit stores its joint-search estimate on
     ``final_model._nb_profile_result``, which supersedes ``result``.
+    NEON: ``announce`` receives the estimate before it is installed.
     """
     result = final_model._nb_profile_result or result
     published = result._at_mean(y, final_model._fit_mu, final_model._fit_weights)
     published.converged = _published_converged(final_model, published.converged)
+    if announce is not None:
+        announce(published)
     if ci_alpha is not None:
         published.interval(ci_alpha)
     final_model._nb_profile_result = _detached_copy(published)

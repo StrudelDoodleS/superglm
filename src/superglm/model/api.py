@@ -2434,6 +2434,8 @@ class SuperGLM:
             Called as ``progress_callback(phase, payload)``: ``"profiling"``
             with ``{"profile_trace": [row]}`` for each alternation step, then
             ``"best_found"`` and ``"final_refit"`` with ``{"profile_estimate": ...}``.
+            NEON: Under REML the steps include each refit of the joint search,
+            and the last two phases follow the last refit.
 
         Returns
         -------

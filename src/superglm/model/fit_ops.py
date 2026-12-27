@@ -3050,6 +3050,7 @@ def _refine_nb_theta_to_reml_fixed_point(
     durable_retain_fit_state,
     debug_recorder,
     refit_kwargs,
+    on_evaluation=None,
 ):
     """Alternate NB2 size solves and warm-started REML refits to a joint fixed point.
 
@@ -3057,6 +3058,7 @@ def _refine_nb_theta_to_reml_fixed_point(
     criterion's theta derivative (using ``_nb_half_leverage``) at each fitted mean,
     accelerating with a secant step (``_next_theta``) from the second refit. On exit,
     ``family.theta`` and ``_nb_profile_result`` describe the final refit.
+    NEON: ``on_evaluation`` receives each refit's ``{"theta", "nll"}`` as it ends.
     """
 
     import pandas as pd
@@ -3142,6 +3144,8 @@ def _refine_nb_theta_to_reml_fixed_point(
             y_arr, model._fit_mu, model._fit_weights, theta, weight_semantics=weight_semantics
         )
         rows.append({"theta": theta, "nll": nll})
+        if on_evaluation is not None:
+            on_evaluation(dict(rows[-1]))
 
     # Discard the initial estimate's warnings: it is only a start, and ``solve`` judges this fit.
     warned = list(exhausted)

@@ -611,6 +611,20 @@ function profileObjectiveRows(trace, estimate) {
     .sort((a, b) => a.value - b.value || a.index - b.index);
 }
 
+/**
+ * NEON: The step a trace marks as best. A size search ends on its answer, and each step's loss is
+ * measured at its own mean, so theta's is the last one; a power search's is the least loss.
+ * @template {{ index: number }} Row
+ * @param {Row[]} rows
+ * @param {string} parameter
+ * @param {(row: Row) => number} loss
+ * @returns {Row}
+ */
+function markedStep(rows, parameter, loss) {
+  const score = parameter === "theta" ? (/** @type {Row} */ row) => -row.index : loss;
+  return rows.reduce((acc, row) => (score(row) < score(acc) ? row : acc), rows[0]);
+}
+
 function profileObjectiveSVG(values, estimate) {
   const margin = { left: 28, right: 10, top: 12, bottom: 22 };
   const width = 320 - margin.left - margin.right;
@@ -629,13 +643,10 @@ function profileObjectiveSVG(values, estimate) {
   const y = (nll) => margin.top + height * (1 - (nll - low) / (high - low || 1));
   const axisY = margin.top + height;
   const points = values.map((row) => `${x(row.value).toFixed(2)},${y(row.nll).toFixed(2)}`);
-  const best = values.reduce((acc, row, i) => (row.nll < acc.row.nll ? { row, i } : acc), {
-    row: values[0],
-    i: 0
-  });
+  const best = markedStep(values, values[0].parameter, (row) => row.nll);
   const bestLabel = estimate ? profileEstimateShortText(estimate) : "best";
-  const bestXNumber = x(best.row.value);
-  const bestYNumber = y(best.row.nll);
+  const bestXNumber = x(best.value);
+  const bestYNumber = y(best.nll);
   const bestX = bestXNumber.toFixed(2);
   const bestY = bestYNumber.toFixed(2);
   const bestLabelX = Math.min(Math.max(bestXNumber + 8, margin.left + 4), margin.left + width - 78);
@@ -660,7 +671,7 @@ function profileTraceLegendHTML(trace, estimate, label) {
     ? `<div class="profile-estimate">
         <strong>${escapeHTML(profileEstimateShortText(estimate))}</strong>
         <span>${escapeHTML(profileEstimateCIText(estimate))}</span>
-        <em>outer profile objective minimum</em>
+        <em>${label === "theta" ? "NEON: the last step of the search" : "outer profile objective minimum"}</em>
       </div>`
     : "";
   const rows = trace
@@ -672,7 +683,7 @@ function profileTraceLegendHTML(trace, estimate, label) {
     .filter((row) => Number.isFinite(row.value) && Number.isFinite(row.loss))
     .slice(-10);
   if (!rows.length) return `${estimateBlock}<div class="profile-legend-empty">waiting</div>`;
-  const best = rows.reduce((acc, row) => (row.loss < acc.loss ? row : acc), rows[0]);
+  const best = markedStep(rows, label, (row) => row.loss);
   return `${estimateBlock}${rows.map((row, i) => {
     const isBest = Math.abs(row.value - best.value) < 1e-9;
     return profileLegendItem({

@@ -431,13 +431,21 @@ def test_an_unconverged_reml_candidate_leaves_the_estimate_unconverged(
     assert not result.converged
 
 
-def test_theta_steps_reach_the_progress_callback_while_the_search_runs(characterisation_case):
+@pytest.mark.parametrize("fit_mode", ["fit", "reml"])
+def test_theta_steps_reach_the_progress_callback_while_the_search_runs(
+    characterisation_case, fit_mode
+):
+    """NEON: Every step is heard, and the size announced last is the one returned."""
     model, X, y = characterisation_case("nb_worst")
     events = []
-    result = model.estimate_theta(X, y, progress_callback=lambda *event: events.append(event))
+    result = model.estimate_theta(
+        X, y, fit_mode=fit_mode, progress_callback=lambda *event: events.append(event)
+    )
     rows = [payload["profile_trace"][0] for phase, payload in events if phase == "profiling"]
     assert rows == result.evaluations.to_dict("records")
     assert [phase for phase, _ in events[len(rows) :]] == ["best_found", "final_refit"]
+    told = [payload["profile_estimate"]["value"] for _, payload in events[len(rows) :]]
+    assert told == [result.theta_hat] * 2
 
 
 def _one_published_digit(value: float) -> float:
