@@ -6,6 +6,7 @@ import time as _time
 import warnings
 from dataclasses import replace
 from functools import partial
+from typing import Any
 
 import numpy as np
 
@@ -552,7 +553,9 @@ def _interaction_rule_changes(model, change, sample_weight) -> dict[str, float]:
     return changes
 
 
-def nb_half_leverage(model, y, sample_weight, offset_arr, result, geometry, working=None) -> float:
+def nb_half_leverage(
+    model, y, sample_weight, offset_arr, result, geometry, working: Any = None
+) -> float:
     """Return ``NBProfileResult._half_leverage`` at a fitted NB2 mean.
 
     Computes ``d(log|H| / 2) / dtheta`` divided by ``determinant_slope`` from
@@ -578,7 +581,7 @@ def nb_half_leverage(model, y, sample_weight, offset_arr, result, geometry, work
         mu, weights = working_mean(model._distribution, link, eta), sample_weight
         factor, curvature = working["factor"], None
         mean_x, sum_w = working["mean_x"], working["sum_W"]
-        weight_slope = compute_dW_deta(link, model._distribution, mu, eta, sample_weight)
+        weight_slope: Any = compute_dW_deta(link, model._distribution, mu, eta, sample_weight)
     theta = float(model._distribution.theta)
     slope = link.deriv_inverse(eta)
     moved = size_row_derivatives(y, mu, sample_weight, theta, slope, curvature)

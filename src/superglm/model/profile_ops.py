@@ -328,7 +328,7 @@ def _publish_profiled_family(
         config_overrides={"family": family, "retain_fit_state": True},
     )
     final_model = final_workspace.model
-    if nb_start is not None:
+    if nb_start is not None and theta_bounds is not None:
         fit_ops.open_nb_size_search(final_model, theta_bounds)
     try:
         with initial_precision_advisory(
