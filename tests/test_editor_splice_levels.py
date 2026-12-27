@@ -25,6 +25,7 @@ from superglm.editor.checks import CHECK_REPORTS, GRAPH_ARGUMENTS, GRAPH_FACETS
 from superglm.editor.splice.levels import ROWS_LEFT_OUT
 from superglm.editor.splice.panel import VALUES_SWEPT
 from superglm.editor.widget import EditorWidget
+from superglm.features.grouping import collapse_levels
 from tests.test_editor_splice_payloads import _client
 
 THRESHOLD = 250.0
@@ -294,6 +295,40 @@ def test_every_split_computation_reads_a_trained_level_and_names_a_value_no_row_
     check = risk["layer_check"]
     assert (check["reason"], check.get("left_out")) == (None, sentence)
     assert check["expected"] == pytest.approx(expected, rel=1e-10)
+
+
+@pytest.mark.parametrize("reads", ["factor", "grouped", "effect"])
+def test_a_tail_term_shows_and_edits_the_levels_the_tail_has_rows_at(reads):
+    """NEON: a level only the body has rows at is not on the tail's term, whose own levels can be
+    edited, and Validation of the edited splice still reads its rows. Mutation check: with the
+    editor of ``617a73092`` on this library the factor lists ``body-only`` and refuses the edit,
+    the grouped factor stops the editor opening, and Validation leaves out the random effect's
+    300 rows."""
+    (X, y), held = _group_rows(869), _group_rows(4)
+    one = collapse_levels(X["group"], groups={"one": ["both-1"]})
+    term = {
+        "factor": sg.cat("group"),
+        "grouped": sg.cat("group", grouping=one, unseen="one"),
+        "effect": sg.re("group", unseen="error"),
+    }[reads]
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    declared = body.mean(sg.cat("group")), tail.scale(term)
+    splice = sg.Splice(body, *declared, tail=tail, threshold=THRESHOLD, method="layer")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        splice.fit_reml(X, y)
+        session = ed.edit(splice, train_data=(X, y), validation_data=held, with_se=False)
+        widget = EditorWidget(session)
+        try:
+            assert session.terms["tail.scale:group"].levels == ["both-1", "both-2"]
+            session.select_indices("tail.scale:group", np.array([0]))
+            session.shift("tail.scale:group", 0.05)
+            report = _client(widget).post("/report", json={"report": "validation"}).json()
+        finally:
+            widget.close()
+    assert [split.get("left_out") for split in report["splits"]] == [None, None]
+    train = report["splits"][0]["metrics"]
+    assert train["edited"]["log_score"] != train["original"]["log_score"]
 
 
 @pytest.mark.parametrize("name", ["x", "x-base"])
