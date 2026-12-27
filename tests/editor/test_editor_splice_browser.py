@@ -251,6 +251,64 @@ def test_a_splice_opens_with_its_pieces_in_order_and_its_card(open_splice, metho
         assert opened.errors == []
 
 
+def test_a_heading_folds_its_terms_away_and_opening_one_of_them_brings_them_back(open_splice):
+    """Clicking a heading would leave its rows visible, reopen its help popover under the pointer,
+    or fail to stay pinned at the top while scrolling. Opening a matching term from search would
+    also leave its collapsed heading shut."""
+    with open_splice("split") as opened:
+        page = opened.page
+        listed, fold = (
+            page.locator("#featureRows [data-term]"),
+            page.locator("#featureRows [data-fold]"),
+        )
+        chance = page.locator('[data-fold="exceedance"]')
+        everything = listed.count()
+        held = page.locator('#featureRows [data-term^="exceedance:"]').count()
+
+        # The heading above the visible rows stays pinned at the top however far the list scrolls.
+        page.locator('#featureRows [data-term^="exceedance:"]').last.evaluate(
+            "row => { const list = document.querySelector('#featureRows');"
+            " list.style.maxHeight = '180px'; row.scrollIntoView({ block: 'end' }); }"
+        )
+        offset = "node => node.getBoundingClientRect().top - node.closest('#featureRows').getBoundingClientRect().top"
+        assert 0 <= chance.evaluate(offset) < 10
+        chance.click()
+        assert listed.count() == everything - held
+        assert chance.inner_text().split("\n")[-1] == f"{held} terms"
+        assert chance.get_attribute("aria-expanded") == "false"
+        assert chance.evaluate("node => node === document.activeElement")
+        page.wait_for_timeout(600)  # past the popover delay while the pointer stays still
+        assert page.locator("#uiPopover").is_hidden()
+
+        page.locator('[data-fold="body"]').press("Enter")
+        page.locator('[data-fold="tail"]').press("Enter")
+        assert (listed.count(), fold.count()) == (0, 3)
+
+        search = page.get_by_role("searchbox", name="Search features")
+        search.fill("region")
+        assert listed.evaluate_all("rows => rows.map(row => row.dataset.term)") == [
+            "exceedance:region"
+        ]
+        search.press("Enter")
+        page.wait_for_function(
+            "() => document.querySelector('#status')?.dataset.term === 'exceedance:region'"
+        )
+        search.press("Escape")
+        assert listed.count() == held
+        assert page.locator('#featureRows [aria-current="true"]').get_attribute("data-term") == (
+            "exceedance:region"
+        )
+
+        # Reopening the active term expands its collapsed heading.
+        chance.click()
+        assert listed.count() == 0
+        search.fill("region")
+        search.press("Enter")
+        search.press("Escape")
+        assert listed.count() == held
+        assert opened.errors == []
+
+
 _PART_TOKENS = {"body": "--part-blue", "exceedance": "--part-teal", "tail": "--part-orange"}
 _COLOURS = """() => {
   const rgb = (value) => {

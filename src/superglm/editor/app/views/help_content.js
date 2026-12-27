@@ -558,6 +558,7 @@ export const HELP_SECTIONS = Object.freeze([
     items: Object.freeze([
       "Type in the search box to filter the feature list; Enter opens the first match and Escape clears the search.",
       "Arrow keys step between features; Enter or a click opens one. The toggle collapses the list to a strip.",
+      "Click a heading to collapse or expand its terms. A collapsed heading shows how many terms it holds and how many are waiting for refit. Search looks inside collapsed headings, and opening a term expands the headings above it.",
     ]),
   }),
   Object.freeze({

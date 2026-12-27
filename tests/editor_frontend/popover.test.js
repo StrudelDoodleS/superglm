@@ -267,6 +267,26 @@ test("help whose anchor left the page, or was hidden, closes when the anchor is 
   assert.equal(button.getAttribute("aria-describedby"), null);
 });
 
+test("a click that redraws its target keeps help closed until the pointer moves", () => {
+  const { scheduler, root, popover } = popoverPage();
+  const heading = () => new FakeElement({ "data-help-control": "splice_body" });
+  const over = (target, clientX, clientY) => {
+    root.send(new FakePointerEvent("pointerover", { target, clientX, clientY }));
+    scheduler.flush();
+  };
+  const [first, second] = [heading(), heading()];
+  root.append(first);
+  over(first, 115, 257.32);
+  assert.equal(popover.hidden, false);
+  first.remove();
+  root.append(second);
+  root.send(new FakePointerEvent("click", { target: first, clientX: 115, clientY: 257 }));
+  over(second, 115, 257.32);
+  assert.equal(popover.hidden, true);
+  over(second, 120, 260);
+  assert.equal(popover.hidden, false);
+});
+
 test("help waiting its delay shows its anchor's newest text, and an update shows nothing early", () => {
   const { scheduler, root, popover, body, owner } = popoverPage();
   const button = compareButton(WAITING);

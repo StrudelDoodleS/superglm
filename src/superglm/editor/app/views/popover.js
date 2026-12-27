@@ -116,6 +116,8 @@ export function bindPopovers({ root, popover, splice = () => false }) {
   let hoveredTarget = null;
   /** @type {PopoverTarget | null} */
   let focusedTarget = null;
+  /** Where the last click closed help, until the pointer moves. @type {{x:number, y:number} | null} */
+  let clickedAt = null;
 
   /** @param {string} selector @returns {HTMLElement} */
   function requirePopoverPart(selector) {
@@ -208,6 +210,11 @@ export function bindPopovers({ root, popover, splice = () => false }) {
       hoveredTarget = null;
       syncTarget(false);
     }
+    // A click that redraws its target places the new node under a still pointer; ignore the
+    // synthetic pointerover within 1 px because click coordinates round to whole pixels.
+    if (clickedAt && event instanceof PointerEvent
+      && Math.hypot(event.clientX - clickedAt.x, event.clientY - clickedAt.y) < 1) return;
+    clickedAt = null;
     const next = candidate(event.target);
     if (!next || next === hoveredTarget) return;
     hoveredTarget = next;
@@ -264,6 +271,7 @@ export function bindPopovers({ root, popover, splice = () => false }) {
   /** @param {Event} event */
   function onClick(event) {
     if (!candidate(event.target)) return;
+    clickedAt = event instanceof PointerEvent ? { x: event.clientX, y: event.clientY } : null;
     dismiss();
   }
 

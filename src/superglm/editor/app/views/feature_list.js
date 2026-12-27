@@ -23,7 +23,8 @@ import { partOf } from "./part.js";
 /** @typedef {import('../api/contracts.js').InteractionView} InteractionView */
 /**
  * @typedef {{terms:Record<string, TermPayload>, interactions:Record<string, InteractionView>,
- *   activeTerm:string, tabStop:string|undefined, waiting:ReadonlySet<string>}} RowState
+ *   activeTerm:string, tabStop:string|undefined, waiting:ReadonlySet<string>,
+ *   folded:ReadonlySet<string>, searching:boolean}} RowState
  */
 
 const STORAGE_KEY = "superglm.editor.featureList";
@@ -33,8 +34,10 @@ const MINI_CURVE = { width: 96, height: 16 };
 // Note under the tail's Shape heading; its locked row has no term to carry one.
 const TAIL_SHAPE_NOTE = "How heavy the tail is";
 const LOCK_PATH = "M5 7V5a3 3 0 0 1 6 0v2M4 7h8v6H4z";
+const FOLD_PATH = "m6 4 4 4-4 4";
 // A row the list steps through: a term's or an interaction's.
 const ROW = "[data-term], [data-interaction]";
+const FOLD = "[data-fold]";
 
 /**
  * Keep the features whose displayed name contains the query, ignoring case; a
@@ -63,18 +66,34 @@ export function filterFeatures(groups, query, label = (name) => name) {
 }
 
 /**
+ * Return the heading keys a group sits under: its splice piece first, then
+ * its own heading if it has one.
+ * @param {FeatureGroup} group
+ * @returns {string[]}
+ */
+export function foldKeys(group) {
+  const piece = group.length > 3 ? group[3] : null;
+  const own = group[0] ? [piece ? `${piece.key}/${group[0]}` : group[0]] : [];
+  return piece ? [piece.key, ...own] : own;
+}
+
+/**
  * Wire the feature list once. A row is a button, so Enter and Space select it
  * through its click; ArrowUp/ArrowDown, Home and End step focus through the
  * visible rows, ArrowUp on the first row returns to the search box, ArrowDown
  * in the search box enters the list, and Enter there opens the first match.
+ * A heading is a button too, outside the arrow steps: it collapses or expands its rows.
  *
  * @param {{search:HTMLInputElement, rows:HTMLElement, toggle:HTMLButtonElement}} nodes
  * @param {{onSelect:(name:string)=>unknown, onQuery:(query:string)=>unknown, onToggle:()=>unknown,
- *   onInteraction?:(key:string)=>unknown}} handlers `onSelect` takes a term's row, `onInteraction`
- *   an interaction's
+ *   onInteraction?:(key:string)=>unknown, onFold?:(key:string)=>unknown}} handlers `onSelect` takes a
+ *   term's row, `onInteraction` an interaction's, and `onFold` a heading's key
  * @returns {{destroy:()=>void}}
  */
-export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, onToggle, onInteraction = () => {} }) {
+export function bindFeatureList(
+  { search, rows, toggle },
+  { onSelect, onQuery, onToggle, onInteraction = () => {}, onFold = () => {} },
+) {
   /** @param {HTMLElement} row */
   function choose(row) {
     if (row.dataset.interaction) onInteraction(row.dataset.interaction);
@@ -85,6 +104,10 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
   function onRowsClick(event) {
     const row = rowOf(event.target);
     if (row) choose(row);
+    else {
+      const key = foldOf(event.target)?.dataset.fold;
+      if (key) onFold(key);
+    }
   }
 
   /** @param {KeyboardEvent} event */
@@ -149,16 +172,19 @@ export function bindFeatureList({ search, rows, toggle }, { onSelect, onQuery, o
 /**
  * Render the list from editor state: rows grouped as the chart groups terms,
  * the active row marked current, made the list's single tab stop and scrolled
- * into view, and the collapsed strip naming it. A row that had focus keeps it.
+ * into view, and the collapsed strip naming it. A row or heading that had focus
+ * keeps it. Search shows every match, even under collapsed headings.
  *
  * @param {{root:HTMLElement, rows:HTMLElement, toggle:HTMLButtonElement, strip:HTMLElement}} nodes
  * @param {{groups:FeatureGroup[], terms:Record<string, TermPayload>, activeTerm:string, query:string, open:boolean,
- *   waiting?:ReadonlySet<string>, interactions?:Record<string, InteractionView>}} state `groups` may hold
- *   interactions' keys (`withInteractions`), and `activeTerm` names the term or interaction shown
+ *   waiting?:ReadonlySet<string>, interactions?:Record<string, InteractionView>,
+ *   folded?:ReadonlySet<string>, reveal?:boolean}} state `groups` may hold interactions' keys
+ *   (`withInteractions`), `activeTerm` names the term or interaction shown, `folded` holds collapsed
+ *   heading keys (`foldKeys`), and `reveal` false keeps the current scroll position
  */
 export function renderFeatureList(
   { root, rows, toggle, strip },
-  { groups, terms, activeTerm, query, open, waiting = new Set(), interactions = {} },
+  { groups, terms, activeTerm, query, open, waiting = new Set(), interactions = {}, folded = new Set(), reveal = true },
 ) {
   root.dataset.open = String(open);
   toggle.setAttribute("aria-expanded", String(open));
@@ -169,16 +195,19 @@ export function renderFeatureList(
 
   const doc = root.ownerDocument;
   const visible = filterFeatures(groups, query, (name) => terms[name]?.term_label ?? interactions[name]?.title ?? name);
-  const names = visible.flatMap(([, groupNames]) => groupNames);
+  const searching = query.trim() !== "";
+  const names = visible
+    .filter((group) => searching || !foldKeys(group).some((key) => folded.has(key)))
+    .flatMap(([, groupNames]) => groupNames);
   const hasLocked = visible.some((group) => group.length > 3 && group[4]);
   const tabStop = names.includes(activeTerm) ? activeTerm : names[0];
   const focused = doc.activeElement;
   const focusedName = focused instanceof HTMLElement && rows.contains(focused) ? nameOf(focused) : undefined;
 
   /** @type {RowState} */
-  const rowState = { terms, interactions, activeTerm, tabStop, waiting };
+  const rowState = { terms, interactions, activeTerm, tabStop, waiting, folded, searching };
   rows.replaceChildren(...groupNodes(doc, visible, rowState));
-  if (query.trim() && names.length === 0 && !hasLocked) {
+  if (searching && names.length === 0 && !hasLocked) {
     const notice = doc.createElement("p");
     notice.className = "feature-empty";
     notice.textContent = "No features match.";
@@ -186,9 +215,9 @@ export function renderFeatureList(
   }
 
   const active = rows.querySelector('[aria-current="true"]');
-  if (active instanceof HTMLElement) active.scrollIntoView({ block: "nearest" });
-  const refocus = visibleRows(rows).find((row) => nameOf(row) === focusedName);
-  if (refocus) refocus.focus();
+  if (reveal && active instanceof HTMLElement) active.scrollIntoView({ block: "nearest" });
+  const refocus = [...rows.querySelectorAll(`${ROW}, ${FOLD}`)].find((node) => nameOf(node) === focusedName);
+  if (refocus instanceof HTMLElement) refocus.focus();
 }
 
 /**
@@ -227,26 +256,28 @@ function groupNodes(doc, groups, rowState) {
   /** @type {HTMLElement|null} */
   let pieceSection = null;
   for (const group of groups) {
-    const [heading, names, role] = group;
     const piece = group.length > 3 ? group[3] : null;
-    const locked = group.length > 3 ? group[4] : null;
-    const section = featureGroup(doc, heading, names, role, rowState, locked);
     if (!piece) {
-      nodes.push(section);
+      nodes.push(featureGroup(doc, group, rowState));
       pieceSection = null;
       continue;
     }
     if (pieceSection?.dataset.piece !== piece.key) {
-      pieceSection = pieceNode(doc, piece);
+      const names = groups.flatMap((other) => (other.length > 3 && other[3]?.key === piece.key ? other[1] : []));
+      pieceSection = pieceNode(doc, piece, names, rowState);
       nodes.push(pieceSection);
     }
-    pieceSection.append(section);
+    if (!isFolded(piece.key, rowState)) pieceSection.append(featureGroup(doc, group, rowState));
   }
   return nodes;
 }
 
-/** Build a splice part's coloured section and two-line heading. @param {Document} doc @param {FeaturePiece} piece */
-function pieceNode(doc, piece) {
+/**
+ * Build a splice part's coloured section and two-line heading.
+ * @param {Document} doc @param {FeaturePiece} piece @param {string[]} names every term in the part
+ * @param {RowState} rowState
+ */
+function pieceNode(doc, piece, names, rowState) {
   const section = doc.createElement("section");
   section.className = "feature-piece";
   section.dataset.piece = piece.key;
@@ -254,32 +285,61 @@ function pieceNode(doc, piece) {
   const title = doc.createElement("h3");
   title.className = "feature-piece-title";
   title.dataset.helpControl = `splice_${piece.key}`;
-  title.append(span(doc, "feature-piece-name", piece.label), span(doc, "feature-piece-note", piece.note));
+  title.append(foldButton(doc, "feature-piece", { key: piece.key, name: piece.label, note: piece.note }, names, rowState));
   section.append(title);
   return section;
 }
 
-/**
- * @param {Document} doc @param {string} group @param {string[]} names
- * @param {"average"|"spread"|undefined} role @param {RowState} rowState
- * @param {LockedRow|null} [locked]
- */
-function featureGroup(doc, group, names, role, rowState, locked = null) {
+/** @param {Document} doc @param {FeatureGroup} group @param {RowState} rowState */
+function featureGroup(doc, group, rowState) {
+  const [name, names, role] = group;
+  const locked = group.length > 3 ? group[4] : null;
+  const key = foldKeys(group).at(-1) ?? "";
   const section = doc.createElement("section");
   section.className = "feature-group";
   if (role) section.dataset.role = role;
-  if (group) {
+  if (name) {
     const title = doc.createElement("h3");
     title.className = "feature-group-title";
-    title.append(span(doc, "feature-group-name", group));
     const note = locked ? TAIL_SHAPE_NOTE : rowState.terms[names[0]]?.parameter_note;
-    if (note) title.append(span(doc, "feature-group-note", note));
+    title.append(foldButton(doc, "feature-group", { key, name, note }, names, rowState));
     if (role) title.dataset.role = role;
     section.append(title);
+    if (isFolded(key, rowState)) return section;
   }
-  section.append(...names.map((name) => featureRow(doc, name, rowState)));
+  section.append(...names.map((term) => featureRow(doc, term, rowState)));
   if (locked) section.append(lockedRow(doc, locked));
   return section;
+}
+
+/** @param {string} key @param {RowState} rowState */
+function isFolded(key, { folded, searching }) {
+  return !searching && folded.has(key);
+}
+
+/**
+ * Build a heading button showing its name and note, or, when collapsed, its term count and
+ * how many wait for refit. Disabled during a search so every match stays visible.
+ * @param {Document} doc @param {string} part the class prefix
+ * @param {{key:string, name:string, note:string|null|undefined}} heading
+ * @param {string[]} names @param {RowState} rowState
+ */
+function foldButton(doc, part, { key, name, note }, names, rowState) {
+  const folded = isFolded(key, rowState);
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "feature-fold";
+  button.dataset.fold = key;
+  button.disabled = rowState.searching;
+  button.setAttribute("aria-expanded", String(!folded));
+  button.append(span(doc, `${part}-name`, name), icon(doc, "feature-fold-mark", FOLD_PATH));
+  const waiting = names.filter((term) => rowState.waiting.has(term)).length;
+  const held = names.length
+    ? `${names.length} ${names.length === 1 ? "term" : "terms"}${waiting ? ` · ${waiting} waiting for refit` : ""}`
+    : "";
+  const line = folded ? held : note;
+  if (line) button.append(span(doc, `${part}-note`, line));
+  return button;
 }
 
 /**
@@ -292,7 +352,7 @@ function lockedRow(doc, locked) {
   row.className = "feature-row feature-row-locked";
   row.title = locked.label;
   const name = span(doc, "feature-row-name", locked.name);
-  name.append(lockIcon(doc));
+  name.append(icon(doc, "feature-row-lock", LOCK_PATH));
   row.append(
     name,
     span(doc, "feature-row-kind", locked.kind),
@@ -301,14 +361,14 @@ function lockedRow(doc, locked) {
   return row;
 }
 
-/** @param {Document} doc */
-function lockIcon(doc) {
+/** Build a 16-unit line icon hidden from assistive tech. @param {Document} doc @param {string} className @param {string} d */
+function icon(doc, className, d) {
   const svg = doc.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "feature-row-lock");
+  svg.setAttribute("class", className);
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("aria-hidden", "true");
   const path = doc.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", LOCK_PATH);
+  path.setAttribute("d", d);
   svg.append(path);
   return svg;
 }
@@ -422,9 +482,16 @@ function visibleRows(rows) {
   return /** @type {HTMLElement[]} */ ([...rows.querySelectorAll(ROW)]);
 }
 
-/** A row's term or interaction. @param {HTMLElement} row */
-function nameOf(row) {
-  return row.dataset.term ?? row.dataset.interaction;
+/** Return a row's term or interaction name, or a prefixed heading key that cannot collide with either. @param {Element} node */
+function nameOf(node) {
+  const { term, interaction, fold } = /** @type {HTMLElement} */ (node).dataset;
+  return term ?? interaction ?? (fold === undefined ? undefined : `\u0000${fold}`);
+}
+
+/** @param {EventTarget|null} target @returns {HTMLElement|null} */
+function foldOf(target) {
+  const heading = target instanceof Element ? target.closest(FOLD) : null;
+  return heading instanceof HTMLElement ? heading : null;
 }
 
 /** @param {EventTarget|null} target @returns {HTMLElement|null} */

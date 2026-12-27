@@ -139,6 +139,7 @@ import { createDiagnoseTab } from "./views/diagnose_tab.js";
 import { bindExportDialog } from "./views/export_dialog.js";
 import {
   bindFeatureList,
+  foldKeys,
   readFeatureListOpen,
   renderFeatureList,
   storeFeatureListOpen
@@ -331,6 +332,9 @@ const featureListNodes = Object.freeze({
   strip: document.getElementById("featureListStrip")
 });
 let featureQuery = "";
+// Keys of collapsed headings, and the last active feature so switching features expands its headings.
+const foldedHeadings = new Set();
+let listedTerm = "";
 // A splice's threshold card heads the feature list; any other session has none.
 const thresholdCardNode = document.createElement("section");
 thresholdCardNode.className = "threshold-card";
@@ -2117,19 +2121,29 @@ function sameFeatureListRenderState(next, previous) {
     next.waiting === previous.waiting;
 }
 
-function renderFeatureListState() {
+function renderFeatureListState({ reveal = true } = {}) {
   const state = store.getState();
   const snapshot = selectSnapshot(state);
   const terms = snapshot?.terms ?? {};
   const interactions = snapshot?.interactions ?? {};
+  const groups = featureGroups(terms, snapshot?.splice, interactions);
+  const activeTerm = selectActiveTermName(state) || state.view.feature.name;
+  if (activeTerm !== listedTerm) {
+    listedTerm = activeTerm;
+    for (const group of groups) {
+      if (group[1].includes(activeTerm)) foldKeys(group).forEach((key) => foldedHeadings.delete(key));
+    }
+  }
   renderFeatureList(featureListNodes, {
-    groups: featureGroups(terms, snapshot?.splice, interactions),
+    groups,
     terms,
-    activeTerm: selectActiveTermName(state) || state.view.feature.name,
+    activeTerm,
     interactions,
     query: featureQuery,
     open: featureListOpen,
-    waiting: new Set(selectWaitingTerms(state))
+    waiting: new Set(selectWaitingTerms(state)),
+    folded: foldedHeadings,
+    reveal
   });
 }
 
@@ -3025,12 +3039,22 @@ function showInteraction(name) {
   store.update((state) => withSubject(showFeature(state, { kind: "interaction", name }), { type: "clear" }));
 }
 
+// Reopening the active feature expands its headings.
+function openListed(name, open) {
+  if (name === listedTerm) listedTerm = "";
+  open(name);
+}
+
 bindFeatureList(featureListNodes, {
-  onSelect: selectFeature,
-  onInteraction: showInteraction,
+  onSelect: (name) => openListed(name, selectFeature),
+  onInteraction: (name) => openListed(name, showInteraction),
   onQuery: (query) => {
     featureQuery = query;
     renderFeatureListState();
+  },
+  onFold: (key) => {
+    if (!foldedHeadings.delete(key)) foldedHeadings.add(key);
+    renderFeatureListState({ reveal: false });
   },
   onToggle: () => {
     featureListOpen = !featureListOpen;
