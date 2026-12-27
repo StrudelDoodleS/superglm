@@ -102,16 +102,24 @@ def _on_curve(spec: OrderedCategorical, levels: Sequence) -> list:
     return [level for level in dict.fromkeys(named) if level in spec._smooth_levels]
 
 
-def _identified_powers(spec: Any, own: Sequence) -> list[int] | None:
-    """NEON: the powers of ``spec``'s polynomial its levels here can identify, or ``None`` for no change.
+def lower_degree(spec: Any, values: Any, column: Hashable, piece: str) -> tuple[Any, str] | None:
+    """NEON: ``spec`` with the powers of its polynomial ``values`` can identify, and what to say of it.
 
-    NEON: n distinct points identify a polynomial up to degree n - 1.
+    NEON: ``None`` where nothing changes. n distinct points identify a polynomial up to degree n - 1.
     """
     curve = getattr(spec, "_spline_obj", None)
     if not isinstance(curve, Polynomial):
         return None
-    powers = [power for power in curve.powers if power < len(_on_curve(spec, own))]
-    return powers if powers and len(powers) < len(curve.powers) else None
+    met = len(_on_curve(spec, _read(spec, values)))
+    powers = [power for power in curve.powers if power < met]
+    if not powers or len(powers) == len(curve.powers):
+        return None
+    lower = copy.copy(spec)
+    lower._spline_obj = lower._spline = Polynomial(powers=powers)
+    return lower, (
+        f"NEON: column {column!r} has rows for {met} levels of its curve, too few for {curve!r}, "
+        f"so the {piece} uses {lower._spline_obj!r}."
+    )
 
 
 class PieceLevels:
@@ -201,14 +209,8 @@ class PieceLevels:
                     self._gone += [f"{curve}{base[0]}]" for curve in curves]
                 if len(base) == 1:
                     fresh._pinned_base = base[0]
-            elif (powers := _identified_powers(spec, own)) is not None:
-                changed[name] = lower = copy.copy(spec)
-                lower._spline_obj = lower._spline = Polynomial(powers=powers)
-                text = (
-                    f"NEON: column {column!r} has rows for {len(_on_curve(spec, own))} levels "
-                    f"of its curve, too few for {spec._spline_obj!r}, so the {self._piece} uses "
-                    f"{lower._spline_obj!r}."
-                )
+            elif (lower := lower_degree(spec, here, column, self._piece)) is not None:
+                changed[name], text = lower
                 self._altered.append((at, column, text))
         self._gone += [f"{at}:{term}" for term in dropped]
         if not dropped and not changed:

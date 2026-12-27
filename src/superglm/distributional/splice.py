@@ -51,7 +51,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
-from superglm.distributional.splice_levels import PieceLevels, factorised
+from superglm.distributional.splice_levels import PieceLevels, factorised, lower_degree
 from superglm.distributional.splice_scores import (
     _body_layer,
     _gpd_log_survival,
@@ -66,6 +66,7 @@ from superglm.distributional.weights import (
 )
 from superglm.distributions import Binomial, resolve_distribution
 from superglm.features.categorical import Categorical
+from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.model.api import SuperGLM
 from superglm.model.base import NoPredictedMeanError, model_build_design_matrix
 from superglm.model.fit_state import edited_statistics_unavailable, fitted_lambda2
@@ -1436,6 +1437,7 @@ class Splice:
         offset: NDArray | None,
         given: Mapping[str, float],
         options: Mapping[str, Any],
+        coded: Any,
     ) -> tuple[SuperGLM, dict[str, float]]:
         """Fit a copy of the exceedance template and read its smoothing strengths.
 
@@ -1444,6 +1446,13 @@ class Splice:
         """
         assert self._config.exceedance is not None
         model = copy.deepcopy(self._config.exceedance)
+        terms = dict(model._config.feature_templates)
+        for name, spec in terms.items():
+            if isinstance(spec, OrderedCategorical) and name in as_eager_frame(X).columns:
+                if lower := lower_degree(spec, coded(name)[1], name, "exceedance"):
+                    terms[name], text = lower
+                    model._config = model._config.with_value(feature_templates=tuple(terms.items()))
+                    warn_caller(f"Splice exceedance: {text}")
         start = {}
         if given and fit_method == "fit":
             model.lambda2 = dict(given)
@@ -1555,6 +1564,7 @@ class Splice:
                 offset,
                 parts["exceedance"],
                 options,
+                coded,
             )
             lambdas_ = {f"exceedance.{name}": value for name, value in fitted.items()}
 
