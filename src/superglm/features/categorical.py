@@ -74,27 +74,21 @@ def _refuse_unseen_categorical_levels(unseen: set, known_levels: set, *, context
 
 
 def _validate_missing_only(x: NDArray, *, context: str = "") -> None:
-    """Raise for NaN/None in a categorical column, saying nothing about levels.
+    """NEON: raise for a blank in a categorical column, saying nothing about levels.
 
     Split out so `unseen="base"` can keep rejecting broken columns while it
     stops rejecting novel levels: the two checks are independent questions and
     only one of them is governed by the policy.
     """
-    # Missing values are checked before the level scan: a NaN beside strings is a
-    # broken column, not an unseen level.  The scan stays exact and per-element:
-    # `pd.isna` is not the same question (pandas decides nullness by `v != v`, so a
-    # self-equal float subclass would pass; and it is true for pd.NA, pd.NaT and
-    # non-float NaNs, which are unseen LEVELS the report must name).
+    # NEON: a blank is missing in every spelling (None, NaN, pd.NA, pd.NaT) and never an unseen
+    # level. A column's distinct values answer for all of its rows.
     import pandas as pd
 
-    # Whether a column holds a missing value is a property of its distinct values, so the exact
-    # scan reads those: a hash pass of the column keeps one of every equal value (all NaNs of
-    # exact float type are one), and a column of a million rows has a few dozen levels.
     try:
         distinct = pd.unique(np.asarray(x).ravel())
-    except TypeError:  # an unhashable label: scan every element, as it would have been
+    except TypeError:  # an unhashable label: scan every element
         distinct = x
-    if any(v is None or (isinstance(v, float) and np.isnan(v)) for v in distinct):
+    if np.any(pd.isna(distinct)):
         msg = "Categorical column contains missing values (NaN or None)."
         if context:
             msg = f"[{context}] {msg}"

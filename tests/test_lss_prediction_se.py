@@ -757,7 +757,8 @@ class _FloatSubclass(float):
         (["a", float("nan"), "b"], True),
         (["a", np.float64("nan")], True),
         (["a", _FloatSubclass("nan")], True),
-        (["a", np.float32("nan"), pd.NA], False),  # not the scan's definition of missing
+        (["a", np.float32("nan")], True),
+        (["a", pd.NA], True),
         ([1.0, 2.0, 1.0], False),
         ([1.0, float("nan")], True),
     ],
@@ -766,7 +767,7 @@ def test_the_missing_label_scan_over_distinct_values_is_the_per_element_scan(lab
     from superglm.features.categorical import _validate_missing_only
 
     column = np.array(labels * 50, dtype=object)
-    assert missing == any(v is None or (isinstance(v, float) and np.isnan(v)) for v in column)
+    assert missing == any(pd.isna(v) for v in column)
     if missing:
         with pytest.raises(ValueError, match="missing values"):
             _validate_missing_only(column)

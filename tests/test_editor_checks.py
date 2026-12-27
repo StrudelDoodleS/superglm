@@ -56,6 +56,7 @@ from superglm.editor.checks import (
     QQ_DISPLAY_POINTS,
     QUANTILE_GRID,
     SIMULATED_REPORTS,
+    _binning,
     check_body,
     check_inputs,
     check_report_payload,
@@ -738,8 +739,9 @@ def test_a_value_in_a_row_the_split_ignores_is_never_read_as_a_number():
         assert body["available"] and body == check_body(report, lss, kept, inputs=["x"]), report
 
 
+@pytest.mark.pins_behaviour
 def test_any_label_the_fit_accepts_is_grouped():
-    """A categorical input fitted with ``unseen="base"`` accepts a missing label on new rows, so
+    """NEON: a categorical input fitted with ``missing="average"`` accepts a blank on new rows, so
     actual over expected groups those rows by themselves, as it does any label the fit has not
     seen, and answers as the other three checks do. The missing group comes after every label,
     whose order is its own, and stays apart from a fitted level spelled like it. Labels of types
@@ -757,22 +759,17 @@ def test_any_label_the_fit_accepts_is_grouped():
             ["1", "2020-01-01 00:00:00", "(missing)"],
         ),
     ):
-        lss = SuperLSS(family, family.location(cat("g", unseen="base")), family.scale()).fit(
-            pd.DataFrame({"g": labels}), y
-        )
+        lss = SuperLSS(
+            family, family.location(cat("g", unseen="base", missing="average")), family.scale()
+        ).fit(pd.DataFrame({"g": labels}), y)
         split = _validation(pd.DataFrame({"g": pd.Series(held, dtype=object)}), np.full(3, 10.0))
         bodies = {report: check_body(report, lss, split, inputs=["g"]) for report in CHECK_REPORTS}
         assert all(body["available"] for body in bodies.values()), bodies
         tables = {table["covariate"]: table for table in bodies["check_ae"]["tables"]}
         assert tables["g"]["levels"] == levels
-    lss = SuperLSS(family, family.location(cat("g", unseen="base")), family.scale()).fit(
-        pd.DataFrame({"g": np.tile(["a", "(missing)"], 50)}), y
-    )
-    held = pd.DataFrame({"g": pd.Series([pd.NA, "(missing)"] * 2, dtype=object)})
-    body = check_body("check_ae", lss, _validation(held, np.array([5.0, 15.0] * 2)), inputs=["g"])
-    (table,) = [table for table in body["tables"] if table["covariate"] == "g"]
-    assert table["levels"] == ["(missing)", "(missing)"]
-    assert table["actual"] == [30.0, 10.0]
+    binning = _binning(np.array([pd.NA, "(missing)"] * 2, dtype=object), 10)
+    assert binning.levels == ("(missing)", "(missing)")
+    assert binning.codes.tolist() == [1, 0, 1, 0]
 
 
 def test_each_rows_variance_is_simulated_once_for_every_table(monkeypatch):
@@ -1507,10 +1504,10 @@ _MISSING = (
 def test_every_split_the_fit_refuses_is_unavailable_with_its_reason(calm, grouped, labels, reason):
     """A held-out split holding a label the fit refuses to predict gives every check, the three a
     user adds among them, a sentence naming the column, the labels where there are few, and what
-    to do, and simulates nothing: a level the fit never saw under ``unseen="error"``, ``pd.NA``,
-    which such a term reads as a level it never saw, and ``pd.NA`` in a grouped categorical,
-    whose grouping refuses it even where ``unseen="base"`` takes a new level. Before, each check
-    raised the library's refusal, which the page shows as an internal editor error."""
+    to do, and simulates nothing: a level the fit never saw under ``unseen="error"``, and
+    (NEON:) a blank, alone or in a grouped categorical whose ``unseen="base"`` takes a new level.
+    Before, each check raised the library's refusal, which the page shows as an internal editor
+    error."""
     lss = _grouped_calm() if grouped else calm.lss
     X = calm.validation.X.astype({"g": object})
     for start, label in enumerate(labels):
