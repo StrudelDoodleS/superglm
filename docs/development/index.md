@@ -13,6 +13,7 @@ cost-and-timing
 benchmark-baselines
 subnormal-weight-units
 work-ledger
+oracles
 migrations/group-pricing-rank
 migrations/weight-semantics-prior
 migrations/family-bound-predictors
