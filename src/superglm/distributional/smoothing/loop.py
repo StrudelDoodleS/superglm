@@ -11,7 +11,10 @@ from typing import Literal, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.distributional.family import DistributionalFamily, FamilyLikelihoodPlan
+from superglm.distributional.family import (
+    DistributionalFamily,
+    FamilyLikelihoodPlan,
+)
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.endpoint_evidence import (
     EFSAccelerationOutcome,
@@ -25,6 +28,7 @@ from superglm.distributional.results.iteration import (
 )
 from superglm.distributional.results.smoothing import (
     DistributionalEFSResult,
+    SearchWork,
     _practical_outward_window,
 )
 from superglm.distributional.results.solver import (
@@ -74,7 +78,10 @@ from superglm.distributional.smoothing.faces import (
     _try_joint_exact_face,
 )
 from superglm.distributional.smoothing.history import compact_coefficient_history
-from superglm.distributional.smoothing.initialization import prepare_distributional_initialization
+from superglm.distributional.smoothing.initialization import (
+    has_second_start,
+    prepare_distributional_initialization,
+)
 from superglm.distributional.smoothing.newton import (
     BracketAttempt,
     BracketRelease,
@@ -424,6 +431,11 @@ class _SearchMark:
     endgame_outcome: NewtonEndgameOutcome | None
 
 
+# LAML objective margin (one hundredth of a log-likelihood unit) treated as the same
+# answer from two starts; keeping the first stops rounding from choosing between them.
+_SAME_OBJECTIVE = 0.01
+
+
 def fit_distributional_efs(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -437,18 +449,49 @@ def fit_distributional_efs(
     chunk_size: ChunkSize | None = None,
     phase_recorder: FitPhaseRecorder | None = None,
 ) -> DistributionalEFSResult:
-    """Fit smoothing parameters with fresh joint coefficient geometry each iteration."""
+    """Fit smoothing parameters with fresh joint coefficient geometry each iteration.
+
+    When ``has_second_start`` holds, a truncated or censored fit is searched twice:
+    first from the fallback start, then from starts and a default search box scaled by
+    complete-row expected information. Both searches evaluate the bounded likelihood.
+    Neither start is safe alone because the LAML objective can have multiple minima:
+    the fallback start is almost unsmoothed on many rows and can stop on a spike where
+    rows are few, while the smoother start can stop on a flattened curve as the
+    objective levels off at large smoothing parameters. The first answer is kept
+    unless the second converges and either lowers the objective by more than
+    ``_SAME_OBJECTIVE`` or the first did not converge. The other search's work is
+    recorded on the result in ``set_aside``.
+    """
     inner_config = DenseSolverConfig() if solver_config is None else solver_config
     outer_config = DistributionalEFSConfig() if efs_config is None else efs_config
     if not isinstance(inner_config, DenseSolverConfig):
         raise TypeError("solver_config must be DenseSolverConfig")
     if not isinstance(outer_config, DistributionalEFSConfig):
         raise TypeError("efs_config must be DistributionalEFSConfig")
-    search = _SmoothingSearch(
-        family, layout, y, likelihood_plan, inner_config, outer_config, chunk_size, phase_recorder
-    )
-    search.fit_start(lambdas, initial)
-    return search.run()
+
+    def searched(bounded_as_complete: bool) -> DistributionalEFSResult:
+        search = _SmoothingSearch(
+            family,
+            layout,
+            y,
+            likelihood_plan,
+            inner_config,
+            outer_config,
+            chunk_size,
+            phase_recorder,
+        )
+        search.fit_start(lambdas, initial, bounded_as_complete)
+        return search.run()
+
+    first = searched(False)
+    if not has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
+        return first
+    second = searched(True)
+    if second.converged and not (
+        first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
+    ):
+        first, second = second, first
+    return replace(first, set_aside=SearchWork.of(second))
 
 
 class _SmoothingSearch:
@@ -563,8 +606,19 @@ class _SmoothingSearch:
         # endgame that starts there reuses it as its first pass.
         self.entry: EntryGradient | None = None
 
-    def fit_start(self, lambdas: Mapping[str, float] | None, initial: NDArray | None) -> None:
-        """Fit the start: its smoothing parameters, coefficients, objective and evidence."""
+    def fit_start(
+        self,
+        lambdas: Mapping[str, float] | None,
+        initial: NDArray | None,
+        bounded_as_complete: bool = False,
+    ) -> None:
+        """Fit the start: its smoothing parameters, coefficients, objective and evidence.
+
+        With ``bounded_as_complete=True``, a truncated or censored plan is read
+        as complete rows only for starting smoothing parameters and the search
+        box (via ``prepare_distributional_initialization``); the start fit
+        itself keeps the bounded likelihood.
+        """
         with measure_phase(self.phase_recorder, "layout_penalty_assembly"):
             current_lambdas, initial, lambda_units = prepare_distributional_initialization(
                 self.family,
@@ -578,6 +632,7 @@ class _SmoothingSearch:
                 chunk_size=self.chunk_size,
                 reuse_session=self.reuse_session,
                 phase_recorder=self.phase_recorder,
+                bounded_as_complete=bounded_as_complete,
             )
             if lambda_units:
                 self.outer_config = replace(self.outer_config, lambda_units=lambda_units)

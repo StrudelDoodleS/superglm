@@ -19,6 +19,7 @@ import pytest
 from scipy import optimize, special, stats
 
 from superglm import (
+    GammaLS,
     GaussianLS,
     GeneralizedParetoLSS,
     LogNormalLS,
@@ -786,6 +787,92 @@ def test_fit_reml_with_censored_rows_takes_the_analytic_laml_derivatives(case, m
     for name in _HOOKS:
         monkeypatch.setattr(type(family), name, refuse)
     np.testing.assert_allclose(analytic, fitted(), rtol=1e-5)
+
+
+def test_a_truncated_fit_with_repeated_sparse_responses_converges():
+    """A truncated Gamma fit with repeated responses at rare ages fails to converge or drifts.
+
+    Starting at 0.1 drives the spread curve towards zero at rare ages, leaving an unconverged
+    fit or predicted means more than 5% from the complete fit even though the high truncation
+    bound drops few rows.
+    """
+    rng = np.random.default_rng(1)
+    age = np.clip(18 + rng.gamma(3.0, 9.0, 400), 18.0, 99.0).round()
+    X = pd.DataFrame({"age": age, "z": rng.uniform(size=400)})
+    spread = 0.8 * np.exp(0.2 * X["z"].to_numpy())
+    amount = rng.gamma(1 / spread**2, 1000.0 * np.exp(0.3 * np.sin(age / 15.0)) * spread**2)
+    amount = np.where((rng.uniform(size=400) < 0.3) | (age > 80), 1200.0, amount)
+    kept = amount <= 8000.0
+    X, y = X[kept].reset_index(drop=True), amount[kept]
+    law = GammaLS()
+    truncated, complete = (
+        SuperLSS(
+            law, law.mean(s("age", k=8), s("z", k=6)), law.scale(s("age", k=6), s("z", k=6))
+        ).fit_reml(X, y, truncation=limits)
+        for limits in ((None, 8000.0), None)
+    )
+    assert truncated.result_.converged
+    np.testing.assert_allclose(truncated.predict(X), complete.predict(X), rtol=0.05)
+
+
+def test_a_truncated_fit_draws_no_spike_where_rows_are_few():
+    """A truncated fit with sparse upper ages draws a spike in a constant spread curve.
+
+    On 2,000 log-normal responses cut at 5,000 with constant spread and 1% of rows above age 24,
+    searching from 0.1 alone stops on a poorer objective whose fitted spread varies 150-fold where
+    rows are few.
+    """
+    rng = np.random.default_rng(121)
+    age = np.where(
+        rng.random(2000) < 0.99,
+        np.minimum(rng.gamma(2.0, 4.0, 2000), 24),
+        rng.uniform(24, 90, 2000),
+    ).round()
+    rng.random(2000)
+    mean = 1000 * np.exp(-0.01 * np.minimum(age, 20))
+    amount = mean * np.exp(0.75 * rng.normal(size=2000) - 0.75**2 / 2)
+    kept = amount <= 5000.0
+    law = LogNormalLS()
+    model = SuperLSS(
+        law, law.mean(s("age", kind="cr", k=6)), law.scale(s("age", kind="cr", k=6))
+    ).fit_reml(pd.DataFrame({"age": age[kept]}), amount[kept], truncation=(None, 5000.0))
+    assert model.result_.converged
+    spread = model.predict_parameters(pd.DataFrame({"age": np.arange(91.0)}))["scale"]
+    assert spread.max() < 1.5 * spread.min()
+    # Diagnostic work totals include both searches, not only the kept one.
+    kept, work = model._model.smoothing, model.diagnose().profile
+    assert work.coefficient_fits > len(kept.coefficient_fits)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("case", ["half the rows truncated", "most rows censored"])
+def test_heavily_bounded_rows_keep_a_curve_a_smoother_start_would_flatten(case):
+    """Pin that truncated or censored fits keep searching from 0.1 alongside the scaled start.
+
+    Using the complete-row data-scaled start alone converges with a real wave flattened away on
+    these heavily bounded rows (RMSE 0.46 to 0.51, against below 0.25).
+    """
+    if case == "half the rows truncated":
+        rng = np.random.default_rng(3)
+        x = rng.random(1200)
+        mean = np.exp(0.65 * np.sin(7 * np.pi * x))
+        y = rng.gamma(1 / 0.55**2, mean * 0.55**2)
+        kept = y > 1.0
+        X, y, truth = pd.DataFrame({"x": x[kept]}), y[kept], mean[kept]
+        law, bounds = GammaLS(), {"truncation": (1.0, None)}
+        terms = (law.mean(s("x", k=10)), law.scale())
+    else:
+        rng = np.random.default_rng(29)
+        x = rng.random(400)
+        truth = 0.65 * np.sin(7 * np.pi * x)
+        whole = truth + 0.55 * rng.normal(size=len(x))
+        X, y = pd.DataFrame({"x": x}), np.minimum(whole, -0.8)
+        law, bounds = GaussianLS(), {"censored": whole > -0.8}
+        terms = (law.location(s("x", k=12)), law.scale())
+    model = SuperLSS(law, *terms).fit_reml(X, y, **bounds)
+    assert model.result_.converged
+    error = np.sqrt(np.mean((np.asarray(model.predict(X)) - truth) ** 2))
+    assert error < 0.25
 
 
 def test_a_censored_pareto_tail_with_a_smooth_scale_recovers_the_law_under_reml():

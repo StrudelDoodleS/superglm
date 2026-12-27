@@ -1026,10 +1026,15 @@ class SuperLSS:
             Starting smoothing strength. ``None`` (default) chooses a
             data-scaled start per penalty component (``1.0`` for
             ``ZIP``, ``ZINB``, ``ZIT`` and ``Hurdle``; ``0.1`` for other
-            families without expected information, under truncation or censoring, or when
-            numerical rank is unresolved), clipped to the smoothing bounds. A
-            float sets a common start; ``lambdas`` and fixed penalty policies
-            take precedence.
+            families without expected information, ``NegativeBinomialLS``, or
+            when numerical rank is unresolved), clipped to the smoothing
+            bounds. On truncated or censored rows with no ``lambdas``
+            supplied, families with a data-scaled start search from ``0.1``
+            and again from starts scaled as if rows were complete. The first
+            fit is kept unless the second converges and either lowers the REML
+            objective by more than ``0.01`` or the first did not converge. A
+            float sets a common start for one search; ``lambdas`` and fixed
+            penalty policies take precedence.
         max_inner_iter : int, default=100
             Maximum coefficient iterations per smoothing step.
         inner_tol : float, default=1e-7

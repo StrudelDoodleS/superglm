@@ -1371,6 +1371,7 @@ def _build_profile(
     fit time, and an exact-face outcome names the iteration that activated it.
     """
     smoothing = context.smoothing
+    inner_iterations = context.fitted_result.n_inner_iter
     if smoothing is None:
         ordinary_iterations: tuple[DistributionalEFSIteration, ...] = ()
         shares: dict[str, float] = {}
@@ -1389,6 +1390,10 @@ def _build_profile(
         outer_iterations = smoothing.iterations
         unresolved = set(smoothing.unresolved_upper_bound)
         config = smoothing.config
+        if smoothing.set_aside is not None:
+            outer_iterations += smoothing.set_aside.outer_iterations
+            coefficient_fits += smoothing.set_aside.coefficient_fits
+            inner_iterations += smoothing.set_aside.inner_iterations
 
     exact_faces = set(context.exact_face_components)
     smoothing_components: list[SmoothingComponentProfile] = []
@@ -1499,7 +1504,7 @@ def _build_profile(
         fit_seconds=fit_seconds,
         outer_iterations=outer_iterations,
         coefficient_fits=coefficient_fits,
-        inner_iterations=context.fitted_result.n_inner_iter,
+        inner_iterations=inner_iterations,
         rejected_proposals=sum(not item.accepted for item in ordinary_iterations),
         backtracked_proposals=sum(item.backtracks > 0 for item in ordinary_iterations),
         phases=phases,

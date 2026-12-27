@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import keyword
 from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Literal, Protocol, runtime_checkable
 
@@ -78,6 +78,18 @@ def plan_observation(plan: object) -> ObservationContract:
     """A plan's observation contract; complete for a plan that declares none."""
     observation = getattr(plan, "observation", COMPLETE_OBSERVATION)
     return observation if isinstance(observation, ObservationContract) else COMPLETE_OBSERVATION
+
+
+def complete_row_plan(plan: FamilyLikelihoodPlan) -> FamilyLikelihoodPlan:
+    """Return ``plan`` with its truncation and censoring bounds cleared.
+
+    It keeps the same likelihood weights without rebinding the response, so use
+    it only for complete-row expected information, not for evaluating a
+    likelihood on censored or truncated rows.
+    """
+    if plan_observation(plan).is_complete:
+        return plan
+    return replace(plan, observation=COMPLETE_OBSERVATION)  # type: ignore[type-var]
 
 
 @runtime_checkable
