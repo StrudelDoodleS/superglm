@@ -52,6 +52,7 @@ from superglm.export.rating_tables import (
     _require_excel_format,
     _require_usable_relativities_export,
     _weights_array,
+    as_cell,
     level_table,
     number_note,
     pair_block,
@@ -234,15 +235,8 @@ def _categorical_block(
 
     spec = model._specs[name]
     levels, values = list(_level_domain(spec) or ()), frame.column_array(column)
-    table = level_table(
-        spec,
-        name,
-        values,
-        levels,
-        np.exp(sign * prepared.effect),
-        sample_weight,
-        as_text=not isinstance(spec, RandomEffect),
-    )
+    spell, factors = as_cell if isinstance(spec, RandomEffect) else str, sign * prepared.effect
+    table = level_table(spec, name, values, levels, np.exp(factors), sample_weight, spell=spell)
     note = None
     if prepared.separated is not None:
         marked = [
@@ -366,12 +360,7 @@ def _parameter_table(
             )
         raw = ispec.reconstruct(beta[fitted.layout.term_slices[f"{parameter}:{name}"]])
         block = pair_block(name, raw, ispec.parent_names[0], sign)
-        block = with_blank_cells(block, ispec, compiled.specs)
-        # NEON: the headings are the text the parents' own tables print.
-        header, *levels = block.table.columns
-        table = block.table.set_axis([header, *map(str, levels)], axis=1)
-        table.isetitem(0, table.iloc[:, 0].map(str))
-        interactions.append(replace(block, table=table))
+        interactions.append(with_blank_cells(block, ispec, compiled.specs, str))
 
     if offset is not None:
         block = _offset_multiplier_block(

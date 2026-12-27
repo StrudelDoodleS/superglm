@@ -270,7 +270,7 @@ def test_a_saved_pair_of_factors_rates_fitted_and_new_levels_as_predict_does(
     if lss:
         model = sg.SuperLSS(sg.PoissonLS(), mean=terms).fit(X, y)
         if kind in ("grouped", "number beside its text"):
-            with pytest.raises(ValueError, match="groups levels|print alike"):
+            with pytest.raises(ValueError, match="groups levels|would both read"):
                 model.export_rating_tables(path, frame)
             return
         model.export_rating_tables(path, frame)
@@ -292,5 +292,5 @@ def test_a_level_named_as_the_new_level_row_is_refused_inside_a_group():
     groups = sg.collapse_levels(X.g, groups={"North": [ANY_OTHER, "b"]})
     term, y = sg.cat("g", unseen="base", base="c", grouping=groups), np.arange(120) % 5
     model = sg.SuperGLM(family="poisson", terms=[term]).fit(X, y)
-    with pytest.raises(ValueError, match="reserved for unlisted levels"):
+    with pytest.raises(ValueError, match=r"both read '\(any other level\)'"):
         model.rating_table_payload(X, y, impact_bins=())

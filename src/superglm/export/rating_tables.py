@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Hashable, Mapping
+from collections import Counter
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, replace
 from numbers import Integral
 from pathlib import Path
@@ -753,8 +754,7 @@ def level_table(
     relativity: NDArray,
     weights: NDArray | None,
     shift: float = 0.0,
-    *,
-    as_text: bool = False,
+    spell: Callable = as_cell,
 ) -> pd.DataFrame:
     """Return a factor rating table with level, ``Relativity`` and ``Weight`` columns.
 
@@ -764,8 +764,8 @@ def level_table(
     (``exp(-shift)`` for random effects, or the routed level's relativity for a
     ``Categorical``) and the total weight of unlisted non-blank rows.
 
-    NEON: ``as_text`` writes the levels as ``str(level)``. Raises ``ValueError`` when two
-    levels print alike.
+    NEON: ``spell`` turns a level into its cell's value. Raises ``ValueError`` when two rows
+    would have the same one.
     """
     rows, distinct = pd.factorize(labelled(spec, column))
     spelled = getattr(spec, "_canonical", None) or getattr(spec, "_canonical_level_labels", None)
@@ -782,11 +782,11 @@ def level_table(
         groups = {} if grouping is None else grouping.original_to_group
         at = [groups.get(level, level) for level in levels]
         factors.append(np.exp(-shift) if read is None else factors[at.index(read)])
-    keys = [str(key) if as_text else key for key in keys]
-    if len(set(map(as_cell, keys))) < len(keys):
+    keys = [spell(key) for key in keys]
+    if shared := [key for key, rows in Counter(keys).items() if rows > 1]:
         raise ValueError(
-            f"NEON: {name!r} cannot be exported: two of its levels print alike in the table. "
-            "Recode the column so that every level has its own text, then refit."
+            f"NEON: {name!r} cannot be exported: two rows of its table would both read {shared[0]!r}. "
+            "Rename one of the levels in the column, then refit."
         )
     return pd.DataFrame({name: keys, "Relativity": factors, "Weight": held[: len(keys)]})
 
@@ -982,10 +982,7 @@ def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
     with the same name would leave a loader with two entries under one key.
     """
     for name, spec in specs.items():
-        grouping = getattr(spec, "_grouping", None)
-        if getattr(spec, "unseen", "error") != "error" and ANY_OTHER in (
-            spec._levels if grouping is None else grouping.all_original_levels
-        ):
+        if getattr(spec, "unseen", "error") != "error" and ANY_OTHER in spec._levels:
             raise ValueError(
                 f"{name!r} cannot be exported because it contains a level {ANY_OTHER!r}, "
                 "which is reserved for unlisted levels in the rating table. "
@@ -1009,27 +1006,24 @@ def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
     )
 
 
-def _as_listed(table: pd.DataFrame, spec: Any, axis: int) -> pd.DataFrame:
+def _as_listed(table: pd.DataFrame, spec: Any, axis: int, spell: Callable) -> pd.DataFrame:
     """NEON: Return ``table`` with the rows (``axis`` 0) or columns (1) that ``spec``'s main table lists.
 
-    NEON: a group is repeated for each original level, and ``ANY_OTHER`` copies the level new
-    levels are read at. Both are found by fitted level, not by text.
+    NEON: every original level of a group repeats the group's cells, a level without cells has
+    the base's, and ``ANY_OTHER`` has those of the level new levels are read at. All are found by
+    fitted level, which ``spell`` turns into the cell's value.
     """
     if not isinstance(spec, Categorical):
         return table
     keys = list(table.columns[1:] if axis else table.iloc[:, 0])
-    at, grouping = {level: place for place, level in enumerate(keys)}, spec._grouping
-    listed = list(at.items())
-    if grouping is not None:
-        # NEON: a pinned group has no row or column of its own in the cells and reads the base's.
-        listed = [
-            (level, at.get(group, at[spec._base_level]))
-            for level in grouping.all_original_levels
-            if (group := grouping.original_to_group[level]) in spec._levels
-        ]
+    reads = {level: level for level in (*keys, *spec._levels)}
+    if (grouping := spec._grouping) is not None:
+        reads = {level: grouping.original_to_group[level] for level in grouping.all_original_levels}
     if (read := _read_at_new(spec)) is not None:
-        listed.append((ANY_OTHER, at.get(read, at[spec._base_level])))
-    levels, places = map(list, zip(*listed, strict=True))
+        reads[ANY_OTHER] = read
+    at, fitted = {level: place for place, level in enumerate(keys)}, set(spec._levels)
+    places = [at.get(read, at[spec._base_level]) for read in reads.values() if read in fitted]
+    levels = [spell(level) for level, read in reads.items() if read in fitted]
     if levels == keys:
         return table
     if axis:
@@ -1041,7 +1035,7 @@ def _as_listed(table: pd.DataFrame, spec: Any, axis: int) -> pd.DataFrame:
 
 
 def with_blank_cells(
-    block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any]
+    block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any], spell: Callable = as_cell
 ) -> InteractionTableBlock:
     """NEON: Return ``block`` with its parents' main-table levels, ``"(missing)"`` entries and notes.
 
@@ -1065,7 +1059,8 @@ def with_blank_cells(
     if getattr(one, "_blank", None) is not None and LEVEL not in set(table.iloc[:, 0]):
         row = pd.DataFrame([[LEVEL, *np.ones(table.shape[1] - 1)]], columns=table.columns)
         table = pd.concat([table.astype({table.columns[0]: object}), row], ignore_index=True)
-    return replace(block, table=_as_listed(_as_listed(table, two, 1), one, 0), note=note)
+    table = _as_listed(_as_listed(table, two, 1, spell), one, 0, spell)
+    return replace(block, table=table, note=note)
 
 
 def pair_block(name: str, raw: dict, parent1: str, sign: float = 1.0) -> InteractionTableBlock:
@@ -1950,8 +1945,7 @@ def _number_by_factor_block(
     held = {at: ends for at, ends in raw["held_ranges"].items() if at != ispec._base_level}
     if held:
         # Predictions clamp the numeric column to a separated level's observed range.
-        grouping = ispec._cat_grouping
-        members = {} if grouping is None else grouping.group_to_originals
+        members = getattr(ispec._cat_grouping, "group_to_originals", {})
         ranges = ", ".join(
             f"{_fmt(lo)} to {_fmt(hi)} at {level}"
             for at, (lo, hi) in held.items()
