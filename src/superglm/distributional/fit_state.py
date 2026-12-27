@@ -52,6 +52,7 @@ from superglm.distributional.results.shape import ShapeFit, shape_disclosures
 from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverConfig, DenseSolverResult
 from superglm.distributional.revision import HandEdit, check_hand_edit
+from superglm.distributional.smoothing.history import release_rows
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.solver.packing import packed_pairs
@@ -1333,6 +1334,8 @@ def prepare_distributional_fit_state(
             observation=plan_observation(likelihood_plan),
             response_spec=response_spec(family),
         )
+    else:
+        solver_result, smoothing = release_rows(solver_result, smoothing)
     bounds = plan_observation(likelihood_plan).bounds
     return DistributionalFitState(
         revision=revision,

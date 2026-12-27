@@ -15,9 +15,10 @@ training frame, so the reading methods need `X_train=`.
 
 The file does hold row-level fit state, one value per training row. With the
 default `retain_rows=True` that is the response, the likelihood weights, the
-offsets, and the fitted and null linear predictors and parameters. With any
-setting it is the fitted linear predictors and parameters of the final fit and
-of the last few fits in the smoothing history, and each predictor's offsets.
+offsets, and the fitted and null linear predictors and parameters, those of the
+last few fits in the smoothing history among them. With any setting it is each
+predictor's offsets and NEON: its design (each row's level or bin, and the basis values of a
+curve fitted without `discrete=True`), which `summary()` reads.
 Treat the file as you treat the training data. Fitting with
 `retain_rows=False` leaves out the first group; no option leaves out the
 second.

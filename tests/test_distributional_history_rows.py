@@ -27,7 +27,7 @@ def _data():
     return pd.DataFrame({"x": x}), np.sin(3 * x) + rng.normal(size=len(x)) * 0.35
 
 
-def _fit(**config):
+def _fit(retain_rows=True, **config):
     frame, y = _data()
     options = dict(max_iterations=14, tolerance=1e-10, max_log_step=0.3)
     options.update(config)
@@ -39,7 +39,7 @@ def _fit(**config):
         weight_contract=WeightContract("prior"),
         config=DenseSolverConfig(tolerance=1e-9),
         efs_config=DistributionalEFSConfig(**options),
-        retain_rows=False,
+        retain_rows=retain_rows,
     )
 
 
@@ -49,6 +49,17 @@ def test_default_history_releases_obsolete_row_arrays():
     assert smoothing.coefficient_fits[0].eta is None
     assert smoothing.coefficient_fits[0].theta is None
     assert smoothing.terminal_fit.eta.shape == (96, 2)
+
+
+def test_a_model_told_to_keep_no_rows_keeps_none():
+    """NEON: the predictors and parameters of the last fits of the search stayed on the model, and
+    in its file, one entry a row, under ``retain_rows=False``."""
+    bare, full = _fit(retain_rows=False), _fit()
+    assert bare.fit_state.solver_result is bare.smoothing.terminal_fit
+    for fit in bare.smoothing.coefficient_fits:
+        assert fit.eta is None and fit.theta is None and fit.row_shape == (96, 2)
+    np.testing.assert_array_equal(bare.coefficients, full.coefficients)
+    assert diagnose_distributional_fit(bare) == diagnose_distributional_fit(full)
 
 
 def test_public_full_history_opt_in():
