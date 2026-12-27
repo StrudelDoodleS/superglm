@@ -14,7 +14,8 @@ import pytest
 
 import superglm
 
-DOCS_API = Path(__file__).resolve().parents[2] / "docs" / "api"
+ROOT = Path(__file__).resolve().parents[2]
+DOCS_API = ROOT / "docs" / "api"
 AUTOSUMMARY_BLOCK = re.compile(r"```\{eval-rst\}\s*\n\s*\.\.\s+autosummary::(.*?)```", re.S)
 
 
@@ -32,6 +33,30 @@ def documented_names() -> set[str]:
 def test_every_public_name_has_a_reference_entry() -> None:
     missing = sorted(set(superglm.__all__) - documented_names())
     assert missing == [], f"public names without an API reference entry: {missing}"
+
+
+def test_every_family_and_reference_script_has_a_row_in_the_oracle_ledger() -> None:
+    """Every exported family and script in ``tests/oracles`` appears in the oracle ledger.
+
+    Otherwise a new family or reference script could land without being recorded in
+    ``docs/development/oracles.md``.
+    """
+    page = (ROOT / "docs" / "development" / "oracles.md").read_text(encoding="utf-8")
+    rows = [line for line in page.splitlines() if line.startswith("|")]
+    families = {
+        name
+        for name in superglm.__all__
+        if str(getattr(getattr(superglm, name), "__module__", "")).startswith(
+            ("superglm.distributions", "superglm.distributional.families")
+        )
+        and not name.endswith("Link")
+    }
+    started = {found[1] for row in rows if (found := re.match(r"\| `(\w+)`", row))}
+    assert {"Poisson", "GaussianLS", "ZIP"} <= families
+    assert sorted(families - started) == []
+    scripts = {path.name for path in (ROOT / "tests" / "oracles").glob("*.*")}
+    named = {name for row in rows for name in re.findall(r"`(\w+\.(?:py|R))`", row)}
+    assert scripts and sorted(scripts - named) == []
 
 
 MEMBER_PAGES = {
