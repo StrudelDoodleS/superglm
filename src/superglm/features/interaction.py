@@ -2083,10 +2083,11 @@ class NumericCategorical:
     Group lasso selects/deselects the entire interaction as a unit.
     """
 
-    # NEON: number's average under prior weights is over rows, as ``number_scale`` states.
+    # Use geometry weights so the numeric training average weights rows equally under
+    # prior and case weights, matching ``number_scale``.
     _build_weight = "geometry"
-    # NEON: number's average, where the factor's levels are read, and its display step; None on
-    # a model saved without it, whose levels are read at zero.
+    # Fitted numeric average (where the factor's levels are reported) and display step;
+    # ``None`` when absent from an older save, in which case levels are reported at 0.
     _number: NumberScale | None = None
 
     def __init__(self, num_name: str, cat_name: str):
@@ -2228,11 +2229,12 @@ class NumericCategorical:
 
 
 def average_numbers(name: Any, interaction_specs: Any) -> dict[Any, NDArray]:
-    """Return where every reader reads factor ``name``'s levels: the average of each number beside it.
+    """Return the per-level numeric evaluation points for factor ``name``.
 
-    Keyed by interaction name, with one value per non-base level: the number's training average
-    (``number_scale``), clamped as ``predict`` clamps it to a level's own training range where held.
-    NEON: empty for a factor without per-level slopes, and for a model saved without averages.
+    Maps each ``NumericCategorical`` interaction on ``name`` to one value per non-base
+    level: the numeric training average from ``number_scale``, clamped to a held level's
+    training range as in ``predict``. Empty when ``name`` has no per-level numeric slopes
+    or the model stores no numeric averages.
     """
     return {
         pair: _held_to_level_ranges(

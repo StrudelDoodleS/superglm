@@ -1325,8 +1325,9 @@ def capture_fit_state(
     )
 
 
-#: NEON: a kept ``ModelMetrics`` holds the ``__dict__`` of the fit it was made from, and reads none
-#: of these from it after a refit: the training rows, their means, and the fit's own evaluation.
+#: Fit attributes cleared from a superseded model's ``__dict__`` on refit. A retained
+#: ``ModelMetrics`` keeps that ``__dict__`` for its own fit's errors and never reads
+#: these training inputs, fitted means or cached evaluation from it.
 _RELEASED_AT_REFIT = (
     "_fit_X_ref",
     "_fit_y_ref",

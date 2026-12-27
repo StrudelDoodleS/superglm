@@ -2040,22 +2040,24 @@ class SuperGLM:
         comes from its own shrinkage mixture rather than a chi-square on the
         printed ``delta_df``.
 
-        NEON: where the drop removes a ``Spline(select=True)`` curve (with
-        positive dispersion), smoothing selection on the same rows can shrink
-        the curve to zero, which invalidates a standard deviance-drop
-        reference. ``statistic`` and ``p_value`` then come from ``summary()``'s
-        tests of the parts removed: the curve, its curve per level of a factor,
-        its level for blank or special values. ``p_value`` is the smallest of
-        theirs times the number of parts, at most 1 (Bonferroni: valid however
-        the parts depend on each other; Dunn 1961), and ``statistic`` is that
-        part's. One part: the p-value of ``summary()`` (Wood 2013). A part
-        without a test leaves both ``NaN``, with a warning naming it.
+        Whenever dropping a feature removes a ``Spline(select=True)`` curve
+        (with positive dispersion), smoothing selection on the same rows can
+        shrink the curve to zero and invalidates a standard deviance-drop
+        reference. ``statistic`` and ``p_value`` are then taken from the
+        ``summary()`` tests of the active parts removed (the curve, any
+        per-level curve or factor block, and any blank or special level):
+        ``p_value`` is the smallest part p-value multiplied by the number of
+        parts, at most 1 (Bonferroni; Dunn 1961), and ``statistic`` is that
+        part's statistic. With a single part this equals the ``summary()``
+        p-value (Wood 2013); if any removed part lacks a test in ``summary()``,
+        both values are ``NaN`` and a warning names the part.
 
         A non-closed, non-``select`` term whose effective d.f. drops by at most
-        ``1e-4`` gets ``NaN``; a small drop below 1 degree of freedom is
-        referred to 1 degree of freedom. For estimated-scale families, a
-        warning names any term with ``p_value < 0.05`` where a single row
-        accounts for over a quarter of the reduced model's Pearson chi-square.
+        ``1e-4`` gets ``NaN``; a positive drop below 1 degree of freedom is
+        referred to 1 degree of freedom (including the denominator of an F
+        statistic). For estimated-scale families, a warning names any term with
+        ``p_value < 0.05`` where a single row accounts for over a quarter of
+        the reduced model's Pearson chi-square.
         """
         from superglm.diagnostics.separation import disclosure_scope
 

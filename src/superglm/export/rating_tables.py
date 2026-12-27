@@ -811,7 +811,7 @@ def _categorical_block(
 def _scale_of(
     model, ispec: NumericCategorical, frame: EagerFrame, sample_weight: NDArray | None
 ) -> NumberScale:
-    """NEON: scale kept at the fit; that of ``frame`` for a model saved without one."""
+    """Return ``ispec``'s fitted numeric scale, or compute one from ``frame`` if not stored."""
     from superglm.diagnostics.discretize import _validated_discretization_weights
 
     number = ispec.num_name
@@ -835,8 +835,8 @@ def _at_average_numbers(
     for pair, ispec in model._interaction_specs.items():
         if isinstance(ispec, NumericCategorical) and ispec.cat_name == name:
             centre = _scale_of(model, ispec, frame, sample_weight).centre
-            # NEON: take off what the reported level received; a held level received its slope
-            # at the end of its range, and the power rule starts at ``centre``.
+            # Remove what term_inference added (clamped to a held level's range) and shift
+            # to ``centre``, where the interaction power rule starts.
             moved = (centre - received.get(pair, 0.0)) * _interaction_beta(model, pair)
             slopes = dict(zip(ispec._non_base, moved, strict=True))
             added += np.array([slopes.get(key, 0.0) for key in keys])
