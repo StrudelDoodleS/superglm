@@ -296,8 +296,8 @@ puts every risk in the same bin the model did.
 The default `n_bins=150` is a **budget** rather than a target for the initial intervals (plus at
 most one extra interval for each end of
 [an interaction on a stretch](specify-interactions.md#rating-tables)). Under non-`"exact"`
-strategies, any rating band in which the main curve — or the main curve plus an interaction
-level's deviation — varies by more than `band_max_error` (10% by default) and more than four
+strategies, any rating band in which the reported main curve — or an interaction
+level's total curve — varies by more than `band_max_error` (10% by default) and more than four
 times an even share of its total variation is repeatedly halved. Data gaps and sparse tails can
 therefore add rows beyond `n_bins`, while bands that stay within that threshold are untouched.
 
@@ -325,8 +325,8 @@ note above the block names any part of the turn without training rows (at least 
 wide) and points to `continuous_kind="ppform"`, whose rows cover the whole circle.
 
 A band's relativity averages the curve over the rows in the band. A band that holds no rows, which
-the equal-width bands of `bin_strategy="uniform"` can leave, takes the curve's own relativity inside
-the band.
+`bin_strategy="uniform"` or a split across a gap can leave, takes the curve's own relativity inside
+the band (at a whole number when the column holds only whole numbers).
 
 `continuous_kind="ppform"` declines that approximation and exports the fitted spline as the exact
 piecewise cubic it already is — one row per knot interval, four coefficients:

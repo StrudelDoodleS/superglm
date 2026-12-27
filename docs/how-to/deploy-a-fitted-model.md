@@ -271,19 +271,20 @@ Rules a loader must implement (and one it must not assume):
      numbers, dates stay dates, and booleans stay booleans (in Python, `100`
      and `100.0` match the same row, while `"100"` does not — the same rule
      `predict()` uses). Whole numbers outside `[-2**53, 2**53]`, which Excel
-     rounds as numbers, and `pd.cut` interval labels are written as text; text
-     labels such as `#N/A` or values starting with `=`, `+`, `-` or `@` stay
-     literal text and never become errors or formulas. NEON: a time finer than a
-     millisecond (such as `23:59:59.999999`) is written as text; days, whole seconds
-     and milliseconds stay dates. NEON: every interaction row and column heading keeps
-     the type of the factor's own table, and a grouped factor lists its original
-     levels in both.
-   - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values, so
-     look them up by value as in a `SuperGLM` workbook. Categorical levels are
-     stored as text (`str(level)`, so `"100"` for a whole number and `"100.0"`
-     for a decimal): compare those as text. NEON: the same text heads their
-     interaction rows and columns, and it is the text of the level as fitted: if the
-     column's type has changed since the fit (100 is now 100.0), convert it back
+     rounds as numbers, `pd.cut` interval labels, and timestamps finer than a
+     millisecond (such as `23:59:59.999999`) are written as text, so look those
+     up as text (`str(value)`); days, whole seconds and whole milliseconds stay
+     dates. Text labels such as `#N/A` or values starting with `=`, `+`, `-` or
+     `@` stay literal text and never become errors or formulas. Every
+     interaction row and column heading keeps the type of the factor's own
+     table, and a grouped factor lists its original levels in both.
+   - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values (with
+     the same text conversions as `SuperGLM`), so look them up by value as in a
+     `SuperGLM` workbook. Categorical levels are stored as text (`str(level)` of
+     the level as fitted, so `"100"` for a whole number and `"100.0"` for a
+     decimal) in both main tables and interaction row and column headings:
+     compare those as text. If a column's type has changed since the fit (for
+     example `100` now arrives as `100.0`), convert it back to the fitted type
      before the lookup.
 
    Always rate the training data once from the workbook and compare with
@@ -297,7 +298,9 @@ Rules a loader must implement (and one it must not assume):
    grouping value a label first (such as `.fillna("unknown")`) so it reads
    `(any other level)`, and fill a blank numeric value in a factor smooth with a
    number. Keep the literal label `(any other level)` out of your data: export
-   refuses a fitted level with that name unless `unseen="error"`. The
+   refuses any factor whose exported rows would share one cell value (including
+   a fitted level named `(any other level)`, whether standalone or inside a
+   group, unless `unseen="error"`). The
    `(any other level)` factor of a random effect is the middle level, not the average new customer;
    see [RandomEffect](specify-features.md#randomeffect).
 
