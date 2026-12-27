@@ -1,5 +1,7 @@
 """Tests for drop1() likelihood ratio test."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -420,6 +422,73 @@ class TestDrop1DispersionScaling:
         assert row["deviance_reduced"] == pytest.approx(intercept_only.result.deviance)
         assert row["delta_deviance"] == pytest.approx(expected_delta)
         assert row["statistic"] == pytest.approx(expected_delta)
+
+    def test_a_curve_that_can_shrink_away_has_near_nominal_false_alarms(self):
+        """NEON: 40 seeded gamma books whose curve does nothing, at the 5% level (binomial three
+        standard errors: 6). The deviance change on its own degrees of freedom called 24 of them."""
+        called = 0
+        for seed in range(40):
+            rng = np.random.default_rng(600 + seed)
+            X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 400), "z": rng.normal(size=400)})
+            y = rng.gamma(2.0, np.exp(0.2 * X["z"]) / 2.0)
+            curves = {name: Spline(k=8, select=True) for name in X}
+            model = SuperGLM(family="gamma", link="log", features=curves).fit_reml(X, y)
+            tested = model.drop1(X, y).set_index("feature").loc["x"]
+            (row,) = (r for r in model.summary()._coef_rows if r.name == "x" and r.is_spline)
+            assert tested["p_value"] == row.wald_p
+            called += tested["p_value"] < 0.05
+        assert called <= 6
+
+    def test_a_term_another_column_repeats_is_not_called_significant(self):
+        """NEON: dropping a copied number changes nothing, so it has no p-value; a number beside
+        its own curve leaves a sliver of a degree of freedom, on which chi-square read 0.0009."""
+        rng = np.random.default_rng(5)
+        X = pd.DataFrame({"age": rng.integers(18, 80, 1500).astype(float)})
+        X = X.assign(months=12.0 * X["age"], again=X["age"])
+        y = rng.poisson(np.exp(-1.0 + 0.3 * np.sin(X["age"] / 9.0))).astype(float)
+        twice = SuperGLM(
+            family="poisson", selection_penalty=0.0, features={n: Numeric() for n in X}
+        ).fit(X, y)
+        assert twice.drop1(X, y)["p_value"].isna().all()
+        beside = SuperGLM(
+            family="poisson",
+            selection_penalty=0.0,
+            features={
+                "age": Spline(k=8, lambda_policy=LambdaPolicy.fixed(1.0)),
+                "again": Numeric(),
+            },
+        ).fit_reml(X, y)
+        table = beside.drop1(X, y).set_index("feature")
+        assert table.loc["again", "delta_df"] < 0.01 and not table.loc["again", "p_value"] <= 0.9
+
+    def test_one_amount_that_leads_the_dispersion_is_said(self):
+        """NEON: a factor that does nothing takes in the one huge amount, the fitted dispersion falls
+        and the p-value with it (base R gives the same one): said there, and not on gamma amounts."""
+        rng = np.random.default_rng(0)
+        X = pd.DataFrame({"g": rng.integers(0, 40, 2000).astype(str)})
+        model = SuperGLM(family="gamma", selection_penalty=0.0, features={"g": Categorical()})
+        amounts = 1000.0 * rng.gamma(1.0, 1.0, 2000)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            model.fit(X, amounts).drop1(X, amounts)
+        amounts[0] = 5e6
+        with pytest.warns(UserWarning, match="one row holds over a quarter"):
+            table = model.fit(X, amounts).drop1(X, amounts)
+        assert table["p_value"].item() < 0.05
+
+    def test_a_model_without_terms_has_an_empty_table(self):
+        """NEON: no terms: an empty table with the usual columns, in all three tables."""
+        X, y = pd.DataFrame({"x": np.arange(6.0)}), np.arange(6.0)
+        empty = SuperGLM(family="poisson", selection_penalty=0.0, features={}).fit(X, y)
+        full = SuperGLM(family="poisson", selection_penalty=0.0, features={"x": Numeric()})
+        full.fit(X, y)
+        for table in (
+            lambda m: m.drop1(X, y),
+            lambda m: m.term_drop_diagnostics(X, y),
+            lambda m: m.term_drop_diagnostics(X, y, mode="holdout", X_val=X, y_val=y),
+        ):
+            assert len(table(empty)) == 0
+            assert list(table(empty).columns) == list(table(full).columns)
 
     def test_tweedie_drop1_rejects_nonpositive_prior_weights(self):
         rng = np.random.default_rng(2185)

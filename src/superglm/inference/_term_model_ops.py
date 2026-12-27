@@ -10,6 +10,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
+from superglm._warn import warn_caller
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
 from superglm.features._spline_runtime import closes
 from superglm.features.interaction import SplineNumeric
@@ -345,6 +346,16 @@ def _dropped_tail(model, dropped: set, statistic: float, res_df: float = -1.0) -
     return shrunk_tail(statistic, shares, res_df, dropped=True)
 
 
+def _curve_test(model, name: Any) -> float:
+    """NEON: the p-value ``summary()`` prints for curve ``name`` (Wood 2013), NaN where it has none.
+
+    NEON: for a curve that ``select=True`` can shrink to nothing: its drop in deviance has no usual
+    chi-square then, as the smoothing was chosen on the same rows (mgcv's manual, ``anova.gam``).
+    """
+    rows = [row for row in model.summary()._coef_rows if row.name == name and row.is_spline]
+    return float(rows[0].wald_p) if rows and rows[0].wald_p is not None else np.nan
+
+
 def _criteria_moved(model, reduced) -> dict[str, float]:
     """Return ``delta_aic`` and ``delta_bic`` for ``reduced`` minus ``model``.
 
@@ -423,6 +434,13 @@ def drop1(
     Dropping a closed curve, or an interaction with the whole of one, refers the
     deviance drop to the chi-square mixture of its own shrinkage rather than to
     ``delta_df``.
+    NEON: a ``Spline(select=True)`` dropped alone has ``summary()``'s p-value (Wood 2013), not
+    one of its ``statistic``, which has no usual reference once a curve can shrink to nothing.
+    NEON: ``p_value`` is NaN where other columns say all the feature says (``delta_df`` 0.0001).
+    Under one ``delta_df``, where they say part of it, the reference has one degree of freedom.
+    NEON: a chi-square or F reference assumes no single row leads the dispersion. Warns where one
+    row holds over a quarter of the Pearson chi-square of the model without a term whose p-value
+    is under 0.05 (claim amounts as they are); base R's ``drop1`` has the same p-values there.
     Pass ``criteria=True`` to append ``delta_aic`` and ``delta_bic`` columns
     (via ``_criteria_moved``).
     """
@@ -509,6 +527,7 @@ def drop1(
         dev_full = deviance_in_units(model, X)
     rows = []
     separated = []
+    led = {}
     for name in model._feature_order:
         drop_set = {name}
         for iname in model._interaction_order:
@@ -532,6 +551,10 @@ def drop1(
         edf_reduced = reduced.result.effective_df
         delta_dev = dev_reduced - dev_full
         delta_df = max(edf_full - edf_reduced, 1e-4)
+        # NEON: a part another column also says leaves under one degree of freedom, of which
+        # chi-square gives a tiny p for no change at all: never under one whole direction
+        reference_df = max(delta_df, 1.0)
+        shrinks = drop_set == {name} and bool(getattr(model._specs[name], "select", False))
         closed = any(closes(model._specs, model._interaction_specs, term) for term in drop_set)
 
         if not np.isfinite(phi) or phi < 0.0:
@@ -567,7 +590,7 @@ def drop1(
             p_value = (
                 _dropped_tail(model, drop_set, stat * delta_df, resid_df)
                 if closed
-                else float(f_dist.sf(stat, delta_df, resid_df))
+                else float(f_dist.sf(stat * delta_df / reference_df, reference_df, resid_df))
             )
         else:
             stat = delta_dev / chisq_scale
@@ -577,10 +600,22 @@ def drop1(
             ):
                 stat = float(np.ldexp(stat, -exponent))
             p_value = (
-                _dropped_tail(model, drop_set, stat) if closed else float(chi2.sf(stat, delta_df))
+                _dropped_tail(model, drop_set, stat)
+                if closed
+                else float(chi2.sf(stat, reference_df))
             )
+        if shrinks and phi > 0.0:
+            p_value = _curve_test(model, name)
         if found_points(model._specs[name]):
             p_value = np.nan  # its place was chosen on these data
+        elif not (shrinks or closed) and edf_full - edf_reduced <= 1e-4:
+            p_value = np.nan  # NEON: other columns say all of it, so nothing was dropped
+        if p_value < 0.05 and not scale_is_known(model._distribution):
+            mu = np.asarray(reduced.predict(reduced_X, offset=offset), dtype=np.float64)
+            spread = diagnostic_weights * (np.asarray(y, dtype=np.float64) - mu) ** 2
+            spread /= reduced._distribution.variance(mu)
+            if spread.max() > 0.25 * spread.sum():
+                led[name] = spread.max() / spread.sum()
 
         rows.append(
             {
@@ -605,6 +640,17 @@ def drop1(
     disclose_runtime_separation(
         format_drop1_runtime_message(separated), getattr(model, "_separation", "warn")
     )
+    if led:
+        named = ", ".join(f"{name!r} ({share:.0%})" for name, share in led.items())
+        warn_caller(
+            f"NEON: drop1: one row holds over a quarter of the Pearson chi-square of the model "
+            f"without {named}. The fitted dispersion then falls when the term takes that row in, "
+            "and a term that does nothing is often called significant. Cap the "
+            "largest amounts, or model them apart, before reading its p_value."
+        )
+    if not rows:  # NEON: a model without terms has nothing to drop: no rows, the usual columns
+        columns = "feature deviance_full deviance_reduced delta_deviance delta_df statistic p_value"
+        return pd.DataFrame(columns=[*columns.split(), *(["delta_aic", "delta_bic"] * criteria)])
     return pd.DataFrame(rows).sort_values("p_value").reset_index(drop=True)
 
 

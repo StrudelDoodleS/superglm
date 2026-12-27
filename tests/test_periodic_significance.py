@@ -219,15 +219,18 @@ def test_a_released_fit_and_the_solver_for_many_levels_print_the_same_test(retai
             assert row.wald_p == pytest.approx(expected[name].wald_p, rel=1e-4)
 
 
-def test_metrics_on_other_rows_reads_those_rows():
-    """``metrics(X, y).summary()`` recomputes the closed-curve test on the supplied rows rather than reusing fit state."""
+def test_metrics_on_other_rows_shows_the_fits_test():
+    """NEON: the closed curve's test is of the fit's coefficients: ``metrics().summary()`` prints it
+    on every other row as on all of them."""
     X, y = _book()
     model = _held()
     rows = {r.name: r for r in model.metrics(X.copy(), y).summary()._coef_rows}
     for name, row in _rows(model).items():
         assert rows[name].wald_p == pytest.approx(row.wald_p, rel=1e-6)
     half = {r.name: r for r in model.metrics(X[::2], y[::2]).summary()._coef_rows}
-    assert half["month"].ref_df < rows["month"].ref_df
+    assert (half["month"].ref_df, half["month"].wald_p) == pytest.approx(
+        (rows["month"].ref_df, rows["month"].wald_p), rel=1e-6
+    )
 
 
 @pytest.mark.parametrize("held", [2e9, 1e12])
@@ -323,7 +326,10 @@ def test_a_season_beside_a_large_random_effect_is_tested_as_on_full_matrices(mon
     "test, family, held", [("Chisq", "poisson", 100.0), ("F", "gaussian", 1e4)]
 )
 def test_dropping_a_season_is_referred_to_its_own_shrinkage(test, family, held):
-    """``drop1`` refers closed curves to ``sum(F_j (2 - F_j) chi2_1)`` while leaving other terms on ``delta_df``."""
+    """``drop1`` refers closed curves to ``sum(F_j (2 - F_j) chi2_1)`` while leaving other terms on ``delta_df``.
+
+    NEON: on one degree of freedom where ``delta_df`` is under it, as ``age``'s is here (0.98).
+    """
     X, y = _book(family)
     month = _month(lambda_policy=LambdaPolicy.fixed(held))
     model = SuperGLM(family=family, terms=[month, sg.s("age"), sg.cat("region")]).fit_reml(X, y)
@@ -333,9 +339,10 @@ def test_dropping_a_season_is_referred_to_its_own_shrinkage(test, family, held):
     estimated = residual_df if test == "F" else None
     for name, row in table.iterrows():
         change = row["statistic"] * (row["delta_df"] if test == "F" else 1.0)
-        plain = stats.chi2.sf(change, row["delta_df"])
+        df = max(row["delta_df"], 1.0)
+        plain = stats.chi2.sf(change, df)
         if test == "F":
-            plain = stats.f.sf(row["statistic"], row["delta_df"], residual_df)
+            plain = stats.f.sf(change / df, df, residual_df)
         if name == "month":
             expected = _tail(change, 2 * F - F @ F, estimated)
             assert row["p_value"] == expected and plain != expected
