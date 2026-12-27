@@ -276,7 +276,7 @@ def test_a_model_from_a_file_prints_the_same_report(every_kind, book):
 
 
 def test_a_frame_without_rows_is_refused_by_name(every_kind, book):
-    """NEON: before, ``zero-size array to reduction operation fmin which has no identity``."""
+    """Passing an empty ``X_train`` DataFrame to ``summary()`` would fail with an opaque NumPy reduction error instead of naming the empty frame."""
     with pytest.raises(ValueError, match="the frame has no rows"):
         every_kind.summary(X_train=book[0].iloc[:0])
 

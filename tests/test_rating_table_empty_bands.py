@@ -76,7 +76,7 @@ def _payload_blocks(payload):
 
 @pytest.mark.parametrize("column, step", [("age", 1.0), ("power", 0.25)])
 def test_a_row_over_a_gap_is_near_the_prediction_anywhere_in_its_band(book, column, step):
-    """NEON: no value has rows from 41 to 69 (age), 3 to 7 (power): every row still within 10% of predict, by area too."""
+    """A single rating band spanning a wide data gap (41-69 in age, 3-7 in power) would disagree with ``predict()`` by more than 10% across the gap for the main curve or its interaction levels."""
     X, y = book
     curve, area = sg.s(column, k=8), sg.cat("area", base="A")
     terms = [curve, area, sg.interaction(curve, area, name="pair")]

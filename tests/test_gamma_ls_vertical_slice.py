@@ -939,7 +939,7 @@ def test_gamma_two_surface_smoothing_is_start_stable_and_algorithm_matched(
     initial_lambda: float | None,
     outer: Literal["efs", "efs+newton"],
 ) -> None:
-    """NEON: pins that two starts reach the same fit; the check reads the fitted rows."""
+    """Pins that different starting values reach the same GammaLS fit across EFS and EFS+Newton routes."""
     # Hold the EFS penalty start at the original value to isolate coefficient
     # initialization. Information-scaled starts depend on the initial Fisher
     # information; exercise those separately with the full-gradient endgame.
@@ -1266,7 +1266,7 @@ def test_gamma_fixed_fit_matches_dense_on_generic_compact_routes(
     n_bins: int,
     lossless: bool,
 ) -> None:
-    """NEON: pins that the chunked and lossless binned routes reproduce the dense fit; the check reads the fitted rows."""
+    """Pins that chunked and lossless binned routes reproduce the dense fixed-lambda GammaLS fit."""
     fixture = _gamma_surface_fixture(repetitions=4)
     dense = _fit_gamma_compact_route(fixture)
     actual = _fit_gamma_compact_route(

@@ -193,7 +193,7 @@ def test_each_row_weighs_the_policies_a_prediction_gives_its_factor(kind):
     [("native", "base"), ("mean", "base"), ("mean", "north"), ("SuperLSS", "base")],
 )
 def test_a_categorical_that_prices_a_new_level_has_a_row_and_a_column_for_it(engine, unseen):
-    """NEON: unseen='base', or a group, prices a new level, and the workbook had no entry that says so."""
+    """A ``Categorical`` term that predicts unseen levels (``unseen='base'`` or a named group) would lack an ``(any other level)`` row and matching interaction column in the rating workbook."""
     X, y, seen = _book()
     groups = sg.collapse_levels(X.region[seen], groups={"north": ["R1", "R2"]})
     grouping = {"grouping": groups} if unseen == "north" else {}

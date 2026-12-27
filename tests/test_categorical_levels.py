@@ -1265,7 +1265,7 @@ class TestGroupedBindingEndToEnd:
         assert spec._pinned_levels == []
 
     def test_bind_levels_names_a_column_of_lists_as_the_fit_does(self):
-        """NEON: before, ``unhashable type: 'list'`` with no column."""
+        """Passing a column of lists to ``bind_levels`` would raise a raw unhashable-type error without naming the column."""
         X = pd.DataFrame({"g": ["a", "b", ["x"]] * 20})
         model = SuperGLM(family="poisson", features={"g": Categorical()})
         for refused in (lambda: model.bind_levels(X), lambda: model.fit(X, np.ones(60))):

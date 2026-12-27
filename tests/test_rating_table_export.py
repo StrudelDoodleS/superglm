@@ -761,7 +761,7 @@ def test_default_selected_bins_are_150():
     assert payload.selected_n_bins == 150
     assert isinstance(payload.summary, SummaryExportPayload)
     assert not hasattr(payload, "summary_lines")
-    # NEON: 150 bands, and the cuts of those in which this noisy curve moves by over 10%.
+    # Initial 150 bands plus splits where this noisy curve varies by more than 10%.
     assert 150 < len(age_block.table) < 1.1 * 150
     assert {"age", "Relativity", "Weight"} <= set(age_block.table.columns)
 
@@ -1286,7 +1286,7 @@ def test_the_continuous_kind_documentation_states_what_the_payload_emits():
     assert len(ages(model, X, 150).table) == X["age"].nunique() == 30
     assert len(ages(model, X, 29).table) < 30
     halved, X_halved, _ = _fit_ppform_doc_model(age_step=0.5)
-    # NEON: at the default 10% this noisy curve's bands are cut, into 47 rows.
+    # Use band_max_error=1.0 so high-variation splitting does not add extra rows on this noisy curve.
     assert len(ages(halved, X_halved, 150, 1.0).table) < X_halved["age"].nunique() == 30
 
     for function in _CONTINUOUS_KIND_ENTRY_POINTS.values():
@@ -3590,7 +3590,7 @@ def test_export_writes_no_file_for_an_unsupported_format(tmp_path, name, format,
 
 
 def test_export_refuses_a_folder_by_name(tmp_path):
-    """NEON: a folder was refused as an unsupported format '', or failed in openpyxl with ``format=``."""
+    """Passing a directory path to ``export_rating_tables`` would fail with an unsupported-format or openpyxl OS error instead of stating that the path is a folder."""
     model, X, y, w = _fit_export_model()
     for format in (None, "xlsx"):
         with pytest.raises(ValueError, match="is a folder"):
@@ -3598,7 +3598,7 @@ def test_export_refuses_a_folder_by_name(tmp_path):
 
 
 def _coded_book(codes):
-    """400 policies with one of four codes in ``g``, and a Poisson response."""
+    """400 rows with one of four codes in ``g`` and a Poisson response."""
     g = pd.Series(codes)[np.random.default_rng(7).integers(0, 4, 400)].reset_index(drop=True)
     return pd.DataFrame({"g": g}), np.random.default_rng(8).poisson(1.0, 400) + 1.0
 
@@ -3610,7 +3610,7 @@ def _coded_book(codes):
 )
 @pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
 def test_a_level_holds_its_weight_whatever_number_type_spells_it(term, engine):
-    """NEON: codes fitted as whole numbers and exported as decimals read Weight 0 on every level."""
+    """Whole-number level codes exported from a float column would report ``Weight`` 0 on every level."""
     X, y = _coded_book([1, 2, 3, 4])
     decimals = X.astype(float)
     if engine == "SuperGLM":
@@ -3633,7 +3633,7 @@ def test_a_level_holds_its_weight_whatever_number_type_spells_it(term, engine):
     ids=["formula", "error", "whole numbers past 2**53", "bands"],
 )
 def test_a_label_excel_would_change_is_saved_as_its_text(tmp_path, codes):
-    """NEON: '=1+1' was saved as a formula, '#N/A' as an error, 2**53 + 1 as 2**53, a pd.cut band refused."""
+    """Formula-like labels, error text, integers past ``2**53`` or ``pd.Interval`` bands would be corrupted by Excel or rejected during workbook export."""
     X, y = _coded_book(codes)
     model = SuperGLM(family="poisson", terms=[sg.cat("g")]).fit(X, y)
     path = export_rating_tables(model, tmp_path / "t.xlsx", X, y, impact_bins=())

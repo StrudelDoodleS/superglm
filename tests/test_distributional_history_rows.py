@@ -52,8 +52,7 @@ def test_default_history_releases_obsolete_row_arrays():
 
 
 def test_a_model_told_to_keep_no_rows_keeps_none():
-    """NEON: the predictors and parameters of the last fits of the search stayed on the model, and
-    in its file, one entry a row, under ``retain_rows=False``."""
+    """A ``SuperLSS`` fitted with ``retain_rows=False`` would still retain per-row ``eta`` and ``theta`` arrays in memory and in saved files."""
     bare, full = _fit(retain_rows=False), _fit()
     assert bare.fit_state.solver_result is bare.smoothing.terminal_fit
     for fit in bare.smoothing.coefficient_fits:

@@ -741,13 +741,9 @@ def test_a_value_in_a_row_the_split_ignores_is_never_read_as_a_number():
 
 @pytest.mark.pins_behaviour
 def test_any_label_the_fit_accepts_is_grouped():
-    """NEON: a categorical input fitted with ``missing="average"`` accepts a blank on new rows, so
-    actual over expected groups those rows by themselves, as it does any label the fit has not
-    seen, and answers as the other three checks do. The missing group comes after every label,
-    whose order is its own, and stays apart from a fitted level spelled like it. Labels of types
-    with no common order are ordered by their text. Mutation checks: grouping the labels as given
-    raises ``ValueError`` on the missing one, grouping them under the missing group's text merges
-    it with that level, and sorting labels of no common order raises ``TypeError``."""
+    """Pins that a categorical fitted with ``missing="average"`` groups blank validation rows
+    separately in actual-over-expected checks, after all non-blank levels and distinct from a
+    fitted level spelt ``"(missing)"``, and orders mixed-type labels by text."""
     family = GaussianLS()
     y = 10.0 + np.random.default_rng(123).normal(size=100)
     for labels, held, levels in (
@@ -1502,12 +1498,9 @@ _MISSING = (
     ids=["unseen", "many-unseen", "na-as-unseen", "na-grouped"],
 )
 def test_every_split_the_fit_refuses_is_unavailable_with_its_reason(calm, grouped, labels, reason):
-    """A held-out split holding a label the fit refuses to predict gives every check, the three a
-    user adds among them, a sentence naming the column, the labels where there are few, and what
-    to do, and simulates nothing: a level the fit never saw under ``unseen="error"``, and
-    (NEON:) a blank, alone or in a grouped categorical whose ``unseen="base"`` takes a new level.
-    Before, each check raised the library's refusal, which the page shows as an internal editor
-    error."""
+    """A held-out split with an unseen level under ``unseen="error"`` or a blank (plain or
+    grouped under ``unseen="base"``) would surface an internal editor error instead of marking
+    every check unavailable with the column name and remedy."""
     lss = _grouped_calm() if grouped else calm.lss
     X = calm.validation.X.astype({"g": object})
     for start, label in enumerate(labels):

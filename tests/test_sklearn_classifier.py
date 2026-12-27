@@ -73,9 +73,8 @@ class TestClassifierContract:
 
     @pytest.mark.parametrize("dtype", ["bool", "object", "boolean"])
     def test_a_fit_on_booleans_predicts_booleans(self, binary_data, dtype):
-        """NEON: ``classes_`` and ``predict`` are booleans, as scikit-learn's classifiers give, so
-        a prediction works as a mask. Before, both were numbers and ``X[predict(X)]`` read rows
-        0 and 1 by position."""
+        """A classifier fitted on booleans would return numeric ``classes_`` and integer predictions,
+        breaking boolean-mask indexing such as ``X[clf.predict(X)]``."""
         X, y = binary_data
         clf = SuperGLMClassifier(selection_penalty=0).fit(X, pd.Series(y == 1).astype(dtype))
         numbers = SuperGLMClassifier(selection_penalty=0).fit(X, y)
@@ -84,7 +83,7 @@ class TestClassifierContract:
 
     @pytest.mark.parametrize("infinite", [np.inf, -np.inf])
     def test_infinity_is_not_a_label(self, binary_data, infinite):
-        """NEON: refused in scikit-learn's own words. Before, it was fitted as a class."""
+        """Infinite values in ``y`` would be fitted as a valid class label instead of raising ``ValueError``."""
         X, y = binary_data
         with pytest.raises(ValueError, match="Input y contains infinity"):
             SuperGLMClassifier(selection_penalty=0).fit(X, np.where(y == 1, infinite, 0.0))

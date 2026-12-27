@@ -304,7 +304,7 @@ class TestBinStrategy:
             m.discretization_impact(df, y, sample_weight=w, bin_strategy="bogus")
 
     def test_a_misspelt_strategy_is_refused_of_a_model_of_factors(self):
-        """NEON: with nothing to bin, a strategy that does not exist was accepted."""
+        """A misspelt ``bin_strategy`` on a categorical-only model would be silently ignored instead of raising ``ValueError``."""
         X, y = pd.DataFrame({"g": ["a", "b"] * 20}), np.arange(40.0) % 3
         m = SuperGLM(family="poisson", features={"g": Categorical()}).fit(X, y)
         for call in (m.discretization_impact, m.rating_table_payload):

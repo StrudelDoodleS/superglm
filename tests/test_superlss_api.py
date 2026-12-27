@@ -1070,7 +1070,7 @@ def test_fixed_fit_honours_component_lambda_policy_without_duplicate_input() -> 
 
 
 def test_a_fixed_fit_of_a_curve_without_strengths_points_to_fit_reml() -> None:
-    """NEON: before, ``missing penalty lambda names: ['location:x#wiggle']`` and no more."""
+    """Calling ``SuperLSS.fit`` on a model with smooths and no ``lambdas=`` would fail with only internal penalty names instead of pointing to ``fit_reml()``."""
     frame, response, _, _ = _fixture()
     model = SuperLSS(GaussianLS(), location=[s("x", k=6)])
     with pytest.raises(ValueError, match=r"call fit_reml.*'location:x#wiggle'"):

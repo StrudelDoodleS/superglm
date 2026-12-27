@@ -1,8 +1,8 @@
-"""NEON: what `_validate_categorical_levels` calls a blank, and what it calls an unseen level.
+"""What ``_validate_categorical_levels`` treats as a missing value versus an unseen level.
 
-NEON: a blank is a blank in every spelling: `None`, `NaN` of any number type, `pd.NA`, `pd.NaT`.
-It is refused as a missing value and never as a level the fit did not see, so `unseen="base"`,
-which governs unseen levels only, does not price it.
+Every missing sentinel (``None``, ``NaN`` of any numeric type, ``pd.NA``, ``pd.NaT``) is
+rejected as a missing value rather than an unseen level, so ``unseen="base"`` never
+predicts a blank row as the base level.
 
 The membership half is pinned here too, and it is the half with a mechanism
 behind it: the validator needs a level *set*, never an ordering. A scan that

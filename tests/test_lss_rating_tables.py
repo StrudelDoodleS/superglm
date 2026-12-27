@@ -518,7 +518,7 @@ def test_the_summary_names_each_parameter_as_the_editor_does_with_its_code_name_
         ("Mean", "mean", "Mean"),
         ("Overdispersion", "theta", "Overdispersion"),
     ]
-    # NEON: the family's own names, as the editor shows them: a Gaussian's or a Lomax's scale read "CV".
+    # Each family supplies its own parameter display names, matching the editor (not a fixed lookup table).
     X, y = pd.DataFrame({"g": ["a", "b"] * 60}), np.random.default_rng(3).gamma(2.0, 1.0, 120)
     for family in (GaussianLS(), LomaxLSS(), LogNormalLS(), GammaLS()):
         names = {

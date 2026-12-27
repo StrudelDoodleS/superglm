@@ -368,9 +368,9 @@ def test_tuple_valued_levels_are_priced_at_the_base(crossed):
 
 
 def test_two_columns_that_name_the_same_rows_expect_the_same_total():
-    """NEON: a region and a flag both name the 100 rows without claims. Each line expects what the
-    rows would have at both bases. Before, one line moved its own column alone, so the rows kept
-    the other column's price and the flag's line expected about nothing."""
+    """When two separated terms select the same all-zero rows, moving only one term to its base
+    would leave the other term's separated coefficient in place and understate the base-rate
+    expected total."""
     X = pd.DataFrame({"c": np.repeat(["a", "z"], 100), "b": np.tile(["P", "Q"], 100)})
     X["flag"] = np.where(X["c"] == "z", "special", "rest")
     terms = {"c": Categorical(base="a"), "flag": Categorical(base="rest"), "b": Categorical()}
