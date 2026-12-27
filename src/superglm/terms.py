@@ -344,7 +344,8 @@ default="uniform"
         ``"quantile_tempered"`` tempers that concentration. NEON: with ``"uniform"``, this
         curve's interactions (a curve by group, a tensor, a varying slope) place their own
         knots at quantiles when the kind is ``"cr"``; ``knots=`` or another rule is followed, and
-        ``select=True``, ``period=`` or ``m`` other than 2 keeps this curve's knots.
+        ``period=`` or ``m`` other than 2 keeps this curve's knots (as ``select=True`` does
+        for a curve by group).
     penalty : {"ssp", "none"} or None, default="ssp"
         Enable SSP basis reparametrization, or disable it with ``"none"``
         (``None`` also disables it).
