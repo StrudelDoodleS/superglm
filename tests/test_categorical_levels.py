@@ -602,7 +602,7 @@ class TestAdoptionHooks:
         assert spec._level_source == "dtype"
 
     def test_a_category_the_grouping_leaves_out_is_read_as_in_a_text_column(self):
-        """NEON: mutation check: on ``82eef075f`` both category fits stop with ``KeyError: 'a'``."""
+        """A categorical column with an unused category outside its grouping fits and predicts like a string column instead of failing with a KeyError."""
         X = pd.DataFrame({"g": np.tile(["a", "b", "c", "d"], 30)})
         y, named = np.tile([1.0, 2.0, 3.0, 5.0], 30), X.astype("category")
         rows = X["g"] != "a"
@@ -621,10 +621,7 @@ class TestAdoptionHooks:
 
     @pytest.mark.parametrize("kind", ["codes", "dates"])
     def test_the_categories_of_a_grouped_column_are_read_as_its_labels(self, kind):
-        """NEON: codes made floats by blanks, and dates, meet the grouping as in a plain column.
-
-        NEON: mutation check: on ``764be90f6`` the category fit stops with a ``KeyError``.
-        """
+        """Categorical columns of nullable numeric codes or dates match a grouping's labels just like plain columns instead of losing their categories or failing with a KeyError."""
         code = pd.Series(np.tile([0.0, 1.0, 2.0, 3.0, np.nan], 24))
         names, groups = ["1", "2", "3"], {"Other": ["2", "3"]}
         if kind == "dates":

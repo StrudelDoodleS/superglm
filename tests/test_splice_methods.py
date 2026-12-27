@@ -1539,11 +1539,7 @@ def test_the_declared_levels_of_a_tail_term_stand():
 
 @pytest.mark.parametrize("dtype", ["object", "category"])
 def test_a_level_a_tails_grouping_leaves_out_is_named_at_the_fit(dtype):
-    """NEON: the fit names the column and the level that only the body has.
-
-    NEON: mutation check: on ``82eef075f`` a text column says nothing and a category column stops
-    with ``KeyError: 'a'``.
-    """
+    """Fitting a splice warns with the column and level when a tail grouping leaves out a body-only level, and prediction refuses that level."""
     X, y = _claims_missing_above(["a"])
     tail, named = GeneralizedParetoLSS(), X.astype({"region": dtype})
     region = cat("region", grouping=collapse_levels(["b", "c"], groups={"one": ["c"]}))
@@ -1559,11 +1555,7 @@ def test_a_level_a_tails_grouping_leaves_out_is_named_at_the_fit(dtype):
 
 @pytest.mark.parametrize("uncovered", ["one", "every row"])
 def test_a_raw_level_named_like_a_group_and_a_tail_of_uncovered_rows_are_named(uncovered):
-    """NEON: the grouping is asked about the raw label ``one``, not about its group ``one``.
-
-    NEON: a tail whose every row has an uncovered level leaves the factor out and says why. Mutation
-    check: on ``764be90f6`` neither fit names the level.
-    """
+    """A raw level sharing a group's name and a tail containing only an uncovered level are both named in the splice fit warning."""
     if uncovered == "one":
         X, y = _claims_missing_above(["a"])
         X, match = X.replace({"region": {"a": "one"}}), r"has levels \['one'\].*grouping"
@@ -1579,13 +1571,7 @@ def test_a_raw_level_named_like_a_group_and_a_tail_of_uncovered_rows_are_named(u
 @pytest.mark.parametrize("elsewhere", [True, False])
 @pytest.mark.parametrize("method", ["layer", "split"])
 def test_a_tail_lowers_a_polynomial_its_levels_cannot_identify(method, elsewhere):
-    """NEON: with two of three levels above the threshold, degree 2 is fitted as degree 1.
-
-    NEON: the third level may have rows below the threshold (``elsewhere``) or none at all.
-
-    NEON: a line through two levels gives each its own scale, so there the tail is that of the plain
-    factor. Mutation check: on ``82eef075f`` the fit stops with "needs more than 2 distinct x values".
-    """
+    """An ordered polynomial whose degree exceeds what the tail's observed curve levels can identify is lowered with a warning and matches a plain factor on those levels."""
     X, y = _claims_missing_above(["c"])
     if not elsewhere:
         X, y = X[X["region"] != "c"], y[X["region"] != "c"]
@@ -1594,7 +1580,9 @@ def test_a_tail_lowers_a_polynomial_its_levels_cannot_identify(method, elsewhere
         return Splice(GammaLS(), threshold=2000.0, terms=[spec], method=method).fit(X, y)
 
     ordered = OrderedCategorical(order=["a", "b", "c"], basis=Polynomial(degree=2))
-    with pytest.warns(UserWarning, match=r"'region' has rows for 2 levels.*Polynomial\(degree=1\)"):
+    with pytest.warns(
+        UserWarning, match=r"'region' has rows for 2 curve levels.*Polynomial\(degree=1\)"
+    ):
         lowered = fitted(term("region", ordered))
     free = _quiet(fitted, cat("region"))
     met = ROWS[:2]
@@ -1612,7 +1600,7 @@ def _crossed_tail(**region):
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("fit", ["fit", "fit_reml"])
 def test_held_strengths_do_not_move_a_reference_level_the_caller_named(fit):
-    """NEON: pins that ``base="b"`` stands and strengths fitted against ``a`` are refused with it."""
+    """Pins that an explicit observed base level stands and incompatible held smoothing strengths fitted against another base are refused."""
     X, y = _claims_missing_above(["c"])
     held = {"tail.scale:x#wiggle": 2.0, "tail.scale:x:region[b]#wiggle": 6.0}
     with pytest.raises(ValueError, match=r"names the tail does not have: .*\[b\]#wiggle"):
@@ -1620,11 +1608,7 @@ def test_held_strengths_do_not_move_a_reference_level_the_caller_named(fit):
 
 
 def test_held_strengths_whose_reference_level_has_no_large_claim_take_another():
-    """NEON: the level with the most large claims is the reference and its strength is dropped.
-
-    NEON: a name for a level no row has is still refused. Mutation check: on ``764be90f6`` the first
-    fit stops, "names the tail does not have".
-    """
+    """When the reference level implied by held smoothing strengths has no tail rows, the most common tail level becomes the reference and its strength is dropped, while truly unknown names are still refused."""
     X, y = _claims_missing_above(["a"])
     X["region"] = np.where((X["region"] == "b") & (X["x"] < 0.7) & (y > 2000.0), "c", X["region"])
     held = {f"tail.scale:x{at}#wiggle": 3.0 for at in ("", ":region[b]", ":region[c]")}

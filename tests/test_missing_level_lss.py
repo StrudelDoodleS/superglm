@@ -389,11 +389,7 @@ REGION = sg.cat("region", base="North", missing="level")
 
 @pytest.mark.parametrize("missing", ["level", "average"])
 def test_a_blank_is_read_against_a_reference_level_that_is_a_group(missing):
-    """NEON: grouping one level under another name moves nothing in the summary's blank row.
-
-    NEON: if this fails, ``summary()`` of a grouped factor with blanks stops. Mutation check: on
-    ``82eef075f`` it says "unseen categorical levels at predict time: ['one']".
-    """
+    """A grouped categorical factor with blanks prints summary() and matches the ungrouped blank effect and standard error when its reference level is a group name."""
     X, _, _ = book()
     y, family = severity(X), GammaLS()
     X["area"] = X["area"].astype(object).mask(np.arange(len(X)) % 7 == 0, None)

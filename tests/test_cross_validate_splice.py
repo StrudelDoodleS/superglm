@@ -220,11 +220,7 @@ def test_a_level_no_large_loss_has_is_scored_in_every_fold(rows):
 
 
 def test_held_strengths_keep_the_reference_level_they_were_fitted_with(rows):
-    """NEON: the body's most exposed level is not the book's, and the folds hold ``lambdas_`` all the same.
-
-    NEON: each fold is the splice fitted by hand on its rows with both reference levels named.
-    Mutation check: on ``82eef075f`` every fold stops, "names the body does not have".
-    """
+    """Cross-validation with held splice smoothing strengths keeps the reference level implied by those strengths on each fold, even when another level has more rows in a piece, rather than failing with unknown lambda names."""
     X, y, _ = rows
     above, place = y > U, np.arange(len(y)) % 100
     X = X.assign(area=np.where(place < np.where(above, 95, 48), "A", "B"))
@@ -258,10 +254,7 @@ def test_held_strengths_keep_the_reference_level_they_were_fitted_with(rows):
 
 @pytest.mark.parametrize("dtype", ["object", "category"])
 def test_held_strengths_of_a_level_held_out_whole_are_left_out_of_its_fold(rows, dtype):
-    """NEON: every row of area C is in the test fold; that fold is the splice without C's strengths.
-
-    NEON: mutation check: on ``764be90f6`` the fold stops, "names the tail does not have".
-    """
+    """When an entire level sits in a test fold, cross-validation drops that level's held smoothing strengths from the training fold instead of failing with unknown lambda names."""
     X, y, _ = rows
     X = X.assign(area=np.array(["A", "A", "B", "C"])[np.arange(len(y)) % 4]).astype({"area": dtype})
     away = (X["area"] == "C").to_numpy()
@@ -284,7 +277,7 @@ def test_held_strengths_of_a_level_held_out_whole_are_left_out_of_its_fold(rows,
     )
     held = {name: value for name, value in held.items() if "[C]" not in name}
     by_hand = splice().fit(X[~away].astype({"area": object}), y[~away], lambdas=held)
-    # NEON: C reads the reference level.
+    # Held-out level C falls back to the reference level.
     expected = by_hand.scores(X[away].assign(area="A"), y[away], which=("log",))["log"].mean()
     assert result.fold_scores.loc[0, "nll"] == pytest.approx(expected, rel=1e-10)
 

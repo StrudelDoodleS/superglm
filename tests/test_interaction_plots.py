@@ -398,7 +398,7 @@ class TestInteractionPlotAPI:
         assert {"age", "bm", "density", "hdr_mass"} <= set(payload["density"].columns)
 
     def test_the_shading_of_a_closed_axis_joins_at_its_ends(self):
-        """NEON: rows spread evenly round the year shade both ends of the month axis as its middle."""
+        """Uniformly spaced rows round a closed axis shade both ends at the same density as the middle instead of dropping by half at the join."""
         month, age = np.meshgrid(np.arange(1.0, 13.0, 0.25), np.linspace(18.0, 80.0, 25))
         X = pd.DataFrame({"month": month.ravel(), "age": age.ravel()})
         y = np.random.default_rng(1).poisson(1.0, len(X)).astype(float)
@@ -409,7 +409,7 @@ class TestInteractionPlotAPI:
         np.testing.assert_allclose(by_month, by_month.max(), rtol=0.01)
 
     def test_equal_exposure_shades_alike_in_any_row_order(self):
-        """NEON: one row an hour a month is equally dense everywhere, so each cell's region holds all the mass."""
+        """Equally dense cells on closed axes receive the same highest-density mass regardless of row order instead of splitting into uneven bands."""
         hour, month = np.meshgrid(np.arange(24.0), np.arange(12.0))
         X = pd.DataFrame({"hour": hour.ravel(), "month": month.ravel()})
         y = np.random.default_rng(1).poisson(1.0, len(X)).astype(float)

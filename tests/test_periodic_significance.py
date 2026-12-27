@@ -195,7 +195,7 @@ def test_what_a_curve_lends_other_terms_is_not_in_its_own_test():
 
 @pytest.mark.pins_behaviour
 def test_a_crossing_on_part_of_the_circle_is_tested_as_the_open_curve_it_is():
-    """NEON: Pins ``summary()``'s test of an interaction restricted to a stretch of the circle: the open curve's."""
+    """Pins summary()'s open-curve test for an interaction restricted to a stretch of a closed axis."""
     model = _held(regions=1.0, within=(3, 9))
     for name, row in _rows(model).items():
         assert (row.ref_df > 1.05 * row.edf) == (":" in name)
@@ -323,7 +323,7 @@ def test_a_season_beside_a_large_random_effect_is_tested_as_on_full_matrices(mon
     "test, family, held", [("Chisq", "poisson", 100.0), ("F", "gaussian", 1e4)]
 )
 def test_dropping_a_season_takes_the_test_in_summary(test, family, held):
-    """NEON: ``drop1()`` gives a closed curve ``summary()``'s test (Wood 2013), like the open ``age`` beside it; a deviance drop at the smoothing chosen on the same rows calls an idle season significant too often."""
+    """drop1() reports summary()'s Wood (2013) statistic and p-value for closed and open curves alike instead of over-rejecting via a fixed-smoothing deviance drop."""
     X, y = _book(family)
     month = _month(lambda_policy=LambdaPolicy.fixed(held))
     model = SuperGLM(family=family, terms=[month, sg.s("age"), sg.cat("region")]).fit_reml(X, y)

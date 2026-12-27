@@ -272,7 +272,7 @@ def test_a_model_saved_by_0_45_left_no_row_out():
 
 @pytest.mark.pins_behaviour
 def test_dropping_a_term_is_compared_on_the_fitted_rows():
-    """NEON: Pins the rows ``drop1()`` compares on: without Area the fit finds no range of its own, and would read every row. Area's own test is ``summary()``'s, whose level effects are read at each curve's average over the rows given, so it is not compared."""
+    """Pins that drop1() compares reduced fits on the model's fitted rows (excluding statistic and p_value for curves, which come from summary() evaluated over the supplied rows)."""
     X, y, out = poisson_book()
     model = fitted(declared(), X, y)
     other = without_the_rows(model, X, y, out)

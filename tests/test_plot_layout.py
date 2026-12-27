@@ -248,7 +248,7 @@ def test_the_density_strip_never_forms_a_grid_by_row_matrix():
 
 
 def test_the_shading_of_a_pair_is_the_exact_kde_in_blocks_of_rows():
-    """NEON: the 2-D density is the exact weighted KDE, and its memory is a block's, not the rows'."""
+    """2D interaction density shading matches the full weighted Gaussian KDE while bounding peak memory to one row block."""
     import tracemalloc
 
     rng = np.random.default_rng(10)

@@ -424,7 +424,7 @@ class TestDrop1DispersionScaling:
         assert row["statistic"] == pytest.approx(expected_delta)
 
     def test_an_idle_factor_of_many_levels_has_near_nominal_false_alarms(self):
-        """NEON: 20 seeded gamma fits of log-normal amounts, five a level on 40 levels that do nothing: the full fit's dispersion follows the levels and calls most of them, the larger of it and the reduced fit's at most 3 (5% expected)."""
+        """Across 20 Gamma fits with an idle 40-level factor (5 rows per level), dividing by the larger of the full and reduced-implied dispersions prevents false-alarm inflation while keeping p_value consistent with statistic and delta_df."""
         X = pd.DataFrame({"g": np.repeat(np.arange(40), 5).astype(str)})
         tables = []
         for seed in range(20):
@@ -438,7 +438,7 @@ class TestDrop1DispersionScaling:
 
     @pytest.mark.pins_behaviour
     def test_a_gaussian_factor_keeps_the_exact_f_test(self):
-        """NEON: Pins the F test of a Gaussian factor with unequal levels to ``scipy.stats.f_oneway``."""
+        """Pins the drop1() F test for a Gaussian factor with unequal group sizes to scipy.stats.f_oneway."""
         sizes = [90, 60, 30, 12, 5, 2, 1]
         X = pd.DataFrame({"g": np.repeat(list("ABCDEFG"), sizes)})
         y = np.random.default_rng(1).normal(size=200)
@@ -449,7 +449,7 @@ class TestDrop1DispersionScaling:
         assert row["p_value"] == pytest.approx(expected.pvalue, rel=1e-10)
 
     def test_levels_with_too_few_claims_are_said(self):
-        """NEON: ``drop1()`` warns when a significant factor's levels hold two claims each and stays quiet at 60 claims a level under the same strong effect."""
+        """drop1() warns when a significant multi-level factor has too few non-zero responses per tested coefficient, and stays quiet when each level is well populated."""
         rng = np.random.default_rng(0)
         for rows, told in ((500, True), (15_000, False)):
             level = rng.integers(0, 40, rows)
@@ -463,7 +463,7 @@ class TestDrop1DispersionScaling:
             assert sum("too few" in str(w.message) for w in caught) == told
 
     def test_a_curve_smoothed_to_nothing_keeps_the_test_in_summary(self):
-        """NEON: a curve whose penalty leaves no free direction, smoothed until its effective d.f. is under 1e-4: ``drop1()`` gives ``summary()``'s p-value, not NaN."""
+        """A curve penalised down to effective d.f. below 1e-4 reports its summary() p-value in drop1() instead of NaN."""
         rng = np.random.default_rng(3)
         X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 600)})
         y = rng.poisson(np.exp(0.4 * np.sin(X["x"]))).astype(float)
@@ -474,7 +474,7 @@ class TestDrop1DispersionScaling:
         assert model.drop1(X, y)["p_value"].item() == row.wald_p
 
     def test_an_idle_curve_has_near_nominal_false_alarms(self):
-        """NEON: 40 seeded gamma books with a curve ``x`` that does nothing, ``select=True`` in every other book: ``drop1()`` gives ``summary()``'s p-value (Wood 2013) for both kinds, below 5% in at most 6 (three binomial SEs; a deviance-drop test on the smoothing held fixed calls more)."""
+        """Across 40 Gamma datasets with an idle curve (half with select=True, half without), drop1() reports summary()'s Wood (2013) p-value and keeps false alarms near 5% (at most 6 of 40)."""
         called = 0
         for seed in range(40):
             rng = np.random.default_rng(600 + seed)
@@ -591,7 +591,7 @@ class TestDrop1DispersionScaling:
 
     @pytest.mark.pins_behaviour
     def test_one_amount_that_leads_the_dispersion_is_said(self):
-        """NEON: Pins the warning on a leading row: one extreme response bends an idle curve towards itself, so ``drop1()`` calls the curve significant and a warning names the term; ordinary gamma responses stay quiet."""
+        """Pins the dominant-row warning in drop1(): one extreme response pulling a Gamma curve significant emits a warning naming the term, while ordinary responses stay quiet."""
         rng = np.random.default_rng(0)
         X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 2000)})
         model = SuperGLM(family="gamma", selection_penalty=0.0, features={"x": Spline()})

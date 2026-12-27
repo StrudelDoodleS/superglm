@@ -656,11 +656,7 @@ def test_an_array_offset_is_cut_to_the_rows_of_each_candidate():
 
 
 def test_a_factor_with_one_level_left_above_a_candidate_leaves_its_tail():
-    """NEON: the candidate is fitted as a splice's tail is: without the factor, and the notes say so.
-
-    NEON: scale and modified scale are one number there too. Mutation check: on ``82eef075f`` the
-    candidate is dropped, or refused at the lowest.
-    """
+    """At a candidate threshold where a factor leaves only one level, threshold_stability omits the factor, records a note, and still reports scale and modified scale."""
     # one shape, a scale by group: the small-scale group has no claim above 2
     rng = np.random.default_rng(122)
     y = 0.2 + np.r_[_gpd(rng, 100, 0.3, scale=0.1), _gpd(rng, 300, 0.3, scale=3.0)]
@@ -681,10 +677,7 @@ def test_a_factor_with_one_level_left_above_a_candidate_leaves_its_tail():
 
 
 def test_a_shape_level_lost_above_a_candidate_reads_the_reference_level():
-    """NEON: the book's mean shape reads group C, which has no claim above 2, at the reference level.
-
-    NEON: mutation check: on ``82eef075f`` the candidate is dropped for the unseen level 'C'.
-    """
+    """At a candidate threshold where a shape factor loses a level, threshold_stability evaluates that level at the reference level and notes it instead of dropping the candidate."""
     # a shape by group over three groups: C has no claim above 2, A and B still do
     rng = np.random.default_rng(123)
     y = (
@@ -710,10 +703,7 @@ def test_a_shape_level_lost_above_a_candidate_reads_the_reference_level():
 
 
 def test_held_strengths_of_level_curves_keep_their_reference_level_at_every_candidate():
-    """NEON: above a candidate another level may hold the most claims; the strengths' names do not move.
-
-    NEON: mutation check: on ``82eef075f`` the candidate is dropped, "unknown penalty lambda names".
-    """
+    """threshold_stability keeps the reference level implied by held level-curve strengths even when another level has more rows above a candidate threshold."""
     rng = np.random.default_rng(124)
     frame = pd.DataFrame({"x": rng.uniform(size=900), "group": np.repeat(["A", "B"], [540, 360])})
     y = 1.0 + np.r_[_gpd(rng, 540, 0.3), _gpd(rng, 360, 0.3, scale=4.0)]
@@ -734,7 +724,7 @@ def test_held_strengths_of_level_curves_keep_their_reference_level_at_every_cand
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("held", [2.5, 0.0, 2])
 def test_a_tail_held_at_one_number_is_refitted_with_it(held):
-    """NEON: pins that ``fit(lambdas=<number>)`` is replayed with that number, zero too."""
+    """Pins that threshold_stability replays a scalar lambdas setting (including zero) on every candidate refit."""
     frame, y = _book()
     family, keep = GeneralizedParetoLSS(), y > 2.0
     by = cat("band")
@@ -750,10 +740,7 @@ def test_a_tail_held_at_one_number_is_refitted_with_it(held):
 
 
 def test_a_splices_strengths_for_a_level_below_its_threshold_are_replayed_there():
-    """NEON: group B has no claim above 3, so the splice at 3 has no strength for it; the plot at 1 has.
-
-    NEON: mutation check: on ``764be90f6`` the plot stops, "missing penalty lambda names".
-    """
+    """threshold_stability replays held smoothing strengths supplied to a splice for levels that reappear below the splice's fitted threshold."""
     rng = np.random.default_rng(125)
     group = np.repeat(["A", "B", "C"], [400, 300, 400])
     frame = pd.DataFrame({"x": rng.uniform(size=1_100), "group": group})

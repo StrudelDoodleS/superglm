@@ -798,7 +798,7 @@ def test_a_stop_slope_over_a_substituted_curvature_is_withheld_with_its_reason(
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("law", [superglm.GaussianLS, superglm.TwoPieceNormalLSS])
 def test_a_fit_whose_noise_is_under_the_scale_floor_says_so(law, discrete):
-    """NEON: noise of 0.003 under scale_floor=0.01 is warned about, in the summary and in diagnose()."""
+    """A fit whose constant noise sits below scale_floor emits one warning, prints it in summary(), and reports numerics.scale_floor in diagnose(), staying quiet once the floor is removed."""
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"x": rng.uniform(0, 1, 400)})
     rate = 0.05 + 0.004 * np.sin(6 * X.x.to_numpy()) + 0.003 * rng.normal(size=400)
@@ -822,7 +822,7 @@ def test_a_fit_whose_noise_is_under_the_scale_floor_says_so(law, discrete):
 
 
 def test_a_scale_curve_under_the_floor_on_part_of_the_rows_says_how_many():
-    """NEON: noise from 0.004 to 0.06 along z is near scale_floor=0.01 on the quiet rows only."""
+    """A varying scale curve that drops near scale_floor on part of the data reports the exact count of affected rows in the warning."""
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"z": rng.uniform(0, 1, 1000)})
     y = 0.004 * np.exp(2.7 * X.z.to_numpy()) * rng.normal(size=1000)
@@ -834,7 +834,7 @@ def test_a_scale_curve_under_the_floor_on_part_of_the_rows_says_how_many():
 
 @pytest.mark.parametrize("known", [False, True])
 def test_a_scale_that_varies_is_warned_about_above_the_floor_and_one_number_is_not(known):
-    """NEON: classes with noise 0.004, 0.016, 0.064 are bent by scale_floor=0.01 with no row at it; one free noise of 0.01006 is right."""
+    """A varying scale bent above scale_floor warns with a suggestive diagnostic finding, whereas a constant scale freely estimated just above the floor stays quiet."""
     noise = np.random.default_rng(1).normal(size=(3, 200))
     noise = (noise - noise.mean(axis=1, keepdims=True)) / noise.std(axis=1, keepdims=True)
     X = pd.DataFrame({"z": np.repeat([0.0, 1.0, 2.0], 200)})
