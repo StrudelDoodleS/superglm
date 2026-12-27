@@ -1,9 +1,15 @@
-"""NEON: Parts of superglm that no other program had checked, against numbers from outside.
+"""Pin superglm outputs against reference numbers from outside libraries.
 
-NEON: one test for each kind of number: predictions with their errors, p-values, sizes and powers with
-intervals, spreads of random effects, the workbook, the total of a book. The numbers are in
-``tests/fixtures/outside_answers.json`` with the versions and the call of each; the books are in
-``tests/fixtures/outside_answers/``. ``tests/oracles/outside_answers_*`` writes both.
+Six tests cover one kind of output each: linear predictors and standard errors
+(with effective degrees of freedom or log-likelihood), term p-values, negative
+binomial size and Tweedie power with 95% intervals, spreads of two random
+effects, portfolio totals and quantile intervals, and policies rated from
+exported Excel workbooks.
+
+Reference numbers, library versions and generating calls live in
+``tests/fixtures/outside_answers.json``, and the two simulated books live in
+``tests/fixtures/outside_answers/``. The scripts under
+``tests/oracles/outside_answers_*`` regenerate both.
 """
 
 from __future__ import annotations
@@ -24,8 +30,9 @@ from superglm import Constraint, LambdaPolicy, cat, s, ti
 from superglm import interaction as pair
 from superglm import re as effect
 
-# NEON: units: a difference of predictors over the outside error; an error, p-value, size or power relative.
-# NEON: SOLVED: nothing is searched. SEARCHED: REML or hold-out picks the smoothing (reasons in test_outside_pins.py).
+# Linear-predictor differences are scaled by the outside standard error; standard errors,
+# EDF and random-effect spreads use relative tolerances. SOLVED applies when no smoothing
+# search runs; SEARCHED applies when REML or NCV chooses smoothing (see test_outside_pins.py).
 SOLVED, SEARCHED = 1e-5, 1e-3
 FIXTURES = Path(__file__).parent / "fixtures"
 KEPT = json.loads((FIXTURES / "outside_answers.json").read_text(encoding="utf-8"))
@@ -80,7 +87,8 @@ def _ruled(rule):
 
 
 CLAIMS, AMOUNT = ("poisson", "claims"), ("gamma", "amount")
-ONE_NUMBER = {  # NEON: SuperGLM: family, response, terms, and how it is fitted
+# SuperGLM cases: (family, response column, terms, fitting route).
+ONE_NUMBER = {
     ("statsmodels", "sale_plain"): ("binomial", "sale", ["age", REGION], "fit"),
     ("mgcv", "sale"): ("binomial", "sale", [AGE, REGION], "reml"),
     ("mgcv", "by"): (*CLAIMS, [AGE, REGION, pair(AGE, REGION)], "reml"),
@@ -115,7 +123,8 @@ def _gauss(*terms, scale=()):
     return lambda: sg.SuperLSS(GAUSS, location=list(terms), scale=list(scale))
 
 
-EVERY_PARAMETER = {  # NEON: SuperLSS: response, and the model
+# SuperLSS cases: (response, predictor map, family) for gamlss, or (response, model factory).
+EVERY_PARAMETER = {
     ("gamlss", "lognormal"): ("lognormal", {"location": "x", "scale": "z"}, NORMAL),
     ("gamlss", "gengamma"): ("gengamma", {"location": "x", "shape": "x"}, GAMMA),
     ("gamlss", "pareto"): ("pareto", {"scale": "x"}, sg.GeneralizedParetoLSS()),
@@ -186,7 +195,10 @@ def _agree(link, error, kept_link, kept_error, part):
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("case", [*ONE_NUMBER, *EVERY_PARAMETER], ids="-".join)
 def test_predictors_and_their_errors(case):
-    """NEON: pins the linear predictor and its standard error, and the degrees of freedom or the likelihood."""
+    """Linear predictors, standard errors, probabilities, EDF or log-likelihood would drift.
+
+    Pins each SuperGLM and SuperLSS case against its stored outside fit on the evaluation rows.
+    """
     kept = KEPT[case[0]][case[1]]
     if case in ONE_NUMBER:
         m = _one_number(case)
@@ -202,7 +214,7 @@ def test_predictors_and_their_errors(case):
     m = _every_parameter(case)
     link, error = m.predict_link(LOSSES_AT if case[0] == "gamlss" else AT, se_fit=True)
     assert set(link) == set(kept["link"])
-    # NEON: pscl's errors come from optim()'s own second differences, right to about 1e-4
+    # pscl's standard errors come from optim()'s finite-difference Hessian (accurate to ~1e-4).
     part = SEARCHED if case[0] == "mgcv" or case[1] == "hurdle_counts" else SOLVED
     for name in link:
         _agree(link[name], error[name], kept["link"][name], kept["error"][name], part)
@@ -210,7 +222,9 @@ def test_predictors_and_their_errors(case):
         assert m.result_.log_likelihood == pytest.approx(kept["loglik"], rel=1e-8)
 
 
-P_VALUES = [  # NEON: model, our term, mgcv's name of it. mgcv prints 0 or a rough number below about 1e-5
+# (model key, superglm term name, mgcv table row). Smooth terms with mgcv p-values below
+# about 1e-5 are omitted because mgcv prints 0 or a coarse value there.
+P_VALUES = [
     ("tensor", "age:value", "ti(age2,value2)"),
     ("curves_gaussian", "value", "s(value)"),
     ("curves_gaussian", "idle", "s(idle)"),
@@ -227,9 +241,11 @@ P_VALUES = [  # NEON: model, our term, mgcv's name of it. mgcv prints 0 or a rou
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("model, term, name", P_VALUES)
 def test_p_values(model, term, name):
-    """NEON: pins the p-value of a curve, factor, random effect, tensor and curve by group to 0.5%.
+    """Term p-values in summary() or term_test() would disagree with mgcv.
 
-    NEON: the smoothing may stop 0.001 away in its logarithm on each side, which moves these by up to 0.3%.
+    Pins SuperGLM and SuperLSS p-values for curves, a factor, a random effect, tensors, curves
+    by group and an ``"sz"`` factor smooth within 0.5%; REML stopping differences of 0.001 in
+    log smoothing parameter can shift them by up to 0.3%.
     """
     if model.startswith("lss"):
         where = "scale" if term.startswith("scale:") else "location"
@@ -245,7 +261,11 @@ def test_p_values(model, term, name):
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("name", ["size", "power"])
 def test_the_size_and_the_power(name):
-    """NEON: pins the negative binomial size and the Tweedie power without curves, with their 95% intervals."""
+    """Estimated negative binomial size, Tweedie power or their 95% intervals would be wrong.
+
+    Pins ``estimate_theta`` and ``estimate_p`` without smooth terms against MASS and R's
+    ``tweedie`` profile likelihood.
+    """
     d, kept, options = _policies(), KEPT["R"][name], {"ci_alpha": 0.05, "xatol": 1e-9}
     if name == "size":
         model = sg.SuperGLM(sg.families.nb2(), terms=["age", REGION])
@@ -256,7 +276,7 @@ def test_the_size_and_the_power(name):
         found = model.estimate_p(d, d.cost, **options)
         value = found.p_hat
     assert value == pytest.approx(kept["value"], rel=1e-5)
-    # NEON: the interval of the size holds the mean at the fit; the outside one refits it at each size (5e-4 apart here)
+    # superglm's size interval holds the fitted mean fixed, whereas R refits the mean at each size.
     part = 1e-3 if name == "size" else 1e-5
     np.testing.assert_allclose(found.ci(0.05), kept["interval"], rtol=part)
 
@@ -264,7 +284,11 @@ def test_the_size_and_the_power(name):
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("name", ["crossed", "nested", "crossed_gaussian", "crossed_gamma"])
 def test_spreads_of_two_random_effects(name):
-    """NEON: pins the spread of each of two random effects, and the predictions beside them, against glmmTMB."""
+    """Random-effect standard deviations or predictions with two random effects would be wrong.
+
+    Pins crossed and nested REML random-effect spreads and linear predictors for Poisson,
+    Gaussian and gamma models against glmmTMB.
+    """
     d, kept = _policies(), KEPT["glmmTMB"][name]
     family = {"crossed_gaussian": "gaussian", "crossed_gamma": "gamma"}.get(name, "poisson")
     y = d[{"gaussian": "lamount", "gamma": "amount", "poisson": "claims"}[family]]
@@ -282,13 +306,17 @@ def test_spreads_of_two_random_effects(name):
 
 @pytest.mark.pins_behaviour
 def test_the_total_of_a_book_and_the_interval_of_a_quantile():
-    """NEON: pins ``portfolio`` and ``posterior_bounds`` of a quantile, within four errors of 4,000 draws."""
+    """Portfolio totals or posterior quantile intervals for a hurdle gamma model would be wrong.
+
+    Pins ``portfolio`` (mean, standard deviation and quantiles) and ``posterior_bounds`` for
+    the 95% quantile within four Monte Carlo standard errors (4,000 draws) of R's simulation.
+    """
     model, draws = _every_parameter(("R", "hurdle_gamma")), 4_000
     total, kept = model.portfolio(_policies(), n_draws=draws), KEPT["R"]["total"]
     error = kept["sd"] / np.sqrt(draws)
     assert total.total_mean == pytest.approx(kept["mean"], abs=4 * error)
     assert total.total_sd == pytest.approx(kept["sd"], rel=4 / np.sqrt(2 * draws))
-    # NEON: the error of a sample quantile is sqrt(q (1 - q) / draws) over the density there
+    # Asymptotic standard error of a sample quantile: sqrt(q (1 - q) / draws) / density.
     for (q, height), value in zip(((0.5, 0.399), (0.9, 0.175), (0.99, 0.0267)), kept["quantiles"]):
         near = 4 * error * np.sqrt(q * (1 - q)) / height
         assert total.total_quantiles[q] == pytest.approx(value, abs=near)
@@ -302,7 +330,7 @@ def test_the_total_of_a_book_and_the_interval_of_a_quantile():
         )
 
 
-# NEON: the workbook, read as a rating engine would: openpyxl and arithmetic by the sheet's own notes.
+# Workbook reader using only openpyxl and the rating formulas stated in each sheet's notes.
 
 
 def _interval(key):
@@ -311,7 +339,11 @@ def _interval(key):
 
 
 def _tables(sheet):
-    """NEON: every table as (title, note, header, rows): titles in row 5 and above each pair in column A."""
+    """Yield ``(title, note, header, rows)`` for each table on a rating sheet.
+
+    Main-effect tables start on Excel row 5; interaction tables start below row 7 where
+    column A alone holds a ``":"`` title.
+    """
     grid = [[cell.value for cell in row] for row in sheet.iter_rows()]
     alone = (i for i, r in enumerate(grid) if i > 6 and ":" in str(r[0]) and not any(r[1:]))
     for i in (4, *alone):
@@ -403,9 +435,11 @@ def _amounts():
     ids=["all terms", "gamma", "counts", "log-normal"],
 )
 def test_policies_rated_from_the_workbook(library, name, build, part, tmp_path):
-    """NEON: pins the exported workbook: 300 policies rated from its cells against the outside model.
+    """Policies rated from an exported Excel workbook would disagree with the outside model.
 
-    NEON: the banded sheet of the first model must be within the error that the sheet itself states.
+    Pins 300 policies rated directly from the workbook's cells and notes across Poisson, gamma,
+    negative binomial and log-normal models, and checks that the banded Poisson sheet stays
+    within its own reported maximum prediction change.
     """
     d, kept, policies = _policies(), KEPT[library][name], _policies().head(300).to_dict("records")
     model, file = build(), tmp_path / "book.xlsx"
