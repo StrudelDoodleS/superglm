@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from superglm._frame import as_eager_frame
 from superglm._lambda_box import fitted_lambda_box
 from superglm._reporting_state import ReportingSupportState
-from superglm.distributions import _VARIANCE_FLOOR, Poisson
+from superglm.distributions import _VARIANCE_FLOOR, Binomial, Poisson
 from superglm.features.random_effect import RandomEffect
 from superglm.group_matrix import RandomEffectGroupMatrix
 from superglm.inference.covariance import covariance_selected_diagonal
@@ -169,7 +169,7 @@ def vectorized_conditional_unpooled_effect(
         reached = effects + update
         halve = np.isfinite(low) & np.isfinite(high)
         halve &= (reached < low) | (reached > high) | (np.abs(update) > 0.5 * before)
-        update[halve] = 0.5 * (low + high)[halve] - effects[halve]
+        update[halve] = 0.5 * (low[halve] + high[halve]) - effects[halve]
         effects[valid] += update[valid]
         if np.max(np.abs(update[valid]), initial=0.0) <= tolerance:
             break
@@ -177,6 +177,10 @@ def vectorized_conditional_unpooled_effect(
         moving = np.abs(update) > 1.0e-6 * np.abs(effects)  # Larger than floating-point noise.
         effects[moving & np.isinf(low) & (update < 0.0)] = -np.inf
         effects[moving & np.isinf(high) & (update > 0.0)] = np.inf
+    if isinstance(distribution, Binomial) and isinstance(link, LogLink):
+        # NEON: log of a probability is at most 0, so a level of events only stops there.
+        own = sample_weight > 0.0
+        np.minimum.at(effects, codes[own], -base_eta[own])
 
     effects[~informed] = np.nan
     return effects
