@@ -8,8 +8,8 @@ fewer than two levels of a factor.
 :func:`piece_levels` returns a :class:`PieceLevels` with adapted copies of the
 piece's predictors before fitting: it records absent trained levels on each
 factor term, omits non-pooled factors with fewer than two levels present
-(together with their interactions), and collects dropped penalty prefixes so
-:meth:`PieceLevels.lambdas` strips their fixed smoothing parameters.
+(together with their interactions), and collects dropped smoothing-penalty
+prefixes so :meth:`PieceLevels.lambdas` strips their fixed smoothing parameters.
 :func:`warn_piece_levels` reports omitted factors and absent trained levels
 after the piece is fitted.
 
@@ -43,8 +43,8 @@ class PieceLevels(NamedTuple):
 
     ``predictors`` holds the piece's adapted predictor definitions; ``left_out``
     records ``(parameter, column, level, terms)`` for each omitted single-level
-    factor; ``gone`` lists penalty name prefixes for omitted terms and absent
-    level curves (such as ``"scale:x:g[c]"``).
+    factor; ``gone`` lists smoothing-penalty name prefixes for omitted terms and
+    absent level curves (such as ``"scale:x:g[c]"``).
     """
 
     predictors: tuple[Predictor, ...]
