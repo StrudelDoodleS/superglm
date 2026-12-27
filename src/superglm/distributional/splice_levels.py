@@ -138,8 +138,7 @@ class PieceLevels:
         self._piece, self._frame, self._rows, self._coded = piece, frame, rows, coded
         self._given, self._counts = given, None if counts is None else counts[rows]
         self._names = tuple(given) if isinstance(given, Mapping) else ()
-        self._left_out: list[tuple[str, Hashable, str]] = []
-        self._lowered: list[tuple[str, str]] = []
+        self._altered: list[tuple[str, Hashable, str]] = []
         self._gone: list[str] = []
         self.predictors = tuple(map(self._without_single_levels, predictors))
 
@@ -185,7 +184,7 @@ class PieceLevels:
                 )
                 if outside := _covered(spec, here)[1]:
                     text += f" NEON: its grouping does not cover {outside}."
-                self._left_out.append((at, column, text))
+                self._altered.append((at, column, text))
                 dropped.update(terms)
             elif isinstance(spec, Categorical):
                 if base_names_level(spec) and spec.base not in gone:
@@ -210,7 +209,7 @@ class PieceLevels:
                     f"of its curve, too few for {spec._spline_obj!r}, so the {self._piece} uses "
                     f"{lower._spline_obj!r}."
                 )
-                self._lowered.append((at, text))
+                self._altered.append((at, column, text))
         self._gone += [f"{at}:{term}" for term in dropped]
         if not dropped and not changed:
             return predictor
@@ -259,11 +258,9 @@ class PieceLevels:
         """
         said: dict[str, list[str]] = {}
         needed = _required_columns(compiled)
-        for parameter, column, text in self._left_out:
+        for parameter, column, text in self._altered:
             if column not in needed:
                 text += f" The {self._piece} does not read this column."
-            said.setdefault(text, []).append(parameter)
-        for parameter, text in self._lowered:
             said.setdefault(text, []).append(parameter)
         for predictor in compiled:
             smooths = predictor.compiled.interaction_specs
