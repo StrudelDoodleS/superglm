@@ -755,9 +755,10 @@ stops), `re()` and `FactorSmooth` use the piece's population value, and an
 ordered factor takes its place on the piece's fitted curve. NEON: `levels=` in a
 term stands: a level it leaves out is refused, or read as `unseen=` says, though
 another piece has it. NEON: `base="a"` needs rows at `"a"` in each piece that
-has the term; declare the term for that piece with another base if not. NEON: a
-piece that cannot fit a factor because its rows have one level of it omits that
-factor and any interactions built on it, with a warning; `re()`,
+has the term, or the fit stops; with `levels=` or a category column the piece
+takes another reference level and warns instead. NEON: a piece that cannot fit a
+factor because its rows have one level of it omits that factor and any
+interactions built on it, with a warning; `re()`,
 `FactorSmooth(..., basis="fs")` and an ordered P-spline can be fitted on one
 level and stay. NEON: when no other term of the piece uses the column, the piece
 does not read it, so every value of it, a new one too, gets the same prediction
