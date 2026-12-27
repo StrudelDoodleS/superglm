@@ -794,13 +794,10 @@ def test_a_constant_response_has_no_smoothing_to_pay_for():
 
 @pytest.mark.pins_behaviour
 def test_an_earlier_metrics_object_keeps_its_own_fit(searched):
-    """An earlier ``metrics()`` object must keep its AIC after refitting, release fit arrays, and unpickle older saves.
-
-    NEON: pins all three, now that the object holds the record of the fit it was made from.
-    """
+    """Pins that an earlier ``metrics()`` object keeps its own fit's AIC after refitting, releases refitted arrays, and unpickles older saves."""
     source, X, y = searched
     model = pickle.loads(pickle.dumps(source))
-    # NEON: the fitted means stay, with the estimated theta whose interval is read from them.
+    # Watch ``_fit_null_mu`` because the estimated-theta profile retains ``_fit_mu`` for its interval.
     metrics, fitted = model.metrics(X, y), weakref.ref(model._fit_null_mu)
     old = pickle.loads(pickle.dumps(metrics))
     model.fit(X, y)

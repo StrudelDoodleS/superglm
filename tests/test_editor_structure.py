@@ -2241,16 +2241,14 @@ def _arrays(value, path, seen=None):
 
 @pytest.mark.pins_behaviour
 def test_new_levels_shares_the_fits_row_state_instead_of_copying_it_per_choice():
-    """The choice changes no fitted value, so the copy keeps the model's fit outputs as they are.
+    """Pins that an unseen-level choice shares read-only fit arrays with the source model and binds ``metrics()`` to the copy's own fit record.
 
-    NEON: pins that the copy's row state is shared and its ``metrics()`` are its own fit's.
-
-    Each choice's model stays in the history, so a copy of the row-length
-    state (fitted means, inference, metrics) per choice would add up. The
-    copy reads the same memory through read-only views: the inference state
-    and coefficient covariance computed after the fit was published are
-    writeable on the model itself, and a write through the choice's model
-    must not reach it.
+    Each choice's model stays in the history, so copying row-length state
+    (fitted means, inference, metrics) per choice would add up. The copy reads
+    the same memory through read-only views: the inference state and
+    coefficient covariance computed after the fit was published stay writeable
+    on the model itself, and a write through the choice's model must not reach
+    it.
     """
     model, X, y = _grouped_region()
     session = EditorSession.from_model(model, terms=["region", "x"], train_data=(X, y))
@@ -2282,7 +2280,7 @@ def test_new_levels_shares_the_fits_row_state_instead_of_copying_it_per_choice()
     # The metrics cache is bound to its model: the copy builds its own when asked.
     assert chosen._fit_metrics_cache is None
     rebuilt, source = chosen.metrics(X, y), model.metrics(X, y)
-    assert vars(rebuilt._model) is vars(chosen)  # NEON: bound to this fit's own record
+    assert vars(rebuilt._model) is vars(chosen)  # Bound to the copy's own fit record.
     assert (rebuilt.deviance, rebuilt.aic) == (source.deviance, source.aic)
     # The prediction plan holds the specs, so the copy's reads its own policy.
     [region] = [term for term in chosen._prediction_plan["features"] if term["name"] == "region"]

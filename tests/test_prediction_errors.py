@@ -244,7 +244,7 @@ def test_rows_parts_and_differences_are_the_dense_contrasts(path) -> None:
     )[0, band]
     if path == "selection":
         assert np.any(np.diag(V) == 0.0)
-    # NEON: without a reference, fuel is read where its table reads it, at the average density.
+    # With reference=None, fuel is evaluated at the training average of density, matching relativities().
     pair = columns_of(model, "density:fuel")
     at_average = design_by_predict(model, rows.assign(density=X["density"].mean()))[:, pair]
 

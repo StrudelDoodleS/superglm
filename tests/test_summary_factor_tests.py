@@ -100,7 +100,7 @@ def test_the_line_is_printed_once_when_levels_are_grouped(book, level_display):
 def test_the_line_reads_the_robust_errors_in_use(model, book):
     """The joint test heading would ignore clustered sandwich covariance or report a test when tested levels reach the number of clusters."""
     X = book[0]
-    # NEON: area has its own slopes in value, so its levels are tested at the average value.
+    # Area has per-level slopes in value, so its joint test evaluates each level at the average value.
     slopes = next(group.sl for group in model._groups if group.name == "value:area")
     average = X["value"].mean()
     robust = model.sandwich_covariance(X["broker"])

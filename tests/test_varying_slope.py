@@ -782,10 +782,10 @@ def shown(cell):
 
 
 def rated(path, X, shown=shown, **groups):
-    """Score ``X`` using only the displayed cell values and block notes in an exported workbook.
+    """Score ``X`` using only the cell values and block notes in an exported workbook.
 
-    ``groups`` maps raw factor levels to grouped display labels where applicable.
-    NEON: ``shown`` reads a cell; the default rounds as the sheet displays it.
+    ``groups`` maps raw factor levels to grouped display labels where applicable;
+    ``shown`` extracts a cell's numeric value (rounding to the sheet's display format by default).
     """
     sheet = openpyxl.load_workbook(path).worksheets[0]
     columns = {name: X[name].to_numpy() for name in X}
@@ -939,10 +939,11 @@ def test_a_number_by_a_factor_is_rated_from_the_workbook_too(tmp_path, data):
 
 
 def beside_a_held_level(centre, held, semantics):
-    """NEON: Poisson fit of a factor beside its own slope in two numbers, on weights that rise with x.
+    """Fit a weighted Poisson model with a factor and two per-level numeric slopes, including one held level.
 
-    x is -3 to 3 about its plain average ``centre``. Level b is sold in the two last (``held`` > 0)
-    or two first values of x and has no claim in the outermost, so its range of x is held.
+    ``x`` spans ``centre - 3`` to ``centre + 3`` with weights increasing in ``x``; level ``b``
+    appears only at the two outermost values on one side (high if ``held > 0``, low otherwise)
+    with zero response at the extreme, so its ``x`` range is held.
     """
     rng = np.random.default_rng(705)
     step = np.repeat(np.arange(-3, 4), 200)
@@ -969,10 +970,7 @@ def beside_a_held_level(centre, held, semantics):
 def test_every_reader_of_a_factor_beside_its_own_slopes_agrees_with_predict(
     tmp_path, centre, held, semantics
 ):
-    """NEON: workbook product = ``predict`` on every training row and beyond the held range, also
-    when it is exported on the later rows alone; level
-    effects and errors of every reader, and after an edit, are those of ``predict`` at the average.
-    """
+    """Exported rating tables (including exports on a row subset) must multiply back to ``predict`` inside and beyond a held level's range, and every reader and editor update must match ``predict`` and its standard errors at the numeric training averages."""
     from superglm.editor import edit
 
     X, y, w, m, at = beside_a_held_level(centre, held, semantics)
@@ -1025,9 +1023,7 @@ def test_every_reader_of_a_factor_beside_its_own_slopes_agrees_with_predict(
 
 @pytest.mark.parametrize("semantics", ["prior", "frequency"])
 def test_every_distributional_reader_of_such_a_factor_agrees_with_predict(semantics):
-    """NEON: ``summary()``, ``term_inference()`` and an edit of ``SuperLSS`` give a factor beside its
-    own slopes at the average of the number, which prior weights do not move.
-    """
+    """``SuperLSS`` readers (``summary()``, ``term_inference()``, ``term_contributions(reference=None)``) and editor updates must evaluate a factor with per-level numeric slopes at the geometry-weighted training average, unchanged by prior weights."""
     from superglm.editor import edit
 
     rng = np.random.default_rng(11)

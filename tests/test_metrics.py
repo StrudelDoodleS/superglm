@@ -1075,9 +1075,7 @@ class TestMetricsCaching:
         assert transformed_rows == []
 
     def test_a_saved_evaluation_keeps_the_errors_of_the_fit_it_was_made_from(self):
-        """NEON: refitting the model, before the evaluation is read, left the evaluation with the
-        second fit's coefficients and errors beside the first fit's deviance.
-        """
+        """A saved ``metrics()`` evaluation must keep the coefficients, standard errors and p-values of the fit it was built from after the model is refitted, rather than mixing the new fit's table with the old fit's deviance."""
         rng = np.random.default_rng(9153)
         X = pd.DataFrame({"x": rng.uniform(-1, 1, 400), "g": rng.choice(list("abc"), 400)})
         y = rng.poisson(np.exp(0.3 * X["x"])).astype(float)

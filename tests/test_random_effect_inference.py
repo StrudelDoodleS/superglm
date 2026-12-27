@@ -986,7 +986,8 @@ def test_a_level_with_one_event_has_its_own_finite_unpooled_effect():
     model = SuperGLM(family="binomial", selection_penalty=0.0, features={"g": RandomEffect()})
     model.fit_reml(X, y.astype(float), sample_weight=(level != "off") * 1.0)
     with warnings.catch_warnings():
-        warnings.simplefilter("error")  # NEON: a level without weight added inf to -inf
+        # Zero-weight levels must not trigger invalid inf + (-inf) warnings.
+        warnings.simplefilter("error")
         table = model.random_effects("g").table.set_index("level")
     own = np.log([7 / 493, 9 / 491, 1.0, np.inf]) - model.result.intercept
     np.testing.assert_allclose(table["unpooled_effect"][["a", "b", "one of two", "all"]], own)
@@ -1002,9 +1003,7 @@ def test_a_level_with_one_event_has_its_own_finite_unpooled_effect():
 
 
 def test_a_level_of_events_only_stops_at_probability_one_under_a_log_link():
-    """NEON: log(1) less the intercept is the largest effect a log link allows; the search ran on
-    past it to 14.6, a probability above one.
-    """
+    """Under a binomial log link, an all-event level's unpooled effect must stop at probability 1 (``log(1) - intercept``) with ``finite=True``, rather than overshooting into probabilities above 1."""
     level = np.repeat(["a", "b", "all", "none"], [500, 500, 1, 6])
     y = np.concatenate([np.arange(500) < 23, np.arange(500) < 37, [1], np.zeros(6)])
     X = pd.DataFrame({"g": level})

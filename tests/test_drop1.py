@@ -440,11 +440,9 @@ class TestDrop1DispersionScaling:
 
     @pytest.mark.parametrize("kind", ["blank", "special", "a curve per area", "a number's name"])
     def test_every_part_a_drop_removes_is_tested(self, kind):
-        """NEON: with ``select=True`` among the dropped terms, p = smallest ``summary()`` p-value of
-        the parts x number of parts (Bonferroni), statistic = that part's own.
+        """Dropping a feature that includes a ``select=True`` curve must combine every removed part's ``summary()`` test with Bonferroni adjustment and report that part's statistic.
 
-        Before: the curve's p-value alone, so an unknown group with 2.6 times the claims was missed,
-        a curve per area used the drop in deviance, and a column named 1 had no p-value.
+        If this fails, ``drop1()`` misses a significant blank or special level beside a flat curve, falls back to an invalid deviance-drop test on a curve-by-factor interaction, or drops an integer-named column's p-value.
         """
         rng = np.random.default_rng(1284)
         grades, unknown, z = (
@@ -490,9 +488,7 @@ class TestDrop1DispersionScaling:
             assert rows["age"].wald_p > 0.05 and row["p_value"] < 1e-20
 
     def test_a_part_without_a_test_leaves_the_row_without_one(self):
-        """NEON: an unknown group without a claim has no error in ``summary()``, so dropping its
-        ``select=True`` curve has no p-value and a warning names the group.
-        """
+        """When a removed part beside a ``select=True`` curve has no test in ``summary()``, ``drop1()`` must leave both ``statistic`` and ``p_value`` as NaN and warn naming that part."""
         rng = np.random.default_rng(4)
         z, unknown = rng.uniform(0, 8, 900), rng.uniform(size=900) < 0.1
         grades = list("ABCDEFGH")
@@ -508,7 +504,7 @@ class TestDrop1DispersionScaling:
         assert np.isnan(row["p_value"]) and np.isnan(row["statistic"])
 
     def test_the_f_statistic_shown_is_the_one_tested(self):
-        """NEON: below 1 effective degree of freedom, F and p are both on 1 d.f.; F was larger."""
+        """For a non-closed term with ``delta_df`` below 1, ``drop1(test="F")`` must compute both the reported F statistic and its p-value on 1 degree of freedom so the printed statistic matches the p-value."""
         rng = np.random.default_rng(3)
         X = pd.DataFrame({"x": rng.uniform(size=300), "z": rng.normal(size=300)})
         y = X["z"] + rng.normal(size=300)
