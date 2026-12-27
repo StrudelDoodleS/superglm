@@ -89,6 +89,19 @@ def test_a_push_run_drops_its_coverage_shards_and_a_pull_request_run_keeps_them(
     assert len(refresh.download("2", None, tmp_path)) == 2
 
 
+def test_the_listing_is_given_time_for_a_first_run_in_a_new_worktree(monkeypatch) -> None:
+    """NEON: mutation: a 120 s limit, where a first listing (no byte code yet) takes 110 s of CPU."""
+    limits = []
+
+    def listing(cmd, **kwargs):
+        limits.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 0, stdout="tests/test_a.py::test_b\n")
+
+    monkeypatch.setattr(refresh.subprocess, "run", listing)
+    assert refresh.collect_non_browser_nodeids() == {"tests/test_a.py::test_b"}
+    assert limits[0] >= 600
+
+
 def test_update_test_durations_skips_when_coverage_meets_threshold_and_closes_stale_pr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
