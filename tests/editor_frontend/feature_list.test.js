@@ -206,7 +206,7 @@ test("rows carry name, kind and EDF under group headings; the active row is curr
   render();
 
   const sections = nodes.rows.children;
-  assert.deepEqual(sections.map((section) => section.children[0].textContent), ["spline", "categorical"]);
+  assert.deepEqual(sections.map(headingOf), ["spline", "categorical"]);
   assert.deepEqual(
     rows().map((row) => textParts(row).map((part) => part.textContent)),
     [
@@ -400,6 +400,8 @@ test("the waiting dot sits right after the term's name, ahead of its mini curve,
   assert.equal(row.children[row.children.indexOf(name) + 1].className, "feature-row-waiting");
 });
 
+// The spans of a group's heading: its name, then its note where it has one.
+const headingOf = (section) => section.children[0].children.map((part) => part.textContent).join(" | ");
 const LSS_TERMS = {
   "mean:age": {
     kind: "spline", term_type: "spline", effective_df: 4, x: [0, 1, 2], y: [1, 2, 1.5], levels: null,
@@ -426,7 +428,7 @@ test("parameter groups head their rows with their label and role; rows show the 
 
   const [average, spread] = nodes.rows.children;
   assert.deepEqual(
-    [average, spread].map((section) => [section.children[0].textContent, section.dataset.role]),
+    [average, spread].map((section) => [headingOf(section), section.dataset.role]),
     [["Mean", "average"], ["CV", "spread"]],
   );
   assert.equal(spread.children[0].dataset.role, "spread");
@@ -460,7 +462,7 @@ test("an interactions group follows its parameter's terms and names it, and a cl
   const view = { title: "age × region", kind: "curve per level", x: [0, 1, 2], series: [[1, 1, 1], [0.8, 1, 1.3]], bands: ["N", "S"], display: { kind: "relativity" } };
   const interactions = { "scale:age:region": { ...view, parameter_label: "CV", parameter_role: "spread" } };
   render({ groups: withInteractions(LSS_GROUPS, interactions), terms: LSS_TERMS, activeTerm: "scale:age:region", interactions });
-  assert.deepEqual(nodes.rows.children.map((section) => [section.children[0].textContent, section.dataset.role]), [
+  assert.deepEqual(nodes.rows.children.map((section) => [headingOf(section), section.dataset.role]), [
     ["Mean", "average"], ["CV", "spread"], ["CV interactions", "spread"],
   ]);
   const row = nodes.rows.children[2].children[1];
@@ -470,8 +472,17 @@ test("an interactions group follows its parameter's terms and names it, and a cl
   row.emit("click");
   assert.deepEqual(shown, ["scale:age:region"]);
   render({ groups: withInteractions(GROUPS, { "age:region": view }), terms: TERMS, interactions: { "age:region": view }, query: "region" });
-  assert.deepEqual(nodes.rows.children.map((section) => section.children[0].textContent), ["categorical", "Interactions"]);
+  assert.deepEqual(nodes.rows.children.map(headingOf), ["categorical", "Interactions"]);
   binding.destroy();
+});
+
+test("a parameter's heading says in plain words what the parameter is; an interactions group repeats nothing", () => {
+  const { nodes, render } = fixture();
+  const terms = Object.fromEntries(Object.entries(LSS_TERMS).map(([key, term]) =>
+    [key, { ...term, parameter_note: term.parameter === "mean" ? "The average value" : "How much values vary" }]));
+  const interactions = { "scale:age:region": { title: "age × region", kind: "curve per level", x: [0, 1], series: [[1, 1]], bands: ["N"], display: { kind: "relativity" }, parameter_label: "CV", parameter_role: "spread" } };
+  render({ groups: withInteractions(LSS_GROUPS, interactions), terms, activeTerm: "mean:age", interactions });
+  assert.deepEqual(nodes.rows.children.map(headingOf), ["Mean | The average value", "CV | How much values vary", "CV interactions"]);
 });
 
 test("the search matches the bare feature name, not the parameter prefix of its key", () => {
@@ -509,7 +520,7 @@ function renderSplice(method = "split", overrides = {}) {
 const pieceSections = (nodes) => nodes.rows.children.filter((node) => node.className === "feature-piece");
 const pieceTitle = (section) => section.children[0].children.map((part) => part.textContent);
 const subheadings = (section) => section.children.slice(1)
-  .map((group) => group.children.find((child) => child.className === "feature-group-title")?.textContent ?? null);
+  .map((group) => group.children.find((child) => child.className === "feature-group-title")?.children[0].textContent ?? null);
 const lockedRows = (nodes) => nodes.rows.descendants().filter((node) => /feature-row-locked/.test(node.className));
 // Every string a node shows or names, its own and its children's.
 const allText = (node) => [node.textContent, node.title ?? "", node.getAttribute?.("aria-label") ?? "",
@@ -531,6 +542,7 @@ test("a splice's list heads each piece once, then its parameters, then their row
     ["splice_body", "splice_exceedance", "splice_tail"]);
   // The chance above has one parameter, so no subheading.
   assert.deepEqual(pieces.map(subheadings), [["Mean", "CV"], [null], ["Scale", "Shape"]]);
+  assert.match(headingOf(pieces[2].children.at(-1)), /^Shape \| How heavy the tail is$/);
   assert.deepEqual(rows().map((row) => row.dataset.term), [
     "body.mean:age", "body.mean:group", "body.scale:group",
     "exceedance:age", "exceedance:group", "exceedance:region",

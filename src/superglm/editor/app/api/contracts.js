@@ -455,6 +455,8 @@
  * @property {string} [parameter]
  * @property {string|null} [parameter_label] null for a splice's chance above the threshold, whose
  *   piece has one parameter
+ * @property {string|null} [parameter_note] short note under the parameter's heading; null for a
+ *   splice's chance above the threshold, whose part heading already describes it
  * @property {string} [parameter_role]
  * @property {'widens'|'narrows'|'neither'|null} [parameter_raising] what raising the term's
  *   shown curve does to the response's spread; null where its parameter states nothing

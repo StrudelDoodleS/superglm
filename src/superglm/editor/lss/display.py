@@ -68,6 +68,7 @@ def lss_term_fields(view: LSSModelView, key: str) -> dict[str, object]:
     return {
         "parameter": parameter,
         "parameter_label": shown.label,
+        "parameter_note": shown.note,
         "parameter_role": shown.role,
         "parameter_raising": shown_raising(view, key),
         "term_label": label,

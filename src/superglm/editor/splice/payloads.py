@@ -81,7 +81,12 @@ def splice_term_fields(view: SpliceModelView, key: str) -> dict[str, Any]:
     }
     if piece == "exceedance":
         # The chance above has one parameter, which its heading names.
-        fields.update(parameter_label=None, parameter_role="average", parameter_raising=None)
+        fields.update(
+            parameter_label=None,
+            parameter_note=None,
+            parameter_role="average",
+            parameter_raising=None,
+        )
     return fields
 
 

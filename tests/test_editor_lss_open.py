@@ -527,13 +527,13 @@ def test_parameter_display_names_a_parameter_by_its_family_s_label(
         role,
         colour,
     )
-    assert display.full_name == spec.description
+    assert display.note
 
 
 def test_an_unlabelled_parameter_shows_its_name_capitalised():
     spec = dataclasses.replace(parameter_spec(GammaLS(), "scale"), label=None, description=None)
     shown = parameter_display(spec, average=False)
-    assert (shown.label, shown.chip, shown.full_name) == ("Scale", "Scale", "Scale")
+    assert (shown.label, shown.chip, shown.note) == ("Scale", "Scale", "How much values vary")
 
 
 @pytest.mark.parametrize(

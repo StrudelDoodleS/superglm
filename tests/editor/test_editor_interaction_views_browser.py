@@ -106,7 +106,7 @@ def test_an_interaction_opens_from_the_feature_list_and_is_only_looked_at(chromi
             assert page.locator("#termSmoothing").is_hidden()
             assert "is-error" not in page.locator("#status").get_attribute("class").split()
             assert page.locator("#featureListStrip").text_content() == "curve × territory · CV"
-            titles = page.locator("#featureList .feature-group-title").all_text_contents()
+            titles = page.locator("#featureList .feature-group-name").all_text_contents()
             assert titles == ["Mean", "Mean interactions", "CV", "CV interactions"]
         elif case == "bands":
             row.click()

@@ -76,18 +76,18 @@ __all__ = [
 
 @dataclass(frozen=True)
 class ParameterDisplay:
-    """A parameter's label, history chip, full name and identity colour."""
+    """A parameter's label, history chip, note under its heading and identity colour."""
 
     name: str
     label: str
     chip: str
     role: Role
     colour: Colour
-    full_name: str
+    note: str
 
 
 def parameter_display(spec: ParameterSpec, *, average: bool) -> ParameterDisplay:
-    """The label, chip and full name ``spec`` declares; ``average`` makes it the blue one.
+    """The label, chip and note for ``spec``; ``average`` makes it the blue one.
 
     With no declared label the parameter's name is shown, capitalised. A ``size``
     parameter's chip is "1/θ", the overdispersion its curves show.
@@ -100,8 +100,24 @@ def parameter_display(spec: ParameterSpec, *, average: bool) -> ParameterDisplay
         chip="1/θ" if spec.role == "size" else label,
         role=role,
         colour=_COLOURS[role],
-        full_name=spec.description or label,
+        note=_parameter_note(spec),
     )
+
+
+def _parameter_note(spec: ParameterSpec) -> str:
+    """One-line note shown under a parameter's heading in the term list.
+
+    Returns everyday wording for a mean or spread parameter; otherwise uses the
+    family's description without any leading ``"Label: "`` or trailing full stop,
+    or ``""`` when none is declared.
+    """
+    if spec.role == "mean" and spec.raising is None:
+        return "The average value"
+    if spec.role in ("scale", "size", "dispersion") and spec.raising is not None:
+        return "How much values vary"
+    text = (spec.description or "").rstrip(".")
+    text = text.partition(": ")[2] or text
+    return text[:1].upper() + text[1:]
 
 
 def average_parameter(family: Any) -> str:
