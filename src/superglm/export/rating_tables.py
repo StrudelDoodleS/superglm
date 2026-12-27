@@ -262,7 +262,11 @@ def _preflight_rating_table_terms(model: SuperGLM) -> None:
 
 
 def _require_excel_format(file_path: Path, format: str | None) -> None:
-    """Refuse any export format but Excel, named by ``format`` or the file suffix."""
+    """Refuse a folder, and any export format but Excel, named by ``format`` or the file suffix."""
+    if file_path.is_dir():
+        raise ValueError(
+            f"NEON: {str(file_path)!r} is a folder: name the workbook, such as 'rates.xlsx' in it"
+        )
     fmt = (format if format is not None else file_path.suffix).lower().lstrip(".")
     if fmt in {"xlsx", "xlsm", "excel"}:
         return
@@ -626,8 +630,13 @@ def _require_exact_banding_settings(
     A binned offset has no fitted curve to band exactly, so that refusal comes
     before any main effect is solved rather than after.
     """
-    from superglm.diagnostics.discretize import _positive_finite, refuse_exact_factor_smooths
+    from superglm.diagnostics.discretize import (
+        _positive_finite,
+        refuse_exact_factor_smooths,
+        require_bin_strategy,
+    )
 
+    require_bin_strategy(bin_strategy)
     refuse_exact_factor_smooths(model, model._interaction_order, bin_strategy)
     _positive_finite("band_se", band_se)
     _positive_finite("band_max_error", band_max_error)

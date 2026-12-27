@@ -236,6 +236,15 @@ def _winsorized_edges(x: NDArray, sample_weight: NDArray, n_bins: int) -> NDArra
     return edges
 
 
+def require_bin_strategy(strategy: str) -> None:
+    """NEON: Raise ``ValueError`` for a ``bin_strategy`` that does not exist, whatever terms the model has."""
+    if strategy not in ("exposure_quantile", "uniform", "winsorized", "exact"):
+        raise ValueError(
+            f"Unknown bin_strategy: {strategy!r}. "
+            "Use 'exposure_quantile', 'uniform', 'winsorized' or 'exact'."
+        )
+
+
 def _compute_edges(x: NDArray, sample_weight: NDArray, n_bins: int, strategy: str) -> NDArray:
     """Return ascending rating-band edges for ``x`` under ``strategy``.
 
@@ -259,17 +268,11 @@ def _compute_edges(x: NDArray, sample_weight: NDArray, n_bins: int, strategy: st
         return _uniform_edges(x[sample_weight > 0.0], n_bins)
     elif strategy == "winsorized":
         return _winsorized_edges(x, sample_weight, n_bins)
-    elif strategy == "exact":
-        raise ValueError(
-            "bin_strategy='exact' places bands on a fitted curve and its standard "
-            "errors, and this block has no fitted curve. Use 'exposure_quantile', "
-            "'uniform' or 'winsorized' here."
-        )
-    else:
-        raise ValueError(
-            f"Unknown bin_strategy: {strategy!r}. "
-            "Use 'exposure_quantile', 'uniform', 'winsorized' or 'exact'."
-        )
+    raise ValueError(
+        "bin_strategy='exact' places bands on a fitted curve and its standard "
+        "errors, and this block has no fitted curve. Use 'exposure_quantile', "
+        "'uniform' or 'winsorized' here."
+    )
 
 
 class StretchEnds(NamedTuple):
@@ -1579,6 +1582,7 @@ def discretization_impact(
     if isinstance(n_bins, bool) or not isinstance(n_bins, int | np.integer) or n_bins < 1:
         raise ValueError(f"n_bins must be a positive integer, got {n_bins!r}")
     n_bins = int(n_bins)
+    require_bin_strategy(bin_strategy)
     # Checked under every strategy, as the export does: the defaults are valid.
     band_se = _positive_finite("band_se", band_se)
     band_max_error = _positive_finite("band_max_error", band_max_error)

@@ -3585,3 +3585,11 @@ def test_export_writes_no_file_for_an_unsupported_format(tmp_path, name, format,
         export_rating_tables(model, target, X, y, sample_weight=w, format=format)
 
     assert not target.exists()
+
+
+def test_export_refuses_a_folder_by_name(tmp_path):
+    """NEON: a folder was refused as an unsupported format '', or failed in openpyxl with ``format=``."""
+    model, X, y, w = _fit_export_model()
+    for format in (None, "xlsx"):
+        with pytest.raises(ValueError, match="is a folder"):
+            export_rating_tables(model, tmp_path, X, y, sample_weight=w, format=format)
