@@ -324,11 +324,11 @@ def _drop1_reduced_frame(model, X: FrameLike) -> FrameLike:
 def _parts_test(rows: list, dropped: set) -> tuple[float, float, str]:
     """Return ``(statistic, p_value, untested)`` for ``dropped`` from ``summary()`` rows.
 
-    NEON: Used when a drop removes a curve. Combines the active parts removed (each curve, per-level curve, factor
-    block or free level) via Bonferroni (Dunn 1961, *JASA* 56(293), 52-64): ``p_value``
-    is the smallest part p-value times the number of parts, at most 1, and ``statistic``
-    is that part's statistic. If any part lacks a test, returns ``NaN`` for both and
-    names the untested parts in ``untested``; returns ``(NaN, NaN, "")`` if no part is active.
+    Used whenever a drop removes a smooth curve. Combines the active removed parts
+    (each curve, per-level curve, factor block or free level) via Bonferroni
+    (Dunn 1961, *JASA* 56(293), 52-64): ``p_value`` is the smallest part p-value times
+    the number of parts, capped at 1, and ``statistic`` is that part's statistic.
+    Returns ``(NaN, NaN, names)`` if any part lacks a test, or ``(NaN, NaN, "")`` if none is active.
     """
     import scipy.spatial
     from scipy.stats import norm
@@ -416,42 +416,37 @@ def drop1(
 ) -> pd.DataFrame:
     """Drop-one deviance analysis for each feature.
 
-    ``statistic`` is the deviance change divided by the family's dispersion:
-    the fitted ``phi`` for estimated-scale families, the unit scale for
-    known-scale families such as Poisson and Binomial. ``test="F"`` also
-    divides by ``reference_df = max(delta_df, 1)`` and always by the fitted
-    dispersion; its residual d.f. follows the fitted family's sample-weight
-    contract.
+    ``statistic`` is the deviance change divided by the dispersion: the fitted
+    ``phi`` for estimated-scale families, or unit scale for known-scale families
+    such as Poisson and Binomial. ``test="F"`` also divides by
+    ``reference_df = max(delta_df, 1)`` and always uses the fitted dispersion,
+    with residual d.f. following the family's sample-weight contract.
 
-    NEON: a term of several coefficients in an estimated-scale family other than
-    Gaussian divides by the larger of ``phi`` and
-    ``(P0 - delta_deviance) / residual d.f.``, ``P0`` the reduced fit's Pearson
-    chi-square: the full fit follows each level's few responses, so ``phi`` comes out
-    too small. With a Gaussian response the two are one number and this is the F test
-    itself; a score test too reads its scale at the null (Smyth 2003, *Pearson's
-    goodness of fit statistic as a score test statistic*, IMS Lecture Notes 40). A
-    warning names a term with ``p_value < 0.05`` and under ten non-zero responses for
-    each coefficient.
+    In non-Gaussian estimated-scale families (Gamma, Tweedie), a term with more
+    than one coefficient (``delta_df > 1.5``) divides by the larger of ``phi``
+    and ``(P0 - delta_deviance) / spread_df``, where ``P0`` is the reduced fit's
+    Pearson chi-square, because the full fit follows sparse levels and understates
+    ``phi`` (for Gaussian responses both coincide with the F test; score tests
+    likewise read dispersion at the null, Smyth 2003, IMS Lecture Notes 40). A
+    warning names any such term with ``p_value < 0.05`` and fewer than 10 non-zero
+    responses per tested coefficient.
 
-    For an estimated-scale fit with zero dispersion, an unchanged
-    reduced deviance reports statistic 0 and p-value 1; a non-zero deviance
-    change raises an explicit error.
+    For an estimated-scale fit with zero dispersion, a zero deviance change gives
+    statistic 0 and p-value 1; a non-zero change raises ``ValueError``.
 
-    NEON: two references for the p-value:
+    Two references supply ``statistic`` and ``p_value`` when ``phi > 0``:
 
-    - NEON: a drop that removes a curve (any smooth term of the feature or of an
-      interaction with it; open, closed or ``select=True``): ``statistic`` and
-      ``p_value`` are ``summary()``'s tests of the parts removed (``_parts_test``,
-      Bonferroni: smallest p-value times the number of parts, at most 1). The
-      smoothing was chosen on the same rows, which a deviance drop at that
-      smoothing ignores. A part without a test: ``NaN`` and a warning if a removed
-      curve has ``select=True``, else the chi-square or F below.
-    - NEON: any other drop: chi-square or F on ``reference_df``.
+    - Dropping any smooth curve (open, closed or ``select=True``) uses ``summary()``
+      tests of all active removed parts via :func:`_parts_test` (Bonferroni: smallest
+      p-value times the number of parts, capped at 1), because a fixed-smoothing
+      deviance drop ignores smoothing selection. If a removed part has no test in
+      ``summary()``, a drop containing ``select=True`` reports ``NaN`` with a warning;
+      otherwise it falls back to the chi-square or F test below.
+    - Any other drop uses chi-square or F on ``reference_df``.
 
-    NEON: when other columns explain all of a term (``edf_full - edf_reduced <= 1e-4``
-    and no test in ``summary()``), ``p_value`` is ``NaN``. Pass
-    ``criteria=True`` to append ``delta_aic`` and ``delta_bic`` columns (via
-    ``_criteria_moved``).
+    Collinear terms whose effective d.f. drops by at most ``1e-4`` without a
+    ``summary()`` curve test receive ``NaN``. Pass ``criteria=True`` to append
+    ``delta_aic`` and ``delta_bic`` via ``_criteria_moved``.
     """
     import scipy.spatial
     from scipy.stats import chi2
@@ -534,7 +529,7 @@ def drop1(
         )
 
     def in_dispersions(change, scale):
-        """NEON: ``change / scale`` in the physical unit of the weights."""
+        """Return ``change / scale`` in the physical weight units."""
         lifted = not estimated or getattr(model._result, "solver_phi", None) is None
         return np.ldexp(change / scale, -exponent) if exponent and lifted else change / scale
 
@@ -551,7 +546,7 @@ def drop1(
     spread_df = counts.pearson_dispersion_denominator(
         diagnostic_weights, edf_full, weight_semantics=semantics
     )
-    # NEON: the terms summary() tests as curves
+    # Features with at least one smooth group tested as a curve in summary().
     curves = {g.feature_name for g in model._groups if g.term_test_basis is not None}
     rows = []
     separated = []
@@ -591,7 +586,7 @@ def drop1(
             raise ValueError(
                 f"drop1 requires a finite nonnegative fitted dispersion; got phi={phi!r}"
             )
-        # NEON: several coefficients (1.5: one may round above 1), so the full fit bends to each level
+        # Multi-coefficient terms (1.5 guards against float rounding above 1) can deflate phi.
         bends = estimated and delta_df > 1.5 and not isinstance(model._distribution, Gaussian)
         summarised = False
         if estimated:
@@ -620,7 +615,7 @@ def drop1(
             if shrinks or not curves.isdisjoint(drop_set):
                 summary_rows = summary_rows or model.summary()._coef_rows
                 tested, tail, part = _parts_test(summary_rows, drop_set)
-                # NEON: a plain curve without a test in summary() keeps its deviance test
+                # Non-select curves lacking a summary() test fall back to the deviance test.
                 summarised = shrinks or not np.isnan(tail)
                 if summarised:
                     stat, p_value = tested, tail
@@ -673,10 +668,10 @@ def drop1(
     if thin:
         named = ", ".join(f"{name!r} ({share:.1f})" for name, share in thin.items())
         warn_caller(
-            f"NEON: drop1(): the p-value can read too small for {named}: its levels hold too few "
-            "non-zero responses (in brackets, for each coefficient tested; the test needs about "
-            "10), and a factor that does nothing then often reads below 0.05. Merge levels, or "
-            "compare a RandomEffect."
+            f"drop1(): p-values can read too small for {named}: too few non-zero responses "
+            "per tested coefficient (shown in brackets; about 10 are needed), so an unrelated "
+            "term can appear significant. Merge sparse levels, simplify the term, or compare "
+            "with a RandomEffect."
         )
     if untested:
         named = "; ".join(f"{name!r}: {part}" for name, part in untested.items())

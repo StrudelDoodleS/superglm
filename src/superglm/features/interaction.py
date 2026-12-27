@@ -4347,8 +4347,8 @@ class SplineNumeric(TensorInteraction):
     rows, weighted only under ``weight_semantics="frequency"``; where off-boundary
     responses all sit at one value of the number, that value replaces the average). The curve ``g`` takes the basis, ``k``,
     single smoothing penalty order and optional stretch of its parent spline or
-    ordered term, places its own knots (NEON: ``knot_strategy`` in ``s`` says
-    where), and carries one smoothing parameter of
+    ordered term, places its own knots (see ``knot_strategy`` in :func:`~superglm.s`),
+    and carries one smoothing parameter of
     its own. Centring ``g`` on the fitting weights keeps the number's own row as
     the fitting-weight average slope (for example, weighted by exposure) unless
     the number also enters a factor or numeric pair or the curve is on a

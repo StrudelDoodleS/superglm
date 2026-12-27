@@ -533,7 +533,7 @@ class SuperLSS:
 
     # The keywords of the last fit() or fit_reml() call; see `rebuild.fit_settings`.
     _fit_settings: Mapping[str, Any] | None = None
-    # NEON: every strength the splice that fitted this piece was given, those of levels without rows too.
+    # All smoothing strengths supplied to the splice for this piece, including absent levels.
     _given_lambdas: Mapping[str, float] | None = None
     # The last fit's alternate (``compare_free_levels``); a model saved before it has none.
     _free_levels_model: SuperLSS | None = None

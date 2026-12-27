@@ -276,7 +276,7 @@ _KDE_BLOCK_VALUES = 2**19
 
 
 def _kernel(grid, values, bw, period):
-    """NEON: Gaussian kernel of each value (column) at each grid place (row), unnormalised; with ``period``, the distance is round the circle."""
+    """Return unnormalised Gaussian kernel values for ``values`` (columns) on ``grid`` (rows), wrapping distances modulo ``period`` when set."""
     kernel = np.subtract.outer(grid, values)
     if period is not None:
         kernel -= period * np.rint(kernel / period)
@@ -435,11 +435,11 @@ def _kde_2d(
     bw_factor: float = 0.05,
     periods: tuple[float | None, float | None] = (None, None),
 ) -> NDArray:
-    """Exposure-weighted 2D KDE evaluated on a meshgrid.
+    """Return a weighted 2D Gaussian KDE on a meshgrid, normalised to [0, 1].
 
-    Returns a (len(x2_grid), len(x1_grid)) array normalised to [0, 1], excluding
-    rows blank in either coordinate. NEON: ``periods`` holds each axis's period, or None
-    for an open axis; the rows are summed a block at a time, so memory does not grow with them.
+    Rows blank in either coordinate are excluded. ``periods`` gives each axis's period
+    (or ``None`` for an open axis) so distances wrap round closed axes. Rows are summed
+    in blocks to bound peak memory regardless of row count.
     """
     if (blank := np.isnan(x1_vals) | np.isnan(x2_vals)).any():
         x1_vals, x2_vals, weights = x1_vals[~blank], x2_vals[~blank], weights[~blank]

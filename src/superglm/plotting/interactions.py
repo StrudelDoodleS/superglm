@@ -1031,8 +1031,8 @@ def _plot_surface_contour_pair_plotly(raw, name, parent_names, colormap, density
 def _highest_density_mass_field(density: np.ndarray) -> np.ndarray:
     """Map each cell to the mass of its highest-density superlevel set.
 
-    NEON: densities closer than 1e-10 of the peak count as equal: a sum over n rows rounds by
-    up to n * 2**-53 of itself, and the order of the rows must not split equal cells.
+    Sorted densities within ``1e-10`` of the peak are merged into one level so
+    floating-point summation differences across row orders do not split equal cells.
     """
     flat = np.asarray(density, dtype=np.float64).ravel()
     total = float(np.sum(flat))

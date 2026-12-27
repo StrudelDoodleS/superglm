@@ -131,9 +131,10 @@ def _split_offsets(
 def _fit_piece(
     model: SuperLSS, method: str, levels: PieceLevels, inputs: NDArray, *data: Any, **options: Any
 ) -> list[str]:
-    """NEON: fit ``model`` with the predictors and strengths ``levels`` prepared; return its notes.
+    """Fit ``model`` using the prepared predictors and smoothing strengths in ``levels``.
 
-    NEON: ``inputs`` are the rows of the caller's frame in ``data``, for the array offsets.
+    ``inputs`` indexes the rows of the caller's frame corresponding to ``data``, used to
+    slice array offsets. Returns the consolidated level notes from :meth:`PieceLevels.teach`.
     """
     with (
         quiet_warnings(message="Feature .*: Categorical levels with no effective training"),
@@ -1464,7 +1465,7 @@ class Splice:
             getattr(model, fit_method)(X, response, weights, offset, **options, **start)
         components = _glm_components(model, X, response, weights)
         known = {name for item in components for name in (item.name, item.group_name)}
-        # NEON: a curve of a level without rows here has no strength, nor the level read in its place.
+        # Ignore held strengths for level curves absent from this fit or replaced as reference.
         spare = tuple(
             f"{term}[{level}]"
             for term, smooth in model._interaction_specs.items()

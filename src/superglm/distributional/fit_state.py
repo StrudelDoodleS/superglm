@@ -762,28 +762,28 @@ def _wall_decision(
     )
 
 
-#: NEON: how near ``scale_floor`` a fitted scale is warned about, in multiples of the limit. One number
-#: for all rows is right unless it is held at the limit; a scale that varies follows
-#: ``log(scale - scale_floor)``, which bends well above it.
+#: Thresholds (multiples of ``scale_floor``) for warning about a floor-bound or floor-bent scale.
+#: A constant scale is unaffected unless held at the floor; a varying scale uses
+#: ``log(scale - scale_floor)``, which bends well above the floor.
 _HELD_SCALE, _BENT_SCALE = 1.0001, 2.5
 
 
 def _floor_note(
     family: DistributionalFamily, solver_result: DenseSolverResult, layout: StackedLayout
 ) -> str | None:
-    """NEON: the warning for a fit whose smallest scales are at or near ``scale_floor``, or None."""
+    """Return a warning when fitted scales sit at or near ``scale_floor``, or None."""
     for state in layout.predictors:
         if solver_result.theta is None or not isinstance(state.link, LowerBoundedLogLink):
             continue
         scale, floor = solver_result.theta[:, state.parameter_index], state.link.floor
-        varies = np.ptp(scale) > 1e-6 * floor  # NEON: by more than rounding
+        varies = np.ptp(scale) > 1e-6 * floor  # Non-constant beyond float rounding.
         reach = _BENT_SCALE if varies else _HELD_SCALE
         if near := int(np.count_nonzero(scale < floor * reach)):
             return (
-                f"NEON: {family_label(family)}: the smallest fitted {state.name} is {scale.min():.4g}; "
-                f"{near} of {len(scale)} rows are {f'under {reach} times' if varies else 'at'} the "
-                f"lower limit scale_floor={floor:g}. The limit can widen the standard errors and "
-                f"flatten the {state.name} there. Refit with a smaller scale_floor and compare."
+                f"{family_label(family)}: smallest fitted {state.name} is {scale.min():.4g}; "
+                f"{near} of {len(scale)} rows sit {f'under {reach} times' if varies else 'at'} "
+                f"scale_floor={floor:g}. This lower limit can flatten the {state.name} and "
+                "widen standard errors. Refit with a smaller scale_floor and compare."
             )
     return None
 

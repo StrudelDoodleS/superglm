@@ -616,12 +616,11 @@ def _splice_tail(tail: Any) -> Any:
 
 
 def _fit_plan(tail: SuperLSS | None) -> tuple[str, dict[str, Any]]:
-    """The fit method and its keywords, read from the tail the caller passed.
+    """Return the fit method and keyword arguments for refitting ``tail``.
 
-    A fitted tail is refitted with its recorded method and keywords. An unfitted
-    tail uses ``fit_reml``, which chooses the smoothing of any curves in it, and
-    the classical one-scale, one-shape tail uses ``fit``. NEON: a splice's tail is
-    refitted from every strength the splice was given.
+    A fitted tail replays its recorded method and options (using every smoothing strength
+    supplied to the splice when ``tail`` came from one). An unfitted tail uses ``fit_reml``
+    to select smoothing; the classical intercept-only tail uses ``fit``.
     """
     if tail is None:
         return "fit", {}
@@ -661,12 +660,12 @@ def _fit_quietly(
     options: Mapping[str, Any],
     levels: PieceLevels | None = None,
 ) -> tuple[list[str], list[warnings.WarningMessage]]:
-    """Fit ``model`` on one candidate's rows with every warning recorded instead of shown.
+    """Fit ``model`` on one candidate's rows, capturing warnings instead of emitting them.
 
-    A local ``always`` filter keeps an ambient ``error`` filter from aborting the fit. The
-    fit's own warnings (a class superglm defines) come back as texts, merged with
-    ``result_.warnings``; any other warning comes back whole, for the caller to emit again.
-    NEON: with ``levels`` it is fitted as a splice's tail, whose notes on levels come first.
+    A local ``always`` filter prevents an ambient ``error`` filter from aborting the fit.
+    Superglm warnings are returned as text alongside ``result_.warnings``; other warnings
+    are returned whole for the caller to re-emit. With ``levels`` supplied, fits via
+    :func:`_fit_piece` and places its level notes first.
     """
     data, said = (X, excess, counts), []
     with warnings.catch_warnings(record=True) as caught:
@@ -728,7 +727,7 @@ def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) 
     result = fitted.fitted_result
     beta, covariance = result.coefficients, result.covariance
     states = {state.name: state for state in fitted.layout.predictors}
-    # NEON: as fitted: a factor left out at this threshold leaves one number behind.
+    # Inspect the fitted templates: an omitted factor leaves an intercept-only predictor.
     one_number = {p.name: _is_one_number(p) for p in fitted.fit_state.predictor_templates}
     scale, shape = states["scale"], states["shape"]
     i, j = scale.intercept_index, shape.intercept_index
@@ -949,10 +948,11 @@ def threshold_stability(
     lower wall) remain in ``table``, flagged by ``converged`` and ``wall``;
     per-fit superglm warnings are collected into ``notes`` and summarised by a
     single ``ConvergenceWarning`` after the loop. Non-superglm warnings are
-    re-emitted. NEON: factor levels without a claim above a candidate are read as
-    :class:`~superglm.Splice` reads them in its tail (reference level, population
-    value, place on the curve, or the term omitted), and ``notes`` says so. At
-    candidates above the lowest, a ``ValueError`` from the fit moves that
+    re-emitted. Factor levels without rows above a candidate threshold are handled
+    just as :class:`~superglm.Splice` handles them in its tail (read at the
+    reference level, population value or curve position, with a polynomial lowered
+    or a single-level factor omitted), and each adjustment is recorded in ``notes``.
+    At candidates above the lowest, a ``ValueError`` from the fit moves that
     candidate to ``dropped`` with the engine's message.
 
     When scale has terms or an offset, no threshold-free scale exists and

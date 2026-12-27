@@ -94,8 +94,8 @@ class DistributionalFitResult:
     # ``None`` when no row lies near a wall or the fit made no wall decision.
     # The class default reads older pickles.
     wall: WallDecision | None = None
-    # NEON: the text in ``warnings`` about fitted scales at or near the family's ``scale_floor``;
-    # ``None`` when none is. The class default reads older pickles.
+    # Warning text for fitted scales at or near the family's ``scale_floor``, or ``None``.
+    # The class default preserves compatibility with older pickles.
     floor_note: str | None = None
     fit_id: str = field(default_factory=lambda: str(uuid4()), repr=False, compare=False)
 
