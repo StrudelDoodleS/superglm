@@ -887,6 +887,7 @@ class ModelSummary:
         notes.extend(("change_point", note) for note in info.get("point_notes") or ())
         notes.extend(("change_point", note) for note in info.get("change_point_notes") or ())
         notes.extend(("shared_cell", note) for note in info.get("shared_cell_rows") or ())
+        notes.extend(("change_point", note) for note in info.get("report_notes") or ())
         notes.extend(("warning", note) for note in info.get("left_out_rows") or ())
         notes.extend(("change_point", note) for note in info.get("blank_notes") or ())
         if not info.get("editor_inference_stale", False):

@@ -492,3 +492,24 @@ def test_a_blanks_level_stands_once_under_its_term(book, missing):
     html = table._repr_html_()
     assert html.count("<details>") == 1 and "show 31 lines" in html
     assert sum(line.under for line in _lines(table, 1)) == 31
+
+
+def test_both_summaries_name_terms_the_rows_cannot_tell_apart():
+    """NEON: two factors that split the policies alike leave blank errors: both classes say why, and
+    name neither the third factor nor two factors that differ on one policy in ten."""
+    rng = np.random.default_rng(8)
+    fleet, moved = rng.random(3000) < 0.2, rng.random(3000) < 0.1
+    X = pd.DataFrame(
+        {"use": np.where(fleet, "company", "private"), "area": rng.choice(list("AB"), 3000)}
+    )
+    y = rng.gamma(2.0, np.exp(0.3 * fleet) / 2.0)
+    said = "use and ncd: terms the training rows cannot tell apart"
+    for other, named in ((fleet, ["use", "ncd"]), (fleet ^ moved, [])):
+        X["ncd"] = np.where(other, "none", "earned")
+        terms, family = [sg.cat(name) for name in ("use", "ncd", "area")], sg.GammaLS()
+        lss = _quiet(sg.SuperLSS(family, family.mean(*terms), family.scale()).fit, X, y).summary()
+        glm = sg.SuperGLM(family="gamma", link="log", selection_penalty=0.0, terms=terms).fit(X, y)
+        own = glm.summary()
+        for shown in (str(lss), lss._repr_html_(), str(own), own._repr_html_()):
+            assert (said in shown) is bool(named) and "area: terms" not in shown
+        assert list(lss["term"][lss["note"].str.contains(said)]) == named

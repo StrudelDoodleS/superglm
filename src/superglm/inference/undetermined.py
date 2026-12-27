@@ -22,6 +22,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from scipy.sparse.csgraph import connected_components
 
 from superglm._frame import EagerFrame
 from superglm._row_arrays import label_values
@@ -416,6 +417,31 @@ def unclaimed_directions(
     null, size = np.zeros((len(shrunk), dual.shape[1])), np.zeros(len(shrunk))
     null[at], size[at] = dual / scale[:, None], scale**-2.0
     return null, size
+
+
+def repeated_terms(columns: Mapping[Any, NDArray], dual: NDArray) -> list[tuple[Any, ...]]:
+    """NEON: the sets of terms that open directions move together, so the rows cannot tell them apart.
+
+    ``columns`` is each term's coefficient mask, ``dual`` the directions (one per column) in the
+    columns' own scale. Two terms belong together where the projector onto the directions links
+    them, which no choice of basis changes; a direction inside one term makes no set.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    grams = np.array([dual[own].T @ dual[own] for own in columns.values()])
+    if not grams.size:
+        return []
+    linked = np.einsum("iab,jab->ij", grams, grams) > PREDICTION_TOLERANCE**2
+    count, place = connected_components(linked, directed=False)
+    names = np.fromiter(columns, dtype=object, count=len(columns))
+    sets = [tuple(names[place == at]) for at in range(count)]
+    return [each for each in sets if len(each) > 1]
+
+
+def repeated_note(terms: Sequence[Any]) -> str:
+    """NEON: what a summary says of one of ``repeated_terms``' sets."""
+    *most, last = map(str, terms)
+    return f"NEON: {', '.join(most)} and {last}: {_SAID['aliased']}"
 
 
 def _own_levels(spec: CategoricalInteraction) -> tuple[list[Any], list[Any]]:

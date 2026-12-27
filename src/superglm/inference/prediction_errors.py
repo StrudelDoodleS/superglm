@@ -663,6 +663,17 @@ def _glm_directions(model, predictor: LinkPredictor) -> tuple[Directions, ...]:
     return tuple(found)
 
 
+def glm_repeated_terms(model) -> list[tuple[Any, ...]]:
+    """NEON: ``repeated_terms`` of a fitted ``SuperGLM``."""
+    from superglm.model.estimability_ops import data_null_directions
+
+    null = data_null_directions(model, curves=True)
+    if null is None:
+        return []
+    beside = np.vstack([np.zeros(null.dual.shape[1]), null.dual])
+    return undetermined.repeated_terms(_glm_predictor(model).columns, beside)
+
+
 def _glm_priors(model, predictor: LinkPredictor) -> dict[Any, LevelPrior]:
     """Build between-level priors from each penalty component's own ``variance_component_scale``."""
     from superglm.inference.random_effects import COLLAPSED_EDF

@@ -342,7 +342,17 @@ def diagnostics(model) -> dict[str, Any]:
 
 
 def how_fitted(model) -> dict[str, Any]:
-    """Return the summary-header fit entries: method, selection penalty and stopping state."""
+    """Return the summary-header fit entries: method, selection penalty and stopping state.
+
+    NEON: and ``report_notes``, the footer notes on where a factor's levels are reported and on
+    terms the training rows cannot tell apart.
+    """
+    from superglm.features.interaction import average_note
+    from superglm.inference.prediction_errors import glm_repeated_terms
+    from superglm.inference.undetermined import repeated_note
+
+    said = [average_note(name, model._interaction_specs) for name in model._specs]
+    said += [repeated_note(terms) for terms in glm_repeated_terms(model)]
     penalty = fitted_penalty(model)
     if penalty.lambda1 == 0:
         penalty_name = "None"
@@ -376,6 +386,7 @@ def how_fitted(model) -> dict[str, Any]:
         "lambda1": penalty.lambda1,
         "converged": stopped.converged,
         "n_iter": stopped.n_iter if reml is None else stopped.n_reml_iter,
+        "report_notes": [f"{note}." for note in said if note],
     }
 
 

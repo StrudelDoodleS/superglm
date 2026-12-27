@@ -44,6 +44,7 @@ from superglm.inference.undetermined import (
     LevelPrior,
     claimless_rows,
     recorded_directions,
+    repeated_terms,
     unclaimed_directions,
     warn_of,
 )
@@ -194,6 +195,22 @@ def _as_designed(fitted: Any, predictor: LinkPredictor) -> LinkPredictor:
             way = Directions(predictor.moved(found[0]), *found)
         ways.append(way)
     return replace(predictor, directions=tuple(ways))
+
+
+def repeated_in(fitted: Any, predictor: LinkPredictor) -> list[tuple[Any, ...]]:
+    """NEON: ``repeated_terms`` of one parameter whose directions ``with_aliases`` gave: the terms
+    whose training columns repeat each other, not those only a wall or flat weights leave open."""
+
+    def sets(predictor: LinkPredictor) -> list[tuple[Any, ...]]:
+        found = []
+        for way in predictor.directions:
+            if way.cause == "aliased":
+                scale = np.sqrt(way.size)[:, None]
+                dual = np.divide(way.null, scale, out=np.zeros_like(way.null), where=scale > 0.0)
+                found += repeated_terms(predictor.columns, dual)
+        return found
+
+    return sets(_as_designed(fitted, predictor)) if sets(predictor) else []
 
 
 def _figures(
