@@ -69,6 +69,9 @@ class RandomEffect:
     _term_kind = "random_effect"
 
     requires_reml = True
+    # NEON: levels without rows in this fit that other rows of the same splice have
+    # (``distributional.splice_levels``): read at the population value whatever ``unseen``.
+    _levels_elsewhere: tuple = ()
 
     def __init__(
         self,
@@ -187,8 +190,9 @@ class RandomEffect:
         codes = _codes_against(values, self._levels)
         unseen_mask = codes < 0
         if self.unseen == "error" and np.any(unseen_mask):
-            unseen = pd.unique(values[unseen_mask]).tolist()
-            raise ValueError(f"Encountered unseen RandomEffect levels: {unseen}.")
+            found = pd.unique(values[unseen_mask]).tolist()
+            if unseen := [level for level in found if level not in self._levels_elsewhere]:
+                raise ValueError(f"Encountered unseen RandomEffect levels: {unseen}.")
         return codes
 
     def score(
