@@ -2506,6 +2506,7 @@ class ModelMetrics:
         )
         from superglm.model.report_ops import (
             _withhold_repaired_term_inference,
+            mark_binding_rules,
             mark_interaction_rules,
             rules_enforced,
             shape_repaired_feature_names,
@@ -2563,6 +2564,7 @@ class ModelMetrics:
             ),
         )
         _withhold_repaired_term_inference(rows, repaired)
+        mark_binding_rules(self._model, rows)
         mark_interaction_rules(self._model, rows)
         if getattr(self._model, "_editor_inference_stale", False):
             # A hand edit is held to no rule, so no line says what a rule reaches.

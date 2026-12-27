@@ -235,8 +235,24 @@ def test_rule_lines_say_a_path_did_not_enforce_its_rules(feature, make, line):
     rows = path.metrics(X, y)._build_coef_rows()
     assert {row.monotone_engine for row in rows if row.monotone} == {_NOT_ENFORCED}
     fitted = SuperGLM(family="poisson", selection_penalty=0.0, features={feature: make()}).fit(X, y)
-    assert f"mono={line} (qp)" in str(fitted.summary())
+    assert f"mono={line} (qp" in str(fitted.summary())
     assert fitted.term_inference(feature, with_se=False).monotone == line
+
+
+def test_the_summary_says_that_a_level_stands_on_its_cap():
+    """NEON: a level held at 1.5 prints an ordinary error, so the rule line says that one of the six
+    checkpoints binds, as ``SuperLSS.summary()`` does; it says nothing of a cap no level reaches."""
+    rng = np.random.default_rng(5)
+    region = rng.choice(list("NSEW"), 8000)
+    X = pd.DataFrame({"region": region})
+    y = rng.poisson(0.3 * np.where(region == "W", 2.1, 1.0)).astype(float)
+    for cap, said in ((1.5, "(qp, 1 of 6 checkpoints bind)"), (4.0, "(qp)")):
+        rule = Categorical(base="N", constraint=C.cap(0.25, cap))
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features={"region": rule})
+        model.fit(X, y)
+        for table in (model.summary(), model.metrics(X, y).summary()):
+            line = f"mono=cap(0.25, {cap:g}) {said}"
+            assert line in str(table) and line in table._repr_html_()
 
 
 def test_rule_lines_keep_a_flat_stretch_out_of_the_not_enforced_mark():

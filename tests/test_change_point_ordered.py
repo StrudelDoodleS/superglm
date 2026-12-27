@@ -274,7 +274,7 @@ def test_a_planted_turn_on_levels_reads_in_labels(method):
     assert found.candidates == tuple(ORDER)
     assert found.rules == "decreasing.below('B') & increasing.above('B')"
     text = " ".join(str(model.summary()).split())
-    assert "mono=decreasing.below('B') & increasing.above('B') (qp)" in text
+    assert "mono=decreasing.below('B') & increasing.above('B') (qp" in text
     assert (
         "Change point on band: 'B', the position that fits best of the 8 searched, from 'H' to 'E'. "
         "Positions that fit about as well (within 3.84): 'B'. Standard errors"

@@ -148,7 +148,7 @@ def test_every_reader_says_the_rule_as_written():
     rules = C.increasing.above(6) & C.cap(0.5, 2)
     text = "increasing.above(6) & cap(0.5, 2)"
     model = _fit(rules, extrapolation="clip")
-    assert f"mono={text} (qp)" in str(model.summary())
+    assert f"mono={text} (qp" in str(model.summary())
     assert model.term_inference("x").monotone == text
     assert _constraint_payload(model._specs["x"])["rules"] == ["increasing.above(6)", "cap(0.5, 2)"]
     session = EditorSession.from_model(model, terms=["x"])

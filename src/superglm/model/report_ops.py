@@ -46,7 +46,7 @@ from superglm.profiling._reporting import (
 )
 from superglm.solvers.rank import SHARED_RANK_POLICY, selected_group_name_set
 from superglm.terms import TermResults
-from superglm.types import GroupSlice, reported_groups, stack_group_constraints
+from superglm.types import GroupSlice, reported_groups
 
 
 def _scale_info(res) -> dict:
@@ -715,6 +715,7 @@ def summary(
     )
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
     add_blank_notes(model, coef_rows, model_info, alpha)
+    mark_binding_rules(model, coef_rows)
     mark_interaction_rules(model, coef_rows)
 
     se_dict: dict[str, np.ndarray] = {}
@@ -1098,6 +1099,35 @@ def rules_enforced(model) -> bool:
     return fit_method.traits_of(model).enforces_caps
 
 
+def _rule_slack(model, name) -> tuple[np.ndarray, float]:
+    """NEON: the slack ``A @ beta - b`` of the rule rows on a term's groups, the parts on its
+    interactions included, and the size below which a slack is rounding."""
+    beta = np.asarray(model.result.beta, dtype=np.float64)
+    named = {group.name: beta[group.sl] for group in model._groups}
+    slack, size = [np.zeros(0)], [np.array([abs(model.result.intercept)])]
+    for group in model._groups:
+        if group.feature_name == name and (rows := group.constraints) is not None:
+            parts = [(rows.A, named[group.name]), *((A, named[at]) for at, A in rows.linked)]
+            slack.append(sum(A @ b for A, b in parts) - rows.b)
+            size.append(sum(np.abs(A) @ np.abs(b) for A, b in parts))
+    return np.concatenate(slack), 1e-9 * float(np.max(np.concatenate(size)))
+
+
+def mark_binding_rules(model, rows: list[_CoefRow]) -> None:
+    """NEON: put on each main term's rule line how many of its rule rows bind at the fit, if any do.
+
+    Not on a path, which holds no rule, nor after a hand edit, which moves the curve off the fit.
+    """
+    if not rules_enforced(model) or getattr(model, "_editor_inference_stale", False):
+        return
+    for name in {row.group for row in rows if row.monotone_engine == "qp"}:
+        slack, rounding = _rule_slack(model, name)
+        if binding := int(np.count_nonzero(slack <= rounding)):
+            for row in rows:
+                if row.group == name:
+                    row.monotone_rows, row.monotone_binding = len(slack), binding
+
+
 def mark_interaction_rules(model, rows: list[_CoefRow]) -> None:
     """Put each interaction's own rules, and what they did to the fit, on its rows."""
     from superglm.features._interaction_rules import rules_outcome, rules_text
@@ -1105,15 +1135,11 @@ def mark_interaction_rules(model, rows: list[_CoefRow]) -> None:
     from superglm.inference.summary import NOT_ENFORCED_ON_PATH
     from superglm.links import is_multiplicative
 
-    beta = np.asarray(model.result.beta, dtype=np.float64)
     changes = (getattr(model, "_reml_profile", None) or {}).get("interaction_rule_changes", {})
     for name, ispec in model._interaction_specs.items():
         if not rules_of(ispec):
             continue
-        groups = [group for group in model._groups if group.feature_name == name]
-        A, b, _ = stack_group_constraints(groups, beta.size)
-        slack = A @ beta - b
-        rounding = 1e-9 * np.max(np.abs(A) @ np.abs(beta), initial=abs(model.result.intercept))
+        slack, rounding = _rule_slack(model, name)
         if not rules_enforced(model):
             status = NOT_ENFORCED_ON_PATH
         elif np.any(slack < -rounding):
@@ -1121,7 +1147,7 @@ def mark_interaction_rules(model, rows: list[_CoefRow]) -> None:
         else:
             binding = int(np.count_nonzero(slack <= rounding))
             log_scale = is_multiplicative(model._link)
-            status = f"qp, {rules_outcome(len(b), binding, changes.get(name), log_scale)}"
+            status = f"qp, {rules_outcome(len(slack), binding, changes.get(name), log_scale)}"
         text = rules_text(ispec, model._specs)
         for row in rows:
             if row.group != name:
