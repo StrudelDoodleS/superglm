@@ -168,6 +168,26 @@ def theta_score(
     )
 
 
+def determinant_slope(mu: NDArray, weights: NDArray, theta: float) -> float:
+    """NEON: sum w (mu / (mu + theta))^2, the theta-derivative of the log link's total Fisher weight."""
+    return float(np.sum(weights * (mu / (theta + mu)) ** 2))
+
+
+def size_row_derivatives(y, mu, weights, theta, slope, curvature) -> tuple[NDArray, NDArray]:
+    """NEON: the theta-derivatives, at fixed eta, of the rows' weight and of dl/deta.
+
+    NEON: ``slope`` and ``curvature`` are dmu/deta and d2mu/deta2. The weight is -d2l/deta2, or its
+    expectation (Fisher) where ``curvature`` is None. Differentiated from
+    dl/deta = w (y - mu) mu' theta / (mu (mu + theta)); no difference of terms in theta is formed.
+    """
+    shrink = 1.0 / (theta + mu)
+    pull = weights * (y - mu) * shrink**2
+    weight = weights * (slope * shrink) ** 2
+    if curvature is not None:
+        weight = weight + pull * (2.0 * slope**2 * shrink - curvature)
+    return weight, pull * slope
+
+
 def _theta_moment_start(
     y: NDArray, mu: NDArray, weights: NDArray, *, weight_semantics: str
 ) -> float:
@@ -220,8 +240,12 @@ def solve_theta(
     *,
     weight_semantics: str,
     bounds: tuple[float, float],
+    half_leverage: float = 0.0,
 ) -> ThetaSolve:
     """Root of the fixed-mean NB2 score, bracketed by decades from the start (MASS ``theta.ml``).
+
+    NEON: with ``half_leverage`` (``NBProfileResult``), the root of the REML criterion's
+    derivative instead.
 
     The walk moves the way the likelihood rises, so every bracket end lies on
     the ascending side and the root is the profile maximum. A score that keeps
@@ -231,7 +255,10 @@ def solve_theta(
     lower, upper = bounds
 
     def score(theta: float) -> float:
-        return theta_score(y, mu, weights, theta, weight_semantics=weight_semantics)
+        value = theta_score(y, mu, weights, theta, weight_semantics=weight_semantics)
+        if half_leverage:
+            value -= half_leverage * determinant_slope(mu, weights, theta)
+        return value
 
     start = min(max(theta_start, lower), upper)
     start_score = score(start)
@@ -296,6 +323,8 @@ class _MeanFit:
         )
         self.offset = np.zeros_like(self.y) if offset is None else offset
         self.warm_beta = self.warm_intercept = None
+        # NEON: the last fit's factor and centring, kept only where fit_reml will read them.
+        self.working: dict | None = None
 
     def fit(self, theta: float) -> NDArray:
         model = self.model
@@ -317,7 +346,9 @@ class _MeanFit:
             reml_penalties=self.reml_penalties,
             # Only the mean is read; the published fit computes its own.
             compute_rank_info=False,
+            working=self.working,
         )
+        self.result = result
         self.warm_beta, self.warm_intercept = result.beta, result.intercept
         from superglm.solvers.irls_state import working_eta
 
@@ -328,6 +359,14 @@ class _MeanFit:
             self.w,
         )
         return clip_mu(model._link.inverse(eta), model._distribution)
+
+    def half_leverage(self) -> float:
+        """NEON: ``NBProfileResult._half_leverage`` at the last fit, whose ``working`` was kept."""
+        from superglm.model.reml_finalize import nb_half_leverage
+
+        return nb_half_leverage(
+            self.model, self.y, self.w, self.offset, self.result, None, self.working
+        )
 
 
 def estimate_nb_theta(
@@ -351,8 +390,12 @@ def estimate_nb_theta(
     ``on_evaluation`` receives each step as ``{"theta", "nll"}`` while the
     alternation runs. With ``announce=False``, convergence and search-bound
     messages are recorded on ``result.warnings`` without emitting warnings.
+    NEON: it is then the start of ``fit_reml``'s alternation, and theta ends at the root of the
+    REML criterion's derivative at the last mean, where the model has smoothing to choose.
     """
     mean = _MeanFit(model, X, y, sample_weight, offset)
+    if not announce and mean.reml_penalties is not None:
+        mean.working = {}
     semantics = model_weight_semantics(model)
     theta, rows, settled = 1.0, [], False
     for _ in range(maxiter):
@@ -371,6 +414,19 @@ def estimate_nb_theta(
         theta = solve.theta
         if settled:
             break
+    half_leverage = 0.0
+    if mean.working is not None:
+        half_leverage = mean.half_leverage()
+        solve = solve_theta(
+            mean.y,
+            mu,
+            mean.w,
+            theta,
+            weight_semantics=semantics,
+            bounds=theta_bounds,
+            half_leverage=half_leverage,
+        )
+        theta = solve.theta
     # Published to six significant digits, the precision the family reports.
     theta_hat = float(f"{theta:.6g}")
     # An unsettled theta_hat is the last iterate, not the fixed-mean optimum:
@@ -405,6 +461,7 @@ def estimate_nb_theta(
         _weight_semantics=semantics,
         _bound_side=solve.side,
         _caution=caution,
+        _half_leverage=half_leverage,
     )
     if announce:
         warn_unsettled(result)
@@ -472,6 +529,10 @@ class NBProfileResult:
     # (theta, NLL, whether theta is the end of the interval's range) at that
     # optimum, solved once per published mean.
     _optimum_point: tuple[float, float, bool] | None = field(default=None, repr=False)
+    # NEON: after fit_reml, d(log|H| / 2)/dtheta over ``determinant_slope`` at the fit: half the
+    # rows' mean leverage. The profile then adds this times sum w mu theta / (mu + theta), the REML
+    # criterion's determinant part to first order in the weights. 0 without a smoothing search.
+    _half_leverage: float = field(default=0.0, repr=False)
     # Cautions about one interval: theta_hat outside it, or a higher optimum it found.
     _ci_cautions: dict[float, list[str]] = field(default_factory=dict, repr=False)
 
@@ -504,9 +565,13 @@ class NBProfileResult:
         )
 
     def _profile_nll(self, theta: float) -> float:
-        return nb_nll(
+        nll = nb_nll(
             self._y, self._mu, self._weights, theta, weight_semantics=self._weight_semantics
         )
+        if self._half_leverage:
+            weight = float(np.sum(self._weights * self._mu * (theta / (theta + self._mu))))
+            nll += self._half_leverage * weight / self._size
+        return nll
 
     @property
     def _size(self) -> float:
@@ -551,6 +616,7 @@ class NBProfileResult:
                 self.theta_hat,
                 weight_semantics=self._weight_semantics,
                 bounds=(math.exp(low), math.exp(high)),
+                half_leverage=self._half_leverage,
             )
             at_end = root.at_lower or root.at_upper
             self._optimum_point = (root.theta, self._profile_nll(root.theta), at_end)

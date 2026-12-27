@@ -17,13 +17,13 @@ Fixture provenance (all synthetic):
 """
 
 import math
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.optimize import minimize_scalar
-from scipy.stats import chi2, nbinom
+from scipy.stats import chi2
 
 from superglm import RandomEffect, SuperGLM
 from superglm.distributions import NegativeBinomial
@@ -448,30 +448,51 @@ class TestThetaBesideARandomEffect:
         y = rng.poisson(mu * rng.gamma(1.2, 1 / 1.2, 600)).astype(float)
         return pd.DataFrame({"broker": broker}), y
 
-    @pytest.mark.filterwarnings("error::UserWarning")
-    def test_the_alternation_reaches_the_joint_fixed_point(self):
-        """Without secant acceleration, auto-theta ``fit_reml`` beside a thin random effect
-        exhausts 15 refits at theta 2.33 with ``converged=False`` and leaks a Poisson-limit
-        warning from the initial estimate. The joint fit must converge quietly to the fixed point
-        where theta maximises the profile likelihood at the REML means.
+    @staticmethod
+    def _brokers(rows: int, brokers: int) -> tuple[pd.DataFrame, np.ndarray]:
+        """NEON: brokers with ``rows`` policies each, spread 0.3 between them, true size 1.2."""
+        rng = np.random.default_rng([1, rows, 5, 3])
+        broker = np.repeat(np.arange(brokers), rows)
+        mu = 0.5 * np.exp(rng.normal(0.0, 0.3, brokers)[broker])
+        y = rng.poisson(mu * rng.gamma(1.2, 1 / 1.2, broker.size)).astype(float)
+        return pd.DataFrame({"broker": broker.astype(str)}), y
+
+    @staticmethod
+    def _fit(X, y, theta) -> SuperGLM:
+        family = NegativeBinomial(theta)
+        return SuperGLM(features={"broker": RandomEffect()}, family=family).fit_reml(X, y)
+
+    @pytest.mark.parametrize("rows, brokers", [(2, 200), (20, 60)])
+    def test_the_size_minimises_the_criterion_that_chose_the_smoothing(self, rows, brokers):
+        """NEON: the size is where the REML criterion, over fits at fixed sizes, is least.
+
+        NEON: with the plug-in score root, size 13.84 against 1.18 on 2 rows a broker (1.52 off in
+        log size) and 1.079 against 0.967 on 20 (0.11 off). 0.02 allows for the parabola.
         """
-        X, y = self._book()
-        model = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial("auto"))
-        model.fit_reml(X, y)
-        result = model._nb_profile_result
-        assert result.converged and result.warnings == []
-        theta, mu = result.theta_hat, model.predict(X)
+        X, y = self._brokers(rows, brokers)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            model = self._fit(X, y, "auto")
+        assert model._nb_profile_result.converged
+        below, at, above = (
+            self._fit(X, y, model.theta_ * math.exp(step))._reml_result.objective
+            for step in (-0.1, 0.0, 0.1)
+        )
+        least = 0.05 * (below - above) / (below - 2.0 * at + above)
+        assert abs(least) < 0.02
+        # NEON: the published fit is the one at that size.
+        given = self._fit(X, y, model.theta_)
+        np.testing.assert_allclose(given.predict(X), model.predict(X), rtol=1e-4)
 
-        # Theta maximises the profile likelihood at the published means, ...
-        def nll(log_theta):
-            size = math.exp(log_theta)
-            return -np.sum(nbinom.logpmf(y, size, size / (size + mu)))
-
-        best = minimize_scalar(nll, bounds=(-3.0, 5.0), method="bounded", options={"xatol": 1e-7})
-        assert theta == pytest.approx(math.exp(best.x), rel=1.1e-3)
-        # ... and those means match a REML fit with theta fixed at that value.
-        given = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial(theta))
-        np.testing.assert_allclose(given.fit_reml(X, y).predict(X), mu, rtol=1e-4)
+    def test_a_size_the_rows_cannot_tell_from_the_random_effect_is_said(self):
+        """NEON: one warning, kept on the result, with 2 rows a broker; none with 20."""
+        with pytest.warns(UserWarning, match="hardly tell the NB2 size from 'broker'") as caught:
+            thin = self._fit(*self._brokers(2, 200), "auto")
+        assert [str(w.message) for w in caught] == thin._nb_profile_result.warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            ordinary = self._fit(*self._brokers(20, 60), "auto")
+        assert ordinary._nb_profile_result.warnings == []
 
     def test_a_poisson_limit_the_reml_fit_keeps_is_warned_about_once(self):
         """When the refitted REML model still places theta on the upper search bound, the fit

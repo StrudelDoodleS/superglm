@@ -189,6 +189,28 @@ def _row_leverages(
     return leverage
 
 
+def half_log_det_derivative(
+    dm: DesignMatrix,
+    factor: HessianFactor,
+    mean_x: NDArray,
+    sum_w: float,
+    weights: NDArray,
+    dW_deta: NDArray,
+    dW: NDArray,
+    dscore: NDArray,
+) -> float:
+    """NEON: d(log|H| / 2)/dt for a family parameter t; dW, dscore are the rows' W and dl/deta differentiated in t at fixed eta.
+
+    NEON: sum q_i (dW_i + dW_i/deta deta_i/dt) / 2, q the row leverages, deta/dt = X H^-1 X' dscore by
+    implicit differentiation (Wood, Pya and Saefken 2016, sec. 3.3 and app. A). Rows without weight are left out.
+    """
+    total = float(np.sum(dscore, dtype=np.float64))
+    step = factor.solve(dm.rmatvec(dscore) - mean_x * total)
+    deta = dm.matvec(step) - float(mean_x @ step) + total / sum_w
+    leverage = _row_leverages(dm, factor, mean_x, None, sum_w, weights)
+    return 0.5 * float(np.sum(leverage * (dW + dW_deta * deta), dtype=np.float64))
+
+
 def _second_order_traces(
     factor: HessianFactor,
     leverage: NDArray,

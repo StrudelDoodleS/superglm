@@ -2931,20 +2931,26 @@ _NB_JOINT_MAX_REFITS = 15
 #: Relative tolerance on theta for the joint theta/REML fixed point.
 _NB_JOINT_RELATIVE_TOL = 1e-3
 
+#: NEON: the share of the size's information that choosing the smoothing may take before the fit
+#: says so. Past a third, the size's interval should be over 1.2 times as wide as the one printed.
+_NB_TRADED_SHARE = 1.0 / 3.0
+
 
 class _ThetaMoves:
     """Whether the theta alternation refits after the fit whose mean it is asked at.
 
     A change point's search waits while it does (``_change_points_wait``). The alternation
     reads ``solve``, that mean's theta: the rules found move the mean it would solve at.
+    NEON: ``bounds`` are the alternation's theta bounds.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, bounds: tuple[float, float]) -> None:
         self.solve: ThetaSolve | None = None
         self.refits = 0
+        self.bounds = bounds
 
     def __call__(self, model, y, mu, weights, theta_open: bool) -> bool:
-        from superglm.profiling.nb import _THETA_DEFAULT_BOUNDS, solve_theta
+        from superglm.profiling.nb import solve_theta
 
         if not theta_open:
             return False
@@ -2955,7 +2961,8 @@ class _ThetaMoves:
             weights,
             theta,
             weight_semantics=model_weight_semantics(model),
-            bounds=_THETA_DEFAULT_BOUNDS,
+            bounds=self.bounds,
+            half_leverage=model._nb_half_leverage,
         )
         refits = self.refits < _NB_JOINT_MAX_REFITS and _theta_moves(self.solve.theta, theta)
         self.refits += refits
@@ -2984,6 +2991,31 @@ def _next_theta(theta: float, to: float, last: tuple[float, float] | None, bound
     meet = at + (root - at) * moved / closed if moved * closed > 0.0 else root
     meet = min(max(meet, root / 4.0, 1.0 / bounds[1]), 4.0 * root, 1.0 / bounds[0])
     return 1.0 / meet
+
+
+def _size_traded_for_levels(model, theta: float, first, last) -> str | None:
+    """NEON: what to tell the user where the rows hardly tell the NB2 size from the random effect.
+
+    NEON: ``first`` and ``last`` are the alternation's end ``(theta, to)`` pairs. As 1 / theta, the
+    root's move per move of the size is the share of the size's information that choosing the
+    smoothing takes: the profile over both is flatter than the fixed-mean one by 1 - share.
+    """
+    from superglm.features.random_effect import RandomEffect
+
+    (at, root), (at_first, root_first) = ((1.0 / a, 1.0 / b) for a, b in (last, first))
+    share = (root - root_first) / (at - at_first) if at != at_first else 0.0
+    if share <= _NB_TRADED_SHARE:
+        return None
+    levels = [repr(name) for name, spec in model._specs.items() if isinstance(spec, RandomEffect)]
+    wider = (1.0 - min(share, 0.99)) ** -0.5
+    return (
+        f"NEON: the rows hardly tell the NB2 size from {', '.join(levels) or 'the smooth terms'}: "
+        "too few rows a level. A larger size with more spread between levels fits almost as well "
+        f"as the fitted pair (size {theta:g}). The fit is the REML optimum and can be used; its "
+        "size and that spread are uncertain together. The size's interval takes the levels as "
+        f"known and should be about {wider:.1f} times as wide, in log(size). More rows a level "
+        "would settle it."
+    )
 
 
 def _refine_nb_theta_to_reml_fixed_point(
@@ -3017,7 +3049,6 @@ def _refine_nb_theta_to_reml_fixed_point(
 
     from superglm.profiling._scalar import warn_caller
     from superglm.profiling.nb import (
-        _THETA_DEFAULT_BOUNDS,
         NBThetaBoundWarning,
         bound_meaning,
         nb_nll,
@@ -3045,7 +3076,8 @@ def _refine_nb_theta_to_reml_fixed_point(
     weight_semantics = model_weight_semantics(model)
     rows = nb_seed.evaluations.to_dict("records")
     refits = 0
-    last: tuple[float, float] | None = None
+    first = last = None
+    bounds = model._change_points_wait.bounds
     exhausted: list[str] = []
     joint_converged = False
     while True:
@@ -3055,8 +3087,10 @@ def _refine_nb_theta_to_reml_fixed_point(
             model._fit_weights,
             theta,
             weight_semantics=weight_semantics,
-            bounds=_THETA_DEFAULT_BOUNDS,
+            bounds=bounds,
+            half_leverage=model._nb_half_leverage,
         )
+        first = first or (theta, solve.theta)
         if not _theta_moves(solve.theta, theta):
             joint_converged = True
             break
@@ -3071,7 +3105,7 @@ def _refine_nb_theta_to_reml_fixed_point(
         # Round to the same six significant digits the calibration estimate
         # publishes so family.theta and theta_hat stay exactly equal.
         pair = theta, solve.theta
-        theta = float(f"{_next_theta(*pair, last, _THETA_DEFAULT_BOUNDS):.6g}")
+        theta = float(f"{_next_theta(*pair, last, bounds):.6g}")
         last = pair
         refits += 1
         model.family = NegativeBinomial(theta=theta)
@@ -3105,6 +3139,10 @@ def _refine_nb_theta_to_reml_fixed_point(
             "and the profile result reports converged=False."
         )
         warn_caller(warned[-1], NBThetaBoundWarning)
+    traded = _size_traded_for_levels(model, theta, first, (theta, solve.theta))
+    if traded is not None:
+        warned.append(traded)
+        warn_caller(traded)
     # Converged only at a joint fixed point: theta stationary at a REML fit
     # that itself converged.
     final_reml = getattr(model, "_reml_result", None)
@@ -3116,6 +3154,7 @@ def _refine_nb_theta_to_reml_fixed_point(
         evaluations=pd.DataFrame(rows, columns=["theta", "nll"]),
         warnings=warned,
         _bound_side=solve.side,
+        _half_leverage=model._nb_half_leverage,
         # Refits that stop short leave theta_hat off the score root at the
         # published mean; the interval is inverted from that root instead.
         _caution=(
@@ -3129,6 +3168,33 @@ def _refine_nb_theta_to_reml_fixed_point(
     model._nb_profile_result = refreshed._at_mean(y_arr, model._fit_mu, model._fit_weights)
     if refits:
         logger.info(f"NB theta refined at the REML fit: {theta:.4f} after {refits} joint refit(s)")
+    return debug_recorder
+
+
+def open_nb_size_search(model, bounds: tuple[float, float]) -> None:
+    """NEON: Set up a workspace's first REML fit as the start of the theta / REML alternation."""
+    # Each REML fit of the theta alternation defers its rank metadata:
+    # whether a later refit replaces it is known only after its theta
+    # solve, and only the published fit's is computed (``close_nb_size_search``).
+    model._defer_rank_info = True
+    # Nor does one take the exact path's cached-W pre-solve: with it the
+    # alternation's published fit on freMTPL2 (four interaction pairs)
+    # ended 3.7e-4 farther from a certified reference optimum.
+    model._nb_theta_search = True
+    # And a change point is searched for in the last of them.
+    model._change_points_wait = _ThetaMoves(bounds)
+
+
+def close_nb_size_search(model, inputs, references, **alternation):
+    """NEON: Alternate to the joint fixed point after that first fit and tidy up; the recorder."""
+    debug_recorder = _refine_nb_theta_to_reml_fixed_point(
+        model, *inputs, **references, **alternation
+    )
+    _install_deferred_rank_info(model)
+    disclose_held_weak_identification(model)
+    # These belong to the alternation, not the public model.
+    for name in ("_nb_theta_search", "_nb_half_leverage", "_change_points_wait"):
+        model.__dict__.pop(name, None)
     return debug_recorder
 
 
@@ -3331,6 +3397,7 @@ def _solve_coefficients(
     compute_rank_info=True,
     _weight_unit=True,
     separation="record",
+    working=None,
 ):
     """Apply the ordinary fit policy for selecting the coefficient solver.
 
@@ -3340,9 +3407,10 @@ def _solve_coefficients(
     solver's retained-fit rank metadata, for a fit that is never published.
     ``separation`` is the solver's mode: ``"record"``, or ``"error"`` for the
     solve of a fit that refuses its finding at once (``refuses_on_publication``).
+    NEON: ``working``, a dict, receives the direct solver's ``cache_out`` and its ``"factor"``.
     """
     if _uses_direct_solver(model, penalty, has_lambda1_targets):
-        result, _ = fit_irls_direct(
+        result, factor = fit_irls_direct(
             X=model._dm,
             y=y,
             weights=sample_weight,
@@ -3364,7 +3432,10 @@ def _solve_coefficients(
             compute_rank_info=compute_rank_info,
             _weight_unit=_weight_unit,
             _published=compute_rank_info,
+            cache_out=working,
         )
+        if working is not None:
+            working["factor"] = factor
         return result
 
     return fit_pirls(
@@ -3850,16 +3921,9 @@ def fit_reml(
         w_correction_order=w_correction_order,
     )
     if nb_auto:
-        # Each REML fit of the theta alternation defers its rank metadata:
-        # whether a later refit replaces it is known only after its theta
-        # solve, and only the published fit's is computed (below).
-        workspace.model._defer_rank_info = True
-        # Nor does one take the exact path's cached-W pre-solve: with it the
-        # alternation's published fit on freMTPL2 (four interaction pairs)
-        # ended 3.7e-4 farther from a certified reference optimum.
-        workspace.model._nb_theta_search = True
-        # And a change point is searched for in the last of them.
-        workspace.model._change_points_wait = _ThetaMoves()
+        from superglm.profiling.nb import _THETA_DEFAULT_BOUNDS
+
+        open_nb_size_search(workspace.model, _THETA_DEFAULT_BOUNDS)
     if compare_free_levels is not False:
         check_free_level_selector(workspace.model._specs, compare_free_levels)
     if progress_callback is not None:
@@ -3882,25 +3946,19 @@ def fit_reml(
             **attempt_kwargs,
         )
     if nb_auto:
-        debug_recorder = _refine_nb_theta_to_reml_fixed_point(
+        debug_recorder = close_nb_size_search(
             workspace.model,
-            X,
-            y,
-            sample_weight,
-            offset,
-            X_ref=X_ref,
-            y_ref=y_ref,
-            sample_weight_ref=sample_weight_ref,
-            offset_ref=offset_ref,
+            validated_inputs,
+            dict(
+                X_ref=X_ref,
+                y_ref=y_ref,
+                sample_weight_ref=sample_weight_ref,
+                offset_ref=offset_ref,
+            ),
             durable_retain_fit_state=durable_retain,
             debug_recorder=debug_recorder,
             refit_kwargs=attempt_kwargs,
         )
-        _install_deferred_rank_info(workspace.model)
-        disclose_held_weak_identification(workspace.model)
-        # These belong to the alternation, not the public model.
-        workspace.model.__dict__.pop("_nb_theta_search", None)
-        workspace.model.__dict__.pop("_change_points_wait", None)
         if not durable_retain:
             workspace.model._retain_fit_state = False
             _maybe_release_fit_state(workspace.model)

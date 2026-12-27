@@ -1309,6 +1309,8 @@ def test_strict_fit_reml_decides_on_the_theta_refit_it_returns(monkeypatch):
 
     monkeypatch.setattr(fit_ops, "finalize_reml_fit", finalize)
     monkeypatch.setattr(separation_module, "runtime_finding", finding)
+    # NEON: the start is already within 1e-3 of the joint fixed point; this asks for a refit.
+    monkeypatch.setattr(fit_ops, "_NB_JOINT_RELATIVE_TOL", 1e-5)
 
     def fit():
         model = SuperGLM(
