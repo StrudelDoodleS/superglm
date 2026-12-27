@@ -1165,7 +1165,9 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         from superglm.distributions import Binomial, validate_response
 
         codes, classes = pd.factorize(np.ravel(y), sort=True)
-        assert_all_finite(classes, input_name="y")
+        # NEON: the numbers alone: scikit-learn looks for infinity in no object column.
+        numbers = [label for label in classes if isinstance(label, float | np.floating)]
+        assert_all_finite(numbers, input_name="y")
         if set(classes.tolist()) <= {0, 1}:
             y = np.asarray(y, dtype=np.float64)
             # Preserve integer and boolean label dtypes (including from object columns)

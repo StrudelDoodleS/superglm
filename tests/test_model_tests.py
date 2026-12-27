@@ -111,7 +111,7 @@ class TestZeroInflationIndexUnsupported:
 def test_zero_inflation_index_says_which_argument_comes_first():
     """Swapping ``y`` and ``mu`` (or passing non-array arguments) would return a misleading index or an unhelpful error instead of stating the ``(y, mu)`` order."""
     y, mu = np.array([0.0, 1.0, 0.0, 2.0]), np.array([0.3, 0.9, 0.4, 1.2])
-    for wrong in ((mu, y), (1.0, y)):
+    for wrong in ((mu, y), (1.0, y), (y, 1.0)):
         with pytest.raises(ValueError, match=r"zero_inflation_index\(y, mu\)"):
             zero_inflation_index(*wrong)
 

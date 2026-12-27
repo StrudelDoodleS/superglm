@@ -87,6 +87,10 @@ class TestClassifierContract:
         X, y = binary_data
         with pytest.raises(ValueError, match="Input y contains infinity"):
             SuperGLMClassifier(selection_penalty=0).fit(X, np.where(y == 1, infinite, 0.0))
+        with pytest.raises(ValueError, match="Input y contains infinity"):
+            SuperGLMClassifier(selection_penalty=0).fit(
+                X, np.where(y == 1, infinite, np.array("no", object))
+            )
 
     def test_predict_proba_shape(self, binary_data):
         X, y = binary_data
