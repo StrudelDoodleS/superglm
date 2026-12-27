@@ -367,6 +367,21 @@ def test_tuple_valued_levels_are_priced_at_the_base(crossed):
     assert f"{at_base:.3g} expected in total at the rate of base level ('north', '01')" in line
 
 
+def test_two_columns_that_name_the_same_rows_expect_the_same_total():
+    """NEON: a region and a flag both name the 100 rows without claims. Each line expects what the
+    rows would have at both bases. Before, one line moved its own column alone, so the rows kept
+    the other column's price and the flag's line expected about nothing."""
+    X = pd.DataFrame({"c": np.repeat(["a", "z"], 100), "b": np.tile(["P", "Q"], 100)})
+    X["flag"] = np.where(X["c"] == "z", "special", "rest")
+    terms = {"c": Categorical(base="a"), "flag": Categorical(base="rest"), "b": Categorical()}
+    model = SuperGLM(family="poisson", features=terms, selection_penalty=0.0)
+    caught = _caught(lambda: model.fit(X, _CLAIMS.copy()))
+    at_base = model.predict(X[100:].assign(c="a", flag="rest")).sum()
+    assert at_base > 1.0
+    for label in ("'c' level 'z'", "'flag' level 'special'"):
+        assert f"{at_base:.3g} expected in total at the rate of base" in _line(caught, label)
+
+
 def test_no_base_rate_when_the_base_reaches_an_empty_cell():
     """C holds rows only at C x Q, and A x Q is empty: C's rows at A have no rate to read.
 
