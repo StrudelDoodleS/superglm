@@ -64,18 +64,23 @@ QUICK = "not slow and not browser and not docs"
 # them. A forced kernel the host cannot execute crashes, so it is skipped.
 KERNELS = {"Haswell": ("AVX2", "FMA3"), "SkylakeX": ("AVX512_SKX",)}
 NO_TESTS_COLLECTED = 5
-# Half the machine, so a push need not wait for all of it, and two can run at once.
+# NEON: a selection asks for 8 cores (half the machine, so two can run at once) and, when they are
+# not free at once, for 4, which a busy machine frees sooner. The same tests run on either.
 WORKERS = 8
+BUSY_WORKERS = 4
+NO_SLOT = 3  # NEON: benchboard's exit code when it gave up waiting and never ran the command
 TY_EXTRAS = ("dev", "bench", "plotting")
 # Git runs the hook from the top of the worktree being pushed. A branch from
 # before the gate has no script, and one from before the stamps has a script
 # without --verify-push; both push as they did then.
+# NEON: --no-project: --no-sync makes an empty .venv in a worktree that has none, and the check
+# needs only the standard library.
 HOOK_MARK = "# Installed by scripts/pre_push.py --install."
 HOOK = f"""#!/bin/sh
 {HOOK_MARK}
 [ -f scripts/pre_push.py ] || exit 0
 grep -q -- --verify-push scripts/pre_push.py || exit 0
-exec uv run --no-sync python scripts/pre_push.py --verify-push
+exec uv run --no-project python scripts/pre_push.py --verify-push
 """
 # A pre-push hook reads "<local ref> <local sha> <remote ref> <remote sha>" lines;
 # a deletion pushes this all-zero sha.
@@ -84,11 +89,12 @@ NO_COMMIT = "0" * 40
 
 def _run(
     label: str, command: list[str], env: dict[str, str] | None = None, passing=frozenset({0})
-) -> None:
+) -> int:
     print(f"pre-push: {label}", flush=True)
     result = subprocess.run(command, cwd=ROOT, env=env)
     if result.returncode not in passing:
         sys.exit(f"pre-push: {label} failed (exit {result.returncode})")
+    return result.returncode
 
 
 def _ty_backlog() -> int:
@@ -319,7 +325,7 @@ def _junit_tests(report: Path) -> int:
     return sum(sum(1 for _ in ET.parse(path).iter("testcase")) for path in reports if path.exists())
 
 
-def _quick_suite(full: bool, start: str | None, selection=None) -> str:
+def _quick_suite(full: bool, start: str | None, selection=None, workers: int = WORKERS) -> str:
     """Run the quick suite, or the test map's selection of it; what passed, for the stamp."""
     test_map = _test_map()
     selection = selection or _selection(full)
@@ -333,7 +339,7 @@ def _quick_suite(full: bool, start: str | None, selection=None) -> str:
         if selection.full is None:
             listed = Path(scratch) / "selected.txt"
             listed.write_text("\n".join(sorted(selection.files)) + "\n", encoding="utf-8")
-            suite += ["--files-from", str(listed), "-n", str(WORKERS)]
+            suite += ["--files-from", str(listed), "-n", str(workers)]
             print(
                 f"pre-push: the test map selects {len(selection.files)} test files, "
                 f"{selection.seconds:.0f} of the quick suite's {selection.total_seconds:.0f} "
@@ -386,6 +392,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     # What this script's own benchboard job runs.
     parser.add_argument("--tests", metavar="PLAN", help=argparse.SUPPRESS)
+    parser.add_argument("--workers", type=int, default=WORKERS, help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     if options.install:
         _install()
@@ -416,16 +423,21 @@ def main(argv: list[str] | None = None) -> None:
         return
     # The selection takes up to a minute of one core: made before the job holds its cores.
     selection = None if options.no_suite else _selection(options.full)
-    label, cores = "pre-push-quick-selection", WORKERS
+    label = "pre-push-quick-selection"
+    tries = [(WORKERS, ["--wait-max", "0"]), (BUSY_WORKERS, [])]
     if selection is not None and selection.full is not None:  # a worker for every core
-        label, cores = "pre-push-quick-suite", max(WORKERS, (os.cpu_count() or 1) - 2)
+        label, tries = "pre-push-quick-suite", [(max(WORKERS, (os.cpu_count() or 1) - 2), [])]
     with tempfile.TemporaryDirectory() as scratch:
         plan = Path(scratch) / "plan.json"
         chosen = selection and dataclasses.asdict(selection)
         plan.write_text(json.dumps({"start": start, "selection": chosen}), encoding="utf-8")
         job = [sys.executable, __file__, *(sys.argv[1:] if argv is None else argv)]
-        queue = ["benchboard", "heavy", label, "--cores", str(cores), "--"]
-        _run("the tests", [*queue, *job, f"--tests={plan}"])
+        for cores, limit in tries:
+            queue = ["benchboard", "heavy", f"{label}-{cores}", "--cores", str(cores), *limit, "--"]
+            command = [*queue, *job, f"--workers={min(cores, WORKERS)}", f"--tests={plan}"]
+            passing = frozenset({0, NO_SLOT} if limit else {0})
+            if _run(f"the tests on {cores} cores", command, passing=passing) != NO_SLOT:
+                break
 
 
 def _tests(options: argparse.Namespace, start: str | None, selection=None) -> None:
@@ -437,14 +449,14 @@ def _tests(options: argparse.Namespace, start: str | None, selection=None) -> No
         # Every selected test skipping (an optional dependency missing) collects nothing.
         _run(
             f"changed tests on OpenBLAS {kernel or 'native dispatch'}",
-            [*pytest, "-n", str(WORKERS), *changed],
+            [*pytest, "-n", str(options.workers), *changed],
             env=env,
             passing=frozenset({0, NO_TESTS_COLLECTED}),
         )
     if options.no_suite:
         print("pre-push: every check passed")
         return
-    passed = _quick_suite(options.full, start, selection)
+    passed = _quick_suite(options.full, start, selection, options.workers)
     print("pre-push: every check passed")
     if start is None or _clean_head() != start:
         print("pre-push: the tree had uncommitted changes, so no commit is stamped as passed")

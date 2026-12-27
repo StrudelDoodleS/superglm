@@ -173,7 +173,7 @@ def test_the_tests_wait_for_the_machine_once_and_stamp_only_what_was_checked(tmp
     chosen = pre_push._test_map().Selection(files={"tests/test_a.py": "changed"})
     monkeypatch.setattr(pre_push, "_selection", lambda full: chosen)
     ran, plans = [], []
-    suite = lambda full, start, chosen: ran.append(chosen and chosen.files) or "some"  # noqa: E731
+    suite = lambda full, start, chosen, workers: ran.append(chosen and chosen.files) or "some"  # noqa: E731
     monkeypatch.setattr(pre_push, "_quick_suite", suite)
 
     def queue(label, command, **kwargs):
@@ -195,6 +195,54 @@ def test_the_tests_wait_for_the_machine_once_and_stamp_only_what_was_checked(tmp
     monkeypatch.setenv("BENCHBOARD_TASK_ID", "already in a job")
     pre_push.main([])  # which would wait for itself
     assert len(plans) == 1 and len(ran) == 3
+
+
+@pytest.mark.parametrize("free", [True, False])
+def test_a_selection_takes_eight_cores_when_free_and_else_queues_for_four(
+    tmp_path, monkeypatch, free
+):
+    """NEON: mutation: one request for 8 cores waited 15 minutes on a full machine."""
+    monkeypatch.setattr(pre_push, "ROOT", _repo(tmp_path))
+    _quiet_gate(monkeypatch)
+    monkeypatch.setattr(pre_push.shutil, "which", lambda name: name)
+    monkeypatch.delenv("BENCHBOARD_TASK_ID", raising=False)
+    chosen = pre_push._test_map().Selection(files={"tests/test_a.py": "changed"})
+    monkeypatch.setattr(pre_push, "_selection", lambda full: chosen)
+    asked = []
+
+    def queue(label, command, passing=frozenset({0}), **kwargs):
+        if command[0] != "benchboard":
+            return 0
+        workers = next(word for word in command if word.startswith("--workers="))
+        asked.append((command[command.index("--cores") + 1], workers, "--wait-max" in command))
+        code = 0 if free or len(asked) == 2 else 3  # benchboard's exit when it stops waiting
+        assert code in passing
+        return code
+
+    monkeypatch.setattr(pre_push, "_run", queue)
+    pre_push.main([])
+    assert asked == [("8", "--workers=8", True), ("4", "--workers=4", False)][: 1 if free else 2]
+
+
+@pytest.mark.skipif(
+    shutil.which("sh") is None or shutil.which("uv") is None, reason="needs a POSIX sh and uv"
+)
+def test_the_hook_makes_no_environment_in_a_worktree_without_one(tmp_path):
+    """NEON: mutation: ``uv run --no-sync`` made an empty ``.venv`` beside pyproject.toml."""
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts" / "pre_push.py"
+    script.write_text("print('ran', '--verify-push')\n", encoding="utf-8")
+    project = '[project]\nname = "x"\nversion = "0"\n'
+    (tmp_path / "pyproject.toml").write_text(project, encoding="utf-8")
+    hook = tmp_path / "pre-push"
+    hook.write_text(pre_push.HOOK, encoding="utf-8")
+    drop = ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
+    env = {name: value for name, value in os.environ.items() if name not in drop}
+    run = subprocess.run(
+        [shutil.which("sh"), str(hook)], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+    assert run.returncode == 0 and "ran --verify-push" in run.stdout, run.stderr
+    assert not (tmp_path / ".venv").exists()
 
 
 def test_a_passing_gate_stamps_a_clean_head_and_only_a_clean_one(tmp_path, monkeypatch):
@@ -235,7 +283,7 @@ def test_git_push_through_the_hook_waits_for_a_stamp(tmp_path, monkeypatch):
     hook = repo / ".git" / "hooks" / "pre-push"
     # Quoted, with forward slashes: sh (Git Bash on Windows) eats a path's backslashes.
     python = f'"{Path(sys.executable).as_posix()}"'
-    hook.write_text(pre_push.HOOK.replace("uv run --no-sync python", python), "utf-8")
+    hook.write_text(pre_push.HOOK.replace("uv run --no-project python", python), "utf-8")
     hook.chmod(0o755)
     push = ["git", "push", "-q", "origin", "master"]
     refused = subprocess.run(push, cwd=repo, capture_output=True, text=True)
