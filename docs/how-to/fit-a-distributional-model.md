@@ -745,16 +745,24 @@ parameters you can compare across books.
 
 **Factor levels absent from a piece.** Because each piece is fitted on its own
 rows, a factor level with claims below $u$ may have none above $u$ (or, in the
-split method, none below $u$). Where a trained level has no rows in a piece,
-the fit keeps it readable and warns (except where the term's own `unseen=`
-already routes it): a `cat()` factor uses the piece's reference level (or the
-group named in `unseen=` when that group has rows in the piece), `re()` and
-`FactorSmooth` use the piece's population value, and an ordered factor takes
-its place on the piece's fitted curve. If a piece has rows for only one level
-of a factor — other than `re()` or `FactorSmooth(..., basis="fs")` — the piece
-omits that factor and any interactions built on it with a warning, so every
-level receives the same prediction from that piece. A level absent from all
-training rows is refused unless the term sets `unseen=` to another rule.
+split method, none below $u$). NEON: each piece is fitted exactly as it would be
+alone on its rows; the other levels are added after the fit and move no number.
+Where a trained level has no rows in a piece, the fit keeps it readable and warns
+(except where the term's own `unseen=` already routes it): a `cat()` factor uses
+the piece's reference level (NEON: or the group named in `unseen=`, which needs
+rows in the piece, or `levels=`, or a category column; without them the fit
+stops), `re()` and `FactorSmooth` use the piece's population value, and an
+ordered factor takes its place on the piece's fitted curve. NEON: `levels=` in a
+term stands: a level it leaves out is refused, or read as `unseen=` says, though
+another piece has it. NEON: `base="a"` needs rows at `"a"` in each piece that
+has the term; declare the term for that piece with another base if not. NEON: a
+piece that cannot fit a factor because its rows have one level of it omits that
+factor and any interactions built on it, with a warning; `re()`,
+`FactorSmooth(..., basis="fs")` and an ordered P-spline can be fitted on one
+level and stay. NEON: when no other term of the piece uses the column, the piece
+does not read it, so every value of it, a new one too, gets the same prediction
+from that piece. NEON: elsewhere a level absent from all training rows is refused
+unless the term sets `unseen=` to another rule.
 
 #### Examples
 
