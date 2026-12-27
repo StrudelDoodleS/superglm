@@ -423,14 +423,14 @@ class TestDrop1DispersionScaling:
         assert row["delta_deviance"] == pytest.approx(expected_delta)
         assert row["statistic"] == pytest.approx(expected_delta)
 
-    def test_a_curve_that_can_shrink_away_has_near_nominal_false_alarms(self):
-        """Across 40 seeded gamma datasets with an irrelevant ``select=True`` curve, ``drop1()`` matches ``summary()``'s p-value and keeps false positives near 5% (at most 6, three binomial SEs; a raw deviance-drop test rejected 24)."""
+    def test_an_idle_curve_has_near_nominal_false_alarms(self):
+        """NEON: 40 seeded gamma books with a curve ``x`` that does nothing, ``select=True`` in every other book: ``drop1()`` gives ``summary()``'s p-value (Wood 2013) for both kinds, below 5% in at most 6 (three binomial SEs; a deviance-drop test on the smoothing held fixed calls more)."""
         called = 0
         for seed in range(40):
             rng = np.random.default_rng(600 + seed)
             X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 400), "z": rng.normal(size=400)})
             y = rng.gamma(2.0, np.exp(0.2 * X["z"]) / 2.0)
-            curves = {name: Spline(k=8, select=True) for name in X}
+            curves = {name: Spline(k=8, select=seed % 2 == 0) for name in X}
             model = SuperGLM(family="gamma", link="log", features=curves).fit_reml(X, y)
             tested = model.drop1(X, y).set_index("feature").loc["x"]
             (row,) = (r for r in model.summary()._coef_rows if r.name == "x" and r.is_spline)
@@ -539,18 +539,19 @@ class TestDrop1DispersionScaling:
         table = beside.drop1(X, y).set_index("feature")
         assert table.loc["again", "delta_df"] < 0.01 and not table.loc["again", "p_value"] <= 0.9
 
+    @pytest.mark.pins_behaviour
     def test_one_amount_that_leads_the_dispersion_is_said(self):
-        """When one extreme response inflates the reduced model's Pearson chi-square and makes an irrelevant factor appear significant in ``drop1()``, a warning names the term; ordinary gamma responses stay quiet."""
+        """NEON: Pins the warning on a leading row: one extreme response bends an idle curve towards itself, so ``drop1()`` calls the curve significant and a warning names the term; ordinary gamma responses stay quiet."""
         rng = np.random.default_rng(0)
-        X = pd.DataFrame({"g": rng.integers(0, 40, 2000).astype(str)})
-        model = SuperGLM(family="gamma", selection_penalty=0.0, features={"g": Categorical()})
+        X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 2000)})
+        model = SuperGLM(family="gamma", selection_penalty=0.0, features={"x": Spline()})
         amounts = 1000.0 * rng.gamma(1.0, 1.0, 2000)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            model.fit(X, amounts).drop1(X, amounts)
+            model.fit_reml(X, amounts).drop1(X, amounts)
         amounts[0] = 5e6
         with pytest.warns(UserWarning, match="one row holds over a quarter"):
-            table = model.fit(X, amounts).drop1(X, amounts)
+            table = model.fit_reml(X, amounts).drop1(X, amounts)
         assert table["p_value"].item() < 0.05
 
     def test_a_model_without_terms_has_an_empty_table(self):

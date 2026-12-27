@@ -260,12 +260,9 @@ def _fallback_tail(stat: float, stat_alt: float, ref_df: float, res_df: float) -
     )
 
 
-def shrunk_tail(
-    statistic: float, shares: NDArray, res_df: float = -1.0, *, dropped: bool = False
-) -> float:
-    """Return the upper-tail p-value for ``sum(F_j chi2_1)``, where ``shares`` are eigenvalues ``F_j`` in [0, 1].
+def shrunk_tail(statistic: float, shares: NDArray, res_df: float = -1.0) -> float:
+    """Return the upper-tail p-value for ``sum(F_j chi2_1)``, where ``shares`` are the weights ``F_j``.
 
-    With ``dropped=True``, evaluates ``sum(F_j (2 - F_j) chi2_1)`` for a drop-in-deviance test.
     When ``res_df > 0``, treats ``statistic`` as scaled by an estimated dispersion on ``res_df``
     degrees of freedom. Falls back to a moment-matched chi-square or F when inversion is not
     certified, and returns 1.0 when no direction clears ``_NOTHING_LEFT``.
@@ -276,8 +273,7 @@ def shrunk_tail(
     # Conjugate harmonic pairs agree up to rounding, and Imhof's inversion fails to certify
     # across a near-zero gap between adjacent weights.
     shares = np.round(shares / largest, 10)
-    shares = largest * shares[shares > _NOTHING_LEFT]
-    weights = shares * (2.0 - shares) if dropped else shares
+    weights = largest * shares[shares > _NOTHING_LEFT]
     if res_df > 0.0:
         over_scale = np.append(weights, -statistic / res_df)
         tail, fault = psum_chisq(0.0, over_scale, df=np.append(np.ones(len(weights)), res_df))

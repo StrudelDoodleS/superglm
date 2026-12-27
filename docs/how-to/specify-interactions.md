@@ -570,10 +570,9 @@ crossed.predict(pd.DataFrame({"month": ["Dec", "Jan"], "region": "West"}))  # [0
   group; the fit warns once and returns the same surface as without
   `decompose=True`.
 - **Reading significance tests:** read each curve's own row in `summary()`.
-  Dropping a month curve together with its regional curves in one `drop1()`
-  step produced false positives in 24% of simulated books with no seasonal
-  effect (this also occurs with open `Spline()` terms and is not specific to
-  closed curves).
+  NEON: Dropping a month curve together with its regional curves in one
+  `drop1()` step takes the smallest of those rows' p-values times their number
+  (below 5% in 5% of 200 simulated books with no seasonal effect).
 
 ## Constraining interactions
 
