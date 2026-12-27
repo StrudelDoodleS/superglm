@@ -1909,21 +1909,22 @@ def _analyze_smoothing_identification(
 
 
 def _analyze_scale_floor(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
-    """NEON: the fit's warning about rows held at ``scale_floor``, as a finding."""
+    """NEON: the fit's warning about scales near ``scale_floor``, as a finding; the effect is not measured."""
     note = context.fitted_result.floor_note
     if note is None:
         return ()
     return (
         _finding(
             "numerics.scale_floor",
-            priority=1,
+            priority=2,
             impacts=("fit_reliability", "prediction_reliability"),
-            headline="NEON: the scale is held at the family's lower limit on some rows.",
+            confidence="suggestive",
+            headline="NEON: the smallest fitted scales are at or near the family's lower limit.",
             observed=note,
-            interpretation="NEON: on those rows the limit sets the noise, not the data.",
-            evidence=_evidence_set("fit_result", ("scale_held_at_floor", True)),
+            interpretation="NEON: nearness is checked, not the effect: only a refit shows it.",
+            evidence=_evidence_set("fit_result", ("scale_near_floor", True)),
             action_kind="lower_scale_floor",
-            action_question="NEON: refit with scale_floor=0 and compare curves and errors.",
+            action_question="NEON: refit with a smaller scale_floor; do the scale and the errors move?",
             action_metrics=("fitted scale", "standard errors", _ALL_FITTED_PARAMETERS),
         ),
     )

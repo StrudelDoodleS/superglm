@@ -762,26 +762,28 @@ def _wall_decision(
     )
 
 
-#: NEON: a row counts as held at its scale floor within this share of the floor. A constant scale the
-#: data press down stops within 1e-7 of it; a scale curve pressed down on part of the rows, 1e-4 to 1e-2.
-_HELD_AT_FLOOR = 0.01
+#: NEON: how near ``scale_floor`` a fitted scale is warned about, in multiples of the limit. One number
+#: for all rows is right unless it is held at the limit; a scale that varies follows
+#: ``log(scale - scale_floor)``, which bends well above it.
+_HELD_SCALE, _BENT_SCALE = 1.0001, 2.5
 
 
 def _floor_note(
     family: DistributionalFamily, solver_result: DenseSolverResult, layout: StackedLayout
 ) -> str | None:
-    """NEON: the warning for a fit with rows whose scale is held at the family's ``scale_floor``, or None."""
+    """NEON: the warning for a fit whose smallest scales are at or near ``scale_floor``, or None."""
     for state in layout.predictors:
         if solver_result.theta is None or not isinstance(state.link, LowerBoundedLogLink):
             continue
         scale, floor = solver_result.theta[:, state.parameter_index], state.link.floor
-        if held := int(np.count_nonzero(scale <= floor * (1.0 + _HELD_AT_FLOOR))):
+        varies = np.ptp(scale) > 1e-6 * floor  # NEON: by more than rounding
+        reach = _BENT_SCALE if varies else _HELD_SCALE
+        if near := int(np.count_nonzero(scale < floor * reach)):
             return (
-                f"NEON: {family_label(family)}: {held} of {len(scale)} rows have their "
-                f"{state.name} within 1% of the lower limit scale_floor={floor:g}. Where the data's "
-                "noise is below the limit it is overstated: the standard errors are too wide and "
-                "the curves too smooth. Refit with scale_floor=0, or a limit well below the noise "
-                "(a level whose responses are all equal has no finite scale without a limit)."
+                f"NEON: {family_label(family)}: the smallest fitted {state.name} is {scale.min():.4g}; "
+                f"{near} of {len(scale)} rows are {f'under {reach} times' if varies else 'at'} the "
+                f"lower limit scale_floor={floor:g}. The limit can widen the standard errors and "
+                f"flatten the {state.name} there. Refit with a smaller scale_floor and compare."
             )
     return None
 

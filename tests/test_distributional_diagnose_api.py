@@ -815,18 +815,38 @@ def test_a_fit_whose_noise_is_under_the_scale_floor_says_so(law, discrete):
         return model, notes, "scale_floor" in str(model.summary()), "numerics.scale_floor" in codes
 
     model, notes, *shown = fitted(0.01)
-    assert notes == [model.result_.floor_note] and "400 of 400" in notes[0]
+    assert len(notes) == 1 and "400 of 400" in notes[0] and notes[0] in model.result_.warnings
     assert shown == [True, True]
     model, notes, *shown = fitted(0.0)
-    assert notes == [] and model.result_.floor_note is None and shown == [False, False]
+    assert notes == [] and shown == [False, False]
 
 
 def test_a_scale_curve_under_the_floor_on_part_of_the_rows_says_how_many():
-    """NEON: noise from 0.004 to 0.06 along z is held at scale_floor=0.01 on the quiet rows only."""
+    """NEON: noise from 0.004 to 0.06 along z is near scale_floor=0.01 on the quiet rows only."""
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"z": rng.uniform(0, 1, 1000)})
     y = 0.004 * np.exp(2.7 * X.z.to_numpy()) * rng.normal(size=1000)
     with pytest.warns(match="scale_floor"):
         model = SuperLSS(GaussianLS(), location=[], scale=[superglm.s("z", k=8)]).fit_reml(X, y)
-    held = int((model.predict_parameters(X)["scale"] <= 0.0101).sum())
-    assert 0 < held < 1000 and f" {held} of 1000 " in model.result_.floor_note
+    near = int((model.predict_parameters(X)["scale"] < 0.025).sum())
+    assert 0 < near < 1000 and f" {near} of 1000 " in model.result_.floor_note
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_scale_that_varies_is_warned_about_above_the_floor_and_one_number_is_not(known):
+    """NEON: classes with noise 0.004, 0.016, 0.064 are bent by scale_floor=0.01 with no row at it; one free noise of 0.01006 is right."""
+    noise = np.random.default_rng(1).normal(size=(3, 200))
+    noise = (noise - noise.mean(axis=1, keepdims=True)) / noise.std(axis=1, keepdims=True)
+    X = pd.DataFrame({"z": np.repeat([0.0, 1.0, 2.0], 200)})
+    X["log_sd"] = np.log(0.004) + X.z * np.log(4.0)
+    y = 0.25 + np.exp(X.log_sd.to_numpy()) * noise.ravel()
+    scale = {"offset": "log_sd"} if known else {}
+    law = GaussianLS()
+    with pytest.warns(match="scale_floor"):
+        model = SuperLSS(law, law.scale(*(() if known else ("z",)), **scale)).fit(X, y)
+    assert model.predict_parameters(X)["scale"].min() > 0.0103
+    found = {finding.code: finding.confidence for finding in model.diagnose().findings}
+    assert found["numerics.scale_floor"] == "suggestive"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        SuperLSS(law, location=[]).fit(X, 0.25 + 0.01006 * noise.ravel())
