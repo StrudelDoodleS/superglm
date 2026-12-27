@@ -1378,6 +1378,18 @@ those four families higher always means more variation. The parameters and their
 See also
 [Check a distributional fit](../how-to/check-a-distributional-fit.md#5-how-do-candidates-compare).
 
+A `Splice` takes the same call and `cv=` argument:
+`cross_validate(splice, X_train, y_train, cv=folds, return_estimators=True)`, with no `scoring=`
+argument (`fit_reml` is the default). Each fold refits the body, the exceedance model (when
+`method="split"`) and the tail on its training rows at the declared threshold, tail family and
+method, and scores the whole spliced distribution on its held-out rows. Its fold curves are
+grouped by part and then by parameter, in the sidebar's order and colours. **Run CV on current
+model** refits the splice in force on the same folds and puts any hand-edited curves back on
+every fold rather than refitting them; from Python, `cross_validate` on an edited splice refits
+its declared pieces without hand edits. In `cross_validate`, a fold with too few rows above the
+threshold fails on its own (its scores read `--` in the fold table while the other folds keep
+theirs), and held-out rows with no predicted distribution show the refusal reason on hover.
+
 Run CV is disabled, with the reason on hover, when it cannot use the rows:
 
 - `cv_data` has a different row count from the data the folds were drawn on.
@@ -1552,16 +1564,18 @@ stops at or near a limit before converging, the card says so and omits the band.
 
 Every change that refits is off for a splice: grouping levels, setting a reference, special
 levels, shapes, the knots, free levels and a spline without its smoothing. Their controls are not
-shown, and Refit stays off. So are Cross-validation and Final fit (their Assess
-cards say *Cross-validation is not offered for a splice yet.* and *A final fit is not offered
-for a splice yet.*), refitting with an edited offset, the rating table, and session files.
+shown, and Refit stays off. So are Final fit (*A final fit is not offered for a splice yet.*,
+shown on the Final fit card under Assess and in the Cross-validation toolbar, where the Final
+fit button is hidden), refitting with an edited offset, the rating table, and session files.
 Export the edited splice as joblib, which keeps its history; the spreadsheet and structure
 exports are off. The metric strip points to Validation, under Assess, where splice fits are
 compared.
 
-Assess works as for a SuperLSS: Validation scores the splice on its held-out rows, Smoothing
-search draws each part's own search in its part colour, and the checks read the whole spliced
-distribution. Calibration by threshold, added from **+**, marks the splice's threshold on its plot.
+Assess works as for a SuperLSS: Validation scores the splice on its held-out rows,
+[Cross-validation](#cross-validation) refits the whole splice on each fold, Smoothing search
+draws each part's own search in its part colour (the all-rows fit only, with no fold traces),
+and the checks read the whole spliced distribution. Calibration by threshold, added from **+**,
+marks the splice's threshold on its plot.
 
 ### Explain and a layer
 

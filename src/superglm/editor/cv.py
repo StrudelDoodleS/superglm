@@ -70,7 +70,9 @@ from superglm.editor.refit import (
     fit_refit_model,
     holds_searched_smoothing,
 )
-from superglm.editor.splice.view import SpliceModelView, is_splice
+from superglm.editor.splice.availability import SPLICE_UNAVAILABLE
+from superglm.editor.splice.validation import splice_term_display
+from superglm.editor.splice.view import PIECES, SpliceModelView, global_key, is_splice, piece_key
 from superglm.editor.terms import resolve_refit_method
 from superglm.features.categorical import Categorical, _codes_against, _grouping_labels
 from superglm.features.factor_smooth import FactorSmooth
@@ -269,7 +271,7 @@ _FOLD_COLUMNS = (
 
 def _metrics_of(model) -> tuple[tuple[str, str, str, bool | None], ...]:
     """The scores the tab shows and Run CV computes for ``model``."""
-    return _LSS_METRICS if is_lss(model) else _METRICS
+    return _LSS_METRICS if is_lss(model) or is_splice(model) else _METRICS
 
 
 def waiting_sentence(count: int) -> str:
@@ -523,6 +525,8 @@ _STACKED_COLUMNS = (("sample_weight", "sample weights", 1.0), ("offset", "offset
 
 def final_fit_reason(session) -> str | None:
     """Why Final fit cannot run now, as one fixed sentence; None when it can."""
+    if is_splice(session.model):
+        return SPLICE_UNAVAILABLE["final_fit"]
     datasets = final_fit_datasets(session)
     if not datasets:
         return NO_FINAL_ROWS
@@ -643,9 +647,20 @@ def fold_log_curves(model, terms: Mapping[str, EditableTerm]) -> dict[str, NDArr
     outside its level universe, or one ``cross_validate``'s shared universe
     gave it with no training rows, which it holds pinned and would predict at
     its pin. A fold that can score none of a term's points, a term of another
-    kind, is left out of that term.
+    kind, is left out of that term. A splice fold's curves are read piece by
+    piece through each piece's fitted model.
     """
     curves: dict[str, NDArray[np.float64]] = {}
+    if is_splice(model):
+        state = model._current()
+        for piece in PIECES:
+            own = {
+                piece_key(name)[1]: t for name, t in terms.items() if piece_key(name)[0] == piece
+            }
+            if own:
+                read = fold_log_curves(getattr(state, piece), own)
+                curves.update({global_key(piece, name): values for name, values in read.items()})
+        return curves
     # A SuperLSS fold's terms are read through the view; no sweep needs its rows here.
     reader = LSSModelView(model, None) if isinstance(model, SuperLSS) else model
     for name, term in terms.items():
@@ -938,6 +953,8 @@ def _replayed_scores(cv: CrossValidationResult, model) -> tuple[str, ...]:
 
 def _term_display(model) -> Callable[[str], FoldTermDisplay]:
     """How the tab shows a term of ``model``: as the Editor tab draws it, by its fitted link."""
+    if is_splice(model):
+        return partial(splice_term_display, view=model)
     return partial(fold_chart_display, model=model)
 
 
@@ -1088,7 +1105,10 @@ def cv_tab_payload(
     final = view.final_fit
     final_notes = [
         _not_included(view.pending) if view.pending else None,
-        None if view.has_validation else TRAIN_ONLY,
+        # Omit the row-scope note when Final fit is not offered for a splice.
+        None
+        if view.has_validation or view.final_reason == SPLICE_UNAVAILABLE["final_fit"]
+        else TRAIN_ONLY,
     ]
     return {
         "available": True,
@@ -1331,6 +1351,10 @@ def _declared_template(session, holds: bool):
     """
     if is_lss(session.model):
         return session.model.lss._clone_with_replaced_terms({})
+    if is_splice(session.model):
+        from superglm.distributional.splice_folds import declared_splice
+
+        return declared_splice(session.model.splice)
     opened = session.reference_model
     explicit = getattr(session.model, EXPLICIT_PENALTY_ATTRIBUTE, {})
     if holds:
@@ -1489,16 +1513,24 @@ def run_cv(plan: CVRunPlan, context) -> CVRun:
     # on (a test-only row is scored as new levels); a missing label is refused
     # when scoring too, so those are checked on every row a fold reads.
     frame = as_eager_frame(plan.rows.X)
-    lss = is_lss(plan.model)
+    lss, splice = is_lss(plan.model), is_splice(plan.model)
     read = np.unique(np.concatenate([np.concatenate(fold) for fold in plan.folds]))
     fitted = np.unique(np.concatenate([train for train, _test in plan.folds]))
-    if lss and plan.rows.sample_weight is not None:
-        # A SuperLSS drops a zero-weight row before it reads the row's labels.
+    if (lss or splice) and plan.rows.sample_weight is not None:
+        # SuperLSS and Splice drop zero-weight rows before reading categorical labels.
         weights = np.asarray(plan.rows.sample_weight)
         read, fitted = read[weights[read] > 0.0], fitted[weights[fitted] > 0.0]
-    # A SuperLSS template is an unfitted copy; its view names the columns the terms read.
-    _require_valued_labels(plan.model if lss else plan.template, frame.take_rows(read), "Run CV")
-    if lss:
+    # SuperLSS and Splice templates are unfitted copies; their views name the read columns.
+    _require_valued_labels(
+        plan.model if lss or splice else plan.template, frame.take_rows(read), "Run CV"
+    )
+    if splice:
+        # A splice session makes no level or grouping changes, so its declared template still
+        # covers the supplied folds; only array offsets need rebinding to the CV rows.
+        from superglm.distributional.splice_folds import declared_splice
+
+        template = declared_splice(plan.model.splice, plan.rows.X, plan.rows.offset)
+    elif lss:
         covering = _covering_replacements(plan.model, frame.take_rows(fitted), "Run CV")
         template = (
             plan.model.lss._clone_with_replaced_terms(covering) if covering else plan.template
@@ -1516,7 +1548,7 @@ def run_cv(plan: CVRunPlan, context) -> CVRun:
             plan.rows.y,
             cv=StoredFolds(plan.folds, before_fold=recorder.before_fold),
             sample_weight=plan.rows.sample_weight,
-            **({} if lss else {"offset": plan.rows.offset}),
+            **({} if lss or splice else {"offset": plan.rows.offset}),
             fit_mode=plan.fit_mode,
             scoring=recorder.score,
             error_score="raise",
@@ -1671,7 +1703,10 @@ class _FoldRecorder:
         return scores
 
     def _keep_trace(self, fold_fit, fit_time_s, scored, X, y, sample_weight, offset) -> None:
-        """Keep what the Diagnose tab shows of this fold. It decides nothing about the scores."""
+        """Record this fold's trace for Smoothing search; skipped for a splice, which shows
+        only the all-rows fit."""
+        if is_splice(fold_fit):
+            return
         train, test = self._plan.folds[self._fold]
         try:
             trace = fit_trace(

@@ -609,7 +609,6 @@ def _scale_and_skew_specs(scale_floor: float, skew_bound: float) -> tuple[Parame
             "observed",
             label="Scale",
             description="Scale (σ): how widely the two pieces spread around the location.",
-            quantity="σ",
             raising="widens",
         ),
         ParameterSpec(

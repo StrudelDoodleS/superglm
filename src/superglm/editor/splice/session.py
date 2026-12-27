@@ -45,8 +45,10 @@ from superglm.editor.splice.availability import SPLICE_UNAVAILABLE
 from superglm.editor.splice.open import (
     _refuse_other_rows,
     _refuse_unopenable,
+    cv_rows,
     open_splice_pieces,
     piece_sessions,
+    refuse_other_folds,
 )
 from superglm.editor.splice.view import SpliceModelView, _current, global_key, piece_key
 
@@ -149,7 +151,10 @@ SPLICE_ROUTES: Mapping[str, str] = MappingProxyType(
     }
 )
 
-NO_CV_REPORT = "Cross-validation is not offered for a splice yet; open it without cv_report=."
+NO_CV_REPORT = (
+    "A splice session does not take cv_report=. Pass a cross_validate result as cv= to view it "
+    "in Cross-validation, under Assess."
+)
 SCORED_ON_ITS_ROWS = (
     "A splice's edits are scored on the rows each piece was fitted on; call to_model() "
     "without X, y, sample_weight or offset."
@@ -302,6 +307,8 @@ class SpliceSession(EditorSession):
         evaluation_data: Mapping[str, Any],
         n_points: int = 200,
         with_se: bool = True,
+        cv: Any = None,
+        cv_data: Any = None,
     ) -> None:
         if not isinstance(view, SpliceModelView):
             raise EditorValueError(OPEN_SPLICE)
@@ -313,6 +320,8 @@ class SpliceSession(EditorSession):
             reference_model=view,
             evaluation_data=dict(evaluation_data),
             with_se=with_se,
+            cv=cv,
+            cv_data=cv_data,
         )
         # The view reads its rows here, the session's one store of them.
         view.share_splits(self._evaluation_data)
@@ -350,7 +359,7 @@ class SpliceSession(EditorSession):
             return SpliceFollow.IN_STEP, state
         train = self._evaluation_data["train"]
         try:
-            _refuse_unopenable(splice, train, "native", None, None)
+            _refuse_unopenable(splice, train, "native")
             _refuse_other_rows(splice, state, train)
         except EditorValueError as error:
             return SpliceFollow.REFUSED, _NOT_FOLLOWED.format(reason=error)
@@ -684,10 +693,17 @@ def open_splice(
         with_se=with_se,
         amount_unit=amount_unit,
         centering=centering,
-        cv=cv,
-        cv_data=cv_data,
     )
-    return SpliceSession(view, pieces, evaluation_data=splits, n_points=n_points, with_se=with_se)
+    refuse_other_folds(splice, cv)
+    return SpliceSession(
+        view,
+        pieces,
+        evaluation_data=splits,
+        n_points=n_points,
+        with_se=with_se,
+        cv=cv,
+        cv_data=cv_rows(splice, cv_data),
+    )
 
 
 __all__ = [

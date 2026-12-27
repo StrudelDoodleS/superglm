@@ -178,7 +178,7 @@ function cardFace(id, payload) {
 }
 
 /** The session tool behind each report card that a session may not offer. */
-const CARD_TOOLS = Object.freeze({ cv: "cv", final: "final_fit" });
+const CARD_TOOLS = Object.freeze({ final: "final_fit" });
 
 /**
  * The sentence that says the session does not offer card `id`'s report, or null where it does.

@@ -14,9 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-import numpy as np
-
-from superglm.editor.display import fold_chart_display
+from superglm.editor.display import FoldTermDisplay, fold_chart_display
 from superglm.editor.splice.rows import splice_rows_reason
 from superglm.editor.splice.summary import piece_label
 from superglm.editor.splice.view import SpliceModelView, global_key
@@ -36,37 +34,27 @@ def splice_dataset_scores(model: Any, dataset) -> dict[str, Any]:
     """``dataset``'s log score, CRPS and actual over expected under the splice ``model`` (the
     editor's view of one, or an edited splice); ``{"error": reason}`` for rows it cannot read.
 
-    Every metric reads the rows :meth:`Splice.scores` reads, those of positive count with their
-    offsets, so a row of count zero is never predicted. The log score and the CRPS are
-    ``Splice.scores``' columns, which hold each row's count times its score, summed and divided
-    by the total count: the count-weighted mean. A split :func:`splice_rows_reason` refuses
-    (counts that are not whole, an amount that is not positive, a label a piece cannot read)
-    has its sentence.
+    Every metric reads the positive-count rows that :meth:`Splice.scores` reads, with their
+    offsets, so zero-count rows are never predicted. The ratios come from :func:`score_totals`,
+    matching ``cross_validate``: count-weighted mean log score and CRPS, and total observed
+    amount over total expected amount. A split refused by :func:`splice_rows_reason` (fractional
+    counts, non-positive amounts or unreadable labels) returns its error sentence.
     """
     splice = _splice(model)
     reason = splice_rows_reason(splice, dataset)
     if reason is not None:
         return {"error": reason}
+    from superglm.distributional.cross_validation import parts_ratio
+    from superglm.distributional.splice_folds import score_totals
+
     try:
-        rows = splice._scored_rows(
-            dataset.X, dataset.y, dataset.sample_weight, None, dataset.offset, "scores"
-        )
-        table = splice.scores(
-            dataset.X,
-            dataset.y,
-            which=("log", "crps"),
-            sample_weight=dataset.sample_weight,
-            offsets=dataset.offset,
+        totals = score_totals(
+            splice, dataset.X, dataset.y, sample_weight=dataset.sample_weight, offset=dataset.offset
         )
     except ValueError:
         return {"error": NOT_SCORED.format(label=dataset.label)}
-    total = float(rows.counts.sum())
-    mean = np.asarray(splice._mean(rows.law), dtype=np.float64)
-    return {
-        "log_score": float(np.sum(table["log"].to_numpy()[rows.positions]) / total),
-        "crps": float(np.sum(table["crps"].to_numpy()[rows.positions]) / total),
-        "actual_expected": float(np.sum(rows.counts * rows.response) / np.sum(rows.counts * mean)),
-    }
+    scores = {name: parts_ratio(*parts) for name, parts in totals.items()}
+    return {"log_score": scores.pop("nll"), **scores}
 
 
 def splice_paired_metrics(edited: Any, reference: Any, dataset) -> dict[str, dict[str, Any]]:
@@ -113,29 +101,39 @@ def splice_traces(view: SpliceModelView) -> tuple[list[dict[str, Any]], dict[str
             for field in ("headline", "observed", "question"):
                 found[field] = _name_terms(found[field], keys)
         fits.append(trace)
-    shown = {key: _shown(view, key) for fit in fits for key in fit["terms"]}
+    shown = {key: splice_term_display(key, view) for fit in fits for key in fit["terms"]}
     return fits, shown
 
 
-def _shown(view: SpliceModelView, key: str) -> Any:
-    """How a splice term is named in the tab: as its piece shows it, with the piece named,
-    since two pieces can hold a term on one column."""
+def splice_term_display(key: str, view: SpliceModelView) -> FoldTermDisplay:
+    """Return how a splice term is labelled and grouped in Cross-validation and Smoothing search.
+
+    Prefixes the piece label so shared columns stay distinct, sets ``role`` to the piece name
+    for sidebar colouring, and leaves ``group_order`` at 0 so groups keep piece order.
+    """
     shown = fold_chart_display(key, view)
     piece_id = view.piece_of(key)
     piece = piece_label(view, piece_id)
     group = piece if shown.group is None else f"{piece} · {shown.group}"
     group_key = piece_id if shown.group_key is None else f"{piece_id}:{shown.group_key}"
     return replace(
-        shown, label=f"{view.column_of(key)} · {group}", group=group, group_key=group_key
+        shown,
+        label=f"{view.column_of(key)} · {group}",
+        group=group,
+        group_key=group_key,
+        group_order=0,
+        role=piece_id,
     )
 
 
 def splice_diagnose_payload(
     view: SpliceModelView, *, model_revision: int, request_sequence: int | None = None
 ) -> dict[str, Any]:
-    """The Smoothing search tab for a splice: the three pieces' searches, one trace each. It
-    has no folds, since cross-validation is not offered for a splice yet, and no table of
-    costly rows."""
+    """Build the Smoothing search payload for a splice, with one trace per fitted piece.
+
+    Shows the all-rows fit only (fold curves and scores live in Cross-validation) and omits
+    the table of costly rows.
+    """
     from superglm.editor.diagnose import _name_terms
 
     fits, shown = splice_traces(view)
@@ -151,9 +149,9 @@ def splice_diagnose_payload(
             "short": item.short,
             "group": item.group,
             "group_key": item.group_key,
-            "role": view.piece_of(key),  # Colour terms by their splice part.
+            "role": item.role,
         }
-        for key, item in sorted(shown.items(), key=lambda pair: pair[1].role == "spread")
+        for key, item in shown.items()
     ]
     payload: dict[str, Any] = {
         "report": "diagnose",
@@ -175,43 +173,5 @@ __all__ = [
     "splice_diagnose_payload",
     "splice_metric_signature",
     "splice_paired_metrics",
+    "splice_term_display",
 ]
-
-
-def splice_cv_payload(
-    *, model_revision: int, request_sequence: int | None, has_test_split: bool
-) -> dict[str, Any]:
-    """The Cross-validation tab for a splice, in the tab's own shape: no result, Run CV and
-    Final fit each off with its sentence."""
-    from superglm.editor.splice.availability import SPLICE_UNAVAILABLE
-
-    return {
-        "available": True,
-        "report": "cv",
-        "title": "Cross-validation",
-        "note": SPLICE_UNAVAILABLE["cv"],
-        "model_revision": model_revision,
-        "request_sequence": request_sequence,
-        "header": {"supplied": False, "n_folds": 0, "splitter": None, "n_rows": None},
-        "pending": 0,
-        "run_cv": {"available": False, "reason": SPLICE_UNAVAILABLE["cv"], "note": None},
-        "final_fit": {
-            "available": False,
-            "reason": SPLICE_UNAVAILABLE["final_fit"],
-            "note": None,
-            "done": False,
-            "stale": False,
-            "n_rows": None,
-            "has_test_split": has_test_split,
-        },
-        "metrics": [],
-        "results": [],
-        "relativities": {
-            "available": False,
-            "origin": None,
-            "stale": False,
-            "note": SPLICE_UNAVAILABLE["cv"],
-            "terms": [],
-        },
-        "jobs": {"cv": None, "final_fit": None},
-    }

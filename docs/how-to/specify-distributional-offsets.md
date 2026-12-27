@@ -111,8 +111,10 @@ that frame. Internal term-replacement clones preserve them. Cross-validation
 slices fit-row arrays positionally for each training fold and supplies the
 held-out array sums at prediction; column sources are read within each fold.
 For `SuperLSS`, declare offsets on the predictors before `cross_validate`;
-its separate `offset=` fitting input is refused. The `SuperGLM` cross-validation
-input remains supported.
+its separate `offset=` argument is refused. A `Splice` follows the same rule:
+declare offsets on the predictor helpers, with `exceedance_offset=`, or with
+`offsets=` on `Splice`, and omit `offset=` in `cross_validate`. The `SuperGLM`
+`offset=` input remains supported.
 
 Scores, residuals, posterior predictions, and other new-row diagnostics follow
 the same prediction replacement rules. Prediction surfaces retain offset-only

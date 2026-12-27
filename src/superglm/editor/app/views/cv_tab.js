@@ -304,12 +304,13 @@ function chip(text, tone) {
 }
 
 /**
+ * Render a CV toolbar button; Final fit sets `data-refits` so a splice hides it and keeps Run CV.
  * @param {JobKind} kind @param {string} label @param {boolean} enabled
  * @param {string} help @param {boolean} primary
  */
 function actionButton(kind, label, enabled, help, primary) {
   return `<button type="button" class="cv-action${primary ? " is-primary" : ""}"
-    data-cv-start="${kind}" ${enabled ? "" : "disabled"}
+    data-cv-start="${kind}" ${enabled ? "" : "disabled"}${kind === "final_fit" ? " data-refits" : ""}
     data-popover-title="${escapeHTML(label)}" data-popover-body="${escapeHTML(help)}">
     ${ICONS[kind]}<span>${escapeHTML(label)}</span></button>`;
 }
@@ -355,7 +356,7 @@ export function toolbarMarkup(payload, state) {
   return `
     <section class="cv-toolbar" data-cv-toolbar>
       <div class="cv-chips">${chips.join("")}</div>
-      <div class="cv-actions" data-refits>
+      <div class="cv-actions">
         ${actionButton("final_fit", "Final fit on all rows", finalEnabled, payload.final_fit.reason || finalFitHelp(payload.final_fit), false)}
         ${actionButton("cv", "Run CV on current model", runEnabled, payload.run_cv.reason || RUN_CV_HELP, true)}
       </div>

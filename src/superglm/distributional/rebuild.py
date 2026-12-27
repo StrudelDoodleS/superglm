@@ -168,20 +168,26 @@ def clone_with_replaced_terms(source: Any, replacements: Mapping[str, Any]) -> A
     return clone
 
 
+def replayed_declarations(predictors: Any, X: Any, offsets: Any) -> tuple:
+    """Return ``predictors`` with array offsets replaced from ``offsets`` for ``X``; column
+    sources stay unchanged."""
+    shape_prediction_offsets(predictors, as_eager_frame(X), offsets)
+    return tuple(
+        dataclasses.replace(
+            p, offset=(*tuple(s for s in sources_of(p) if isinstance(s, str)), offsets[p.name])
+        )
+        if p.name in offsets
+        else p
+        for p in predictors
+    )
+
+
 def bind_replay_offsets(model: Any, X: Any, offsets: Any) -> None:
     """Bind new-row replacements to an editor-owned unfitted clone's sources."""
     if offsets is not None:
         # The editor supplies new-row replacements. Bind them to the private
         # clone's declarations before calling the ordinary public fitting API.
-        shape_prediction_offsets(model._predictors, as_eager_frame(X), offsets)
-        model._predictors = tuple(
-            dataclasses.replace(
-                p, offset=(*tuple(s for s in sources_of(p) if isinstance(s, str)), offsets[p.name])
-            )
-            if p.name in offsets
-            else p
-            for p in model._predictors
-        )
+        model._predictors = replayed_declarations(model._predictors, X, offsets)
 
 
 def replay_fit(model: Any, X: Any, y: Any, sample_weight: Any, offsets: Any) -> Any:

@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
@@ -163,19 +164,25 @@ class LSSFolds:
 
     def refuse_fit(self, fit_mode: str, fit_kwargs: Mapping[str, Any]) -> None:
         """Refuse a fixed-smoothing fit that names no smoothing for a fitted model's penalties."""
-        if fit_mode != "fit" or "lambdas" in fit_kwargs or self.model._model is None:
+        if fit_mode != "fit" or "lambdas" in fit_kwargs:
             return
-        missing = [
-            component.name
-            for component in self.model._model.layout.penalties
-            if component.lambda_policy is None or component.lambda_policy.mode != "fixed"
-        ]
+        missing = self.unset_smoothing()
         if missing:
             raise ValueError(
                 f"fit_mode='fit' holds smoothing fixed, but {missing} have none set. Use "
                 "fit_mode='fit_reml' to estimate it in each fold, or pass "
                 "fit_kwargs={'lambdas': {...}}."
             )
+
+    def unset_smoothing(self) -> list[str]:
+        """Penalty names not fixed by a declaration on a fitted model; empty when unfitted."""
+        if self.model._model is None:
+            return []
+        return [
+            component.name
+            for component in self.model._model.layout.penalties
+            if component.lambda_policy is None or component.lambda_policy.mode != "fixed"
+        ]
 
     scorers = _SCORERS
     pooled_parts = _POOLED_PARTS
@@ -187,28 +194,44 @@ class LSSFolds:
     row_cost_label = "Log score"
 
     drops_zero_weight_rows = True
+    # Whether pandas Series inputs for y, sample_weight or groups must match the frame's index
+    # in row order; otherwise cross_validate reads them by position.
+    rows_by_label = False
+
+    offset_refusal = (
+        "Declare SuperLSS offsets on predictor helpers with offset=, not cross_validate"
+    )
 
     def __init__(self, model) -> None:
         self.model = model
+
+    @property
+    def family(self) -> Any:
+        """The family whose response contract the input rows follow."""
+        return self.model.family
+
+    def offset_declarations(self) -> dict[str, Any]:
+        """Predictors that may declare offsets, keyed by their ``predict`` offset prefix."""
+        return {"": self.model._predictors}
 
     @property
     def default_scoring(self) -> tuple[str, ...]:
         """Every built-in score the family has: a CRPS needs a closed form or a CDF."""
         if self.prediction_shape:
             return ("nll",)
-        family = self.model.family
+        family = self.family
         has_crps = has_closed_form_crps(family) or isinstance(family, DistributionFunctionFamily)
         return tuple(name for name in _SCORERS if name != "crps" or has_crps)
 
     @property
     def prediction_shape(self) -> tuple[int, ...]:
-        return response_spec(self.model.family).shape
+        return response_spec(self.family).shape
 
     def canonicalize_response(self, y, frame):
         """Validate labels on the original rows, keeping values raw until each fold selects."""
         return unvalidated_response(
             y,
-            family=self.model.family,
+            family=self.family,
             n_rows=len(frame),
             input_index=getattr(frame.native, "index", None),
         )
@@ -216,9 +239,9 @@ class LSSFolds:
     def validate_scorers(self, scorers):
         for name, scorer in scorers.items():
             if name != "nll" and scorer is self.scorers.get(name):
-                require_scalar_response(self.model.family, name)
+                require_scalar_response(self.family, name)
 
-    def read_columns(self) -> tuple[str, ...]:
+    def read_columns(self, frame) -> tuple[str, ...]:
         """The columns the predictors read: their terms and their interactions' parents."""
         names = [
             name
@@ -242,27 +265,30 @@ class LSSFolds:
     def prepare_offset(self, offset, frame, sample_weight):
         """Held-out replacements for declared arrays; fit sources stay on templates."""
         if offset is not None:
-            raise ValueError(
-                "Declare SuperLSS offsets on predictor helpers with offset=, not cross_validate"
-            )
-        shaped = shape_fit_offsets(self.model._predictors, frame)
-        arrays = {
-            p.name: tuple(
-                v
-                for s, v in zip(sources_of(p), shaped[p.name], strict=True)
-                if not isinstance(s, str)
-            )
-            for p in self.model._predictors
-            if any(not isinstance(s, str) for s in sources_of(p))
-        }
+            raise ValueError(self.offset_refusal)
+        arrays = {}
+        for prefix, predictors in self.offset_declarations().items():
+            shaped = shape_fit_offsets(predictors, frame)
+            for p in predictors:
+                if any(not isinstance(s, str) for s in sources_of(p)):
+                    arrays[f"{prefix}{p.name}"] = tuple(
+                        v
+                        for s, v in zip(sources_of(p), shaped[p.name], strict=True)
+                        if not isinstance(s, str)
+                    )
         resolved = resolve_likelihood_weights(
             sample_weight, n_observations=len(frame), contract=self.model._weight_contract
         )
-        kept = sum_offset_sources(arrays, resolved.input_positions)
+        kept = resolved.input_positions
+        dropped = np.setdiff1d(np.arange(len(frame)), kept)
         replacements = {}
-        for name, values in kept.items():
-            replacements[name] = np.zeros(len(frame), dtype=np.float64)
-            replacements[name][resolved.input_positions] = values
+        for name, values in sum_offset_sources(arrays, kept).items():
+            # Zero-weight rows are predicted only; one with a non-finite offset stays NaN.
+            own = [pd.to_numeric(pd.Series(v[dropped]), errors="coerce") for v in arrays[name]]
+            total = np.sum([v.to_numpy(np.float64) for v in own], axis=0)
+            replacements[name] = np.empty(len(frame))
+            replacements[name][kept] = values
+            replacements[name][dropped] = np.where(np.isfinite(total), total, np.nan)
         return replacements or None
 
     def fit_offset_kwargs(self, offset) -> dict:

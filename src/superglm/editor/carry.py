@@ -96,6 +96,7 @@ def model_with_edited_curves(
     fitted on. They refresh the copy's fit statistics. ``model`` itself is not changed.
     """
     from superglm.editor.session import EditorSession
+    from superglm.editor.splice.session import SpliceSession
 
     if not edited:
         return model
@@ -108,12 +109,17 @@ def model_with_edited_curves(
         train_data=(X, y, sample_weight, offset),
     )
     for name, source in edited.items():
-        target = session.terms[name]
-        grouping = getattr(session.model._specs[name], "_grouping", None)
+        # Each splice term is held and written by its piece's own session.
+        holder, key = session, name
+        if isinstance(session, SpliceSession):
+            piece, key = session._owner(name)
+            holder = session.pieces[piece]
+        target = holder.terms[key]
+        grouping = getattr(holder.model._specs[key], "_grouping", None)
         target.edited_log_effect = _carried_values(source, target, grouping)
         target.metadata["hand_set"] = apply.hand_set(source)
-        if target.levels is None and not apply.written_whole(session.model, name):
-            session.terms[name] = _where_it_was_drawn(source, target, session.model)
+        if target.levels is None and not apply.written_whole(holder.model, key):
+            holder.terms[key] = _where_it_was_drawn(source, target, holder.model)
     return apply.apply_edits_to_model_copy_with_data(
         session.model,
         session.terms,

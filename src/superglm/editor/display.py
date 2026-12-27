@@ -330,14 +330,15 @@ class FoldTermDisplay:
     the predictor group independently of its display label ``group``, so distinct
     predictors that share a label stay separate; ``group_order`` is the parameter's
     position in the model's family order (0 for an ungrouped SuperGLM term). A term
-    of a SuperGLM has no group.
+    of a SuperGLM has no group. ``role`` sets the term's colour: ``"average"`` or
+    ``"spread"`` for a SuperLSS, or the piece name for a splice.
     """
 
     label: str
     short: str
     transform: DisplayTransform = RELATIVITY
     group: str | None = None
-    role: Role | None = None
+    role: str | None = None
     value: str = "relativity"
     group_order: int = 0
     group_key: str | None = None

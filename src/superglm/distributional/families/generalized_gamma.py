@@ -326,7 +326,6 @@ class GeneralizedGammaLSS(
                 "observed",
                 label="Scale",
                 description="Scale (σ): how widely the log response spreads around its location.",
-                quantity="σ",
                 raising="widens",
             ),
             ParameterSpec(

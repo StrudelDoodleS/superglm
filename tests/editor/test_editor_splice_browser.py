@@ -498,19 +498,61 @@ def _refit_jobs_and_settings_shown(page) -> dict[str, bool]:
     return shown
 
 
-def test_cross_validation_and_settings_offer_refits_on_every_model_but_a_splice(
+def test_a_splice_offers_run_cv_and_no_final_fit_or_refit_switch(
     chromium_browser, open_splice, open_lss
 ):
-    """A splice hides Cross-validation's Run CV and Final fit and Settings' refit switches; a
-    SuperLSS and a GLM show all four. Mutation check: the buttons and switches without
-    ``data-refits`` stay shown on a splice."""
+    """A splice shows Run CV in Cross-validation while hiding Final fit and Settings' refit
+    switches, whereas SuperLSS and SuperGLM show all four. Without ``data-refits``, a control
+    stays visible on a splice."""
     with open_lss() as lss:
         assert all(_refit_jobs_and_settings_shown(lss.page).values())
     with _served(chromium_browser, poisson_cv_session()) as glm:
         assert all(_refit_jobs_and_settings_shown(glm.page).values())
     with open_splice("split") as opened:
         shown = _refit_jobs_and_settings_shown(opened.page)
-        assert not any(shown.values()), shown
+        assert [control for control, seen in shown.items() if seen] == [
+            '#reportFrame [data-cv-start="cv"]'
+        ]
+        assert opened.errors == []
+
+
+def test_run_cv_refits_an_edited_splice_on_the_supplied_folds(open_splice):
+    """Cross-validation groups a splice's terms by part and keeps Final fit off with its notice.
+    After editing an exceedance term, Run CV adds the four updated scores and marks that term
+    held."""
+    from sklearn.model_selection import KFold
+    from tests._splice_editor_cases import split_case
+
+    from superglm import cross_validate
+    from superglm.editor import edit
+
+    case = split_case()
+    folds = KFold(3, shuffle=True, random_state=0)
+    cv = cross_validate(
+        case.splice, case.X, case.y, cv=folds, sample_weight=case.counts, return_estimators=True
+    )
+    with open_splice(session=edit(case.splice, train_data=case.train_data, cv=cv)) as opened:
+        page = opened.page
+        _drag(opened, "exceedance:group", 1, -40.0)
+        open_report(page, "cv")
+        page.locator("#reportFrame .cv-card").first.wait_for(timeout=LONG_MS)
+        assert page.locator("#reportFrame .feature-group-title").all_text_contents() == [
+            "Values up to 10,000 · Mean",
+            "Values up to 10,000 · CV",
+            "Chance of passing 10,000",
+            "Values above 10,000 · Scale",
+        ]
+        assert (
+            "A final fit is not offered for a splice yet."
+            in page.locator("#reportFrame .cv-toolbar").inner_text()
+        )
+        page.locator('#reportFrame [data-cv-start="cv"]').click()
+        run = page.locator('#reportFrame .cv-card-row[data-origin="run"]:not([data-live])')
+        run.first.wait_for(timeout=LONG_MS)
+        assert run.count() == 4
+        held = page.locator("#reportFrame .cv-term", has=page.locator(".cv-term-held"))
+        assert held.get_attribute("data-cv-term") == "exceedance:group"
+        assert held.get_attribute("data-role") == "exceedance"
         assert opened.errors == []
 
 
@@ -580,10 +622,10 @@ def test_the_assess_overview_asks_one_report_per_offered_card(open_splice, metho
         _cards_settled(page)
         _quiet(opened)
         asked = [body.get("report") for name, body in opened.calls[start:] if name == "report"]
-        assert sorted(asked) == sorted(["validation", "diagnose", *CHECKS])
+        assert sorted(asked) == sorted(["validation", "cv", "diagnose", *CHECKS])
         assert [name for name in opened.since(start) if name != "report"] == []
         text = page.locator("#assessCards").inner_text()
-        assert "Cross-validation is not offered for a splice yet." in text
+        assert "No cross-validation" in text and "Cross-validation is not offered" not in text
         assert "A final fit is not offered for a splice yet." in text
         assert "Validation, 6,000 rows" in text
         assert opened.errors == []

@@ -586,13 +586,10 @@ test("visible evidence selectors catch editor panels up after returning from rep
   assert.deepEqual(selectVisibleEvidencePanels(state), ["metrics"]);
 });
 
-test("the overview asks no cv report of a session that offers neither Cross-validation nor Final fit", () => {
+// A splice offers Cross-validation, so its Assess overview requests the cv report like other models.
+test("the overview asks a splice for the cv report", () => {
   const splice = patchView(createInitialEditorState(spliceSnapshot("split")), { activeView: "assess" });
-  assert.deepEqual(selectVisibleEvidencePanels(splice), ["validation", "diagnose"]);
-  // One of the two still offered keeps the report its card reads.
-  const { cv: _cv, ...finalOff } = spliceSnapshot("split").unavailable ?? {};
-  const partly = patchView(createInitialEditorState(spliceSnapshot("split", { unavailable: finalOff })), { activeView: "assess" });
-  assert.deepEqual(selectVisibleEvidencePanels(partly), ["validation", "cv", "diagnose"]);
+  assert.deepEqual(selectVisibleEvidencePanels(splice), ["validation", "cv", "diagnose"]);
 });
 
 test("selector subscriptions ignore unrelated state changes", () => {

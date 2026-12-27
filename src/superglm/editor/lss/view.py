@@ -74,8 +74,11 @@ def predictor_of(model: object, term: str | None) -> str | None:
 
 
 def column_of(model: object, name: str) -> str:
-    """The data column a term reads: a SuperLSS key's term, else ``name`` itself."""
-    return split_key(name)[1] if is_lss(model) else name
+    """The data column a term reads: a SuperLSS or splice key's term, else ``name`` itself."""
+    if is_lss(model):
+        return split_key(name)[1]
+    own = getattr(model, "column_of", None)
+    return name if own is None else own(name)
 
 
 def interaction_users(model: object, term: str) -> list[str]:

@@ -105,9 +105,10 @@ def test_edit_opens_a_splice_session_over_its_pieces():
     assert list(_open(layer_case()).pieces) == ["body", "tail"]
 
 
+@pytest.mark.pins_behaviour
 def test_opening_through_edit_refuses_in_each_sentence():
-    """A3 through ``superglm.editor.edit``: each refusal of opening reaches the user in its
-    own words, whatever argument carries it."""
+    """Pins each splice opening refusal raised through ``superglm.editor.edit`` so callers
+    receive the expected message for every invalid argument."""
     case = split_case()
     X, y, counts = case.X, case.y, case.counts
     with pytest.raises(RuntimeError, match=re.escape(splice_open.UNFITTED)):
@@ -115,8 +116,6 @@ def test_opening_through_edit_refuses_in_each_sentence():
     refusals = [
         (splice_open.NEEDS_ROWS, {"train_data": None}),
         (splice_open.NATIVE_ONLY, {"centering": "mean"}),
-        (splice_open.NO_CV, {"cv": object()}),
-        (splice_open.NO_CV, {"cv_data": case.train_data}),
         (
             splice_open.OTHER_ROW_COUNT.format(given=len(y) - 1, fitted=len(y)),
             {"train_data": (X.iloc[:-1], y[:-1], counts[:-1])},

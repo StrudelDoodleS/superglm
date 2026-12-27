@@ -278,8 +278,11 @@
   background: var(--surface);
   box-shadow: inset 2px 0 0 var(--blue);
 }
-.cv-term[aria-current="true"][data-role="spread"] {
+.cv-term[aria-current="true"]:is([data-role="spread"], [data-role="tail"]) {
   box-shadow: inset 2px 0 0 var(--orange-text);
+}
+.cv-term[aria-current="true"][data-role="exceedance"] {
+  box-shadow: inset 2px 0 0 var(--part-teal-text);
 }
 .cv-term mark {
   background: var(--blue-soft);

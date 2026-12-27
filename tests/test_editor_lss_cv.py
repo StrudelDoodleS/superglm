@@ -726,6 +726,11 @@ def test_offsets_are_taken_by_rows_whatever_their_shape():
         (gamma_case, "mean:age", "relativity"),
         (gamma_case, "scale:age", "relativity of the CV"),
         (lognormal_case, "scale:age", "relativity of σ"),
+        (
+            partial(scalar_family_case, "GeneralizedGammaLSS"),
+            "scale:age",
+            "relativity of the scale",
+        ),
         (nb_case, "theta:age", "relativity of the overdispersion"),
         (tweedie_case, "dispersion:age", "relativity of the dispersion"),
     ],

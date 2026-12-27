@@ -635,12 +635,20 @@ folds.mean_scores    # "nll" (the log score), "crps", "gini" and "actual_expecte
 folds.pooled_scores  # nll, crps and actual_expected over all held-out rows, as ratios of sums
 ```
 
-Offsets are a dict by parameter, as in `fit`. The `"nll"` of a SuperLSS and of a
-SuperGLM are the same quantity, so the two can be compared on the same folds.
-`std_scores` says how far the folds spread. It is not a standard error of the
-mean, because the folds share training rows (Bates, Hastie and Tibshirani 2024).
-Pass the result to `superglm.editor.edit(model, cv=folds)` to see it in
-Cross-validation, under Assess, with each term drawn by fold.
+For a `SuperLSS` or `Splice`, declare offsets on the model before calling
+`cross_validate` rather than passing `offset=` (see
+[Specify offsets in distributional predictors](specify-distributional-offsets.md)).
+The `"nll"` of a `SuperLSS`, a `Splice` and a `SuperGLM` are the same quantity,
+so candidates can be compared on the same folds. `std_scores` says how far the
+folds spread. It is not a standard error of the mean, because the folds share
+training rows (Bates, Hastie and Tibshirani 2024). Pass the result to
+`superglm.editor.edit(model, cv=folds)` to see it in Cross-validation, under
+Assess, with each term drawn by fold.
+
+A `Splice` takes the same `cross_validate` call. Each fold refits the whole
+splice on its training rows at its declared threshold, tail family and method,
+and scores the whole spliced distribution on its held-out rows. To compare
+candidate thresholds, run one `cross_validate` per threshold on the same folds.
 
 The continuous ranked probability score is available in closed form for the
 Gaussian, gamma, log-normal, generalized gamma, Tweedie and negative binomial

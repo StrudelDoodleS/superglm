@@ -26,6 +26,7 @@ import superglm as sg
 import superglm.editor as ed
 from superglm.distributional.results.fit import WallDecision
 from superglm.editor.checks import CHECK_REPORTS, GRAPH_ARGUMENTS, GRAPH_FACETS
+from superglm.editor.cv import NO_CV
 from superglm.editor.diagnose import fit_trace
 from superglm.editor.errors import EditorValueError
 from superglm.editor.server import create_editor_app
@@ -572,7 +573,8 @@ def test_history_entries_name_their_piece_and_predictor(widget_of):
 def test_the_session_lists_every_tool_it_does_not_offer(widget_of):
     state = widget_of(_session(layer_case()))._state()
     assert state["unavailable"] == {tool: SPLICE_UNAVAILABLE[tool] for tool in SESSION_TOOLS}
-    assert len(SESSION_TOOLS) == 13
+    assert len(SESSION_TOOLS) == 12
+    assert "cv" not in state["unavailable"]
     assert "summary" not in state["unavailable"]
     assert state["response_kind"] == "amount"
 
@@ -582,7 +584,6 @@ _REFUSED_ROUTES = {
     "export_structure": lambda w: w._export_bytes("structure"),
     "export_final": lambda w: w._export_bytes("final"),
     "rating_table": lambda w: w._rating_table("body.mean:age"),
-    "cv": lambda w: w._job_start("cv"),
     "final_fit": lambda w: w._job_start("final_fit"),
     "refit_offset": lambda w: w._refit_offset(),
     "profile_distribution": lambda w: w._start_profile_distribution_job("scale"),
@@ -763,12 +764,12 @@ def test_an_amount_that_is_not_a_number_is_read_only_on_counted_rows(case, widge
 # --------------------------------------------------------------------------- A17: the reports
 
 
-def test_cross_validation_and_final_fit_say_they_are_not_offered(widget_of):
+def test_cross_validation_asks_for_a_result_and_final_fit_is_not_offered(widget_of):
     widget = widget_of(_session(split_case()))
     cv = widget._report("cv")
-    assert cv["note"] == SPLICE_UNAVAILABLE["cv"]
+    assert cv["note"] == NO_CV
     assert cv["results"] == [] and cv["metrics"] == []
-    assert cv["run_cv"] == {"available": False, "reason": SPLICE_UNAVAILABLE["cv"], "note": None}
+    assert cv["run_cv"] == {"available": False, "reason": NO_CV, "note": None}
     assert cv["final_fit"]["reason"] == SPLICE_UNAVAILABLE["final_fit"]
     final = widget._report("final")
     assert final["available"] is False
@@ -996,7 +997,7 @@ def _requests(key: str) -> dict[str, tuple[str, str, dict | None]]:
         "/save_directory": ("post", {"path": str(ROOT)}),
         "/refit_offset": ("post", {}),
         "/profile_distribution/start": ("post", {"parameter": "scale"}),
-        "/job_start": ("post", {"kind": "cv"}),
+        "/job_start": ("post", {"kind": "final_fit"}),
         "/job_status": ("post", {"job_id": "none"}),
         "/job_cancel": ("post", {"job_id": "none"}),
         "/reorder_levels": ("post", {"term": key, "target_index": 0}),
@@ -1063,7 +1064,7 @@ _ROUTE_REFUSAL = {
     "/rating_table": "rating_table",
     "/refit_offset": "refit_offset",
     "/profile_distribution/start": "profile_distribution",
-    "/job_start": "cv",
+    "/job_start": "final_fit",
     "/stage": "structural",
     "/refit_pending": "refit",
     "/set_unseen": "unseen",
@@ -1147,7 +1148,7 @@ def test_every_report_answers_on_a_splice(report):
             for split in body["splits"]:
                 assert np.isfinite(split["metrics"]["original"]["log_score"]), split["name"]
         elif report == "cv":
-            assert body["run_cv"]["reason"] == SPLICE_UNAVAILABLE["cv"]
+            assert body["run_cv"]["reason"] == NO_CV
         elif report == "diagnose":
             assert len(body["fits"]) == 2 and body["terms"]
         elif report in CHECK_REPORTS or report in GRAPH_ARGUMENTS or report in GRAPH_FACETS:
@@ -1161,12 +1162,14 @@ def test_every_report_answers_on_a_splice(report):
         widget.close()
 
 
-@pytest.mark.parametrize("kind", ["cv", "final_fit"])
-def test_every_job_kind_refuses_on_a_splice(kind):
+@pytest.mark.parametrize(
+    ("kind", "sentence"), [("cv", NO_CV), ("final_fit", SPLICE_UNAVAILABLE["final_fit"])]
+)
+def test_run_cv_asks_for_a_result_and_final_fit_is_refused_on_a_splice(kind, sentence):
     widget = _quiet_widget(_session(layer_case()))
     try:
         response = _client(widget).post("/job_start", json={"kind": kind})
         assert response.status_code == 400
-        assert response.json()["error"] == SPLICE_UNAVAILABLE[kind]
+        assert response.json()["error"] == sentence
     finally:
         widget.close()

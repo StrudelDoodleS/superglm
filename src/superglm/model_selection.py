@@ -197,7 +197,7 @@ class CrossValidationResult:
         """
         if self.estimators is None:
             raise RuntimeError("return_estimators=True is required for plot_terms_by_fold().")
-        if any(isinstance(model, SuperLSS) for model in self.estimators):
+        if any(isinstance(model, _law_models()) for model in self.estimators):
             raise ValueError(_NO_LSS_FOLD_PLOT)
 
         from superglm.plotting.comparison import plot_term_comparison
@@ -251,9 +251,9 @@ class CrossValidationResult:
 
 
 _NO_LSS_FOLD_PLOT = (
-    "plot_terms_by_fold() draws SuperGLM folds. To compare a SuperLSS model's terms across folds, "
-    "pass this result to superglm.editor.edit(model, cv=result): Cross-validation, under Assess, "
-    "draws each term by fold."
+    "plot_terms_by_fold() draws SuperGLM folds only. To compare the terms of a SuperLSS or "
+    "Splice across folds, pass this result to superglm.editor.edit(model, cv=result) and open "
+    "Cross-validation, under Assess."
 )
 _FOLD_ROWS = (
     "{name} has {rows:,} rows, but the folds were drawn on {expected:,}; pass the data given "
@@ -284,6 +284,14 @@ def _fold_row_count(n_rows: int | None, folds: Sequence[tuple[NDArray, NDArray]]
     return 1 + max(int(np.max(np.concatenate(fold))) for fold in folds)
 
 
+def _law_models() -> tuple[type, ...]:
+    """Return whole-distribution model classes (``SuperLSS``, ``Splice``), importing ``Splice``
+    lazily."""
+    from superglm.distributional.splice import Splice
+
+    return SuperLSS, Splice
+
+
 def _fingerprint_columns(model, frame) -> tuple[str, ...]:
     """The columns a model reads: its declared features and interaction parents.
 
@@ -293,14 +301,7 @@ def _fingerprint_columns(model, frame) -> tuple[str, ...]:
     of the model's own offset reads no column of ``X``: the offset enters the
     fingerprint as the offset.
     """
-    if isinstance(model, SuperLSS):
-        return LSSFolds(model).read_columns()
-    if not getattr(model, "_features_explicit", False):
-        return tuple(sorted(frame.columns, key=repr))
-    names = [*model._specs]
-    for spec in getattr(model, "_interaction_specs", {}).values():
-        names.extend(spec.parent_names)
-    return tuple(sorted((name for name in dict.fromkeys(names) if name != OFFSET), key=repr))
+    return fold_adapter(model).read_columns(frame)
 
 
 # The recipe of _data_fingerprint, recorded beside it; a fingerprint of another
@@ -339,7 +340,10 @@ def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None) -> st
     for column in (response, weights, offsets):
         digest.update(np.ascontiguousarray(column, dtype="<f8").ravel().tobytes())
     for name in sorted(by_parameter):
+        # Zero-weight rows never enter a fit or score and may hold missing offsets, so mask them
+        # to 0.
         values = np.ascontiguousarray(by_parameter[name], dtype="<f8").ravel()
+        values = np.where(np.asarray(weights) == 0.0, 0.0, values)
         if np.any(values != 0.0):
             digest.update(_framed(repr(name).encode("utf-8")))
             digest.update(values.tobytes())
@@ -538,21 +542,24 @@ def refusal_in_frame(
 
 
 def _held_out_without_value(model, X_val, offset, weights) -> NDArray[np.bool_] | None:
-    """The held-out rows with no predicted mean, or no value of a SuperLSS parameter.
+    """Mask of held-out rows without a predicted mean, SuperLSS parameter, or Splice law.
 
-    A SuperLSS reads only its rows of positive weight, as its scores do: a
-    zero-weight row may hold a label no fitted row has. None for a model with
-    neither.
+    SuperLSS and Splice read only positive-weight rows, as their scores do, because a
+    zero-weight row may hold an unseen level. Returns None when ``model`` has no link.
     """
     from superglm.model.base import _no_mean_rows, predict_eta_raw_exact
 
-    if isinstance(model, SuperLSS):
-        fitted = model._require_fitted()
+    if isinstance(model, _law_models()):
         kept = np.arange(len(X_val)) if weights is None else np.flatnonzero(weights > 0.0)
         frame = as_eager_frame(X_val).take_rows(kept)
+        offsets = _take_offset(offset, kept)
         missing = np.zeros(len(X_val), dtype=bool)
-        eta = fitted.predict_eta(frame, offsets=_take_offset(offset, kept))
-        missing[kept] = fitted.outside_domain(eta).any(axis=1)
+        if isinstance(model, SuperLSS):
+            fitted = model._require_fitted()
+            eta = fitted.predict_eta(frame, offsets=offsets)
+            missing[kept] = fitted.outside_domain(eta).any(axis=1)
+        else:
+            missing[kept] = np.isnan(model.predict(frame, offsets=offsets))
         return missing
     if getattr(model, "_link", None) is None:
         return None
@@ -654,6 +661,7 @@ class _GLMFolds:
     warm_argument = "lambda2_init"
     default_warm_start = True
     drops_zero_weight_rows = False
+    rows_by_label = False
     prediction_shape = ()
 
     @staticmethod
@@ -718,6 +726,16 @@ class _GLMFolds:
 
     def __init__(self, model) -> None:
         self.model = model
+
+    def read_columns(self, frame) -> tuple[str, ...]:
+        """Declared feature and interaction-parent columns (excluding offset smooths), or all
+        columns of ``frame`` when features are inferred from it."""
+        if not getattr(self.model, "_features_explicit", False):
+            return tuple(sorted(frame.columns, key=repr))
+        names: list[Any] = [*self.model._specs]
+        for spec in getattr(self.model, "_interaction_specs", {}).values():
+            names.extend(spec.parent_names)
+        return tuple(sorted((name for name in dict.fromkeys(names) if name != OFFSET), key=repr))
 
     def weights_must_be_positive(self) -> bool:
         return prior_weights_in_normalizer(self.model._distribution) and (
@@ -829,10 +847,9 @@ def fold_adapter(model) -> _GLMFolds | LSSFolds:
     from superglm.distributional.splice import Splice
 
     if isinstance(model, Splice):
-        raise TypeError(
-            "cross_validate does not support a Splice yet. Fit the splice on some of the rows "
-            "and score it on the others with splice.scores(X, y)."
-        )
+        from superglm.distributional.splice_folds import SpliceFolds
+
+        return SpliceFolds(model, fold_adapter)
     return LSSFolds(model) if isinstance(model, SuperLSS) else _GLMFolds(model)
 
 
@@ -938,13 +955,23 @@ def cross_validate(
     fit_kwargs: Mapping[str, Any] | None = None,
     warm_start: bool | None = None,
 ) -> CrossValidationResult:
-    """Cross-validate a SuperGLM or SuperLSS model with a pluggable splitter.
+    """Cross-validate a SuperGLM, SuperLSS or Splice model with a pluggable splitter.
 
     Parameters
     ----------
-    model : SuperGLM or SuperLSS
+    model : SuperGLM, SuperLSS or Splice
         An unfitted (or fitted) model. A fresh clone is created for each fold;
-        the input model is never mutated.
+        the input model is never mutated. For a ``Splice``, each fold refits
+        the body, exceedance model (when ``method="split"``) and tail on its
+        training rows at the declared threshold, tail family and method, then
+        scores the whole spliced distribution on held-out rows. A splice built
+        with ``Splice.from_models`` or edited in the editor is refitted from
+        its declared piece templates without hand edits, and a splice fitted
+        with censored rows is refused. For a ``Splice``, any pandas Series
+        passed as ``y``, ``sample_weight`` or ``groups`` must match ``X``'s
+        index in row order; arrays are read by position. A fold whose training
+        rows leave a piece with nothing to fit (such as no rows above the
+        threshold) fails under ``error_score``.
     X : pandas or eager Polars DataFrame
         Feature matrix.
     y : array-like
@@ -963,9 +990,12 @@ def cross_validate(
         requires them finite and strictly positive.
     offset : array-like, optional
         SuperGLM offset term, sliced per fold. For SuperLSS, declare
-        ``offset=`` on its predictor helpers. The clones slice declared
-        arrays for training and replace them with held-out values for scoring;
-        column sources resolve from each fold's frame.
+        ``offset=`` on its predictor helpers; for Splice, declare offsets on
+        its predictor helpers, with ``exceedance_offset=``, or with
+        ``offsets=`` on ``Splice``. Passing ``offset=`` here is refused for
+        both. The clones slice declared arrays for training and replace them
+        with held-out values for scoring; column sources resolve from each
+        fold's frame.
     groups : array-like, optional
         Group labels forwarded to ``cv.split()``. Under ``fit_mode="fit_ncv"``
         they are also sliced to each fold's training rows and passed to its
@@ -976,8 +1006,8 @@ def cross_validate(
         Which fit method to call on each fold estimator. ``"fit"`` (default for
         a ``SuperGLM``) holds the smoothing parameters fixed; ``"fit_reml"``
         selects them again on each fold's training rows by REML; ``"fit_ncv"``
-        (``SuperGLM`` only; raises ``ValueError`` for ``SuperLSS`` or
-        unsupported model settings before any fold runs) runs a full
+        (``SuperGLM`` only; raises ``ValueError`` for ``SuperLSS``, ``Splice``
+        or unsupported model settings before any fold runs) runs a full
         :meth:`SuperGLM.fit_ncv <superglm.SuperGLM.fit_ncv>` smoothing search
         on each fold's training rows.
         Under ``"fit_ncv"``, outer ``groups`` are sliced to each fold's
@@ -997,6 +1027,9 @@ def cross_validate(
         ``lambdas``. On an unfitted ``SuperLSS`` with smooth terms, ``"fit"``
         needs those ``lambdas``: without them every fold fails, and each
         failure is logged.
+        A ``Splice`` follows the same rules, with ``lambdas`` keyed like
+        ``splice.lambdas_`` (for example ``"body.mean:age"``,
+        ``"exceedance.age"`` and ``"tail.scale:age"``).
     scoring : str, callable, or sequence thereof, optional
         Metrics to evaluate. Built-in for a SuperGLM: ``"deviance"``, ``"nll"``,
         ``"gini"``; ``"deviance"`` by default. Built-in for a SuperLSS:
@@ -1015,6 +1048,9 @@ def cross_validate(
         separately weighted ranking metric. On a SuperLSS, a fold whose total
         response is not positive has no Gini: it reads NaN, and the mean leaves
         it out, as it does a CRPS that cannot be resolved. Both are logged.
+        A ``Splice`` uses the same four built-in metrics as ``SuperLSS``,
+        evaluated on the whole spliced distribution, with ``sample_weight``
+        read as whole-number counts.
         Callables must follow ``scorer(model, X, y, *, sample_weight, offset) -> float | dict``.
     return_estimators : bool
         If True, keep the fitted model from each fold.
@@ -1036,8 +1072,8 @@ def cross_validate(
     fit_kwargs : mapping, optional
         Extra keyword arguments for every fold's fit call, for example
         ``{"max_reml_iter": 100}``. ``sample_weight`` and ``offset`` come
-        from the split and cannot be set here. Nor can a SuperLSS's
-        ``truncation`` and ``censored``: its folds are scored on complete rows.
+        from the split and cannot be set here. Nor can a SuperLSS's or Splice's
+        ``truncation`` and ``censored``: folds are scored on complete rows.
         Under ``fit_mode="fit_ncv"``, ``cv`` is the inner splitter every fold
         reuses, and neither ``groups`` (pass it to ``cross_validate``, which
         slices it) nor ``neighbours`` (its positions refer to the whole frame)
@@ -1045,14 +1081,14 @@ def cross_validate(
     warm_start : bool, optional
         Under ``fit_mode="fit_reml"`` or ``"fit_ncv"``, start every fold after
         the first converged one from that fold's smoothing parameters
-        (``lambda2_init``, or ``lambdas`` for a SuperLSS). Components frozen as
+        (``lambda2_init``, or ``lambdas`` for a SuperLSS or Splice). Components frozen as
         flat start cold, with the rest of their penalty block. Each fold still
         searches to its own convergence test. ``True`` by default for a
         SuperGLM under ``"fit_reml"``, whose later folds then take fewer outer
         iterations. ``False`` by default under ``"fit_ncv"``: its held-out
         criterion can have more than one local minimum, and a fold started
         from another fold's smoothing need not reach the one its own rows
-        choose from their own start. ``False`` by default for a SuperLSS: its
+        choose from their own start. ``False`` by default for a SuperLSS or Splice: its
         Fellner-Schall search can take longer
         from another fold's parameters than from its own data-scaled start, and
         can reach its iteration limit. That argument in ``fit_kwargs`` takes
@@ -1081,10 +1117,11 @@ def cross_validate(
         fit_mode = folds.default_fit_mode(fit_kwargs)
     if fit_mode not in ("fit", "fit_reml", "fit_ncv"):
         raise ValueError(f"fit_mode must be 'fit', 'fit_reml' or 'fit_ncv', got {fit_mode!r}")
-    if fit_mode == "fit_ncv" and isinstance(model, SuperLSS):
+    if fit_mode == "fit_ncv" and isinstance(model, _law_models()):
         raise ValueError(
             "fit_mode='fit_ncv' chooses a SuperGLM's smoothing by held-out prediction, and a "
-            "SuperLSS has no fit_ncv; use fit_mode='fit_reml' to choose its smoothing in each fold"
+            f"{type(model).__name__} has no fit_ncv; use fit_mode='fit_reml' to choose its "
+            "smoothing in each fold"
         )
     folds.refuse_fit(fit_mode, fit_kwargs)
     reserved_fit_kwargs = {"sample_weight", folds.offset_argument} & set(fit_kwargs)
@@ -1095,10 +1132,11 @@ def cross_validate(
         )
     unsliced_fit_kwargs = folds.unsliced_fit_kwargs & set(fit_kwargs)
     if unsliced_fit_kwargs:
+        bounds = ", ".join(f"{name}=..." for name in sorted(unsliced_fit_kwargs))
         raise ValueError(
             f"fit_kwargs cannot set {sorted(unsliced_fit_kwargs)}: cross_validate fits and "
             "scores complete rows; validate a truncated or censored fit on a held-out split "
-            "with model.scores(X, y, which=('log',), truncation=..., censored=...)"
+            f"with model.scores(X, y, which=('log',), {bounds})"
         )
     # The column of the smoothing search's steps; None under fit, which searches nothing.
     search_column = search_iteration_column(fit_mode)
@@ -1110,6 +1148,11 @@ def cross_validate(
     warm_lambdas: dict[str, float] | None = None
 
     frame = as_eager_frame(X)
+    if folds.rows_by_label:
+        from superglm.model.input_validation import check_offset_index
+
+        for name, values in (("y", y), ("sample_weight", sample_weight), ("groups", groups)):
+            check_offset_index(values, frame, name=name)
     y = folds.canonicalize_response(y, frame)
     n = len(y)
 
