@@ -102,7 +102,7 @@ def estimate_p(
     sample_weight=None,
     offset=None,
     *,
-    fit_mode="fit",
+    fit_mode=None,
     search_fit_mode=None,
     p_bounds=(1.05, 1.95),
     xatol=1e-3,
@@ -156,7 +156,6 @@ def estimate_p(
         fit_mode=publish_mode,
         family=Tweedie(p=result.p_hat),
         parameter="p",
-        value=result.p_hat,
         synchronize=partial(_install_tweedie_profile, X=X, y=y, offset=offset, result=result),
         decoupled=search_mode != publish_mode,
         max_reml_iter=reml_budget,
@@ -226,6 +225,9 @@ def _resolve_power_request(
     # The interval checks its level too; this one fails before the search runs.
     if ci_alpha is not None and not 0.0 < ci_alpha < 1.0:
         raise ValueError(f"ci_alpha must be strictly between 0 and 1, got {ci_alpha!r}")
+    if fit_mode is None:
+        # NEON: the default: refit as the model was last fitted, search with ordinary fits.
+        fit_mode, search_fit_mode = "inherit", search_fit_mode or "fit"
     publish_mode = _resolve_profile_fit_mode(model, fit_mode)
     search_mode = (
         publish_mode
@@ -305,10 +307,11 @@ def _publish_profiled_family(
     fit_mode,
     family,
     parameter,
-    value,
     synchronize,
     decoupled=False,
     max_reml_iter=None,
+    nb_start=None,
+    theta_bounds=None,
 ):
     """Refit at the selected parameter on a private candidate, then install it atomically.
 
@@ -316,8 +319,10 @@ def _publish_profiled_family(
     while the refit still holds its fitted rows; the durable state is compacted
     only afterwards, and the model changes in the single install at the end.
     Returns what ``synchronize`` returns, allocated before that install.
+    NEON: ``nb_start`` is the estimate a REML refit's theta alternates on from, as in
+    ``fit_reml``, within ``theta_bounds``; the published family is then the alternation's.
     """
-    from superglm.model import fit_method
+    from superglm.model import fit_method, fit_ops
     from superglm.model.fit_workspace import FitWorkspace
 
     final_workspace = FitWorkspace.start(
@@ -327,6 +332,8 @@ def _publish_profiled_family(
         config_overrides={"family": family, "retain_fit_state": True},
     )
     final_model = final_workspace.model
+    if nb_start is not None:
+        fit_ops.open_nb_size_search(final_model, theta_bounds)
     try:
         with initial_precision_advisory(
             final_model, enabled=not getattr(model, "_discarded_fit", False)
@@ -339,16 +346,25 @@ def _publish_profiled_family(
                 max_reml_iter,
                 model._retain_fit_state,
             )
+        if nb_start is not None:
+            final_model._nb_profile_result = nb_start
+            debug_recorder = fit_ops.close_nb_size_search(
+                final_model,
+                validated,
+                references,
+                durable_retain_fit_state=bool(model._retain_fit_state),
+                debug_recorder=debug_recorder,
+                refit_kwargs=_reml_publication_limits(final_model, max_reml_iter),
+            )
     except ObservedModeNotCertifiedError as exc:
+        value = float(getattr(final_model.family, parameter))
         raise _publication_mode_failure(
-            exc, parameter=parameter, value=float(value), decoupled=decoupled
+            exc, parameter=parameter, value=value, decoupled=decoupled
         ) from exc
     budget = {} if max_reml_iter is None else {"max_reml_iter": max_reml_iter}
     fit_method.annotate(final_model, initial_precision=precision or None, arguments=budget)
     published = synchronize(final_model)
-    _install_refit(model, final_workspace, family)
-    from superglm.model import fit_ops
-
+    _install_refit(model, final_workspace, final_model.family)
     if fit_mode == "fit_reml":
         fit_ops._record_reml_terminal_best_effort(model, debug_recorder)
         # The published refit warns once, as fit_reml does, at the caller's line.
@@ -396,10 +412,17 @@ def _refit_selected(final_model, validated, references, fit_mode, max_reml_iter,
         final_model,
         *validated,
         **references,
+        **_reml_publication_limits(final_model, max_reml_iter),
+        durable_retain_fit_state=bool(retain),
+    )
+
+
+def _reml_publication_limits(final_model, max_reml_iter) -> dict:
+    """NEON: The iteration limits and tolerance of a published REML refit."""
+    return dict(
         max_reml_iter=max_reml_iter,
         pirls_tol=final_model._tol,
         max_pirls_iter=final_model._max_iter,
-        durable_retain_fit_state=bool(retain),
     )
 
 
@@ -555,7 +578,7 @@ def estimate_theta(
     sample_weight=None,
     offset=None,
     *,
-    fit_mode="fit",
+    fit_mode="inherit",
     theta_bounds=(1e-8, 1e8),
     xatol=1e-2,
     ci_alpha=None,
@@ -576,8 +599,15 @@ def estimate_theta(
         model, X, y, sample_weight, offset, theta_role=THETA_ESTIMATED
     )
     fit_ops._check_random_effect_nesting(model, validated[0])
+    # NEON: a REML refit goes on from here, so this is only its start.
+    alternates = publish_mode == "fit_reml"
     result = _search_theta_privately(
-        model, validated, theta_bounds=theta_bounds, xatol=xatol, report=report
+        model,
+        validated,
+        theta_bounds=theta_bounds,
+        xatol=xatol,
+        report=report,
+        announce=not alternates,
     )
     report("best_found", {"profile_estimate": _theta_estimate_payload(result)})
     report("final_refit", {"profile_estimate": _theta_estimate_payload(result)})
@@ -588,9 +618,10 @@ def estimate_theta(
         fit_mode=publish_mode,
         family=NegativeBinomial(theta=result.theta_hat),
         parameter="theta",
-        value=result.theta_hat,
         synchronize=partial(_install_nb_profile, y=validated[1], result=result, ci_alpha=ci_alpha),
         max_reml_iter=reml_budget,
+        nb_start=result if alternates else None,
+        theta_bounds=theta_bounds,
     )
 
 
@@ -613,7 +644,7 @@ def _resolve_theta_request(model, *, fit_mode, theta_bounds, xatol, ci_alpha):
     return publish_mode
 
 
-def _search_theta_privately(model, validated, *, theta_bounds, xatol, report):
+def _search_theta_privately(model, validated, *, theta_bounds, xatol, report, announce):
     """The theta alternation on an attempt-local copy of the model.
 
     Returning drops the copy's design before the publication refit builds its own.
@@ -630,6 +661,7 @@ def _search_theta_privately(model, validated, *, theta_bounds, xatol, report):
         theta_bounds=theta_bounds,
         xatol=xatol,
         on_evaluation=lambda row: report("profiling", {"profile_trace": [row]}),
+        announce=announce,
     )
 
 
@@ -637,8 +669,10 @@ def _install_nb_profile(final_model, *, y, result, ci_alpha):
     """Restate the estimate at the published mean and attach it; the caller gets its own copy.
 
     The NLL and interval are properties of the mean they are measured at, and
-    the alternation's last mean is not the published one.
+    the alternation's last mean is not the published one. NEON: a REML refit leaves its own
+    alternation's estimate on the model, which replaces ``result``.
     """
+    result = final_model._nb_profile_result or result
     published = result._at_mean(y, final_model._fit_mu, final_model._fit_weights)
     published.converged = _published_converged(final_model, published.converged)
     if ci_alpha is not None:

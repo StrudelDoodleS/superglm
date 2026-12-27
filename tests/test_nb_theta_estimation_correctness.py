@@ -494,6 +494,16 @@ class TestThetaBesideARandomEffect:
             ordinary = self._fit(*self._brokers(20, 60), "auto")
         assert ordinary._nb_profile_result.warnings == []
 
+    def test_estimate_theta_by_reml_finds_the_size_fit_reml_does(self):
+        """NEON: ``estimate_theta`` refitted by REML at the ordinary fits' size, 5.77 here."""
+        X, y = self._brokers(5, 200)
+        model = self._fit(X, y, 1.0)
+        result = model.estimate_theta(X, y, fit_mode="reml")
+        auto = self._fit(X, y, "auto")
+        assert result.converged
+        assert model.family.theta == result.theta_hat == pytest.approx(auto.theta_, rel=1e-3)
+        np.testing.assert_allclose(model.predict(X), auto.predict(X), rtol=1e-3)
+
     def test_a_poisson_limit_the_reml_fit_keeps_is_warned_about_once(self):
         """When the refitted REML model still places theta on the upper search bound, the fit
         must emit one ``NBThetaBoundWarning`` naming the Poisson limit and mark

@@ -2253,7 +2253,7 @@ class SuperGLM:
         sample_weight: NDArray | None = None,
         offset: NDArray | None = None,
         *,
-        fit_mode: str = "fit",
+        fit_mode: str | None = None,
         search_fit_mode: str | None = None,
         p_bounds: tuple[float, float] = (1.05, 1.95),
         xatol: float = 1e-3,
@@ -2285,11 +2285,13 @@ class SuperGLM:
             and ``offset`` before calling this method.
         offset : array-like, optional
             Offset added to the linear predictor.
-        fit_mode : {"fit", "reml", "inherit"}, default "fit"
+        fit_mode : {"fit", "reml", "inherit"}, optional
             Fitting regime for the published final fit, and by default for each
             candidate ``p`` evaluation. ``"inherit"`` uses REML if this model
             was last fitted with :meth:`fit_reml`, and ordinary :meth:`fit`
             otherwise.
+            NEON: ``None`` (default): the published fit as under ``"inherit"``, so a model fitted
+            by ``fit_reml`` keeps smoothing chosen by REML; the candidates use ordinary fits.
         search_fit_mode : {"fit", "reml", "inherit"}, optional
             Fitting regime for the candidate ``p`` evaluations alone, when it
             should differ from ``fit_mode``. ``None`` (default) searches under
@@ -2370,7 +2372,7 @@ class SuperGLM:
         sample_weight: NDArray | None = None,
         offset: NDArray | None = None,
         *,
-        fit_mode: str = "fit",
+        fit_mode: str = "inherit",
         theta_bounds: tuple[float, float] = (1e-8, 1e8),
         xatol: float = 1e-2,
         ci_alpha: float | None = None,
@@ -2393,16 +2395,20 @@ class SuperGLM:
             Observation weights, read under the model's ``weight_semantics``.
         offset : array-like, optional
             Offset added to the linear predictor.
-        fit_mode : {"fit", "reml", "inherit"}, default "fit"
+        fit_mode : {"fit", "reml", "inherit"}, default "inherit"
             Fitting regime for the published final fit. ``"inherit"`` uses REML
             if this model was last fitted with :meth:`fit_reml`, and ordinary
-            :meth:`fit` otherwise. The alternation itself uses ordinary fits.
+            :meth:`fit` otherwise.
+            NEON: under REML the size is the one ``fit_reml`` finds with ``theta="auto"``: the
+            ordinary-fit alternation is only its start, then theta and the smoothing are chosen
+            together by the REML criterion. Under ``"fit"`` the alternation uses ordinary fits.
         theta_bounds : tuple of float, default (1e-8, 1e8)
             Search range for theta. An estimate on a bound warns with
             ``NBThetaBoundWarning`` and reports ``converged=False``.
         xatol : float, default 1e-2
             The alternation stops once theta moves by at most this fraction of
             itself between successive mean fits.
+            NEON: under REML this stops only the start; the joint search stops at 1e-3.
         ci_alpha : float, optional
             Compute the ``1 - ci_alpha`` likelihood-ratio interval at the
             published mean before returning. It is inverted from that mean's
@@ -2412,8 +2418,8 @@ class SuperGLM:
             interval's status.
         max_reml_iter : int, optional
             Outer-iteration budget for the REML publication refit. Requires
-            ``fit_mode="reml"`` or ``"inherit"`` resolving to REML. The theta
-            alternation uses its own ordinary fits. Defaults to the same
+            ``fit_mode="reml"`` or ``"inherit"`` resolving to REML. NEON: it is the budget of
+            each REML fit of the joint search. Defaults to the same
             budget as ``fit_reml()`` (50), which only stops the refit's
             search and never changes a step before it.
         progress_callback : callable, optional

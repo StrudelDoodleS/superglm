@@ -245,6 +245,19 @@ smoothing into spurious overdispersion (biasing theta low and overstating
 `model._nb_profile_result.theta_hat`, and the fit always describe the same
 final state.
 
+NEON: facts to word here. Under `fit_reml` the size is the one the REML criterion itself prefers
+(Wood, Pya and Säfken 2016, section 3.3, estimate it alongside the smoothing parameters): theta's
+score at the fitted means less the theta-derivative of half the log determinant, so the degrees of
+freedom the means used are charged. Before this it was the maximum at the fitted means, which is
+too large beside a random effect with few rows a level (200 brokers, 2 policies each, true size
+1.2: 13.8, now 1.18; mgcv 1.18). With 20 or more rows a level it moves by up to about two of its
+standard errors, always down, more with more levels. `fit()` is unchanged.
+
+NEON: where the rows hardly tell the size from a random effect (about 4 rows a level or fewer),
+the fit warns and gives how many times wider the size's interval should be. The interval takes the
+fitted means as known: right from about 20 rows a level, about 1.6 times too narrow in log(size)
+with 2.
+
 `estimate_theta()` uses the classical alternating scheme (Venables & Ripley
 2002, ch. 7.4): fit the GLM at the current theta, then update theta by a
 bracketed root find on the closed-form NB2 profile score given the fitted
@@ -254,6 +267,11 @@ guard rails `(1e-8, 1e8)`; an estimate that lands on an active bound is
 reported with `converged=False` plus an `NBThetaBoundWarning` rather than
 published as a converged interior value.
 
+NEON: after `fit_reml()`, `estimate_theta()` and `estimate_p()` now refit by REML by default, so
+the smoothing is chosen again rather than dropped. `estimate_theta()` then finds the size as
+`fit_reml` does with `NegativeBinomial("auto")`. `estimate_p()` still searches with ordinary fits,
+so its power is the same to the digit. `fit_mode="fit"` gives the old refit.
+
 ### Profile confidence interval
 
 ```python
@@ -261,11 +279,9 @@ ci = result.ci(alpha=0.05)  # (lower, upper) via profile likelihood ratio
 ```
 
 The interval is centred on the best theta for the published mean. That is
-`theta_hat` itself unless the alternation stopped before it settled, or the
-published mean was refitted after theta was estimated (for example by
-`fit_mode="reml"`). The interval is still given in both cases. A caution
-explains why when the alternation did not settle, or when `theta_hat` falls
-outside the interval.
+`theta_hat` itself unless the alternation stopped before it settled. The
+interval is still given then. A caution explains why when the alternation did
+not settle, or when `theta_hat` falls outside the interval.
 
 ### Profile plot
 
