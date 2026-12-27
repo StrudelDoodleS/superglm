@@ -258,19 +258,20 @@ def test_held_strengths_keep_the_reference_level_they_were_fitted_with(rows):
 
 @pytest.mark.parametrize("dtype", ["object", "category"])
 def test_held_strengths_of_a_level_held_out_whole_are_left_out_of_its_fold(rows, dtype):
-    """NEON: every row of area C is in the test fold; that fold is the splice without C's strength.
+    """NEON: every row of area C is in the test fold; that fold is the splice without C's strengths.
 
     NEON: mutation check: on ``764be90f6`` the fold stops, "names the tail does not have".
     """
     X, y, _ = rows
     X = X.assign(area=np.array(["A", "A", "B", "C"])[np.arange(len(y)) % 4]).astype({"area": dtype})
     away = (X["area"] == "C").to_numpy()
-    held = {f"tail.scale:age{at}#wiggle": 2.0 for at in ("", ":area[B]", ":area[C]")}
+    curves = [f"age{at}" for at in ("", ":area[B]", ":area[C]")]
+    held = {f"exceedance.{curve}": 2.0 for curve in curves}
+    held |= {f"{at}:{curve}#wiggle": 2.0 for at in ("body.mean", "tail.scale") for curve in curves}
 
     def splice():
-        tail, age, by = sg.GeneralizedParetoLSS(), s("age", kind="cr", k=5), cat("area", base="A")
-        scale = tail.scale(age, by, sg.interaction(age, by))
-        return sg.Splice(sg.LogNormalLS(), scale, tail=tail, threshold=U)
+        age, by = s("age", kind="cr", k=5), cat("area", base="A")
+        return sg.Splice(sg.LogNormalLS(), threshold=U, terms=[age, by, sg.interaction(age, by)])
 
     result = sg.cross_validate(
         splice(),
@@ -281,7 +282,7 @@ def test_held_strengths_of_a_level_held_out_whole_are_left_out_of_its_fold(rows,
         fit_kwargs={"lambdas": held},
         error_score="raise",
     )
-    del held["tail.scale:age:area[C]#wiggle"]
+    held = {name: value for name, value in held.items() if "[C]" not in name}
     by_hand = splice().fit(X[~away].astype({"area": object}), y[~away], lambdas=held)
     # NEON: C reads the reference level.
     expected = by_hand.scores(X[away].assign(area="A"), y[away], which=("log",))["log"].mean()

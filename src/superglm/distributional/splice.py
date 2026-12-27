@@ -65,6 +65,7 @@ from superglm.distributional.weights import (
     _weight_values,
 )
 from superglm.distributions import Binomial, resolve_distribution
+from superglm.features.categorical import Categorical
 from superglm.model.api import SuperGLM
 from superglm.model.base import NoPredictedMeanError, model_build_design_matrix
 from superglm.model.fit_state import edited_statistics_unavailable, fitted_lambda2
@@ -1454,7 +1455,16 @@ class Splice:
             getattr(model, fit_method)(X, response, weights, offset, **options, **start)
         components = _glm_components(model, X, response, weights)
         known = {name for item in components for name in (item.name, item.group_name)}
-        unknown = sorted(set(reported_lambdas(given)) - known)
+        # NEON: a curve of a level without rows here has no strength, nor the level read in its place.
+        spare = tuple(
+            f"{term}[{level}]"
+            for term, smooth in model._interaction_specs.items()
+            for spec in map(model._specs.get, smooth.parent_names)
+            if isinstance(spec, Categorical)
+            for level in (*spec._pinned_levels, *(spec._base_fallback or ())[1:])
+        )
+        names = set(reported_lambdas(given)) - known
+        unknown = sorted(name for name in names if not name.startswith(spare))
         missing = [
             item.name
             for item in components
