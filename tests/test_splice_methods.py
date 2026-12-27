@@ -1429,7 +1429,6 @@ _NUMBERED = collapse_levels(list("123"), groups={"one": ["1"], "two": ["2"]})
 _CURVE, _PAIR, _FIRST = s("x", kind="ps", k=6), cat("region"), cat("region", base="first")
 _RULE = superglm.Constraint.fit.increasing_differences
 _ORDERED = OrderedCategorical(order=["a", "b", "c"], basis=Spline(kind="ps", k=5))
-_AS_MASTER = pytest.mark.pins_behaviour
 
 
 @pytest.mark.parametrize("method", ["layer", "split"])
@@ -1466,14 +1465,12 @@ _AS_MASTER = pytest.mark.pins_behaviour
             "abc",
             [cat("region", levels=["c", "b"], unseen="base")],
             id="declared levels",
-            marks=_AS_MASTER,
         ),
         pytest.param(
             "ab",
             "abc",
             [term("region", _ORDERED)],
             id="one level on a curve",
-            marks=_AS_MASTER,
         ),
     ],
 )
@@ -1481,7 +1478,7 @@ def test_a_tail_is_the_fit_of_its_own_rows_alone(method, absent, codes, terms):
     """NEON: a splice's tail equals the same tail fitted alone on its rows, whatever its terms.
 
     NEON: ``absent`` regions have small claims only. If this fails, a level that only the body has moves the tail's numbers or stops its fit.
-    Mutation check: on ``de19179d2`` every case fails; on ``617a73092`` those not marked fail,
+    Mutation check: on ``de19179d2`` every case fails; on ``617a73092`` all but the last two do,
     as ``predict`` refuses region ``'a'``.
     """
     X, y = _claims_missing_above(list(absent))
