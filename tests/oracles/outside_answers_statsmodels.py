@@ -1,7 +1,8 @@
-"""NEON: statsmodels' answers for tests/test_outside_answers.py: a yes/no model without curves.
+"""Generate statsmodels reference numbers for ``tests/test_outside_answers.py``.
 
-NEON: needs statsmodels 0.15.0 (BSD-3-Clause). Writes the "statsmodels" block of
-``tests/fixtures/outside_answers.json``. Run after ``outside_answers_books.py``:
+Fits a plain binomial GLM (no smooth terms) using statsmodels 0.15.0 (BSD-3-Clause) and
+writes the ``"statsmodels"`` block of ``tests/fixtures/outside_answers.json``. Run from the
+repository root after ``outside_answers_books.py``:
 
     python tests/oracles/outside_answers_statsmodels.py
 """

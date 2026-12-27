@@ -1,9 +1,11 @@
-# NEON: mgcv's answers for tests/test_outside_answers.py. Run from the repository's root:
+# Generate mgcv reference numbers for tests/test_outside_answers.py and write the "mgcv"
+# block of tests/fixtures/outside_answers.json. Run from the repository root:
 #   python tests/oracles/outside_answers_books.py && Rscript tests/oracles/outside_answers_mgcv.R
-# NEON: needs mgcv 1.9-5, quadprog, jsonlite. Writes the "mgcv" block of tests/fixtures/outside_answers.json.
-# NEON: mgcv is GPL: run as a black box; only what a fitted object reports is kept.
-# NEON: both sides fit one model. Knots: even over the range for a main curve, quantiles of the distinct values for the
-# NEON: curve inside an interaction. sp is divided by mgcv's S.scale, so it is the strength superglm reports.
+#
+# Needs mgcv 1.9-5, quadprog and jsonlite. mgcv and quadprog are GPL: run them as black boxes
+# without reading their source and keep only what they report. Both libraries fit the same
+# model: knots are evenly spaced for main curves and at distinct-value quantiles inside
+# interactions, and mgcv's sp is divided by S.scale to match superglm's smoothing parameters.
 source("tests/oracles/outside_answers_keep.R")
 suppressMessages({library(mgcv); library(quadprog); library(splines)})
 d <- book("policies"); d$le <- log(d$months / 12); d$group <- d$band; d$band <- factor(d$band); d$la <- log(d$amount)
@@ -22,7 +24,7 @@ surface <- 's(age, bs="cr", k=6) + s(value, bs="cr", k=6) + ti(age2, value2, bs=
 A <- curve("age"); V <- curve("value"); I <- curve("idle"); O <- " + offset(le)"
 
 strength <- function(f) as.numeric(f$sp / unlist(lapply(f$smooth, function(s) s$S.scale)))
-wide <- function(f) {  # NEON: superglm's covariance: the pull of a random effect uses REML's dispersion, all else Pearson's
+wide <- function(f) {  # Match superglm's covariance: random-effect penalties use REML dispersion, other terms Pearson dispersion.
   pull <- 0 * f$Vp; for (i in seq_along(f$smooth)) { s <- f$smooth[[i]]; if (inherits(s, "random.effect")) { j <- s$first.para:s$last.para; pull[j, j] <- f$sp[s$first.sp] * s$S[[1]] } }
   f$Vp + (f$reml.scale / f$sig2 - 1) * f$Vp %*% pull %*% f$Vp / f$sig2
 }
@@ -43,12 +45,12 @@ cases <- list(
   nested_gamma=fit(paste("amount ~", A, '+ s(broker, bs="re") + s(dealer, bs="re")'), 'Gamma("log")'),
   curves_gaussian=fit(paste("la ~", A, "+", V, "+", I, "+ region"), "gaussian"))
 
-# NEON: select=True. superglm's own model stated through paraPen: natural cubic B-splines, a penalty on the straight
-# NEON: line and one on the bends (its documentation, "select"). mgcv's select=TRUE is another model.
+# select=True: state superglm's double-penalty natural cubic B-spline basis (linear null-space
+# and second-derivative roughness penalties) via paraPen; mgcv's select=TRUE uses a different penalty.
 line_and_bends <- function(x, new, k) {
   t <- even(x, k); ends <- c(rep(t[1], 3), t, rep(t[k], 3)); B <- function(v, m=0) splineDesign(ends, v, 4, rep(m, length(v)))
   Z <- qr.Q(qr(t(B(range(t), 2))), complete=TRUE)[, -(1:2)]; h <- t[2] - t[1]; g <- c(-1, 1) / sqrt(3); S <- 0
-  for (i in seq_len(k - 1)) { b <- B((t[i] + t[i + 1]) / 2 + g * h / 2, 2); S <- S + crossprod(b) * h / 2 }  # NEON: f'' is a line in each interval: two Gauss points are exact
+  for (i in seq_len(k - 1)) { b <- B((t[i] + t[i + 1]) / 2 + g * h / 2, 2); S <- S + crossprod(b) * h / 2 }  # f'' is linear on each knot interval, so 2-point Gauss quadrature integrates f''^2 without error.
   e <- eigen(t(Z) %*% S %*% Z * h^3, symmetric=TRUE); flat <- Z %*% e$vectors[, k - 1:0]; a <- crossprod(flat, rep(1, k + 2))
   U <- cbind(flat %*% c(-a[2], a[1]) / sqrt(sum(a^2)), Z %*% e$vectors[, 1:(k - 2)]); X <- B(x) %*% U; m <- colMeans(X)
   list(X=sweep(X, 2, m), new=sweep(B(new) %*% U, 2, m), S=list(diag(c(1, rep(0, k - 2))), diag(c(0, e$values[1:(k - 2)]))))
@@ -62,8 +64,9 @@ for (n in c("select", "select_gamma", "select_given")) {
   p <- predict(f, at, se.fit=TRUE); cases[[n]] <- list(call=sprintf('gam(%s, paraPen=superglm\'s select=True%s, method="REML")', deparse1(form), if (n == "select_given") " at strengths 5 (line) and 2 (bends)" else ""), link=as.numeric(p$fit), error=as.numeric(p$se.fit), edf=sum(f$edf), of=whole(f), scale=f$sig2)
 }
 
-# NEON: a ruled curve: mgcv's smoothing without the rule, then its own penalised likelihood minimised under the rule by quadprog.
-# NEON: falling is stated as superglm and scam do, on the B-spline coefficients; convex on the curve itself.
+# Shape-constrained curves: take mgcv's unconstrained REML smoothing parameters, then minimise the
+# same penalised likelihood under the constraint with quadprog (monotone decreasing on B-spline
+# coefficients as in superglm and scam; convex on the curve itself).
 ruled <- function(formula, family, rule) {
   f <- gam(as.formula(formula), family=eval(parse(text=family)), data=d, method="REML", knots=knots, control=tight); X <- predict(f, d, type="lpmatrix"); y <- f$y; fam <- f$family
   off <- if (is.null(f$offset)) 0 else f$offset; S <- 0 * f$Vp; for (i in seq_along(f$smooth)) { s <- f$smooth[[i]]; j <- s$first.para:s$last.para; S[j, j] <- f$sp[i] * s$S[[1]] }
@@ -77,7 +80,7 @@ ruled <- function(formula, family, rule) {
 cases$falling <- ruled(paste("claims ~", A, "+", V, "+ region", O), "poisson", "falling")
 cases$convex <- ruled(paste("claims ~", A, "+", V, "+ region", O), "poisson", "convex")
 
-# NEON: smoothing by hold-out with an offset; jackknife=FALSE gives the ordinary errors.
+# Neighbourhood cross-validation (NCV) with an offset; jackknife=FALSE requests ordinary Bayesian standard errors.
 order_ <- order(d$broker); ends <- cumsum(tabulate(d$broker)); left <- list(rows=NULL, brokers=list(a=order_, ma=ends, d=order_, md=ends, jackknife=FALSE))
 for (n in names(left)) {
   form <- as.formula(paste("claims ~", A, "+", V, "+ region", O)); a <- list(form, family=quote(poisson()), data=d, method="NCV", knots=knots, control=tight); a$nei <- left[[n]]; f <- do.call(gam, a)
@@ -85,7 +88,7 @@ for (n in names(left)) {
   p <- predict(f, at, se.fit=TRUE); cases[[paste0("ncv_", n)]] <- list(call=sprintf('gam(%s, poisson, method="NCV"), leaving out %s', deparse1(form), n), link=as.numeric(p$fit), error=as.numeric(p$se.fit), edf=sum(f$edf))
 }
 
-# NEON: the size and the power beside curves and a random effect.
+# Negative binomial size and Tweedie power estimated by REML alongside smooth terms and a random effect.
 C <- paste(A, "+", V, "+ region")
 for (n in c("size", "size_dealers", "power")) {
   form <- paste(if (n == "power") "cost ~" else "many ~", C, if (n == "size_dealers") '+ s(dealer, bs="re")' else ""); family <- if (n == "power") "tw(a=1.05, b=1.95)" else "nb()"
@@ -93,7 +96,8 @@ for (n in c("size", "size_dealers", "power")) {
   cases[[n]] <- list(call=sprintf('gam(%s, %s, method="REML")', form, family), value=f$family$getTheta(TRUE), link=as.numeric(p$fit), error=as.numeric(p$se.fit), edf=sum(f$edf))
 }
 
-# NEON: SuperLSS: gaulss with b=0 is GaussianLS(scale_floor=0); gammals with b=-30 is GammaLS. region's own p is the joint test.
+# SuperLSS cases: gaulss(b=0) matches GaussianLS(scale_floor=0); gammals(b=-30) matches GammaLS.
+# Parametric p-values in pTerms.table give the joint factor test for region.
 two <- function(formula, spread="~ 1", kn=knots) {
   f <- gam(list(as.formula(formula), as.formula(spread)), family=gaulss(b=0), data=d, method="REML", knots=kn, control=tight); p <- predict(f, at, se.fit=TRUE); s <- summary(f)
   list(call=sprintf('gam(list(%s, %s), gaulss(b=0), method="REML")', formula, spread), link=list(location=p$fit[, 1], scale=p$fit[, 2]), error=list(location=p$se.fit[, 1], scale=p$se.fit[, 2]), edf=sum(f$edf),
@@ -103,11 +107,11 @@ cases$lss_curves <- two(paste("la ~", A, "+", V, "+", I, "+ region"), paste("~",
 cases$lss_effects <- two(paste("la ~", A, '+ s(dealer, bs="re") + s(band, bs="re")'), '~ s(broker, bs="re")')
 cases$lss_tensor <- two(paste("la ~", surface), kn=six)
 cases$lss_by <- two(paste("la ~", A, '+ region + s(age2, by=own, bs="cr", k=8)'))
-r <- range(d$age) + c(-1, 1) * 0.001 * diff(range(d$age)); wide_knots <- knots; wide_knots$age2 <- r[1] + diff(r) / 3 * (-3:6)  # NEON: superglm's P-spline knots
-cases$lss_groups <- two(paste("idle ~", A, '+ s(age2, region, bs="sz", k=6, m=2, xt=list(bs="ps"), id=1)'), kn=wide_knots)  # NEON: idle has nothing to do with age, so the p-value is not 0
+r <- range(d$age) + c(-1, 1) * 0.001 * diff(range(d$age)); wide_knots <- knots; wide_knots$age2 <- r[1] + diff(r) / 3 * (-3:6)  # Match superglm's widened P-spline knot grid.
+cases$lss_groups <- two(paste("idle ~", A, '+ s(age2, region, bs="sz", k=6, m=2, xt=list(bs="ps"), id=1)'), kn=wide_knots)  # Idle is independent of age, keeping the p-value away from 0.
 cases$lss_ordered <- two(paste("la ~", curve("group", 6), "+", A))
 
-# NEON: the workbook: every policy's prediction, rounded to 7 digits.
+# Workbook references: fitted values for the first 300 policies, rounded to 7 significant digits.
 f <- gam(claims ~ s(age, bs="cr", k=8) + s(value, bs="cr", k=8) + region + s(group, bs="cr", k=6) + idle + region:idle + s(age2, by=own, bs="cr", k=8) + s(dealer, bs="re") + offset(le), family=poisson, data=d, method="REML", knots=knots, control=tight)
 cases$book <- list(call=sprintf('gam(%s, poisson, method="REML")', deparse1(formula(f))), rows=signif(as.numeric(fitted(f))[1:300], 7))
 g <- gam(list(amount ~ s(age, bs="cr", k=8) + region + s(dealer, bs="re"), ~ s(value, bs="cr", k=8)), family=gammals(b=-30), data=d, method="REML", knots=knots, control=tight); p <- fitted(g)

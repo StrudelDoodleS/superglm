@@ -1,8 +1,11 @@
-# NEON: glmmTMB's answers for tests/test_outside_answers.py. Run from the repository's root:
+# Generate glmmTMB reference numbers for tests/test_outside_answers.py and write the
+# "glmmTMB" block of tests/fixtures/outside_answers.json. Run from the repository root
+# after outside_answers_books.py:
 #   Rscript tests/oracles/outside_answers_glmmtmb.R
-# NEON: needs glmmTMB 1.1.15.2, jsonlite. Writes the "glmmTMB" block of tests/fixtures/outside_answers.json.
-# NEON: glmmTMB is AGPL: run as a black box; only what a fitted object reports is kept.
-# NEON: random effects are fitted by maximum likelihood (Laplace) there and by REML here, so REML=TRUE is asked for.
+#
+# Needs glmmTMB 1.1.15.2, TMB and jsonlite. glmmTMB is AGPL-3: run it as a black box
+# without reading its source and keep only what the fitted object reports. Random-effect
+# models pass REML=TRUE to match superglm's REML estimation rather than glmmTMB's ML default.
 source("tests/oracles/outside_answers_keep.R")
 suppressMessages(library(glmmTMB))
 d <- book("policies"); d$le <- log(d$months / 12); d$band <- factor(d$band)

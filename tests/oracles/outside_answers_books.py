@@ -1,8 +1,9 @@
-"""NEON: Write the two made-up books that superglm and the outside programs both read.
+"""Generate the two simulated datasets shared by superglm and the outside scripts.
 
-NEON: ``policies.csv`` (1,200 rows: counts, a yes/no, amounts, pure premiums; brokers with dealers inside
-them) and ``losses.csv`` (800 rows: one amount for each large-loss law) in ``tests/fixtures/outside_answers/``.
-Every number is rounded in the file, so both sides fit exactly what the file holds.
+Writes ``policies.csv`` (1,200 rows with counts, binary outcomes, claim amounts, pure premiums
+and dealers nested inside brokers) and ``losses.csv`` (800 rows with one response column per
+continuous distributional family) under ``tests/fixtures/outside_answers/``. Values are rounded
+before writing so every library reads the same numbers from disk.
 
     python tests/oracles/outside_answers_books.py
 """

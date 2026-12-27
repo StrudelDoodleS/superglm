@@ -1,5 +1,5 @@
-# NEON: Shared by the outside_answers_*.R scripts: where the books are, and how an answer is kept.
-# NEON: keep() replaces one library's answers in tests/fixtures/outside_answers.json, 12 significant digits.
+# Shared helpers for outside_answers_*.R: book() loads a fixture CSV and keep() replaces one
+# library's block in tests/fixtures/outside_answers.json at 12 significant digits.
 suppressMessages(library(jsonlite))
 book <- function(name) read.csv(file.path("tests", "fixtures", "outside_answers", paste0(name, ".csv")), stringsAsFactors=TRUE)
 keep <- function(library, packages, cases) {
