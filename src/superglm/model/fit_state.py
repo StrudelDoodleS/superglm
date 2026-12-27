@@ -1325,6 +1325,25 @@ def capture_fit_state(
     )
 
 
+#: Fit attributes cleared from a superseded model's ``__dict__`` on refit. A retained
+#: ``ModelMetrics`` keeps that ``__dict__`` for its own fit's errors and never reads
+#: these training inputs, fitted means or cached evaluation from it.
+_RELEASED_AT_REFIT = (
+    "_fit_X_ref",
+    "_fit_y_ref",
+    "_fit_sample_weight_ref",
+    "_fit_offset_ref",
+    "_fit_data_guard",
+    "_fit_mu",
+    "_fit_null_mu",
+    "_fit_metrics_cache",
+)
+
+
 def _install_fit_state(model, candidate: FitCandidate) -> None:
     """Publish a prevalidated candidate through one allocation-free swap."""
-    model.__dict__ = candidate.prepared_model_dict
+    earlier, model.__dict__ = model.__dict__, candidate.prepared_model_dict
+    earlier.update(dict.fromkeys(_RELEASED_AT_REFIT))
+    if (state := earlier.get("_fit_state")) is not None:
+        kept = {n: at for n, at in state.projections.items() if n not in _RELEASED_AT_REFIT}
+        earlier["_fit_state"] = replace(state, projections=FrozenMapping(kept))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable
+from copy import copy
 from dataclasses import dataclass
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -26,6 +27,8 @@ from superglm.inference._term_covariance import (
     feature_se_from_cov,
     function_determined,
     intercept_determined,
+    level_covariance,
+    slopes_beside,
 )
 from superglm.inference._term_helpers import (
     _resolve_group_lambda,
@@ -464,6 +467,8 @@ class _CoefTable:
                 produce = _CoefTable.blank_level_rows
             produced = produce(self, g, spec)
             self.mark_reach(g, produced)
+            for row in produced:
+                row.term = g.feature_name
             rows.extend(produced)
         # Not every producer sets ``estimable``; a blank error always means it is False.
         stretches = stretch_texts(self.interaction_specs)
@@ -1267,6 +1272,7 @@ class _CoefTable:
     def categorical_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """One row per non-base level, with its experience and a separated level blank."""
         edf = self.group_edf().get(g.name, 0.0) if g.name in self.selected else 0.0
+        self = self.at_averages(g, spec)
         diag = self.level_diag.get(g.name, {})
         rules = self.rules_text(spec)
         engine = self.engine_tag(spec, g.monotone_engine if rules else None)
@@ -1293,6 +1299,38 @@ class _CoefTable:
                 )
             )
         return self.with_level_test(g, "factor", rows)
+
+    def at_averages(self, g: GroupSlice, spec: Any) -> _CoefTable:
+        """Return a copy of this table with factor ``g`` evaluated at its slopes' numeric averages.
+
+        Returns ``self`` when ``g`` has no per-level numeric slopes; otherwise replaces
+        ``g``'s effects, standard errors, separation flags and block covariance so level
+        effects are not reported at an arbitrary origin (such as year 0).
+        """
+        slopes = slopes_beside(
+            g.feature_name, self.interaction_specs, self.active_groups, self.groups
+        )
+        if not slopes:
+            return self
+        read, levels = copy(self), list(spec._levels)
+        errors = self.feature_se(g.feature_name)[[levels.index(level) for level in spec._non_base]]
+        read.errors = {**self.errors, g.name: errors}
+        read.beta, read.estimable = self.beta.copy(), self.estimable.copy()
+        read.estimable[g.sl] = ~np.isnan(errors)
+        # Estimability and robust covariance are already applied in ``errors``.
+        read.contrast_estimable = read.sandwich_covariance = None
+        if self.separated is not None:
+            read.separated = self.separated.copy()
+        for average, _, own in slopes:
+            read.beta[g.sl] += average * self.beta[own]
+            if self.separated is not None:
+                read.separated[g.sl] |= self.separated[own]
+        active = self.active_by_name.get(g.name)
+        indices = np.arange(0) if active is None else np.arange(active.start, active.end)
+        covariance = self.cov_from_aug(covariance_slope_view(self.XtWX_inv_aug))
+        block = level_covariance(covariance, indices, slopes)
+        read.group_block = lambda _, own=slice(None): block[own][:, own]
+        return read
 
     def blank_level_rows(self, g: GroupSlice, spec: Any) -> list[_CoefRow]:
         """Build the summary coefficient row for a term's fitted blank-row level."""

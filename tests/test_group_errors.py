@@ -329,9 +329,10 @@ def test_every_reader_shows_one_error(kind, law, stated) -> None:
 def test_tables_beside_brokers_show_one_fit_and_two_dispersions(curve, solve) -> None:
     """Tables and tests beside mixed fixed and estimated random effects must keep fit EDFs while applying two dispersions.
 
-    Checks ``summary()`` and ``metrics()`` (on both training and new rows) for scaled
-    SEs, raw (``phi=1``) SEs, EDFs, unseen-level errors and the closed-curve Wood test
-    whose null variance is ``V - phi * B @ S_season @ B``.
+    ``metrics()`` on a subset of rows reports the training fit's own standard errors and tests,
+    matching the full training rows. Checks ``summary()`` and ``metrics()`` (on both training
+    and subset rows) for scaled SEs, raw (``phi=1``) SEs, EDFs, unseen-level errors and the
+    closed-curve Wood test whose null variance is ``V - phi * B @ S_season @ B``.
     """
     X, y = _book("amount")
     # Restrict each broker to a third of the cycle so the closed curve and brokers share information.
@@ -345,15 +346,14 @@ def test_tables_beside_brokers_show_one_fit_and_two_dispersions(curve, solve) ->
     model = SuperGLM(family="gamma", features=features, direct_solve=solve).fit_reml(X, y)
     phi, reml = model.result.phi, model.result.phi_likelihood
     at = {name: columns_of(model, name) for name in features}
-    # Evaluate full training rows last so B, S and V below match the fitted model.
+    design, B = _dense(model, X, power=2.0)
+    S = {
+        c.group_name: model._reml_lambdas[c.name] * penalty_matrix(c, len(B))
+        for c in model._reml_penalties
+    }
+    V = phi * B + (reml - phi) * B @ S["region"] @ B
+    shares = 1.0 - np.diag(B @ sum(S.values()))
     for rows in (slice(1500), slice(None)):
-        design, B = _dense(model, X.iloc[rows], power=2.0)
-        S = {
-            c.group_name: model._reml_lambdas[c.name] * penalty_matrix(c, len(B))
-            for c in model._reml_penalties
-        }
-        V = phi * B + (reml - phi) * B @ S["region"] @ B
-        shares = 1.0 - np.diag(B @ sum(S.values()))
         metrics = model.metrics(X.iloc[rows], y[rows])
         for name, columns in at.items():
             for shown, true in (

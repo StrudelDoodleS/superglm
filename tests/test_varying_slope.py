@@ -3,6 +3,7 @@ fitting, reporting, plotting, rating-table export and fit-time rules."""
 
 import dataclasses
 import pickle
+import re
 import warnings
 
 import numpy as np
@@ -780,10 +781,11 @@ def shown(cell):
     return float(format(cell.value, f".{len(decimals)}{'e' if power else 'f'}"))
 
 
-def rated(path, X, **groups):
-    """Score ``X`` using only the displayed cell values and block notes in an exported workbook.
+def rated(path, X, shown=shown, **groups):
+    """Score ``X`` using only the cell values and block notes in an exported workbook.
 
-    ``groups`` maps raw factor levels to grouped display labels where applicable.
+    ``groups`` maps raw factor levels to grouped display labels where applicable;
+    ``shown`` extracts a cell's numeric value (rounding to the sheet's display format by default).
     """
     sheet = openpyxl.load_workbook(path).worksheets[0]
     columns = {name: X[name].to_numpy() for name in X}
@@ -799,8 +801,12 @@ def rated(path, X, **groups):
             factor = factors["per_unit"]
         else:
             factor = np.array([factors[v if v in factors else groups[v]] for v in at])
-        rule = (key.offset(-1).value or "").partition("Relativity ^ ")[2].partition(",")[0]
-        total *= factor ** (eval(rule, {}, columns) if rule else 1.0)
+        note = key.offset(-1).value or ""
+        rule, taken = note.partition("Relativity ^ ")[2].partition(",")[0], dict(columns)
+        for number, low, high, level in re.findall(r"'(\w+)' to (\S+) to (\S+) at (\w+)", note):
+            held = np.clip(taken[number], float(low), float(high))
+            taken[number] = np.where(at == level, held, taken[number])
+        total *= factor ** (eval(rule, {}, taken) if rule else 1.0)
     return total
 
 
@@ -930,6 +936,128 @@ def test_a_number_by_a_factor_is_rated_from_the_workbook_too(tmp_path, data):
     apart = m.predict(at) / m.predict(at.assign(area="C"))
     assert np.allclose(own["native"], apart, rtol=1e-9)
     assert np.allclose(own["mean"], apart / np.sqrt(apart[0]), rtol=1e-9)
+
+
+def beside_a_held_level(centre, held, semantics):
+    """Fit a weighted Poisson model with a factor and two per-level numeric slopes, including one held level.
+
+    ``x`` spans ``centre - 3`` to ``centre + 3`` with weights increasing in ``x``; level ``b``
+    appears only at the two outermost values on one side (high if ``held > 0``, low otherwise)
+    with zero response at the extreme, so its ``x`` range is held.
+    """
+    rng = np.random.default_rng(705)
+    step = np.repeat(np.arange(-3, 4), 200)
+    g = rng.choice(["a", "c"], step.size)
+    g[(step == 2 * held) & (np.arange(step.size) % 5 == 0)] = "b"
+    g[(step == 3 * held) & (np.arange(step.size) % 5 == 0)] = "b"
+    X = pd.DataFrame({"x": step + centre, "z": rng.normal(size=step.size) - 1.0, "g": g})
+    w = 4.0 + step
+    y = rng.poisson(w * np.exp(-0.4 + 0.12 * step + 0.2 * X["z"] + 0.3 * (g == "c"))) / w
+    y[(g == "b") & (step == 3 * held)] = 0.0
+    x, z, factor = sg.term("x", Numeric()), sg.term("z", Numeric()), sg.cat("g", base="a")
+    terms = [x, z, factor, sg.interaction(x, factor), sg.interaction(z, factor)]
+    m = SuperGLM(family="poisson", terms=terms, selection_penalty=0.0, weight_semantics=semantics)
+    with pytest.warns(UserWarning, match="separat"):
+        m.fit(X, y, sample_weight=w)
+    mass = w if semantics == "frequency" else None
+    at = {name: np.average(X[name], weights=mass) for name in ("x", "z")}
+    return X, y, w, m, pd.DataFrame({**at, "g": ["a", "b", "c"]})
+
+
+@pytest.mark.parametrize("semantics", ["prior", "frequency"])
+@pytest.mark.parametrize("held", [1, -1], ids=["held above", "held below"])
+@pytest.mark.parametrize("centre", [0.0, -30.0, 2020.0])
+def test_every_reader_of_a_factor_beside_its_own_slopes_agrees_with_predict(
+    tmp_path, centre, held, semantics
+):
+    """Exported rating tables (including exports on a row subset) must multiply back to ``predict`` inside and beyond a held level's range, and every reader and editor update must match ``predict`` and its standard errors at the numeric training averages."""
+    from superglm.editor import edit
+
+    X, y, w, m, at = beside_a_held_level(centre, held, semantics)
+    for centering, rows in (("native", slice(None)), ("mean", slice(900, None))):
+        options = {"sample_weight": w[rows], "centering": centering, "impact_bins": ()}
+        m.export_rating_tables(tmp_path / "t.xlsx", X[rows], y[rows], **options)
+        beyond = pd.concat([X, X.assign(x=X["x"] + 9.0), X.assign(x=X["x"] - 9.0)])
+        total = rated(tmp_path / "t.xlsx", beyond, shown=lambda cell: cell.value)
+        assert np.allclose(total, m.predict(beyond), rtol=1e-8)
+
+    def of_summary(model):
+        rows = [row for row in model.summary()._coef_rows if row.group == "g"]
+        return np.array([[row.coef, row.se or np.nan] for row in rows if not row.is_reference])
+
+    def of_predict(model):
+        log = np.log(model.predict(at))
+        return log[1:] - log[0]
+
+    levels = m.relativities(with_se=True)["g"].set_index("level").loc[["b", "c"]]
+    term, evaluated = m.term_inference("g"), m.metrics(X, y, sample_weight=w)
+    pearson = evaluated.coefficient_se["x"] / evaluated.coefficient_se_raw["x"]
+    effects = m.reconstruct_feature("g")["log_relativities"]
+    parts, its_errors = m.term_contributions(at, reference=None, se_fit=True)
+    from_base = m.predict_link(at, reference=dict(at.iloc[0]), se_fit=True)[1]
+    np.testing.assert_allclose(its_errors["g"][1:], from_base[1:], rtol=1e-7)
+    whole = m.term_contributions(beyond, reference=None).sum(axis=1)
+    np.testing.assert_allclose(whole, m.predict_link(beyond), atol=1e-8)
+    read = of_summary(m)
+    for effect in (
+        read[:, 0], levels["log_relativity"], term.log_relativity[1:], [effects["b"], effects["c"]],
+        parts["g"][1:],
+    ):  # fmt: skip
+        np.testing.assert_allclose(effect, of_predict(m), rtol=1e-9)
+    rows = by_coefficient(m, of_predict)
+    error = np.sqrt(np.einsum("ji,jk,ki->i", rows, m._coef_covariance[0], rows))
+    for se in (
+        read[:, 1], levels["se_log_relativity"], term.se_log_relativity[1:],
+        evaluated.feature_se("g")["se_log_relativity"] / pearson,
+    ):  # fmt: skip
+        # The held level has no finite estimate, so no error.
+        np.testing.assert_allclose(se, [np.nan, error[1]], rtol=1e-6)
+
+    session = edit(m, train_data=(X, y, w), with_se=False)
+    session.select_indices("g", [[str(v) for v in session.terms["g"].levels].index("c")])
+    session.set_value("g", 0.5)
+    edited = session.to_model()
+    np.testing.assert_allclose(of_predict(edited)[1], 0.5, rtol=1e-9)
+    np.testing.assert_allclose(of_summary(edited)[:, 0], of_predict(edited), rtol=1e-9)
+
+
+@pytest.mark.parametrize("semantics", ["prior", "frequency"])
+def test_every_distributional_reader_of_such_a_factor_agrees_with_predict(semantics):
+    """``SuperLSS`` readers (``summary()``, ``term_inference()``, ``term_contributions(reference=None)``) and editor updates must evaluate a factor with per-level numeric slopes at the geometry-weighted training average, unchanged by prior weights."""
+    from superglm.editor import edit
+
+    rng = np.random.default_rng(11)
+    step = np.repeat(np.arange(-3, 4), 200)
+    X = pd.DataFrame({"x": step + 2020.0, "g": rng.choice(["a", "b", "c"], step.size)})
+    w = 4.0 + step
+    log = 0.12 * step + (0.3 + 0.1 * step) * (X["g"] == "c")
+    y, family = rng.gamma(2.0 * w, np.exp(log) / (2.0 * w)), sg.GammaLS()
+    x, factor = sg.term("x", Numeric()), sg.cat("g", base="a")
+    mean = family.mean(x, factor, sg.interaction(x, factor))
+    m = SuperLSS(family, mean, family.scale(), weight_semantics=semantics)
+    m.fit(X, y, sample_weight=w)
+    average = np.average(X["x"], weights=w if semantics == "frequency" else None)
+    at = pd.DataFrame({"x": average, "g": ["a", "b", "c"]})
+
+    def of_predict(model):
+        log = np.log(np.ravel(model.predict(at)))
+        return log - log[0]
+
+    def of_summary(model):
+        lines = model.summary()._report.parameters[0].lines
+        return {line.name: line.coef for line in reversed(lines)}
+
+    term, read = m.term_inference("mean", "g", simultaneous=False), of_summary(m)
+    np.testing.assert_allclose(term.effect, of_predict(m), rtol=1e-9)
+    np.testing.assert_allclose([read["b"], read["c"]], of_predict(m)[1:], rtol=1e-9)
+    parts = m.term_contributions(at, reference=None)["mean"]
+    np.testing.assert_allclose(parts["g"], of_predict(m), rtol=1e-9)
+    np.testing.assert_allclose(parts.sum(axis=1), np.log(np.ravel(m.predict(at))), rtol=1e-9)
+    session = edit(m, train_data=(X, y, w), with_se=False)
+    levels = [str(level) for level in session.terms["mean:g"].levels]
+    session.select_indices("mean:g", [levels.index("c")])
+    session.set_value("mean:g", 0.5)
+    np.testing.assert_allclose(of_predict(session.to_model())[2], 0.5, rtol=1e-9)
 
 
 # ── Rules and enforced numeric ranges ─────────────────────────────────────
@@ -1128,3 +1256,69 @@ def test_what_the_pair_does_not_take_is_said(data):
         SuperGLM(family="poisson", terms=[value, YEAR, sg.ti("value", "year")])
     with pytest.raises(ValueError, match=r"sg\.term\('year', sg\.Numeric\(\)\)"):
         SuperGLM(family="poisson", terms=[value, sg.interaction(value, YEAR)])
+
+
+def _sloped(distributional):
+    """Fit a gamma model with per-level slopes in ``year`` on raw years and on mean-centred years."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame(
+        {
+            "year": rng.integers(2018, 2025, 1500),
+            "area": rng.choice(["north", "south", "city"], 1500),
+        }
+    )
+    height = X["area"].map({"north": 0.0, "south": 0.25, "city": 0.45})
+    y = rng.gamma(4.0, np.exp(6.0 + 0.03 * (X["year"] - 2021) + height) / 4.0)
+    area, average = sg.cat("area", base="north"), X["year"].mean()
+    terms, family = [YEAR, area, sg.interaction(YEAR, area)], sg.GammaLS()
+
+    def fitted(frame):
+        if distributional:
+            return SuperLSS(family, family.mean(*terms), family.scale()).fit(frame, y)
+        return SuperGLM(family="gamma", link="log", selection_penalty=0.0, terms=terms).fit(
+            frame, y
+        )
+
+    return X, y, fitted(X), fitted(X.assign(year=X["year"] - average)), average
+
+
+@pytest.mark.parametrize("distributional", [False, True])
+def test_a_factor_with_its_own_slopes_is_read_at_the_average_year(distributional):
+    """Reported levels, standard errors, term tests and summary tables for a factor with per-level numeric slopes match fitting on mean-centred years in both ``SuperGLM`` and ``SuperLSS``."""
+    _, _, dates, steps, _ = _sloped(distributional)
+
+    def read(model):
+        if distributional:
+            levels = model.term_inference("mean", "area", simultaneous=False)
+            test, table = model.term_test("mean", "area"), model.summary()._report.parameters[0]
+            shown = [(line.coef, line.se) for line in table.lines if line.name in ("south", "city")]
+            return levels.effect, levels.se, [test.statistic], np.ravel(shown)
+        levels = model.relativities(with_se=True)["area"]
+        rows = [row for row in model.summary()._coef_rows if row.group == "area"]
+        return (
+            np.log(levels["relativity"]),
+            levels["se_log_relativity"],
+            [next(row.heading.wald_chi2 for row in rows if row.heading is not None)],
+            [value for row in rows if not row.is_reference for value in (row.coef, row.se)],
+        )
+
+    for of_dates, of_steps in zip(read(dates), read(steps), strict=True):
+        np.testing.assert_allclose(of_dates, of_steps, rtol=1e-6, atol=1e-9)
+    assert "2020.9" in str(dates.summary()) or "2021.0" in str(dates.summary())
+
+
+@pytest.mark.parametrize("distributional", [False, True])
+def test_a_level_with_its_own_slope_is_edited_at_the_average_year(distributional):
+    """Editing a factor level with a per-level numeric slope draws and prices the edited level at the numeric column's training average in both ``SuperGLM`` and ``SuperLSS``."""
+    from superglm.editor import edit
+
+    X, y, model, _, average = _sloped(distributional)
+    session = edit(model, train_data=(X, y), with_se=False)
+    name = "mean:area" if distributional else "area"
+    drawn = session.terms[name]
+    session.select_indices(name, [[str(level) for level in drawn.levels].index("south")])
+    session.set_value(name, 0.5)
+    asked = pd.DataFrame({"year": average, "area": ["north", "south", "city"]})
+    before, after = (np.log(np.ravel(m.predict(asked))) for m in (model, session.to_model()))
+    np.testing.assert_allclose(after[1] - after[0], 0.5, atol=1e-9)
+    np.testing.assert_allclose(after[[0, 2]], before[[0, 2]], atol=1e-9)

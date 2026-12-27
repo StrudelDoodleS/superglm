@@ -607,7 +607,10 @@ class ModelMetrics:
         _mu: NDArray | None = None,
         _contract_checked: bool = False,
     ):
-        self._model = model
+        # Snapshot this fit's ``__dict__`` on a shell instance; refitting swaps
+        # ``model.__dict__`` cleanly without mutating this fit's record.
+        self._model = object.__new__(type(model))
+        self._model.__dict__ = model.__dict__
         self._contract_checked = _contract_checked
         self._family = model._distribution
         self._link = model._link
@@ -861,19 +864,6 @@ class ModelMetrics:
     def _geometry_prior_weights(self):
         exponent = self._geometry_weight_exponent
         return np.ldexp(self._weights, exponent) if exponent else self._weights
-
-    @cached_property
-    def _inference_unit_result(self):
-        """Transient view pairing the fit's dispersion with evaluation geometry."""
-        if self._geometry_weight_exponent == self._result.weight_exponent:
-            return self._result
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            **self._result.__dict__,
-            free_df=self._result.free_df,
-            _geometry_weight_exponent=self._geometry_weight_exponent,
-        )
 
     @cached_property
     def _solve_counts(self):
@@ -1690,8 +1680,12 @@ class ModelMetrics:
 
     @cached_property
     def _unscaled_covariance(self):
-        """Return the augmented inverse with two-dispersion group terms for the rows held by this metrics object."""
-        if self._reads_retained_covariance:
+        """Return the augmented inverse with two-dispersion group terms for these metrics.
+
+        On rows or weights other than the fit's, returns the training fit's own inverse
+        because the reported standard errors belong to the fitted coefficients.
+        """
+        if self._reads_retained_covariance or not self._fit_geometry_matches:
             return unscaled_covariance(self._model)
         _, _, _, augmented, active_groups = self._active_info
         exponent = self._geometry_weight_exponent
@@ -1699,7 +1693,19 @@ class ModelMetrics:
 
     def _augmented_inverse(self, scaled: bool):
         """Return ``_unscaled_covariance`` when ``scaled`` is true, or the plain fit inverse for raw standard errors."""
-        return self._unscaled_covariance if scaled else self._active_info[3]
+        return self._unscaled_covariance if scaled else self._error_record[0]
+
+    @cached_property
+    def _error_record(self) -> tuple[Any, list[GroupSlice]]:
+        """Return ``(inverse, active_groups)`` used to read coefficient standard errors.
+
+        Uses this evaluation's record on the training rows and weights, and the training
+        fit's own record on any other rows or weights.
+        """
+        if self._fit_geometry_matches:
+            return self._active_info[3], self._active_info[4]
+        fit = self._model._fit_inference_info
+        return fit["XtWX_inv_aug"], fit["active_groups"]
 
     def _reformed_covariance(self, X_a, W, active_groups, group_matrices, face, *, centre_shift):
         """The coefficient inverse and augmented covariance re-formed on these rows and weights.
@@ -2090,6 +2096,8 @@ class ModelMetrics:
         """``RankDecomposition.is_estimable`` of the decomposition the coefficient mask
         was read from, over the fitted coefficients, or ``None``.
         """
+        if not self._fit_geometry_matches:
+            return fit_contrast_estimable(self._model, self._model._fit_inference_info)
         _ = self._active_info
         return self.__dict__.get("_contrast_estimable")
 
@@ -2104,12 +2112,19 @@ class ModelMetrics:
     @property
     def _current_intercept_centre(self) -> NDArray | None:
         """The public column mean that decomposition was centred on (``build_coef_rows``)."""
+        if not self._fit_geometry_matches:
+            return fit_intercept_centre(self._model, self._model._fit_inference_info)
         _ = self._active_info
         return self.__dict__.get("_intercept_centre")
 
     @cached_property
     def _current_coefficient_estimable(self) -> NDArray:
-        """Coefficient estimability under this diagnostic design and weights."""
+        """Coefficient estimability mask for reported standard errors.
+
+        Uses the training fit's mask on rows or weights other than the fit's (``_error_record``).
+        """
+        if not self._fit_geometry_matches:
+            return np.asarray(self._model._fit_inference_info["coefficient_estimable"], dtype=bool)
         if self._current_information_underflowed:
             return np.zeros(len(self._result.beta), dtype=bool)
         cached = self.__dict__.get("_coefficient_estimable")
@@ -2125,7 +2140,22 @@ class ModelMetrics:
         """Dispersion used by the explicitly quasi-likelihood SE accessor."""
         if not self._known_scale:
             return max(float(solver_dispersion(self._result)), 0.0)
-        return self._pearson_dispersion
+        if self._fit_geometry_matches:
+            return self._pearson_dispersion
+        model: Any = self._model
+        weights = getattr(model, "_fit_weights", None)
+        if weights is None:
+            _ = self._active_info  # Raises naming the retained state required.
+        from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
+
+        residual_df = pearson_dispersion_denominator(
+            solved_weights(weights, self._result),
+            self._result.free_df,
+            weight_semantics=self._weight_semantics,
+        )
+        # Scale into the fit inverse's objective unit, matching ``_pearson_dispersion``.
+        unit = 0 if self._weight_semantics == CASE_WEIGHTS else self._result.weight_exponent
+        return max(float(np.ldexp(model._fit_stats.pearson_chi2, unit)) / residual_df, 0.0)
 
     @cached_property
     def _pearson_dispersion(self) -> float:
@@ -2146,15 +2176,14 @@ class ModelMetrics:
         return max(float(pearson) / residual_df, 0.0)
 
     def _se_unit_exponent(self, scaled):
+        exponent = self._result.weight_exponent  # Every standard error uses the fit's covariance.
         if not scaled:
-            return self._geometry_weight_exponent
+            return exponent
         if self._known_scale:
             from superglm.solvers.dispersion import CASE_WEIGHTS
 
-            return self._geometry_weight_exponent if self._weight_semantics == CASE_WEIGHTS else 0
-        if getattr(self._result, "solver_phi", None) is None:
-            return self._geometry_weight_exponent
-        return self._geometry_weight_exponent - self._result.weight_exponent
+            return exponent if self._weight_semantics == CASE_WEIGHTS else 0
+        return exponent if getattr(self._result, "solver_phi", None) is None else 0
 
     def _restore_se_unit(self, errors, scaled):
         exponent = self._se_unit_exponent(scaled)
@@ -2169,40 +2198,34 @@ class ModelMetrics:
 
     @cached_property
     def coefficient_se(self) -> dict[str, NDArray]:
-        """Per-group quasi-likelihood coefficient standard errors.
+        """Per-group coefficient standard errors scaled by the fit's Pearson dispersion.
 
-        For known-scale families such as Poisson and Binomial, the covariance
-        is scaled by the Pearson dispersion estimate
-        ``pearson_chi2 / residual_df``, where ``residual_df`` follows the
-        family's sample-weight semantics. For estimated-scale families such
-        as Gaussian, Gamma, and Tweedie, it uses the fitted dispersion
-        ``phi``. Use :attr:`coefficient_se_raw` for the unscaled,
-        exact-family covariance.
+        Scaled by the training fit's Pearson dispersion for every family: for
+        Poisson, binomial and negative binomial fits that is
+        ``pearson_chi2 / residual_df`` under the fit's ``weight_semantics``; for
+        Gaussian, gamma and Tweedie fits it is the fitted Pearson dispersion
+        ``phi``. ``summary()`` uses the family's own scale instead (1 for
+        Poisson, binomial and negative binomial; fitted ``phi`` otherwise). Use
+        :attr:`coefficient_se_raw` to match ``summary()`` on Poisson, binomial
+        and negative binomial fits; on estimated-scale families,
+        :attr:`coefficient_se` matches ``summary()``.
 
-        This accessor is an explicit quasi-likelihood diagnostic. Rendered
-        coefficient tables retain the fitted-family scale (and hence
-        ``phi=1`` for known-scale families) unless a quasi-summary option is
-        requested by a future API.
-
-        Inactive groups get all-zero SEs.
-
-        Note: These are conditional-on-the-selected-model SEs from the
-        penalized estimate. They do not account for model selection
-        uncertainty (same convention as glmnet / mgcv).
+        On rows or weights other than the training fit's, returns the training
+        fit's standard errors. Inactive groups receive zeros. These standard
+        errors are conditional on the selected penalised model and do not
+        include model-selection uncertainty.
         """
         return self._group_standard_errors(self._groups, scaled=True)
 
     @cached_property
     def coefficient_se_raw(self) -> dict[str, NDArray]:
-        """Per-group coefficient standard errors assuming phi=1.
+        """Per-group coefficient standard errors at unit dispersion (``phi = 1``).
 
-        For known-scale families these are the exact-family standard errors,
-        without the Pearson quasi-likelihood correction applied by
-        :attr:`coefficient_se`. For estimated-scale families these omit the
-        fitted dispersion and therefore differ from :attr:`coefficient_se`
-        whenever ``phi != 1``.
-
-        Inactive groups get all-zero SEs.
+        Equals ``summary()``'s coefficient standard errors for Poisson, binomial
+        and negative binomial fits, without the Pearson dispersion scaling
+        applied by :attr:`coefficient_se`. For Gaussian, gamma and Tweedie fits,
+        this omits the fitted dispersion ``phi`` (use :attr:`coefficient_se` to
+        match ``summary()``). Inactive groups receive zeros.
         """
         return self._group_standard_errors(self._groups, scaled=False)
 
@@ -2228,7 +2251,7 @@ class ModelMetrics:
             if g.name not in selected_names:
                 values = np.zeros(g.size)
             else:
-                ag = next(ag for ag in self._active_info[4] if ag.name == g.name)
+                ag = next(ag for ag in self._error_record[1] if ag.name == g.name)
                 var_diag = augmented_group_diagonal(self._augmented_inverse(scaled), ag)
                 values = self._variance_standard_errors(var_diag, scaled=scaled)
                 values[~self._current_coefficient_estimable[g.sl]] = np.nan
@@ -2239,26 +2262,40 @@ class ModelMetrics:
 
     @cached_property
     def intercept_se(self) -> float:
-        """Quasi-likelihood standard error of the intercept.
+        """Intercept standard error scaled by the fit's Pearson dispersion.
 
-        Computed from the [0,0] element of the augmented Fisher information
-        inverse, which accounts for covariance between the intercept and
-        all other coefficients. Uses the same dispersion convention as
-        :attr:`coefficient_se`, including Pearson dispersion for known-scale
-        families. Rendered coefficient tables retain fitted-family scale.
+        Computed from the ``[0, 0]`` entry of the training fit's augmented
+        covariance inverse, accounting for covariance between the intercept and
+        all other coefficients. Scaled by the training fit's Pearson dispersion
+        for every family (``pearson_chi2 / residual_df`` for Poisson, binomial
+        and negative binomial; fitted ``phi`` for Gaussian, gamma and Tweedie).
+        ``summary()`` uses the family's own scale instead (1 for Poisson,
+        binomial and negative binomial; fitted ``phi`` otherwise): use
+        :attr:`intercept_se_raw` to match ``summary()`` on known-scale families
+        (on estimated-scale families, :attr:`intercept_se` matches
+        ``summary()``).
         """
         return self._intercept_standard_error(scaled=True)
 
     @cached_property
     def intercept_se_raw(self) -> float:
-        """Exact-family intercept SE for known scale, otherwise assuming phi=1."""
+        """Intercept standard error at unit dispersion (``phi = 1``).
+
+        Equals ``summary()``'s intercept standard error for Poisson, binomial
+        and negative binomial fits; for estimated-scale families it omits
+        ``phi``.
+        """
         return self._intercept_standard_error(scaled=False)
 
     def _intercept_standard_error(self, *, scaled: bool) -> float:
         separated = self._separated_coefficients
         if separated is not None and separated[-1]:
             return np.nan
-        if self._current_information_underflowed:
+        if (
+            self._current_information_underflowed
+            if self._fit_geometry_matches
+            else getattr(self._result, "information_underflowed", False)
+        ):
             return np.nan
         if getattr(self._result, "held_directions", None) is not None:
             # Uncentred intercept equals centred intercept minus ``centre @ beta``, as in summary().
@@ -2290,10 +2327,12 @@ class ModelMetrics:
             Feature name (e.g. "DrivAge"); a ``select=True`` spline's subgroups are gathered.
         """
         from superglm.features.categorical import Categorical
+        from superglm.features.interaction import average_numbers
 
         groups = self._model._feature_groups(name)
         spec = self._model._specs[name]
-        if isinstance(spec, Categorical):
+        factor = isinstance(spec, Categorical)
+        if factor and not average_numbers(name, self._model._interaction_specs):
             return {
                 "levels": spec._non_base,
                 "base_level": spec._base_level,
@@ -2335,8 +2374,8 @@ class ModelMetrics:
             self._groups,
             penalty=fitted_penalty(self._model),
         )
-        if isinstance(spec, OrderedCategorical) and spec.basis == "spline":
-            XtWX_inv_aug, active_groups = self._augmented_inverse(phi_scale), self._active_info[4]
+        if factor or (isinstance(spec, OrderedCategorical) and spec.basis == "spline"):
+            XtWX_inv_aug, active_groups = self._augmented_inverse(phi_scale), self._error_record[1]
             phi = (
                 phi_unit
                 if phi_unit is not None
@@ -2355,11 +2394,10 @@ class ModelMetrics:
                     self._current_coefficient_estimable, self._current_contrast_estimable
                 ),
             )
-            return {
-                "levels": spec._ordered_levels,
-                "base_level": spec._base_level,
-                "se_log_relativity": se,
-            }
+            levels = spec._non_base if factor else spec._ordered_levels
+            if factor:
+                se = se[[list(spec._levels).index(level) for level in levels]]
+            return {"levels": levels, "base_level": spec._base_level, "se_log_relativity": se}
 
         if not any(group.name in selected_names for group in groups):
             if isinstance(spec, _SplineBase):
@@ -2374,7 +2412,7 @@ class ModelMetrics:
                 return {"se_coef": 0.0}
 
         # Gather covariance from all active subgroups (use augmented inverse)
-        XtWX_inv_aug, active_groups = self._augmented_inverse(phi_scale), self._active_info[4]
+        XtWX_inv_aug, active_groups = self._augmented_inverse(phi_scale), self._error_record[1]
         phi = (
             phi_unit
             if phi_unit is not None
@@ -2459,12 +2497,19 @@ class ModelMetrics:
             return {"se": withhold_undetermined(se, determines, columns, np.eye(se.size))}
 
     def feature_se(self, name: str, n_points: int = 200) -> dict[str, Any]:
-        """Quasi-likelihood SE of a feature curve, levels, or coefficient.
+        """Standard error of a feature's curve, levels or coefficient, scaled by Pearson dispersion.
 
-        Uses the same dispersion convention as :attr:`coefficient_se`. Refuses for a term
-        carrying a post-fit shape repair, since the band would be propagated from the
-        unconstrained fit's covariance around constrained coefficients (``summary()`` withholds
-        the same quantity).
+        Scaled by the training fit's Pearson dispersion for every family, using
+        the same dispersion convention as :attr:`coefficient_se`. ``summary()``
+        uses the family's own scale instead (1 for Poisson, binomial and
+        negative binomial; fitted ``phi`` for Gaussian, gamma and Tweedie).
+        There is no ``_raw`` feature accessor on :class:`ModelMetrics`: use
+        :meth:`SuperGLM.term_inference` or :meth:`SuperGLM.relativities` (with
+        ``with_se=True``) for feature standard errors on ``summary()``'s scale,
+        and :attr:`coefficient_se_raw` for raw per-coefficient standard errors.
+
+        Raises ``RuntimeError`` for a term carrying a post-fit shape repair,
+        where ``summary()`` also withholds standard errors.
         """
         from superglm.model.explain_ops import _shape_repaired
 
@@ -2483,7 +2528,7 @@ class ModelMetrics:
     # ── Summary ───────────────────────────────────────────────────
 
     def _build_coef_rows(self, alpha: float = 0.05) -> list[_CoefRow]:
-        """Build coefficient table rows for the summary."""
+        """Build coefficient table rows for the summary, on the fit's own rows and weights."""
         X_a, W, _, fit_inverse, active_groups = self._active_info
         R_a = None
         edf = None
@@ -2506,6 +2551,7 @@ class ModelMetrics:
         )
         from superglm.model.report_ops import (
             _withhold_repaired_term_inference,
+            mark_binding_rules,
             mark_interaction_rules,
             rules_enforced,
             shape_repaired_feature_names,
@@ -2520,7 +2566,7 @@ class ModelMetrics:
             groups=self._groups,
             specs=self._model._specs,
             interaction_specs=self._model._interaction_specs,
-            result=self._inference_unit_result,
+            result=self._result,
             X_a=X_a,
             W=W,
             XtWX_inv_aug=self._unscaled_covariance,
@@ -2563,6 +2609,7 @@ class ModelMetrics:
             ),
         )
         _withhold_repaired_term_inference(rows, repaired)
+        mark_binding_rules(self._model, rows)
         mark_interaction_rules(self._model, rows)
         if getattr(self._model, "_editor_inference_stale", False):
             # A hand edit is held to no rule, so no line says what a rule reaches.
@@ -2713,28 +2760,40 @@ class ModelMetrics:
             shape_repaired_feature_names,
         )
 
-        coef_rows = self._build_coef_rows(alpha=alpha)
-        add_blank_notes(self._model, coef_rows, model_info, alpha)
-
-        XtWX_inv_aug, active_groups = self._unscaled_covariance, self._active_info[4]
         specs = self._model._specs
-        basis_detail = build_basis_detail(
-            groups=self._groups,
-            specs=specs,
-            interaction_specs=self._model._interaction_specs,
-            result=self._result,
-            XtWX_inv_aug=XtWX_inv_aug,
-            active_groups=active_groups,
-            known_scale=self._known_scale,
-            alpha=alpha,
-            coefficient_estimable_override=self._current_coefficient_estimable,
-            selected_group_names={group.name for group in active_groups},
-        )
-        # `build_basis_detail` is an independent pass, so without this `summary()` would print
-        # per-coefficient detail for exactly the quantities a term row withholds.
-        _drop_repaired_basis_detail(
-            basis_detail, self._groups, shape_repaired_feature_names(self._model)
-        )
+        if self._fit_geometry_matches:
+            coef_rows = self._build_coef_rows(alpha=alpha)
+            add_blank_notes(self._model, coef_rows, model_info, alpha)
+
+            XtWX_inv_aug, active_groups = self._unscaled_covariance, self._active_info[4]
+            basis_detail = build_basis_detail(
+                groups=self._groups,
+                specs=specs,
+                interaction_specs=self._model._interaction_specs,
+                result=self._result,
+                XtWX_inv_aug=XtWX_inv_aug,
+                active_groups=active_groups,
+                known_scale=self._known_scale,
+                alpha=alpha,
+                coefficient_estimable_override=self._current_coefficient_estimable,
+                selected_group_names={group.name for group in active_groups},
+            )
+            # `build_basis_detail` is an independent pass, so without this `summary()` would print
+            # per-coefficient detail for exactly the quantities a term row withholds.
+            _drop_repaired_basis_detail(
+                basis_detail, self._groups, shape_repaired_feature_names(self._model)
+            )
+        else:
+            # Reuse the training fit's coefficient table so errors, tests and intervals belong to it.
+            own = self._model.summary(alpha=alpha, detail=detail)
+            coef_rows, basis_detail = own._coef_rows, own._basis_detail
+            model_info["blank_notes"] = own._info.get("blank_notes")
+            model_info["report_notes"] = [
+                *own._info.get("report_notes", ()),
+                "Coefficients, standard errors, tests and intervals come from the training fit "
+                "because they describe its estimates; counts, deviance and likelihood are "
+                "computed on the supplied rows and weights.",
+            ]
 
         level_presentation = build_summary_level_display(
             coef_rows,

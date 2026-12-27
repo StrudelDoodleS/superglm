@@ -375,11 +375,11 @@ class TermInference:
 
     # The constant a reporting centering removed, on the log scale: ``log_relativity`` is
     # the fitted contribution MINUS ``centering_shift``. Zero where centering left the term
-    # alone (``centering="native"``, a single-valued ``Numeric``, an ``OrderedCategorical``).
+    # alone (``centering="native"``, a single-valued ``Numeric``).
     # It describes ``SuperGLM.term_inference``; ``relativities(centering="mean")`` runs a
     # separate centering that records no shift. It is recorded, not re-derived, because
     # ``mean(log_relativity)`` of the visible values is the wrong constant for a grouped
-    # categorical or an unshifted ordered one; the rating-table export folds this constant
+    # categorical; the rating-table export folds this constant
     # into ``base_relativity`` so the workbook multiplies out to ``model.predict``.
     centering_shift: float = 0.0
 

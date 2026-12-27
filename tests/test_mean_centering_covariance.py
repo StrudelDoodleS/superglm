@@ -36,6 +36,7 @@ from scipy.stats import norm
 from superglm import (
     Categorical,
     Numeric,
+    OrderedCategorical,
     Piecewise,
     Polynomial,
     PSpline,
@@ -405,18 +406,31 @@ def test_a_level_without_rows_has_no_error_and_leaves_the_others_theirs():
     )
 
 
+def test_an_ordered_factor_is_centred_on_its_levels():
+    """``term_inference(..., centering="mean")`` centres an ordered factor and its smooth curve on the geometric mean of its levels, matching analytical log relativities and standard errors."""
+    claims, step = np.array([32, 48, 72, 108]), np.arange(4.0)
+    X = pd.DataFrame({"grade": np.repeat(list("ABCD"), 400)})
+    y = np.concatenate([np.arange(400) < count for count in claims]).astype(float)
+    grade = OrderedCategorical(order=list("ABCD"), base="first", basis=Polynomial(degree=1))
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features={"grade": grade}).fit(X, y)
+    mean = model.term_inference("grade", centering="mean")
+    spread = claims @ (step - np.average(step, weights=claims)) ** 2
+    own = step - step.mean()
+    np.testing.assert_allclose(mean.log_relativity, own * np.log(1.5), rtol=1e-7)
+    np.testing.assert_allclose(mean.se_log_relativity, np.abs(own) / np.sqrt(spread), rtol=1e-7)
+    curve = mean.smooth_curve
+    for drawn, level in (
+        (curve.log_relativity, mean.log_relativity),
+        (curve.se_log_relativity, mean.se_log_relativity),
+    ):
+        np.testing.assert_allclose(np.interp(curve.level_x, curve.x, drawn), level, atol=1e-3)
+
+
 def test_mean_centering_shifts_a_smooth_curve_and_passes_everything_else_through() -> None:
     """``_recenter_term`` shifts a ``SmoothCurve``'s values and copies the rest.
 
-    Called directly, because no in-tree caller reaches this branch.  The only
-    term kind that carries a ``smooth_curve`` is ``OrderedCategorical`` with a
-    smooth inner basis, and that branch is anchored on its base level and
-    returns without recentering -- so the curve arm of ``_recenter_term`` is
-    live code on an unexercised path.  Measured rather than assumed: probing
-    every call across the 2191 tests that touch centering, term inference,
-    relativities, plotting, the editor and each inner basis recorded 991 calls,
-    104 of them under ``centering="mean"``, and **0** carrying a curve.  An
-    end-to-end fixture would therefore pin nothing at all; this one does.
+    Called directly across every field; an ``OrderedCategorical`` with a smooth
+    inner basis is also tested end to end above.
 
     What it pins is the ``replace`` spelling, not today's field list.  The
     function names four of ``SmoothCurve``'s seven fields; the other three were

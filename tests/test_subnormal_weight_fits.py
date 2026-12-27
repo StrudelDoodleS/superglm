@@ -388,13 +388,15 @@ def test_evaluation_weights_can_use_a_different_unit_from_the_fitted_geometry():
     ).fit(frame, y, sample_weight=weights)
     metrics = model.metrics(frame, y)
     lifted = np.ldexp(weights, 1064)
-    phi = np.sum(lifted * (y - model.predict(frame)) ** 2) / (len(x) - 2)
+    # Standard errors belong to the training fit regardless of evaluation weights; uniform row
+    # weights cancel between dispersion and the inverse.
+    phi = np.sum((y - model.predict(frame)) ** 2) / (len(x) - 2)
     design = np.column_stack([np.ones(len(x)), x])
     inverse = np.linalg.inv(design.T @ design)
-    expected = np.ldexp(np.sqrt(phi * np.diag(inverse)), -532)
+    expected = np.sqrt(phi * np.diag(inverse))
     assert metrics.intercept_se == pytest.approx(expected[0], rel=2e-12, abs=0)
     assert metrics.coefficient_se["x"][0] == pytest.approx(expected[1], rel=2e-12, abs=0)
-    row = next(row for row in metrics._build_coef_rows() if row.name == "x")
+    row = next(row for row in metrics.summary()._coef_rows if row.name == "x")
     assert row.se == pytest.approx(expected[1], rel=2e-12, abs=0)
     np.testing.assert_allclose(metrics.feature_se("x")["se_coef"], expected[1], rtol=2e-12, atol=0)
 
@@ -621,19 +623,14 @@ def test_evaluation_lift_keeps_headroom_for_its_own_design(
     metrics = model.metrics(evaluation, y, sample_weight=np.full(len(t), evaluation_unit))
 
     # Rectangular least squares in a safe column unit supplies dispersion.
-    # Carry both weight units through their square roots so the reference
-    # never forms an underflowing variance or an overflowing squared column.
+    # Standard errors come from the training fit (in its column unit); leverage uses these rows.
     design = np.column_stack([np.ones(len(t)), t])
     beta = np.linalg.lstsq(design, y, rcond=None)[0]
     phi_per_unit = np.sum((y - design @ beta) ** 2) / (len(t) - 2)
     inverse = np.linalg.inv(design.T @ design)
-    expected = np.sqrt(phi_per_unit * np.diag(inverse)) * (
-        np.sqrt(fit_unit) / np.sqrt(evaluation_unit)
-    )
+    expected = np.sqrt(phi_per_unit * np.diag(inverse))
     actual = [metrics.intercept_se, metrics.coefficient_se["x"][0]]
-    np.testing.assert_allclose(
-        actual, [expected[0], expected[1] / evaluation_scale], rtol=2e-10, atol=0
-    )
+    np.testing.assert_allclose(actual, [expected[0], expected[1] / fit_scale], rtol=2e-10, atol=0)
     leverage = np.einsum("ij,jk,ik->i", design, inverse, design)
     np.testing.assert_allclose(metrics.leverage, leverage, rtol=2e-12, atol=2e-14)
 
@@ -649,27 +646,27 @@ def test_evaluation_headroom_includes_fisher_weight_amplification():
         training, y, sample_weight=np.full(len(t), unit)
     )
     metrics = model.metrics(evaluation, y, sample_weight=np.full(len(t), unit))
+    # Standard errors come from the training fit; leverage uses these rows.
+    design, fitted = np.column_stack([np.ones(len(t)), t]), model.predict(training)
+    own = np.sqrt(np.diag(np.linalg.inv(design.T @ (fitted[:, None] * design))))
+    np.testing.assert_allclose(
+        [metrics.intercept_se_raw, metrics.coefficient_se_raw["x"][0]],
+        own / np.sqrt(unit),
+        rtol=2e-10,
+        atol=0,
+    )
+    quasi = np.sum((y - fitted) ** 2 / fitted) / (len(t) - 2)
+    np.testing.assert_allclose(
+        [metrics.intercept_se, metrics.coefficient_se["x"][0]],
+        np.sqrt(quasi) * own,
+        rtol=1e-4,  # The fit stores its Pearson sum in weight units (about 5 digits at 1e-318).
+        atol=0,
+    )
     # Poisson/log Fisher information is w*mu. Form its independent inverse
     # in safe column and weight units, without squaring the large x column.
     mu = model.predict(evaluation)
-    maximum = np.max(mu)
-    relative = mu / maximum
-    design = np.column_stack([np.ones(len(t)), t])
+    relative = mu / np.max(mu)
     inverse = np.linalg.inv(design.T @ (relative[:, None] * design))
-    expected = np.sqrt(np.diag(inverse)) / (np.sqrt(unit) * np.sqrt(maximum))
-    np.testing.assert_allclose(
-        [metrics.intercept_se_raw, metrics.coefficient_se_raw["x"][0]],
-        [expected[0], expected[1] / evaluation_scale],
-        rtol=2e-10,
-        atol=0,
-    )
-    quasi = unit * np.sum((y - mu) ** 2 / mu) / (len(t) - 2)
-    np.testing.assert_allclose(
-        [metrics.intercept_se, metrics.coefficient_se["x"][0]],
-        np.sqrt(quasi) * np.array([expected[0], expected[1] / evaluation_scale]),
-        rtol=2e-10,
-        atol=0,
-    )
     leverage = relative * np.einsum("ij,jk,ik->i", design, inverse, design)
     np.testing.assert_allclose(metrics.leverage, leverage, rtol=2e-11, atol=2e-14)
 
@@ -710,7 +707,7 @@ def test_evaluation_standard_errors_restore_dispersion_after_the_root(x_scale):
     design = np.column_stack([np.ones(len(t)), t])
     beta = np.linalg.lstsq(design, response, rcond=None)[0]
     phi = np.sum((response - design @ beta) ** 2) / (len(t) - 2)
-    expected = np.sqrt(phi * np.diag(np.linalg.inv(design.T @ design))) * y_scale * np.sqrt(unit)
+    expected = np.sqrt(phi * np.diag(np.linalg.inv(design.T @ design))) * y_scale
     np.testing.assert_allclose(metrics.intercept_se, expected[0], rtol=2e-10, atol=0)
     np.testing.assert_allclose(
         metrics.coefficient_se["x"], [expected[1] / x_scale], rtol=2e-10, atol=0

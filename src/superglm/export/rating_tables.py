@@ -20,7 +20,12 @@ from superglm.features._spline_runtime import on_table, period_of
 from superglm.features.categorical import Categorical, _codes_against
 from superglm.features.constraint import _fmt, rules_of
 from superglm.features.factor_smooth import FactorSmooth
-from superglm.features.interaction import NumericCategorical, SplineCategorical, SplineNumeric
+from superglm.features.interaction import (
+    NumericCategorical,
+    SplineCategorical,
+    SplineNumeric,
+    average_numbers,
+)
 from superglm.features.missing import (
     LEVEL,
     NUMBER_KINDS,
@@ -87,8 +92,8 @@ class RatingTableBlock:
     # The constant ``centering=`` removed from this block's log relativities.
     # The payload's ``base_relativity`` carries the total back, so the
     # workbook's product still reproduces ``model.predict``.  Zero on every
-    # block a centering leaves alone -- the offset blocks, an
-    # ``OrderedCategorical``, a single-valued ``Numeric`` -- which is why the total is summed from the blocks rather
+    # block a centering leaves alone -- the offset blocks and
+    # a single-valued ``Numeric`` -- which is why the total is summed from the blocks rather
     # than assumed to run over every exported term.
     centering_shift: float = 0.0
     # Block note: separation (``separated_block_note``) and/or average-number text on
@@ -803,14 +808,18 @@ def _categorical_block(
     )
 
 
-def _scale_of(model, number: str, frame: EagerFrame, sample_weight: NDArray | None) -> NumberScale:
+def _scale_of(
+    model, ispec: NumericCategorical, frame: EagerFrame, sample_weight: NDArray | None
+) -> NumberScale:
+    """Return ``ispec``'s fitted numeric scale, or compute one from ``frame`` if not stored."""
     from superglm.diagnostics.discretize import _validated_discretization_weights
 
+    number = ispec.num_name
     _, geometry_weight = _validated_discretization_weights(model, sample_weight, len(frame))
     z = numbers_of(model._specs[number], frame.column_array(number))
     rows = valued(model._specs[number], z)
     require_value(number, geometry_weight[rows])
-    return number_scale(z[rows], geometry_weight[rows])
+    return ispec._number or number_scale(z[rows], geometry_weight[rows])
 
 
 def _at_average_numbers(
@@ -822,11 +831,15 @@ def _at_average_numbers(
     ``NumericCategorical`` pairs with ``name``.
     """
     added, at = np.zeros(len(keys)), []
+    received = average_numbers(name, model._interaction_specs)
     for pair, ispec in model._interaction_specs.items():
         if isinstance(ispec, NumericCategorical) and ispec.cat_name == name:
-            centre = _scale_of(model, ispec.num_name, frame, sample_weight).centre
-            slopes = dict(zip(ispec._non_base, _interaction_beta(model, pair), strict=True))
-            added += centre * np.array([slopes.get(key, 0.0) for key in keys])
+            centre = _scale_of(model, ispec, frame, sample_weight).centre
+            # Remove what term_inference added (clamped to a held level's range) and shift
+            # to ``centre``, where the interaction power rule starts.
+            moved = (centre - received.get(pair, 0.0)) * _interaction_beta(model, pair)
+            slopes = dict(zip(ispec._non_base, moved, strict=True))
+            added += np.array([slopes.get(key, 0.0) for key in keys])
             at.append(f"{ispec.num_name} = {_fmt(centre)}, where {pair} is 1")
     return added, f"Factors at {'; '.join(at)}." if at else None
 
@@ -1841,7 +1854,7 @@ def _number_by_factor_block(
     ispec = model._interaction_specs[name]
     number, parent = ispec.parent_names
     assert frame is not None
-    scale = _scale_of(model, number, frame, sample_weight)
+    scale = _scale_of(model, ispec, frame, sample_weight)
     levels, slopes = list(ispec._cat_levels), raw["log_relativities_per_unit"]
     log_relativity = scale.step * np.array([slopes.get(level, 0.0) for level in levels])
     block = _per_step_block(model, name, parent, levels, log_relativity, number, scale, "cells")
@@ -2068,7 +2081,7 @@ def _total_centering_shift(blocks: list[RatingTableBlock]) -> float:
     Adding this sum back into ``base_relativity`` keeps the base-times-factors
     product identical across ``centering="native"`` and ``centering="mean"``.
     Each block records its own shift because not every exported term is
-    re-centred (``OrderedCategorical``, ``Numeric``, and offset blocks record
+    re-centred (``Numeric`` and offset blocks record
     ``0.0``), grouped categoricals centre before expanding back to original
     levels, and interactions apply no centering.
     """
@@ -2489,8 +2502,8 @@ def build_rating_table_payload(
     .. rubric:: Centering
 
     ``centering="native"`` keeps each term under its fit identifiability
-    constraint. ``centering="mean"`` shifts ``Categorical``, ``RandomEffect``,
-    ``Piecewise``, and continuous (binned and ``ppform``) blocks by their
+    constraint. ``centering="mean"`` shifts ``Categorical``,
+    ``OrderedCategorical``, ``RandomEffect``, ``Piecewise``, and continuous (binned and ``ppform``) blocks by their
     ``term_inference``
     centering shift and folds the sum into ``base_relativity`` so the workbook
     product is unchanged (Anderson et al., CAS Study Note, 3rd ed. 2007,
@@ -2499,8 +2512,7 @@ def build_rating_table_payload(
     continuous blocks, using the ``term_inference`` grid shift preserves one
     shared origin across the workbook rather than setting
     ``exp(mean(log(Relativity)))`` over the bin rows to ``1``.
-    ``OrderedCategorical``, ``Numeric``, offset, and interaction blocks are not
-    re-centred.
+    ``Numeric``, offset, and interaction blocks are not re-centred.
 
     Raises
     ------

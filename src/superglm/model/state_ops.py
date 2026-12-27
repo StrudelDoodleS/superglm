@@ -734,14 +734,15 @@ def penalized_fit_certified(model, penalized) -> bool:
 
     ``penalized`` is what the covariance in hand is inverted from: the fit's own
     decomposition, or the one ``metrics`` re-forms on other rows or weights.  The published
-    coefficients must be the unconstrained optimum of a quadratic penalty, and the penalty
+    coefficients must be the optimum of a quadratic penalty, and the penalty
     must determine what the data leave open:
 
     - the coefficient solve converged: one that stopped short of its convergence test, or
       whose curves were changed after fitting (a shape repair or an editor edit), has no
       optimum for the penalized Hessian to belong to;
-    - no selection penalty and no term under a shape rule: the coefficients would not be the
-      optimum the penalized Hessian belongs to;
+    - no selection penalty: the coefficients would not be the optimum the penalised Hessian
+      belongs to (a fit-time shape rule does not disqualify the fit; its standard errors use
+      the penalised Hessian of the same model without the rule);
     - no level or region the fit's records name as unpriced (``_names_an_unpriced_level``),
       except those held by the REML level hold (whose affected contrasts in ``open_directions``
       remain blank);
@@ -757,8 +758,6 @@ def penalized_fit_certified(model, penalized) -> bool:
         return False
     lambda1 = getattr(fitted_penalty(model), "lambda1", None)
     if lambda1 is not None and lambda1 != 0.0:
-        return False
-    if any(g.constraints is not None or g.monotone_engine is not None for g in model._groups):
         return False
     held = len(getattr(solver, "held_level_columns", ()))
     if _names_an_unpriced_level(model) and not (held and _holds_every_named_level(model)):

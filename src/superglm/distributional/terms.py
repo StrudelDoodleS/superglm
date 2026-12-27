@@ -389,7 +389,8 @@ class _PreparedTermEffect:
     points: tuple[TermPoint, ...] = ()
     # Opted-in term spec and blank-row contrast, or ``None``.
     at_blank: tuple[Any, _BlankContrast] | None = None
-    # Main curve reported on its ``sz`` population (``population_curve_contrasts``):
+    # Main curve reported on its ``sz`` population (``population_curve_contrasts``), or a
+    # factor's levels at their per-level slopes' training averages (``_level_contrasts``):
     # ``design`` acts on these coefficient contrasts rather than on ``columns``.
     contrasts: NDArray[np.float64] | None = None
     # Rows whose reported standard error is blank (unidentified, separated or without training rows).
@@ -435,6 +436,9 @@ class _PreparedTermTest:
     at_blank: _BlankContrast | None = None
     # Evaluation grid used for a one-dimensional curve term, or ``None``.
     grid: NDArray[np.float64] | None = None
+    # Coefficient contrasts held by ``beta`` for a factor with per-level numeric slopes
+    # (``_level_contrasts``), or ``None``.
+    contrasts: NDArray[np.float64] | None = None
 
 
 def _level_domain(spec: Any) -> tuple[Any, ...] | None:
@@ -595,6 +599,41 @@ def _population_columns(
         len(fitted.coefficients),
         intercept=fitted.layout.predictor(parameter).intercept_index is not None,
     )
+
+
+def average_slopes(
+    fitted: Any, parameter: str, term: Hashable
+) -> list[tuple[NDArray[np.float64], slice]]:
+    """Return ``(averages, slice)`` pairs for per-level numeric slopes attached to factor ``term``.
+
+    Each entry pairs the numeric column's training average per non-base level
+    (``average_numbers``) with that interaction's coefficient slice.
+    """
+    from superglm.features.interaction import average_numbers
+
+    specs = _compiled_predictor(fitted, parameter).compiled.interaction_specs
+    blocks = _interaction_blocks(fitted, parameter)
+    averages = average_numbers(_feature_label(fitted, parameter, term), specs)
+    return [(average, blocks[pair]) for pair, average in averages.items()]
+
+
+def _level_contrasts(
+    fitted: Any, parameter: str, term: Hashable, columns: NDArray[np.intp]
+) -> NDArray[np.float64] | None:
+    """Return coefficient contrasts evaluating factor ``term``'s levels at their slopes' averages.
+
+    Returns one column per entry in ``columns``, or ``None`` when ``term`` has no per-level
+    numeric slope.
+    """
+    slopes = average_slopes(fitted, parameter, term)
+    if not slopes:
+        return None
+    each = np.arange(len(columns))
+    contrasts = np.zeros((len(fitted.coefficients), len(columns)))
+    contrasts[columns, each] = 1.0
+    for average, block in slopes:
+        contrasts[np.arange(block.start, block.stop), each] = average
+    return contrasts
 
 
 def _free_level_parent(fitted: Any, parameter: str, term: Hashable) -> str | None:
@@ -1277,11 +1316,12 @@ def _prepare_term_effect(
     design = design.less(anchor)
     columns = _coefficient_columns(*blocks)
     beta = np.asarray(fitted.coefficients, dtype=np.float64)
-    effect = design @ beta[columns]
+    contrasts = None if levels is None else _level_contrasts(fitted, parameter, term, columns)
+    effect = design @ (beta[columns] if contrasts is None else beta @ contrasts)
     at_blank = None
     if getattr(spec, "_blank", None) is not None:
         at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec)
-    contrasts = blank = None
+    blank = None
     beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
     if beside_it is not None:
         added, parts = beside_it
@@ -1548,7 +1588,8 @@ def _prepare_term_test(
     frame = as_eager_frame(X_train)
     # A test is of the fit: a hand edit moves the curve, not the evidence behind it.
     fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
-    beta = fit_beta[term_slice]
+    contrasts = _level_contrasts(fitted, parameter, term, _coefficient_columns(term_slice))
+    beta = fit_beta[term_slice] if contrasts is None else fit_beta @ contrasts
     edf = float(fitted.inference.term_edf[qualified])
 
     parent = _free_level_parent(fitted, parameter, term)
@@ -1664,6 +1705,7 @@ def _prepare_term_test(
         ),
         at_blank=at_blank,
         grid=grid,
+        contrasts=contrasts,
     )
 
 
@@ -1755,7 +1797,10 @@ def _term_test_from_covariance(
             edf=prepared.edf,
             note=note,
         )
-    block = principal_block(matrix, prepared.term_slice)
+    if prepared.contrasts is None:
+        block = principal_block(matrix, prepared.term_slice)
+    else:
+        block = prepared.contrasts.T @ (matrix @ prepared.contrasts)
     if prepared.at_blank is not None:
         statistic, rank = float((prepared.beta[0] / prepared.at_blank.error(matrix)) ** 2), 1.0
         p_value = float(stats.chi2.sf(statistic, rank))
@@ -2148,6 +2193,7 @@ def summary_rows(
 ) -> tuple[list[SummaryRow], list[LinkPredictor], CovarianceKind]:
     """Compute summary rows, link predictors with the resolved covariance, and the resolved covariance kind."""
     from superglm.distributional.link_predictors import link_predictors
+    from superglm.features.interaction import average_note
 
     beta = np.asarray(fitted.coefficients, dtype=np.float64)
     fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
@@ -2189,6 +2235,7 @@ def summary_rows(
     nan, found = float("nan"), []
     for at, (state, own) in enumerate(zip(fitted.layout.predictors, predictors, strict=True)):
         rows: list[SummaryRow] = []
+        crossed = _compiled_predictor(fitted, state.name).compiled.interaction_specs
         if state.intercept_index is not None:
             cells, fit = _intercept_row(fitted, state, own, matrix)
             repaired = ", ".join(
@@ -2222,7 +2269,12 @@ def summary_rows(
                 estimate, fit = float(beta[term_slice][0]), float(fit_beta[term_slice][0])
                 if prepared.point_move:
                     estimate += prepared.point_move
-                if _identified(fitted.result, term_slice, np.ones(1)):
+                if prepared.contrasts is not None:  # Two-level factor with a per-level slope.
+                    read = prepared.contrasts[:, 0]
+                    estimate, fit = float(beta @ read), float(fit_beta @ read)
+                    if _identified(fitted.result, slice(None), read):
+                        error = math.sqrt(max(float(read @ (matrix @ read)), 0.0))
+                elif _identified(fitted.result, term_slice, np.ones(1)):
                     error = math.sqrt(max(float(matrix.diagonal()[term_slice.start]), 0.0))
                 else:
                     outcome = replace(outcome, statistic=nan, rank=nan, p_value=nan)
@@ -2248,6 +2300,7 @@ def summary_rows(
                 (reach_notes.get(qualified, ""), True),
                 (prepared.withheld, True),
                 (prepared.stretch_note, True),
+                (average_note(_feature_label(fitted, state.name, term), crossed), True),
                 (prepared.separation_note, no_test),
                 (prepared.unrecorded_note, True),
                 (left_out.get(qualified, ""), True),

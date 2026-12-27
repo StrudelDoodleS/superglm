@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from superglm._frame import as_eager_frame
 from superglm._lambda_box import fitted_lambda_box
 from superglm._reporting_state import ReportingSupportState
-from superglm.distributions import _VARIANCE_FLOOR, Poisson
+from superglm.distributions import _VARIANCE_FLOOR, Binomial, Poisson
 from superglm.features.random_effect import RandomEffect
 from superglm.group_matrix import RandomEffectGroupMatrix
 from superglm.inference.covariance import covariance_selected_diagonal
@@ -132,6 +132,12 @@ def vectorized_conditional_unpooled_effect(
 
     from superglm._family_link import working_mean
 
+    # Safeguarded Newton: once both bounds are known, each level's score root lies in
+    # [low, high] (score > 0 at low, score < 0 at high). Fall back to bisection whenever a
+    # Newton step leaves [low, high] or shrinks by less than half. A level whose score never
+    # changes sign has no finite unpooled effect (all responses sit on one boundary).
+    low, high = np.full(n_levels, -np.inf), np.full(n_levels, np.inf)
+    update = np.full(n_levels, np.inf)
     for _ in range(max_iter):
         eta = stabilize_eta(base_eta + effects[codes], link)
         mu = working_mean(distribution, link, eta)
@@ -156,11 +162,26 @@ def vectorized_conditional_unpooled_effect(
             minlength=n_levels,
         )
         valid = informed & np.isfinite(score) & np.isfinite(information) & (information > 0.0)
-        update = np.zeros(n_levels, dtype=np.float64)
+        low = np.where(valid & (score > 0.0), effects, low)
+        high = np.where(valid & (score < 0.0), effects, high)
+        before, update = np.abs(update), np.zeros(n_levels, dtype=np.float64)
         update[valid] = score[valid] / information[valid]
+        reached = effects + update
+        halve = np.isfinite(low) & np.isfinite(high)
+        halve &= (reached < low) | (reached > high) | (np.abs(update) > 0.5 * before)
+        update[halve] = 0.5 * (low[halve] + high[halve]) - effects[halve]
         effects[valid] += update[valid]
         if np.max(np.abs(update[valid]), initial=0.0) <= tolerance:
             break
+    else:
+        moving = np.abs(update) > 1.0e-6 * np.abs(effects)  # Larger than floating-point noise.
+        effects[moving & np.isinf(low) & (update < 0.0)] = -np.inf
+        effects[moving & np.isinf(high) & (update > 0.0)] = np.inf
+    if isinstance(distribution, Binomial) and isinstance(link, LogLink):
+        # Under a log link, probabilities cannot exceed 1 (eta <= 0), so each level's
+        # effect cannot exceed ``-base_eta`` on any of its positive-weight rows.
+        own = sample_weight > 0.0
+        np.minimum.at(effects, codes[own], -base_eta[own])
 
     effects[~informed] = np.nan
     return effects

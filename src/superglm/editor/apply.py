@@ -21,6 +21,7 @@ from superglm.editor.splice.view import SpliceModelView, global_key, is_splice
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
 from superglm.features.hand_drawn import carrying, drawn_part, hand_drawn
+from superglm.features.interaction import slopes_at_averages
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import (
     _STEP_MODE_REMOVED_MESSAGE,
@@ -766,8 +767,15 @@ def _apply_categorical_term(
         )
     target = _level_target_map(term, spec)
     base_value = float(target[str(spec._base_level)])
+    # Subtract per-level numeric slopes at their training averages so edits match drawn levels.
+    added = slopes_at_averages(
+        term.name, model._interaction_specs, model._groups, np.asarray(model.result.beta)
+    )
     beta_new = np.array(
-        [float(target[str(level)]) - base_value for level in spec._non_base],
+        [
+            float(target[str(level)]) - base_value - added.get(level, 0.0)
+            for level in spec._non_base
+        ],
         dtype=np.float64,
     )
     _adjust_intercept(model, base_value, term)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import pickle
+import re
 import warnings
 
 import numpy as np
@@ -74,8 +75,13 @@ def _path(on_a, on_r=None, **spline):
     return model, said
 
 
+def _uncounted(text: str) -> str:
+    """Strip binding checkpoint counts from ``text`` so rule-reach wording can be checked independently."""
+    return re.sub(r"\d+ of (\d+ checkpoints) bind", r"\1", text)
+
+
 def _rule_lines(summary) -> list[str]:
-    """The text summary's lines that name a rule, each from ``mono=`` on and with its wrapped rest."""
+    """Return rule lines from ``summary`` (from ``mono=`` onward, unwrapped) with binding counts stripped."""
     rules: list[str] = []
     wrapped = False
     for line in str(summary).splitlines():
@@ -85,7 +91,7 @@ def _rule_lines(summary) -> list[str]:
         elif wrapped and text.startswith(" " * 5) and text.strip():
             rules[-1] += f" {text.strip()}"
         wrapped = "mono=" in text or (wrapped and text.startswith(" " * 5))
-    return rules
+    return [_uncounted(rule) for rule in rules]
 
 
 @pytest.fixture(scope="module")
@@ -104,11 +110,13 @@ _HELD_AB = "held with a: increasing"
 _HELD_AR = "held with a: increasing; held with r: cap(0.8, 1.25)"
 
 
+@pytest.mark.pins_behaviour
 def test_the_summary_says_what_each_rule_reaches_and_whose_rule_holds_each_interaction(two_owners):
+    """Pins rule-reach wording across text, HTML and reloaded summaries (ignoring binding checkpoint counts)."""
     model, _, _ = two_owners
     summary = model.summary()
     assert _rule_lines(summary) == [f"mono={text}" for text in (_ON_A, _ON_R, _HELD_AB, _HELD_AR)]
-    page = html.unescape(summary._repr_html_())
+    page = _uncounted(html.unescape(summary._repr_html_()))
     for text in (_ON_A, _ON_R, _HELD_AB, _HELD_AR):
         assert page.count(f"mono={text}<") == 1
     reloaded = pickle.loads(pickle.dumps(model))
@@ -418,17 +426,18 @@ def test_a_reaching_rule_with_no_interaction_reads_as_the_rule_written():
     terms = [sg.s("a", kind="ps", k=8, constraint=C.increasing.with_interactions), sg.cat("r")]
     model = sg.SuperGLM(family="poisson", selection_penalty=0.0, spline_penalty=1.0, terms=terms)
     model.fit(df, y)
-    assert _rule_lines(model.summary()) == ["mono=increasing.with_interactions (qp)"]
+    assert _rule_lines(model.summary()) == ["mono=increasing.with_interactions (qp, 7 checkpoints)"]
     assert "rule_reach" not in model.summary().to_dict()
     assert model.term_inference("a").monotone_reaches == ()
 
 
 @pytest.mark.pins_behaviour
 def test_rules_that_do_not_reach_read_as_they_did():
-    """Pins every line of a model without the word: the rule and its engine, nothing on an interaction."""
+    """Pins every line of a model without the word: the rule, its engine and its checkpoints, nothing on an interaction."""
     model, _, _ = _glm(C.increasing, C.cap(0.8, 1.25))
     summary = model.summary()
-    assert _rule_lines(summary) == ["mono=increasing (qp)", "mono=cap(0.8, 1.25) (qp)"]
+    held = ["mono=increasing (qp, 7 checkpoints)", "mono=cap(0.8, 1.25) (qp, 4 checkpoints)"]
+    assert _rule_lines(summary) == held
     assert sorted(summary.to_dict()) == [
         "deviance",
         "fit",

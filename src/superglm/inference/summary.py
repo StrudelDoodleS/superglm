@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import textwrap
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import asdict, dataclass
 from html import escape as html_escape
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -148,6 +148,7 @@ class _CoefRow:
 
     name: str
     group: str = ""  # feature group name for separator logic
+    term: Hashable = None  # Model key of the feature or interaction this row reports.
     coef: float | None = None
     se: float | None = None
     z: float | None = None
@@ -212,6 +213,7 @@ class _CoefRow:
     # hold it and ``monotone_held`` says so: the line is the interaction's, printed once.
     monotone_reaches: tuple[str, ...] = ()
     monotone_rows: int | None = None
+    monotone_binding: int = 0  # Count of constraint checkpoints binding at the fit.
     monotone_held: bool = False
     # The jump or kink of a spline term that the row is for.
     point: Point | None = None
@@ -324,6 +326,8 @@ def _rules_text(row: _CoefRow) -> str:
 
         text += f" {together_with(row.monotone_reaches)}"
     rows = None if row.monotone_rows is None else f"{row.monotone_rows} checkpoints"
+    if row.monotone_binding:  # Match SuperLSS.summary() checkpoint wording.
+        rows = f"{row.monotone_binding} of {rows} bind"
     status = ", ".join(part for part in (row.monotone_engine, rows) if part is not None)
     if status:
         text += f" ({status})"
@@ -887,6 +891,7 @@ class ModelSummary:
         notes.extend(("change_point", note) for note in info.get("point_notes") or ())
         notes.extend(("change_point", note) for note in info.get("change_point_notes") or ())
         notes.extend(("shared_cell", note) for note in info.get("shared_cell_rows") or ())
+        notes.extend(("change_point", note) for note in info.get("report_notes") or ())
         notes.extend(("warning", note) for note in info.get("left_out_rows") or ())
         notes.extend(("change_point", note) for note in info.get("blank_notes") or ())
         if not info.get("editor_inference_stale", False):

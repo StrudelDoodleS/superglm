@@ -774,7 +774,7 @@ class TestMetricsCaching:
         np.testing.assert_allclose(metrics._mu, model.predict(X), rtol=0.0, atol=0.0)
 
     def test_evaluation_aliases_override_fit_time_estimability(self):
-        """Rank loss on evaluation rows must mark individual aliases non-estimable."""
+        """Rank loss on evaluation rows leaves the training fit's standard errors intact in ``summary()`` while still truncating the alias in evaluation-row leverage."""
         rng = np.random.default_rng(20260716)
         x1 = rng.normal(size=240)
         x2 = rng.normal(size=240)
@@ -788,11 +788,8 @@ class TestMetricsCaching:
 
         X_eval = pd.DataFrame({"x1": x1, "x2": x1})
         metrics = model.metrics(X_eval, 0.5 + 0.5 * x1)
-        rows = {row.name: row for row in metrics._build_coef_rows()}
-
-        for name in ("x1", "x2"):
-            assert not rows[name].estimable
-            assert np.isnan(rows[name].se)
+        own = {row.name: row.se for row in model.summary()._coef_rows}
+        assert {row.name: row.se for row in metrics.summary()._coef_rows} == own
         # the influence diagonal sums to the edf with the intercept: 1 + one slope.
         # The alias is truncated, so the retained slope block is one-dimensional
         # and each row's quadratic form rounds within 8 u of its value; the sum
@@ -802,7 +799,7 @@ class TestMetricsCaching:
 
     @pytest.mark.parametrize("alias_scale", [1.0, 1e4, 1e6, 1e8])
     def test_evaluation_alias_rank_is_stable_across_column_scales(self, alias_scale):
-        """Moment-roundoff near the Gram cutoff must not revive an exact alias."""
+        """Moment roundoff near the Gram cutoff must not revive an aliased column in evaluation-row leverage."""
         x = np.linspace(-2.0, 2.0, 120)
         X_fit = pd.DataFrame({"x1": x, "x2": np.cos(x)})
         model = SuperGLM(
@@ -814,11 +811,8 @@ class TestMetricsCaching:
 
         X_eval = pd.DataFrame({"x1": x, "x2": alias_scale * x})
         metrics = model.metrics(X_eval, 1.0 + 2.0 * x)
-        rows = {row.name: row for row in metrics._build_coef_rows()}
-
-        for name in ("x1", "x2"):
-            assert not rows[name].estimable
-            assert np.isnan(rows[name].se)
+        own = {row.name: row.se for row in model.summary()._coef_rows}
+        assert {row.name: row.se for row in metrics.summary()._coef_rows} == own
         # the influence diagonal sums to the edf with the intercept: 1 + one slope.
         # The alias is truncated, so the retained slope block is one-dimensional
         # and each row's quadratic form rounds within 8 u of its value; the sum
@@ -826,8 +820,8 @@ class TestMetricsCaching:
         roundings = (len(metrics.leverage) + 8) * np.finfo(float).eps / 2
         assert metrics.leverage.sum() == pytest.approx(2.0, rel=roundings, abs=0.0)
 
-    def test_evaluation_missing_category_marks_level_nonestimable(self):
-        """Categorical rows propagate evaluation-rank loss into the estimable flag."""
+    def test_evaluation_missing_category_keeps_the_levels_fitted_error(self):
+        """A level absent from the evaluation rows keeps the standard error from its training fit in ``metrics().summary()``."""
         categories = ["A", "B", "C"]
         fit_levels = np.tile(categories, 60)
         X_fit = pd.DataFrame({"category": pd.Categorical(fit_levels, categories=categories)})
@@ -846,10 +840,12 @@ class TestMetricsCaching:
         eval_levels = np.tile(["A", "B"], 60)
         X_eval = pd.DataFrame({"category": pd.Categorical(eval_levels, categories=categories)})
         metrics = model.metrics(X_eval, np.where(eval_levels == "B", 1.5, 0.5))
-        row = next(row for row in metrics._build_coef_rows() if row.name == "category[C]")
+        own, read = (
+            next(row for row in table._coef_rows if row.name == "category[C]")
+            for table in (model.summary(), metrics.summary())
+        )
 
-        assert np.isnan(row.se)
-        assert not row.estimable
+        assert read.estimable and read.se == own.se > 0.0
 
     def test_numeric_evaluation_summary_does_not_build_smooth_R_factor(self, monkeypatch):
         """Parametric summaries must not eagerly pay for a Wood-test factorization."""
@@ -1050,8 +1046,8 @@ class TestMetricsCaching:
         assert category_row.level_n_obs is None
         assert category_row.level_exposure_share is None
 
-    def test_evaluation_summary_reuses_one_bounded_design_moment_pass(self, monkeypatch):
-        """Inverse, R, and EDF construction share one evaluation-design traversal."""
+    def test_evaluation_summary_reads_no_evaluation_row(self, monkeypatch):
+        """Calling ``metrics(other_X, other_y).summary()`` reuses the training fit's summary without transforming the evaluation rows."""
         x_fit = np.linspace(-1.0, 1.0, 120)
         X_fit = pd.DataFrame({"x": x_fit})
         model = SuperGLM(
@@ -1076,7 +1072,24 @@ class TestMetricsCaching:
 
         metrics.summary()
 
-        assert transformed_rows == [len(X_eval)]
+        assert transformed_rows == []
+
+    def test_a_saved_evaluation_keeps_the_errors_of_the_fit_it_was_made_from(self):
+        """A saved ``metrics()`` evaluation must keep the coefficients, standard errors and p-values of the fit it was built from after the model is refitted, rather than mixing the new fit's table with the old fit's deviance."""
+        rng = np.random.default_rng(9153)
+        X = pd.DataFrame({"x": rng.uniform(-1, 1, 400), "g": rng.choice(list("abc"), 400)})
+        y = rng.poisson(np.exp(0.3 * X["x"])).astype(float)
+        features = {"x": Spline(k=6), "g": Categorical(base="a")}
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features=features).fit(X, y)
+        read_now, saved = (model.metrics(X[:100], y[:100]) for _ in range(2))
+
+        def read(m):
+            rows = [(row.name, row.coef, row.se, row.wald_p) for row in m.summary()._coef_rows]
+            return rows, m.intercept_se, m.deviance
+
+        first = read(read_now)
+        model.fit(X, 5.0 * y)
+        assert read(saved) == first != read(model.metrics(X[:100], y[:100]))
 
     def test_direct_metrics_without_X_uses_fitted_design(self, fitted_poisson):
         """Simulation diagnostics may supply fitted means without repeating fit X."""
@@ -4277,6 +4290,7 @@ def _exact_face_leverage(rows, weights, penalties, face):
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("heavy", [1e12, 1e20])
 def test_face_leverage_and_edf_on_weights_far_apart_match_an_exact_reference(heavy):
     """A face covariance re-formed on rows whose weights are far apart is decomposed,
@@ -4284,7 +4298,10 @@ def test_face_leverage_and_edf_on_weights_far_apart_match_an_exact_reference(hea
     checks: in full coordinates the rounding of ``Z (Z'MZ)^+ Z'`` off the face meets
     curvature ``1e20`` times the face's, and the spline EDF came out in the
     thousands; ``Z'(D + S)Z`` formed from the full Gram still factors at a ratio of
-    ``1e12``, and moves leverage by ``1e-5``."""
+    ``1e12``, and moves leverage by ``1e-5``.
+
+    Pins that leverage on other rows or weights is computed on those rows.
+    """
     from scipy.linalg import null_space
 
     from superglm import Constraint
@@ -4324,8 +4341,6 @@ def test_face_leverage_and_edf_on_weights_far_apart_match_an_exact_reference(hea
     # Projected, a heavy row carries w (u |x| |Z|)^2 ||(Z'MZ)^+||, at most about
     # 1e-12; the bound is a sensible multiple of it, far below either failure.
     np.testing.assert_allclose(evaluation.leverage, expected, rtol=1e-8, atol=1e-10)
-    spline_edf = next(row.edf for row in evaluation.summary()._coef_rows if row.name == "x")
-    assert spline_edf == pytest.approx(expected.sum() - 1.0, rel=1e-8)
     assert evaluation._influence_edf[0].sum() == pytest.approx(expected.sum() - 1.0, rel=1e-8)
 
 
@@ -4436,8 +4451,6 @@ def test_face_leverage_keeps_a_penalty_term_dominated_beyond_one_over_eps(declar
     # The strong term's root leaks ``strong (u ||R_d2||)^2`` onto the face,
     # about 1e-12 of the weak curvature, through a two-column Hessian.
     np.testing.assert_allclose(evaluation.leverage, expected, rtol=1e-9, atol=1e-12)
-    spline_edf = next(row.edf for row in evaluation.summary()._coef_rows if row.name == "x")
-    assert spline_edf == pytest.approx(expected.sum() - 1.0, rel=1e-9)
     assert evaluation._influence_edf[0].sum() == pytest.approx(expected.sum() - 1.0, rel=1e-9)
 
 

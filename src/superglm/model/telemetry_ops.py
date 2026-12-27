@@ -343,8 +343,11 @@ def _model_lambdas(model) -> dict[str, float]:
         reml = getattr(model, "_reml_result", None)
         lambdas = getattr(reml, "lambdas", None)
     if lambdas is None:
-        lam2 = getattr(model, "lambda2", None)
-        return {} if lam2 is None else {"lambda2": float(lam2)}
+        lambdas = getattr(model, "lambda2", None)
+    if lambdas is None:
+        return {}
+    if not isinstance(lambdas, Mapping):
+        return {"lambda2": float(lambdas)}
     return {str(k): float(v) for k, v in lambdas.items()}
 
 

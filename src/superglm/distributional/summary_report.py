@@ -33,7 +33,7 @@ from numpy.typing import ArrayLike, NDArray
 from superglm._frame import EagerFrame, FrameLike
 from superglm._link_display import link_name
 from superglm.distributional.family import family_label
-from superglm.distributional.link_predictors import with_aliases
+from superglm.distributional.link_predictors import repeated_in, with_aliases
 from superglm.distributional.posterior import CovarianceKind
 from superglm.distributional.prediction_design import DesignRows, build_feature_rows
 from superglm.distributional.terms import (
@@ -47,6 +47,7 @@ from superglm.distributional.terms import (
     _population_columns,
     _special_domain,
     _term_lambdas,
+    average_slopes,
     summary_rows,
     table_of,
 )
@@ -67,6 +68,7 @@ from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
 from superglm.inference.prediction_errors import LinkPredictor, contrast_errors
 from superglm.inference.summary import _format_ascii_number, _printable, _sig_stars
+from superglm.inference.undetermined import repeated_note
 from superglm.model.separated_levels import separated_coefficients
 from superglm.types import GroupSlice, reported_groups
 
@@ -177,6 +179,15 @@ def summary(
 ) -> SummaryTable:
     """Return ``terms.summary_table`` wrapped in a ``SummaryTable`` that displays as a report."""
     rows, predictors, resolved = summary_rows(fitted, X_train, covariance=covariance)
+    predictors = with_aliases(fitted, predictors)
+    for predictor in predictors:
+        for terms in repeated_in(fitted, predictor):
+            rows = [
+                replace(row, notes=(*row.notes, (repeated_note(terms), True)))
+                if row.cells["parameter"] == predictor.name and row.cells["term"] in terms
+                else row
+                for row in rows
+            ]
     result, state = fitted.fitted_result, fitted.fit_state
     fit = "REML" if fitted.smoothing is not None else "given smoothing" if fitted.lambdas else "ML"
     heading = [
@@ -200,9 +211,7 @@ def summary(
             "Model edited after the fit (or repaired): heading figures are from the fit."
         )
     parameters = []
-    for spec, predictor in zip(
-        fitted.family.parameters, with_aliases(fitted, predictors), strict=True
-    ):
+    for spec, predictor in zip(fitted.family.parameters, predictors, strict=True):
         own = [row for row in rows if row.cells["parameter"] == predictor.name]
         edf = sum(row.cells["edf"] for row in own)
         facts = f"{link_name(predictor.state.link).replace('_', ' ')} link, edf {edf:,.1f}"
@@ -254,6 +263,15 @@ class _Reader:
                 levels = spec._levels[: -1 if reads_average(spec) else None]
                 place = dict(zip(spec._non_base, at, strict=True))
                 rows = self._units([place.get(level, -1) for level in levels])
+                for average, block in average_slopes(
+                    self.fitted, self.predictor.name, group.feature_name
+                ):
+                    # Evaluate each level at the training average of any per-level numeric slope.
+                    slopes = np.arange(block.start, block.stop) - self.own.start
+                    added = average * np.array(
+                        [[level == own for own in spec._non_base] for level in levels]
+                    )
+                    rows = rows.plus(slopes, added)
                 return _count(len(levels), "level"), self._values(row, levels, rows, _known(spec))
             case OrderedCategorical():
                 # A blank-row level on an ordered factor is appended last and reported on its own row.

@@ -1807,6 +1807,8 @@ def clone_without_features(
             # `group_pricing` existed keeps "spanned", as `model_build_design_matrix` reads it.
             separation=getattr(model, "_separation", "warn"),
             group_pricing=getattr(model, "_group_pricing", "spanned"),
+            n_jobs=getattr(model, "_n_jobs", "auto"),
+            max_memory=getattr(model, "_max_memory", "auto"),
         )
     if kept_declarations:
         for iname, ispec in kept_declarations:

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Numeric, SuperGLM
+from superglm import Numeric, Spline, SuperGLM
 from superglm.model import PathResult
 
 
@@ -181,6 +181,26 @@ def test_reml_diagnostics_non_reml_has_empty_reml_lambdas():
         "lambda_history": [],
         "profile": model._reml_profile,
     }
+
+
+def test_telemetry_reads_a_smoothing_strength_per_term():
+    """``training_telemetry()``, ``reml_diagnostics()`` and ``metrics_for_logging()`` handle a per-term ``spline_penalty`` mapping without raising."""
+    from superglm.model import telemetry_ops
+
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"a": rng.uniform(size=300), "b": rng.uniform(size=300)})
+    strengths = {"a": 10.0, "b": 20.0}
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        spline_penalty=strengths,
+        features={name: Spline(kind="ps", k=6) for name in strengths},
+    ).fit(X, rng.poisson(1.0, 300).astype(float))
+
+    assert model.training_telemetry()["model"]["spline_penalty"] == strengths
+    assert model.reml_diagnostics()["enabled"] is False
+    logged = telemetry_ops.metrics_for_logging(model, prefix="fit")
+    assert (logged["fit.lambda.a"], logged["fit.lambda.b"]) == (10.0, 20.0)
 
 
 def test_metrics_for_logging_returns_scalar_tracking_payload():

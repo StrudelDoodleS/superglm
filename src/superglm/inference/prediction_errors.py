@@ -42,6 +42,7 @@ from superglm.distributional.predictor import designs_of
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part
+from superglm.features.interaction import average_numbers
 from superglm.features.missing import blanks_pass, check_numbers, naming_blanks, warn_blanks
 from superglm.features.random_effect import RandomEffect
 from superglm.inference import undetermined
@@ -251,11 +252,23 @@ class LinkPredictor:
             contrast = contrast.plus(self.shared_curves[name][1], curve)
         return contrast
 
-    def parts(self, contrast: DesignRows, common: Mapping[Any, NDArray]) -> dict[Any, DesignRows]:
-        """Split ``contrast`` by term, moving any ``sz`` common curve onto its main effect."""
+    def parts(
+        self, contrast: DesignRows, common: Mapping[Any, NDArray], *, tables: bool = False
+    ) -> dict[Any, DesignRows]:
+        """Split ``contrast`` by term, moving any ``sz`` common curve onto its main effect.
+
+        When ``tables`` is ``True``, also shifts each per-level numeric slope at its
+        evaluation point (``average_numbers``) from the interaction onto the parent
+        factor, matching ``relativities()`` and ``summary()``.
+        """
         found = {name: contrast.only(own) for name, own in self.columns.items()}
-        for name, curve in common.items():
-            main, at, _ = self.shared_curves[name]
+        moved = [(name, *self.shared_curves[name][:2], curve) for name, curve in common.items()]
+        compiled = self.predictor.compiled
+        for main in compiled.feature_order if tables else ():
+            for name, average in average_numbers(main, compiled.interaction_specs).items():
+                level = np.asarray(found[main])[:, self.columns[main]]
+                moved.append((name, main, np.flatnonzero(self.columns[name]), level * average))
+        for name, main, at, curve in moved:
             found[name] = found[name].plus(at, -curve)
             found[main] = found[main].plus(at, curve)
         return found
@@ -352,7 +365,9 @@ def fill(
                 common[name] = curve - predictor.origin[predictor.shared_curves[name][1]]
         if population:
             contrast = predictor.without_shrunk(contrast, common)
-        return predictor.parts(contrast, common) if parts else {ROW: contrast}
+        if not parts:
+            return {ROW: contrast}
+        return predictor.parts(contrast, common, tables=beside is None)
 
     def block(rows: slice, local: dict[str, DesignRows]) -> Counter:
         its_rows = rows if single is None else first
@@ -661,6 +676,17 @@ def _glm_directions(model, predictor: LinkPredictor) -> tuple[Directions, ...]:
     if (unclaimed := keep_unclaimed(model, predictor)) is not None:
         found.append(Directions(predictor.moved(unclaimed[0]), *unclaimed, cause="unclaimed"))
     return tuple(found)
+
+
+def glm_repeated_terms(model) -> list[tuple[Any, ...]]:
+    """Return sets of terms in a fitted ``SuperGLM`` whose training columns cannot be told apart."""
+    from superglm.model.estimability_ops import data_null_directions
+
+    null = data_null_directions(model, curves=True)
+    if null is None:
+        return []
+    beside = np.vstack([np.zeros(null.dual.shape[1]), null.dual])
+    return undetermined.repeated_terms(_glm_predictor(model).columns, beside)
 
 
 def _glm_priors(model, predictor: LinkPredictor) -> dict[Any, LevelPrior]:

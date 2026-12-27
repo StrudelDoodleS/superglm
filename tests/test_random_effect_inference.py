@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -975,3 +976,41 @@ def test_random_effect_upper_boundary_is_reported_as_collapsed():
     assert not report.at_lower_boundary
     assert report.table["collapsed"].all()
     assert report.table["relativity"].isna().all()
+
+
+def test_a_level_with_one_event_has_its_own_finite_unpooled_effect():
+    """Safeguarded Newton finds finite unpooled random-effect estimates even when a level has one event out of two rows, and reports +/-inf with ``finite=False`` for all-event or zero-event levels."""
+    level = np.repeat(["a", "b", "one of two", "all", "none", "off"], [500, 500, 2, 1, 60, 2])
+    y = np.concatenate([np.arange(500) < 7, np.arange(500) < 9, [1, 0], [1], np.zeros(60), [1, 0]])
+    X = pd.DataFrame({"g": level})
+    model = SuperGLM(family="binomial", selection_penalty=0.0, features={"g": RandomEffect()})
+    model.fit_reml(X, y.astype(float), sample_weight=(level != "off") * 1.0)
+    with warnings.catch_warnings():
+        # Zero-weight levels must not trigger invalid inf + (-inf) warnings.
+        warnings.simplefilter("error")
+        table = model.random_effects("g").table.set_index("level")
+    own = np.log([7 / 493, 9 / 491, 1.0, np.inf]) - model.result.intercept
+    np.testing.assert_allclose(table["unpooled_effect"][["a", "b", "one of two", "all"]], own)
+    assert table["unpooled_effect"]["none"] == -np.inf
+    assert table["finite"].to_dict() == {
+        "a": True,
+        "b": True,
+        "one of two": True,
+        "all": False,
+        "none": False,
+        "off": False,
+    }
+
+
+def test_a_level_of_events_only_stops_at_probability_one_under_a_log_link():
+    """Under a binomial log link, an all-event level's unpooled effect must stop at probability 1 (``log(1) - intercept``) with ``finite=True``, rather than overshooting into probabilities above 1."""
+    level = np.repeat(["a", "b", "all", "none"], [500, 500, 1, 6])
+    y = np.concatenate([np.arange(500) < 23, np.arange(500) < 37, [1], np.zeros(6)])
+    X = pd.DataFrame({"g": level})
+    effect = {"g": RandomEffect(lambda_policy=LambdaPolicy.fixed(35.0))}
+    model = SuperGLM(family="binomial", link="log", selection_penalty=0.0, features=effect)
+    table = model.fit_reml(X, y.astype(float)).random_effects("g").table.set_index("level")
+    own = np.log([23 / 500, 37 / 500, 1.0]) - model.result.intercept
+    np.testing.assert_allclose(table["unpooled_effect"][["a", "b", "all"]], own, rtol=1e-8)
+    assert table["finite"][["a", "b", "all"]].all()
+    assert table["unpooled_effect"]["none"] == -np.inf

@@ -601,6 +601,7 @@ def _forced_full_factor(monkeypatch):
     monkeypatch.setattr(rank, "decompose_gram_deflated", lambda *args, **kwargs: (None, {}))
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("rows", ["new_rows", "new_weights"])
 def test_metrics_decides_the_data_rank_as_the_fit_does(rows, monkeypatch):
     """``metrics()`` off the fit's geometry decides its data rank by the fit's route, no row factor.
@@ -609,6 +610,9 @@ def test_metrics_decides_the_data_rank_as_the_fit_does(rows, monkeypatch):
     the fit's rows under other weights read the grouped design.  Each makes
     no TSQR of every row, and its decisions are the full factor's.
     Mutation: on the base both ran ``streamed_weighted_factor`` over every row.
+
+    Pins that evaluation-row data rank (used for leverage on other rows or weights) matches
+    the full-factor decision.
     """
     import superglm.inference.metrics as metrics_module
 
@@ -631,10 +635,10 @@ def test_metrics_decides_the_data_rank_as_the_fit_does(rows, monkeypatch):
         "streamed_weighted_factor",
         lambda *args, **kwargs: passes.append(1) or factor(*args, **kwargs),
     )
-    model.metrics(frame, y, sample_weight=weights).coefficient_se
+    model.metrics(frame, y, sample_weight=weights).leverage
     assert passes == [] and decided[0].grey_subspace is not None
     _forced_full_factor(monkeypatch)
-    model.metrics(frame, y, sample_weight=weights).coefficient_se
+    model.metrics(frame, y, sample_weight=weights).leverage
     assert len(passes) == 1
     _assert_same_decisions(decided[0], decided[1])
 
@@ -659,6 +663,7 @@ def test_rebuilt_inference_state_decides_the_data_rank_as_the_fit_does(monkeypat
     _assert_same_decisions(data, model.result.rank_info.data)
 
 
+@pytest.mark.pins_behaviour
 def test_unpenalized_fits_keep_the_data_rank_on_the_full_factor(monkeypatch):
     """Unpenalized, ``metrics()`` and the rebuilt state certify the data rank on the full factor.
 
@@ -669,6 +674,9 @@ def test_unpenalized_fits_keep_the_data_rank_on_the_full_factor(monkeypatch):
     is the only thing that keeps the full factor.
     Mutation: dropping ``certify=`` from ``metrics._certified_data_rank`` or
     from ``state_ops._legacy_active_state`` each leaves a grey subspace.
+
+    Pins that evaluation-row data rank (used for leverage) stays certified on the full factor
+    for unpenalised fits.
     """
     import superglm.inference.metrics as metrics_module
     from superglm.model import state_ops
@@ -696,7 +704,7 @@ def test_unpenalized_fits_keep_the_data_rank_on_the_full_factor(monkeypatch):
     spied(metrics_module)
     spied(state_ops)
     half, y_half = frame.iloc[::2].reset_index(drop=True), y[::2]
-    model.metrics(half, y_half).coefficient_se
+    model.metrics(half, y_half).leverage
     solver = model._solver_pirls_result()
     W = state_ops._solver_space_working_weights(model)
     state_ops._legacy_active_state(model, solver, W)

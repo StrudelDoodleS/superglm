@@ -46,7 +46,7 @@ from superglm.profiling._reporting import (
 )
 from superglm.solvers.rank import SHARED_RANK_POLICY, selected_group_name_set
 from superglm.terms import TermResults
-from superglm.types import GroupSlice, reported_groups, stack_group_constraints
+from superglm.types import GroupSlice, reported_groups
 
 
 def _scale_info(res) -> dict:
@@ -342,7 +342,17 @@ def diagnostics(model) -> dict[str, Any]:
 
 
 def how_fitted(model) -> dict[str, Any]:
-    """Return the summary-header fit entries: method, selection penalty and stopping state."""
+    """Return the summary-header fit entries: method, selection penalty, stopping state and notes.
+
+    ``report_notes`` lists footer notes stating where factors with per-level numeric slopes are
+    evaluated and naming any sets of terms the training rows cannot tell apart.
+    """
+    from superglm.features.interaction import average_note
+    from superglm.inference.prediction_errors import glm_repeated_terms
+    from superglm.inference.undetermined import repeated_note
+
+    said = [average_note(name, model._interaction_specs) for name in model._specs]
+    said += [repeated_note(terms) for terms in glm_repeated_terms(model)]
     penalty = fitted_penalty(model)
     if penalty.lambda1 == 0:
         penalty_name = "None"
@@ -376,6 +386,7 @@ def how_fitted(model) -> dict[str, Any]:
         "lambda1": penalty.lambda1,
         "converged": stopped.converged,
         "n_iter": stopped.n_iter if reml is None else stopped.n_reml_iter,
+        "report_notes": [f"{note}." for note in said if note],
     }
 
 
@@ -704,6 +715,7 @@ def summary(
     )
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
     add_blank_notes(model, coef_rows, model_info, alpha)
+    mark_binding_rules(model, coef_rows)
     mark_interaction_rules(model, coef_rows)
 
     se_dict: dict[str, np.ndarray] = {}
@@ -803,7 +815,11 @@ def feature_groups(model, name: str) -> list[GroupSlice]:
 
 
 def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
-    from superglm.features.interaction import PolynomialCategorical, SplineCategorical
+    from superglm.features.interaction import (
+        PolynomialCategorical,
+        SplineCategorical,
+        slopes_at_averages,
+    )
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.piecewise import Piecewise
     from superglm.inference._ordered_reference import ordered_reference_intercept
@@ -991,12 +1007,15 @@ def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
         # column count IS len(_non_base), and a mismatch must fail loudly
         # rather than silently truncate and mislabel coefficient rows.
         if non_base is not None and len(non_base) == g.size:
+            added = slopes_at_averages(
+                g.feature_name, model._interaction_specs, model._groups, model.result.beta
+            )
             for i, level in enumerate(non_base):
                 rows.append(
                     _CoefRow(
                         name=f"{g.name}[{level}]",
                         group=g.name,
-                        coef=float(beta_g[i]),
+                        coef=float(beta_g[i]) + added.get(level, 0.0),
                         edf=edf if i == 0 else None,
                     )
                 )
@@ -1087,6 +1106,38 @@ def rules_enforced(model) -> bool:
     return fit_method.traits_of(model).enforces_caps
 
 
+def _rule_slack(model, name) -> tuple[np.ndarray, float]:
+    """Return ``(slack, tolerance)`` for fit-time constraint rows on term ``name``.
+
+    Includes linked interaction columns in ``A @ beta - b``; slacks at or below ``tolerance``
+    are treated as binding within floating-point rounding.
+    """
+    beta = np.asarray(model.result.beta, dtype=np.float64)
+    named = {group.name: beta[group.sl] for group in model._groups}
+    slack, size = [np.zeros(0)], [np.array([abs(model.result.intercept)])]
+    for group in model._groups:
+        if group.feature_name == name and (rows := group.constraints) is not None:
+            parts = [(rows.A, named[group.name]), *((A, named[at]) for at, A in rows.linked)]
+            slack.append(sum(A @ b for A, b in parts) - rows.b)
+            size.append(sum(np.abs(A) @ np.abs(b) for A, b in parts))
+    return np.concatenate(slack), 1e-9 * float(np.max(np.concatenate(size)))
+
+
+def mark_binding_rules(model, rows: list[_CoefRow]) -> None:
+    """Record how many constraint checkpoints bind at the fit on each main term's rule rows.
+
+    Skipped on ``fit_path`` results (which do not enforce constraints) and after hand edits.
+    """
+    if not rules_enforced(model) or getattr(model, "_editor_inference_stale", False):
+        return
+    for name in {row.group for row in rows if row.monotone_engine == "qp"}:
+        slack, rounding = _rule_slack(model, name)
+        if binding := int(np.count_nonzero(slack <= rounding)):
+            for row in rows:
+                if row.group == name:
+                    row.monotone_rows, row.monotone_binding = len(slack), binding
+
+
 def mark_interaction_rules(model, rows: list[_CoefRow]) -> None:
     """Put each interaction's own rules, and what they did to the fit, on its rows."""
     from superglm.features._interaction_rules import rules_outcome, rules_text
@@ -1094,15 +1145,11 @@ def mark_interaction_rules(model, rows: list[_CoefRow]) -> None:
     from superglm.inference.summary import NOT_ENFORCED_ON_PATH
     from superglm.links import is_multiplicative
 
-    beta = np.asarray(model.result.beta, dtype=np.float64)
     changes = (getattr(model, "_reml_profile", None) or {}).get("interaction_rule_changes", {})
     for name, ispec in model._interaction_specs.items():
         if not rules_of(ispec):
             continue
-        groups = [group for group in model._groups if group.feature_name == name]
-        A, b, _ = stack_group_constraints(groups, beta.size)
-        slack = A @ beta - b
-        rounding = 1e-9 * np.max(np.abs(A) @ np.abs(beta), initial=abs(model.result.intercept))
+        slack, rounding = _rule_slack(model, name)
         if not rules_enforced(model):
             status = NOT_ENFORCED_ON_PATH
         elif np.any(slack < -rounding):
@@ -1110,7 +1157,7 @@ def mark_interaction_rules(model, rows: list[_CoefRow]) -> None:
         else:
             binding = int(np.count_nonzero(slack <= rounding))
             log_scale = is_multiplicative(model._link)
-            status = f"qp, {rules_outcome(len(b), binding, changes.get(name), log_scale)}"
+            status = f"qp, {rules_outcome(len(slack), binding, changes.get(name), log_scale)}"
         text = rules_text(ispec, model._specs)
         for row in rows:
             if row.group != name:

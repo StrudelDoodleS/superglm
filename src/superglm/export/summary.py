@@ -439,6 +439,7 @@ def _summary_notes(
     notes.extend(info.get("point_notes") or ())
     notes.extend(info.get("change_point_notes") or ())
     notes.extend(info.get("shared_cell_rows") or ())
+    notes.extend(info.get("report_notes") or ())
     notes.extend(info.get("left_out_rows") or ())
     notes.extend(info.get("blank_notes") or ())
     if info.get("standard_error_note"):
