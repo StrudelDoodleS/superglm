@@ -1276,6 +1276,7 @@ def test_a_refused_fit_says_nothing_else_about_itself(monkeypatch, route):
     assert [c.category.__name__ for c in caught] == []
 
 
+@pytest.mark.pins_behaviour
 def test_strict_fit_reml_decides_on_the_theta_refit_it_returns(monkeypatch):
     """An NB2 ``theta="auto"`` REML fit refits at each new theta; only the last is returned.
 
@@ -1283,6 +1284,7 @@ def test_strict_fit_reml_decides_on_the_theta_refit_it_returns(monkeypatch):
     ``"error"`` the fit is returned, its state clean: a refit the alternation
     supersedes is no fit the caller receives.  Mutation check: refusing each
     strict refit as it finished refused the first.
+    NEON: pins that where a tight tolerance asks the alternation for a refit.
     """
     import superglm.diagnostics.separation as separation_module
     from superglm.distributions import NegativeBinomial

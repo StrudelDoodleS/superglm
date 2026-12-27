@@ -1233,9 +1233,13 @@ def test_fit_reml_at_a_fixed_smoothing_searches(searches):
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_theta_auto_is_the_theta_without_the_found_rules(method, searches, smoothing_searches):
-    """One search, after theta has settled; a typed position keeps its rules in those fits."""
+    """One search, after theta has settled; a typed position keeps its rules in those fits.
+
+    NEON: pins that, to the joint search's own tolerance under ``fit_reml``.
+    """
     X, y, offset = dispersed()
     point = sg.change_point()
 
@@ -1299,8 +1303,10 @@ def test_estimate_p_is_the_power_without_the_found_rules(mode, retain_fit_state,
     pickle.loads(pickle.dumps(found))
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("mode", ["fit", "reml"])
 def test_estimate_theta_is_the_theta_without_the_found_rules(mode, searches):
+    """NEON: pins one search, after theta, and a theta the found rules do not enter."""
     X, y, offset = dispersed()
     kwargs = {"family": sg.NegativeBinomial(theta=2.0)}
     point = sg.change_point()
