@@ -407,8 +407,7 @@ def test_a_level_without_rows_has_no_error_and_leaves_the_others_theirs():
 
 
 def test_an_ordered_factor_is_centred_on_its_levels():
-    """NEON: 400 policies a grade with claims in geometric progression, so the fitted line, the
-    centred relativities and their errors are known exactly; ``centering="mean"`` did nothing."""
+    """``term_inference(..., centering="mean")`` centres an ordered factor and its smooth curve on the geometric mean of its levels, matching analytical log relativities and standard errors."""
     claims, step = np.array([32, 48, 72, 108]), np.arange(4.0)
     X = pd.DataFrame({"grade": np.repeat(list("ABCD"), 400)})
     y = np.concatenate([np.arange(400) < count for count in claims]).astype(float)
@@ -430,8 +429,8 @@ def test_an_ordered_factor_is_centred_on_its_levels():
 def test_mean_centering_shifts_a_smooth_curve_and_passes_everything_else_through() -> None:
     """``_recenter_term`` shifts a ``SmoothCurve``'s values and copies the rest.
 
-    Called directly, on every field; NEON: the one term kind that reaches this branch, an
-    ``OrderedCategorical`` on a smooth basis, is read end to end in the test above.
+    Called directly across every field; an ``OrderedCategorical`` with a smooth
+    inner basis is also tested end to end above.
 
     What it pins is the ``replace`` spelling, not today's field list.  The
     function names four of ``SmoothCurve``'s seven fields; the other three were

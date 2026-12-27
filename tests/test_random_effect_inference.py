@@ -978,8 +978,7 @@ def test_random_effect_upper_boundary_is_reported_as_collapsed():
 
 
 def test_a_level_with_one_event_has_its_own_finite_unpooled_effect():
-    """NEON: Newton's first step from the pooled effect lands where the curvature is gone, and the
-    next one ran to -2.4e8. A level of nothing but events, or of none, has no finite effect."""
+    """Safeguarded Newton finds finite unpooled random-effect estimates even when a level has one event out of two rows, and reports +/-inf with ``finite=False`` for all-event or zero-event levels."""
     level = np.repeat(["a", "b", "one of two", "all", "none"], [500, 500, 2, 1, 60])
     y = np.concatenate([np.arange(500) < 7, np.arange(500) < 9, [1, 0], [1], np.zeros(60)])
     X = pd.DataFrame({"g": level})

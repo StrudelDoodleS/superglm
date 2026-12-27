@@ -240,8 +240,7 @@ def test_rule_lines_say_a_path_did_not_enforce_its_rules(feature, make, line):
 
 
 def test_the_summary_says_that_a_level_stands_on_its_cap():
-    """NEON: a level held at 1.5 prints an ordinary error, so the rule line says that one of the six
-    checkpoints binds, as ``SuperLSS.summary()`` does; it says nothing of a cap no level reaches."""
+    """A level held on its relativity cap prints a finite error, so the summary rule line reports how many checkpoints bind and omits the count when none bind."""
     rng = np.random.default_rng(5)
     region = rng.choice(list("NSEW"), 8000)
     X = pd.DataFrame({"region": region})

@@ -2444,7 +2444,7 @@ def test_the_reported_curve_of_a_held_level_is_the_one_predict_prices(kind) -> N
         difference = eta[: len(grid)] - eta[len(grid) :]
         if kind == "numeric":
             slope = raw["log_relativities_per_unit"][level]
-            # NEON: the factor's own levels are read at the average ``x``, held to the range too
+            # Factor levels are reported at the average x, clamped to the held level's range.
             curve = slope * (np.clip(grid, lo, hi) - np.clip(round(frame["x"].mean(), 10), lo, hi))
         else:
             curve = raw["per_level"][level]["log_relativity"]
@@ -3810,9 +3810,7 @@ def test_a_holdout_drop_term_starts_from_the_predicted_predictor() -> None:
 
 
 def test_a_broker_of_one_claim_leaves_the_other_brokers_figures_alone() -> None:
-    """NEON: two brokers of one claim each, beside a curve per broker: what dropping the common
-    curve costs held-out rows of the other brokers, and what banding it moves, read as they do
-    without those two (1e36 and 24,161% before)."""
+    """Two single-row levels in an ``sz`` factor smooth must not corrupt the holdout drop deviance or banding impact of the main curve for the remaining levels."""
     from superglm.diagnostics.term_diagnostics import term_drop_diagnostics
 
     rng = np.random.default_rng(7)

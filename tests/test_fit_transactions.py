@@ -659,6 +659,7 @@ def test_fitted_model_clone_preserves_retention_policy(two_fit_datasets):
 
 
 def test_fitted_model_clone_keeps_cores_and_memory(two_fit_datasets):
+    """Cloning a fitted model for ``drop1()`` or editor refits preserves its configured ``n_jobs`` and ``max_memory``."""
     (X, y, weights), _ = two_fit_datasets
     features = {"x": Numeric(), "z": Numeric()}
     model = SuperGLM(family="poisson", features=features, n_jobs=1, max_memory=2**30)

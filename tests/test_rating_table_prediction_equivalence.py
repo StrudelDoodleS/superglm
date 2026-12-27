@@ -730,7 +730,7 @@ def test_every_main_effect_block_is_in_the_centering_that_was_asked_for():
 
 
 def test_an_ordered_categorical_block_is_centred_on_its_levels():
-    """NEON: ``centering="mean"`` divides the block by its levels' geometric mean, as for any factor."""
+    """``centering="mean"`` divides an ``OrderedCategorical`` rating-table block by the geometric mean of its levels, matching other factors."""
     model, X, y, sample_weight = _fit("exact")
     native = _payload(model, X, y, sample_weight, "native")
     mean = _payload(model, X, y, sample_weight, "mean")
@@ -1325,8 +1325,7 @@ def test_the_binning_measure_follows_the_declared_weight_contract():
 
 
 def test_the_two_mean_centerings_agree():
-    """NEON: ``relativities(centering="mean")`` centres in its own code (``_center_df``): every term,
-    the ordered factor included, moves by the shift ``term_inference`` records."""
+    """``relativities(centering="mean")`` shifts every term, including ``OrderedCategorical``, by the same constant that ``term_inference(..., centering="mean")`` records."""
     model, X, y, sample_weight = _fit("exact")
     native = model.relativities(centering="native")
     centered = model.relativities(centering="mean")

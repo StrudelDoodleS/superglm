@@ -611,7 +611,8 @@ def test_metrics_decides_the_data_rank_as_the_fit_does(rows, monkeypatch):
     no TSQR of every row, and its decisions are the full factor's.
     Mutation: on the base both ran ``streamed_weighted_factor`` over every row.
 
-    NEON: pins the rank of other rows, which their leverage is read from.
+    Pins that evaluation-row data rank (used for leverage on other rows or weights) matches
+    the full-factor decision.
     """
     import superglm.inference.metrics as metrics_module
 
@@ -674,7 +675,8 @@ def test_unpenalized_fits_keep_the_data_rank_on_the_full_factor(monkeypatch):
     Mutation: dropping ``certify=`` from ``metrics._certified_data_rank`` or
     from ``state_ops._legacy_active_state`` each leaves a grey subspace.
 
-    NEON: pins the rank of other rows, which their leverage is read from.
+    Pins that evaluation-row data rank (used for leverage) stays certified on the full factor
+    for unpenalised fits.
     """
     import superglm.inference.metrics as metrics_module
     from superglm.model import state_ops

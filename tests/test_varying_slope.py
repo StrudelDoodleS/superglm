@@ -1131,8 +1131,7 @@ def test_what_the_pair_does_not_take_is_said(data):
 
 
 def _sloped(distributional):
-    """NEON: a gamma book with a slope of the year for each area, and the model on the years as
-    dates and as steps from their average."""
+    """Fit a gamma model with per-level slopes in ``year`` on raw years and on mean-centred years."""
     rng = np.random.default_rng(3)
     X = pd.DataFrame(
         {
@@ -1157,8 +1156,7 @@ def _sloped(distributional):
 
 @pytest.mark.parametrize("distributional", [False, True])
 def test_a_factor_with_its_own_slopes_is_read_at_the_average_year(distributional):
-    """NEON: the levels, their errors, the test and the printed table are those of the same model on
-    years centred by hand; they were read at the year 0 (4e-34 and 153,000 for 1.2 and 1.5)."""
+    """Reported levels, standard errors, term tests and summary tables for a factor with per-level numeric slopes match fitting on mean-centred years in both ``SuperGLM`` and ``SuperLSS``."""
     _, _, dates, steps, _ = _sloped(distributional)
 
     def read(model):
@@ -1183,8 +1181,7 @@ def test_a_factor_with_its_own_slopes_is_read_at_the_average_year(distributional
 
 @pytest.mark.parametrize("distributional", [False, True])
 def test_a_level_with_its_own_slope_is_edited_at_the_average_year(distributional):
-    """NEON: the editor draws the level where the readers do, and the edited model prices it there:
-    a level set to 0.5 was priced at exp(38) times the base."""
+    """Editing a factor level with a per-level numeric slope draws and prices the edited level at the numeric column's training average in both ``SuperGLM`` and ``SuperLSS``."""
     from superglm.editor import edit
 
     X, y, model, _, average = _sloped(distributional)

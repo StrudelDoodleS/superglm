@@ -424,8 +424,7 @@ class TestDrop1DispersionScaling:
         assert row["statistic"] == pytest.approx(expected_delta)
 
     def test_a_curve_that_can_shrink_away_has_near_nominal_false_alarms(self):
-        """NEON: 40 seeded gamma books whose curve does nothing, at the 5% level (binomial three
-        standard errors: 6). The deviance change on its own degrees of freedom called 24 of them."""
+        """Across 40 seeded gamma datasets with an irrelevant ``select=True`` curve, ``drop1()`` matches ``summary()``'s p-value and keeps false positives near 5% (at most 6, three binomial SEs; a raw deviance-drop test rejected 24)."""
         called = 0
         for seed in range(40):
             rng = np.random.default_rng(600 + seed)
@@ -440,8 +439,7 @@ class TestDrop1DispersionScaling:
         assert called <= 6
 
     def test_a_term_another_column_repeats_is_not_called_significant(self):
-        """NEON: dropping a copied number changes nothing, so it has no p-value; a number beside
-        its own curve leaves a sliver of a degree of freedom, on which chi-square read 0.0009."""
+        """Dropping a duplicate column gives a NaN p-value, and dropping a numeric term collinear with a spline leaves a fractional d.f. drop that is referred to 1 d.f. rather than flagged significant."""
         rng = np.random.default_rng(5)
         X = pd.DataFrame({"age": rng.integers(18, 80, 1500).astype(float)})
         X = X.assign(months=12.0 * X["age"], again=X["age"])
@@ -462,8 +460,7 @@ class TestDrop1DispersionScaling:
         assert table.loc["again", "delta_df"] < 0.01 and not table.loc["again", "p_value"] <= 0.9
 
     def test_one_amount_that_leads_the_dispersion_is_said(self):
-        """NEON: a factor that does nothing takes in the one huge amount, the fitted dispersion falls
-        and the p-value with it (base R gives the same one): said there, and not on gamma amounts."""
+        """When one extreme response inflates the reduced model's Pearson chi-square and makes an irrelevant factor appear significant in ``drop1()``, a warning names the term; ordinary gamma responses stay quiet."""
         rng = np.random.default_rng(0)
         X = pd.DataFrame({"g": rng.integers(0, 40, 2000).astype(str)})
         model = SuperGLM(family="gamma", selection_penalty=0.0, features={"g": Categorical()})
@@ -477,7 +474,7 @@ class TestDrop1DispersionScaling:
         assert table["p_value"].item() < 0.05
 
     def test_a_model_without_terms_has_an_empty_table(self):
-        """NEON: no terms: an empty table with the usual columns, in all three tables."""
+        """An intercept-only model returns an empty table with the standard columns from ``drop1()`` and both ``term_drop_diagnostics()`` modes instead of raising."""
         X, y = pd.DataFrame({"x": np.arange(6.0)}), np.arange(6.0)
         empty = SuperGLM(family="poisson", selection_penalty=0.0, features={}).fit(X, y)
         full = SuperGLM(family="poisson", selection_penalty=0.0, features={"x": Numeric()})

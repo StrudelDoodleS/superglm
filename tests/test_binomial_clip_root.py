@@ -1244,14 +1244,15 @@ def test_cloglog_rows_past_the_overflow_of_exp_t_publish_their_information():
 
     ``t = e^eta = 720`` is past 709.78, where ``e^t`` overflows, and each row's
     Fisher information ``t^2 e^-t / (1 - e^-t)`` is ``1.05e-307``, a normal
-    float64.  The unfixed row read it as 0, so ``metrics()`` on these rows
-    found no information. NEON: read here off the rows' weights and leverage, as the errors
-    ``metrics()`` shows are the fit's own.  The reference is the
-    information's logarithm, which nothing overflows.  The rows are scored on
-    an ordinary fit, by an offset, so their predictor does not depend on where
-    a fit of them would stop.
+    float64. If that information underflows to 0, ``metrics()`` loses these
+    rows' weights and leverage. Read here off the rows' weights and leverage
+    (because ``metrics()`` reports the training fit's own standard errors),
+    against the information's logarithm, which never overflows. The rows are
+    scored on an ordinary fit via an offset so their predictor does not depend
+    on where a fit of them would stop.
 
-    NEON: pins the rows' information, through their weights and leverage.
+    Pins that evaluation rows past ``log(720)`` retain their likelihood-level
+    working weights and leverage.
     """
     case = _Case("cloglog", np.r_[np.ones(6), np.zeros(4)], np.zeros(10))
     model, coefficients = case.fit()

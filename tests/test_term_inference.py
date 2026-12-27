@@ -716,7 +716,7 @@ class TestCenteringMetadata:
         constant back for it would move every prediction, so the zero has to
         be the truth rather than an omission.
 
-        NEON: pins a single-valued term is still not centred; an ordered factor now is.
+        Pins that a single-valued ``Numeric`` term stays uncentred under ``centering="mean"``.
         """
         X, y, sample_weight = sample_data
         model = SuperGLM(selection_penalty=0.0, features={"density": Numeric()})

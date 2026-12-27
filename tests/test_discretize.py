@@ -1852,8 +1852,7 @@ class TestExactlyTabulatedInteractionIsNotDiscretized:
 
 
 def test_a_figure_with_nothing_to_divide_by_is_blank():
-    """NEON: one band gives every row one price, which has no correlation with anything; a tariff
-    fitted exactly has no deviance to be a percentage of."""
+    """One rating band gives constant predictions whose correlation is NaN, and a zero-deviance fit has no baseline deviance so a non-zero deviance change has NaN percentage."""
     years = np.repeat(np.arange(4.0), 64)
     X = pd.DataFrame({"years": years})
     claims = np.random.default_rng(25).poisson(0.2 + 0.1 * years).astype(float)

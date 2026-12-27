@@ -184,6 +184,7 @@ def test_reml_diagnostics_non_reml_has_empty_reml_lambdas():
 
 
 def test_telemetry_reads_a_smoothing_strength_per_term():
+    """``training_telemetry()``, ``reml_diagnostics()`` and ``metrics_for_logging()`` handle a per-term ``spline_penalty`` mapping without raising."""
     from superglm.model import telemetry_ops
 
     rng = np.random.default_rng(3)

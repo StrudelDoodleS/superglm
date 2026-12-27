@@ -329,10 +329,10 @@ def test_every_reader_shows_one_error(kind, law, stated) -> None:
 def test_tables_beside_brokers_show_one_fit_and_two_dispersions(curve, solve) -> None:
     """Tables and tests beside mixed fixed and estimated random effects must keep fit EDFs while applying two dispersions.
 
-    NEON: ``metrics()`` on some of the rows shows the fit's own errors and tests, as on all of them.
-    Checks ``summary()`` and ``metrics()`` (on both training and new rows) for scaled
-    SEs, raw (``phi=1``) SEs, EDFs, unseen-level errors and the closed-curve Wood test
-    whose null variance is ``V - phi * B @ S_season @ B``.
+    ``metrics()`` on a subset of rows reports the training fit's own standard errors and tests,
+    matching the full training rows. Checks ``summary()`` and ``metrics()`` (on both training
+    and subset rows) for scaled SEs, raw (``phi=1``) SEs, EDFs, unseen-level errors and the
+    closed-curve Wood test whose null variance is ``V - phi * B @ S_season @ B``.
     """
     X, y = _book("amount")
     # Restrict each broker to a third of the cycle so the closed curve and brokers share information.

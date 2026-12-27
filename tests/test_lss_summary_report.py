@@ -144,7 +144,7 @@ def test_every_printed_value_is_term_contributions(every_kind, book, covariance)
     rows, base = pd.DataFrame([row for _, _, row in asked]), pd.DataFrame([BASE])
     options = {"se_fit": True, "covariance": covariance}
     effects, errors = _quiet(every_kind.term_contributions, rows, reference=base, **options)
-    # NEON: each area has its own slope in value, so its levels are printed where value is average
+    # Each area has a per-level slope in value, so its levels are printed at average value.
     average = {"value": book[0]["value"].mean()}
     whole, its = _quiet(
         every_kind.predict_link, rows.assign(**average), reference=base.assign(**average), **options
@@ -495,8 +495,7 @@ def test_a_blanks_level_stands_once_under_its_term(book, missing):
 
 
 def test_both_summaries_name_terms_the_rows_cannot_tell_apart():
-    """NEON: two factors that split the policies alike leave blank errors: both classes say why, and
-    name neither the third factor nor two factors that differ on one policy in ten."""
+    """When two factors cannot be told apart on the training rows, both ``SuperGLM.summary()`` and ``SuperLSS.summary()`` name the pair and stay silent for unrelated or distinct factors."""
     rng = np.random.default_rng(8)
     fleet, moved = rng.random(3000) < 0.2, rng.random(3000) < 0.1
     X = pd.DataFrame(

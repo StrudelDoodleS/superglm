@@ -831,8 +831,9 @@ def test_other_rows_do_not_certify_a_fit_its_own_rows_leave_undetermined(rows):
     rank 4 of 5.  The Hessian re-formed where the alias breaks is positive definite: on new
     rows where ``dup`` moves with a level of the random effect, and on the training rows at
     weights that reach the rows where ``dup`` differs, which the fit gave none.  That says
-    nothing about the coefficients the fit published. NEON: their errors are the fit's on any
-    rows, blank where its own rows leave a coefficient open (a dense SVD of those rows).
+    nothing about the coefficients the fit published: their standard errors come from the
+    training fit on any rows, blank where the training rows leave a coefficient undetermined
+    (checked against a dense SVD of the training rows).
     """
     rng = np.random.default_rng(912)
     n = 900
@@ -879,9 +880,9 @@ def test_a_fit_at_the_bar_shows_every_level_whichever_decomposition_it_records(
     the three levels open against the intercept, which the ridge holds.  The penalised Hessian
     has full rank, which the Gram certifies under the bar and the row factor past it: at 1.8e-7
     the kernel decides which of the two the fit records (condition 1.18e7), at 1e-7 it is the
-    row factor on every kernel.  Either is a certificate, so the fit's own rows, a copy of them
-    and (NEON: the errors are the fit's) rows whose ``dup`` sits at the other perturbation or is
-    a column of its own show the three levels.  A fit kept without its design
+    row factor on every kernel.  Either is a certificate, so the fit's own rows, a copy of them,
+    and other rows whose ``dup`` sits at the other perturbation or is a column of its own all
+    show the three levels using the training fit's errors.  A fit kept without its design
     (``retain_fit_state=False``) reads
     its own rows only, by the same certificate.  Each value is the dense inverse's of the
     well-conditioned parametrisation, to the recorded condition squared times ``u`` (1.5e-2
@@ -894,7 +895,7 @@ def test_a_fit_at_the_bar_shows_every_level_whichever_decomposition_it_records(
     well.  Master blanks the levels on every row, so every case fails there and none is a
     marked control.
 
-    NEON: pins other rows show every level, as before, now as the fit's own errors.
+    Pins that evaluation rows show every level's standard error from the training fit.
     """
     x, z, frame, y, model, reference = _near_copy(perturbation, retain_fit_state=retain_fit_state)
     record = model.result.rank_info.augmented
@@ -921,9 +922,9 @@ def test_other_weights_show_every_level_when_one_ridge_is_far_weaker_than_anothe
     shows every level.  A cutoff taken from the whole penalty's norm (3.9e-14, set by ``b``'s
     ridge) reads ``a``'s curvature as zero and blanks all 196.
 
-    The reference for ``b`` is the dense inverse of ``[1 B]' W [1 B] + 100 I`` at the fit's
-    weights (NEON: not at the others, whose errors describe no coefficient of this fit),
-    without ``a``: every level of ``a`` meets every level of ``b`` equally often and
+    The reference for ``b`` is the dense inverse of ``[1 B]' W [1 B] + 100 I`` at the training
+    fit's weights (not the evaluation weights, whose inverse does not describe the fitted
+    coefficients), without ``a``: every level of ``a`` meets every level of ``b`` equally often and
     the fit gives them one value, so ``a``'s contrasts are orthogonal to ``b``'s columns and
     its mean is the intercept's column, held by 1e-11 against a weight of 2,300.  That Hessian's
     scaled condition is under 2 (rtol 1e-9).
@@ -1039,9 +1040,7 @@ def test_a_model_saved_by_master_keeps_its_blanks_and_says_a_refit_shows_them(so
 
 
 def test_a_saved_models_note_counts_the_standard_errors_a_refit_shows():
-    """NEON: a saved model's note counts its 6 blanks, on the training rows and on two sets of other
-    rows (a level the fit never saw; a constant column) alike: the errors are the fit's. A refit
-    shows every one."""
+    """A saved model's summary note reports its 6 blank standard errors identically on training rows and on two sets of evaluation rows, and refitting shows all 6."""
     with lzma.open(SAVED / "dense_cold.pkl.xz", "rb") as handle:
         record = pickle.load(handle)
     model, frame, y = record["model"], record["frame"], record["y"]
@@ -1067,8 +1066,7 @@ def test_a_saved_models_note_counts_the_standard_errors_a_refit_shows():
 
 @pytest.mark.parametrize("beside", ["regions", "curves"])
 def test_a_rule_that_binds_leaves_the_standard_errors_beside_it(beside):
-    """NEON: a rising curve held flat beside a random effect, or as the common curve of a curve per
-    group: the summary's own errors and the common curve's were blank, where other readers show them."""
+    """A fit-time increasing spline held flat beside a random effect or an ``fs`` factor smooth keeps finite standard errors in ``summary()``, ``term_inference()`` and ``relativities()``."""
     rng = np.random.default_rng(3)
     X = pd.DataFrame({"bonus": rng.uniform(50, 150, 3000), "g": rng.choice(list("ABCDE"), 3000)})
     y = rng.poisson(np.exp(-1.0 + 0.4 * np.sin(X["bonus"] / 15.0))).astype(float)

@@ -220,8 +220,7 @@ def test_a_released_fit_and_the_solver_for_many_levels_print_the_same_test(retai
 
 
 def test_metrics_on_other_rows_shows_the_fits_test():
-    """NEON: the closed curve's test is of the fit's coefficients: ``metrics().summary()`` prints it
-    on every other row as on all of them."""
+    """``metrics(other_X, other_y).summary()`` reports the training fit's closed-curve test and reference d.f. rather than recomputing them on a subset of rows."""
     X, y = _book()
     model = _held()
     rows = {r.name: r for r in model.metrics(X.copy(), y).summary()._coef_rows}
@@ -326,10 +325,7 @@ def test_a_season_beside_a_large_random_effect_is_tested_as_on_full_matrices(mon
     "test, family, held", [("Chisq", "poisson", 100.0), ("F", "gaussian", 1e4)]
 )
 def test_dropping_a_season_is_referred_to_its_own_shrinkage(test, family, held):
-    """``drop1`` refers closed curves to ``sum(F_j (2 - F_j) chi2_1)`` while leaving other terms on ``delta_df``.
-
-    NEON: on one degree of freedom where ``delta_df`` is under it, as ``age``'s is here (0.98).
-    """
+    """``drop1`` refers closed curves to ``sum(F_j (2 - F_j) chi2_1)`` while leaving other terms on ``max(delta_df, 1)`` (here ``age`` has ``delta_df`` 0.98 and uses 1 d.f.)."""
     X, y = _book(family)
     month = _month(lambda_policy=LambdaPolicy.fixed(held))
     model = SuperGLM(family=family, terms=[month, sg.s("age"), sg.cat("region")]).fit_reml(X, y)

@@ -388,8 +388,8 @@ def test_evaluation_weights_can_use_a_different_unit_from_the_fitted_geometry():
     ).fit(frame, y, sample_weight=weights)
     metrics = model.metrics(frame, y)
     lifted = np.ldexp(weights, 1064)
-    # NEON: the errors are the fit's own, whatever weights the metrics are asked with; one weight
-    # on every row cancels between the dispersion and the inverse.
+    # Standard errors belong to the training fit regardless of evaluation weights; uniform row
+    # weights cancel between dispersion and the inverse.
     phi = np.sum((y - model.predict(frame)) ** 2) / (len(x) - 2)
     design = np.column_stack([np.ones(len(x)), x])
     inverse = np.linalg.inv(design.T @ design)
@@ -623,7 +623,7 @@ def test_evaluation_lift_keeps_headroom_for_its_own_design(
     metrics = model.metrics(evaluation, y, sample_weight=np.full(len(t), evaluation_unit))
 
     # Rectangular least squares in a safe column unit supplies dispersion.
-    # NEON: the errors are the fit's own, in its column's unit; the leverage is of these rows.
+    # Standard errors come from the training fit (in its column unit); leverage uses these rows.
     design = np.column_stack([np.ones(len(t)), t])
     beta = np.linalg.lstsq(design, y, rcond=None)[0]
     phi_per_unit = np.sum((y - design @ beta) ** 2) / (len(t) - 2)
@@ -646,7 +646,7 @@ def test_evaluation_headroom_includes_fisher_weight_amplification():
         training, y, sample_weight=np.full(len(t), unit)
     )
     metrics = model.metrics(evaluation, y, sample_weight=np.full(len(t), unit))
-    # NEON: the errors are the fit's own; the leverage is of these rows.
+    # Standard errors come from the training fit; leverage uses these rows.
     design, fitted = np.column_stack([np.ones(len(t)), t]), model.predict(training)
     own = np.sqrt(np.diag(np.linalg.inv(design.T @ (fitted[:, None] * design))))
     np.testing.assert_allclose(
@@ -659,7 +659,7 @@ def test_evaluation_headroom_includes_fisher_weight_amplification():
     np.testing.assert_allclose(
         [metrics.intercept_se, metrics.coefficient_se["x"][0]],
         np.sqrt(quasi) * own,
-        rtol=1e-4,  # NEON: the fit keeps its Pearson sum in the weights' unit: five digits at 1e-318
+        rtol=1e-4,  # The fit stores its Pearson sum in weight units (about 5 digits at 1e-318).
         atol=0,
     )
     # Poisson/log Fisher information is w*mu. Form its independent inverse

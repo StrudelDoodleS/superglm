@@ -76,13 +76,12 @@ def _path(on_a, on_r=None, **spline):
 
 
 def _uncounted(text: str) -> str:
-    """NEON: ``text`` without how many of its checkpoints bind."""
+    """Strip binding checkpoint counts from ``text`` so rule-reach wording can be checked independently."""
     return re.sub(r"\d+ of (\d+ checkpoints) bind", r"\1", text)
 
 
 def _rule_lines(summary) -> list[str]:
-    """The text summary's lines that name a rule, each from ``mono=`` on and with its wrapped rest,
-    NEON: ``_uncounted``."""
+    """Return rule lines from ``summary`` (from ``mono=`` onward, unwrapped) with binding counts stripped."""
     rules: list[str] = []
     wrapped = False
     for line in str(summary).splitlines():
@@ -113,7 +112,7 @@ _HELD_AR = "held with a: increasing; held with r: cap(0.8, 1.25)"
 
 @pytest.mark.pins_behaviour
 def test_the_summary_says_what_each_rule_reaches_and_whose_rule_holds_each_interaction(two_owners):
-    """NEON: pins what a rule reaches, said as before (``_uncounted``: how many bind is new)."""
+    """Pins rule-reach wording across text, HTML and reloaded summaries (ignoring binding checkpoint counts)."""
     model, _, _ = two_owners
     summary = model.summary()
     assert _rule_lines(summary) == [f"mono={text}" for text in (_ON_A, _ON_R, _HELD_AB, _HELD_AR)]

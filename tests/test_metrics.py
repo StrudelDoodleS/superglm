@@ -774,8 +774,7 @@ class TestMetricsCaching:
         np.testing.assert_allclose(metrics._mu, model.predict(X), rtol=0.0, atol=0.0)
 
     def test_evaluation_aliases_override_fit_time_estimability(self):
-        """NEON: rank loss on evaluation rows leaves the fit's errors beside its coefficients, and
-        still takes the alias out of the leverage read on those rows."""
+        """Rank loss on evaluation rows leaves the training fit's standard errors intact in ``summary()`` while still truncating the alias in evaluation-row leverage."""
         rng = np.random.default_rng(20260716)
         x1 = rng.normal(size=240)
         x2 = rng.normal(size=240)
@@ -800,7 +799,7 @@ class TestMetricsCaching:
 
     @pytest.mark.parametrize("alias_scale", [1.0, 1e4, 1e6, 1e8])
     def test_evaluation_alias_rank_is_stable_across_column_scales(self, alias_scale):
-        """NEON: moment roundoff near the Gram cutoff must not revive an exact alias in the leverage."""
+        """Moment roundoff near the Gram cutoff must not revive an aliased column in evaluation-row leverage."""
         x = np.linspace(-2.0, 2.0, 120)
         X_fit = pd.DataFrame({"x1": x, "x2": np.cos(x)})
         model = SuperGLM(
@@ -822,7 +821,7 @@ class TestMetricsCaching:
         assert metrics.leverage.sum() == pytest.approx(2.0, rel=roundings, abs=0.0)
 
     def test_evaluation_missing_category_keeps_the_levels_fitted_error(self):
-        """NEON: a level with no evaluation row keeps the error of its own training rows."""
+        """A level absent from the evaluation rows keeps the standard error from its training fit in ``metrics().summary()``."""
         categories = ["A", "B", "C"]
         fit_levels = np.tile(categories, 60)
         X_fit = pd.DataFrame({"category": pd.Categorical(fit_levels, categories=categories)})
@@ -1048,7 +1047,7 @@ class TestMetricsCaching:
         assert category_row.level_exposure_share is None
 
     def test_evaluation_summary_reads_no_evaluation_row(self, monkeypatch):
-        """NEON: the summary of other rows reads the fit's record and forms nothing on those rows."""
+        """Calling ``metrics(other_X, other_y).summary()`` reuses the training fit's summary without transforming the evaluation rows."""
         x_fit = np.linspace(-1.0, 1.0, 120)
         X_fit = pd.DataFrame({"x": x_fit})
         model = SuperGLM(
@@ -4284,7 +4283,7 @@ def test_face_leverage_and_edf_on_weights_far_apart_match_an_exact_reference(hea
     thousands; ``Z'(D + S)Z`` formed from the full Gram still factors at a ratio of
     ``1e12``, and moves leverage by ``1e-5``.
 
-    NEON: pins the leverage of other rows is read on those rows, as before; the summary no longer is.
+    Pins that leverage on other rows or weights is computed on those rows.
     """
     from scipy.linalg import null_space
 
