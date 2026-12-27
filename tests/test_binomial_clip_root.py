@@ -1239,13 +1239,13 @@ def test_every_figure_of_a_held_row_is_the_likelihoods_wherever_float64_holds_it
 
 
 def test_cloglog_rows_past_the_overflow_of_exp_t_publish_their_information():
-    """Ten cloglog rows at a predictor of ``log(720)``: their error is the likelihood's, not blank.
+    """Ten cloglog rows at a predictor of ``log(720)``: their information is the likelihood's, not 0.
 
     ``t = e^eta = 720`` is past 709.78, where ``e^t`` overflows, and each row's
     Fisher information ``t^2 e^-t / (1 - e^-t)`` is ``1.05e-307``, a normal
     float64.  The unfixed row read it as 0, so ``metrics()`` on these rows
-    found no information and showed a blank intercept error; beside rows of
-    less information it would have overstated one.  The reference is the
+    found no information. NEON: read here off the rows' weights and leverage, as the errors
+    ``metrics()`` shows are the fit's own.  The reference is the
     information's logarithm, which nothing overflows.  The rows are scored on
     an ordinary fit, by an offset, so their predictor does not depend on where
     a fit of them would stop.
@@ -1258,9 +1258,9 @@ def test_cloglog_rows_past_the_overflow_of_exp_t_publish_their_information():
     metrics = model.metrics(frame, np.ones(10), offset=offset, sample_weight=np.ones(10))
     log_information = _log_information_rows("cloglog", coefficients[0] + offset)
     assert np.all(log_information > math.log(np.finfo(np.float64).tiny))  # the control
-    expected = math.exp(-0.5 * (math.log(10.0) + float(log_information[0])))
-    np.testing.assert_allclose(metrics.intercept_se_raw, expected, rtol=1e-9)
-    np.testing.assert_allclose(metrics.summary()._coef_rows[0].se, expected, rtol=1e-9)
+    lifted = np.log(metrics._active_info[1]) - metrics._geometry_weight_exponent * math.log(2.0)
+    np.testing.assert_allclose(lifted, log_information, rtol=1e-9)
+    np.testing.assert_allclose(metrics.leverage, 0.1, rtol=1e-9)
 
 
 def test_pearson_residuals_of_logit_rows_past_709_are_the_likelihoods():

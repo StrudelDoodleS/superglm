@@ -833,8 +833,9 @@ def _without_the_value(kind, X, gone, terms, pairs):
         del terms[own]
         return X, terms, [pair for pair in pairs if own not in pair]
     if what == "slope":  # the slopes of the regions with claims at more than one bonus
+        from_average = X["bonus"] - X["bonus"].mean()  # NEON: where the regions are reported
         for name in ("bonus:region[E]", "bonus:region[W]"):
-            X[name], terms[name] = X["bonus"] * X["region"].eq(name[-2]), Numeric()
+            X[name], terms[name] = from_average * X["region"].eq(name[-2]), Numeric()
         return X, terms, []
     X.loc[gone, "region"] = "N"
     if what == "base":

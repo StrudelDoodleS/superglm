@@ -631,10 +631,10 @@ def test_metrics_decides_the_data_rank_as_the_fit_does(rows, monkeypatch):
         "streamed_weighted_factor",
         lambda *args, **kwargs: passes.append(1) or factor(*args, **kwargs),
     )
-    model.metrics(frame, y, sample_weight=weights).coefficient_se
+    model.metrics(frame, y, sample_weight=weights).leverage
     assert passes == [] and decided[0].grey_subspace is not None
     _forced_full_factor(monkeypatch)
-    model.metrics(frame, y, sample_weight=weights).coefficient_se
+    model.metrics(frame, y, sample_weight=weights).leverage
     assert len(passes) == 1
     _assert_same_decisions(decided[0], decided[1])
 
@@ -696,7 +696,7 @@ def test_unpenalized_fits_keep_the_data_rank_on_the_full_factor(monkeypatch):
     spied(metrics_module)
     spied(state_ops)
     half, y_half = frame.iloc[::2].reset_index(drop=True), y[::2]
-    model.metrics(half, y_half).coefficient_se
+    model.metrics(half, y_half).leverage
     solver = model._solver_pirls_result()
     W = state_ops._solver_space_working_weights(model)
     state_ops._legacy_active_state(model, solver, W)
