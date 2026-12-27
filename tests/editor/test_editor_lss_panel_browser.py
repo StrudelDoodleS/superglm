@@ -61,8 +61,8 @@ def _spread_page(open_lss_editor_page, in_view: bool = True, case=None):
     tracked = {}
 
     def prepare(page) -> None:
-        # NEON: web fonts that land after the scroll can put the column back at 0, where the panel is
-        # below the fold and asks for nothing.
+        # Block web fonts so late arrivals cannot reset the column scroll to 0 (hiding the panel
+        # below the fold) and a stalled font host cannot hold up the test.
         page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
         tracked["requests"] = _DistributionRequests(page)
 

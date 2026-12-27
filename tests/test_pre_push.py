@@ -201,7 +201,10 @@ def test_the_tests_wait_for_the_machine_once_and_stamp_only_what_was_checked(tmp
 def test_a_selection_takes_eight_cores_when_free_and_else_queues_for_four(
     tmp_path, monkeypatch, free
 ):
-    """NEON: mutation: one request for 8 cores waited 15 minutes on a full machine."""
+    """A push check stalls on a busy machine if it waits unconditionally for 8 cores.
+
+    A selection takes 8 cores when free immediately and otherwise queues for 4 workers.
+    """
     monkeypatch.setattr(pre_push, "ROOT", _repo(tmp_path))
     _quiet_gate(monkeypatch)
     monkeypatch.setattr(pre_push.shutil, "which", lambda name: name)
@@ -215,7 +218,7 @@ def test_a_selection_takes_eight_cores_when_free_and_else_queues_for_four(
             return 0
         workers = next(word for word in command if word.startswith("--workers="))
         asked.append((command[command.index("--cores") + 1], workers, "--wait-max" in command))
-        code = 0 if free or len(asked) == 2 else 3  # benchboard's exit when it stops waiting
+        code = 0 if free or len(asked) == 2 else 3  # benchboard exit code when --wait-max expires
         assert code in passing
         return code
 
@@ -228,7 +231,10 @@ def test_a_selection_takes_eight_cores_when_free_and_else_queues_for_four(
     shutil.which("sh") is None or shutil.which("uv") is None, reason="needs a POSIX sh and uv"
 )
 def test_the_hook_makes_no_environment_in_a_worktree_without_one(tmp_path):
-    """NEON: mutation: ``uv run --no-sync`` made an empty ``.venv`` beside pyproject.toml."""
+    """Pushing from a worktree without an environment must not leave an empty ``.venv`` behind.
+
+    If the hook omits ``--no-project``, ``uv`` creates a ``.venv`` beside ``pyproject.toml``.
+    """
     (tmp_path / "scripts").mkdir()
     script = tmp_path / "scripts" / "pre_push.py"
     script.write_text("print('ran', '--verify-push')\n", encoding="utf-8")
@@ -248,7 +254,11 @@ def test_the_hook_makes_no_environment_in_a_worktree_without_one(tmp_path):
 def test_the_quick_suites_own_kernel_runs_only_the_changed_tests_the_suite_leaves(
     tmp_path, monkeypatch
 ):
-    """NEON: mutation: the changed files' quick tests ran twice on the host's own kernel."""
+    """Avoid running changed files' quick tests twice on the host's own OpenBLAS kernel.
+
+    When the quick suite runs afterwards, the host kernel keeps only slow, browser and docs
+    tests in the changed-file stage; ``--no-suite`` runs all tests on every kernel.
+    """
     monkeypatch.setattr(pre_push, "ROOT", _repo(tmp_path))
     _quiet_gate(monkeypatch)
     monkeypatch.setattr(pre_push, "_changed_tests", lambda: ["tests/test_a.py"])
@@ -263,7 +273,7 @@ def test_the_quick_suites_own_kernel_runs_only_the_changed_tests_the_suite_leave
     monkeypatch.setattr(pre_push, "_run", run)
     pre_push.main([])
     assert left == {"Haswell": False, "SkylakeX": True}
-    pre_push.main(["--no-suite"])  # with no suite after it, every kernel runs them all
+    pre_push.main(["--no-suite"])  # without the quick suite, every kernel runs all tests
     assert left == {"Haswell": False, "SkylakeX": False}
 
 

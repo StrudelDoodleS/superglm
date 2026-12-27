@@ -90,7 +90,10 @@ def test_a_push_run_drops_its_coverage_shards_and_a_pull_request_run_keeps_them(
 
 
 def test_the_listing_is_given_time_for_a_first_run_in_a_new_worktree(monkeypatch) -> None:
-    """NEON: mutation: a 120 s limit, where a first listing (no byte code yet) takes 110 s of CPU."""
+    """A tight collection timeout fails on a busy machine in a new worktree without bytecode.
+
+    A cold listing needs about 110 s of CPU, so the subprocess timeout must stay at least 600 s.
+    """
     limits = []
 
     def listing(cmd, **kwargs):

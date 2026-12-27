@@ -81,7 +81,8 @@ def collect_non_browser_nodeids(root: Path = ROOT) -> set[str]:
         check=True,
         capture_output=True,
         text=True,
-        timeout=600,  # NEON: only a guard against a hang; a first listing compiles every test file
+        # Guard against a hang while leaving room for cold compilation in a new worktree.
+        timeout=600,
     )
     return {
         line for line in completed.stdout.splitlines() if line.startswith("tests/") and "::" in line

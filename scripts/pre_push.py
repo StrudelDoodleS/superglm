@@ -17,13 +17,18 @@ The checks, in order, stopping at the first failure:
    (``OPENBLAS_CORETYPE``): a test that asserts one kernel's rounding fails
    here instead of on a CI runner with another CPU. A kernel this CPU cannot
    execute is skipped; with neither (ARM64), the tests run once as dispatched.
+   When the quick suite will run next, the forced kernel matching this host's
+   own OpenBLAS kernel runs only their slow, browser and docs tests, because
+   step 5 runs their quick tests on that kernel; ``--no-suite`` runs every
+   test in those files on each runnable kernel.
 5. The quick suite, ``scripts/run_test_suite.py -m "not slow and not browser
-   and not docs"``: the test files the change reaches, by the test map
-   ``scripts/test_map.py`` keeps (its docstring gives every rule), the closest
-   to the change first and a few minutes of them at most; or the whole
-   quick suite when there is no map or with ``--full``. A whole-suite run on a
-   clean tree records a new map. GitHub runs every test before a merge, so a
-   failure left out here costs a CI round, not a bad merge.
+   and not docs"``, on the host's own OpenBLAS kernel: the test files the
+   change reaches, by the test map ``scripts/test_map.py`` keeps (its
+   docstring gives every rule), the closest to the change first and a few
+   minutes of them at most; or the whole quick suite when there is no map or
+   with ``--full``. A whole-suite run on a clean tree records a new map.
+   GitHub runs every test before a merge, so a failure left out here costs a
+   CI round, not a bad merge.
 
 When every check passes on a clean tree, the commit is stamped as passed, with
 which suite passed (a selection of N of the map's M tests, or the whole quick
@@ -37,9 +42,12 @@ the checks again. The hook takes a moment: git opens its connection to the
 remote before running the hook, and a remote drops a connection left idle for
 the length of the checks. ``git push --no-verify`` skips the hook.
 
-On a machine with ``benchboard`` on the path, the tests run as one job of it,
-which waits its turn once. Native Windows, macOS and ARM64 behaviour still needs CI's runners; no
-local check stands in for them.
+On a machine with ``benchboard`` on the path, steps 4 and 5 run as one job.
+A selection (and ``--no-suite`` with changed tests) tries for 8 cores
+without waiting and, if they are busy, queues for 4 and runs the same tests
+on 4 workers; a full quick suite queues once for the larger core count.
+Native Windows, macOS and ARM64 behaviour still needs CI's runners; no local
+check stands in for them.
 """
 
 from __future__ import annotations
@@ -64,17 +72,17 @@ QUICK = "not slow and not browser and not docs"
 # them. A forced kernel the host cannot execute crashes, so it is skipped.
 KERNELS = {"Haswell": ("AVX2", "FMA3"), "SkylakeX": ("AVX512_SKX",)}
 NO_TESTS_COLLECTED = 5
-# NEON: a selection asks for 8 cores (half the machine, so two can run at once) and, when they are
-# not free at once, for 4, which a busy machine frees sooner. The same tests run on either.
+# A selection tries for 8 cores without waiting (half the machine, so two fit at once)
+# and queues for 4 when busy, running the same tests on whichever count is granted.
 WORKERS = 8
 BUSY_WORKERS = 4
-NO_SLOT = 3  # NEON: benchboard's exit code when it gave up waiting and never ran the command
+NO_SLOT = 3  # benchboard exit code when the wait limit expires before the job starts
 TY_EXTRAS = ("dev", "bench", "plotting")
 # Git runs the hook from the top of the worktree being pushed. A branch from
 # before the gate has no script, and one from before the stamps has a script
 # without --verify-push; both push as they did then.
-# NEON: --no-project: --no-sync makes an empty .venv in a worktree that has none, and the check
-# needs only the standard library, on any Python the package supports.
+# --no-project avoids creating a .venv in a worktree without one; --verify-push uses
+# only the standard library, and --python '>=3.12' guards against a stale local Python.
 HOOK_MARK = "# Installed by scripts/pre_push.py --install."
 HOOK = f"""#!/bin/sh
 {HOOK_MARK}
@@ -155,8 +163,8 @@ def _runnable_kernels() -> list[str | None]:
 
 
 def _native_kernel() -> str | None:
-    """NEON: the kernel OpenBLAS takes on this host when none is forced."""
-    import numpy  # noqa: F401  (loads the OpenBLAS asked about)
+    """Return the OpenBLAS kernel this host dispatches when none is forced, or ``None``."""
+    import numpy  # noqa: F401  (loads OpenBLAS for threadpoolctl)
     from threadpoolctl import threadpool_info
 
     return next((lib["architecture"] for lib in threadpool_info() if "architecture" in lib), None)
@@ -452,8 +460,8 @@ def _tests(options: argparse.Namespace, start: str | None, selection=None) -> No
     """Run the tests on the tree, and stamp ``start`` if it is still what is checked out."""
     pytest = ["uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-p", "no:randomly"]
     changed = _changed_tests()
-    # NEON: the quick suite runs the changed files' quick tests on the host's own kernel, so here
-    # that kernel is left with their slow, browser and docs tests.
+    # The quick suite runs the changed files' quick tests on the host's own kernel, so that
+    # kernel only needs their slow, browser and docs tests here (unless --no-suite is set).
     native = None if options.no_suite or not changed else _native_kernel()
     for kernel in _runnable_kernels() if changed else ():
         env = dict(os.environ) if kernel is None else {**os.environ, "OPENBLAS_CORETYPE": kernel}
