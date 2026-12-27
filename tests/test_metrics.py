@@ -1074,6 +1074,25 @@ class TestMetricsCaching:
 
         assert transformed_rows == []
 
+    def test_a_saved_evaluation_keeps_the_errors_of_the_fit_it_was_made_from(self):
+        """NEON: refitting the model, before the evaluation is read, left the evaluation with the
+        second fit's coefficients and errors beside the first fit's deviance.
+        """
+        rng = np.random.default_rng(9153)
+        X = pd.DataFrame({"x": rng.uniform(-1, 1, 400), "g": rng.choice(list("abc"), 400)})
+        y = rng.poisson(np.exp(0.3 * X["x"])).astype(float)
+        features = {"x": Spline(k=6), "g": Categorical(base="a")}
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features=features).fit(X, y)
+        read_now, saved = (model.metrics(X[:100], y[:100]) for _ in range(2))
+
+        def read(m):
+            rows = [(row.name, row.coef, row.se, row.wald_p) for row in m.summary()._coef_rows]
+            return rows, m.intercept_se, m.deviance
+
+        first = read(read_now)
+        model.fit(X, 5.0 * y)
+        assert read(saved) == first != read(model.metrics(X[:100], y[:100]))
+
     def test_direct_metrics_without_X_uses_fitted_design(self, fitted_poisson):
         """Simulation diagnostics may supply fitted means without repeating fit X."""
         model, _, y, weights = fitted_poisson

@@ -607,7 +607,9 @@ class ModelMetrics:
         _mu: NDArray | None = None,
         _contract_checked: bool = False,
     ):
-        self._model = model
+        # NEON: this fit's own record: a refit gives ``model`` a new ``__dict__`` and leaves this one.
+        self._model = object.__new__(type(model))
+        self._model.__dict__ = model.__dict__
         self._contract_checked = _contract_checked
         self._family = model._distribution
         self._link = model._link

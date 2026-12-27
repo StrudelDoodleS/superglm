@@ -792,11 +792,16 @@ def test_a_constant_response_has_no_smoothing_to_pay_for():
     assert np.isfinite(model.summary()._info["aic"])
 
 
+@pytest.mark.pins_behaviour
 def test_an_earlier_metrics_object_keeps_its_own_fit(searched):
-    """An earlier ``metrics()`` object must keep its AIC after refitting, release fit arrays, and unpickle older saves."""
+    """An earlier ``metrics()`` object must keep its AIC after refitting, release fit arrays, and unpickle older saves.
+
+    NEON: pins all three, now that the object holds the record of the fit it was made from.
+    """
     source, X, y = searched
     model = pickle.loads(pickle.dumps(source))
-    metrics, fitted = model.metrics(X, y), weakref.ref(model._fit_mu)
+    # NEON: the fitted means stay, with the estimated theta whose interval is read from them.
+    metrics, fitted = model.metrics(X, y), weakref.ref(model._fit_null_mu)
     old = pickle.loads(pickle.dumps(metrics))
     model.fit(X, y)
     assert metrics.aic == source.metrics(X, y).aic
