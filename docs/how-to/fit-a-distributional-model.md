@@ -743,27 +743,31 @@ methods: a free share above $u$ (the split method) can fit much better, while a
 body that sets its own share (the layer method) has one parameter fewer and
 parameters you can compare across books.
 
-**Factor levels absent from a piece.** Because each piece is fitted on its own
-rows, a factor level with claims below $u$ may have none above $u$ (or, in the
-split method, none below $u$). NEON: each piece is fitted exactly as it would be
-alone on its rows; the other levels are added after the fit and move no number.
-Where a trained level has no rows in a piece, the fit keeps it readable and warns
-(except where the term's own `unseen=` already routes it): a `cat()` factor uses
-the piece's reference level (NEON: or the group named in `unseen=`, which needs
-rows in the piece, or `levels=`, or a category column; without them the fit
-stops), `re()` and `FactorSmooth` use the piece's population value, and an
-ordered factor takes its place on the piece's fitted curve. NEON: `levels=` in a
-term stands: a level it leaves out is refused, or read as `unseen=` says, though
-another piece has it. NEON: `base="a"` needs rows at `"a"` in each piece that
-has the term, or the fit stops; with `levels=` or a category column the piece
-takes another reference level and warns instead. NEON: a piece that cannot fit a
-factor because its rows have one level of it omits that factor and any
-interactions built on it, with a warning; `re()`,
-`FactorSmooth(..., basis="fs")` and an ordered P-spline can be fitted on one
-level and stay. NEON: when no other term of the piece uses the column, the piece
-does not read it, so every value of it, a new one too, gets the same prediction
-from that piece. NEON: elsewhere a level absent from all training rows is refused
-unless the term sets `unseen=` to another rule.
+**Factor levels absent from a piece.** Each piece is fitted on its own rows, so
+a factor level with claims below $u$ may have none above $u$ (or, in the split
+method, none below $u$). Any trained level without rows in a piece is kept
+readable after the fit — leaving the fitted numbers for levels with rows
+unchanged — with a warning unless `re()`, `FactorSmooth` or `unseen=<group>`
+already routes it:
+
+| Term | How a trained level without rows in the piece is read |
+| --- | --- |
+| `cat(...)` | The piece's reference level (an absent named `base=` falls back to the piece's most exposed level) |
+| `cat(..., unseen=<group>)` | That group when the piece has rows in it |
+| `re(...)`, `FactorSmooth(...)` | The piece's population value |
+| Ordered factor | Its place on the piece's fitted curve |
+
+If a piece has rows for only one level of a factor it cannot fit on one level,
+that factor and its interactions are left out of the piece with a warning;
+`re()`, `FactorSmooth(..., basis="fs")` and ordered P-splines fit one level and
+stay. When no other term in the piece uses that column, the piece does not read
+it, so any value in that column — including a new one — gives the same
+prediction from that piece; otherwise, levels absent from all training rows or
+omitted from `levels=` follow `unseen=` (refused by default). A fit stops if
+`unseen=<group>` names a group absent from the piece without declared levels, if
+`FactorSmooth(..., basis="sz", levels=...)` declares a level without rows here
+(unless `select=True`), or if an ordered curve has too few distinct levels in
+the piece for its basis.
 
 #### Examples
 

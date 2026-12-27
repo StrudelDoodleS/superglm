@@ -1370,11 +1370,11 @@ def test_a_factor_with_one_level_above_the_threshold_is_left_out_of_the_tail(met
 @pytest.mark.parametrize("kind", ["blank", "curve"])
 @pytest.mark.parametrize("method", ["layer", "split"])
 def test_a_tail_says_when_it_no_longer_reads_the_column_of_a_factor_it_leaves_out(method, kind):
-    """NEON: a factor with one level above the threshold is left out though blanks lie below it.
+    """Omitting a single-level factor works with body-only blanks and reports whether the column stays read.
 
-    NEON: the warning says that the tail does not read the column, unless another term of the
-    tail does. If this fails, the fit stops, or the warning is untrue for a curve per level.
-    Mutation check: on ``617a73092`` both fits stop; on ``de19179d2`` the one with blanks does.
+    If this fails, fitting stops when only blanks appear in another level below the threshold, or
+    the omission warning falsely claims the column is unread beside a per-level smooth. Mutation
+    check: on ``617a73092`` both cases stop; on ``de19179d2`` the blank case stops.
     """
     X, y = _claims_missing_above(["b"])
     curves = interaction(FactorSmooth("x", group="region", basis="fs"))
@@ -1475,11 +1475,11 @@ _ORDERED = OrderedCategorical(order=["a", "b", "c"], basis=Spline(kind="ps", k=5
     ],
 )
 def test_a_tail_is_the_fit_of_its_own_rows_alone(method, absent, codes, terms):
-    """NEON: a splice's tail equals the same tail fitted alone on its rows, whatever its terms.
+    """A splice tail matches fitting the same tail alone on its rows across term declarations.
 
-    NEON: ``absent`` regions have small claims only. If this fails, a level that only the body has moves the tail's numbers or stops its fit.
-    Mutation check: on ``de19179d2`` every case fails; on ``617a73092`` all but the last two do,
-    as ``predict`` refuses region ``'a'``.
+    If this fails, a level present only in the body stops the tail fit or moves its fitted values,
+    standard errors or smoothing parameters. Mutation check: on ``de19179d2`` every case fails; on
+    ``617a73092`` all but the last two fail when ``predict`` rejects region ``'a'``.
     """
     X, y = _claims_missing_above(list(absent))
     X["region"] = X["region"].map(dict(zip("abc", codes, strict=True)))
@@ -1498,10 +1498,11 @@ def test_a_tail_is_the_fit_of_its_own_rows_alone(method, absent, codes, terms):
 
 @pytest.mark.parametrize("method", ["layer", "split"])
 def test_a_named_reference_level_with_no_large_claim_falls_back(method):
-    """NEON: ``base="a"`` without tail rows at ``"a"`` gives the tail of a term that names no base.
+    """A named ``base=`` absent from the tail falls back to the tail's default reference level and warns.
 
-    NEON: a base that no training row has is still refused. Mutation check: on ``617a73092`` the
-    fit stops with "Base 'a' not found in levels".
+    If this fails, naming a body-only reference level stops the splice fit or diverges from
+    leaving ``base=`` unset, or a base absent from all training rows is accepted instead of
+    raising. Mutation check: on ``617a73092`` the fit stops with ``"Base 'a' not found in levels"``.
     """
     X, y = _claims_missing_above(["a"])
 
@@ -1521,9 +1522,10 @@ def test_a_named_reference_level_with_no_large_claim_falls_back(method):
 
 @pytest.mark.pins_behaviour
 def test_the_declared_levels_of_a_tail_term_stand():
-    """NEON: a level that ``levels=`` leaves out is refused at prediction, though the body has it.
+    """Pin that a tail term's explicit ``levels=`` declaration keeps its levels and their order.
 
-    NEON: if this fails, a splice widens a declaration. The order of the declaration stands too.
+    If this fails, fitting a splice widens a user-declared ``levels=`` list with body-only levels
+    or reorders the declared levels.
     """
     X, y = _claims_missing_above(["a"])
     tail = GeneralizedParetoLSS()
