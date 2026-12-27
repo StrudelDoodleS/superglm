@@ -61,6 +61,7 @@ against its reference level, with a trailing `(any other level)` row at its base
 fitted level followed by a trailing `(any other level)` row at `1.0` for any unlisted level (omitted
 under `unseen="error"`).
 Random-effect levels keep their raw values, so look them up by value as in a `SuperGLM` workbook,
-whereas categorical levels are stored as text (`str(level)`). A training
+whereas categorical levels are stored as text (`str(level)`; NEON: of the level as fitted, in the
+interactions too). A training
 level that is not found is a lookup mistake, not an unseen level. The tables follow the curves the
 model predicts with, so a model whose curves were changed by hand is tabulated as drawn.

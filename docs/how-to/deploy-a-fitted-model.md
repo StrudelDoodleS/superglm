@@ -273,14 +273,18 @@ Rules a loader must implement (and one it must not assume):
      `predict()` uses). Whole numbers outside `[-2**53, 2**53]`, which Excel
      rounds as numbers, and `pd.cut` interval labels are written as text; text
      labels such as `#N/A` or values starting with `=`, `+`, `-` or `@` stay
-     literal text and never become errors or formulas. Both `RandomEffect` rows
-     and `FactorSmooth` column
-     headings keep their raw values; only a spline-by-categorical interaction
-     uses text headings.
+     literal text and never become errors or formulas. NEON: a time finer than a
+     millisecond (such as `23:59:59.999999`) is written as text; days, whole seconds
+     and milliseconds stay dates. NEON: every interaction row and column heading keeps
+     the type of the factor's own table, and a grouped factor lists its original
+     levels in both.
    - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values, so
      look them up by value as in a `SuperGLM` workbook. Categorical levels are
      stored as text (`str(level)`, so `"100"` for a whole number and `"100.0"`
-     for a decimal): compare those as text.
+     for a decimal): compare those as text. NEON: the same text heads their
+     interaction rows and columns, and it is the text of the level as fitted: if the
+     column's type has changed since the fit (100 is now 100.0), convert it back
+     before the lookup.
 
    Always rate the training data once from the workbook and compare with
    `predict()` (or `predict_parameters()` for `SuperLSS`): a training level that

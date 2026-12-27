@@ -5,6 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, replace
+from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ from superglm.features.interaction import (
     SplineCategorical,
     SplineNumeric,
     average_numbers,
+    interaction_cells,
 )
 from superglm.features.missing import (
     LEVEL,
@@ -722,14 +724,25 @@ def _require_ppform_exportable(
             )
 
 
-def _read_at_new(spec: Any) -> str | None:
-    """Return the level name (as text) that a ``Categorical`` routes unseen levels to.
+def _read_at_new(spec: Any) -> Any:
+    """Return the fitted level that a ``Categorical`` routes unseen levels to.
 
     Returns ``None`` when ``spec`` is not a ``Categorical`` or refuses unseen levels.
     """
     if not isinstance(spec, Categorical) or spec.unseen == "error":
         return None
-    return str(spec._base_level if spec.unseen == "base" else spec.unseen)
+    return spec._base_level if spec.unseen == "base" else spec.unseen
+
+
+def as_cell(value: Any) -> Any:
+    """NEON: Return ``value``, or its text where a worksheet number or date would not hold it.
+
+    NEON: whole numbers past ``2**53``; times finer than the millisecond a worksheet date keeps.
+    """
+    if isinstance(value, Integral) and abs(int(value)) > 2**53:
+        return str(value)
+    finer = getattr(value, "microsecond", 0) % 1000 or getattr(value, "nanosecond", 0)
+    return str(value) if finer else value
 
 
 def level_table(
@@ -740,6 +753,8 @@ def level_table(
     relativity: NDArray,
     weights: NDArray | None,
     shift: float = 0.0,
+    *,
+    as_text: bool = False,
 ) -> pd.DataFrame:
     """Return a factor rating table with level, ``Relativity`` and ``Weight`` columns.
 
@@ -748,6 +763,9 @@ def level_table(
     unseen levels, appends an ``ANY_OTHER`` row holding the unseen-level relativity
     (``exp(-shift)`` for random effects, or the routed level's relativity for a
     ``Categorical``) and the total weight of unlisted non-blank rows.
+
+    NEON: ``as_text`` writes the levels as ``str(level)``. Raises ``ValueError`` when two
+    levels print alike.
     """
     rows, distinct = pd.factorize(labelled(spec, column))
     spelled = getattr(spec, "_canonical", None) or getattr(spec, "_canonical_level_labels", None)
@@ -762,8 +780,14 @@ def level_table(
         keys.append(ANY_OTHER)
         read = _read_at_new(spec)
         groups = {} if grouping is None else grouping.original_to_group
-        at = [str(groups.get(level, level)) for level in levels]
+        at = [groups.get(level, level) for level in levels]
         factors.append(np.exp(-shift) if read is None else factors[at.index(read)])
+    keys = [str(key) if as_text else key for key in keys]
+    if len(set(map(as_cell, keys))) < len(keys):
+        raise ValueError(
+            f"NEON: {name!r} cannot be exported: two of its levels print alike in the table. "
+            "Recode the column so that every level has its own text, then refit."
+        )
     return pd.DataFrame({name: keys, "Relativity": factors, "Weight": held[: len(keys)]})
 
 
@@ -958,7 +982,10 @@ def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
     with the same name would leave a loader with two entries under one key.
     """
     for name, spec in specs.items():
-        if getattr(spec, "unseen", "error") != "error" and ANY_OTHER in spec._levels:
+        grouping = getattr(spec, "_grouping", None)
+        if getattr(spec, "unseen", "error") != "error" and ANY_OTHER in (
+            spec._levels if grouping is None else grouping.all_original_levels
+        ):
             raise ValueError(
                 f"{name!r} cannot be exported because it contains a level {ANY_OTHER!r}, "
                 "which is reserved for unlisted levels in the rating table. "
@@ -978,18 +1005,49 @@ def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
         return block
     return replace(
         block,
-        note=_joined(block.note, f"{ANY_OTHER}: unlisted levels are predicted as {read!r}."),
+        note=_joined(block.note, f"{ANY_OTHER}: unlisted levels are predicted as {str(read)!r}."),
     )
+
+
+def _as_listed(table: pd.DataFrame, spec: Any, axis: int) -> pd.DataFrame:
+    """NEON: Return ``table`` with the rows (``axis`` 0) or columns (1) that ``spec``'s main table lists.
+
+    NEON: a group is repeated for each original level, and ``ANY_OTHER`` copies the level new
+    levels are read at. Both are found by fitted level, not by text.
+    """
+    if not isinstance(spec, Categorical):
+        return table
+    keys = list(table.columns[1:] if axis else table.iloc[:, 0])
+    at, grouping = {level: place for place, level in enumerate(keys)}, spec._grouping
+    listed = list(at.items())
+    if grouping is not None:
+        # NEON: a pinned group has no row or column of its own in the cells and reads the base's.
+        listed = [
+            (level, at.get(group, at[spec._base_level]))
+            for level in grouping.all_original_levels
+            if (group := grouping.original_to_group[level]) in spec._levels
+        ]
+    if (read := _read_at_new(spec)) is not None:
+        listed.append((ANY_OTHER, at.get(read, at[spec._base_level])))
+    levels, places = map(list, zip(*listed, strict=True))
+    if levels == keys:
+        return table
+    if axis:
+        table = table.iloc[:, [0, *(place + 1 for place in places)]]
+        return table.set_axis([table.columns[0], *levels], axis=1)
+    table = table.iloc[places].reset_index(drop=True)
+    table.isetitem(0, pd.Series(levels, dtype=object))
+    return table
 
 
 def with_blank_cells(
     block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any]
 ) -> InteractionTableBlock:
-    """Return ``block`` with any ``"(missing)"`` or ``ANY_OTHER`` rows, columns and notes.
+    """NEON: Return ``block`` with its parents' main-table levels, ``"(missing)"`` entries and notes.
 
     Appends ``1.0`` ``"(missing)"`` entries for parents that opt in to blanks (or a
-    training-average note for numeric slopes), and an ``ANY_OTHER`` row or column
-    copying the routed level for any ``Categorical`` parent that predicts unseen levels.
+    training-average note for numeric slopes), and lists each ``Categorical`` parent's
+    levels as its main table does (``_as_listed``).
     """
     if isinstance(ispec, FactorSmooth):
         return block  # Prediction refuses blanks in either FactorSmooth column.
@@ -1007,12 +1065,17 @@ def with_blank_cells(
     if getattr(one, "_blank", None) is not None and LEVEL not in set(table.iloc[:, 0]):
         row = pd.DataFrame([[LEVEL, *np.ones(table.shape[1] - 1)]], columns=table.columns)
         table = pd.concat([table.astype({table.columns[0]: object}), row], ignore_index=True)
-    if (read := _read_at_new(two)) is not None:
-        table = table.assign(**{ANY_OTHER: table[next(c for c in table if str(c) == read)]})
-    if (read := _read_at_new(one)) is not None:
-        row = table[table.iloc[:, 0].astype(str) == read].assign(**{table.columns[0]: ANY_OTHER})
-        table = pd.concat([table, row], ignore_index=True)
-    return replace(block, table=table, note=note)
+    return replace(block, table=_as_listed(_as_listed(table, two, 1), one, 0), note=note)
+
+
+def pair_block(name: str, raw: dict, parent1: str, sign: float = 1.0) -> InteractionTableBlock:
+    """NEON: Return a categorical pair's cells, each raised to ``sign``, keyed by raw fitted level."""
+    # NEON: read by pair of levels: "level1:level2" labels collide once a level holds a colon.
+    cells, levels1, levels2 = interaction_cells(raw), raw["levels1"], raw["levels2"]
+    values = [[cells.get((one, two), 1.0) ** sign for two in levels2] for one in levels1]
+    table = pd.DataFrame(values, columns=pd.Index(levels2, dtype=object))
+    table.insert(0, _row_key_header(parent1, levels2), pd.Series(levels1, dtype=object))
+    return InteractionTableBlock(name=name, table=table, kind="cells")
 
 
 def _fit_used_offset(model: SuperGLM) -> bool:
@@ -1053,9 +1116,8 @@ def _require_log_link_export(model: SuperGLM) -> None:
 def _require_distinct_level_texts(model: SuperGLM) -> None:
     """Raise ``ValueError`` when a curve-by-level interaction has distinct levels with the same text.
 
-    A ``SplineCategorical`` keys columns by level text, so ``1`` and ``"1"``
-    would collide on one column. A ``FactorSmooth`` uses raw level values as
-    column headers, but text-comparing readers still could not tell them apart.
+    NEON: both use raw level values as column headers, but a reader that compares text
+    could not tell ``1`` and ``"1"`` apart.
     """
     for name in model._interaction_order:
         ispec = model._interaction_specs[name]
@@ -1848,7 +1910,7 @@ def _continuous_interaction_block(
     (rows, at1), (columns, at2) = (
         _grid_axis_keys(model, parent, nodes) for parent, nodes in ((parent1, x1), (parent2, x2))
     )
-    table = pd.DataFrame(relativity[np.ix_(at1, at2)], columns=[str(key) for key in columns])
+    table = pd.DataFrame(relativity[np.ix_(at1, at2)], columns=columns)
     table.insert(0, _row_key_header(parent1, columns), rows)
     return InteractionTableBlock(name=name, table=table, kind=kind, note=note)
 
@@ -1888,7 +1950,13 @@ def _number_by_factor_block(
     held = {at: ends for at, ends in raw["held_ranges"].items() if at != ispec._base_level}
     if held:
         # Predictions clamp the numeric column to a separated level's observed range.
-        ranges = ", ".join(f"{_fmt(lo)} to {_fmt(hi)} at {at}" for at, (lo, hi) in held.items())
+        grouping = ispec._cat_grouping
+        members = {} if grouping is None else grouping.group_to_originals
+        ranges = ", ".join(
+            f"{_fmt(lo)} to {_fmt(hi)} at {level}"
+            for at, (lo, hi) in held.items()
+            for level in members.get(at, [at])
+        )
         block = replace(
             block,
             note=(
@@ -1977,14 +2045,13 @@ def _spline_categorical_block(
         )
         return block if note is None else replace(block, note=f"{block.note}. {note}")
     curves, ones = np.exp(log_deviation).T, np.ones(len(keys))
+    # NEON: columns are keyed by the raw level value, as the factor's own rows are.
+    factor = dict(zip(ispec.banded_levels, curves, strict=True))
     if isinstance(ispec, FactorSmooth):
-        # Key columns by the raw level value, matching random-effect rows so value lookups find them.
-        factor = dict(zip(ispec.banded_levels, curves, strict=True))
         levels = [*factor, *([ANY_OTHER] if ispec.unseen == "population" else [])]
         note = _joined(note, _unlisted_note(ispec))
     else:
-        factor = dict(zip(map(str, ispec._non_base), curves, strict=True))
-        levels = [str(level) for level in ispec._cat_levels]
+        levels = ispec._cat_levels
     columns = {_row_key_header(parent1, levels): keys}
     for level in levels:
         columns[level] = factor.get(level, ones)
@@ -2074,24 +2141,10 @@ def _interaction_blocks(
                 f"Interaction {name!r} is not yet exportable as a rating table."
             )
 
-        from superglm.features.interaction import interaction_cells
-
-        levels2 = raw["levels2"]
-        cells = interaction_cells(raw)
-        rows = [
-            [level1, *(cells.get((level1, level2), 1.0) for level2 in levels2)]
-            for level1 in raw["levels1"]
-        ]
-        columns = [_row_key_header(parent1, levels2), *levels2]
-        table = pd.DataFrame(rows, columns=columns)
         from superglm.model.separated_levels import marked_cells
 
-        marked = marked_cells(model, name)
-        blocks.append(
-            InteractionTableBlock(
-                name=name, table=table, kind="cells", note=separated_block_note(model, name, marked)
-            )
-        )
+        note = separated_block_note(model, name, marked_cells(model, name))
+        blocks.append(replace(pair_block(name, raw, parent1), note=note))
     return [
         with_blank_cells(block, model._interaction_specs[block.name], model._specs)
         for block in blocks
@@ -2354,13 +2407,9 @@ def build_rating_table_payload(
     ``Categorical``, ``OrderedCategorical``, ``Numeric``, ``Piecewise``, and
     categorical-by-categorical (or ordinal-parent spline-by-categorical, or
     ordinal-by-ordinal tensor) interactions are tabulated without binning and
-    reproduce ``model.predict`` to float64 round-off. One interaction limitation
-    applies: interactions whose ``Categorical`` parent uses ``grouping=`` are
-    keyed on grouped level labels while the main-effect block expands to raw
-    labels with no map between them (so the multiplicative product contract
-    holds for ungrouped categorical interaction parents). An
-    ``OrderedCategorical`` parent, grouped or not, is keyed on the same raw
-    level labels as its main block.
+    reproduce ``model.predict`` to float64 round-off. NEON: an interaction's
+    rows and columns are keyed on the levels its parents' main blocks list,
+    in the same type, the original levels of a ``grouping=`` included.
 
     ``RandomEffect`` is also unbinned and matches default ``model.predict`` to
     float64 round-off: one row per fitted level, followed by ``(any other
@@ -2499,7 +2548,7 @@ def build_rating_table_payload(
     grid-shaped interaction over a ``Categorical`` or unspec'd parent is refused
     with ``NotImplementedError``. ``SplineCategorical`` interactions on
     numeric parents export as ``"spline_cells"`` blocks keyed on covariate bins
-    and categorical level text (base level ``1.0``; distinct levels sharing one
+    and categorical levels (base level ``1.0``; distinct levels sharing one
     text raise ``ValueError``). When the categorical parent predicts unseen
     levels (``unseen="base"`` or a named group), the block ends with an
     ``(any other level)`` column matching the base level (``1.0``) or that

@@ -7,6 +7,7 @@ are merged into a neighbour's band and mis-rated.
 import numpy as np
 import pandas as pd
 import pytest
+from openpyxl import load_workbook
 
 import superglm as sg
 
@@ -128,3 +129,26 @@ def test_values_with_decimals_keep_the_quantile_bands(book, strategy, n_bands, l
     keys = list(tables["month"].index)
     assert len(keys) == n_bands and "[6.5, 7.0)" in keys
     assert keys[-1].startswith(f"[{last}.0, 12.0")
+
+
+def test_a_saved_workbook_rates_a_whole_number_without_rows_as_predict_does(tmp_path):
+    """NEON: the band of a score the book holds no row of would be read half way to the next score, 26% out."""
+    score = np.tile([0, 1, 2, 3, 7, 8, 9, 10], 100)
+    code = np.repeat([1.0, 2.0], 400)  # NEON: read back as whole numbers, in both tables
+    X, noise = pd.DataFrame({"score": score, "code": code}), np.random.default_rng(5)
+    y = np.exp(0.46 * score + 0.05 * code * score) * noise.gamma(80.0, 1 / 80.0, len(X))
+    curve, factor = sg.s("score", k=6), sg.cat("code")
+    terms = [curve, factor, sg.interaction(curve, factor, name="pair")]
+    model = sg.SuperGLM(family="gamma", selection_penalty=0.0, terms=terms).fit_reml(X, y)
+    path = model.export_rating_tables(tmp_path / "t.xlsx", X, y, impact_bins=())
+    rows = list(load_workbook(path)["Rating Tables"].iter_rows(values_only=True))
+    pair = next(at for at, row in enumerate(rows) if row[0] == "pair") + 2
+    by_code = {row[3]: row[4] for row in rows[7:9]}
+    assert rows[pair][1:3] == tuple(by_code)
+    for column, level in enumerate(by_code, start=1):
+        read = [
+            rows[1][2] * rows[7 + at][1] * by_code[level] * rows[pair + 1 + at][column]
+            for at in range(11)
+        ]
+        predicted = model.predict(pd.DataFrame({"score": np.arange(11), "code": level}))
+        np.testing.assert_allclose(read, predicted, rtol=1e-9)

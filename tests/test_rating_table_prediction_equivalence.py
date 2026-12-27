@@ -968,79 +968,15 @@ def test_the_interaction_factor_is_load_bearing_not_decorative():
     assert np.abs(np.log(cells)).max() > 0.05
 
 
-def test_a_grouped_interaction_parent_keys_its_two_blocks_differently():
-    """The exactness claim above stops at a grouped parent, and this says where.
-
-    The interaction fixture uses two ungrouped ``Categorical`` parents, and its
-    own docstring says the grouped ``territory`` is avoided deliberately.  That
-    is an absence, and an absence pins nothing: the payload docstring claims a
-    product contract over "the categorical-by-categorical interaction" with no
-    qualification a reader could act on, and nothing here would have noticed.
-
-    So the excluded configuration is fitted and its shape fixed.
-    ``_categorical_block`` expands the main effect back to the six original
-    levels while ``_interaction_blocks`` keys cells on the four grouped ones,
-    and no block carries the map, so a consumer starting from a raw row has
-    nothing to look up.  This is a characterisation of a pre-existing gap
-    (issue #286) rather than a fix: it fails the moment the export starts
-    emitting the mapping or the original-level cells, which is the point --
-    whoever does that has to come here and correct the contract beside it.
-    """
+def test_a_grouped_interaction_parent_keys_its_two_blocks_alike():
+    """NEON: interaction cells keyed on groups would leave a raw level of the frame without a factor (issue #286)."""
     model, X, y, sample_weight = _fit("grouped_interaction")
     payload = _payload(model, X, y, sample_weight, "native")
-
-    main = next(block for block in payload.main_effects if block.name == "territory")
-    interaction = next(block for block in payload.interactions)
-    assert interaction.name == "territory:segment"
-
-    main_keys = [str(level) for level in main.table["territory"]]
-    interaction_keys = [str(key) for key in interaction.table[interaction.table.columns[0]]]
-    raw_levels = {str(value) for value in X["territory"]}
-
-    # The main effect is keyed on what the frame holds; the interaction is not.
-    assert main_keys == _TERRITORY_LEVELS
-    assert interaction_keys == ["t1", "t2+t3", "t4+t5", "t6"]
-    assert raw_levels - set(interaction_keys) == {"t2", "t3", "t4", "t5"}
-
-    # No block anywhere in the payload carries the original-to-group map, so
-    # the gap cannot be closed by a consumer reading the workbook.  Scanned over
-    # every CELL and every column HEADER of every main-effect and interaction
-    # block -- not the first column of the main effects alone, which would leave
-    # a map green if it arrived as an extra column, an interaction-block column
-    # or a sheet of its own, and so would promise a tripwire for two of #286's
-    # three remedies without having one.
-    grouped_label = "t2+t3"
-    carriers = sorted(
-        block.name
-        for block in (*payload.main_effects, *payload.interactions)
-        if grouped_label
-        in {str(value) for column in block.table.columns for value in block.table[column]}
-        | {str(column) for column in block.table.columns}
+    (interaction,) = payload.interactions
+    assert list(interaction.table["territory"]) == _TERRITORY_LEVELS
+    np.testing.assert_allclose(
+        _predict_from_payload(payload, X), model.predict(X), rtol=_RECONSTRUCTION_RTOL
     )
-    assert carriers == ["territory:segment"], (
-        f"{grouped_label!r} should appear only where the interaction keys it; found {carriers}"
-    )
-
-    # And the map cannot arrive as a new payload FIELD without coming through
-    # here either, which is #286's third shape.
-    assert {field.name for field in dataclasses.fields(payload)} == {
-        "base_relativity",
-        "selected_n_bins",
-        "main_effects",
-        "interactions",
-        "discretization_impact",
-        "summary",
-    }
-
-    # And the consequence: the documented reconstruction cannot be performed.
-    with pytest.raises(KeyError):
-        _interaction_multiplier(interaction, X)
-
-    # The share it costs, so the entry is a measurement and not an anecdote.
-    absent = np.array(
-        [str(value) not in set(interaction_keys) for value in X["territory"]], dtype=bool
-    )
-    assert float(sample_weight[absent].sum() / sample_weight.sum()) > 0.6
 
 
 def test_an_interaction_block_carries_no_centering_shift_of_its_own():

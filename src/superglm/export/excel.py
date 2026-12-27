@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from numbers import Integral
 from os import PathLike
 from pathlib import Path
 from typing import BinaryIO
 
 import pandas as pd
 
-from superglm.export.rating_tables import ONE_TURN
+from superglm.export.rating_tables import ONE_TURN, as_cell
 from superglm.features.missing import LEVEL
 
 _TERM_COLUMNS = (
@@ -143,13 +142,12 @@ def _add_excel_table(
 def _put(ws, row: int, column: int, value):
     """Write ``value`` into one worksheet cell and return the cell.
 
-    Integers outside ``[-2**53, 2**53]`` and values openpyxl refuses (such as
+    NEON: values a worksheet cannot hold (``as_cell``) and values openpyxl refuses (such as
     ``pd.Interval`` labels) are written as text. All strings keep data type ``"s"``
     so error-like labels stay literal text, and strings starting with ``=``, ``+``,
     ``-`` or ``@`` set ``quotePrefix`` so spreadsheets never run them as formulas.
     """
-    if isinstance(value, Integral) and abs(int(value)) > 2**53:
-        value = str(value)
+    value = as_cell(value)
     cell = ws.cell(row=row, column=column)
     try:
         cell.value = value

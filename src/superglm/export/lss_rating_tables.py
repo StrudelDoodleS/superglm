@@ -51,10 +51,10 @@ from superglm.export.rating_tables import (
     _offset_multiplier_block,
     _require_excel_format,
     _require_usable_relativities_export,
-    _row_key_header,
     _weights_array,
     level_table,
     number_note,
+    pair_block,
     require_no_level_named_any_other,
     separated_block_note,
     with_blank_cells,
@@ -67,7 +67,6 @@ from superglm.features.interaction import (
     CategoricalInteraction,
     NumericCategorical,
     SplineNumeric,
-    interaction_cells,
 )
 from superglm.features.missing import numbers_of, valued
 from superglm.features.random_effect import RandomEffect
@@ -235,9 +234,15 @@ def _categorical_block(
 
     spec = model._specs[name]
     levels, values = list(_level_domain(spec) or ()), frame.column_array(column)
-    table = level_table(spec, name, values, levels, np.exp(sign * prepared.effect), sample_weight)
-    if not isinstance(spec, RandomEffect):
-        table[name] = table[name].map(str)
+    table = level_table(
+        spec,
+        name,
+        values,
+        levels,
+        np.exp(sign * prepared.effect),
+        sample_weight,
+        as_text=not isinstance(spec, RandomEffect),
+    )
     note = None
     if prepared.separated is not None:
         marked = [
@@ -254,20 +259,6 @@ def _categorical_block(
             base_note = f"The reference level {spec._base_level!r} is separated. Choose a healthy base before rating."
             note = f"{note} {base_note}" if note else base_note
     return RatingTableBlock(name=name, kind="categorical", table=table, note=note)
-
-
-def _cell_block(name, ispec, beta, sign) -> InteractionTableBlock:
-    raw = ispec.reconstruct(beta)
-    # Cells are read by their pair of levels, since the "level1:level2" labels collide once a
-    # level holds a colon; the row-key header follows the SuperGLM cell table's rule.
-    cells = interaction_cells(raw)
-    levels2 = raw["levels2"]
-    rows = [
-        [level1, *(cells.get((level1, level2), 1.0) ** sign for level2 in levels2)]
-        for level1 in raw["levels1"]
-    ]
-    columns = [_row_key_header(ispec.parent_names[0], levels2), *levels2]
-    return InteractionTableBlock(name=name, table=pd.DataFrame(rows, columns=columns), kind="cells")
 
 
 def _parameter_table(
@@ -373,10 +364,14 @@ def _parameter_table(
                 f"its interaction {name!r} is keyed on grouped levels, which cannot be read "
                 "back to the original levels; ungroup the parents to export."
             )
-        block = _cell_block(
-            name, ispec, beta[fitted.layout.term_slices[f"{parameter}:{name}"]], sign
-        )
-        interactions.append(with_blank_cells(block, ispec, compiled.specs))
+        raw = ispec.reconstruct(beta[fitted.layout.term_slices[f"{parameter}:{name}"]])
+        block = pair_block(name, raw, ispec.parent_names[0], sign)
+        block = with_blank_cells(block, ispec, compiled.specs)
+        # NEON: the headings are the text the parents' own tables print.
+        header, *levels = block.table.columns
+        table = block.table.set_axis([header, *map(str, levels)], axis=1)
+        table.isetitem(0, table.iloc[:, 0].map(str))
+        interactions.append(replace(block, table=table))
 
     if offset is not None:
         block = _offset_multiplier_block(
