@@ -615,7 +615,12 @@ class Categorical(RuledTerm):
         )
 
     def add_levels_without_rows(self, levels: Iterable) -> None:
-        """NEON: make ``levels`` known to the fitted term: no column, read at the base level."""
+        """Register ``levels`` as known levels pinned to the fitted reference level.
+
+        Must be called after fitting. New levels get no design column and predict at the
+        reference level rather than as unseen; ``_levels`` is re-sorted with ``"(missing)"``
+        kept last when blank rows carry their own level.
+        """
         import pandas as pd
 
         if new := [level for level in levels if level not in self._levels]:
