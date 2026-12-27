@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import cache
 from typing import Any
 
 import numpy as np
@@ -97,6 +98,15 @@ class NBThetaBoundWarning(UserWarning):
 _THETA_SCORE_ASYMPTOTIC_MIN = 1e5
 
 
+def _count_digamma(y: NDArray, theta: float) -> NDArray:
+    """NEON: digamma(y + theta), evaluated once per count where ``y`` is whole; the same bits as row by row."""
+    counts = y.astype(np.intp)
+    top = int(counts.max(initial=0))
+    if top >= y.size or not np.array_equal(counts, y):
+        return digamma(y + theta)
+    return digamma(np.arange(top + 1.0) + theta)[counts]
+
+
 def theta_score(
     y: NDArray,
     mu: NDArray,
@@ -157,7 +167,7 @@ def theta_score(
         np.sum(
             weights
             * (
-                digamma(psi_scale * (y + theta))
+                (digamma(psi_scale * (y + theta)) if prior else _count_digamma(y, theta))
                 - digamma(psi_scale * theta)
                 + np.log(theta)
                 + 1.0
@@ -254,6 +264,8 @@ def solve_theta(
     """
     lower, upper = bounds
 
+    # NEON: cached because brentq scores its two ends again.
+    @cache
     def score(theta: float) -> float:
         value = theta_score(y, mu, weights, theta, weight_semantics=weight_semantics)
         if half_leverage:
@@ -397,14 +409,22 @@ def estimate_nb_theta(
     if not announce and mean.reml_penalties is not None:
         mean.working = {}
     semantics = model_weight_semantics(model)
-    theta, rows, settled = 1.0, [], False
+    theta, rows, settled, half_leverage = 1.0, [], False, 0.0
     for _ in range(maxiter):
         mu = mean.fit(theta)
+        if mean.working is not None:
+            half_leverage = mean.half_leverage()
         start = (
             theta if rows else _theta_moment_start(mean.y, mu, mean.w, weight_semantics=semantics)
         )
         solve = solve_theta(
-            mean.y, mu, mean.w, start, weight_semantics=semantics, bounds=theta_bounds
+            mean.y,
+            mu,
+            mean.w,
+            start,
+            weight_semantics=semantics,
+            bounds=theta_bounds,
+            half_leverage=half_leverage,
         )
         nll = nb_nll(mean.y, mu, mean.w, solve.theta, weight_semantics=semantics)
         rows.append({"theta": solve.theta, "nll": nll})
@@ -414,19 +434,6 @@ def estimate_nb_theta(
         theta = solve.theta
         if settled:
             break
-    half_leverage = 0.0
-    if mean.working is not None:
-        half_leverage = mean.half_leverage()
-        solve = solve_theta(
-            mean.y,
-            mu,
-            mean.w,
-            theta,
-            weight_semantics=semantics,
-            bounds=theta_bounds,
-            half_leverage=half_leverage,
-        )
-        theta = solve.theta
     # Published to six significant digits, the precision the family reports.
     theta_hat = float(f"{theta:.6g}")
     # An unsettled theta_hat is the last iterate, not the fixed-mean optimum:
