@@ -1496,6 +1496,29 @@ def test_a_tail_is_the_fit_of_its_own_rows_alone(method, absent, codes, terms):
     assert np.isfinite(_quiet(splice.predict, X)).all()
 
 
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_named_reference_level_with_no_large_claim_falls_back(method):
+    """NEON: ``base="a"`` without tail rows at ``"a"`` gives the tail of a term that names no base.
+
+    NEON: a base that no training row has is still refused. Mutation check: on ``617a73092`` the
+    fit stops with "Base 'a' not found in levels".
+    """
+    X, y = _claims_missing_above(["a"])
+
+    def fitted(**base):
+        region = cat("region", **base)
+        terms = [_CURVE, region, interaction(_CURVE, region)]
+        tail = GeneralizedParetoLSS()
+        splice = Splice(GammaLS(), tail.scale(*terms), tail=tail, threshold=2000.0, method=method)
+        return splice.fit_reml(X, y)
+
+    with pytest.warns(UserWarning, match=r"levels \['a'\]\. They use the tail's reference level"):
+        splice = fitted(base="a")
+    np.testing.assert_array_equal(splice.predict(X), _quiet(fitted).predict(X))
+    with pytest.raises(ValueError, match="Base 'd' not found"):
+        fitted(base="d")
+
+
 @pytest.mark.pins_behaviour
 def test_the_declared_levels_of_a_tail_term_stand():
     """NEON: a level that ``levels=`` leaves out is refused at prediction, though the body has it.

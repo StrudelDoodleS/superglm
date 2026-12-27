@@ -32,6 +32,7 @@ from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.missing import LEVEL, takes_blanks
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
+from superglm.features.rebuild import base_names_level
 
 
 def _factors(specs: Mapping, smooths: Mapping) -> list[tuple[Hashable, Any, Hashable]]:
@@ -108,6 +109,7 @@ class PieceLevels:
             name: s.parent_names for name, s in specs.items() if not isinstance(s, FactorSmooth)
         }
         dropped: set[Hashable] = set()
+        rebased: dict[Hashable, Categorical] = {}
         for name, spec, column in _factors(features, specs):
             if column not in self._frame.columns:
                 continue  # The fit names the columns X lacks.
@@ -124,18 +126,29 @@ class PieceLevels:
                 )
                 self._left_out.append((at, column, text))
                 dropped.update(terms)
+            elif isinstance(spec, Categorical) and self._lacks_base(spec, column, absent):
+                rebased[name] = copy.copy(spec)
+                rebased[name].base, rebased[name]._base_is_level = "most_exposed", False
         self._gone += [f"{at}:{term}" for term in dropped]
-        if not dropped:
+        if not dropped and not rebased:
             return predictor
         return replace(
             predictor,
-            features={name: spec for name, spec in features.items() if name not in dropped},
+            features={n: rebased.get(n, spec) for n, spec in features.items() if n not in dropped},
             interactions=tuple(
                 pair for pair in predictor.interactions if ":".join(map(str, pair)) not in dropped
             ),
             interaction_specs={name: s for name, s in specs.items() if name not in dropped},
             interaction_order=tuple(n for n in predictor.interaction_order if n not in dropped),
         )
+
+    def _lacks_base(self, spec: Categorical, column: Hashable, absent: Sequence) -> bool:
+        """NEON: whether ``base=`` names a level among ``absent`` that only the data would declare.
+
+        NEON: declared levels, by ``levels=`` or a category column, take another base by themselves.
+        """
+        declared = spec._declared_levels or self._frame.column_declared_categories(column)
+        return declared is None and base_names_level(spec) and spec.base in absent
 
     def lambdas(self, given: Mapping[str, float]) -> dict[str, float]:
         """Return ``given`` without smoothing parameters for omitted terms or absent level curves."""
