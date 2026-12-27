@@ -15,6 +15,7 @@ import pytest
 
 from superglm import (
     Categorical,
+    Constraint,
     FactorSmooth,
     GammaLS,
     OrderedCategorical,
@@ -423,3 +424,27 @@ def test_a_session_saved_by_an_older_release_loads_with_its_edits(tmp_path) -> N
     path.write_text(json.dumps(saved), encoding="utf-8")
     with pytest.raises(ValueError, match="does not match the fitted model"):
         EditorSession.load(path, model=model)
+
+
+def test_a_band_is_cut_where_the_curve_shown_moves_and_the_main_effect_alone_is_flat() -> None:
+    """NEON: two quotes for a new level that one row of the reported curve holds would differ 2.5 times.
+
+    NEON: the common fall is in the ``sz`` share (the main effect may only rise); the levels'
+    opposite waves outside the thin middle keep their own curves from cutting a band there.
+    """
+    rng, ends = np.random.default_rng(4), np.linspace(0.0, 3.0, 400)
+    x = np.r_[5.0, ends, np.linspace(3.2, 6.8, 16), ends + 7.0]
+    g = np.r_[0, 1 + np.arange(len(x) - 1) % 2]
+    wave = 1.0 - np.cos(2.0 * np.pi * np.where(x < 3.0, x, np.maximum(x - 7.0, 0.0)) / 1.5)
+    y = np.exp(2.0 - 0.3 * x + np.where(g == 1, 1.0, -1.0) * wave) * rng.gamma(200, 1 / 200, len(x))
+    X = pd.DataFrame({"x": x, "g": [f"g{i}" for i in g]})
+    main = s("x", k=6, constraint=Constraint.fit.increasing)
+    terms = [main, interaction(FactorSmooth("x", group="g", basis="sz", k=20))]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # NEON: a thin level, and few REML steps
+        model = SuperGLM(family="gamma", discrete=True, terms=terms).fit_reml(X, y, max_reml_iter=5)
+    table = model.discretization_impact(X, y, n_bins=40, features=["x"]).tables["x"]
+    at = np.linspace(0.0, 10.0, 1001)
+    shown = table["log_relativity"].to_numpy()[np.searchsorted(table["bin_from"], at, "right") - 1]
+    away = np.log(model.predict(pd.DataFrame({"x": at, "g": "new"}))) - shown
+    assert np.ptp(away) < 0.4

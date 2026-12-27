@@ -284,7 +284,7 @@ class StretchEnds(NamedTuple):
     before: NDArray  # the last value before each stretch that has a start
     inside: NDArray  # the first value inside it
     past: NDArray  # the first value past each stretch that has a stop
-    whole: bool  # whether a stretch starts and every value of the covariate is a whole number
+    whole: bool  # NEON: whether every value of the covariate is a whole number
     circle: tuple[float, float] | None = None  # ends (lo, hi) of a closed covariate
     edges: NDArray | None = None  # explicit band edges replacing the binning strategy's
 
@@ -302,8 +302,9 @@ def stretch_ends(model, covariate: Hashable | None, x: NDArray, n_bins: int) -> 
     whole-number covariate, gives each integer of the turn its own band (such as ``[12, 13)``
     for December), seen or not, whenever ``n_bins`` has room for a full turn.
     """
+    whole = bool(np.all(x == np.floor(x)))
     if covariate is None:
-        return StretchEnds(np.empty(0), np.empty(0), np.empty(0), False)
+        return StretchEnds(np.empty(0), np.empty(0), np.empty(0), whole)
     terms = [
         model._interaction_specs[name] for name in banding_companions(model).get(covariate, [])
     ]
@@ -322,9 +323,8 @@ def stretch_ends(model, covariate: Hashable | None, x: NDArray, n_bins: int) -> 
     if period_of(spec) is not None:
         lo, hi = ends = circle(spec)
         first, last = np.ceil([lo, hi]) if lo in x else np.floor([lo, hi]) + 1.0
-        if last - first <= n_bins and np.all(x == np.floor(x)):
+        if last - first <= n_bins and whole:
             edges = np.arange(first, last + 1.0)
-    whole = bool((before.size or edges is not None) and np.all(x == np.floor(x)))
     step = np.spacing(np.maximum(np.abs(before), 1.0))
     inside = np.floor(before) + 1.0 if whole else before + step
     return StretchEnds(before, inside, past, whole, ends, edges)
@@ -357,11 +357,16 @@ def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
 
 
 def _points_inside(edges: NDArray, whole: bool) -> NDArray:
-    """A value in each band: its middle, a whole number in a band of ``whole`` numbers."""
+    """NEON: A value in each band: its middle, or a whole number near it when the values are ``whole``.
+
+    NEON: a band of whole numbers that holds no whole number keeps its middle.
+    """
     lower, upper = edges[:-1], edges[1:]
     middle = 0.5 * lower + 0.5 * upper
     middle = np.where(middle < upper, middle, lower)  # the middle of adjacent doubles is an end
-    return np.maximum(np.floor(middle), lower) if whole else middle
+    below, above = np.floor(middle), np.ceil(middle)
+    near = np.where(below >= lower, below, np.where(above < upper, above, middle))
+    return near if whole else middle
 
 
 def _positive_finite(name: str, value) -> float:
@@ -1063,17 +1068,20 @@ _STARVED = 4.0
 def _curves_on_bands(model, covariate: Hashable, x: NDArray) -> NDArray:
     """Return the log-scale curves evaluated on the rating bands of ``covariate`` at ``x``.
 
-    Columns hold the main effect followed by the main effect plus each level's
+    NEON: columns hold the reported main curve (its ``sz`` share included,
+    ``_population_share``) followed by the main effect plus each level's
     deviation for every interaction banded on ``covariate``
     (``is_spline_categorical``).
     """
     from superglm.model import base
 
-    plan, beta, main = base._prediction_plan(model), model.result.beta, np.zeros(len(x))
+    plan, beta = base._prediction_plan(model), model.result.beta
+    main = share = np.zeros(len(x))
     for term in plan["features"]:
         if term["name"] == covariate:
             main = base._score_feature(term["spec"], x, beta=beta[term["beta_idx"]])
-    columns = [main[:, None]]
+            share = _population_share(model, covariate, term["spec"], x)
+    columns = [(main + share)[:, None]]
     for term in plan["interactions"]:
         ispec = term["spec"]
         if ispec.parent_names[0] == covariate and is_spline_categorical(ispec):
@@ -1100,7 +1108,7 @@ def rating_edges(
     or sparse tails. Whole-number columns are split only at whole numbers.
     """
     edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
-    whole, limit = bool(np.all(x == np.floor(x))), None
+    whole, limit = ends.whole, None
     while True:
         lower, top = edges[:-1], np.nextafter(edges[1:], edges[:-1])
         if ends.circle is None:
