@@ -24,16 +24,21 @@ from scipy import integrate, stats
 
 import superglm
 from superglm import (
+    FactorSmooth,
     GammaLS,
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     LogNormalLS,
+    Numeric,
     Splice,
     SuperGLM,
     SuperLSS,
     cat,
+    interaction,
+    re,
     s,
+    term,
 )
 from superglm.distributional.splice import MOVES, _advance
 from superglm.distributional.weights import LikelihoodWeightError
@@ -1295,6 +1300,85 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
     filed = str(pickle.loads(pickle.dumps(report)))
     assert "SuperLSS Results" not in filed
     assert pd.DataFrame(report.tables["body"]).to_string() in filed
+
+
+def _claims_missing_above(regions):
+    """NEON: 900 claims, none of ``regions`` with an amount above 2,000."""
+    rng = np.random.default_rng(20261227)
+    X = pd.DataFrame({"x": rng.uniform(size=900), "region": rng.choice(["a", "b", "c"], 900)})
+    large = ~X["region"].isin(regions).to_numpy() & (rng.uniform(size=900) < 0.35)
+    small = np.minimum(rng.gamma(2.0, 500.0, 900), 1999.0)
+    return X, np.where(large, 2000.0 + 1500.0 * rng.pareto(3.0, 900), small)
+
+
+def _crossed(method, *declared, **settings):
+    x, region = term("x", Numeric()), cat("region")
+    terms = [x, region, interaction(x, region)]
+    return Splice(GammaLS(), *declared, threshold=2000.0, terms=terms, method=method, **settings)
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_trained_level_with_no_large_claim_reads_the_tails_reference_level(method):
+    """NEON: a region with claims and none above the threshold is predicted and scored as the
+    same column is when its dtype names every region, saved or not; the fit names the piece, the
+    column and the level. A region no row had is still refused. Mutation check: on ``617a73092``
+    ``predict`` refuses region c."""
+    X, y = _claims_missing_above(["c"])
+    splice = _crossed(method)
+    with pytest.warns(UserWarning, match=r"tail \(scale\): column 'region' .*\['c'\].* 'b'"):
+        splice.fit(X, y)
+    named = X.astype({"region": "category"})
+    reference = _quiet(_crossed(method).fit, named, y)
+    for made in (splice, pickle.loads(pickle.dumps(splice))):
+        np.testing.assert_array_equal(_quiet(made.predict, X), _quiet(reference.predict, named))
+        expected = _quiet(reference.scores, named, y)
+        pd.testing.assert_frame_equal(_quiet(made.scores, X, y), expected)
+    tail = splice.tail_.predict_parameters(ROWS.assign(x=0.5))
+    assert tail.iloc[2].tolist() == tail.iloc[1].tolist() != tail.iloc[0].tolist()
+    with pytest.raises(ValueError, match=r"unseen categorical levels.*\['d'\]"):
+        splice.predict(ROWS.assign(region="d"))
+
+
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_factor_with_one_level_above_the_threshold_is_left_out_of_the_tail(method):
+    """NEON: with every large claim in region a, the tail is the one declared without region and
+    its interaction, and the fit says so; refitted on rows with large claims in every region, the
+    tail has them again. Mutation check: on ``617a73092`` the fit stops at "Categorical needs >= 2
+    levels, got 1"."""
+    X, y = _claims_missing_above(["b", "c"])
+    splice, tail = _crossed(method), GeneralizedParetoLSS()
+    with pytest.warns(
+        UserWarning, match=r"tail \(scale\): column 'region' .*'a'.* region, x:region"
+    ):
+        splice.fit(X, y)
+    without = _quiet(_crossed(method, tail.scale(term("x", Numeric())), tail=tail).fit, X, y)
+    np.testing.assert_array_equal(_quiet(splice.predict, X), _quiet(without.predict, X))
+    every = _claims_missing_above([])
+    np.testing.assert_array_equal(
+        _quiet(splice.fit, *every).predict(ROWS), _quiet(_crossed(method).fit, *every).predict(ROWS)
+    )
+
+
+@pytest.mark.parametrize("grouped", ["effect", "curve"])
+def test_a_trained_group_with_no_large_claim_reads_the_tails_population_value(grouped):
+    """NEON: with ``unseen="error"``, a random effect or a curve per group reads a region with no
+    large claim as ``unseen="population"`` does, and refuses a region no row had. Mutation check:
+    on ``617a73092`` ``predict`` refuses region c."""
+    X, y = _claims_missing_above(["c"])
+
+    def fitted(unseen):
+        curve = FactorSmooth("x", group="region", basis="sz", unseen=unseen)
+        terms = (
+            [re("region", unseen=unseen)] if grouped == "effect" else [s("x"), interaction(curve)]
+        )
+        return _quiet(Splice(GammaLS(), threshold=2000.0, terms=terms).fit_reml, X, y)
+
+    splice = fitted("error")
+    np.testing.assert_array_equal(
+        _quiet(splice.predict, X), _quiet(fitted("population").predict, X)
+    )
+    with pytest.raises(ValueError, match=r"unseen .* levels: \['d'\]"):
+        splice.predict(ROWS.assign(region="d"))
 
 
 def test_the_observed_share_is_kaplan_meier_under_limits_below_u():

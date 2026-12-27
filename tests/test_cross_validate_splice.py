@@ -219,6 +219,46 @@ def test_a_level_no_large_loss_has_is_scored_in_every_fold(rows):
     assert np.isfinite(result.oof_predictions[region == "Z"]).all()
 
 
+@pytest.mark.parametrize("method", ["split", "layer"])
+def test_a_fold_whose_tail_has_one_level_is_scored_without_that_factor(rows, method):
+    """NEON: every large claim of area B is held out by the first fold, so that fold's tail has
+    area A only: it is scored as a splice whose tail does not read area, the strengths held for
+    the curve of area B passed over. Mutation check: on ``617a73092`` the fold stops at
+    "Categorical needs >= 2 levels, got 1"."""
+    X, y, _ = rows
+    fold, rng = np.arange(len(y)) % 3, np.random.default_rng(27)
+    X = X.assign(
+        area=np.where((fold > 0) & (y > U), "A", rng.choice(["A", "B"], len(y), p=[0.7, 0.3]))
+    )
+    folds = [(np.flatnonzero(fold != k), np.flatnonzero(fold == k)) for k in range(3)]
+    age, area, tail = s("age", kind="cr", k=5), cat("area"), sg.GeneralizedParetoLSS()
+
+    def splice(*declared):
+        terms = [age, area, sg.interaction(age, area)]
+        return sg.Splice(
+            sg.LogNormalLS(), *declared, tail=tail, threshold=U, terms=terms, method=method
+        )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        held = splice().fit_reml(X, y).lambdas_
+        result = sg.cross_validate(
+            splice(),
+            X,
+            y,
+            cv=_Stored(folds),
+            fit_mode="fit",
+            fit_kwargs={"lambdas": held},
+            error_score="raise",
+        )
+        train, test = folds[0]
+        held = {name: value for name, value in held.items() if "tail.scale:age:" not in name}
+        by_hand = splice(tail.scale(age)).fit(X.iloc[train], y[train], lambdas=held)
+        expected = by_hand.scores(X.iloc[test], y[test], which=("log",))["log"].mean()
+    assert result.fold_scores["nll"].notna().all()
+    assert result.fold_scores.loc[0, "nll"] == pytest.approx(expected, rel=1e-10)
+
+
 def test_groups_columns_and_offsets_enter_as_for_a_superlss(rows):
     """``groups`` reach the splitter, and the data fingerprint includes only columns read by the
     pieces (including exceedance offset columns), ignoring unused columns."""
