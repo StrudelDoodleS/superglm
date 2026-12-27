@@ -35,7 +35,6 @@ from update_test_durations import node_id
 _ROOT = Path(__file__).resolve().parents[1]
 # Each shard's reports: scripts/run_test_suite.py's parallel stage and its serial threads stage.
 REPORTS = ("pytest-results.xml", "pytest-results-threads.xml")
-_NO_R = "nowhere: needs R with gamlss and jsonlite, which no CI job installs"
 # Where the tests a skip message names do run, by the message's prefix: the
 # workflow, which must name the test's module, and what it does.
 SKIPPED_FOR = {
@@ -47,14 +46,6 @@ SKIPPED_FOR = {
 # Where a test does run, by node id (a module skipped at collection by its path).
 RUN_ELSEWHERE = {
     "tests/docs/test_notebooks.py": "the docs workflow, which executes the notebooks",
-    "tests/test_generalized_gamma_lss_vertical_slice.py::"
-    "test_location_form_matches_gamlss_gg_at_a_parametric_specification": _NO_R,
-    "tests/test_generalized_pareto_lss_vertical_slice.py::"
-    "test_the_fit_matches_gamlss_gp_at_a_parametric_specification": _NO_R,
-    "tests/test_log_normal_ls_vertical_slice.py::"
-    "test_location_form_matches_gamlss_logno_at_a_parametric_specification": _NO_R,
-    "tests/test_two_piece_lss_vertical_slice.py::"
-    "test_real_line_family_matches_gamlss_sn2_at_a_parametric_specification": _NO_R,
 }
 
 

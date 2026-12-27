@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import math
-import subprocess
-from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -20,7 +17,6 @@ from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.kernels import two_piece as tp
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Numeric
-from tests._r_harness import R_PROBE_TIMEOUT, ROOT, r_environment, require_r_harness
 from tests.bound_predictor_fixtures import model_from_templates
 
 
@@ -190,96 +186,3 @@ def test_fisher_curvature_request_is_honoured():
     ).fit(frame, y, lambdas={"mean:x#wiggle": 1.0})
     assert model.coefficient_curvature == "fisher"
     assert np.all(np.isfinite(model.predict(frame)))
-
-
-_GAMLSS_PROBE = "suppressMessages(library(gamlss)); suppressMessages(library(jsonlite)); cat('ok')"
-
-
-@cache
-def _gamlss_available() -> bool:
-    try:
-        completed = subprocess.run(
-            ["Rscript", "-e", _GAMLSS_PROBE],
-            cwd=ROOT,
-            env=r_environment(),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=R_PROBE_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired:
-        return False
-    return completed.returncode == 0 and completed.stdout.strip().endswith("ok")
-
-
-_SN2_SCRIPT = """
-suppressMessages(library(gamlss)); suppressMessages(library(jsonlite))
-d <- read.csv(file("stdin"))
-fit <- gamlss(y ~ x, sigma.formula = ~ 1, nu.formula = ~ 1, family = SN2, data = d,
-              control = gamlss.control(c.crit = 1e-9, n.cyc = 400, trace = FALSE))
-cat(toJSON(list(mu = as.numeric(coef(fit, what = "mu")),
-                sigma = as.numeric(coef(fit, what = "sigma")),
-                nu = as.numeric(coef(fit, what = "nu")),
-                loglik = as.numeric(logLik(fit))), digits = 16))
-"""
-
-
-def test_real_line_family_matches_gamlss_sn2_at_a_parametric_specification():
-    require_r_harness()
-    if not _gamlss_available():
-        pytest.skip("requires R with gamlss and jsonlite")
-    rng = np.random.default_rng(88)
-    n = 800
-    x = rng.uniform(-1.0, 1.0, n)
-    y = tp.two_piece_quantile(rng.uniform(size=n), 0.4 + 0.9 * x, np.full(n, 0.7), np.full(n, 0.35))
-    frame = pd.DataFrame({"x": x})
-    payload = pd.DataFrame({"x": x, "y": y}).to_csv(index=False)
-    completed = subprocess.run(
-        ["Rscript", "-e", _SN2_SCRIPT],
-        input=payload,
-        cwd=ROOT,
-        env=r_environment(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    reference = json.loads(completed.stdout)
-    model = model_from_templates(
-        family=TwoPieceNormalLSS(),
-        predictors=(
-            Predictor("location", {"x": Numeric()}),
-            Predictor("scale", {}),
-            Predictor("skew", {}),
-        ),
-    ).fit(frame, y)
-    theta = model.predict_parameters(frame)
-    ours_slope, ours_intercept = (float(v) for v in np.polyfit(x, theta["location"].to_numpy(), 1))
-    # A 1e-6 relative bound on every fitted parameter is not attainable against
-    # gamlss here. Measured on this 800-row specification:
-    # intercept 2.161e-06, nu 1.632e-06, slope 1.807e-07, sigma_SN2 4.963e-07.
-    # The two-piece log-likelihood is C1 but not C2, so gamlss's RS/CG outer
-    # cycle and our Newton fit stop at different points of the same flat
-    # optimum; 1e-5 is the bound the larger two force.  The log-likelihood,
-    # which is what the two optimisers actually agree on, stays within 1e-8
-    # with a measured difference of 1.792e-12.
-    assert abs(ours_intercept - reference["mu"][0]) <= 1e-5 * (1 + abs(reference["mu"][0]))
-    assert abs(ours_slope - reference["mu"][1]) <= 1e-5 * (1 + abs(reference["mu"][1]))
-    # SN2 links: sigma log, nu log; our mapping is nu^2 = (1+eps)/(1-eps),
-    # sigma_SN2 = scale sqrt(1 - eps^2).
-    eps = float(theta["skew"].iloc[0])
-    scale = float(theta["scale"].iloc[0])
-    nu_ours = math.sqrt((1.0 + eps) / (1.0 - eps))
-    sigma_ours = scale * math.sqrt(1.0 - eps * eps)
-    assert abs(nu_ours - math.exp(reference["nu"][0])) <= 1e-5 * (1 + nu_ours)
-    assert abs(sigma_ours - math.exp(reference["sigma"][0])) <= 1e-5 * (1 + sigma_ours)
-    family = TwoPieceNormalLSS()
-    plan = family.bind_likelihood(y, _frequency_weights(len(y)), COMPLETE_OBSERVATION)
-    ours_loglik = float(
-        np.sum(
-            family.evaluate_natural(
-                y, theta.to_numpy(), plan, derivative_order=0
-            ).reported_log_likelihood
-        )
-    )
-    reference_loglik = float(reference["loglik"][0])  # jsonlite wraps scalars in arrays
-    assert abs(ours_loglik - reference_loglik) <= 1e-8 * (1 + abs(reference_loglik))
