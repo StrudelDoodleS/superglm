@@ -2135,7 +2135,8 @@ class ModelMetrics:
             return max(float(solver_dispersion(self._result)), 0.0)
         if self._fit_geometry_matches:
             return self._pearson_dispersion
-        weights = getattr(self._model, "_fit_weights", None)
+        model: Any = self._model
+        weights = getattr(model, "_fit_weights", None)
         if weights is None:
             _ = self._active_info  # NEON: raises, naming what the fit released
         from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
@@ -2147,7 +2148,7 @@ class ModelMetrics:
         )
         # NEON: in the unit of the fit's inverse, as ``_pearson_dispersion``
         unit = 0 if self._weight_semantics == CASE_WEIGHTS else self._result.weight_exponent
-        return max(float(np.ldexp(self._model._fit_stats.pearson_chi2, unit)) / residual_df, 0.0)
+        return max(float(np.ldexp(model._fit_stats.pearson_chi2, unit)) / residual_df, 0.0)
 
     @cached_property
     def _pearson_dispersion(self) -> float:
@@ -2768,10 +2769,11 @@ class ModelMetrics:
             own = self._model.summary(alpha=alpha, detail=detail)
             coef_rows, basis_detail = own._coef_rows, own._basis_detail
             model_info["blank_notes"] = own._info.get("blank_notes")
-            model_info["report_notes"].append(
+            model_info["report_notes"] = [
+                *own._info.get("report_notes", ()),
                 "NEON: the coefficients, their errors, tests and intervals are of the rows the "
-                "model was fitted on; the counts, deviance and likelihood are of the rows given."
-            )
+                "model was fitted on; the counts, deviance and likelihood are of the rows given.",
+            ]
 
         level_presentation = build_summary_level_display(
             coef_rows,

@@ -1238,6 +1238,7 @@ def test_every_figure_of_a_held_row_is_the_likelihoods_wherever_float64_holds_it
         assert np.all(gap[formed] <= bound[formed])
 
 
+@pytest.mark.pins_behaviour
 def test_cloglog_rows_past_the_overflow_of_exp_t_publish_their_information():
     """Ten cloglog rows at a predictor of ``log(720)``: their information is the likelihood's, not 0.
 
@@ -1249,6 +1250,8 @@ def test_cloglog_rows_past_the_overflow_of_exp_t_publish_their_information():
     information's logarithm, which nothing overflows.  The rows are scored on
     an ordinary fit, by an offset, so their predictor does not depend on where
     a fit of them would stop.
+
+    NEON: pins the rows' information, through their weights and leverage.
     """
     case = _Case("cloglog", np.r_[np.ones(6), np.zeros(4)], np.zeros(10))
     model, coefficients = case.fit()

@@ -410,7 +410,7 @@ def test_the_summary_says_where_the_change_point_landed(method):
     rules = f"decreasing.below({at}) & increasing.above({at}) & cap(0.2, 5)"
     for summary in (fitted.summary(), fitted.metrics(X, y, offset=np.log(exposure)).summary()):
         text, page = flat(summary), flat(summary._repr_html_())
-        assert f"mono={rules} (qp" in text and rules.replace("&", "&amp;") in page
+        assert f"mono={rules} (qp, " in text and rules.replace("&", "&amp;") in page
         assert "change_point()" not in text and "change_point()" not in page
         assert text.count(paragraph) == page.count(paragraph) == 1
         assert paragraph not in str(summary)  # it is wrapped
@@ -491,7 +491,7 @@ def test_two_change_points_in_one_term_are_read_apart():
     first, second = fitted.change_points
     assert first.at_end is None and second.at_end is None
     placed = "decreasing.below(36.04) & flat.within(36.04, 45.03) & increasing.above(45.03)"
-    assert f"mono={placed} (qp" in flat(fitted.summary())
+    assert f"mono={placed} (qp, " in flat(fitted.summary())
     assert first.rules == "decreasing.below(36.04) & flat.within(36.04, 45.03)"
     assert second.rules == "flat.within(36.04, 45.03) & increasing.above(45.03)"
     (positions, why), = first.left_out  # fmt: skip
@@ -578,7 +578,7 @@ def test_a_fit_that_leaves_the_rules_out_says_so(monkeypatch):
     with pytest.warns(ShapeConstraintIgnoredWarning):
         fitted.fit(X, y, offset=np.log(exposure))
     text = flat(fitted.summary())
-    assert "mono=cap(0.8, 1.4) (qp" in text
+    assert "mono=cap(0.8, 1.4) (qp, " in text
     assert (
         "Change point on x: no position could be fitted. No fit could be obtained at any of the 14"
         in text

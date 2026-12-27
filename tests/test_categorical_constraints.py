@@ -235,7 +235,7 @@ def test_rule_lines_say_a_path_did_not_enforce_its_rules(feature, make, line):
     rows = path.metrics(X, y)._build_coef_rows()
     assert {row.monotone_engine for row in rows if row.monotone} == {_NOT_ENFORCED}
     fitted = SuperGLM(family="poisson", selection_penalty=0.0, features={feature: make()}).fit(X, y)
-    assert f"mono={line} (qp" in str(fitted.summary())
+    assert f"mono={line} (qp, " in str(fitted.summary())
     assert fitted.term_inference(feature, with_se=False).monotone == line
 
 

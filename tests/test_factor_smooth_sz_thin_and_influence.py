@@ -3829,12 +3829,8 @@ def test_a_broker_of_one_claim_leaves_the_other_brokers_figures_alone() -> None:
             family="gamma",
             link="log",
             selection_penalty=0,
-            features={"age": Spline(k=7, lambda_policy=LambdaPolicy.fixed(5.0))},
-            interactions=[
-                FactorSmooth(
-                    "age", group="broker", basis="sz", lambda_policy=LambdaPolicy.fixed(5.0)
-                )
-            ],
+            features={"age": Spline(kind="ps", k=10)},
+            interactions=[FactorSmooth("age", group="broker", basis="sz", k=6)],
         )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

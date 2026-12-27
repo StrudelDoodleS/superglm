@@ -707,6 +707,7 @@ class TestCenteringMetadata:
             np.asarray(mean.log_relativity),
         )
 
+    @pytest.mark.pins_behaviour
     def test_a_term_the_centering_left_alone_records_no_shift(self, sample_data):
         """Zero is a claim about the values, not a default nobody set.
 
@@ -714,6 +715,8 @@ class TestCenteringMetadata:
         ``centering="mean"`` returns it untouched.  A consumer that adds a
         constant back for it would move every prediction, so the zero has to
         be the truth rather than an omission.
+
+        NEON: pins a single-valued term is still not centred; an ordered factor now is.
         """
         X, y, sample_weight = sample_data
         model = SuperGLM(selection_penalty=0.0, features={"density": Numeric()})

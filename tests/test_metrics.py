@@ -4274,6 +4274,7 @@ def _exact_face_leverage(rows, weights, penalties, face):
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("heavy", [1e12, 1e20])
 def test_face_leverage_and_edf_on_weights_far_apart_match_an_exact_reference(heavy):
     """A face covariance re-formed on rows whose weights are far apart is decomposed,
@@ -4281,7 +4282,10 @@ def test_face_leverage_and_edf_on_weights_far_apart_match_an_exact_reference(hea
     checks: in full coordinates the rounding of ``Z (Z'MZ)^+ Z'`` off the face meets
     curvature ``1e20`` times the face's, and the spline EDF came out in the
     thousands; ``Z'(D + S)Z`` formed from the full Gram still factors at a ratio of
-    ``1e12``, and moves leverage by ``1e-5``."""
+    ``1e12``, and moves leverage by ``1e-5``.
+
+    NEON: pins the leverage of other rows is read on those rows, as before; the summary no longer is.
+    """
     from scipy.linalg import null_space
 
     from superglm import Constraint

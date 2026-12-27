@@ -111,6 +111,7 @@ _HELD_AB = "held with a: increasing"
 _HELD_AR = "held with a: increasing; held with r: cap(0.8, 1.25)"
 
 
+@pytest.mark.pins_behaviour
 def test_the_summary_says_what_each_rule_reaches_and_whose_rule_holds_each_interaction(two_owners):
     model, _, _ = two_owners
     summary = model.summary()
@@ -123,7 +124,10 @@ def test_the_summary_says_what_each_rule_reaches_and_whose_rule_holds_each_inter
 
 
 def test_a_reaching_rules_line_stays_inside_the_summarys_box(two_owners):
-    """Naming the interactions makes the line long: it wraps, where the box's border would be pushed out."""
+    """Naming the interactions makes the line long: it wraps, where the box's border would be pushed out.
+
+    NEON: pins what a rule reaches is said as before; the count of checkpoints that bind is new, and left out here.
+    """
     model, _, _ = two_owners
     path, _ = _path(C.increasing.with_interactions, C.cap(0.8, 1.25).with_interactions)
     for fitted in (model, path):

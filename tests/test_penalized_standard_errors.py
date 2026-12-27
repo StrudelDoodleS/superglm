@@ -867,6 +867,7 @@ def test_other_rows_do_not_certify_a_fit_its_own_rows_leave_undetermined(rows):
     np.testing.assert_array_equal(np.isnan(se), open_to_the_rows)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("retain_fit_state", [True, False])
 @pytest.mark.parametrize("perturbation", [1.8e-7, 1e-7])
 def test_a_fit_at_the_bar_shows_every_level_whichever_decomposition_it_records(
@@ -892,6 +893,8 @@ def test_a_fit_at_the_bar_shows_every_level_whichever_decomposition_it_records(
     records the Gram, the 1.8e-7 fit kept without its design passes under that reader as
     well.  Master blanks the levels on every row, so every case fails there and none is a
     marked control.
+
+    NEON: pins other rows show every level, as before, now as the fit's own errors.
     """
     x, z, frame, y, model, reference = _near_copy(perturbation, retain_fit_state=retain_fit_state)
     record = model.result.rank_info.augmented
