@@ -58,6 +58,7 @@ emits bounded `[lower, upper)` rows with the first piece repeated one turn on an
 whole-turn lookup note above its table (under the block's title) as in `SuperGLM`. A categorical is one factor per level
 against its reference level. A random effect has one factor per fitted level followed by a trailing
 `(any other level)` row at `1.0` for any unlisted level (omitted under `unseen="error"`).
+NEON: a categorical with `unseen="base"` ends with the same row, at its base level's factor.
 Random-effect levels keep their raw values, so look them up by value as in a `SuperGLM` workbook,
 whereas categorical levels are stored as text (`str(level)`). A training
 level that is not found is a lookup mistake, not an unseen level. The tables follow the curves the

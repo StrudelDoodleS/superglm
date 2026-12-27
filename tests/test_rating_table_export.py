@@ -13,6 +13,7 @@ import pytest
 from openpyxl import load_workbook
 from openpyxl.utils.cell import range_boundaries
 
+import superglm as sg
 from superglm import (
     Categorical,
     Constraint,
@@ -3593,3 +3594,48 @@ def test_export_refuses_a_folder_by_name(tmp_path):
     for format in (None, "xlsx"):
         with pytest.raises(ValueError, match="is a folder"):
             export_rating_tables(model, tmp_path, X, y, sample_weight=w, format=format)
+
+
+def _coded_book(codes):
+    """400 policies with one of four codes in ``g``, and a Poisson response."""
+    g = pd.Series(codes)[np.random.default_rng(7).integers(0, 4, 400)].reset_index(drop=True)
+    return pd.DataFrame({"g": g}), np.random.default_rng(8).poisson(1.0, 400) + 1.0
+
+
+@pytest.mark.parametrize(
+    "term",
+    [sg.cat("g"), sg.term("g", OrderedCategorical(order=["1", "2", "3", "4"]))],
+    ids=["factor", "ordered, declared as text"],
+)
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+def test_a_level_holds_its_weight_whatever_number_type_spells_it(term, engine):
+    """NEON: codes fitted as whole numbers and exported as decimals read Weight 0 on every level."""
+    X, y = _coded_book([1, 2, 3, 4])
+    decimals = X.astype(float)
+    if engine == "SuperGLM":
+        model = SuperGLM(family="poisson", terms=[term]).fit_reml(X, y)
+        block = model.rating_table_payload(decimals, y, impact_bins=()).main_effects[0]
+    else:
+        model = sg.SuperLSS(sg.GammaLS(), mean=[term]).fit_reml(X, y)
+        block = model.rating_table_payload(decimals).parameters[0].main_effects[0]
+    assert list(block.table["Weight"]) == list(np.bincount(X["g"])[1:])
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ["=1+1", "+44", "-3", "@home"],
+        ["#N/A", "b", "c", "d"],
+        [2**53 + 1, 2**53 + 3, 2**53 + 5, 2**53 + 7],
+        pd.interval_range(0, 4),
+    ],
+    ids=["formula", "error", "whole numbers past 2**53", "bands"],
+)
+def test_a_label_excel_would_change_is_saved_as_its_text(tmp_path, codes):
+    """NEON: '=1+1' was saved as a formula, '#N/A' as an error, 2**53 + 1 as 2**53, a pd.cut band refused."""
+    X, y = _coded_book(codes)
+    model = SuperGLM(family="poisson", terms=[sg.cat("g")]).fit(X, y)
+    path = export_rating_tables(model, tmp_path / "t.xlsx", X, y, impact_bins=())
+    column = load_workbook(path)["Rating Tables"]["A"][_MAIN_EFFECT_HEADER_ROW:]
+    assert {(cell.value, cell.data_type) for cell in column} == {(str(code), "s") for code in codes}
+    assert all(cell.quotePrefix == (cell.value[0] in "=+-@") for cell in column)

@@ -37,6 +37,7 @@ from superglm.distributional.terms import (
     _compiled_predictor,
     _feature_label,
     _free_level_slice,
+    _level_domain,
     _prepare_term_effect,
     _reference_design,
     _term_kind,
@@ -52,13 +53,13 @@ from superglm.export.rating_tables import (
     _require_usable_relativities_export,
     _row_key_header,
     _weights_array,
-    _weights_by_level,
+    level_table,
     number_note,
     require_no_level_named_any_other,
     separated_block_note,
-    with_any_other,
     with_blank_cells,
     with_blanks,
+    with_new_level_note,
 )
 from superglm.features._spline_runtime import on_table
 from superglm.features.hand_drawn import drawn_at_base
@@ -68,7 +69,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     interaction_cells,
 )
-from superglm.features.missing import labelled, numbers_of, valued
+from superglm.features.missing import numbers_of, valued
 from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
@@ -85,15 +86,6 @@ _QUANTITY = {
     ("NegativeBinomialLS", "theta"): "Overdispersion",
 }
 _RECIPROCAL = frozenset({("NegativeBinomialLS", "theta")})
-# The names the editor gives each parameter (``superglm.editor.lss.display``), which the workbook's
-# Summary sheet uses for its Parameter column, the code name beside them.
-_PARAMETER_LABELS = {
-    "mean": "Mean",
-    "scale": "CV",
-    "theta": "Overdispersion",
-    "dispersion": "Dispersion",
-    "power": "Power",
-}
 _WEIGHT_NOTE = (
     "Weight is the sum of the sample weights of the rows in a bin or level, or the number of rows "
     "when no sample weights were given."
@@ -136,11 +128,6 @@ def _family_notes(family: str, model: object) -> tuple[str, ...]:
     )
 
 
-def parameter_label(parameter: str) -> str:
-    """The editor's name for a family parameter: ``mean`` is Mean, ``scale`` is CV, ``theta`` is Overdispersion."""
-    return _PARAMETER_LABELS.get(parameter, parameter.capitalize())
-
-
 _NOTES = {
     ("GammaLS", "scale"): (
         " CV is the coefficient of variation: the standard deviation divided by the mean."
@@ -162,10 +149,12 @@ class ParameterRatingTable:
     ``rule`` says how the model's parameter follows from ``base_relativity`` times one relativity
     per block: ``"identity"`` (the parameter is the product), ``"floor_plus_product"`` (the
     parameter is ``floor`` plus the product) or ``"reciprocal"`` (the parameter is one over the
-    product).  ``floor`` is zero unless the rule is ``"floor_plus_product"``.
+    product).  ``floor`` is zero unless the rule is ``"floor_plus_product"``. NEON: ``label`` is the
+    family's name for the parameter, as the editor shows it.
     """
 
     parameter: str
+    label: str
     quantity: str
     link: str
     rule: str
@@ -245,15 +234,10 @@ def _categorical_block(
     from superglm.model.separated_levels import separated_labels
 
     spec = model._specs[name]
-    levels = list(spec._levels if isinstance(spec, RandomEffect) else prepared.levels)
-    labels = labelled(spec, frame.column_array(column))
-    table = pd.DataFrame(
-        {
-            name: levels,
-            "Relativity": np.exp(sign * prepared.effect),
-            "Weight": _weights_by_level(labels, levels, sample_weight),
-        }
-    )
+    levels, values = list(_level_domain(spec) or ()), frame.column_array(column)
+    table = level_table(spec, name, values, levels, np.exp(sign * prepared.effect), sample_weight)
+    if not isinstance(spec, RandomEffect):
+        table[name] = table[name].map(str)
     note = None
     if prepared.separated is not None:
         marked = [
@@ -369,9 +353,7 @@ def _parameter_table(
             contrast = _blank_contrast(fitted, parameter, name, state, spec)
             value, values = sign * contrast.value(beta), frame.column_array(column)
             main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights)
-        if isinstance(spec, RandomEffect):
-            values = frame.column_array(column)
-            main_effects[-1] = with_any_other(main_effects[-1], spec, values, weights)
+        main_effects[-1] = with_new_level_note(main_effects[-1], spec)
 
     interactions: list[InteractionTableBlock] = []
     for name in compiled.interaction_order:
@@ -420,8 +402,10 @@ def _parameter_table(
             f"1 / {quantity}."
         ),
     }[rule] + _NOTES.get((type(fitted.family).__name__, parameter), "")
+    label = next(spec.label for spec in fitted.family.parameters if spec.name == parameter)
     return ParameterRatingTable(
         parameter=parameter,
+        label=label or parameter.replace("_", " ").capitalize(),
         quantity=quantity,
         link=_link_name(state.link),
         rule=rule,

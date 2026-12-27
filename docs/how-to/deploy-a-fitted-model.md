@@ -256,13 +256,20 @@ Rules a loader must implement (and one it must not assume):
    random effect shifts every row of its table together), with `Weight` equal
    to the weight of unlisted non-blank rows in the exported data.
 
+   NEON: a `Categorical` that prices a new level (`unseen="base"`, or a group's name) has the
+   same last row, at the factor of the base level or the group, and a note above its table
+   naming that level. Its interactions have the matching row or column. Under the default
+   `unseen="error"` it has none.
+
    Look up every listed level using the type stored in the sheet, because a
    missed lookup silently falls through to `(any other level)`:
 
    - In a `SuperGLM` workbook, look up by the level's value — numbers stay
      numbers, dates stay dates, and booleans stay booleans (in Python, `100`
      and `100.0` match the same row, while `"100"` does not — the same rule
-     `predict()` uses). Both `RandomEffect` rows and `FactorSmooth` column
+     `predict()` uses). NEON: whole numbers past 2^53, which Excel cannot hold, and `pd.cut`
+     bands are written as text; text starting with `=`, `+`, `-` or `@` is stored as text and
+     never runs as a formula. Both `RandomEffect` rows and `FactorSmooth` column
      headings keep their raw values; only a spline-by-categorical interaction
      uses text headings.
    - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values, so
@@ -281,8 +288,8 @@ Rules a loader must implement (and one it must not assume):
    grouping value a label first (such as `.fillna("unknown")`) so it reads
    `(any other level)`, and fill a blank numeric value in a factor smooth with a
    number. Keep the literal label `(any other level)` out of your data: export
-   refuses a fitted level with that name whenever `unseen="population"`. The
-   `(any other level)` factor is the middle level, not the average new customer;
+   refuses a fitted level with that name unless `unseen="error"`. The
+   `(any other level)` factor of a random effect is the middle level, not the average new customer;
    see [RandomEffect](specify-features.md#randomeffect).
 
    ```text

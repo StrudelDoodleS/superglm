@@ -121,7 +121,9 @@ class InteractionTableBlock:
     of the number (documented in ``note``).
     A ``FactorSmooth`` also exports as ``"spline_cells"``, with one column per
     fitted level (keyed by the level value) and a trailing ``ANY_OTHER`` column
-    at ``1.0`` for unlisted levels (omitted under ``unseen="error"``).
+    at ``1.0`` for unlisted levels (omitted under ``unseen="error"``). NEON: a ``Categorical``
+    parent that prices a new level gives its blocks an ``ANY_OTHER`` row or column too, equal
+    to the one of the level it prices the new level at.
     Recording ``kind`` here lets ``_gridded_interaction_names`` read
     the approximation set directly from the built blocks.
     """
@@ -720,30 +722,43 @@ def _require_ppform_exportable(
             )
 
 
-def _weights_by_level(
-    values: NDArray,
-    levels: list[str],
-    sample_weight: NDArray | None,
-) -> np.ndarray:
-    weights = (
-        np.ones(len(values), dtype=np.float64)
-        if sample_weight is None
-        else np.asarray(sample_weight, dtype=np.float64)
-    )
-    # Box datetime/timedelta scalars so astype(str) matches str(level) on fitted levels.
-    text = pd.Series(values.astype(object), dtype=object) if values.dtype.kind in "mM" else values
-    grouped = (
-        pd.DataFrame(
-            {
-                "level": pd.Series(text).astype(str),
-                "weight": weights,
-            }
-        )
-        .groupby("level", sort=False)["weight"]
-        .sum()
-    )
-    level_keys = [str(level) for level in levels]
-    return grouped.reindex(level_keys, fill_value=0.0).to_numpy(dtype=np.float64)
+def _read_at_new(spec: Any) -> str | None:
+    """NEON: the level, as text, a ``Categorical`` prices a level new to it at (its base, or the group
+    ``unseen=`` names); ``None`` where it refuses one, and for any other term."""
+    if not isinstance(spec, Categorical) or spec.unseen == "error":
+        return None
+    return str(spec._base_level if spec.unseen == "base" else spec.unseen)
+
+
+def level_table(
+    spec: Any,
+    name: str,
+    column: NDArray,
+    levels: list,
+    relativity: NDArray,
+    weights: NDArray | None,
+    shift: float = 0.0,
+) -> pd.DataFrame:
+    """NEON: a factor's rows: level, ``Relativity``, ``Weight`` of the rows of ``column`` priced there
+    (matched as ``predict`` does: by value, or by text under a grouping). Then ``ANY_OTHER``, unless
+    the term refuses a new level: the factor it prices one at (``exp(-shift)`` on a random effect) and
+    the weight of the unlisted rows, blanks left out."""
+    rows, distinct = pd.factorize(labelled(spec, column))
+    spelled = getattr(spec, "_canonical", None) or getattr(spec, "_canonical_level_labels", None)
+    labels = np.asarray(distinct if spelled is None else spelled(distinct))
+    if (grouping := getattr(spec, "_grouping", None)) is not None:
+        labels = pd.Series(labels).astype(str).to_numpy()
+    codes = _codes_against(labels, levels)
+    codes = np.append(np.where(codes < 0, len(levels), codes), len(levels) + 1)[rows]
+    held = np.bincount(codes, weights, len(levels) + 2).astype(np.float64)
+    keys, factors = list(levels), list(relativity)
+    if getattr(spec, "unseen", "error") != "error":
+        keys.append(ANY_OTHER)
+        read = _read_at_new(spec)
+        groups = {} if grouping is None else grouping.original_to_group
+        at = [str(groups.get(level, level)) for level in levels]
+        factors.append(np.exp(-shift) if read is None else factors[at.index(read)])
+    return pd.DataFrame({name: keys, "Relativity": factors, "Weight": held[: len(keys)]})
 
 
 def _main_effect_inference(model: SuperGLM, name: str, centering: str) -> TermInference:
@@ -801,16 +816,11 @@ def _categorical_block(
             own = [value for key, value in every.items() if key not in out]
             shift = float(np.mean(own or list(every.values())))
         relativity = np.exp(log_relativity - shift)
-    labels = labelled(spec, X.column_array(name))
     return RatingTableBlock(
         name=name,
         kind="categorical",
-        table=pd.DataFrame(
-            {
-                name: levels,
-                "Relativity": relativity,
-                "Weight": _weights_by_level(labels, levels, sample_weight),
-            }
+        table=level_table(
+            spec, name, X.column_array(name), levels, relativity, sample_weight, shift
         ),
         centering_shift=shift,
         note=note,
@@ -936,13 +946,13 @@ def _unlisted_note(spec: RandomEffect | FactorSmooth) -> str:
 
 
 def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
-    """Raise ``ValueError`` if any term with ``unseen="population"`` has a fitted level named ``ANY_OTHER``.
+    """Raise ``ValueError`` if any term that prices a new level has a fitted level named ``ANY_OTHER``.
 
     That label is reserved for the unlisted-level entry, so a fitted level
     with the same name would leave a loader with two entries under one key.
     """
     for name, spec in specs.items():
-        if getattr(spec, "unseen", None) == "population" and ANY_OTHER in spec._levels:
+        if getattr(spec, "unseen", "error") != "error" and ANY_OTHER in spec._levels:
             raise ValueError(
                 f"{name!r} cannot be exported because it contains a level {ANY_OTHER!r}, "
                 "which is reserved for unlisted levels in the rating table. "
@@ -950,35 +960,28 @@ def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
             )
 
 
-def with_any_other(
-    block: RatingTableBlock, spec: RandomEffect, column: NDArray, weights: NDArray
-) -> RatingTableBlock:
-    """Return ``block`` with prediction-matched weights, notes, and any trailing ``ANY_OTHER`` row.
-
-    Recomputes each fitted row's ``Weight`` by value matching (the same rule
-    as prediction) and excludes blank entries from every row. When
-    ``spec.unseen == "population"``, appends ``ANY_OTHER`` with factor
-    ``exp(-block.centering_shift)`` and the weight of unlisted non-blank
-    rows; omits that row under ``unseen="error"``.
-    """
-    read = (
-        "Fitted-level factors (already pulled towards 1 by credibility); "
-        "1 is the middle of the levels, not a base level."
+def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
+    """NEON: ``block`` with the sentence on how a level that is not listed is priced."""
+    if isinstance(spec, RandomEffect):
+        read = (
+            "Fitted-level factors (already pulled towards 1 by credibility); "
+            "1 is the middle of the levels, not a base level."
+        )
+        return replace(block, note=_joined(block.note, read, _unlisted_note(spec)))
+    if (read := _read_at_new(spec)) is None:
+        return block
+    return replace(
+        block,
+        note=_joined(block.note, f"NEON: {ANY_OTHER}: a level not listed, priced at {read!r}"),
     )
-    note, levels = _joined(block.note, read, _unlisted_note(spec)), spec._levels
-    codes = _codes_against(column, levels)
-    listed, unlisted = codes >= 0, (codes < 0) & ~pd.isna(column)
-    table = block.table.assign(Weight=np.bincount(codes[listed], weights[listed], len(levels)))
-    if spec.unseen == "population":
-        last = [ANY_OTHER, np.exp(-block.centering_shift), np.sum(weights[unlisted])]
-        table = pd.concat([table, pd.DataFrame([last], columns=table.columns)], ignore_index=True)
-    return replace(block, table=table, note=note)
 
 
 def with_blank_cells(
     block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any]
 ) -> InteractionTableBlock:
-    """Add 1.0 ``"(missing)"`` row/column entries and numeric-blank notes to an interaction block."""
+    """Add 1.0 ``"(missing)"`` row/column entries and numeric-blank notes to an interaction block.
+    NEON: and an ``ANY_OTHER`` row or column, of the level a ``Categorical`` parent prices a new one at.
+    """
     if isinstance(ispec, FactorSmooth):
         return block  # Prediction refuses blanks in either FactorSmooth column.
     one, two = (specs.get(name) for name in ispec.parent_names)
@@ -995,6 +998,11 @@ def with_blank_cells(
     if getattr(one, "_blank", None) is not None and LEVEL not in set(table.iloc[:, 0]):
         row = pd.DataFrame([[LEVEL, *np.ones(table.shape[1] - 1)]], columns=table.columns)
         table = pd.concat([table.astype({table.columns[0]: object}), row], ignore_index=True)
+    if (read := _read_at_new(two)) is not None:
+        table = table.assign(**{ANY_OTHER: table[next(c for c in table if str(c) == read)]})
+    if (read := _read_at_new(one)) is not None:
+        row = table[table.iloc[:, 0].astype(str) == read].assign(**{table.columns[0]: ANY_OTHER})
+        table = pd.concat([table, row], ignore_index=True)
     return replace(block, table=table, note=note)
 
 
@@ -2547,7 +2555,8 @@ def build_rating_table_payload(
         or an editor-edited model; if the model link is not ``log`` or the
         family is ``Binomial``; if a ``SplineCategorical`` or ``FactorSmooth``
         has distinct levels sharing the same string text; if a ``RandomEffect``
-        or ``FactorSmooth`` with ``unseen="population"`` has a fitted level
+        or ``FactorSmooth`` with ``unseen="population"`` (NEON: or a
+        ``Categorical`` that prices a new level) has a fitted level
         named ``"(any other level)"``; if ``offset`` or ``offset_source`` is missing, mismatched,
         non-proportional (``OffsetRelationError``), or exceeds
         ``offset_max_exact_levels`` under ``offset_kind="discrete"``; if
@@ -2752,9 +2761,7 @@ def build_rating_table_payload(
             main_effects[-1] = with_blanks(
                 block, spec, value, frame.column_array(name), export_weights
             )
-        if isinstance(spec, RandomEffect):
-            values = frame.column_array(name)
-            main_effects[-1] = with_any_other(main_effects[-1], spec, values, export_weights)
+        main_effects[-1] = with_new_level_note(main_effects[-1], spec)
 
     if export_offset is not None:
         if offset_source is None:

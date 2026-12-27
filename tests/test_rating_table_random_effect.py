@@ -186,3 +186,30 @@ def test_each_row_weighs_the_policies_a_prediction_gives_its_factor(kind):
         blank = np.arange(len(X)) < 100
         priced = np.bincount(row[~blank], w[~blank])
         np.testing.assert_allclose(weights(X.broker.mask(blank)), priced)
+
+
+@pytest.mark.parametrize(
+    "engine, unseen",
+    [("native", "base"), ("mean", "base"), ("mean", "north"), ("SuperLSS", "base")],
+)
+def test_a_categorical_that_prices_a_new_level_has_a_row_and_a_column_for_it(engine, unseen):
+    """NEON: unseen='base', or a group, prices a new level, and the workbook had no entry that says so."""
+    X, y, seen = _book()
+    groups = sg.collapse_levels(X.region[seen], groups={"north": ["R1", "R2"]})
+    grouping = {"grouping": groups} if unseen == "north" else {}
+    region, area = sg.cat("region", unseen=unseen, **grouping), sg.cat("area")
+    terms = [region, area, sg.interaction(area, region)]
+    if engine == "SuperLSS":
+        model = sg.SuperLSS(sg.GammaLS(), mean=terms).fit_reml(X[seen], y[seen] + 1.0)
+        payload = model.rating_table_payload(X).parameters[0]
+    else:
+        model = sg.SuperGLM(family="poisson", terms=terms).fit(X[seen], y[seen])
+        payload = model.rating_table_payload(X, y, impact_bins=(), centering=engine)
+    main = {block.name: block.table.set_index(block.name) for block in payload.main_effects}
+    pair = payload.interactions[0].table.set_index("area")
+    new = X[X.region == NEW_REGION].iloc[:20]
+    factor = main["area"].loc[new.area, "Relativity"].to_numpy() * pair.loc[new.area, ANY_OTHER]
+    factor *= payload.base_relativity * main["region"].loc[ANY_OTHER, "Relativity"]
+    with pytest.warns(UserWarning, match="unseen at fit"):
+        np.testing.assert_allclose(factor, model.predict(new), rtol=1e-12)
+    assert main["region"].loc[ANY_OTHER, "Weight"] == np.sum(X.region == NEW_REGION)
