@@ -2094,7 +2094,7 @@ def with_population_curve(
 
     own = np.concatenate([beta[g.sl] for g in groups if g.feature_name == name])
     raw = with_held_group_levels(raw, name, interaction_specs, spec, own)
-    # NEON: a factor whose levels have their own slope in a number is reported at its average
+    # Evaluate categorical levels at the training average of any per-level numeric slope.
     if added := slopes_at_averages(name, interaction_specs, groups, beta):
         log = {lv: at + added.get(lv, 0.0) for lv, at in raw["log_relativities"].items()}
         relativities = {lv: float(np.exp(at)) for lv, at in log.items()}

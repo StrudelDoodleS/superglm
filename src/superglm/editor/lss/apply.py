@@ -161,7 +161,7 @@ def _write_term(
     if isinstance(spec, Categorical) and rows is None:
         block, shift = _level_block(term, spec)
         for average, slopes in average_slopes(view._fitted, *split_key(term.name)):
-            # NEON: levels with their own slope in a number are drawn at its average, not at zero
+            # Subtract per-level numeric slopes at their training averages to match drawn levels.
             block = block - average * coefficients[slopes]
     else:
         design, centre = _grid_design(view, term, label, state, term_slice)
@@ -301,7 +301,7 @@ def _grid_design(
                 at_centre = _population_columns(view._fitted, state.name, label, at)
                 added = added - cast(tuple, at_centre)[0]
             centre = centre - added @ (parts.T @ view._fitted.coefficients)
-    for average, slopes in average_slopes(view._fitted, state.name, label):  # NEON: as drawn
+    for average, slopes in average_slopes(view._fitted, state.name, label):  # Match drawn levels.
         centre = centre - design @ (average * view._fitted.coefficients[slopes])
     return design, centre
 

@@ -342,10 +342,10 @@ def diagnostics(model) -> dict[str, Any]:
 
 
 def how_fitted(model) -> dict[str, Any]:
-    """Return the summary-header fit entries: method, selection penalty and stopping state.
+    """Return the summary-header fit entries: method, selection penalty, stopping state and notes.
 
-    NEON: and ``report_notes``, the footer notes on where a factor's levels are reported and on
-    terms the training rows cannot tell apart.
+    ``report_notes`` lists footer notes stating where factors with per-level numeric slopes are
+    evaluated and naming any sets of terms the training rows cannot tell apart.
     """
     from superglm.features.interaction import average_note
     from superglm.inference.prediction_errors import glm_repeated_terms
@@ -1100,8 +1100,11 @@ def rules_enforced(model) -> bool:
 
 
 def _rule_slack(model, name) -> tuple[np.ndarray, float]:
-    """NEON: the slack ``A @ beta - b`` of the rule rows on a term's groups, the parts on its
-    interactions included, and the size below which a slack is rounding."""
+    """Return ``(slack, tolerance)`` for fit-time constraint rows on term ``name``.
+
+    Includes linked interaction columns in ``A @ beta - b``; slacks at or below ``tolerance``
+    are treated as binding within floating-point rounding.
+    """
     beta = np.asarray(model.result.beta, dtype=np.float64)
     named = {group.name: beta[group.sl] for group in model._groups}
     slack, size = [np.zeros(0)], [np.array([abs(model.result.intercept)])]
@@ -1114,9 +1117,9 @@ def _rule_slack(model, name) -> tuple[np.ndarray, float]:
 
 
 def mark_binding_rules(model, rows: list[_CoefRow]) -> None:
-    """NEON: put on each main term's rule line how many of its rule rows bind at the fit, if any do.
+    """Record how many constraint checkpoints bind at the fit on each main term's rule rows.
 
-    Not on a path, which holds no rule, nor after a hand edit, which moves the curve off the fit.
+    Skipped on ``fit_path`` results (which do not enforce constraints) and after hand edits.
     """
     if not rules_enforced(model) or getattr(model, "_editor_inference_stale", False):
         return

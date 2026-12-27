@@ -400,7 +400,7 @@ def _drop_term_holdout(
                 for population in (False, True)
             )
             handle = accumulated.add(own - shared)
-            # NEON: the population curve stays when the sz term goes: it is the main curve's
+            # Keep the population curve when dropping the sz term; it belongs to the main curve.
             accumulated.add(shared)
         elif block is not None and np.any(block != 0.0):
             if accumulated.compensated:
@@ -421,7 +421,7 @@ def _drop_term_holdout(
                 beta,
             )
             if np.any(share != 0.0):
-                # NEON: ``shared`` above holds this share: it goes when the main curve goes
+                # Move the population share into the main curve's contribution so it drops with it.
                 contributions[term["name"]].append(accumulated.add(share))
                 accumulated.add(-share)
             shift = base._held_level_shift(

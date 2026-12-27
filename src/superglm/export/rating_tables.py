@@ -87,7 +87,7 @@ class RatingTableBlock:
     # The constant ``centering=`` removed from this block's log relativities.
     # The payload's ``base_relativity`` carries the total back, so the
     # workbook's product still reproduces ``model.predict``.  Zero on every
-    # block a centering leaves alone -- the offset blocks,
+    # block a centering leaves alone -- the offset blocks and
     # a single-valued ``Numeric`` -- which is why the total is summed from the blocks rather
     # than assumed to run over every exported term.
     centering_shift: float = 0.0
@@ -825,7 +825,7 @@ def _at_average_numbers(
     for pair, ispec in model._interaction_specs.items():
         if isinstance(ispec, NumericCategorical) and ispec.cat_name == name:
             centre = _scale_of(model, ispec.num_name, frame, sample_weight).centre
-            # NEON: the levels read so far are already at the training average
+            # Reported levels are already at the training average; shift only by the difference.
             moved = (centre - ispec.level_averages()) * _interaction_beta(model, pair)
             slopes = dict(zip(ispec._non_base, moved, strict=True))
             added += np.array([slopes.get(key, 0.0) for key in keys])

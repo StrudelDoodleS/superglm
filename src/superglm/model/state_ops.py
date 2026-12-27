@@ -740,9 +740,9 @@ def penalized_fit_certified(model, penalized) -> bool:
     - the coefficient solve converged: one that stopped short of its convergence test, or
       whose curves were changed after fitting (a shape repair or an editor edit), has no
       optimum for the penalized Hessian to belong to;
-    - no selection penalty: the coefficients would not be the optimum the penalized Hessian
-      belongs to (NEON: a shape rule does not count. The penalized Hessian is that of the same
-      model without the rule, and every other reader shows its errors);
+    - no selection penalty: the coefficients would not be the optimum the penalised Hessian
+      belongs to (a fit-time shape rule does not disqualify the fit; its standard errors use
+      the penalised Hessian of the same model without the rule);
     - no level or region the fit's records name as unpriced (``_names_an_unpriced_level``),
       except those held by the REML level hold (whose affected contrasts in ``open_directions``
       remain blank);

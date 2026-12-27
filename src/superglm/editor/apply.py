@@ -767,7 +767,7 @@ def _apply_categorical_term(
         )
     target = _level_target_map(term, spec)
     base_value = float(target[str(spec._base_level)])
-    # NEON: levels with their own slope in a number are drawn at its average, not at zero
+    # Subtract per-level numeric slopes at their training averages so edits match drawn levels.
     added = slopes_at_averages(
         term.name, model._interaction_specs, model._groups, np.asarray(model.result.beta)
     )

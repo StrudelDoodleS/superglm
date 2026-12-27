@@ -198,8 +198,12 @@ def _as_designed(fitted: Any, predictor: LinkPredictor) -> LinkPredictor:
 
 
 def repeated_in(fitted: Any, predictor: LinkPredictor) -> list[tuple[Any, ...]]:
-    """NEON: ``repeated_terms`` of one parameter whose directions ``with_aliases`` gave: the terms
-    whose training columns repeat each other, not those only a wall or flat weights leave open."""
+    """Return sets of terms in ``predictor`` whose training columns cannot be told apart.
+
+    Reads ``"aliased"`` directions from ``with_aliases`` and re-evaluates them on the
+    training design so directions left open only by a wall or zero working weights are
+    excluded.
+    """
 
     def sets(predictor: LinkPredictor) -> list[tuple[Any, ...]]:
         found = []

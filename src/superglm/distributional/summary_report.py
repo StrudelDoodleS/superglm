@@ -266,7 +266,7 @@ class _Reader:
                 for average, block in average_slopes(
                     self.fitted, self.predictor.name, group.feature_name
                 ):
-                    # NEON: each level where its own slope is at the number's average
+                    # Evaluate each level at the training average of any per-level numeric slope.
                     slopes = np.arange(block.start, block.stop) - self.own.start
                     added = average * np.array(
                         [[level == own for own in spec._non_base] for level in levels]

@@ -2083,8 +2083,8 @@ class NumericCategorical:
     Group lasso selects/deselects the entire interaction as a unit.
     """
 
-    # NEON: the number's training average, where the factor's levels are reported;
-    # 0.0, as before, in a model saved without it
+    # Training average of the numeric input where the factor's levels are reported;
+    # defaults to 0.0 for models saved without it.
     _num_average = 0.0
 
     def __init__(self, num_name: str, cat_name: str):
@@ -2152,7 +2152,7 @@ class NumericCategorical:
         return GroupInfo(columns=columns, n_cols=len(self._non_base))
 
     def level_averages(self) -> NDArray:
-        """NEON: the number's training average as ``predict`` reads it at each non-base level."""
+        """Return the numeric input's training average as ``predict`` reads it at each non-base level."""
         at = np.full(len(self._non_base), float(self._num_average))
         return _held_to_level_ranges(self, at, np.array(self._non_base, dtype=object))
 
@@ -2231,9 +2231,11 @@ class NumericCategorical:
 
 
 def average_numbers(name: Any, interaction_specs: Any) -> dict[Any, NDArray]:
-    """NEON: the training average of each number whose slope differs by factor ``name``'s levels, by
-    interaction, one per non-base level: a level held to its rows' range is read inside it. Empty
-    for most factors. The levels are reported there, not at zero."""
+    """Return per-level numeric training averages for slope interactions on factor ``name``.
+
+    Keyed by interaction name, with one value per non-base level (clamped to a level's own
+    training range where held). Empty when no per-level slope has a non-zero average.
+    """
     return {
         pair: spec.level_averages()
         for pair, spec in (interaction_specs or {}).items()
@@ -2242,11 +2244,11 @@ def average_numbers(name: Any, interaction_specs: Any) -> dict[Any, NDArray]:
 
 
 def average_note(name: Any, interaction_specs: Any) -> str:
-    """NEON: where factor ``name``'s levels are reported, in words; ``""`` for most factors."""
+    """Return the summary note stating where factor ``name``'s levels are evaluated, or ``""``."""
     return "; ".join(
-        f"NEON: {name}'s levels are at {interaction_specs[pair].num_name} = "
-        f"{interaction_specs[pair]._num_average:.6g}, its training average; {pair} gives each "
-        f"level's own slope away from there"
+        f"{name} levels are reported at the training average "
+        f"{interaction_specs[pair].num_name} = {interaction_specs[pair]._num_average:.6g} "
+        f"because {pair} fits a separate slope per level"
         for pair in average_numbers(name, interaction_specs)
     )
 
@@ -2254,7 +2256,7 @@ def average_note(name: Any, interaction_specs: Any) -> str:
 def slopes_at_averages(
     name: Any, interaction_specs: Any, groups: Any, beta: NDArray
 ) -> dict[Any, float]:
-    """NEON: what those slopes add to each level's log effect at ``average_numbers``."""
+    """Return the total log-effect shift added to each non-base level at ``average_numbers``."""
     added: dict[Any, float] = {}
     for pair, average in average_numbers(name, interaction_specs).items():
         slopes = np.concatenate([beta[g.sl] for g in groups if g.feature_name == pair])

@@ -389,9 +389,9 @@ class _PreparedTermEffect:
     points: tuple[TermPoint, ...] = ()
     # Opted-in term spec and blank-row contrast, or ``None``.
     at_blank: tuple[Any, _BlankContrast] | None = None
-    # Main curve reported on its ``sz`` population (``population_curve_contrasts``):
+    # Main curve reported on its ``sz`` population (``population_curve_contrasts``), or a
+    # factor's levels at their per-level slopes' training averages (``_level_contrasts``):
     # ``design`` acts on these coefficient contrasts rather than on ``columns``.
-    # NEON: or a factor's levels at their slopes' averages (``_level_contrasts``).
     contrasts: NDArray[np.float64] | None = None
     # Rows whose reported standard error is blank (unidentified, separated or without training rows).
     blank: NDArray[np.bool_] | None = None
@@ -436,7 +436,8 @@ class _PreparedTermTest:
     at_blank: _BlankContrast | None = None
     # Evaluation grid used for a one-dimensional curve term, or ``None``.
     grid: NDArray[np.float64] | None = None
-    # NEON: the contrasts ``beta`` holds, for a factor with a slope by level (``_level_contrasts``).
+    # Coefficient contrasts held by ``beta`` for a factor with per-level numeric slopes
+    # (``_level_contrasts``), or ``None``.
     contrasts: NDArray[np.float64] | None = None
 
 
@@ -603,8 +604,11 @@ def _population_columns(
 def average_slopes(
     fitted: Any, parameter: str, term: Hashable
 ) -> list[tuple[NDArray[np.float64], slice]]:
-    """NEON: each slope by level that moves factor ``term``'s reported levels: the number's
-    training averages (``average_numbers``) and the slopes' coefficients, one per non-base level."""
+    """Return ``(averages, slice)`` pairs for per-level numeric slopes attached to factor ``term``.
+
+    Each entry pairs the numeric column's training average per non-base level
+    (``average_numbers``) with that interaction's coefficient slice.
+    """
     from superglm.features.interaction import average_numbers
 
     specs = _compiled_predictor(fitted, parameter).compiled.interaction_specs
@@ -616,8 +620,11 @@ def average_slopes(
 def _level_contrasts(
     fitted: Any, parameter: str, term: Hashable, columns: NDArray[np.intp]
 ) -> NDArray[np.float64] | None:
-    """NEON: the coefficient contrasts (one column each) that read the levels at ``columns`` where
-    their slopes are at the numbers' averages; ``None`` for a factor without a slope by level."""
+    """Return coefficient contrasts evaluating factor ``term``'s levels at their slopes' averages.
+
+    Returns one column per entry in ``columns``, or ``None`` when ``term`` has no per-level
+    numeric slope.
+    """
     slopes = average_slopes(fitted, parameter, term)
     if not slopes:
         return None
@@ -2262,7 +2269,7 @@ def summary_rows(
                 estimate, fit = float(beta[term_slice][0]), float(fit_beta[term_slice][0])
                 if prepared.point_move:
                     estimate += prepared.point_move
-                if prepared.contrasts is not None:  # NEON: a factor of two levels
+                if prepared.contrasts is not None:  # Two-level factor with a per-level slope.
                     read = prepared.contrasts[:, 0]
                     estimate, fit = float(beta @ read), float(fit_beta @ read)
                     if _identified(fitted.result, slice(None), read):
