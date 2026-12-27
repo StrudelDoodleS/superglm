@@ -1421,7 +1421,7 @@ def _nearest_grid_index(grid: NDArray, x: NDArray) -> NDArray:
     return np.where(take_left, right - 1, right).astype(np.intp)
 
 
-def _population_share(model, name: str, spec, x: NDArray) -> NDArray | float:
+def _population_share(model, name: Hashable, spec, x: NDArray) -> NDArray | float:
     """Return what ``sz`` terms add to main curve ``name`` at ``x``, or 0.0 when none apply."""
     from superglm.features.factor_smooth import population_curve_shift
 
