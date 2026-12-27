@@ -257,7 +257,7 @@ def test_the_shading_of_a_pair_is_the_exact_kde_in_blocks_of_rows():
     g1, g2 = np.linspace(0.0, 1.0, 40), np.linspace(3.0, 7.0, 50)
     tracemalloc.start()
     try:
-        shading = _kde_2d(x1, x2, weights, (None, None), g1, g2)
+        shading = _kde_2d(x1, x2, weights, g1, g2)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()

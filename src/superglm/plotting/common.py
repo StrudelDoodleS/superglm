@@ -430,10 +430,10 @@ def _kde_2d(
     x1_vals: NDArray,
     x2_vals: NDArray,
     weights: NDArray,
-    periods: tuple[float | None, float | None],
     x1_grid: NDArray,
     x2_grid: NDArray,
     bw_factor: float = 0.05,
+    periods: tuple[float | None, float | None] = (None, None),
 ) -> NDArray:
     """Exposure-weighted 2D KDE evaluated on a meshgrid.
 

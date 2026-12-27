@@ -463,7 +463,7 @@ def _surface_density_dataframe(
     d1 = on_axis(parents[0], X.column_array(p0, dtype=np.float64))
     d2 = on_axis(parents[1], X.column_array(p1, dtype=np.float64))
     periods = (getattr(parents[0], "period", None), getattr(parents[1], "period", None))
-    density = _kde_2d(d1, d2, sample_weight, periods, x1, x2)
+    density = _kde_2d(d1, d2, sample_weight, x1, x2, periods=periods)
     mass_field = _highest_density_mass_field(density)
     X1, X2 = np.meshgrid(x1, x2)
     return pd.DataFrame(

@@ -408,6 +408,17 @@ class TestInteractionPlotAPI:
         by_month = shading.groupby("month")["density"].mean().to_numpy()
         np.testing.assert_allclose(by_month, by_month.max(), rtol=0.01)
 
+    def test_equal_exposure_shades_alike_in_any_row_order(self):
+        """NEON: one row an hour a month is equally dense everywhere, so each cell's region holds all the mass."""
+        hour, month = np.meshgrid(np.arange(24.0), np.arange(12.0))
+        X = pd.DataFrame({"hour": hour.ravel(), "month": month.ravel()})
+        y = np.random.default_rng(1).poisson(1.0, len(X)).astype(float)
+        a, b = sg.s("hour", period=24, k=6), sg.s("month", period=12, k=6)
+        model = sg.SuperGLM(family="poisson", terms=[a, b, sg.interaction(a, b)]).fit(X, y)
+        for rows in (X, X.sample(frac=1, random_state=10)):
+            shading = model.plot_data("hour:month", X=rows, n_points=13)["density"]
+            np.testing.assert_allclose(shading["hdr_mass"], 1.0, rtol=1e-9)
+
     def test_polars_tensor_payload_and_renderers_match_pandas(self, interaction_data, monkeypatch):
         import matplotlib.pyplot as plt
         from matplotlib.figure import Figure
