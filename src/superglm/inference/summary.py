@@ -212,7 +212,7 @@ class _CoefRow:
     # hold it and ``monotone_held`` says so: the line is the interaction's, printed once.
     monotone_reaches: tuple[str, ...] = ()
     monotone_rows: int | None = None
-    monotone_binding: int = 0  # NEON: how many of them bind at the fitted coefficients
+    monotone_binding: int = 0  # Count of constraint checkpoints binding at the fit.
     monotone_held: bool = False
     # The jump or kink of a spline term that the row is for.
     point: Point | None = None
@@ -325,7 +325,7 @@ def _rules_text(row: _CoefRow) -> str:
 
         text += f" {together_with(row.monotone_reaches)}"
     rows = None if row.monotone_rows is None else f"{row.monotone_rows} checkpoints"
-    if row.monotone_binding:  # NEON: the wording of SuperLSS.summary()
+    if row.monotone_binding:  # Match SuperLSS.summary() checkpoint wording.
         rows = f"{row.monotone_binding} of {rows} bind"
     status = ", ".join(part for part in (row.monotone_engine, rows) if part is not None)
     if status:

@@ -420,11 +420,11 @@ def unclaimed_directions(
 
 
 def repeated_terms(columns: Mapping[Any, NDArray], dual: NDArray) -> list[tuple[Any, ...]]:
-    """NEON: the sets of terms that open directions move together, so the rows cannot tell them apart.
+    """Return sets of terms coupled by open null directions so the rows cannot tell them apart.
 
-    ``columns`` is each term's coefficient mask, ``dual`` the directions (one per column) in the
-    columns' own scale. Two terms belong together where the projector onto the directions links
-    them, which no choice of basis changes; a direction inside one term makes no set.
+    ``columns`` maps each term to its coefficient mask and ``dual`` holds the null directions
+    (one per column) in column scale. Two terms are linked when the projector onto ``dual``
+    couples them, independently of basis choice; directions inside a single term form no set.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
@@ -439,9 +439,9 @@ def repeated_terms(columns: Mapping[Any, NDArray], dual: NDArray) -> list[tuple[
 
 
 def repeated_note(terms: Sequence[Any]) -> str:
-    """NEON: what a summary says of one of ``repeated_terms``' sets."""
+    """Return the summary note for one collinear term set from ``repeated_terms``."""
     *most, last = map(str, terms)
-    return f"NEON: {', '.join(most)} and {last}: {_SAID['aliased']}"
+    return f"{', '.join(most)} and {last}: {_SAID['aliased']}"
 
 
 def _own_levels(spec: CategoricalInteraction) -> tuple[list[Any], list[Any]]:

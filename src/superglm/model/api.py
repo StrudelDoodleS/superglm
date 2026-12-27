@@ -2033,12 +2033,20 @@ class SuperGLM:
     ) -> pd.DataFrame:
         """Drop-one deviance analysis for each feature.
 
-        At exactly zero fitted dispersion, a zero deviance change has statistic
-        zero and p-value one; a nonzero deviance change is undefined and raises.
-        Its comparison fits name each separation notice once, within this call.
-        A closed curve with ``period=`` leaves no direction unpenalised, so its
-        p-value comes from its own shrinkage mixture rather than a chi-square on
-        the printed ``delta_df``.
+        At zero fitted dispersion, a zero deviance change has statistic zero
+        and p-value one; a non-zero deviance change is undefined and raises.
+        Comparison fits report each separation notice once per call. A closed
+        curve with ``period=`` leaves no direction unpenalised, so its p-value
+        comes from its own shrinkage mixture rather than a chi-square on the
+        printed ``delta_df``. A ``Spline(select=True)`` dropped alone (with
+        positive dispersion) uses the single-model p-value from ``summary()``
+        (Wood 2013), because smoothing selection on the same rows can shrink
+        the curve to zero and invalidates a standard deviance-drop reference.
+        A non-closed, non-``select`` term whose effective d.f. drops by at most
+        ``1e-4`` gets ``NaN``; a small drop below 1 degree of freedom is
+        referred to 1 degree of freedom. For estimated-scale families, a
+        warning names any term with ``p_value < 0.05`` where a single row
+        accounts for over a quarter of the reduced model's Pearson chi-square.
         """
         from superglm.diagnostics.separation import disclosure_scope
 

@@ -132,10 +132,10 @@ def vectorized_conditional_unpooled_effect(
 
     from superglm._family_link import working_mean
 
-    # NEON: the root of each level's score lies between low (score above 0) and high (score below
-    # 0) once both are known. Newton's step is taken unless it leaves that range or is more than
-    # half the step before, and then the range is halved (safeguarded Newton). A level whose score
-    # keeps one sign to the end has no finite effect: every row 0, or every row an event.
+    # Safeguarded Newton: once both bounds are known, each level's score root lies in
+    # [low, high] (score > 0 at low, score < 0 at high). Fall back to bisection whenever a
+    # Newton step leaves [low, high] or shrinks by less than half. A level whose score never
+    # changes sign has no finite unpooled effect (all responses sit on one boundary).
     low, high = np.full(n_levels, -np.inf), np.full(n_levels, np.inf)
     update = np.full(n_levels, np.inf)
     for _ in range(max_iter):
@@ -174,7 +174,7 @@ def vectorized_conditional_unpooled_effect(
         if np.max(np.abs(update[valid]), initial=0.0) <= tolerance:
             break
     else:
-        moving = np.abs(update) > 1.0e-6 * np.abs(effects)  # NEON: more than rounding.
+        moving = np.abs(update) > 1.0e-6 * np.abs(effects)  # Larger than floating-point noise.
         effects[moving & np.isinf(low) & (update < 0.0)] = -np.inf
         effects[moving & np.isinf(high) & (update > 0.0)] = np.inf
 

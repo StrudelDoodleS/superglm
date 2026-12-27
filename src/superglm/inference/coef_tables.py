@@ -311,11 +311,11 @@ _WITHHELD = _GroupTest(None, None, None, undetermined=True)
 
 
 class _LevelsAtAverages(NamedTuple):
-    """NEON: a factor's non-base levels where its slopes by level are at their numbers' averages."""
+    """Factor non-base level effects and covariance at per-level slopes' numeric averages."""
 
     effects: NDArray
     errors: NDArray
-    moved: NDArray  # NEON: a separated level or slope moves it (``_CoefTable.moves``)
+    moved: NDArray  # True where a separated level or slope moves the contrast (_CoefTable.moves).
     covariance: NDArray
 
 
@@ -679,7 +679,7 @@ class _CoefTable:
         return self.block_wald(g, self.group_block(self.active_by_name[g.name]))
 
     def averaged_wald(self, g: GroupSlice, value: _LevelsAtAverages) -> _GroupTest:
-        """NEON: ``block_wald`` of the level effects ``levels_at_averages`` reports."""
+        """Compute ``block_wald`` for the non-base level effects returned by ``levels_at_averages``."""
         from scipy.stats import chi2 as chi2_dist
 
         from superglm.inference._sandwich_core import wald_block_statistic
@@ -1339,8 +1339,11 @@ class _CoefTable:
         return self.with_level_test(g, "factor", rows, value)
 
     def levels_at_averages(self, g: GroupSlice, spec: Any) -> _LevelsAtAverages | None:
-        """NEON: factor ``g``'s levels where a slope by level is at its number's average, or ``None``
-        without one: at zero, the effect of an area beside calendar years is of the year 0."""
+        """Return factor ``g``'s levels at its per-level slopes' numeric averages, or ``None``.
+
+        Evaluating at zero instead would report level effects at an arbitrary origin (such as
+        year 0 for calendar years).
+        """
         slopes = slopes_beside(
             g.feature_name, self.interaction_specs, self.active_groups, self.groups
         )

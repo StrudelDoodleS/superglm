@@ -664,7 +664,7 @@ def _glm_directions(model, predictor: LinkPredictor) -> tuple[Directions, ...]:
 
 
 def glm_repeated_terms(model) -> list[tuple[Any, ...]]:
-    """NEON: ``repeated_terms`` of a fitted ``SuperGLM``."""
+    """Return sets of terms in a fitted ``SuperGLM`` whose training columns cannot be told apart."""
     from superglm.model.estimability_ops import data_null_directions
 
     null = data_null_directions(model, curves=True)

@@ -527,8 +527,11 @@ def _determined_rows(determines: Determinacy, columns: NDArray, rows: Iterable[N
 def slopes_beside(
     name: Any, interaction_specs: Any, active_groups: list, groups: list
 ) -> list[tuple[NDArray, NDArray, NDArray]]:
-    """NEON: the active slopes by level that move factor ``name``'s reported levels: the number's
-    average, and the slopes' places in the covariance and among the fitted coefficients."""
+    """Return ``(averages, cov_indices, beta_indices)`` for active per-level slopes on ``name``.
+
+    Each entry pairs the numeric input's per-level training averages with the slope's indices
+    in the active covariance and in the full coefficient vector.
+    """
     from superglm.features.interaction import average_numbers
 
     at = {g.feature_name: np.arange(g.start, g.end) for g in groups}
@@ -541,8 +544,10 @@ def slopes_beside(
 
 
 def level_covariance(covariance: Any, indices: NDArray, slopes: Sequence[tuple]) -> NDArray:
-    """NEON: the covariance of a factor's non-base level effects at the averages of ``slopes``;
-    ``indices`` are the factor's own places in ``covariance``, none for one selected away."""
+    """Return the covariance of a factor's non-base level effects at ``slopes``' averages.
+
+    ``indices`` locates the factor's own coefficients in ``covariance`` (empty if selected out).
+    """
     from superglm.inference.covariance import covariance_selected_block
 
     blocks = [(1.0, indices)] * bool(len(indices)) + [(at, own) for at, own, _ in slopes]
@@ -566,7 +571,7 @@ def _withhold_undetermined_levels(
     Level ``l``'s row reads the coefficient at ``columns`` that ``non_base`` names it by
     (none for the base or a pinned level), less ``centre_weights`` over the levels when
     centring: the map ``_scatter_centered_variance`` reads, never formed whole.
-    NEON: ``slopes`` (``slopes_beside``) adds each level's slope at its number's average.
+    ``slopes`` (from ``slopes_beside``) adds each level's slope at its numeric average.
     """
     read = np.concatenate([columns, *(own for _, _, own in slopes)])
     if determines is None or np.all(determines.coefficient_estimable[read]):

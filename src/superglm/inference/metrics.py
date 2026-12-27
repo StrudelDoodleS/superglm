@@ -1677,9 +1677,10 @@ class ModelMetrics:
 
     @cached_property
     def _unscaled_covariance(self):
-        """Return the augmented inverse with two-dispersion group terms for the rows held by this metrics object.
+        """Return the augmented inverse with two-dispersion group terms for these metrics.
 
-        NEON: on rows or weights other than the fit's, the fit's own: the errors are its coefficients'.
+        On rows or weights other than the fit's, returns the training fit's own inverse
+        because the reported standard errors belong to the fitted coefficients.
         """
         if self._reads_retained_covariance or not self._fit_geometry_matches:
             return unscaled_covariance(self._model)
@@ -1693,8 +1694,11 @@ class ModelMetrics:
 
     @cached_property
     def _error_record(self) -> tuple[Any, list[GroupSlice]]:
-        """NEON: the plain inverse and active groups the coefficients' errors are read from, their
-        masks set: this evaluation's on the fit's rows and weights, the fit's own on any other."""
+        """Return ``(inverse, active_groups)`` used to read coefficient standard errors.
+
+        Uses this evaluation's record on the training rows and weights, and the training
+        fit's own record on any other rows or weights.
+        """
         if self._fit_geometry_matches:
             return self._active_info[3], self._active_info[4]
         fit = self._model._fit_inference_info
@@ -2112,9 +2116,9 @@ class ModelMetrics:
 
     @cached_property
     def _current_coefficient_estimable(self) -> NDArray:
-        """Coefficient estimability under this diagnostic design and weights.
+        """Coefficient estimability mask for reported standard errors.
 
-        NEON: under the fit's own on rows or weights other than its (``_error_record``).
+        Uses the training fit's mask on rows or weights other than the fit's (``_error_record``).
         """
         if not self._fit_geometry_matches:
             return np.asarray(self._model._fit_inference_info["coefficient_estimable"], dtype=bool)
@@ -2138,7 +2142,7 @@ class ModelMetrics:
         model: Any = self._model
         weights = getattr(model, "_fit_weights", None)
         if weights is None:
-            _ = self._active_info  # NEON: raises, naming what the fit released
+            _ = self._active_info  # Raises naming the retained state required.
         from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
 
         residual_df = pearson_dispersion_denominator(
@@ -2146,7 +2150,7 @@ class ModelMetrics:
             self._result.free_df,
             weight_semantics=self._weight_semantics,
         )
-        # NEON: in the unit of the fit's inverse, as ``_pearson_dispersion``
+        # Scale into the fit inverse's objective unit, matching ``_pearson_dispersion``.
         unit = 0 if self._weight_semantics == CASE_WEIGHTS else self._result.weight_exponent
         return max(float(np.ldexp(model._fit_stats.pearson_chi2, unit)) / residual_df, 0.0)
 
@@ -2169,7 +2173,7 @@ class ModelMetrics:
         return max(float(pearson) / residual_df, 0.0)
 
     def _se_unit_exponent(self, scaled):
-        exponent = self._result.weight_exponent  # NEON: every error is of the fit's covariance
+        exponent = self._result.weight_exponent  # Every standard error uses the fit's covariance.
         if not scaled:
             return exponent
         if self._known_scale:
@@ -2191,40 +2195,34 @@ class ModelMetrics:
 
     @cached_property
     def coefficient_se(self) -> dict[str, NDArray]:
-        """Per-group quasi-likelihood coefficient standard errors.
+        """Per-group coefficient standard errors scaled by the fit's Pearson dispersion.
 
-        For known-scale families such as Poisson and Binomial, the covariance
-        is scaled by the Pearson dispersion estimate
-        ``pearson_chi2 / residual_df``, where ``residual_df`` follows the
-        family's sample-weight semantics. For estimated-scale families such
-        as Gaussian, Gamma, and Tweedie, it uses the fitted dispersion
-        ``phi``. Use :attr:`coefficient_se_raw` for the unscaled,
-        exact-family covariance.
+        Scaled by the training fit's Pearson dispersion for every family: for
+        Poisson, binomial and negative binomial fits that is
+        ``pearson_chi2 / residual_df`` under the fit's ``weight_semantics``; for
+        Gaussian, gamma and Tweedie fits it is the fitted Pearson dispersion
+        ``phi``. ``summary()`` uses the family's own scale instead (1 for
+        Poisson, binomial and negative binomial; fitted ``phi`` otherwise). Use
+        :attr:`coefficient_se_raw` to match ``summary()`` on Poisson, binomial
+        and negative binomial fits; on estimated-scale families,
+        :attr:`coefficient_se` matches ``summary()``.
 
-        This accessor is an explicit quasi-likelihood diagnostic. Rendered
-        coefficient tables retain the fitted-family scale (and hence
-        ``phi=1`` for known-scale families) unless a quasi-summary option is
-        requested by a future API.
-
-        Inactive groups get all-zero SEs.
-
-        Note: These are conditional-on-the-selected-model SEs from the
-        penalized estimate. They do not account for model selection
-        uncertainty (same convention as glmnet / mgcv).
+        On rows or weights other than the training fit's, returns the training
+        fit's standard errors. Inactive groups receive zeros. These standard
+        errors are conditional on the selected penalised model and do not
+        include model-selection uncertainty.
         """
         return self._group_standard_errors(self._groups, scaled=True)
 
     @cached_property
     def coefficient_se_raw(self) -> dict[str, NDArray]:
-        """Per-group coefficient standard errors assuming phi=1.
+        """Per-group coefficient standard errors at unit dispersion (``phi = 1``).
 
-        For known-scale families these are the exact-family standard errors,
-        without the Pearson quasi-likelihood correction applied by
-        :attr:`coefficient_se`. For estimated-scale families these omit the
-        fitted dispersion and therefore differ from :attr:`coefficient_se`
-        whenever ``phi != 1``.
-
-        Inactive groups get all-zero SEs.
+        Equals ``summary()``'s coefficient standard errors for Poisson, binomial
+        and negative binomial fits, without the Pearson dispersion scaling
+        applied by :attr:`coefficient_se`. For Gaussian, gamma and Tweedie fits,
+        this omits the fitted dispersion ``phi`` (use :attr:`coefficient_se` to
+        match ``summary()``). Inactive groups receive zeros.
         """
         return self._group_standard_errors(self._groups, scaled=False)
 
@@ -2261,19 +2259,29 @@ class ModelMetrics:
 
     @cached_property
     def intercept_se(self) -> float:
-        """Quasi-likelihood standard error of the intercept.
+        """Intercept standard error scaled by the fit's Pearson dispersion.
 
-        Computed from the [0,0] element of the augmented Fisher information
-        inverse, which accounts for covariance between the intercept and
-        all other coefficients. Uses the same dispersion convention as
-        :attr:`coefficient_se`, including Pearson dispersion for known-scale
-        families. Rendered coefficient tables retain fitted-family scale.
+        Computed from the ``[0, 0]`` entry of the training fit's augmented
+        covariance inverse, accounting for covariance between the intercept and
+        all other coefficients. Scaled by the training fit's Pearson dispersion
+        for every family (``pearson_chi2 / residual_df`` for Poisson, binomial
+        and negative binomial; fitted ``phi`` for Gaussian, gamma and Tweedie).
+        ``summary()`` uses the family's own scale instead (1 for Poisson,
+        binomial and negative binomial; fitted ``phi`` otherwise): use
+        :attr:`intercept_se_raw` to match ``summary()`` on known-scale families
+        (on estimated-scale families, :attr:`intercept_se` matches
+        ``summary()``).
         """
         return self._intercept_standard_error(scaled=True)
 
     @cached_property
     def intercept_se_raw(self) -> float:
-        """Exact-family intercept SE for known scale, otherwise assuming phi=1."""
+        """Intercept standard error at unit dispersion (``phi = 1``).
+
+        Equals ``summary()``'s intercept standard error for Poisson, binomial
+        and negative binomial fits; for estimated-scale families it omits
+        ``phi``.
+        """
         return self._intercept_standard_error(scaled=False)
 
     def _intercept_standard_error(self, *, scaled: bool) -> float:
@@ -2485,12 +2493,19 @@ class ModelMetrics:
             return {"se": withhold_undetermined(se, determines, columns, np.eye(se.size))}
 
     def feature_se(self, name: str, n_points: int = 200) -> dict[str, Any]:
-        """Quasi-likelihood SE of a feature curve, levels, or coefficient.
+        """Standard error of a feature's curve, levels or coefficient, scaled by Pearson dispersion.
 
-        Uses the same dispersion convention as :attr:`coefficient_se`. Refuses for a term
-        carrying a post-fit shape repair, since the band would be propagated from the
-        unconstrained fit's covariance around constrained coefficients (``summary()`` withholds
-        the same quantity).
+        Scaled by the training fit's Pearson dispersion for every family, using
+        the same dispersion convention as :attr:`coefficient_se`. ``summary()``
+        uses the family's own scale instead (1 for Poisson, binomial and
+        negative binomial; fitted ``phi`` for Gaussian, gamma and Tweedie).
+        There is no ``_raw`` feature accessor on :class:`ModelMetrics`: use
+        :meth:`SuperGLM.term_inference` or :meth:`SuperGLM.relativities` (with
+        ``with_se=True``) for feature standard errors on ``summary()``'s scale,
+        and :attr:`coefficient_se_raw` for raw per-coefficient standard errors.
+
+        Raises ``RuntimeError`` for a term carrying a post-fit shape repair,
+        where ``summary()`` also withholds standard errors.
         """
         from superglm.model.explain_ops import _shape_repaired
 
@@ -2765,14 +2780,15 @@ class ModelMetrics:
                 basis_detail, self._groups, shape_repaired_feature_names(self._model)
             )
         else:
-            # NEON: the coefficients are the fit's: their errors, tests and intervals are too
+            # Reuse the training fit's coefficient table so errors, tests and intervals belong to it.
             own = self._model.summary(alpha=alpha, detail=detail)
             coef_rows, basis_detail = own._coef_rows, own._basis_detail
             model_info["blank_notes"] = own._info.get("blank_notes")
             model_info["report_notes"] = [
                 *own._info.get("report_notes", ()),
-                "NEON: the coefficients, their errors, tests and intervals are of the rows the "
-                "model was fitted on; the counts, deviance and likelihood are of the rows given.",
+                "Coefficients, standard errors, tests and intervals come from the training fit "
+                "because they describe its estimates; counts, deviance and likelihood are "
+                "computed on the supplied rows and weights.",
             ]
 
         level_presentation = build_summary_level_display(

@@ -276,14 +276,14 @@ class _TermReport:
         )
 
     def ordered(self) -> TermInference:
-        """K levels with SEs against the base level, and on a spline basis the fitted curve.
+        """Return K levels with SEs against the base level, and on a spline basis the fitted curve.
 
         A step-mode pickle reaches here and raises the migration error from
-        ``spec.reconstruct``.  Specials are free levels with no position on the spline
-        axis: they stay out of ``level_x`` and are flagged for the renderers instead,
-        matched on the labels ``reconstruct`` exported, not on ``spec._specials``, which is
-        string-coerced (``specials=[9]`` holds "9" there and 9 in ``levels``).
-        NEON: centred on the levels ``relativities`` centres on (``centred_on``).
+        ``spec.reconstruct``. Specials are free levels with no position on the spline
+        axis: they stay out of ``level_x`` and are flagged for renderers, matched on
+        the labels ``reconstruct`` exported rather than ``spec._specials`` (which is
+        string-coerced). ``centering="mean"`` centres on the levels given by
+        ``centred_on``, matching ``relativities()``.
         """
         from superglm.features.factor_smooth import with_population_curve
         from superglm.features.spline import _SplineBase
@@ -375,8 +375,8 @@ class _TermReport:
             determines=self.determines,
         )
         if self.centering == "mean":
-            # NEON: the curve less the levels' mean, free levels in the mean included, as its
-            # rows on the whole term; ``_recenter_term`` moves the interval with the curve
+            # Evaluate the curve minus the mean over the centred levels (including free levels)
+            # across the whole term; ``_recenter_term`` shifts the interval with the curve.
             levels = np.array(spec._ordered_levels, dtype=object)
             valued = centred_on(spec, len(levels))
             read = levels if valued is None else levels[valued]
