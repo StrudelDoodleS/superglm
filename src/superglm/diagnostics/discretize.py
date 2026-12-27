@@ -1999,8 +1999,9 @@ def discretization_impact(
             evaluation_weight, dist.deviance_unit, y, predictions
         )
         deviance_change = deviance_discretized - deviance_original
-        # NEON: from a deviance of zero, no change is 0% and any change has no percentage (NaN)
-        if deviance_original > 0:
+        # NEON: a model that fits exactly has a deviance of rounding: no change is 0% of it and any
+        # change has no percentage (NaN)
+        if deviance_original > np.finfo(np.float64).eps * abs(deviance_change):
             deviance_change_pct = 100.0 * deviance_change / deviance_original
         else:
             deviance_change_pct = float("nan") if deviance_change else 0.0

@@ -1862,8 +1862,8 @@ def test_a_figure_with_nothing_to_divide_by_is_blank():
         model.discretization_impact(X, claims, n_bins=1).metrics["prediction_correlation"]
     )
 
-    tariff = 100.0 + 10.0 * years
+    tariff = 100.0 + 7.3 * years
     exact = SuperGLM(family="gaussian", selection_penalty=0.0, features={"years": Polynomial(1)})
     impact = exact.fit(X, tariff).discretization_impact(X, tariff, n_bins=2, bin_strategy="uniform")
-    assert impact.metrics["deviance_discretized"] == pytest.approx(64 * 4 * 25.0)
+    assert impact.metrics["deviance_discretized"] == pytest.approx(64 * 4 * 3.65**2)
     assert np.isnan(impact.metrics["deviance_change_pct"])
