@@ -831,8 +831,8 @@ def test_other_rows_do_not_certify_a_fit_its_own_rows_leave_undetermined(rows):
     rank 4 of 5.  The Hessian re-formed where the alias breaks is positive definite: on new
     rows where ``dup`` moves with a level of the random effect, and on the training rows at
     weights that reach the rows where ``dup`` differs, which the fit gave none.  That says
-    nothing about the coefficients the fit published, so each reader keeps the data rule on
-    its own rows.  The reference is the null space of those rows from a dense SVD.
+    nothing about the coefficients the fit published. NEON: their errors are the fit's on any
+    rows, blank where its own rows leave a coefficient open (a dense SVD of those rows).
     """
     rng = np.random.default_rng(912)
     n = 900
@@ -857,33 +857,14 @@ def test_other_rows_do_not_certify_a_fit_its_own_rows_leave_undetermined(rows):
     own = model.metrics(frame, y, sample_weight=weight).coefficient_se
     assert np.isnan(own["x"]).all() and np.isnan(own["dup"]).all()
 
-    columns = [np.ones(n), other["x"], other["dup"], *(g == level for level in "ABC")]
-    root = np.ones(n) if other_weight is None else np.sqrt(other_weight)
+    columns = [np.ones(n), frame["x"], frame["dup"], *(g == level for level in "ABC")]
+    root = np.ones(n) if weight is None else np.sqrt(weight)
     open_to_the_rows = undetermined_slopes(
         root[:, None] * np.column_stack(columns).astype(np.float64)
     )
-    assert open_to_the_rows.sum() == {"new_rows": 5, "other_weights": 3}[rows]
+    assert open_to_the_rows.sum() == 5
     se = _flat(model, model.metrics(other, y, sample_weight=other_weight).coefficient_se)
     np.testing.assert_array_equal(np.isnan(se), open_to_the_rows)
-
-
-@pytest.mark.parametrize("perturbation", [1.8e-7, 1e-7])
-def test_other_rows_show_every_level_of_a_fit_whose_penalty_holds_what_its_data_leave(perturbation):
-    """``metrics`` on rows that tell two training columns apart shows every level's standard error.
-
-    ``dup`` is ``x + perturbation z`` on the training rows, which puts the fit's penalised Gram
-    at the bar a Gram is trusted to: at 1.8e-7 one OpenBLAS kernel records the Gram (condition
-    1.18e7) and another the row factor, and at 1e-7 every kernel records the row factor.  The
-    training rows leave one direction open, the three levels against the intercept, and the
-    ridge holds it, so the coefficients the fit published are determined whichever
-    decomposition recorded them.  On rows where ``dup`` is a column of its own the re-formed
-    Hessian is well conditioned, and each level's raw standard error is the dense inverse's of
-    ``[1 X]'[1 X] + S`` at the unit ridge (rtol 1e-10).  A reader that asks the training fit
-    for its Gram's certificate shows them with one kernel and blanks them with the other.
-    """
-    _, z, frame, y, model, reference = _near_copy(perturbation)
-    se = model.metrics(frame.assign(dup=z), y).coefficient_se_raw["g"]
-    np.testing.assert_allclose(se, reference, rtol=1e-10)
 
 
 @pytest.mark.parametrize("retain_fit_state", [True, False])
@@ -893,12 +874,14 @@ def test_a_fit_at_the_bar_shows_every_level_whichever_decomposition_it_records(
 ):
     """Every reader of a fit at the bar shows each level's standard error, on every kernel.
 
-    The fixture of the test above.  Its penalised Hessian has full rank, which the Gram
-    certifies under the bar and the row factor past it: at 1.8e-7 the kernel decides which
-    of the two the fit records, at 1e-7 it is the row factor on every kernel.  Either is a
-    certificate, so the fit's own rows, a copy of them and rows whose ``dup`` sits at the other
-    perturbation (a Hessian re-formed at the bar) all show the three levels, as rows that
-    tell ``dup`` apart do.  A fit kept without its design (``retain_fit_state=False``) reads
+    ``dup`` is ``x + perturbation z`` on the training rows (``_near_copy``), and the rows leave
+    the three levels open against the intercept, which the ridge holds.  The penalised Hessian
+    has full rank, which the Gram certifies under the bar and the row factor past it: at 1.8e-7
+    the kernel decides which of the two the fit records (condition 1.18e7), at 1e-7 it is the
+    row factor on every kernel.  Either is a certificate, so the fit's own rows, a copy of them
+    and (NEON: the errors are the fit's) rows whose ``dup`` sits at the other perturbation or is
+    a column of its own show the three levels.  A fit kept without its design
+    (``retain_fit_state=False``) reads
     its own rows only, by the same certificate.  Each value is the dense inverse's of the
     well-conditioned parametrisation, to the recorded condition squared times ``u`` (1.5e-2
     and 5e-2): what an inverse through a Gram of that condition is bounded by, whichever
@@ -917,6 +900,7 @@ def test_a_fit_at_the_bar_shows_every_level_whichever_decomposition_it_records(
     readers = {"own rows": frame, "a copy": frame.copy()}
     if retain_fit_state:
         readers["rows at the bar"] = frame.assign(dup=x + (2.8e-7 - perturbation) * z)
+        readers["rows that tell dup apart"] = frame.assign(dup=z)
     for name, rows in readers.items():
         se = model.metrics(rows, y).coefficient_se_raw["g"]
         assert np.all(np.isfinite(se)), f"{name}: {se}"
@@ -934,10 +918,11 @@ def test_other_weights_show_every_level_when_one_ridge_is_far_weaker_than_anothe
     shows every level.  A cutoff taken from the whole penalty's norm (3.9e-14, set by ``b``'s
     ridge) reads ``a``'s curvature as zero and blanks all 196.
 
-    The reference for ``b`` is the dense inverse of ``[1 B]' W [1 B] + 100 I`` at those
-    weights, without ``a``: every level of ``a`` meets every level of ``b`` equally often and
+    The reference for ``b`` is the dense inverse of ``[1 B]' W [1 B] + 100 I`` at the fit's
+    weights (NEON: not at the others, whose errors describe no coefficient of this fit),
+    without ``a``: every level of ``a`` meets every level of ``b`` equally often and
     the fit gives them one value, so ``a``'s contrasts are orthogonal to ``b``'s columns and
-    its mean is the intercept's column, held by 1e-11 against a weight of 46.  That Hessian's
+    its mean is the intercept's column, held by 1e-11 against a weight of 2,300.  That Hessian's
     scaled condition is under 2 (rtol 1e-9).
     """
     levels = 192
@@ -962,7 +947,7 @@ def test_other_weights_show_every_level_when_one_ridge_is_far_weaker_than_anothe
     assert np.all(np.isfinite(raw["a"])) and np.all(np.isfinite(raw["b"]))
 
     design = np.column_stack((np.ones(n), b[:, None] == np.arange(levels)))
-    hessian = design.T @ ((weight * model.predict(frame))[:, None] * design)
+    hessian = design.T @ (model.predict(frame)[:, None] * design)
     hessian[1:, 1:] += 100.0 * np.eye(levels)
     np.testing.assert_allclose(raw["b"], np.sqrt(np.diag(np.linalg.inv(hessian))[1:]), rtol=1e-9)
 
@@ -1051,17 +1036,9 @@ def test_a_model_saved_by_master_keeps_its_blanks_and_says_a_refit_shows_them(so
 
 
 def test_a_saved_models_note_counts_the_standard_errors_a_refit_shows():
-    """A saved model's note is given where a refit shows every blank, and counts them.
-
-    The dense fixture on three sets of rows, each read again after a refit on the training rows:
-
-    - the training rows: its 6 blanks are named, and the refit shows them;
-    - rows whose level F is relabelled to a level the fit never saw: the other levels no longer
-      sum to the intercept and no row holds F, so F's standard error is the one blank.  The
-      note is in the singular, and the refit shows it;
-    - rows whose ``dens`` is constant: the Hessian re-formed there is singular, so the refit
-      leaves the same 7 blank, and the note is not given.
-    """
+    """NEON: a saved model's note counts its 6 blanks, on the training rows and on two sets of other
+    rows (a level the fit never saw; a constant column) alike: the errors are the fit's. A refit
+    shows every one."""
     with lzma.open(SAVED / "dense_cold.pkl.xz", "rb") as handle:
         record = pickle.load(handle)
     model, frame, y = record["model"], record["frame"], record["y"]
@@ -1075,18 +1052,14 @@ def test_a_saved_models_note_counts_the_standard_errors_a_refit_shows():
             blank = int(np.isnan(_flat(model, metrics.coefficient_se)).sum())
             return blank, " ".join(str(metrics.summary()).split())
 
-    blank, text = read(frame)
-    assert blank == 6 and "6 standard errors are blank because" in text and REFIT_NOTE in text
-    blank, text = read(without_f)
-    assert blank == 1 and "1 standard error is blank because" in text
-    assert "Refit the model to show it." in text
-    blank, text = read(constant)
-    assert blank == 7 and "Refit the model" not in text
+    for rows in (frame, without_f, constant):
+        blank, text = read(rows)
+        assert blank == 6 and "6 standard errors are blank because" in text and REFIT_NOTE in text
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model.fit_reml(frame, y)
-    assert [read(rows)[0] for rows in (frame, without_f, constant)] == [0, 0, 7]
+    assert [read(rows)[0] for rows in (frame, without_f, constant)] == [0, 0, 0]
 
 
 @pytest.mark.parametrize("beside", ["regions", "curves"])

@@ -1222,9 +1222,9 @@ a range with no rows.
   exempt: those rows leave the solve, no coefficient drifts, and the held
   directions are the penalised Hessian's only null directions, so everything
   they do not move keeps its standard error.
-- **`metrics` on other rows or weights reads both fits.** The Hessian formed
-  on those rows must pass the rank test, and so must the training fit's own:
-  rows the fit never saw do not determine the coefficients it published.
+- **`metrics` on other rows or weights shows the training fit's errors.** NEON:
+  the coefficients in its table are the fit's, so their errors are too; only the
+  rows' own figures (deviance, residuals, leverage) are worked out on those rows.
 - **A saved model keeps the standard errors it was saved with.** Its summary
   says when a refit would show more.
 
