@@ -221,10 +221,13 @@ def test_a_level_no_large_loss_has_is_scored_in_every_fold(rows):
 
 @pytest.mark.parametrize("method", ["split", "layer"])
 def test_a_fold_whose_tail_has_one_level_is_scored_without_that_factor(rows, method):
-    """NEON: every large claim of area B is held out by the first fold, so that fold's tail has
-    area A only: it is scored as a splice whose tail does not read area, the strengths held for
-    the curve of area B passed over. Mutation check: on ``617a73092`` the fold stops at
-    "Categorical needs >= 2 levels, got 1"."""
+    """Score a fold whose tail has only one level by omitting that factor and its interactions.
+
+    If this fails, holding out all large observations of one level breaks cross-validation with
+    fixed smoothing parameters instead of dropping the single-level factor and its unused lambdas
+    from that fold's tail. Mutation check: on ``617a73092`` the fold fails with
+    ``"Categorical needs >= 2 levels, got 1"``.
+    """
     X, y, _ = rows
     fold, rng = np.arange(len(y)) % 3, np.random.default_rng(27)
     X = X.assign(

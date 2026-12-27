@@ -276,10 +276,12 @@ def _post(widget, path: str, body: dict) -> tuple[int, dict]:
 
 @pytest.mark.parametrize("tail_reads", ["error", "base", "saved before"])
 def test_a_level_only_the_body_fitted_is_drawn_unless_the_splice_was_saved_before(tail_reads):
-    """NEON: a split splice whose tail has no row at a body level: ``/distribution`` draws it at
-    the tail's reference level, whatever ``unseen=`` says of new levels. A splice saved before
-    the pieces knew each other's levels gives it no reading: the panel leaves it out and names
-    it. Mutation check: on ``617a73092`` the level is left out in every case."""
+    """The distribution panel draws trained body-only levels when cross-piece records are present.
+
+    If this fails, the distribution panel either hides a trained level that has no tail rows or
+    crashes on a saved splice that lacks cross-piece level records instead of omitting and naming
+    the level. Mutation check: on ``617a73092`` ``body-only`` is omitted in all three cases.
+    """
     rng = np.random.default_rng(515)
     group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
     X = pd.DataFrame({"group": group})

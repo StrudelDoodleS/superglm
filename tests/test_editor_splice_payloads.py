@@ -140,10 +140,12 @@ def test_the_state_carries_the_threshold_card(case, widget_of):
 
 
 def test_a_shape_read_by_a_level_the_tail_never_saw_is_read_over_every_row(widget_of):
-    """NEON: a split splice whose tail shape reads ``group``, one level of which has no row above
-    the threshold: the card's shape is its mean over every row, that level at the tail's
-    reference level, as for a column whose dtype names its levels. Mutation check: on
-    ``617a73092`` the mean is over the other 300 rows."""
+    """The tail-shape card averages across all rows when a trained level has no tail rows.
+
+    If this fails, the summary card excludes rows from body-only levels instead of evaluating them
+    at the tail's reference level. Mutation check: on ``617a73092`` the card averages over only
+    the 300 rows at levels seen by the tail.
+    """
     import pandas as pd
 
     rng = np.random.default_rng(869)

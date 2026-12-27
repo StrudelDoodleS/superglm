@@ -258,11 +258,13 @@ def _scored_mean(splice, X, y, which: str = "log") -> float:
 
 @pytest.mark.parametrize("name", ["scale", "scale-base", "shape", "x", "x-base"])
 def test_every_split_computation_reads_a_trained_level_and_names_a_value_no_row_had(name):
-    """NEON: Validation, the six checks, Calibration by threshold and the layer line read every
-    row at a level the tail has no rows at but the splice was trained on, as the splice's own
-    ``scores`` and ``predict_layer`` do, and leave out a value no training row had (``x`` 3.5),
-    naming it. Mutation check: on ``617a73092`` the splice's ``scores`` refuses ``body-only``
-    (``unseen="error"``), and the editor leaves its 300 rows out of both splits."""
+    """Validation, model checks and the layer check include trained body-only levels and exclude unseen values.
+
+    If this fails, editor reports either drop rows whose level was fitted in the body only or
+    silently accept values unseen during training instead of leaving them out and naming them.
+    Mutation check: on ``617a73092`` ``splice.scores`` rejects ``body-only`` under
+    ``unseen="error"``, and the editor drops its 300 rows from both splits.
+    """
     splice, (X, y), (held_X, held_y), session = _opened(name)
     keep, sentence = np.ones(len(held_X), dtype=bool), None
     if name.startswith("x"):
@@ -299,11 +301,13 @@ def test_every_split_computation_reads_a_trained_level_and_names_a_value_no_row_
 
 @pytest.mark.parametrize("reads", ["factor", "grouped", "effect"])
 def test_a_tail_term_shows_and_edits_the_levels_the_tail_has_rows_at(reads):
-    """NEON: a level only the body has rows at is not on the tail's term, whose own levels can be
-    edited, and Validation of the edited splice still reads its rows. Mutation check: with the
-    editor of ``617a73092`` on this library the factor lists ``body-only`` and refuses the edit,
-    the grouped factor stops the editor opening, and Validation leaves out the random effect's
-    300 rows."""
+    """A tail term shows only levels with tail rows, stays editable, and keeps all rows in Validation.
+
+    If this fails, a level absent from the tail locks or breaks the tail term card in the editor
+    or causes Validation to drop its rows after editing. Mutation check: with the ``617a73092``
+    editor on this library, the plain factor lists ``body-only`` and refuses edits, the grouped
+    factor fails to open, and Validation drops 300 rows for the random effect.
+    """
     (X, y), held = _group_rows(869), _group_rows(4)
     one = collapse_levels(X["group"], groups={"one": ["both-1"]})
     term = {

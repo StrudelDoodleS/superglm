@@ -1305,7 +1305,7 @@ def test_summary_reports_the_fit_and_each_pieces_own_table(book, layer, split, w
 
 
 def _claims_missing_above(regions):
-    """NEON: 900 claims, none of ``regions`` with an amount above 2,000."""
+    """Generate 900 synthetic observations where none of ``regions`` exceeds 2,000."""
     rng = np.random.default_rng(20261227)
     X = pd.DataFrame({"x": rng.uniform(size=900), "region": rng.choice(["a", "b", "c"], 900)})
     large = ~X["region"].isin(regions).to_numpy() & (rng.uniform(size=900) < 0.35)
@@ -1321,10 +1321,12 @@ def _crossed(method, *declared, **settings):
 
 @pytest.mark.parametrize("method", ["layer", "split"])
 def test_a_trained_level_with_no_large_claim_reads_the_tails_reference_level(method):
-    """NEON: a region with claims and none above the threshold is predicted and scored as the
-    same column is when its dtype names every region, saved or not; the fit names the piece, the
-    column and the level. A region no row had is still refused. Mutation check: on ``617a73092``
-    ``predict`` refuses region c."""
+    """A trained level absent above the threshold uses the tail's reference level and warns at fit time.
+
+    If this fails, predicting or scoring a trained level with no tail rows breaks or diverges from
+    a category-typed column, or an unseen level is silently accepted instead of raising. Mutation
+    check: on ``617a73092`` ``predict`` rejects region ``'c'``.
+    """
     X, y = _claims_missing_above(["c"])
     splice = _crossed(method)
     with pytest.warns(UserWarning, match=r"tail \(scale\): column 'region' .*\['c'\].* 'b'"):
@@ -1343,10 +1345,12 @@ def test_a_trained_level_with_no_large_claim_reads_the_tails_reference_level(met
 
 @pytest.mark.parametrize("method", ["layer", "split"])
 def test_a_factor_with_one_level_above_the_threshold_is_left_out_of_the_tail(method):
-    """NEON: with every large claim in region a, the tail is the one declared without region and
-    its interaction, and the fit says so; refitted on rows with large claims in every region, the
-    tail has them again. Mutation check: on ``617a73092`` the fit stops at "Categorical needs >= 2
-    levels, got 1"."""
+    """A factor with one level above the threshold is omitted from the tail with its interactions.
+
+    If this fails, fitting stops when every large observation sits in one level, or refitting the
+    same splice on richer data fails to restore the omitted terms. Mutation check: on ``617a73092``
+    fitting raises ``"Categorical needs >= 2 levels, got 1"``.
+    """
     X, y = _claims_missing_above(["b", "c"])
     splice, tail = _crossed(method), GeneralizedParetoLSS()
     with pytest.warns(
@@ -1363,9 +1367,12 @@ def test_a_factor_with_one_level_above_the_threshold_is_left_out_of_the_tail(met
 
 @pytest.mark.parametrize("grouped", ["effect", "curve"])
 def test_a_trained_group_with_no_large_claim_reads_the_tails_population_value(grouped):
-    """NEON: with ``unseen="error"``, a random effect or a curve per group reads a region with no
-    large claim as ``unseen="population"`` does, and refuses a region no row had. Mutation check:
-    on ``617a73092`` ``predict`` refuses region c."""
+    """Random effects and factor smooths score absent trained levels at the tail's population value.
+
+    If this fails, predicting a trained group that has no tail rows raises an unseen-level error,
+    or a level absent from all training rows is accepted instead of raising. Mutation check: on
+    ``617a73092`` ``predict`` rejects region ``'c'``.
+    """
     X, y = _claims_missing_above(["c"])
 
     def fitted(unseen):
@@ -1384,9 +1391,11 @@ def test_a_trained_group_with_no_large_claim_reads_the_tails_population_value(gr
 
 
 def test_an_ordered_level_with_no_large_claim_is_named_and_read_on_the_tails_curve():
-    """NEON: the fit says that an ordered region with no large claim is read at its place on the
-    tail's curve, which a polynomial carries on past the last region with rows. Mutation check:
-    ``617a73092`` gives the same value and says nothing."""
+    """An ordered factor warns when a trained level has no tail rows and follows the tail's fitted curve.
+
+    If this fails, an ordered level extrapolated along a polynomial tail receives no fit warning
+    or leaves the fitted curve. Mutation check: ``617a73092`` gives the same prediction silently.
+    """
     region = term("region", OrderedCategorical(order=["a", "b", "c"], basis=Polynomial(degree=1)))
     splice = Splice(GammaLS(), threshold=2000.0, terms=[region])
     with pytest.warns(UserWarning, match=r"tail \(scale\): column 'region' .*\['c'\].* place on"):

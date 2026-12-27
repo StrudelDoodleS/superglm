@@ -51,13 +51,17 @@ class SpliceCase:
 
 
 def tail_term(reads: str) -> Any:
-    """NEON: the tail's term on ``group``: ``"error"`` or ``"base"``, a factor with that
-    ``unseen=``; ``"saved before"``, a random effect for :func:`forget_levels_elsewhere`."""
+    """Return the tail term for ``group``: a categorical with ``unseen=reads`` or a random effect.
+
+    ``"saved before"`` returns ``re("group")`` so :func:`forget_levels_elsewhere` can strip
+    its cross-piece level record.
+    """
     return sg.re("group") if reads == "saved before" else cat("group", unseen=reads)
 
 
 def forget_levels_elsewhere(splice: Any) -> None:
-    """NEON: leave the tail as a splice saved before its pieces knew each other's levels has it."""
+    """Remove ``_levels_elsewhere`` from the tail specs to mimic a saved splice without those
+    records."""
     for predictor in splice.tail_._require_fitted().compiled_predictors:
         for spec in predictor.compiled.specs.values():
             spec.__dict__.pop("_levels_elsewhere", None)

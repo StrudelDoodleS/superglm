@@ -743,6 +743,19 @@ methods: a free share above $u$ (the split method) can fit much better, while a
 body that sets its own share (the layer method) has one parameter fewer and
 parameters you can compare across books.
 
+**Factor levels absent from a piece.** Because each piece is fitted on its own
+rows, a factor level with claims below $u$ may have none above $u$ (or, in the
+split method, none below $u$). Where a trained level has no rows in a piece,
+the fit keeps it readable and warns (except where the term's own `unseen=`
+already routes it): a `cat()` factor uses the piece's reference level (or the
+group named in `unseen=` when that group has rows in the piece), `re()` and
+`FactorSmooth` use the piece's population value, and an ordered factor takes
+its place on the piece's fitted curve. If a piece has rows for only one level
+of a factor — other than `re()` or `FactorSmooth(..., basis="fs")` — the piece
+omits that factor and any interactions built on it with a warning, so every
+level receives the same prediction from that piece. A level absent from all
+training rows is refused unless the term sets `unseen=` to another rule.
+
 #### Examples
 
 In `terms=`, `s("DrivAge", k=8)` adds a smooth spline with 8 basis functions,

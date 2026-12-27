@@ -272,11 +272,12 @@ def _post(widget, path: str, body: dict) -> tuple[int, dict]:
 def test_explain_offers_every_trained_level_unless_the_splice_was_saved_before(
     tail_reads, widget_of
 ):
-    """NEON: a split splice whose tail has no row at a body level: ``/risk`` offers it, and
-    ``/risk`` and ``/risk_row`` read it. A splice saved before the pieces knew each other's
-    levels gives it no reading: ``/risk`` names it and refuses a risk at it in that sentence,
-    and ``/risk_row`` neither draws nor takes a row at it. Mutation check: on ``617a73092`` the
-    level is refused in every case."""
+    """Explain offers trained body-only levels, and omits them only when cross-piece records are absent.
+
+    If this fails, Explain either blocks predictions for a trained level absent from the tail or
+    fails with a server error on a saved splice lacking cross-piece level records. Mutation check:
+    on ``617a73092`` ``body-only`` is refused in all three cases.
+    """
     rng = np.random.default_rng(515)
     group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
     X = pd.DataFrame({"group": group})
