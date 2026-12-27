@@ -277,7 +277,7 @@ thresholds (or at each count). After an edit, each keeps its earlier result unti
 **Update**.
 
 - **Calibration by threshold** (under **Calibration**, added from **+**) is
-  `crps_by_threshold(model, ..., decompose=True)` for the model as edited, on the validation rows
+  `crps_by_threshold(model, ..., decompose=True)` for the current model, on the validation rows
   when you supplied them, else the training rows. It answers: *at which values are the model's
   chances off by more than luck?* It reads `MCB(z)` two ways, chosen in the view's header:
   - **Against the luck line**, where the view opens, draws `MCB(z)` divided by `luck_a` on a log
@@ -293,10 +293,10 @@ thresholds (or at each count). After an edit, each keeps its earlier result unti
   its luck line, sits at the point masses from 1,128 to 1,204, where many claims share one amount:
   the "narrow spike" shape.
 - **Edit against fit**'s **By threshold** mode (under **Compare**) is
-  `crps_by_threshold(edit, ..., b=fit)` beside `sg.compare(edit, fit, ..., which="crps")`. It
-  answers: *at which values do these rows prefer the edit's chances, or the fit's?* The top panel is
-  each model's Brier curve; the bottom is fit minus edit with the sup-t band and each threshold's
-  own band, so above zero these rows prefer the edit. The CRPS gap, its `±` and $t$ come from
+  `crps_by_threshold(current, ..., b=original)` beside `sg.compare(current, original, ..., which="crps")`. It
+  answers: *at which values do these rows prefer the current model's chances, or the original's?* The top panel is
+  each model's Brier curve; the bottom is original minus current with the sup-t band and each threshold's
+  own band, so above zero these rows prefer the current model. The CRPS gap, its `±` and $t$ come from
   `compare`'s row scores, not from the curves' areas.
 
 How the **Calibration by threshold** card relates to the library's `totals["a"]`:

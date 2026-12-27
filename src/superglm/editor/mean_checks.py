@@ -138,8 +138,8 @@ _ALL_EVENTS = (
     "says whether the model's chances allow that."
 )
 _NO_EDIT = (
-    "There is no edit to compare: the model is as fitted. Change it in the Editor and this view "
-    "shows where these rows prefer the edit or the fit."
+    "There is nothing to compare: the current model is the original. Change it in the Editor "
+    "and this view shows where these rows prefer the current model or the original."
 )
 _NO_COLUMN = "These rows have no column {column}. Pick another."
 _WIDE_COLUMN = (
@@ -158,7 +158,7 @@ _HEAVY_TAIL = (
 _CARDS = {
     "check_mean": "mean reliability",
     "check_exceedance": "exceedance reliability",
-    "check_compare": "comparison of the edit with the fit",
+    "check_compare": "comparison of the current model with the original",
     "check_threshold_calibration": "calibration by threshold",
     "check_compare_threshold": "By threshold mode",
 }

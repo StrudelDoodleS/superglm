@@ -323,7 +323,7 @@ def test_a_superglm_session_has_no_risk_view(editor_model):  # noqa: F811
 
 
 def test_the_original_after_a_refit_and_an_edit_is_the_model_the_editor_opened():
-    """Explain's "Edited ÷ original" would disagree with the change from the opened model
+    """Explain's "Current ÷ original" would disagree with the change from the opened model
     after a Refit and a hand edit, and could show a cut where the prediction rose.
     """
     case = gamma_case()

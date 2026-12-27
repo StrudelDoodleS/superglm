@@ -178,11 +178,11 @@ test("each check has its Help entry ending the same way, and each switch its own
       + "wheel scrolls it, and Ctrl or Cmd with the wheel zooms it.",
     check_calibration: "For each predicted quantile, the share of rows above it against the share that should be. "
       + "The 99% quantile should be exceeded by 1% of rows. The band is exact binomial and holds for all 11 quantiles at once.",
-    compare_original: "Draws the model as fitted in grey beside the model as edited in blue, on every check. It changes only what is drawn.",
+    compare_original: "Draws the original in grey beside the current model in blue, on every check. It changes only what is drawn.",
     highlight_outside: "Colours the points, bars and groups that lie outside their band. The count on each card is the same either way.",
   };
   const titles = { check_qq: "Q-Q plot", check_pit: "PIT histogram", check_ae: "Actual over expected",
-    check_calibration: "Quantile calibration", compare_original: "Compare with the fit",
+    check_calibration: "Quantile calibration", compare_original: "Compare with the original",
     highlight_outside: "Highlight outside the band" };
   for (const [id, body] of Object.entries(bodies)) {
     const check = !(id in CONTROL_HELP);
@@ -235,12 +235,12 @@ test("a disabled control's own reason outranks its Help, as a tool's does", () =
   const previous = globalThis.HTMLElement;
   globalThis.HTMLElement = FakeHelpElement;
   try {
-    const reason = "The model is as fitted; there is no edit to compare.";
-    const dataset = { helpControl: "compare_original", popoverTitle: "Compare with the fit", popoverBody: reason };
+    const reason = "The current model is the original; there is nothing to compare.";
+    const dataset = { helpControl: "compare_original", popoverTitle: "Compare with the original", popoverBody: reason };
     assert.deepEqual({ ...helpForElement(new FakeHelpElement(dataset, { "aria-disabled": "true" })) },
-      { title: "Compare with the fit", body: reason });
+      { title: "Compare with the original", body: reason });
     assert.deepEqual({ ...helpForElement(new FakeHelpElement(dataset, { disabled: "" })) },
-      { title: "Compare with the fit", body: reason });
+      { title: "Compare with the original", body: reason });
     assert.equal(helpForElement(new FakeHelpElement(dataset, { "aria-disabled": "false" })), CONTROL_HELP.compare_original);
     // A disabled control with no reason of its own keeps its Help.
     assert.equal(helpForElement(new FakeHelpElement({ helpControl: "new_window" }, { disabled: "" })), CONTROL_HELP.new_window);

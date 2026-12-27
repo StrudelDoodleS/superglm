@@ -838,8 +838,8 @@
   flex: none;
 }
 
-/* Compare with the fit: a switch with its name beside it, off and muted until there is an
-   edit to compare. */
+/* Compare with the original: a switch with its name beside it, off and muted while the current
+   model is the original. */
 .assess-compare,
 .assess-compare:hover,
 .assess-compare:active {

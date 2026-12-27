@@ -582,7 +582,7 @@ export const GUIDES = Object.freeze({
     plot: "gain",
     band: [
       "Each cut-off is one decision: act on every row predicted above it. The top panel is each model's score at "
-        + "that cut-off on these rows; below is fit minus edit, so above zero these rows prefer the edit there. The "
+        + "that cut-off on these rows; below is original minus current, so above zero these rows prefer the current model there. The "
         + "pale band holds the difference at every cut-off at once, about 19 times in 20; the darker band, each "
         + "cut-off alone.",
       "Where the pale band clears zero, the gap there is more than luck.",
@@ -592,37 +592,37 @@ export const GUIDES = Object.freeze({
     ],
     shapes: shapeList([
       { name: "Above zero everywhere", sketch: (x) => 0.32 + 0.18 * Math.sin(Math.PI * x), width: () => 0.14,
-        means: "These rows prefer the edit at every cut-off, so under every score for the Mean.",
-        tryText: "Record the gain: on these rows the edit costs nothing." },
+        means: "These rows prefer the current model at every cut-off, so under every score for the Mean.",
+        tryText: "Record the gain: on these rows the change costs nothing." },
       { name: "Above zero in one range", sketch: (x) => 0.55 * bump(x, 0.62, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.35, 0.2),
-        means: "These rows prefer the edit for the decisions in that range of predictions, and neither side "
+        means: "These rows prefer the current model for the decisions in that range of predictions, and neither side "
           + "elsewhere.",
-        tryText: "Check that the range is where the edit moved the predictions." },
+        tryText: "Check that the range is where the change moved the predictions." },
       { name: "Crosses zero", sketch: (x) => 0.45 * Math.cos(Math.PI * x), width: () => 0.13,
-        means: "These rows prefer the edit for some cut-offs and the fit for others: which side wins depends on the "
+        means: "These rows prefer the current model for some cut-offs and the original for others: which side wins depends on the "
           + "score.",
         tryText: "Read the score line: each score weighs the cut-offs its own way." },
       { name: "Hugs zero inside the band", sketch: (x) => 0.05 * Math.sin(9 * x), width: () => 0.22,
         means: "No gap at any one cut-off that these rows can detect.",
         tryText: "Read the score line's t: a large t is a small gap across every cut-off; a small one means the "
-          + "edit is free here." },
+          + "change is free here." },
       { name: "Below zero everywhere", sketch: (x) => -(0.32 + 0.18 * Math.sin(Math.PI * x)), width: () => 0.14,
-        means: "These rows prefer the fit at every cut-off, so under every score for the Mean.",
+        means: "These rows prefer the original at every cut-off, so under every score for the Mean.",
         tryText: "Read it with the readings below, and split the gap to see where it sits." },
       { name: "Below zero in one range", sketch: (x) => -0.55 * bump(x, 0.38, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.7, 0.2),
-        means: "These rows prefer the fit for the decisions in that range of predictions, and neither side "
+        means: "These rows prefer the original for the decisions in that range of predictions, and neither side "
           + "elsewhere.",
-        tryText: "If the edit moved those predictions, it is the cost of your edit; if not, a side effect: look at "
-          + "what else the edit moved." },
+        tryText: "If the change moved those predictions, it is the cost of your change; if not, a side effect: look at "
+          + "what else the change moved." },
       { name: "Big swings, wide band", sketch: (x) => 0.42 * Math.sin(13 * x), width: () => 0.62,
-        means: "Too few rows to tell the edit and the fit apart.",
+        means: "Too few rows to tell the current model and the original apart.",
         tryText: "Judge on more rows: a larger validation split." },
     ]),
     numbers: numberList(
       "Every score for the Mean weighs these cut-offs its own way: above zero at every cut-off, these rows "
-        + "prefer the edit under every one of them.",
+        + "prefer the current model under every one of them.",
       [
-        ["Score line", "Fit minus edit per row under each score for the Mean, ± its standard error. Both models score "
+        ["Score line", "Original minus current per row under each score for the Mean, ± its standard error. Both models score "
           + "the same rows, so the noise they share cancels."],
         ["t", "The difference over its standard error. Beyond about 2 either way, the gap is more than luck."],
         ["Split the gap by", "The difference in each group of a column, with its standard error, t and weight."],
@@ -715,7 +715,7 @@ export const GUIDES = Object.freeze({
         + "the tail. Exceedance reliability at a high threshold reads the tail.",
       "Each threshold is recalibrated on its own, so a model below the luck line at every threshold can still miss "
         + "the distribution as a whole. The PIT histogram and the Q-Q plot read it whole.",
-      "It reads the model as edited. Edit against fit's By threshold mode compares it with the fit.",
+      "It reads the current model. Edit against fit's By threshold mode compares it with the original.",
     ],
     sources: [
       "Gneiting and Ranjan (2011), Journal of Business & Economic Statistics 29(3): the CRPS as each threshold's "
@@ -736,8 +736,8 @@ export const GUIDES = Object.freeze({
     plot: "gain",
     band: [
       "Each threshold asks one question of every row: is the value at most this threshold? The top panel is each "
-        + "model's Brier score on that question; added up over every threshold, it is that model's CRPS. Below is fit minus edit, "
-        + "so above zero these rows prefer the edit there. The pale band holds the difference at every threshold at "
+        + "model's Brier score on that question; added up over every threshold, it is that model's CRPS. Below is original minus current, "
+        + "so above zero these rows prefer the current model there. The pale band holds the difference at every threshold at "
         + "once, about 19 times in 20; the darker band, each threshold alone.",
       "Where the pale band clears zero, the gap there is more than luck.",
       "A band that never clears zero is not \"no difference\" when the CRPS line's t is large: a small gap across "
@@ -746,26 +746,26 @@ export const GUIDES = Object.freeze({
     ],
     shapes: shapeList([
       { name: "Above zero in one range", sketch: (x) => 0.55 * bump(x, 0.62, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.35, 0.2),
-        means: "These rows prefer the edit's chances of values in that range, and neither side elsewhere.",
-        tryText: "Check that the range is where the edit moved the distributions." },
+        means: "These rows prefer the current model's chances of values in that range, and neither side elsewhere.",
+        tryText: "Check that the range is where the change moved the distributions." },
       { name: "Below zero in one range", sketch: (x) => -0.55 * bump(x, 0.38, 0.09), width: (x) => 0.12 + 0.1 * bump(x, 0.7, 0.2),
-        means: "These rows prefer the fit's chances of values in that range, and neither side elsewhere.",
-        tryText: "If the edit moved those values, it is the cost of your edit; if not, a side effect: look at what else "
-          + "the edit moved." },
+        means: "These rows prefer the original's chances of values in that range, and neither side elsewhere.",
+        tryText: "If the change moved those values, it is the cost of your change; if not, a side effect: look at what else "
+          + "the change moved." },
       { name: "Crosses zero", sketch: (x) => 0.45 * Math.cos(Math.PI * x), width: () => 0.13,
         means: "A trade-off between low and high values: these rows prefer one model's chances of small values and the "
           + "other's of large ones.",
         tryText: "Read the CRPS line for the whole, and split the gap by a column to see which rows sit where." },
       { name: "Hugs zero inside the band", sketch: (x) => 0.05 * Math.sin(9 * x), width: () => 0.22,
         means: "No gap at any threshold that these rows can detect.",
-        tryText: "Read the CRPS line's t: a large t is a small gap across every threshold; a small one means the edit is "
+        tryText: "Read the CRPS line's t: a large t is a small gap across every threshold; a small one means the change is "
           + "free here." },
       { name: "The darker band clears zero, the pale one does not", sketch: (x) => 0.3 * bump(x, 0.5, 0.1),
         width: () => 0.42, inner: () => 0.22,
         means: "At one threshold alone the gap looks real, but across many thresholds a few clear zero by luck.",
         tryText: "Read it as luck, unless the CRPS line's t says otherwise." },
       { name: "Big swings, wide band", sketch: (x) => 0.42 * Math.sin(13 * x), width: () => 0.62,
-        means: "Too few rows to tell the edit and the fit apart.",
+        means: "Too few rows to tell the current model and the original apart.",
         tryText: "Judge on more rows: a larger validation split." },
     ]),
     numbers: numberList(

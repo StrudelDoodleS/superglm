@@ -325,7 +325,7 @@ export function compareNotesMarkup(body, view) {
       return `<span class="check-score"${attrs}>${escapeHTML(entry.score)} ${escapeHTML(gapText(entry.mean_diff, entry.se, entry.t))}</span>`;
     }).join("");
   }
-  const head = quantile ? "Fit minus edit" : "Fit minus edit, under each score for the Mean";
+  const head = quantile ? "Original minus current" : "Original minus current, under each score for the Mean";
   const lines = [`<div class="check-score-line"><span class="check-score-head">${head}</span>${scores}</div>`];
   if (!body.quantile && body.quantile_reason) lines.push(`<p class="check-note">${escapeHTML(body.quantile_reason)}</p>`);
   if (body.by) lines.push(splitTableMarkup(quantile ? { ...body.by, segments: quantile.segments ?? [] } : body.by));
@@ -347,7 +347,7 @@ export function splitTableMarkup(by) {
       + `<td>${finite(s.weight) ? escapeHTML(fmt(s.weight)) : "—"}</td></tr>`;
   }).join("");
   return `<table class="check-split-table" aria-label="Split the gap by ${escapeHTML(by.column)}"><thead><tr>`
-    + `<th scope="col">${escapeHTML(by.column)}</th><th scope="col">Fit minus edit</th><th scope="col" aria-label="95% interval about zero"></th>`
+    + `<th scope="col">${escapeHTML(by.column)}</th><th scope="col">Original minus current</th><th scope="col" aria-label="95% interval about zero"></th>`
     + `<th scope="col">t</th><th scope="col">Weight</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
@@ -355,7 +355,7 @@ export function splitTableMarkup(by) {
 const total = (v) => (finite(v) ? (v === 0 ? "0" : fmtSignificant(v, 3)) : "—");
 
 /** Calibration by threshold's line where the model in force is an edit (it reads that model alone). */
-export const READS_THE_EDIT = "Reads the model as edited. Edit against fit's By threshold mode compares it with the fit.";
+export const READS_THE_EDIT = "Reads the current model. Edit against fit's By threshold mode compares it with the original.";
 
 /**
  * Calibration by threshold's lines under the chart. The corner is the library's one split, read
@@ -394,14 +394,14 @@ export function thresholdNotesMarkup(body) {
   const d = overall.mean_diff;
   const text = finite(d) ? fmtEstimate(Math.abs(d), finite(overall.se) ? overall.se : NaN) : null;
   // The difference is the edit's CRPS minus the fit's: above zero the fit scores better.
-  const prefer = !text ? "—" : d === 0 ? "these data score the edit and the fit alike"
-    : `these data prefer the ${/** @type {number} */ (d) > 0 ? "fit" : "edit"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
+  const prefer = !text ? "—" : d === 0 ? "these data score the current model and the original alike"
+    : `these data prefer the ${/** @type {number} */ (d) > 0 ? "original" : "current model"} by ${text.value}${text.se ? ` ± ${text.se}` : ""}`;
   const t = finite(overall.t) ? ` · t ${Math.abs(overall.t).toFixed(1)}` : "";
   const [a, b] = [scores.totals.a ?? {}, scores.totals.b ?? {}];
   const tail = countTailNote(thresholdAxis(scores, body, [[scores.brier_a, scores.brier_b], [scores.difference]]), scores);
   return `<div class="check-score-line"><span class="check-score-head">CRPS per row, from the row scores</span>`
     + `<span class="check-score">${escapeHTML(prefer + t)}</span></div>`
-    + `<p class="check-note">CRPS from the row scores: edit ${escapeHTML(total(a.crps))}, fit ${escapeHTML(total(b.crps))}. `
+    + `<p class="check-note">CRPS from the row scores: current ${escapeHTML(total(a.crps))}, original ${escapeHTML(total(b.crps))}. `
     + "The curves read only the thresholds, so their areas approximate these and need not order the two the same way.</p>"
     + (body.by ? splitTableMarkup(body.by) : "")
     + (tail ? `<p class="check-note">${escapeHTML(tail)}</p>` : "");

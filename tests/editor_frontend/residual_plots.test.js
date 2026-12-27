@@ -139,17 +139,17 @@ test("Residuals by input under Compare: each model's points sit in their own pan
   const scene = checkScene("check_residuals", comparedResiduals([binsOf(mean, 4, 5), age, group], [fitMean, fitAge, fitGroup]), BOX, { compare: true, highlight: false });
   const cols = columns(scene);
   assert.equal(cols.size, 3);
-  const fitted = scene.marks.filter((m) => m.text.startsWith("As fitted · "));
+  const fitted = scene.marks.filter((m) => m.text.startsWith("Original · "));
   assert.equal(fitted.length, [fitMean, fitAge, fitGroup].reduce((t, p) => t + 3 * p.n.length, 0));
   for (const mark of fitted) {
-    const name = mark.text.slice("As fitted · ".length).split(" ")[0];
+    const name = mark.text.slice("Original · ".length).split(" ")[0];
     const { left, right } = cols.get(name === "Predicted" ? "Predicted Mean" : name);
     assert.ok(mark.x >= left && mark.x <= right, `${mark.text} at ${mark.x}, not in ${left} to ${right}`);
     assert.ok(mark.y >= 0 && mark.y <= scene.height);
   }
   // Each readout names its own model's bin.
-  assert.ok(fitted.some((m) => m.text.startsWith("As fitted · Predicted Mean 9 to 10 · ")));
-  assert.ok(scene.marks.some((m) => m.text.startsWith("As edited · Predicted Mean 4 to 5 · ")));
+  assert.ok(fitted.some((m) => m.text.startsWith("Original · Predicted Mean 9 to 10 · ")));
+  assert.ok(scene.marks.some((m) => m.text.startsWith("Current · Predicted Mean 4 to 5 · ")));
 });
 
 test("Residuals by input under Compare pairs panels by input, in the large view and the thumbnail", () => {
@@ -158,12 +158,12 @@ test("Residuals by input under Compare pairs panels by input, in the large view 
   const [fitMean, , fitGroup] = residualsBody("calm", 101).panels;
   const payload = comparedResiduals([group], [fitMean, fitGroup]);
   const scene = checkScene("check_residuals", payload, BOX, { compare: true, highlight: false });
-  const fitted = scene.marks.filter((m) => m.text.startsWith("As fitted · "));
+  const fitted = scene.marks.filter((m) => m.text.startsWith("Original · "));
   assert.equal(fitted.length, 3 * fitGroup.n.length);
-  assert.ok(fitted.every((m) => m.text.startsWith("As fitted · group ")), fitted[0]?.text);
+  assert.ok(fitted.every((m) => m.text.startsWith("Original · group ")), fitted[0]?.text);
   // An edited panel the fit lacks says so.
   const lone = checkScene("check_residuals", comparedResiduals([fitMean, group], [fitGroup]), BOX, { compare: true, highlight: false });
-  assert.ok(lone.labels.some((l) => l.text === "Predicted Mean · not in the fitted model"));
+  assert.ok(lone.labels.some((l) => l.text === "Predicted Mean · not in the original"));
   const thumb = checkScene("check_residuals", payload, THUMB, { compare: true, highlight: false });
   assert.equal(dots(layer(thumb, "original")?.d).length, fitGroup.skew.filter((v) => v !== null).length);
 });
@@ -173,10 +173,10 @@ test("Residuals by input under Compare pairs an input named Predicted Mean with 
   const [fitMean, , fitGroup] = residualsBody("calm", 101).panels;
   const named = (panel) => ({ ...panel, name: "Predicted Mean" });
   const scene = checkScene("check_residuals", comparedResiduals([mean, named(group)], [fitMean, named(fitGroup)]), BOX, { compare: true, highlight: false });
-  const fitted = scene.marks.filter((m) => m.text.startsWith("As fitted · Predicted Mean "));
+  const fitted = scene.marks.filter((m) => m.text.startsWith("Original · Predicted Mean "));
   // Each fitted point names a bin of its own panel: the fit's ten predicted Mean bins, and its
   // four levels.
-  const levels = fitted.filter((m) => /^As fitted · Predicted Mean [A-D] · /.test(m.text));
+  const levels = fitted.filter((m) => /^Original · Predicted Mean [A-D] · /.test(m.text));
   assert.equal(levels.length, 3 * fitGroup.n.length);
   assert.equal(fitted.length - levels.length, 3 * fitMean.n.length);
 });
@@ -197,10 +197,10 @@ test("the map and the worm under Compare read the fit's cell and panel of the sa
   // Each cell reads as it does beside the fit in the edit's own order.
   const [map, same] = [mapOf(original), mapOf(fit)];
   for (const where of ["age 40 to 48 · group C · ", "age 18 to 25 · group E · ", "age 75 to 85 · group B · "]) {
-    assert.match(readout(same, where), / · as fitted z -?[\d.]+$/);
+    assert.match(readout(same, where), / · original z -?[\d.]+$/);
     assert.equal(readout(map, where), readout(same, where));
   }
-  assert.ok(readout(map, "age 40 to 48 · group D · ").endsWith(" · no fitted cell alike"));
+  assert.ok(readout(map, "age 40 to 48 · group D · ").endsWith(" · no cell alike in the original"));
   // The worm: the fit's panels in another order, one gone.
   const worm = wormBody("calm");
   const fitWorm = wormBody("calm", 101);
@@ -211,10 +211,10 @@ test("the map and the worm under Compare read the fit's cell and panel of the sa
   }, BOX, { compare: true, highlight: false });
   for (const label of ["A", "C"]) {
     const n = fitWorm.panels.find((p) => p.label === label).n;
-    assert.equal(scene.marks.filter((m) => m.text.startsWith(`As fitted · group ${label} · `)).length, n, label);
+    assert.equal(scene.marks.filter((m) => m.text.startsWith(`Original · group ${label} · `)).length, n, label);
   }
-  assert.equal(scene.marks.filter((m) => m.text.startsWith("As fitted · group B · ")).length, 0);
-  assert.ok(scene.labels.some((l) => l.text === "B · 60 rows · not in the fitted model"));
+  assert.equal(scene.marks.filter((m) => m.text.startsWith("Original · group B · ")).length, 0);
+  assert.ok(scene.labels.some((l) => l.text === "B · 60 rows · not in the original"));
 });
 
 test("Compare pairs levels that print alike, such as 1 and \"1\", by their identity, in the worm and the map", () => {
@@ -232,9 +232,9 @@ test("Compare pairs levels that print alike, such as 1 and \"1\", by their ident
   const lefts = scene.labels.filter((l) => l.axis && l.text.startsWith("1 · ")).map((l) => l.x);
   assert.equal(lefts.length, 2);
   const counts = lefts.map(() => 0);
-  for (const mark of scene.marks.filter((m) => m.text.startsWith("As fitted · "))) counts[lefts.findLastIndex((x) => x <= mark.x)] += 1;
+  for (const mark of scene.marks.filter((m) => m.text.startsWith("Original · "))) counts[lefts.findLastIndex((x) => x <= mark.x)] += 1;
   assert.deepEqual(counts, [fitA.n, fitB.n]);
-  assert.ok(!scene.labels.some((l) => l.text.endsWith("not in the fitted model")));
+  assert.ok(!scene.labels.some((l) => l.text.endsWith("not in the original")));
   // The map: two levels "1" up it, the fit's two swapped.
   const relabel = (body) => ({ ...body, y_levels: ["1", "1", "C", "D", "E"], y_keys: ["int:1", "str:1", "str:C", "str:D", "str:E"] });
   const [edited, fit] = [relabel(residualMapBody("calm")), relabel(residualMapBody("calm", 101))];
@@ -243,7 +243,7 @@ test("Compare pairs levels that print alike, such as 1 and \"1\", by their ident
   const [map, same] = [compared("check_residual_map", edited, swapped), compared("check_residual_map", edited, fit)];
   assert.deepEqual(map.marks.map((m) => m.text), same.marks.map((m) => m.text));
   // The two "1" cells of a column read two fitted cells, not one twice.
-  const ones = same.marks.filter((m) => m.text.startsWith("age 40 to 48 · group 1 · ")).map((m) => m.text.split(" · as fitted ")[1]);
+  const ones = same.marks.filter((m) => m.text.startsWith("age 40 to 48 · group 1 · ")).map((m) => m.text.split(" · original ")[1]);
   assert.equal(ones.length, 2);
   assert.notEqual(ones[0], ones[1]);
 });
@@ -313,7 +313,7 @@ test("hovering a map cell reads out that cell", () => {
   assert.equal(scene.marks.find((m) => m.text.startsWith("age 18 to 25 · group A")).text, "age 18 to 25 · group A · no rows");
   // Compared, the fit's z is read beside the edit's; the map draws the edit alone.
   const edited = checkScene("check_residual_map", graphPayload("check_residual_map", "edited"), BOX, { compare: true, highlight: false });
-  assert.ok(edited.marks.some((m) => / · as fitted z -?[\d.]+$/.test(m.text)));
+  assert.ok(edited.marks.some((m) => / · original z -?[\d.]+$/.test(m.text)));
   assert.equal(layer(edited, "original"), undefined);
 });
 
@@ -340,9 +340,9 @@ test("the worm draws a panel per group with its own band, the points outside it 
   // Under Compare each drawn point, the fit's as well as the edit's, reads its own values and names
   // its model.
   const named = (prefix) => compared.marks.filter((m) => m.text.startsWith(prefix)).length;
-  assert.equal(named("As fitted · "), dots(layer(compared, "original").d).length);
-  assert.equal(named("As edited · "), dots(layer(compared, "edited").d).length);
-  assert.equal(named("As fitted · ") + named("As edited · "), compared.marks.length);
+  assert.equal(named("Original · "), dots(layer(compared, "original").d).length);
+  assert.equal(named("Current · "), dots(layer(compared, "edited").d).length);
+  assert.equal(named("Original · ") + named("Current · "), compared.marks.length);
 });
 
 test("thumbnails hold no text and stay in their box: residuals the worst panel's skewness, the map its grid, the worm its first panel", () => {

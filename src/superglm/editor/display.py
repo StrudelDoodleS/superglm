@@ -332,6 +332,7 @@ class FoldTermDisplay:
     position in the model's family order (0 for an ungrouped SuperGLM term). A term
     of a SuperGLM has no group. ``role`` sets the term's colour: ``"average"`` or
     ``"spread"`` for a SuperLSS, or the piece name for a splice.
+    ``weight`` names the weight bars behind the curve, matching the Editor tab's legend.
     """
 
     label: str
@@ -342,6 +343,7 @@ class FoldTermDisplay:
     value: str = "relativity"
     group_order: int = 0
     group_key: str | None = None
+    weight: str = "exposure"
 
 
 def fold_chart_display(key: str, model: Any) -> FoldTermDisplay:

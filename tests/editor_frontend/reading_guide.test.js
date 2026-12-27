@@ -124,10 +124,10 @@ test("Edit against fit's guide reads above zero as these rows preferring the edi
   const names = guide.shapes.map((s) => s.name);
   assert.deepEqual(names, ["Above zero everywhere", "Above zero in one range", "Crosses zero", "Hugs zero inside the band",
     "Below zero everywhere", "Below zero in one range", "Big swings, wide band"]);
-  // The lower panel is fit minus edit: above zero, the edit scores lower.
-  assert.match(guide.band[0], /fit minus edit, so above zero these rows prefer the edit/);
-  for (const name of ["Above zero everywhere", "Above zero in one range"]) assert.match(shape("check_compare", name).means, /prefer the edit/);
-  for (const name of ["Below zero everywhere", "Below zero in one range"]) assert.match(shape("check_compare", name).means, /prefer the fit/);
+  // The lower panel is original minus current: above zero, the current model scores lower.
+  assert.match(guide.band[0], /original minus current, so above zero these rows prefer the current model/);
+  for (const name of ["Above zero everywhere", "Above zero in one range"]) assert.match(shape("check_compare", name).means, /prefer the current model/);
+  for (const name of ["Below zero everywhere", "Below zero in one range"]) assert.match(shape("check_compare", name).means, /prefer the original/);
   // Each shape's sketch sits on the side its name says, drawn above the zero line on the page when above zero.
   const side = (s) => {
     const markup = sketchMarkup("gain", s);
@@ -227,12 +227,12 @@ test("By threshold's guide reads above zero as these rows preferring the edit, i
   assert.deepEqual(guide.shapes.map((s) => s.name), ["Above zero in one range", "Below zero in one range", "Crosses zero",
     "Hugs zero inside the band", "The darker band clears zero, the pale one does not", "Big swings, wide band"]);
   assert.match(guide.band[0], /is the value at most this threshold\?/);
-  assert.match(guide.band[0], /added up over every threshold, it is that model's CRPS\. Below is fit minus edit, so above zero these rows prefer the edit there/);
+  assert.match(guide.band[0], /added up over every threshold, it is that model's CRPS\. Below is original minus current, so above zero these rows prefer the current model there/);
   assert.match(guide.band[0], /The pale band holds the difference at every threshold at once, about 19 times in 20; the darker band, each threshold alone\./);
   // §7.5: a band that never clears zero is not "no difference" when t is large.
   assert.ok(guide.band.some((line) => /never clears zero is not "no difference" when the CRPS line's t is large/.test(line)));
-  assert.match(shape("check_compare_threshold", "Above zero in one range").means, /prefer the edit/);
-  assert.match(shape("check_compare_threshold", "Below zero in one range").means, /prefer the fit/);
+  assert.match(shape("check_compare_threshold", "Above zero in one range").means, /prefer the current model/);
+  assert.match(shape("check_compare_threshold", "Below zero in one range").means, /prefer the original/);
   assert.match(shape("check_compare_threshold", "Crosses zero").means, /trade-off between low and high values/);
   // Each band's lower edge, as heights above the zero line: the darker one clears zero at its peak, the pale one never.
   const darker = shape("check_compare_threshold", "The darker band clears zero, the pale one does not");

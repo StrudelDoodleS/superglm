@@ -14,9 +14,10 @@ from superglm._weight_units import likelihood_scale
 from superglm.editor.controls import _term_coefficients, point_sizes
 from superglm.editor.display import display_for, is_edited, transform_for_link, unit_tolerance
 from superglm.editor.errors import EditorValueError, no_quote_message
+from superglm.editor.io import term_from_payload, term_to_payload
 from superglm.editor.lss.rules import holds_rules
 from superglm.editor.lss.view import is_lss
-from superglm.editor.splice.view import is_splice
+from superglm.editor.splice.view import SpliceModelView, global_key, is_splice
 from superglm.editor.terms import native_log_effect_values
 from superglm.features.categorical import Categorical
 from superglm.features.hand_drawn import carrying, drawn_part, hand_drawn
@@ -264,7 +265,7 @@ def _stage_glm_revision(model, changed_terms: list[EditableTerm], *, keep_pinned
             _apply_term_edit(edited, term, keep_pinned=keep_pinned)
             _release_hand_set(edited._specs[term.name], term)
         publish_revised_coefficients(edited, beta_before)
-        _stamp_stale_inference(edited, [term.name for term in changed_terms])
+        _stamp_stale_inference(edited, with_kept_edits(model, changed_terms))
         _invalidate_model_caches(edited)
     return revision
 
@@ -274,6 +275,73 @@ def hand_set(term: EditableTerm) -> set[str]:
     moved = term.edited_log_effect != term.original_log_effect
     own = {str(level) for level, at in zip(term.levels or (), moved) if at}
     return term.metadata.get("hand_set", own)
+
+
+def kept_edits(model) -> dict[str, EditableTerm]:
+    """Return the hand-edited curves stored on ``model``, keyed by term.
+
+    Each curve is stored against the fit it was made on. Returns an empty dict when
+    ``model`` has no hand edits, has been refitted since, or was saved without stored
+    curves (named by :func:`unkept_edits`). Accepts a ``SuperGLM`` or the editor's view of
+    a ``SuperLSS`` or ``Splice``.
+    """
+    if isinstance(model, SpliceModelView):
+        return {
+            global_key(piece, name): term
+            for piece in model.pieces
+            for name, term in kept_edits(model.piece_model(piece)).items()
+        }
+    if is_lss(model):
+        fit, curves = getattr(model.lss, "_editor_curves", (None, {}))
+        # Ignore curves left on the wrapper after an in-place refit replaced ``_model``.
+        curves = curves if fit is model.lss._model else {}
+    else:
+        curves = (getattr(model, "_editor_edits", None) or {}).get("curves", {})
+    return {name: term_from_payload(curve) for name, curve in curves.items()}
+
+
+def unkept_edits(model) -> list[str]:
+    """Return term keys marked as hand-edited on ``model`` without stored curves."""
+    if isinstance(model, SpliceModelView):
+        return [
+            global_key(piece, name)
+            for piece in model.pieces
+            for name in unkept_edits(model.piece_model(piece))
+        ]
+    if is_lss(model):
+        named = model.lss._hand_edited_terms
+    else:
+        named = (getattr(model, "_editor_edits", None) or {}).get("terms", ())
+    kept = kept_edits(model)
+    return [name for name in named if name in model._specs and name not in kept]
+
+
+def with_kept_edits(model, changed: list[EditableTerm]) -> dict[str, dict]:
+    """Return serialised curve payloads combining ``model``'s stored edits with ``changed``."""
+    curves = kept_edits(model)
+    for term in changed:
+        curves[term.name] = on_kept_edit(curves.get(term.name), term)
+    return {name: term_to_payload(term) for name, term in curves.items()}
+
+
+def on_kept_edit(kept: EditableTerm | None, term: EditableTerm) -> EditableTerm:
+    """Compose ``term``'s edit on top of an earlier stored edit ``kept`` of the same term.
+
+    Returns a copy on ``kept``'s grid keeping ``kept``'s original fitted curve, the combined
+    change from both edits, and the union of their hand-set level names.
+    """
+    if kept is None:
+        return term
+    change = term.edited_log_effect - term.original_log_effect
+    if kept.levels is not None:
+        by_level = dict(zip(term.levels or (), change.tolist(), strict=True))
+        change = np.array([by_level.get(level, 0.0) for level in kept.levels])
+    elif kept.size > 1:
+        change = np.interp(kept.x, term.x, change)
+    both = kept.copy()
+    both.edited_log_effect = kept.edited_log_effect + change
+    both.metadata["hand_set"] = hand_set(kept) | hand_set(term)
+    return both
 
 
 def _release_hand_set(spec, term: EditableTerm) -> None:
@@ -1120,11 +1188,13 @@ def _refresh_fit_statistics(
     return scored
 
 
-def _stamp_stale_inference(model, edited_terms: list[str]) -> None:
+def _stamp_stale_inference(model, curves: dict[str, dict]) -> None:
+    earlier = (getattr(model, "_editor_edits", None) or {}).get("terms", ())
     model._editor_inference_stale = True
     model._editor_edits = {
         "format": "superglm.editor.v1",
-        "terms": list(edited_terms),
+        "terms": list(dict.fromkeys([*earlier, *curves])),
+        "curves": curves,
         "inference": "stale",
         "message": (
             "Curves were changed by hand in the editor. Standard errors, confidence "

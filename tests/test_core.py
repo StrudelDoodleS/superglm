@@ -779,13 +779,34 @@ class TestBoundaryParameter:
             Spline(boundary=(5.0, 5.0))
 
     def test_knots_outside_boundary_raises(self):
-        with pytest.raises(ValueError, match="strictly inside boundary"):
+        with pytest.raises(ValueError, match="must lie inside boundary"):
             Spline(knots=np.array([2.0, 5.0, 8.0]), boundary=(3.0, 7.0))
 
+    @pytest.mark.pins_behaviour
     def test_knots_at_boundary_raises(self):
-        """Knots exactly on the boundary are rejected (must be strictly inside)."""
+        """A kind whose own end knots sit on the boundary takes no other knot there."""
         with pytest.raises(ValueError, match="strictly inside boundary"):
-            Spline(knots=np.array([3.0, 5.0, 7.0]), boundary=(3.0, 9.0))
+            Spline(kind="cr", knots=np.array([3.0, 5.0, 7.0]), boundary=(3.0, 9.0))
+
+    @pytest.mark.parametrize("kind", ["ps", "bs", "ns"])
+    def test_a_fits_own_knots_give_the_fit_back(self, kind):
+        """Reusing a model's fitted_knots and fitted_boundary fails on ps, bs or ns when a quantile knot sits on an end."""
+        from superglm import SuperGLM
+
+        rng = np.random.default_rng(0)
+        x = np.maximum(rng.normal(20.0, 20.0, 600), 0.0)
+        y = rng.poisson(np.exp(0.02 * x)).astype(float)
+        X = pd.DataFrame({"x": x})
+
+        def fitted(spline):
+            model = SuperGLM(family="poisson", spline_penalty=1.0, features={"x": spline})
+            return model.fit(X, y)
+
+        first = fitted(Spline(kind=kind, n_knots=6, knot_strategy="quantile_rows"))
+        spec = first._specs["x"]
+        assert spec.fitted_knots[0] == spec.fitted_boundary[0]
+        again = fitted(Spline(kind=kind, knots=spec.fitted_knots, boundary=spec.fitted_boundary))
+        np.testing.assert_allclose(again.predict(X), first.predict(X), rtol=1e-9)
 
     def test_knots_not_increasing_raises(self):
         with pytest.raises(ValueError, match="strictly increasing"):

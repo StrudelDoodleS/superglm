@@ -200,7 +200,7 @@ test("By threshold draws both models above and fit minus edit below, never orang
   const editWins = scene.marks.find((mark) => mark.text.includes(PREFERS.edit));
   const fitWins = scene.marks.find((mark) => mark.text.includes(PREFERS.fit));
   assert.ok(editWins.y < zero && fitWins.y > zero);
-  assert.match(editWins.text, /^At most [\d,.]+ · fit minus edit \+/);
+  assert.match(editWins.text, /^At most [\d,.]+ · original minus current \+/);
   // The band's direct label sits on the lower panel.
   assert.equal(scene.band?.text, "95% band");
   // A thumbnail draws the difference alone, with no labels.
@@ -222,7 +222,7 @@ test("By threshold for counts: paired bars above, difference bars with their ban
   assert.equal(barCount(layer(scene, "band-inner")), k);
   assert.equal(scene.layers.some((each) => each.role === "outside"), false);
   assert.ok(scene.marks.some((mark) => /^At most 1 event ·/.test(mark.text)));
-  assert.ok(scene.marks.some((mark) => /^As fitted · At most 2 events · Brier score/.test(mark.text)));
+  assert.ok(scene.marks.some((mark) => /^Original · At most 2 events · Brier score/.test(mark.text)));
 });
 
 test("a scene stays a handful of paths at 2,048 bars, and the hover reads the bar under the pointer", () => {
@@ -268,7 +268,7 @@ test("a count read at 200 thresholds draws every one of them, 0 among them, as l
   assert.ok(zero && Math.abs(zero.x - scene.marks[0].x) < 1e-9 && Math.abs(zero.x - plotRect(BOX).left) < 1e-9);
   const pair = wide(thresholdCompareBody("counts", { top: 199, largest: 199 }));
   const gain = thresholdGainScene(pair, null, BOX, DRAW);
-  assert.match(gain.marks[0].text, /^At most 0 events · fit minus edit /);
+  assert.match(gain.marks[0].text, /^At most 0 events · original minus current /);
   assert.equal(gain.marks.length, 3 * 200);
   assert.equal(barCount(layer(gain, "edited")), 0);
 });
@@ -286,13 +286,13 @@ test("a count threshold between whole numbers names the whole count it scores, a
   assert.match(scene.marks[1].text, /^At most 12 events · /);
   const gain = thresholdGainScene(wide(thresholdCompareBody("counts", { top: 199, largest: 199 })), null, BOX, DRAW);
   const lower = gain.marks.filter((mark) => mark.text.startsWith("At most "));
-  assert.match(lower[55].text, /^At most 690 events · fit minus edit /);
+  assert.match(lower[55].text, /^At most 690 events · original minus current /);
   const titles = (each) => each.labels.filter((label) => label.axis).map((label) => label.text);
   // The lower panel is multiplied as the upper one is, so its title says so.
-  assert.ok(titles(gain).includes("Fit minus edit × (1 + threshold)"), titles(gain).join(" | "));
+  assert.ok(titles(gain).includes("Original minus current × (1 + threshold)"), titles(gain).join(" | "));
   const amounts = titles(thresholdGainScene(thresholdCompareBody("amounts"), null, BOX, DRAW));
-  assert.ok(amounts.includes("Brier score × threshold") && amounts.includes("Fit minus edit × threshold"), amounts.join(" | "));
-  assert.ok(titles(thresholdGainScene(thresholdCompareBody("counts"), null, BOX, DRAW)).includes("Fit minus edit"));
+  assert.ok(amounts.includes("Brier score × threshold") && amounts.includes("Original minus current × threshold"), amounts.join(" | "));
+  assert.ok(titles(thresholdGainScene(thresholdCompareBody("counts"), null, BOX, DRAW)).includes("Original minus current"));
 });
 
 test("a TweedieLSS's zero threshold, which carries its zeros, is drawn at the left end of a log axis of s + value and counted", () => {
@@ -317,7 +317,7 @@ test("a TweedieLSS's zero threshold, which carries its zeros, is drawn at the le
   assert.ok(zero && Math.abs(zero.x - scene.marks[0].x) < 1e-9 && Math.abs(zero.x - plotRect(BOX).left) < 1e-9);
   const gain = thresholdGainScene(tweedie.compare, null, BOX, DRAW);
   assert.equal(gain.marks.length, 3 * z.length);
-  assert.match(gain.marks[0].text, /^At most 0 · fit minus edit /);
+  assert.match(gain.marks[0].text, /^At most 0 · original minus current /);
   // An amount with no outcome at 0 still leaves its zero threshold out, on a log axis of the value.
   const plain = calibrationBody("amounts");
   assert.deepEqual(thresholdAxis(plain.scores, plain, [[plain.scores.mcb_a]]).shift, 0);
@@ -412,7 +412,7 @@ test("a splice's threshold is marked at its x on Calibration by threshold, in bo
   const compare = thresholdCompareBody("amounts");
   compare.threshold_mark = u;
   const scene = thresholdGainScene(compare, null, BOX, DRAW);
-  const gaps = scene.marks.filter((mark) => mark.text.includes("fit minus edit")).sort((a, b) => a.x - b.x);
+  const gaps = scene.marks.filter((mark) => mark.text.includes("original minus current")).sort((a, b) => a.x - b.x);
   const lines = verticals(layer(scene, "threshold"));
   assert.equal(lines.length, 2, "one line on each panel");
   for (const line of lines) assert.ok(Math.abs(line[0] - gaps[k - 1].x) < 0.01, `${line[0]} against ${gaps[k - 1].x}`);

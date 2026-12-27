@@ -818,6 +818,26 @@ def test_quantile_knots_crowded_where_the_data_is_dense_still_move_by_hand():
     assert str(refused.value).startswith(f"The knot at {a + decade_step(b - a) / 2:g} sits closer")
 
 
+@pytest.mark.parametrize("kind", ["ps", "bs"])
+def test_a_knot_moves_where_a_quantile_knot_sits_on_the_end_of_the_range(kind):
+    """Moving a knot on a ps or bs spline fails when a quantile knot already sits on an end."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"x": np.maximum(rng.normal(20.0, 20.0, 600), 0.0)})
+    y = rng.poisson(np.exp(0.02 * X["x"].to_numpy())).astype(float)
+    spline = Spline(kind=kind, n_knots=6, knot_strategy="quantile_rows")
+    model = SuperGLM(family="poisson", spline_penalty=1.0, features={"x": spline}).fit(X, y)
+    session = EditorSession.from_model(model, train_data=(X, y))
+    knots = session_payload(session)["x"]["knots"]
+    assert knots["positions"][0] == knots["lo"] == 0.0
+    moved = [*knots["positions"][:-1], knots["positions"][-1] + 1.0]
+    session.stage_structural("knots", "x", {"positions": moved})
+    session.refit_pending(method="fit")
+    np.testing.assert_allclose(_knots(session.model, "x"), moved)
+    # Only a knot already present on an end may stay there; placing a new end knot is refused.
+    with pytest.raises(EditorValueError):
+        session.stage_structural("knots", "x", {"positions": [*moved, knots["hi"]]})
+
+
 @pytest.mark.parametrize(
     ("term", "count"), [("x1", 4), ("band", 3)], ids=["numeric", "ordered_basis_names_no_kind"]
 )

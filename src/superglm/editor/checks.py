@@ -274,7 +274,7 @@ _LABELS = {
     "check_worm": "worm plot",
     "check_mean": "mean reliability",
     "check_exceedance": "exceedance reliability",
-    "check_compare": "comparison of the edit with the fit",
+    "check_compare": "comparison of the current model with the original",
     "check_threshold_calibration": "calibration by threshold",
     "check_compare_threshold": "By threshold mode",
 }

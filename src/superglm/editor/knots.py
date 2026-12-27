@@ -28,6 +28,7 @@ from superglm.editor.collapse import _require_not_interaction_parent
 from superglm.editor.errors import EditorValueError
 from superglm.editor.lss.view import column_of, interaction_users
 from superglm.features._change_point_rows import check_combinations
+from superglm.features._spline_config import takes_end_knots
 from superglm.features._spline_penalties import difference_penalty_kind
 from superglm.features._spline_ranges import RangeError
 from superglm.features._spline_runtime import circle, on_axis, period_of
@@ -377,12 +378,12 @@ def _rule_basis(name: str, source: _SplineBase, axis: _Axis, params) -> _SplineB
 def _positions_basis(
     name: str, fitted, source: _SplineBase, axis: _Axis, positions, shown: set[float]
 ) -> _SplineBase:
-    """``source`` with knots at ``positions`` (chart coordinates).
+    """Return ``source`` with knots at ``positions`` (chart coordinates).
 
-    Each knot must lie inside the term's range. A knot the change places,
-    one the term does not show already (``shown``), keeps the grid step at
-    its place (``_Axis.gap_between``) from the knots or ends beside it; the
-    knots it keeps are left where they are, as close as a rule placed them.
+    Each placed knot must lie strictly inside the term's range; a knot already shown on an
+    end (from a quantile rule on a kind where :func:`takes_end_knots` holds) may stay there.
+    A knot not in ``shown`` must clear its neighbours and ends by the grid step at its place
+    (``_Axis.gap_between``); knots in ``shown`` keep their positions as placed.
     """
     inner = fitted._basis_spline if isinstance(fitted, OrderedCategorical) else fitted
     lo, hi = (float(axis.to_chart(edge)) for edge in inner.fitted_boundary)
@@ -393,9 +394,12 @@ def _positions_basis(
     if not all(_is_real(v) and math.isfinite(v) for v in positions):
         raise EditorValueError(_POSITIONS.format(term=name))
     chart = np.sort(np.asarray(positions, dtype=np.float64))
-    if not (chart[0] > lo and chart[-1] < hi):
+    # Keep any knot already shown on an end where this spline kind allows end knots.
+    ends = shown.intersection((lo, hi), chart.tolist()) if takes_end_knots(source) else ()
+    placed = np.delete(chart, [int(np.searchsorted(chart, end)) for end in ends])
+    if placed.size and not (placed[0] > lo and placed[-1] < hi):
         raise EditorValueError(_POSITIONS.format(term=name))
-    _require_room(name, axis, chart, shown, lo, hi)
+    _require_room(name, axis, placed, shown, lo, hi)
     _require_count(name, axis, int(chart.size))
     _require_uneven_allowed(name, source)
     return respaced_spline(source, knots=axis.to_axis(chart))

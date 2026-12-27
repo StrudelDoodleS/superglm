@@ -597,6 +597,12 @@ test("the legend names each fold, and its marks carry the fold they belong to", 
   }
 });
 
+test("the legend calls the weights what the server does", () => {
+  const legend = (term) => /cv-legend-exposure"><\/span>([^<]+)</.exec(curveChartMarkup(term))?.[1];
+  assert.equal(legend({ ...age, weight_label: "rows" }), "rows");
+  assert.equal(legend(age), "exposure");
+});
+
 test("picking out a fold lights its marks and dims the other folds'", () => {
   function mark(fold) {
     const classes = new Set();
@@ -927,7 +933,7 @@ test("a result with a refused fold says how many folds its mean and pooled score
   }
 });
 
-/** @param {number[]} rounds */
+/** @param {(number|null)[]} rounds null for a fold that failed */
 function roundsPayload(rounds) {
   const payload = cvPayload();
   const result = payload.results[payload.results.length - 1];
@@ -947,6 +953,12 @@ test("a fold with at least twice the middle fold's rounds links to Smoothing sea
 test("a short search or too few folds gets no mark", () => {
   assert.doesNotMatch(foldTableMarkup(roundsPayload([2, 9, 3])), /data-diagnose-open/);
   assert.doesNotMatch(foldTableMarkup(roundsPayload([10, 80])), /data-diagnose-open/);
+});
+
+test("a fold that failed has no rounds, so it does not make the others slow", () => {
+  assert.doesNotMatch(foldTableMarkup(roundsPayload([null, null, null, 11, 12])), /data-diagnose-open/);
+  const html = foldTableMarkup(roundsPayload([null, null, null, 11, 42, 12]));
+  assert.equal((html.match(/data-diagnose-open/g) ?? []).length, 1);
 });
 
 test("a job already running when the page loads is followed", async () => {

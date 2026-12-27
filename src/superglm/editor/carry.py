@@ -67,6 +67,18 @@ def _centring_offset(term: EditableTerm) -> NDArray | float:
     return native - np.asarray(term.original_log_effect, dtype=np.float64)
 
 
+def standing_edits(session) -> dict[str, EditableTerm]:
+    """Return copies of all hand edits active in ``session``, keyed by term.
+
+    Combines curves saved on the opened model with edits made in the current session, so
+    each term's original curve remains the fit the first edit was made on.
+    """
+    edits = apply.kept_edits(session.model)
+    for name in session.edited_terms():
+        edits[name] = apply.on_kept_edit(edits.get(name), session.terms[name]).copy()
+    return edits
+
+
 def model_with_edited_curves(
     model,
     edited: dict[str, EditableTerm],
@@ -218,4 +230,4 @@ def weighted_mean(values: NDArray, weights: NDArray) -> float:
     return float(np.average(values, weights=weights))
 
 
-__all__ = ["carried_curve", "model_with_edited_curves", "weighted_mean"]
+__all__ = ["carried_curve", "model_with_edited_curves", "standing_edits", "weighted_mean"]

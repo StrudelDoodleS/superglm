@@ -257,6 +257,10 @@ charts, across `SuperGLM`, `SuperLSS`, `Splice`, and every kind of curve:
   degrees of freedom remain the fit's — they describe the original fit, not the hand edits. Score
   with `predict()`, `predict_parameters()`, or the exported rating tables rather than reading
   coefficients directly.
+- Edited curves are saved with the model, each against the fit it was made on. Reopening a saved
+  model in the editor carries its hand edits into Run CV, Final fit and Refit (where offered). A
+  file saved by an earlier version records only the edited term names without their curves, so Run
+  CV, Final fit and Refit leave those edits out, and the Cross-validation tab says so.
 - Refitting the saved copy in Python drops hand edits. Running **Refit** inside the editor reapplies
   them as drawn on terms that were not restructured: see
   [Waiting Changes and Refit](#waiting-changes-and-refit).
@@ -946,8 +950,9 @@ The top bar has two tabs: **Editor** and **Assess** (plus **Explain** for a Supe
   SuperLSS model, one card per check, grouped as the list groups them. Click a card, or a name in
   the list, to open it large.
 - Under **Reports**, the list holds four reports:
-  - **Validation** scores the model as edited on each split beside the model as fitted, with `±`
-    paired standard errors on held-out splits once an edit is made.
+  - **Validation** scores the current model on each split beside the original (the model the editor
+    was opened with), with `±` paired standard errors on held-out splits once the model differs from
+    the original.
   - **Cross-validation** shows fold scores and term curves from a `cross_validate` result, and
     starts Run CV and Final fit.
   - **Final fit** shows the model refitted on train and validation rows with your hand edits put
@@ -996,7 +1001,7 @@ only watches:
 - controls that change the set of graphs — adding or removing graphs, **Exceedance reliability**'s
   threshold box and **Edit against fit**'s **Split the gap by** — are disabled there with the
   popover "Change it in the main window.";
-- controls that only change what is drawn (**Compare with the fit**, **Highlight outside the band**,
+- controls that only change what is drawn (**Compare with the original**, **Highlight outside the band**,
   **Edit against fit**'s **Mode** and **Quantile** level, and **Calibration by threshold**'s
   reading) work in both windows, and so does **Update**;
 - it follows every change made in the main window;
@@ -1035,9 +1040,9 @@ Click a card or list entry to open a check large:
 - **Hover readout:** move the pointer over the plot to read out the nearest point, bar, group, step
   or cut-off. With the plot focused, the arrow keys step between marks, Home and End jump to the
   ends, and Escape hides the readout.
-- **Compare with the fit:** draws the model as fitted in grey beside the model as edited in blue, on
+- **Compare with the original:** draws the original in grey beside the current model in blue, on
   every check that supports it, without sending a new request. It is available once the model
-  differs from the fit (hidden on **Edit against fit**, which always draws both).
+  differs from the original (hidden on **Edit against fit**, which always draws both).
 - **Highlight outside the band:** off by default; colours the points, bars, groups or steps outside
   their band in orange. The counts on the overview cards do not change with it (hidden on **Edit
   against fit**, which is never orange).
@@ -1119,7 +1124,7 @@ by chance, for the whole curve at once, about 19 times in 20.
   you open the view; a moving bar and "Reading every row at 200 thresholds, …" show while it
   computes, with how long the last read took. After an edit the view keeps its earlier result,
   marked "From before your last edit", and computes nothing until you press **Update**. It reads the
-  model as edited.
+  current model.
 - **Card and flag:** the card says where `MCB` is above the luck line and what share of the rows
   has values in that range, for example "Above the luck line in 2 stretches from 3.8 to 23,516, a
   range holding 99% of rows", or "Not above the luck line at any threshold". The range runs from
@@ -1161,21 +1166,23 @@ at only 1.4 on a scale of 100. See also [Read CRPS by threshold](../how-to/read-
 ### Edit against fit
 
 **Edit against fit** sits in the **Compare** group and is added from **+** (at most once; once
-held, **+** marks it **Added**). It answers where and by how much these rows prefer the model as
-edited or the model as fitted, cut-off by cut-off, where each cut-off represents one decision: act
-on every row predicted above it.
+held, **+** marks it **Added**). It answers where and by how much these rows prefer the current
+model or the original (the model the editor was opened with), cut-off by cut-off, where each cut-off
+represents one decision: act on every row predicted above it.
 
-- **A cost on these data, never a verdict:** the overview card reads "These data prefer the fit by
-  …" or "These data prefer the edit by …" with `±` its paired standard error (or "These data score
-  the edit and the fit alike", and "No edit to compare / The model is as fitted." before any edit),
+- **A cost on these data, never a verdict:** the overview card reads "These data prefer the original
+  by …" or "These data prefer the current model by …" with `±` its paired standard error (or "These
+  data score the current model and the original alike", and "Nothing to compare / The current model
+  is the original." when both are the same),
   with the score, unit and $t$-statistic under it. Nothing in **Edit against fit** is ever orange
   and it carries no flag dot: rows from the same source share the same bias, so a gap is the edit's
   cost on these rows to record, never an instruction to keep or undo it. Within luck, the edit is
   free on these rows; a real gap where you edited puts a number on your judgement against these
   rows; a real gap where you did not edit is a side effect.
-- **Plot and bands:** the top panel draws each model's mean elementary score at every cut-off (edit
-  in blue, fit in grey). The bottom panel draws fit minus edit, so above zero these rows prefer the
-  edit and below zero they prefer the fit. Two bands surround the difference: a pale **95% band**
+- **Plot and bands:** the top panel draws each model's mean elementary score at every cut-off
+  (current model in blue, original in grey). The bottom panel draws original minus current, so above
+  zero these rows prefer the current model and below zero they prefer the original. Two bands
+  surround the difference: a pale **95% band**
   (simultaneous sup-$t$ band) that holds the difference at every cut-off at once about 19 times in
   20, and a darker inner band that holds each cut-off alone. Where the pale band clears zero, the
   gap there is more than luck; a band that never clears zero is not "no difference" when the score
@@ -1186,15 +1193,16 @@ on every row predicted above it.
 - **Mode and score line:** the view opens on **Mean**; **Mode** switches to **Quantile** (50%, 75%,
   90% or 95%) without sending a request, because both modes ride in the one response. For count
   families, **Quantile** mode is left out with a one-line note because count quantiles take only
-  one or two values. Under the chart in **Mean** mode, the score line gives fit minus edit `±` SE
+  one or two values. Under the chart in **Mean** mode, the score line gives original minus current `±` SE
   and $t$ under each score for the Mean (squared error, Poisson deviance, Gamma deviance and
   Tweedie deviances, with heavy-tailed or undefined scores greyed and explained on hover or focus);
   in **Quantile** mode it gives the paired quantile score difference at the chosen level.
 - **By threshold mode:** the third **Mode** reads each model's whole predicted distribution, for a
   SuperLSS model. The top panel draws each model's Brier score of "value at most this threshold" at
   200 thresholds (bars at each count for counts); added up over every threshold, it is that model's
-  CRPS. The bottom panel draws fit minus edit with the same two bands, so above zero these rows
-  prefer the edit's chances of values there. The line under the chart gives the CRPS per row from
+  CRPS. The bottom panel draws original minus current with the same two bands, so above zero these
+  rows prefer the current model's chances of values there. The line under the chart gives the CRPS
+  per row from
   the row scores, which side these rows prefer and by how much, `±` its standard error, and $t$; the
   curves' areas only approximate those row scores. **Split the gap by** gives the CRPS gap in each
   group. Like **Calibration by threshold**, this mode is computed when you first choose it, not when
@@ -1203,7 +1211,7 @@ on every row predicted above it.
   take), **By threshold** is left out and one line says why.
 - **Split the gap by:** chooses any column of the split's rows (even a column the model does not
   use) to retarget the graph in place (its list entry reads, for example, **Edit against fit · by
-  year**) and display a table under the score line with each group's fit minus edit `±` SE, a 95%
+  year**) and display a table under the score line with each group's original minus current `±` SE, a 95%
   interval glyph about zero, $t$ and weight, under the score the chart draws (in **Quantile** mode,
   the quantile score at the chosen level). Numeric columns with more than 30 distinct values are
   cut into 5 equal-weight bands; non-numeric columns with more than 30 values are refused with a
@@ -1215,7 +1223,7 @@ on every row predicted above it.
 
 Two paired summaries accompany hand edits across both model types:
 
-- **Validation table's `±`:** once the model differs from the fit, every held-out split row in
+- **Validation table's `±`:** once the model differs from the original, every held-out split row in
   **Validation** (such as Validation and Test) appends `±` and a paired standard error to each
   supported score's `Δ`, in the table's own scale. The standard error comes from each row's own
   change in that score, so noise shared by the fit and the edit cancels:
@@ -1302,7 +1310,7 @@ The report shows:
 
 Each relativity chart draws the levels in the model's order. The fit curve (and the edited curve,
 once you edit) is exactly the curve the Editor tab draws for the term, value for value. Each fold's
-curve is moved by a constant factor so its exposure-weighted mean log matches the fit's, so folds
+curve is moved by a constant factor so its weighted mean log matches the fit's, so folds
 compare on shape; *fold gap* and *min r* do not depend on that level. Hover over or focus a fold in
 the chart's legend to pick it out.
 

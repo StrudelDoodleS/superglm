@@ -387,10 +387,10 @@ test("one edited risk is read beside the original model's, and several are not",
 
   assert.deepEqual(
     model.table.rows.map((row) => [row.swatch, row.label]),
-    [["original", "A, original"], ["a", "A"], [null, "Edited ÷ original"]]
+    [["original", "A, original"], ["a", "A"], [null, "Current ÷ original"]]
   );
   assert.ok(model.curves[0].original);
-  const ratio = tableCells(model)["Edited ÷ original"];
+  const ratio = tableCells(model)["Current ÷ original"];
   assert.equal(ratio.CV, `×${Math.exp(0.4).toPrecision(3)}`);
   assert.equal(ratio.Mean, "×1.00");
 });
@@ -475,7 +475,7 @@ test("a model of counts reads each risk's chance of a number of claims or more",
 
 test("an edited model of counts is read beside the original, and in 1 in N where asked", () => {
   const model = riskModel(countsReply({ edited: [-3, 0] }), { ...LINE, style: "one_in" });
-  assert.deepEqual(model.table.rows.map((row) => row.label), ["A, original", "A", "Edited ÷ original"]);
+  assert.deepEqual(model.table.rows.map((row) => row.label), ["A, original", "A", "Current ÷ original"]);
   const original = model.counts?.[0].original;
   assert.equal(original?.mean, Math.exp(-3));
   assert.equal(original?.sf(1), nbSf(1, Math.exp(-3), 2));
@@ -1287,7 +1287,7 @@ test("a splice risk the session's edits moved is read beside the opened splice's
   const row = splice.rows[0];
   const edited = { ...row.eta, body: [row.eta.body[0] + 0.1, row.eta.body[1]] };
   const model = riskModel(spliceReply(splice, { edited }), LINE);
-  assert.deepEqual(model.table.rows.map((r) => r.label), ["A, original", "A", "Edited ÷ original"]);
+  assert.deepEqual(model.table.rows.map((r) => r.label), ["A, original", "A", "Current ÷ original"]);
   assert.ok(model.curves[0].original !== null);
   assert.equal(formatAmount(/** @type {any} */ (model.curves[0].original).mean, null), formatAmount(row.mean.value, null));
   assert.ok(model.curves[0].law.mean > row.mean.value);

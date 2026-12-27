@@ -106,10 +106,10 @@ _COUNT_DRAWS = """() => {
   }).observe(document.getElementById("checkFrame"), { childList: true });
 }"""
 _TWO_FRAMES = "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
-_NO_EDIT = "The model is as fitted; there is no edit to compare."
-_WAITING = "Waiting for the edited model's answer; the comparison is ready once it has loaded."
+_NO_EDIT = "The current model is the original; there is nothing to compare."
+_WAITING = "Waiting for the current model's answer; the comparison is ready once it has loaded."
 _COMPARES = (
-    "Draws the model as fitted in grey beside the model as edited in blue, on every check. "
+    "Draws the original in grey beside the current model in blue, on every check. "
     "It changes only what is drawn."
 )
 
@@ -442,7 +442,7 @@ def test_compare_is_off_and_says_why_until_there_is_an_edit(checks_page):
         _wait_for_checks(page)
         switch = page.locator("#overviewCompare")
         assert switch.get_attribute("role") == "switch"
-        assert switch.inner_text().strip() == "Compare with the fit"
+        assert switch.inner_text().strip() == "Compare with the original"
         assert switch.get_attribute("aria-disabled") == "true"
         assert switch.get_attribute("aria-checked") == "false"
         # Playwright will not click an element marked disabled; a click still reaches it.
@@ -453,7 +453,7 @@ def test_compare_is_off_and_says_why_until_there_is_an_edit(checks_page):
         popover.wait_for(state="visible")
         assert (
             popover.locator("[data-popover-description]").inner_text()
-            == "The model is as fitted; there is no edit to compare."
+            == "The current model is the original; there is nothing to compare."
         )
 
 
@@ -585,7 +585,7 @@ def test_compare_draws_the_fit_without_asking_python(checks_page, choose_feature
         assert switch.get_attribute("aria-checked") == "true"
         assert page.locator("#checkFrame path.check-original").count() == 1
         assert page.locator("#checkLegend").is_visible()
-        assert page.locator("#checkLegend").inner_text().split() == ["As", "edited", "As", "fitted"]
+        assert page.locator("#checkLegend").inner_text().split() == ["Current", "Original"]
         # The fit's intervals are as thin as the edit's; only its rings are wider.
         page.wait_for_function(_DRAWN_AT_FRAME_SIZE)
         widths = page.locator("#checkFrame").evaluate(_STROKE_WIDTHS)
@@ -689,7 +689,7 @@ def test_compare_is_off_and_disabled_after_undo(checks_page, choose_feature):
         popover = page.locator("#uiPopover")
         popover.wait_for(state="visible")
         assert popover.locator("[data-popover-description]").inner_text() == (
-            "Draws the model as fitted in grey beside the model as edited in blue, on every check. "
+            "Draws the original in grey beside the current model in blue, on every check. "
             "It changes only what is drawn."
         )
         page.mouse.move(2, 2)

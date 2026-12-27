@@ -32,7 +32,7 @@ const settled = () => new Promise((done) => setImmediate(done));
 const CALIBRATION = thresholdPayload(KIND, calibrationBody());
 const PARENT = thresholdPayload("check_compare", { ...compareBody("edited"), threshold_mode: { available: true, reason: null } });
 const FACET = thresholdPayload("check_compare_threshold", thresholdCompareBody("amounts", { split: true }));
-const NO_EDIT = "There is no edit to compare: the model is as fitted.";
+const NO_EDIT = "There is nothing to compare: the current model is the original.";
 
 /** A snapshot at `revision` with `model` in force, offering every check and both threshold views. */
 const snapshot = (revision, model = "edit") => ({

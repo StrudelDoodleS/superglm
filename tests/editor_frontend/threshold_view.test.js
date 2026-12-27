@@ -126,13 +126,13 @@ test("the open view's line: the moving bar and what it reads, from the second ti
   assert.equal(clockText(75_000), "1:15");
   const counts = thresholdPayload("check_compare_threshold", thresholdCompareBody("counts"));
   assert.equal(onOpenStatus("check_compare_threshold", evidence("updating", counts), undefined).text,
-    "Reading every row at each count for the edit and the fit. On a large split this takes several seconds.");
+    "Reading every row at each count for the current model and the original. On a large split this takes several seconds.");
   // A count model's first read, with no body yet, names no grid: under weights other than 1 it reads
   // 200 thresholds, else each count. An amount's names its 200 thresholds, and a body held outranks the snapshot.
   assert.equal(onOpenStatus(KIND, evidence("queued"), undefined, "count").text,
     "Reading every row, with 39 redraws behind the luck line. On a large split this takes several seconds.");
   assert.equal(onOpenStatus("check_compare_threshold", evidence("queued"), undefined, "count").text,
-    "Reading every row for the edit and the fit. On a large split this takes several seconds.");
+    "Reading every row for the current model and the original. On a large split this takes several seconds.");
   assert.match(onOpenStatus(KIND, evidence("updating"), undefined, "amount").text, /^Reading every row at 200 thresholds,/);
   assert.match(onOpenStatus(KIND, evidence("updating", thresholdPayload(KIND, calibrationBody())), undefined, "count").text,
     /^Reading every row at 200 thresholds,/);
@@ -192,8 +192,8 @@ test("under the By threshold chart: the CRPS line, each model's CRPS from the ro
   const body = thresholdCompareBody("amounts", { split: true });
   body.notes = ["The laws agree on these rows."];
   const markup = checkNotesMarkup("check_compare_threshold", thresholdPayload("check_compare_threshold", body), THRESHOLD_VIEW);
-  assert.match(markup, /CRPS per row, from the row scores<\/span><span class="check-score">these data prefer the fit by 0\.00120 ± 0\.00040 · t 3\.0</);
-  assert.match(markup, /CRPS from the row scores: edit 812, fit 811\./);
+  assert.match(markup, /CRPS per row, from the row scores<\/span><span class="check-score">these data prefer the original by 0\.00120 ± 0\.00040 · t 3\.0</);
+  assert.match(markup, /CRPS from the row scores: current 812, original 811\./);
   assert.match(markup, /aria-label="Split the gap by year"/);
   assert.equal((markup.match(/<tr><th scope="row">/g) ?? []).length, 3);
   assert.match(markup, /The laws agree on these rows\./);
@@ -208,8 +208,8 @@ test("By threshold's gap comes from the row scores, and no text reads a drawn cu
   body.scores.totals = { a: { crps: 0.9022570135909714, area: 0.9743129689228678, gap: -0.07205595533189635 },
     b: { crps: 0.9022574475274464, area: 0.9745847345112227, gap: -0.07232728698377633 } };
   const markup = checkNotesMarkup("check_compare_threshold", thresholdPayload("check_compare_threshold", body), THRESHOLD_VIEW);
-  assert.match(markup, /CRPS per row, from the row scores<\/span><span class="check-score">these data prefer the edit by 0\.0000004 ± 0\.0000020 · t 0\.2</);
-  assert.match(markup, /CRPS from the row scores: edit 0\.902, fit 0\.902\. The curves read only the thresholds, so their areas approximate these and need not order the two the same way\./);
+  assert.match(markup, /CRPS per row, from the row scores<\/span><span class="check-score">these data prefer the current model by 0\.0000004 ± 0\.0000020 · t 0\.2</);
+  assert.match(markup, /CRPS from the row scores: current 0\.902, original 0\.902\. The curves read only the thresholds, so their areas approximate these and need not order the two the same way\./);
   const texts = [markup, CHECK_HELP.check_compare.body, CHECK_HELP.check_threshold_calibration.body,
     ...["check_threshold_calibration", "check_compare_threshold"].map((kind) => JSON.stringify(GUIDES[kind]))];
   for (const text of texts) assert.doesNotMatch(text, /area is (its|that model's) CRPS|areas add up|area is its share/, text.slice(0, 80));

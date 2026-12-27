@@ -630,7 +630,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
     const raw = -(/** @type {number} */ (scores.difference?.[i]));
     marks.push({
       x: xOf(i), y: sd(d),
-      text: `${atMost(axis, i, write)} · fit minus edit ${signed(raw)}${finite(s) ? ` ± ${small(s)}` : ""} · `
+      text: `${atMost(axis, i, write)} · original minus current ${signed(raw)}${finite(s) ? ` ± ${small(s)}` : ""} · `
         + `${d > 0 ? PREFERS.edit : d < 0 ? PREFERS.fit : "no difference"}`,
     });
   }
@@ -669,7 +669,7 @@ export function thresholdGainScene(editedBody, _original, box, { label: placed }
     }
     labels.push({ x: (rect.left + rect.right) / 2, y: bottom.bottom + 36, text: xTitle(axis), anchor: "middle", axis: true });
     labels.push({ x: 8, y: top.top - 14, text: yTitle(axis, "Brier score", "Brier score"), anchor: "start", axis: true });
-    labels.push({ x: 8, y: bottom.top - 14, text: yTitle(axis, "Fit minus edit", "Fit minus edit"), anchor: "start", axis: true });
+    labels.push({ x: 8, y: bottom.top - 14, text: yTitle(axis, "Original minus current", "Original minus current"), anchor: "start", axis: true });
     labels.push({ x: bottom.left + 6, y: bottom.top + 14, text: PREFERS.edit, anchor: "start" });
     labels.push({ x: bottom.left + 6, y: bottom.bottom - 6, text: PREFERS.fit, anchor: "start" });
   }

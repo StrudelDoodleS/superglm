@@ -1423,13 +1423,13 @@ class OrderedCategorical:
         spline._explicit_knots = np.asarray(values, dtype=np.float64)
         spline._named_knots = None
         spline.n_knots = len(values)
-        # Re-run the strictly-inside boundary check the numeric spelling got at
+        # Re-run the boundary check the numeric spelling got at
         # construction, so both spellings refuse identically. A knot at the data
         # boundary is redundant, not wrong, and is accepted as numerically.
-        from superglm.features._spline_config import _coerce_boundary
+        from superglm.features._spline_config import _coerce_boundary, takes_end_knots
 
         spline._explicit_boundary = _coerce_boundary(
-            spline._explicit_boundary, spline._explicit_knots
+            spline._explicit_boundary, spline._explicit_knots, takes_end_knots(spline)
         )
 
     def _resolve_spline_named_ranges(self, spline: _SplineBase) -> None:

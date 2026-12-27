@@ -320,8 +320,8 @@ def test_mean_view_takes_the_wheel_only_after_a_click(mean_page):
 
 
 def test_compare_draws_the_fits_staircase_without_a_request(mean_page):
-    """Row 7. After an edit, Compare with the fit draws the fit's staircase in grey beside the
-    edit's in blue, and asks Python for nothing."""
+    """After an edit, Compare with the original draws the original staircase in grey beside the
+    current model's in blue, and asks Python for nothing."""
     with mean_page(_edited_session) as page:
         _overview(page)
         _open_check(page, "check_mean")
@@ -384,7 +384,9 @@ def test_edit_against_fit_is_added_under_compare_and_never_flagged(mean_page):
         face = _face(page, "check_compare")
         value = card.locator(".assess-card-value").inner_text()
         assert value == face["value"]
-        assert re.fullmatch(r"These data prefer the (fit|edit) by [\d.]+ ± [\d.]+", value), value
+        assert re.fullmatch(
+            r"These data prefer the (original|current model) by [\d.]+ ± [\d.]+", value
+        ), value
         note = card.locator(".assess-card-note").inner_text()
         assert note == face["note"]
         assert re.fullmatch(r"Gamma deviance per row · t -?\d+\.\d", note), note
@@ -397,9 +399,9 @@ def test_edit_against_fit_is_added_under_compare_and_never_flagged(mean_page):
 
 
 def test_edit_against_fit_opens_on_mean_with_no_orange(mean_page):
-    """Row 9. The view opens on Mean: the two models' scores above, edit blue and fit grey, the
+    """The view opens on Mean: both models' scores above (current blue, original grey), the
     difference below with its pale band for every cut-off and darker band for each, its two
-    side labels, and the score line under the chart. Neither Compare with the fit nor
+    side labels, and the score line under the chart. Neither Compare with the original nor
     Highlight is offered, and nothing is orange, with the overview's Highlight on too."""
     with mean_page(_edited_session) as page:
         _open_picker(page)
@@ -412,14 +414,17 @@ def test_edit_against_fit_opens_on_mean_with_no_orange(mean_page):
         for role in ("line", "original", "band", "band-inner", "reference"):
             assert frame.locator(f"path.check-{role}").count() == 1, role
         texts = frame.locator("text").all_text_contents()
-        assert "these rows prefer the edit" in texts and "these rows prefer the fit" in texts
+        assert (
+            "these rows prefer the current model" in texts
+            and "these rows prefer the original" in texts
+        )
         assert frame.locator("path.check-outside").count() == 0
         assert page.locator("#checkCompare").is_hidden()
         assert page.locator("#checkHighlight").is_hidden()
         assert page.locator("#checkLegend").is_visible()
         score = page.locator("#checkNotes .check-score-line")
         assert score.locator(".check-score-head").inner_text() == (
-            "Fit minus edit, under each score for the Mean"
+            "Original minus current, under each score for the Mean"
         )
         scores = score.locator(".check-score").all_inner_texts()
         assert any(text.startswith("Gamma deviance ") for text in scores), scores
@@ -505,18 +510,20 @@ def test_split_the_gap_by_retargets_in_place_and_draws_its_table(mean_page):
 
 
 def test_no_edit_says_there_is_nothing_to_compare(mean_page):
-    """E6. Without an edit, Edit against fit's card reads "No edit to compare" and the view
-    gives the sentence."""
+    """Without a change, Edit against fit's card reads "Nothing to compare" and the view
+    explains that the current model is the original."""
     with mean_page() as page:
         _open_picker(page)
         _add_compare(page)
         card = _card(page, COMPARE)
-        assert card.locator(".assess-card-value").inner_text() == "No edit to compare"
-        assert card.locator(".assess-card-note").inner_text() == "The model is as fitted."
+        assert card.locator(".assess-card-value").inner_text() == "Nothing to compare"
+        assert (
+            card.locator(".assess-card-note").inner_text() == "The current model is the original."
+        )
         page.locator(f'#assessRows [data-assess-entry="{COMPARE}"]').click()
         page.locator(f'#checkPanel[data-report="{COMPARE}"]').wait_for(state="visible")
         page.wait_for_function(
-            "() => /There is no edit to compare: the model is as fitted\\./.test("
+            "() => /There is nothing to compare: the current model is the original\\./.test("
             "document.querySelector('#checkFrame')?.textContent ?? '')"
         )
 

@@ -73,7 +73,7 @@ export const ASSESS_GROUPS = Object.freeze([
       Object.freeze({
         id: /** @type {ReportName} */ ("validation"),
         label: "Validation",
-        hint: "The model as edited, scored on each split, beside the model as fitted.",
+        hint: "The current model, scored on each split, beside the original.",
         icon: "M12 3a9 9 0 1 0 0.01 0M8 12.5l2.7 2.7L16.5 9",
       }),
       Object.freeze({

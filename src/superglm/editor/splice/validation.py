@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import Any
 
 from superglm.editor.display import FoldTermDisplay, fold_chart_display
+from superglm.editor.splice.payloads import weight_label
 from superglm.editor.splice.rows import splice_rows_reason
 from superglm.editor.splice.summary import piece_label
 from superglm.editor.splice.view import SpliceModelView, global_key
@@ -123,6 +124,7 @@ def splice_term_display(key: str, view: SpliceModelView) -> FoldTermDisplay:
         group_key=group_key,
         group_order=0,
         role=piece_id,
+        weight=weight_label(view),
     )
 
 

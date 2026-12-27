@@ -769,10 +769,7 @@ class EditorWidget:
         if original_metrics is None:
             raise _RequestSupersededError(revision, request_sequence, model_source.token)
         edited_metrics: dict[str, float | str]
-        # Score once only before any edit or refit: an in-place refit reuses the same model
-        # object, while ``original_metrics`` stays cached from the first fit.
-        untouched = revision == 0 and selected_model is reference_model
-        if selected_source == "original" or untouched:
+        if selected_model is reference_model:
             edited_metrics = original_metrics
         else:
             current_metrics = self._dataset_metrics_for_evidence(
@@ -819,7 +816,7 @@ class EditorWidget:
                 model_revision=0 if role == "original" else revision,
                 dataset_epoch=dataset_epoch,
                 split=dataset.name,
-                metric_signature=(*model_metric_signature(model), dataset_sig),
+                metric_signature=(*_scored_fit(role, model), dataset_sig),
             )
             cached = self._evaluation_cache.get(key)
             if cached is not None:
@@ -885,7 +882,7 @@ class EditorWidget:
                         model_revision=0 if role == "original" else revision,
                         dataset_epoch=dataset_epoch,
                         split=dataset.name,
-                        metric_signature=(*model_metric_signature(model), dataset_sig),
+                        metric_signature=(*_scored_fit(role, model), dataset_sig),
                     )
                 )
                 for role, model in (("current", edited), ("original", reference))
@@ -898,7 +895,7 @@ class EditorWidget:
                 metric_signature=(
                     "paired",
                     model_metric_signature(edited),
-                    model_metric_signature(reference),
+                    _scored_fit("original", reference),
                     dataset_sig,
                 ),
             )
@@ -2313,6 +2310,17 @@ def _argument_key(report: str, graph_inputs: tuple[str, ...]) -> tuple[str, ...]
     if graph_arguments(report)[0] != "threshold":
         return graph_inputs
     return (repr(_threshold(graph_inputs[0]) + 0.0),)
+
+
+def _scored_fit(role: str, model) -> tuple[Any, ...]:
+    """Return the cache key for ``model``'s scores: its metric signature plus the original fit.
+
+    Original scores are cached across revisions and Python can refit the original model in
+    place, so the fit serial is appended for ``role == "original"``. Current scores already
+    key on the session revision.
+    """
+    signature = model_metric_signature(model)
+    return (*signature, _fit_serial(_fit_in_force(model))) if role == "original" else signature
 
 
 def _dataset_content_signature(dataset) -> tuple[Any, ...]:

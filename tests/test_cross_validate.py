@@ -2347,6 +2347,19 @@ class TestDataFingerprint:
             frame({"x": quiet}), y
         )
 
+    def test_a_nullable_column_with_a_gap_gives_the_fingerprint_of_its_floats(self):
+        """Run CV is disabled when a nullable response or offset contains missing values on zero-weight rows."""
+        from superglm.model_selection import _data_fingerprint
+
+        X = pd.DataFrame({"x": [0.5, 1.0, 2.0]})
+        gap = pd.Series([1.0, np.nan, 3.0])
+        w = np.array([1.0, 0.0, 1.0])
+        nullable = np.array([1.0, pd.NA, 3.0], dtype=object)
+
+        assert _data_fingerprint(X, nullable, w, {"mean": nullable}) == _data_fingerprint(
+            X, gap, w, {"mean": gap}
+        )
+
     def test_fingerprint_sees_a_swap_of_signed_zeros_a_grouped_categorical_reads(self):
         """-0.0 and 0.0 are one number, but a grouped categorical reads them as two levels.
 
