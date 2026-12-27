@@ -814,6 +814,11 @@ def _numeric_range(
 
     Date columns are converted onto ``spec``'s fitted date axis.
     """
+    if not len(frame):
+        raise ValueError(
+            f"NEON: the frame has no rows, so {name!r} has no range to read a curve on: pass the "
+            "rows the model was fitted on"
+        )
     values = numbers_of(spec, frame.column_array(name))
     return np.linspace(float(np.nanmin(values)), float(np.nanmax(values)), n_points)
 
