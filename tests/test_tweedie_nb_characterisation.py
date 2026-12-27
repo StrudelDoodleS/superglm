@@ -431,11 +431,16 @@ def test_an_unconverged_reml_candidate_leaves_the_estimate_unconverged(
     assert not result.converged
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("fit_mode", ["fit", "reml"])
 def test_theta_steps_reach_the_progress_callback_while_the_search_runs(
     characterisation_case, fit_mode
 ):
-    """NEON: Every step is heard, and the size announced last is the one returned."""
+    """NEON: Pins that every step is heard and the size announced last is the one returned.
+
+    NEON: It held before the size and the smoothing were searched together, and must still hold
+    now that the REML refits move the size after the starting search.
+    """
     model, X, y = characterisation_case("nb_worst")
     events = []
     result = model.estimate_theta(
