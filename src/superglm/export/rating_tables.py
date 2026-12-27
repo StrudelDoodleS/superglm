@@ -87,8 +87,8 @@ class RatingTableBlock:
     # The constant ``centering=`` removed from this block's log relativities.
     # The payload's ``base_relativity`` carries the total back, so the
     # workbook's product still reproduces ``model.predict``.  Zero on every
-    # block a centering leaves alone -- the offset blocks, an
-    # ``OrderedCategorical``, a single-valued ``Numeric`` -- which is why the total is summed from the blocks rather
+    # block a centering leaves alone -- the offset blocks,
+    # a single-valued ``Numeric`` -- which is why the total is summed from the blocks rather
     # than assumed to run over every exported term.
     centering_shift: float = 0.0
     # Block note: separation (``separated_block_note``) and/or average-number text on
@@ -2070,7 +2070,7 @@ def _total_centering_shift(blocks: list[RatingTableBlock]) -> float:
     Adding this sum back into ``base_relativity`` keeps the base-times-factors
     product identical across ``centering="native"`` and ``centering="mean"``.
     Each block records its own shift because not every exported term is
-    re-centred (``OrderedCategorical``, ``Numeric``, and offset blocks record
+    re-centred (``Numeric`` and offset blocks record
     ``0.0``), grouped categoricals centre before expanding back to original
     levels, and interactions apply no centering.
     """
@@ -2491,8 +2491,8 @@ def build_rating_table_payload(
     .. rubric:: Centering
 
     ``centering="native"`` keeps each term under its fit identifiability
-    constraint. ``centering="mean"`` shifts ``Categorical``, ``RandomEffect``,
-    ``Piecewise``, and continuous (binned and ``ppform``) blocks by their
+    constraint. ``centering="mean"`` shifts ``Categorical``,
+    ``OrderedCategorical``, ``RandomEffect``, ``Piecewise``, and continuous (binned and ``ppform``) blocks by their
     ``term_inference``
     centering shift and folds the sum into ``base_relativity`` so the workbook
     product is unchanged (Anderson et al., CAS Study Note, 3rd ed. 2007,
@@ -2501,8 +2501,7 @@ def build_rating_table_payload(
     continuous blocks, using the ``term_inference`` grid shift preserves one
     shared origin across the workbook rather than setting
     ``exp(mean(log(Relativity)))`` over the bin rows to ``1``.
-    ``OrderedCategorical``, ``Numeric``, offset, and interaction blocks are not
-    re-centred.
+    ``Numeric``, offset, and interaction blocks are not re-centred.
 
     Raises
     ------

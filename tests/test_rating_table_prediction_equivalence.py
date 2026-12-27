@@ -729,17 +729,14 @@ def test_every_main_effect_block_is_in_the_centering_that_was_asked_for():
     )
 
 
-def test_an_ordered_categorical_block_carries_no_centering_shift():
-    """``_recenter_term`` never touches an OC, so it must transfer nothing."""
+def test_an_ordered_categorical_block_is_centred_on_its_levels():
+    """NEON: ``centering="mean"`` divides the block by its levels' geometric mean, as for any factor."""
     model, X, y, sample_weight = _fit("exact")
     native = _payload(model, X, y, sample_weight, "native")
     mean = _payload(model, X, y, sample_weight, "mean")
 
     band_native = next(b for b in native.main_effects if b.name == "band")
     band_mean = next(b for b in mean.main_effects if b.name == "band")
-    np.testing.assert_array_equal(
-        band_mean.table["Relativity"].to_numpy(), band_native.table["Relativity"].to_numpy()
-    )
     exposure_by_level = {
         level: float(sample_weight[X["band"].to_numpy() == level].sum()) for level in _BAND_LEVELS
     }
@@ -747,14 +744,14 @@ def test_an_ordered_categorical_block_carries_no_centering_shift():
     assert reporting_base == "b5"
     assert model._specs["band"]._base_level == reporting_base
 
-    # ...and the level mean it would have contributed is not zero, so the
-    # assertion above is a real constraint rather than a vacuous one.
     log_native = np.log(band_native.table["Relativity"].to_numpy(dtype=np.float64))
     mean_log_native = float(np.mean(log_native))
     nonzero_bound = (
         64.0 * _EPS * log_native.size * max(1.0, float(np.linalg.norm(log_native, ord=np.inf)))
     )
     assert abs(mean_log_native) > nonzero_bound
+    log_mean = np.log(band_mean.table["Relativity"].to_numpy(dtype=np.float64))
+    np.testing.assert_allclose(log_mean, log_native - mean_log_native, atol=nonzero_bound)
 
 
 @pytest.mark.parametrize("centering", _CENTERINGS)
@@ -1327,18 +1324,9 @@ def test_the_binning_measure_follows_the_declared_weight_contract():
 # ── The other mean centering ───────────────────────────────────────────────
 
 
-def test_the_two_mean_centerings_disagree_on_an_ordered_categorical():
-    """``relativities(centering="mean")`` is a SECOND implementation, and differs.
-
-    ``term_inference`` centers through ``_recenter_term``, which never reaches
-    an ``OrderedCategorical``; ``relativities`` centers through
-    ``_term_model_ops._center_df``, which does, and records no shift while
-    doing it.  Nothing in the export consumes the second one today, which is
-    why this PR could fix the first alone.  It is pinned rather than
-    reconciled because reconciling it moves values other tests fix, and the
-    reader who next wires ``centering_shift`` into the plot-data path needs
-    the divergence measured rather than discovered.
-    """
+def test_the_two_mean_centerings_agree():
+    """NEON: ``relativities(centering="mean")`` centres in its own code (``_center_df``): every term,
+    the ordered factor included, moves by the shift ``term_inference`` records."""
     model, X, y, sample_weight = _fit("exact")
     native = model.relativities(centering="native")
     centered = model.relativities(centering="mean")
@@ -1350,21 +1338,7 @@ def test_the_two_mean_centerings_disagree_on_an_ordered_categorical():
         assert np.ptp(removed) < 1e-12, f"{name}: relativities() shift is not a constant"
         return float(removed[0])
 
-    # The OrderedCategorical: one path shifts it, the other does not.
-    assert model.term_inference("band", centering="mean").centering_shift == 0.0
-    band_shift = _frame_shift("band")
-    band_scale = max(
-        1.0,
-        float(np.linalg.norm(native["band"]["log_relativity"], ord=np.inf)),
-        float(np.linalg.norm(centered["band"]["log_relativity"], ord=np.inf)),
-    )
-    nonzero_bound = 64.0 * _EPS * len(native["band"]) * band_scale
-    assert abs(band_shift) > nonzero_bound
-
-    # Every other term type agrees exactly, so the disagreement above is
-    # specific to the OrderedCategorical branch and not a general drift
-    # between two independently written centerings.
-    for name in ("region", "territory", "x"):
+    for name in ("region", "territory", "x", "band"):
         assert _frame_shift(name) == pytest.approx(
             model.term_inference(name, centering="mean").centering_shift, abs=1e-12
         )

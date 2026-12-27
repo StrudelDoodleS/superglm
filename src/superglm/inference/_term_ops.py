@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import cache, partial
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -11,7 +12,7 @@ from numpy.typing import NDArray
 
 from superglm.features.constraint import held_with, rule_reach, rules_of
 from superglm.features.hand_drawn import drawn_on, point_change
-from superglm.features.missing import LEVEL, without_level
+from superglm.features.missing import LEVEL, centred_on, without_level
 from superglm.features.points import TermPoint, points_of
 from superglm.inference._term_covariance import (
     as_determinacy,
@@ -281,8 +282,8 @@ class _TermReport:
         ``spec.reconstruct``.  Specials are free levels with no position on the spline
         axis: they stay out of ``level_x`` and are flagged for the renderers instead,
         matched on the labels ``reconstruct`` exported, not on ``spec._specials``, which is
-        string-coerced (``specials=[9]`` holds "9" there and 9 in ``levels``).  The base
-        level is already at 0/1, so the report is not recentred.
+        string-coerced (``specials=[9]`` holds "9" there and 9 in ``levels``).
+        NEON: centred on the levels ``relativities`` centres on (``centred_on``).
         """
         from superglm.features.factor_smooth import with_population_curve
         from superglm.features.spline import _SplineBase
@@ -307,7 +308,7 @@ class _TermReport:
             if self.smooth_active
             else None
         )
-        report = TermInference(
+        native = TermInference(
             name=name,
             kind="categorical",
             active=self.active,
@@ -332,6 +333,12 @@ class _TermReport:
             spline=_build_spline_metadata(inner) if isinstance(inner, _SplineBase) else None,
             monotone=rules_of(spec).describe() or None,
             alpha=self.alpha,
+        )
+        report = _recenter_term(
+            native,
+            self.centering,
+            centre_on=centred_on(spec, len(levels)),
+            se_centered=self.centred_errors(),
         )
         if spec._grouping is None:
             return report
@@ -367,6 +374,24 @@ class _TermReport:
             reference_x=reference_x,
             determines=self.determines,
         )
+        if self.centering == "mean":
+            # NEON: the curve less the levels' mean, free levels in the mean included, as its
+            # rows on the whole term; ``_recenter_term`` moves the interval with the curve
+            levels = np.array(spec._ordered_levels, dtype=object)
+            valued = centred_on(spec, len(levels))
+            read = levels if valued is None else levels[valued]
+            mean = np.asarray(spec.transform(read), dtype=np.float64).mean(axis=0)
+            basis = np.asarray(inner.transform(raw["x"]), dtype=np.float64)
+            rows = np.pad(basis, ((0, 0), (0, len(mean) - basis.shape[1]))) - mean
+            curve_se = _spline_se(
+                SimpleNamespace(transform=np.asarray),
+                self.name,
+                self.feature_groups,
+                self.active_groups_cov,
+                self.Cov_active,
+                x_eval=rows,
+                determines=self.determines,
+            )
         ci_lo, ci_hi = self.interval(raw["log_relativity"], curve_se)
         return SmoothCurve(
             x=raw["x"],

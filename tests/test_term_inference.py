@@ -10,7 +10,6 @@ from superglm import (
     Categorical,
     InteractionInference,
     Numeric,
-    OrderedCategorical,
     Polynomial,
     Spline,
     SplineMetadata,
@@ -711,38 +710,23 @@ class TestCenteringMetadata:
     def test_a_term_the_centering_left_alone_records_no_shift(self, sample_data):
         """Zero is a claim about the values, not a default nobody set.
 
-        A ``Numeric`` has one value and no mean to center on, and an
-        ``OrderedCategorical`` is already anchored on its base level, so
-        ``centering="mean"`` returns both untouched.  A consumer that adds a
-        constant back for them would move every prediction, so the zero has to
+        A ``Numeric`` has one value and no mean to center on, so
+        ``centering="mean"`` returns it untouched.  A consumer that adds a
+        constant back for it would move every prediction, so the zero has to
         be the truth rather than an omission.
         """
         X, y, sample_weight = sample_data
-        band = np.asarray(["b1", "b2", "b3", "b4"])[np.arange(len(X)) % 4]
-        frame = X.copy()
-        frame["band"] = band
-        model = SuperGLM(
-            selection_penalty=0.0,
-            features={
-                "density": Numeric(),
-                "band": OrderedCategorical(
-                    order=["b1", "b2", "b3", "b4"], basis=Spline(kind="ps", n_knots=3)
-                ),
-            },
-        )
-        model.fit(frame, y, sample_weight=sample_weight)
+        model = SuperGLM(selection_penalty=0.0, features={"density": Numeric()})
+        model.fit(X, y, sample_weight=sample_weight)
 
-        for name in ("density", "band"):
-            native = model.term_inference(name, centering="native")
-            mean = model.term_inference(name, centering="mean")
-            assert mean.centering_shift == 0.0, name
-            np.testing.assert_array_equal(native.log_relativity, mean.log_relativity)
+        native = model.term_inference("density", centering="native")
+        mean = model.term_inference("density", centering="mean")
+        assert mean.centering_shift == 0.0
+        np.testing.assert_array_equal(native.log_relativity, mean.log_relativity)
 
         # Both would have contributed a non-zero constant to a re-derivation,
         # so the zeros above are constraints rather than coincidences.
-        for name in ("density", "band"):
-            log_rel = np.asarray(model.term_inference(name).log_relativity)
-            assert abs(float(np.mean(log_rel))) > 1e-3, name
+        assert abs(float(np.mean(native.log_relativity))) > 1e-3
 
 
 class TestTermInferenceConstructorContract:
