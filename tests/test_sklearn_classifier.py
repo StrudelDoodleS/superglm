@@ -71,6 +71,24 @@ class TestClassifierContract:
         assert_array_equal(clf.predict(X), np.where(numbers.predict(X), labels[1], labels[0]))
         assert clf.score(X, words) == numbers.score(X, y) > 0.5
 
+    @pytest.mark.parametrize("dtype", ["bool", "object", "boolean"])
+    def test_a_fit_on_booleans_predicts_booleans(self, binary_data, dtype):
+        """NEON: ``classes_`` and ``predict`` are booleans, as scikit-learn's classifiers give, so
+        a prediction works as a mask. Before, both were numbers and ``X[predict(X)]`` read rows
+        0 and 1 by position."""
+        X, y = binary_data
+        clf = SuperGLMClassifier(selection_penalty=0).fit(X, pd.Series(y == 1).astype(dtype))
+        numbers = SuperGLMClassifier(selection_penalty=0).fit(X, y)
+        assert clf.classes_.dtype == clf.predict(X).dtype == bool
+        assert_array_equal(clf.predict(X), numbers.predict(X) == 1)
+
+    @pytest.mark.parametrize("infinite", [np.inf, -np.inf])
+    def test_infinity_is_not_a_label(self, binary_data, infinite):
+        """NEON: refused in scikit-learn's own words. Before, it was fitted as a class."""
+        X, y = binary_data
+        with pytest.raises(ValueError, match="Input y contains infinity"):
+            SuperGLMClassifier(selection_penalty=0).fit(X, np.where(y == 1, infinite, 0.0))
+
     def test_predict_proba_shape(self, binary_data):
         X, y = binary_data
         clf = SuperGLMClassifier(selection_penalty=0)
