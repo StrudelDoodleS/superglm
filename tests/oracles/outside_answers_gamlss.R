@@ -18,7 +18,7 @@ told <- function(call, b, V, map, loglik) {
   list(call=call, link=value, error=split(sqrt(rowSums((J %*% V) * J)), rep(names(value), each=4))[names(value)], loglik=loglik)
 }
 fit <- function(name, family, mu, sigma, nu=~1, map) {
-  now <<- data.frame(y=d[[name]], x, z)  # vcov() looks the data up by name
+  now <<- data.frame(y=d[[name]], x, z)  # NEON: vcov() looks the data up by name
   m <- eval(bquote(gamlss(.(mu), sigma.formula=.(sigma), nu.formula=.(nu), family=.(family), data=now, control=gamlss.control(c.crit=1e-12, n.cyc=2000, trace=FALSE))))
   call <- sprintf("gamlss(%s, sigma.formula=%s, nu.formula=%s, family=%s)", deparse(mu), deparse(sigma), deparse(nu), family)
   told(call, unlist(lapply(m$parameters, function(p) coef(m, p))), vcov(m), map, as.numeric(logLik(m)))
@@ -29,13 +29,13 @@ best <- function(name, density, start, call, step=0.1) {
   polish <- got$par; for (i in 1:4) polish <- polish - solve(hessian(minus, polish), grad(minus, polish))
   list(b=polish, V=solve(hessian(minus, polish)), loglik=-minus(polish), call=call)
 }
-a <- function(b, i, M) drop(M %*% b[c(2 * i - 1, 2 * i)])  # predictor i of a model with two numbers in each
+a <- function(b, i, M) drop(M %*% b[c(2 * i - 1, 2 * i)])  # NEON: predictor i of a model with two numbers in each
 cases <- list()
 cases$lognormal <- fit("lognormal", "LOGNO", y ~ x, ~ z, map=function(b) list(location=drop(X %*% b[1:2]), scale=drop(Z %*% b[3:4])))
 cases$gengamma <- fit("gengamma", "GG", y ~ x, ~ 1, ~ x,
   map=function(b) list(location=drop(X %*% b[1:2]), scale=rep(b[3], 4), shape=exp(b[3]) * drop(X %*% b[4:5])))
 cases$pareto <- fit("pareto", "GP", y ~ x, ~ 1, map=function(b) list(scale=drop(X %*% b[1:2]) - b[3], shape=rep(qlogis(exp(-b[3])), 4)))
-bound <- function(eps) qlogis((eps + 0.9) / 1.8)  # superglm holds the skew inside (-0.9, 0.9)
+bound <- function(eps) qlogis((eps + 0.9) / 1.8)  # NEON: superglm holds the skew inside (-0.9, 0.9)
 cases$two_piece <- fit("two_piece", "SN2", y ~ x, ~ z,
   map=function(b) { e <- (exp(2 * b[5]) - 1) / (exp(2 * b[5]) + 1); list(location=drop(X %*% b[1:2]), scale=drop(Z %*% b[3:4]) - log(1 - e^2) / 2, skew=rep(bound(e), 4)) })
 
@@ -50,7 +50,7 @@ g <- best("pareto", function(y, b) { xi <- plogis(b[3] + b[4] * z); dGP(y, mu=ex
   "nlminb over gamlss.dist::dGP, log scale ~ x, logit shape ~ z")
 cases$pareto_all <- told(g$call, g$b, g$V, function(b) list(scale=a(b, 1, X), shape=a(b, 2, Z)), g$loglik)
 g <- best("two_piece", function(y, b) { e <- 1.8 * plogis(b[5] + b[6] * x) - 0.9; dSN2(y, mu=b[1] + b[2] * x, sigma=exp(b[3] + b[4] * z) * sqrt(1 - e^2), nu=sqrt((1 + e) / (1 - e)), log=TRUE) },
-  c(0.4, 0.9, -0.3, 0.3, 0.8, 0.4), "nlminb over gamlss.dist::dSN2, location ~ x, log scale ~ z, bounded logit skew ~ x", step=1e-3)  # small steps: the second derivative jumps at the location
+  c(0.4, 0.9, -0.3, 0.3, 0.8, 0.4), "nlminb over gamlss.dist::dSN2, location ~ x, log scale ~ z, bounded logit skew ~ x", step=1e-3)  # NEON: small steps: the second derivative jumps at the location
 cases$two_piece_all <- told(g$call, g$b, g$V, function(b) list(location=a(b, 1, X), scale=a(b, 2, Z), skew=a(b, 3, X)), g$loglik)
 keep("gamlss", c("gamlss", "gamlss.dist", "flexsurv", "numDeriv"), cases)
 for (n in names(cases)) { cat(n, cases[[n]]$loglik, "\n"); print(rbind(unlist(cases[[n]]$link), unlist(cases[[n]]$error)), digits=7) }

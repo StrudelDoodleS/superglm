@@ -48,7 +48,7 @@ cases <- list(
 line_and_bends <- function(x, new, k) {
   t <- even(x, k); ends <- c(rep(t[1], 3), t, rep(t[k], 3)); B <- function(v, m=0) splineDesign(ends, v, 4, rep(m, length(v)))
   Z <- qr.Q(qr(t(B(range(t), 2))), complete=TRUE)[, -(1:2)]; h <- t[2] - t[1]; g <- c(-1, 1) / sqrt(3); S <- 0
-  for (i in seq_len(k - 1)) { b <- B((t[i] + t[i + 1]) / 2 + g * h / 2, 2); S <- S + crossprod(b) * h / 2 }  # f'' is a line in each interval: two Gauss points are exact
+  for (i in seq_len(k - 1)) { b <- B((t[i] + t[i + 1]) / 2 + g * h / 2, 2); S <- S + crossprod(b) * h / 2 }  # NEON: f'' is a line in each interval: two Gauss points are exact
   e <- eigen(t(Z) %*% S %*% Z * h^3, symmetric=TRUE); flat <- Z %*% e$vectors[, k - 1:0]; a <- crossprod(flat, rep(1, k + 2))
   U <- cbind(flat %*% c(-a[2], a[1]) / sqrt(sum(a^2)), Z %*% e$vectors[, 1:(k - 2)]); X <- B(x) %*% U; m <- colMeans(X)
   list(X=sweep(X, 2, m), new=sweep(B(new) %*% U, 2, m), S=list(diag(c(1, rep(0, k - 2))), diag(c(0, e$values[1:(k - 2)]))))
