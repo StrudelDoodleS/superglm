@@ -59,8 +59,8 @@ class SolverState:
     basis_id: int | None = None
     lambdas: tuple[tuple[str, object], ...] = ()
     dispersion: float | None = None
-    # the centred intercept alpha of a solver that keeps its state centred
-    # (one-engine design §3.8); ``intercept`` is then its raw reading
+    # Centred intercept alpha when the solver keeps its state centred;
+    # ``intercept`` is then the raw reading derived from it.
     centred_intercept: float | None = None
 
 

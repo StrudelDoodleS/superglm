@@ -1,7 +1,7 @@
 """The penalized-mode score the observed-REML certificate and the PIRLS stop rule share.
 
-One-engine design sections 3.8 and 3.9.  At a proposed mode ``(alpha, beta)``
-with row score ``s_r = omega_r (y_r - mu_r) mu'(eta_r) / V(mu_r)`` the score of
+At a proposed mode ``(alpha, beta)`` with row score
+``s_r = omega_r (y_r - mu_r) mu'(eta_r) / V(mu_r)``, the score of
 the penalized likelihood in centred coordinates is ``g_0 = sum_r s_r`` for the
 intercept and ``g = X~'s - S beta`` for the slopes, ``X~ = X - 1 mean_x'``.
 Its relative form, per coefficient, is ``|g_0| / sum |s|`` and
@@ -616,8 +616,8 @@ def centred_matvec(dm: DesignMatrix, beta: NDArray, center: NDArray) -> NDArray:
     entries and centre are bounded by its type, takes its own product less
     ``center' beta``.  With the centred intercept ``alpha`` this evaluates
     ``eta = alpha + X~ beta + offset`` without the cancellation of ``X beta``
-    against the raw intercept that a column's offset forces (one-engine
-    design §3.8: the PIRLS state is ``(alpha, beta)``).
+    against the raw intercept that a column's offset forces, because PIRLS
+    keeps its state in centred coordinates ``(alpha, beta)``.
     """
     return row_products(dm.group_matrices, dm.n, np.asarray(beta, dtype=np.float64), center)
 
@@ -699,8 +699,8 @@ def dense_centred_rmatvec(
 def prior_weighted_centre(dm: DesignMatrix, prior_weights: NDArray) -> NDArray:
     """``c0``: each dense column's shifted prior-weighted mean, 0 on every other column type.
 
-    One-engine design §3.2: ``c0_j = x_ref,j + sum w (x_j - x_ref,j) / sum w``
-    over the prior weights ``w``, ``x_ref`` the first row of positive weight.
+    Computes ``c0_j = x_ref,j + sum w (x_j - x_ref,j) / sum w`` over the
+    prior weights ``w``, with ``x_ref`` the first row of positive weight.
     Computed once per design; a column constant on its weighted rows centres
     to exactly ``x_ref``.  Other column types have entries bounded by their
     type and need no centre.
@@ -823,8 +823,8 @@ def centre_offset_mean(
 ) -> NDArray:
     """``d = sum W (x - c) / sum W``: a weighted column mean read about the state's centre ``c``.
 
-    The centred intercept about ``c`` is ``alpha = mean_z - d' beta`` (one-engine
-    design §3.8).  ``mean_x - c`` from the weighted mean ``mean_x`` rounds at
+    The centred intercept about ``c`` is ``alpha = mean_z - d' beta``.
+    Forming ``mean_x - c`` from the weighted mean ``mean_x`` rounds at
     ``u |c|``, the size of the column's offset, not of its spread: at a 1e6
     offset that is ``1e-10``, times the slope in every row's ``eta``.  Every
     ``DenseGroupMatrix`` column, by type (the only type whose entries are not

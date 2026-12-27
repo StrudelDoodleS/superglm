@@ -280,9 +280,8 @@ def fit_irls_direct(
     that only the fit it publishes speaks.
 
     A structured factor that cannot proceed raises ``StructuredSolverError``
-    under every ``direct_solve`` (one-engine design §6, decision 6): no fit is
-    rerun on another solver.  A Fisher-data reuse cache is cleared when the
-    fit fails or ends unconverged.
+    under every ``direct_solve``: no fit is rerun on another solver.  A
+    Fisher-data reuse cache is cleared when the fit fails or ends unconverged.
     """
     from superglm._group_matrix._raw_gemm import raw_gemm_cache_scope
     from superglm.diagnostics.separation import validate_solver_separation_mode
@@ -470,8 +469,8 @@ def _fit_irls_direct_once(**kwargs):
 class _IRLSDirectCurvaturePolicy:
     """Fisher scoring or the observed information: the curvature of the fit's working rows.
 
-    Decided once, at setup, from the family, the link and the route
-    (one-engine design §3.11), and switched at most once, by the stop rule:
+    Decided once at setup from the family, the link and the route, and
+    switched at most once, by the stop rule:
 
     - ``observed``: the working rows carry the observed information (Newton
       steps), not Fisher's.  Every line search of an observed fit rejects a
@@ -533,9 +532,8 @@ class _IRLSDirectCurvaturePolicy:
         # 46, section 2.3), and keeps it to the end; a solve whose Fisher score
         # reaches the bar in time never switches.
         # The exported geometry is Fisher either way (``export_rows``), and the
-        # weighted-Gram cache is off while Newton runs.  Otherwise the curvature
-        # is decided here, once, from the family, the link and the route
-        # (one-engine design §3.11).
+        # weighted-Gram cache is off while Newton runs. Otherwise the curvature
+        # is decided once here from the family, the link and the route.
         # An observed iterate whose Hessian the structured factor refuses as not
         # positive definite takes a Levenberg shift inside the same curvature
         # (``_levenberg_shifted_operator``), and a trial whose observed rows are
@@ -692,10 +690,9 @@ class _IRLSDirectCurvaturePolicy:
     def observed_rows_invalid(self, candidate: _IRLSState) -> bool:
         """Whether a trial's observed rows are not finite, which rejects it.
 
-        One-engine design §3.11: finiteness is the one condition the declared
-        observed rows keep; a trial without finite rows is not a state the
-        next Newton step can start from. Every line search of an observed fit
-        reads it.
+        Finiteness is the sole condition the declared observed rows must meet:
+        a trial without finite rows is not a state the next Newton step can
+        start from. Every line search of an observed fit checks it.
         """
         rows = coefficient_working_rows(
             distribution=self._family,
@@ -897,8 +894,8 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         every iteration; a Gamma/log fit, whose Fisher weights are constant,
         starts on Fisher scoring and switches to Newton only when its resolved
         score is measured to stall (``_IRLSDirectCurvaturePolicy``) or when
-        ``_newton_latch`` is set; no rejected step switches the curvature
-        (one-engine design §3.11). As to this switch, unsupported pairs and
+        ``_newton_latch`` is set; a rejected step never switches the curvature.
+        As to this switch, unsupported pairs and
         constrained routes retain Fisher scoring, and the fREML performance
         iteration (``_return_working_system``) takes Newton rows only when
         ``_working_newton`` asks.  The binomial/log mean space's Newton steps
@@ -1468,10 +1465,10 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             state_id = None
             evaluation_id = None
         if _state_center is not None:
-            # One-engine design §3.8: the state is (alpha, beta) about the fixed
-            # prior-weighted centre, eta = alpha + X~ beta + offset, and the raw
-            # intercept is only its reading; a state entering from raw
-            # coordinates (the start, a warm start) is centred once.
+            # Keep the state as (alpha, beta) about the fixed prior-weighted
+            # centre, with eta = alpha + X~ beta + offset and the raw intercept
+            # derived from it; a state entering from raw coordinates (initial
+            # or warm start) is centred once.
             shift = math.fsum(_state_center * np.asarray(beta_values, dtype=np.float64))
             if centred_intercept is None:
                 centred_intercept = float(intercept_value) + shift
@@ -1833,11 +1830,11 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
         mode_bar = MODE_CERTIFICATION_BAR if self._mode_bar is None else float(self._mode_bar)
         self.stop_rule = _IRLSDirectConvergence(self.max_iter, mode_bar)
         self.trial_search = _IRLSDirectTrialSearch()
-        # A warm start's centred state carried to this fit's centre (one-engine
-        # design §3.8): alpha + (X - 1 c_warm') beta = alpha_c + (X - 1 c') beta
-        # gives alpha_c = alpha + fsum((c - c_warm) beta), exact on every column
-        # the two centres share.  Taken back from the raw intercept instead it
-        # errs by u |c' beta| in every row's eta, ~0.25 at a 1e16 offset.
+        # Re-centre a warm start onto this fit's centre directly:
+        # alpha + (X - 1 c_warm') beta = alpha_c + (X - 1 c') beta gives
+        # alpha_c = alpha + fsum((c - c_warm) beta), exact on every column the
+        # two centres share. Rebuilding from the raw intercept instead would err
+        # by u |c' beta| in every row's eta.
         centred_start: float | None = None
         if (
             self._centred_init is not None

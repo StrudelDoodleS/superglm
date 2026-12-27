@@ -74,14 +74,19 @@ NO_ESTIMATE_NOTE = (
     f"{_MAX_NEWTON_STEPS} steps), as when the offset separates zero from nonzero "
     "responses, so the free slope is not read"
 )
+LINE_SEARCH_NOTE = (
+    "The recalibration could not find a valid step that increased the likelihood "
+    "on these rows (the line search failed), so the free slope is not read"
+)
 NO_START_NOTE = (
     "Neither the model's own prediction nor the level read from actual over expected gives "
     "every row a likelihood (a mean outside what the family allows under its link, or one too "
     "far in a tail for float64), so the recalibration has no valid start and the free slope "
     "is not read"
 )
-#: ``_ascend``'s answer when neither its start nor predict's predictor has a likelihood.
+#: ``_ascend``'s answers when no valid start or step exists.
 _NO_START = object()
+_LINE_SEARCH_FAILED = object()
 FISHER_BREAD_NOTE = (
     "This family and link declare no observed curvature, so the slope's standard error "
     "reads the expected information"
@@ -111,8 +116,9 @@ class OffsetCheck:
     ``eta = eta_hat + a + gamma * offset``, ``slope_se`` its HC0 sandwich
     standard error, ``z = gamma / slope_se`` and ``level_shift`` is ``a``.
     They are NaN, with a note saying why, when every row carries the same
-    offset, the recalibration has no valid start, or it has no finite estimate
-    (rows with no events, or responses the offset separates). ``rows_fitted`` says
+    offset, the recalibration has no valid start, its line search fails, or it
+    has no finite estimate (rows with no events, or responses the offset
+    separates). ``rows_fitted`` says
     the rows are the ones the model was fitted on, which turns on the note
     that the slope is attenuated there.
     """
@@ -364,10 +370,10 @@ def _covariance(
     return bread @ meat @ bread
 
 
-def _unsettled(response: NDArray, weights: NDArray) -> _Slope:
+def _unsettled(response: NDArray, weights: NDArray, note: str = NO_ESTIMATE_NOTE) -> _Slope:
     """No slope from a recalibration that did not settle, saying why when the rows show it."""
     no_events = not np.any(response[weights > 0.0] != 0.0)
-    return _no_slope(NO_EVENTS_NOTE if no_events else NO_ESTIMATE_NOTE)
+    return _no_slope(NO_EVENTS_NOTE if no_events else note)
 
 
 def _finish(
@@ -462,7 +468,7 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
         try:
             direction = _solve_direction(half + half.T, gradient, config)
         except DenseSolverError:
-            return None
+            return _LINE_SEARCH_FAILED
         step = np.asarray(direction.step)
         error = _evaluation_error(current[2], gradient_rows[weighted], held, moves, params)
         if direction.levenberg_shift == 0.0 and newton_step_within_noise(
@@ -480,7 +486,7 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
                 break
             step = step * config.backtrack_factor
         else:
-            return None
+            return _LINE_SEARCH_FAILED
         radius = 2.0 * radius if capped and halving == 0 else radius
         params, current = params + step, trial
     return None
@@ -611,8 +617,10 @@ def _glm_recalibration(
     found = _ascend(columns, weighted, start, evaluate, derivatives, eta_hat)
     if found is _NO_START:
         return _no_slope(NO_START_NOTE)
+    if found is _LINE_SEARCH_FAILED:
+        return _unsettled(y, weights, LINE_SEARCH_NOTE)
     if found is None:
-        return _unsettled(y, weights)
+        return _unsettled(y, weights, NO_ESTIMATE_NOTE)
     params, state = found
     score, curvature, observed = rows(state)
     information = (columns * (weights * curvature)[:, None]).T @ columns
@@ -691,8 +699,10 @@ def _lss_recalibration(
     found = _ascend(columns, weights > 0.0, start, evaluate, derivatives, eta[:, index])
     if found is _NO_START:
         return _no_slope(NO_START_NOTE)
+    if found is _LINE_SEARCH_FAILED:
+        return _unsettled(response, weights, LINE_SEARCH_NOTE)
     if found is None:
-        return _unsettled(response, weights)
+        return _unsettled(response, weights, NO_ESTIMATE_NOTE)
     params, state = found
     gradient_rows, curvature_rows = derivatives(state)
     hessian = (columns * curvature_rows[:, None]).T @ columns

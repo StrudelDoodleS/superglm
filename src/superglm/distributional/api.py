@@ -1009,9 +1009,10 @@ class SuperLSS:
             on an active exact face or unresolved upper bound, its rolled-back
             steps are not counted, so up to 16 additional iterations may run.
         reml_tol : float, default=1e-6
-            Stopping tolerance for the smoothing optimiser. Tightening it also
-            tightens the flat-term stationarity bar (``1e-4`` nats per
-            log-lambda at default fidelity) proportionally.
+            Stopping tolerance for the smoothing optimiser. Under
+            ``outer="efs+stationary"``, tightening it also tightens the
+            flat-term stationarity bar (``1e-4`` nats per log-lambda at the
+            default tolerance) proportionally.
         max_log_step : float, default=5.0
             Maximum step size in log-lambda per Fellner--Schall update.
         max_lambda : float, optional

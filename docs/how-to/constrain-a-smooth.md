@@ -354,9 +354,11 @@ Limits:
   `period=`). Past it, clipped curves are flat and `cr` curves
   are straight lines, so the limit holds; with `extrapolation="extend"` on `ps`
   or `bs`, the fit warns that the limit does not hold in the tails.
-- On a cubic spline, slope coefficients are bounded on the safe side, so the
-  steepest point may stop slightly short of the limit. A limit the unconstrained
-  fit already satisfies changes nothing.
+- On a cubic spline, `max_step` bounds the derivative's basis coefficients on
+  the safe side (sufficient, not necessary), so the steepest point may stop
+  slightly short of the limit. Because of that slack, on a coarse basis a
+  curve that already meets the limit everywhere can still move slightly (by
+  about 1%); finer knots, or degree 1 or 2, remove the slack.
 
 ### Ordered categoricals
 

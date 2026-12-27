@@ -837,11 +837,15 @@ a box. The box is not a fixed range of $\lambda$: it is
 $[10^{-6}, 10^{10}]$ times the fit's *information unit*, the mean Fisher
 information one likelihood row carries at the intercept-only fit, rounded to
 a power of two (`src/superglm/_lambda_box.py`). A penalty $\lambda\mathbf{S}$
-is weighed against the data curvature $\mathbf{X}^\top\mathbf{W}\mathbf{X}$,
-so multiplying every prior weight by $c$ multiplies the optimal $\lambda$ by
-$c$ too, while predictions and EDF stay where they were (Wood, Pya and Säfken
-2016, section 3.1). A box in the fit's own units moves with the optimum, so
-the same model fits the same way in any units. Rounding the unit to a power of
+is weighed against the data curvature $\mathbf{X}^\top\mathbf{W}\mathbf{X}$.
+In families with an estimated scale (Gaussian, gamma and Tweedie), multiplying
+every prior weight by $c$ scales both the estimated dispersion $\hat\phi$ and
+the optimal $\lambda$ by $c$, leaving predictions and EDF unchanged (Wood, Pya
+and Säfken 2016, section 3.1). In families whose scale is fixed at 1 (Poisson,
+binomial and negative binomial), multiplying prior weights by $c$ adds Fisher
+information without scaling $\phi$, so REML smooths less and EDF increases. A
+box in the fit's own units moves with the information per row, keeping the
+optimum inside the box when weights or response units change. Rounding the unit to a power of
 two makes a rescaling by $2^k$ move the bounds exactly, and the ceiling never
 falls below $10^{10}$, since it acts as the working infinity for a term that
 should be smoothed away. When a smoothing parameter finishes on a bound and

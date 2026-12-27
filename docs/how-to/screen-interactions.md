@@ -36,7 +36,13 @@ print(table.head())
 
 Here `y` is claims per year (`claims / exposure`) weighted by exposure; for
 claim counts, pass `claims` with `offset=np.log(exposure)` instead of
-`sample_weight` to both `fit_reml` and `screen_interactions`.
+`sample_weight` to both `fit_reml` and `screen_interactions`. If you also
+need robust (`sandwich_covariance()`) standard errors, fit raw counts with
+`offset=np.log(exposure)` (or rates under the default `weight_semantics="prior"`):
+treating fractional exposure as a frequency weight assumes each row is `w`
+independent copies and overstates HC sandwich standard errors on partial-year
+policies (about 1.16 times the true spread in simulation, against 1.03 with an
+offset).
 
 The test asks, for each pair: *after profiling out what the pair's own main
 effects already explain, does the working residual carry structure shaped like
