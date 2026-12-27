@@ -1066,7 +1066,9 @@ def _blank_contrast(
     if _level_domain(spec) is None:  # A separated numeric slope moves any non-zero blank value.
         runs_off = bool(held) and row[0] != 0.0
     else:
-        row = row - _own_columns(fitted, state, column, np.array([spec._base_level]), *blocks)[0]
+        # NEON: a grouped term is read by its columns' own labels, not by the group's.
+        base = np.array(_level_inputs([spec], [spec._base_level], np.empty(0, dtype=object)))
+        row = row - _own_columns(fitted, state, column, base, *blocks)[0]
         runs_off = spec._base_level in held
     shown = spec._blank.fitted and _identified(fitted.result, columns, row)
     return _BlankContrast(columns, row, shown, runs_off)
