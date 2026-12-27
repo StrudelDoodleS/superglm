@@ -2048,10 +2048,9 @@ class SuperGLM:
         ``Spline(select=True)`` curve has ``NaN`` for both and a warning names the
         part; any other keeps the deviance test.
 
-        A term whose effective d.f. drops by at most ``1e-4`` gets ``NaN`` unless it
-        can shrink to nothing (closed or ``select=True``); a positive drop below 1
-        degree of freedom is referred to 1 degree of freedom (including the
-        denominator of an F statistic).
+        NEON: a term whose effective d.f. drops by at most ``1e-4`` gets ``NaN`` unless
+        ``summary()`` tests it as a curve; a positive drop below 1 degree of freedom is
+        referred to 1 degree of freedom (including the denominator of an F statistic).
         """
         from superglm.diagnostics.separation import disclosure_scope
 

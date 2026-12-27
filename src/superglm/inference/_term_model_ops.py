@@ -11,7 +11,6 @@ from numpy.typing import NDArray
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._warn import warn_caller
 from superglm.distributions import prior_weights_in_normalizer, scale_is_known
-from superglm.features._spline_runtime import closes
 from superglm.features.interaction import SplineNumeric
 from superglm.features.missing import BLOCK, centred_on
 from superglm.features.points import found_points
@@ -437,8 +436,8 @@ def drop1(
       curve has ``select=True``, else the chi-square or F below.
     - NEON: any other drop: chi-square or F on ``reference_df``.
 
-    When other columns explain all of a term that cannot shrink to nothing
-    (``edf_full - edf_reduced <= 1e-4``), ``p_value`` is ``NaN``. Pass
+    NEON: when other columns explain all of a term (``edf_full - edf_reduced <= 1e-4``
+    and no test in ``summary()``), ``p_value`` is ``NaN``. Pass
     ``criteria=True`` to append ``delta_aic`` and ``delta_bic`` columns (via
     ``_criteria_moved``).
     """
@@ -581,7 +580,7 @@ def drop1(
             raise ValueError(
                 f"drop1 requires a finite nonnegative fitted dispersion; got phi={phi!r}"
             )
-        curved = shrinks or not curves.isdisjoint(drop_set)
+        summarised = False
         if estimated:
             mu = np.asarray(reduced.predict(reduced_X, offset=offset), dtype=np.float64)
         if phi == 0.0:
@@ -600,21 +599,18 @@ def drop1(
                 p_value = float(f_dist.sf(stat, reference_df, residual_df))
             else:
                 p_value = float(chi2.sf(stat, reference_df))
-            if curved:
+            if shrinks or not curves.isdisjoint(drop_set):
                 summary_rows = summary_rows or model.summary()._coef_rows
                 tested, tail, part = _parts_test(summary_rows, drop_set)
                 # NEON: a plain curve without a test in summary() keeps its deviance test
-                if shrinks or not np.isnan(tail):
+                summarised = shrinks or not np.isnan(tail)
+                if summarised:
                     stat, p_value = tested, tail
                 if part and shrinks:
                     untested[name] = part
         if found_points(model._specs[name]):
             p_value = np.nan  # its place was chosen on these data
-        elif (
-            edf_full - edf_reduced <= 1e-4
-            and not shrinks
-            and not any(closes(model._specs, model._interaction_specs, term) for term in drop_set)
-        ):
+        elif edf_full - edf_reduced <= 1e-4 and not summarised:
             p_value = np.nan  # Other columns explain the term, leaving no effective d.f. drop.
         if p_value < 0.05 and estimated:
             spread = diagnostic_weights * (np.asarray(y, dtype=np.float64) - mu) ** 2

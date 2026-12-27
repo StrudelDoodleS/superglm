@@ -423,6 +423,17 @@ class TestDrop1DispersionScaling:
         assert row["delta_deviance"] == pytest.approx(expected_delta)
         assert row["statistic"] == pytest.approx(expected_delta)
 
+    def test_a_curve_smoothed_to_nothing_keeps_the_test_in_summary(self):
+        """NEON: a curve whose penalty leaves no free direction, smoothed until its effective d.f. is under 1e-4: ``drop1()`` gives ``summary()``'s p-value, not NaN."""
+        rng = np.random.default_rng(3)
+        X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 600)})
+        y = rng.poisson(np.exp(0.4 * np.sin(X["x"]))).astype(float)
+        model = SuperGLM(
+            family="poisson", spline_penalty=1e9, features={"x": Spline(kind="ps", k=7, m=1)}
+        ).fit(X, y)
+        (row,) = (r for r in model.summary()._coef_rows if r.is_spline)
+        assert model.drop1(X, y)["p_value"].item() == row.wald_p
+
     def test_an_idle_curve_has_near_nominal_false_alarms(self):
         """NEON: 40 seeded gamma books with a curve ``x`` that does nothing, ``select=True`` in every other book: ``drop1()`` gives ``summary()``'s p-value (Wood 2013) for both kinds, below 5% in at most 6 (three binomial SEs; a deviance-drop test on the smoothing held fixed calls more)."""
         called = 0
