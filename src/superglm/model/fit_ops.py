@@ -2931,17 +2931,17 @@ _NB_JOINT_MAX_REFITS = 15
 #: Relative tolerance on theta for the joint theta/REML fixed point.
 _NB_JOINT_RELATIVE_TOL = 1e-3
 
-#: NEON: the share of the size's information that choosing the smoothing may take before the fit
-#: says so. Past a third, the size's interval should be over 1.2 times as wide as the one printed.
+#: Fraction of the NB2 size's information that smoothing selection may absorb before the fit warns.
+#: Above one third, the fixed-mean confidence interval understates the log-size width by over 1.2x.
 _NB_TRADED_SHARE = 1.0 / 3.0
 
 
 class _ThetaMoves:
-    """Whether the theta alternation refits after the fit whose mean it is asked at.
+    """Decide whether the theta alternation refits after a REML fit.
 
-    A change point's search waits while it does (``_change_points_wait``). The alternation
-    reads ``solve``, that mean's theta: the rules found move the mean it would solve at.
-    NEON: ``bounds`` are the alternation's theta bounds.
+    A change-point search waits while this returns ``True`` (``_change_points_wait``),
+    because found rules shift the mean at which theta is solved. The alternation reuses
+    ``solve``, the root found within ``bounds`` at that mean.
     """
 
     def __init__(self, bounds: tuple[float, float]) -> None:
@@ -2994,11 +2994,12 @@ def _next_theta(theta: float, to: float, last: tuple[float, float] | None, bound
 
 
 def _size_traded_for_levels(model, theta: float, first, last) -> str | None:
-    """NEON: what to tell the user where the rows hardly tell the NB2 size from the random effect.
+    """Return a warning when smoothing selection absorbs too much NB2 size information, else None.
 
-    NEON: ``first`` and ``last`` are the alternation's end ``(theta, to)`` pairs. As 1 / theta, the
-    root's move per move of the size is the share of the size's information that choosing the
-    smoothing takes: the profile over both is flatter than the fixed-mean one by 1 - share.
+    ``first`` and ``last`` are the alternation's first and final ``(theta, root)`` pairs.
+    In ``1 / theta``, the root's movement per unit move of the size estimates the fraction of
+    the size's information lost to re-selecting the smoothing parameters: the joint profile is
+    flatter than the fixed-mean profile by ``1 - share``.
     """
     from superglm.features.random_effect import RandomEffect
 
@@ -3009,12 +3010,13 @@ def _size_traded_for_levels(model, theta: float, first, last) -> str | None:
     levels = [repr(name) for name, spec in model._specs.items() if isinstance(spec, RandomEffect)]
     wider = (1.0 - min(share, 0.99)) ** -0.5
     return (
-        f"NEON: the rows hardly tell the NB2 size from {', '.join(levels) or 'the smooth terms'}: "
-        "too few rows a level. A larger size with more spread between levels fits almost as well "
-        f"as the fitted pair (size {theta:g}). The fit is the REML optimum and can be used; its "
-        "size and that spread are uncertain together. The size's interval takes the levels as "
-        f"known and should be about {wider:.1f} times as wide, in log(size). More rows a level "
-        "would settle it."
+        "The data barely separate the negative binomial size — which sets how much "
+        f"counts scatter around their mean (estimated at {theta:g}) — from "
+        f"{', '.join(levels) or 'the smooth terms'}, because a larger size with wider "
+        "variation in those effects fits almost as well. The fit can still be used, "
+        "though the size and that variation are uncertain together; the reported interval "
+        f"for the size treats those effects as known and should be about {wider:.1f} "
+        "times as wide on the log scale. More rows per level would settle them."
     )
 
 
@@ -3033,16 +3035,12 @@ def _refine_nb_theta_to_reml_fixed_point(
     debug_recorder,
     refit_kwargs,
 ):
-    """Re-estimate auto NB theta at the REML fit and alternate to a fixed point.
+    """Alternate NB2 size solves and warm-started REML refits to a joint fixed point.
 
-    ``_maybe_estimate_nb_theta`` calibrates theta before REML runs, at the
-    model's configured smoothing, where lack of fit biases theta downward.
-    This alternates a theta profile solve at the REML fitted mean with a
-    warm-started ``fit_reml`` until theta is stationary: the alternating
-    scheme of Venables & Ripley (2002, ch. 7.4) with the penalised fit in
-    place of the GLM fit, using a secant step (``_next_theta``) from the
-    second refit. On exit, ``family.theta`` and ``_nb_profile_result``
-    describe the installed final refit.
+    Starts from the initial estimate in ``_nb_profile_result`` and solves the REML
+    criterion's theta derivative (using ``_nb_half_leverage``) at each fitted mean,
+    accelerating with a secant step (``_next_theta``) from the second refit. On exit,
+    ``family.theta`` and ``_nb_profile_result`` describe the final refit.
     """
 
     import pandas as pd
@@ -3172,21 +3170,29 @@ def _refine_nb_theta_to_reml_fixed_point(
 
 
 def open_nb_size_search(model, bounds: tuple[float, float]) -> None:
-    """NEON: Set up a workspace's first REML fit as the start of the theta / REML alternation."""
+    """Configure a workspace model for the first REML fit of a joint NB2 size search.
+
+    Defers rank metadata until ``close_nb_size_search`` publishes the final refit,
+    disables the unbinned cached-weights pre-solve, and holds change-point searches
+    until theta settles within ``bounds``.
+    """
     # Each REML fit of the theta alternation defers its rank metadata:
     # whether a later refit replaces it is known only after its theta
     # solve, and only the published fit's is computed (``close_nb_size_search``).
     model._defer_rank_info = True
-    # Nor does one take the exact path's cached-W pre-solve: with it the
-    # alternation's published fit on freMTPL2 (four interaction pairs)
-    # ended 3.7e-4 farther from a certified reference optimum.
+    # Skip the unbinned cached-weights pre-solve inside the joint alternation.
     model._nb_theta_search = True
-    # And a change point is searched for in the last of them.
+    # Change-point searches run only on the final refit once theta settles.
     model._change_points_wait = _ThetaMoves(bounds)
 
 
 def close_nb_size_search(model, inputs, references, **alternation):
-    """NEON: Alternate to the joint fixed point after that first fit and tidy up; the recorder."""
+    """Run the joint NB2 size and REML alternation, finalise rank metadata, and clean up.
+
+    Completes the search started by ``open_nb_size_search``, installs the final refit's
+    deferred rank metadata, discloses held weak identification, removes search-only
+    attributes from ``model``, and returns the last REML debug recorder.
+    """
     debug_recorder = _refine_nb_theta_to_reml_fixed_point(
         model, *inputs, **references, **alternation
     )
@@ -3405,9 +3411,9 @@ def _solve_coefficients(
     (RandomEffect, FactorSmooth) to the direct solver, whose penalty-matrix
     fallback omits them. ``compute_rank_info=False`` skips the direct
     solver's retained-fit rank metadata, for a fit that is never published.
-    ``separation`` is the solver's mode: ``"record"``, or ``"error"`` for the
-    solve of a fit that refuses its finding at once (``refuses_on_publication``).
-    NEON: ``working``, a dict, receives the direct solver's ``cache_out`` and its ``"factor"``.
+    ``separation`` is ``"record"``, or ``"error"`` for a fit that refuses its
+    finding immediately. If ``working`` is a dict, the direct route populates
+    it with ``cache_out`` and stores the Hessian factor under ``"factor"``.
     """
     if _uses_direct_solver(model, penalty, has_lambda1_targets):
         result, factor = fit_irls_direct(

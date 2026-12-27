@@ -36,12 +36,11 @@ class PublicationModeError(RuntimeError):
 
 
 def _publication_mode_failure(exc, *, parameter, value, decoupled) -> PublicationModeError:
-    """Turn a mode-certification failure at the publish refit into guidance.
+    """Turn a mode-certification failure during publication into user guidance.
 
-    The search either never evaluated REML at the selected point (a decoupled
-    p search, every theta search) or did so under other smoothing parameters,
-    so publication is where this first surfaces; the message names the point
-    and the ways out.
+    Names the parameter value that failed certification and the available ways
+    out (publishing with ``fit_mode="fit"``, narrowing the search bounds, or —
+    for a decoupled Tweedie search — searching with ``fit_mode="reml"``).
     """
     score = getattr(exc, "relative_max", float("inf"))
     achieved = (
@@ -57,11 +56,7 @@ def _publication_mode_failure(exc, *, parameter, value, decoupled) -> Publicatio
         "with the realisation and cannot be widened by solver settings.\n"
     )
     if parameter == "theta":
-        how = (
-            f"The theta search selected theta={value:.6g} through alternating ML fits "
-            "without evaluating REML certifiability, and the REML publication refit "
-            f"cannot certify a penalized mode there ({achieved})."
-        )
+        how = f"The REML fit at theta={value:.6g} cannot certify a penalised mode ({achieved})."
         options = (
             "  Options: fit_mode='fit' publishes the ML fit at the selected theta; "
             "or restrict theta_bounds away from the failing region."
@@ -226,7 +221,7 @@ def _resolve_power_request(
     if ci_alpha is not None and not 0.0 < ci_alpha < 1.0:
         raise ValueError(f"ci_alpha must be strictly between 0 and 1, got {ci_alpha!r}")
     if fit_mode is None:
-        # NEON: the default: refit as the model was last fitted, search with ordinary fits.
+        # Default: publish under the model's last fit mode, while searching with ordinary fits.
         fit_mode, search_fit_mode = "inherit", search_fit_mode or "fit"
     publish_mode = _resolve_profile_fit_mode(model, fit_mode)
     search_mode = (
@@ -316,11 +311,10 @@ def _publish_profiled_family(
     """Refit at the selected parameter on a private candidate, then install it atomically.
 
     ``synchronize(final_model)`` restates the refit around the profile estimate
-    while the refit still holds its fitted rows; the durable state is compacted
-    only afterwards, and the model changes in the single install at the end.
-    Returns what ``synchronize`` returns, allocated before that install.
-    NEON: ``nb_start`` is the estimate a REML refit's theta alternates on from, as in
-    ``fit_reml``, within ``theta_bounds``; the published family is then the alternation's.
+    while it still holds its fitted rows; durable state is compacted only
+    afterwards. When ``nb_start`` is given, a REML refit alternates theta from
+    that estimate within ``theta_bounds`` as in ``fit_reml``, and publishes the
+    resulting family. Returns what ``synchronize`` returns.
     """
     from superglm.model import fit_method, fit_ops
     from superglm.model.fit_workspace import FitWorkspace
@@ -418,7 +412,7 @@ def _refit_selected(final_model, validated, references, fit_mode, max_reml_iter,
 
 
 def _reml_publication_limits(final_model, max_reml_iter) -> dict:
-    """NEON: The iteration limits and tolerance of a published REML refit."""
+    """Return the REML and PIRLS iteration limits and tolerance for a published REML refit."""
     return dict(
         max_reml_iter=max_reml_iter,
         pirls_tol=final_model._tol,
@@ -599,7 +593,7 @@ def estimate_theta(
         model, X, y, sample_weight, offset, theta_role=THETA_ESTIMATED
     )
     fit_ops._check_random_effect_nesting(model, validated[0])
-    # NEON: a REML refit goes on from here, so this is only its start.
+    # A REML publication refit continues into the joint search, so suppress initial warnings.
     alternates = publish_mode == "fit_reml"
     result = _search_theta_privately(
         model,
@@ -668,9 +662,9 @@ def _search_theta_privately(model, validated, *, theta_bounds, xatol, report, an
 def _install_nb_profile(final_model, *, y, result, ci_alpha):
     """Restate the estimate at the published mean and attach it; the caller gets its own copy.
 
-    The NLL and interval are properties of the mean they are measured at, and
-    the alternation's last mean is not the published one. NEON: a REML refit leaves its own
-    alternation's estimate on the model, which replaces ``result``.
+    The NLL and interval belong to the published mean rather than the last
+    alternation step. A REML refit stores its joint-search estimate on
+    ``final_model._nb_profile_result``, which supersedes ``result``.
     """
     result = final_model._nb_profile_result or result
     published = result._at_mean(y, final_model._fit_mu, final_model._fit_weights)

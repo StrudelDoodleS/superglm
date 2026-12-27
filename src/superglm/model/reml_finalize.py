@@ -553,11 +553,13 @@ def _interaction_rule_changes(model, change, sample_weight) -> dict[str, float]:
 
 
 def nb_half_leverage(model, y, sample_weight, offset_arr, result, geometry, working=None) -> float:
-    """NEON: ``NBProfileResult._half_leverage`` at a REML fit, from the geometry its criterion read.
+    """Return ``NBProfileResult._half_leverage`` at a fitted NB2 mean.
 
-    NEON: without an observed ``geometry`` (a fit under shape rules, whose smoothing the fit without
-    them chose; the start of the size search), from that fit's Fisher ``working``: the direct
-    solver's ``cache_out`` with its ``"factor"``.
+    Computes ``d(log|H| / 2) / dtheta`` divided by ``determinant_slope`` from
+    the observed ``geometry`` used by the REML criterion. When ``geometry`` is
+    ``None`` (Fisher-curvature REML fits such as shape-constrained or binned
+    fits, and the initial size search), uses Fisher working weights and the
+    direct solver's ``working`` dict (``cache_out`` plus ``"factor"``).
     """
     from superglm.profiling.nb import determinant_slope, size_row_derivatives
     from superglm.reml.w_derivatives import compute_dW_deta, half_log_det_derivative

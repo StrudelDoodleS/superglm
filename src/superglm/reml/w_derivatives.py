@@ -199,10 +199,15 @@ def half_log_det_derivative(
     dW: NDArray,
     dscore: NDArray,
 ) -> float:
-    """NEON: d(log|H| / 2)/dt for a family parameter t; dW, dscore are the rows' W and dl/deta differentiated in t at fixed eta.
+    """Return ``d(log|H| / 2) / dt`` for a scalar family parameter ``t``.
 
-    NEON: sum q_i (dW_i + dW_i/deta deta_i/dt) / 2, q the row leverages, deta/dt = X H^-1 X' dscore by
-    implicit differentiation (Wood, Pya and Saefken 2016, sec. 3.3 and app. A). Rows without weight are left out.
+    Evaluates ``0.5 * sum_i q_i * (dW_i + (dW_i / deta) * (deta_i / dt))``,
+    where ``q`` are the row quadratic forms from ``_row_leverages``, ``dW`` and
+    ``dscore`` are the derivatives of the working weights ``W`` and row
+    log-likelihood gradient ``dl/deta`` with respect to ``t`` at fixed ``eta``,
+    and ``deta / dt = X H^-1 X' dscore`` by implicit differentiation (Wood,
+    Pya & Säfken 2016, §3.3 and Appendix A). Rows with zero ``weights`` are
+    excluded.
     """
     total = float(np.sum(dscore, dtype=np.float64))
     step = factor.solve(dm.rmatvec(dscore) - mean_x * total)
