@@ -248,7 +248,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | p-value of a curve | mgcv | Two: a Poisson P-spline (1e-6) and a closed curve (0.1%) | `test_wood_pvalue.py`, `test_outside_pins.py`; `wood_pvalue_mgcv_reference.R` | PR |
 | | mgcv | Gaussian curves and a tensor, plus in `SuperLSS` an idle curve, random effect, tensor, curves by group and `"sz"`: 0.5% | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | | mgcv | In `SuperLSS`, a curve on a skewed column, an `OrderedCategorical` and `"fs"` are off: three faults, open | | by hand, 27 December 2026 |
-| p-value of a factor | mgcv, statsmodels | Joint tests and `drop1`: 1e-6. NEON: not `drop1` of a Gamma or Tweedie factor of three or more levels, which divides by the larger of two dispersions | `test_outside_pins.py`, `test_audit_cross_oracles.py` | PR |
+| p-value of a factor | mgcv, statsmodels | Joint tests and `drop1`: 1e-6 (except `drop1` on a Gamma or Tweedie factor with three or more levels, which divides by the larger of the fitted dispersion and the dispersion implied by the reduced fit) | `test_outside_pins.py`, `test_audit_cross_oracles.py` | PR |
 | Degrees of freedom | mgcv | 0.001 to 0.02 in most rows above | | PR |
 | AIC and BIC | glmmTMB, gamlss, MASS | Gamma, negative binomial, Tweedie, no curves: 0.001 | `test_information_criteria.py` | PR |
 | | mgcv | What smoothing adds, six families: 0.02 | the same; `aic_count_reference.R` | PR |

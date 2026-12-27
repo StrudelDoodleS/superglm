@@ -569,10 +569,11 @@ crossed.predict(pd.DataFrame({"month": ["Dec", "Jan"], "region": "West"}))  # [0
   straight-line part, so `ti("month", "age", decompose=True)` has no bilinear
   group; the fit warns once and returns the same surface as without
   `decompose=True`.
-- **Reading significance tests:** read each curve's own row in `summary()`.
-  NEON: Dropping a month curve together with its regional curves in one
-  `drop1()` step takes the smallest of those rows' p-values times their number
-  (below 5% in 5% of 200 simulated books with no seasonal effect).
+- **Reading significance tests:** inspect each curve's own row in `summary()`.
+  Dropping a closed curve together with its per-group curves in one `drop1()`
+  call reports the smallest of those rows' p-values multiplied by the number of
+  active parts, capped at `1` (significant at 5% in 5% of 200 simulated
+  datasets with no seasonal effect).
 
 ## Constraining interactions
 

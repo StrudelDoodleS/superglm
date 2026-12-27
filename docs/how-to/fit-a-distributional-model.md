@@ -767,12 +767,15 @@ omitted from `levels=` follow `unseen=` (refused by default). A fit stops if
 `unseen=<group>` names a group absent from the piece without declared levels, if
 `FactorSmooth(..., basis="sz", levels=...)` declares a level without rows here
 (unless `select=True`), or if an ordered curve has too few distinct levels in
-the piece for its basis. NEON: an ordered `Polynomial(degree=...)` is the
-exception: with rows at n levels, two or more, the piece fits degree n - 1 and
-warns. NEON: a level a piece's `grouping=` does not cover is named in a warning
-at the fit and refused at prediction from that piece, unless `unseen=` routes
-it. NEON: `threshold_stability` treats levels without claims above a candidate
-threshold in the same way and says so in the table's `notes`.
+the piece for its basis. An ordered `Polynomial` is the exception when at least
+one of its powers is below the number of observed curve levels (at least two):
+the piece fits only those powers (degree $n - 1$ for `Polynomial(degree=...)`
+with $n$ observed curve levels) and warns. A level outside a piece's `grouping=`
+is named in a fit warning when `unseen="error"` (the default) and refused when
+predicting from that piece; add it to the grouping or pass `unseen="base"` to
+route it instead. `threshold_stability` handles factor levels without rows above
+a candidate threshold in the same way and records each adjustment in the table's
+`notes` column.
 
 #### Examples
 

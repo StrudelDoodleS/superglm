@@ -114,9 +114,11 @@ use this test, and `drop1()` reports it too.
 - A curve shrunk to nothing prints a p-value between about `0.4` and `1` (`0.37` to `0.99` across
   200 simulated null curves), and exactly `1.0` once the penalty leaves less than $10^{-6}$ of every
   direction.
-- NEON: `drop1()` gives a curve, closed or open, the test in `summary()`, so its p-value cannot be
-  worked out from a chi-square table on the `statistic` and `delta_df` columns beside it.
-  Below about $3 \times 10^{-6}$, the tail uses a moment-matched chi-square (printed as `<0.001`).
+- `drop1()` uses the `summary()` test for every smooth curve (closed or open), so its p-value
+  cannot be read from a chi-square table on the `statistic` and `delta_df` columns beside it.
+  When a drop removes several curves or blocks together, `drop1()` reports the smallest part
+  p-value multiplied by the number of active parts (capped at `1`). Below about $3 \times 10^{-6}$,
+  the closed-curve tail falls back to a moment-matched chi-square (printed as `<0.001`).
 - Like other GAM smooth tests, the p-value takes the smoothing parameter as known rather than
   estimated on the same data, so small p-values occur slightly more often than the nominal level:
   across 300,000 simulated null years, 1.18% fell below `0.01` and 5.5% below `0.05` (0.98% below
