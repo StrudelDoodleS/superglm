@@ -277,9 +277,10 @@ published as a converged interior value.
 On a model last fitted with `fit_reml()`, both `estimate_theta()` and
 `estimate_p()` publish a REML refit by default (`fit_mode="inherit"` for
 `estimate_theta()`, and `fit_mode=None` for `estimate_p()`), so smoothing
-parameters are re-selected rather than reset to the configured default. Under a REML refit, `estimate_theta()` uses a fixed-smoothing alternation as a
-starting value and then solves jointly for theta and the smoothing parameters
-just as `fit_reml()` does with `NegativeBinomial("auto")`. By default,
+parameters are re-selected rather than reset to the configured default. Under a
+REML refit, `estimate_theta()` uses a fixed-smoothing alternation as a starting
+value and then solves jointly for theta and the smoothing parameters just as
+`fit_reml()` does with `NegativeBinomial("auto")`. By default,
 `estimate_p()` searches candidate powers with ordinary fits before publishing
 a REML refit at the chosen power. Pass `fit_mode="fit"` to publish an ordinary
 fit instead.
