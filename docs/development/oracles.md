@@ -47,6 +47,9 @@ Versions are those used to produce the kept or hand-run answers (R and `mssm`) o
 | glmmTMB | R, 1.1.15.2 | AGPL-3 | Never | Random effects, negative binomial with a modelled size, zero-inflated counts, AIC | Its prediction standard errors include the uncertainty of the spread |
 | gamlss, gamlss.dist | R, 5.5-5 and 6.1-11 | GPL-2 or GPL-3 | Never | Generalised gamma, generalised Pareto, log-normal, two-piece laws; AIC | Different parameters from ours; the tests hold the maps |
 | pscl | R, 1.5.9 | GPL-2 | Never | Count hurdles | No curves |
+| flexsurv | R, 2.4.0 | GPL (>= 2) | Never | Generalised gamma and log-logistic laws | No curves |
+| tweedie, statmod | R, 3.3.2 and 1.5.3 | GPL (>= 2); GPL-2 or GPL-3 | Never | The Tweedie density and the power's profile | No curves |
+| quadprog, numDeriv | R, 1.5-8 and 2016.8-1.1 | GPL (>= 2); GPL-2 | Never | The best curve under a rule; errors of a likelihood written with R's own densities | They fit nothing by themselves |
 | MASS | R, 7.3-65 | GPL-2 or GPL-3 | Never | Negative binomial, AIC | No curves |
 | sandwich | R, 3.1-3 | GPL-2 or GPL-3 | Never | Standard errors by cluster | Say which small-sample factor is meant |
 | R itself (`glm`, `ppois`, `binom.test`, `pnbinom`) | R, 4.5.0 | GPL | Never | Plain GLMs, exact confidence limits, probabilities | |
@@ -70,7 +73,6 @@ Libraries not used yet, and the gap each could close:
 | DirichletReg | Dirichlet |
 | flexsurv, survival | Generalised gamma, log-logistic and log-normal with censored or truncated amounts |
 | ReIns | A body and a Pareto tail joined |
-| tweedie, statmod | The Tweedie power search |
 | lme4 | Random effects with gamma amounts |
 | GPBoost, INLA | Several random effects at once, on larger books |
 | brms | Intervals that include the uncertainty of the smoothing |
@@ -92,11 +94,13 @@ Libraries not used yet, and the gap each could close:
 | | mgcv | Two P-splines by REML, as `Poisson`; dispersion 3e-6 | `test_reml_mgcv_parity.py` | PR |
 | | mgcv | French claim amounts: deviance 0.1%, average prediction 5%, dispersion 10%, degrees of freedom within 2 | `test_realdata_parity.py`; `realdata_parity_reference.R` | real data |
 | | mgcv | All terms: 22 of 24 agree | | sweep |
-| `Binomial` | statsmodels | Plain model, loosely: coefficients 0.05, probabilities 0.01 | `test_binomial.py` | PR |
+| `Binomial` | statsmodels | Plain model: log-odds, chances, errors and likelihood, 1e-5 of an error | `test_outside_answers.py`; `outside_answers_statsmodels.py` (`outside_answers_books.py` writes its books, `outside_answers_keep.R` keeps R's answers) | PR |
+| | mgcv | One curve by REML: 0.001 of an error | the same; `outside_answers_mgcv.R` | PR |
 | | statsmodels, mgcv | Conversion by channel, and with a curve at a given smoothing: predictions and errors 1e-7 | | by hand, 24 December 2026 |
 | | pscl | The yes/no half of a two-model hurdle, complementary log-log link, no curves: 1e-6 | `test_outside_pins.py` | PR |
 | | mgcv | All terms: 14 of 18 agree, 3 are close, 1 is off | | sweep |
 | `NegativeBinomial` | mgcv | Size found with REML: 10% and 5% on two books | `test_nb_theta_estimation_correctness.py`; `dispersion_mgcv_reference.R` | PR |
+| | mgcv | A third book of 1,200 policies: our size is 2.5% too high, and 10% beside a random effect: a known fault, repaired on `fix/size-smoothing` | `outside_answers_mgcv.R` | by hand, 27 December 2026 |
 | | glmmTMB, MASS, gamlss | AIC and BIC with the size found, no curves: 0.001 | `test_information_criteria.py`; `aic_engines_reference.R` | PR |
 | | mgcv | French counts with the size *given* as 1000: degrees of freedom within 2, average 5% | `test_realdata_parity.py` | real data |
 | | mgcv, glmmTMB | All terms: 25 of 27 agree | | sweep |
@@ -124,15 +128,16 @@ Every density below, together with its derivatives, is checked on every pull req
 | | glmmTMB | Size with a curve | counted under `NegativeBinomial` | sweep |
 | `TweedieLSS` | mgcv | The density, as `Tweedie` | `test_tweedie_lss_kernel.py` | PR |
 | | mgcv | Whole fits | counted under `Tweedie` | sweep |
-| `LogNormalLS` | gamlss | One number in the mean, no curve: 1e-6 | `test_log_normal_ls_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
+| `LogNormalLS` | gamlss | One number in each parameter: predictors, errors and likelihood, 1e-5 of an error | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
 | | own reference | Censored and truncated amounts against SciPy's best fit: 1e-5 | `test_lss_response_bounds.py` | PR |
 | | mgcv on the logarithm | All terms: 15 of 16 agree; the other is a tie | | sweep |
-| `GeneralizedGammaLSS` | gamlss | One number in the mean, no curve: 1e-5 | `test_generalized_gamma_lss_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
+| `GeneralizedGammaLSS` | gamlss, flexsurv | One number in each parameter, as `LogNormalLS` | the same | PR |
 | `GeneralizedParetoLSS` | own reference | One number in the scale, against SciPy's best fit, and a fit with a deductible and with a limit: 1e-4 | `test_generalized_pareto_lss_vertical_slice.py`, `test_lss_response_bounds.py` | PR |
-| | gamlss | One number in the scale, no curve: 1e-5 | `test_generalized_pareto_lss_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
+| | gamlss, its density | One number in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
 | `LomaxLSS` | own reference | A small fit against SciPy's optimiser on the textbook density | `test_declared_scalar_vertical_slice.py` | PR |
 | `LogLogisticLSS` | own reference | As `LomaxLSS` | the same | PR |
-| `TwoPieceNormalLSS` | gamlss | One number in the location, no curve: 1e-5 | `test_two_piece_lss_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
+| | flexsurv | One number in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
+| `TwoPieceNormalLSS` | gamlss, its density | One number in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
 | `TwoPieceLogNormalLSS` | none | Without skew it is `LogNormalLS`, which is our own code | | |
 | `MultinomialLSS` | statsmodels, scikit-learn | Plain model: log-odds 1e-8, errors 1e-6 | `test_multinomial_engines.py` | PR |
 | | mgcv | One curve by REML: errors 0.1% | the same; `multinomial_mgcv_reference.R` | PR |
@@ -145,7 +150,9 @@ Every density below, together with its derivatives, is checked on every pull req
 | `ZIT` | none | Whole fits: only against our own simpler law | | |
 | `TiedZeroInflated` (`ZIP`, `ZINB` or `ZIT` with `tied=True`) | own reference | The published density (So, 2024) in one setting; one small fit against SciPy on the likelihood written out | `test_tied_zeros.py` | PR |
 | `Hurdle` | mgcv | Poisson, `"base"` form, curves by REML: 0.2% | `test_zero_laws.py`; `zero_laws_reference.py` | PR |
-| | none | Any other law, and the default form | | |
+| | pscl | Negative binomial, no curves: 0.001 of an error | `test_outside_answers.py`; `outside_answers_r.R` | PR |
+| | own reference | Gamma and log-normal in the default form, an offset in both parts, no curves, against R's densities and optimiser: 1e-5 of an error | the same | PR |
+| | none | Generalised gamma and log-logistic amounts; curves in the default form | | |
 | `Splice` | own reference | Chances, quantiles, mean, variance and layers of a gamma body with a Pareto tail: 1e-10. One fit against SciPy's best fit of each piece | `test_splice_law.py`, `test_splice.py` | PR |
 | | none | No other program has fitted a splice of ours | | |
 
@@ -162,7 +169,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `Spline`, `"bs"` and `"ns"` | none | | | |
 | `Spline`, `"cc"` (closed) | mgcv | By REML: predictions 2e-4, errors 0.1% | `test_periodic_spline.py`, `test_outside_pins.py` | PR |
 | | patsy with statsmodels | No smoothing: 1e-6 | `test_outside_pins.py`; `outside_pins_reference.py` | PR |
-| `OrderedCategorical` | mgcv | A curve over the levels, by REML | | sweep |
+| `OrderedCategorical` | mgcv | A curve over the levels, by REML: 0.001 of an error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | | none | Steps between the levels | | |
 | `Piecewise` | own reference | One rising line against SciPy's bounded least squares | `test_piecewise_rules.py` | PR |
 | `Polynomial`, `PolynomialRange` | none | | | |
@@ -170,16 +177,18 @@ Every density below, together with its derivatives, is checked on every pull req
 | `RandomEffect` | mgcv | Gaussian and Poisson: spread, effects, predictions 2e-5; errors of the other terms, gamma included, 1e-4 | `test_random_effect_mgcv_parity.py`; `random_effect_mgcv_reference.R`, `group_errors_mgcv_reference.R`, `level_effects_mgcv_reference.py` | PR |
 | | mgcv | Tweedie: spread 0.5% and 5% on two books | `test_tweedie_reml_exact_scale.py`; `dispersion_mgcv_reference.R` | PR |
 | | glmmTMB | Quote for a dealer never seen: 0.1% | `test_outside_pins.py` | PR |
-| | none | Two random effects at once, or one inside another | | |
+| | mgcv | Two at once and one inside another, Poisson and gamma: predictions and errors 0.001 | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
+| | glmmTMB | The spread of each of the two, Gaussian too: 0.1% | the same; `outside_answers_glmmtmb.R` | PR |
 | `FactorSmooth`, `"fs"` | mgcv, given our smoothing penalties | Gaussian and Poisson: predictions 0.07% to 0.9% | `test_factor_smooth_mgcv_parity.py`; `factor_smooth_mgcv_reference.py`, `factor_smooth_mgcv_reference.R` | PR |
 | | mgcv, mssm | `m=1`, Poisson by REML, two books: log predictions 1e-4 | | by hand, 24 December 2026 |
 | `FactorSmooth`, `"sz"` | mgcv | Gaussian and Poisson by REML: 0.1% to 1.2% | `test_factor_smooth_sz_mgcv_parity.py`; `factor_smooth_sz_mgcv_reference.R` | PR |
 | | mgcv | Thin groups, smoothing given, Poisson and Tweedie: 1e-8 | `test_sz_thin_groups.py`; `sz_thin_groups_mgcv_reference.R` | PR |
+| | mgcv | A Gaussian `SuperLSS` by REML: 0.001 of an error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | Curve by group | mgcv | Gamma, smoothing given: errors 1e-6 | `test_penalized_standard_errors.py`; `penalized_standard_errors_mgcv_reference.py`, `penalized_standard_errors_mgcv_reference.R` | PR |
-| | mgcv | By REML | | sweep |
+| | mgcv | By REML, Poisson and a Gaussian `SuperLSS`: 0.001 of an error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | Varying slope (curve times number) | mgcv, statsmodels | By REML 0.1%; no smoothing 1e-6 | `test_outside_pins.py` | PR |
 | Tensor of two curves | mgcv | One: month by age, Poisson: predictions 5e-4 | `test_periodic_interactions.py` | PR |
-| | mgcv | By REML | | sweep |
+| | mgcv | With its two curves by REML, Poisson and a Gaussian `SuperLSS`: 0.001 of an error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | Factor by factor | mgcv | Its joint test in `summary()`: 1e-6 | `test_outside_pins.py` | PR |
 | Number by factor, number by number, polynomial pairs | none | | | |
 | Levels joined (`LevelGrouping`, `collapse_levels`) | none | | | |
@@ -194,12 +203,15 @@ Every density below, together with its derivatives, is checked on every pull req
 | `fit_reml`, `SuperLSS` | mgcv | Gaussian, multinomial and Poisson hurdle above | | PR |
 | | mgcv, glmmTMB | Other families above | | sweep |
 | `fit_ncv` | mgcv | Gaussian and Poisson, five ways of holding out: score, fit, errors | `test_fit_ncv_mgcv.py`; `ncv_mgcv_reference.py`, `ncv_mgcv_reference.R` | PR |
-| | none | Other families, and any model with an offset | | |
+| | mgcv | Poisson with an offset, leaving out rows or whole brokers: 0.001 of an error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
+| | none | Other families | | |
 | Size of a negative binomial | mgcv | 10% and 5%, see `NegativeBinomial` | | PR |
 | | mgcv | French counts: ours need only pass 100, where mgcv has 17,541 | `test_realdata_parity.py` | real data |
 | | own reference | The interval of the size, against SciPy: 2e-6 | `test_profile_ci.py` | PR |
+| | MASS, R | Without curves: the size 1e-5; its interval 0.1%, as ours holds the mean at the fit | `test_outside_answers.py`; `outside_answers_r.R` | PR |
 | `estimate_p` (Tweedie power) | glmmTMB | Only through the AIC of one model without curves: 0.001 | `test_information_criteria.py`; `aic_count_reference.py` | PR |
-| | none | The power beside curves, and its interval | | |
+| | tweedie | Without curves: the power and its interval 1e-5 | `test_outside_answers.py`; `outside_answers_r.R` | PR |
+| | mgcv | Beside curves 0.003 apart, a fifth of its error. Beside a random effect of 300 levels with three rows each ours is 0.11 to 0.12 too low: a fault, open | `outside_answers_mgcv.R` | by hand, 27 December 2026 |
 | Lasso and group-lasso penalties (`GroupLasso`, `SparseGroupLasso`, `GroupElasticNet`, `Adaptive`), `fit_path` | none | | | |
 | `Ridge` | mgcv | One small model: coefficients and robust errors 1e-6 | `test_sandwich_covariance.py` | Windows PR |
 
@@ -214,8 +226,8 @@ Every density below, together with its derivatives, is checked on every pull req
 | Offset | statsmodels, glmmTMB | Tweedie; the size of a negative binomial | `test_statsmodels_coef_consistency.py`, `test_outside_pins.py` | PR |
 | Shape rules, smoothing given | own reference | SciPy's general optimiser: 1e-6 | `test_shape_rules_reference.py` | PR |
 | | scam | Four shapes, Poisson, no smoothing: 2% | the same; `scam_shape_rules_data.py`, `scam_shape_rules.R` | PR |
-| Shape rules with `fit_reml`, and their errors | none | | | |
-| `select=True` | none | | | |
+| Shape rules with `fit_reml`, and their errors | mgcv with quadprog | mgcv's smoothing without the rule, then the best curve under it, falling and convex: 0.001 of an error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
+| `select=True` | mgcv, given our penalties | Three curves: smoothing given 1e-5, chosen by REML 0.001 of an error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | `missing=` | mgcv, glmmTMB, R's `glm` | Poisson and negative binomial: 1e-6 | `test_missing_level_lss.py`; `missing_values_reference.R` | PR |
 | Binned fits (`discrete=True`) | mgcv | Poisson with a random effect, `"fs"` and `"sz"`; the AIC count; `curve_check` | the tests of those | PR |
 | | none | Everything else: compared only with our unbinned fit | | |
@@ -237,7 +249,8 @@ Every density below, together with its derivatives, is checked on every pull req
 | | mgcv | Robust errors beside a random effect, Poisson: 1e-6 | `test_random_effect_mgcv_parity.py` | PR |
 | | none | With curves, and in `SuperLSS` | | |
 | p-value of a curve | mgcv | Two: a Poisson P-spline (1e-6) and a closed curve (0.1%) | `test_wood_pvalue.py`, `test_outside_pins.py`; `wood_pvalue_mgcv_reference.R` | PR |
-| | none | `SuperLSS`, random effects, factor smooths, tensors | | |
+| | mgcv | Tensors, and in `SuperLSS` an idle curve, a random effect, a tensor, curves by group and `"sz"`: 0.5% | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
+| | mgcv | In `SuperLSS` the curve of a skewed column, an `OrderedCategorical` and `"fs"` are off: three faults, open | | by hand, 27 December 2026 |
 | p-value of a factor | mgcv, statsmodels | Joint tests and `drop1`: 1e-6 | `test_outside_pins.py`, `test_audit_cross_oracles.py` | PR |
 | Degrees of freedom | mgcv | 0.001 to 0.02 in most rows above | | PR |
 | AIC and BIC | glmmTMB, gamlss, MASS | Gamma, negative binomial, Tweedie, no curves: 0.001 | `test_information_criteria.py` | PR |
@@ -247,9 +260,11 @@ Every density below, together with its derivatives, is checked on every pull req
 | Interval of a mean, difference of two quotes | mgcv, sandwich | 1e-6 | `test_outside_pins.py` | PR |
 | Actual against expected, and its limits | R | 1e-6 | `test_outside_pins.py` | PR |
 | Relativities and their confidence bands | statsmodels | Each term's effect and error, Poisson | `test_plot_api.py` | PR |
-| Rating tables and the workbook | none | Multiplied together they give our own `predict` | | |
+| Rating tables and the workbook | mgcv, glmmTMB, R | 300 policies rated from the file by its own notes: Poisson with every kind of table 5e-4; gamma, negative binomial and log-normal 1e-5; the banded sheet within the error it states | `test_outside_answers.py`; `outside_answers_mgcv.R`, `outside_answers_glmmtmb.R`, `outside_answers_r.R` | PR |
+| | none | Surfaces and factor smooths in the workbook: compared with our own `predict` | | |
 | Quantiles, chances, layers, expected shortfall | own reference | SciPy and mpmath, parameters given | `test_distribution_function_protocol.py`, `test_lss_expected_shortfall.py`, `test_splice_law.py` | PR |
-| Interval of a quantile, a chance or a layer; `portfolio` | none | | | |
+| Interval of a quantile; `portfolio` | own reference | A hurdle gamma: 100,000 books drawn in R from R's own fit, within the error of 4,000 draws | `test_outside_answers.py`; `outside_answers_r.R` | PR |
+| Interval of a chance or a layer | none | | | |
 | Tests for extra zeros and extra spread | statsmodels | 1e-6 | `test_model_tests.py` | PR |
 | Vuong test | own reference | The formula written out with SciPy | `test_model_tests.py` | PR |
 | Offset check | statsmodels | 1e-8 | `test_offset_check.py` | PR |
