@@ -1,11 +1,14 @@
 """The box the REML engines search smoothing parameters in, in the fit's own units.
 
-A penalty ``lambda S`` is weighed against the data curvature ``X' W X``, and
-only their ratio decides a fit. Rescaling every prior weight by ``c`` (and,
-in families whose variance is a power of the mean, the response by ``a``)
-rescales ``W`` and the optimal ``lambda`` together, while the predictions and
-EDF stay put (Wood, Pya & Saefken 2016, JASA 111, sec. 3.1; Reiss & Ogden
-2009, JRSSB 71, sec. 2). An absolute box breaks that equivariance, so the box
+A penalty ``lambda S`` is weighed against the data curvature ``X' W X``. In
+families with an estimated scale (Gaussian, gamma and Tweedie), rescaling every
+prior weight by ``c`` (and, in families whose variance is a power of the mean,
+the response by ``a``) rescales ``W``, the estimated scale and the optimal
+``lambda`` together, while predictions and EDF stay put (Wood, Pya & Saefken
+2016, JASA 111, sec. 3.1; Reiss & Ogden 2009, JRSSB 71, sec. 2); in families
+whose scale is fixed at 1 (Poisson, binomial and negative binomial), larger
+prior weights add Fisher information and reduce smoothing. An absolute box
+breaks weight-scale equivariance, so the box
 holds ``[LAMBDA_FLOOR, LAMBDA_CEILING]`` times the fit's *information unit*:
 the mean expected (Fisher) information per likelihood row at the intercept-only
 fit, rounded to a power of two, with its ceiling never below

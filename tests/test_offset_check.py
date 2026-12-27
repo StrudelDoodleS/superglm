@@ -241,12 +241,12 @@ def test_an_inverse_link_recalibration_halves_trials_with_no_mean():
 
 
 def test_a_recalibration_that_cannot_reach_a_mean_reads_no_slope(monkeypatch):
-    """With no halving the full first step has no mean, so there is no valid trial."""
+    """With no halving the full first step has no mean, so the line search fails."""
     glm, X, y, o = _inverse_gamma_book()
     monkeypatch.setattr(offset_diagnostics, "_MAX_HALVINGS", 0)
     check = glm.offset_check(X, 100 * y, offset=o)
     assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
-    assert check.notes == (offset_diagnostics.NO_ESTIMATE_NOTE,)
+    assert check.notes == (offset_diagnostics.LINE_SEARCH_NOTE,)
 
 
 def test_a_gamma_log_check_reads_one_slope_at_a_hundred_times_the_response():
@@ -1074,7 +1074,8 @@ def test_a_superlss_recalibration_reads_no_slope_from_a_step_it_cannot_trust(tur
     """No trial that lowers the likelihood is taken, and a damped step is never "settled".
 
     Forced: the first direction turned downhill, whose every halving lowers the
-    likelihood; or every direction damped to a step far inside the convergence test.
+    likelihood; or every direction damped to a step far inside the convergence
+    test, whose halvings also fail Armijo. Both end in a failed line search.
     """
     from superglm.distributional.solver import solver
 
@@ -1089,7 +1090,24 @@ def test_a_superlss_recalibration_reads_no_slope_from_a_step_it_cannot_trust(tur
     monkeypatch.setattr(solver, "_solve_direction", direction)
     check = model.offset_check(X, y)
     assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
-    assert offset_diagnostics.NO_ESTIMATE_NOTE in check.notes
+    assert offset_diagnostics.LINE_SEARCH_NOTE in check.notes
+    assert offset_diagnostics.NO_ESTIMATE_NOTE not in check.notes
+
+
+def test_line_search_failure_and_step_limit_give_distinct_notes_on_glm(monkeypatch):
+    """A GLM whose line search fails on step 1 does not claim it ran out of steps."""
+    glm, X, y, o = _inverse_gamma_book()
+    with monkeypatch.context() as mp:
+        mp.setattr(offset_diagnostics, "_MAX_HALVINGS", 0)
+        line_search = glm.offset_check(X, 100 * y, offset=o)
+    with monkeypatch.context() as mp:
+        mp.setattr(offset_diagnostics, "_MAX_NEWTON_STEPS", 1)
+        step_limit = glm.offset_check(X, 100 * y, offset=o)
+    assert line_search.notes != step_limit.notes
+    assert line_search.notes == (offset_diagnostics.LINE_SEARCH_NOTE,)
+    assert step_limit.notes == (offset_diagnostics.NO_ESTIMATE_NOTE,)
+    assert "steps" not in offset_diagnostics.LINE_SEARCH_NOTE
+    assert "line search" in offset_diagnostics.LINE_SEARCH_NOTE
 
 
 @pytest.mark.parametrize("book", ["glm", "superlss"])
@@ -1144,6 +1162,7 @@ def test_an_unsettled_superlss_recalibration_reads_no_slope(gamma_lss, monkeypat
     check = model.offset_check(X, y, parameter="CV")
     assert np.all(np.isnan([check.slope, check.slope_se, check.z, check.level_shift]))
     assert offset_diagnostics.NO_ESTIMATE_NOTE in check.notes
+    assert offset_diagnostics.LINE_SEARCH_NOTE not in check.notes
 
 
 def test_a_bounded_superlss_fit_warns_that_the_check_reads_rows_as_complete():

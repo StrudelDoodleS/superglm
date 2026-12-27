@@ -106,28 +106,31 @@ tail heavier than the family allows; below it, a tail that is too light.
 Curvature through the middle is a shape problem, not a tail problem.
 ```
 
-```{admonition} How to read the worm
+````{admonition} How to read the worm
 :class: note
 The worm is the Q-Q plot with the diagonal subtracted (van Buuren and
 Fredriks 2001), which is what makes small departures visible at all. A
 flat worm inside its band is a fit with nothing to explain. The shape
-names the defect: a rising line means the residuals are shifted, a U means
-they are too spread out (or too tight, inverted), and an S means the
-skewness is wrong. Passing a covariate splits it into one panel per
-interval of that covariate, so the defect can be located:
+names the defect: a vertical shift means the location is off, a rising
+or falling slope means the residuals are too spread out or too tight, a U
+(or inverted U) means the skewness is wrong, and an S means the tails
+are too heavy or too light. Passing a covariate splits it into one panel
+per interval of that covariate, so the defect can be located:
 
 ```python
 worm = model.plot_data("worm", X=frame, y=y, covariate="x", sample_weight=exposure)
 ```
-```
+````
 
 ```{admonition} How to read the PIT histogram
 :class: note
-The bars are the PIT values in twenty bins with a binomial band
-(Gneiting, Balabdaoui and Raftery 2007). Flat is calibrated. A U shape
-means the predictive distributions are too narrow — reality lands in the
-tails more often than the model says. A hump in the middle means they are
-too wide. A slope means a systematic bias in location.
+The bars are the PIT values in twenty bins with a pointwise 95% binomial
+band (Gneiting, Balabdaoui and Raftery 2007), so about one bin in twenty
+leaves the band by chance on a calibrated model; a shape across bins is
+the evidence. Flat is calibrated. A U shape means the predictive
+distributions are too narrow — reality lands in the tails more often than
+the model says. A hump in the middle means they are too wide. A slope
+means a systematic bias in location.
 ```
 
 For a family with a point mass — `TweedieLSS` has one at zero, and a count law
@@ -386,12 +389,14 @@ freedom, which is what the statistic would average if there were no effect
 (Wood 2013, *Biometrika* 100(4)). With no effect the p-value is below 0.05 in
 about 5% of fits, and it is large where the fit puts the variance at zero.
 
-```{admonition} The training frame
+````{admonition} The training frame
 :class: note
-Term grids need the frame the model was fitted on. It is kept **by
-reference** at `fit`/`fit_reml` — not copied — and it does not survive
-pickling or joblib. A restored model must be given the frame
-explicitly, on any of the three methods:
+Term grids and covariate sweeps need the positive-weight training rows the
+model was fitted on. The fitted model keeps its own copy in memory, but it
+is not saved when you pickle or dump the model with `joblib`. After
+reloading, pass `X_train=` to `summary()`, `term_inference()`,
+`term_test()`, `plot()`, `risk_curves()`, `mean_curve()` or
+`density_fan()`:
 
 ```python
 import joblib
@@ -401,30 +406,31 @@ restored = joblib.load("model.joblib")
 restored.summary(X_train=frame)
 restored.term_inference("mean", "x", X_train=frame)
 ```
-```
+````
 
-Bands and tests treat the smoothing parameters as fixed at their estimates.
-Passing `covariance="corrected"` asks instead for the first-order correction of
-Wood, Pya and Säfken (2016). Fit with `outer="efs+newton"` when this correction
-will be requested. A stationary fit can use a trusted smoothing Hessian
-published by the Newton endgame, or authenticate the terminal fit and replay
-that Hessian once from retained training rows. The replay is ephemeral: it does
-not mutate, cache, or republish fit state. A fit whose smoothing did not stop at
-a certified stationary point, such as any `outer="efs"` fit, replays the
-Hessian at its fitted smoothing parameters, and a `ConvergenceWarning` says the
-correction is first order about that point rather than about the maximum.
-Where no correction can be formed (a fit saved without its training rows and
-with no Hessian for its fitted point, an unconverged coefficient fit, or a
-Hessian that fails its certificate), the fixed covariance comes back with a
-`ConvergenceWarning` naming the cause, and bands and draws carry
-`covariance_kind="fixed"`. If the fit
-had to replace an indefinite final curvature with Fisher information or the
-nearest positive semidefinite curvature, the correction uses that replacement
-too, whether from the published Hessian or a replay, and a `ConvergenceWarning`
-says so.
-`term_inference()`, `term_test()`, `plot()` and `summary()` validate their term,
-grid and frame inputs first, then resolve corrected covariance at most once per
-top-level call; a multi-panel plot or summary cannot replay it term by term.
+Bands and tests treat the smoothing parameters as fixed at their fitted
+values by default. Passing `covariance="corrected"` adds the first-order
+smoothing-parameter correction of Wood, Pya and Säfken (2016). On families
+with smooth curvature, default `fit_reml()` already finishes with Newton
+steps (`outer="efs+finish"`), so a stationary fit can use its published
+smoothing Hessian or recompute it once from the retained training rows
+without changing stored fit state. If smoothing did not stop at a
+stationary point — for example after `outer="efs"`, or on a plateau — the
+correction is computed about the fitted smoothing parameters and a
+`ConvergenceWarning` notes that it is not centred on a stationary maximum
+(refitting with `outer="efs+newton"` or `outer="efs+stationary"` can reach
+one).
+
+When no correction can be formed — a model fitted with `retain_rows=False`
+and no published smoothing Hessian, an unconverged coefficient fit, a
+binding shape rule, or a smoothing Hessian that fails its numerical check —
+the fixed covariance is returned with a `ConvergenceWarning` naming the
+cause, and bands and draws report `covariance_kind="fixed"` (a hand-edited
+model raises `ValueError` instead). If the fit replaced an indefinite final
+curvature with Fisher information or the nearest positive semidefinite
+matrix, the correction uses that replacement too and warns. Multi-panel
+calls (`plot()` and `summary()`) compute the correction once for the whole
+call rather than term by term.
 
 ## 4. What does it mean for a policy and for a book?
 

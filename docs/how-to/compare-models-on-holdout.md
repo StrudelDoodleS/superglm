@@ -29,7 +29,12 @@ random effects), and to choose between `fit_ncv` and `fit_reml` use
 The fitting examples on this page assume a Poisson rate response
 (`y = claim_count / exposure`) fitted with `weight_semantics="frequency"`, for
 which exposure is a replication weight. The contract is declared per model and
-the default is `"prior"`, an EDM precision. See
+the default is `"prior"`, an EDM precision. If you also need robust
+(`sandwich_covariance()`) standard errors, fit raw counts with
+`offset=np.log(exposure)` (or rates under `"prior"`) instead: treating
+fractional exposure as a frequency weight overstates HC sandwich standard
+errors on partial-year policies (about 1.16 times the true spread in
+simulation, against 1.03 with an offset). See
 [Families & Dispersion](../explanation/families-and-weights.md#weight-semantics).
 
 ```python

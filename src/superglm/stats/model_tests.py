@@ -434,6 +434,10 @@ def score_test_zi(
     - **A misspecified or over-smoothed mean.**  The mean must be right.  A missing term, or one
       smoothed or shrunk further than the data support, leaves counts more spread than their
       fitted means, and the test rejects for that as it does for any other overdispersion.
+    - **Few non-zero counts.**  The chi-square p-value rests on a large-sample normal
+      approximation for the score.  When the total count is small and fitted means are low,
+      the score is discrete and right-skewed: a single row with two or more events can yield
+      a large statistic, so the approximate p-value is too small and the test rejects too often.
     - **Large fitted means.**  The chi-square reference is a large-sample one.  Each row weighs
       in proportion to ``exp(mu)``, so a few rows with large means can carry the variance and make
       the test conservative: in simulation it kept its rate with means up to about 4, and rejected

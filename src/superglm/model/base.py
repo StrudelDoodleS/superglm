@@ -290,8 +290,8 @@ def prediction_centred_state(result) -> tuple[float, NDArray | None, float | Non
     """The intercept, column centre and intercept remainder a public result's predictor starts from.
 
     ``(centred_intercept, state_center, centred_intercept_lo)`` when the
-    result carries its fit's centred state (one-engine design §3.8; read into
-    the public coordinates by ``runtime_canonicalize._public_centred_state``),
+    result carries its fit's centred state (read into the public coordinates
+    by ``runtime_canonicalize._public_centred_state``),
     the remainder ``None`` unless the fit published a compensated intercept
     (``mode_score.centred_intercept_remainder``), else the raw ``(intercept,
     None, None)``: a model saved before the state existed predicts as before.
@@ -518,9 +518,9 @@ def _scored_eta(
     from superglm.features.random_effect import RandomEffect
 
     beta_all = model.result.beta
-    # The fit's centred predictor (one-engine design §3.8) when it carries one:
-    # a dense column's offset would otherwise cancel between X beta and the
-    # raw intercept and return the rounding the fit avoided.
+    # Use the fit's centred predictor when it carries one: a dense column's
+    # offset would otherwise cancel between X beta and the raw intercept and
+    # reintroduce the rounding the fit avoided.
     intercept, centre, intercept_lo = prediction_centred_state(model.result)
     eta = EtaSum(
         len(frame),

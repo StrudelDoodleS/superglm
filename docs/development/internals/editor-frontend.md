@@ -381,8 +381,9 @@ The state snapshot carries the waiting changes in three places:
   whole grouping once a waiting collapse or ungroup touches the term, else null; `ranges` lists
   the shaped ranges the draft adds or changes; `reference` is the level or group the draft pins,
   else null; `specials` is the draft's special levels once a waiting change moves one, else null;
-  `knots` is `{positions, count, strategy, alpha}`, the draft's knots while a knot change waits,
-  else null; `basis` is `{kind, select}`, the draft's kind and shrinkage while they differ from the
+  `knots` is `{positions, count, strategy, alpha, from_editor}`, the draft's knots while a knot
+  change waits (`from_editor` is true when the waiting knots were set in the editor, and false
+  for a reset), else null; `basis` is `{kind, select}`, the draft's kind and shrinkage while they differ from the
   ones in force (a shaped range makes a P-spline or natural spline a B-spline), else null;
 - each top-level `timeline` entry: `id` (seven hex digits), `time` (seconds since the epoch), `note`
   and `status`, one of `"applied"`, `"waiting"` or `"edit"`. A waiting or applied change is a
