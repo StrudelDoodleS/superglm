@@ -196,8 +196,8 @@ Every density below, together with its derivatives, is checked on every pull req
 |---|---|---|---|---|
 | `fit`, unpenalised | statsmodels, glum | See the families | | PR |
 | `fit`, smoothing given | mgcv | See `"cr"`, `"sz"` and curve by group | | PR |
-| `fit_reml`, `SuperGLM` | mgcv | Poisson, gamma, Gaussian and Tweedie above | | PR |
-| `fit_reml`, `SuperLSS` | mgcv | Gaussian, multinomial and Poisson hurdle above | | PR |
+| `fit_reml`, `SuperGLM` | mgcv | Poisson, gamma, Gaussian, binomial and Tweedie above | | PR |
+| `fit_reml`, `SuperLSS` | mgcv | Gaussian, gamma, multinomial and Poisson hurdle above | | PR |
 | | mgcv, glmmTMB | Other families above | | sweep |
 | `fit_ncv` | mgcv | Gaussian and Poisson, five ways of holding out: score, fit, standard errors | `test_fit_ncv_mgcv.py`; `ncv_mgcv_reference.py`, `ncv_mgcv_reference.R` | PR |
 | | mgcv | Poisson with an offset, leaving out rows or brokers: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
