@@ -553,13 +553,18 @@ class Categorical(RuledTerm):
         return f"Categorical(base={self.base!r}{blanks})"
 
     def adopt_dtype_categories(self, categories: list) -> None:
-        """Adopt a dtype-declared universe unless one is already declared."""
+        """Adopt a dtype-declared universe unless one is already declared.
+
+        NEON: a category the grouping does not cover is left out, so a row holding it is refused
+        or routed as the same label in a text column is.
+        """
         if self._declared_levels is None:
             from superglm.features._level_source import resolve_level_source
 
-            self._declared_levels = resolve_level_source(
-                list(categories), context="Categorical dtype categories"
-            )
+            levels = resolve_level_source(list(categories), context="Categorical dtype categories")
+            if self._grouping is not None:
+                levels = [lev for lev in levels if str(lev) in self._grouping.original_to_group]
+            self._declared_levels = levels
             self._level_source = "dtype"
 
     def apply_level_binding(self, binding) -> None:

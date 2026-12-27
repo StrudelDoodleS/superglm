@@ -601,6 +601,24 @@ class TestAdoptionHooks:
         assert spec._declared_levels == ["a", "b", "c"]
         assert spec._level_source == "dtype"
 
+    def test_a_category_the_grouping_leaves_out_is_read_as_in_a_text_column(self):
+        """NEON: mutation check: on ``82eef075f`` both category fits stop with ``KeyError: 'a'``."""
+        X = pd.DataFrame({"g": np.tile(["a", "b", "c", "d"], 30)})
+        y, named = np.tile([1.0, 2.0, 3.0, 5.0], 30), X.astype("category")
+        rows = X["g"] != "a"
+        grouping = collapse_levels(["b", "c", "d"], groups={"one": ["c", "d"]})
+
+        def model():
+            return SuperGLM(family="poisson", terms=[cat("g", grouping=grouping)])
+
+        text = model().fit(X[rows], y[rows]).predict(X[rows])
+        fitted = model().fit(named[rows], y[rows])
+        np.testing.assert_array_equal(fitted.predict(named[rows]), text)
+        with pytest.raises(ValueError, match=r"unseen categorical levels.*\['a'\]"):
+            fitted.predict(named)
+        with pytest.raises(ValueError, match=r"'g'.*grouping does not cover: \['a'\]"):
+            model().fit(named, y)
+
     def test_adopt_does_not_override_declared(self):
         spec = Categorical(base="first", levels=["x", "y"])
         spec.adopt_dtype_categories(["a", "b"])
