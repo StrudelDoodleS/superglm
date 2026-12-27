@@ -109,15 +109,15 @@ NEON: Every density here, with its derivatives, is checked on every pull request
 | | glmmTMB | Size with a curve | counted under `NegativeBinomial` | sweep |
 | `TweedieLSS` | mgcv | The density, as `Tweedie` | `test_tweedie_lss_kernel.py` | PR |
 | | mgcv | Whole fits | counted under `Tweedie` | sweep |
-| `LogNormalLS` | gamlss | One number in the mean, no curve: 1e-6 | `test_log_normal_ls_vertical_slice.py` | never. TODO(lead): gamlss |
+| `LogNormalLS` | gamlss | One number in the mean, no curve: 1e-6 | `test_log_normal_ls_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
 | | own reference | Censored and truncated amounts against SciPy's best fit: 1e-5 | `test_lss_response_bounds.py` | PR |
 | | mgcv on the logarithm | All terms: 15 of 16 agree; the other is a tie | | sweep |
-| `GeneralizedGammaLSS` | gamlss | One number in the mean, no curve: 1e-5 | `test_generalized_gamma_lss_vertical_slice.py` | never. TODO(lead): gamlss |
+| `GeneralizedGammaLSS` | gamlss | One number in the mean, no curve: 1e-5 | `test_generalized_gamma_lss_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
 | `GeneralizedParetoLSS` | own reference | One number in the scale, against SciPy's best fit, and a fit with a deductible and with a limit: 1e-4 | `test_generalized_pareto_lss_vertical_slice.py`, `test_lss_response_bounds.py` | PR |
-| | gamlss | One number in the scale, no curve: 1e-5 | `test_generalized_pareto_lss_vertical_slice.py` | never. TODO(lead): gamlss |
+| | gamlss | One number in the scale, no curve: 1e-5 | `test_generalized_pareto_lss_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
 | `LomaxLSS` | own reference | A small fit against SciPy's optimiser on the textbook density | `test_declared_scalar_vertical_slice.py` | PR |
 | `LogLogisticLSS` | own reference | As `LomaxLSS` | the same | PR |
-| `TwoPieceNormalLSS` | gamlss | One number in the location, no curve: 1e-5 | `test_two_piece_lss_vertical_slice.py` | never. TODO(lead): gamlss |
+| `TwoPieceNormalLSS` | gamlss | One number in the location, no curve: 1e-5 | `test_two_piece_lss_vertical_slice.py` | by hand, 27 December 2026: passes. On GitHub never |
 | `TwoPieceLogNormalLSS` | none | Without skew it is `LogNormalLS`, which is our own code | | |
 | `MultinomialLSS` | statsmodels, scikit-learn | Plain model: log-odds 1e-8, errors 1e-6 | `test_multinomial_engines.py` | PR |
 | | mgcv | One curve by REML: errors 0.1% | the same; `multinomial_mgcv_reference.R` | PR |
