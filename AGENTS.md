@@ -121,9 +121,9 @@ name) fails the check too; a test it does not run by design (a browser,
 test-only refactors in their own pull request, which the check skips, so that a
 `src/` pull request's changed tests are the ones that guard its change.
 
-NEON: A pull request that adds or changes a family, a term, an option or a number a user
-reads adds or changes its row in [what checks what](docs/development/oracles.md), and
-the row says "none" where nothing outside has checked it.
+A pull request that adds or changes a family, term, option or user-facing number updates
+its row in [what checks what](docs/development/oracles.md), writing "none" where no
+outside check covers it.
 
 A change under `src/` runs `uv run python benchmarks/books.py baseline --set smoke
 --counts-only` (which reuses a baseline already stored) and `books.py check --set

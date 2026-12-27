@@ -36,8 +36,11 @@ def test_every_public_name_has_a_reference_entry() -> None:
 
 
 def test_every_family_and_reference_script_has_a_row_in_the_oracle_ledger() -> None:
-    """NEON: Each exported family starts a row of ``docs/development/oracles.md``, and each script of
-    ``tests/oracles`` is named in one."""
+    """Every exported family and script in ``tests/oracles`` appears in the oracle ledger.
+
+    Otherwise a new family or reference script could land without being recorded in
+    ``docs/development/oracles.md``.
+    """
     page = (ROOT / "docs" / "development" / "oracles.md").read_text(encoding="utf-8")
     rows = [line for line in page.splitlines() if line.startswith("|")]
     families = {
