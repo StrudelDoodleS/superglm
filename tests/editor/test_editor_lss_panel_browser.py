@@ -19,6 +19,7 @@ _READOUT_TEXT = f"() => [...document.querySelectorAll({_READOUTS!r})].map(e => e
 
 # Two animation frames: whatever the page scheduled when the condition was checked has run.
 _TWO_FRAMES = "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+_FONTS_LOADED = "() => document.fonts.status === 'loaded'"
 _READOUTS_DIFFER = f"before => ({_READOUT_TEXT})().join('|') !== before.join('|')"
 _READOUTS_EQUAL = f"before => ({_READOUT_TEXT})().join('|') === before.join('|')"
 
@@ -75,6 +76,10 @@ def _spread_page(open_lss_editor_page, in_view: bool = True, case=None):
         wait_for_chart_to_fit(page)
         page.locator("#chart .control-handle").first.wait_for()
         wait_for_interception(page)
+        _settle(page, requests)
+        # NEON: every page fetches its web fonts afresh; fonts that land after the scroll can put the
+        # column back at 0, where the panel is below the fold and asks for nothing.
+        page.wait_for_function(_FONTS_LOADED)
         _settle(page, requests)
         if in_view:
             _bring_panel_into_view(page)
