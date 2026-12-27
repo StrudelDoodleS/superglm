@@ -341,7 +341,10 @@ default="uniform"
         Knot-placement rule. ``"uniform"`` spaces knots evenly;
         ``"quantile"`` places them at quantiles of the distinct values,
         ``"quantile_rows"`` follows the training data and
-        ``"quantile_tempered"`` tempers that concentration.
+        ``"quantile_tempered"`` tempers that concentration. NEON: with ``"uniform"``, this
+        curve's interactions (a curve by group, a tensor, a varying slope) place their own
+        knots at quantiles when the kind is ``"cr"``; ``knots=`` or another rule is followed, and
+        ``select=True``, ``period=`` or ``m`` other than 2 keeps this curve's knots.
     penalty : {"ssp", "none"} or None, default="ssp"
         Enable SSP basis reparametrization, or disable it with ``"none"``
         (``None`` also disables it).
@@ -746,6 +749,8 @@ def ti(
     Both columns must have spline terms in the same predictor. For example,
     use ``s("age"), s("value"), ti("age", "value")`` together. The tensor
     describes their interaction; the two ``s`` terms provide the main effects.
+    NEON: a margin whose parent is a ``"cr"`` spline with ``knot_strategy="uniform"``
+    places its own knots at quantiles; ``knots=`` or another rule is followed.
 
     Parameters
     ----------

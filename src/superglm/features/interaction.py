@@ -4347,9 +4347,10 @@ class SplineNumeric(TensorInteraction):
     rows, weighted only under ``weight_semantics="frequency"``; where off-boundary
     responses all sit at one value of the number, that value replaces the average). The curve ``g`` takes the basis, ``k``,
     single smoothing penalty order and optional stretch of its parent spline or
-    ordered term, places its own knots, and carries one smoothing parameter of
-    its own. Centring ``g`` on the fitting weights keeps the number's own row as
-    the fitting-weight average slope (for example, weighted by exposure) unless
+    ordered term, places its own knots (NEON: at quantiles where a ``"cr"`` parent has
+    ``knot_strategy="uniform"``; explicit knots or another rule are followed), and carries
+    one smoothing parameter of its own. Centring ``g`` on the fitting weights keeps the
+    number's own row as the fitting-weight average slope (for example, weighted by exposure) unless
     the number also enters a factor or numeric pair or the curve is on a
     stretch, and keeps the curve's own row at that training average of the
     number. Setting ``select=True`` on the parent spline adds a selection
