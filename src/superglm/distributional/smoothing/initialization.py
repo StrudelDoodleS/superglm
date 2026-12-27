@@ -13,7 +13,9 @@ from superglm._lambda_box import information_unit, relative_bounds
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
+    complete_row_plan,
     expected_information_provider,
+    plan_observation,
 )
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.iteration import DistributionalEFSConfig
@@ -107,6 +109,34 @@ def _information_scaled_lambda(fisher: NDArray, penalty: NDArray, rank: float) -
     return float(np.max(d))
 
 
+def _estimated(layout: StackedLayout) -> set[str]:
+    return {
+        component.name
+        for component in layout.penalties
+        if component.lambda_policy is None or component.lambda_policy.mode != "fixed"
+    }
+
+
+def has_second_start(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    plan: FamilyLikelihoodPlan,
+    supplied: Mapping[str, float] | None,
+    config: DistributionalEFSConfig,
+) -> bool:
+    """Return whether a truncated or censored fit also has a complete-row scaled start.
+
+    Any entry in ``supplied``, an explicit ``config.initial_lambda``, or a family
+    without automatic information-scaled starts leaves the fit with one search.
+    """
+    return (
+        not (plan_observation(plan).is_complete or supplied or config.initial_lambda is not None)
+        and bool(_estimated(layout))
+        and getattr(family, "information_scaled_start", True)
+        and expected_information_provider(family, complete_row_plan(plan)) is not None
+    )
+
+
 def prepare_distributional_initialization(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -120,17 +150,22 @@ def prepare_distributional_initialization(
     chunk_size: ChunkSize | None,
     reuse_session: _DenseObservedReuseSession,
     phase_recorder: FitPhaseRecorder | None,
+    bounded_as_complete: bool = False,
 ) -> tuple[dict[str, float], NDArray | None, tuple[tuple[str, float], ...]]:
     """Resolve overrides, then calibrate missing starts at admitted coefficients.
 
     Families without expected information, families that set
     ``information_scaled_start = False``, and blocks with unresolved numerical
     rank retain the fallback start (``family.starting_lambda`` if declared,
-    otherwise ``0.1``), clipped to the requested bounds.
+    otherwise ``0.1``), clipped to the requested box bounds. Truncated or
+    censored plans also have no expected information, so they keep the fallback
+    unless ``bounded_as_complete=True`` reads their expected information as
+    complete rows. That changes only the starting smoothing parameters and the
+    search box, never the likelihood.
 
     The third value, under ``config.relative_box``, is each penalty's
     information unit (``_lambda_box``): the mean expected information of its
-    predictor at the starting coefficients, one row at a time. Families without
+    predictor at the starting coefficients, one row at a time. Plans without
     expected information have none, and every component then keeps the unit
     box. Estimated starts are clipped to their component's box, and the
     starting coefficients that pass computes are returned for the first fit.
@@ -144,17 +179,16 @@ def prepare_distributional_initialization(
         resolved = initialize_distributional_lambdas(
             layout, supplied, replace(config, initial_lambda=fallback)
         )
-    estimated = {
-        component.name
-        for component in layout.penalties
-        if component.lambda_policy is None or component.lambda_policy.mode != "fixed"
-    }
+    estimated = _estimated(layout)
     automatic = {
         name
         for name in estimated
         if config.initial_lambda is None and (supplied is None or name not in supplied)
     }
-    provider = expected_information_provider(family, likelihood_plan)
+    information_plan = (
+        complete_row_plan(likelihood_plan) if bounded_as_complete else likelihood_plan
+    )
+    provider = expected_information_provider(family, information_plan)
     calibrate = bool(automatic) and getattr(family, "information_scaled_start", True)
     if provider is None or not (calibrate or (config.relative_box and estimated)):
         if config.relative_box:
@@ -206,7 +240,7 @@ def prepare_distributional_initialization(
             pass_factors=context.pass_factors,
         )
     information = transform_natural_information(
-        provider.expected_information_natural(theta, context.likelihood_plan), eta, context.links
+        provider.expected_information_natural(theta, information_plan), eta, context.links
     )
     diagonal = {
         left: packed_index

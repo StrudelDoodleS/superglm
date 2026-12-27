@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -121,6 +122,19 @@ def _revalidated_endpoint_directions(
     return ()
 
 
+class SearchWork(NamedTuple):
+    """Work counts for a smoothing search whose answer was not kept."""
+
+    outer_iterations: int
+    coefficient_fits: int
+    inner_iterations: int
+
+    @classmethod
+    def of(cls, result: DistributionalEFSResult) -> SearchWork:
+        fits = result.coefficient_fits
+        return cls(result.iterations, len(fits), sum(fit.iterations for fit in fits))
+
+
 @dataclass(frozen=True)
 class DistributionalEFSResult:
     """Complete inner and outer histories for one safeguarded EFS fit.
@@ -176,6 +190,9 @@ class DistributionalEFSResult:
     efs_stop_gradient: Mapping[str, float] | None = None
     efs_stop_gradient_certificate: Mapping[str, float] | None = None
     efs_stop_gradient_withheld: str | None = None
+    # Work counts of the other search on a truncated or censored fit. ``diagnose()`` adds
+    # them to its totals, while the fields above describe the search that was kept.
+    set_aside: SearchWork | None = None
 
     @property
     def stationarity_bar(self) -> float:
