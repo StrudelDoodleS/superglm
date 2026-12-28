@@ -968,7 +968,9 @@ The mental model is:
 
 The working model holds $\mathbf{W}$ fixed within a step and has no term for
 how $\mathbf{W}$ moves with $\boldsymbol{\lambda}$, so this path stops near,
-not exactly at, the exact REML optimum. Where the REML surface is flat in a
+not exactly at, the exact REML optimum. The gap is wider for a random effect
+with few rows per level, where `fit_reml` warns
+([Choose a fitting path](../how-to/choose-a-fitting-path.md#when-a-random-effect-has-few-rows-per-level)). Where the REML surface is flat in a
 noise direction, it may also stop at a nearby stationary point with a large
 but not maximal $\lambda$. A tensor term whose margins share a block takes a
 damped Newton step on the pair instead of the plain step bound.

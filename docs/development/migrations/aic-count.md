@@ -109,6 +109,20 @@ the stored AIC and `log(n)` per level above the stored BIC (section 2 below).
   total EDF, per-term EDF and `drop1()`, matching a fresh fit. One case remains: a claim-free level
   identical to a level of another factor (such as a make with one model) is counted twice (`+2` AIC
   and `+log(n)` BIC); refit the model to clear it.
+- The same +1 count now applies to a factor level paired with a curve-by-level interaction on a
+  stretch of an `OrderedCategorical` (such as `above(...)` or `below(...)`) when every response
+  for that level outside the stretch sits on a boundary (for example, all 0) while responses inside
+  the stretch do not. Because the stretch curve absorbs any constant shift on the stretch without
+  penalty, the level's main effect acts only on the boundary rows outside it: `effective_df` rises
+  by 1 per independent such level (AIC by `+2`, BIC by `+ log(n)`) on unbinned `SuperGLM.fit_reml()`
+  and on both unbinned and binned `SuperLSS.fit_reml()`, so the exact and binned routes now agree
+  with each other and with a plain separated factor level's count.
+- Under default `separation="warn"`, `SuperGLM.fit_reml()` holds those outside-stretch rows out of
+  the smoothing search like other separated cells; both `SuperGLM` and `SuperLSS` now emit a
+  `SeparationWarning`, withhold the affected level's standard error and curve test, and flag those
+  rows with `NonEstimablePredictionWarning` at prediction time. A level bounded by a fit-time
+  relativity cap adds nothing; under `SuperGLM` `separation="error"` or `"ignore"`, the REML hold
+  is off and the exact and binned routes can still differ by 1.
 
 ## 3. `term_drop_diagnostics()` fills `delta_aic` and `delta_bic`
 

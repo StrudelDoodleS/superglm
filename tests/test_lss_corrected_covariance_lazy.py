@@ -901,7 +901,7 @@ def test_a_fellner_schall_stop_of_an_endgame_fit_is_not_told_to_run_the_endgame(
 def test_a_two_piece_fit_is_not_told_to_run_the_endgame() -> None:
     """A two-piece curvature jumps at the join, so its open stop gets no Newton remedy.
 
-    The default Fellner-Schall fit is relabelled to a stop the remedy would
+    The default ``outer="efs+finish"`` fit is relabelled to a stop the remedy would
     otherwise address. Mutation check: deciding the advice by the fitted outer
     alone offered ``outer='efs+newton'``.
     """
@@ -912,7 +912,7 @@ def test_a_two_piece_fit_is_not_told_to_run_the_endgame() -> None:
     family = TwoPieceNormalLSS()
     model = SuperLSS(family, family.location(s("x", kind="cr", k=6)), family.scale(), family.skew())
     fitted = model.fit_reml(frame, response)._require_fitted()
-    assert fitted.smoothing is not None and fitted.smoothing.config.outer == "efs"
+    assert fitted.smoothing is not None and fitted.smoothing.config.outer == "efs+finish"
     altered = _with_smoothing_stop(fitted, reason="practical_plateau", converged=True)
     with pytest.warns(ConvergenceWarning, match="before reaching an optimum") as record:
         posterior_covariance(altered, kind="corrected")

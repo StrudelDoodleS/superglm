@@ -1692,8 +1692,7 @@ same LAML criterion, with its rows and columns left out of the Laplace
 determinant (Wood, Pya and Säfken 2016, sec. 3.3). `fit()` estimates those
 coefficients from the penalised log-likelihood instead, so refitting at
 `fit_reml()`'s smoothing parameters gives a slightly different estimate.
-`TwoPieceNormalLSS` and
-`TwoPieceLogNormalLSS` default to `outer="efs"`. Set `outer="efs+newton"` for a
+Set `outer="efs+newton"` for a
 two-stage search with a shorter warm-up, which hands over on any Fellner–Schall
 stop:
 
@@ -1736,12 +1735,18 @@ such fits at a stationary point once they reach a plateau, usually in far fewer
 iterations. A fit that stops some other way first, such as with a term whose
 λ wants to pass the cap, keeps that stop. `outer="efs+newton"` also takes those
 fits to the endgame, at a cost in fit time that depends on the model: on some
-fits it is faster than the warm-up alone, on others slower. The endgame is not
-advised
-for `TwoPieceNormalLSS` and `TwoPieceLogNormalLSS`, whose row curvature jumps
-where the two pieces join: Newton's quadratic model assumes a smooth objective
-(Wood, Pya and Säfken 2016), and in our checks the endgame stopped short of a
-stationary point on these families.
+fits it is faster than the warm-up alone, on others slower.
+
+`TwoPieceNormalLSS` and `TwoPieceLogNormalLSS` also default to
+`outer="efs+finish"`. Their row curvature jumps where the two pieces meet, so
+the LAML score can jump whenever an observation crosses the join, whereas
+Newton's quadratic model assumes a smooth objective (Wood, Pya and Säfken
+2016). When a search with a finish stops at such a jump, it reports
+`objective_rejected` with `converged=False` and the warning notes the possible
+curvature jump. Another start can converge to materially different curves, so
+refit from another `initial_lambda` and compare before relying on the fit; a
+lower `reml_diagnostics()["objective"]` is not proof of a better model if a
+shape parameter sits at its limit.
 
 Here, `smoothing_certified_` reports the existing numerical stationarity
 contract in log smoothing parameters, together with converged coefficient fits
@@ -1901,7 +1906,10 @@ reports `stationary` if the finish reaches a stationary point, and
 to its cap with the gradient still pointing outward, the fit reports
 `lambda_cap_unresolved`, unless an exact face settles it. In the two excepted
 cases the fit keeps the stop described above. Fits can remain
-start-dependent; vary `initial_lambda` when comparing solutions.
+start-dependent: refit from different `initial_lambda` values and compare
+`reml_diagnostics()["objective"]`, keeping the lower score (provided neither
+fit warns about undetermined terms or has a shape parameter sitting at its
+limit).
 
 A Fellner--Schall step can also fail outright: the LAML rises at the full step
 and at every shorter one. Under `efs` and `efs+finish` the fit stops there and
@@ -2483,8 +2491,10 @@ order you are likely to meet them.
 - **Automatic smoothing aims at a stationary point, not a proven global
   optimum**, and under the default `practical_reml=True` it may stop
   earlier, on a practical plateau, with the smoothing residual still above
-  the stationarity tolerance. Fits can depend on the start; vary
-  `initial_lambda` when comparing solutions.
+  the stationarity tolerance. Fits can depend on the start: where the choice
+  matters, refit from two or three values of `initial_lambda` and compare
+  `reml_diagnostics()["objective"]`, preferring the lower score when neither
+  fit has warnings on undetermined terms or a shape parameter at its limit.
 - **Not built yet:** confidence bands for interaction surfaces, and more
   count families. The joint covariance those will need is already kept on
   the fit.

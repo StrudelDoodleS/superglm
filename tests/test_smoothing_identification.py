@@ -5,6 +5,8 @@ The ``SuperGLM`` fixtures are ``test_reml_plateau_start``'s: nine selected P-spl
 and an intercept, so 82 coefficients; ``fit_ncv`` reads the same fixtures. The ``SuperLSS``
 fixture is a Gaussian location with two P-splines of ``k=10`` and a scale with one of ``k=8``:
 27 coefficients over both parameters.
+
+The final tests cover random effects with too few rows per level for REML's Laplace approximation (#1084).
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize_scalar
 from sklearn.model_selection import KFold
 
 from superglm import (
@@ -25,6 +28,7 @@ from superglm import (
     Tweedie,
     cross_validate,
     families,
+    re,
     s,
 )
 from superglm.reml.identified import WeakIdentificationWarning
@@ -359,3 +363,118 @@ def test_a_superlss_warning_raised_as_an_error_keeps_the_refit_settings():
             model.fit_reml(X, y)
     assert model._require_fitted().fit_state.smoothing is not None
     assert model._fit_settings["method"] == "fit_reml"
+
+
+def _yes_no_book(rows: int, levels: int, seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+    """Simulate ``levels`` groups of ``rows`` binary observations with log-odds -1 plus a N(0, 1) group effect (#1084)."""
+    rng = np.random.default_rng(seed)
+    level = np.repeat(np.arange(levels), rows)
+    odds = np.exp(rng.normal(size=levels)[level] - 1.0)
+    yes = rng.binomial(1, odds / (1.0 + odds)).astype(float)
+    return pd.DataFrame({"g": level.astype(str)}), yes
+
+
+def _thin(model) -> dict[str, dict[str, float]]:
+    record = model.diagnostics()["_model"].get("smoothing_identification", {})
+    return record.get("random_effects", {})
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+def test_a_random_effect_of_few_yes_no_rows_a_level_is_told(discrete):
+    """Verify that a thin binary random effect warns with an accurate bias estimate and dense levels stay silent.
+
+    With 400 levels of 3 binary rows (true SD 1.0), REML understates the SD against numerical
+    integration (0.69 exact, 0.62 binned vs 0.84 grid) and must report ``missing_share`` within
+    0.08; 100 levels of 30 rows must stay silent. Mutations: dropping the check, variance or credibilities.
+    """
+    X, y = _yes_no_book(3, 400, 0)
+    model = SuperGLM("binomial", terms=[re("g")], discrete=discrete)
+    (note,) = _notes(lambda: model.fit_reml(X, y))
+    assert note == model.diagnostics()["_model"]["smoothing_identification"]["note"]
+    yes, count = np.unique(np.bincount(X["g"].astype(int), weights=y), return_counts=True)
+    z = np.linspace(-8.0, 8.0, 321)[:, None]
+
+    def value(log_sd: float) -> float:
+        eta = np.linspace(-3.0, 1.0, 161)[:, None, None] + np.exp(log_sd) * z
+        level = yes * eta - 3.0 * np.logaddexp(0.0, eta) - 0.5 * z**2
+        total = np.log(np.exp(level).sum(axis=1)) @ count
+        return -(total.max() + np.log(np.exp(total - total.max()).sum()))
+
+    exact = float(np.exp(minimize_scalar(value, bounds=(-2.0, 2.0), method="bounded").x))
+    told = _thin(model)["g"]
+    assert told["standard_deviation"] == model.random_effects("g").standard_deviation
+    assert told["rows_per_level"] == 3.0
+    assert 1.0 - told["standard_deviation"] / exact > 0.15
+    assert told["missing_share"] == pytest.approx(
+        1.0 - told["standard_deviation"] / exact, abs=0.08
+    )
+    assert f"'g': 3 rows per level, standard deviation {told['standard_deviation']:.3g}" in note
+    assert ("discrete=False" in note) == discrete
+
+    X, y = _yes_no_book(30, 100, 0)
+    assert _notes(lambda: model.fit_reml(X, y)) == []
+    assert _thin(model) == {}
+
+
+def test_nested_effects_are_judged_beside_each_other():
+    """Verify that nested binary random effects stay silent when unbinned bias is small and warn when binned.
+
+    For 400 districts of 2 clinics (5 binary rows each), joint integration puts the exact shortfall
+    at 8% and 4% (silent) and the binned shortfall at 35% and 31% (both flagged). Mutations:
+    inverse-Hessian credibilities (false alarm on exact) or one shared formula for both routes.
+    """
+    rng = np.random.default_rng(218)
+    clinic = np.repeat(np.arange(800), 5)
+    eta = -0.5 + 2.0 * rng.normal(size=800)[clinic] + 1.5 * rng.normal(size=400)[clinic // 2]
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(-eta))).astype(float)
+    X = pd.DataFrame({"g": clinic.astype(str), "h": (clinic // 2).astype(str)})
+    terms = [re("g", nested_in="h"), re("h")]
+    model = SuperGLM("binomial", terms=terms)
+    assert _notes(lambda: model.fit_reml(X, y)) == []
+    binned = SuperGLM("binomial", terms=terms, discrete=True)
+    assert len(_notes(lambda: binned.fit_reml(X, y))) == 1
+    assert {name: told["rows_per_level"] for name, told in _thin(binned).items()} == {
+        "g": 5,
+        "h": 10,
+    }
+
+
+def test_the_order_of_the_levels_and_absent_ones_do_not_matter():
+    """Verify that the thin-level warning is invariant to declared level ordering and absent levels.
+
+    Otherwise reordering ``levels=`` or keeping unused historical levels would change the reported
+    rows per level or suppress the warning. Mutation: dividing by all declared levels.
+    """
+    X, y = _yes_no_book(3, 200, 1)
+    model = SuperGLM("binomial", terms=[re("g")])
+    (note,) = _notes(lambda: model.fit_reml(X, y))
+    names = [name for k in reversed(range(200)) for name in (f"absent {k}", str(k))]
+    other = SuperGLM("binomial", terms=[re("g", levels=names)])
+    assert _notes(lambda: other.fit_reml(X, y)) == [note]
+    assert _thin(other)["g"] == pytest.approx(_thin(model)["g"], rel=1e-3)
+
+
+def test_the_check_of_thin_levels_leaves_the_fit_alone(monkeypatch):
+    """Verify that the thin-level diagnostic leaves fitted smoothing parameters and predictions bit-identical."""
+    from superglm.model import reml_finalize
+
+    X, y = _yes_no_book(3, 200, 1)
+    model, bare = (SuperGLM("binomial", terms=[re("g")]) for _ in range(2))
+    assert len(_notes(lambda: model.fit_reml(X, y))) == 1
+    monkeypatch.setattr(reml_finalize, "thin_level_record", lambda *a: None)
+    assert _notes(lambda: bare.fit_reml(X, y)) == []
+    assert model._reml_lambdas == bare._reml_lambdas
+    np.testing.assert_array_equal(model.predict(X), bare.predict(X))
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("held", [False, True], ids=["gaussian", "held lambda"])
+def test_thin_levels_are_not_told_where_reml_approximates_nothing(held):
+    """Pin silence on 3-row levels for Gaussian fits (exact REML) and binary random effects with fixed ``lambda``."""
+    X, y = _yes_no_book(3, 200, 1)
+    term = re("g", lambda_policy=LambdaPolicy.fixed(1.0)) if held else re("g")
+    model = SuperGLM("binomial" if held else "gaussian", terms=[term])
+    if not held:
+        y = y + np.random.default_rng(3).normal(size=y.size)
+    assert _notes(lambda: model.fit_reml(X, y)) == []
+    assert _thin(model) == {}

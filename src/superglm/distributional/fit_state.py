@@ -1042,11 +1042,19 @@ def _dropped_direction_disclosure(
     return lss_dropped_direction_message(family_label(family), names, zero_se=zero_se)
 
 
-def _separated(layout: StackedLayout, predictors: Sequence[CompiledPredictor]) -> NDArray[np.bool_]:
-    """Return a boolean mask of coefficients named by the separation scan as having no finite estimate."""
+def _separated(
+    layout: StackedLayout, predictors: Sequence[CompiledPredictor]
+) -> tuple[NDArray[np.bool_], NDArray[np.float64] | None]:
+    """Return ``(mask, directions)`` for coefficients and joint sets flagged by the separation scan.
+
+    ``mask`` marks coefficients with no finite estimate; ``directions`` has shape
+    ``(n_coefficients, K)`` with one linearly independent direction per joint separated effect
+    (deduplicated by row movement), or ``None`` if there are none.
+    """
+    from superglm.diagnostics.separation import dense_directions, separated_sets_of
     from superglm.model.separated_levels import separated_coefficients
 
-    named = np.zeros(layout.n_coefficients, dtype=bool)
+    named, sets = np.zeros(layout.n_coefficients, dtype=bool), []
     for state, predictor in zip(layout.predictors, predictors, strict=True):
         terms: Any = predictor.compiled
         flags = separated_coefficients(terms.groups, terms.specs, terms.interaction_specs)
@@ -1055,7 +1063,15 @@ def _separated(layout: StackedLayout, predictors: Sequence[CompiledPredictor]) -
             named[end - len(flags) + 1 : end] = flags[:-1]
             if state.intercept_index is not None:
                 named[state.intercept_index] = flags[-1]
-    return named
+            places = [its.places for its in separated_sets_of(terms.specs, terms.interaction_specs)]
+            if (own := dense_directions(places, len(flags))) is not None:
+                # Deduplicate directions that move the same rows (e.g. a factor nested in another).
+                moves = np.column_stack([terms.design.matvec(way[1:]) + way[0] for way in own.T])
+                sizes, turn = np.linalg.eigh(moves.T @ moves)
+                own = own @ turn[:, sizes > 1e-9 * sizes[-1]]
+                sets.append(np.zeros((layout.n_coefficients, own.shape[1])))
+                sets[-1][state.coefficient_slice] = own[int(state.intercept_index is None) :]
+    return named, np.hstack(sets) if sets else None
 
 
 def _curvature_disclosures(
@@ -1283,7 +1299,8 @@ def prepare_distributional_fit_state(
         raise TypeError("retain_rows must be bool")
     if solver_result.family_likelihood_plan_identifier != likelihood_plan.plan_identifier:
         raise ValueError("solver result must identify the supplied root likelihood plan")
-    inference = compute_joint_inference(layout, solver_result, rule_free=rule_free)
+    separated, sets = _separated(layout, compiled_predictors)
+    inference = compute_joint_inference(layout, solver_result, rule_free=rule_free, separated=sets)
     requested_solver_config = (
         solver_result.config if smoothing is None else smoothing.coefficient_fits[0].config
     )
@@ -1331,7 +1348,7 @@ def prepare_distributional_fit_state(
         layout,
         covariance=kept(inference, "covariance"),
         covariance_source=rule_free,
-        separated=_separated(layout, compiled_predictors),
+        separated=separated,
     )
     floor_note = _floor_note(family, solver_result, layout)
     result = DistributionalFitResult(

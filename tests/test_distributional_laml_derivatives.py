@@ -2025,13 +2025,102 @@ def test_direction_sets_of_one_agree_with_one_set(monkeypatch) -> None:
     monkeypatch.setattr(rows_module.BinnedRows, "cross_jobs", counted)
     monkeypatch.setattr(derivatives_module, "resolve_max_memory", lambda: 4 * per_direction)
     split = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
-    assert sets == [1] * len(whole.names)
+    # At this memory cap the Hessian pass holds one matrix at a time and reforms later ones beside it.
+    count = len(whole.names)
+    assert sets == [1] * (count * (count + 1) // 2)
     for name in _LAML_RESULTS:
         reference = getattr(whole, name)
         tolerance = 2.0**-53 * 64 * layout.n_coefficients * np.max(np.abs(reference), initial=1.0)
         np.testing.assert_allclose(
             getattr(split, name), reference, rtol=0.0, atol=tolerance, err_msg=name
         )
+
+
+@pytest.mark.parametrize("binned", [False, True])
+@pytest.mark.parametrize("authority", ["analytic", "finite-difference"])
+@pytest.mark.parametrize("case", ["K2", "K3"])
+def test_a_hessian_pass_in_runs_equals_the_one_that_holds_every_matrix(
+    case, authority, binned, monkeypatch
+) -> None:
+    """Verify that streaming LAML Hessian passes match holding every direction matrix in memory.
+
+    If this failed, fits exceeding the memory allowance would return different Hessians or error
+    certificates than unconstrained fits, or silently bypass the streaming route (mutation checks:
+    pairing a run only with itself, or omitting a later matrix's penalty).
+    """
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    family, layout, y, plan, options = _binned_case(case)
+    family = _binned_family(family, authority)
+    matrices = bounded_predictor_matrices(layout)
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    if not binned:
+        monkeypatch.setattr(derivatives_module, "binned_rows", lambda layout: None)
+    name, at = ("_binned_crosses", 3) if binned else ("_cross_all", 2)
+    real, formed = getattr(derivatives_module, name), []
+
+    def counted(*args):
+        formed.append(args[at].shape[1])
+        return real(*args)
+
+    monkeypatch.setattr(derivatives_module, name, counted)
+    whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    count, passes = len(whole.names) + len(layout.held), 1 if binned else len(range(0, len(y), 97))
+    assert sum(formed) == passes * count
+    formed.clear()
+    room = 3 * 8 * layout.n_coefficients**2
+    monkeypatch.setattr(derivatives_module, "resolve_max_memory", lambda: 4 * room)
+    monkeypatch.setattr(derivatives_module, "_PRODUCT_BYTES", 1 << 12, raising=False)
+    runs = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    assert sum(formed) == passes * (count + sum(range(count - 2, 0, -2)))
+    tolerance = 2.0**-53 * 64 * layout.n_coefficients * np.max(np.abs(whole.hessian), initial=1.0)
+    for name in ("hessian", "hessian_certificate"):
+        np.testing.assert_allclose(
+            getattr(runs, name), getattr(whole, name), rtol=0.0, atol=tolerance, err_msg=name
+        )
+
+
+@pytest.mark.parametrize("binned", [False, True])
+def test_a_wide_hessian_pass_holds_one_matrix_for_each_direction(binned, monkeypatch) -> None:
+    """Verify that a wide LAML Hessian pass holds at most one direction stack and respects ``max_memory``.
+
+    Guards against regression where wide ``SuperLSS`` fits allocated six or more ``(M, P, P)``
+    stacks at once and exhausted memory under ``outer="efs+newton"`` (#1092).
+    """
+    import tracemalloc
+
+    from superglm.distributional._row_design import bounded_predictor_matrices
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({f"x{j}": rng.uniform(size=700) for j in range(12)})
+    curves = {name: Spline(kind="cr", k=9, select=True) for name in frame}
+    y = np.sin(4 * frame["x0"]) + 0.4 * rng.normal(size=700)
+    family, layout, y, plan, options = _binned_fit(
+        GaussianLS(), frame, y, [Predictor("location", curves), Predictor("scale", curves)], binned
+    )
+    monkeypatch.setattr(derivatives_module, "_PRODUCT_BYTES", 1 << 20, raising=False)
+    peaks = []
+    real = derivatives_module._hessian_pass
+
+    def traced(*args, **kwargs):
+        tracemalloc.start()
+        try:
+            return real(*args, **kwargs)
+        finally:
+            peaks.append(tracemalloc.get_traced_memory()[1])
+            tracemalloc.stop()
+
+    monkeypatch.setattr(derivatives_module, "_hessian_pass", traced)
+    # Pass dense arrays, or tracemalloc counts a leak as the pass's memory. Slicing sparse rows
+    # calls np.cumsum(..., out=...), which never frees its output array on numpy 2.3.0 and 2.3.1.
+    matrices = tuple(matrix[slice(0, len(y))] for matrix in bounded_predictor_matrices(layout))
+    derivatives = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    stack = 8 * len(derivatives.names) * layout.n_coefficients**2
+    monkeypatch.setattr(derivatives_module, "resolve_max_memory", lambda: 4 * stack // 8)
+    laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
+    assert peaks[0] < 2 * stack and peaks[1] < stack
 
 
 def test_a_row_weight_past_float64_stops_the_derivative_not_the_fit(monkeypatch) -> None:

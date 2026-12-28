@@ -1672,13 +1672,13 @@ class _SmoothingSearch:
         self.endgame_outcome = mark.endgame_outcome
 
     def _endgame_from_here(self, budget: int) -> tuple[NewtonEndgameOutcome, bool]:
-        """Run the endgame and take the state it ends at; whether a plateau's finish stalled.
+        """Run the endgame from the current state and return ``(outcome, stalled)``.
 
-        A finish that stalls after trying a step on the derivative-free Hessian is run again
-        from where it started on the exact one, so such a step never costs the search its
-        convergence. A finish ``max_iterations`` cut short, below its own budget, did not
-        stall: the limit only stops the search, at the state the finish reached, whatever
-        the plateau it started from.
+        A stalled finish that tried any step on the penalty-only Hessian restarts from its
+        entry point on the exact Hessian, except on a family with discontinuous curvature
+        whose final rejected step already used the exact Hessian. A finish stopped early by
+        ``max_iterations`` below its own budget is not treated as stalled and keeps the state
+        it reached.
         """
         mark = self._mark()
         entry = mark.state
@@ -1687,10 +1687,15 @@ class _SmoothingSearch:
         # A Newton step (it records its ridge) with no exact Hessian pass is one on the
         # derivative-free Hessian, whatever its row names: it may have landed on a bound,
         # and a refused one still spent the finish's budget.
-        if stalled and any(
+        retry = stalled and any(
             step.newton_ridge is not None and step.hessian_certificate is None
             for step in self.history[mark.history_length :]
-        ):
+        )
+        exact_last = retry and self.history[-1].hessian_certificate is not None
+        if exact_last and outcome.kind == "objective_rejected":
+            capabilities = getattr(self.family, "capabilities", None)
+            retry = getattr(capabilities, "continuous_curvature", True)
+        if retry:
             self._rewind(mark)
             outcome = self._endgame_at(entry, budget, exact=True)
             stalled = self._stalled(outcome, budget)

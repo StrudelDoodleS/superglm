@@ -9,12 +9,13 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from superglm import Spline
+from superglm import ConvergenceWarning, Spline, SuperLSS, s
 from superglm.distributional import GaussianLS, Predictor
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.kernels import two_piece as tp
+from superglm.distributional.smoothing import loop
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Numeric
 from tests.bound_predictor_fixtures import model_from_templates
@@ -177,6 +178,53 @@ def test_the_hessian_kink_does_not_hide_behind_a_silent_nonconvergence():
     # the kink sits under every observation; a Newton path broken by it would not recover the skew
     fitted_skew = float(model.predict_parameters(frame)["skew"].iloc[0])
     assert abs(fitted_skew - 0.7) <= 0.15, fitted_skew
+
+
+def _two_curves(seed):
+    rng = np.random.default_rng(seed)
+    x, z = rng.uniform(size=(2, 500))
+    left = rng.uniform(size=500) < 0.3
+    noise = np.where(left, -np.abs(rng.normal(0, 0.3, 500)), np.abs(rng.normal(0, 0.7, 500)))
+    return pd.DataFrame({"x": x, "z": z}), np.sin(6 * x) + z + noise
+
+
+def test_the_default_search_finishes_where_the_plain_updates_can_not():
+    """Verify that a two-piece default fit converges where plain ``outer="efs"`` stalls on ``objective_rejected``.
+
+    Without the default Newton finish, users saw non-convergence warnings on smooth regions away
+    from any curvature jump (#593).
+    """
+    frame, y = _two_curves(17)
+
+    def search(**outer):
+        family = TwoPieceNormalLSS()
+        model = SuperLSS(family, location=[s("x"), s("z")], scale=[s("x")])
+        return model.fit_reml(frame, y, **outer)._require_fitted().smoothing
+
+    with pytest.warns(ConvergenceWarning, match="objective_rejected"):
+        plain = search(outer="efs")
+    default = search()
+    assert default.converged and default.convergence_reason == "stationary"
+    assert default.objective <= plain.objective
+
+
+def test_a_finish_refused_at_a_jump_is_not_run_again(monkeypatch):
+    """Verify that a two-piece finish rejected on an exact-Hessian step is not restarted from its entry point.
+
+    Prevents redundant full-Hessian restarts when a curvature jump rejects the final exact step (#593).
+    """
+    runs, endgame = [], loop.run_newton_endgame
+
+    def counted(*args, **kwargs):
+        runs.append(kwargs["efs_config"].newton_hessian)
+        return endgame(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "run_newton_endgame", counted)
+    family = TwoPieceNormalLSS()
+    model = SuperLSS(family, location=[s("x"), s("z")], scale=[s("x")])
+    with pytest.warns(ConvergenceWarning, match="objective_rejected"):
+        model.fit_reml(*_two_curves(4))
+    assert runs == ["penalty"]
 
 
 def test_fisher_curvature_request_is_honoured():

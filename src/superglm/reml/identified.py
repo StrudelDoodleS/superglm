@@ -87,6 +87,15 @@ class SmoothingIdentificationWarning(WeakIdentificationWarning):
     ``SuperLSS`` in ``model.diagnose()`` as the finding
     ``smoothing.identification``. To remove the warning, use fewer or simpler
     terms, fix the smoothing parameters, or fit more rows.
+
+    In ``SuperGLM.fit_reml`` (when the coefficient-count check above does not
+    already fire), this warning also fires for an estimated ``RandomEffect``
+    with too few rows per level for REML's Laplace approximation (most often
+    with binary responses), where the fitted standard deviation is likely 10%
+    or more too small. The warning and the ``"random_effects"`` entry of
+    ``model.diagnostics()["_model"]["smoothing_identification"]`` report each
+    flagged term's fitted ``standard_deviation``, ``rows_per_level`` and
+    estimated ``missing_share``; the fitted model itself is unchanged.
     """
 
 

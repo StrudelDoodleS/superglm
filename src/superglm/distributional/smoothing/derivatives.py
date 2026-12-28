@@ -125,6 +125,8 @@ _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], 
 _ROW_CHUNK = 4096
 #: Most bytes of row-chunk addends the Hessian pass holds before reducing them in order.
 _HELD_ADDEND_BYTES = 16 << 20
+#: Scratch byte budget for one chunked trace or cross-product contraction in the Hessian pass.
+_PRODUCT_BYTES = 16 << 20
 #: A family's row block holds its state and intermediates beside its result: up to this
 #: many times the result's bytes, its working set on the crew.
 _FAMILY_SCRATCH = 10
@@ -510,7 +512,7 @@ def _binned_crosses(
                 break
         if ok:
             return arrows, kept_levels, None if beside is None else beside()
-    crosses = np.empty((count, width, width), dtype=np.float64)
+    crosses = np.zeros((count, width, width), dtype=np.float64)
     if stacked is None:
         stacked = np.ascontiguousarray(np.stack(first), dtype=np.float64)
 
@@ -528,7 +530,8 @@ def _binned_crosses(
             if kept_levels is not None and start == 0 and stop == count
             else tables.direction_rows(directions[:, start:stop], slices)
         )
-        section = None if eta is None else tables.cross_jobs(stacked, eta, slices, width)
+        out = crosses[start:stop]
+        section = None if eta is None else tables.cross_jobs(stacked, eta, slices, width, out)
         block = None
         if section is not None:
             jobs, finish, job_bytes = section
@@ -538,8 +541,8 @@ def _binned_crosses(
                 value, pending = pending(_Section(jobs, job_bytes, CROSS_KERNELS)), None
             block = finish()
         if block is None:
-            block = np.stack([grouped(k, eta, k - start) for k in range(start, stop)])
-        crosses[start:stop] = block
+            for k in range(start, stop):
+                crosses[k] = grouped(k, eta, k - start)
         if stop - start == count:
             kept = eta
         eta = None
@@ -1970,15 +1973,34 @@ def _gradient_pass(
     )
 
 
-def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivatives:
-    """The Hessian on top of a gradient pass; ``reused`` means its stencils came from an earlier call.
+def _product_traces(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return ``(len(left), len(right))`` pairwise traces ``tr(left[i] @ right[j])`` in bounded row slabs."""
+    width = left.shape[1]
+    traces = np.zeros((len(left), len(right)), dtype=np.float64)
+    step = max(1, _PRODUCT_BYTES // (8 * width * max(len(left), len(right))))
+    for start in range(0, width, step):
+        rows = slice(start, start + step)
+        turned = np.transpose(left[:, :, rows], (0, 2, 1)).reshape(len(left), -1)
+        traces += turned @ right[:, rows].reshape(len(right), -1).T
+    return traces
 
-    Fourth derivatives come from the family's analytic second curvature
-    direction when available, else from second differences. The certificate
-    is a norm bound in the ``H`` metric so row leverage survives (derivation
-    in the comments below); every quantity is one row pass or ``O(m P^3)``.
+
+def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivatives:
+    """Compute the LAML Hessian on top of a gradient pass; ``reused`` flags cached stencils.
+
+    Fourth derivatives come from the family's analytic second curvature direction when
+    available, else from second differences. The certificate bounds error in the ``H``
+    metric so row leverage survives (derivation below); every quantity is one row pass
+    or ``O(m P^3)``. Holds one ``(m, P, P)`` direction stack when it fits within a quarter
+    of ``max_memory``; otherwise streams directions in runs and recomputes later blocks
+    beside each run, trading extra arithmetic for bounded memory.
     """
     p = gradient_pass
+    count, width = len(p.estimated), p.width
+    levels = levels_of(p.inverse) if p.tables is not None else ()
+    room = resolve_max_memory() // 4 // (8 * width * width)
+    # Split the memory allowance 4:1 between the held run and the secondary block paired beside it.
+    run = count if levels or count <= room else max(1, 4 * room // 5)
 
     def family_second(section: _Section = _NO_SECTION):
         if p.substitute:
@@ -2004,12 +2026,13 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
             p.layout,
             p.tables,
             p.first,
-            p.coefficient_directions,
+            p.coefficient_directions[:, :run],
             p.slices,
             family_second,
             p.stacked_first,
-            levels_of(p.inverse),
+            levels,
         )
+        kept = kept if run == count else None
     if analytic_second is not None:
         second, second_certificate = analytic_second
         evaluations = 0
@@ -2024,8 +2047,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         evaluations += p.result.evaluations
     n_observations, k_parameters = p.eta.shape
     estimated = p.estimated
-    count = len(estimated)
-    matrices, slices, width, beta = p.matrices, p.slices, p.width, p.beta
+    matrices, slices, beta = p.matrices, p.slices, p.beta
     # Each direction's matrix is an arrow, or else the inverse is multiplied out in full.
     by_blocks = p.tables is not None and isinstance(crosses, list)
     inverse = p.inverse if by_blocks else np.asarray(p.inverse)
@@ -2074,19 +2096,37 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         for part in norm_parts:
             hessian_error_norm += part
 
-    if p.tables is None:
-        crosses = np.zeros((count, width, width), dtype=np.float64)
+    def formed(low: int, high: int) -> NDArray[np.float64]:
+        """Form ``X' V_k X`` for directions ``[low, high)``.
+
+        On the first dense run (``low == 0``), also accumulates the three fourth-derivative sums.
+        """
+        if p.tables is not None:
+            some = p.coefficient_directions[:, low:high]
+            result = _binned_crosses(p.layout, p.tables, first, some, slices, None, p.stacked_first)
+            return cast(NDArray, result[0])
+        result = np.zeros((high - low, width, width), dtype=np.float64)
+        widest = max(block.stop - block.start for block in slices)
+        step = max(1, _PRODUCT_BYTES // (8 * max(chunk, width) * widest))
         for start in starts:
             rows = slice(start, min(start + chunk, n_observations))
             local = tuple(matrix[rows] for matrix in matrices)
             directions = [
-                local[q] @ p.coefficient_directions[slices[q]] for q in range(k_parameters)
+                local[q] @ p.coefficient_directions[slices[q], low : high if low else count]
+                for q in range(k_parameters)
             ]
-            packed = np.zeros((rows.stop - rows.start, count, channels), dtype=np.float64)
+            packed = np.zeros((rows.stop - rows.start, high - low, channels), dtype=np.float64)
             for q in range(k_parameters):
-                packed += directions[q][:, :, None] * first[q][rows, None, :]
-            crosses += _cross_all(local, slices, packed, width)
-            add(chunk_terms(rows, np.stack(directions), start))
+                packed += directions[q][:, : high - low, None] * first[q][rows, None, :]
+            for at in range(0, high - low, step):
+                some = slice(at, at + step)
+                result[some] += _cross_all(local, slices, packed[:, some], width)
+            if low == 0:
+                add(chunk_terms(rows, np.stack(directions), start))
+        return result
+
+    if p.tables is None:
+        crosses = formed(0, run)
     else:
         row_products = [
             p.tables.row_products(q, p.coefficient_directions[slices[q]])
@@ -2122,20 +2162,30 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         values, vectors = np.linalg.eigh(inverse)
         root = (vectors * np.sqrt(np.maximum(values, 0.0))) @ vectors.T
 
-    def direction(k: int) -> tuple[NDArray, NDArray, float]:
-        """``H_k = lambda_k S_k + X' V_k X``, ``H^-1 H_k`` and ``||H^-1/2 H_k H^-1/2||_2``.
+    # Store H_k @ beta_j (j <= k) and each direction's H-metric norm when H_k is first formed.
+    images: dict[int, NDArray[np.float64]] = {}
+    relative_norm = np.zeros(count, dtype=np.float64)
 
-        One task on the fit's crew, with ``V_k[i] = sum_q eta_k[i, q] D1_q[i]``.
+    def solved(block: NDArray[np.float64], low: int) -> NDArray[np.float64]:
+        """Overwrite ``block`` in place with ``H^-1 H_k`` for ``k`` in ``[low, low + len(block))``.
+
+        Adds ``lambda_k S_k`` to each ``X' V_k X`` (``V_k[i] = sum_q eta_k[i, q] D1_q[i]``),
+        records ``images[k]`` and ``relative_norm[k]`` on first visit, and dispatches one task per direction.
         """
-        component = estimated[k]
-        matrix = np.zeros((width, width), dtype=np.float64)
-        block = component.coefficient_slice
-        matrix[block, block] = lambda_values[k] * component.penalty
-        hessian = matrix + crosses[k]
-        if not measured:
-            return hessian, np.dot(inverse, hessian), 0.0
-        spectrum = np.linalg.eigvalsh(np.dot(np.dot(root, hessian), root))
-        return hessian, np.dot(inverse, hessian), float(np.max(np.abs(spectrum), initial=0.0))
+
+        def direction(k: int) -> None:
+            hessian, own = block[k - low], estimated[k].coefficient_slice
+            hessian[own, own] += lambda_values[k] * estimated[k].penalty
+            if k not in images:
+                images[k] = np.column_stack([np.dot(hessian, v) for v in beta_k[: k + 1]])
+                if measured:
+                    spectrum = np.linalg.eigvalsh(np.dot(np.dot(root, hessian), root))
+                    relative_norm[k] = np.max(np.abs(spectrum), initial=0.0)
+            hessian[:] = np.dot(inverse, hessian)
+
+        directions = list(range(low, low + len(block)))
+        pooled_for(direction, directions, 8 * 5 * width * width, long_items=True)
+        return block
 
     if by_blocks:
         hessians = [
@@ -2143,19 +2193,22 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
             for cross, component in zip(crosses, estimated, strict=True)
         ]
         product_trace = inverse.product_traces(hessians)
-        relative_norm = np.array(
-            [inverse.relative_norm(hessian) if measured else 0.0 for hessian in hessians]
-        )
+        for k, hessian in enumerate(hessians):
+            images[k] = np.column_stack([hessian @ vector for vector in beta_k[: k + 1]])
+            relative_norm[k] = inverse.relative_norm(hessian) if measured else 0.0
     else:
-        by_direction = pooled_for(
-            direction, list(range(count)), 8 * 5 * width * width, long_items=True
-        )
-        hessians = [hessian for hessian, _, _ in by_direction]
-        products = [product for _, product, _ in by_direction]
-        relative_norm = np.array([norm for _, _, norm in by_direction])
-        flat = np.stack([product.ravel() for product in products])
-        flat_transposed = np.stack([product.T.ravel() for product in products])
-        product_trace = flat_transposed @ flat.T
+        product_trace = np.zeros((count, count), dtype=np.float64)
+        step = max(1, run // 4)
+        for start in range(0, count, run):
+            stop = min(start + run, count)
+            held = solved(formed(start, stop) if start else cast(NDArray, crosses), start)
+            crosses = None
+            product_trace[start:stop, start:stop] = _product_traces(held, held)
+            for low in range(stop, count, step):
+                high = min(low + step, count)
+                beside = _product_traces(solved(formed(low, high), low), held)
+                product_trace[low:high, start:stop] = beside
+            del held
     # eta_kl drift through H_l's error: ||X_i delta beta_kl|| <= sqrt(tr G_i) e_l
     # ||H^1/2 beta_k||, with ||H^1/2 beta_k||^2 = -lambda_k (S_k beta) . beta_k; the rows'
     # share of it, sum_i sqrt(tr G_i) <|G_i w|, ||D1[i]||>, is ``drift_base``.
@@ -2177,7 +2230,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     right_hand_sides = np.empty((width, len(pairs)), dtype=np.float64)
     for index, (k, ell) in enumerate(pairs):
         component = estimated[k]
-        right_hand_side = hessians[ell] @ beta_k[k] + lambda_values[k] * _penalty_apply(
+        right_hand_side = images[ell][:, k] + lambda_values[k] * _penalty_apply(
             component, beta_k[ell]
         )
         if k == ell:
