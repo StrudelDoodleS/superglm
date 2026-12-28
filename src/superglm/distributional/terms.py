@@ -59,9 +59,10 @@ Section 2.4 also settles which rows ``f_hat`` is evaluated on: the statistic is
 computed through the QR factor of the term's model matrix, and "for large
 datasets, little is usually gained by using the whole of ``X_j`` to compute
 ``T_r``, and we might as well use a random sample of ``n_s`` of its rows".
-Every curve and smooth interaction is evaluated on its own fit's rows and columns
-(``_row_root``), rather than an even grid that would weight a skewed column's sparse tail
-equally with its body. Categorical cell
+That matrix is the working-weighted design behind ``F`` above, so its factor is a root of the
+term's own block of the fit's unpenalised information (``_information_root``): each row enters
+with its working weight (sample weight and local curvature), matching mgcv's "weighted by the
+iterative fitting weights", without reading training rows. Categorical cell
 interactions and numeric-by-categorical slopes use the same coefficient-block
 Wald chi-square test as a factor, without reading training rows.
 
@@ -99,7 +100,6 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from functools import partial
 from itertools import product
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -110,7 +110,6 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._group_matrix._group_matrix_execution import MatrixExecutionPlan
 from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
@@ -213,6 +212,11 @@ POPULATION_NOTE = (
 )
 #: Note reported in place of a term test for an ``"fs"`` interaction under non-unit case weights.
 CASE_WEIGHTS_NOTE = "no test: null distribution is unknown for case weights other than 1"
+#: Note reported in place of a term test when the test's effective degrees of freedom are below 0.
+NO_RANK_NOTE = (
+    "no test: this term's effective degrees of freedom are below 0; "
+    "simplify the term or compare the fit without it"
+)
 #: What the intercept of a parameter with a repaired term reports in place of its inference.
 REPAIRED_INTERCEPT_NOTE = (
     "re-estimated after the post-fit repair of {terms} (Constraint.postfit): inference withheld"
@@ -421,8 +425,8 @@ class _PreparedTermTest:
     # Fixed-covariance block read by the test of a random effect or closed curve
     # (paired with ``closed_influence``).
     random_effect: Matrix | None
-    # ``_row_root`` factor for a curve or smooth interaction, or ``None``.
-    design: NDArray[np.float64] | None
+    # Term's diagonal block of unpenalised data curvature for smooth-term tests, or ``None``.
+    information: NDArray[np.float64] | None
     alternative_edf: float | None
     closed_influence: NDArray[np.float64] | None = None
     # Cached ``_drawn_curves_test`` triple for an ``"fs"`` term, or ``None``.
@@ -1170,14 +1174,15 @@ def _term_lambdas(fitted: Any, qualified: str) -> dict[str, float]:
     }
 
 
-def _alternative_edf(fitted: Any, term_slice: slice, edf: float) -> float:
-    """Wood's alternative EDF, ``sum diag(2F - FF)`` over the term's block.
+def _alternative_edf(influence: Matrix, term_slice: slice) -> float:
+    """Return Wood's (2013, sec. 2.4) alternative EDF ``2 tr F_jj - tr(F_j. F_.j)``, floored at ``tr F_jj``.
 
-    ``JointInference.influence`` is the ``F = V X'WX`` of Wood (2013), section
-    2.4, so the sentence quoted in the module docstring translates directly:
-    ``2 tr F_jj - tr(F_j. F_.j)`` restricted to the term's coefficients.
+    When data curvature ``H`` is positive semidefinite, ``F - FF = V H V S`` has non-negative
+    block trace, so the floor is inactive; with indefinite observed curvature it stops a negative
+    direction from collapsing a positive-EDF term's test rank to zero.
     """
-    return 2.0 * float(edf) - square_trace(kept(fitted.inference, "influence"), term_slice)
+    edf = float(np.sum(influence.diagonal()[term_slice]))
+    return max(edf, 2.0 * edf - square_trace(influence, term_slice))
 
 
 def _block_wald(
@@ -1568,11 +1573,15 @@ def term_test(
     """Test one term against zero.
 
     A curve or smooth interaction uses the Wood (2013) statistic quoted in
-    the module docstring, at rank ``nu = sum diag(2F - FF)`` over the term's
-    coefficients and against the chi-square mixture of section 2.3 -- the scale
-    is modelled here, so the reference is never an F.  Smooth terms are
-    evaluated on the fit's own rows and columns (``n_points`` is ignored), and
-    an ``"fs"`` interaction uses the simulated restricted likelihood ratio test.  A factor,
+    the module docstring, at rank ``nu = max(tr F_jj, 2 tr F_jj - tr(F_j. F_.j))``
+    over the term's coefficients and against the chi-square mixture of section
+    2.3 — the scale is modelled here, so the reference is never an F. Smooth
+    terms are tested on their block of the fit's unpenalised information
+    (``n_points`` is ignored), and the test is withheld with ``NO_RANK_NOTE``
+    when the test rank is below zero. When a fit-time shape rule binds, smooth
+    terms, closed curves and ``"fs"`` interactions draw their covariance,
+    information and influence from the unconstrained fit. An ``"fs"``
+    interaction uses the simulated restricted likelihood ratio test.  A factor,
     a categorical cell interaction, or a numeric-by-categorical slope term gets
     the chi-square Wald test of its coefficient block without reading training
     rows.  A random effect, a closed curve with a period, and an interaction
@@ -1709,20 +1718,28 @@ def _prepare_term_test(
     # Closed curve or full-circle interaction only, not free special levels beside it.
     closed = parent is None and closes(compiled.specs, compiled.interaction_specs, owner)
 
-    def drawn_test() -> tuple[float, float, float]:
-        parts = [kept(fitted.inference, part) for part in ("covariance", "influence")]
-        blocks = [np.asarray(principal_block(part, term_slice)) for part in parts]
-        own = [part for part in fitted.layout.penalties if part.group_sl == term_slice]
-        return _drawn_curves_test(beta, *blocks, [penalty_component_dense_matrix(p) for p in own])
-
-    design = drawn = basis = grid = None
+    information, influence = fitted.inference.rule_free or (
+        kept(fitted.result, "terminal_data_curvature"),
+        kept(fitted.inference, "influence"),
+    )
+    own_information = alternative_edf = drawn = basis = grid = None
     if drawn_curves and not withheld:
-        drawn = _kept_with(frame, fitted.inference, qualified, drawn_test)
+        known = fitted.fit_state.drawn_tests or {}
+        if qualified not in known:
+            parts = [kept(fitted.inference, "covariance"), influence]
+            blocks = [np.asarray(principal_block(part, term_slice)) for part in parts]
+            own = [part for part in fitted.layout.penalties if part.group_sl == term_slice]
+            own = [penalty_component_dense_matrix(part) for part in own]
+            known = {**known, qualified: _drawn_curves_test(beta, *blocks, own)}
+            object.__setattr__(fitted.fit_state, "drawn_tests", known)
+        drawn = known[qualified]
     if spec is not None and not level_term and not ordered_curve:
         grid = _term_grid(frame, spec, _feature_label(fitted, parameter, term), points)
     if not (level_term or closed or drawn_curves or withheld):
-        root = partial(_row_root, fitted, state, term, term_slice)
-        design = _kept_with(frame, fitted.inference, qualified, root)
+        own_information = np.asarray(principal_block(information, term_slice))
+        alternative_edf = _alternative_edf(influence, term_slice)
+        if alternative_edf < -fitted.inference.reconciliation_tolerance:
+            withheld = NO_RANK_NOTE
         for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
             if group.name == str(term):
                 basis = term_test_basis(group, matrix)
@@ -1741,16 +1758,10 @@ def _prepare_term_test(
             if isinstance(spec, RandomEffect) or closed
             else None
         ),
-        closed_influence=(
-            principal_block(kept(fitted.inference, "influence"), term_slice) if closed else None
-        ),
+        closed_influence=principal_block(influence, term_slice) if closed else None,
         drawn=drawn,
-        design=design,
-        alternative_edf=(
-            None
-            if level_term or closed or drawn_curves
-            else _alternative_edf(fitted, term_slice, edf)
-        ),
+        information=own_information,
+        alternative_edf=alternative_edf,
         term_basis=basis,
         withheld=withheld,
         identified=identified,
@@ -1769,39 +1780,19 @@ def _prepare_term_test(
     )
 
 
-# Maximum entry count for a cached ``_row_root`` (~8 MB in float64, 1,000 columns square);
-# larger interactions are recomputed on each summary rather than retained on the frame.
-_KEPT_FACTOR_SIZE = 1_000_000
+def _information_root(information: NDArray, covariance: NDArray) -> NDArray[np.float64]:
+    """Return a basis-invariant root ``R`` of ``information`` on the range of ``covariance``.
 
-
-def _row_root(fitted: Any, state: Any, term: str, term_slice: slice) -> NDArray[np.float64]:
-    """Return a square root of ``X'X`` on a smooth term's fitted rows and columns.
-
-    Wood's (2013, section 2.4) test reads training rows only through this factor: binned when
-    the fit was binned, weighted by frequency counts under frequency semantics, with blank rows
-    contributing zero.
+    With ``V = L L'`` and ``L' H L = U D U'``, setting ``R = D^(-1/2) U' L' H`` over the
+    positive eigenvalues of ``D`` gives ``R V R' = D`` and ``R' R = H`` on the positive
+    subspace (Wood 2013, sec. 2.4). Clipping in ``V``-whitened coordinates ``D`` rather than
+    on ``H`` discards negative observed-curvature directions identically in every basis.
     """
-    compiled = _compiled_predictor(fitted, state.name).compiled
-    columns = zip(compiled.groups, compiled.design.group_matrices, strict=True)
-    start = state.coefficient_slice.start + (state.intercept_index is not None)
-    own = [x for group, x in columns if term_slice.start <= start + group.start < term_slice.stop]
-    fit, rows = fitted.fit_state, fitted.fit_state.retained_rows
-    counts = fit.row_counts if rows is None else rows.likelihood_weights.geometry_values
-    counts = np.ones(compiled.design.n) if counts is None else counts
-    gram = MatrixExecutionPlan(own, n=len(counts)).moments(counts).gram
-    scale = np.sqrt(np.maximum(gram.diagonal(), np.finfo(np.float64).tiny))
-    size, axes = np.linalg.eigh(gram / scale / scale[:, None])
-    size[size < len(size) * np.finfo(np.float64).eps * size[-1]] = 0.0
-    return np.sqrt(size)[:, None] * axes.T * scale
-
-
-def _kept_with(frame: EagerFrame, held: Any, name: str, form: Callable[[], Any]) -> Any:
-    """Return ``form()``, cached on ``frame`` under ``name`` for the fit owning ``held``."""
-    known, key = frame._row_factors, (id(held), name)
-    found = known[key] if key in known else (held, form())
-    if np.size(found[1]) <= _KEPT_FACTOR_SIZE:
-        known[key] = found
-    return found[1]
+    size, axes = np.linalg.eigh(covariance)
+    half = axes * np.sqrt(np.maximum(size, 0.0))
+    size, axes = np.linalg.eigh(half.T @ information @ half)
+    size[size <= len(size) * np.finfo(np.float64).eps * size[-1]] = np.inf
+    return (half @ axes / np.sqrt(size)).T @ information
 
 
 def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
@@ -1866,11 +1857,11 @@ def _term_test_from_covariance(
         if identified is not None and not identified.size:
             statistic = p_value = np.nan
     else:
-        assert prepared.design is not None
+        assert prepared.information is not None
         assert prepared.alternative_edf is not None
         statistic, p_value, rank = wood_test_smooth(
             prepared.beta,
-            prepared.design,
+            _information_root(prepared.information, block),
             block,
             prepared.alternative_edf,
             _SCALE_MODELLED_RESIDUAL_DF,
@@ -2213,7 +2204,8 @@ def summary_table(
     of a fit that stopped before its convergence test passed
     (``result_.converged`` is False); and
     ``"negative EDF (...) is not interpretable"`` where a term's EDF is below
-    zero. Where ``covariance="corrected"`` could not be formed, every row says
+    zero (a smooth term whose test rank is below zero also withholds its test
+    with ``NO_RANK_NOTE``). Where ``covariance="corrected"`` could not be formed, every row says
     ``"corrected covariance unavailable: fixed shown"``, because its ``se``,
     statistic and p-value are then the conditional ones. A term whose rules
     reach its interactions (``.with_interactions``) says which, with the rule

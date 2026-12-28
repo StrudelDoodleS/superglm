@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 
 import numpy as np
@@ -22,6 +23,7 @@ from superglm import (
     cat,
     cross_validate,
     families,
+    interaction,
     s,
 )
 from superglm.distributional.cross_validation import _POOLED_PARTS, LSSFolds
@@ -612,6 +614,46 @@ def test_given_smoothing_is_held_fixed_by_default():
     )
     assert result.fit_mode == "fit"
     assert np.isfinite(result.fold_scores["nll"]).all()
+
+
+@pytest.mark.parametrize(
+    "absent, label",
+    [("c", "b"), ("a", "b"), ("c", "c] west")],
+    ids=["a level", "the reference level", "a level whose name begins another"],
+)
+def test_held_smoothing_of_level_curves_goes_through_a_fold_that_lacks_a_level(absent, label):
+    """A fold lacking a level (or the reference level) of a curve-by-level interaction would fail with 'unknown penalty lambda names' under held smoothing or warm-started REML, drop a present level whose name starts with the absent level's label, or accept a misspelt penalty name."""
+    X, y = _rows()
+    X["region"] = X["region"].astype(str).replace({"b": label})
+    region = X["region"].to_numpy()
+    folds = [(np.flatnonzero(region != absent), np.flatnonzero(region == absent))]
+
+    def curves(base):
+        family, age, by = GammaLS(), s("age", kind="cr", k=6), cat("region", base=base)
+        return SuperLSS(family, family.mean(age, by, interaction(age, by)), family.scale())
+
+    held = {"mean:age#wiggle": 2.0, **{f"mean:age:region[{r}]#wiggle": 5.0 for r in (label, "c")}}
+    kwargs = {"cv": _Stored(folds), "scoring": ("nll",), "error_score": "raise"}
+    score = cross_validate(curves("a"), X, y, fit_kwargs={"lambdas": held}, **kwargs)
+
+    train, test = folds[0]
+    base = "a" if absent == "c" else X.iloc[train]["region"].value_counts().idxmax()
+    other = next(r for r in ("a", label, "c") if r not in (absent, base))
+    own = {n: held[n] for n in ("mean:age#wiggle", f"mean:age:region[{other}]#wiggle")}
+    by_hand = curves(base).fit(X.iloc[train], y[train], lambdas=own)
+    seen = X.iloc[test].assign(region=base)  # the absent level reads the reference level
+    expected = by_hand.scores(seen, y[test], which=("log",))["log"].mean()
+    assert score.fold_scores["nll"][0] == pytest.approx(expected, rel=1e-8)
+
+    curves("a").fit_reml(
+        X.iloc[train].astype({"region": pd.CategoricalDtype(["a", label, "c"])}),
+        y[train],
+        lambdas=held,
+    )
+    for name in ("mean:age:region[z]#wiggle", f"mean:age:region[{absent}]#wiggel"):
+        with pytest.raises(ValueError, match="unknown penalty lambda names.*" + re.escape(name)):
+            wrong = {**held, name: 1.0}
+            cross_validate(curves("a"), X, y, fit_kwargs={"lambdas": wrong}, **kwargs)
 
 
 def test_fixed_smoothing_with_none_given_is_refused_before_any_fold():

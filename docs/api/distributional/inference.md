@@ -197,6 +197,6 @@ pd.Series(
 )
 ```
 
-The statistic is 177 on 2.6 ranks and the p-value is far below any usual
+The statistic is 178 on 2.6 ranks and the p-value is far below any usual
 threshold, so the width of the claim distribution genuinely varies with age:
 a location-only model would misstate the tail at both ends of the age range.

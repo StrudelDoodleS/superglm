@@ -56,7 +56,10 @@ LOSSES_AT = pd.DataFrame({"x": [-0.9, -0.2, 0.3, 0.8], "z": [0.5, -0.7, 0.9, 0.0
 def _policies():
     d = pd.read_csv(FIXTURES / "outside_answers" / "policies.csv")
     logs = {"cover": np.log(d.months / 12), "lamount": np.log(d.amount)}
-    return d.assign(band=d.band.map("g{}".format), **logs)
+    # Synthetic responses whose spread grows along the tested column.
+    fan = (logs["lamount"] - 5.6) * np.exp(d.value / 15)
+    wave = np.sin(40 * d.idle) * np.exp(d.band / 3)
+    return d.assign(band=d.band.map("g{}".format), fan=fan, wave=wave, **logs)
 
 
 @cache
@@ -160,6 +163,12 @@ EVERY_PARAMETER = {
     ("mgcv", "lss_tensor"): ("lamount", _gauss(*SURFACE)),
     ("mgcv", "lss_by"): ("lamount", _gauss(AGE, REGION, pair(AGE, REGION))),
     ("mgcv", "lss_groups"): ("idle", _gauss(AGE, pair(GROUPS))),
+    ("mgcv", "lss_fan"): ("fan", _gauss(AGE, VALUE, IDLE, scale=[VALUE, AGE])),
+    ("mgcv", "lss_wave"): ("wave", _gauss(BAND, scale=[BAND])),
+    ("mgcv", "lss_gamma"): (
+        "amount",
+        lambda: sg.SuperLSS(sg.GammaLS(), mean=[AGE, VALUE], scale=[AGE, VALUE]),
+    ),
 }
 
 
@@ -238,7 +247,22 @@ P_VALUES = [
     ("lss_by", "age:region[B]", "s(age2):ownB"),
     ("lss_by", "age:region[E]", "s(age2):ownE"),
     ("lss_groups", "age:region:sz", "s(age2,region)"),
+    ("lss_curves", "scale:value", "s.1(value)"),
+    ("lss_curves", "scale:age", "s.1(age)"),
+    ("lss_fan", "value", "s(value)"),
+    ("lss_fan", "idle", "s(idle)"),
+    ("lss_fan", "scale:age", "s.1(age)"),
+    ("lss_wave", "band", "s(group)"),
+    ("lss_gamma", "value", "s(value)"),
+    ("lss_gamma", "scale:age", "s.1(age)"),
+    ("lss_gamma", "scale:value", "s.1(value)"),
 ]
+LOOSER = {
+    ("lss_fan", "value"): 2e-2,
+    ("lss_by", "age:region[B]"): 5e-3,
+    ("lss_curves", "idle"): 5e-3,
+    ("lss_effects", "scale:broker"): 5e-3,
+}
 
 
 @pytest.mark.pins_behaviour
@@ -246,20 +270,19 @@ P_VALUES = [
 def test_p_values(model, term, name):
     """Term p-values in summary() or term_test() would disagree with mgcv.
 
-    Pins SuperGLM and SuperLSS p-values for curves, a factor, a random effect, tensors, curves
-    by group and an ``"sz"`` factor smooth within 0.5%, and the ``lss_curves`` curve on the
-    skewed ``value`` column within 2% (1.1% observed); REML stopping differences of 0.001 in
-    log smoothing parameter can shift them by up to 0.3%.
+    Pins SuperGLM p-values within 0.5% and SuperLSS p-values (Gaussian and gamma, including
+    varying-spread columns ``lss_fan`` and ``lss_wave``, ordered splines, tensors, curves by
+    group and ``"sz"``) within 0.1% (0.03% observed). ``LOOSER`` widens the tolerance for
+    terms sensitive to REML's stopping point: p near 1e-4, a random effect and an idle curve.
     """
     if model.startswith("lss"):
-        where = "scale" if term.startswith("scale:") else "location"
-        found = (
-            _every_parameter(("mgcv", model)).term_test(where, term.removeprefix("scale:")).p_value
-        )
+        m = _every_parameter(("mgcv", model))
+        where = "scale" if term.startswith("scale:") else m.parameter_names_[0]
+        found = m.term_test(where, term.removeprefix("scale:")).p_value
     else:
         rows = _one_number(("mgcv", model)).summary()._coef_rows
         found = next(row.wald_p for row in rows if row.name == term and row.wald_p is not None)
-    within = 2e-2 if (model, term) == ("lss_curves", "value") else 5e-3
+    within = LOOSER.get((model, term), 1e-3 if model.startswith("lss") else 5e-3)
     assert found == pytest.approx(KEPT["mgcv"][model]["p"][name], rel=within)
 
 

@@ -191,13 +191,18 @@ def test_initial_rows_are_collected_after_the_plateau_window(monkeypatch):
     assert observed_release
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("chunk_size", [None, 16])
 def test_reuse_session_and_caches_are_collected_without_cyclic_gc(chunk_size):
+    """Pin that dropping a reuse session frees it and its cached arrays even with cyclic GC off."""
     from superglm.distributional.solver.solver import _DenseObservedReuseSession
 
     from .test_distributional_chunk_reuse import _fit as fit_problem
     from .test_distributional_chunk_reuse import _problem
 
+    # Numba's first compilation creates reference cycles that retain stack-frame arrays until
+    # cyclic GC runs, so warm the kernels before disabling the collector.
+    fit_problem(_problem(), session=_DenseObservedReuseSession(), chunk_size=chunk_size)
     was_enabled = gc.isenabled()
     gc.disable()
     try:

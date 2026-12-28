@@ -403,7 +403,7 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
 
 @pytest.mark.parametrize("case", [case for case, (_, pairs) in _terms().items() if pairs])
 def test_a_summary_tests_interactions_on_the_columns_of_the_fit(case, monkeypatch):
-    """Interaction summary tests would rebuild rows from ``X_train``, disagree with Wood's test on the fitted binned columns, or recompute cached factors on repeated summaries.
+    """Interaction summary tests would rebuild rows from ``X_train`` or disagree with Wood's test on the fitted binned columns weighted by each row's inverse fitted scale.
 
     Cells and per-level slopes use the block Wald test; ``"fs"`` simulated tests are
     covered in ``test_lss_terms``.
@@ -411,27 +411,15 @@ def test_a_summary_tests_interactions_on_the_columns_of_the_fit(case, monkeypatc
     model = _fit(case, discrete=True)
     fitted, frame = model._require_fitted(), as_eager_frame(_frame(500, 1)[0])
     compiled, inference = fitted.compiled_predictors[0].compiled, fitted.inference
-    formed, original = [], terms_module._row_root
-
-    def counted(fitted, state, term, at):
-        formed.append((state.name, term))
-        return original(fitted, state, term, at)
-
-    monkeypatch.setattr(terms_module, "_row_root", counted)
     monkeypatch.setattr(terms_module, "_reference_value", None)
     monkeypatch.setattr(design_module, "_predictor_rows", None)
     monkeypatch.setattr(design_module, "_interaction_rows", None)
     first, second = summary_table(fitted, frame), summary_table(fitted, frame)
     pd.testing.assert_frame_equal(first, second)
     table = first.set_index(["parameter", "term"])
-    assert len(formed) == len(set(formed))
-    monkeypatch.setattr(terms_module, "_KEPT_FACTOR_SIZE", 0)
-    other = as_eager_frame(_frame(500, 1)[0])
-    pd.testing.assert_frame_equal(first, summary_table(fitted, other))
-    assert not other._row_factors
 
     columns = [np.ones((500, 1)), *(matrix.toarray() for matrix in compiled.design.group_matrices)]
-    whole = np.hstack(columns)
+    whole = np.hstack(columns) / np.asarray(fitted.result.theta)[:, 1:]
     influence, covariance = np.asarray(inference.influence), np.asarray(inference.covariance)
     for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
         spec = compiled.interaction_specs.get(group.feature_name)
@@ -440,7 +428,6 @@ def test_a_summary_tests_interactions_on_the_columns_of_the_fit(case, monkeypatc
         at = fitted.layout.term_slices[f"location:{group.name}"]
         edf = 2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at])
         whole_rank = isinstance(spec, CategoricalInteraction | NumericCategorical)
-        assert (("location", group.name) in formed) != whole_rank
         statistic, p_value, _ = wood_test_smooth(
             np.asarray(fitted.coefficients)[at],
             whole[:, at],
@@ -471,7 +458,7 @@ def test_a_summary_read_on_no_rows_answers():
 
 
 def test_a_main_effects_statistic_is_read_on_the_columns_of_the_fit():
-    """A smooth main effect's summary statistic or p-value would reflect an even grid instead of Wood's test on the fitted rows, across all parameters and beside a jump."""
+    """A smooth main effect's summary statistic or p-value would disagree with Wood's test on the term's block of the fit's unpenalised information, across parameters and beside a jump."""
     rng = np.random.default_rng(3)
     age, bonus = rng.integers(18, 80, 3000).astype(float), rng.normal(size=3000)
     X = pd.DataFrame({"age": age, "bonus": bonus})
@@ -491,11 +478,12 @@ def test_a_main_effects_statistic_is_read_on_the_columns_of_the_fit():
         if group.name in ("age", "bonus")  # Exclude the jump's separate parametric group.
     ]
     assert len(read) == 3
+    information = np.asarray(fitted.result.terminal_data_curvature)
     for state, group, matrix in read:
         at = fitted.layout.term_slices[f"{state.name}:{group.name}"]
         statistic, p_value, _ = wood_test_smooth(
             np.asarray(fitted.coefficients)[at],
-            matrix.toarray(),
+            np.linalg.cholesky(information[at, at]).T,
             covariance[at, at],
             2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at]),
             term_basis=term_test_basis(group, matrix),

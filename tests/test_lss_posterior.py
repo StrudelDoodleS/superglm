@@ -15,18 +15,25 @@ import pytest
 from scipy import linalg, special, stats
 
 from superglm import (
+    ZINB,
+    ZIP,
+    ZIT,
     Categorical,
+    Constraint,
     GeneralizedParetoLSS,
+    Hurdle,
     LogNormalLS,
     LomaxLSS,
     NegativeBinomialLS,
     Numeric,
+    OrderedCategorical,
     PoissonLS,
     Spline,
     SuperLSS,
     TweedieLSS,
     TwoPieceNormalLSS,
     cat,
+    interaction,
     re,
     term,
 )
@@ -39,6 +46,7 @@ from superglm.distributional import posterior as posterior_module
 from superglm.distributional import prediction_design as design_module
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS, LowerBoundedLogLink
+from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.model import DenseDistributionalModel
 from superglm.distributional.posterior import (
     PosteriorDraws,
@@ -51,6 +59,7 @@ from superglm.distributional.posterior import (
     simultaneous_critical_value,
 )
 from superglm.distributional.prediction_design import build_joint_prediction_design
+from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from tests._prediction_reference import said_by
 from tests.bound_predictor_fixtures import model_from_templates
 
@@ -518,19 +527,21 @@ def test_a_simulated_total_over_many_thin_levels_averages_the_claims() -> None:
     assert book.total_sd > np.sqrt(y.sum())  # The coefficients' own spread stays in.
 
 
-@pytest.mark.parametrize("law", ["gamma", "counts"])
+@pytest.mark.parametrize("law", ["gamma", "counts", "hurdle"])
 def test_a_simulated_total_keeps_a_random_effects_share_of_its_uncertainty(law) -> None:
     """A user simulating totals with a random effect would get biased totals or reload mismatches if draws dropped the conditional random-effect share or depended on retained training rows.
 
     On 40 groups of 4 rows, group draws average ``exp(share * w)`` times the fitted mean, with
-    ``share = 1`` for Gamma and ``mean / (mean + theta)`` for negative binomial; uncentred draws
-    averaged ``exp(v / 2)``.
+    ``share = 1`` for Gamma and ``Hurdle(GammaLS())`` and ``mean / (mean + theta)`` for negative
+    binomial, rather than the uncentred ``exp(v / 2)``.
     """
     rng = np.random.default_rng(4)
     group, level = np.repeat(np.arange(40), 4), np.exp(rng.normal(0.0, 0.5, 40))
     X = pd.DataFrame({"group": group.astype(str)})
-    if law == "gamma":
+    if law != "counts":
         family, y = GammaLS(), rng.gamma(1.2, 1000.0 * level[group] / 1.2)
+        if law == "hurdle":
+            family, y = Hurdle(family), y * (rng.random(160) < 0.7)
     else:
         family = NegativeBinomialLS()
         y = rng.poisson(30.0 * level[group] * rng.gamma(1.5, 1.0 / 1.5, 160)).astype(float)
@@ -543,14 +554,64 @@ def test_a_simulated_total_keeps_a_random_effects_share_of_its_uncertainty(law) 
     curvature = theta[:, 1] ** -2.0 * y / mean
     if law == "counts":
         curvature = (y + theta[:, 1]) * ratio * (1.0 - ratio)
+    elif law == "hurdle":
+        curvature = curvature * (1.0 - theta[:, 2])
     smoothing = model.smoothing_parameters_["mean:group#wiggle"]
     w = 1.0 / (np.bincount(group, curvature) + smoothing)[group]
-    expected = np.sum(mean * np.exp((1.0 if law == "gamma" else ratio) * w))
+    expected = np.sum(mean * np.exp((ratio if law == "counts" else 1.0) * w))
     assert expected > 1.03 * mean.sum()
     book = model.portfolio(X, n_draws=4000)
     assert book.total_mean == pytest.approx(expected, rel=0.01)
     restored = pickle.loads(pickle.dumps(model)).portfolio(X, n_draws=4000)
     assert restored.total_mean == book.total_mean
+
+
+@pytest.mark.parametrize("random", [False, True])
+def test_a_simulated_total_of_zero_inflated_counts_averages_predict(random) -> None:
+    """A user simulating totals of zero-inflated Poisson counts over small groups would see totals inflated above ``predict()`` by half the link-scale variance instead of averaging near ``predict()``."""
+    rng = np.random.default_rng(6)
+    group = np.repeat(np.arange(40), 8)
+    y = rng.poisson(1.5 * np.exp(rng.normal(0.0, 0.4, 40))[group]) * (rng.random(320) < 0.7)
+    X = pd.DataFrame({"group": group.astype(str)})
+    effect = re("group") if random else cat("group")
+    model, _ = said_by(lambda: SuperLSS(ZIP(), mean=[effect]).fit_reml(X, y.astype(float)))
+    book, _ = said_by(lambda: model.portfolio(X, n_draws=4000))
+    assert book.total_mean == pytest.approx(model.predict(X).sum(), rel=0.01)
+
+
+def _share_by_differences(family, theta: list[float]) -> float:
+    """Estimate ``(1 - rho) / 2`` by finite differences of expected negative log-likelihood in log mean over quantile quadrature."""
+    levels = (np.arange(200_000) + 0.5) / 200_000
+    y = np.array(family.quantile(levels, np.tile(theta, (len(levels), 1))))
+    weights = resolve_likelihood_weights(
+        np.ones(len(y)), n_observations=len(y), contract=WeightContract("case")
+    )
+    plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
+
+    def loss(step: float) -> float:
+        moved = np.tile([theta[0] * np.exp(step), *theta[1:]], (len(y), 1))
+        found = family.evaluate_natural(y, moved, plan, derivative_order=0)
+        return -float(np.mean(found.optimizing_log_likelihood))
+
+    h = 0.05
+    below2, below, at, above, above2 = (loss(k * h) for k in (-2, -1, 0, 1, 2))
+    second = (above - 2.0 * at + below) / h**2
+    return 0.5 - 0.25 * (above2 - 2.0 * above + 2.0 * below - below2) / (h**3 * second)
+
+
+@pytest.mark.parametrize(
+    "family, theta",
+    [
+        (Hurdle(GammaLS()), [100.0, 0.8, 0.4]),
+        (ZIP(), [1.0, 0.3]),
+        (ZINB(), [1.5, 2.0, 0.3]),
+        (ZIT(), [1.5, 1.0, 1.4, 0.25]),
+    ],
+)
+def test_the_share_a_simulated_total_keeps_is_the_laws_own(family, theta) -> None:
+    """A user simulating totals beside a random effect for a Gamma hurdle or zero-inflated family would get biased totals because the family's variance share would disagree with its likelihood."""
+    found = posterior_module._spread_kept(family, np.array([theta]))
+    np.testing.assert_allclose(found, _share_by_differences(family, theta), atol=0.01)
 
 
 def test_refused_draws_name_the_level_they_are_at() -> None:
@@ -583,24 +644,69 @@ def test_refused_draws_name_the_level_they_are_at() -> None:
     assert book.held_rows["mean"] == 51
 
 
-def test_a_total_over_rows_whose_size_runs_to_zero_says_that_it_is_too_low() -> None:
-    """Warn when a level with only zero responses in ``theta`` halves its simulated total.
+def _size_terms(kind: str) -> list:
+    """Return ``theta`` terms for each test case where only zone D has all-zero responses."""
+    zone, flag = cat("zone", base="A"), term("flag", Numeric())
+    specials = OrderedCategorical(order=list("ABC"), specials=["D"], basis=Spline(kind="cr", k=3))
+    return {
+        "zone": [zone],
+        "slope": [zone, flag, interaction(flag, zone)],
+        "special": [term("zone", specials)],
+        "fixed": [cat("zone", base="D"), "x"],
+        "capped": [cat("zone", base="A", constraint=Constraint.fit.cap(0.8, 1.25))],
+    }[kind]
 
-    Rows of such a level are drawn rather than held, with ``theta`` near 0 and a huge error,
-    so each draw gives them either their whole expected count or none and the total comes out
-    at about half of ``predict()``. If this fails, a user gets that low total without the
-    notice naming ``theta``, the row count, and the cure, or an intercept-only model warns.
-    """
+
+@pytest.mark.parametrize(
+    "family, kind, in_mean, uncertain",
+    [
+        (NegativeBinomialLS(), "zone", False, True),
+        (NegativeBinomialLS(), "zone", False, False),
+        (NegativeBinomialLS(), "zone", True, True),
+        (ZINB(), "zone", False, True),
+        (ZINB(), "zone", False, False),
+        (NegativeBinomialLS(), "slope", False, True),
+        (NegativeBinomialLS(), "slope", False, False),
+        (NegativeBinomialLS(), "special", False, True),
+        (NegativeBinomialLS(), "special", False, False),
+        (NegativeBinomialLS(), "fixed", False, True),
+        (NegativeBinomialLS(), "capped", False, True),
+    ],
+)
+def test_a_total_over_rows_whose_size_runs_to_zero_is_the_predicted_one(
+    family, kind, in_mean, uncertain
+) -> None:
+    """A user simulating totals over rows whose ``theta`` has no estimate (all-zero training responses, whether from a level, a per-level numeric slope or an ordered special level) would get a collapsed or refused total instead of Poisson counts averaging ``predict()``, or lose fitted negative binomial spread when another term or a fit-time cap keeps ``theta`` finite."""
     rng = np.random.default_rng(1010)
-    X = pd.DataFrame({"zone": np.repeat(["A", "D"], [1000, 10])})
-    y = rng.negative_binomial(1.5, 1.5 / 1.72, 1010) * (X.zone == "A").to_numpy(float)
-    rows, family = pd.DataFrame({"zone": ["D"] * 100}), NegativeBinomialLS()
-    for terms, warned in (((cat("zone"),), True), ((), False)):
-        model, _ = said_by(lambda: SuperLSS(family, family.mean(), family.theta(*terms)).fit(X, y))
-        book, said = said_by(lambda: model.portfolio(rows, n_draws=200, quantiles=(0.3,), seed=1))
-        told = "100 rows whose theta the data put near 0" in " ".join(map(str, said))
-        often_none = book.total_quantiles[0.3] == 0.0
-        assert (told, often_none, book.held_rows) == (warned, warned, {})
+    X = pd.DataFrame({"zone": np.repeat(list("ABCD"), [400, 400, 400, 60])})
+    X["flag"], X["x"] = np.arange(1260) % 2.0, rng.uniform(-0.5, 0.5, 1260)
+    none = (X.zone == "D") & ((X.flag == 1.0) | (kind != "slope"))
+    y = rng.negative_binomial(1.0, 1.0 / 2.0, 1260) * (~none).to_numpy(float)
+    theta = family.theta(*_size_terms(kind), intercept=kind != "fixed")
+    model = SuperLSS(family, family.mean(*[cat("zone")] * in_mean), theta, discrete=kind == "slope")
+    lambdas = 2.0 if kind == "special" else None
+    model, _ = said_by(lambda: model.fit(X, y, lambdas=lambdas, retain_rows=False))
+    model, rows = (
+        pickle.loads(pickle.dumps(model)),
+        X[none].sample(100, replace=True, random_state=1),
+    )
+    book, said = said_by(
+        lambda: model.portfolio(
+            rows, n_draws=2000, quantiles=(0.5,), parameter_uncertainty=uncertain
+        )
+    )
+    mean, size, *zero = said_by(lambda: model.predict_parameters(rows).to_numpy().T)[0]
+    zero, finite = (zero[0] if zero else 0.0), kind in ("fixed", "capped")
+    extra = (zero + (1.0 / size if finite else 0.0)) / (1.0 - zero)
+    # The mean of 2,000 totals has a standard error of about 0.3, their spread one of 2%.
+    assert (mean.sum() < 1e-3) == in_mean
+    assert book.total_mean == pytest.approx(mean.sum(), abs=1.5)
+    assert book.total_quantiles[0.5] == pytest.approx(mean.sum(), abs=1.5)
+    assert book.total_sd == pytest.approx(np.sqrt(np.sum(mean + mean**2 * extra)), rel=0.1, abs=0.1)
+    assert ("100 rows whose theta has no estimate" in " ".join(map(str, said))) == (not finite)
+    held = {"mean": in_mean and uncertain, "theta": kind != "fixed" and uncertain}
+    assert {name: name in book.held_rows for name in held} == held
+    assert book.held_rows.get("theta", 100) == 100
 
 
 @pytest.mark.pins_behaviour

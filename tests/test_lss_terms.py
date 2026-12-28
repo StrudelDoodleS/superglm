@@ -14,6 +14,7 @@ from scipy import stats
 
 from superglm import (
     Categorical,
+    Constraint,
     GammaLS,
     NegativeBinomialLS,
     Numeric,
@@ -700,6 +701,31 @@ def test_a_binned_curve_is_tested_on_its_bins() -> None:
     assert model.term_test("location", "x").p_value == pytest.approx(expected, rel=1e-6)
 
 
+@pytest.mark.parametrize("how", ["every row", "binned", "zero-weight rows"])
+def test_a_curves_rows_count_by_their_information(how) -> None:
+    """A curve's p-value would ignore sample weights and fitted spread instead of weighting each row by its location information ``w / scale**2`` (across unbinned, binned and zero-weight fits)."""
+    rng, n = np.random.default_rng(1), 400
+    x, w = np.round(rng.beta(1, 3, n), 2), rng.choice([1.0, 9.0], n)
+    y = 0.15 * np.sin(6 * x) + np.exp(2 * x - 1) * rng.normal(size=n) / np.sqrt(w)
+    if how == "zero-weight rows":
+        x, y, w = np.r_[x, x], np.r_[y, y + 9.0], np.r_[w, 0.0 * w]
+    law, frame, curve = GaussianLS(), pd.DataFrame({"x": x}), term("x", Spline("cr", k=8))
+    model = SuperLSS(law, law.location(curve), law.scale(curve), discrete=how == "binned")
+    fitted = model.fit_reml(frame, y, sample_weight=w)._require_fitted()
+    at = fitted.layout.term_slices["location:x"]
+    [columns] = fitted.compiled_predictors[0].compiled.design.group_matrices
+    own = terms_module._prepare_term_test(fitted, frame, "location", "x", n_points=20)
+    information = w / model.predict_parameters(frame)["scale"].to_numpy() ** 2
+    _, expected, _ = terms_module.wood_test_smooth(
+        fitted.coefficients[at],
+        np.sqrt(information[:n, None]) * columns.toarray()[:n],
+        np.asarray(fitted.inference.covariance)[at, at],
+        own.alternative_edf,
+        term_basis=own.term_basis,
+    )
+    assert model.term_test("location", "x").p_value == pytest.approx(expected, rel=1e-6)
+
+
 @pytest.mark.parametrize("pair", [[1.0, 3.0], [2.0, 2.0]], ids=["unequal", "equal"])
 def test_case_weights_leave_curves_by_level_without_a_p_value(pair) -> None:
     """An ``"fs"`` term under non-unit case weights would report an uncalibrated p-value instead of withholding the test with a note, whereas frequency weights keep a valid p-value."""
@@ -1121,3 +1147,65 @@ def test_a_random_effect_kept_as_an_arrow_is_tested_as_one_on_full_matrices(monk
         assert other.rank == pytest.approx(one.rank, rel=1e-4)
         assert other.p_value == pytest.approx(one.p_value, rel=1e-3)
     assert 0.001 < full[0].p_value < full[1].p_value < 0.2
+
+
+def test_a_curve_with_a_negative_direction_keeps_its_p_value() -> None:
+    """A curve whose observed information block has a negative direction would collapse to rank 0 and p-value 1 (instead of ~0.07, matching the near-linear fit's ~0.08) or change p-value when refitted in a different spline basis (``penalty="none"``)."""
+    rng, n, law = np.random.default_rng(92), 100, NegativeBinomialLS()
+    frame = pd.DataFrame({"x": rng.beta(1, 3, n)})
+    y = rng.poisson(2 * rng.pareto(1.5, n)).astype(float)
+    curve, same, line = (
+        SuperLSS(law, mean=[], theta=[shape]).fit(frame, y, lambdas=3.0)
+        for shape in (*(term("x", Spline("cr", k=8, penalty=k)) for k in ("ssp", "none")), "x")
+    )
+    fitted = curve._require_fitted()
+    at = fitted.layout.term_slices["theta:x"]
+    size = np.linalg.eigvalsh(np.asarray(fitted.result.terminal_data_curvature)[at, at])
+    assert size[0] < -0.02 * size[-1]
+    found, again, straight = (m.term_test("theta", "x").p_value for m in (curve, same, line))
+    assert found == pytest.approx(straight, abs=0.03)
+    assert found == pytest.approx(again, abs=1e-6)
+
+
+def test_a_curve_with_a_negative_edf_has_no_test() -> None:
+    """A converged fit whose curve has a negative EDF would report statistic 0 and p-value 1 instead of withholding the test with ``NaN`` and ``NO_RANK_NOTE`` in ``term_test()`` and ``summary()``."""
+    rng, law = np.random.default_rng(12021), NegativeBinomialLS()
+    frame = pd.DataFrame({"x": rng.beta(1, 3, 120)})
+    y = rng.negative_binomial(1.5, 1.5 / 3.5, 120).astype(float)
+    model = SuperLSS(law, mean=[], theta=[term("x", Spline("cr", k=8))]).fit(frame, y, lambdas=3.16)
+    test, row = model.term_test("theta", "x"), model.summary().iloc[-1]
+    assert model.result_.converged and test.edf < -0.5
+    assert np.isnan([test.statistic, test.rank, test.p_value]).all()
+    assert row[["statistic", "rank", "p_value"]].isna().all()
+    assert test.note == terms_module.NO_RANK_NOTE and test.note in row["note"]
+
+
+def test_a_free_curve_beside_a_binding_rule_is_tested_on_one_fit() -> None:
+    """A free curve beside a binding fit-time shape rule would mix the unconstrained covariance with the constrained information and EDF (shifting the p-value from ~0.046 to ~0.076) instead of taking all three from the unconstrained fit."""
+    rng, law = np.random.default_rng(6), GaussianLS()
+    x, z = rng.beta(1.3, 1.2, 400), rng.random(400)
+    frame, noise = pd.DataFrame({"x": x, "z": z}), rng.normal(size=400)
+    y = 2 * np.exp(-6 * x) + 0.06 * np.sin(8 * z) + (0.01 + np.exp(2 * x - 1.5)) * noise
+    ruled, free = (
+        SuperLSS(
+            law,
+            location=[term("x", Spline("cr", k=7, constraint=rule)), term("z", Spline("cr", k=7))],
+            scale=[term("x", Spline("cr", k=7))],
+        )
+        .fit(frame, y, lambdas=2.0)
+        ._require_fitted()
+        for rule in (Constraint.fit.increasing, None)
+    )
+    at = free.layout.term_slices["location:z"]
+    influence = np.asarray(free.inference.influence)
+    _, expected, _ = terms_module.wood_test_smooth(
+        ruled.coefficients[at],
+        np.linalg.cholesky(np.asarray(free.result.terminal_data_curvature)[at, at]).T,
+        np.asarray(free.inference.covariance)[at, at],
+        np.trace((2 * influence - influence @ influence)[at, at]),
+        term_basis=terms_module._prepare_term_test(
+            ruled, frame, "location", "z", n_points=20
+        ).term_basis,
+    )
+    found = terms_module.term_test(ruled, frame, "location", "z").p_value
+    assert found == pytest.approx(expected, rel=1e-6)

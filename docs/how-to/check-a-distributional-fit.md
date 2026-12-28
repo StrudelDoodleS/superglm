@@ -524,10 +524,13 @@ share of the random effect's link-scale variance given the other coefficients:
 `0` for Poisson, `1` for Gamma, the variance power minus `1` for Tweedie,
 `mean / (mean + theta)` for negative binomial, `1/2` for log-normal and `-1`
 for Gaussian (holding 88% to 90% coverage of 90% intervals for future totals
-in controlled simulations). Other families — including generalised gamma,
-zero-inflated and hurdle distributions — keep uncentred normal draws, which
-average `exp(v / 2)` times `predict` where `v` is the row's link-scale
-variance. `posterior_bounds` keeps uncentred draws for every family, so the
+in controlled simulations). Totals of a `Hurdle` over `GammaLS` and of `ZIP`,
+`ZINB` and `ZIT` (each in its default overall-mean form) are centred in the
+same way: the Gamma hurdle uses Gamma's share, and each zero-inflated family
+uses a share near its base family's. Other families — including generalised
+gamma, two-piece log-normal, tied zero-inflated models, base-form zero laws and
+other hurdles — keep uncentred normal draws, which average `exp(v / 2)` times
+`predict` where `v` is the row's link-scale variance. `posterior_bounds` keeps uncentred draws for every family, so the
 sum of its `mean` column is not the portfolio total: use `portfolio`.
 ```
 
@@ -569,15 +572,22 @@ A few rules apply across these draw-based checks:
   multi-factor level combinations that separate jointly, are held in the same
   way.
 - **Levels with only zero responses in `theta` (and non-mean range refusals)**:
-  in a `size` predictor (`theta`), a level whose training responses are all 0 is
-  drawn rather than held. Its fitted `theta` sits near 0 with an enormous
-  standard error, so each draw gives those rows either their whole expected
-  claims or none, and their simulated total comes out at about half of
-  `predict()` (a very small book may still refuse if a draw leaves `theta`'s
-  range). One warning names `theta`, counts those rows, and gives the cure:
-  merge the level with a level that has responses above 0, or leave the term out
-  of `theta`, and refit. Whenever a draw leaves a non-mean parameter's supported
-  range — such as that small-book `theta` overflow, or a single-observation
+  in a `size` predictor (`theta`) outside count hurdles, a level (or numeric
+  indicator, per-level slope or ordered special level) whose matching training
+  responses are all 0 has no finite estimate of `theta` — the fit pushes it
+  towards 0 — while the `mean` can still be estimated. Under the default
+  unfloored log link, `posterior_predictive` and `portfolio` draw those rows as
+  Poisson counts at the predicted mean, so their average agrees with `predict()`;
+  **any extra spread beyond Poisson on those rows is omitted from the total.**
+  One warning names `theta` and counts those rows, and with
+  `parameter_uncertainty=True` `portfolio(...).held_rows` counts them under
+  `"theta"`. Merge each affected level with one that has responses above 0 or
+  remove the term from `theta` and refit (and add the term to `mean` too if
+  lower counts are expected there). Where another term determines `theta` on
+  those rows, draws use the fitted negative binomial law; where a fit-time cap
+  or link floor keeps `theta` finite, draws hold `theta` at its fitted value.
+  Whenever a draw leaves a non-mean parameter's supported range — such as a
+  single-observation
   level driving a `LogNormalLS`, `GaussianLS`, or `TwoPieceLogNormalLSS` `scale`
   to its floor — draws are refused; when that parameter has `Categorical` terms,
   the error names the parameter and the categorical levels on the first affected

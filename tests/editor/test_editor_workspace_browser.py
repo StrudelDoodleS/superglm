@@ -2684,6 +2684,10 @@ def test_identity_link_chart_draws_effects_around_zero(open_editor_page, editor_
         page,
         session,
     ):
+        # The chart keeps fallback-font margins until its next redraw (triggered by selecting a
+        # tool), so wait for web fonts and select Move before measuring plot coordinates.
+        page.wait_for_function("() => document.fonts.status === 'loaded'")
+        select_chart_tool(page, "Move")
         last = len(session.terms["territory"].levels) - 1
         chart = page.evaluate(
             """last => {
@@ -2712,7 +2716,6 @@ def test_identity_link_chart_draws_effects_around_zero(open_editor_page, editor_
         assert chart["zeroY"] == pytest.approx(chart["sy0"], abs=1e-9)
         assert chart["title"] == "effect on the mean"
 
-        select_chart_tool(page, "Move")
         point = page.locator(f'#chart circle.point[data-index="{last}"]')
         box = point.bounding_box()
         assert box is not None

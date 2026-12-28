@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import sys
 import warnings
+from collections import Counter
 from collections.abc import Callable, Generator, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -109,6 +110,9 @@ _PUSHED_CELLS = 1 << 19
 _REPLAY_FAILURES = (RuntimeError, ValueError, ArithmeticError)
 #: Predictive uniforms are drawn strictly inside ``(0, 1)`` by this margin.
 _PROBABILITY_MARGIN = 1.0e-12
+#: Large finite ``size`` substituted on rows where ``open_sizes`` marks it as running to 0,
+#: reducing the negative binomial count component to its Poisson limit.
+_POISSON_SIZE = 2.0**40
 #: Floor on a pointwise standard error before it divides a deviation.
 _MINIMUM_STANDARD_ERROR = 1.0e-20
 #: Refusal when a row law is asked of a family that cannot state one.
@@ -971,9 +975,10 @@ def posterior_parameters(
     response is 0), where the effect has no finite estimate; a scalar ``size``
     predictor (intercept-only, unfloored ``LogLink``) also stays at its fitted
     value across all rows when its log-scale standard error is missing or exceeds
-    1 (``link_predictors.held_in_draws``). A ``size`` predictor with terms on rows
-    whose training responses are all 0 is drawn rather than held, with a warning
-    that its simulated total comes out at about half of ``predict()``.
+    1 (``link_predictors.held_in_draws``). A ``size`` predictor with terms stays at its
+    fitted value on rows where training data leave it without an estimate
+    (``link_predictors.open_sizes``); :func:`posterior_predictive` draws counts from the
+    Poisson limit on such rows when the size runs to 0.
 
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that
@@ -1835,6 +1840,31 @@ _SPREAD_KEPT: dict[str, Callable[[NDArray], Any]] = {
 }
 
 
+def _spread_kept(family: Any, theta: NDArray[np.float64]) -> Any:
+    """Return ``family``'s share of conditional random-effect variance ``w`` at ``theta``, or ``None``.
+
+    With the zero component held fixed, an overall mean scales the base mean. A continuous hurdle
+    learns it from positive responses alone and inherits its base share; a zero-inflated law also
+    learns from zeros, weighted by the probability ``own`` that a zero came from the base law and
+    its log-mean information ``info``. Count hurdles, tied zero-inflated laws and
+    ``Hurdle(LogNormalLS())`` return ``None`` (the log-normal hurdle's scale sits low beside
+    random effects, which uncentred draws partly offset).
+    """
+    if (law := getattr(family, "_law", None)) is None:
+        share = _SPREAD_KEPT.get(type(family).__name__)
+        return None if share is None else share(theta)
+    if law.cut or law.tied or type(family.base).__name__ == "LogNormalLS":
+        return None
+    zero, base, kept = family._parts(theta)
+    share = _spread_kept(family.base, base)
+    if share is None or not law.inflated:
+        return share
+    below = kept * (1.0 - family._base_above(0.0, base))
+    own, info = below / (zero + below), base[:, 0] ** 2 / family.base.variance(base)
+    lost = below * (1.0 - own) * info
+    return (kept * share + lost * (1.0 - 1.5 * share - (0.5 - own) * info)) / (kept - lost)
+
+
 def _log_mean(fitted: Any) -> int | None:
     """Return the index of a single log-linked (or shifted-log) mean parameter, else ``None``."""
     mean = _single_parameter(fitted.family, "mean")
@@ -1854,9 +1884,11 @@ def _simulation_centre(
     """
     from superglm.distributional.link_predictors import link_predictors
 
-    mean, share = _log_mean(fitted), _SPREAD_KEPT.get(type(fitted.family).__name__)
-    if mean is None or share is None:
+    mean = _log_mean(fitted)
+    share = None if mean is None else _spread_kept(fitted.family, theta)
+    if share is None:
         return None
+    share = np.broadcast_to(share, len(theta))
     found = link_predictors(fitted, covariance)[mean]
     forms = row_forms(found.covariance)
     if not found.priors:
@@ -1874,7 +1906,7 @@ def _simulation_centre(
     def given_up(design: DesignRows, rows: slice) -> NDArray:
         variance, shared = forms(design), design @ across
         left = variance - np.einsum("ij,ij->i", shared @ inverse, shared)
-        return 0.5 * variance - share(theta[rows]) * np.maximum(left, 0.0)
+        return 0.5 * variance - share[rows] * np.maximum(left, 0.0)
 
     return given_up
 
@@ -1891,18 +1923,24 @@ def _theta_blocks(
     chunk_rows: int,
     centred: bool = True,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
-    """Yield ``(row_slice, theta, outside)``: ``theta`` is ``(draws, rows, k)``, and
-    ``outside`` ``(rows, k)`` marks a parameter with no value at some draw.
+    """Yield ``(row_slice, theta, outside)`` parameter draw blocks for predictive simulation.
 
-    ``theta`` holds a stand-in there (``_posterior_blocks``). Plug-in blocks are read-only
-    broadcasts of one row each. When ``centred`` is true, log-linked mean draws apply
-    ``_simulation_centre``.
+    ``theta`` has shape ``(draws, rows, k)`` (holding a stand-in where ``outside`` is true, and
+    broadcast read-only without parameter uncertainty). When ``centred`` is true, log-linked mean
+    draws apply ``_simulation_centre``, and rows whose ``size`` runs to 0 with no estimate
+    (``open_sizes``) use ``_POISSON_SIZE`` so counts follow the Poisson limit instead of near-zero
+    sizes whose mean sits in vanishingly rare draws.
     """
+    from superglm.distributional.link_predictors import held_in_draws, open_sizes, poisson_notes
+    from superglm.inference.undetermined import warn_of
+
+    free = open_sizes(fitted, frame)[1] & centred
     if parameter_uncertainty:
         # A row with no value at the fitted coefficients has none in its draws either;
         # ``_posterior_blocks`` emits the consolidated notice once for the frame.
         with unseen_routing_quiet():
             fit, at_fit = fitted._predicted_parameters(frame, offsets, warn=False)
+        fit = np.where(free, _POISSON_SIZE, fit)
         count = _posterior_draw_count(n_draws)
         matrix, kind = _resolved_posterior_covariance(fitted, covariance)
         for rows, block, outside in _posterior_blocks(
@@ -1912,11 +1950,15 @@ def _theta_blocks(
             offsets=offsets,
             chunk_rows=chunk_rows,
             name_levels=True,
+            held=held_in_draws(fitted, frame, offsets=offsets, poisson=centred),
             centre=_simulation_centre(fitted, matrix, fit) if centred else None,
         ):
+            np.copyto(block, _POISSON_SIZE, where=free[rows])
             yield rows, block, outside.any(axis=0) | at_fit[rows]
         return
     theta, outside = fitted._predicted_parameters(frame, offsets, warn=False)
+    warn_of(Counter(), np.flatnonzero(free.any(axis=1)), drawn=poisson_notes(fitted, free))
+    theta = np.where(free, _POISSON_SIZE, theta)
     for start in range(0, len(theta), chunk_rows):
         rows = slice(start, min(start + chunk_rows, len(theta)))
         shape = (n_draws, rows.stop - start, theta.shape[1])
@@ -2062,7 +2104,11 @@ def posterior_predictive(
     stays at its fitted value in every draw on rows scored at a separated
     categorical level or pair whose training responses are all 0, and an
     undetermined scalar ``size`` predictor stays at its fitted value on every
-    row, each with one warning. ``reduce`` maps each ``(draws, rows)`` block
+    row, each with one warning. When ``centred=True``, rows where a ``size``
+    predictor has no estimate because every matching training response is 0 (and
+    no fit-time rule, link floor or other term keeps it finite, outside count
+    hurdles) are drawn as Poisson counts at the predicted mean regardless of
+    ``parameter_uncertainty``, with one warning. ``reduce`` maps each ``(draws, rows)`` block
     so an aggregate never materialises all rows; it must be additive across
     row chunks (sums and counts, not means) and return finite values. A
     ``(draws,)`` result is summed across chunks, a ``(draws, columns)`` one
@@ -2194,6 +2240,7 @@ def _predictive_variance(
         chunk_rows=_resolved_chunk_rows(
             None, n_draws=count, n_parameters=len(fitted.layout.predictors)
         ),
+        centred=False,
     ):
         variance[chunk] = _draw_order_variance(simulated)
     if np.any(no_value.rows):

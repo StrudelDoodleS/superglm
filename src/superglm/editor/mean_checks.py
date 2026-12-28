@@ -41,6 +41,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
+from superglm.distributional._common import require_laws
 from superglm.distributional.checks.calibration import _retained_rows, _row_law
 from superglm.distributional.family import (
     DefaultPredictionFamily,
@@ -354,6 +355,8 @@ def _read(report: str, scored: Any, dataset: EvaluationDataset) -> _Split:
     try:
         eta = scored.predict_eta(rows.frame, offsets=rows.offsets)
         estimate = np.asarray(scored.parameters_from_eta(eta), dtype=np.float64)
+        retained = np.arange(len(estimate))
+        require_laws(scored.family, estimate, retained, len(estimate), "a mean check")
     except NoPredictedMeanError as refused:
         raise CheckUnavailable(_no_quote(scored, dataset, y, refused)) from None
     with np.errstate(over="ignore", invalid="ignore"):
