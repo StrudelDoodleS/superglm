@@ -567,18 +567,18 @@ def test_slope_edits_across_the_float_range_form_no_coefficient_difference(scale
         _assert_edit_reads(model, edited, frame, y, {"x": slope})
 
 
-def test_a_revision_far_from_its_public_intercept_commits():
-    """The intercepts are checked to ``gamma_2`` of their magnitudes, not a bare 1e-13 (#449).
+def test_a_revision_far_from_its_public_intercept_commits(monkeypatch):
+    """A curve edit on an older row-centred frequency-weighted model whose solver intercept sits far from its public intercept would be refused instead of committing cleanly.
 
-    ``y = 1e5 sin(2 pi x)`` under weights that differ between the halves puts
-    the public intercept at about 0 and the solver's at about -3.3e4.  An edit
-    re-reads ``S = fl(P - h)``, one rounding of up to ``u |S|`` (3.6e-12).  The
-    bare ``1e-13 (1 + |P|)`` before #449 refused the commit as an inconsistent
-    intercept relation (Claude's review of #448), and v0.36.0 refuses this
-    edit.  The derived bound is ``fit_state._intercepts_read_the_shift``.
-    Check: the edit commits and predicts the raw public predictor ``P' + X_pub
-    beta'`` to each evaluation's ``gamma_(p+3)``.
+    ``y = 1e5 sin(2 pi x)`` under counts that differ between the halves, in a model
+    saved with row-based curve centring, puts the public intercept near 0 and the
+    solver intercept near -3.3e4. An edit re-reads ``S = fl(P - h)`` with rounding
+    up to ``u |S|`` (about 3.6e-12), so intercepts are checked to ``gamma_2`` of
+    their magnitudes (``fit_state._intercepts_read_the_shift``) rather than a bare
+    ``1e-13``. The committed edit predicts ``P' + X_pub beta'`` within ``gamma_(p+3)``.
     """
+    from superglm.model import runtime_canonicalize
+
     rng = np.random.default_rng(0)
     x = np.sort(rng.uniform(0.0, 1.0, 200))
     w = np.where(x < 0.5, 1.0, 4.0)
@@ -596,8 +596,11 @@ def test_a_revision_far_from_its_public_intercept_commits():
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        y = y - fit(y).result.intercept
-        model = fit(y)
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime_canonicalize, "_centring_weight", lambda model: None)
+            y = y - fit(y).result.intercept
+            model = fit(y)
+        model._runtime_canonical_state["centre_rows"] = "positive_weight"
         assert abs(model.result.intercept) < 1.0 < 2048.0 < abs(model._solver_result.intercept)
         edited, _, _ = _edit(model, frame, y, w, "x", 0.5, 0.0)
     columns = _public_columns(edited, frame)

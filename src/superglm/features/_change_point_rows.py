@@ -42,10 +42,8 @@ from superglm.features.points import (
     with_places,
     yet_to_find,
 )
+from superglm.solvers.change_point_search import MAX_COMBINATIONS
 from superglm.types import GroupSlice, LinearConstraintSet
-
-# The most combinations of positions one fit refits.
-MAX_COMBINATIONS = 500
 
 type Ends = tuple[Any, Any]
 # A position is a value of the input, or the label of an ordered term's level.
@@ -436,6 +434,21 @@ def joined(possible: Iterable[list[dict[ChangePoint, Any]]]) -> list[dict[Change
     return whole
 
 
+def together(possible: Mapping[Any, list[dict[ChangePoint, Any]]]) -> dict[tuple, list[dict]]:
+    """Group terms that share change points and return all valid position choices per group.
+
+    Terms sharing no change point form separate groups whose choices can be combined freely.
+    """
+    sets: list[tuple[list, set]] = []
+    for name, placeable in possible.items():
+        own, names = {point for positions in placeable[:1] for point in positions}, [name]
+        for others in [x for x in sets if own & x[1]]:
+            sets.remove(others)
+            names, own = [*others[0], *names], own | others[1]
+        sets.append((names, own))
+    return {tuple(names): joined(possible[n] for n in names) for names, _ in sets}
+
+
 def combinations(spec: Any, tried: Mapping[ChangePoint, tuple] | None = None) -> Combinations:
     """Every combination of positions of a built term's change points, lowest first.
 
@@ -578,30 +591,24 @@ def check_combinations(
                 _refuse_different_knots(point, owners[point], name)
     tried = searched(terms)
     found = {name: combinations(spec, tried) for name, spec in terms.items()}
-    counts = {name: len(term.placeable) for name, term in found.items()}
-    total = math.prod(counts.values())
-    if max(counts.values(), default=0) <= MAX_COMBINATIONS:
-        shares = {name for on in owners.values() if len(on) > 1 for name in on}
-        groups: dict[Any, list] = {}
-        for name in terms:
-            on = inputs[name] if inputs and name in shares else (name,)
-            groups.setdefault(on, []).append(name)
-        total = 1
-        for names in groups.values():
-            together = joined(found[name].placeable for name in names)
-            total *= len(together)
-            for name in names:
-                with _naming(name):
-                    _refuse_few_positions(terms[name], found[name], together)
-    if total > MAX_COMBINATIONS:
-        *first, last = map(repr, counts)
-        names = f"{', '.join(first)} and {last}" if first else last
-        counted = max(counts.values()) <= MAX_COMBINATIONS
-        many = f"{total:,}" if counted else f"more than {MAX_COMBINATIONS}"
-        raise ValueError(
-            f"the change points on {names} give {many} combinations of positions, and a fit "
-            f"searches at most {MAX_COMBINATIONS}; narrow them with within="
-        )
+    for name, term in found.items():
+        if len(term.placeable) > MAX_COMBINATIONS:
+            _refuse_many([name], f"more than {MAX_COMBINATIONS}")
+    for names, choices in together({name: term.placeable for name, term in found.items()}).items():
+        for name in names:
+            with _naming(name):
+                _refuse_few_positions(terms[name], found[name], choices)
+        if len(choices) > MAX_COMBINATIONS:
+            _refuse_many(names, f"{len(choices):,}")
+
+
+def _refuse_many(names: Iterable[Any], many: str) -> None:
+    *first, last = map(repr, names)
+    on = f"{', '.join(first)} and {last}" if first else last
+    raise ValueError(
+        f"the change points on {on} give {many} combinations of positions, and a fit "
+        f"searches at most {MAX_COMBINATIONS}; narrow them with within="
+    )
 
 
 def _sides(
@@ -684,7 +691,6 @@ def where_it_asks_nothing(spec: Any, point: ChangePoint, positions: Positions) -
 
 
 __all__ = [
-    "MAX_COMBINATIONS",
     "Combinations",
     "PlacedRows",
     "always_level",
@@ -702,6 +708,7 @@ __all__ = [
     "stretch",
     "stretch_at",
     "stretches_to_find",
+    "together",
     "where_it_asks_nothing",
     "without_always_level",
 ]

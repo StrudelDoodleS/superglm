@@ -11,6 +11,7 @@ from scipy.stats import f as f_dist
 from superglm import LambdaPolicy, OrderedCategorical, RandomEffect, SuperGLM, Tweedie
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
+from superglm.features.piecewise import Piecewise
 from superglm.features.spline import Spline
 
 
@@ -158,6 +159,20 @@ class TestDrop1Spline:
         result = model.drop1(X, y)
 
         assert result.iloc[0]["delta_df"] > 1.5
+
+
+def test_dropping_a_piecewise_line_tests_its_deviance_when_its_rows_are_stored_compressed():
+    """A Piecewise line with fixed breaks uses the deviance drop test even when stored with row compression."""
+    rng = np.random.default_rng(19)
+    x = rng.integers(0, 31, 360).astype(float)
+    y = (rng.uniform(size=360) < 1 / (1 + np.exp(1.3 - 0.05 * x))).astype(float)
+    X = pd.DataFrame({"x": np.tile(x, 4), "z": np.tile(rng.normal(size=360), 4)})
+    y = np.tile(y, 4)
+    features = {"x": Piecewise(breaks=[10.0, 20.0]), "z": Numeric()}
+    model = SuperGLM(family="binomial", selection_penalty=0.0, features=features).fit(X, y)
+    row = model.drop1(X, y).set_index("feature").loc["x"]
+    assert row["statistic"] == pytest.approx(row["delta_deviance"], rel=1e-9)
+    assert row["p_value"] == pytest.approx(chi2.sf(row["delta_deviance"], 3), rel=1e-6)
 
 
 class TestDrop1FTest:

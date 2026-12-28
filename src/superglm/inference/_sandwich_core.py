@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -35,6 +35,7 @@ UnavailableReason = Literal[
     "indefinite_bread",
     "non_finite_scores",
     "workspace_budget_exceeded",
+    "clustered_groups",
 ]
 
 # Explicit tagged lifecycle table (AGENTS.md: one declared table, one writer module).
@@ -55,6 +56,7 @@ UNAVAILABLE_REASONS: frozenset[str] = frozenset(
         "indefinite_bread",
         "non_finite_scores",
         "workspace_budget_exceeded",
+        "clustered_groups",
     }
 )
 
@@ -230,10 +232,15 @@ class SandwichTelemetry:
 class SandwichCovariance:
     """Opt-in, fit-bound robust (sandwich) covariance result.
 
-    Constructed via :meth:`superglm.SuperGLM.sandwich_covariance` (and future
-    ``SuperLSS`` equivalents) and passed as ``covariance=`` to ``summary()``,
+    Constructed via :meth:`superglm.SuperGLM.sandwich_covariance` or
+    :meth:`superglm.SuperLSS.sandwich_covariance` and passed as ``covariance=`` to ``summary()``,
     ``relativities()``, ``term_inference()``, ``simultaneous_bands()``,
     ``predict_link()``, ``mean_interval()`` and ``term_contributions()``.
+
+    For a ``SuperLSS`` fit, ``covariance``, ``se`` and ``coefficient_estimable``
+    cover all parameters jointly in ``result_.coefficient_names`` order (with each
+    parameter's intercept leading its block); ``active_groups`` is empty, and
+    ``slope_covariance`` and ``determines()`` raise ``ValueError``.
 
     ``message`` explains why an unavailable result failed; on an available
     result it reports how many levels of each affected term lie in too few
@@ -292,9 +299,16 @@ class SandwichCovariance:
         return self.status == "available"
 
     @property
+    def report_info(self) -> dict[str, Any]:
+        """Return the ``covariance_*`` metadata dictionary read by printed summary reports."""
+        same = "clustered centered penalized correction n_units n_clusters bread_curvature message"
+        info = {f"covariance_{name}": getattr(self, name) for name in same.split()}
+        return info | {"covariance_method": self.method_label, "covariance_type": self.cov_type}
+
+    @property
     def slope_covariance(self) -> NDArray:
         """Slope-parameter block ``covariance[1:, 1:]`` in active coordinates."""
-        self.require_available()
+        self._require_superglm("slope_covariance")
         assert self.covariance is not None
         view = self.covariance[1:, 1:]
         return view
@@ -326,7 +340,7 @@ class SandwichCovariance:
         ``covariance``; the rule is ``UndeterminedDirections``'.  Every row is
         determined where the bread leaves no direction undetermined.
         """
-        self.require_available()
+        self._require_superglm("determines()")
         rows = np.atleast_2d(np.asarray(contrasts, dtype=np.float64))
         if rows.shape[1] != self.n_params:
             raise ValueError(f"contrasts must have {self.n_params} columns, got {rows.shape[1]}.")
@@ -339,6 +353,14 @@ class SandwichCovariance:
         along = size if record.basis is None else np.linalg.norm(slopes @ record.basis, axis=1)
         structural = np.linalg.norm(slopes[:, ~scaled], axis=1)
         return record.determined(along, size, structural, np.linalg.norm(slopes, axis=1))
+
+    def _require_superglm(self, name: str) -> None:
+        """Validate availability and reject ``SuperLSS`` results, which have one intercept per parameter."""
+        self.require_available()
+        if self.binding is not None and self.binding.model_kind == "SuperLSS":
+            raise ValueError(
+                f"{name} is only defined for SuperGLM results; use .covariance or .se."
+            )
 
     def require_available(self, binding: FitBinding | None = None) -> SandwichCovariance:
         """Validate availability, then the fit binding, before a reader consumes this covariance."""
@@ -390,9 +412,9 @@ def build_available_covariance(
     covariance: NDArray,
     se: NDArray,
     coefficient_estimable: NDArray[np.bool_],
-    intercept_estimable: bool,
-    undetermined: UndeterminedDirections | None,
-    active_groups: tuple[GroupSlice, ...],
+    intercept_estimable: bool = True,
+    undetermined: UndeterminedDirections | None = None,
+    active_groups: tuple[GroupSlice, ...] = (),
     penalized_group_names: frozenset[str],
     telemetry: SandwichTelemetry,
 ) -> SandwichCovariance:
@@ -639,6 +661,17 @@ def normalize_clusters(cluster: Any, weights: NDArray) -> tuple[NDArray[np.intp]
     return codes, n_clusters
 
 
+def retained_clusters(cluster: Any, weights: Any) -> tuple[NDArray[np.intp], int]:
+    """Normalise input-row ``cluster`` labels and slice codes to the rows kept by a ``SuperLSS`` fit.
+
+    ``weights`` is the fit's ``ResolvedLikelihoodWeights``; dropped zero-weight rows are ignored.
+    """
+    everyone = np.zeros(weights.provenance.original_count)
+    everyone[weights.input_positions] = weights.values
+    codes, count = normalize_clusters(cluster, everyone)
+    return codes[weights.input_positions], count
+
+
 def resolve_workspace_budget(
     max_memory: int | str | None,
     model_max_memory: int | str = "auto",
@@ -816,6 +849,45 @@ class ClusterScoreAccumulator:
             self.totals[cid] = [math.fsum(column) for column in zip(*parts)]
 
 
+def replayed_covariance(
+    read: Callable[..., NDArray],
+    solve: Callable[[NDArray], NDArray],
+    shape: tuple[int, int],
+    chunk_rows: int,
+    *,
+    clusters: tuple[NDArray[np.intp], int] | None = None,
+    centered: bool = False,
+    factor: float = 1.0,
+    power: int = 0,
+) -> NDArray | None:
+    """Accumulate ``2**power * factor * sum_u (B g_u)(B g_u)'`` in bounded chunks, or ``None`` if non-finite.
+
+    ``read(rows)`` returns score rows for a slice or index array within ``shape = (n_rows, n_coef)``,
+    and ``solve`` applies the bread matrix ``B`` to batches of at most ``chunk_rows`` rows. When
+    ``clusters`` is ``None``, ``read`` returns already-centred unit scores; when clustered,
+    ``centered=True`` subtracts the mean cluster score before applying ``solve``.
+    """
+    gram = ScaledGramAccumulator(shape[1], final_power_shift=power)
+    chunks = [slice(at, min(at + chunk_rows, shape[0])) for at in range(0, shape[0], chunk_rows)]
+    units: Iterable[NDArray] = map(read, chunks)
+    if clusters is not None:
+        codes, count = clusters
+        sums = ClusterScoreAccumulator(count, shape[1], codes)
+        for rows in chunks:
+            sums.add_chunk(rows.start, rows.stop, read(rows))
+        lost = sums.cancelled_clusters(max_chunk_rows=chunk_rows)
+        sums.refine_cancelled(lost, read, max_chunk_rows=chunk_rows)
+        totals = sums.totals
+        if not np.all(np.isfinite(totals)):
+            return None
+        if centered:
+            totals -= np.array([math.fsum(column) / count for column in totals.T])
+        units = (totals[at : at + chunk_rows] for at in range(0, count, chunk_rows))
+    for found in units:
+        gram.add_rows(solve(found))
+    return gram.finalize(factor)
+
+
 def wald_block_statistic(
     beta_block: NDArray,
     cov_block: NDArray,
@@ -879,8 +951,10 @@ __all__ = [
     "build_unavailable_covariance",
     "coef_digest",
     "normalize_clusters",
+    "replayed_covariance",
     "resolve_center_mode",
     "resolve_workspace_budget",
+    "retained_clusters",
     "small_sample_multiplier",
     "wald_block_statistic",
 ]

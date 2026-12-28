@@ -654,6 +654,23 @@ class TestCenteringMetadata:
         ti = model.term_inference("age")
         assert ti.centering_mode == "training_mean_zero_unweighted"
 
+    def test_a_spline_under_frequency_weights_says_its_centre_counts_them(self):
+        """A fresh frequency-weighted spline centres on counts and reports ``training_mean_zero_weighted``; older row-centred saves keep ``training_mean_zero_unweighted``."""
+        cells = pd.DataFrame({"x": np.arange(6.0)})
+        y, counts = np.array([5.0, 4.0, 3.5, 3.0, 2.2, 2.0]), np.array([41.0, 28, 21, 9, 5, 2])
+        model = SuperGLM(
+            family="poisson",
+            selection_penalty=0.0,
+            features={"x": Spline(kind="ps", k=5)},
+            weight_semantics="frequency",
+        ).fit(cells, y, sample_weight=counts)
+        curve = np.log(model.predict(cells)) - model.result.intercept
+        assert np.average(curve, weights=counts) == pytest.approx(0.0, abs=1e-12)
+        assert model.term_inference("x").centering_mode == "training_mean_zero_weighted"
+        assert model.term_inference("x", centering="mean").centering_mode == "mean"
+        model._runtime_canonical_state["centre_rows"] = "positive_weight"
+        assert model.term_inference("x").centering_mode == "training_mean_zero_unweighted"
+
     def test_spline_explicit_mean_centering(self, sample_data):
         """centering='mean' shifts so geometric mean of relativities = 1."""
         X, y, sample_weight = sample_data

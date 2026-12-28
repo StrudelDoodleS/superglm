@@ -496,6 +496,9 @@ def _chunked_blocks(
     centre_lo: NDArray | None,
     active: NDArray,
 ) -> Iterator[SolvedBlock]:
+    if dm.p == 0:
+        # Intercept-only design (or first path step): every slope quadratic form is zero.
+        return
     for start, stop, design in iter_grouped_design_chunks(dm):
         local = np.flatnonzero(active[start:stop])
         if local.size == 0:

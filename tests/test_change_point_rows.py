@@ -494,16 +494,18 @@ def no_fit(monkeypatch):
 @pytest.mark.parametrize("family", ["poisson", "theta"])
 def test_more_than_500_combinations_is_refused_before_anything_is_fitted(method, family, no_fit):
     X, y, _ = turn_book(n=400)
+    ends = C.increasing.within(sg.change_point(), sg.change_point())
+    turn = SHAPES["turn"](sg.change_point())
     terms = [
-        sg.s(name, kind="ps", n_knots=45, constraint=SHAPES["turn"](sg.change_point()))
-        for name in ("x", "z")
+        sg.s("x", kind="ps", n_knots=45, constraint=ends),
+        sg.s("z", kind="ps", n_knots=45, constraint=turn),
     ]
     if family == "theta":
         family = sg.NegativeBinomial(theta="auto")
     model = sg.SuperGLM(family=family, selection_penalty=0.0, terms=terms)
     with pytest.raises(
         ValueError,
-        match=r"^the change points on 'x' and 'z' give 2,209 combinations of positions, and a fit "
+        match=r"^the change points on 'x' give more than 500 combinations of positions, and a fit "
         r"searches at most 500; narrow them with within=$",
     ):
         getattr(model, method)(X, y)

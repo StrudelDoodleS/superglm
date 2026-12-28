@@ -287,6 +287,17 @@ def test_every_sentence(case):
     assert " ".join(made.sentences) == f"{paragraph} {LAST}"
 
 
+def test_a_search_that_did_not_fit_every_combination_says_so():
+    """Verify that a partial change-point search reports how many of the total combinations were fitted."""
+    said = "412 of the 2,184 combinations of positions were fitted"
+    made = report(KNOTS, KNOTS[4], KNOTS[3:5], combinations=412, possible=2_184)
+    none = report(KNOTS, **NONE_FITTED, combinations=412, possible=2_184)
+    assert said in " ".join(made.sentences) and said in " ".join(none.sentences)
+    assert (made.to_dict()["combinations"], made.to_dict()["possible"]) == (412, 2_184)
+    every = report(KNOTS, KNOTS[4], KNOTS[3:5], combinations=144, possible=144)
+    assert "combinations" not in " ".join(every.sentences)
+
+
 @pytest.mark.parametrize(
     "combinations, tried",
     [(12, "12 searched, from 23.55 to 84.46"), (144, "144 combinations of positions searched")],

@@ -1,5 +1,7 @@
 """A break of a ``Piecewise`` line that the fit finds, against the same line with it typed."""
 
+import itertools
+
 import matplotlib
 import numpy as np
 import pandas as pd
@@ -122,6 +124,38 @@ def test_two_breaks_stay_in_order_and_share_the_places_the_search_has_room_for()
     assert report.combinations == 32 * 31 / 2 and not report.left_out
     X["bm"] += np.random.default_rng(2).uniform(0, 1, len(X))
     assert len(glm(low).fit(X, y).change_point(low).candidates) == 500
+
+
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+@pytest.mark.parametrize(
+    "places, seed, slope",
+    [pytest.param(14, 93, 0.65, marks=pytest.mark.pins_behaviour), (26, 124, 0.36)],
+)
+def test_opposite_breaks_on_two_related_inputs_are_those_of_least_squares(
+    places, seed, slope, engine
+):
+    """Correlated opposing breaks match exact least squares both exhaustively (196 pairs) and via search (676)."""
+    rng, top = np.random.default_rng(seed), places + 1
+    x = rng.integers(0, top + 1, 320).astype(float)
+    z = np.clip(np.rint(x + rng.standard_normal(320) * top / 15), 0, top)
+    bend = round(0.8 * top)
+    y = 5 + slope * (abs(x - bend) - abs(z - bend)) + rng.standard_normal(320)
+
+    def rss(a, b):
+        hinges = np.maximum(x - a, 0), np.maximum(z - b, 0)
+        design = np.column_stack([np.ones(320), x, z, *hinges])
+        return np.sum((y - design @ np.linalg.lstsq(design, y)[0]) ** 2)
+
+    terms = [sg.term(name, sg.Piecewise(breaks=[sg.change_point()])) for name in "xz"]
+    if engine == "SuperLSS":
+        family = sg.GaussianLS()
+        model = sg.SuperLSS(family, family.location(*terms), family.scale())
+    else:
+        model = sg.SuperGLM(family="gaussian", selection_penalty=0.0, terms=terms)
+    found = model.fit(pd.DataFrame({"x": x, "z": z}), y).change_points
+    best = min(itertools.product(range(1, top), repeat=2), key=lambda pair: rss(*pair))
+    assert tuple(report.position for report in found) == best
+    assert (found[0].combinations == places**2) == (places**2 <= 500)
 
 
 def test_every_reader_shows_the_break():

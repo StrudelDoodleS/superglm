@@ -61,11 +61,17 @@ def _check_run_names(workflow: str) -> dict[str, list[str]]:
 
 
 def _compatibility_cases(block: str) -> list[tuple[str, str, int, str, str]]:
-    """Expand this workflow's runtime/shard product and shard labels."""
+    """Expand the workflow's runtime/shard matrix with shard labels, omitting exclusions."""
     matrix = yaml.safe_load(block)["test-compatibility"]["strategy"]["matrix"]
-    assert set(matrix) == {"runtime", "group", "include"}, (
+    assert set(matrix) == {"runtime", "group", "include", "exclude"}, (
         "native compatibility must run every shard on every declared runtime"
     )
+    # Only macOS may exclude shards, because its single job runs all four parts.
+    # GitHub does not document partial object matches, so each exclusion repeats the full runtime.
+    (macos,) = [runtime for runtime in matrix["runtime"] if runtime["os"] == "macos-15"]
+    assert matrix["exclude"] == [
+        {"group": group, "runtime": macos} for group in matrix["group"][1:]
+    ]
     labels = matrix["include"]
     assert all(set(item) == {"group", "label"} for item in labels)
     by_group = {item["group"]: item["label"] for item in labels}
@@ -75,6 +81,7 @@ def _compatibility_cases(block: str) -> list[tuple[str, str, int, str, str]]:
         (runtime["python-version"], runtime["os"], group, by_group[group], runtime["suffix"])
         for runtime in matrix["runtime"]
         for group in matrix["group"]
+        if {"group": group, "runtime": runtime} not in matrix["exclude"]
     ]
 
 
@@ -259,14 +266,14 @@ def test_compatibility_shards_collect_all_failures_with_a_hang_limit() -> None:
     workflow = (_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     job = yaml.safe_load(workflow)["jobs"]["test-compatibility"]
     for runtime in job["strategy"]["matrix"]["runtime"]:
-        assert 0 < _shard_hang_limit(job, runtime, push=False) <= 30
+        assert 0 < _shard_hang_limit(job, runtime, push=False) <= 30 * _parts(job, runtime)
     assert job["strategy"].get("fail-fast", True) is False
     suite_commands = [
         shlex.split(step["run"])
         for step in job["steps"]
-        if "run_test_suite.py" in step.get("run", "")
+        if "run_test_suite.py" in step.get("run", "") and step["name"] != _MAC_PARTS
     ]
-    assert suite_commands
+    assert len(suite_commands) == 2
     assert all("--junitxml=pytest-results.xml" in command for command in suite_commands)
     for command, _ in _suite_runner().stage_commands("not browser and not docs", []):
         assert "-x" not in command and "--exitfirst" not in command
@@ -274,7 +281,94 @@ def test_compatibility_shards_collect_all_failures_with_a_hang_limit() -> None:
     report_step = next(step for step in job["steps"] if step.get("name") == "Upload shard results")
     assert report_step["if"] == "${{ always() }}"
     # The threads stage writes pytest-results-threads.xml beside the parallel report.
-    assert report_step["with"]["path"] == "pytest-results*.xml"
+    # The second pattern collects the macOS job's other three parts from their subdirectories.
+    assert report_step["with"]["path"].split() == [
+        "pytest-results*.xml",
+        "pytest-*/pytest-results*.xml",
+    ]
+
+
+_MAC_PARTS = "Run parts B, C and D on the same Mac"
+
+
+def _parts(job: dict, runtime: dict) -> int:
+    """Return how many suite parts one job of ``runtime`` runs (its own plus any excluded)."""
+    return 1 + sum(item["runtime"] == runtime for item in job["strategy"]["matrix"]["exclude"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the steps' shell is bash on macOS and Linux")
+@pytest.mark.parametrize("failing", [None, 2, 4])
+@pytest.mark.parametrize("lost", [None, 1, 3])
+def test_one_mac_job_runs_every_part_and_the_never_run_check_reads_each(
+    tmp_path: Path, failing: int | None, lost: int | None
+) -> None:
+    """A failing part on macOS must not skip later parts or hide the failure from the job.
+    All four parts' reports, uploaded in one artifact, must reach ``check_never_run_tests.py``
+    as four shards so a missing part still fails the check."""
+    jobs = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = {step["name"]: step for step in jobs["test-compatibility"]["steps"] if "name" in step}
+    first, parts = steps["Run duration-balanced regression shard"], steps[_MAC_PARTS]
+    assert first["id"] == "regression"
+    assert parts["if"] == (
+        "${{ !cancelled() && runner.os == 'macOS' && steps.regression.outcome != 'skipped' }}"
+    )
+
+    def expand(text: str) -> str:
+        for name, value in {
+            "runner.os": "macOS",
+            "runner.arch": "ARM64",
+            "matrix.runtime.python-version": "3.13",
+            "matrix.group": "1",
+        }.items():
+            text = text.replace(f"${{{{ {name} }}}}", value)
+        return text
+
+    artifact = tmp_path / "junit" / expand(steps["Upload shard results"]["with"]["name"])
+    artifact.mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    fake_uv = tmp_path / "bin" / "uv"
+    fake_uv.write_text(
+        f'#!/bin/sh\necho "$*" >> "$CALLS"\ncase "$*" in *"--group {failing} "*) exit 1;; esac\n',
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    calls = tmp_path / "calls"
+    env = os.environ | {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "CALLS": str(calls),
+    }
+    # GitHub runs a step without ``shell`` as ``bash -e {0}``.
+    script = ["bash", "-e", "-c", expand(parts["run"])]
+    done = subprocess.run(script, cwd=artifact, env=env, check=False)
+
+    assert done.returncode == (0 if failing is None else 1)
+    commands = [shlex.split(expand(first["run"]))[1:]]
+    commands += [line.split() for line in calls.read_text(encoding="utf-8").splitlines()]
+    reports = [command[-1].removeprefix("--junitxml=") for command in commands]
+    ran = [" ".join(command[:-1]).split(" --group ") for command in commands]
+    assert len({before for before, _ in ran}) == 1, "every part takes the first part's arguments"
+    groups = jobs["test-compatibility"]["strategy"]["matrix"]["group"]
+    assert [after for _, after in ran] == [
+        f"{group} --splitting-algorithm least_duration" for group in groups
+    ]
+
+    for group, report in zip(groups, reports, strict=True):
+        written = _junit(
+            tmp_path / "written", "part", {("tests.test_a", "test_a"): "passed"}, group
+        )
+        if group != lost:
+            (artifact / report).parent.mkdir(exist_ok=True)
+            for name in _REPORTS:
+                (written / name).rename((artifact / report).with_name(name))
+    beside = next(step["run"] for step in jobs["never-run"]["steps"] if "mv" in step.get("run", ""))
+    subprocess.run(["bash", "-e", "-c", beside], cwd=tmp_path, check=True)
+    checked = _check_never_run(tmp_path / "junit", len(groups))
+
+    assert checked.returncode == (0 if lost is None else 1), checked.stdout + checked.stderr
+    if lost == 1:
+        assert "pytest-macOS-ARM64-py3.13-1/pytest-results.xml missing" in checked.stdout
+    elif lost is not None:
+        assert "1 more sent no artifact" in checked.stdout
 
 
 def _coverage_condition(job: dict) -> tuple[str, str]:
@@ -328,18 +422,22 @@ def test_coverage_shards_get_a_longer_limit_than_the_uninstrumented_ones() -> No
 # runtime's measured worst case, or when a runtime has no figure, but it cannot
 # notice a shard growing slower. The coverage figure is the slowest completed
 # shard (run 42690868368).
+# The macOS job runs all four parts, so its figures are four times a shard's.
 _SLOWEST_SHARD_SECONDS = {
     ("3.12", "", False): 852,
     ("3.12", "", True): 897,
     ("3.14", "", False): 781,
     ("3.13", " · Windows", False): 1137,
-    ("3.13", " · macOS ARM64", False): 882,
+    ("3.13", " + B + C + D · macOS ARM64", False): 4 * 882,
     ("3.13", " · Linux ARM64", False): 465,
 }
 # Lower bounds from shards cancelled at their limit, whose real time is unknown:
 # run 42839237921's coverage shard B and run 48754152710's macOS shard A were cancelled
 # at the old 15 minutes.
-_CANCELLED_SHARD_SECONDS = {("3.12", "", True): 916, ("3.13", " · macOS ARM64", False): 935}
+_CANCELLED_SHARD_SECONDS = {
+    ("3.12", "", True): 916,
+    ("3.13", " + B + C + D · macOS ARM64", False): 4 * 935,
+}
 
 _MEASURE_A_SHARD = (
     "Measure one from a recent CI run, `gh run view <run id> --json jobs -q '.jobs[] | "
@@ -372,7 +470,7 @@ def _headroom_shortfalls(job: dict, slowest: dict, cancelled: dict) -> list[str]
             shortfalls.append(f"{shard}: slowest shard {seconds} s is over 80% of {limit} minutes")
         if cancelled.get(key, 0) >= 60 * limit:
             shortfalls.append(f"{shard}: a shard was cancelled after {cancelled[key]} s")
-        if limit > 30:
+        if limit > 30 * _parts(job, runtime):
             shortfalls.append(f"{shard}: {limit} minutes is a budget, not a hang limit")
     unmatched = sorted((slowest.keys() | cancelled.keys()) - {key for key, _ in shards})
     shortfalls += [f"{key} matches no shard of the matrix" for key in unmatched]
@@ -968,6 +1066,7 @@ def test_the_durations_refresh_drops_the_runtime_ci_measures_under_coverage() ->
     assert "-py${{ matrix.runtime.python-version }}-" in upload["with"]["name"]
 
 
+@pytest.mark.pins_behaviour
 def test_the_never_run_check_reads_every_shard_after_the_matrix() -> None:
     """The check downloads each shard's junit artifact, whatever the shards' verdict, and
     requires a report from every shard of the matrix."""
@@ -998,7 +1097,7 @@ def test_the_never_run_check_reads_every_shard_after_the_matrix() -> None:
     written = {
         re.search(r"--junitxml=(\S+)", step["run"])[1]
         for step in jobs["test-compatibility"]["steps"]
-        if "run_test_suite.py" in step.get("run", "")
+        if "run_test_suite.py" in step.get("run", "") and step["name"] != _MAC_PARTS
     }
     assert [(report, _suite_runner()._beside(report)) for report in written] == [_REPORTS]
 
@@ -1301,7 +1400,10 @@ _FAILED_RUN = "44482549977"
 _TIMED_OUT_RUN, _TIMED_OUT_JOB = "45383368232", 138407881658
 
 
+@pytest.mark.pins_behaviour
 def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code() -> None:
+    """The rerun starts after a failed first attempt of CI only, checks out no code, and leaves
+    the check it unblocks as strict as before."""
     workflow = yaml.safe_load(_RERUN_WORKFLOW.read_text(encoding="utf-8"))
     ci = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     # PyYAML reads the bare key ``on`` as True.
@@ -1313,7 +1415,8 @@ def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code(
     assert "github.event.workflow_run.conclusion == 'failure'" in job["if"]
     assert all("uses" not in step for step in job["steps"])  # no checkout, no action
     # The check it unblocks stays strict: every shard must still report.
-    (never_run,) = [step["run"] for step in ci["jobs"]["never-run"]["steps"] if "run" in step]
+    runs = [step["run"] for step in ci["jobs"]["never-run"]["steps"] if "run" in step]
+    (never_run,) = [run for run in runs if "check_never_run_tests.py" in run]
     assert "--shards 20" in never_run
     # The only failures it reruns beside a starved shard are those of the jobs that judge every shard.
     judges = [

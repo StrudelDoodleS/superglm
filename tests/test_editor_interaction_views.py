@@ -299,9 +299,10 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
     elif case == "tensor":
         terms = [x, z, sg.interaction(z, x.above(4))]
     weighted = case in ("frequency", "held", "tensor")
+    weight = np.where(X.x > 5, 50.0, 1.0) if weighted else np.ones(len(X))
     model = sg.SuperGLM(
         family=family, terms=terms, weight_semantics="frequency" if weighted else "prior"
-    ).fit(X, y, sample_weight=np.where(X.x > 5, 50.0, 1.0) if weighted else None)
+    ).fit(X, y, sample_weight=weight if weighted else None)
     session = EditorSession.from_model(model, centering=centering)
     if case == "reordered":
         session.select_indices(name, [2]).reorder_levels(name, target_index=0)
@@ -317,12 +318,12 @@ def test_a_reaching_rule_draws_each_slice_inside_its_cap(case, centering, partne
         for band, curve in zip(piece["bands"], piece["series"], strict=True):
             held = {**references, piece["partner"]: band}
             eta_rows = np.log(model.predict(rows.assign(**held)))
-            # A SuperGLM spline's cap counts each positive-weight row once, with every
+            # A spline relativity cap weights rows by frequency counts, with every
             # partner fixed at the same value throughout the slice.
             origin = (
                 eta_rows[along.index("c" if case == "ordered" else "20")]
                 if case in ("ordered", "reordered")
-                else np.log(model.predict(X.assign(**held))).mean()
+                else np.average(np.log(model.predict(X.assign(**held))), weights=weight)
             )
             np.testing.assert_allclose(np.log(curve), eta_rows - origin, atol=1e-8)
             assert cap[0] - 1e-6 <= min(curve) and max(curve) <= cap[1] + 1e-6

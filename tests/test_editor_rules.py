@@ -346,7 +346,7 @@ def _defaults_case(case):
         "jump": (sg.s("x", k=16).jump(at=5), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= 5), {}),
         "top": (sg.s("x", k=16).jump(at=top), 0.8 * np.sin(1.8 * X.x) + 1.5 * (X.x >= top), {}),
         "reach": reach,
-        # Frequency weights centre the interaction on them, and a cap on the rows, each once.
+        # Frequency weights centre the curve, its interaction and any relativity cap on counts alike.
         "weighted": reach,
         # Prior weights centre SplineNumeric on fitting weights, unlike other interaction types.
         "slope": ((x, z, sg.interaction(x, z)), 0.12 * X.x + 0.03 * X.x * (X.z - 5.0), {}),
@@ -372,10 +372,12 @@ def _defaults_case(case):
     terms = list(term) if isinstance(term, tuple) else [term]
     weighted = case.startswith(("weighted", "tensor", "slope"))
     w = np.where(X.x > 5, 50.0, 1.0) if weighted else None
-    if case == "slope SuperLSS":
+    if case.startswith("slope SuperLSS"):
+        kept = not case.endswith("released")
         family, lambdas = sg.GammaLS(), {"mean:x#wiggle": 1.0, "mean:x:z#wiggle": 1.0}
-        model = sg.SuperLSS(family, family.mean(*terms), family.scale())
-        model.fit(X, y, sample_weight=w, lambdas=lambdas, inner_tol=1e-10)
+        semantics = "frequency" if "counts" in case else "prior"
+        model = sg.SuperLSS(family, family.mean(*terms), family.scale(), weight_semantics=semantics)
+        model.fit(X, y, sample_weight=w, lambdas=lambdas, inner_tol=1e-10, retain_rows=kept)
         session = open_case(FitCase(model, X, y, w, None))
         read = lambda: session.model._fitted.predict_parameters(X)  # noqa: E731
         return session, ["mean:x"], [(None, None)], read
@@ -393,7 +395,7 @@ def _defaults_case(case):
 @pytest.mark.parametrize(
     "case",
     "steep kink jump top quantile mean grouped categorical theta reach weighted tensor slope".split()
-    + ["slope SuperLSS"],
+    + ["slope SuperLSS", "slope SuperLSS counts", "slope SuperLSS counts released"],
 )
 def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(case):
     """The defaults the Rules row stages for a cap and a step limit do not bind.
@@ -424,6 +426,40 @@ def test_a_cap_and_a_step_limit_at_the_palettes_numbers_change_no_prediction(cas
     session.refit_pending()
     assert {t: [r.kind for r in rules_of(session.model._specs[t])] for t in terms} == staged
     np.testing.assert_allclose(predicted(), before, rtol=1e-6)
+
+
+@pytest.mark.parametrize("case", ["plain", "jump", "capped"])
+def test_a_saved_model_centred_over_rows_starts_a_cap_that_does_not_bind(monkeypatch, case):
+    """A saved frequency-weighted model with row-centred curves starts an editor cap that does not bind on refit.
+
+    Covers plain splines, jumps and existing caps so refitting on the new count-weighted centre
+    leaves predictions unchanged.
+    """
+    from superglm.features import _spline_build
+    from superglm.model import runtime_canonicalize
+
+    X = _curves()
+    w = np.where(X.x > 5, 50.0, 1.0)
+    jump = case == "jump"
+    log_mean = 0.03 * X.x + 0.9 * (X.x >= 5) if jump else 0.12 * X.x
+    y = np.random.default_rng(6).gamma(8, np.exp(log_mean) / 8)
+    x = sg.s("x", kind="ps", k=7, constraint=C.cap(0.2, 4) if case == "capped" else None)
+    terms = [x.jump(at=5) if jump else x]
+    model = sg.SuperGLM(
+        family="gamma", spline_penalty=0.1, tol=1e-12, terms=terms, weight_semantics="frequency"
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime_canonicalize, "_centring_weight", lambda model: None)
+        patch.setattr(_spline_build, "counted_rows", lambda x, weight: (x, None))
+        model.fit(X, y, sample_weight=w)
+    model._runtime_canonical_state["centre_rows"] = "positive_weight"
+    session = EditorSession.from_model(model, train_data=(X, y, w))
+    before = session.model.predict(X)
+    item = session_payload(session)["x"]
+    cap, points = item["rule_tools"]["defaults"]["cap"], item["marks"]["declared"]["points"]
+    session.stage_structural("rules", "x", _change({"kind": "cap", "bounds": cap}, points=points))
+    session.refit_pending()
+    np.testing.assert_allclose(session.model.predict(X), before, rtol=1e-6)
 
 
 def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):

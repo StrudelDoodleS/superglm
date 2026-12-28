@@ -10,8 +10,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, as_eager_frame
+from superglm.features._spline_build import counted_rows, value_counts
 from superglm.features.missing import BLOCK, numbers_of
 from superglm.features.points import points_of
+from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, model_weight_semantics
 from superglm.solvers.mode_score import two_sum
 from superglm.solvers.pirls import PIRLSResult
 
@@ -101,51 +103,60 @@ def _feature_group_indices(model, feature_name: str) -> tuple[int, ...]:
     )
 
 
-# The rows a recorded centre averages; a state saved without this entry averaged every row.
-_CENTRE_ROWS = "positive_weight"
+# Tag recording how the printed curve centre weights rows ("geometry_weight" uses frequency
+# counts; older saves have "positive_weight" for positive-weight rows once, or omit it for all rows).
+_CENTRE_ROWS = "geometry_weight"
 
 
-def _centring_rows(model) -> NDArray[np.bool_] | None:
-    """The training rows the printed centre averages: those of positive weight, None for all.
+def _centring_weight(model) -> NDArray[np.float64] | None:
+    """Return per-row centring weights for the printed curve, or ``None`` when all rows count once.
 
-    A row of weight zero carries no likelihood: the fit's knots, bins and
-    centring constraint leave it out (``dm_builder.knot_geometry_weight``), and
-    so does the printed centre, which each row of positive weight enters once. A
-    row the fit left out of itself is in all of them.
+    Follows the fit's geometry weights (``dm_builder.knot_geometry_weight``): replication counts
+    under frequency semantics, 1 for positive-weight rows otherwise, and 0 for zero-weight rows.
+    Rows excluded from the fit by a separation hold retain their given weight here.
     """
+    from superglm.dm_builder import knot_geometry_weight
     from superglm.model.fit_state import given_weights
 
-    weights = given_weights(model)
-    if weights is None:
+    weight = knot_geometry_weight(given_weights(model), model_weight_semantics(model))
+    if weight is None:
         return None
-    positive = np.asarray(weights, dtype=np.float64).ravel() > 0.0
-    return None if positive.all() else positive
+    weight = np.asarray(weight, dtype=np.float64).ravel()
+    return None if np.all(weight == 1.0) else weight
 
 
-def recorded_centring_rows(model) -> NDArray[np.bool_] | None:
-    """The rows the model's recorded centre averages, None for every row.
+def recorded_centring_weight(model) -> NDArray[np.float64] | None:
+    """Return per-row weights matching the model's recorded centre, or ``None`` when all count once.
 
-    A state saved before the centre left out rows of weight zero records no
-    ``"centre_rows"`` and averaged every stored row; the model keeps that centre.
+    Preserves the centring convention recorded in ``_runtime_canonical_state`` for saved models.
     """
     state = model._runtime_canonical_state
-    if not isinstance(state, dict) or state.get("centre_rows") != _CENTRE_ROWS:
-        return None
-    return _centring_rows(model)
+    counted = state.get("centre_rows") if isinstance(state, dict) else None
+    weight = None if counted is None else _centring_weight(model)
+    if weight is None or counted == _CENTRE_ROWS:
+        return weight
+    return (weight > 0.0).astype(np.float64)
+
+
+def recentred_by_a_refit(model) -> bool:
+    """Return whether a saved frequency-weighted model will change centring convention on refit."""
+    state = getattr(model, "_runtime_canonical_state", None)
+    counted = state.get("centre_rows") if isinstance(state, dict) else None
+    return counted != _CENTRE_ROWS and model_weight_semantics(model) == FREQUENCY_WEIGHTS
 
 
 def _group_column_means(
-    group_matrix, n_rows: int, rows: NDArray[np.bool_] | None
+    group_matrix, n_rows: int, weight: NDArray[np.float64] | None
 ) -> NDArray[np.float64]:
-    """Unweighted column means of one fitted block over its training ``rows`` (all when None)."""
-    kept = np.ones(n_rows, dtype=np.float64) if rows is None else rows.astype(np.float64)
-    return np.asarray(group_matrix.rmatvec(kept), dtype=np.float64) / float(kept.sum())
+    """Return column means of one fitted block weighted by ``weight``, or unweighted when ``None``."""
+    count = np.ones(n_rows, dtype=np.float64) if weight is None else weight
+    return np.asarray(group_matrix.rmatvec(count), dtype=np.float64) / float(count.sum())
 
 
 def _term_group_metadata(
-    model, group_indices: tuple[int, ...], rows: NDArray[np.bool_] | None
+    model, group_indices: tuple[int, ...], weight: NDArray[np.float64] | None
 ) -> list[dict[str, Any]]:
-    """Collect blockwise group metadata for one term, its means over ``rows``."""
+    """Return blockwise group metadata for one term with column means weighted by ``weight``."""
     groups: list[dict[str, Any]] = []
     for idx in group_indices:
         group = model._groups[idx]
@@ -155,7 +166,7 @@ def _term_group_metadata(
                 "group_name": group.name,
                 "solver_slice": (group.start, group.end),
                 "column_means": _group_column_means(
-                    model._dm.group_matrices[idx], model._dm.n, rows
+                    model._dm.group_matrices[idx], model._dm.n, weight
                 ),
             }
         )
@@ -167,9 +178,9 @@ def _runtime_training_feature_column_means(
     feature_name: str,
     spec: Any,
     frame: EagerFrame | None = None,
-    rows: NDArray[np.bool_] | None = None,
+    weight: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
-    """Exact public runtime column means on the stored training ``rows`` (all when None).
+    """Return unbinned public runtime column means weighted by ``weight`` (or unweighted if ``None``).
 
     Excludes blank rows so curve centring uses only non-blank observations.
     """
@@ -180,10 +191,9 @@ def _runtime_training_feature_column_means(
     if frame is None:
         frame = as_eager_frame(X_ref)
     values = numbers_of(spec, frame.column_array(feature_name))
-    if rows is not None:
-        values = values[rows]
-    values = values[~np.isnan(values)]
-    support, counts = np.unique(values, return_counts=True)
+    present = ~np.isnan(values)
+    values, weight = counted_rows(values[present], None if weight is None else weight[present])
+    support, counts = value_counts(values, weight)
     total: NDArray[np.float64] | None = None
     compensation: NDArray[np.float64] | None = None
     for start in range(0, len(support), _RUNTIME_MEAN_CHUNK_SIZE):
@@ -201,7 +211,7 @@ def _runtime_training_feature_column_means(
 
     if total is None:
         return np.asarray(np.mean(spec.transform(values), axis=0), dtype=np.float64)
-    return total / float(len(values))
+    return total / float(counts.sum())
 
 
 def _replace_group_column_means(
@@ -300,14 +310,14 @@ def _compile_runtime_terms(
     term_states: dict[str, dict[str, Any]] = {}
     public_intercept_shift = 0.0
     fit_frame: EagerFrame | None = None
-    rows = _centring_rows(model)
+    weight = _centring_weight(model)
 
     for term_name, spec, term_kind in _iter_spline_backed_terms(model):
         group_indices = _feature_group_indices(model, term_name)
         if not group_indices:
             continue
 
-        groups = _term_group_metadata(model, group_indices, rows)
+        groups = _term_group_metadata(model, group_indices, weight)
         mode = _group_mode(model, group_indices, spec)
         can_materialize = _can_materialize_public_term(term_kind, spec, mode, groups)
         if can_materialize:
@@ -320,7 +330,7 @@ def _compile_runtime_terms(
                     term_name,
                     spec,
                     fit_frame,
-                    rows,
+                    weight,
                 ),
             )
 

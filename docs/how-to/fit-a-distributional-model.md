@@ -2053,6 +2053,37 @@ resolving the covariance, and resolve it at most once per top-level call. The
 simultaneous critical value is floored at the pointwise normal critical value,
 so simulation cannot produce a narrower simultaneous band.
 
+For robust standard errors by row or by cluster across all parameters jointly
+(holding smoothing parameters fixed), call `model.sandwich_covariance()` or
+`model.sandwich_covariance(cluster=...)` and pass the result as `covariance=`:
+
+```python
+import numpy as np
+import pandas as pd
+
+import superglm as sg
+
+rng = np.random.default_rng(0)
+n, n_sites = 1200, 60
+site = rng.integers(0, n_sites, n)
+df = pd.DataFrame({"x": rng.normal(size=n), "site": site})
+y = rng.normal(1.0 + 0.4 * df["x"] + rng.normal(0, 0.3, n_sites)[site], np.exp(0.2 * df["x"]))
+
+model = sg.SuperLSS(sg.GaussianLS(), location=["x"], scale=["x"]).fit(df, y)
+robust = model.sandwich_covariance(cluster=df["site"])
+model.summary(covariance=robust)
+model.mean_interval(df.head(), covariance=robust)
+```
+
+Every inference reader accepts the result (`summary`, `term_inference`,
+`term_test`, `predict_link`, `term_contributions`, `mean_interval`, `mean_curve`,
+`posterior_draws`, `posterior_bounds`, `posterior_predictive`, `risk_curves` and
+`plot`). Unpenalised blocks keep Wald tests when the cluster count allows;
+penalised terms keep standard errors and bands without robust p-values. Clustered
+covariance is unavailable when the model includes a `RandomEffect` or
+`FactorSmooth` (row-level robust errors remain available), and cluster-robust
+errors read too small with fewer than about 40 clusters.
+
 Every builder returns a payload with a JSON-clean `to_json()`, and
 `model.plot_data(kind, ...)` returns that dictionary directly.
 [Checking a distributional fit](check-a-distributional-fit.md) walks the whole

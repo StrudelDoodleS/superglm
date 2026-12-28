@@ -12,7 +12,7 @@ from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -85,7 +85,7 @@ from superglm.distributional.model import (
 )
 from superglm.distributional.observation import BoundPair, CensoredRows
 from superglm.distributional.posterior import (
-    CovarianceKind,
+    CovarianceChoice,
     PosteriorDraws,
     Quantity,
     _resolved_posterior_covariance,
@@ -153,6 +153,9 @@ from superglm.reml.identified import (
     smoothing_identification_note,
 )
 from superglm.terms import check_column_texts, resolve_label
+
+if TYPE_CHECKING:
+    from superglm.inference._sandwich_core import SandwichCovariance
 
 
 @dataclass(frozen=True)
@@ -1338,6 +1341,63 @@ class SuperLSS:
         """Joint Bayesian coefficient covariance matrix of the fitted model."""
         return self._require_fitted().covariance
 
+    def sandwich_covariance(
+        self,
+        cluster: Any = None,
+        *,
+        correction: bool = False,
+        center: Literal["auto", "mean", "none"] | bool = "auto",
+        max_memory: int | str | None = None,
+    ) -> SandwichCovariance:
+        """Return a fit-bound robust (sandwich) covariance over all parameters jointly.
+
+        Holds the fitted basis, quadratic penalties and smoothing parameters fixed,
+        reusing the fit's own joint covariance as the bread and replaying row or
+        one-way cluster scores across every parameter. On penalised fits, scores are
+        centred by default and the prior penalty contribution is added to the meat.
+
+        Pass an available result as ``covariance=`` to :meth:`summary`,
+        :meth:`term_inference`, :meth:`term_test`, :meth:`predict_link`,
+        :meth:`term_contributions`, :meth:`mean_interval`, :meth:`mean_curve`,
+        :meth:`posterior_draws`, :meth:`posterior_bounds`,
+        :meth:`posterior_predictive`, :meth:`risk_curves` or :meth:`plot`.
+        Unpenalised blocks keep Wald tests (when clusters allow); penalised terms
+        keep standard errors and bands without robust p-values.
+
+        Parameters
+        ----------
+        cluster : array-like, optional
+            One-way cluster labels aligned to the original input rows passed to
+            fitting (one label per input row; zero-weight rows are ignored).
+            When ``None``, computes row-level HC0/HC1 covariance. Unavailable
+            when the model contains a ``RandomEffect`` or ``FactorSmooth``.
+        correction : bool, default False
+            Apply a finite-sample multiplier on unpenalised full-rank fits,
+            counting every parameter's coefficients (including intercepts).
+        center : {"auto", "mean", "none"} or bool, default "auto"
+            Whether to centre row or cluster scores before forming the meat.
+            ``"auto"`` centres penalised fits and leaves unpenalised fits uncentred.
+        max_memory : int or str, optional
+            Dense workspace cap (bytes or string such as ``"128M"``), covering
+            the covariance, cluster score sums, per-row working information
+            (when clustered) and the replay chunk.
+
+        Returns
+        -------
+        SandwichCovariance
+            Fit-bound result with ``status="available"`` or
+            ``status="unavailable"`` (with ``unavailable_reason`` and
+            ``message``). ``covariance``, ``se`` and ``coefficient_estimable``
+            follow ``result_.coefficient_names``; coefficients undetermined by
+            the fit, held, separated or at a parameter limit have ``NaN``
+            standard errors.
+        """
+        from superglm.distributional.sandwich import compute_superlss_sandwich_covariance
+
+        return compute_superlss_sandwich_covariance(
+            self._require_fitted(), cluster, correction, center, max_memory
+        )
+
     @property
     def result_(self) -> DistributionalFitResult:
         """Detailed fit result object for the accepted model revision.
@@ -1501,7 +1561,7 @@ class SuperLSS:
         se_fit: bool = False,
         reference: Any = None,
         reference_offsets: Mapping[str, Any] | None = None,
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
     ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
         """Return each parameter's linear predictor as a DataFrame.
 
@@ -1515,8 +1575,9 @@ class SuperLSS:
         exact, with no draws, and an offset does not move it. It is formed a block
         of rows at a time, one block's design and products per worker, so memory
         grows with the number of workers (``n_jobs``, capped by ``max_memory``)
-        and not with the rows. ``covariance`` selects ``V`` (``"fixed"`` or
-        ``"corrected"``), as in :meth:`posterior_draws`. ``"corrected"`` is
+        and not with the rows. ``covariance`` selects ``V`` (``"fixed"``,
+        ``"corrected"``, or a :meth:`sandwich_covariance` result), as in
+        :meth:`posterior_draws`. ``"corrected"`` is
         recomputed from the training rows on every call, so pass all rows to
         score in a single DataFrame.
 
@@ -1541,9 +1602,9 @@ class SuperLSS:
         if reference is not None:
             from superglm.distributional.link_predictors import link_changes
 
-            matrix = _resolved_posterior_covariance(model, covariance)[0] if se_fit else None
+            resolved = _resolved_posterior_covariance(model, covariance) if se_fit else None
             values, errors = link_changes(
-                model, matrix, as_eager_frame(X), reference, offsets, reference_offsets
+                model, resolved, as_eager_frame(X), reference, offsets, reference_offsets
             )
         elif reference_offsets is not None:
             raise ValueError("reference_offsets requires reference to be provided.")
@@ -1569,7 +1630,7 @@ class SuperLSS:
         reference: Any,
         reference_offsets: Mapping[str, Any] | None = None,
         se_fit: bool = False,
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
     ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
         """Return each term's contribution to every parameter's linear predictor relative to ``reference``.
 
@@ -1603,8 +1664,8 @@ class SuperLSS:
         model = self._require_fitted()
         if reference is None and reference_offsets is not None:
             raise ValueError("reference_offsets requires reference to be provided.")
-        matrix = _resolved_posterior_covariance(model, covariance)[0] if se_fit else None
-        frames = term_parts(model, matrix, X, reference, offsets, reference_offsets)
+        resolved = _resolved_posterior_covariance(model, covariance) if se_fit else None
+        frames = term_parts(model, resolved, X, reference, offsets, reference_offsets)
         if not se_fit:
             return frames[0]
         self._warn_if_hand_edited(alone=True)
@@ -1616,7 +1677,7 @@ class SuperLSS:
         *,
         offsets: Mapping[str, NDArray] | None = None,
         level: float = 0.95,
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
     ) -> pd.DataFrame:
         """Return each row's predicted mean and a confidence interval for that mean.
 
@@ -2658,7 +2719,7 @@ class SuperLSS:
         parameter: str,
         term: str,
         *,
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
         X_train: FrameLike | EagerFrame | None = None,
         **kwargs: Any,
     ) -> ParameterTermEffect:
@@ -2688,7 +2749,7 @@ class SuperLSS:
         parameter: str,
         term: str,
         *,
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
         X_train: FrameLike | EagerFrame | None = None,
         **kwargs: Any,
     ) -> TermTest:
@@ -2780,7 +2841,7 @@ class SuperLSS:
     def summary(
         self,
         *,
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
         X_train: FrameLike | EagerFrame | None = None,
     ) -> pd.DataFrame:
         """Return a summary ``DataFrame`` by parameter, displayed as a structured report.
@@ -2831,7 +2892,7 @@ class SuperLSS:
         self,
         n_draws: int = 1000,
         *,
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
         seed: int = 42,
     ) -> PosteriorDraws:
         """Return coefficient draws from the Bayesian posterior of the fit.
@@ -2845,7 +2906,9 @@ class SuperLSS:
         whose smoothing did not stop stationary is corrected about its own point
         with a ``ConvergenceWarning``; where no correction can be formed the
         draws use the fixed covariance, say so in a ``ConvergenceWarning``,
-        and carry ``covariance_kind="fixed"``.  After a hand edit the draws are
+        and carry ``covariance_kind="fixed"``. Passing an available
+        :meth:`sandwich_covariance` result draws from the robust covariance
+        (``covariance_kind="robust"``). After a hand edit the draws are
         centred on the edit and keep the fit's covariance.  One draw set can be
         reused across quantities.
         """
@@ -3332,7 +3395,7 @@ class SuperLSS:
         terms: Hashable | Iterable[Hashable] | None = None,
         *,
         engine: str = "matplotlib",
-        covariance: CovarianceKind = "fixed",
+        covariance: CovarianceChoice = "fixed",
         X_train: FrameLike | EagerFrame | None = None,
         **kwargs: Any,
     ) -> Any:
@@ -3412,6 +3475,7 @@ class SuperLSS:
                     frame,
                     name,
                     term,
+                    robust=not isinstance(covariance, str),
                     **kwargs,
                 )
                 for term in selected

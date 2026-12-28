@@ -37,7 +37,6 @@ from superglm.features._change_point_rows import (
     change_points_of,
     combinations,
     interaction_ends,
-    joined,
     keeps_typed_rows,
     kinds_at,
     nesting,
@@ -45,6 +44,7 @@ from superglm.features._change_point_rows import (
     searched,
     stretch,
     stretches_to_find,
+    together,
     where_it_asks_nothing,
     without_always_level,
 )
@@ -294,7 +294,8 @@ class _Sought(NamedTuple):
 
     ``on`` holds the terms each is on, by name, ``kinds`` what their curves have there, and
     ``side`` where its stronger rule is; a jump or a kink takes the best fit.
-    ``placed`` is keyed by each position's place among its change point's, lowest first.
+    ``places`` holds each change point's candidate positions, lowest first; ``blocks`` maps
+    each tuple of coupled change-point indices to its valid index tuples in ``places``.
     """
 
     terms: dict[Any, Any]
@@ -302,7 +303,12 @@ class _Sought(NamedTuple):
     kinds: dict[ChangePoint, set[str]]
     side: dict[ChangePoint, Nesting]
     possible: dict[Any, Combinations]
-    placed: dict[Combination, dict[ChangePoint, Any]]
+    places: dict[ChangePoint, tuple]
+    blocks: dict[tuple[int, ...], list[Combination]]
+
+    def at(self, combination: Combination) -> dict[ChangePoint, Any]:
+        """Map an index-space ``combination`` back to each change point's candidate position."""
+        return {p: self.places[p][int(i)] for p, i in zip(self.places, combination)}
 
 
 def _sought(specs: Mapping[Any, Any]) -> _Sought:
@@ -314,6 +320,14 @@ def _sought(specs: Mapping[Any, Any]) -> _Sought:
     }
     kinds = {p: {kind for spec in x.values() for kind in kinds_at(spec, p)} for p, x in on.items()}
     possible = {name: combinations(spec, tried) for name, spec in terms.items()}
+    number = {point: i for i, point in enumerate(tried)}
+    blocks = {
+        tuple(number[point] for point in choices[0]): [
+            tuple(float(tried[point].index(at)) for point, at in positions.items())
+            for positions in choices
+        ]
+        for choices in together({n: term.placeable for n, term in possible.items()}).values()
+    }
     return _Sought(
         terms,
         on,
@@ -333,10 +347,8 @@ def _sought(specs: Mapping[Any, Any]) -> _Sought:
             for point, specs in on.items()
         },
         possible,
-        {
-            tuple(float(tried[point].index(at)) for point, at in positions.items()): positions
-            for positions in joined(term.placeable for term in possible.values())
-        },
+        tried,
+        blocks,
     )
 
 
@@ -355,19 +367,19 @@ def place(
     names the terms whose smoothing the fit chose.
     """
     sought = _sought(specs)
-    terms, placed = sought.terms, sought.placed
+    terms = sought.terms
     points = list(sought.on.items())
     held = {name: always_level(spec) for name, spec in terms.items()}
 
     def length(point: ChangePoint, spec: Any) -> Callable[[Combination], float]:
         at = stretch(spec, point)
-        return lambda combination: at(placed[combination])
+        return lambda combination: at(sought.at(combination))
 
     def unasked(combination: Combination, i: int) -> Refit:
         point, on = points[i]
         if sought.kinds[point]:
             return Refit("failed")  # no cost is said where an interaction ends too
-        positions, fits = placed[combination], refits
+        positions, fits = sought.at(combination), refits
         for name in on:
             fits = fits.unheld(name) if held[name] else fits
         first = next(iter(on.values()))
@@ -378,7 +390,7 @@ def place(
         point, on = points[i]
         spec = next(iter(on.values()))
         every, inside = candidates(spec), candidates(spec, point)
-        at = {x: {**placed[chosen], point: x} for x in (every[0], every[-1]) if x not in inside}
+        at = {x: {**sought.at(chosen), point: x} for x in (every[0], every[-1]) if x not in inside}
         fits = {x: refits.at(positions) for x, positions in at.items()}
         rises = {x: fit.rise for x, fit in fits.items() if fit.state != "failed"}
         end = min(rises, key=rises.__getitem__, default=None)
@@ -389,8 +401,8 @@ def place(
 
     with quiet_warnings():  # a fit that is compared and dropped says nothing of its own
         outcome = change_point_search.search(
-            placed,
-            lambda combination: refits.at(placed[combination]),
+            sought.blocks,
+            lambda combination: refits.at(sought.at(combination)),
             stretches={
                 i: length(point, next(iter(on.values())))
                 for i, (point, on) in enumerate(points)
@@ -416,7 +428,7 @@ def place(
         warn_nothing_fitted(terms)
         return None
 
-    positions = placed[outcome.chosen]
+    positions = sought.at(outcome.chosen)
     for point, position in positions.items():
         placements.move(point, Placement("placed", position))
     fits = {c: refits.result(r) for c, r in outcome.refits.items() if r.state != "failed"}
@@ -764,11 +776,11 @@ def _reports(
     changes_nothing: bool = False,
 ) -> dict[ChangePoint, FoundChangePoint]:
     """What the search says of each change point; ``fits`` are the fits that did not fail."""
-    possible, placed = sought.possible, sought.placed
-    found = None if outcome.chosen is None else placed[outcome.chosen]
+    possible = sought.possible
+    found = None if outcome.chosen is None else sought.at(outcome.chosen)
     reference = None
     if outcome.reference is not None:
-        best = placed[outcome.reference]
+        best = sought.at(outcome.reference)
         with quiet_warnings():  # its design is compiled again
             criterion = refits.criterion(best, fits[outcome.reference])
         reference = Reference(best, criterion)
@@ -791,12 +803,14 @@ def _reports(
         # One combination per position: those that hold every other change point where it was
         # found, or with nothing found, any.
         searched = (
-            [c for _, c in sorted({c[i]: c for c in placed}.items())]
+            [c for _, c in sorted({c[i]: c for c in outcome.refits}.items())]
             if found is None
             else list(outcome.profiles[i])
         )
-        at = [placed[c][point] for c in searched]
-        usable = {positions[point] for positions in placed.values()}
+        at = [sought.at(c)[point] for c in searched]
+        blocks = sought.blocks.items()
+        ever = sorted({c[ps.index(i)] for ps, block in blocks if i in ps for c in block})
+        usable = {sought.places[point][int(x)] for x in ever}
         left_out = [
             (positions, _rounded(why, positions, figures))
             for name in on
@@ -814,7 +828,8 @@ def _reports(
             dispersion=dispersion,
             scaled=outcome.scaled,
             left_out=tuple(left_out),
-            combinations=len(placed),
+            combinations=len(outcome.refits),
+            possible=math.prod(map(len, sought.blocks.values())),
             unplaced=tuple((x, why) for x, why in alone.items() if x not in usable),
             outside=_outside(spec, point),
             figures=figures[point],
@@ -835,7 +850,6 @@ def _reports(
             near = (outcome.excess.get(c, math.inf) <= report.cutoff for c in searched)
             about_as_well = list(itertools.compress(at, near))
             tied = [x for x, c in zip(at, searched) if c in outcome.tied]
-            ever = sorted({c[i] for c in placed})
             report = replace(
                 report,
                 position=found[point],
@@ -854,7 +868,7 @@ def _reports(
                 others={p: x for p, x in found.items() if p != point},
                 throughout=_each(on, partial(throughout, point=point, positions=found)),
                 wording=_words(
-                    on, point, side, found if cost is None else placed[cost.at], at, figures
+                    on, point, side, found if cost is None else sought.at(cost.at), at, figures
                 )
                 if nested
                 else None,

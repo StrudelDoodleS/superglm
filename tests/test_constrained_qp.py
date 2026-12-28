@@ -2056,7 +2056,7 @@ class TestKKTEquilibration:
         # False *because* the point was infeasible.
         assert result.converged
 
-    @pytest.mark.parametrize("exponent", [-20, -12, -8, -4, 0, 4, 8, 12, 16, 20])
+    @pytest.mark.parametrize("exponent", [-20, -16, -12, -8, -4, 0, 4, 8, 12, 16, 20])
     def test_feasibility_survives_hessian_constraint_scale_mismatch(self, exponent):
         """One passing example is not evidence that a scaling is right.
 
@@ -2077,31 +2077,10 @@ class TestKKTEquilibration:
 
         slack = float((A @ result.beta - b)[0])
         assert slack >= -1e-9, f"infeasible by {slack:.3e} at scale {scale:.0e}"
-        if exponent >= -12:
-            # Below about ``eps`` the H block is lost in the roundoff of the
-            # constraint block when the saddle matrix is *assembled*, so the
-            # tangential step is not recoverable by any later rescaling. That
-            # floor is unchanged by this fix and is asserted separately below.
-            objective = 0.5 * result.beta @ H @ result.beta - g @ result.beta
-            np.testing.assert_allclose(objective, -0.5 * scale, rtol=1e-12)
-
-    def test_hessian_below_constraint_roundoff_is_a_known_precision_floor(self):
-        """Not a regression, and not fixable by scaling: at ``||H|| <= eps *
-        ||A||`` the ``H`` block rounds away as the saddle matrix is formed, so
-        the constraint-tangent step is gone before any solve sees it.  Pinned
-        so that the sweep above cannot quietly be weakened to hide it."""
-        scale = 1e-16
-        H = np.diag([scale, 0.0])
-        g = np.array([-scale, 0.0])
-        A = np.array([[1.0, 1.0]])
-        b = np.array([0.0])
-
-        result = solve_constrained_qp(H, g, A, b)
-
-        assert float((A @ result.beta - b)[0]) >= -1e-9
+        # Below about eps, H rounds away in a saddle matrix beside A; the dual method
+        # avoids forming a saddle matrix, so every scale reaches the optimum.
         objective = 0.5 * result.beta @ H @ result.beta - g @ result.beta
-        # The optimum is -0.5 * scale; the reachable answer is 0.75 of it.
-        np.testing.assert_allclose(objective, -0.75 * 0.5 * scale, rtol=1e-9)
+        np.testing.assert_allclose(objective, -0.5 * scale, rtol=1e-12)
 
     def test_retained_in_band_direction_is_not_truncated_by_the_kkt_solve(self):
         """The rank policy retains eigenvalues down to ``max(gram_rcond, n eps)

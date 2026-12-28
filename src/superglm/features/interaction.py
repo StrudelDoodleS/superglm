@@ -46,6 +46,7 @@ from superglm.features._interaction_rules import (
 )
 from superglm.features._spline_build import (
     _rows_identify_null_products,
+    counted_rows,
     declared_null_coordinates,
     tensor_marginal_info,
 )
@@ -581,20 +582,21 @@ def _separated_ranges(
 _CHANCE = 0.001
 
 
-def _left_out(r: Any, x: NDArray, y: NDArray, exposure: NDArray) -> NDArray[np.bool_]:
-    """Which of a level's rows the fit leaves out: those past its last response, for a held ``r``.
+def _left_out(r: Any, x: NDArray, y: NDArray, exposure: NDArray, counts: NDArray) -> NDArray:
+    """Return a mask of rows past a held level's last response that are excluded from the fit.
 
-    They would pull the curve down at the values before it. Spread over the rows by exposure,
-    the level's ``k`` responses would all miss a share ``s`` of it with probability
-    ``(1 - s)^k``: where that explains the range, its rows stay in.
+    Excluding these rows prevents them from pulling the curve down just before the held end.
+    With ``k = sum(counts)`` across responding rows and exposure share ``s`` past the last
+    response, rows stay in unless ``(1 - s)**k < _CHANCE``.
     """
     from superglm.diagnostics.separation import UPPER_BOUNDARIES
 
     if r.held_at is None or r.boundary.startswith("mixed"):
         return np.zeros(len(x), dtype=bool)
-    responses = x[y != UPPER_BOUNDARIES.get(r.boundary, 0.0)]
+    responds = y != UPPER_BOUNDARIES.get(r.boundary, 0.0)
+    responses = x[responds]
     past = x > responses.max() if r.held_at < r.low else x < responses.min()
-    chance = (1.0 - np.sum(exposure[past]) / np.sum(exposure)) ** len(responses)
+    chance = (1.0 - np.sum(exposure[past]) / np.sum(exposure)) ** np.sum(counts[responds])
     return past & (chance < _CHANCE)
 
 
@@ -1201,6 +1203,7 @@ class SplineCategorical:
         support_scan = None if "one" in boundaries else separated_curve_support
         # Only the shares matter: scaled to the largest, no offset overflows.
         exposure = weights if offset is None else weights * np.exp(offset - np.max(offset))
+        counts = np.ones(len(y)) if geometry_weight is None else np.asarray(geometry_weight)
 
         def scan(level):
             rows = np.flatnonzero(x_cat == level)
@@ -1409,8 +1412,8 @@ class SplineCategorical:
                 (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
             )
             own = rows[fitted[rows]]
-            x, responses, shares = x_spline[own], y[own], exposure[own]
-            left_out = [own[_left_out(r, x, responses, shares)] for r in ranges]
+            given = [values[own] for values in (x_spline, y, exposure, counts)]
+            left_out = [own[_left_out(r, *given)] for r in ranges]
             ranges = tuple(
                 replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
             )
@@ -1526,8 +1529,7 @@ class SplineCategorical:
         capped = getattr(spline, "_training_basis_mean", None) is not None
         if not (self._level_clip and capped and reaches_interactions(spline)):
             return {}
-        if weight is not None and not spline._weighted_centre:
-            x, weight = x[np.asarray(weight, dtype=np.float64) > 0.0], None
+        x, weight = counted_rows(x, weight)
         count = len(x) if weight is None else np.sum(weight)
         return {
             level: self._held_row_total(x, clip, weight) / count

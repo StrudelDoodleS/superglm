@@ -37,6 +37,7 @@ from superglm.solvers.rank import (
     _formation_slack,
     decide_data_rank,
     decompose_factor,
+    decompose_gram_deflated,
     decompose_gram_if_authoritative,
     diagonal_of_square,
     face_pseudo_inverse,
@@ -84,6 +85,8 @@ class _IRLSDirectFinalGeometry:
     structured_factor: HessianFactor | None
     centered_final: CenteredSystem | None
     XtW1: NDArray | None
+    # Lazy slope inverse on an active constraint face, or None when no rule binds.
+    face_inverse: Callable[[], NDArray] | None = None
 
 
 def _active_face_basis(held: NDArray) -> NDArray | None:
@@ -126,19 +129,87 @@ def _on_face(matrix: NDArray, face: NDArray | None) -> NDArray:
     return matrix if face is None else face.T @ matrix @ face
 
 
-def _face_decomposition(
-    matrix: NDArray, face: NDArray, factor: Callable[[], NDArray], rows: int
-) -> RankDecomposition:
-    """``Z' M Z`` decomposed as ``M`` is: its Gram when authoritative, else ``factor() Z``.
+def _projected_rank(
+    dm: DesignMatrix,
+    groups: list[GroupSlice],
+    W: NDArray,
+    system: CenteredSystem,
+    matrix: NDArray,
+    spectrum: dict,
+    face: NDArray | None = None,
+    *,
+    uncentred: bool = False,
+) -> RankDecomposition | None:
+    """Decide the rank of ``matrix`` by projecting its grey subspace over the rows.
 
-    ``M`` is PSD by construction (a nonnegative-weight Gram plus a penalty), so
-    an indefinite ``Z' M Z`` is formation rounding, not curvature.  That, or a
-    formation error reaching its smallest eigenvalue
-    (``_face_formation_unresolved``), hands the decision to the factor.
+    Delegates to :func:`decompose_gram_deflated` in place of a full-width row QR
+    when a column under a fit-time rule (active or set aside during REML) is
+    copied by other columns and moves in the grey subspace. Returns ``None`` if
+    no ruled column participates, working weights are negative,
+    ``null_column_error`` flags cancellation, or certification fails. ``matrix``
+    is the centred Hessian (or its uncentred form when ``uncentred`` is true),
+    restricted to ``face`` when given; ``spectrum`` reuses Gram eigenpairs.
+    """
+    ruled = [g.sl for g in groups if g.constraints is not None or g.rules_set_aside]
+    if not ruled or np.any(W < 0.0) or null_column_error(dm, system, W) is not None:
+        return None
+    centre, centre_lo = system.centre_pair()
+    extra = centered_penalty_factor(system)
+    if uncentred:
+        extra = np.vstack((extra, np.sqrt(system.sum_w) * system.mean_x))
+    size = norm = np.sqrt(np.maximum(np.diag(system.data_gram) + np.sum(extra**2, axis=0), 0.0))
+    rows = dm.n + extra.shape[0] + dm.p
+    if face is not None:
+        # Forming Z'MZ rounds in |Z|' sqrt(diag M) rather than sqrt(diag(Z'MZ))
+        # (see _face_formation_unresolved); scale rows so the formation bound covers that ratio.
+        size, diagonal = np.abs(face).T @ size, np.diag(matrix)
+        ratio = np.divide(size**2, diagonal, out=np.ones_like(size), where=diagonal > 0.0)
+        rows = math.ceil(rows * float(np.max(ratio, initial=1.0)))
+
+    def project(basis: NDArray) -> tuple[NDArray, NDArray, int, NDArray] | None:
+        along = basis if face is None else face @ basis
+        # A copied column carries roughly 1/sqrt(2) of its equilibrated null direction;
+        # unrelated columns contribute only rounding.
+        if not any(np.any(np.linalg.norm(along[at], axis=1) * norm[at] > 0.1) for at in ruled):
+            return None
+        factor, cross, roundings, reach = grouped_projected_factor(
+            dm, W, along, center=centre, center_lo=centre_lo
+        )
+        beside = extra @ along
+        cross = cross + extra.T @ beside
+        if face is not None:
+            cross, reach = face.T @ cross, np.abs(face).T @ reach
+        joint = np.linalg.qr(np.vstack((factor, beside)), mode="r")
+        return joint, cross, roundings + extra.shape[0] + dm.p, np.maximum(reach, size)
+
+    # At floor=1e-6, Gram rounding leaking into a null direction stays around u / 1e-6 (~1e-10),
+    # roughly a hundredth of the estimability cutoff (factor_rcond) that blanks a standard error.
+    return decompose_gram_deflated(matrix, project, rows=rows, spectrum=spectrum, floor=1e-6)[0]
+
+
+def _face_decomposition(
+    matrix: NDArray,
+    face: NDArray,
+    factor: Callable[[], NDArray],
+    rows: int,
+    projected: Callable[[NDArray, dict, NDArray], RankDecomposition | None] | None = None,
+) -> RankDecomposition:
+    """Decompose ``Z' M Z`` from its Gram when authoritative, else ``projected`` or ``factor() Z``.
+
+    ``M`` is PSD by construction (a non-negative-weight Gram plus a smoothing
+    penalty), so an indefinite ``Z' M Z`` is formation rounding, not curvature.
+    When the Gram is not authoritative, ``projected`` tries a grey-subspace row
+    pass first; failure there, or a formation error reaching the smallest
+    eigenvalue (``_face_formation_unresolved``), defers to ``factor() Z``.
     """
     on_face = _on_face(matrix, face)
-    decomposition = decompose_gram_if_authoritative(on_face, psd_by_construction=True)
-    if decomposition is not None and _face_formation_unresolved(matrix, face, on_face, rows):
+    spectrum: dict = {}
+    decomposition = decompose_gram_if_authoritative(
+        on_face, psd_by_construction=True, spectrum=spectrum
+    )
+    if decomposition is None:
+        decomposition = None if projected is None else projected(on_face, spectrum, face)
+    elif _face_formation_unresolved(matrix, face, on_face, rows):
         decomposition = None
     return decompose_factor(factor() @ face) if decomposition is None else decomposition
 
@@ -279,9 +350,13 @@ def _retained_rank_info(
 
     # Fisher working weights (when not returning the working system) are non-negative,
     # so M_beta is PSD by construction and formation rounding defers to ``raw_factor``.
+    spectrum: dict = {}
     coefficient_rank = decompose_gram_if_authoritative(
-        M_beta, psd_by_construction=not _return_working_system
+        M_beta, psd_by_construction=not _return_working_system, spectrum=spectrum
     )
+    projected = partial(_projected_rank, dm, groups, W, centered_final, uncentred=True)
+    if coefficient_rank is None:
+        coefficient_rank = projected(M_beta, spectrum)
     if coefficient_rank is None:
         coefficient_rank = decompose_factor(raw_factor())
     if step_data_rank is not None:
@@ -295,6 +370,8 @@ def _retained_rank_info(
 
         def data_factor_rank() -> RankDecomposition:
             if not np.any(centered_final.penalty):
+                if augmented_rank.grey_subspace is not None:
+                    return augmented_rank
                 return certify_centered_factor(centered_final, W).decomposition
             return decompose_factor(
                 grouped_weighted_factor(
@@ -347,7 +424,7 @@ def _retained_rank_info(
         face_rows=face_rows,
         face_augmented=face_rank,
         face_coefficient=(
-            None if face is None else _face_decomposition(M_beta, face, raw_factor, dm.n)
+            None if face is None else _face_decomposition(M_beta, face, raw_factor, dm.n, projected)
         ),
         feature_edf1=feature_edf1,
         covariance_policy="rule_free",
@@ -493,10 +570,13 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
                 dm, np.ldexp(W, -exponent), face, center=centre, center_lo=centre_lo
             )[0]
 
+        projected = partial(_projected_rank, dm, fit.groups, W, centered_final)
         face_rank = (
             None
             if face is None
-            else _face_decomposition(centered_final.hessian, face, augmented_factor, dm.n)
+            else _face_decomposition(
+                centered_final.hessian, face, augmented_factor, dm.n, projected
+            )
         )
         feature_edf, feature_edf1 = _feature_edf(
             centered_final,
@@ -508,6 +588,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
         )
         feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
         p_eff = 1.0 + float(np.sum(feature_edf))
+        face_inverse = None if face_rank is None else partial(face_pseudo_inverse, face_rank, face)
 
         step_data_rank = step.data_rank
         retained_rank_info = partial(
@@ -537,7 +618,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
             if _defer_rank_info is not None:
                 _defer_rank_info.append(retained_rank_info)
     else:
-        p_eff = 0.0
+        p_eff, face_inverse = 0.0, None
         rank_info = None
     fit.recorder.finalize_time(_t0)
     return _IRLSDirectFinalGeometry(
@@ -552,4 +633,5 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
         structured_factor=None,
         centered_final=centered_final,
         XtW1=XtW1,
+        face_inverse=face_inverse,
     )

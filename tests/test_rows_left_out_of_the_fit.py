@@ -221,6 +221,21 @@ def test_a_range_is_left_out_where_chance_leaves_it_empty_less_than_once_in_1000
         assert left_out(model) == (n_empty if n_empty in (43, 86) else 0)
 
 
+def test_the_chance_of_an_empty_range_counts_each_row_by_its_frequency_weight():
+    """Held-range exclusion counts responding rows by frequency weight, matching expanded copies."""
+    X, y = thin_level(25)
+    copies = np.repeat(np.arange(len(y)), 3)
+
+    def read(X, y, **data):
+        model = fitted(declared(weight_semantics="frequency", tol=1e-10), X, y, "fit", **data)
+        return left_out(model), level_rates(model, [37.0, 59.0, 80.0])
+
+    out, rates = read(X, y, sample_weight=np.full(len(y), 3.0))
+    written = read(X.iloc[copies].reset_index(drop=True), y[copies])
+    assert (out, written[0]) == (25, 75)
+    np.testing.assert_allclose(rates, written[1], rtol=1e-9)
+
+
 @pytest.mark.pins_behaviour
 def test_a_gap_between_responses_stays_in():
     """Pins that a range with responses on both sides loses no row."""

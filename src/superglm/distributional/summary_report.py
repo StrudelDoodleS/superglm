@@ -34,7 +34,7 @@ from superglm._frame import EagerFrame, FrameLike
 from superglm._link_display import link_name
 from superglm.distributional.family import family_label
 from superglm.distributional.link_predictors import repeated_in, with_aliases
-from superglm.distributional.posterior import CovarianceKind
+from superglm.distributional.posterior import CovarianceChoice
 from superglm.distributional.prediction_design import DesignRows, build_feature_rows
 from superglm.distributional.terms import (
     POPULATION_NOTE,
@@ -66,8 +66,15 @@ from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
+from superglm.inference._sandwich_core import SandwichCovariance
 from superglm.inference.prediction_errors import LinkPredictor, contrast_errors
-from superglm.inference.summary import _format_ascii_number, _printable, _sig_stars
+from superglm.inference.summary import (
+    _format_ascii_number,
+    _printable,
+    _robust_covariance_header_rows,
+    _robust_covariance_note,
+    _sig_stars,
+)
 from superglm.inference.undetermined import repeated_note
 from superglm.model.separated_levels import separated_coefficients
 from superglm.types import GroupSlice, reported_groups
@@ -175,11 +182,11 @@ class SummaryTable(pd.DataFrame, metaclass=_AnyFrame):
 
 
 def summary(
-    fitted: Any, X_train: FrameLike | EagerFrame, *, covariance: CovarianceKind = "fixed"
+    fitted: Any, X_train: FrameLike | EagerFrame, *, covariance: CovarianceChoice = "fixed"
 ) -> SummaryTable:
     """Return ``terms.summary_table`` wrapped in a ``SummaryTable`` that displays as a report."""
     rows, predictors, resolved = summary_rows(fitted, X_train, covariance=covariance)
-    predictors = with_aliases(fitted, predictors)
+    predictors = with_aliases(fitted, predictors, resolved == "robust")
     for predictor in predictors:
         for terms in repeated_in(fitted, predictor):
             rows = [
@@ -200,6 +207,12 @@ def summary(
     ]
     if resolved == "corrected":
         heading += [("Errors", "allow for smoothing"), ("", "")]
+    foot = state.excess_spread(fitted.family)
+    if isinstance(covariance, SandwichCovariance):
+        info = covariance.report_info
+        ((name, method, units, count),) = _robust_covariance_header_rows(info, "{:,.1f}".format)
+        heading += [(name, method), (units, count)]
+        foot = _robust_covariance_note(info, has_smooth=covariance.penalized)
     why = _convergence_note(fitted)
     warnings = [f"{why[0].upper()}{why[1:]}. Every figure below is the last step's."] if why else []
     warnings += [note] if (note := _covariance_note(covariance, resolved)) else []
@@ -224,7 +237,6 @@ def summary(
         reader = _Reader(fitted, predictor)
         lines = tuple(line for row in own for line in reader.lines(row))
         parameters.append(Parameter(predictor.name, facts, _meaning(spec), lines))
-    foot = state.excess_spread(fitted.family) or ""
     report = SummaryReport(tuple(heading), tuple(warnings), tuple(parameters), foot)
     return SummaryTable(table_of(rows), report)
 
@@ -328,12 +340,7 @@ class _Reader:
         prepared, spec = row.prepared, self.specs[group.feature_name]
         statistic, rank, p = (row.cells[key] for key in ("statistic", "rank", "p_value"))
         why = "no test: a break was found on these rows" if prepared.found else ""
-        # A level dropped on its own leaves a test of the rest (rank == told).
-        # A level collinear with another term raises rank above told and mixes both terms.
         untold = sum(line.words == _UNTOLD for line in values)
-        told = sum(len(line.figures) > 1 for line in values)
-        if values and (rank == 0.0 or (untold and rank != told)) and math.isfinite(p):
-            why, p = "no test: the training rows do not tell it from the other terms", math.nan
         test = "no test"
         if math.isfinite(p):
             chance = _p(p) if p < 0.001 else f"= {_p(p)}"
@@ -352,8 +359,8 @@ class _Reader:
             why = _join_notes(why, against)
         yield from _notes(row, why)
         noun = "cell" if isinstance(spec, CategoricalInteraction) else "level"
-        if prepared.identified is not None:
-            named = _count(len(prepared.beta) - len(prepared.identified), noun)
+        if prepared.separation_note and prepared.identified is not None:
+            named = _count(len(prepared.beta) - len(prepared.identified) - untold, noun)
             yield Line(
                 "note", words=f"the test leaves out {named} marked SEP, with no finite estimate"
             )

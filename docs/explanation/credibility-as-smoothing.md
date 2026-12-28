@@ -355,6 +355,7 @@ What to distrust:
 - **Unmodelled cluster effects or few clusters:** put the cluster term in the model when a group sits inside one cluster, and treat few clusters with care (in a simulated linear model, a shared slope reads 0.85, 0.92 and 0.97 of the truth at 3, 5 and 10 clusters).
 - **Heavy-tailed claim amounts:** cap the largest amounts first, because robust errors do not cure a heavy tail.
 - **Models without `RandomEffect` or `FactorSmooth`:** `Categorical`, factor-pair or factor-by-spline levels in one or two clusters — as well as a term's blank-row level (`missing="level"`) and any level of an averaged factor (`missing="average"`), plus the intercept when the base level is affected — read errors that are too small with one warning; factor-by-numeric slopes do the same without a warning.
+- **`SuperLSS`:** `model.sandwich_covariance()` works across all parameters jointly by row (including beside a `RandomEffect` or `FactorSmooth`) and by cluster when no `RandomEffect` or `FactorSmooth` is present; clustered errors beside grouped terms remain a `SuperGLM` feature. With fewer than about 40 clusters, cluster-robust errors (especially on scale parameters) read too small.
 
 ## Exact, discrete, and structured fitting
 

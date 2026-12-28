@@ -144,26 +144,94 @@ def test_a_coefficient_that_almost_nothing_moves_costs_no_steps():
     assert beside.n_iter < 1.5 * alone.n_iter
 
 
-def test_a_solve_that_does_not_converge_still_meets_its_rows():
-    """The last coefficient moves every row and not the fit, which the dual method cannot use."""
+def _with_a_shift():
+    """Return a capped-surface QP whose constraint rows also read a zero-curvature column."""
     H, g, A, b = _capped_surface(8, 24, 0.02)
     A = np.column_stack([A, np.repeat([1.0, -1.0], len(A) // 2)])
-    H, g = scipy.linalg.block_diag(H, 0.0), np.r_[g, 0.0]
+    return scipy.linalg.block_diag(H, 0.0), np.r_[g, 0.0], A, b
+
+
+def test_a_coefficient_that_moves_every_row_and_not_the_fit_is_chosen_with_the_rest():
+    """A zero-curvature column read by constraints still converges to the constrained optimum.
+
+    The reference adds 1e-9 of ``H.max()`` to that column's curvature so SciPy NNLS can solve it.
+    """
+    H, g, A, b = _with_a_shift()
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    assert result.converged and not result._budget_hits
+    slight = H + np.diag(np.r_[np.zeros(len(g) - 1), 1e-9 * H.max()])
+    reference = _reference(slight, g, A, b)
+    np.testing.assert_allclose(result.beta[:-1], reference[:-1], rtol=0, atol=1e-7)
+
+
+@pytest.mark.pins_behaviour
+def test_a_solve_that_does_not_converge_still_meets_its_rows(monkeypatch):
+    """Pin that an uncertified QP solve still returns a feasible point when one was found.
+
+    KKT certification is forced to fail so neither path certifies; the dual method's feasible
+    point is kept instead of an infeasible primal iterate.
+    """
+    monkeypatch.setattr(qp, "_certifies_kkt_point", lambda *args, **kwargs: (False, None))
+    H, g, A, b = _with_a_shift()
     result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
     assert not result.converged and np.all(A @ result.beta >= b - 1e-9)
 
 
 @pytest.mark.pins_behaviour
 def test_a_coefficient_only_the_rows_read_is_not_held_at_zero():
-    """A row may be met through a coefficient the fit does not move. The dual method holds it at
-    zero, so the primal loop finds the optimum, and without it nothing is certified."""
+    """Pin that a zero-curvature column read only by constraints can move to satisfy them."""
     H, g = np.diag([1.0, 1.0, 0.0]), np.array([1.0, 1.0, 0.0])
     A = np.array([[-1.0, 0.0, 1.0]] * 2 + [[0.0, -1.0, 1.0]] * 2 + [[0.0, 0.0, -1.0]])
     b = np.array([-0.5, -0.6, -0.5, -0.6, -10.0])
     result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
     assert result.converged
     np.testing.assert_allclose(result.beta[:2], 1.0, rtol=0, atol=1e-9)
-    assert not qp.solve_constrained_qp(H, g, A, b, max_iter=1).converged
+
+
+def _with_copies():
+    """Return a 12-level capped QP where 5 level columns each equal the sum of two cell columns."""
+    rng = np.random.default_rng(3)
+    level = rng.integers(0, 12, 600)
+    cell = np.where(level < 5, 2 * level + rng.integers(0, 2, 600), -1)
+    levels, cells = np.eye(12)[level], np.eye(10)[cell] * (cell >= 0)[:, None]
+    X, y = np.column_stack([levels, cells]), 0.4 * rng.normal(size=12)[level] + rng.normal(size=600)
+    A = np.vstack([np.eye(12, 22), -np.eye(12, 22)])
+    return level, cell, y, (X.T @ X, X.T @ y, A, np.full(24, -0.05))
+
+
+@pytest.mark.pins_behaviour
+def test_a_solve_that_does_not_converge_gives_its_better_point(monkeypatch):
+    """Pin that when neither path certifies, the feasible point with lower objective is returned.
+
+    The dual method is stubbed to return zero while the primal loop stops early at a feasible
+    point with strictly lower objective.
+    """
+    monkeypatch.setattr(qp, "_dual_active_set", lambda *args: (np.zeros(22), [0], 1))
+    H, g, A, b = _with_copies()[-1]
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=3)
+    beta = result.beta
+    assert not result.converged and np.all(A @ beta >= b - 1e-9)
+    assert 0.5 * beta @ H @ beta < g @ beta
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_capped_columns_that_others_copy_need_no_saddle_solve(monkeypatch, warm):
+    """Capped columns copied by cell columns converge without calling the saddle SVD solver.
+
+    Each cell keeps its own mean (level plus cell effect), each uncopied level clips to the cap,
+    and each copied level moves only as far as needed to sit inside its cap.
+    """
+    level, cell, y, (H, g, A, b) = _with_copies()
+    active = qp.solve_constrained_qp(H, 0.9 * g, A, b).active_set if warm else None
+    monkeypatch.setattr(qp, "_solve_saddle_least_squares", lambda *args: pytest.fail("SVD"))
+    result = qp.solve_constrained_qp(H, g, A, b, active)
+    assert result.converged and result.rank == 17 < result.width
+    means = np.bincount(level, y) / np.bincount(level)
+    halves = np.bincount(cell[cell >= 0], y[cell >= 0]) / np.bincount(cell[cell >= 0])
+    np.testing.assert_allclose(result.beta[5:12], np.clip(means[5:], -0.05, 0.05), atol=1e-10)
+    np.testing.assert_allclose(np.repeat(result.beta[:5], 2) + result.beta[12:], halves, atol=1e-9)
+    np.testing.assert_allclose(result.beta[:5], np.clip(halves[1::2], -0.05, 0.05), atol=1e-9)
+    assert np.linalg.matrix_rank(A[result.active_set]) == len(result.active_set)
 
 
 @pytest.mark.pins_behaviour

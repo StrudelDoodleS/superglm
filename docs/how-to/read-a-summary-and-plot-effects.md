@@ -68,8 +68,11 @@ frequency weight is useful for fitting, but the replication API cannot
 reconstruct that row's count distribution from `sample_weight`.
 
 The diagnostic Pearson denominator follows the same declaration:
-`sum(sample_weight) - edf` under `"frequency"` and the positive-weight row
-count minus `edf` under `"prior"`.
+`sum(sample_weight) - edf` under `"frequency"`, the positive-weight row count
+minus `edf` under `"prior"`, and `sum(sample_weight * (1 - leverage))` on the
+training rows under unequal `"case"` weights (with equal `"case"` weights,
+saturated fits, or unseen evaluation rows using
+`sum(sample_weight) * max(n_pos - edf, 1) / n_pos`).
 
 ```python
 fig = model.plot_diagnostics(df, y, sample_weight=exposure)
@@ -165,6 +168,16 @@ For robust standard errors by row or by cluster, pass
 `term_contributions`; the note under `summary()` reports how many levels of
 each term lie in too few clusters for the clusters to judge. See
 [Robust errors for groups and regions](../explanation/credibility-as-smoothing.md#robust-errors-for-groups-and-regions).
+
+`SuperLSS` provides the same method across every parameter jointly: call
+`robust = model.sandwich_covariance(cluster=clinic)` (or without `cluster=` for
+row-level errors) and pass `covariance=robust` to `summary`, `term_inference`,
+`term_test`, `predict_link`, `term_contributions`, `mean_interval`, `mean_curve`,
+`posterior_draws`, `posterior_bounds`, `posterior_predictive`, `risk_curves` or
+`plot`. Penalised terms keep standard errors and bands without robust p-values.
+Clustered errors are unavailable when a `SuperLSS` includes a `RandomEffect` or
+`FactorSmooth` (row-level robust errors remain available), and cluster-robust
+errors read too small with fewer than about 40 clusters.
 
 ## Plotting
 

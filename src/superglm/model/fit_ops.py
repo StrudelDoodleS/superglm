@@ -28,6 +28,7 @@ from superglm.diagnostics.convergence import initial_precision_advisory
 from superglm.diagnostics.separation import refuse_published_separation, refuses_on_publication
 from superglm.distributions import (
     Distribution,
+    Gaussian,
     NegativeBinomial,
     Poisson,
     Tweedie,
@@ -2159,6 +2160,9 @@ def _compute_fit_stats(
         ),
         weighted=bool(not np.all(physical_weights == 1.0)),
         row_noise=noise,
+        nonzero=None
+        if scale_is_known(distribution) or isinstance(distribution, Gaussian)
+        else observation_count(physical_weights[y != 0.0], weight_semantics=weight_semantics),
     )
 
 

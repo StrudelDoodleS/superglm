@@ -59,12 +59,26 @@ from bytes needs `X_train=`. The fitted attributes are the fit's own state:
 {py:attr}`~superglm.SuperLSS.classes_` lists the class labels in the column
 order of `predict()`.
 
+{py:meth}`~superglm.SuperLSS.sandwich_covariance` computes robust standard errors
+by row or by cluster across all parameters jointly (holding smoothing parameters
+fixed, as in {py:meth}`~superglm.SuperGLM.sandwich_covariance`). Pass an
+available result as `covariance=` to `summary`, `term_inference`, `term_test`,
+`predict_link`, `term_contributions`, `mean_interval`, `mean_curve`,
+`posterior_draws`, `posterior_bounds`, `posterior_predictive`, `risk_curves` or
+`plot`. Coefficients undetermined by the fit, held, separated or at a parameter
+limit have `NaN` standard errors. When a fit cannot supply robust errors (did not
+converge, was edited or repaired, used `retain_rows=False`, has indefinite
+observed curvature or a binding shape rule, or requests `cluster=` beside a
+`RandomEffect` or `FactorSmooth`), `status` is `"unavailable"` and `message`
+explains why.
+
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
    :nosignatures:
 
    ~superglm.SuperLSS.summary
+   ~superglm.SuperLSS.sandwich_covariance
    ~superglm.SuperLSS.term_inference
    ~superglm.SuperLSS.term_test
    ~superglm.SuperLSS.parameter_names_

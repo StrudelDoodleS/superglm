@@ -27,6 +27,8 @@ from superglm.inference._term_ops import (
     term_inference as _term_inference,
 )
 from superglm.model.fit_state import fitted_lambda2, given_weights
+from superglm.model.runtime_canonicalize import recentred_by_a_refit
+from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, model_weight_semantics
 
 # Standard-error columns in relativity tables: main effects and varying slopes.
 _ERROR_COLUMNS = ("se_log_relativity", "se_log_total_relativity", "se_log_extra_relativity")
@@ -464,6 +466,10 @@ def term_inference(
             covariance_n_units=covariance.n_units,
             covariance_n_clusters=covariance.n_clusters,
         )
+    counted = model_weight_semantics(model) == FREQUENCY_WEIGHTS and not recentred_by_a_refit(model)
+    native = getattr(inference, "centering_mode", None) == "training_mean_zero_unweighted"
+    if counted and native and inference.kind == "spline":
+        inference = dataclasses.replace(inference, centering_mode="training_mean_zero_weighted")
     # `_term_ops` has no model handle, so it hard-codes `monotone_repaired=False`
     # with a comment inviting the caller to override. This is that caller: a
     # consumer that reads the object rather than the summary text has no other

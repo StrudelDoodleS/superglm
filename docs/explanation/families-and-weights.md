@@ -558,7 +558,11 @@ fits, shape repair and `estimate_p`):
   tests, standardised residuals and Cook's distance read it. It needs only the
   mean–variance relation, which is why McCullagh and Nelder (1989, §8.3.6)
   recommend it for Wald inference, and it is what R's `glm`, statsmodels, H2O
-  and mgcv's `bam` report.
+  and mgcv's `bam` report. Under unequal `"case"` weights on the training rows,
+  the denominator is `sum(w_i·(1 − h_i))`, where `h_i` is row `i`'s leverage:
+  a heavily weighted row pulls the fitted mean towards itself, so scaling by
+  `n − edf` leaves `phi` too small on average. With penalised terms this is an
+  approximation, just as `n − edf` is under equal weights.
 - **`result.phi_likelihood`** is the profile of the family's exact likelihood:
   the REML profile on the REML routes, and the maximum-likelihood scale at the
   fitted mean on `fit` and `fit_path` (`estimate_p` reports it as
@@ -609,6 +613,36 @@ with an intercept; for Tweedie it differs, and SuperGLM keeps Pearson there.
 A model saved before the split has one `phi`, which it keeps for both readers
 (`phi_method == "legacy"`). SuperLSS is separate: its standard errors come from
 the joint likelihood's Hessian.
+
+### Factors with few non-zero responses per level
+
+When a categorical level holds only a handful of non-zero responses on a Gamma
+or Tweedie fit, its fitted mean follows its own rows. Pearson's `phi` then reads
+too small, which shrinks level standard errors and makes the joint factor test
+in `summary()` reject too often (the same happens in R's `glm`, statsmodels and
+mgcv). The table below summarises 400 simulated datasets per row, each with an
+inactive 40-level factor beside an inactive 5-level one (nominal targets: 5%
+rejection rate and 95% interval coverage):
+
+| Data | Non-zero responses per level | `phi` / true | `summary()` factor line below 0.05 | `drop1()` below 0.05 | 95% level intervals cover |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tweedie, 500 rows | 2 | 0.54 | 45.5% | 39.2% | 87.8% |
+| Tweedie, 2,000 rows | 8 | 0.90 | 17.2% | 10.2% | 92.7% |
+| Tweedie, 6,000 rows | 25 | 0.97 | 7.2% | 5.8% | 94.8% |
+| Gamma, shape 4, 200 rows | 5 | 0.96 | 14.5% | 8.5% | 94.1% |
+| Gamma, shape 0.5, 200 rows | 5 | 0.73 | 83.8% | 24.0% | 86.6% |
+| Gamma, shape 0.5, 800 rows | 20 | 0.90 | 20.0% | 6.5% | 92.8% |
+| Log-normal responses fitted as Tweedie, 2,000 rows | 8 | 0.53 | 56.2% | 5.0% | 90.1% |
+
+On Gamma and Tweedie fits, `summary()` (with ordinary covariance) and
+`metrics().summary()` add a note naming each multi-coefficient joint test line
+with `p < 0.05` and fewer than 10 non-zero responses per tested coefficient.
+Check `drop1()` when the note recommends it: `drop1()` tests main effects outside
+any interaction in models without a `RandomEffect` or `FactorSmooth`. For
+interactions, variance-component models, or very thin levels, pool thin levels
+or compare models on held-out data. Responses as skewed as Gamma shape 0.5 can
+still over-reject at 20 non-zero responses per level, where no note appears, so
+use `drop1()` there as well.
 
 ## What AIC and BIC count
 

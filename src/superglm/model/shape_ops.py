@@ -19,6 +19,7 @@ from superglm.distributions import (
     Poisson,
     scale_is_known,
 )
+from superglm.features._spline_build import counted_rows
 from superglm.features.constraint import rules_of
 from superglm.features.hand_drawn import carrying, drawn_on, drawn_part, follows
 from superglm.features.missing import curve_alone, numbers_of, record_claims
@@ -32,11 +33,11 @@ from superglm.model.fit_state import (
     move_public_intercept,
     publish_revised_coefficients,
 )
-from superglm.model.runtime_canonicalize import recorded_centring_rows
+from superglm.model.runtime_canonicalize import recorded_centring_weight
 from superglm.solvers.dispersion import (
     CASE_WEIGHTS,
     model_weight_semantics,
-    pearson_dispersion_denominator,
+    training_divisor,
 )
 from superglm.solvers.working_rows import fisher_working_weights
 from superglm.types import PenaltyComponent
@@ -1028,7 +1029,7 @@ def _binned(group_matrix) -> bool:
     return _representation_metadata(group_matrix).specialised_discrete_route is not None
 
 
-def _scored_centre_level(model, delta, groups, rows) -> float:
+def _scored_centre_level(model, delta, groups, weight) -> float:
     """``(mean(X) - m)' delta``: the level the recorded centre ``m`` leaves on a binned term.
 
     ``m`` is the public centre, recorded on the exact basis (``runtime_canonicalize``);
@@ -1042,7 +1043,7 @@ def _scored_centre_level(model, delta, groups, rows) -> float:
     if not any(_binned(group_matrix) for group_matrix, _ in kernels):
         return 0.0
     design_level = sum(
-        float(_group_column_means(group_matrix, model._dm.n, rows) @ delta[group.sl])
+        float(_group_column_means(group_matrix, model._dm.n, weight) @ delta[group.sl])
         for group_matrix, group in kernels
     )
     return design_level - canonical_intercept_shift(model, delta)
@@ -1187,12 +1188,12 @@ def _validate_repair_for_publication(
         candidate_beta,
         groups,
     )
-    # The centre a published term keeps is its mean over the rows its recorded centre averages,
-    # judged on the design it was scored on: a binned design's own centre is not the exact one.
-    rows = recorded_centring_rows(model)
-    centred_delta = candidate_eta_delta if rows is None else candidate_eta_delta[rows]
-    mean_shift = float(np.mean(centred_delta)) - _scored_centre_level(
-        model, candidate_beta - current_beta, groups, rows
+    # Preserve the term's recorded centring convention on the scored design (a binned design's
+    # own centre differs from the unbinned public centre).
+    weight = recorded_centring_weight(model)
+    centred_delta, count = counted_rows(candidate_eta_delta, weight)
+    mean_shift = float(np.average(centred_delta, weights=count)) - _scored_centre_level(
+        model, candidate_beta - current_beta, groups, weight
     )
     centering_tolerance = shape_sum_tolerance(
         float(np.max(np.abs(centred_delta))), centred_delta.size
@@ -1775,6 +1776,7 @@ def _refresh_repaired_scale_and_statistics(
     working clip holds as the repaired deviance does.
     """
     from superglm.distributions import _VARIANCE_FLOOR
+    from superglm.inference.metrics import training_leverage
     from superglm.model.fit_ops import _compute_fit_stats
     from superglm.model.reml_finalize import has_group_spread
 
@@ -1784,7 +1786,7 @@ def _refresh_repaired_scale_and_statistics(
 
     scoring_weights = solver_weights(weights, model._solver_result)
     own_weights = solved_weights(weights, model._solver_result)
-    solver_phi = None
+    solver_phi = divisor_ratio = None
     mu = np.asarray(model._fit_mu, dtype=np.float64)
     distribution = model._distribution
     if scale_is_known(distribution):
@@ -1801,9 +1803,10 @@ def _refresh_repaired_scale_and_statistics(
         pearson = float(np.sum(terms))
         semantics = model_weight_semantics(model)
         denom_weights = scoring_weights if semantics == CASE_WEIGHTS else own_weights
-        residual_df = pearson_dispersion_denominator(
+        residual_df, divisor_ratio = training_divisor(
             denom_weights,
             model._solver_result.free_df,
+            lambda: training_leverage(model),
             weight_semantics=semantics,
         )
         phi = pearson / residual_df
@@ -1818,6 +1821,7 @@ def _refresh_repaired_scale_and_statistics(
             continue
         result.phi = float(phi)
         result.solver_phi = solver_phi
+        result.pearson_divisor_ratio = divisor_ratio
         updated.add(id(result))
 
     # Densities and variance components read the likelihood scale at the repaired mean:

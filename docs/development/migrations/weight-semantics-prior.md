@@ -274,6 +274,26 @@ limitation: the negative-binomial profile carries both contracts.
 - **Pipelines comparing AIC or BIC across releases**: recompute both sides
   under one contract. The level is not comparable; differences within a
   contract are.
+- **Splines and fit-time rules under `weight_semantics="frequency"` (after 0.45.0)**:
+  `SuperGLM` now centres spline curves and evaluates fit-time relativity caps,
+  anchors, held-range exclusions and editor default caps on the replication
+  counts rather than once per positive-weight row, matching expanded duplicate
+  rows (reporting `centering_mode="training_mean_zero_weighted"` on fresh spline
+  fits). Uncapped predictions do not move; spline intercepts, relativities,
+  centred standard errors and predictions under a cap or anchor move under
+  non-unit frequency weights. Previously saved models keep their recorded centre
+  until refitted.
+- **Unequal `weight_semantics="case"` weights (after 0.45.0)**:
+  `SuperGLM` divides the training-row Pearson dispersion by
+  `sum(w_i * (1 - h_i))` using each row's leverage `h_i` instead of
+  `sum(w) * max(n_pos - edf, 1) / n_pos`. Coefficients, deviance,
+  `effective_df`, `phi_likelihood` and raw standard errors stay unchanged; for
+  Gaussian, Gamma and Tweedie fits, `result.phi`, model-based standard errors,
+  Wald tests, `drop1()` tests and `metrics()` on the training rows move (and
+  `metrics()` quasi-likelihood standard errors move for Poisson, binomial and
+  negative binomial fits). Unseen evaluation rows keep the classical
+  denominator, and previously saved models keep their recorded `phi` until
+  refitted.
 
 ## Verification trail
 

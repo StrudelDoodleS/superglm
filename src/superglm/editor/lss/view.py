@@ -131,6 +131,20 @@ def parameter_offsets(
     return owned
 
 
+def fitted_weights(state: Any, train: Any) -> Any:
+    """Return the likelihood weights for the rows kept by the fit, resolving ``train`` when rows were not retained."""
+    if state.retained_rows is not None:
+        return state.retained_rows.likelihood_weights
+    try:
+        return state.resolved_weights(train.sample_weight, train.n_obs)
+    except LikelihoodWeightError as exc:
+        raise EditorValueError(
+            "The editor finds the rows this model's fit kept from train_data's weights, "
+            f"and this model cannot take them: {exc}. Open the editor with the rows and "
+            "weights the model was fitted on: train_data=(X, y, sample_weight, offsets)."
+        ) from exc
+
+
 def kept_rows(lss: SuperLSS, train: Any) -> Any:
     """The training rows the fit kept, which alone set the term grids and reference values.
 
@@ -139,17 +153,7 @@ def kept_rows(lss: SuperLSS, train: Any) -> Any:
     state = lss._require_fitted().fit_state
     if train.n_obs == state.weight_provenance.retained_count:
         return train.X
-    if state.retained_rows is not None:
-        positions = state.retained_rows.likelihood_weights.input_positions
-    else:
-        try:
-            positions = state.resolved_weights(train.sample_weight, train.n_obs).input_positions
-        except LikelihoodWeightError as exc:
-            raise EditorValueError(
-                "The editor finds the rows this model's fit kept from train_data's weights, "
-                f"and this model cannot take them: {exc}. Open the editor with the rows and "
-                "weights the model was fitted on: train_data=(X, y, sample_weight, offsets)."
-            ) from exc
+    positions = fitted_weights(state, train).input_positions
     return as_eager_frame(train.X).take_rows(np.asarray(positions, dtype=np.intp))
 
 

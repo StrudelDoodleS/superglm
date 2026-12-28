@@ -13,11 +13,6 @@ rounding paths to the same optimum.
 
 The differences that remain are real, each pinned where it is read:
 
-* SuperGLM prints its intercept and term curves centred on the unweighted mean of the basis over
-  the rows of positive weight, so rows of weight zero leave them as they are, but a frequency
-  weight counts once there where its replicated rows count each, and with the centre move the
-  standard errors read off the centred curve and the cross-validation's fold curves (the
-  ``CENTERING`` strict xfails under frequency weights, which say what each moves);
 * ``n_obs`` and ``n_observations`` count the rows handed in (243 against 240) and are left out,
   and the workbook's model summary prints that count (``EXPORT``);
 * a label seen only at weight zero is a known level of the padded fit (``zzz``), which its
@@ -56,8 +51,11 @@ from superglm import (
     SuperGLM,
     SuperLSS,
     cat,
+    change_point,
+    interaction,
     lift_chart,
     s,
+    term,
 )
 from superglm.editor import edit
 from superglm.editor.payloads import session_payload
@@ -81,34 +79,6 @@ _STOP_MEASUREMENTS = {
     "objective_roundoff": "objective",
 }
 
-_CONVENTION = (
-    "the printed intercept and term curve are centred on the unweighted mean of the basis over "
-    "the rows of positive weight, a frequency weight counted once "
-    "(features/_spline_build.py training_basis_mean), so replicating rows moves them and the "
-    "standard errors read off the centred curve; the owner decides whether the convention "
-    "should read weights"
-)
-#: Per case: what moves under the centring convention under frequency weights, measured on this
-#: fixture (the rating table and workbook run on padding only, where the centre does not move).
-CENTERING = {
-    "centering_intercept": "the intercept moves by 0.019 on 0.82",
-    "centering_term_curve": (
-        "log relativity moves by 0.019 on 0.54, its standard error by 0.0020 on 0.14 and the "
-        "upper confidence limit by 0.039 on 1.7"
-    ),
-    "centering_intercept_se": "the intercept's standard error moves by 3.2e-4 on 0.047",
-    "centering_feature_se": "the term's standard error moves by 0.0019 on 0.14",
-    "centering_relativities": (
-        "relativity moves by 0.030 on 1.6 and its standard error by 0.0020 on 0.14"
-    ),
-    "centering_reconstruct": (
-        "original-scale coefficients move by 0.019 on 0.88 and relativity by 0.030 on 1.6"
-    ),
-    "curve_similarity": (
-        "each fold's curve moves by up to 0.031 on 0.58, and two folds' largest gap by 0.017 "
-        "on 0.17"
-    ),
-}
 EXPORT = (
     "the workbook's model summary prints the rows handed in (243 for 240), and its tables the "
     "level zzz"
@@ -654,9 +624,6 @@ def _cases(frequency):
             if name == "editor_payload" and case.startswith("lss_gaussian"):
                 continue  # the editor opens GammaLS, LogNormalLS and NegativeBinomialLS models
             marks = []
-            if frequency and name in CENTERING:
-                reason = f"{_CONVENTION}: {CENTERING[name]}"
-                marks = [pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)]
             if name == "centering_export":
                 marks = [pytest.mark.xfail(strict=True, raises=AssertionError, reason=EXPORT)]
             if frequency and name == "actual_expected":
@@ -806,3 +773,55 @@ def test_a_zero_weight_row_leaves_a_capped_fit_as_it_is_without_the_row():
     )
 
     assert _zero_weight_row_moves(spline, (5.0, 12.0, 30.0)) == {}
+
+
+_CAP = Constraint.fit.cap(0.8, 1.2)
+_X = functools.partial(s, "x", kind="ps", k=7)
+_G, _Z = cat("g"), term("z", Numeric())
+_REACHING = _X(constraint=_CAP.with_interactions)
+_COUNTED = {
+    "cap": [_X(constraint=_CAP), _G],
+    "anchor": [_X(constraint=Constraint.fit.anchor(at=20, value=1.1)), _G],
+    "found jump": [_X(constraint=_CAP).jump(at=change_point(within=(5, 25)))],
+    "postfit": [_X(constraint=Constraint.postfit.increasing), _G],
+    "by level": [_REACHING, _G, interaction(_REACHING, _G)],
+    "stretch": [_REACHING, _G, interaction(_REACHING.below(16), _G)],
+    "slope": [_REACHING, _Z, interaction(_REACHING, _Z)],
+}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("kind", _COUNTED)
+def test_a_counted_row_is_its_copies_in_every_printed_curve(kind, discrete):
+    """Frequency-weighted splines, caps, anchors, jumps, repairs and interactions match expanded row copies."""
+    rng = np.random.default_rng(11)
+    n = 300
+    x = rng.integers(0, 31, n).astype(float)
+    X = pd.DataFrame({"x": x, "z": rng.integers(0, 9, n) / 2.0, "g": rng.choice(LEVELS, n)})
+    y = rng.gamma(4.0, np.exp(0.035 * x + 0.35 * np.sin(x / 4) + 0.05 * X["z"]) / 4.0)
+    weight = np.maximum(1, rng.poisson(1 + 14 * np.exp(-x / 6))).astype(float)
+    copies = np.repeat(np.arange(n), weight.astype(int))
+
+    def read(X, y, weight):
+        model = SuperGLM(
+            family="gamma",
+            terms=_COUNTED[kind],
+            spline_penalty=0.5,
+            tol=1e-12,
+            discrete=discrete,
+            weight_semantics="frequency",
+        ).fit(X, y, sample_weight=weight)
+        if kind == "postfit":
+            model.apply_shape_postfit(X, sample_weight=weight)
+        grid = pd.DataFrame({"x": np.arange(31.0), "z": 1.5, "g": "b"})
+        return [
+            model.predict(grid),
+            model.result.intercept,
+            model.relativities(with_se=True)["x"],
+            model.term_inference("x").to_dataframe(),
+        ]
+
+    counted = read(X, y, weight)
+    written = read(X.iloc[copies].reset_index(drop=True), y[copies], None)
+    assert _differences(counted, written, 1e-8) == []

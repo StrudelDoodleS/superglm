@@ -27,7 +27,9 @@ from superglm._utils import declared
 from superglm._warn import warn_caller
 from superglm.distributional._common import row_index
 from superglm.distributional.family import ClassFamily
+from superglm.distributional.fit_state import rows_at_walls
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
+from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.predictor import designs_of
 from superglm.distributional.walls import LINK_TAIL
 from superglm.features.missing import blanks_pass, warn_blanks
@@ -109,10 +111,12 @@ def _level_priors(fitted: Any, term: Mapping[str, Any]) -> dict[Any, LevelPrior]
     return level_priors(penalties, spread, flat)
 
 
-def _with_directions(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredictor]:
+def _with_directions(
+    fitted: Any, predictors: list[LinkPredictor], robust: bool = False
+) -> list[LinkPredictor]:
     """Attach terminal curvature null directions and boundary-only-row directions to each predictor."""
     found = []
-    predictors = with_aliases(fitted, predictors)
+    predictors = with_aliases(fitted, predictors, robust)
     for predictor, unclaimed in zip(predictors, _unclaimed(fitted, predictors), strict=True):
         if unclaimed is not None:
             moved = predictor.moved(unclaimed[0])
@@ -122,11 +126,15 @@ def _with_directions(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkP
     return found
 
 
-def with_aliases(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredictor]:
+def with_aliases(
+    fitted: Any, predictors: list[LinkPredictor], robust: bool = False
+) -> list[LinkPredictor]:
     """Attach the unidentifiable directions from the fit's rank decision to each predictor.
 
     Reads no training rows. Scales terminal penalised curvature null directions (projected
     from any exact face) by the root curvature diagonal to match the fit's rank decision.
+    When ``robust=True``, also attaches directions identified only by rows at a parameter limit,
+    where scores and robust standard errors vanish.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
@@ -141,9 +149,9 @@ def with_aliases(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredi
         diagonal = kept(result, "terminal_penalized_curvature").diagonal()
         scale = np.sqrt(np.where(diagonal > 0.0, diagonal, 1.0))
         dual = np.linalg.qr(null * scale[:, None])[0]
-    found = []
+    found, limits = [], _at_a_limit(fitted) if robust else {}
     for predictor in predictors:
-        own, open_ones = predictor.state.coefficient_slice, []
+        own, open_ones = predictor.state.coefficient_slice, [*limits.get(predictor.name, ())]
         if (exact := recorded_directions(predictor)) is not None:
             moved = predictor.moved(exact)
             open_ones.append(Directions(moved, exact, exact**2, cause="unclaimed"))
@@ -151,6 +159,49 @@ def with_aliases(fitted: Any, predictors: list[LinkPredictor]) -> list[LinkPredi
             share = dual[own] / scale[own, None]
             open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
         found.append(replace(predictor, directions=tuple(open_ones)))
+    return found
+
+
+def _at_a_limit(fitted: Any) -> Mapping[str, tuple[Directions, ...]]:
+    """Return cached per-parameter directions identified only by rows recorded as pressed or clipped at a wall."""
+    state, found = fitted.fit_state, {}
+    if state.at_limit is None:
+        if state.result.wall is not None and state.result.wall.side:
+            rows, pressed, clipped, _ = cast(
+                tuple, rows_at_walls(fitted.family, state.solver_result, state.layout)
+            )
+            for predictor in link_predictors(fitted):
+                own, bounded = predictor.state.coefficient_slice, rows.coefficients
+                if not bounded.start <= own.start < own.stop <= bounded.stop:
+                    continue
+                if null := _open_in(fitted, predictor, ~(pressed | clipped), True):
+                    way = Directions(predictor.moved(null[0]), *null, cause="limit")
+                    found[predictor.name] = (way,)
+        object.__setattr__(state, "at_limit", found)
+    return state.at_limit
+
+
+def opened(
+    fitted: Any, at: NDArray, rows: DesignRows | None = None, *, robust: bool = False
+) -> NDArray[np.bool_]:
+    """Return a boolean mask marking coefficient contrasts whose standard errors are withheld.
+
+    ``at`` gives coefficient indices (1D) or column-wise contrast vectors (2D); each row of
+    ``rows`` combines those entries, or takes each entry individually when ``rows`` is ``None``.
+    ``robust`` forwards to :func:`with_aliases`.
+    """
+    q, k = len(fitted.coefficients), at.shape[-1]
+    if rows is None:
+        rows = DesignRows(np.zeros((k, 0)), np.zeros(0, dtype=np.intp), (np.arange(k),), k)
+    if at.ndim == 2:
+        rows, at = DesignRows(np.asarray(rows) @ at.T, np.arange(q), (), q), np.arange(q)
+    found = np.zeros(rows.shape[0], dtype=np.bool_)
+    for predictor in with_aliases(fitted, link_predictors(fitted), robust):
+        for way in predictor.directions:
+            null, size = np.zeros((q, way.null.shape[1])), np.zeros((q, *way.size.shape[1:]))
+            null[predictor.state.coefficient_slice] = way.null
+            size[predictor.state.coefficient_slice] = way.size
+            found |= replace(way, null=null[at], size=size[at]).open_in(rows)
     return found
 
 
@@ -191,6 +242,8 @@ def _as_designed(fitted: Any, predictor: LinkPredictor) -> LinkPredictor:
     """
     ways = []
     for way in predictor.directions:
+        if way.cause == "limit":
+            continue
         if way.cause == "aliased":
             found = _open_in(fitted, predictor, np.ones(predictor.state.design.n, dtype=np.bool_))
             if found is None:
@@ -228,13 +281,15 @@ def _figures(
     covariance: Matrix | None = None,
     index: int | None = None,
     drawn: Sequence[str] | None = None,
+    robust: bool = False,
 ) -> tuple[NDArray | None, NDArray | None, NDArray[np.bool_]]:
-    """Evaluate per-parameter differences, standard errors, and undetermined masks, emitting notices.
+    """Evaluate per-parameter differences, standard errors and undetermined masks, emitting notices.
 
     Restricts evaluation to parameter ``index`` when supplied; ``drawn`` forwards to
-    ``undetermined.warn_of``.
+    ``undetermined.warn_of``. Suppresses the excess-spread warning when ``robust=True``, as
+    robust errors already allow for dispersion mismatch.
     """
-    predictors = _with_directions(fitted, link_predictors(fitted, covariance))
+    predictors = _with_directions(fitted, link_predictors(fitted, covariance), robust)
     if index is not None:
         predictors = predictors[index : index + 1]
     elif covariance is None and beside is None:
@@ -255,7 +310,7 @@ def _figures(
     # or posterior draw calls (where ``drawn`` is passed).
     wanted = covariance is not None or beside is None
     warn_of(causes, np.flatnonzero(blank), named=True, errors=wanted, drawn=drawn)
-    if covariance is not None or index is not None:
+    if not robust and (covariance is not None or index is not None):
         _say_spread(fitted, index)
     return values, errors, blank
 
@@ -267,10 +322,14 @@ def _say_spread(fitted: Any, index: int | None = None) -> None:
 
 
 def undetermined_rows(
-    fitted: Any, frame: EagerFrame, index: int | None = None, *, drawn: Sequence[str] | None = None
+    fitted: Any, frame: EagerFrame, index: int | None = None, **said: Any
 ) -> NDArray[np.bool_]:
-    """Return a mask of rows undetermined for parameter ``index`` (or any parameter) and emit notices."""
-    return _figures(fitted, frame, index=index, drawn=drawn)[2]
+    """Return a mask of rows undetermined for parameter ``index`` (or any parameter) and emit notices.
+
+    Extra keyword arguments ``said`` (``drawn``, ``robust``) forward to :func:`_figures` to
+    control warning wording and excess-spread notices.
+    """
+    return _figures(fitted, frame, index=index, **said)[2]
 
 
 def open_at_an_end(
@@ -487,15 +546,17 @@ def held_in_draws(
 
 
 def link_errors(
-    fitted: Any, covariance: Matrix, frame: EagerFrame, index: int | None = None
+    fitted: Any, resolved: tuple[Matrix, str], frame: EagerFrame, index: int | None = None
 ) -> NDArray[np.float64]:
     """Return link-scale standard errors ``sqrt(x' V x)`` per row and parameter, emitting notices."""
-    return cast(NDArray, _figures(fitted, frame, covariance=covariance, index=index)[1])
+    matrix, kind = resolved
+    found = _figures(fitted, frame, covariance=matrix, index=index, robust=kind == "robust")
+    return cast(NDArray, found[1])
 
 
 def link_changes(
     fitted: Any,
-    covariance: Matrix | None,
+    resolved: tuple[Matrix, str] | None,
     frame: EagerFrame,
     reference: Any,
     offsets: Mapping[str, NDArray] | None,
@@ -503,7 +564,8 @@ def link_changes(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
     """Return per-parameter link differences against ``reference`` and optional SEs, emitting notices."""
     beside, added = _reference(fitted, frame, reference, offsets, reference_offsets)
-    changes, errors, _ = _figures(fitted, frame, beside, covariance=covariance)
+    matrix, kind = resolved or (None, None)
+    changes, errors, _ = _figures(fitted, frame, beside, covariance=matrix, robust=kind == "robust")
     values = cast(NDArray, changes)
     for column, state in zip(values.T, fitted.layout.predictors, strict=True):
         if added[state.name] is not None:
@@ -528,7 +590,7 @@ def _reference(
 
 def term_parts(
     fitted: Any,
-    covariance: Matrix | None,
+    resolved: tuple[Matrix, str] | None,
     X: FrameLike | EagerFrame,
     reference: Any,
     offsets: Mapping[str, NDArray] | None,
@@ -548,16 +610,18 @@ def term_parts(
         warn_blanks(frame, designs_of(fitted.compiled_predictors))
     else:
         beside, added = _reference(fitted, frame, reference, offsets, reference_offsets)
+    matrix, kind = resolved or (None, None)
     values, errors, labels = fill_parts(
-        _with_directions(fitted, link_predictors(fitted, covariance)),
+        _with_directions(fitted, link_predictors(fitted, matrix), kind == "robust"),
         added,
         frame,
         beside,
-        errors=covariance is not None,
+        errors=matrix is not None,
         named=True,
     )
     if errors is not None:
-        _say_spread(fitted)
+        if kind != "robust":
+            _say_spread(fitted)
         # Shape repair re-estimates its parameter's intercept, so its Intercept SE is blank as in summary().
         edit = fitted.fit_state.hand_edit
         repaired = {name.partition(":")[0] for name in (edit.repaired_terms if edit else ())}

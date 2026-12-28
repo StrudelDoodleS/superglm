@@ -655,7 +655,8 @@ def test_what_cannot_be_searched_is_refused(rules, why):
         lss(sg.GammaLS(), mean={"x": spline(rules(), n_knots=40)}).fit_reml(X, y)
 
 
-def test_combinations_are_counted_an_input_at_a_time(monkeypatch):
+def test_terms_that_share_no_change_point_are_not_multiplied(monkeypatch):
+    """Two terms with 32 positions each (1,024 combinations) are neither enumerated nor fitted in full."""
     X, y = gamma_book(n=400)
     sizes, real = [], _change_point_rows.joined
 
@@ -665,9 +666,10 @@ def test_combinations_are_counted_an_input_at_a_time(monkeypatch):
 
     monkeypatch.setattr(_change_point_rows, "joined", counted)
     both = {name: spline(turn(sg.change_point()), n_knots=30) for name in ("x", "w")}
-    with pytest.raises(ValueError, match="1,024 combinations of positions"):
-        lss(sg.GammaLS(), mean=both, scale=both).fit_reml(X.assign(w=1.0 - X.x), y)
+    X["w"] = np.random.default_rng(4).uniform(size=len(X))
+    fitted = lss(sg.GammaLS(), mean=both).fit_reml(X, y)
     assert max(sizes) == 32
+    assert fitted.change_points[0].possible == 1_024 > fitted.change_points[0].combinations
 
 
 def test_a_found_rule_the_term_cannot_hold_is_refused_and_not_dropped():

@@ -395,7 +395,8 @@ def _term_test_basis(
     # another whitening during REML. Its matrix retains the current map.
     retained = getattr(matrix, "R_inv", None)
     if transform is None:
-        return retained
+        # Row-compressed blocks (such as Piecewise lines) carry an identity R_inv rather than a smooth basis.
+        return None if info.supports_row_compression else retained
     if not transform.shape[1]:
         return None
     basis = info.projection
@@ -478,7 +479,6 @@ class _Build:
     term_coordinates: bool
     intercept: bool = True
     centre_held_as_scored: bool = False
-    weighted_centre: bool = False
     separation_offset: NDArray | None = None
     parameter: str = "mean"
     claims: LevelClaims | None = None
@@ -798,8 +798,6 @@ def _main_effect(
     # OrderedCategorical's inner basis, a hosted Piecewise).
     if isinstance(spec, OrderedCategorical):
         spec._inner_geometry_physical_rows = build.physical_rows
-    if isinstance(spec, _SplineBase):
-        spec._weighted_centre = build.weighted_centre
     codes_labels = getattr(spec.build, "__func__", None) is _CATEGORICAL_BUILD
     x_col = build.X.column_labels(name) if codes_labels else build.X.column_array(name)
     if getattr(spec, "_dates_in", None):
@@ -1638,7 +1636,6 @@ def compile_predictor_design(
     term_coordinates: bool = False,
     intercept: bool = True,
     centre_held_as_scored: bool = False,
-    weighted_centre: bool = False,
     separation_offset: NDArray | None = None,
     parameter: str = "mean",
     claims: LevelClaims | None = None,
@@ -1665,10 +1662,8 @@ def compile_predictor_design(
     is part of a row's exposure; ``centre_held_as_scored=True`` centres a level's
     curve held past its last response on the curve as scored, so the level's main effect
     is its average relativity as predicted (``SplineCategorical._centred_as_scored``).
-    SuperLSS keeps the shared centring.  ``weighted_centre=True`` says a spline's
-    curve is printed as it is fitted, centred on ``geometry_weight``, which its cap
-    is then stated on; scalar SuperGLM centres it on each row of positive weight
-    once (``runtime_canonicalize``).  ``parameter`` names the predictor, whose own
+    SuperLSS keeps the shared centring.  Each spline curve is centred, and any
+    relativity cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the predictor, whose own
     curves a cap against a fitted model reads.  ``claims`` supplies per-row response counts
     determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
     level's curve).  ``group_pricing`` and ``alias_prune`` are as
@@ -1745,7 +1740,6 @@ def compile_predictor_design(
         term_coordinates=term_coordinates,
         intercept=intercept,
         centre_held_as_scored=centre_held_as_scored,
-        weighted_centre=weighted_centre,
         separation_offset=separation_offset,
         parameter=parameter,
         claims=claims,

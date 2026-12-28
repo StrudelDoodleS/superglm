@@ -63,6 +63,7 @@ from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.distributional.walls import (
     PRESSED_STEP,
+    WallRows,
     limited_slope,
     outward_step,
     predictor_values,
@@ -322,6 +323,8 @@ class DistributionalFitState:
     score_spread: tuple[float, ...] | None = None
     # Cached per-parameter null directions separated only by boundary-only rows (``link_predictors._unclaimed``); None until first queried.
     unclaimed: tuple | None = None
+    # Cached per-parameter directions identified only by rows at a parameter limit (``link_predictors._at_a_limit``); None until queried.
+    at_limit: Mapping[str, Any] | None = None
     # Cached simulated ``"fs"`` tests (``terms._drawn_curves_test``) by qualified term; None until first queried.
     drawn_tests: Mapping[str, tuple[float, float, float]] | None = None
 
@@ -715,6 +718,28 @@ def _wall_decision(
 
     ``None`` when no row lies within the link's tail of a wall.
     """
+    if (found := rows_at_walls(family, solver_result, layout)) is None:
+        return None
+    rows, pressed, clipped, unresolved = found
+    return WallDecision(
+        pressed=(
+            int(np.count_nonzero(pressed & ~rows.upper_side)),
+            int(np.count_nonzero(pressed & rows.upper_side)),
+        ),
+        clipped=(
+            int(np.count_nonzero(clipped & ~rows.upper_side)),
+            int(np.count_nonzero(clipped & rows.upper_side)),
+        ),
+        n_rows=rows.state.design.n,
+        unresolved=unresolved,
+        settled=bool(solver_result.converged),
+    )
+
+
+def rows_at_walls(
+    family: WallDisclosingFamily, solver_result: DenseSolverResult, layout: StackedLayout
+) -> tuple[WallRows, NDArray[np.bool_], NDArray[np.bool_], bool] | None:
+    """Return ``(wall_rows, pressed, clipped, unresolved)`` underlying :func:`_wall_decision`, or ``None`` when no row nears a wall."""
     rows = wall_rows(family, layout, solver_result.coefficients, solver_result.theta)
     if rows is None:
         return None
@@ -772,20 +797,7 @@ def _wall_decision(
     # a clipped row the step still presses has a link derivative left but its shape is
     # held by rounding, so the shape's standard errors are not reliable there either
     unresolved |= pressed & clipped
-    pressed &= rows.near & ~clipped
-    return WallDecision(
-        pressed=(
-            int(np.count_nonzero(pressed & ~rows.upper_side)),
-            int(np.count_nonzero(pressed & rows.upper_side)),
-        ),
-        clipped=(
-            int(np.count_nonzero(clipped & ~rows.upper_side)),
-            int(np.count_nonzero(clipped & rows.upper_side)),
-        ),
-        n_rows=rows.state.design.n,
-        unresolved=bool(np.any(unresolved)),
-        settled=bool(solver_result.converged),
-    )
+    return rows, pressed & rows.near & ~clipped, clipped, bool(np.any(unresolved))
 
 
 # Link-scale standard error threshold above which a bounded held coefficient is treated as wall-pressed.

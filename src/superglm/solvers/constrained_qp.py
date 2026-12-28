@@ -1371,8 +1371,44 @@ def _inverse_root(decomposition: RankDecomposition) -> NDArray | None:
     return root
 
 
+def _null_directions(decomposition: RankDecomposition, H: NDArray) -> NDArray:
+    """Return null directions of ``H`` for the columns dropped by the rank rule.
+
+    Each column moves one dropped coefficient while staying in ``null(H)``,
+    scaled by ``2**10`` in the inverse-scale units of :func:`_inverse_root` so
+    a step along it costs ``2**-20`` of a step along a retained direction. A
+    zero column of ``H`` takes the largest inverse-scale unit of the retained
+    columns.
+    """
+    kept, scale = decomposition.active_columns, decomposition.column_scale
+    dropped = np.setdiff1d(np.arange(decomposition.width), kept)
+    null = -decomposition.solve(H[:, dropped])
+    null[dropped, np.arange(dropped.size)] = 1.0
+    unit = np.where(scale[dropped] > 0.0, scale[dropped], np.min(scale[kept], initial=np.inf))
+    return null * (2.0**10 / unit)
+
+
+def _face_minimum(rows: NDArray, target: NDArray, kept: int) -> NDArray:
+    """Return ``y`` solving ``rows @ y = target`` with least norm on its first ``kept`` entries.
+
+    Eliminates the remaining unpenalised entries by projecting onto their left
+    null space so row combinations independent of them decide the first
+    ``kept`` entries, then solves for the remainder (null-space elimination,
+    Nocedal and Wright 2006, section 16.2). Assumes non-zero rows in ``rows``.
+    """
+    rcond, size = SHARED_RANK_POLICY.factor_rcond, _row_norms(rows)
+    target = target / size
+    along, free = np.hsplit(rows / size[:, None], [kept])
+    left, values, right = np.linalg.svd(free)
+    read = int(np.count_nonzero(values > rcond))
+    apart = left[:, read:].T
+    y = np.linalg.lstsq(apart @ along, apart @ target, rcond=rcond)[0]
+    rest = left[:, :read].T @ (target - along @ y) / values[:read]
+    return np.r_[y, right[:read].T @ rest]
+
+
 def _dual_active_set(
-    decomposition: RankDecomposition,
+    root: NDArray,
     start: NDArray,
     A: NDArray,
     b: NDArray,
@@ -1390,8 +1426,7 @@ def _dual_active_set(
     ``beta = start + root @ y`` it is the least ``||y||`` with ``A @ beta >= b``. A warm set keeps
     its rows with nonnegative multipliers. ``None`` where no solution is found.
     """
-    root = _inverse_root(decomposition)
-    if root is None or root.shape[1] < 2:  # SciPy's updates need two columns
+    if root.shape[1] < 2:  # SciPy's updates need two columns
         return None
     rows = A @ root
     size = _row_norms(rows)
@@ -1811,15 +1846,30 @@ def _solve_qp(
         zero_meets[blocks.row_label[(b > 0.0) & (blocks.row_label >= 0)]] = False
 
     # --- The dual method ---
-    def by_dual(columns: NDArray) -> QPResult | None:
-        """The dual method's result, certified on ``columns``, or ``None`` where no point meets
-        the rows."""
+    def by_dual(columns: NDArray, free: bool = False) -> QPResult | None:
+        """Return the dual active-set result certified on ``columns``, or ``None`` on failure.
+
+        When ``free`` is true, appends null directions of ``H`` at a small
+        proximal cost so constraints reading them can move (Arnström, Bemporad
+        and Axehill 2022, section IV-E), then solves the active working rows as
+        equalities without that cost (solution polishing, Stellato et al. 2020,
+        section 4) and keeps the polished point if it remains feasible.
+        """
         warm = [] if active_set_init is None else list(active_set_init)
         faces = (blocks, block_zero_face, zero_meets)
-        found = _dual_active_set(decomposition, beta_unc, A, b, warm, tol, structure, faces)
+        root = _inverse_root(decomposition)
+        if root is None:
+            return None
+        whole = np.column_stack([root, _null_directions(decomposition, H_sym)]) if free else root
+        found = _dual_active_set(whole, beta_unc, A, b, warm, tol, structure, faces)
         if found is None:
             return None
         beta, active, steps = found
+        if free:
+            rows, gap = A[active] @ whole, b[active] - A[active] @ beta_unc
+            point = beta_unc + whole @ _face_minimum(rows, gap, root.shape[1])
+            point = _zero_block_faces(point, structure.scaled_rows[active], b, active, *faces)
+            beta = point if _is_feasible(A, point, b, tol, abs_A=abs_A) else beta
         certified, _ = _certifies_kkt_point(
             H_sym[np.ix_(columns, columns)],
             g[columns],
@@ -1835,17 +1885,15 @@ def _solve_qp(
     # Rows that outnumber the coefficients they move depend on one another, and many can meet
     # at one point, where the primal loop takes steps of length zero; where ``H`` is short of
     # full rank the loop cannot tell that a face has no better point. The dual method does
-    # neither, and needs no start that meets the rows. It holds at zero what the rank rule drops
-    # from ``H``: where no row reads that, so does the solve, and elsewhere the loop goes first.
+    # neither, and needs no start that meets the rows. Coefficients dropped from ``H`` by the
+    # rank rule stay at zero unless a constraint row reads them, in which case ``by_dual``
+    # lets them move along ``null(H)``.
     many = dual_method and (m > blocks.width.sum() or decomposition.rank < p)
     kept = decomposition.active_columns
     dual = None
-    if (
-        many
-        and kept.size == decomposition.rank
-        and (kept.size == p or all(map(decomposition.is_estimable, A)))
-    ):
-        dual = by_dual(kept)
+    if many and kept.size == decomposition.rank:
+        free = kept.size < p and not all(map(decomposition.is_estimable, A))
+        dual = by_dual(np.arange(p) if free else kept, free)
         if dual is not None and dual.converged:
             return dual
 
@@ -2277,7 +2325,10 @@ def _solve_qp(
     rescue = many or (dual_method and bool(np.any(b > 0.0)))
     if rescue and dual is None and not _is_feasible(A, beta, b, tol, abs_A=abs_A):
         dual = by_dual(np.arange(p))
-    if dual is not None:
+    # Neither point is certified; if both are feasible, keep the one with the lower objective.
+    if dual is not None and not (
+        _is_feasible(A, beta, b, tol, abs_A=abs_A) and cycles.descended(dual.beta, beta)
+    ):
         return replace(dual, n_iter=used + dual.n_iter, _budget_hits=int(used == max_iter))
     result = _result(beta, active, used, converged=False)
     result._budget_hits = int(used == max_iter)

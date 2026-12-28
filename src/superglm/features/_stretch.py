@@ -516,13 +516,11 @@ def _take_reaching_rules(margin: Any, parent: Any, x: NDArray, weight: NDArray |
     Those are the mean a cap measures its curve against, zero outside the stretch, and a flat
     stretch, held beside the stretch's ends: by its slope, or on levels from each to the next.
     """
-    from superglm.features._spline_build import training_basis_mean
+    from superglm.features._spline_build import counted_rows, training_basis_mean
 
-    margin._host_reaches, margin._weighted_centre = True, parent._weighted_centre
+    margin._host_reaches = True
     if parent._training_basis_mean is not None:
-        if weight is not None and not parent._weighted_centre:
-            x, weight = x[weight > 0.0], None
-        margin._training_basis_mean = training_basis_mean(margin, x, weight)
+        margin._training_basis_mean = training_basis_mean(margin, *counted_rows(x, weight))
     flats = [piece for piece in parent._shape_pieces or () if piece[0] == "flat"]
     lo, hi, levels = margin._stretch_inside
     if flats and levels:

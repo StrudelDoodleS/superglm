@@ -161,6 +161,22 @@ def pearson_residual_degrees_of_freedom(
     return max(n_obs - float(effective_df), 1.0)
 
 
+def hat_diagonal(dm, weights: NDArray, factor, centered=None) -> NDArray:
+    """Return per-row leverages including the intercept.
+
+    ``weights`` are the working weights ``W``. Pass ``centered`` with the
+    centred slope inverse ``factor``, or ``centered=None`` with a structured
+    :class:`HessianFactor` that already carries the intercept.
+    """
+    from superglm.reml.w_derivatives import _row_leverages
+    from superglm.solvers.hessian_factor import DenseHessianFactor
+
+    if centered is None:
+        return weights * _row_leverages(dm, factor, weights, None, None, weights)
+    factor, (centre, low) = DenseHessianFactor(inverse=factor, log_det=0.0), centered.centre_pair()
+    return weights * _row_leverages(dm, factor, centre, low, centered.sum_w, weights)
+
+
 def pearson_dispersion_denominator(
     sample_weight: NDArray,
     effective_df: float,
@@ -187,6 +203,29 @@ def pearson_dispersion_denominator(
         return 1.0
     total_w = float(np.sum(weights, dtype=np.float64))
     return max(total_w * (max(n_pos - float(effective_df), 1.0) / n_pos), np.finfo(np.float64).tiny)
+
+
+def training_divisor(
+    weights: NDArray, edf: float, leverage: Callable[[], NDArray], *, weight_semantics: str
+) -> tuple[float, float | None]:
+    """Return ``(divisor, ratio)`` for Pearson dispersion on the training rows.
+
+    ``ratio`` is ``divisor`` divided by :func:`pearson_dispersion_denominator`,
+    or ``None`` when that classical denominator is used unchanged. For unequal
+    ``"case"`` sample weights, ``leverage()`` is called once and the divisor is
+    ``sum(w_i * (1 - h_i))`` over positive-weight rows — the expectation of
+    Pearson's statistic over ``phi`` for an unpenalised fit, and the usual
+    ``n - edf`` approximation when a penalty is active. Saturated fits fall back
+    to the classical denominator and return ``None`` for ``ratio``.
+    """
+    classical = pearson_dispersion_denominator(weights, edf, weight_semantics=weight_semantics)
+    carried = weights > 0.0
+    if weight_semantics == CASE_WEIGHTS and np.any(carried) and np.ptp(weights[carried]) > 0.0:
+        spare = np.where(carried, 1.0 - np.clip(leverage(), 0.0, 1.0), 0.0)
+        if np.sum(spare) > 1e-8 * np.sum(carried):
+            ratio = float(weights @ spare) / classical
+            return classical * ratio, ratio
+    return classical, None
 
 
 # The two published scales (Wedderburn 1974; McCullagh & Nelder 1989, Sec. 8.3.6).

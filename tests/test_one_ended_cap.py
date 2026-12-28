@@ -11,6 +11,8 @@ import pytest
 import superglm as sg
 from superglm.diagnostics.separation import SeparationWarning
 from superglm.editor.lss.rules import _on_overdispersion
+from superglm.solvers import constrained_qp as qp
+from superglm.solvers import rank
 
 C = sg.Constraint.fit
 FLOOR, CEILING = C.cap(0.9, None), C.cap(None, 1.1)
@@ -117,6 +119,98 @@ def test_a_ceiling_that_does_not_bind_leaves_a_cross_with_empty_cells_as_it_was(
         assert model.result.converged == model.diagnostics()["_model"]["converged"]
         fits.append(model.predict(X)[y > 0])
     np.testing.assert_allclose(*fits, rtol=1e-2)
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("family", ["poisson", "nb2", "poisson without a smooth"])
+def test_a_capped_level_seen_with_one_partner_costs_little(family, method, monkeypatch, caplog):
+    """A capped level seen only with one partner fits without saddle SVDs or full-width row QRs.
+
+    Level E appears only with b == 'S', so its column copies its cell's; its rows still satisfy
+    the free score equation while its main-effect relativity sits at the cap ceiling of 1.2.
+    """
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame(
+        {name: rng.choice(list(s), 4000) for name, s in {"a": "ABCDE", "b": "PQRS"}.items()}
+    )
+    X = X.assign(b=X["b"].where(X["a"] != "E", "S"), x=rng.uniform(18, 85, 4000))
+    y = rng.poisson(
+        np.exp(X["a"].map(dict(zip("ABCDE", [0, 0.3, -0.4, 0.1, 0.6]))) + np.sin(X["x"] / 11))
+    )
+    widths, qr = [], rank._tsqr_weighted_factor
+
+    def watched(chunks, *args, **kwargs):
+        first, *rest = chunks
+        widths.append(first[2].shape[1])
+        return qr(iter([first, *rest]), *args, **kwargs)
+
+    monkeypatch.setattr(rank, "_tsqr_weighted_factor", watched)
+    monkeypatch.setattr(qp, "_solve_saddle_least_squares", lambda *args: pytest.fail("SVD"))
+    a, b = sg.cat("a", base="A", constraint=C.cap(0.9, 1.2)), sg.cat("b", base="P")
+    terms = [sg.s("x", k=8), a, b, sg.interaction(a, b)]
+    if family == "poisson without a smooth":
+        family, terms = "poisson", terms[1:]
+    family = sg.families.nb2(theta=2.0) if family == "nb2" else family
+    model = getattr(sg.SuperGLM(family=family, selection_penalty=0.0, terms=terms), method)(X, y)
+    assert max(widths, default=0) <= 2 and "SVD" not in caplog.text
+    only = X["a"] == "E"
+    weight = 1 / (1 + model.predict(X) / 2) if family != "poisson" else np.ones(len(X))
+    assert (weight * (y - model.predict(X)))[only].sum() == pytest.approx(
+        0, abs=1e-6 * y[only].sum()
+    )
+    whole = np.divide(*model.predict(pd.DataFrame({"a": ["E", "A"], "b": "S", "x": 50.0})))
+    own = model.relativities()["a"].set_index("level")["relativity"]["E"]
+    assert whole > 1.25 and own == pytest.approx(1.2, rel=1e-8)
+
+
+@pytest.mark.pins_behaviour
+def test_a_ceiling_leaves_a_cell_of_little_weight_its_own_rate():
+    """Pin that a copied capped level still converges to every cell's observed rate.
+
+    Even when one cell carries a millionth of the weight of two others, level E (seen only with
+    b == 'R') stays within its relativity ceiling while its cell absorbs the remainder.
+    """
+    X = pd.DataFrame({"a": list("AAEBBCC"), "b": list("PRRPRPR")})
+    rate = np.array([2.0, 1.0, 2.0, 2.1, 1.8, 1.96, 2.4])
+    weight = np.array([1e6, 1.0, 1e6, 5e3, 3e3, 8e3, 1.8e3])
+    a, b = sg.cat("a", base="A", constraint=CEILING), sg.cat("b", base="P")
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[a, b, sg.interaction(a, b)])
+    model.fit(X, rate, sample_weight=weight, tol=1e-14)
+    assert model.result.converged
+    np.testing.assert_allclose(model.predict(X), rate, rtol=1e-9)
+
+
+@pytest.mark.parametrize("ruled", ["a", "b"])
+def test_a_copied_level_leaves_another_its_robust_standard_error(ruled):
+    """A copied level must not blank the robust standard error of a weakly identified level.
+
+    Level E copies its cell while one light row (b == 'P') identifies D, whose HC0 variance is
+    known in closed form; the grey-subspace projection runs only when the copied factor has the
+    relativity cap.
+    """
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"a": rng.choice(list("ABCDE"), 5000), "b": rng.choice(list("PQR"), 5000)})
+    X.loc[X["a"].isin(["D", "E"]), "b"] = "R"
+    X.iloc[-1] = ["D", "P"]
+    weight = np.r_[np.ones(4999), 1e-6]
+    y = np.r_[rng.poisson(2.0, 4999), 2].astype(float)
+    a, b = (
+        sg.cat(n, base=base, constraint=C.cap(0.3, 3.0) if n == ruled else None)
+        for n, base in ("aA", "bP")
+    )
+    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[a, b, sg.interaction(a, b)])
+    covariance = model.fit(X, y, sample_weight=weight).sandwich_covariance()
+    variance = 0.0
+    for level in "AD":
+        at = (X["a"] == level) & (X["b"] == "P")
+        score = weight[at] * (y[at] - np.average(y[at], weights=weight[at]))
+        variance += np.sum(score**2) / np.sum(weight[at] * y[at]) ** 2
+    assert covariance.se[3] == pytest.approx(np.sqrt(variance), rel=1e-5)
+    assert np.flatnonzero(np.isnan(covariance.se)).tolist() == [4, 12]
+    decided = model.result.rank_info.augmented
+    assert (decided.grey_subspace is not None) == (ruled == "a")
+    null = np.abs(decided.null_basis()[:, 0])  # Null vector pairs E with its cell, leaving D out.
+    assert null[2] <= 1e-14 * null[3]
 
 
 def test_the_two_sides_change_places_on_the_overdispersion():

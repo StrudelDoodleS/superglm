@@ -115,8 +115,8 @@ from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
 from superglm.diagnostics.separation import left_out_notes
 from superglm.distributional._common import json_floats, json_number
-from superglm.distributional.inference import _identified
 from superglm.distributional.posterior import (
+    CovarianceChoice,
     CovarianceKind,
     _posterior_draw_count,
     _posterior_draws_from_covariance,
@@ -170,6 +170,7 @@ from superglm.terms import resolve_label
 from superglm.types import reported_lambdas
 
 if TYPE_CHECKING:
+    from superglm.inference._sandwich_core import SandwichCovariance
     from superglm.inference._term_types import MissingLevel
     from superglm.inference.prediction_errors import LinkPredictor
 
@@ -210,6 +211,8 @@ POPULATION_NOTE = (
     "in the intercept, not this term's coefficients alone; judge it from its standard errors or "
     "confidence band"
 )
+#: Note reported in place of a term test when the training rows leave the term aliased.
+UNTOLD_NOTE = "no test: the training rows do not tell it from the other terms"
 #: Note reported in place of a term test for an ``"fs"`` interaction under non-unit case weights.
 CASE_WEIGHTS_NOTE = "no test: null distribution is unknown for case weights other than 1"
 #: Note reported in place of a term test when the test's effective degrees of freedom are below 0.
@@ -354,12 +357,14 @@ class _BlankContrast:
 
     ``shown`` is true when the fit identifies the contrast; ``runs_off`` is true when
     the reference value (base level or a two-value numeric's zero) is separated.
+    ``own`` records whether the blank-row indicator coefficient alone is identified.
     """
 
     columns: NDArray[np.intp]
     row: NDArray[np.float64]
     shown: bool
     runs_off: bool
+    own: bool = True
 
     def value(self, beta: NDArray) -> float:
         return float(self.row @ beta[self.columns])
@@ -445,6 +450,8 @@ class _PreparedTermTest:
     # True for discovered change-point knot values or a linear numeric blank-row level
     # (whole factor against 0, not tested against 1).
     found: bool = False
+    # Robust covariance supplied for this test, or ``None`` for model-based covariance.
+    robust: SandwichCovariance | None = None
     # Contrast printed for a blank-row level block, or ``None``.
     at_blank: _BlankContrast | None = None
     # Evaluation grid used for a one-dimensional curve term, or ``None``.
@@ -452,6 +459,13 @@ class _PreparedTermTest:
     # Coefficient contrasts held by ``beta`` for a factor with per-level numeric slopes
     # (``_level_contrasts``), or ``None``.
     contrasts: NDArray[np.float64] | None = None
+
+
+def _opened(fitted: Any, at: NDArray, rows: DesignRows | None = None, *, robust: bool) -> NDArray:
+    """Call :func:`link_predictors.opened` lazily so prediction on a saved model skips loading it."""
+    from superglm.distributional.link_predictors import opened
+
+    return opened(fitted, at, rows, robust=robust)
 
 
 def _level_domain(spec: Any) -> tuple[Any, ...] | None:
@@ -1071,7 +1085,7 @@ def _reference_design(
 
 
 def _blank_contrast(
-    fitted: Any, parameter: str, term: str, state: Any, spec: Any
+    fitted: Any, parameter: str, term: str, state: Any, spec: Any, robust: bool = False
 ) -> _BlankContrast:
     """Build the contrast giving ``term``'s blank-row effect on its reporting scale."""
     from superglm.model.separated_levels import separated_labels
@@ -1088,8 +1102,10 @@ def _blank_contrast(
         base = np.array(_level_inputs([spec], [spec._base_level], np.empty(0, dtype=object)))
         row = row - _own_columns(fitted, state, column, base, *blocks)[0]
         runs_off = spec._base_level in held
-    shown = spec._blank.fitted and _identified(fitted.result, columns, row)
-    return _BlankContrast(columns, row, shown, runs_off)
+    rows = np.array([row, np.eye(1, len(row), len(row) - 1)[0]])
+    rows = DesignRows(rows, np.arange(len(row)), (), len(row))
+    shown, own = ~_opened(fitted, columns, rows, robust=robust)
+    return _BlankContrast(columns, row, spec._blank.fitted and bool(shown), runs_off, bool(own))
 
 
 def _missing_level(
@@ -1114,8 +1130,7 @@ def _missing_level(
 
     beside = None
     if spec._blank.fitted and _term_kind(spec) == "numeric":
-        at, own = contrast.columns[-1:], np.ones(1)
-        beside = read(_BlankContrast(at, own, _identified(fitted.result, at, own), False))
+        beside = read(_BlankContrast(contrast.columns[-1:], np.ones(1), contrast.own, False))
     return MissingLevel._of(spec, *read(contrast), critical, ratio=ratio, beside=beside)
 
 
@@ -1280,7 +1295,7 @@ def term_effect(
     parameter: str,
     term: str,
     *,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
     n_points: int = 200,
     alpha: float = 0.05,
     n_sim: int = 2000,
@@ -1324,6 +1339,7 @@ def term_effect(
         n_sim=n_sim,
         seed=seed,
         simultaneous=simultaneous,
+        robust=not isinstance(covariance, str),
     )
     matrix, resolved = _resolved_posterior_covariance(fitted, covariance)
     return _term_effect_from_covariance(fitted, prepared, matrix, resolved)
@@ -1340,6 +1356,7 @@ def _prepare_term_effect(
     n_sim: int = 2000,
     seed: int = 42,
     simultaneous: bool = True,
+    robust: bool = False,
 ) -> _PreparedTermEffect:
     """Validate and retain every covariance-independent part of one panel."""
     from scipy import stats
@@ -1373,8 +1390,7 @@ def _prepare_term_effect(
     effect = design @ (beta[columns] if contrasts is None else beta @ contrasts)
     at_blank = None
     if getattr(spec, "_blank", None) is not None:
-        at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec)
-    blank = None
+        at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec, robust)
     beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
     if beside_it is not None:
         added, parts = beside_it
@@ -1385,8 +1401,8 @@ def _prepare_term_effect(
         rows, contrasts = population_curve_contrasts(np.asarray(design), columns, added, parts)
         effect = rows @ (contrasts.T @ beta)
         design = DesignRows(rows, np.arange(rows.shape[1]), (), rows.shape[1])
-        whole = slice(None)
-        blank = np.array([not _identified(fitted.result, whole, contrasts @ row) for row in rows])
+    read = columns if contrasts is None else contrasts
+    blank = _opened(fitted, read, design, robust=robust)
     if drawn_on(spec) is not None:
         swept = evaluation[_feature_label(fitted, parameter, term)].to_numpy()
         effect = effect + drawn_part(spec, swept) - drawn_at_base(spec)
@@ -1415,7 +1431,7 @@ def _prepare_term_effect(
             getattr(spec, "_ordered_levels", None) or spec._levels,
         )
     if levels is not None:
-        blank = levels_without_rows(spec)
+        blank |= levels_without_rows(spec)
         if separated is not None:
             blank |= separated
         if at_blank is not None:
@@ -1454,7 +1470,7 @@ def _prepare_term_effect(
             )
         ),
         contrasts=contrasts,
-        blank=blank if blank is not None and blank.any() else None,
+        blank=blank if blank.any() else None,
     )
 
 
@@ -1471,6 +1487,8 @@ def _term_effect_from_covariance(
     """
     design = prepared.design
     columns = prepared.columns
+    sizes = columns[len(columns) - len(prepared.points) :]
+    lost = _opened(fitted, sizes, robust=covariance_kind == "robust")
     effect = prepared.effect
     if prepared.withheld:
         se = np.full(effect.shape, np.nan)
@@ -1552,10 +1570,8 @@ def _term_effect_from_covariance(
             if f"{prepared.parameter}:{prepared.term}" in found.terms
         ),
         points=tuple(
-            replace(point, se=math.sqrt(max(matrix[at, at], 0.0)))
-            for point, at in zip(
-                prepared.points, columns[len(columns) - len(prepared.points) :], strict=True
-            )
+            replace(point, se=math.nan if none else math.sqrt(max(matrix[at, at], 0.0)))
+            for point, at, none in zip(prepared.points, sizes, lost, strict=True)
         ),
         missing=missing,
     )
@@ -1567,7 +1583,7 @@ def term_test(
     parameter: str,
     term: str,
     *,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
     n_points: int = 200,
 ) -> TermTest:
     """Test one term against zero.
@@ -1609,12 +1625,13 @@ def term_test(
         parameter,
         term,
         n_points=n_points,
+        robust=None if isinstance(covariance, str) else covariance,
     )
     matrix, resolved = _resolved_posterior_covariance(fitted, covariance)
     note = _covariance_note(covariance, resolved)
     if prepared.separation_note:
         note = _join_notes(_convergence_note(fitted), note)
-    return _term_test_from_covariance(prepared, matrix, note=note)
+    return _term_test_from_covariance(prepared, matrix, note)
 
 
 def _coefficient_labels(spec: Any) -> list[Any]:
@@ -1633,6 +1650,7 @@ def _prepare_term_test(
     term: str,
     *,
     n_points: int,
+    robust: SandwichCovariance | None = None,
 ) -> _PreparedTermTest:
     """Validate and retain every covariance-independent part of one term test."""
 
@@ -1644,16 +1662,19 @@ def _prepare_term_test(
     frame = as_eager_frame(X_train)
     # A test is of the fit: a hand edit moves the curve, not the evidence behind it.
     fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
-    contrasts = _level_contrasts(fitted, parameter, term, _coefficient_columns(term_slice))
+    columns = _coefficient_columns(term_slice)
+    contrasts = _level_contrasts(fitted, parameter, term, columns)
     beta = fit_beta[term_slice] if contrasts is None else fit_beta @ contrasts
+    read = columns if contrasts is None else contrasts
+    lost = _opened(fitted, read, robust=robust is not None)
     edf = float(fitted.inference.term_edf[qualified])
 
     parent = _free_level_parent(fitted, parameter, term)
     spec = _compiled_spec(fitted, parameter, term if parent is None else parent)
     at_blank = None
     if parent is not None and term == f"{parent}[{LEVEL}]":
-        at_blank = _blank_contrast(fitted, parameter, parent, state, spec)
-        beta = np.array([at_blank.value(fit_beta)])
+        at_blank = _blank_contrast(fitted, parameter, parent, state, spec, robust is not None)
+        beta, lost = np.array([at_blank.value(fit_beta)]), np.array([not at_blank.shown])
     tested = () if parent is None or at_blank is not None else points_of(spec)
     compiled = _compiled_predictor(fitted, parameter).compiled
     labels = _coefficient_labels(compiled.interaction_specs.get(term) if spec is None else spec)
@@ -1680,7 +1701,7 @@ def _prepare_term_test(
         )
     elif labels:
         if moved.any():
-            identified = np.flatnonzero(~moved)
+            identified = np.flatnonzero(~(moved | lost))
             out = [labels[i] for i in np.flatnonzero(moved)]
             # Preserve the spec's recorded separated labels first, then append any additional separated coefficients.
             named = ", ".join(map(repr, dict.fromkeys([*held, *out])))
@@ -1716,6 +1737,12 @@ def _prepare_term_test(
         _feature_label(fitted, parameter, term), compiled.interaction_specs
     ):
         withheld = POPULATION_NOTE
+    elif not separation_note and lost.any():
+        # A penalised smooth keeps its Wood test; an unpenalised aliased curve is withheld as a whole.
+        if lost.all() or not level_term and not any(_term_lambdas(fitted, qualified).values()):
+            withheld = UNTOLD_NOTE
+        elif level_term:
+            identified = np.flatnonzero(~lost)
     owner = next((g.feature_name for g in compiled.groups if g.name == str(term)), None)
     drawn_curves = getattr(compiled.interaction_specs.get(owner), "basis", None) == "fs"
     weights = fitted.fit_state.weight_provenance
@@ -1780,6 +1807,7 @@ def _prepare_term_test(
             if at_blank is None
             else _term_kind(spec) == "numeric"
         ),
+        robust=robust,
         at_blank=at_blank,
         grid=grid,
         contrasts=contrasts,
@@ -1813,7 +1841,11 @@ def _term_test_from_covariance(
     matrix: Matrix,
     note: str = "",
 ) -> TermTest:
-    """Evaluate one fully prepared term test from a resolved covariance."""
+    """Evaluate one prepared term test from a resolved covariance matrix.
+
+    Under robust covariance, only unpenalised blocks receive a Wald test; penalised smooth and
+    random-effect tests assume the Bayesian covariance and are withheld, as in ``SuperGLM.summary``.
+    """
     from scipy import stats
 
     note = _join_notes(
@@ -1840,9 +1872,20 @@ def _term_test_from_covariance(
         block = principal_block(matrix, prepared.term_slice)
     else:
         block = prepared.contrasts.T @ (matrix @ prepared.contrasts)
+    beta = prepared.beta
+    if identified is not None:
+        beta, block = beta[identified], block[np.ix_(identified, identified)]
     if prepared.at_blank is not None:
         statistic, rank = float((prepared.beta[0] / prepared.at_blank.error(matrix)) ** 2), 1.0
         p_value = float(stats.chi2.sf(statistic, rank))
+    elif prepared.robust is not None:
+        from superglm.inference._sandwich_core import wald_block_statistic
+
+        note = _join_notes(note, why := _robust_note(prepared))
+        tested = (None, None) if why else wald_block_statistic(beta, np.asarray(block))
+        # Also returns ``(None, None)`` when a rank-deficient block cannot be inverted.
+        statistic, p_value = (np.nan if each is None else each for each in tested)
+        rank = np.nan if np.isnan(statistic) else float(len(beta))
     elif prepared.drawn is not None:
         statistic, rank, p_value = prepared.drawn
     elif prepared.closed_influence is not None:
@@ -1855,10 +1898,6 @@ def _term_test_from_covariance(
             prepared.beta, prepared.random_effect, prepared.edf
         )
     elif prepared.level_term:
-        beta = prepared.beta
-        if identified is not None:
-            beta = beta[identified]
-            block = block[np.ix_(identified, identified)]
         statistic, rank, p_value = _block_wald(beta, block, _LEVEL_RANK_RTOL)
         if identified is not None and not identified.size:
             statistic = p_value = np.nan
@@ -1885,14 +1924,28 @@ def _term_test_from_covariance(
     )
 
 
+def _robust_note(prepared: _PreparedTermTest) -> str:
+    """Return the note explaining why a term has no robust test, or ``""`` when testable."""
+    robust = prepared.robust
+    if robust is None or prepared.at_blank is not None:
+        return ""
+    if prepared.qualified in robust.penalized_group_names:
+        return "no test: penalised terms are not tested with robust errors"
+    own, limit = prepared.identified, robust.wald_df_limit
+    size = len(prepared.beta if own is None else own)
+    if limit is not None and size > limit:
+        return f"no test: {size} coefficients cannot be jointly tested with {robust.n_clusters} clusters"
+    return ""
+
+
 def _intercept_row(
-    fitted: Any, state: Any, own: LinkPredictor, matrix: Matrix
+    fitted: Any, state: Any, own: LinkPredictor, matrix: Matrix, robust: bool
 ) -> tuple[dict[str, Any], float]:
     """Return the summary row and pre-edit estimate for one predictor's reported intercept.
 
     Evaluates the intercept at ``own.origin`` (every factor's base level plus any ``sz``
     population curve shift), leaving the standard error and test statistic as NaN if the
-    shifted contrast is not identifiable.
+    shifted contrast is not identifiable or the fit held it.
     """
     from scipy import stats
 
@@ -1902,12 +1955,9 @@ def _intercept_row(
     contrast[state.coefficient_slice] = own.origin
     moved = np.any(contrast)
     contrast[index] = 1.0
-    if not moved:
-        se = math.sqrt(max(float(matrix.diagonal()[index]), 0.0))
-    elif _identified(fitted.result, slice(None), contrast):
-        se = math.sqrt(max(float(contrast @ (matrix @ contrast)), 0.0))
-    else:
-        se = float("nan")
+    variance = float(contrast @ (matrix @ contrast) if moved else matrix.diagonal()[index])
+    lost = _opened(fitted, contrast[:, None], robust=robust)[0]
+    se = float("nan") if lost or variance <= 0.0 else math.sqrt(variance)
     fit = float(contrast @ fit_beta)
     statistic = (fit / se) ** 2 if se > 0.0 else float("nan")
     row = {
@@ -1932,6 +1982,7 @@ def _each_point(fitted: Any, prepared: _PreparedTermTest) -> list[_PreparedTermT
     parent = _free_level_parent(fitted, prepared.parameter, prepared.term)
     drawn = None if parent is None else drawn_on(_compiled_spec(fitted, prepared.parameter, parent))
     edf = np.diag(fitted.inference.influence)[prepared.term_slice]
+    told = range(len(edf)) if prepared.identified is None else prepared.identified
     return [
         replace(
             prepared,
@@ -1941,6 +1992,8 @@ def _each_point(fitted: Any, prepared: _PreparedTermTest) -> list[_PreparedTermT
             term_slice=slice(prepared.term_slice.start + i, prepared.term_slice.start + i + 1),
             beta=prepared.beta[[i]],
             edf=float(edf[i]),
+            identified=None,
+            withheld=prepared.withheld or ("" if i in told else UNTOLD_NOTE),
         )
         for i, point in enumerate(prepared.points)
     ]
@@ -2035,9 +2088,9 @@ def _negative_edf_note(edf: float, tolerance: float) -> str:
     return f"negative EDF ({float(edf):.3g}) is not interpretable" if edf < -tolerance else ""
 
 
-def _covariance_note(requested: CovarianceKind, resolved: CovarianceKind) -> str:
+def _covariance_note(requested: CovarianceChoice, resolved: CovarianceKind) -> str:
     """Say so when the covariance a row reads is not the kind that was asked for."""
-    if resolved == requested:
+    if resolved in (requested, "robust"):
         return ""
     return f"{requested} covariance unavailable: {resolved} shown"
 
@@ -2122,7 +2175,7 @@ def _reach_notes(fitted: Any) -> dict[str, str]:
     return notes
 
 
-def _blank_notes(fitted: Any, matrix: Matrix) -> dict[str, str]:
+def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
     """Return ``blank_notes`` across all predictors, keyed by qualified level or term row."""
     from scipy import stats
 
@@ -2139,7 +2192,7 @@ def _blank_notes(fitted: Any, matrix: Matrix) -> dict[str, str]:
             if getattr(spec, "_blank", None) is None or getattr(spec, "_base_level", 0) == LEVEL:
                 continue
             row, level = f"{state.name}:{name}", None
-            contrast = _blank_contrast(fitted, state.name, name, state, spec)
+            contrast = _blank_contrast(fitted, state.name, name, state, spec, robust)
             if spec._blank.fitted:
                 withheld, ratio = _inference_withheld(fitted, row), _is_shifted_log_link(state.link)
                 level = _missing_level(
@@ -2182,7 +2235,7 @@ def summary_table(
     fitted: Any,
     X_train: FrameLike | EagerFrame,
     *,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
 ) -> pd.DataFrame:
     """One table of every predictor's intercept and terms.
 
@@ -2237,16 +2290,16 @@ def summary_table(
 
 
 def summary_rows(
-    fitted: Any, X_train: FrameLike | EagerFrame, *, covariance: CovarianceKind = "fixed"
+    fitted: Any, X_train: FrameLike | EagerFrame, *, covariance: CovarianceChoice = "fixed"
 ) -> tuple[list[SummaryRow], list[LinkPredictor], CovarianceKind]:
     """Compute summary rows, link predictors with the resolved covariance, and the resolved covariance kind."""
-    from superglm.distributional.link_predictors import link_predictors
     from superglm.features.interaction import average_note
 
     beta = np.asarray(fitted.coefficients, dtype=np.float64)
     fit_beta = np.asarray(fitted.fitted_result.coefficients, dtype=np.float64)
     frame = as_eager_frame(X_train)
     convergence_note = _convergence_note(fitted)
+    robust = None if isinstance(covariance, str) else covariance
     prepared_tests: dict[str, list[_PreparedTermTest]] = {}
     has_intercept = False
     for state in fitted.layout.predictors:
@@ -2261,18 +2314,22 @@ def summary_rows(
                 state.name,
                 term,
                 n_points=200,
+                robust=robust,
             )
             prepared_tests.setdefault(state.name, []).extend(_each_point(fitted, prepared))
 
+    from superglm.distributional.link_predictors import link_predictors
+
     if not has_intercept and not prepared_tests:
-        return [], link_predictors(fitted), covariance
+        kind = cast(CovarianceKind, covariance if isinstance(covariance, str) else "robust")
+        return [], link_predictors(fitted), kind
     matrix, resolved = _resolved_posterior_covariance(fitted, covariance)
     covariance_note = _covariance_note(covariance, resolved)
     predictors = link_predictors(fitted, matrix)
 
     reach_notes = _reach_notes(fitted)
     change_point_notes = _change_point_notes(fitted, reach_notes)
-    blank_notes = _blank_notes(fitted, matrix)
+    blank_notes = _blank_notes(fitted, matrix, robust is not None)
     left_out = {
         f"{predictor.name}:{term}": note
         for predictor in fitted.compiled_predictors
@@ -2284,7 +2341,7 @@ def summary_rows(
         rows: list[SummaryRow] = []
         crossed = _compiled_predictor(fitted, state.name).compiled.interaction_specs
         if state.intercept_index is not None:
-            cells, fit = _intercept_row(fitted, state, own, matrix)
+            cells, fit = _intercept_row(fitted, state, own, matrix, robust is not None)
             repaired = ", ".join(
                 name for name in repaired_terms(fitted) if name.partition(":")[0] == state.name
             )
@@ -2319,12 +2376,9 @@ def summary_rows(
                 if prepared.contrasts is not None:  # Two-level factor with a per-level slope.
                     read = prepared.contrasts[:, 0]
                     estimate, fit = float(beta @ read), float(fit_beta @ read)
-                    if _identified(fitted.result, slice(None), read):
-                        error = math.sqrt(max(float(read @ (matrix @ read)), 0.0))
-                elif _identified(fitted.result, term_slice, np.ones(1)):
-                    error = math.sqrt(max(float(matrix.diagonal()[term_slice.start]), 0.0))
+                    error = math.sqrt(max(float(read @ (matrix @ read)), 0.0))
                 else:
-                    outcome = replace(outcome, statistic=nan, rank=nan, p_value=nan)
+                    error = math.sqrt(max(float(matrix.diagonal()[term_slice.start]), 0.0))
             cells = {
                 "parameter": state.name,
                 "term": _summary_label(
@@ -2345,7 +2399,7 @@ def summary_rows(
             notes = (
                 (_size_note(prepared, state, estimate), True),
                 (reach_notes.get(qualified, ""), True),
-                (prepared.withheld, True),
+                (prepared.withheld, not single or prepared.withheld != UNTOLD_NOTE),
                 (prepared.stretch_note, True),
                 (average_note(_feature_label(fitted, state.name, term), crossed), True),
                 (prepared.separation_note, no_test),
@@ -2366,6 +2420,11 @@ def summary_rows(
                 ),
                 (convergence_note, False),
                 (covariance_note, False),
+                # Omit from per-term printed notes on penalised terms; the report footnote states this once.
+                (
+                    _robust_note(prepared),
+                    robust is None or qualified not in robust.penalized_group_names,
+                ),
                 (
                     _negative_edf_note(outcome.edf, fitted.inference.reconciliation_tolerance),
                     True,
@@ -2376,7 +2435,9 @@ def summary_rows(
                 "withheld" if prepared.withheld == REPAIRED_NOTE else "separated" if no_test else ""
             )
             rows.append(SummaryRow(cells, notes, fit, why, prepared))
-        for row in rows[:1]:
+        for row in rows[
+            : int(robust is None)
+        ]:  # Robust errors already allow for excess dispersion.
             spread = fitted.fit_state.excess_spread(fitted.family, at)
             rows[0] = replace(row, notes=(*row.notes, (spread, False)))
         found += rows

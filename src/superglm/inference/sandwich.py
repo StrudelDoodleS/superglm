@@ -29,16 +29,15 @@ from superglm.distributions import (
 from superglm.group_matrix import DesignMatrix
 from superglm.inference._sandwich_core import (
     BreadCurvature,
-    ClusterScoreAccumulator,
     FitBinding,
     SandwichCovariance,
     SandwichTelemetry,
-    ScaledGramAccumulator,
     UndeterminedDirections,
     build_available_covariance,
     build_unavailable_covariance,
     coef_digest,
     normalize_clusters,
+    replayed_covariance,
     resolve_center_mode,
     resolve_workspace_budget,
     small_sample_multiplier,
@@ -137,6 +136,11 @@ def _dense_workspace_bytes(
     """
     cluster = 16 * n_clusters * q if n_clusters else 0
     return 40 * q * q + 48 * bread_columns * bread_columns + cluster + 48 * chunk_rows * q
+
+
+def _chunk_rows(q: int, spare: int) -> int:
+    """Return the number of ``q``-wide score rows fitting in ``spare`` bytes, or ``< 1`` if none fit."""
+    return min(_MAX_CHUNK_ROWS, max(1, _TARGET_CHUNK_BYTES // (16 * q)), spare // (48 * q))
 
 
 def _observed_gram_bytes(design: DesignMatrix, *, signed: bool) -> int:
@@ -541,10 +545,9 @@ def _solve_matrix(bread_solver: Any, rhs: NDArray) -> NDArray:
     return np.asarray(bread_solver.solve(rhs), dtype=np.float64)
 
 
-def _fill_centred_chunk(
+def _fill_centred(
     parts: tuple[Any, ...],
-    start: int,
-    stop: int,
+    rows: slice | NDArray[np.intp],
     width: int,
     *,
     center: NDArray,
@@ -552,14 +555,14 @@ def _fill_centred_chunk(
     row_scale: NDArray,
     out: NDArray | None = None,
 ) -> NDArray:
-    """Fill ``row_scale[:, None] * ((X[start:stop] - center) - center_lo)`` without full X."""
+    """Fill ``row_scale[:, None] * ((X[rows] - center) - center_lo)`` without materialising full ``X``."""
     from superglm._group_matrix._group_matrix_kernels import (
         _native,
         _weighted_centred_one_hot,
         _weighted_centred_rows,
     )
 
-    m = stop - start
+    m = len(row_scale)
     buf = np.empty((m, width), dtype=np.float64) if out is None else out
     if width == 0 or m == 0:
         return buf
@@ -568,51 +571,13 @@ def _fill_centred_chunk(
     scale = np.ascontiguousarray(row_scale, dtype=np.float64)
     for col, kind, first, second in parts:
         if kind == "one_hot":
-            _weighted_centred_one_hot(buf, col, _native(first), second, start, c_hi, c_lo, scale)
+            _weighted_centred_one_hot(buf, col, _native(first[rows]), second, 0, c_hi, c_lo, scale)
         elif kind == "gather":
-            _weighted_centred_rows(buf, col, first, _native(second), start, c_hi, c_lo, scale)
+            _weighted_centred_rows(buf, col, first, _native(second[rows]), 0, c_hi, c_lo, scale)
         else:
-            rows = np.arange(start, stop, dtype=np.intp)
-            values = np.array(first.row_subset(rows).toarray(), dtype=np.float64, order="C")
-            _weighted_centred_rows(buf, col, values, _native(rows - start), 0, c_hi, c_lo, scale)
+            values = np.array(first.row_subset(np.r_[rows]).toarray(), dtype=np.float64, order="C")
+            _weighted_centred_rows(buf, col, values, np.arange(m), 0, c_hi, c_lo, scale)
     return buf
-
-
-def _fill_centred_indices(
-    parts: tuple[Any, ...],
-    row_indices: NDArray[np.intp],
-    width: int,
-    *,
-    center: NDArray,
-    center_lo: NDArray | None,
-    row_scale: NDArray,
-) -> NDArray:
-    """Fill centred design rows for arbitrary ``row_indices`` (used for cancelled clusters)."""
-    m = len(row_indices)
-    out = np.empty((m, width), dtype=np.float64)
-    if width == 0 or m == 0:
-        return out
-    for col, kind, first, second in parts:
-        if kind == "one_hot":
-            k = int(second)
-            sub = np.zeros((m, k), dtype=np.float64)
-            codes = first[row_indices]
-            valid = (codes >= 0) & (codes < k)
-            if np.any(valid):
-                sub[np.flatnonzero(valid), codes[valid]] = 1.0
-            end = col + k
-        elif kind == "gather":
-            sub = np.array(first[second[row_indices]], dtype=np.float64, copy=True)
-            end = col + sub.shape[1]
-        else:
-            sub = np.array(first.row_subset(row_indices).toarray(), dtype=np.float64, copy=True)
-            end = col + sub.shape[1]
-        sub -= center[col:end]
-        if center_lo is not None:
-            sub -= center_lo[col:end]
-        sub *= row_scale[:, None]
-        out[:, col:end] = sub
-    return out
 
 
 def _centred_rmatvec(
@@ -626,26 +591,12 @@ def _centred_rmatvec(
     chunk_rows: int,
 ) -> NDArray:
     """Compute ``sum_i vec_i * ((x_i - center) - center_lo)`` with bounded chunks."""
-    if width == 0:
-        return np.empty(0, dtype=np.float64)
     total = np.zeros(width, dtype=np.float64)
-    ones_scale = np.ones(min(chunk_rows, max(n_rows, 1)), dtype=np.float64)
+    about = {"center": center, "center_lo": center_lo}
     for start in range(0, n_rows, chunk_rows):
-        stop = min(start + chunk_rows, n_rows)
-        v_chunk = vec[start:stop]
-        if not np.any(v_chunk):
-            continue
-        m = stop - start
-        block = _fill_centred_chunk(
-            parts,
-            start,
-            stop,
-            width,
-            center=center,
-            center_lo=center_lo,
-            row_scale=ones_scale[:m],
-        )
-        total += v_chunk @ block
+        rows = slice(start, min(start + chunk_rows, n_rows))
+        ones = np.ones(rows.stop - start)
+        total += vec[rows] @ _fill_centred(parts, rows, width, **about, row_scale=ones)
     return total
 
 
@@ -953,11 +904,9 @@ def compute_superglm_sandwich_covariance(
         )
 
     w_phys = solved_weights(w_phys, solver)
-    cluster_codes: NDArray[np.intp] | None = None
-    n_clusters: int | None = None
     clustered = cluster is not None
-    if clustered:
-        cluster_codes, n_clusters = normalize_clusters(cluster, w_phys)
+    clusters = normalize_clusters(cluster, w_phys) if clustered else None
+    cluster_codes, n_clusters = clusters or (None, None)
 
     pos = w_phys > 0.0
     n_pos = int(np.count_nonzero(pos))
@@ -1363,11 +1312,7 @@ def compute_superglm_sandwich_covariance(
     fixed_bytes = held_design_bytes + _dense_workspace_bytes(
         q, held_clusters, 0, bread_columns=bread_columns
     )
-    chunk_rows = min(
-        _MAX_CHUNK_ROWS,
-        max(1, _TARGET_CHUNK_BYTES // (16 * q)),
-        (workspace_cap - fixed_bytes) // (48 * q),
-    )
+    chunk_rows = _chunk_rows(q, workspace_cap - fixed_bytes)
     if chunk_rows < 1:
         return over_budget(fixed_bytes + 48 * q)
     peak_bytes = max(fixed_bytes + 48 * chunk_rows * q, factor_peak, gram_peak)
@@ -1395,181 +1340,55 @@ def compute_superglm_sandwich_covariance(
             lam2_solver,
             spare=48 * chunk_rows * q,
         )
-    elif not clustered:
-        # Unclustered HC0 / HC1
-        final_power_shift = exponent if is_freq else 0
-        gram_acc = ScaledGramAccumulator(q, final_power_shift=final_power_shift)
-
-        if is_freq:
-            # Row i has unit score s_unit[i] * x~_i and replication mass w_i.
-            # Work in solver weight units so sqrt(w_solver) never underflows;
-            # ScaledGramAccumulator restores 2**exponent on finalize().
-            sqrt_w = np.where(pos, np.sqrt(w_solver), 0.0)
-            row_score_base = np.where(pos, s_unit, 0.0)
-            if centered:
-                ws_vec = np.where(pos, w_solver * s_unit, 0.0)
-                sum_w_solver = float(math.fsum(w_solver[pos]))
-                bar_g0 = float(math.fsum(ws_vec[pos])) / sum_w_solver
-                bar_g_slopes = (
-                    _centred_rmatvec(
-                        parts_tuple,
-                        n_rows,
-                        p_active,
-                        ws_vec,
-                        centre,
-                        centre_lo,
-                        chunk_rows=chunk_rows,
-                    )
-                    / sum_w_solver
-                )
-            else:
-                bar_g0 = 0.0
-                bar_g_slopes = np.zeros(p_active, dtype=np.float64)
-        else:
-            # Prior weights: row i is one unit with weighted score w_solver[i] * s_unit[i] * x~_i.
-            row_score_base = np.where(pos, w_solver * s_unit, 0.0)
-            sqrt_w = None
-            if centered:
-                bar_g0 = float(math.fsum(row_score_base[pos])) / float(n_pos)
-                bar_g_slopes = _centred_rmatvec(
-                    parts_tuple,
-                    n_rows,
-                    p_active,
-                    row_score_base,
-                    centre,
-                    centre_lo,
-                    chunk_rows=chunk_rows,
-                ) / float(n_pos)
-            else:
-                bar_g0 = 0.0
-                bar_g_slopes = np.zeros(p_active, dtype=np.float64)
-
-        for start in range(0, n_rows, chunk_rows):
-            stop = min(start + chunk_rows, n_rows)
-            n_chunks += 1
-            pos_chunk = pos[start:stop]
-            if not np.any(pos_chunk):
-                continue
-            s_chunk = row_score_base[start:stop]
-
-            if p_active > 0:
-                g_slopes_full = _fill_centred_chunk(
-                    parts_tuple,
-                    start,
-                    stop,
-                    p_active,
-                    center=centre,
-                    center_lo=centre_lo,
-                    row_scale=s_chunk,
-                )
-                g_slopes = g_slopes_full[pos_chunk]
-                g0 = s_chunk[pos_chunk].copy() if (centered or is_freq) else s_chunk[pos_chunk]
-                if centered:
-                    g_slopes -= bar_g_slopes[None, :]
-                    g0 -= bar_g0
-                if is_freq:
-                    assert sqrt_w is not None
-                    sw = sqrt_w[start:stop][pos_chunk]
-                    g_slopes *= sw[:, None]
-                    g0 *= sw
-                z_slopes = _solve_matrix(bread_solver, g_slopes.T).T
-                z0_pub = g0 / bread_sum_h + z_slopes @ delta_shift
-                z_pub = np.empty((len(g0), q), dtype=np.float64)
-                z_pub[:, 0] = z0_pub
-                z_pub[:, 1:] = z_slopes
-            else:
-                g0 = s_chunk[pos_chunk].copy()
-                if centered:
-                    g0 -= bar_g0
-                if is_freq:
-                    assert sqrt_w is not None
-                    g0 *= sqrt_w[start:stop][pos_chunk]
-                z_pub = (g0 / bread_sum_h)[:, None]
-
-            gram_acc.add_rows(z_pub)
-
-        cov_pub = gram_acc.finalize(multiplier=correction_factor)
     else:
-        # One-way clustered CR0 / CR1
-        assert cluster_codes is not None and n_clusters is not None
-        s_row = np.where(pos, w_solver * s_unit, 0.0)
-        acc = ClusterScoreAccumulator(n_clusters, q, cluster_codes)
+        weighted = np.where(pos, w_solver * s_unit, 0.0)
+        # Under frequency weights without clustering, a row contributes ``w`` unit scores; otherwise one unit.
+        by_copies = is_freq and not clustered
+        row_score = s_unit if by_copies else weighted
 
-        for start in range(0, n_rows, chunk_rows):
-            stop = min(start + chunk_rows, n_rows)
-            n_chunks += 1
-            pos_chunk = pos[start:stop]
-            if not np.any(pos_chunk):
-                continue
-            m_chunk = stop - start
-            s_chunk = s_row[start:stop]
-            chunk_scores = np.empty((m_chunk, q), dtype=np.float64)
-            chunk_scores[:, 0] = s_chunk
-            if p_active > 0:
-                _fill_centred_chunk(
-                    parts_tuple,
-                    start,
-                    stop,
-                    p_active,
-                    center=centre,
-                    center_lo=centre_lo,
-                    row_scale=s_chunk,
-                    out=chunk_scores[:, 1:],
-                )
-            acc.add_chunk(start, stop, chunk_scores)
+        def scores(rows: slice | NDArray[np.intp]) -> NDArray:
+            own = row_score[rows]
+            found = np.empty((len(own), q), dtype=np.float64)
+            found[:, 0] = own
+            about = {"center": centre, "center_lo": centre_lo, "row_scale": own}
+            _fill_centred(parts_tuple, rows, p_active, **about, out=found[:, 1:])
+            return found
 
-        cancelled = acc.cancelled_clusters(max_chunk_rows=chunk_rows)
-        if len(cancelled) > 0:
-
-            def _exact_rows(indices: NDArray[np.intp]) -> NDArray:
-                s_idx = s_row[indices]
-                out = np.empty((len(indices), q), dtype=np.float64)
-                out[:, 0] = s_idx
-                if p_active > 0:
-                    out[:, 1:] = _fill_centred_indices(
-                        parts_tuple,
-                        indices,
-                        p_active,
-                        center=centre,
-                        center_lo=centre_lo,
-                        row_scale=s_idx,
-                    )
-                return out
-
-            acc.refine_cancelled(cancelled, _exact_rows, max_chunk_rows=chunk_rows)
-
-        G_mat = acc.totals
-        if not np.all(np.isfinite(G_mat)):
-            return build_unavailable_covariance(
-                unavailable_reason="non_finite_scores",
-                message="Cluster score sums are non-finite at the fitted state.",
-                binding=binding,
-                n_obs=n_rows,
-                weight_semantics=weight_semantics,
+        if centered and not clustered:
+            moment = _centred_rmatvec(
+                parts_tuple, n_rows, p_active, weighted, centre, centre_lo, chunk_rows=chunk_rows
             )
+            mass = math.fsum(w_solver[pos]) if is_freq else float(n_pos)
+            mean = np.r_[math.fsum(weighted[pos]), moment] / mass
 
-        if centered:
-            mean_cluster = np.array(
-                [math.fsum(G_mat[:, col]) / float(n_clusters) for col in range(q)],
-                dtype=np.float64,
-            )
-            G_mat -= mean_cluster[None, :]
+        def unit_scores(rows: slice) -> NDArray:
+            on = pos[rows]
+            found = scores(rows)[on]
+            if centered:
+                found -= mean
+            if is_freq:
+                # Work in solver weight units so ``sqrt(w)`` avoids underflow; ``power`` restores the scale.
+                found *= np.sqrt(w_solver[rows][on, None])
+            return found
 
-        gram_acc = ScaledGramAccumulator(q)
-        for c_start in range(0, n_clusters, chunk_rows):
-            c_stop = min(c_start + chunk_rows, n_clusters)
-            g_batch = G_mat[c_start:c_stop]
+        def solve(found: NDArray) -> NDArray:
+            out = found / bread_sum_h
             if p_active > 0:
-                z_slopes = _solve_matrix(bread_solver, g_batch[:, 1:].T).T
-                z0_pub = g_batch[:, 0] / bread_sum_h + z_slopes @ delta_shift
-                z_pub = np.empty_like(g_batch)
-                z_pub[:, 0] = z0_pub
-                z_pub[:, 1:] = z_slopes
-            else:
-                z_pub = g_batch / bread_sum_h
-            gram_acc.add_rows(z_pub)
+                out[:, 1:] = slopes = _solve_matrix(bread_solver, found[:, 1:].T).T
+                out[:, 0] += slopes @ delta_shift
+            return out
 
-        cov_pub = gram_acc.finalize(multiplier=correction_factor)
+        n_chunks = -(-n_rows // chunk_rows)
+        cov_pub = replayed_covariance(
+            scores if clustered else unit_scores,
+            solve,
+            (n_rows, q),
+            chunk_rows,
+            clusters=clusters,
+            centered=centered,
+            factor=correction_factor,
+            power=exponent if by_copies else 0,
+        )
 
     if penalized and not beside_groups and cov_pub is not None:
         add_penalties(cov_pub, bread, model, X_active, active_groups, lam2_solver, ridge_lam)

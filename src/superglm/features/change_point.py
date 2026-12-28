@@ -287,6 +287,10 @@ class FoundChangePoint:
         of the others', each with why.
     combinations : int
         How many combinations of positions were fitted.
+    possible : int or None
+        Total number of candidate combinations across all blocks; exceeds
+        ``combinations`` when the search evaluates a subset. ``None`` on a
+        saved model without this field.
     others : mapping
         Every other change point of the model, and where it was found.
     edited_after_fit : bool
@@ -337,6 +341,7 @@ class FoundChangePoint:
     places: tuple[float, ...] = ()
     wording: Wording | None = field(default=None, repr=False)
     measure: Measure = "deviance"
+    possible: int | None = None
 
     def shown(self, position: Any) -> Any:
         """``position`` rounded for reading, or a level as it is."""
@@ -416,6 +421,7 @@ class FoundChangePoint:
             "held_level": None if wide is None else wide._asdict(),
             "left_out": [{"positions": at(x), "reason": why} for x, why in self.left_out],
             "combinations": self.combinations,
+            "possible": self.possible,
             "others": at(self.others),
             "edited_after_fit": self.edited_after_fit,
             "positions": [

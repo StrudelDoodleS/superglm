@@ -612,6 +612,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/posterior.py::simultaneous_critical_value": (
         "test_lss_posterior.py::test_a_simultaneous_band_reads_every_block_of_its_grid"
     ),
+    "distributional/sandwich.py::compute_superlss_sandwich_covariance": (
+        "test_lss_sandwich_covariance.py::test_a_frequency_row_is_its_copies_and_chunks_change_nothing"
+    ),
     "distributional/smoothing/derivatives.py::_absolute_contraction": (
         "test_distributional_laml_derivatives.py::test_binned_layout_derivatives_equal_the_dense_row_chunks"
     ),
@@ -751,6 +754,11 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "inference/_sandwich_core.py::ClusterScoreAccumulator.cancelled_clusters": (
         "test_sandwich_covariance.py::TestNumericalStabilityInvariances::test_cluster_score_accumulator_cancellation_and_refinement_match_across_chunk_boundaries"
     ),
+    "inference/_sandwich_core.py::replayed_covariance": (
+        "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_the_cap_covers_every_dense_buffer_and_sizes_the_chunks",
+        "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_unclustered_centered_replay_matches_single_chunk_across_chunk_boundary",
+        "test_lss_sandwich_covariance.py::test_a_frequency_row_is_its_copies_and_chunks_change_nothing",
+    ),
     "inference/_sandwich_prior.py::_parts": (
         "test_group_robust_errors.py::test_a_robust_covariance_is_its_dense_formula"
     ),
@@ -759,10 +767,6 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     ),
     "inference/sandwich.py::_centred_rmatvec": (
         "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_unclustered_centered_replay_matches_single_chunk_across_chunk_boundary"
-    ),
-    "inference/sandwich.py::compute_superglm_sandwich_covariance": (
-        "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_the_cap_covers_every_dense_buffer_and_sizes_the_chunks",
-        "test_sandwich_covariance.py::TestUnitsAndWorkspace::test_unclustered_centered_replay_matches_single_chunk_across_chunk_boundary",
     ),
     "model/estimability_ops.py::prediction_shares": (
         "test_prediction_estimability.py::test_the_shares_are_the_same_across_row_blocks"
