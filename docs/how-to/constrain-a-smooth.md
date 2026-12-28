@@ -953,6 +953,16 @@ Key `SuperLSS` behaviour:
   re-estimated on the joint likelihood. When repairs touch several parameters,
   their intercepts are re-estimated together (returning the last valid repair
   with a warning if they do not settle).
+- For a single log-linked mean parameter, the repair shifts the mean's intercept
+  so that the weighted sum of `predict` on the training rows matches the
+  unrepaired fit, and then settles any other repaired parameters' intercepts on
+  the likelihood. The likelihood intercept is used instead when the mean is not
+  a single log-linked parameter (such as a location parametrisation), when the
+  model carries editor edits, or when holding the total leaves a row outside
+  the family's valid parameter domain (for instance, a count hurdle whose mean
+  drops below its non-zero probability). Whenever a repair moves the training
+  predicted total by more than 1% — including on a mean without an intercept —
+  a `RuntimeWarning` reports the total before and after.
 - Predictions, curves, `coef_` and rating tables follow the repair. `result_`,
   EDF and the covariance stay from the pre-repair fit (`SuperGLM` recomputes
   working weights, EDF, covariance and scale at the repaired coefficients).
@@ -1138,6 +1148,15 @@ How it works:
   Mammen, Marron, Turlach and Wand, *Statistical Science* 16(3), 2001, section
   5; Wood, *Statistical Modelling* 26(4), 2026, section 4.1). Centring is
   preserved.
+- Under a log link, the intercept is then shifted so that the weighted
+  predicted total of the training rows matches the unrepaired fit (Lindholm
+  and Wüthrich, *Scandinavian Actuarial Journal* 2026(5), section 3). On a
+  canonical Poisson fit, the likelihood intercept already preserves the
+  design total (which on a binned fit is evaluated on the binned design
+  rather than on exact rows), and a model with editor edits keeps the
+  likelihood-optimal intercept. Whenever a repair moves the exact training
+  predicted total by more than 1%, a `RuntimeWarning` reports the total
+  before and after.
 - Far from the fit under a non-identity link, if the second-order projection
   scores worse than dropping the term, the repair switches to iteratively
   re-weighted cone projection minimising the penalised objective directly (Liao

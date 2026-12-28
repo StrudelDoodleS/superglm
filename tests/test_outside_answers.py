@@ -1,8 +1,9 @@
 """Pin superglm outputs against reference numbers from outside libraries.
 
-Six tests cover one kind of output each: linear predictors and standard errors
+Seven tests cover one kind of output each: linear predictors and standard errors
 (with effective degrees of freedom or log-likelihood), term p-values, negative
-binomial size and Tweedie power with 95% intervals, spreads of two random
+binomial size and Tweedie power with 95% intervals, NB2 size beside curves and a
+random effect, spreads of two random
 effects, portfolio totals and quantile intervals, and policies rated from
 exported Excel workbooks.
 
@@ -279,6 +280,22 @@ def test_the_size_and_the_power(name):
     # superglm's size interval holds the fitted mean fixed, whereas R refits the mean at each size.
     part = 1e-3 if name == "size" else 1e-5
     np.testing.assert_allclose(found.ci(0.05), kept["interval"], rtol=part)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("name, dealers", [("size", []), ("size_dealers", [effect("dealer")])])
+def test_the_size_beside_curves_and_a_random_effect(name, dealers):
+    """Pins that a negative binomial REML fit beside curves, with or without a random effect,
+    matches mgcv's size within 0.1% and linear predictors within 0.1% of mgcv's standard error.
+    """
+    d, kept = _policies(), KEPT["mgcv"][name]
+    model = sg.SuperGLM(sg.families.nb2("auto"), terms=[AGE, VALUE, REGION, *dealers])
+    model.fit_reml(d, d.many, reml_tol=1e-9, pirls_tol=1e-12, max_reml_iter=300)
+    assert model.theta_ == pytest.approx(kept["value"], rel=SEARCHED)
+    unit = np.array(kept["error"])
+    np.testing.assert_allclose(
+        model.predict_link(AT) / unit, kept["link"] / unit, rtol=0.0, atol=SEARCHED
+    )
 
 
 @pytest.mark.pins_behaviour

@@ -103,7 +103,8 @@ def _spline_job(session, name: str, term) -> Callable[[], dict[str, Any]]:
     refit = clone_with_replaced_features(source, {}, lambda2=unsmoothed_lambdas(source, name))
     shrunk = _lift_selection(refit, source, name)
     grid = np.asarray(term.x, dtype=np.float64)
-    n_points, centering = session.n_points, session.centering
+    n_points = term.metadata.get("n_points", session.n_points)
+    centering = session.centering
     display = display_for(source, name)
 
     def run() -> dict[str, Any]:

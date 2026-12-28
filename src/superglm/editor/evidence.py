@@ -37,16 +37,22 @@ class _WorkItem:
 
 
 class EvidenceCoordinator:
-    """Run one evidence calculation while retaining only the latest pending one."""
+    """Run one evidence calculation at a time.
 
-    def __init__(self, name: str) -> None:
+    Normally retains only the latest waiting request, superseding earlier ones;
+    with ``shared=True``, retains every waiting request for the same model as
+    the latest so multiple windows or panels querying one model are all served.
+    """
+
+    def __init__(self, name: str, *, shared: bool = False) -> None:
+        self._shared = shared
         self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix=f"superglm-{name}",
         )
         self._running: _WorkItem | None = None
-        self._pending: _WorkItem | None = None
+        self._pending: list[_WorkItem] = []
         self._closed = False
         self._active = 0
         self._max_active = 0
@@ -63,24 +69,28 @@ class EvidenceCoordinator:
         compute: Callable[[], dict[str, Any]],
     ) -> Future[EvidenceOutcome]:
         """Return shared work for ``key`` or retain it as the latest pending work."""
-        superseded: _WorkItem | None = None
+        superseded: list[_WorkItem] = []
         with self._lock:
             if self._closed:
                 raise RuntimeError("Evidence coordinator is closed.")
-            if self._running is not None and self._running.key == key:
-                return self._running.future
-            if self._pending is not None and self._pending.key == key:
-                return self._pending.future
+            for asked in (self._running, *self._pending):
+                if asked is not None and asked.key == key:
+                    return asked.future
 
             item = _WorkItem(key, compute, Future())
             if self._running is None:
                 self._start_locked(item)
             else:
-                superseded = self._pending
-                self._pending = item
+                kept = [
+                    waiting
+                    for waiting in self._pending
+                    if self._shared and waiting.key.model == key.model
+                ]
+                superseded = [waiting for waiting in self._pending if waiting not in kept]
+                self._pending = [*kept, item]
 
-        if superseded is not None:
-            self._set_superseded(superseded)
+        for waiting in superseded:
+            self._set_superseded(waiting)
         return item.future
 
     def _start_locked(self, item: _WorkItem) -> None:
@@ -111,10 +121,8 @@ class EvidenceCoordinator:
         with self._lock:
             if self._running is item:
                 self._running = None
-                pending = self._pending
-                self._pending = None
-                if pending is not None and not self._closed:
-                    self._start_locked(pending)
+                if self._pending and not self._closed:
+                    self._start_locked(self._pending.pop(0))
 
         try:
             if error is not None:
@@ -140,11 +148,10 @@ class EvidenceCoordinator:
             if self._closed:
                 return
             self._closed = True
-            pending = self._pending
-            self._pending = None
+            pending, self._pending = self._pending, []
 
-        if pending is not None:
-            self._set_superseded(pending)
+        for waiting in pending:
+            self._set_superseded(waiting)
         self._executor.shutdown(wait=False)
 
 

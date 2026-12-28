@@ -40,8 +40,7 @@ from superglm.model.separated_levels import separated_labels
 from superglm.penalties.base import selection_shrunk_group_names
 from superglm.profiling._reporting import (
     cached_tweedie_profile_ci,
-    profile_cautioned,
-    reported_interval,
+    reported_size,
     tweedie_profile_report_identity,
 )
 from superglm.solvers.rank import SHARED_RANK_POLICY, selected_group_name_set
@@ -435,7 +434,11 @@ def summary(
         model._summary_cache = cache
     tw_pr = getattr(model, "_tweedie_profile_result", None)
     tweedie_identity = None if tw_pr is None else tweedie_profile_report_identity(tw_pr, alpha)
-    key = (float(alpha), detail, level_display, tweedie_identity)
+    # Read any cached REML profile or invert the cheap fixed-mean profile without refitting.
+    nb_pr = getattr(model, "_nb_profile_result", None)
+    sized = {} if nb_pr is None else reported_size(nb_pr, alpha)
+    nb_identity = sized.get("nb_theta_ci"), sized.get("nb_theta_ci_status")
+    key = (float(alpha), detail, level_display, tweedie_identity, nb_identity)
     if covariance is None:
         cached = cache.get(key)
         if cached is not None:
@@ -580,15 +583,8 @@ def summary(
     if shape_terms:
         model_info["editor_shape_terms"] = shape_terms
 
-    nb_pr = getattr(model, "_nb_profile_result", None)
     if nb_pr is not None:
-        # The theta profile is at a fixed mean, cheap enough to invert on demand.
-        ci, ci_status = reported_interval(
-            nb_pr._interval(alpha), caution=profile_cautioned(nb_pr, alpha)
-        )
-        model_info["nb_theta"] = nb_pr.theta_hat
-        model_info["nb_theta_ci"] = ci
-        model_info["nb_theta_ci_status"] = ci_status
+        model_info.update(sized)
         model_info["nb_profile_nll"] = nb_pr.nll
 
     if tw_pr is not None:

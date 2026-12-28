@@ -261,9 +261,24 @@ When the search converges, the fit still reaches the REML optimum and the
 warning estimates how much wider the size's confidence interval should be on
 the log scale, measured at the published size. If the search does not converge,
 or its final steps do not agree on that width, the warning omits the factor and
-notes only that the interval is too narrow. The reported interval treats the
-fitted means as known: it is well calibrated from about 20 rows per level, and
-roughly 1.4 to 1.8 times too narrow on the log scale at two rows per level.
+notes only that the interval is too narrow. The interval that `summary()` shows
+treats the fitted means as known: it is well calibrated from about 20 rows per
+level, and roughly 1.4 to 1.8 times too narrow on the log scale at two rows per
+level.
+
+After `fit_reml()`, `summary()`, the editor and workbook exports therefore mark
+that fixed-mean interval as `"approximate"` and never run extra fits. The
+profiled interval instead profiles the REML criterion by re-estimating the
+smoothing and random effects at each endpoint (following Bates et al. 2015,
+section 5.1, for a variance parameter). Calling `result.ci()` or
+`result.interval()` on the result of `estimate_theta()`, or passing `ci_alpha=`
+to `estimate_theta()`, computes it once using typically two to seven REML refits
+(just two when smoothing barely varies with the size, as on large datasets).
+Once computed, `summary()` displays the profiled interval without the
+`"approximate"` mark. Profiling requires the retained training rows and
+converged refits: with `retain_fit_state=False`, if the input data have been
+mutated since fitting, or if a refit fails to converge, `ci()` warns that the
+interval could not be profiled and returns the approximate interval.
 
 `estimate_theta()` uses the classical alternating scheme (Venables & Ripley
 2002, ch. 7.4): fit the GLM at the current theta, then update theta by a
@@ -290,6 +305,9 @@ fit instead.
 ```python
 ci = result.ci(alpha=0.05)  # (lower, upper) via profile likelihood ratio
 ```
+
+After `fit()`, the interval holds the fitted means fixed; after a REML fit, it
+profiles the REML criterion by re-estimating smoothing at each endpoint (see above).
 
 The interval is centred on the best theta for the published mean. That is
 `theta_hat` itself unless the alternation stopped before it settled. The
@@ -594,6 +612,7 @@ AIC compares models by how well they fit, minus a charge of 2 for each parameter
 - **Comparing with other packages:** mgcv's `gam()` adds a second-order term that SuperGLM omits, so its AIC differs slightly; its `bam()` uses the same first-order term and agrees with SuperGLM within 0.02 across six families. mgcv's `BIC()` uses the same count as its `AIC()`, so the two packages' BICs differ. Counting 1 for an estimated family parameter matches R's `logLik`; statsmodels omits the scale, so a Gaussian `fit()` reads 2 above statsmodels. After `fit()`, Gamma matches glmmTMB and gamlss and Tweedie matches glmmTMB, whereas most other programs read the likelihood at another dispersion and differ (on freMTPL2 severities, Gamma AIC is 449,449 here, 449,885 in R's `glm` and 495,050 in statsmodels): compare differences within one program.
 - **Weights and offsets across programs:** With weights or an offset, even AIC differences do not compare between programs. In SuperGLM and statsmodels, a prior weight on an average claim represents how many claims that average summarises; in mgcv, R's `glm` and glum it acts as `w` copies of the row. Dropping one factor from a weighted severity model moves AIC by 58.7 here and by 86.4 in mgcv. In addition, mgcv's `bam(offset=...)` and glum's `aic()` omit the offset from their likelihoods.
 - **Fixed versus carried estimates:** Passing a fitted size, power or smoothing value into a fresh model (`SuperGLM(family=fitted.distribution_)`) counts nothing for choosing it, because the new model cannot tell where that value came from. After `NegativeBinomial("auto")`, `fitted.family` remains `"auto"`, so a new model using it estimates and counts the size again. Refits and edits that SuperGLM builds from a fitted model on the same rows — hand edits, post-fit shape repairs, `refit_unpenalised()` and editor refits — carry the source fit's smoothing and family costs forward. `to_python()` adds a comment at the top of the generated script whenever estimated quantities are written as fixed arguments, stating how many degrees of freedom that accounts for.
+- **Zero-spread fits:** when a Gaussian fit has zero residuals within float64 rounding, or a Gaussian, Gamma or Tweedie model fits a constant response, the likelihood has no finite upper bound. `log_likelihood` and the information criteria (`aic`, `aicc`, `bic`, `ebic`) are `nan`, and `summary()` prints them as `unavailable`.
 
 ### Reading AIC
 

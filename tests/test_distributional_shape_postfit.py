@@ -5,7 +5,8 @@ A post-fit rule means what it means for SuperGLM: the term is fitted without it,
 fit's penalized curvature, re-estimates the parameter's intercept and withholds the term's
 inference. Each repair is certified against an independent metric (the Gamma likelihood's
 information in closed form) by the KKT oracle ``tests/_shape_projection_oracle.py``, and the
-intercept against ``scipy.stats.gamma``'s likelihood.
+intercept against the fit's predicted total or, on an edited model,
+``scipy.stats.gamma``'s likelihood.
 """
 
 from __future__ import annotations
@@ -21,7 +22,18 @@ import pandas as pd
 import pytest
 from scipy import optimize, special, stats
 
-from superglm import Constraint, GammaLS, SuperLSS, cat, s
+from superglm import (
+    Constraint,
+    GammaLS,
+    GaussianLS,
+    Hurdle,
+    LogNormalLS,
+    MultinomialLSS,
+    PoissonLS,
+    SuperLSS,
+    cat,
+    s,
+)
 from superglm._frame import as_eager_frame
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.kernels.generalized_gamma import mean_exists
@@ -135,6 +147,14 @@ def _intercept_slopes(model: SuperLSS, shift: float, weights=None) -> tuple[floa
     return at(0.0), at(-shift)
 
 
+def _assert_the_fits_total(model: SuperLSS, weights=1.0) -> None:
+    """Assert that the repaired training rows preserve the unrepaired fit's predicted total."""
+    fit = np.exp(np.asarray(model._model.result.eta)[:, 0])
+    kept = np.broadcast_to(weights, len(_data("mean")[1])) > 0
+    now = np.asarray(model.predict(_data("mean")[0]))
+    np.testing.assert_allclose(now[kept].sum(), fit.sum(), rtol=1e-12)
+
+
 @pytest.mark.parametrize(
     ("parameter", "kind", "k", "rule", "intercept"),
     [
@@ -185,14 +205,103 @@ def test_an_intercept_without_curvature_leaves_the_term_block_as_a_pseudo_invers
     np.testing.assert_array_equal(_term_precision(fitted, term), curvature[1:, 1:])
 
 
-def test_the_repair_re_estimates_the_intercept_on_the_likelihood():
-    model = _fit("mean", Constraint.postfit.increasing, kind="bs", k=8)
+@pytest.mark.parametrize("discrete", [False, True])
+def test_the_repair_keeps_the_books_predicted_total(discrete):
+    """A user repairing a log-linked SuperLSS curve would see the training predicted total drift (up to 15% under likelihood-only re-estimation) if the intercept did not preserve it."""
+    X, y = _data("mean")
+    term = s("x", kind="bs", k=8, constraint=Constraint.postfit.increasing)
+    model = SuperLSS(GammaLS(), mean=[term], discrete=discrete).fit_reml(X, y)
+    before = np.asarray(model.predict(X)).sum()
+    intercept = model._model.prediction_coefficients[0]
     model.apply_shape_postfit()
     (record,) = model._model.fit_state.hand_edit.repairs
+    moved = model._model.prediction_coefficients[0] - intercept
+    assert record.intercept_shift == pytest.approx(moved)
     assert record.intercept_shift != 0.0
-    # the repaired mean's intercept maximizes scipy's gamma likelihood with everything else held
-    slope, held = _intercept_slopes(model, record.intercept_shift)
-    assert abs(slope) <= 1e-4 * abs(held)
+    np.testing.assert_allclose(np.asarray(model.predict(X)).sum(), before, rtol=1e-12)
+
+
+def _assert_the_moved_total_is_said(model: SuperLSS, X: pd.DataFrame) -> None:
+    """Assert that ``apply_shape_postfit()`` warns with the training ``predict`` totals before and after repair."""
+
+    def total() -> float:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return float(np.sum(model.predict(X)))
+
+    before = total()
+    with pytest.warns(RuntimeWarning, match="moved the predicted total") as caught:
+        model.apply_shape_postfit()
+    assert abs(total() / before - 1.0) > 0.01
+    (said,) = [str(w.message) for w in caught if "predicted total" in str(w.message)]
+    assert f"from {before:,.6g} to {total():,.6g} (" in said
+
+
+@pytest.mark.parametrize("case", ["location", "no intercept", "edit"])
+def test_a_repair_that_moves_the_total_where_no_shift_keeps_it_says_so(case):
+    """A user repairing a location-parametrised, intercept-free or hand-edited model would see the training total shift silently if no warning reported the pre- and post-repair totals."""
+    X, y = _data("mean")
+    if case == "location":
+        family = LogNormalLS(parametrisation="location")
+        term = s("x", kind="bs", k=8, constraint=Constraint.postfit.decreasing)
+        model = SuperLSS(family, family.location(term), family.scale()).fit_reml(X, y)
+    elif case == "no intercept":
+        model = _fit("mean", Constraint.postfit.decreasing, kind="bs", k=8, intercept=False)
+    else:
+        model = _fit("mean", Constraint.postfit.increasing, kind="bs", k=8)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            session = edit(model, train_data=(X, y))
+            session.select_x("mean:x", 1.0, 2.0)
+            session.shift("mean:x", 1.25)
+            model = session.to_model()
+    _assert_the_moved_total_is_said(model, X)
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_a_repaired_count_hurdle_keeps_a_distribution_on_every_row(both):
+    """A user repairing a count hurdle would get NaN predictions where preserving the total pushes a row's mean below its non-zero probability, instead of falling back to the likelihood intercept with a warning."""
+    rng, x = np.random.default_rng(501), np.linspace(0.0, 1.0, 1600)
+    count = rng.poisson(0.8, 1600)
+    while (count == 0).any():
+        count[count == 0] = rng.poisson(0.8, (count == 0).sum())
+    y = np.where(rng.random(1600) < special.expit(-4.0 * (x - 0.5)), count, 0).astype(float)
+    X, family = pd.DataFrame({"x": x}), Hurdle(PoissonLS(), "mean")
+    rule = Constraint.postfit.increasing
+    zero = family.zero(s("x", kind="bs", k=7, constraint=Constraint.postfit.decreasing))
+    model = SuperLSS(
+        family,
+        family.mean(s("x", kind="bs", k=7, constraint=rule)),
+        zero if both else family.zero("x"),
+    ).fit_reml(X, y)
+    before = np.sum(model.predict(X))
+    if both:
+        model.apply_shape_postfit()
+        assert np.sum(model.predict(X)) == pytest.approx(before, rel=1e-12)
+    else:
+        _assert_the_moved_total_is_said(model, X)
+    assert np.isfinite(before) and np.all(np.isfinite(model.predict(X)))
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("case", ["classes", "centred"])
+def test_a_repair_says_no_moved_total_where_the_predictions_have_none(case):
+    """Pin that multi-class repairs raise no error and zero-sum Gaussian repairs emit no spurious moved-total warning."""
+    rng = np.random.default_rng(5)
+    x = rng.uniform(size=900)
+    X, term = pd.DataFrame({"x": x}), s("x", k=8, constraint=Constraint.postfit.increasing)
+    if case == "centred":
+        y = np.sin(6.0 * x) + rng.normal(0.0, 0.3, 900)
+        model = SuperLSS(GaussianLS(), location=[term]).fit_reml(X, y - y.mean())
+    else:
+        y = np.where(rng.random(900) < 0.4 + 0.3 * np.sin(6.0 * x), "b", "a")
+        y[rng.random(900) < 0.3] = "c"
+        family = MultinomialLSS(["a", "b", "c"])
+        model = SuperLSS(family, **{family.parameters[0].name: [term]}).fit_reml(X, y)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*predicted total")
+        model.apply_shape_postfit()
+    assert model._model.fit_state.hand_edit.repairs
 
 
 def test_the_intercept_search_reads_each_shift_once_and_forms_the_held_parameters_once():
@@ -282,7 +391,8 @@ def test_the_intercept_is_re_estimated_however_far_an_edit_moved_the_level(level
         session.select_x("mean:x", 0.0, 10.0)
         session.shift("mean:x", level)
         edited = session.to_model()
-    edited.apply_shape_postfit()
+    with pytest.warns(RuntimeWarning, match="moved the predicted total"):
+        edited.apply_shape_postfit()
     (record,) = edited._model.fit_state.hand_edit.repairs
     assert record.intercept_shift == pytest.approx(-level, abs=1.0)
     slope, held = _intercept_slopes(edited, record.intercept_shift)
@@ -563,10 +673,11 @@ def test_the_repair_of_an_edit_projects_in_the_curvature_at_the_edit():
 FLAT = "could not improve on dropping the term, so the term is published flat"
 
 
-def _assert_published_flat(model: SuperLSS) -> None:
+def _assert_published_flat(model: SuperLSS, edited: bool = False) -> None:
     """The mean term published flat: zero coefficients, a flat record with no violation left,
-    and the mean the dropped term's profile, which with the CV held constant is the response's
-    mean in closed form (the Gamma score in the log mean is ``a (y / mu - 1)``)."""
+    and every row at the unrepaired fit's mean per row, so the predicted total is preserved. On an
+    ``edited`` model the mean is the dropped term's likelihood profile, which with the CV held
+    constant is the response mean in closed form (the Gamma score in the log mean is ``a (y / mu - 1)``)."""
     fitted = model._model
     _, columns = _term(model, "mean")
     np.testing.assert_array_equal(np.asarray(fitted.coefficients)[columns], 0.0)
@@ -577,14 +688,19 @@ def _assert_published_flat(model: SuperLSS) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ShapeRepairedWarning)
         mean = model.predict_parameters(X)["mean"].to_numpy()
-    np.testing.assert_allclose(mean, np.mean(y), rtol=1e-9)
+    level = np.mean(y) if edited else np.mean(np.exp(fitted.result.eta[:, 0]))
+    np.testing.assert_allclose(mean, level, rtol=1e-9)
 
 
+@pytest.mark.pins_behaviour
 def test_a_continuation_still_worse_than_the_dropped_term_is_published_flat(monkeypatch):
-    # Forced: the edit is eight times the fitted term, whose projection loses to the dropped
-    # term by thousands, and the continuation is held to one step. The step lowers the merit,
-    # and the result still loses, so the term is published flat with the dropped term's
-    # intercept. At 13d432654 nothing continued; at 77cc83001 the repair was refused.
+    """Pin that an edited model's flat repair keeps the dropped term's likelihood intercept rather than shifting to the unrepaired fit's total.
+
+    Forced: the edit is eight times the fitted term, whose projection loses to the dropped
+    term by thousands, and the continuation is held to one step. The step lowers the merit,
+    and the result still loses, so the term is published flat with the dropped term's
+    intercept.
+    """
     from superglm.distributional import shape_repair
     from superglm.model import shape_ops
 
@@ -613,7 +729,7 @@ def test_a_continuation_still_worse_than_the_dropped_term_is_published_flat(monk
             warnings.simplefilter("ignore", ShapeRepairedWarning)
             with pytest.warns(RuntimeWarning, match=FLAT):
                 revised.apply_shape_postfit()
-        _assert_published_flat(revised)
+        _assert_published_flat(revised, edited=True)
     # the projection's merit, then the continued step's, both above the dropped term's
     assert len(merits[0]) == 1 and merits[1][0] == merits[0][0]
     assert dropped[0] == dropped[1] < merits[1][1] < merits[1][0]
@@ -1456,10 +1572,8 @@ def test_a_restored_model_is_repaired_with_the_frame_it_was_fitted_on():
     model.apply_shape_postfit()
     np.testing.assert_allclose(_curve(restored, "mean"), _curve(model, "mean"), rtol=1e-12)
     assert restored._model.fit_state.hand_edit.repaired_terms == ("mean:x",)
-    # the intercept is re-estimated on the rows the fit kept
-    (record,) = restored._model.fit_state.hand_edit.repairs
-    slope, held = _intercept_slopes(restored, record.intercept_shift, weights)
-    assert abs(slope) <= 1e-4 * abs(held)
+    # the total is that of the rows the fit kept
+    _assert_the_fits_total(restored, weights)
 
 
 def _break_in_the_editor(model: SuperLSS) -> SuperLSS:

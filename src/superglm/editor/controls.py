@@ -13,6 +13,7 @@ from superglm._roundoff import gamma as _gamma
 from superglm.editor._types import EditableTerm
 from superglm.editor.errors import EditorIndexError, EditorTypeError
 from superglm.features._spline_runtime import period_of
+from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part
 from superglm.features.points import columns, points_of
 
 # Term types whose control handles are recovered from a fitted basis, shared by
@@ -370,6 +371,10 @@ def ordered_spline_geometry(model, term: EditableTerm) -> OrderedSplineGeometry 
     # A bound that overflowed (|M| |beta| on an ill-scaled fit) certifies nothing.
     if not (np.all(np.isfinite(bound)) and np.all(np.isfinite(fitted))):
         return ORDERED_SPLINE_UNAVAILABLE
+    if drawn_on(spec) is not None:
+        # Subtract any saved hand-drawn adjustment (agreed to ~1e-12) before checking spline recovery.
+        effects = effects - drawn_part(inner, positions) + drawn_at_base(spec)
+        bound = bound + 1e-9
     if not np.all(np.abs(level_basis @ fitted - effects) <= bound):
         return ORDERED_SPLINE_UNAVAILABLE
     centres = _handle_centres(grid_basis, grid_x)
@@ -483,24 +488,12 @@ def ordered_control_after_move(
     return moved, column
 
 
-def spline_fits_levels(geometry: OrderedSplineGeometry, term: EditableTerm, records) -> bool:
-    """Whether the spline the coefficients draw passes through the edited levels.
-
-    It does when the basis interpolates any level values (full row rank at the
-    level positions), when no smooth level is edited, or when the latest edit
-    touching them was a handle move that wrote all of them. ``matrix_rank``
-    uses numpy's default cutoff; the answer only picks what the chart draws.
-    """
-    smooth = geometry.level_index
-    if np.linalg.matrix_rank(geometry.level_basis) == smooth.size:
-        return True
-    if np.array_equal(term.edited_log_effect[smooth], term.original_log_effect[smooth]):
-        return True
-    for record in reversed(records):
-        if record.term != term.name or not np.intersect1d(record.indices, smooth).size:
-            continue
-        return "coefficients" in record.params and record.indices.size == smooth.size
-    return False
+def spline_fits_levels(
+    geometry: OrderedSplineGeometry, coefficients: NDArray, effects: NDArray
+) -> bool:
+    """Return whether the spline drawn by ``coefficients`` passes through the levels' ``effects`` within 1e-9."""
+    gap = geometry.level_basis @ coefficients - np.asarray(effects)[geometry.level_index]
+    return bool(np.max(np.abs(gap)) <= 1e-9)
 
 
 def _pieces(inner, at: NDArray) -> NDArray:

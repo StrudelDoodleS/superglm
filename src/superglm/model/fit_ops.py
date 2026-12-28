@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import itertools
 import logging
@@ -10,10 +11,10 @@ import os
 import time
 import uuid
 import warnings
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import scipy.linalg
@@ -31,6 +32,8 @@ from superglm.distributions import (
     Tweedie,
     _zero_dispersion_floor,
     clip_mu,
+    no_spread,
+    nothing_claimed,
     resolve_distribution,
     scale_is_known,
     weighted_log_likelihood,
@@ -2131,6 +2134,8 @@ def _compute_fit_stats(
         pearson += held.pearson_sum(weights)
     if null_held is not None:
         null_ll += null_held.log_likelihood_sum(physical_weights)
+    if nothing_claimed(distribution, y, weights):
+        null_ll = null_dev = 0.0
     expl_dev = _explained_deviance(dev, null_dev, y, null_mu, weights)
     noise = None
     if row_noise and not scale_is_known(distribution):
@@ -2721,6 +2726,9 @@ def _prime_fit_caches(
             model._link,
             weight_semantics=model_weight_semantics(model),
         )
+    if no_spread(model._distribution, y_arr, model._fit_weights, model._result.deviance):
+        nothing = {"log_likelihood": math.nan, "null_log_likelihood": math.nan}
+        model._fit_stats = replace(model._fit_stats, **nothing)
     model._fit_mu = mu
     model._fit_null_mu = null_mu
     record_claims([(model._specs, ())], X_ref, y_arr, model._fit_weights, lambda: mu)
@@ -2899,6 +2907,9 @@ def _maybe_release_fit_state(model) -> None:
     model._fit_metrics_cache = None
     model._fit_metrics_cache_signature = None
     model._summary_cache = None
+    sized = model._nb_profile_result
+    if sized is not None and sized._refits is not None:
+        sized._refits.inputs = None
 
 
 def _maybe_estimate_nb_theta(model, X, y, sample_weight=None, offset=None, *, final=True) -> None:
@@ -2937,6 +2948,75 @@ _NB_TRADED_SHARE = 1.0 / 3.0
 
 #: Maximum relative difference between the two interval-factor estimates for the warning to print a number.
 _NB_FACTOR_AGREES = 0.05
+
+
+@dataclass(eq=False)
+class SizeRefits:
+    """Shared REML refit handle for profiling the interval of a jointly estimated NB2 size.
+
+    Copies of one estimate share this object: releasing retained rows (setting ``inputs`` to
+    ``None``) clears them for every copy, and intervals cached in ``intervals`` by ``alpha``
+    (``None`` when profiling failed) are reused by every reader.
+    """
+
+    model: Any
+    inputs: tuple | None
+    limits: dict[str, Any]
+    least: float
+    intervals: dict[float, Any] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, model, X, limits) -> SizeRefits:
+        """Capture the finished REML fit of ``model`` so size-interval refits warm-start from its smoothing."""
+        limits = {name: limits[name] for name in limits if name != "level_anchors"}
+        for name in ("max_reml_iter", "max_pirls_iter"):
+            limits[name] = max(limits[name] or 0, 100)  # Enough iterations for refits.
+        if model._reml_result is not None:
+            limits["lambda2_init"] = live_reml_lambdas(model) or None
+        clean = FitWorkspace.start(model, mode="nb_size_interval", validated_inputs=None).model
+        guard = model._fit_data_guard
+        inputs = guard, X, guard.y_snapshot, model._fit_weights, model._fit_offset
+        return cls(clean, inputs, limits, _size_criterion(model))
+
+    def rises(self) -> Callable[[float], float] | None:
+        """Return a callable giving the REML criterion rise at ``theta`` via one refit, or ``None``.
+
+        Returns ``NaN`` when a refit fails to converge and ``None`` when training rows were
+        released or modified since the fit. All refits from one call reuse a single design cache.
+        """
+        from superglm._warn import quiet_warnings
+        from superglm.model.profile_ops import _published_converged
+        from superglm.reml.observed_geometry import ObservedModeNotCertifiedError
+
+        guard, *rows = self.inputs or (None,)
+        if guard is None or not guard.matches_retained_values(*rows[:2], own_frame=True):
+            return None
+        model = copy.copy(self.model)
+        model._profile_design_cache = {}
+        model._suppress_reporting_support = model._discard_rank_info = True
+        model._random_effect_nesting_checked = model._discarded_fit = True
+
+        def rise(theta: float) -> float:
+            model.family = NegativeBinomial(theta)
+            with quiet_warnings(), contextlib.suppress(ObservedModeNotCertifiedError):
+                model.fit_reml(*rows, **self.limits)
+                if _published_converged(model, True):
+                    return _size_criterion(model) - self.least
+            return math.nan
+
+        return rise
+
+
+def _size_criterion(model) -> float:
+    """Return the REML criterion of ``model`` up to additive constants independent of ``theta``."""
+    from superglm.reml.penalty_algebra import total_penalty_quadratic
+
+    if model._reml_result is not None:
+        return float(model._reml_result.objective)
+    # Every strength is fixed beside a shape rule, so no search has formed it.
+    fit, terms = model._result, (model._reml_lambdas, model._reml_penalties)
+    quadratic = total_penalty_quadratic(fit.beta, *terms, model._dm.group_matrices)
+    return 0.5 * (quadratic + fit.log_det_H) - model._fit_stats.log_likelihood
 
 
 class _ThetaMoves:
@@ -3033,7 +3113,7 @@ def _size_traded_for_levels(model, theta: float, pairs, finished: bool) -> str |
         f"counts scatter around their mean (estimated at {theta:g}) — from "
         f"{', '.join(levels) or 'the smooth terms'}, because a larger size with wider "
         f"variation in those effects fits almost as well. {usable} size and that variation "
-        "are uncertain together; the reported interval for the size treats those effects as "
+        "are uncertain together; the interval summary() shows for the size treats those effects as "
         f"known{interval}. More rows per level would settle them."
     )
 
@@ -3175,6 +3255,8 @@ def _refine_nb_theta_to_reml_fixed_point(
         evaluations=pd.DataFrame(rows, columns=["theta", "nll"]),
         warnings=warned,
         _bound_side=solve.side,
+        _refits=None if exhausted else SizeRefits.of(model, X, refit_kwargs),
+        _traded=traded,
         _half_leverage=model._nb_half_leverage,
         # Refits that stop short leave theta_hat off the score root at the
         # published mean; the interval is inverted from that root instead.
@@ -3407,6 +3489,33 @@ def _uses_direct_solver(model, penalty, has_lambda1_targets) -> bool:
     )
 
 
+def fit_null_mean(model, penalty, y, sample_weight, offset) -> NDArray:
+    """Return the fitted mean vector with every group targeted by ``penalty`` held at zero."""
+    from superglm.penalties.base import penalty_targets_group
+
+    if all(penalty_targets_group(penalty, group) for group in model._groups):
+        pair, semantics = (model._distribution, model._link), model_weight_semantics(model)
+        return _compute_null_mu(y, sample_weight, offset, *pair, weight_semantics=semantics)
+    penalty = copy.copy(penalty)
+    penalty.lambda1 = 1e100  # Exceeds every group score so the solver zeroes all targeted groups.
+    offset = np.zeros_like(y) if offset is None else offset
+    result = _solve_coefficients(
+        model,
+        y,
+        sample_weight,
+        offset,
+        penalty=penalty,
+        lambda2=configured_lambda2(model),
+        has_lambda1_targets=True,
+        max_iter=model._max_iter,
+        tol=model._tol,
+        record_diagnostics=False,
+        convergence=model._convergence,
+        compute_rank_info=False,
+    )
+    return change_point_ops._mean(model, result, offset)
+
+
 def _solve_coefficients(
     model,
     y,
@@ -3621,7 +3730,7 @@ def _fit_in_workspace(
 
     sample_weight, offset = _store_fit_arrays(model, sample_weight, offset, y)
 
-    resolve_selection_penalty_for_fit(model, penalty, y, sample_weight)
+    resolve_selection_penalty_for_fit(model, penalty, y, sample_weight, offset)
     has_lambda1_targets = model_has_lambda1_targets(model)
 
     # Invalidate cached properties from previous fit
@@ -3784,6 +3893,8 @@ def _fit_path_in_workspace(
             f"fit_path() looks for no place, so it leaves out the jump or kink on "
             f"{', '.join(lost)}; type the place, or refit with fit() or fit_reml()"
         )
+    # Estimate one NB2 size at the model's configured penalty and hold it across the whole path.
+    _maybe_estimate_nb_theta(model, X, y, sample_weight=sample_weight, offset=offset)
     # A path sweeps lambda1 over a positive grid on ONE design, so the design
     # has to be the one a positive lambda1 requires, whatever the model was
     # configured with.
@@ -3799,7 +3910,8 @@ def _fit_path_in_workspace(
             "fit_path() requires at least one group targeted by the penalty. "
             "Adjust penalty.features or use fit() / fit_reml() instead."
         )
-    lambda_max = compute_lambda_max(model, y, sample_weight)
+    listed = lambda_seq is not None
+    lambda_max = math.nan if listed else compute_lambda_max(model, y, sample_weight, offset)
 
     lambda_seq = path_ops.resolve_lambda_sequence(
         lambda_max,

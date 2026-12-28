@@ -482,10 +482,11 @@ body {
 /* A SuperLSS session's distribution panel lies below the chart, metrics and
    status, outside the grid, so they fill the column as in any other session.
    The column scrolls to the panel, whose controls show at the foot of the
-   first screen. */
+   first screen. overflow-anchor: none keeps the scroll position when web fonts load. */
 .plot-column.has-distribution {
   position: relative;
   overflow-y: auto;
+  overflow-anchor: none;
   padding-bottom: 40px;
 }
 

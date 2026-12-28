@@ -22,6 +22,7 @@ References
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -33,7 +34,7 @@ import pandas as pd
 import scipy.linalg
 from numpy.typing import NDArray
 from scipy.optimize import brentq
-from scipy.special import digamma
+from scipy.special import chdtri, digamma
 
 from superglm._roundoff import EPS
 from superglm.distributions import NegativeBinomial, clip_mu, weighted_log_likelihood
@@ -77,6 +78,8 @@ _CI_RANGE = (0.01, 500.0)
 #: relative; roots to 1e-6 in log theta place each endpoint five times finer
 #: than that at every scale the ten-decade range admits.
 _CI_LOG_XTOL = 1e-6
+# Maximum REML refits per endpoint; each secant step may at most double the log-distance from theta_hat.
+_REFITS_A_SIDE = 8
 #: Direct-route mean fits stop at this relative objective change; at the model default 1e-6
 #: the unrounded theta moves 4e-6 to 9e-6 relative, a unit in the sixth published digit.
 _DIRECT_MEAN_FIT_TOL = 1e-8
@@ -155,12 +158,11 @@ def theta_score(
     # frequency arm's scale is 1.0, and x * 1.0 and x / 1.0 are exact, so its
     # score is unchanged bit for bit.
     psi_scale = weights if prior else 1.0
-    # The expansion is in the psi argument; switching on the smallest one keeps
-    # every row inside the regime the expansion was derived for. The minimum is
-    # taken over the carried rows only, so one dropped row cannot pin every
-    # theta to the direct branch.
-    switch_argument = theta * float(np.min(weights)) if prior else theta
-    if switch_argument >= _THETA_SCORE_ASYMPTOTIC_MIN:
+    # At large theta, evaluate each row with the asymptotic expansion only when its own psi
+    # argument is in regime so one small weight does not force all rows onto the cancelling form.
+    # Light rows keep their exact digamma difference, which is 0 when y == 0.
+    lightest = float(np.min(weights)) if prior else 1.0
+    if theta * max(lightest, 1.0) >= _THETA_SCORE_ASYMPTOTIC_MIN:
         shifted = theta + y
         x = (y - mu) / (theta + mu)
         # psi(w a) - psi(w b) carries 1/w on the first correction and 1/w**2
@@ -169,6 +171,11 @@ def theta_score(
             0.5 * y / (theta * shifted) / psi_scale
             + (1.0 / theta**2 - 1.0 / shifted**2) / 12.0 / psi_scale**2
         )
+        if theta * lightest < _THETA_SCORE_ASYMPTOTIC_MIN:
+            light = theta * weights < _THETA_SCORE_ASYMPTOTIC_MIN
+            w = weights[light]
+            pair = digamma(w * shifted[light]) - digamma(w * theta)
+            psi_tail[light] = pair - np.log1p(y[light] / theta)
         return float(np.sum(weights * (np.log1p(x) - x + psi_tail)))
     return float(
         np.sum(
@@ -338,8 +345,8 @@ class _MeanFit:
         finally:
             model.family = family
         self.model = model
-        self.penalty = configured_penalty(model)
-        resolve_selection_penalty_for_fit(model, self.penalty, self.y, self.w)
+        self.offset = np.zeros_like(self.y) if offset is None else offset
+        self._read_penalty()
         self.has_lambda1_targets = model_has_lambda1_targets(model)
         # Refused here, before the alternation, not by the publication refit after it.
         _reject_monotone_fit_conflicts(model, self.penalty, self.has_lambda1_targets)
@@ -358,12 +365,17 @@ class _MeanFit:
             self.reml_penalties = build_penalty_context(model._dm.group_matrices, groups)[0]
             self.lambda2, _ = initialize_component_lambdas(self.reml_penalties, self.lambda2)
             self.working = {}
-        self.offset = np.zeros_like(self.y) if offset is None else offset
         self.warm_beta = self.warm_intercept = None
+
+    def _read_penalty(self) -> None:
+        """Resolve the selection penalty at the current ``theta`` so ``"auto"`` tracks it."""
+        self.penalty = copy.copy(configured_penalty(self.model))
+        resolve_selection_penalty_for_fit(self.model, self.penalty, self.y, self.w, self.offset)
 
     def fit(self, theta: float) -> NDArray:
         model = self.model
         model._distribution = NegativeBinomial(theta)
+        self._read_penalty()
         result = _solve_coefficients(
             model,
             self.y,
@@ -571,6 +583,10 @@ class NBProfileResult:
     # the fit; 0.0 when no REML fit ran. _profile_nll adds this times
     # sum(w * mu * theta / (theta + mu)) / _size for the REML determinant term.
     _half_leverage: float = field(default=0.0, repr=False)
+    # Shared REML refit handle from a joint search; without it, the fixed-mean interval stands.
+    _refits: Any = field(default=None, repr=False)
+    # Fit-time warning emitted when thin levels make the fixed-mean interval too narrow.
+    _traded: str | None = field(default=None, repr=False)
     # Cautions about one interval: theta_hat outside it, or a higher optimum it found.
     _ci_cautions: dict[float, list[str]] = field(default_factory=dict, repr=False)
 
@@ -616,26 +632,44 @@ class NBProfileResult:
         return dispersion_likelihood_size(self._weights, weight_semantics=self._weight_semantics)
 
     def interval(self, alpha: float = 0.05) -> Interval:
-        """Likelihood-ratio interval for theta on the fixed-mean profile, with censoring flags.
+        """Likelihood-ratio interval for theta on its profile, with censoring flags.
 
+        After ``fit_reml()``, profiles the REML criterion by re-selecting smoothing
+        at each endpoint (typically two to seven REML refits, cached per ``alpha``);
+        otherwise, and in summaries before ``interval()`` or ``ci()`` has run, uses
+        the fixed-mean profile.
         A censored side, and a theta_hat that is not the fixed-mean optimum, is
         recorded in ``warnings`` when first computed and warned about on every
         call; the interval is then inverted from that optimum.
         """
-        interval = self._interval(alpha)
-        for message in [self._caution] * (self._caution is not None) + self._interval_warnings(
-            alpha
-        ):
+        quick, exact, alpha = self._interval(alpha), None, float(alpha)
+        messages = [] if self._caution is None else [self._caution]
+        if self._refits is not None:
+            found = self._refits.intervals
+            if alpha not in found:
+                found[alpha] = self._refitted(quick, alpha)
+            exact = found[alpha]
+            if exact is None:
+                messages.append(
+                    f"The {100.0 * (1.0 - alpha):g}% interval could not be profiled because the "
+                    "training rows were not retained or changed, or a refit at another size did "
+                    "not converge. Returning the approximate interval that treats fitted means as "
+                    "known, which may be too narrow; refit with retain_fit_state=True and "
+                    "unmodified inputs to profile it."
+                )
+        messages += self._interval_warnings(alpha, exact)
+        self.warnings.extend(message for message in messages if message not in self.warnings)
+        for message in messages:
             warn_caller(message)
-        return interval
+        return exact or quick
 
-    def _interval_warnings(self, alpha: float) -> list[str]:
-        """What one computed interval adds to the estimate's own caution."""
+    def _interval_warnings(self, alpha: float, exact: Interval | None = None) -> list[str]:
+        """Return censoring and mismatch warnings for ``exact`` (if profiled) or the fixed-mean interval."""
         alpha = float(alpha)
         censored = censoring_warnings(
-            self._ci_cache[alpha], alpha, "theta", lambda _: "where its search stopped"
+            exact or self._ci_cache[alpha], alpha, "theta", lambda _: "where its search stopped"
         )
-        return self._ci_cautions[alpha] + censored
+        return censored if exact else self._ci_cautions[alpha] + censored
 
     def _optimum(self) -> tuple[float, float]:
         """Return ``(theta, nll)`` of the fixed-mean profile maximum that the interval inverts from.
@@ -723,6 +757,39 @@ class NBProfileResult:
             self.warnings.extend(self._interval_warnings(alpha))
         return self._ci_cache[alpha]
 
+    def _refitted(self, interval: Interval, alpha: float) -> Interval | None:
+        """Return ``interval`` profiled on the REML criterion, or ``None`` if any refit fails.
+
+        Re-selecting smoothing cannot raise the REML criterion, so each finite endpoint moves
+        outward from the fixed-mean ``interval`` and censored sides stay censored. Because the
+        square root of twice the rise is nearly linear in log theta (Bates et al. 2015, section
+        5.1), secant steps (each at most doubling the log-distance) stop once the move is within
+        5% of the distance.
+        """
+        if (rise := self._refits.rises()) is None:
+            return None
+        cut, centre = math.sqrt(chdtri(1, alpha)), math.log(self.theta_hat)
+        quick = (interval.lower, interval.lower_censored), (interval.upper, interval.upper_censored)
+        ends: list[tuple[float, bool]] = []
+        for (end, censored), bound in zip(quick, self._log_search_range(), strict=True):
+            side, reach = math.copysign(1.0, bound - centre), abs(bound - centre)
+            away, last, last_root = abs(math.log(end) - centre), 0.0, 0.0
+            for _ in range(0 if censored else _REFITS_A_SIDE):
+                root = math.sqrt(2.0 * max(rise(math.exp(centre + side * away)), 0.0))
+                if math.isnan(root):
+                    return None
+                slope = (root - last_root) / (away - last)
+                # Without a rise since the last point, look twice as far.
+                step = min((cut - root) / slope, away) if slope > 0.0 else away
+                censored = away == reach and step > 0.0
+                last, last_root = away, root
+                away = min(away + max(step, -0.5 * away), reach)
+                if censored or abs(away - last) <= away / 20.0:
+                    break
+            ends.append((math.exp(centre + side * away), censored))
+        (lower, lower_censored), (upper, upper_censored) = ends
+        return Interval(lower, upper, lower_censored, upper_censored)
+
     def _log_search_range(self) -> tuple[float, float]:
         """Where each side of the interval may look, in log theta.
 
@@ -743,17 +810,21 @@ class NBProfileResult:
         return interval.lower, interval.upper
 
     def profile_plot(self, alpha: float = 0.05, ax=None):
-        """Likelihood-ratio statistic on a 40-point log grid around the interval."""
+        """Plot the likelihood-ratio statistic around the interval (40 fixed-mean points, or 12 REML refits after ``fit_reml()``)."""
         interval = self.interval(alpha)
         # The statistic is measured from the optimum the interval was inverted
         # from, evaluated at that same float, so it is exactly zero there.
         optimum, optimum_nll = self._optimum()
-        # Each point is an O(n) likelihood; the grid reaches 30% of the
-        # interval's log width past either end for context.
+        nll, points = self._profile_nll, 40
+        refits = self._refits
+        if refits and refits.intervals[float(alpha)] and (rise := refits.rises()):
+            optimum = self.theta_hat
+            nll, points = lambda theta: optimum_nll + rise(theta) / self._size, 12
+        # The grid reaches 30% of the interval's log width past either end for context.
         low, high = math.log(interval.lower), math.log(interval.upper)
         margin = 0.3 * (high - low)
-        grid = np.exp(np.linspace(low - margin, high + margin, 40))
-        values = {float(theta): self._profile_nll(theta) for theta in (*grid, optimum)}
+        grid = np.exp(np.linspace(low - margin, high + margin, points))
+        values = {float(theta): nll(float(theta)) for theta in grid} | {optimum: optimum_nll}
         ax = profile_plot(
             values,
             optimum,

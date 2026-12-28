@@ -28,6 +28,8 @@ from superglm.editor import apply
 from superglm.editor._types import EditableTerm
 from superglm.editor.controls import _term_coefficients
 from superglm.editor.terms import native_log_effect_values, term_offset_values
+from superglm.features.polynomial import Polynomial
+from superglm.features.spline import _SplineBase
 
 
 def carried_curve(edited: EditableTerm, refitted: EditableTerm) -> NDArray | None:
@@ -87,14 +89,18 @@ def model_with_edited_curves(
     sample_weight=None,
     offset=None,
     *,
-    n_points: int = 200,
+    n_points=200,
+    drawn_on=None,
 ):
     """Return a copy of fitted ``model`` with each ``edited`` curve put back as set.
 
     ``edited`` maps term names to the editor's terms, each a main effect of
     ``model``. A numeric curve is carried by ``np.interp`` on ``x``, held at
     its end values past either end of the editor's grid (a piecewise term
-    follows its own extrapolation, as its offset does). A level curve is
+    follows its own extrapolation, as its offset does). When ``drawn_on`` is
+    given (the model the curves were drawn on), spline and polynomial terms
+    with ``extrapolation="extend"`` continue past the editor grid using that
+    model's own extension. A level curve is
     carried by label; a level the editor never showed takes the carried value
     of the group ``model`` places it in, else keeps its refit value, and a
     level ``model`` holds pinned (no training rows) keeps its pin.
@@ -127,6 +133,9 @@ def model_with_edited_curves(
             piece, key = session._owner(name)
             holder = session.pieces[piece]
         target = holder.terms[key]
+        if drawn_on is not None:
+            fit = drawn_on.piece_model(piece) if holder is not session else drawn_on
+            source = _past_its_ends(source, target.x, fit, key)
         grouping = getattr(holder.model._specs[key], "_grouping", None)
         target.edited_log_effect = _carried_values(source, target, grouping)
         target.metadata["hand_set"] = apply.hand_set(source)
@@ -170,6 +179,26 @@ def _carried_values(
     x = np.asarray(target.x, dtype=np.float64)
     moved = refit - term_offset_values(original, x)
     return term_offset_values(source, x) + weighted_mean(moved, weights)
+
+
+def _past_its_ends(source: EditableTerm, x, model, name: str) -> EditableTerm:
+    """Return ``source`` extended to any points of ``x`` outside its grid when ``model`` extends the term.
+
+    Beyond either end of ``source``'s grid, adds ``model``'s own extrapolation while keeping
+    the boundary edit shift constant.
+    """
+    spec = model._specs[name]
+    curved = isinstance(spec, _SplineBase | Polynomial)
+    if not curved or getattr(spec, "extrapolation", "extend") != "extend":
+        return source
+    own = np.asarray(source.x)
+    past = x[(x < own[0]) | (x > own[-1])]
+    if not past.size:
+        return source
+    ends = np.clip(past, own[0], own[-1])
+    beyond = apply.scored_curve(model, name, past) - apply.scored_curve(model, name, ends)
+    height = np.interp(past, own, source.edited_log_effect) + beyond
+    return apply.with_points(source, past, height)
 
 
 def _where_it_was_drawn(source: EditableTerm, target: EditableTerm, model) -> EditableTerm:

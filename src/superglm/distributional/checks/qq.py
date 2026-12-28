@@ -135,6 +135,7 @@ def _simulated_envelope(
             ),
             seed=seed,
             weights=row_weights,
+            centred=False,
         )
     except NoPredictedMeanError as refused:
         raise refused._restated(

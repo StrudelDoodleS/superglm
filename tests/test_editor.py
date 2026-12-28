@@ -16,6 +16,7 @@ import pandas as pd
 import polars as pl
 import pytest
 
+import superglm as sg
 from superglm import (
     Categorical,
     Numeric,
@@ -538,6 +539,46 @@ def test_select_x_and_levels(editor_model):
 
     session.select_levels("region", ["B", "C"])
     assert session.selection("region").tolist() == [1, 2]
+
+
+def test_an_edit_up_to_a_tenth_held_in_float32_moves_that_value_in_full():
+    x = np.tile(np.arange(18, 81) / 10.0, 10).astype(np.float32)
+    X = pd.DataFrame({"x": x})
+    model = SuperGLM(family="gaussian", features={"x": Spline(n_knots=4)}).fit(X, np.sin(x))
+    session = EditorSession.from_model(model)
+    session.select_x("x", 1.8, 2.4).shift("x", 0.1)
+    rows = X.iloc[[0, 6, 7, 40]]
+    change = session.to_model().predict(rows) - model.predict(rows)
+    np.testing.assert_allclose(change - change[3], [0.1, 0.1, 0.0, 0.0], atol=2e-4)
+
+
+@pytest.mark.parametrize("lss", [False, True])
+def test_an_edit_up_to_a_value_of_the_data_moves_that_value_in_full(lss, tmp_path):
+    """A user selecting an integer covariate range (ages 18 to 24) and shifting by 0.1 would see rows at age 24 move by less than 0.1 if the chart grid missed observed values or lost its point count on reload."""
+    age = np.random.default_rng(3).integers(18, 81, 600).astype(float)
+    X = pd.DataFrame({"age": age})
+    y = np.exp(0.2 * np.sin(age / 9.0)) * np.random.default_rng(4).gamma(4.0, 0.25, 600)
+    if lss:
+        model = sg.SuperLSS(sg.GammaLS(), mean=[sg.s("age", k=6)], scale=[]).fit_reml(X, y)
+    else:
+        model = SuperGLM(family="gamma", features={"age": Spline(n_knots=4)}).fit(X, y)
+    session = EditorSession.from_model(model, train_data=(X, y, None, None))
+    (name,) = session.terms
+    session.select_x(name, 18, 24).shift(name, 0.1)
+    rows = pd.DataFrame({"age": [18.0, 23.0, 24.0, 25.0]})
+    # Read from the unedited age 60, so a session's own constant drops out.
+    far = pd.DataFrame({"age": [60.0]})
+    change = _log_prediction(session.to_model(), rows, far) - _log_prediction(model, rows, far)
+    np.testing.assert_allclose(change, [0.1, 0.1, 0.1, 0.0], atol=1e-9)
+    if not lss:
+        session.save(tmp_path / "edits.json")
+        loaded = EditorSession.load(tmp_path / "edits.json", model=model)
+        np.testing.assert_array_equal(loaded.terms[name].x, session.terms[name].x)
+
+
+def _log_prediction(model, rows, reference):
+    predict = getattr(model, "predict_mean", model.predict)
+    return np.log(np.asarray(predict(rows)) / np.asarray(predict(reference)))
 
 
 def test_editor_model_revision_changes_only_for_prediction_mutations(editor_model):
@@ -2386,6 +2427,87 @@ def test_an_edited_offset_refuses_the_values_predict_refuses():
             read(rows)
 
 
+def test_an_edited_offset_extends_past_the_data_as_predict_does():
+    """A user converting an edited spline with ``extrapolation="extend"`` into an offset would get values clipped flat outside the training range instead of matching ``predict()``."""
+    x = np.linspace(25.0, 70.0, 181)
+    curve = Spline(kind="cr", n_knots=6, extrapolation="extend")
+    model = SuperGLM(family="gaussian", features={"x": curve})
+    model.fit(pd.DataFrame({"x": x}), np.sin(x / 9.0))
+    session = EditorSession.from_model(model, terms=["x"])
+    session.select_x("x", 40.0, 50.0).shift("x", 0.2)
+    rows = pd.DataFrame({"x": [18.0, 25.0, 45.0, 70.0, 85.0]})
+    offset, predicted = session.edited_offset("x", X=rows), session.to_model().predict(rows)
+    np.testing.assert_allclose(np.diff(offset), np.diff(predicted), atol=1e-9)
+
+
+def test_a_reopened_edited_model_gives_the_offsets_of_the_session_that_edited_it(
+    editor_model, editor_frame
+):
+    X, _ = editor_frame
+    session = EditorSession.from_model(editor_model, terms=["x_spline", "region"])
+    session.select_x("x_spline", 2.0, 5.0).shift("x_spline", 0.2)
+    reopened = EditorSession.from_model(session.to_model(), terms=["x_spline", "region"])
+    assert reopened.edited_terms() == []
+    np.testing.assert_allclose(
+        np.diff(reopened.edited_offset(X=X)), np.diff(session.edited_offset(X=X)), atol=1e-9
+    )
+
+
+def test_an_edited_offset_is_the_saved_curve_whatever_points_it_is_charted_at():
+    """A user reopening a saved edited model on a coarser chart grid (200 or 40 points) would get an edited offset that differs from the saved model's predictions between grid points."""
+    age = np.tile(np.arange(18.0, 81.0), 10)
+    X = pd.DataFrame({"age": age})
+    model = SuperGLM(family="gaussian", features={"age": Spline(kind="cr", n_knots=12)})
+    session = EditorSession.from_model(model.fit(X, np.sin(age / 4.0)))
+    session.select_x("age", 18.0, 24.0).shift("age", 0.1)
+    saved = session.to_model()
+    rows = X.iloc[:63]
+    for n_points in (None, 200, 40):
+        reopened = EditorSession.from_model(saved, n_points=n_points)
+        offset = reopened.edited_offset(X=rows)
+        np.testing.assert_allclose(np.diff(offset), np.diff(saved.predict(rows)), atol=1e-9)
+
+
+def test_refit_offsets_holds_a_saved_edit_of_a_term_the_session_left_out(
+    editor_model, editor_frame
+):
+    X, _ = editor_frame
+    session = EditorSession.from_model(editor_model, terms=["x_spline", "region"])
+    session.select_levels("region", ["B"]).shift("region", 0.3)
+    both = session.to_model()
+    session.select_x("x_spline", 2.0, 5.0).shift("x_spline", 0.2)
+    part = EditorSession.from_model(both, terms=["x_spline"])
+    part.select_x("x_spline", 2.0, 5.0).shift("x_spline", 0.2)
+    offset = part.edited_offset(X=X)
+    np.testing.assert_allclose(np.diff(offset), np.diff(session.edited_offset(X=X)), atol=1e-9)
+    refit = part.refit_with_edited_offset(method="fit")
+    assert not {"x_spline", "region"} & set(refit._specs)
+    widget = part.widget()
+    try:
+        assert widget._refit_offset(method="fit")["available"]
+        assert widget._offset_refit_terms == ["x_spline", "region"]
+    finally:
+        widget.close()
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_an_edited_offset_reads_an_integer_column_as_the_fit_does(ordered):
+    """A user converting a categorical or ordered term whose levels were declared as floats (1.0 to 6.0) into an offset on integer data would get an unseen-level error."""
+    levels = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    X = pd.DataFrame({"band": np.tile(np.arange(1, 7), 30), "x": np.linspace(0.0, 1.0, 180)})
+    band = (
+        OrderedCategorical(order=levels, basis=Spline(kind="cr", k=5))
+        if ordered
+        else Categorical(base="first", levels=levels)
+    )
+    model = SuperGLM(family="gaussian", features={"band": band, "x": Numeric()})
+    session = EditorSession.from_model(model.fit(X, np.sin(X["band"]) + X["x"]))
+    session.select_levels("band", ["3.0"]).shift("band", 0.2)
+    rows = X.iloc[:6].assign(x=0.0)
+    offset = session.edited_offset(X=rows)
+    np.testing.assert_allclose(np.diff(offset), np.diff(session.to_model().predict(rows)))
+
+
 def test_a_fit_reml_offset_refit_keeps_a_fixed_lambda_policy():
     """A fit_reml source's offset refit replays fit_reml with each lambda policy as declared.
 
@@ -2894,6 +3016,9 @@ def test_compact_summary_carries_tweedie_ci_status_and_cached_interval():
             "tweedie_p": 1.55,
             "tweedie_p_ci": (1.4, 1.7),
             "tweedie_p_ci_status": "available",
+            "nb_theta": 1.2,
+            "nb_theta_ci": (1.1, 1.3),
+            "nb_theta_ci_status": "approximate",
         },
         _coef_rows=[],
     )
@@ -2902,6 +3027,8 @@ def test_compact_summary_carries_tweedie_ci_status_and_cached_interval():
 
     assert payload["model"]["tweedie_p_ci"] == [1.4, 1.7]
     assert payload["model"]["tweedie_p_ci_status"] == "available"
+    assert payload["model"]["nb_theta_ci"] == [1.1, 1.3]
+    assert payload["model"]["nb_theta_ci_status"] == "approximate"
     assert "tweedie_p_method" not in payload["model"]
 
 
@@ -7289,6 +7416,46 @@ def _editor_token_header(url: str) -> dict[str, str]:
     return {}
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("lss", [False, True])
+def test_a_refit_in_place_with_one_uneven_value_keeps_the_edit_of_another_term(lss):
+    """Pin that an in-place refit preserving a curve's endpoints keeps edits on other terms even when an updated value (age 35.2) breaks the column's uniform spacing."""
+    rng = np.random.default_rng(8)
+    X = pd.DataFrame(
+        {"age": np.tile(np.arange(18.0, 81.0), 8), "g": rng.choice(["A", "B"], 63 * 8)}
+    )
+    y = rng.gamma(4.0, 0.25, len(X))
+    if lss:
+        terms = [sg.s("age", k=6), sg.cat("g", base="A")]
+        model = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=[]).fit_reml(X, y)
+    else:
+        features = {"age": Spline(n_knots=4), "g": Categorical(base="A")}
+        model = SuperGLM(family="gamma", features=features).fit(X, y)
+    session = EditorSession.from_model(model, train_data=(X, y, None, None) if lss else None)
+    name = "mean:g" if lss else "g"
+    session.select_levels(name, ["B"]).shift(name, 0.2)
+    corrected = X.copy()
+    corrected.loc[20, "age"] = 35.2
+    (model.fit_reml if lss else model.fit)(corrected, y)
+    assert session.edited_terms() == [name]
+    rows, far = corrected.iloc[[20]].assign(g="B"), corrected.iloc[[20]].assign(g="A")
+    change = _log_prediction(session.to_model(), rows, far) - _log_prediction(model, rows, far)
+    np.testing.assert_allclose(change, 0.2, atol=1e-9)
+
+
+@pytest.mark.pins_behaviour
+def test_a_session_file_keeps_the_point_count_it_was_opened_with(editor_model, tmp_path):
+    """Pins ``n_points`` through ``save`` and ``load``, also from a file without counts by term."""
+    session = EditorSession.from_model(editor_model, terms=["x_spline"], n_points=43)
+    session.save(tmp_path / "edits.json")
+    payload = json.loads((tmp_path / "edits.json").read_text(encoding="utf-8"))
+    payload["terms"][0]["metadata"].pop("n_points", None)
+    (tmp_path / "older.json").write_text(json.dumps(payload), encoding="utf-8")
+    for name in ("edits.json", "older.json"):
+        loaded = EditorSession.load(tmp_path / name, model=editor_model)
+        assert (loaded.n_points, loaded.terms["x_spline"].size) == (43, 43)
+
+
 def _refit_moves_the_grid():
     """A SuperGLM session with an edit, an undone edit and a selection, and a refit in place
     of its model that moves the term's grid."""
@@ -7300,7 +7467,7 @@ def _refit_moves_the_grid():
     df = pd.DataFrame({"x": x})
     y = np.sin(3.0 * x) + 0.05 * rng.normal(size=len(x))
     model = SuperGLM(family="gaussian", features={"x": PSpline(n_knots=8)}).fit(df, y)
-    session = edit(model, train_data=(df, y))
+    session = edit(model, train_data=(df, y), n_points=200)
     session.select_x("x", 0.2, 0.4)
     session.shift("x", 0.3)
     session.shift("x", 0.1)

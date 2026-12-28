@@ -121,8 +121,8 @@ function compactLevelSummary(levelDisplay, { hasLevelGroups = true } = {}) {
   };
 }
 
-/** @param {[number, number] | null} ci @param {string} ciStatus */
-function compactTweedieSummaryMarkup(ci, ciStatus) {
+/** @param {[number, number] | null} ci @param {string} ciStatus @param {string} [name] */
+function compactSummaryMarkup(ci, ciStatus, name = "tweedie_p") {
   const nodes = {
     summaryStatus: { textContent: "" },
     summaryNote: { textContent: "" },
@@ -137,9 +137,9 @@ function compactTweedieSummaryMarkup(ci, ciStatus) {
         family: "Tweedie",
         link: "Log",
         method: "PIRLS",
-        tweedie_p: 1.55,
-        tweedie_p_ci: ci,
-        tweedie_p_ci_status: ciStatus
+        [name]: 1.55,
+        [`${name}_ci`]: ci,
+        [`${name}_ci_status`]: ciStatus
       },
       rows: []
     }
@@ -795,7 +795,7 @@ test("direct summary helpers default legacy callers to expanded", async () => {
 });
 
 test("compact Tweedie summary shows the interval and has no method fact", () => {
-  const markup = compactTweedieSummaryMarkup([1.4, 1.7], "available");
+  const markup = compactSummaryMarkup([1.4, 1.7], "available");
 
   assert.ok(markup.includes("[1.4, 1.7]"));
   assert.doesNotMatch(markup, /censored/);
@@ -803,13 +803,13 @@ test("compact Tweedie summary shows the interval and has no method fact", () => 
 });
 
 test("compact Tweedie summary marks a censored interval", () => {
-  const markup = compactTweedieSummaryMarkup([1.6, 1.7], "censored");
+  const markup = compactSummaryMarkup([1.6, 1.7], "censored");
 
   assert.ok(markup.includes("[1.6, 1.7] censored"));
 });
 
 test("compact Tweedie summary says when no interval was computed", () => {
-  const markup = compactTweedieSummaryMarkup(null, "not computed");
+  const markup = compactSummaryMarkup(null, "not computed");
 
   assert.match(markup, /not computed/);
 });
@@ -866,6 +866,13 @@ test("censored Tweedie profile interval is marked censored", async () => {
   const nodes = await completedProfileLegend("censored", "tweedie_p", [1.6, 1.7]);
 
   assert.match(nodes.profileTraceLegend.innerHTML, /CI \[1\.6, 1\.7\] censored/);
+});
+
+// An approximate NB2 size interval must show its "approximate" label in both the trace legend and compact summary.
+test("an approximate size interval is marked approximate", async () => {
+  const nodes = await completedProfileLegend("approximate", "nb2_theta", [1.6, 1.7]);
+  assert.match(nodes.profileTraceLegend.innerHTML, /CI \[1\.6, 1\.7\] approximate/);
+  assert.match(compactSummaryMarkup([1.6, 1.7], "approximate", "nb_theta"), /\[1\.6, 1\.7\] approximate/);
 });
 
 // Each step of a size search records NLL at its own fitted mean, so loss can rise at the end;

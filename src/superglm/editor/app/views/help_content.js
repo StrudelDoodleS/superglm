@@ -523,7 +523,7 @@ export const HELP_SECTIONS = Object.freeze([
     title: "Ordered splines",
     items: Object.freeze([
       "An ordered categorical fitted with a spline is drawn as its spline, with a dot on each level. Special levels are separate dots.",
-      "Handles edit it like a numeric spline: each handle is one spline coefficient, and moving it sets every level to the spline the handles draw, so a handle can sit off the curve. Special levels do not move. Contrib and Build show the spline's basis.",
+      "Handles edit it like a numeric spline: each handle is one spline coefficient, and moving it shifts every level by the spline's change there, so a level edited on its own keeps its offset from the spline and a handle can sit off the curve. Special levels do not move. Contrib and Build show the spline's basis.",
       "Handles are off while levels are grouped or a band is shaped; the Handles tool says which.",
     ]),
   }),

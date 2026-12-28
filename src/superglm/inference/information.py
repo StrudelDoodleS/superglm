@@ -160,7 +160,8 @@ def _formed_shares(model, estimated) -> dict[str, float] | None:
         return None
     known = scale_is_known(family)
     phi = 1.0 if known else float(variance_component_scale(model).phi)
-    if phi == 0.0:  # Constant response fitted without residual variance: smoothing has zero cost.
+    if phi == 0.0 or (not known and solver.deviance == 0.0):
+        # Constant response fitted without residual variance: smoothing has zero cost.
         return dict.fromkeys(estimated, 0.0)
     return smoothing_shares(
         [None] * len(model._groups) if design is None else design.group_matrices,

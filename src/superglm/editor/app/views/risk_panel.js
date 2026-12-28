@@ -131,7 +131,8 @@ export const RISK_SUPERSEDED =
   "The request was overtaken by a newer change. Retry to refresh this view.";
 export const RISK_UNDRAWABLE =
   "This risk's distribution cannot be drawn: a predicted amount leaves the range the browser computes. Change the risk's values, or undo the last edit.";
-const SPREAD_NOTE = "A CV above the largest the view computes is drawn at that largest.";
+const SPREAD_NOTE =
+  "A CV above the largest the view computes is drawn at that limit, and the reported figures are read at that limit rather than the model's own CV.";
 
 /** @param {RiskId} id */
 const nameOf = (id) => `Risk ${id.toUpperCase()}`;

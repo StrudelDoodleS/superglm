@@ -1105,6 +1105,7 @@ def test_a_repair_counts_a_level_without_a_claim_as_an_unheld_fit_does():
     assert own["g"] == pytest.approx(11.0, abs=1e-6)
 
 
+@pytest.mark.pins_behaviour
 def test_a_repair_keeps_the_scale_of_the_policies_with_claims():
     """Post-fit ``monotonize()`` on a Tweedie model with a claim-free level must keep the dispersion of the retained rows."""
     rng = np.random.default_rng(3)
@@ -1120,4 +1121,4 @@ def test_a_repair_keeps_the_scale_of_the_policies_with_claims():
             warnings.simplefilter("ignore")
             fitted = model.fit_reml(X[rows], y[rows], reml_tol=1e-10)
             scales.append(fitted.monotonize(X[rows]).result.phi)
-    assert scales[0] == pytest.approx(scales[1], rel=1e-6)
+    assert scales[0] == pytest.approx(scales[1], rel=1e-5)

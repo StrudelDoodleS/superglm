@@ -454,7 +454,12 @@ def test_summary_export_keeps_ordered_level_estimates_but_only_one_global_p_valu
         assert row.significance == ""
 
 
+@pytest.mark.pins_behaviour
 def test_summary_export_keeps_distribution_profile_values_typed():
+    """Pins that summary export writes negative binomial size, Tweedie power, their intervals and
+    Tweedie dispersion as numbers, marks both intervals ``"available"``, and omits method rows.
+    For Tweedie, it reads the cached interval without computing a profile interval.
+    """
     model, _, _, _ = _fit_export_model()
 
     def unexpected_tweedie_ci(*args, **kwargs):
@@ -467,6 +472,7 @@ def test_summary_export_keeps_distribution_profile_values_typed():
         _interval=lambda alpha: Interval(np.float64(2.0), np.float64(3.5), False, False),
         _caution=None,
         _ci_cautions={},
+        _refits=None,
     )
     model._tweedie_profile_result = SimpleNamespace(
         p_hat=np.float64(1.55),

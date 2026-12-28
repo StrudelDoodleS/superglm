@@ -115,7 +115,7 @@ class NCVResult(REMLResult):
     infeasible_reasons: dict[TrialFailure, int] = field(default_factory=dict)
     #: The criterion's slope in each estimated log smoothing parameter at ``lambdas``.
     gradient: NDArray | None = None
-    #: The estimated components' smoothing at the search's first start.
+    #: The estimated components' smoothing at the first start of the search that produced the returned end.
     start_lambdas: dict[str, float] = field(default_factory=dict)
     #: ``(component, "floor" | "ceiling")`` for each estimated component on a bound of the box.
     at_bound: tuple[tuple[str, str], ...] = ()

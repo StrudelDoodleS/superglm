@@ -70,7 +70,6 @@ from superglm.features.rebuild import (
 from superglm.features.spline import CardinalCRSpline, _SplineBase, n_knots_from_k
 from superglm.inference._sandwich_core import normalize_clusters
 from superglm.links import IdentityLink, is_multiplicative
-from superglm.ncv.search import START_SHARE
 
 #: Minimum saving in standard errors required before reporting a change in ``try``.
 _ERRORS = 2.0
@@ -744,10 +743,8 @@ class _Basis:
         elif self.curve.part.rule == "reml":
             start = self.curve.part.start
         else:
-            # Start where fit_ncv starts: the smoothing leaving START_SHARE of penalised directions free.
-            bent = s[s > _REML_RANK_THRESHOLD * s[-1]]
-            left = (1.0 - m * bent) / (1.0 + (grid[:, None] - m) * bent)
-            start = grid[int(np.argmax(left.mean(axis=1) <= START_SHARE))]
+            # fit_ncv searches from both sides and keeps the lower-scoring minimum.
+            start = grid[int(np.argmin(values))]
         start = int(np.searchsorted(grid[1:], start))
         step, flat = np.diff(values), 1e-12 * np.abs(values).max()
         up = int(np.argmin([*(step[start:] <= flat), False]))

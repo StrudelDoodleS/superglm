@@ -68,7 +68,11 @@ For row-level uncertainty and attribution across every parameter (see
   `smoothing_parameters_["mean:group#wiggle"]`). That is closer to the average
   unseen level than `predict` except on sparse counts averaging under about one
   claim per level (where the draws' mean can overshoot more than `predict`
-  undershoots), and is not the average itself.
+  undershoots), and is not the average itself. For the single log-linked mean
+  families centred by `portfolio` (listed in its docstring), `posterior_predictive`
+  and `portfolio` sit at `exp(tau^2 / 2)` alone; `posterior_bounds`,
+  `posterior_draws` and all other families also include the other coefficients'
+  uncertainty in their mean.
 - When training observations vary beyond the fitted law by more than 1.5 in
   variance, `predict_link(..., se_fit=True)`, `term_contributions(..., se_fit=True)`,
   single-parameter `mean_interval`, and single-parameter `posterior_bounds` warn —

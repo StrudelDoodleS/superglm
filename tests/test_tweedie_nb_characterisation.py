@@ -651,7 +651,10 @@ def test_frequency_moment_start_is_free_of_the_counts_common_scale():
     assert huge == math.inf
 
 
-def test_estimate_theta_interval_is_the_crossing_at_the_published_mean(characterisation_case):
+def test_estimate_theta_interval_is_the_crossing_of_the_reml_criterion(characterisation_case):
+    """A user calling ``ci()`` after ``estimate_theta(fit_mode="reml")`` would get endpoints off the REML profile if twice the refitted criterion rise did not match the chi-square cutoff."""
+    from superglm.distributions import NegativeBinomial
+
     model, X, y = characterisation_case("nb_worst")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -659,24 +662,18 @@ def test_estimate_theta_interval_is_the_crossing_at_the_published_mean(character
     installed = model._nb_profile_result
     assert result is not installed
     assert installed._ci_cache[0.1] == result._ci_cache[0.1]
-    cutoff = chi2.ppf(0.9, 1)
-    y = np.asarray(y, dtype=float)
-    # The published REML mean's profile optimum (including the REML log-determinant term),
-    # from which the likelihood-ratio interval is inverted.
-    optimum, optimum_nll = result._optimum()
-    assert result.theta_hat == pytest.approx(optimum, rel=1e-3)
-
-    def excess(theta):
-        return 2.0 * y.size * (result._profile_nll(theta) - optimum_nll) - cutoff
-
-    # Each endpoint is the crossing to 1e-6 in log theta: the excess changes
-    # sign across a 1e-5 relative neighbourhood of it.
-    for end in result.ci(0.1):
-        assert excess(end * (1.0 - 1e-5)) * excess(end * (1.0 + 1e-5)) < 0.0
+    # The published REML mean's profile optimum (including the REML log-determinant term).
+    assert result.theta_hat == pytest.approx(result._optimum()[0], rel=1e-3)
     # Joint REML estimation keeps theta_hat inside its interval with no mismatch caution
     # (a fixed-mean ordinary-fit estimate of 0.554 fell outside the REML interval).
-    assert result.ci(0.1)[0] < result.theta_hat < result.ci(0.1)[1]
-    assert model.summary(alpha=0.1)._info["nb_theta_ci_status"] != "caution"
+    ends = result.ci(0.1)
+    assert ends[0] < result.theta_hat < ends[1]
+    assert model.summary(alpha=0.1)._info["nb_theta_ci_status"] == "available"
+    least = model.reml_diagnostics()["objective"]
+    for end in ends:
+        model.family = NegativeBinomial(end)
+        rise = model.fit_reml(X, y).reml_diagnostics()["objective"] - least
+        assert 2.0 * rise == pytest.approx(chi2.ppf(0.9, 1), rel=2e-3)
 
 
 def test_estimate_theta_signature_is_the_slim_one():

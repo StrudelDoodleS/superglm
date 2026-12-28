@@ -768,12 +768,21 @@ new ResizeObserver(([entry]) => {
   contextBarWidth = entry.contentRect.width;
   placeTermViewToggle(contextBar, termViewToggle, contribTools);
 }).observe(contextBar);
-document.fonts?.ready.then(() => placeTermViewToggle(contextBar, termViewToggle, contribTools));
+// Web fonts loading after first draw change the room available for a waiting range's tag;
+// leave other charts untouched.
+document.fonts?.addEventListener("loadingdone", () => {
+  placeTermViewToggle(contextBar, termViewToggle, contribTools);
+  if (svg.querySelector(".pending-range-label")) redrawChart();
+});
 
 function redrawChartToFit() {
   const drawn = svg.viewBox.baseVal;
   const box = chartSize(svg.clientWidth, svg.clientHeight);
   if (!svg.clientWidth || (box.width === drawn.width && box.height === drawn.height)) return;
+  redrawChart();
+}
+
+function redrawChart() {
   const preview = store.getState().view.preview;
   if (preview && preview.term === selectedTerm()) renderInteractionPreview(preview);
   else renderChartOnly();
@@ -2853,6 +2862,10 @@ function updateHandleCount(term) {
   handleCount.max = String(max);
   handleCount.value = String(value);
   handleCountValue.textContent = String(value);
+  const columns = controls.build_basis?.length ?? value;
+  handleCountWrap.title = columns > value
+    ? `This curve has ${columns} coefficients. ${value} have handles spread evenly along the curve (the slider goes up to ${max}); the remaining coefficients have no handle.`
+    : "";
   return false;
 }
 

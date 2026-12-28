@@ -54,7 +54,7 @@ BUCKET_TARGETS = (
     ("superglm.model.fit_ops", "_fit_reml_in_workspace", "candidate_fits"),
     ("superglm.model.fit_ops", "_fit_in_workspace", "candidate_fits"),
     ("superglm.profiling.tweedie", "profile_phi_at", "phi_density"),
-    ("superglm.model.profile_ops", "profile_phi_at", "phi_density"),
+    ("superglm.model.profile_ops", "solve_ml_phi", "phi_density"),
     ("superglm._tweedie", "tweedie_logpdf_pair", "phi_density"),
     ("superglm._tweedie", "tweedie_logpdf", "phi_density"),
     ("superglm.reml.objective", "profile_tweedie_reml_scale", "reml_scale"),

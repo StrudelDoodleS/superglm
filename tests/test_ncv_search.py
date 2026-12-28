@@ -163,12 +163,12 @@ def sizing(family, form) -> Case:
     return case_of(model, frame, y, nb, declared=0.1)
 
 
-def share_start(c: Case, share=search_module.START_SHARE) -> np.ndarray:
+def share_start(c: Case, share=0.5) -> np.ndarray:
     """The start at an EDF share, computed as the search computes its default one."""
     declared = np.log([c.configured[name] for name in c.problem.names])
     provisional = solve_mode(c.problem, declared)
     box = search_module._fit_box(c.problem)
-    return edf_share_start(c.problem, provisional, box, declared, share)
+    return edf_share_start(c.problem, provisional, box, declared, [share])[0]
 
 
 @cache
@@ -367,7 +367,7 @@ def stationary_maximum() -> tuple[Case, float]:
     problem = base.problem
     provisional = solve_mode(problem, np.zeros(1))
     box = search_module._fit_box(problem)
-    seed = edf_share_start(problem, provisional, box, np.zeros(1))
+    seed = edf_share_start(problem, provisional, box, np.zeros(1))[0]
     columns, S = problem.blocks[0]
     D = (provisional.slope_hessian - penalty_matrix(problem, provisional.lambdas))[columns, columns]
     ratios, modes = eigh(S, D)
@@ -396,6 +396,65 @@ def test_stationary_maximum_at_the_start_is_not_the_answer():
     assert gaussian_refit_criterion(c, [seed]) > beside, "the fixture has no maximum there"
     assert gaussian_refit_criterion(c, log_lambdas(c, result)) < beside
     assert result.converged and result.termination_reason == "gradient"
+
+
+def test_of_two_minima_the_search_ends_in_the_lower():
+    """A user fitting ``fit_ncv`` on grouped data with two local minima would stop at the worse-scoring curve if only one start ran or the lower initial score decided.
+
+    Seed 51 favours the smoother minimum by 5.8%; seed 1257 favours the wigglier one even though
+    the smoother start scores lower.
+    """
+    for seed, lower in ((51, 1), (1257, 0)):
+        rng = np.random.default_rng(seed)
+        group = np.repeat(np.arange(20), 10)
+        x = np.clip(rng.uniform(size=20)[group] + rng.uniform(-0.02, 0.02, 200), 0, 1)
+        y = np.sin(6 * x) + rng.normal(0, 0.5, 20)[group] + rng.normal(0, 0.2, 200)
+        c = case_of(spline_model(), pd.DataFrame({"t": x}), y, from_groups(group, 200))
+        starts = [share_start(c, share) for share in (0.5, 0.2)]
+        ends = [
+            search(c.problem, c.nb, configured=c.configured, start={"t": np.exp(rho[0])}).result
+            for rho in starts
+        ]
+        result = search(c.problem, c.nb, configured=c.configured).result
+        assert_first_order(c, result)
+        by_refits = [gaussian_refit_criterion(c, log_lambdas(c, r)) for r in (*ends, result)]
+        assert by_refits[lower] < 0.96 * by_refits[1 - lower]
+        assert by_refits[2] == pytest.approx(by_refits[lower], rel=1e-9)
+        assert log_lambdas(c, replace(result, lambdas=result.start_lambdas)) == starts[lower]
+        assert result.lambda_history[0] == result.start_lambdas
+    assert gaussian_refit_criterion(c, starts[1]) < gaussian_refit_criterion(c, starts[0])
+
+
+def test_a_second_search_in_the_same_valley_stops_and_changes_nothing():
+    """A user fitting ``fit_ncv`` on a unimodal curve would pay for a full second search or see smoothing parameters move if the second start did not stop in the same valley."""
+    c = curve()
+    alone = search(
+        c.problem, c.nb, configured=c.configured, start={"t": np.exp(share_start(c)[0])}
+    ).result
+    both = search(c.problem, c.nb, configured=c.configured).result
+    assert both.lambdas["t"] == pytest.approx(alone.lambdas["t"], rel=1e-12)
+    assert both.lambda_history == alone.lambda_history and both.n_reml_iter == alone.n_reml_iter
+    assert 1 <= both.n_evaluations - alone.n_evaluations < alone.n_evaluations
+
+
+def test_one_terms_descent_does_not_hide_anothers_second_minimum():
+    """A user fitting two smooth terms would miss one term's lower minimum if the other term's drop along the joining line hid a ridge between two wells.
+
+    Component 0 has wells at -2 and 3 across a ridge at 0; component 1 has a bowl at 1.
+    """
+
+    def wells(x):
+        value = 100 + 0.02 * (x[0] ** 4 / 4 - x[0] ** 3 / 3 - 3 * x[0] ** 2) + (x[1] - 1) ** 2
+        return value, [0.02 * x[0] * (x[0] + 2) * (x[0] - 3), 2 * (x[1] - 1)]
+
+    descent = Descent(written(wells), LambdaBox())
+    descent.run(np.array([-2.0, 1.0]))
+    descent.beside = descent.outcome()[0]
+    assert descent.joined(descent.at(np.array([-1.0, 4.0])))
+    assert not descent.joined(descent.at(np.array([4.5, 1.0])))  # beyond the well at 3
+    descent.run(np.array([1.0, 4.0]))
+    np.testing.assert_allclose(descent.beside.rho, [-2.0, 1.0])
+    np.testing.assert_allclose(descent.outcome()[0].rho, [3.0, 1.0], atol=0.01)
 
 
 def test_default_start_leaves_each_penalty_half_its_range():
@@ -431,16 +490,17 @@ def test_penalty_without_a_range_starts_at_its_fallback():
     with warnings.catch_warnings(), np.errstate(all="raise"):
         warnings.simplefilter("error")
         nothing = replace(problem, blocks=((columns, np.zeros_like(S)),))
-        np.testing.assert_array_equal(edf_share_start(nothing, fit, box, fallback), fallback)
+        np.testing.assert_array_equal(edf_share_start(nothing, fit, box, fallback)[0], fallback)
         flat = fit.data_gram.copy()
         flat[columns, columns][0, :] = 0.0
         flat[columns, columns][:, 0] = 0.0
-        got = edf_share_start(problem, replace(fit, data_gram=flat), box, fallback)
+        got = edf_share_start(problem, replace(fit, data_gram=flat), box, fallback)[0]
         block = flat[columns, columns]
         assert got[0] == pytest.approx(np.log(np.trace(block) / np.trace(S)), rel=1e-12)
         for without in (np.zeros_like(flat), None):
             empty = replace(fit, data_gram=without)
-            np.testing.assert_array_equal(edf_share_start(problem, empty, box, fallback), fallback)
+            starts = edf_share_start(problem, empty, box, fallback)
+            np.testing.assert_array_equal(starts, [fallback, fallback])
 
 
 @pytest.mark.parametrize("start", [None, {"t": 1.0}], ids=["default", "given"])
@@ -880,8 +940,8 @@ def test_search_with_no_finite_criterion_invents_no_optimum(monkeypatch):
     c, result = forced_no_finite_criterion(monkeypatch)
     assert result.objective is None and result.gradient is None
     assert result.objective_history == [] and result.n_reml_iter == 0
-    assert result.infeasible_trials == result.n_evaluations == 2
-    assert result.infeasible_reasons == {"non_finite": 2}
+    assert result.infeasible_trials == result.n_evaluations == 3
+    assert result.infeasible_reasons == {"non_finite": 3}
     assert result.lambdas == result.start_lambdas
     assert not result.converged and result.bound_pressure == ()
 
@@ -1223,9 +1283,9 @@ def test_trial_past_the_limit_on_kept_rows_fits_is_infeasible_and_says_so(monkey
     monkeypatch.setattr(engine._Trial, "questionable", np.inf)
     result = search(replace(c.problem), c.nb, configured=c.configured).result
     assert result.termination_reason == "no_finite_criterion" and not result.converged
-    assert result.objective is None and result.infeasible_trials == result.n_evaluations == 2
-    assert result.infeasible_reasons == {"kept_rows_limit": 2}
-    assert result.work["kept_fits"] == 2 * (engine.KEPT_FITS + 1)
+    assert result.objective is None and result.infeasible_trials == result.n_evaluations == 3
+    assert result.infeasible_reasons == {"kept_rows_limit": 3}
+    assert result.work["kept_fits"] == 3 * (engine.KEPT_FITS + 1)
     monkeypatch.setattr(engine, "KEPT_FITS", c.nb.m)
     afforded = search(replace(c.problem), c.nb, configured=c.configured).result
     assert afforded.converged and afforded.infeasible_reasons == {}

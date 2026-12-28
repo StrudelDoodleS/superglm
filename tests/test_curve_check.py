@@ -142,18 +142,18 @@ def test_where_reml_has_two_minima_the_one_a_refit_stops_in_is_read():
 
 
 @pytest.mark.filterwarnings("ignore::superglm.ExperimentalWarning")
-def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in(monkeypatch):
+def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in():
     """A user checking SuperGLM, SuperLSS, NegativeBinomialLS or fit_ncv under bimodal smoothing would see a saving that disagrees with their own refit.
 
-    Compares against each refit's change in ``-2 * log_likelihood + 2 * effective_df``
-    and confirms ``fit_ncv`` follows ``START_SHARE``.
+    Compares against each refit's change in ``-2 * log_likelihood + 2 * effective_df``.
     """
     x = (np.arange(2_000) + 0.5) / 2_000
     slow, waves = 0.4 + 0.5 * np.sin(3 * x), np.sin(14 * np.pi * x)
     X, y = pd.DataFrame({"x": x}), _by_formula(2_000, slow + 0.26 * waves, law=norm)
     share = 4 / (4 + np.exp(slow + 0.22 * waves))
     claims = _by_formula(2_000, 4, share, law=nbinom)
-    weak = _by_formula(2_000, slow + 0.14 * waves, law=norm)
+    # fit_ncv's lower minimum is the smoother curve at wave 0.14 and the wigglier one at 0.18.
+    weak, strong = (_by_formula(2_000, slow + wave * waves, law=norm) for wave in (0.14, 0.18))
 
     def glm(k):
         model = SuperGLM(family="gaussian", features={"x": Spline(k=k)}).fit_reml(X, y)
@@ -174,18 +174,20 @@ def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in(monkeypatch):
         fits = 2 * float(np.sum(nbinom.logpmf(claims, size, size / (size + mean))))
         return fitted, fits, fitted.result_.total_effective_df
 
-    def held_out(k):
-        model = SuperGLM(family="gaussian", features={"x": Spline(k=k)}).fit_ncv(X, weak)
+    def held_out(k, response=weak):
+        model = SuperGLM(family="gaussian", features={"x": Spline(k=k)}).fit_ncv(X, response)
         return model, -model.result.deviance, model.result.effective_df
 
-    for fit, wavy in ((glm, True), (lss, False), (counts, True), (held_out, None)):
+    def held_out_strong(k):
+        return held_out(k, strong)
+
+    ways = ((glm, True), (lss, False), (counts, True), (held_out, False), (held_out_strong, True))
+    for fit, wavy in ways:
         (model, before, small), (_, after, big) = fit(10), fit(28)
         row = model.curve_check(k=28).iloc[0]
-        assert wavy is None or (big > 15) is wavy
+        assert (big > 15) is wavy
         judged = after - before - 2 * (big - small)
         assert row["saves"] == pytest.approx(judged, abs=0.1 + row["saves_se"] / 4)
-    monkeypatch.setattr(curve_diagnostics, "START_SHARE", 0.01)
-    assert abs(model.curve_check(k=28)["saves"][0]) < 0.1
 
 
 @pytest.mark.parametrize("smoothed", [True, False], ids=["REML in mgcv", "statsmodels"])

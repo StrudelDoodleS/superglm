@@ -145,13 +145,16 @@ def test_each_pieces_terms_are_its_own_curves_and_rows(method):
         rows = _rows(case, piece)
         frame = case.X.iloc[rows].reset_index(drop=True)
         for local, term in session.terms.items():
+            points = term.metadata["n_points"]
             if piece == "exceedance":
-                inference = splice.exceedance_.term_inference(local, centering="native")
+                inference = splice.exceedance_.term_inference(
+                    local, n_points=points, centering="native"
+                )
                 effect, column = inference.log_relativity, local
             else:
                 parameter, column = local.split(":")
                 inference = models[piece].term_inference(
-                    parameter, column, X_train=frame, n_points=200, simultaneous=False
+                    parameter, column, X_train=frame, n_points=points, simultaneous=False
                 )
                 effect = inference.effect
             np.testing.assert_allclose(term.original_log_effect, effect, rtol=1e-12, atol=1e-14)

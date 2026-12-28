@@ -212,7 +212,8 @@ def _explained_deviance(
     A mathematically constant response can acquire a positive null deviance because
     its floating-point weighted mean differs by a few ulps.  The null model is
     treated as exact only when the active response values are exactly constant and
-    each agrees with its null prediction within eight local ulps.
+    each agrees with its null prediction within eight local ulps. An all-zero response
+    under positive null means has null mean 0, leaving no deviance to explain.
     """
     if null_deviance <= 0.0:
         return 0.0
@@ -229,6 +230,8 @@ def _explained_deviance(
     active_observed = observed[active]
     if not np.all(active_observed == active_observed[0]):
         return float(1.0 - deviance / null_deviance)
+    if active_observed[0] == 0.0 and np.all(baseline[active] > 0.0):
+        return 0.0
     with np.errstate(over="ignore", invalid="ignore"):
         difference = np.abs(observed - baseline)
     tolerance = 8.0 * np.maximum(_ulp_size(observed), _ulp_size(baseline))

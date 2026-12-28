@@ -16,7 +16,12 @@ from numpy.typing import NDArray
 
 from superglm.distributional.terms import ParameterTermEffect
 from superglm.editor._types import EditableTerm
-from superglm.editor.terms import term_from_inference, term_type_from_spec, term_weights_from_data
+from superglm.editor.terms import (
+    chart_points,
+    term_from_inference,
+    term_type_from_spec,
+    term_weights_from_data,
+)
 from superglm.features.points import TermPoint
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
@@ -117,9 +122,7 @@ def lss_term_inference(
     )
 
 
-def lss_editable_terms(
-    view, keys, *, n_points: int, with_se: bool, train
-) -> dict[str, EditableTerm]:
+def lss_editable_terms(view, keys, *, n_points, with_se: bool, train) -> dict[str, EditableTerm]:
     """The editable terms for ``keys`` of ``view``, weighted by the ``train`` rows' exposure.
 
     Each carries the values a shaped range is counted on (``shape_support``).
@@ -129,8 +132,12 @@ def lss_editable_terms(
 
     editable: dict[str, EditableTerm] = {}
     for key in keys:
-        inference = view.term_inference(key, with_se=with_se, n_points=n_points)
+        points = chart_points(
+            n_points, view._specs[key], train.X, train.sample_weight, key, view.column_of(key)
+        )
+        inference = view.term_inference(key, with_se=with_se, n_points=points)
         term = term_from_inference(inference)
+        term.metadata["n_points"] = points
         term.metadata["term_type"] = term_type_from_spec(view._specs[key])
         if term.metadata["term_type"] == "piecewise":
             # A carried edit reads whether the term holds flat or continues its end slopes.

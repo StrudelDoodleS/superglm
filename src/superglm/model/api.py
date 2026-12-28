@@ -805,6 +805,8 @@ class SuperGLM:
         ``intercept_path`` are raw coefficients: beside a numeric column far
         from zero, rebuilding predictions from them cancels the column's
         offset (``PathResult``); predict with a fitted model instead.
+        With ``NegativeBinomial("auto")``, one size is estimated as in :meth:`fit`
+        and held fixed across the whole path.
         """
         with fit_record(self, "fit_path", locals()):
             from superglm.diagnostics.separation import disclosure_scope
@@ -2428,12 +2430,13 @@ class SuperGLM:
             initial estimate; the joint theta and smoothing search stops at
             ``1e-3`` relative.
         ci_alpha : float, optional
-            Compute the ``1 - ci_alpha`` likelihood-ratio interval at the
-            published mean before returning. It is inverted from that mean's
-            own profile optimum; where theta_hat is not it (an alternation or
-            joint refinement that stopped short, or theta_hat outside that
-            interval), a caution is warned, recorded, and shown in the
-            interval's status.
+            Compute the ``1 - ci_alpha`` likelihood-ratio interval before
+            returning (after a REML fit, profiling the REML criterion with two
+            to seven REML refits). For fixed-mean intervals, the interval is
+            inverted from the published mean's own profile optimum; where
+            ``theta_hat`` differs (an alternation or joint search that stopped
+            short, or ``theta_hat`` outside the interval), a caution is warned,
+            recorded, and shown in the interval's status.
         max_reml_iter : int, optional
             Outer-iteration budget for each REML fit in the joint search.
             Requires ``fit_mode="reml"`` or ``"inherit"`` resolving to REML;
@@ -3396,7 +3399,14 @@ class SuperGLM:
         *,
         n_grid: int = 500,
     ) -> SuperGLM:
-        """Repair postfit monotone and curvature-constrained spline terms."""
+        """Repair post-fit monotone and curvature-constrained spline terms.
+
+        Under a log link the intercept is shifted to preserve the weighted
+        predicted total of the training rows, except on edited models or
+        canonical links whose likelihood holds the design total directly. A
+        ``RuntimeWarning`` is emitted whenever a repair moves the training
+        predicted total by more than 1%.
+        """
         with self._parallel_scope():
             from superglm.model import shape_ops
 

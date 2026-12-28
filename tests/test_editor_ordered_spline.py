@@ -240,10 +240,27 @@ def test_a_level_edit_keeps_the_spline_through_the_levels_and_a_handle_keeps_the
     )
 
 
-def test_a_level_edit_the_basis_cannot_follow_joins_the_levels_until_a_handle_move(narrow):
+@pytest.mark.parametrize("kind", ["ps", "cr"])
+def test_handles_stay_after_a_level_edit_the_basis_cannot_follow_is_saved(kind):
+    """A user reopening a saved ordered spline after a level-only edit would lose its control handles if recovery did not account for the saved hand-drawn adjustment."""
+    model, _ = _fit(Spline(kind=kind, k=5), specials=())
+    session = EditorSession.from_model(model, terms=["band"])
+    session.select_levels("band", ["3"]).shift("band", 0.4)
+    reopened = EditorSession.from_model(session.to_model(), terms=["band"])
+    assert session_payload(reopened)["band"]["spline_view"]["available"] is True
+    drawn = reopened.terms["band"].edited_log_effect.copy()
+    np.testing.assert_allclose(drawn, session.terms["band"].edited_log_effect, atol=1e-9)
+    handles = reopened.control_points("band")
+    reopened.move_control_point("band", 1, float(handles["log_effect"][1] + 0.1))
+    np.testing.assert_allclose(
+        reopened.terms["band"].edited_log_effect, drawn + 0.1 * handles["basis"][1], atol=1e-12
+    )
+
+
+def test_a_level_edit_the_basis_cannot_follow_keeps_its_place_through_a_handle_move(narrow):
     # Mutation check: `spline_fits_levels` answering True whatever the edit
     # has the chart draw the least-change spline, which misses the shifted
-    # level; answering False after a handle move joins levels that lie on it.
+    # level.
     model, _ = narrow
     session = EditorSession.from_model(model, terms=["band"])
     term = session.terms["band"]
@@ -262,10 +279,13 @@ def test_a_level_edit_the_basis_cannot_follow_joins_the_levels_until_a_handle_mo
     assert residual > _least_squares_bound(basis, start, current, effects)
     assert session_payload(session)["band"]["spline_view"]["fits_levels"] is False
 
-    # A handle move writes every smooth level as B(level positions) @ c.
+    # Moving a handle adds column 0 of B(level positions) times the move so shifted levels keep their offset.
     controls = session.control_points("band")
     session.move_control_point("band", 0, float(controls["log_effect"][0] + 0.1))
-    assert session_payload(session)["band"]["spline_view"]["fits_levels"] is True
+    np.testing.assert_allclose(
+        term.edited_log_effect[: len(SMOOTH)], effects + 0.1 * basis[:, 0], atol=1e-12
+    )
+    assert session_payload(session)["band"]["spline_view"]["fits_levels"] is False
 
     # Undo takes the move back: the shift is again the latest level edit.
     session.undo()

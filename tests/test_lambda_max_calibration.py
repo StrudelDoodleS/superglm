@@ -10,11 +10,20 @@ non-canonical links.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import SuperGLM
+from superglm import (
+    Categorical,
+    GroupElasticNet,
+    GroupLasso,
+    NegativeBinomial,
+    Numeric,
+    SuperGLM,
+)
 from superglm.features.spline import Spline
 from superglm.model.base import compute_lambda_max
 
@@ -164,3 +173,79 @@ def test_sparse_group_lambda_max_is_the_composite_kkt_boundary(alpha):
 
     assert active(lambda_max * 1.05) == 0, f"alpha={alpha}: not all-zero above lambda_max"
     assert active(lambda_max * 0.90) > 0, f"alpha={alpha}: lambda_max too large"
+
+
+@pytest.mark.parametrize(
+    "family, left_alone", [("poisson", False), ("gamma", False), ("poisson", True)]
+)
+def test_auto_penalty_starts_from_the_null_with_its_offset_and_free_terms(family, left_alone):
+    """A user fitting with ``selection_penalty="auto"`` alongside an offset or untargeted terms would get a miscalibrated starting penalty if ``lambda_max`` were read at the plain weighted mean instead of the null fit (Yang and Hastie 2024, section 3.5)."""
+    rng = np.random.default_rng(5)
+    n = 4000
+    X = pd.DataFrame(
+        {
+            "a": rng.normal(size=n),
+            "b": rng.normal(size=n),
+            "f": rng.integers(0, 5, n).astype(str),
+        }
+    )
+    exposure = rng.uniform(0.05, 1.0, n)
+    mean = exposure * np.exp(-2.0 + 0.3 * X["a"] + 0.8 * (X["f"] == "1"))
+    y = rng.poisson(mean) if family == "poisson" else rng.gamma(2.0, mean / 2.0)
+    targeted = ["a", "b"] if left_alone else ["a", "b", "f"]
+
+    def fit(strength):
+        return SuperGLM(
+            family=family,
+            features={"a": Spline(kind="ps", k=6), "b": Numeric(), "f": Categorical()},
+            penalty=GroupLasso(lambda1=strength, features=targeted if left_alone else None),
+        ).fit(X, y, offset=np.log(exposure))
+
+    def kept(model):
+        groups = [group for group in model._groups if group.feature_name in targeted]
+        return sum(np.linalg.norm(model.result.beta[group.sl]) > 1e-7 for group in groups)
+
+    largest = 10.0 * fit("auto")._selection_penalty_fitted
+    assert kept(fit(1.02 * largest)) == 0
+    assert kept(fit(0.95 * largest)) > 0
+
+
+def test_a_ridge_only_penalty_says_auto_has_no_strength_to_start_from():
+    """A user passing ``GroupElasticNet(alpha=0)`` to ``fit()`` with ``"auto"`` or to ``fit_path()`` without ``lambda_seq`` would silently receive an unpenalised fit without being told that pure ridge zeroes no term."""
+    frame = _frame(n=200)
+    y = np.random.default_rng(1).poisson(1.0, 200)
+    for call in ("fit", "fit_path"):
+        strength = {"lambda1": "auto"} if call == "fit" else {}
+        model = SuperGLM(
+            family="poisson",
+            penalty=GroupElasticNet(alpha=0.0, **strength),
+            features={"a": Spline(kind="ps", k=6)},
+        )
+        with pytest.warns(UserWarning, match="pure ridge"):
+            getattr(model, call)(frame, y)
+        with warnings.catch_warnings():  # Explicit lambda_seq needs no lambda_max.
+            warnings.simplefilter("error")
+            model.fit_path(frame, y, lambda_seq=[2.0, 1.0])
+
+
+@pytest.mark.parametrize("free", [False, True])
+def test_auto_penalty_is_read_at_the_size_the_fit_ends_with(free):
+    """A user combining ``NegativeBinomial("auto")`` with ``selection_penalty="auto"`` or ``fit_path()`` would get a penalty calibrated at size 1 (116 instead of 56) or an error instead of matching the fitted size."""
+    rng = np.random.default_rng(509)
+    X = pd.DataFrame({"x": rng.normal(size=2500), "z": rng.integers(0, 2, 2500)})
+    exposure = rng.uniform(0.01, 2.0, 2500)
+    mean = exposure * np.exp(1.0 + 0.65 * X["x"] + 0.5 * X["z"])
+    y = rng.negative_binomial(0.4, 0.4 / (0.4 + mean)).astype(float)
+
+    def model(theta, strength):
+        features = {"x": Numeric(), "z": Numeric()} if free else {"x": Numeric()}
+        penalty = GroupLasso(lambda1=strength, features=["x"])
+        return SuperGLM(family=NegativeBinomial(theta), penalty=penalty, features=features)
+
+    found = model("auto", "auto").fit(X, y, offset=np.log(exposure))
+    typed = model(found.theta_, "auto").fit(X, y, offset=np.log(exposure))
+    assert found.selection_penalty_ == pytest.approx(typed.selection_penalty_, rel=1e-6)
+    path = model("auto", None)
+    strengths = path.fit_path(X, y, offset=np.log(exposure), n_lambda=3).lambda_seq
+    typed = model(path.theta_, "auto").fit(X, y, offset=np.log(exposure))
+    assert strengths[0] == pytest.approx(10.0 * typed.selection_penalty_, rel=1e-6)

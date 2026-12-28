@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import threading
 import weakref
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import FrozenInstanceError
 
 import numpy as np
@@ -11,6 +12,7 @@ import pytest
 
 from superglm import Spline, SuperGLM
 from superglm.editor import EditorSession
+from superglm.editor import widget as widget_module
 from superglm.editor.evaluation import default_metrics_dataset
 from superglm.editor.evidence import EvidenceCoordinator, EvidenceKey, EvidenceOutcome
 
@@ -582,6 +584,62 @@ def test_evidence_records_are_immutable():
         key.model = 2
     with pytest.raises(FrozenInstanceError):
         outcome.status = "superseded"
+
+
+def test_two_windows_asking_about_one_model_are_both_answered(evidence_widget):
+    """A user with two browser windows or panels querying the same model would see one panel report 'superseded' if the shared editor lane dropped waiting jobs for the same model."""
+    lane, release = evidence_widget._evidence, threading.Event()
+    try:
+        lane.submit(EvidenceKey("a", "score", "train"), lambda: {"ran": release.wait(timeout=5)})
+        report = lane.submit(EvidenceKey("b", "paired", "validation"), lambda: {"value": 1})
+        metrics = lane.submit(EvidenceKey("b", "materialize", "statistics"), lambda: {"value": 2})
+        assert not report.done()
+        release.set()
+        assert [report.result(timeout=5).payload, metrics.result(timeout=5).payload] == [
+            {"value": 1},
+            {"value": 2},
+        ]
+    finally:
+        release.set()
+
+
+def test_a_request_an_edit_overtook_takes_no_place_from_the_model_in_force(
+    evidence_widget, monkeypatch
+):
+    """A user making an edit while an older validation request is in flight would see the new model's validation request wrongly superseded if stale requests were admitted to the queue."""
+    widget, session = evidence_widget, evidence_widget.session
+    old = widget._state()["in_force"]
+    held, resume, waiting, release = (threading.Event() for _ in range(4))
+    key_of = widget_module.EvidenceKey
+
+    def key(model, kind, discriminator):
+        if model == old:
+            held.set()
+            assert resume.wait(timeout=10)
+        return key_of(model, kind, discriminator)
+
+    def submit(asked, compute, admit=widget._evidence.submit):
+        work = admit(asked, compute)
+        waiting.set()
+        return work
+
+    monkeypatch.setattr(widget_module, "EvidenceKey", key)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            widget._evidence.submit(key_of("busy", "score", ""), lambda: {"ok": release.wait(10)})
+            monkeypatch.setattr(widget._evidence, "submit", submit)
+            before = pool.submit(widget._report, "validation", in_force=old)
+            assert held.wait(timeout=10)
+            session.shift("x_spline", 0.1)
+            now = pool.submit(widget._report, "validation", in_force=widget._state()["in_force"])
+            assert waiting.wait(timeout=10)
+            resume.set()
+            wait([before, now], timeout=10, return_when=FIRST_COMPLETED)
+        finally:
+            resume.set()
+            release.set()
+        assert before.result(timeout=20)["status"] == "superseded"
+        assert "status" not in now.result(timeout=20)
 
 
 def test_same_running_evidence_key_shares_one_computation():

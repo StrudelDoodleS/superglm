@@ -702,15 +702,14 @@ function profileEstimateCIText(estimate) {
   if (!low || !high) {
     return estimate.ci_status === "not computed" ? "CI not computed" : "CI pending";
   }
-  return `CI [${low}, ${high}]${profileCensoredSuffix(estimate.ci_status)}`;
+  return `CI [${low}, ${high}]${profileCISuffix(estimate.ci_status)}`;
 }
 
 // A censored side is where the search stopped, not a likelihood-ratio crossing;
 // a caution says the interval is not about the estimate as it stands.
-const MARKED_CI_STATUSES = new Set(["censored", "caution", "censored with caution"]);
-
-function profileCensoredSuffix(status) {
-  return MARKED_CI_STATUSES.has(status) ? ` ${status}` : "";
+// "approximate" means the interval treats the fitted means as known.
+function profileCISuffix(status) {
+  return status && status !== "available" ? ` ${status}` : "";
 }
 
 function profileLegendItem({ color, label, detail, isBest }) {
@@ -766,15 +765,15 @@ function renderCompactSummary(payload, viewModel, query) {
   // Family, link, method and the four headline figures are the header's
   // (renderSummaryHeader); a profiled distribution parameter stays here.
   const facts = [];
-  if (model.tweedie_p !== null && model.tweedie_p !== undefined) {
-    facts.push(["Tweedie p", model.tweedie_p]);
-    const ci = Array.isArray(model.tweedie_p_ci) ? model.tweedie_p_ci : null;
-    const ciText = ci && ci.length >= 2
-      ? `[${formatProfileNumber(ci[0])}, ${formatProfileNumber(ci[1])}]${profileCensoredSuffix(model.tweedie_p_ci_status)}`
-      : model.tweedie_p_ci_status || "not computed";
-    facts.push(["Tweedie p CI", ciText]);
+  for (const [key, label] of [["tweedie_p", "Tweedie p"], ["nb_theta", "NB2 theta"]]) {
+    if (model[key] === null || model[key] === undefined) continue;
+    facts.push([label, model[key]]);
+    const [ci, status] = [model[`${key}_ci`], model[`${key}_ci_status`]];
+    const ciText = Array.isArray(ci) && ci.length >= 2
+      ? `[${formatProfileNumber(ci[0])}, ${formatProfileNumber(ci[1])}]${profileCISuffix(status)}`
+      : status || "not computed";
+    facts.push([`${label} CI`, ciText]);
   }
-  if (model.nb_theta !== null && model.nb_theta !== undefined) facts.push(["NB2 theta", model.nb_theta]);
   return `
     <div class="compact-summary">
       ${facts.length ? `<div class="summary-facts">

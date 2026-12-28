@@ -14,6 +14,7 @@ from superglm import (
     Numeric,
     PSpline,
     RandomEffect,
+    Spline,
     SuperGLM,
 )
 from superglm._family_link import _CONVEX_DEVIANCE_LINKS
@@ -70,6 +71,37 @@ def test_apply_shape_postfit_repairs_convex_term():
     assert repair.kind == "convex"
     assert repair.max_violation_after <= 1e-8
     assert repair.max_violation_after <= repair.max_violation_before
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_repair_keeps_the_books_predicted_total(discrete):
+    """A user repairing a log-linked SuperGLM curve would see the training weighted predicted total shift on exact or binned fits if the intercept did not preserve it."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 1500)})
+    y = rng.gamma(1.0, 50.0 * np.exp(3.5 * np.exp(-(((X.x - 0.9) / 0.05) ** 2))))
+    weights = np.where(X.x < 0.5, 0.5, 1.0)
+    spline = Spline(kind="bs", k=10, constraint=Constraint.postfit.increasing)
+    model = SuperGLM(family="gamma", features={"x": spline}, discrete=discrete)
+    model.fit_reml(X, y, sample_weight=weights)
+    before = model.predict(X)
+    model.apply_shape_postfit(X, sample_weight=weights)
+    assert np.max(np.abs(np.log(model.predict(X) / before))) > 0.01
+    np.testing.assert_allclose(weights @ model.predict(X), weights @ before, rtol=1e-10)
+
+
+def test_a_repair_that_moves_a_binned_poisson_total_says_so():
+    """A user repairing a coarsely binned Poisson model would see the row-level predicted total drift silently because the likelihood holds the total on the binned design rather than on exact rows."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"x": rng.beta(1.0, 4.0, 900)})
+    y = rng.poisson(2.0 * np.exp(2.5 * X.x) * (1.0 + np.sin(9.0 * X.x) ** 2)).astype(float)
+    spline = Spline(kind="bs", k=8, constraint=Constraint.postfit.decreasing)
+    model = SuperGLM(family="poisson", features={"x": spline}, discrete=True, n_bins=4)
+    before = model.fit_reml(X, y).predict(X).sum()
+    with pytest.warns(RuntimeWarning, match="moved the predicted total") as caught:
+        model.apply_shape_postfit(X)
+    after = model.predict(X).sum()
+    assert abs(after / before - 1.0) > 0.01
+    assert any(f"from {before:,.6g} to {after:,.6g} (" in str(w.message) for w in caught)
 
 
 def test_apply_shape_postfit_installs_one_synchronized_revision_without_row_copies():

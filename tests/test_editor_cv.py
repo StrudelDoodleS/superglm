@@ -271,6 +271,58 @@ def test_final_fit_carries_an_edit_on_an_integer_column_as_on_the_same_column_as
     np.testing.assert_array_equal(predictions[0], predictions[1])
 
 
+def _whole_ages(extrapolation="clip"):
+    """Whole ages 18 to 85 with a normal response: the rows 25 to 70 train, the rest validate."""
+    from superglm.editor.cv import capture_final_fit, run_final_fit
+
+    age = np.tile(np.arange(18.0, 86.0), 12)
+    X = pd.DataFrame({"age": age})
+    y = np.sin(age / 9.0) + np.random.default_rng(6).normal(0.0, 0.1, age.size)
+    train = (age >= 25.0) & (age <= 70.0)
+    curve = Spline(kind="cr", n_knots=6, extrapolation=extrapolation)
+    model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"age": curve})
+    model.fit(X[train], y[train])
+    splits = {"train_data": (X[train], y[train]), "validation_data": (X[~train], y[~train])}
+
+    def final(session):
+        return run_final_fit(capture_final_fit(session), _Context()).model
+
+    return model, splits, final
+
+
+def _apart(model, *ages):
+    """The predictions at ``ages``, each less the one at age 60."""
+    values = model.predict(pd.DataFrame({"age": [60.0, *ages]}))
+    return values[1:] - values[0]
+
+
+@pytest.mark.parametrize("counts", [(200, 249), (249, 200)])
+def test_final_fit_keeps_a_second_edit_whose_chart_has_other_points(counts):
+    """A user adding a second edit after reopening a saved curve on a different grid count (200 vs 249 points) would see the second edit attenuated in Final fit."""
+    model, splits, final = _whole_ages()
+    first = EditorSession.from_model(model, n_points=counts[0], **splits)
+    first.select_x("age", 30.0, 35.0).shift("age", 0.2)
+    second = EditorSession.from_model(first.to_model(), n_points=counts[1], **splits)
+    second.select_x("age", 45.0, 48.0).shift("age", 0.3)
+    ages = np.arange(25.0, 71.0)
+    drawn = second.to_model()
+    np.testing.assert_allclose(_apart(final(second), *ages), _apart(drawn, *ages), atol=1e-3)
+    saved = EditorSession.from_model(pickle.loads(pickle.dumps(drawn)), **splits)
+    np.testing.assert_allclose(_apart(final(saved), *ages), _apart(drawn, *ages), atol=1e-3)
+
+
+@pytest.mark.parametrize("extrapolation", ["extend", "clip"])
+def test_final_fit_keeps_an_edited_curve_past_the_training_ends_as_predict_does(extrapolation):
+    """A user running Final fit across validation rows outside the training range (18 to 85 vs 25 to 70) would see an extending edited spline flattened at the training ends instead of continuing as ``predict()`` does."""
+    model, splits, final = _whole_ages(extrapolation)
+    session = EditorSession.from_model(model, **splits)
+    session.select_x("age", 40.0, 50.0).shift("age", 0.2)
+    ages = [18.0, 21.0, 25.0, 45.0, 70.0, 78.0, 85.0]
+    np.testing.assert_allclose(
+        _apart(final(session), *ages), _apart(session.to_model(), *ages), atol=1e-3
+    )
+
+
 # ── Stored folds and the supplied result's rows ──────────────────
 
 

@@ -186,8 +186,9 @@ def test_run_cv_fits_with_the_offsets_of_the_rows_the_folds_index():
     assert run.result.mean_scores == pytest.approx(result.mean_scores, rel=1e-9)
 
 
+@pytest.mark.pins_behaviour
 def test_run_cv_puts_an_edit_of_every_part_back_on_each_fold():
-    """Hand edits in the body, exceedance and tail are carried onto every fold as held curves,
+    """Pins that hand edits in the body, exceedance and tail are carried onto every fold as held curves,
     producing the same fold scores as fitting, editing and scoring each fold manually."""
     case, result = _case("split")
     session = _open("split")
@@ -213,7 +214,7 @@ def test_run_cv_puts_an_edit_of_every_part_back_on_each_fold():
         X.iloc[train],
         y[train],
         counts[train],
-        n_points=session.n_points,
+        n_points=plan.n_points,
     )
     table = fold.scores(X.iloc[test], y[test], sample_weight=counts[test])
     row = run.result.fold_scores.loc[1]

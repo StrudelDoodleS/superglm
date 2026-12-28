@@ -305,7 +305,7 @@ class SpliceSession(EditorSession):
         pieces: Mapping[str, EditorSession],
         *,
         evaluation_data: Mapping[str, Any],
-        n_points: int = 200,
+        n_points: Any = None,
         with_se: bool = True,
         cv: Any = None,
         cv_data: Any = None,
@@ -393,7 +393,9 @@ class SpliceSession(EditorSession):
             for chosen in session._selection.values()
         )
         keys = {piece: list(session.terms) for piece, session in self.pieces.items()}
-        self.pieces = piece_sessions(self.model, keys, n_points=self.n_points, with_se=self.with_se)
+        self.pieces = piece_sessions(
+            self.model, keys, n_points=self._chart_points, with_se=self.with_se
+        )
         for entry in [*self._done, *self._undone]:
             self._move(entry, "forget")
         self._opened_state = state
@@ -668,7 +670,7 @@ def open_splice(
     splice: Any,
     terms: Sequence[str] | None = None,
     *,
-    n_points: int = 200,
+    n_points: int | None = None,
     centering: str = "native",
     with_se: bool = True,
     train_data: Any = None,

@@ -310,8 +310,10 @@ class _DrawBlocks:
     def __call__(self, b: int) -> NDArray[np.float64]:
         start = b - b % self.size
         if start != self.start:
-            subset = dataclasses.replace(
-                self.draws, coefficients=self.draws.coefficients[start : start + self.size]
+            subset = dataclasses.replace(  # Offset the seed per block so unseen levels draw fresh effects.
+                self.draws,
+                coefficients=self.draws.coefficients[start : start + self.size],
+                seed=self.draws.seed + start,
             )
             if self.held and self.designs is None:
                 self.designs = _frame_designs(self.fit, self.rows.frame)

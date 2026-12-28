@@ -15,7 +15,8 @@ parameter's link scale, in the same metric: the penalized curvature at the coeff
 repaired, the fit's own at the fit, on the term, with that parameter's intercept profiled
 (``_term_precision``, ``_curvature_at``). The basis carries the fit's centring, so a repair keeps
 the term's training mean on that scale; the parameter's intercept is then re-estimated on the
-joint likelihood of the retained rows with every term and every other parameter held. A
+joint likelihood of the retained rows with every term and every other parameter held, or
+for a log-linked mean shifted to keep the training rows' predicted total (``_final_intercepts``). A
 projection the dropped term beats is continued as SuperGLM continues one
 (``_continued_repair``), and where no curve the rule allows beats it, the term is published
 flat, with a warning. The result is published as a revision of the fit (``revision.py``):
@@ -38,6 +39,8 @@ from numpy.typing import NDArray
 from scipy.optimize import minimize_scalar
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm.distributional.family import DefaultPredictionFamily
+from superglm.distributional.posterior import _log_mean
 from superglm.distributional.results.shape import ShapeRepairRecord
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.features.constraint import rules_of
@@ -1312,8 +1315,10 @@ def repaired_model(
         _grid_weights,
         _repairer,
         flat_publication_message,
+        say_a_moved_total,
     )
 
+    published = fitted  # Pre-repair model as predicted, including any hand-drawn curves.
     fitted = _edits_in_coefficients(fitted, X_train, n_grid)
     terms = postfit_terms(fitted)
     for term in terms:
@@ -1480,11 +1485,11 @@ def repaired_model(
             and fitted.layout.predictor(term.parameter).intercept_index is not None
         )
     )
-    if len(parameters) > 1:
+    if parameters:
         from dataclasses import replace
 
         before_settling = coefficients
-        coefficients = _settled_intercepts(fitted, rows, frame, coefficients, parameters)
+        coefficients = _final_intercepts(fitted, rows, frame, coefficients, weights, parameters)
         parameter_of = {term.term: term.parameter for term in pending}
         last_record = {parameter_of[record.term]: i for i, record in enumerate(records)}
         for parameter, i in last_record.items():
@@ -1509,7 +1514,43 @@ def repaired_model(
         )
     for message in flat:
         warnings.warn(message, RuntimeWarning, stacklevel=3)
+    if isinstance(fitted.family, DefaultPredictionFamily):
+        etas = (
+            at._predict_eta_resolved(beta, frame, rows.offsets)
+            for at, beta in ((published, published.coefficients), (fitted, coefficients))
+        )
+        means = (fitted.family.default_prediction(fitted.parameters_from_eta(eta)) for eta in etas)
+        say_a_moved_total(*means, weights)
     return revised
+
+
+def _final_intercepts(fitted, rows, frame, coefficients, weights, parameters):
+    """Return ``coefficients`` with repaired ``parameters``' intercepts settled.
+
+    For an unedited model with a single log-linked mean parameter, shifts the mean intercept to
+    preserve the training rows' weighted predicted total and settles any other repaired intercepts
+    on the likelihood. Falls back to likelihood settling when editor edits are present or when
+    preserving the total leaves a row outside the family's valid parameter domain.
+    """
+    from superglm.model.shape_ops import total_keeping_shift
+
+    def scored(beta: NDArray) -> NDArray:
+        return fitted._predict_eta_resolved(beta, frame, rows.offsets)
+
+    mean = None if fitted.fit_state.hand_edit is not None else _log_mean(fitted)
+    state = None if mean is None else fitted.layout.predictors[mean]
+    if state is not None and state.name in parameters:
+        kept, family = coefficients.copy(), fitted.family
+        before, after = (scored(beta)[:, mean] for beta in (fitted.coefficients, kept))
+        kept[state.intercept_index] += total_keeping_shift(before, after, weights)
+        others = tuple(name for name in parameters if name != state.name)
+        if not getattr(family, "mean_needs_law", False) or np.all(
+            family.has_law(fitted.parameters_from_eta(scored(kept)))
+        ):
+            return _settled_intercepts(fitted, rows, frame, kept, others)
+    if len(parameters) > 1:
+        return _settled_intercepts(fitted, rows, frame, coefficients, parameters)
+    return coefficients
 
 
 def _settled_intercepts(fitted, rows, frame, coefficients, parameters):

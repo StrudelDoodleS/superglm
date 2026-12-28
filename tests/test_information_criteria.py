@@ -783,13 +783,13 @@ def test_a_refit_on_other_rows_counts_what_it_estimated_on_them(searched):
 
 
 def test_a_constant_response_has_no_smoothing_to_pay_for():
-    """A constant-response ``fit_ncv`` fit with zero dispersion must report 0 smoothing cost and finite AIC."""
+    """A user running ``fit_ncv()`` on a constant Gaussian response would see nonzero smoothing cost or a finite AIC even though an exact fit has no finite likelihood."""
     X = pd.DataFrame({"x": np.linspace(0, 1, 100)})
     model = SuperGLM(family="gaussian", features={"x": Spline(k=6)})
     model.fit_ncv(X, np.ones(100), groups=np.arange(100) % 5)
     assert model.result.phi == 0.0
     assert dict(counted_parameters(model).smoothing) == {"x": 0.0}
-    assert np.isfinite(model.summary()._info["aic"])
+    assert np.isnan(model.summary()._info["aic"])
 
 
 @pytest.mark.pins_behaviour

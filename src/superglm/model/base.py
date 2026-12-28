@@ -2042,8 +2042,14 @@ def model_build_design_matrix(
     return result.y, result.sample_weight, result.offset
 
 
-def compute_lambda_max(model, y, weights):
+def compute_lambda_max(model, y, weights, offset=...):
     """Smallest lambda1 at which all groups are zeroed (null model).
+
+    When ``offset`` is passed (``None`` for a fit without an offset), fits the
+    null model keeping the intercept, the offset and any untargeted terms
+    (Yang and Hastie 2024, section 3.5). When omitted, uses the weighted mean,
+    which matches the null fit only when the model has neither an offset nor
+    untargeted terms.
 
     Must agree with the solver's own zeroing rule.  The block-coordinate step
     zeroes group ``g`` when ``||grad_g|| <= lambda1 * g.weight``
@@ -2061,7 +2067,13 @@ def compute_lambda_max(model, y, weights):
         prior_weighted_centre,
     )
 
+    penalty = configured_penalty(model)
     mu_null = np.atleast_1d(np.asarray(initial_mean(y, weights, model._distribution), float))
+    if offset is not ...:
+        from superglm.model.fit_ops import fit_null_mean
+
+        fitted = fit_null_mean(model, penalty, y, weights, offset)
+        mu_null = fitted if np.all(np.isfinite(fitted)) else mu_null
     eta_null = model._link.link(mu_null)
     score = working_score(y, mu_null, eta_null, weights, model._distribution, model._link)
     grad = model._dm.rmatvec(score)
@@ -2074,7 +2086,6 @@ def compute_lambda_max(model, y, weights):
         prior = np.ones(model._dm.n) if weights is None else np.asarray(weights, dtype=float)
         centre = prior_weighted_centre(model._dm, prior)
         grad = np.where(dense, dense_centred_rmatvec(model._dm, score, centre), grad)
-    penalty = configured_penalty(model)
     # GroupLasso thresholds at lambda1 * w_g; the elastic-net family scales that
     # by its L1 share alpha (pirls.py radial threshold), so the lambda that
     # zeroes a group is correspondingly larger.
@@ -2084,6 +2095,12 @@ def compute_lambda_max(model, y, weights):
     alpha = 1.0 if type(penalty) is GroupLasso else float(getattr(penalty, "alpha", 1.0))
     if alpha <= 0.0 and not is_sparse_group:
         # e.g. elastic-net alpha=0 is ridge: nothing ever zeroes.
+        warn_caller(
+            "GroupElasticNet(alpha=0) is pure ridge and never zeroes a term, so 'auto' and "
+            "fit_path() without lambda_seq have no largest penalty strength to start from; "
+            "this fit uses selection_penalty=0. Pass a numeric selection_penalty, or pass "
+            "lambda_seq to fit_path()."
+        )
         return 0.0
     lmax = 0.0
     for g in model._groups:
@@ -2124,11 +2141,11 @@ def _sparse_group_zero_lambda(grad_g: NDArray, weight: float, alpha: float) -> f
     return hi
 
 
-def resolve_selection_penalty_for_fit(model, penalty: Penalty, y, weights) -> float:
-    """Resolve one ordinary-fit selection setting on attempt-owned state."""
+def resolve_selection_penalty_for_fit(model, penalty: Penalty, y, weights, offset=...) -> float:
+    """Resolve one ordinary-fit selection setting on attempt-owned state (``compute_lambda_max``)."""
     intent = normalize_selection_penalty(penalty.lambda1)
     if intent == "auto":
-        resolved = float(compute_lambda_max(model, y, weights) * 0.1)
+        resolved = float(compute_lambda_max(model, y, weights, offset) * 0.1)
     elif intent is None:
         resolved = 0.0
     else:

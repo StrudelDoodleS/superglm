@@ -69,7 +69,7 @@ from superglm.distributional.solver.binned_rows import binned_layout
 from superglm.evaluation._tail import row_chance_above
 from superglm.features.categorical import Categorical, unseen_routing_quiet
 from superglm.features.hand_drawn import drawn_on, drawn_part
-from superglm.links import SqrtLink, _declared_with
+from superglm.links import SqrtLink, _declared_with, _is_shifted_log_link
 from superglm.reml.multi_penalty import (
     _UNIT_ROUNDOFF,
     _gamma,
@@ -85,6 +85,7 @@ from superglm.solvers._structured.arrow import (
     Matrix,
     is_finite,
     kept,
+    row_forms,
 )
 
 CovarianceKind = Literal["fixed", "corrected"]
@@ -1027,13 +1028,16 @@ def _posterior_blocks(
     shift: NDArray[np.float64] | None = None,
     designs: list[tuple[slice, dict[str, Any]]] | None = None,
     held: NDArray[np.bool_] | None = None,
+    centre: Callable[[DesignRows, slice], NDArray] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
     """Yield ``posterior_parameters`` blocks with valid stand-ins and an out-of-domain mask.
 
     Each stand-in lies in the parameter's domain (``inverse_on_domain``) so
     downstream quantities can evaluate every cell before blanking or refusing
     out-of-domain draws. ``held`` forwards to ``RowDraws`` and defaults to
-    ``held_in_draws(fitted, frame, said=name_levels)``.
+    ``held_in_draws(fitted, frame, said=name_levels)``. ``centre``, when given,
+    returns the link-scale shift subtracted from each row's log-linked mean
+    draws (``_simulation_centre``).
     """
     from superglm.distributional.link_predictors import RowDraws, held_in_draws
 
@@ -1075,6 +1079,8 @@ def _posterior_blocks(
                 predictors, fitted.prediction_coefficients[None, :], rows, design, index
             )
             eta = predictors(draws.coefficients, rows, design, index)
+            if centre is not None and index == _log_mean(fitted):
+                eta -= centre(design, rows)  # Excludes unseen-level draws, which are added below.
             about = row_draws.settle(eta.T, rows, index, lambda: at_fit().T)
             values, lost = _drawn_parameter(fitted, eta, index, lambda: about().T, frame, rows, 0)
             block[:, cells, index] = values
@@ -1814,6 +1820,65 @@ def _resolved_reduce(reduce: Any) -> Callable[[NDArray], NDArray] | None:
     raise ValueError("reduce must be None, 'sum', or a callable over a (draws, rows) block")
 
 
+#: Share of conditional random-effect variance ``w`` kept in simulated totals
+#: (``_simulation_centre``): ``(1 - rho) / 2``, where ``rho`` is the ratio of third
+#: to second negative log-likelihood derivatives in the log mean (variance power
+#: minus 1 for exponential families, 1/2 for log-normal). Unlisted families keep
+#: uncentred normal draws.
+_SPREAD_KEPT: dict[str, Callable[[NDArray], Any]] = {
+    "PoissonLS": lambda theta: 0.0,
+    "GammaLS": lambda theta: 1.0,
+    "TweedieLSS": lambda theta: theta[:, 2] - 1.0,
+    "NegativeBinomialLS": lambda theta: theta[:, 0] / (theta[:, 0] + theta[:, 1]),
+    "LogNormalLS": lambda theta: 0.5,
+    "GaussianLS": lambda theta: -1.0,
+}
+
+
+def _log_mean(fitted: Any) -> int | None:
+    """Return the index of a single log-linked (or shifted-log) mean parameter, else ``None``."""
+    mean = _single_parameter(fitted.family, "mean")
+    logged = mean is not None and _is_shifted_log_link(fitted.layout.predictors[mean].link)
+    return mean if logged else None
+
+
+def _simulation_centre(
+    fitted: Any, covariance: Matrix, theta: NDArray[np.float64]
+) -> Callable[[DesignRows, slice], NDArray] | None:
+    """Return per-row link-scale shift ``v / 2 - share * w`` for centred mean draws, or ``None``.
+
+    Normal draws on a log link average ``exp(v / 2)`` times the fitted mean, where ``v`` is the
+    row's link-scale variance; the profiled first-order posterior mean keeps ``share * w`` of the
+    conditional random-effect variance ``w`` given other coefficients (Thorson and Kristensen,
+    *Fisheries Research* 175, 2016; shares in ``_SPREAD_KEPT``).
+    """
+    from superglm.distributional.link_predictors import link_predictors
+
+    mean, share = _log_mean(fitted), _SPREAD_KEPT.get(type(fitted.family).__name__)
+    if mean is None or share is None:
+        return None
+    found = link_predictors(fitted, covariance)[mean]
+    forms = row_forms(found.covariance)
+    if not found.priors:
+        return lambda design, rows: 0.5 * forms(design)
+    given = ~np.any([found.columns[term] for term in found.priors], axis=0)
+    unit = (np.arange(len(given))[:, None] == np.flatnonzero(given)).astype(float)
+    across = found.covariance @ unit
+    scale = np.sqrt(np.diagonal(across[given]))
+    scale = np.where(scale > 0.0, scale, 1.0)
+    across = across / scale
+    inverse = np.linalg.pinv(
+        across[given] / scale[:, None], rcond=len(scale) * _UNIT_ROUNDOFF, hermitian=True
+    )
+
+    def given_up(design: DesignRows, rows: slice) -> NDArray:
+        variance, shared = forms(design), design @ across
+        left = variance - np.einsum("ij,ij->i", shared @ inverse, shared)
+        return 0.5 * variance - share(theta[rows]) * np.maximum(left, 0.0)
+
+    return given_up
+
+
 def _theta_blocks(
     fitted: Any,
     frame: EagerFrame,
@@ -1824,21 +1889,30 @@ def _theta_blocks(
     seed: int,
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int,
+    centred: bool = True,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
     """Yield ``(row_slice, theta, outside)``: ``theta`` is ``(draws, rows, k)``, and
     ``outside`` ``(rows, k)`` marks a parameter with no value at some draw.
 
     ``theta`` holds a stand-in there (``_posterior_blocks``). Plug-in blocks are read-only
-    broadcasts of one row each.
+    broadcasts of one row each. When ``centred`` is true, log-linked mean draws apply
+    ``_simulation_centre``.
     """
     if parameter_uncertainty:
         # A row with no value at the fitted coefficients has none in its draws either;
         # ``_posterior_blocks`` emits the consolidated notice once for the frame.
         with unseen_routing_quiet():
-            _, at_fit = fitted._predicted_parameters(frame, offsets, warn=False)
-        draws = posterior_draws(fitted, n_draws, covariance=covariance, seed=seed)
+            fit, at_fit = fitted._predicted_parameters(frame, offsets, warn=False)
+        count = _posterior_draw_count(n_draws)
+        matrix, kind = _resolved_posterior_covariance(fitted, covariance)
         for rows, block, outside in _posterior_blocks(
-            fitted, frame, draws, offsets=offsets, chunk_rows=chunk_rows, name_levels=True
+            fitted,
+            frame,
+            _posterior_draws_from_covariance(fitted, matrix, count, covariance=kind, seed=seed),
+            offsets=offsets,
+            chunk_rows=chunk_rows,
+            name_levels=True,
+            centre=_simulation_centre(fitted, matrix, fit) if centred else None,
         ):
             yield rows, block, outside.any(axis=0) | at_fit[rows]
         return
@@ -1892,6 +1966,7 @@ def _predictive_blocks(
     seed: int,
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int,
+    centred: bool = True,
 ) -> Generator[tuple[slice, NDArray[np.float64]], None, None]:
     """Yield ``(chunk, responses)``, the ``(draws, rows)`` responses of each chunk of
     ``_theta_blocks``. A chunk draws its uniforms whole, draw-major, so no response depends on
@@ -1911,6 +1986,7 @@ def _predictive_blocks(
         seed=seed,
         offsets=offsets,
         chunk_rows=chunk_rows,
+        centred=centred,
     ):
         lost = outside.any(axis=1)
         if np.any(lost):
@@ -1976,6 +2052,7 @@ def posterior_predictive(
     covariance: CovarianceKind = "fixed",
     chunk_rows: int | None = None,
     weights: NDArray | None = None,
+    centred: bool = True,
 ) -> NDArray[np.float64]:
     """Simulate responses through the family's quantile function.
 
@@ -1998,7 +2075,8 @@ def posterior_predictive(
     A row with no value of a parameter, at the fitted coefficients or at a
     posterior draw (its predictor leaves the link's declared domain), has no
     predictive draws: its column reads NaN, with one warning, and a ``reduce``,
-    which cannot leave it out, refuses it with ``NoPredictedMeanError``.
+    which cannot leave it out, refuses it with ``NoPredictedMeanError``. Pass ``centred=False``
+    to keep uncentred normal draws (used by simulation-based checks).
     """
     frame, row_weights, count = _predictive_inputs(fitted, X, n_draws, weights)
     combine = _resolved_reduce(reduce)
@@ -2022,6 +2100,7 @@ def posterior_predictive(
         chunk_rows=_resolved_chunk_rows(
             chunk_rows, n_draws=count, n_parameters=len(fitted.layout.predictors)
         ),
+        centred=centred,
     ):
         if combine is None:
             pieces.append(simulated)

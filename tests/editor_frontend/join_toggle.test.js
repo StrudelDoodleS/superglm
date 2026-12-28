@@ -93,6 +93,20 @@ test("the toggle reports a click on a join and steps between them with the arrow
   }
 });
 
+test("a click on the join already shown is no choice to remember", () => {
+  const { buttons, root, chosen } = fixture();
+  globalThis.HTMLButtonElement = FakeButton;
+  globalThis.Element = FakeButton;
+  try {
+    renderJoinToggle(root, "kink", ["kink"], "one join only");
+    root.emit("click", { target: buttons[1] });
+    assert.deepEqual(chosen, []);
+  } finally {
+    delete globalThis.HTMLButtonElement;
+    delete globalThis.Element;
+  }
+});
+
 test("rendering marks the chosen join checked and makes it the group's tab stop", () => {
   const { buttons, root } = fixture();
   globalThis.HTMLButtonElement = FakeButton;

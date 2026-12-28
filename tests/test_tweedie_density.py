@@ -668,6 +668,26 @@ def test_the_lattice_comparison_makes_no_pass_where_no_row_bends_the_profile():
     assert solve_log_phi(fresh, deviance).n_passes == newton.n_passes
 
 
+@pytest.mark.parametrize("searched", [False, True], ids=["fit", "estimate_p"])
+def test_the_published_dispersion_is_the_likeliest_for_amounts_of_nearly_one_size(searched):
+    """A user fitting a low-power Tweedie model on positive amounts clustered near one size (85 to 115 at p=1.1) would get a suboptimal dispersion (33.2 instead of 69.7, 18.4 log-likelihood points worse) if the ML solver missed the coherent phase optimum."""
+    p = 1.1
+    amounts = np.linspace(85.0, 115.0, 400)
+    y = np.r_[np.zeros(50), amounts[:100], amounts[-100:], np.zeros(50), amounts[100:300]]
+    X = pd.DataFrame({"x": np.repeat([0.0, 1.0], 250)})
+    model = SuperGLM(family=Tweedie(p), selection_penalty=0.0, features={"x": Numeric()})
+    if searched:
+        with pytest.warns(UserWarning, match="search bound"):
+            model.estimate_p(X, y, p_bounds=(1.0999, 1.1001))
+        p = model._tweedie_profile_result.p_hat
+    else:
+        model.fit(X, y)
+    mean = model.predict(X)
+    published = tweedie_logpdf(y, mean, model.result.phi_likelihood, p).sum()
+    others = [tweedie_logpdf(y, mean, phi, p).sum() for phi in np.geomspace(4.0, 150.0, 181)]
+    assert published >= max(others)
+
+
 def test_repeated_rows_collapse_into_counts_for_the_profile():
     # Rounded responses repeat; their rows collapse, and the profile is the
     # replicated rows' up to the summation order and the stop rule.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 import textwrap
 from collections.abc import Callable, Hashable, Sequence
@@ -72,7 +73,8 @@ def information_notes(info: dict[str, Any]) -> list[tuple[str, str]]:
     ``effective_df``, a warning for each unrecoverable count part, and an
     overdispersion warning for non-Gaussian estimated-scale fits whose Pearson
     dispersion exceeds the likelihood scale (rescaled to residual df after
-    ``fit()``) by more than ``_SCALES_APART``.
+    ``fit()``) by more than ``_SCALES_APART``. Also appends any notes on an
+    approximate NB2 size interval.
     """
     from superglm.solvers.dispersion import ML_AT_MEAN
 
@@ -88,6 +90,7 @@ def information_notes(info: dict[str, Any]) -> list[tuple[str, str]]:
             parts.append(f"{fmt(info['held_df'])} for the terms held in the offset")
         notes.append(("count", f"AIC and AICc count {counted} df: {', '.join(parts)}."))
     notes += [("warning", _UNREAD[part]) for part in _UNREAD if info.get(part, 0.0) is None]
+    notes += [("change_point", note) for note in info.get("nb_theta_notes", ())]
     size = info.get("likelihood_size")  # Absent in summaries pickled by earlier releases.
     if size and _likelihood_scale_rows(info, fmt) and info["family"] != "Gaussian":
         likelihood = info["phi_likelihood"]
@@ -261,9 +264,6 @@ def _display_method(method: Any) -> str:
     return "MLE" if method_str == "ML" else method_str
 
 
-_MARKED_CI_STATUSES = ("censored", "caution", "censored with caution")
-
-
 def _format_profile_estimate(
     estimate: Any,
     ci: Any,
@@ -274,9 +274,9 @@ def _format_profile_estimate(
         # A censored side is where the search stopped, not a likelihood-ratio
         # crossing; a caution says the interval is not about the estimate as it
         # stands (``warnings`` says why).
-        censored = f" {ci_status}" if ci_status in _MARKED_CI_STATUSES else ""
+        marked = f" {ci_status}" if ci_status and ci_status != "available" else ""
         try:
-            return f"{float(estimate):.3f} [{float(ci[0]):.3f}, {float(ci[1]):.3f}]{censored}"
+            return f"{float(estimate):.3f} [{float(ci[0]):.3f}, {float(ci[1]):.3f}]{marked}"
         except (TypeError, ValueError, OverflowError):
             pass
     return f"{float(estimate):.3f} [CI not computed]"
@@ -786,6 +786,8 @@ class ModelSummary:
         if isinstance(v, int):
             return str(v)
         if isinstance(v, float):
+            if math.isnan(v):
+                return "unavailable"
             if abs(v) >= 1000:
                 return f"{v:.1f}"
             if abs(v) >= 10:
