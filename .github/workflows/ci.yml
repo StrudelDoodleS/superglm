@@ -41,6 +41,13 @@ jobs:
     # measures branches from 3.14). The same tests take 1.5-2x as long there,
     # so those four get 30.
     timeout-minutes: ${{ github.event_name == 'push' && matrix.runtime.python-version == '3.12' && 30 || matrix.runtime.hang-limit }}
+    # GitHub cancels a job that has waited 15 minutes for a runner and often gives this
+    # account one Mac at a time. A macOS shard takes about 12 minutes. A concurrency
+    # group runs one job and lets one more wait without asking for a runner (a third
+    # would cancel the waiting one), so the four macOS shards share two groups
+    # (mac-lane), two shards each. Every other shard has a group of its own.
+    concurrency:
+      group: ci-shard-${{ github.run_id }}-${{ matrix.runtime.os == 'macos-15' && matrix.mac-lane || strategy.job-index }}
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -70,12 +77,16 @@ jobs:
         include:
           - group: 1
             label: A
+            mac-lane: first
           - group: 2
             label: B
+            mac-lane: second
           - group: 3
             label: C
+            mac-lane: first
           - group: 4
             label: D
+            mac-lane: second
 
     # A Python process killed by a native fault (a segmentation fault, a bus error, a Windows
     # access violation) prints each thread's Python stack first. pytest does this for its own

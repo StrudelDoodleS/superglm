@@ -67,7 +67,7 @@ def _compatibility_cases(block: str) -> list[tuple[str, str, int, str, str]]:
         "native compatibility must run every shard on every declared runtime"
     )
     labels = matrix["include"]
-    assert all(set(item) == {"group", "label"} for item in labels)
+    assert all(set(item) == {"group", "label", "mac-lane"} for item in labels)
     by_group = {item["group"]: item["label"] for item in labels}
     assert len(labels) == len(by_group) == len(matrix["group"])
     assert set(by_group) == set(matrix["group"])
@@ -240,6 +240,29 @@ def test_compatibility_shards_do_not_queue_platforms_behind_each_other() -> None
     strategy = yaml.safe_load(block)["test-compatibility"]["strategy"]
     cases = _compatibility_cases(block)
     assert strategy.get("max-parallel", len(cases)) >= len(cases)
+
+
+def test_at_most_two_macos_shards_ask_for_a_runner_at_once() -> None:
+    """Starting all four macOS shards at once leaves later ones cancelled waiting for a Mac.
+    Limit macOS to two concurrency groups of at most two, and give every other shard its own."""
+    job = _compatibility_job()
+    concurrency = job.get("concurrency", {})
+    assert concurrency.get("group") == (
+        "ci-shard-${{ github.run_id }}-"
+        "${{ matrix.runtime.os == 'macos-15' && matrix.mac-lane || strategy.job-index }}"
+    )
+    assert not concurrency.get("cancel-in-progress", False)
+
+    matrix = job["strategy"]["matrix"]
+    macs = [runtime for runtime in matrix["runtime"] if runtime["os"].startswith("macos")]
+    assert [runtime["os"] for runtime in macs] == ["macos-15"], "the group must name every Mac"
+    lane_of = {item["group"]: item["mac-lane"] for item in matrix["include"]}
+    lanes = [lane_of[group] for group in matrix["group"]]
+    # Lane names use letters only: a number could match another shard's job-index,
+    # and an empty string falls through to it.
+    assert all(isinstance(lane, str) and lane.isalpha() for lane in lanes)
+    assert len(set(lanes)) <= 2
+    assert max(map(lanes.count, lanes)) <= 2, "a third shard in a lane cancels the waiting one"
 
 
 def test_compatibility_shards_collect_all_failures_with_a_hang_limit() -> None:
