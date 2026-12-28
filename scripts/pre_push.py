@@ -17,13 +17,18 @@ The checks, in order, stopping at the first failure:
    (``OPENBLAS_CORETYPE``): a test that asserts one kernel's rounding fails
    here instead of on a CI runner with another CPU. A kernel this CPU cannot
    execute is skipped; with neither (ARM64), the tests run once as dispatched.
+   When the quick suite will run next, the forced kernel matching this host's
+   own OpenBLAS kernel runs only their slow, browser and docs tests, because
+   step 5 runs their quick tests on that kernel; ``--no-suite`` runs every
+   test in those files on each runnable kernel.
 5. The quick suite, ``scripts/run_test_suite.py -m "not slow and not browser
-   and not docs"``: the test files the change reaches, by the test map
-   ``scripts/test_map.py`` keeps (its docstring gives every rule), the closest
-   to the change first and a few minutes of them at most; or the whole
-   quick suite when there is no map or with ``--full``. A whole-suite run on a
-   clean tree records a new map. GitHub runs every test before a merge, so a
-   failure left out here costs a CI round, not a bad merge.
+   and not docs"``, on the host's own OpenBLAS kernel: the test files the
+   change reaches, by the test map ``scripts/test_map.py`` keeps (its
+   docstring gives every rule), the closest to the change first and a few
+   minutes of them at most; or the whole quick suite when there is no map or
+   with ``--full``. A whole-suite run on a clean tree records a new map.
+   GitHub runs every test before a merge, so a failure left out here costs a
+   CI round, not a bad merge.
 
 When every check passes on a clean tree, the commit is stamped as passed, with
 which suite passed (a selection of N of the map's M tests, or the whole quick
@@ -37,9 +42,12 @@ the checks again. The hook takes a moment: git opens its connection to the
 remote before running the hook, and a remote drops a connection left idle for
 the length of the checks. ``git push --no-verify`` skips the hook.
 
-On a machine with ``benchboard`` on the path, the tests run as one job of it,
-which waits its turn once. Native Windows, macOS and ARM64 behaviour still needs CI's runners; no
-local check stands in for them.
+On a machine with ``benchboard`` on the path, steps 4 and 5 run as one job.
+A selection (and ``--no-suite`` with changed tests) tries for 8 cores
+without waiting and, if they are busy, queues for 4 and runs the same tests
+on 4 workers; a full quick suite queues once for the larger core count.
+Native Windows, macOS and ARM64 behaviour still needs CI's runners; no local
+check stands in for them.
 """
 
 from __future__ import annotations
@@ -64,18 +72,23 @@ QUICK = "not slow and not browser and not docs"
 # them. A forced kernel the host cannot execute crashes, so it is skipped.
 KERNELS = {"Haswell": ("AVX2", "FMA3"), "SkylakeX": ("AVX512_SKX",)}
 NO_TESTS_COLLECTED = 5
-# Half the machine, so a push need not wait for all of it, and two can run at once.
+# A selection tries for 8 cores without waiting (half the machine, so two fit at once)
+# and queues for 4 when busy, running the same tests on whichever count is granted.
 WORKERS = 8
+BUSY_WORKERS = 4
+NO_SLOT = 3  # benchboard exit code when the wait limit expires before the job starts
 TY_EXTRAS = ("dev", "bench", "plotting")
 # Git runs the hook from the top of the worktree being pushed. A branch from
 # before the gate has no script, and one from before the stamps has a script
 # without --verify-push; both push as they did then.
+# --no-project avoids creating a .venv in a worktree without one; --verify-push uses
+# only the standard library, and --python '>=3.12' guards against a stale local Python.
 HOOK_MARK = "# Installed by scripts/pre_push.py --install."
 HOOK = f"""#!/bin/sh
 {HOOK_MARK}
 [ -f scripts/pre_push.py ] || exit 0
 grep -q -- --verify-push scripts/pre_push.py || exit 0
-exec uv run --no-sync python scripts/pre_push.py --verify-push
+exec uv run --no-project --python '>=3.12' python scripts/pre_push.py --verify-push
 """
 # A pre-push hook reads "<local ref> <local sha> <remote ref> <remote sha>" lines;
 # a deletion pushes this all-zero sha.
@@ -84,11 +97,12 @@ NO_COMMIT = "0" * 40
 
 def _run(
     label: str, command: list[str], env: dict[str, str] | None = None, passing=frozenset({0})
-) -> None:
+) -> int:
     print(f"pre-push: {label}", flush=True)
     result = subprocess.run(command, cwd=ROOT, env=env)
     if result.returncode not in passing:
         sys.exit(f"pre-push: {label} failed (exit {result.returncode})")
+    return result.returncode
 
 
 def _ty_backlog() -> int:
@@ -146,6 +160,14 @@ def _runnable_kernels() -> list[str | None]:
     if skipped:
         print(f"pre-push: this CPU cannot run OpenBLAS {', '.join(skipped)}; CI's runners do")
     return kernels or [None]
+
+
+def _native_kernel() -> str | None:
+    """Return the OpenBLAS kernel this host dispatches when none is forced, or ``None``."""
+    import numpy  # noqa: F401  (loads OpenBLAS for threadpoolctl)
+    from threadpoolctl import threadpool_info
+
+    return next((lib["architecture"] for lib in threadpool_info() if "architecture" in lib), None)
 
 
 def _install() -> None:
@@ -319,7 +341,7 @@ def _junit_tests(report: Path) -> int:
     return sum(sum(1 for _ in ET.parse(path).iter("testcase")) for path in reports if path.exists())
 
 
-def _quick_suite(full: bool, start: str | None, selection=None) -> str:
+def _quick_suite(full: bool, start: str | None, selection=None, workers: int = WORKERS) -> str:
     """Run the quick suite, or the test map's selection of it; what passed, for the stamp."""
     test_map = _test_map()
     selection = selection or _selection(full)
@@ -333,7 +355,7 @@ def _quick_suite(full: bool, start: str | None, selection=None) -> str:
         if selection.full is None:
             listed = Path(scratch) / "selected.txt"
             listed.write_text("\n".join(sorted(selection.files)) + "\n", encoding="utf-8")
-            suite += ["--files-from", str(listed), "-n", str(WORKERS)]
+            suite += ["--files-from", str(listed), "-n", str(workers)]
             print(
                 f"pre-push: the test map selects {len(selection.files)} test files, "
                 f"{selection.seconds:.0f} of the quick suite's {selection.total_seconds:.0f} "
@@ -386,6 +408,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     # What this script's own benchboard job runs.
     parser.add_argument("--tests", metavar="PLAN", help=argparse.SUPPRESS)
+    parser.add_argument("--workers", type=int, default=WORKERS, help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     if options.install:
         _install()
@@ -416,35 +439,44 @@ def main(argv: list[str] | None = None) -> None:
         return
     # The selection takes up to a minute of one core: made before the job holds its cores.
     selection = None if options.no_suite else _selection(options.full)
-    label, cores = "pre-push-quick-selection", WORKERS
+    label = "pre-push-quick-selection"
+    tries = [(WORKERS, ["--wait-max", "0"]), (BUSY_WORKERS, [])]
     if selection is not None and selection.full is not None:  # a worker for every core
-        label, cores = "pre-push-quick-suite", max(WORKERS, (os.cpu_count() or 1) - 2)
+        label, tries = "pre-push-quick-suite", [(max(WORKERS, (os.cpu_count() or 1) - 2), [])]
     with tempfile.TemporaryDirectory() as scratch:
         plan = Path(scratch) / "plan.json"
         chosen = selection and dataclasses.asdict(selection)
         plan.write_text(json.dumps({"start": start, "selection": chosen}), encoding="utf-8")
         job = [sys.executable, __file__, *(sys.argv[1:] if argv is None else argv)]
-        queue = ["benchboard", "heavy", label, "--cores", str(cores), "--"]
-        _run("the tests", [*queue, *job, f"--tests={plan}"])
+        for cores, limit in tries:
+            queue = ["benchboard", "heavy", f"{label}-{cores}", "--cores", str(cores), *limit, "--"]
+            command = [*queue, *job, f"--workers={min(cores, WORKERS)}", f"--tests={plan}"]
+            passing = frozenset({0, NO_SLOT} if limit else {0})
+            if _run(f"the tests on {cores} cores", command, passing=passing) != NO_SLOT:
+                break
 
 
 def _tests(options: argparse.Namespace, start: str | None, selection=None) -> None:
     """Run the tests on the tree, and stamp ``start`` if it is still what is checked out."""
     pytest = ["uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-p", "no:randomly"]
     changed = _changed_tests()
+    # The quick suite runs the changed files' quick tests on the host's own kernel, so that
+    # kernel only needs their slow, browser and docs tests here (unless --no-suite is set).
+    native = None if options.no_suite or not changed else _native_kernel()
     for kernel in _runnable_kernels() if changed else ():
         env = dict(os.environ) if kernel is None else {**os.environ, "OPENBLAS_CORETYPE": kernel}
+        left = ["-m", f"not ({QUICK})"] if kernel is not None and kernel == native else []
         # Every selected test skipping (an optional dependency missing) collects nothing.
         _run(
             f"changed tests on OpenBLAS {kernel or 'native dispatch'}",
-            [*pytest, "-n", str(WORKERS), *changed],
+            [*pytest, "-n", str(options.workers), *left, *changed],
             env=env,
             passing=frozenset({0, NO_TESTS_COLLECTED}),
         )
     if options.no_suite:
         print("pre-push: every check passed")
         return
-    passed = _quick_suite(options.full, start, selection)
+    passed = _quick_suite(options.full, start, selection, options.workers)
     print("pre-push: every check passed")
     if start is None or _clean_head() != start:
         print("pre-push: the tree had uncommitted changes, so no commit is stamped as passed")
