@@ -16,6 +16,7 @@ from scipy.special import gammaln
 from scipy.stats import chi2
 
 from superglm._tweedie import tweedie_logpdf, tweedie_unit_deviance
+from superglm.distributions import Tweedie
 from superglm.profiling.nb import NBThetaBoundWarning
 from superglm.profiling.tweedie import profile_phi_at
 from superglm.reml.observed_geometry import ObservedModeNotCertifiedError
@@ -155,56 +156,37 @@ def _nll_bound(row: dict) -> float:
     return (route_error + 64.0 * EPS) * row["mean_logpdf_scale"]
 
 
-def _candidate_determination(model, result, X, y, fit_mode: str) -> float:
+def _candidate_determination(model, result, X, y) -> float:
     """Mean NLL change from where a warm-started candidate fit stops.
 
     ML candidates start from the previous candidate and stop once their
     objective changes by under tol relative, so the deviance term D / (2 phi n)
-    carries that much.  REML candidates stop at the search's own tolerance
-    (``reml_tol = 1e-6``), and every PIRLS inside them certifies its mode at
-    the bar that tolerance needs (one-engine design §3.8), not at master's
-    fixed 1e-10: a candidate's value is known to the error the search itself
-    records for it (``_Candidate.error``), at ``p_hat`` and at master's.
+    carries that much.
     """
-    if fit_mode != "fit":
-        errors = [candidate.error for candidate in result._candidates.values()]
-        return max(error for error in errors if math.isfinite(error))
     mu = np.asarray(model.predict(X), dtype=np.float64)
     deviance = float(np.sum(tweedie_unit_deviance(np.asarray(y, float), mu, result.p_hat)))
     return model._tol * deviance / (2.0 * result.phi_hat * len(y))
 
 
-def _censored_on_master(row: dict) -> bool:
-    return any("certifiable-region boundary" in w for w in row["warnings"])
-
-
+@pytest.mark.pins_behaviour
 @pytest.mark.slow
-@pytest.mark.parametrize("row", FIXTURE["estimate_p"], ids=lambda r: f"{r['case']}-{r['fit_mode']}")
+@pytest.mark.parametrize(
+    "row",
+    [row for row in FIXTURE["estimate_p"] if row["fit_mode"] == "fit"],
+    ids=lambda r: r["case"],
+)
 def test_estimate_p_matches_master(row, characterisation_case):
+    """Pins the power, dispersion and 95% interval of ordinary-fit ``estimate_p()`` searches against master so users on ``fit_mode="fit"`` see unchanged answers."""
     model, X, y = characterisation_case(row["case"])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         result = model.estimate_p(X, y, fit_mode=row["fit_mode"], ci_alpha=0.05)
     nll_bound = _nll_bound(row)
 
-    if _censored_on_master(row):
-        # Master stopped next to a power whose REML mode it could not certify.
-        # Its candidates there ran through uncertified line-search trials -- the
-        # unit deviance's eps * mu / y error for 0 < y < mu/2 swamped the PIRLS
-        # merit -- so their REML paths, and where they stopped, are no reference.
-        # The rebuilt search must land no worse and disclose any censoring it
-        # still meets: an infeasible power beside p_hat.
-        assert result.search_nll <= row["search_nll"] + nll_bound
-        searched = result.evaluations.sort_values("p")["nll"].to_numpy()
-        at = int(np.searchsorted(np.sort(result.evaluations["p"].to_numpy()), result.p_hat))
-        beside_infeasible = bool(np.isinf(searched[max(at - 1, 0) : at + 2]).any())
-        assert beside_infeasible == any("censored estimate" in w for w in result.warnings)
-        return
-
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         at_master_p = result._objective(row["p_hat"])
-    determination = _candidate_determination(model, result, X, y, row["fit_mode"])
+    determination = _candidate_determination(model, result, X, y)
     # The same profile: one candidate at master's p_hat moves only by the density
     # and by where its fit stops.
     assert abs(at_master_p - row["search_nll"]) <= nll_bound + determination
@@ -251,6 +233,23 @@ def test_estimate_p_matches_master(row, characterisation_case):
         master_root = 1e-3 * cutoff / (2.0 * row["n"] * slope)
         moved = 2.0 * (nll_bound + determination) + 0.5 * curvature * shift**2
         assert abs(end - master_end) <= master_root + 1e-4 + 4 * EPS * abs(end) + moved / slope
+
+
+@pytest.mark.parametrize(
+    ("case", "power", "score"),
+    [
+        ("re_ident_p15", 1.51713, 4302.1116),
+        ("re_flat_p15_lowzero", 1.51037, 2368.3552),
+        ("re_flat_p18", 1.79054, 2579.5728),
+    ],
+)
+def test_a_reml_power_matches_mgcv(case, power, score, characterisation_case):
+    """A user running ``estimate_p(fit_mode="reml")`` beside a random effect would get a power or REML score disagreeing with mgcv 1.9-5 (``gam(y ~ u + s(r, bs = "re"), family = tw(a = 1.02, b = 1.98), method = "REML")``)."""
+    model, X, y = characterisation_case(case)
+    result = model.estimate_p(X, y, fit_mode="reml")
+    # The score is flat to second order at its minimum: the power's resolution costs it nothing.
+    assert result.search_nll * len(y) == pytest.approx(score, abs=0.01)
+    assert result.p_hat == pytest.approx(power, abs=XATOL)
 
 
 def test_boundary_optimum_is_reported_not_raised(characterisation_case):
@@ -374,8 +373,11 @@ def test_estimate_p_signature_is_the_slim_one():
     assert {"method", "phi_method", "kwargs"}.isdisjoint(parameters)
 
 
+@pytest.mark.pins_behaviour
 def test_uncertifiable_power_is_skipped(characterisation_case, monkeypatch):
+    """Pins that a candidate power whose REML fit cannot be certified is recorded as infeasible, warned about and skipped rather than aborting the search."""
     model, X, y = characterisation_case("positive96")
+    model.family = Tweedie(p=1.95)  # the search starts from the model's own power
     original = type(model).fit_reml
 
     def flaky(self, *args, **kwargs):

@@ -32,7 +32,6 @@ import pandas as pd
 from scipy.optimize import minimize_scalar
 
 import superglm._tweedie as density_module
-import superglm.model.profile_ops as profile_ops_module
 import superglm.profiling.tweedie as tweedie_module
 from superglm import SuperGLM, generate_tweedie_cpg
 from superglm.distributions import Tweedie
@@ -140,31 +139,24 @@ def _run_end_to_end_profile_once(
         passes["inside_phi"] += passes["active"]
         return real_series(log_t, a, **kwargs)
 
-    def counted(solve):
-        if mode == "reference-bounded-inner":
-            solve = partial(
-                _bounded_inner_phi_reference, optimizer_successes=local_optimizer_successes
-            )
+    solve = (
+        partial(_bounded_inner_phi_reference, optimizer_successes=local_optimizer_successes)
+        if mode == "reference-bounded-inner"
+        else tweedie_module.solve_log_phi
+    )
 
-        def counted_solve(rows, deviance):
-            passes["active"] = True
-            passes["phi_solves"] += 1
-            try:
-                return solve(rows, deviance)
-            finally:
-                passes["active"] = False
-
-        return counted_solve
+    def counted_solve(rows, deviance):
+        passes["active"] = True
+        passes["phi_solves"] += 1
+        try:
+            return solve(rows, deviance)
+        finally:
+            passes["active"] = False
 
     started = time.perf_counter()
     with ExitStack() as stack:
         stack.enter_context(patch.object(density_module, "series_moments", counted_series))
-        # The search and the publication's re-profile each bind the solve by name.
-        for module, name in (
-            (tweedie_module, "solve_log_phi"),
-            (profile_ops_module, "solve_ml_phi"),
-        ):
-            stack.enter_context(patch.object(module, name, counted(getattr(module, name))))
+        stack.enter_context(patch.object(tweedie_module, "solve_log_phi", counted_solve))
         result = model.estimate_p(
             case.X,
             case.y,
@@ -174,8 +166,10 @@ def _run_end_to_end_profile_once(
         )
     elapsed = time.perf_counter() - started
 
-    # One solve per searched power, plus the publication's re-profile.
-    assert passes["phi_solves"] == len(result.evaluations) + 1
+    # One solve per searched power, plus publication re-profiling. A REML search
+    # also solves at held means between its fits.
+    if case.fit_mode == "fit":
+        assert passes["phi_solves"] == len(result.evaluations) + 1
     if mode == "reference-bounded-inner":
         assert len(local_optimizer_successes) == passes["phi_solves"]
         local_inner_optimizer_success = all(local_optimizer_successes)

@@ -465,7 +465,7 @@ def optimize_direct_reml(
     # estimated_mask[i] = True  => component i is free to be optimized
     #                     False => component i has a fixed lambda (policy)
     if estimated_names is not None:
-        estimated_mask = np.array([pc.name in estimated_names for pc in penalties])
+        estimated_mask = np.array([pc.name in estimated_names for pc in penalties], dtype=bool)
     else:
         estimated_mask = np.ones(m, dtype=bool)
     log_lo, log_hi = box.log_floor, box.log_ceiling

@@ -2271,15 +2271,19 @@ class SuperGLM:
         max_reml_iter: int | None = None,
         progress_callback: Callable[..., None] | None = None,
     ):
-        """Estimate Tweedie p via profile likelihood, refit, and return result.
+        """Estimate Tweedie ``p``, refit at the selected power, and return the profile result.
 
-        At each candidate ``p`` the mean is refitted and ``phi`` is its
-        maximum-likelihood value at that mean; ``p`` minimises the resulting
-        profile negative log-likelihood by bounded Brent search (Dunn & Smyth
-        2005), and the published fit is refitted at the selected ``p``. The
-        search is local: if the profile has more than one interior minimum
-        in ``p_bounds``, it can return one that is not the global minimum,
-        with no warning. Only an estimate on a bound is flagged.
+        At each candidate ``p`` the mean is refitted. Under an ordinary search,
+        ``phi`` is its maximum-likelihood value at that mean and ``p`` minimises
+        the profile negative log-likelihood (Dunn & Smyth 2005). Under a REML
+        search, ``p`` minimises the REML criterion that also chooses the
+        smoothing parameters, with ``phi`` profiled inside it (Wood, Pya &
+        Säfken 2016, section 3.3), accounting for the degrees of freedom used by
+        curves, random effects and unpenalised terms. The published model is
+        then refitted at the selected ``p``. The search is local: if the profile
+        has more than one interior minimum in ``p_bounds``, it can return one
+        that is not the global minimum without warning. An estimate on a bound
+        or next to an infeasible power is flagged.
 
         Parameters
         ----------
@@ -2296,23 +2300,19 @@ class SuperGLM:
         offset : array-like, optional
             Offset added to the linear predictor.
         fit_mode : {"fit", "reml", "inherit"}, optional
-            Fitting regime for the published final fit, and by default for each
-            candidate ``p`` evaluation when set explicitly. ``"inherit"`` uses
-            REML if this model was last fitted with :meth:`fit_reml`, and
-            ordinary :meth:`fit` otherwise. ``None`` (default) publishes as
-            under ``"inherit"`` — keeping REML smoothing after :meth:`fit_reml`
-            — while searching candidate powers with ordinary fits.
+            Fitting regime for the published fit and, by default, for each
+            candidate ``p`` evaluation. ``None`` (default) means ``"inherit"``,
+            which uses REML if this model was last fitted with :meth:`fit_reml`
+            and ordinary :meth:`fit` otherwise.
         search_fit_mode : {"fit", "reml", "inherit"}, optional
             Fitting regime for the candidate ``p`` evaluations alone, when it
-            should differ from ``fit_mode``. ``None`` (default) uses ordinary
-            fits when ``fit_mode`` is ``None``, and matches ``fit_mode``
-            otherwise.
+            should differ from ``fit_mode``. ``None`` (default) matches ``fit_mode``.
 
-            ``fit_mode="reml", search_fit_mode="fit"`` selects ``p`` under
-            ordinary ML and then publishes one REML fit at the selected ``p``,
-            paying for one smoothing-parameter search rather than one per
-            candidate. Because ``p`` is chosen under a different objective than
-            the published fit, verify it on your data. Either way the published
+            Setting ``fit_mode="reml", search_fit_mode="fit"`` selects ``p`` by
+            profile likelihood at the configured smoothing and then publishes one
+            REML fit at the selected ``p``. That is a different estimator, biased
+            downward when the model uses many degrees of freedom relative to its
+            rows, and it cannot fit a :class:`~superglm.RandomEffect`. Either way the published
             refit runs at the publication tolerance and re-profiles dispersion
             against its own mean. A coupled REML search warns if its optimum
             sits against a boundary beyond which REML cannot verify a converged
@@ -2329,7 +2329,7 @@ class SuperGLM:
             bound (``superglm.NearPoissonDispersionError``) is skipped as
             infeasible and recorded.
         xatol : float, default 1e-3
-            Absolute resolution of the Brent search in ``p``.
+            Absolute resolution of the search in ``p``.
         ci_alpha : float, optional
             Significance level for an explicitly requested likelihood-ratio
             profile confidence interval. For example, ``0.05`` computes a 95%

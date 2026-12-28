@@ -298,7 +298,8 @@ def solve_log_phi(rows: TweedieRows, deviance: float, nullity: float = 0.0) -> P
     inside the sign-change bracket (Press et al., rtsafe).  Q is not convex near p =
     1, where the density approaches the Poisson lattice (Dunn & Smyth 2005, Sec. 8),
     so where a group of rows sharing a peak index can bend Q the Newton root is
-    compared with every other local minimum (`_lattice_scan`).  A comparison whose
+    compared with every other local minimum (`_lattice_scan`), and then with those
+    from positive responses clustered near one size (`_clustered_peaks`).  A comparison whose
     grid would take more than _SCAN_WORK_LIMIT row passes raises
     NearPoissonDispersionError, which a power search scores infeasible and a
     fixed-power fit raises.  The bound is per solve: a REML fit solves again at
@@ -338,7 +339,7 @@ def _global_log_phi(rows: TweedieRows, deviance: float, nullity: float) -> PhiSo
     # The window's density bound needs gamma jumps of shape a >= 1 (p <= 1.5).
     if rows.a < 1.0:
         return local
-    return _lattice_scan(rows, deviance, nullity, local)
+    return _clustered_peaks(rows, deviance, nullity, _lattice_scan(rows, deviance, nullity, local))
 
 
 def _lattice_bands(p: float, curvature: float, sizes: NDArray) -> tuple[NDArray, NDArray]:
@@ -435,17 +436,18 @@ def _lattice_scan(rows: TweedieRows, deviance: float, nullity: float, local: Phi
     return replace(best, n_passes=n_passes)
 
 
-def solve_ml_phi(rows: TweedieRows, deviance: float) -> PhiSolve:
-    """Return the ML dispersion at a fitted mean, including when positive amounts cluster near one size.
+def _clustered_peaks(
+    rows: TweedieRows, deviance: float, nullity: float, best: PhiSolve
+) -> PhiSolve:
+    """Return ``best``, or a lower optimum when positive responses cluster near one size.
 
-    ``_lattice_scan`` only compares identical peaks, so amounts clustered tightly around one size
-    can settle in the wrong local optimum. For 1, 2, ... whole events at the median peak, starts a
-    Newton solve while the coherent sum ``|sum exp(2 pi i j)|`` can still bend the profile.
+    ``_lattice_scan`` only groups identical peaks, so closely clustered values can settle in
+    the wrong local optimum. Starts a Newton solve at 1, 2, ... whole events for the median
+    peak while the coherent sum ``|sum exp(2 pi i j)|`` can still bend Q.
     """
-    best = solve_log_phi(rows, deviance)
     curvature = 0.5 * deviance / best.phi
-    # The scan's own limit: the density bound needs p <= 1.5, and no more rows than all can bend Q.
-    if rows.a < 1.0 or _lattice_bands(rows.p, curvature, np.array([rows.size]))[1][0] == 0.0:
+    # If even all rows in phase cannot bend Q, no subset can.
+    if _lattice_bands(rows.p, curvature, np.array([rows.size]))[1][0] == 0.0:
         return best
     log_peak, sizes = rows.peak_groups
     middle = float(log_peak[np.searchsorted(np.cumsum(sizes), 0.5 * rows.size)])
@@ -456,8 +458,9 @@ def solve_ml_phi(rows: TweedieRows, deviance: float) -> PhiSolve:
         # Rows out of phase at m events stay further out of phase at larger m.
         if not low[0] <= claims <= high[0]:
             return best
-        solved = _newton_log_phi(rows, deviance, 0.0, middle - math.log(claims))
-        if solved.criterion < best.criterion:
+        solved = _newton_log_phi(rows, deviance, nullity, middle - math.log(claims))
+        # Keep the first optimum when another start lands on the same root up to rounding.
+        if solved.criterion < best.criterion - 1e-9 * (1.0 + abs(best.criterion)):
             best = solved
 
 

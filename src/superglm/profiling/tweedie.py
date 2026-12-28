@@ -1,9 +1,16 @@
-"""Profile-likelihood estimation of the Tweedie power (Dunn & Smyth 2005).
+"""Profile estimation of the Tweedie power ``p`` and dispersion ``phi``.
 
-At each candidate p the mean is refitted (warm-started) and phi is profiled
-at that mean by `solve_log_phi`; the power is the bounded-Brent minimiser of
-the resulting mean negative log-likelihood, and its interval inverts the
-likelihood-ratio test on the same curve.
+Entry points: ``search_power``, ``profile_phi_at``, ``TweedieProfileResult``
+and ``restate_v0_35_profile_result``.
+
+Method: Under an ordinary fit, each candidate ``p`` refits the mean
+(warm-started) and profiles ``phi`` at that mean via ``solve_log_phi``;
+bounded Brent minimises the mean negative log-likelihood (Dunn & Smyth 2005).
+Under REML, each candidate starts cold and is ranked by the REML criterion with
+``phi`` profiled inside it (Wood, Pya & Säfken 2016, section 3.3), accounting
+for fitted degrees of freedom; ``_search_at_held_means`` locates the minimum in
+a few fits and falls back to bounded Brent when needed. Confidence intervals
+invert the same curve.
 """
 
 from __future__ import annotations
@@ -37,7 +44,7 @@ from superglm.model.fit_ops import (
     _solve_coefficients,
     _uses_direct_solver,
 )
-from superglm.model.fit_state import configured_lambda2, configured_penalty
+from superglm.model.fit_state import configured_family, configured_lambda2, configured_penalty
 from superglm.profiling._scalar import (
     Interval,
     RecordedObjective,
@@ -46,6 +53,7 @@ from superglm.profiling._scalar import (
     likelihood_ratio_interval,
     minimize_profile,
     profile_plot,
+    refitted_interval,
     warn_caller,
 )
 from superglm.reml.observed_geometry import (
@@ -60,11 +68,11 @@ _SEARCH_REML_TOL = 1e-6
 # Their outer-iteration budget, and the search's own refits': a ranking fit's
 # cost, kept apart from the publication default ``fit_reml`` resolves.
 _SEARCH_MAX_REML_ITER = 20
-# A recorded value's error per unit of its fit's certificate (_Candidate.error).
-# A REML fit certifies its objective V, not the likelihood: the NLL errs first
-# order by |J' H_V^-1| times the certificate, J = d(n nll)/d log lambda, a ratio
-# with no theoretical bound, calibrated by benchmarks/tweedie_candidate_noise.py.
-# Too low lets fit noise move an interval's centre; too high costs refits
+# Error per unit of fit certificate (_Candidate.error) for proximal,
+# shape-constrained and legacy likelihood-ranked REML candidates (calibrated by
+# benchmarks/tweedie_candidate_noise.py). A criterion-ranked REML fit certifies
+# its own objective directly (ratio 1). Too low lets fit noise move an
+# interval's centre; too high triggers extra refits
 # (`TweedieProfileResult._refined_value`).
 _CANDIDATE_ERROR_RATIO = 8.0
 # A fit without a REML objective certifies its penalized objective's relative
@@ -114,7 +122,16 @@ _INFEASIBLE_CANDIDATE = _Candidate(math.nan, False)
 
 
 class _PowerProfile:
-    """Mean NLL of the profile at a power: refit mu(p), then phi(p) at that mean."""
+    """Profile objective at a candidate Tweedie power, per row.
+
+    Ordinary fits return the mean negative log-likelihood at the refitted mean
+    and profiled ``phi``; REML fits return the REML criterion divided by row
+    count (unless ``by_criterion`` is ``False`` on a legacy saved result).
+    ``mu`` holds the latest criterion-ranked REML mean, or ``None``.
+    """
+
+    by_criterion = False
+    mu: NDArray | None = None
 
     def __init__(self, model, X, y, sample_weight, offset, fit_mode: str):
         X, y, sample_weight, offset = _snapshot_profile_inputs(X, y, sample_weight, offset)
@@ -122,8 +139,9 @@ class _PowerProfile:
         self.candidates: dict[float, _Candidate] = {}
         self.infeasible: dict[float, str] = {}
         self.on_evaluation: Callable[[dict], None] | None = None
+        self.anchors_by_power: dict[float, dict] = {}
+        self.by_criterion = True
         if fit_mode == "fit_reml":
-            self.anchors_by_power = getattr(model, "_profile_anchors_by_power", {})
             self._prepare_reml(X, y, sample_weight, offset)
         else:
             self._prepare_ml(X, y, sample_weight, offset)
@@ -150,9 +168,12 @@ class _PowerProfile:
 
     @property
     def tolerance(self) -> float:
-        """The tolerance a search candidate's bound is read from: the search's REML stop's
-        for a fit with a REML objective, else the model's, under ML or where fit_reml
-        has no REML-eligible term and runs an ordinary fit at it."""
+        """Return the tolerance governing candidate error bounds.
+
+        Uses ``_SEARCH_REML_TOL`` when the latest REML fit produced a criterion,
+        and the model's ``_tol`` otherwise (ordinary fits or shape-constrained
+        fits with fixed smoothing).
+        """
         if self._fit == self._fit_reml and getattr(self.clone, "_reml_result", None) is not None:
             return _SEARCH_REML_TOL
         return self.clone._tol
@@ -173,21 +194,52 @@ class _PowerProfile:
         """Mean NLL at a fitted mean and its candidate record; ``tol`` is the fit's
         own, None for a search candidate's."""
         mu, pirls_converged, reml = fitted
-        # The fit's weights are 0 on the rows it left out.
-        weights = self.clone.__dict__.get("_profile_design_cache", {}).get("sample_weight", self.w)
-        solved = profile_phi_at(self.y, mu, weights, p, grouping=self.grouping)
+        if reml is not None and self.by_criterion:
+            value, phi, ratio = reml.objective, self.clone._result.phi_likelihood, 1.0
+        else:
+            solved = self._at_mean(mu, p)
+            value, phi = solved.criterion, solved.phi
+            ratio = self._pirls_ratio() if reml is None else _CANDIDATE_ERROR_RATIO
         # A fit's tolerance certifies its objective to tol (1 + |objective|): the
         # REML objective, or for a fit without one the likelihood itself, n nll.
-        if reml is None:
-            tol = self.clone._tol if tol is None else tol
-            error = self._pirls_ratio() * tol * (1.0 + abs(solved.criterion))
-        else:
-            tol = _SEARCH_REML_TOL if tol is None else tol
-            error = _CANDIDATE_ERROR_RATIO * tol * (1.0 + abs(reml.objective))
+        if tol is None:
+            tol = self.clone._tol if reml is None else _SEARCH_REML_TOL
+        error = ratio * tol * (1.0 + abs(value if reml is None else reml.objective))
         candidate = _Candidate(
-            solved.phi, pirls_converged, reml is None or bool(reml.converged), error / self.n
+            phi, pirls_converged, reml is None or bool(reml.converged), error / self.n
         )
-        return solved.criterion / self.n, candidate
+        return value / self.n, candidate
+
+    def _at_mean(self, mu, p) -> PhiSolve:
+        """Return the dispersion solve profiled at a fixed fitted mean on the fit's active rows."""
+        # The fit's weights are 0 on the rows it left out.
+        weights = self.clone.__dict__.get("_profile_design_cache", {}).get("sample_weight", self.w)
+        return profile_phi_at(self.y, mu, weights, p, grouping=self.grouping)
+
+    def near(self, objective: RecordedObjective) -> RecordedObjective | None:
+        """Return a surrogate REML profile between fitted powers without refitting, or ``None``.
+
+        Evaluates the fixed-mean likelihood profile at the latest fitted mean
+        ``self.mu`` (one row pass) and adds a polynomial interpolating the
+        criterion-minus-likelihood gap across up to the three lowest fitted
+        powers. Mean and power are Fisher-orthogonal (Cox & Reid 1987), so the
+        gap varies smoothly across ``p``.
+        """
+
+        def held(p: float) -> float:
+            try:
+                return self._at_mean(self.mu, p).criterion / self.n
+            except NearPoissonDispersionError:
+                return math.inf
+
+        if self.mu is None:
+            return None
+        known = sorted(objective.values, key=objective.values.__getitem__)[:3]
+        gaps = np.array([objective(p) - held(p) for p in known])
+        if not np.isfinite(gaps).all():
+            return None
+        gap = np.polyfit(np.array(known) - known[0], gaps, len(known) - 1)
+        return RecordedObjective(lambda p: held(p) + float(np.polyval(gap, p - known[0])))
 
     def _pirls_ratio(self) -> float:
         """The error ratio of the route a fit without a REML objective took."""
@@ -199,7 +251,7 @@ class _PowerProfile:
         # The design does not depend on p: build it once for every candidate.
         self.y, self.w, offset = model_build_design_matrix(clone, X, y, sample_weight, offset)
         self.penalty = configured_penalty(clone)
-        resolve_selection_penalty_for_fit(clone, self.penalty, self.y, self.w)
+        resolve_selection_penalty_for_fit(clone, self.penalty, self.y, self.w, offset)
         self.has_lambda1_targets = model_has_lambda1_targets(clone)
         _reject_monotone_fit_conflicts(clone, self.penalty, self.has_lambda1_targets)
         self.offset = np.zeros_like(self.y) if offset is None else offset
@@ -278,8 +330,8 @@ class _PowerProfile:
         reml_tol, pirls_tol = (
             (_SEARCH_REML_TOL, None) if tol is None else (tol, min(clone._tol, tol))
         )
-        # No lambda warm start: a previous candidate's lambdas would change where
-        # this fit starts, and so the selected power. Every fit starts cold.
+        # Start every candidate cold, as the published fit does: smoothing
+        # inherited from a collapsed term can trap another power in a flat optimum.
         clone.fit_reml(
             self.X,
             self.y,
@@ -308,8 +360,41 @@ class _PowerProfile:
 
             # predict's values without its user-facing warning
             mu = base.predict_exact(clone, self.X, self.offset, warn=False)
-        # None for a model with no REML-eligible term: fit_reml is an ordinary fit.
+        if tol is None and clone._reml_result is not None and self.by_criterion:
+            self.mu = mu
+        # ``_reml_result`` is None when a shape-constrained fit has no estimated smoothing.
         return mu, bool(clone._solver_pirls_result().converged), clone._reml_result
+
+
+def _search_at_held_means(objective, start, bounds, *, xatol, maxiter) -> bool | None:
+    """Minimise a REML profile via surrogate fits; return convergence or ``None`` to fall back.
+
+    Starts at ``start`` clamped to ``bounds``, fitting at each minimum of
+    ``_PowerProfile.near``. Evaluates any unvisited bound before stopping, and
+    returns ``True`` once the proposal is within ``xatol`` of the best fitted
+    power with a nearby fit confirming the local gap slope. Returns ``None`` on
+    an infeasible fit, missing surrogate, or a proposal repeating a worse fitted
+    power, signalling bounded-Brent fallback.
+    """
+    aside = min(0.01, 0.5 * (bounds[1] - bounds[0]))
+    p = min(max(start, bounds[0]), bounds[1])
+    for _ in range(maxiter):
+        if (
+            not math.isfinite(objective(p))
+            or (near := objective._objective.near(objective)) is None
+        ):
+            return None
+        minimize_profile(near, bounds, xatol=xatol, maxiter=maxiter)
+        p, best, fitted = near.best()[0], objective.best()[0], objective.values
+        if p in bounds and p not in fitted:
+            continue
+        if abs(p - best) <= xatol:
+            if any(0.0 < abs(q - best) <= 2.0 * aside for q in fitted):
+                return True
+            p = best + (aside if best + aside <= bounds[1] else -aside)
+        elif min(abs(p - q) for q in fitted) <= xatol:
+            return None
+    return False
 
 
 def _clone_profile_model(model, X, sample_weight):
@@ -359,16 +444,31 @@ def search_power(
     maxiter: int = 30,
     on_evaluation: Callable[[dict], None] | None = None,
 ) -> TweedieProfileResult:
-    """Bounded Brent on the profile mean NLL over ``p_bounds``, refitting mu at every p.
+    """Search ``p_bounds`` for the minimum of the Tweedie power profile.
 
-    ``fit_mode`` is ``"fit"`` or ``"fit_reml"``. Inputs are validated by the
-    caller (``estimate_p``). ``on_evaluation`` receives each feasible search
-    candidate as ``{"p", "nll", "phi", "fit_converged"}`` while the search runs.
+    Ordinary searches run bounded Brent on the mean negative log-likelihood,
+    refitting the mean at each candidate. REML searches minimise the REML
+    criterion per row, trying ``_search_at_held_means`` from the model's
+    configured ``p`` before falling back to bounded Brent. ``fit_mode`` is
+    ``"fit"`` or ``"fit_reml"``. Inputs are validated by ``estimate_p``.
+    ``on_evaluation`` receives each feasible candidate as
+    ``{"p", "nll", "phi", "fit_converged"}``.
     """
     profile = _PowerProfile(model, X, y, sample_weight, offset, fit_mode)
     objective = RecordedObjective(profile)
     profile.on_evaluation = on_evaluation
-    search_converged = minimize_profile(objective, p_bounds, xatol=xatol, maxiter=maxiter)
+    limits = {"xatol": xatol, "maxiter": maxiter}
+    search_converged = None
+    if fit_mode == "fit_reml":
+        start = configured_family(model).p
+        search_converged = _search_at_held_means(objective, start, p_bounds, **limits)
+        if profile.mu is None and not profile.infeasible:
+            # Fits without a REML criterion are ordinary fits; discard the
+            # probe and search and report them under ``"fit"``.
+            objective.values.clear()
+            fit_mode = "fit"
+    if search_converged is None:
+        search_converged = minimize_profile(objective, p_bounds, **limits)
     # The interval evaluates the same profile later, after the caller's
     # progress display has finished with the search.
     profile.on_evaluation = None
@@ -396,7 +496,7 @@ def _searched_result(profile, objective, fit_mode, p_bounds, search_converged):
             "fit_converged": [candidate.fit_converged for candidate in candidates],
         }
     )
-    skipped, cautions = _search_warnings(objective.values, profile.infeasible, p_hat)
+    skipped, cautions = _search_warnings(objective.values, profile.infeasible, p_hat, p_bounds)
     winner_caution = _winner_caution(best, p_hat)
     if winner_caution is not None:
         # Disclosed with the estimate, not only once an interval is asked for.
@@ -451,24 +551,22 @@ def _winner_caution(best: _Candidate, p_hat: float) -> str | None:
 
 
 def _search_warnings(
-    values: dict[float, float], infeasible: dict[float, str], p_hat: float
+    values: dict[float, float], infeasible: dict[float, str], p_hat: float, p_bounds: tuple
 ) -> tuple[list[str], list[str]]:
     """Skipped powers, and cautions for every edge p_hat touches with nothing beyond it.
 
-    Brent evaluates only inside the bounds, so p_hat is a search bound exactly
-    when it is the first or last evaluated power. An infeasible power next to
-    p_hat leaves the profile beyond it unknown as well.
+    An infeasible power next to p_hat leaves the profile beyond it unknown as well.
     """
     skipped = [f"p={p:.6g} skipped as infeasible: {reason}" for p, reason in infeasible.items()]
     cautions = []
     ordered = sorted(values)
     index = ordered.index(p_hat)
-    if index in (0, len(ordered) - 1):
+    if p_hat in p_bounds:
         # Rounded responses can make the likelihood rise as p -> 1 (Dunn &
         # Smyth 2005): only an estimate on the lower bound can be that artefact.
         artefact = (
             " (a maximum as p -> 1 can be an artefact of rounded responses, Dunn & Smyth 2005)"
-            if index == 0
+            if p_hat == p_bounds[0]
             else ""
         )
         cautions.append(
@@ -496,18 +594,20 @@ def _interval_bounds(p_hat: float, p_bounds: tuple[float, float]) -> tuple[float
 
 @dataclass
 class TweedieProfileResult:
-    """Profile-likelihood estimate of the Tweedie power p and dispersion phi.
+    """Profile estimate of the Tweedie power ``p`` and dispersion ``phi``.
 
     ``nll`` is the mean negative log-likelihood of the published fit and
-    ``search_nll`` the searched profile's value at ``p_hat``, which the
-    interval and the plot measure against. ``evaluations`` lists every searched
-    power in order; an infeasible power has ``nll = inf``. ``fit_mode`` is the
-    published fit's regime and ``search_fit_mode`` the searched profile's, which
-    ``search_nll``, the interval and the plot describe. The interval is
-    inverted from the lowest point of that curve, which is ``p_hat`` unless an
-    interval's own evaluations found one lower, by more than the fits' own
-    tolerances resolve or by less but confirmed by both powers refitted from
-    cold (`_refined_value`); a caution then says so.
+    ``search_nll`` is the searched profile's value at ``p_hat``, which the
+    interval and plot measure against. For a REML search, ``search_nll`` and
+    each ``nll`` and ``phi`` in ``evaluations`` hold the REML criterion divided
+    by the number of rows and its profiled dispersion. ``evaluations`` lists
+    every searched power in order, with ``nll = inf`` for infeasible powers.
+    ``fit_mode`` is the published fit's regime and ``search_fit_mode`` is the
+    searched profile's, which ``search_nll``, the interval and the plot
+    describe. The interval is inverted from the lowest point on that curve —
+    ``p_hat`` unless interval evaluations find a lower point beyond fit
+    tolerances or confirmed by cold refits (``_refined_value``), in which case
+    a caution says so.
     """
 
     p_hat: float
@@ -577,16 +677,20 @@ class TweedieProfileResult:
             self.warnings.append(self._caution)
         if alpha not in self._ci_cache:
             searched = set(self._objective.values)
-            interval, centre, centre_nll = likelihood_ratio_interval(
-                self._objective,
-                *self._centre(),
-                self._ci_bounds,
-                alpha=alpha,
-                scale=self._ll_scale,
-                xtol=_CI_XTOL,
-                error=self._evaluation_error,
-                refine=self._refiner(),
-            )
+            centre, centre_nll = self._centre()
+            interval = self._refitted(alpha, centre, centre_nll)
+            if interval is None:
+                interval, centre, centre_nll = likelihood_ratio_interval(
+                    self._objective,
+                    centre,
+                    centre_nll,
+                    self._ci_bounds,
+                    alpha=alpha,
+                    scale=self._ll_scale,
+                    xtol=_CI_XTOL,
+                    error=self._evaluation_error,
+                    refine=self._refiner(),
+                )
             self._ci_cache[alpha] = interval
             self._ci_centres[alpha] = (centre, centre_nll)
             self._ci_cautions[alpha] = self._evaluation_cautions(
@@ -594,6 +698,34 @@ class TweedieProfileResult:
             )
             self.warnings.extend(self._interval_warnings(alpha))
         return self._ci_cache[alpha]
+
+    def _refitted(self, alpha: float, centre: float, centre_nll: float) -> Interval | None:
+        """Return a REML interval by refitting surrogate endpoints, or ``None`` to fall back.
+
+        Inverts ``_PowerProfile.near`` first and refits each closed endpoint
+        with ``refitted_interval``; returns ``None`` if no surrogate exists,
+        either surrogate end is censored, or any refit is non-finite.
+        """
+        profile = self._objective._objective
+        near = profile.near(self._objective) if hasattr(profile, "near") else None
+        if near is None:
+            return None
+        quick, *_ = likelihood_ratio_interval(
+            near,
+            centre,
+            near(centre),
+            self._ci_bounds,
+            alpha=alpha,
+            scale=self._ll_scale,
+            xtol=_CI_XTOL,
+            error=lambda _: math.inf,
+        )
+        if quick.lower_censored or quick.upper_censored:
+            return None
+        return refitted_interval(
+            lambda p: self._ll_scale * (self._objective(p) - centre_nll),
+            *(centre, quick, self._ci_bounds, alpha),
+        )
 
     def _evaluation_error(self, p: float) -> float:
         """Bound on the error of the value recorded at p, from its fit's own certificate;
