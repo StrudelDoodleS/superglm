@@ -304,6 +304,7 @@ def test_a_finish_with_only_held_terms_uses_one_gradient_pass(monkeypatch):
     assert passes == [False]
 
 
+@pytest.mark.pins_behaviour
 def test_a_revalidated_face_publishes_the_fit_its_stationarity_was_judged_on(monkeypatch):
     """A stationary stop on an exact face publishes the fit the exact gradient judged.
 
@@ -323,7 +324,8 @@ def test_a_revalidated_face_publishes_the_fit_its_stationarity_was_judged_on(mon
 
     calls, sm = _forced_face_plateau_fit(monkeypatch, verdict, outer="efs+stationary")
     assert len(calls) == 1
-    assert fits[0] is sm.terminal_fit
+    # The held power is refitted once at the accepted coefficients to restore its covariance block.
+    np.testing.assert_array_equal(sm.terminal_fit.coefficients, fits[0].coefficients)
     assert sm.converged and sm.convergence_reason == "stationary"
     assert sm.history[-1].revalidated_face_components
     assert sm.unresolved_upper_bound == ()

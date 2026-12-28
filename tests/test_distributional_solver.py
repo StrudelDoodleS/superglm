@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import FrozenInstanceError, dataclass, replace
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -508,6 +509,63 @@ def test_fit_scoped_observed_reuse_matches_an_ordinary_repenalized_fit(
         ordinary.terminal_penalized_curvature,
     )
     assert reused.penalized_log_likelihood == ordinary.penalized_log_likelihood
+
+
+def test_a_trial_that_starts_where_no_row_can_be_read_starts_at_its_source() -> None:
+    """A shifted trial start outside the valid domain must fall back to its accepted fit rather than raise.
+
+    A direct start with no accepted source fit still raises ``ValueError``.
+    """
+    response = np.array([-0.4, 0.2, 1.1, 2.0])
+    family, layout = _intercept_layout(len(response))
+    plan = _plan(family, response, np.ones(len(response)))
+    first = fit_dense_fixed_lambda(family, layout, response, plan, np.zeros((2, 2)))
+    unreadable = first.coefficients + np.array([0.0, 1e4])  # Overflows exp(1e4) on the scale link.
+    trial = partial(
+        fit_dense_fixed_lambda,
+        family,
+        layout,
+        response,
+        plan,
+        np.diag([0.2, 0.3]),
+        config=first.config,
+        _reuse_session=solver_module._DenseObservedReuseSession(),
+    )
+    np.testing.assert_array_equal(
+        trial(initial=unreadable, _reuse_source=first).coefficients,
+        trial(initial=first.coefficients).coefficients,
+    )
+    with pytest.raises(ValueError, match="finite valid likelihood state"):
+        trial(initial=unreadable)
+
+
+def test_a_trial_that_starts_where_no_derivative_can_be_read_starts_at_its_source(
+    monkeypatch,
+) -> None:
+    """Fall back to the accepted fit when a chunked trial start has unreadable derivatives.
+
+    Without this fallback, a shifted start with a readable likelihood value but refused
+    derivatives raises instead of retrying from its source fit.
+    """
+    response = np.array([-0.4, 0.2, 1.1, 2.0])
+    family, layout = _intercept_layout(len(response))
+    plan = _plan(family, response, np.ones(len(response)))
+    trial = partial(fit_dense_fixed_lambda, family, layout, response, plan, chunk_size=2)
+    first = trial(np.zeros((2, 2)))
+    refused, assemble = first.coefficients + 0.1, solver_module.chunking.assemble_chunked_geometry
+
+    def refusing(*args, **kwargs):
+        if np.array_equal(args[4], refused):
+            raise FloatingPointError("no derivative at this start")
+        return assemble(*args, **kwargs)
+
+    monkeypatch.setattr(solver_module.chunking, "assemble_chunked_geometry", refusing)
+    trial = partial(trial, np.diag([0.2, 0.3]), config=first.config)
+    session = solver_module._DenseObservedReuseSession()
+    np.testing.assert_array_equal(
+        trial(initial=refused, _reuse_session=session, _reuse_source=first).coefficients,
+        trial(initial=first.coefficients).coefficients,
+    )
 
 
 def test_observed_only_terminal_policy_assesses_penalized_curvature(

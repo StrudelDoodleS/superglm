@@ -786,10 +786,14 @@ def _recheck_exact_face(
                 derivatives=derivatives,
             )
         check = None if attempt is None else attempt.check
+        # A certified zero endpoint slope gives no reason to leave the exact face.
         direction_resolved = (
             (sole_capped_component or other_caps_stationary)
             and check is not None
-            and check.direction.decision == "endpoint"
+            and (
+                check.direction.decision == "endpoint"
+                or check.direction.lower_bound == check.direction.upper_bound == 0.0
+            )
         )
         objective_resolved = False
         if check is not None:

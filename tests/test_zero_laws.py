@@ -502,6 +502,34 @@ def test_counts_of_a_poisson_law_have_no_size():
     }
 
 
+def _few_extra_zeros(seed):
+    """Fit ``ZIP`` to 1,000 simulated Poisson counts with a smooth and 40 random-effect groups."""
+    rng = np.random.default_rng(seed)
+    frame = pd.DataFrame({"x": rng.random(1000)})
+    frame["u"] = [f"u{k:02d}" for k in rng.integers(0, 40, 1000)]
+    group = rng.normal(0.0, 0.3, 40)[frame["u"].str[1:].astype(int)]
+    y = rng.poisson(np.exp(np.sin(3.0 * frame["x"]) + group)).astype(float)
+    return frame, SuperLSS(sg.ZIP(), mean=[s("x", k=8), sg.re("u")]).fit_reml(frame, y)
+
+
+def test_a_small_share_of_extra_zeros_is_an_estimate():
+    """A small estimated extra-zero share (0.0054) with a finite error must not warn of no extra zeros or freeze its interval."""
+    frame, model = _few_extra_zeros(7)
+    assert model.result_.converged and not model.result_.warnings
+    share = model.predict_parameters(frame[:1])["extra_zero"].iloc[0]
+    assert share == pytest.approx(0.0054, abs=5e-4)
+    row = model.posterior_bounds(frame[:1], ("parameter", "extra_zero")).iloc[0]
+    assert row["lower"] < 0.5 * share and row["upper"] > 2.0 * share
+
+
+def test_an_interval_that_draws_keep_at_the_fit_says_so():
+    """When draws hold a loosely determined extra-zero share at the fit (zero-width interval), ``posterior_bounds()`` must warn."""
+    frame, model = _few_extra_zeros(1)
+    with pytest.warns(UserWarning, match="1 row kept at the fitted extra_zero in every draw"):
+        row = model.posterior_bounds(frame[:1], ("parameter", "extra_zero")).iloc[0]
+    assert row["lower"] == row["upper"] == pytest.approx(row["estimate"])
+
+
 # -- where the data leave a part open --------------------------------------------------------------
 
 GAMMA = lambda mean: stats.gamma(2.0, scale=mean / 2.0)  # noqa: E731

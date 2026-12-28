@@ -6,7 +6,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Constraint, GaussianLS, LogNormalLS, SuperLSS, TwoPieceNormalLSS, s
+from superglm import (
+    ZIP,
+    Constraint,
+    GaussianLS,
+    LogNormalLS,
+    NegativeBinomialLS,
+    Numeric,
+    SuperLSS,
+    TwoPieceNormalLSS,
+    s,
+    term,
+)
 from superglm.distributional.solver import solver
 from superglm.links import LogLink
 
@@ -40,6 +51,36 @@ def test_a_response_in_other_units_gets_the_same_curve(family_type, discrete, fi
     np.testing.assert_allclose(curves, expected_curves, rtol=rtol)
     np.testing.assert_allclose(edf, expected_edf, rtol=rtol)
     assert steps <= 2 * expected_steps
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("family_type, unit", [(NegativeBinomialLS, 1e-3), (ZIP, 1e6)])
+def test_an_input_in_other_units_gets_the_same_size_or_share_of_zeros(family_type, unit):
+    """Pins that rescaling an unpenalised covariate on a held size or extra-zero predictor leaves the fit unchanged.
+
+    Covers both the search steps and the terminal rank decision across unit factors
+    of 1e-3 and 1e6.
+    """
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": rng.uniform(size=2_000), "sum": rng.uniform(0.1, 2.0, 2_000)})
+    mean = np.exp(np.sin(4.0 * X["x"]))
+    size = np.exp(1.2 - 0.8 * X["sum"])
+    y = rng.poisson(mean * rng.gamma(size, 1.0 / size)).astype(float)
+    family = family_type()
+    last = family.theta if family_type is NegativeBinomialLS else family.extra_zero
+
+    def fitted(unit):
+        frame = X.assign(sum=unit * X["sum"])
+        model = SuperLSS(family, family.mean(s("x", k=8)), last(term("sum", Numeric())))
+        model.fit_reml(frame, y)
+        assert model.result_.converged
+        eta, error = model.predict_link(frame, se_fit=True)
+        return np.concatenate([eta, error], axis=1), model.result_.n_smoothing_iter
+
+    found, rounds = fitted(unit)
+    expected, expected_rounds = fitted(1.0)
+    np.testing.assert_allclose(found, expected, rtol=1e-6, atol=1e-6)
+    assert rounds == expected_rounds
 
 
 def test_only_a_location_of_the_response_has_its_units():

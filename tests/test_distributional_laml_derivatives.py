@@ -36,11 +36,14 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize_scalar
 
 from superglm.distributional import GammaLS, Predictor
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.model import fit_dense_distributional
+from superglm.distributional.posterior import posterior_covariance
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.smoothing.derivatives import (
@@ -57,13 +60,15 @@ from superglm.distributional.smoothing.endpoint_direction import (
     finite_difference_curvature_direction,
     finite_difference_curvature_second_direction,
 )
+from superglm.distributional.smoothing.objective import joint_laplace_objective
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.solver.solver import (
     _DenseObservedReuseSession,
     fit_dense_fixed_lambda,
 )
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
-from superglm.features import Spline
+from superglm.features import RandomEffect, Spline
+from superglm.solvers._structured.arrow import ArrowInverse, ArrowSum, decompose_arrow
 from tests._laml_legacy import legacy_laml_derivatives
 from tests._laml_oracle import oracle_gradient, probe_fit
 
@@ -374,6 +379,153 @@ def test_laml_hessian_matches_difference_of_gradient(curvature) -> None:
             + derivatives.hessian_certificate[:, k]
         )
         assert np.all(np.abs(derivatives.hessian[:, k] - column) <= tolerance), name
+
+
+def _arrow(matrix, levels: slice):
+    total, whole = ArrowSum(len(matrix), (levels,)), slice(0, len(matrix))
+    total.add(whole, whole, matrix)
+    return total.arrow()
+
+
+@pytest.mark.parametrize("levels", [0, 400], ids=["dense", "arrow"])
+def test_a_size_without_a_penalty_is_not_in_the_determinant(levels: int) -> None:
+    """A held size must leave ``log|H|`` and its LAML derivatives must match finite differences.
+
+    Checks ``log|H_bb|`` directly without the size row and column, covering both a
+    dense inverse and a 400-level ``ArrowInverse``.
+    """
+    rng = np.random.default_rng(3)
+    n = 1_200
+    frame = pd.DataFrame({"x": rng.uniform(size=n), "g": rng.integers(0, max(levels, 1), n)})
+    effect = 0.3 * rng.normal(size=max(levels, 1))[frame["g"]]
+    mean = np.exp(1.0 + np.sin(6.0 * frame["x"]) + effect * (levels > 0))
+    y = rng.poisson(mean * rng.gamma(3.0, 1.0 / 3.0, n)).astype(np.float64)
+    family = NegativeBinomialLS()
+    model = fit_dense_distributional(
+        frame.astype({"g": str}),
+        y,
+        family=family,
+        predictors=(
+            Predictor(
+                "mean",
+                {"x": Spline(kind="cr", k=8), **({"g": RandomEffect()} if levels else {})},
+            ),
+            Predictor("theta", {}),
+        ),
+        weight_contract=WeightContract("prior"),
+        config=DenseSolverConfig(max_iterations=500, tolerance=1.0e-11),
+        efs_config=DistributionalEFSConfig(max_iterations=4, outer="efs"),
+    )
+    layout = replace(model.layout, held_slopes=None)
+    lambdas = dict(model.smoothing.lambdas)
+    rows = model.fit_state.retained_rows
+    plan = family.bind_likelihood(rows.response, rows.likelihood_weights, COMPLETE_OBSERVATION)
+    case = (family, layout, rows.response, plan)
+    size = layout.predictors[1].coefficient_slice.start
+    assert layout.held == (size,)
+    terminal = model.smoothing.terminal_fit
+    unit = (np.arange(layout.n_coefficients) == size).astype(np.float64)
+
+    def moved(source, by):  # Fit with the held size coefficient shifted by ``by``.
+        return fit_dense_fixed_lambda(
+            *case,
+            layout.penalty_matrix(lambdas),
+            initial=source.coefficients + by * unit,
+            config=terminal.config,
+        )
+
+    fit = read = probe_fit(*case, lambdas, moved(terminal, 0.5), terminal.config)
+    if levels:
+        names = ("penalty", "terminal_data_curvature", "terminal_penalized_curvature")
+        arrows = {name: _arrow(getattr(fit, name), layout.term_slices["mean:g"]) for name in names}
+        read = replace(fit, **arrows, terminal_rank=decompose_arrow(arrows[names[-1]]))
+        assert isinstance(read.terminal_pseudo_inverse(), ArrowInverse)
+    curvature = fit.terminal_penalized_curvature
+    kept = np.delete(np.arange(layout.n_coefficients), size)
+    eigenvalues = np.linalg.eigvalsh(layout.penalty_matrix(lambdas))
+    log_pdet = np.sum(np.log(eigenvalues[eigenvalues > 1.0e-9 * eigenvalues[-1]]))
+    expected = 0.5 * (np.linalg.slogdet(curvature[np.ix_(kept, kept)])[1] - log_pdet)
+    objective = joint_laplace_objective(read, layout=layout, lambdas=lambdas)
+    assert objective + fit.penalized_optimizing_log_likelihood == pytest.approx(expected, rel=1e-9)
+
+    session = _DenseObservedReuseSession()
+    derivatives = laml_derivatives(
+        *case, lambdas=lambdas, fit=read, dense_matrices=session.dense_matrices(layout)
+    )
+    for k, name in enumerate(derivatives.names):
+        oracle = oracle_gradient(*case, lambdas, fit, fit.config, name)
+        tolerance = 3.0 * oracle.resolution + derivatives.gradient_certificate[k]
+        assert abs(derivatives.gradient[k] - oracle.value) <= tolerance, name
+        up, down = (
+            _gradient_at(
+                *case, {**lambdas, name: lambdas[name] * math.exp(h)}, fit, fit.config, session
+            )
+            for h in (1e-2, -1e-2)
+        )
+        joint = derivatives.hessian + derivatives.held.reduction  # Unprofiled at fixed size.
+        error = np.abs(joint[:, k] - (up - down) / 2e-2)
+        assert np.max(error) <= 3e-3 * np.max(np.abs(joint)), name
+
+    up, down = (
+        joint_laplace_objective(moved(fit, h), layout=layout, lambdas=lambdas)
+        for h in (1e-3, -1e-3)
+    )
+    assert derivatives.held.gradient[0] == pytest.approx((up - down) / 2e-3, rel=1e-4)
+
+
+def test_the_corrected_covariance_has_the_size_follow_the_smoothing() -> None:
+    """Corrected covariance must reflect how a held size follows log lambda under the LAML criterion.
+
+    Compares ``V + J K^-1 J'`` against central differences of fits that re-minimise
+    the criterion in the size at each perturbed lambda; reading ``J`` from the
+    penalised likelihood alone overstated the size standard error by 40%.
+    """
+    rng = np.random.default_rng(4)
+    n, levels = 300, 150
+    group = rng.integers(0, levels, n)
+    mean = np.exp(1.0 + 0.6 * rng.normal(size=levels)[group])
+    y = rng.negative_binomial(1.3, 1.3 / (1.3 + mean)).astype(np.float64)
+    family = NegativeBinomialLS()
+    model = fit_dense_distributional(
+        pd.DataFrame({"g": group.astype(str)}),
+        y,
+        family=family,
+        predictors=(Predictor("mean", {"g": RandomEffect()}), Predictor("theta", {})),
+        weight_contract=WeightContract("prior"),
+        config=DenseSolverConfig(max_iterations=500, tolerance=1.0e-11),
+        efs_config=DistributionalEFSConfig(outer="efs+newton"),
+    )
+    assert model.smoothing.converged
+    layout, end = replace(model.layout, held_slopes=None), model.smoothing.terminal_fit
+    ((name, smoothing),) = model.smoothing.lambdas.items()
+    rows = model.fit_state.retained_rows
+    plan = family.bind_likelihood(rows.response, rows.likelihood_weights, COMPLETE_OBSERVATION)
+
+    def minimised(step: float):
+        lambdas = {name: smoothing * math.exp(step)}
+
+        def fit(size: float):
+            initial = np.append(end.coefficients[:-1], size)
+            penalty = layout.penalty_matrix(lambdas)
+            return fit_dense_fixed_lambda(
+                family, layout, rows.response, plan, penalty, initial=initial, config=end.config
+            )
+
+        best = minimize_scalar(
+            lambda size: joint_laplace_objective(fit(size), layout=layout, lambdas=lambdas),
+            bounds=end.coefficients[-1] + np.array([-0.1, 0.1]),
+            method="bounded",
+            options={"xatol": 1e-8},
+        )
+        return fit(best.x).coefficients, best.fun
+
+    h = 0.02
+    (up, above), (_, least), (down, below) = (minimised(step) for step in (h, 0.0, -h))
+    follows = (up - down) / (2.0 * h)
+    curvature = (above + below - 2.0 * least) / h**2
+    expected = posterior_covariance(model)[-1, -1] + follows[-1] ** 2 / curvature
+    corrected = posterior_covariance(model, kind="corrected")[-1, -1]
+    assert corrected == pytest.approx(expected, rel=2e-3)
 
 
 def test_gamma_analytic_and_finite_difference_third_derivatives_agree() -> None:

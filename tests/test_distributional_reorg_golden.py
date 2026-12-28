@@ -98,6 +98,12 @@ Frobenius norm stay: the rotation is orthogonal, and they reproduced to 3.5e-11.
 Re-recorded ``gaussian:fixed`` alone on 2026-12-10, when a location's score came to be
 read in the response's spread (#923). Its predictors moved by 7.4e-8, which the fit's
 own tolerance allows.
+
+Re-recorded ``gengamma``, ``gpd``, ``tweedie`` and ``nb2`` (``:reml`` and ``:reml+newton``)
+on 2026-12-28, when unpenalised columns of a size, tail shape or Tweedie power moved to
+the LAML criterion alongside smoothing parameters. In standard errors of the prior fits,
+shape moved by 0.10 (``gengamma``) and 0.18 (``gpd``), power by 0.12, size by 0.22, and
+no mean or scale by more than 0.07.
 """
 
 from __future__ import annotations

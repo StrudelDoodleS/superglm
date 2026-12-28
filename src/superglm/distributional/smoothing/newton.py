@@ -52,6 +52,7 @@ from superglm.distributional.smoothing.derivatives import (
 )
 from superglm.distributional.smoothing.endpoint_laml import _EndpointRows
 from superglm.distributional.smoothing.evidence import _fresh_raw_evidence, _FreshRawEvidence
+from superglm.distributional.smoothing.held import HeldPace, HeldStep, least_held_step
 from superglm.distributional.smoothing.history import compact_coefficient_history
 from superglm.distributional.smoothing.objective import (
     _complete_mapping,
@@ -455,6 +456,9 @@ WOLFE_CURVATURE = 0.9
 #: ``PHASE_NAMES`` is the closed telemetry vocabulary for these timings.
 _ENDGAME_PHASE = "newton_endgame"
 
+# Share of smoothing curvature removed by held coupling above which exact Hessians are required.
+_COUPLED = 0.1
+
 
 @dataclass(frozen=True)
 class EndgameState:
@@ -596,6 +600,7 @@ class _TrialFitter:
                 chunk_size=self.chunk_size,
                 phase_recorder=self.phase_recorder,
                 _reuse_session=self.reuse_session,
+                _reuse_source=reuse_source,
             )
         stationary = result.converged and (
             self.face is None or _assessment_is_numerically_stationary(result, self.tolerance)
@@ -968,6 +973,10 @@ class _EndgameLoopState:
     newton_count: int = 0
     bfgs_count: int = 0
     landed: list[str] = field(default_factory=list)
+    # Whether held coefficients couple strongly to smoothing (None until a Hessian pass); if so,
+    # only exact Hessians step.
+    coupled: bool | None = None
+    pace: HeldPace = field(default_factory=HeldPace)
 
     @classmethod
     def from_initial(
@@ -1117,6 +1126,7 @@ class _StepProposal:
     """Candidate log-lambda direction and provenance from one step-selection pass."""
 
     step: NDArray[np.float64]
+    gradient: NDArray[np.float64]
     step_source: Literal["newton", "bfgs", "interpolation"]
     ridge: float | None
     hessian_pass: LamlDerivatives | None
@@ -1125,6 +1135,7 @@ class _StepProposal:
     seed: NDArray[np.float64] | None
     reused: bool
     penalty_used: bool
+    held: HeldStep | None
 
 
 @dataclass(frozen=True)
@@ -1212,6 +1223,8 @@ class _NewtonEndgame:
         self.coefficient_fits = coefficient_fits
         self.endpoint_trial = endpoint_trial
         self.loop = _EndgameLoopState.from_initial(state, history, remaining)
+        bar = self.tolerance if self.stationary else self.cap_bar
+        self.loop.pace = HeldPace(least_held_step(bar))
 
     def _upper_lambda(self, name: str) -> float:
         """Effective upper bound for ``name``, honouring any cap-release override."""
@@ -1441,6 +1454,7 @@ class _NewtonEndgame:
     ) -> _StepProposal | NewtonEndgameOutcome:
         """Select the next step direction along the interpolation -> B -> BFGS -> exact ladder."""
         loop = self.loop
+        held = derivatives.held
         hessian_pass: LamlDerivatives | None = None
         hessian_trusted = False
         active_certificate: float | None = None
@@ -1449,6 +1463,7 @@ class _NewtonEndgame:
         # quasi-Newton retry of a refused modified step would repeat it from |Lambda|.
         seed: NDArray[np.float64] | None = None
         reused = loop.inverse_memory is not None and loop.memory_reusable and not force_exact
+        reused = reused and not loop.coupled
         # The pass's derivative-free Hessian steps when it passes the test an exact
         # Hessian's step must pass to be unmodified Newton (a Cholesky factor of its
         # scaled active block) at a fit that admits it. An exact Hessian already formed
@@ -1460,6 +1475,7 @@ class _NewtonEndgame:
             and overshoot is None
             and checked_curvature is None
             and not (refresh or force_exact or loop.penalty_refuted or penalty_barred)
+            and not loop.coupled
         ):
             try:
                 direction, raised = newton_direction(
@@ -1501,6 +1517,12 @@ class _NewtonEndgame:
                 loop.penalty_refuted = False
                 hessian = hessian_pass.hessian
                 assert hessian is not None and hessian_pass.hessian_certificate is not None
+                held = hessian_pass.held
+                if held is not None:
+                    gradient = gradient + held.response.T @ held.gradient
+                    loop.coupled = bool(
+                        np.any(np.diag(held.reduction) > _COUPLED * np.abs(np.diag(hessian)))
+                    )
                 if active_index.size:
                     active_block = hessian[active_pairs]
                     active_certificate = float(
@@ -1574,6 +1596,7 @@ class _NewtonEndgame:
                     loop.bfgs_count += 1
         return _StepProposal(
             step=step,
+            gradient=gradient,
             step_source=step_source,
             ridge=ridge,
             hessian_pass=hessian_pass,
@@ -1582,6 +1605,7 @@ class _NewtonEndgame:
             seed=seed,
             reused=reused,
             penalty_used=penalty_step is not None,
+            held=held,
         )
 
     def _evaluate_step_trials(
@@ -1593,6 +1617,7 @@ class _NewtonEndgame:
         upper_logs: NDArray[np.float64],
         gradient: NDArray[np.float64],
         step: NDArray[np.float64],
+        held: HeldStep | None,
         trial_names: tuple[str, ...],
         objective: float,
         score_scale: float,
@@ -1601,6 +1626,12 @@ class _NewtonEndgame:
         """Evaluate any flat-tail endpoint trial first, else run Armijo backtracking."""
         current = self.loop.current
         descent = float(gradient @ step)
+        coefficients = current.fit.coefficients
+        coefficient_step = np.zeros(len(coefficients))
+        if held is not None:
+            moves = held.moves(step)
+            descent += float(held.gradient @ held.step)
+            coefficient_step = held.directions @ moves
         proposed_lambdas = dict(current.lambdas)
         for k, name in enumerate(names):
             value = float(np.clip(rho[k] + step[k], lower_logs[k], upper_logs[k]))
@@ -1624,7 +1655,7 @@ class _NewtonEndgame:
             trial_lambdas = dict(proposed_lambdas)
             trial_lambdas.update({name: self._upper_lambda(name) for name in trial_names})
             trial_fit, trial_objective = self.fitter.fit(
-                trial_lambdas, initial=current.fit.coefficients, reuse_source=current.fit
+                trial_lambdas, initial=coefficients + coefficient_step, reuse_source=current.fit
             )
             self.coefficient_fits.append(trial_fit)
             fit_indices.append(len(self.coefficient_fits) - 1)
@@ -1653,7 +1684,9 @@ class _NewtonEndgame:
             if all(trial_lambdas[name] == current.lambdas[name] for name in names):
                 break
             trial_fit, trial_objective = self.fitter.fit(
-                trial_lambdas, initial=current.fit.coefficients, reuse_source=current.fit
+                trial_lambdas,
+                initial=coefficients + scale * coefficient_step,
+                reuse_source=current.fit,
             )
             self.coefficient_fits.append(trial_fit)
             fit_indices.append(len(self.coefficient_fits) - 1)
@@ -1928,6 +1961,7 @@ class _NewtonEndgame:
                 if loop.previous_rho is None
                 or loop.previous_gradient is None
                 or loop.previous_certificate is None
+                or (derivatives.held is not None and loop.coupled is not False)
                 else overshoot_minimiser(
                     rho - loop.previous_rho,
                     loop.previous_fall,
@@ -1988,6 +2022,10 @@ class _NewtonEndgame:
                         )
                     return self._finish("objective_rejected", recorded, norm, workspace)
 
+                held = proposal.held
+                if held is not None:
+                    assert derivatives.held is not None
+                    held = loop.pace.step(held, derivatives.held)
                 loop.newton_count += 1
                 loop.remaining -= 1
                 search = self._evaluate_step_trials(
@@ -1995,8 +2033,9 @@ class _NewtonEndgame:
                     rho=rho,
                     lower_logs=lower_logs,
                     upper_logs=upper_logs,
-                    gradient=gradient,
+                    gradient=proposal.gradient,
                     step=step,
+                    held=held,
                     trial_names=trial_names,
                     objective=objective,
                     score_scale=score_scale,
@@ -2120,10 +2159,14 @@ class _NewtonEndgame:
             workspace.clear()
             assert search.accepted_fit is not None and search.accepted_lambdas is not None
             assert search.accepted_objective is not None
+            if held is not None and len(search.fit_indices) == 1:
+                assert derivatives.held is not None
+                moved = search.accepted_fit.coefficients - loop.current.fit.coefficients
+                loop.pace.last = (derivatives.held.step, moved[list(self.layout.held)])
             loop.record_accepted_step(
                 recorded=recorded,
                 rho=rho,
-                gradient=gradient,
+                gradient=proposal.gradient,
                 certificate=certificate,
                 objective=objective,
                 penalty_used=proposal.penalty_used,

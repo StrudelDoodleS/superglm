@@ -1216,7 +1216,8 @@ def large_effect(
             return ()
         slopes = state.coefficient_slice.start + int(state.intercept_index is not None)
         for group, matrix in zip(state.groups, state.design.group_matrices, strict=True):
-            if type(matrix) is RandomEffectGroupMatrix and group.size >= LARGE_EFFECT_LEVELS:
+            large = type(matrix) is RandomEffectGroupMatrix and group.size >= LARGE_EFFECT_LEVELS
+            if large and slopes + group.start not in layout.held:
                 effects.append((k, group.size, slopes + group.start, matrix.codes))
     if not effects:
         return ()

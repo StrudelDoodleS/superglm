@@ -1685,6 +1685,13 @@ backtracking. The default, `outer="efs+finish"`, runs that iteration until the
 objective and fitted parameters stop moving, then finishes with the Newton
 endgame described below, at a tenth of `reml_tol` and for at most 16 iterations.
 A finish that cannot reach a stationary point leaves the fit at its plateau.
+In families with smooth curvature (all built-in families except the two-piece
+ones), any unpenalised column of a size, tail shape, Tweedie power or untied
+extra-zero probability is estimated alongside the smoothing parameters on the
+same LAML criterion, with its rows and columns left out of the Laplace
+determinant (Wood, Pya and Säfken 2016, sec. 3.3). `fit()` estimates those
+coefficients from the penalised log-likelihood instead, so refitting at
+`fit_reml()`'s smoothing parameters gives a slightly different estimate.
 `TwoPieceNormalLSS` and
 `TwoPieceLogNormalLSS` default to `outer="efs"`. Set `outer="efs+newton"` for a
 two-stage search with a shorter warm-up, which hands over on any Fellner–Schall

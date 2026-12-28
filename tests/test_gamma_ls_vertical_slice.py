@@ -649,7 +649,11 @@ def _direct_raw_efs_residuals(
 ) -> dict[str, tuple[float, float]]:
     """Rebuild q, trace, denominator, and raw log residual without EFS update code."""
     beta = np.asarray(fit.coefficients, dtype=np.float64)
-    retained_inverse = fit.terminal_rank.pseudo_inverse()
+    # The criterion's determinant is over the coefficients that it does not hold.
+    integrated = np.delete(np.arange(len(beta)), list(model.layout.held))
+    integrated = np.ix_(integrated, integrated)
+    retained_inverse = np.zeros((len(beta), len(beta)))
+    retained_inverse[integrated] = np.linalg.inv(fit.terminal_penalized_curvature[integrated])
     evidence: dict[str, tuple[float, float]] = {}
     for component in _estimated_disjoint_components(model):
         local = component.group_sl
@@ -890,13 +894,18 @@ def _assert_same_basin_then_observables(
     width = raw.layout.n_coefficients
     arithmetic = _roundoff_factor(64 * (width**3 + len(frame) * width + 1))
 
+    def held(model):
+        # The search ends within a thousandth of a held coefficient's standard error.
+        errors = np.sqrt(np.diag(model.covariance))[list(model.layout.held)]
+        return 1e-3 * float(np.max(errors, initial=0.0))
+
     def resolution(selected, dimension):
         return (
             dimension
             * (1.0 + math.sqrt(curvature_condition))
             * (
                 sum(model.smoothing.terminal_raw_max_log_step for model in selected)
-                + sum(model.result.config.tolerance for model in selected)
+                + sum(model.result.config.tolerance + held(model) for model in selected)
                 + arithmetic
             )
         )

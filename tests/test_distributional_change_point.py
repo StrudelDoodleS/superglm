@@ -203,6 +203,10 @@ def test_a_turn_is_found_in_other_families(family):
 
     fitted = build(point).fit_reml(X, y)
     assert abs(fitted.change_point(point).position - 0.4) <= 1 / 6
+    if (
+        fitted._model.layout.held
+    ):  # Compare fixed-smoothing fits so the held power uses the same likelihood objective.
+        fitted = fitted_by(build(point), X, y, method="fit")
     assert_best_of_the_typed(fitted, point, build, X, y)
 
 

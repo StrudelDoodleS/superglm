@@ -725,6 +725,8 @@ class DenseSolverResult:
     terminal_reduced_rank: RankDecomposition | None = None
     row_shape: tuple[int, int] | None = None
     score_units: ScoreUnits | None = None
+    # Raw data score and data-curvature columns for ``StackedLayout.held`` before holding.
+    held: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
 
     def __post_init__(self) -> None:
         eta = None if self.eta is None else _readonly_finite(self.eta, name="eta")

@@ -8,7 +8,7 @@ import pytest
 from benchmarks._c3_c1_fixtures import lss_model, marked_book
 from benchmarks.c3_c1_complete_fit import gaussian_fragmented_fixture
 
-from superglm.distributional import GeneralizedParetoLSS
+from superglm.distributional import GammaLS
 from superglm.distributional.smoothing import newton
 from superglm.distributional.smoothing.derivatives import LamlDerivativeError
 
@@ -18,24 +18,23 @@ def _case(kind):
         model, frame, y, *_ = gaussian_fragmented_fixture(4096, 4)
         return model, frame, y
     book = marked_book(10000, tail=True)
-    keep = (book["policy"] < 10000) & (book["losses"] > 1000)
+    keep = (book["policy"] < 10000) & (book["losses"] > 2000)
     frame = book["frame"].iloc[book["policy"][keep]].reset_index(drop=True)
-    return lss_model(GeneralizedParetoLSS(), 3), frame, book["losses"][keep] - 1000
+    return lss_model(GammaLS(), 3), frame, book["losses"][keep] - 2000
 
 
 @pytest.mark.pins_behaviour
 @pytest.mark.usefixtures("no_endpoint_trial")
-@pytest.mark.parametrize("kind", ["gaussian", "gpd"])
+@pytest.mark.parametrize("kind", ["gaussian", "gamma"])
 def test_newton_refreshes_indefinite_curvature_after_accepted_bfgs_steps(monkeypatch, kind):
     """Pin the fresh Hessian an endgame forms after its first one was indefinite.
 
     The old Hessian must not veto completion at every later accepted point.
-    On the unfixed solver, these real fits exhaust the Newton budget despite
-    satisfying the gradient, objective-change and remaining-gain checks.
-    They request one Hessian and retain its negative-curvature flag throughout.
-    The GPD fit's hand-off point is indefinite only where a flat shape penalty's
-    walk leaves it, short of its cap, so the search makes no endpoint trial; the
-    Gaussian fit makes none either way.
+    On the unfixed solver, the Gaussian fit exhausts the Newton budget despite
+    satisfying the gradient, objective-change and remaining-gain checks: it
+    requests one Hessian and retains its negative-curvature flag throughout.
+    The search makes no endpoint trial, which would take a flat penalty to its
+    cap past the point where the curvature is indefinite.
     """
     real_derivatives = newton.laml_derivatives
     real_freeze = newton.freeze_flat_directions

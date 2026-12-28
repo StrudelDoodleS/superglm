@@ -41,7 +41,11 @@ from superglm.distributional.fit_state import (
     prepare_distributional_fit_state,
 )
 from superglm.distributional.inference import JointInference
-from superglm.distributional.layout import StackedLayout, build_stacked_layout
+from superglm.distributional.layout import (
+    StackedLayout,
+    build_stacked_layout,
+    with_held,
+)
 from superglm.distributional.likelihood_identity import legacy_identifier_problem
 from superglm.distributional.observation import (
     BoundPair,
@@ -103,6 +107,7 @@ from superglm.distributional.separation import (
     validate_separation_policy,
     warn_on_separated_prediction,
 )
+from superglm.distributional.smoothing.held import slopes_left
 from superglm.distributional.smoothing.loop import fit_distributional_efs
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.shape import refit_with_shape_rules, shape_rows
@@ -1474,7 +1479,14 @@ def _fit_once(
             stacklevel=4,
         )
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
-        layout = build_stacked_layout(compiled)
+        plain = build_stacked_layout(compiled)
+        limited = with_held(plain, family)
+        # Hold boundary-prone columns only when smoothing parameters are estimated.
+        searches = efs_config is not None and any(
+            component.lambda_policy is None or component.lambda_policy.mode == "estimate"
+            for component in plain.penalties
+        )
+        layout = limited if searches else plain
     if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
         lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))
     elif isinstance(lambdas, Mapping):
@@ -1526,8 +1538,29 @@ def _fit_once(
             chunk_size=chunk_size,
             phase_recorder=phase_recorder,
         )
+        if layout.held:
+            layout = replace(layout, held_slopes=smoothing.held_slopes)
         ordered_lambdas = dict(smoothing.lambdas)
         result = smoothing.terminal_fit
+    # Even without a smoothing search, an unbounded parameter can reach its limit; refit with
+    # nan held_slopes so its unidentified column is dropped from the published covariance.
+    if limited.held and not searches and result.converged:
+        slopes = slopes_left(family, limited, result)
+        if np.any(np.isnan(slopes)):
+            layout = replace(limited, held_slopes=slopes)
+            result = fit_dense_fixed_lambda(
+                family,
+                layout,
+                retained_y,
+                likelihood_plan,
+                result.penalty,
+                initial=result.coefficients,
+                config=config,
+                chunk_size=chunk_size,
+                phase_recorder=phase_recorder,
+            )
+            if smoothing is not None:
+                smoothing = replace(smoothing, coefficient_fits=(result,), terminal_fit_index=0)
     shape_fit = None
     before_rules = None
     rule_free = result

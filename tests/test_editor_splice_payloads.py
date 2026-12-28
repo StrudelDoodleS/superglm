@@ -325,7 +325,7 @@ def test_a_shape_at_a_limit_has_no_band_when_the_smoothing_search_stopped_early(
     """The coefficients settle at the strengths where the search stopped, so the fit's record of
     its rows is settled while the Summary tab calls the tail not converged. The card must follow
     the Summary: it says so and gives no band."""
-    splice, X, y = _splice_of_tail_shapes(shapes, sg.GeneralizedParetoLSS(), max_reml_iter=1)
+    splice, X, y = _splice_of_tail_shapes(shapes, sg.GeneralizedParetoLSS(), max_reml_iter=7)
     result = splice.tail_.result_
     assert result.wall.settled and not result.converged
     widget = widget_of(ed.edit(splice, train_data=(X, y), with_se=False))

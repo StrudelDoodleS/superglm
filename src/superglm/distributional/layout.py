@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.linalg import block_diag
 
 from superglm.distributional._common import readonly_float
 from superglm.distributional.predictor import CompiledPredictor
@@ -56,6 +58,12 @@ class StackedLayout:
     coefficient_names: tuple[str, ...]
     term_slices: Mapping[str, slice]
     penalties: tuple[PenaltyComponent, ...]
+    # Coefficient indices held fixed during inner fits and stepped beside smoothing (see with_held).
+    held: tuple[int, ...] = ()
+    # Column-wise basis of held moves whose maximum link change over training rows is 1.
+    held_moves: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
+    # Penalised-likelihood slopes kept at held columns at the LAML optimum (nan at an unbounded limit).
+    held_slopes: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         predictor_names = tuple(state.name for state in self.predictors)
@@ -252,6 +260,58 @@ def _embed_component(
             slope_start + component.group_sl.stop,
         ),
     )
+
+
+# Parameter roles and names whose likelihood flattens towards a simpler limiting family:
+# size (Poisson), tail shape (exponential or log-normal), Tweedie power, and untied extra_zero.
+# Scales, hurdle zero probabilities and tied zero predictors are excluded.
+_LIMITED_ROLES = frozenset({"size", "shape", "power"})
+_EXTRA_ZEROS = "extra_zero"
+
+
+def with_held(layout: StackedLayout, family: Any) -> StackedLayout:
+    """Return ``layout`` with unpenalised boundary-prone parameter columns marked as ``held``.
+
+    Marks every column not reached by an active smoothing penalty (intercepts,
+    unpenalised terms and the unpenalised linear part of a smooth) for any
+    parameter in ``_LIMITED_ROLES`` or named ``_EXTRA_ZEROS``. Penalised columns
+    remain integrated so a term that shrinks to zero leaves the fit unchanged.
+    Returns ``layout`` unchanged for families without continuous curvature (such
+    as the two-piece families).
+    """
+    if not getattr(getattr(family, "capabilities", None), "continuous_curvature", False):
+        return layout
+    free = np.ones(layout.n_coefficients, dtype=np.bool_)
+    for part in layout.penalties:
+        if part.lambda_policy is None or part.lambda_policy.value != 0.0:
+            omega = np.ones((1, 1)) if part.omega_ssp is None else part.omega_ssp
+            block = free[part.group_sl]
+            block &= np.tile(~np.any(omega != 0.0, axis=1), len(block) // len(omega))
+    held: list[int] = []
+    blocks = []
+    for state, parameter in zip(layout.predictors, family.parameters, strict=True):
+        if parameter.role in _LIMITED_ROLES or parameter.name == _EXTRA_ZEROS:
+            own = np.flatnonzero(free[state.coefficient_slice])
+            held += (own + state.coefficient_slice.start).tolist()
+            blocks.append(_link_moves(state, own))
+    return replace(layout, held=tuple(held), held_moves=block_diag(*blocks)) if held else layout
+
+
+def _link_moves(state: PredictorState, columns: NDArray[np.intp]) -> NDArray[np.float64]:
+    """Return a column-wise basis of moves whose largest link change across training rows is 1.
+
+    Non-intercept columns beside an intercept are centred about their training mean
+    so covariate units and origin shifts do not affect held step lengths.
+    """
+    beside = int(state.intercept_index is not None)
+    moves = np.eye(len(columns))
+    for at in range(beside, len(columns)):
+        column = state.design.matvec(np.eye(1, state.design.p, columns[at] - beside)[0])
+        centre = float(np.mean(column)) if beside and np.ptp(column) > 0.0 else 0.0
+        largest = float(np.max(np.abs(column - centre))) or 1.0
+        moves[0, at] -= beside * centre / largest
+        moves[at, at] = 1.0 / largest
+    return moves
 
 
 def build_stacked_layout(builds: Sequence[CompiledPredictor]) -> StackedLayout:

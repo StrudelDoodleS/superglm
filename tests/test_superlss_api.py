@@ -708,7 +708,13 @@ def test_public_tweedie_nonunit_prior_weights_scale_dispersion_not_replication()
     assert abs(weighted.result_.log_likelihood - unit.result_.log_likelihood) <= envelope
 
 
+@pytest.mark.pins_behaviour
 def test_public_tweedie_configured_frequency_contract_matches_literal_replication() -> None:
+    """Pins that a row counted three times and three copies of it give one fit.
+
+    To the solver's tolerance: it halves a last step whose gain is within the objective's
+    rounding, and the two sums over the rows round differently.
+    """
     frame, response = _tweedie_fixture()
     counts = np.tile(np.array([1, 2, 1, 3], dtype=np.int64), len(frame) // 4)
     positions = np.repeat(np.arange(len(frame)), counts)
@@ -733,24 +739,16 @@ def test_public_tweedie_configured_frequency_contract_matches_literal_replicatio
     frequency_state = frequency._require_fitted().fit_state
     frequency_coefficients = np.asarray(tuple(frequency.coef_.values()))
     replicated_coefficients = np.asarray(tuple(replicated.coef_.values()))
-    coefficient_envelope = _roundoff_envelope(
-        frequency_coefficients,
-        replicated_coefficients,
-    )
-    covariance_envelope = _roundoff_factor(
-        frequency.covariance_, replicated.covariance_
-    ) * np.maximum(
+    tolerance = 10.0 * frequency._require_fitted().result.config.tolerance
+    covariance_envelope = tolerance * np.maximum(
         1.0,
         np.maximum(np.abs(frequency.covariance_), np.abs(replicated.covariance_)),
     )
     frequency_parameters = frequency.predict_parameters(frame).to_numpy()
     replicated_parameters = replicated.predict_parameters(frame).to_numpy()
-    parameter_envelope = _roundoff_envelope(frequency_parameters, replicated_parameters)
     frequency_lambda = frequency.smoothing_parameters_["mean:x_mean#wiggle"]
     replicated_lambda = replicated.smoothing_parameters_["mean:x_mean#wiggle"]
-    # A smoothing parameter comes out of an outer search whose steps divide nearly cancelling
-    # traces, so it carries more rounding than the coefficients and predictions compared above.
-    lambda_envelope = 2**10 * np.finfo(np.float64).eps * max(frequency_lambda, replicated_lambda)
+    lambda_envelope = tolerance * max(frequency_lambda, replicated_lambda)
 
     assert frequency.weight_semantics == "frequency"
     assert replicated.weight_semantics == "prior"
@@ -759,14 +757,13 @@ def test_public_tweedie_configured_frequency_contract_matches_literal_replicatio
         frequency_coefficients,
         replicated_coefficients,
         rtol=0.0,
-        atol=coefficient_envelope,
+        atol=tolerance,
     )
     assert np.all(np.abs(frequency.covariance_ - replicated.covariance_) <= covariance_envelope)
     np.testing.assert_allclose(
         frequency_parameters,
         replicated_parameters,
-        rtol=0.0,
-        atol=parameter_envelope,
+        rtol=tolerance,
     )
     assert set(frequency.smoothing_parameters_) == {"mean:x_mean#wiggle"}
     assert abs(frequency_lambda - replicated_lambda) <= lambda_envelope

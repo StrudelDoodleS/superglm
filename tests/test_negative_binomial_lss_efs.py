@@ -12,10 +12,12 @@ import pandas as pd
 import pytest
 from scipy.stats import nbinom, poisson
 
+import superglm as sg
 import superglm.distributional.families.negative_binomial as negative_binomial_family
 from superglm import SuperLSS, cat, s
 from superglm.diagnostics.convergence import ConvergenceWarning
-from superglm.distributional import NegativeBinomialLS, Predictor
+from superglm.distributional import NegativeBinomialLS, PoissonLS, Predictor
+from superglm.distributional.posterior import posterior_covariance
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Spline
 from superglm.types import LambdaPolicy
@@ -402,6 +404,214 @@ def _poisson_group_fixture() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     ).astype(np.float64)
     frame = pd.DataFrame({"x": x, "z": z, "g": pd.Categorical(group.astype(str))})
     return frame, response, np.log(exposure)
+
+
+def _counts_without_extra_spread(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+    """Return 500 simulated Poisson counts with a smooth in ``x``, noise in ``z``, and eight groups."""
+    rng = np.random.default_rng(seed)
+    n = 500
+    frame = pd.DataFrame(
+        {"x": rng.uniform(size=n), "z": rng.uniform(size=n), "g": rng.choice(list("abcdefgh"), n)}
+    )
+    rng.integers(0, 100, n)
+    level = frame["g"].map(dict(zip("abcdefgh", rng.normal(0.0, 0.3, 8), strict=True)))
+    return frame, rng.poisson(np.exp(-0.5 + np.sin(4.0 * frame["x"]) + level)).astype(np.float64)
+
+
+def _fitted_quietly(family, frame, response, terms, **parts) -> SuperLSS:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return SuperLSS(family, mean=terms, **parts).fit_reml(frame, response)
+
+
+@pytest.mark.parametrize("seed", [1, 10])
+def test_poisson_counts_give_the_poisson_fit(seed: int) -> None:
+    """Counts with no extra spread would fail to converge or misestimate means instead of matching ``PoissonLS``.
+
+    With the size coefficient inside the Laplace determinant, the criterion fell
+    without bound towards the Poisson limit and both fits stopped with means up
+    to 13% off.
+    """
+    frame, y = _counts_without_extra_spread(seed)
+    terms = [s("x"), s("z"), cat("g")]
+    size, poisson_fit = (
+        _fitted_quietly(family, frame, y, terms) for family in (NegativeBinomialLS(), PoissonLS())
+    )
+    assert size.result_.converged, size.smoothing_convergence_reason_
+    ratio = np.asarray(size.predict(frame)) / np.asarray(poisson_fit.predict(frame))
+    assert np.mean(np.abs(ratio - 1.0)) < 0.01
+
+
+def test_the_search_reaches_the_poisson_limit_in_a_few_rounds() -> None:
+    """A Poisson-limit search with 60 random-effect groups must match ``PoissonLS`` means within 12 rounds.
+
+    Near the limit the criterion decays like 1/size so unaccelerated Newton steps
+    in log size stay constant in length, which took 23 rounds and three times the
+    time.
+    """
+    from superglm import re
+
+    rng = np.random.default_rng(1)
+    frame = pd.DataFrame({"x": rng.uniform(size=1000), "u": rng.integers(0, 60, 1000).astype(str)})
+    level = rng.normal(0.0, 0.3, 60)[frame["u"].astype(int)]
+    y = rng.poisson(np.exp(np.sin(3.0 * frame["x"]) + level)).astype(np.float64)
+    terms = [s("x", k=8), re("u")]
+    size, poisson_fit = (
+        _fitted_quietly(family, frame, y, terms) for family in (NegativeBinomialLS(), PoissonLS())
+    )
+    assert size.result_.converged and size.result_.n_smoothing_iter <= 12
+    np.testing.assert_allclose(size.predict(frame), poisson_fit.predict(frame), rtol=1e-4)
+
+
+@pytest.mark.parametrize(("seed", "said"), [(7, True), (1, False)])
+def test_a_size_that_no_longer_matters_is_said_to_be_the_poisson_limit(seed, said) -> None:
+    """A size at the Poisson limit must warn, blank its standard error and leave interior sizes quiet.
+
+    Because the search stops before float64 saturation drops the size column, the
+    disclosure relies on the terminal ``nan`` slope; seed 1's finite size (34)
+    keeps its error and emits no limit warning.
+    """
+    frame, y = _counts_without_extra_spread(seed)
+    model = _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x"), s("z"), cat("g")])
+    assert model.result_.converged
+    messages = [m for m in model.result_.warnings if "500 of 500 rows have a size at the" in m]
+    assert len(messages) == said == any("no more spread" in m for m in messages)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Silence the blank-error warning for the limit size.
+        _, error = model.predict_link(frame[:1], se_fit=True)
+        bound = model.posterior_bounds(frame[:1], ("quantile", 0.9)).iloc[0, -1]
+    assert np.isfinite(error["mean"].iloc[0])
+    assert np.isnan(error["theta"].iloc[0]) == np.isnan(bound) == said
+
+
+def test_the_corrected_errors_of_a_size_at_its_limit_are_the_poisson_fits() -> None:
+    """Corrected mean standard errors at the Poisson limit must match ``PoissonLS`` rather than fail on the dropped size."""
+    frame, y = _counts_without_extra_spread(7)
+    size, poisson_fit = (
+        _fitted_quietly(family, frame, y, [s("x"), s("z"), cat("g")])
+        for family in (NegativeBinomialLS(), PoissonLS())
+    )
+    assert np.isnan(size._require_fitted().layout.held_slopes).all()
+    own, other = (
+        posterior_covariance(model._require_fitted(), kind="corrected").diagonal()
+        for model in (size, poisson_fit)
+    )
+    np.testing.assert_allclose(own[: len(other)], other, rtol=1e-3)
+
+
+def _thin_groups(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+    """Return 400 negative binomial counts (size 1.3) with a smooth in ``x``, 200 thin groups, and noise factor ``c``."""
+    rng = np.random.default_rng(seed)
+    n = 400
+    frame = pd.DataFrame(
+        {
+            "x": rng.uniform(size=n),
+            "b": rng.integers(0, n // 2, n).astype(str),
+            "c": rng.choice(["c1", "c2"], n),
+        }
+    )
+    frame["flag"] = (frame["c"] == "c2").astype(np.float64)
+    group = rng.normal(0.0, 0.6, n // 2)[frame["b"].astype(int)]
+    mean = np.exp(1.0 + np.sin(5.0 * frame["x"]) + group)
+    return frame, rng.negative_binomial(1.3, 1.3 / (1.3 + mean)).astype(np.float64)
+
+
+@pytest.mark.pins_behaviour
+def test_a_search_ends_where_it_read_its_slopes() -> None:
+    """Pins that corrected posterior draws succeed on a converged search because stored slopes match the published fit.
+
+    Taking a final held-size step after reading the terminal gradient caused the
+    replay check in corrected covariance to disagree and fall back to fixed errors.
+    """
+    frame, y = _thin_groups(1)
+    model = _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x"), sg.re("b")])
+    assert model.result_.converged
+    assert model.posterior_draws(2, covariance="corrected").covariance_kind == "corrected"
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("size", "same"),
+    [
+        (lambda: [sg.term("flag", sg.Numeric())], lambda: [cat("c")]),
+        (lambda: [sg.re("c", lambda_policy=LambdaPolicy.off())], lambda: [cat("c")]),
+        (lambda: [sg.re("c", lambda_policy=LambdaPolicy.fixed(1e9))], list),
+    ],
+    ids=["a number", "indicators without a penalty", "indicators shrunk to nothing"],
+)
+def test_one_size_model_written_two_ways_is_one_fit(size, same) -> None:
+    """Pins that equivalent size encodings (factor, 0/1 numeric, unpenalised or shrunk random effect) give one fit.
+
+    Holding only predictors with no penalty records left means up to 38% apart
+    across equivalent codings and jumped when a penalised term shrank to zero.
+    """
+    frame, y = _thin_groups(4)
+    one, other = (
+        _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x", k=7), sg.re("b")], theta=theta())
+        for theta in (size, same)
+    )
+    assert one.result_.converged and other.result_.converged
+    np.testing.assert_allclose(
+        one.predict_parameters(frame), other.predict_parameters(frame), rtol=1e-5
+    )
+
+
+@pytest.mark.pins_behaviour
+def test_a_size_that_goes_to_zero_is_not_called_the_poisson_limit() -> None:
+    """Pins that a size tending to zero on an all-zero group blanks its error without emitting a Poisson-limit warning."""
+    rng = np.random.default_rng(0)
+    n = 1000
+    new = np.arange(n) < 5
+    frame = pd.DataFrame({"x": rng.uniform(size=n), "g": np.where(new, "new", "old")})
+    mean = 0.6 * np.exp(np.sin(5.0 * frame["x"]))
+    y = np.where(new, 0.0, rng.negative_binomial(1.3, 1.3 / (1.3 + mean)))
+    model = _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x", k=8)], theta=[cat("g")])
+    assert model.result_.converged and model.predict_parameters(frame)["theta"].iloc[0] < 1e-3
+    assert not any("Poisson" in message for message in model.result_.warnings)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Silence the blank-error warning for the zero-count group.
+        _, error = model.predict_link(frame.iloc[[0, -1]], se_fit=True)
+    assert np.isnan(error["theta"].iloc[0]) and 0.0 < error["theta"].iloc[1] < 1.0
+
+
+def test_only_the_groups_at_the_limit_have_no_size_error() -> None:
+    """When one of four groups is Poisson, only its rows are counted and blanked while simulated totals still answer."""
+    rng = np.random.default_rng(6)
+    n = 800
+    frame = pd.DataFrame({"x": rng.uniform(size=n), "g": rng.choice(list("abcd"), n)})
+    mean = np.exp(1.0 + np.sin(5.0 * frame["x"]))
+    poisson_rows = (frame["g"] == "c").to_numpy()
+    y = np.where(poisson_rows, rng.poisson(mean), rng.negative_binomial(2.0, 2.0 / (2.0 + mean)))
+    model = _fitted_quietly(
+        NegativeBinomialLS(), frame, y.astype(np.float64), [s("x", k=8)], theta=[cat("g")]
+    )
+    (message,) = model.result_.warnings
+    assert f"{poisson_rows.sum()} of {n} rows have a size at the Poisson limit" in message
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, error = model.predict_link(frame, se_fit=True)
+        total = model.portfolio(frame, seed=1).total_mean
+    np.testing.assert_array_equal(np.isnan(error["theta"]), poisson_rows)
+    assert total == pytest.approx(y.sum(), rel=0.05)
+
+
+def test_a_size_beside_many_thin_groups_is_the_reml_estimate() -> None:
+    """On 200 thin groups of two rows (true size 1.2), the REML size must match mgcv's 1.17547 with a finite error.
+
+    Reference: mgcv 1.9-5 ``gam(y ~ s(g, bs = "re"), family = nb(), method = "REML")``,
+    run as a black box. Integrating the size inside the determinant drove it to 2e12
+    and left group means 32% off on average.
+    """
+    rng = np.random.default_rng([1, 2, 5, 3])
+    group = np.repeat(np.arange(200), 2)
+    mean = 0.5 * np.exp(rng.normal(0.0, 0.3, 200)[group])
+    y = rng.poisson(mean * rng.gamma(1.2, 1.0 / 1.2, 400)).astype(np.float64)
+    frame = pd.DataFrame({"g": [f"b{k:03d}" for k in group]})
+    model = _fitted_quietly(NegativeBinomialLS(), frame, y, [sg.re("g")])
+    assert model.result_.converged, model.smoothing_convergence_reason_
+    link, error = model.predict_link(frame[:1], se_fit=True)
+    assert np.exp(link["theta"].iloc[0]) == pytest.approx(1.17547, rel=2e-4)
+    assert 0.2 < error["theta"].iloc[0] < 1.0  # Published covariance retains the size row.
 
 
 def test_size_reaching_its_poisson_limit_during_selection_still_converges() -> None:
@@ -1028,15 +1238,9 @@ def test_size_at_the_poisson_limit_is_disclosed_with_its_row_count() -> None:
     """A fit reports the rows at the Poisson limit exactly when there are any.
 
     One group is Poisson, so its size tends to the limit and the size
-    coefficients are not identified there. This is integration coverage of the
-    public fit: whether the solver's last iterate crosses the kernel's
-    threshold depends on its trajectory, and so does the fit's terminal rank
-    (the Poisson group's size indicator drops out of it at a rank cutoff another
-    BLAS build can round past). The entry is therefore required to agree with
-    what the gate implies: present exactly when a recount from the fitted rows
-    (max(mean, count - 1) below 2**-52 times the size) is positive and the
-    fit's own terminal rank leaves a size coefficient not estimable. The event
-    itself is forced in the tests above.
+    coefficients are not identified there; the disclosed count matches that
+    group's rows. This is integration coverage of the public fit; the gate is
+    forced in the tests above.
     """
     frame, response, log_exposure = _poisson_group_fixture()
     family = NegativeBinomialLS()
@@ -1049,20 +1253,9 @@ def test_size_at_the_poisson_limit_is_disclosed_with_its_row_count() -> None:
         warnings.simplefilter("always")
         with_offset_declarations(model, {"mean": log_exposure}).fit_reml(frame, response)
 
-    fitted = model._require_fitted().fit_state.solver_result.theta
-    reach = np.maximum(fitted[:, 0], np.maximum(response - 1.0, 0.0))
-    expected = int(np.count_nonzero(reach < _EPS * fitted[:, 1]))
-    from superglm.distributional.fit_state import _block_coefficients_estimable
-
-    solved = model._require_fitted().fit_state.solver_result
-    size = _size_state(model._require_fitted().fit_state).coefficient_slice
-    estimable = _block_coefficients_estimable(solved, size)
+    expected = int((frame["g"] == "0").sum())
     for messages in ([str(w.message) for w in caught], list(model.result_.warnings)):
-        entries = [m for m in messages if "rows have a size at the" in m]
-        if expected == 0 or estimable:
-            assert not entries
-            continue
-        (entry,) = entries
+        (entry,) = [m for m in messages if "rows have a size at the" in m]
         assert f"{expected} of {len(response)} rows have a size at the Poisson limit" in entry
         assert "constant size" in entry and "Poisson family" in entry
 

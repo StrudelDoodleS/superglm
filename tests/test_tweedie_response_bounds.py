@@ -598,11 +598,16 @@ def test_bounded_fixed_and_smoothing_fits_use_normalized_natural_rows(
         )
 
     penalty = fitted.result.penalty
+    slopes = np.zeros(
+        len(fitted.coefficients)
+    )  # Held power stops where this likelihood slope is met.
+    slopes[list(fitted.layout.held)] = fitted.layout.held_slopes or ()
 
     def nll(beta):
         return (
             -scipy_rows(y, lower, upper, side, parameters(beta), weights, semantics).sum()
             + 0.5 * beta @ penalty @ beta
+            + slopes @ beta
         )
 
     beta = fitted.coefficients

@@ -184,6 +184,9 @@ class DistributionalEFSResult:
     terminal_projected_gradient_norm: float | None = None
     smoothing_hessian: NDArray | None = None
     smoothing_hessian_certificate: NDArray | None = None
+    # Total coefficient derivative dbeta/drho by column when coefficients were held
+    # (None otherwise, where the smoothing penalties determine it directly).
+    smoothing_response: NDArray | None = None
     newton_iterations: int = 0
     bfgs_fallback_iterations: int = 0
     beyond_cap_components: tuple[str, ...] = ()
@@ -193,6 +196,9 @@ class DistributionalEFSResult:
     # Work counts of the other search on a truncated or censored fit. ``diagnose()`` adds
     # them to its totals, while the fields above describe the search that was kept.
     set_aside: SearchWork | None = None
+    # Penalised-likelihood slopes kept at ``StackedLayout.held`` at the LAML optimum
+    # (``nan`` at an unbounded limit; ``None`` when no coefficients were held).
+    held_slopes: tuple[float, ...] | None = None
 
     @property
     def stationarity_bar(self) -> float:
@@ -266,7 +272,7 @@ class DistributionalEFSResult:
                 self.terminal_projected_gradient_norm, name="terminal_projected_gradient_norm"
             )
             object.__setattr__(self, "terminal_projected_gradient_norm", norm)
-        for name in ("smoothing_hessian", "smoothing_hessian_certificate"):
+        for name in ("smoothing_hessian", "smoothing_hessian_certificate", "smoothing_response"):
             if getattr(self, name) is not None:
                 values = np.array(getattr(self, name), dtype=np.float64, copy=True)
                 values.setflags(write=False)

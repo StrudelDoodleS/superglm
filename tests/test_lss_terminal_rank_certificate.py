@@ -1443,14 +1443,17 @@ def test_a_row_decided_fit_keeps_the_stable_saturated_smoothing_step(terminal):
     stable form must stay in use on a row-decided rank.  Mutation check:
     declining the stable form whenever the rank was decided from the rows
     reports convergence at the starting smoothing parameter, with no
-    smoothing iteration (sol-review, round 8).
+    smoothing iteration.
 
     The spline keeps the data's coordinates (``_DataCoordinateSpline``, the
     ``cr`` spline of ``k = 5``), where the saturated penalty's rounding widens
     the band to the near pair. Held in its penalty's null coordinates,
     superglm's own spline reaches ``max_lambda`` in three steps and leaves the
     fit on its straight line, with no penalty left to widen the band: the pair
-    is then decided without the rows.
+    is then decided without the rows. The search stops after one smoothing
+    step because, depending on the processor's rounding, a longer run can
+    accept the infinite-smoothing limit, where the spline is its straight line
+    and the rank is decided without the rows, leaving nothing to test.
     """
     rng = np.random.default_rng(3)
     u = np.repeat(rng.uniform(-1, 1, 256), 4)
@@ -1475,6 +1478,7 @@ def test_a_row_decided_fit_keeps_the_stable_saturated_smoothing_step(terminal):
             max_lambda=1e12,
             practical_reml=False,
             outer="efs",
+            max_reml_iter=1,
         )
     result = model._require_fitted().fit_state.solver_result
     assert result.terminal_rank.row_decided

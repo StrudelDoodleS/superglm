@@ -652,11 +652,12 @@ def test_automatic_smoothing_uses_bounded_core_and_stationary_endpoint():
     fitted = model._require_fitted()
     result = fitted.fit_state.solver_result
     design = np.column_stack((np.ones(len(y)), fitted.layout.predictors[0].design.toarray()))
+    slopes = np.zeros(len(result.coefficients))  # Held size stops at this likelihood slope.
+    slopes[list(fitted.layout.held)] = fitted.layout.held_slopes
 
     def objective(c):
-        return _reference_objective(
-            c, design, counts, prior, np.ones(len(y))
-        ) + 0.5 * c @ result.penalty @ c / len(y)
+        fit = _reference_objective(c, design, counts, prior, np.ones(len(y)))
+        return fit + (0.5 * c @ result.penalty @ c + slopes @ c) / len(y)
 
     assert np.max(np.abs(_reference_gradient(objective, fitted.coefficients))) < 3e-7
     assert model.result_.coefficient_converged

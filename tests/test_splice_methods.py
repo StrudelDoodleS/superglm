@@ -947,7 +947,14 @@ def test_an_exceedance_that_releases_its_fit_state_fits_and_stays_released(book,
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.pins_behaviour
 def test_lambdas_reproduce_a_fit_and_unknown_names_are_refused(book):
+    """Pins that ``lambdas_`` refits every piece at its strengths and rejects unknown names.
+
+    Because the unpenalised tail shape comes from the penalised likelihood in
+    ``fit`` and from LAML in ``fit_reml``, the tail predictions match closely
+    rather than identically.
+    """
     X, y, censored, u = book
 
     def splice():
@@ -974,7 +981,8 @@ def test_lambdas_reproduce_a_fit_and_unknown_names_are_refused(book):
     reml = _quiet(splice().fit_reml, X, y, censored=censored)
     again = _quiet(splice().fit, X, y, censored=censored, lambdas=reml.lambdas_)
     assert again.lambdas_ == reml.lambdas_
-    np.testing.assert_allclose(_answers(again, u), _answers(reml, u), rtol=1e-5)
+    np.testing.assert_allclose(again.body_.predict(X), reml.body_.predict(X), rtol=1e-5)
+    np.testing.assert_allclose(_answers(again, u), _answers(reml, u), rtol=5e-3)
 
     def refused(names, match):
         with pytest.raises(ValueError, match=match):

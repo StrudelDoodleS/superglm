@@ -940,7 +940,7 @@ def test_a_repair_that_needs_its_intercept_to_keep_every_row_valid_is_published(
     assert record.term == "shape:x"
     # The re-estimate is the profile's optimum. At f6346704d the search started from its
     # farthest valid probe and published +419,428.8, where predict_cdf(X, 1) was 0 on every row.
-    assert record.intercept_shift == pytest.approx(1.18307, abs=1e-4)
+    assert record.intercept_shift == pytest.approx(1.18320, abs=1e-4)
     assert _profile_optimum(revised, "shape", X, y) == pytest.approx(0.0, abs=1e-5)
     assert revised.predict_cdf(X, np.ones(len(x))).min() > 0.5
     theta = revised.predict_parameters(X)

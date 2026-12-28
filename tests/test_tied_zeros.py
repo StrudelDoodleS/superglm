@@ -242,6 +242,23 @@ def test_a_slope_without_an_end_stops(form):
     np.testing.assert_allclose(tied.mean_interval(some), own.mean_interval(some), rtol=0.05)
 
 
+@pytest.mark.pins_behaviour
+def test_a_tied_chance_is_fitted_with_the_other_coefficients():
+    """Pins that a tied zero-level and slope stay integrated rather than held beside smoothing.
+
+    Holding the tied zero pair tripled inner fits (from 10 to 31) and stopped this
+    search unconverged.
+    """
+    rng = np.random.default_rng(6)
+    n = 250
+    frame = pd.DataFrame({"x": rng.random(n), "z": rng.random(n)})
+    mean = np.exp(-0.8 + np.sin(5.0 * frame["x"]) + 0.4 * (frame["z"] - 0.5))
+    y = np.where(rng.random(n) < 0.12, 0.0, rng.poisson(mean / 0.88))
+    model = SuperLSS(sg.ZIP(tied=True), mean=[s("x", k=7), s("z", k=5)]).fit_reml(frame, y)
+    assert model.result_.converged
+    assert len(model._require_fitted().smoothing.coefficient_fits) <= 20
+
+
 def test_draws_hold_a_chance_the_data_do_not_determine():
     """On a plain Poisson dataset with a poorly determined finite slope (here slope 19, SE 19), base-form predictive draws would swing wildly on rows near zero extra-zero probability instead of holding them fixed and matching plain Poisson intervals."""
     frame, y = _book(stats.poisson, extra=False)

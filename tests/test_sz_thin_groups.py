@@ -620,8 +620,14 @@ def test_superlss_claims_cut_at_a_limit_carry_no_curve(side):
     assert np.ptp(level[cut]) < 1e-9 and np.ptp(level[seen]) > 1e-3
 
 
+@pytest.mark.pins_behaviour
 def test_superlss_reports_the_term_once_and_takes_lambdas_of_another_book():
-    """``SuperLSS.summary()`` would miscount curved vs curveless levels, expose the fixed ridge as a smoothing parameter, or reject warm-start lambdas from a book with different sparse groups."""
+    """Pins summary rows and warm-start lambdas across datasets with different sparse groups.
+
+    ``SuperLSS.summary()`` would miscount curved vs curveless levels, expose the fixed ridge as a
+    smoothing parameter, or reject warm-start lambdas from a dataset with different sparse groups;
+    refits are compared under ``fit`` because ``fit_reml`` estimates the unpenalised size on LAML.
+    """
     X, y, w, claims = book = _book("overdispersed")
     ordinary = X.g.isin([*"ABCDEF"]).to_numpy()
     without = X[ordinary].reset_index(drop=True), y[ordinary], w[ordinary], claims[ordinary]
@@ -643,7 +649,9 @@ def test_superlss_reports_the_term_once_and_takes_lambdas_of_another_book():
     fewer = _lss(without, lambdas=fitted.lambdas)
     assert set(fewer._require_fitted().lambdas) == {"mean:x#wiggle", f"mean:{NAME}#wiggle"}
     again = _lss(book, lambdas=fewer._require_fitted().lambdas)
-    np.testing.assert_allclose(again.predict(X), model.predict(X), rtol=1e-5)
+    same = _lss(book, lambdas=fitted.lambdas)
+    np.testing.assert_allclose(again.predict(X), same.predict(X), rtol=1e-5)
+    np.testing.assert_allclose(again.predict(X), model.predict(X), rtol=1e-2)
 
 
 @pytest.mark.parametrize("kind", ["SuperGLM", "SuperLSS"])

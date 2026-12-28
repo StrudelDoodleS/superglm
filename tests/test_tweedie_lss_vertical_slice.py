@@ -420,6 +420,23 @@ def _independent_data_curvature(
     return expected, error
 
 
+def _held(model: DenseDistributionalModel) -> tuple[list[int], NDArray[np.float64]]:
+    """The coefficients a search estimates on its criterion, and the likelihood's slope there."""
+    return list(model.layout.held), np.array(model.layout.held_slopes or ())
+
+
+def _tilted_objective(model: DenseDistributionalModel, objective: float) -> float:
+    """``objective`` as the terminal fit has it: less those slopes times the coefficients."""
+    held, slopes = _held(model)
+    return objective - float(slopes @ model.coefficients[held])
+
+
+def _integrated_log_pdet(model: DenseDistributionalModel, log_pdet: float) -> float:
+    """The criterion's log|H|: over the other coefficients, by the Schur complement."""
+    held, _slopes = _held(model)
+    return log_pdet + float(np.linalg.slogdet(model.covariance[np.ix_(held, held)])[1])
+
+
 def _independent_fit_diagnostics(
     model: DenseDistributionalModel,
     response: NDArray[np.float64],
@@ -476,6 +493,8 @@ def _independent_fit_diagnostics(
     penalty_terms = expected_penalty * result.coefficients[None, :]
     penalty_score = np.array([_fsum(row_terms) for row_terms in penalty_terms])
     penalized_score = data_score - penalty_score
+    held, slopes = _held(model)
+    penalized_score[held] -= slopes
     score_error = np.nextafter(
         _roundoff_factor(4 * n_rows + 4 * width + 16)
         * (data_scale + np.array([_fsum(np.abs(row_terms)) for row_terms in penalty_terms])),
@@ -830,7 +849,8 @@ def _assert_independent_fit_geometry(
 
     assert result.converged is True
     assert diagnostics.normalized_kkt <= result.config.tolerance + diagnostics.kkt_envelope
-    assert abs(result.penalized_optimizing_log_likelihood - diagnostics.objective) <= (
+    objective = _tilted_objective(model, diagnostics.objective)
+    assert abs(result.penalized_optimizing_log_likelihood - objective) <= (
         diagnostics.objective_error
     )
     assert np.all(
@@ -1375,10 +1395,15 @@ def test_automatic_smoothing_tweedie_lss_fit(
 
     terminal_components = _component_states(model.layout, smoothing.lambdas)
     terminal_estimated_names = smoothing_evidence._estimated_names(terminal_components)
+    integrated = np.ones(model.layout.n_coefficients, dtype=bool)
+    integrated[_held(model)[0]] = False
+    integrated = np.ix_(integrated, integrated)
+    inverse = np.zeros_like(result.terminal_penalized_curvature)
+    inverse[integrated] = np.linalg.inv(result.terminal_penalized_curvature[integrated])
     terminal_update = wood_fasiolo_update(
         terminal_components,
         smoothing.terminal_fit.coefficients,
-        smoothing.terminal_fit.terminal_rank.pseudo_inverse(),
+        inverse,
         inverse_scale=1.0,
         max_log_step=smoothing.config.max_log_step,
         minimum_lambda=smoothing.config.minimum_lambda,
@@ -1442,11 +1467,11 @@ def test_automatic_smoothing_tweedie_lss_fit(
     assert penalty_spectrum.rank == declared_penalty_rank
     assert result.parameter_independent_carrier == 0.0
     assert result.penalized_optimizing_log_likelihood is not None
-    assert abs(result.penalized_optimizing_log_likelihood - diagnostics.objective) <= (
-        diagnostics.objective_error
-    )
+    assert abs(
+        result.penalized_optimizing_log_likelihood - _tilted_objective(model, diagnostics.objective)
+    ) <= (diagnostics.objective_error)
     independent_laml = -diagnostics.objective + 0.5 * (
-        result.terminal_rank.log_pdet - penalty_spectrum.log_pdet
+        _integrated_log_pdet(model, result.terminal_rank.log_pdet) - penalty_spectrum.log_pdet
     )
     laml_error = float(
         np.nextafter(
@@ -1512,13 +1537,17 @@ def _fit_tweedie_cross_family_route(
 
 
 def _tweedie_laml_receipt(
+    model: DenseDistributionalModel,
     diagnostics: _FitDiagnostics,
 ) -> _ImplementedLAMLReceipt:
     penalty = _independent_penalty_spectrum(diagnostics.expected_penalty)
     return _implemented_laml_receipt(
         coefficient_objective=diagnostics.objective,
         coefficient_objective_error=diagnostics.objective_error,
-        hessian=(diagnostics.expected_log_pdet, diagnostics.log_pdet_error),
+        hessian=(
+            _integrated_log_pdet(model, diagnostics.expected_log_pdet),
+            diagnostics.log_pdet_error,
+        ),
         penalty=(penalty.log_pdet, penalty.log_pdet_error),
     )
 
@@ -1564,8 +1593,8 @@ def test_tweedie_multisecant_cross_family_correctness_receipt(
     _assert_multisecant_laml_not_worse(
         raw,
         multisecant,
-        _tweedie_laml_receipt(diagnostics[0]),
-        _tweedie_laml_receipt(diagnostics[1]),
+        _tweedie_laml_receipt(raw, diagnostics[0]),
+        _tweedie_laml_receipt(multisecant, diagnostics[1]),
     )
 
     continuation_tolerance = _CROSS_FAMILY_OUTER_TOLERANCE / 4.0

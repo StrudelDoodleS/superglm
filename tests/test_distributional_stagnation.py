@@ -9,8 +9,10 @@ import pytest
 
 import superglm.distributional.results.solver as results_solver
 import superglm.distributional.solver.solver as solver_module
+from superglm import ZIT, GammaLS, SuperLSS, re, s
 from superglm._frame import as_eager_frame
 from superglm._roundoff import UNIT_ROUNDOFF as U
+from superglm.diagnostics.work_ledger import work_ledger
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.layout import build_stacked_layout
 from superglm.distributional.predictor import Predictor, compile_predictors
@@ -465,6 +467,8 @@ def test_exhausted_distinct_trials_still_require_stationarity_certificate(
         )
 
     monkeypatch.setattr(solver_module, "_evaluate_state", one_ulp_worse_trial)
+    # Refuse the score-based full-step fallback as well so the line search must exit.
+    monkeypatch.setattr(solver_module, "_refined_geometry", lambda *_: None)
     if case == "shifted":
         original_direction = solver_module._solve_coefficient_direction
 
@@ -483,7 +487,8 @@ def test_exhausted_distinct_trials_still_require_stationarity_certificate(
         coefficient_face=face,
     )
 
-    assert distinct_trials == config.max_backtracks + 1
+    # Only the material-score case has gain above rounding; the other cases stop after one trial.
+    assert distinct_trials == (config.max_backtracks + 1 if case == "material_score" else 1)
     assert result.score_relative > config.tolerance
     assert np.array_equal(result.coefficients, initial)
     assert result.converged is (case == "certified")
@@ -656,3 +661,42 @@ def test_retry_failure_replaces_the_prior_convergence_verdict(
     assert resolve_calls == 2
     assert result.converged is False
     assert result.convergence_reason == "line_search_failed"
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("rows", "claims", "seed", "most"),
+    [(100, 3, 2, 450), (100, 3, 0, 350)],
+    ids=["rounding-and-edge", "edge"],
+)
+def test_a_fit_with_a_handful_of_claims_does_not_go_on_halving(rows, claims, seed, most):
+    """Pin row-evaluation counts on two sparse ZIT fits so early stops prevent runaway halving.
+
+    Without the two guards — halting backtracking when rounding hides the whole predicted gain,
+    and refusing a smoothing-search trial after two consecutive steps meet the domain edge —
+    the first fit exceeds 600 evaluations (from 321), the second rises to 632 (from 184), and
+    harder sparse fits stall for minutes.
+    """
+    rng = np.random.default_rng(seed)
+    frame = pd.DataFrame({"x": rng.random(rows), "group": rng.integers(0, 6, rows).astype(str)})
+    response = np.zeros(rows)
+    response[rng.choice(rows, claims, replace=False)] = rng.gamma(2.0, 1.0, claims)
+    with work_ledger() as ledger:
+        SuperLSS(ZIT(), mean=[s("x", k=6), re("group")]).fit_reml(frame, response)
+    assert 0 < ledger.count("_evaluate_state_unmeasured") <= most
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+def test_steps_cut_twice_by_the_domain_do_not_stop_an_ordinary_fit(fit):
+    """Pin convergence and group means (1 and 8) for an inverse-link Gamma fit crossing zero twice.
+
+    If the trial-only domain-edge stop fired on standalone or initial fits, healthy inverse-link
+    models whose Newton steps cross zero twice would stop unconverged with distorted predictions.
+    """
+    frame = pd.DataFrame({"x": np.arange(100) < 10}).astype(float)
+    response = np.where(frame.x, 8.0, 1.0) * np.tile([0.6, 0.8, 1.0, 1.2, 1.4], 20)
+    family = GammaLS()
+    model = getattr(SuperLSS(family, family.mean("x", link="inverse")), fit)(frame, response)
+    assert model.result_.converged
+    np.testing.assert_allclose(model.predict(frame), np.where(frame.x, 8.0, 1.0), rtol=1e-6)

@@ -398,6 +398,7 @@ def test_stationary_maximum_at_the_start_is_not_the_answer():
     assert result.converged and result.termination_reason == "gradient"
 
 
+@pytest.mark.pins_behaviour
 def test_of_two_minima_the_search_ends_in_the_lower():
     """A user fitting ``fit_ncv`` on grouped data with two local minima would stop at the worse-scoring curve if only one start ran or the lower initial score decided.
 

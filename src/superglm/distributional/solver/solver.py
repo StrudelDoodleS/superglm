@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 import operator
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Literal
 
 import numpy as np
@@ -227,14 +229,15 @@ class _DenseObservedReuseSession:
             ],
         ] = {}
         self._chunk_results: dict[int, _ChunkObservedReuseRecord] = {}
-        self._dense: dict[int, tuple[StackedLayout, tuple[NDArray[np.float64], ...]]] = {}
-        self._readers: dict[int, tuple[StackedLayout, BinnedRows | None]] = {}
+        # Keyed by layout.predictors so layouts differing only in held_slopes share cached builds.
+        self._dense: dict[int, tuple[object, tuple[NDArray[np.float64], ...]]] = {}
+        self._readers: dict[int, tuple[object, BinnedRows | None]] = {}
         self._likelihood: (
             tuple[DistributionalFamily, FamilyLikelihoodPlan, _LikelihoodCache | None] | None
         ) = None
         self._pass_factors = PassFactors()
         self._response: tuple[tuple, NDArray[np.float64]] | None = None
-        self._score_units: tuple[StackedLayout, ResolvedLikelihoodWeights, ScoreUnits] | None = None
+        self._score_units: tuple[object, ResolvedLikelihoodWeights, ScoreUnits] | None = None
 
     def score_units(
         self, layout: StackedLayout, matrices, chunk_size, weights, sizes
@@ -242,9 +245,9 @@ class _DenseObservedReuseSession:
         # Both inputs are immutable within a fit. Coefficients and penalties
         # do not enter these scales, so smoothing refits share them.
         held = self._score_units
-        if held is None or held[0] is not layout or held[1] is not weights:
+        if held is None or held[0] is not layout.predictors or held[1] is not weights:
             units = ScoreUnits.from_layout(layout, matrices, chunk_size, weights, sizes)
-            self._score_units = (layout, weights, units)
+            self._score_units = (layout.predictors, weights, units)
             return units
         return held[2]
 
@@ -303,12 +306,12 @@ class _DenseObservedReuseSession:
         Only an actual build is a ``dense_predictor_matrices`` phase
         observation; a memo hit is free and unrecorded.
         """
-        entry = self._dense.get(id(layout))
-        if entry is not None and entry[0] is layout:
+        entry = self._dense.get(id(layout.predictors))
+        if entry is not None and entry[0] is layout.predictors:
             return entry[1]
         with measure_phase(phase_recorder, "dense_predictor_matrices"):
             matrices = dense_predictor_matrices(layout)
-        self._dense[id(layout)] = (layout, matrices)
+        self._dense[id(layout.predictors)] = (layout.predictors, matrices)
         return matrices
 
     def binned_reader(self, layout: StackedLayout) -> BinnedRows | None:
@@ -318,11 +321,11 @@ class _DenseObservedReuseSession:
         layout's fixed bases and index columns, so nothing invalidates it while the session
         holds the layout; another layout object takes its own.
         """
-        entry = self._readers.get(id(layout))
-        if entry is not None and entry[0] is layout:
+        entry = self._readers.get(id(layout.predictors))
+        if entry is not None and entry[0] is layout.predictors:
             return entry[1]
         reader = binned_rows(layout)
-        self._readers[id(layout)] = (layout, reader)
+        self._readers[id(layout.predictors)] = (layout.predictors, reader)
         return reader
 
     def remembers(
@@ -658,6 +661,7 @@ def _evaluate_state_unmeasured(
                 context.penalty, coefficient_values, context.penalty_entries
             )
             penalized_optimizing = likelihood.optimizing_log_likelihood - penalty_value
+            penalized_optimizing -= _tilt(context.layout, coefficient_values)
             penalized_reported = likelihood.log_likelihood - penalty_value
             if not np.isfinite(penalized_optimizing) or not np.isfinite(penalized_reported):
                 return None
@@ -723,6 +727,7 @@ def _evaluate_state_unmeasured(
             context.penalty, coefficient_values, context.penalty_entries
         )
         penalized_optimizing = optimizing_log_likelihood - penalty_value
+        penalized_optimizing -= _tilt(context.layout, coefficient_values)
         penalized_reported = log_likelihood - penalty_value
         if not np.isfinite(penalized_optimizing) or not np.isfinite(penalized_reported):
             return None
@@ -1045,6 +1050,8 @@ def _seen(
     units and constant case weights do not change the decision. A constant tied slope also leaves
     the step at ``slope_limit`` while the joint step still pushes it outward.
     """
+    if context.layout.held:
+        geometry = _holding(context, geometry)
     if not (vanishing := getattr(context.family, "vanishes_at_walls", ())):
         return geometry
     out = np.zeros(context.layout.n_coefficients, dtype=bool)
@@ -1065,6 +1072,8 @@ def _seen(
         except DenseSolverError:
             step = geometry.score_penalized
         out[tie[1]] |= coefficients[tie[1]] * step[tie[1]] > 0.0
+    if context.layout.held_slopes is None:
+        out[list(context.layout.held)] = False
     if not np.any(out):
         return geometry
     pull = geometry.score_penalized - geometry.score_data
@@ -1074,7 +1083,66 @@ def _seen(
         data_curvature=scaled(geometry.data_curvature, np.where(out, np.inf, 1.0)),
         penalty=geometry.penalty,
         formation=geometry.formation,
+        held=geometry.held,
     )
+
+
+def _holding(context: _SolverContext, geometry: DenseJointGeometry) -> DenseJointGeometry:
+    """Return ``geometry`` with ``StackedLayout.held`` fixed or tilted by ``held_slopes``.
+
+    When ``held_slopes`` is ``None``, zeroes the held scores and off-diagonal
+    curvature and sets unit diagonals so inner Newton leaves held coefficients
+    fixed while ``log|H|`` reflects only integrated coefficients. With
+    ``held_slopes``, subtracts finite slopes from the held scores and zeroes any
+    ``nan`` limit columns. The raw held score and curvature columns stay in ``held``.
+    """
+    layout, held = context.layout, list(context.layout.held)
+    score, penalized = geometry.score_data.copy(), geometry.score_penalized.copy()
+    curvature, units = geometry.data_curvature, np.ones(layout.n_coefficients)
+    if layout.held_slopes is not None:
+        slopes = np.array(layout.held_slopes)
+        for values in (score, penalized):
+            values[held] = np.where(np.isnan(slopes), 0.0, values[held] - slopes)
+        if np.any(np.isnan(slopes)):
+            units[held] = np.where(np.isnan(slopes), np.inf, 1.0)
+            curvature = scaled(curvature, units)
+    else:
+        score[held] = penalized[held] = 0.0
+        units[held] = np.inf
+        curvature = scaled(curvature, units)
+        diagonal = np.array(curvature.diagonal())
+        diagonal[held] = 1.0
+        if isinstance(curvature, Arrow):
+            curvature = curvature.with_diagonal(diagonal)
+        else:
+            np.fill_diagonal(curvature, diagonal)
+    return DenseJointGeometry.taking(
+        score_data=score,
+        score_penalized=penalized,
+        data_curvature=curvature,
+        penalty=geometry.penalty,
+        formation=geometry.formation and partial(_set_exactly, geometry.formation, np.isinf(units)),
+        held=(geometry.score_data[held], geometry.data_curvature[:, np.asarray(held)]),
+    )
+
+
+def _set_exactly(
+    formation: CurvatureFormation | Callable[[], CurvatureFormation], columns: NDArray
+) -> CurvatureFormation:
+    """Return ``formation`` with zero formation bound in ``columns`` set directly rather than summed.
+
+    Clearing row-sum error prevents a large-unit held column from failing the rank
+    check against its unit diagonal curvature.
+    """
+    formed = formation if isinstance(formation, CurvatureFormation) else formation()
+    return replace(formed, majorant=np.where(columns, 0.0, formed.majorant))
+
+
+def _tilt(layout: StackedLayout, coefficients: NDArray) -> float:
+    """Return the linear tilt ``held_slopes . coefficients[held]`` subtracted from the objective."""
+    if layout.held_slopes is None:
+        return 0.0
+    return float(np.dot(np.nan_to_num(layout.held_slopes), coefficients[list(layout.held)]))
 
 
 def _geometry(
@@ -1317,30 +1385,39 @@ def _objective_cannot_judge_the_correction(
     score: NDArray[np.float64],
     state: _AcceptedState,
 ) -> tuple[bool, bool]:
-    """Whether objective values cannot judge a full Newton correction, and whether it is settled.
+    """Return whether rounding hides the Armijo margin, and whether it hides the whole gain.
 
-    The first holds when its Armijo margin is within the objective's rounding: a score-only
-    fit then judges it on the score it leaves (``_refined_geometry``). The second, its whole
-    predicted gain ``g'p / 2`` within the rounding, is what a resolution-limited stop claims;
-    the margin alone vanishes at ``c1 = 1/2`` however far the fit is from stationary.
+    The first flag requires a full, uncapped, unshifted, full-rank Newton step whose Armijo
+    margin sits within objective rounding; the fit then judges that step by its score
+    (``_refined_geometry``). The second holds when the whole predicted gain ``g'p / 2`` sits
+    within objective rounding, and may be ``True`` alone for a capped, Levenberg-shifted or
+    rank-deficient step. Both flags are required for a score-only resolution-limited stop
+    because the Armijo margin alone vanishes at ``c1 = 1/2`` far from stationarity.
     """
     decomposition = direction.decomposition
     if (
-        context.coefficient_face is None
-        or config.coefficient_curvature != "observed"
-        or direction.levenberg_shift != 0.0
-        or decomposition.rank != len(score)
+        config.coefficient_curvature != "observed"
         or direction.residual > config.residual_tolerance
-        or step_scale != 1.0
+        or (context.chunk_size is None and state.derivatives is None)
     ):
         return False, False
     try:
         correction = np.asarray(decomposition.solve(score), dtype=np.float64)
     except (ValueError, np.linalg.LinAlgError):
         return False, False
+    # Skip the row-pass rounding bound when the predicted gain exceeds sqrt(eps) of the
+    # objective scale; this shortcut assumes row log-densities do not cancel heavily.
+    objective = state.penalized_optimizing_log_likelihood
+    size = abs(objective) + context.score_units.scale(objective)
+    if float(score @ correction) > math.sqrt(np.finfo(np.float64).eps) * size:
+        return False, False
     error = _evaluation_error(context, state)
+    whole = (step_scale, direction.levenberg_shift, decomposition.rank) == (1.0, 0.0, len(score))
     return (
-        _newton_step_is_within_evaluation_error(score, correction, error, config.armijo_constant),
+        whole
+        and _newton_step_is_within_evaluation_error(
+            score, correction, error, config.armijo_constant
+        ),
         _newton_step_is_within_evaluation_error(score, correction, error, 0.0),
     )
 
@@ -1580,6 +1657,7 @@ def _run_iterations(
     *,
     initial_geometry: DenseJointGeometry | None = None,
     stop_policy: _StopPolicy,
+    trial: bool = False,
     start_iteration: int = 0,
     phase_recorder: FitPhaseRecorder | None = None,
 ) -> _OptimizationRun:
@@ -1621,6 +1699,7 @@ def _run_iterations(
         )
 
     tie = limited_slope(context.family, context.layout)
+    edges = 0  # Consecutive accepted steps shortened after a trial fell outside the domain.
     for local_iteration in range(config.max_iterations):
         score_relative = _optimization_score_relative(
             context,
@@ -1646,6 +1725,11 @@ def _run_iterations(
             )
         ):
             return finish(True, "score", score_relative)
+        # Refuse a smoothing-search trial after two consecutive steps meet the domain edge
+        # so the search tries a shorter step. Leave standalone and initial fits unrestricted:
+        # an inverse-link Gamma mean can cross zero twice on its way to an interior maximum.
+        if trial and edges == 2:
+            return finish(False, "line_search_failed", score_relative)
 
         try:
             with measure_phase(phase_recorder, "coefficient_decomposition_solve"):
@@ -1674,18 +1758,7 @@ def _run_iterations(
         backtracks = 0
         distinct_finite_trial_evaluated = False
         reached_identical_candidate = False
-        refines, settled = (
-            _objective_cannot_judge_the_correction(
-                context,
-                config,
-                direction,
-                step_scale,
-                optimization_score,
-                state,
-            )
-            if stop_policy == "score_only"
-            else (False, False)
-        )
+        unread = refines = settled = False
         for attempt in range(config.max_backtracks + 1):
             candidate_coefficients = state.coefficients + alpha * capped_step
             if tie is not None:
@@ -1719,15 +1792,7 @@ def _run_iterations(
                     derivative_order=0 if screen else 2,
                 )
             )
-            # The score judges only the full step; a full step it refuses may have
-            # overshot, so the ordinary test backtracks from it.
-            if refines and attempt == 0:
-                refined = _refined_geometry(
-                    context, config, candidate, direction, optimization_score, phase_recorder
-                )
-                if refined is not None:
-                    accepted, accepted_geometry = candidate, refined
-                    break
+            unread |= candidate is None
             directional_derivative = float(geometry.score_penalized @ applied_step)
             required = (
                 state.penalized_optimizing_log_likelihood
@@ -1774,6 +1839,21 @@ def _run_iterations(
                     fused = None
                     break
             fused = None
+            # When rounding hides the Armijo margin, judge the full step by its score (Hager and
+            # Zhang 2005, sec. 4). If refused on an ordinary fit and rounding hides the whole gain,
+            # stop backtracking (shorter steps gain even less); otherwise backtrack on overshoot.
+            if attempt == 0:
+                refines, settled = _objective_cannot_judge_the_correction(
+                    context, config, direction, step_scale, optimization_score, state
+                )
+                if refines:
+                    accepted_geometry = _refined_geometry(
+                        context, config, candidate, direction, optimization_score, phase_recorder
+                    )
+                if accepted_geometry is not None:
+                    accepted = candidate
+                if accepted is not None or (settled and stop_policy == "ordinary"):
+                    break
             if attempt == config.max_backtracks:
                 break
             alpha *= config.backtrack_factor
@@ -1799,6 +1879,7 @@ def _run_iterations(
                 del measured_observed
                 if certified:
                     return finish(True, "objective_and_step", score_relative, no_step=True)
+            settled = settled and refines and stop_policy == "score_only"
             return finish(
                 settled,
                 "resolution_limited_stationarity" if settled else "line_search_failed",
@@ -1840,6 +1921,7 @@ def _run_iterations(
             )
         )
         state = accepted
+        edges = edges + 1 if unread else 0
         # A refused certificate may survive a terminal exit, but never a
         # coefficient transition. Context, penalty and precision are fixed
         # for this run; no evidence is shared across independent fits.
@@ -1947,7 +2029,7 @@ def _reuse_observed_initial_result(
         return None
 
     penalty_value = _half_penalty_quadratic(context.penalty, coefficients, context.penalty_entries)
-    penalized_optimizing = float(optimizing - penalty_value)
+    penalized_optimizing = float(optimizing - penalty_value) - _tilt(context.layout, coefficients)
     penalized_reported = float(source.log_likelihood - penalty_value)
     geometry = DenseJointGeometry.taking(
         score_data=score_data,
@@ -1955,6 +2037,7 @@ def _reuse_observed_initial_result(
         data_curvature=data_curvature,
         penalty=context.penalty,
         formation=formation,
+        held=source.held,
     )
     if not (
         np.isfinite(penalized_optimizing)
@@ -2482,6 +2565,14 @@ def _fit_dense_fixed_lambda_core(
             _evaluate_state(context, initial_coefficients, phase_recorder=phase_recorder),
             None,
         )
+        unread = initial_geometry is None and _fused_first_trial_eligible(context)
+        if (initial_state is None or unread) and _reuse_source is not None:
+            # Retry from the accepted fit when a shifted start falls outside the likelihood
+            # domain, or has a readable value whose fused chunked derivatives cannot be read.
+            initial_coefficients = _reuse_source.coefficients
+            initial_state = _evaluate_state(
+                context, initial_coefficients, phase_recorder=phase_recorder
+            )
         if initial_state is None:
             message = "initial coefficients do not define a finite valid likelihood state"
             reason = getattr(context.family, "no_start_reason", "")
@@ -2495,6 +2586,7 @@ def _fit_dense_fixed_lambda_core(
         solver_config,
         initial_geometry=initial_geometry,
         stop_policy=stop_policy,
+        trial=_reuse_source is not None,
         phase_recorder=phase_recorder,
     )
     state = run.state
@@ -2546,6 +2638,7 @@ def _fit_dense_fixed_lambda_core(
                         stopped.geometry if stopped.state.derivatives is None else None
                     ),
                     stop_policy=stop_policy,
+                    trial=_reuse_source is not None,
                     start_iteration=start_iteration,
                     phase_recorder=phase_recorder,
                 )
@@ -2630,6 +2723,7 @@ def _fit_dense_fixed_lambda_core(
                             coefficient_geometry if state.derivatives is None else None
                         ),
                         stop_policy=stop_policy,
+                        trial=_reuse_source is not None,
                         start_iteration=len(history),
                         phase_recorder=phase_recorder,
                     )
@@ -2758,6 +2852,7 @@ def _fit_dense_fixed_lambda_core(
                     start,
                     solver_config,
                     stop_policy=stop_policy,
+                    trial=_reuse_source is not None,
                     start_iteration=len(history),
                     phase_recorder=phase_recorder,
                 )
@@ -2883,6 +2978,7 @@ def _fit_dense_fixed_lambda_core(
             terminal_curvature=curvature.telemetry,
             coefficient_face=context.coefficient_face,
             terminal_reduced_rank=terminal_reduced_rank,
+            held=accepted_geometry.held,
         )
         if _reuse_session is not None:
             _reuse_session.remember(

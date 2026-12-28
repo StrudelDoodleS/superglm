@@ -81,6 +81,12 @@ from superglm.distributional.smoothing.endpoint_laml import (
     _projected_finite_penalty_evaluation,
 )
 from superglm.distributional.smoothing.face_efs import projected_component_states
+from superglm.distributional.smoothing.held import (
+    HeldStep,
+    determinant_inverse,
+    held_response,
+    held_step,
+)
 from superglm.distributional.smoothing.objective import _component_states, _estimated_names
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.solver._likelihood_cache import _BUILTIN_FAMILIES
@@ -111,6 +117,7 @@ from superglm.solvers._structured.arrow import (
     kept,
     levels_of,
 )
+from superglm.types import LambdaPolicy
 
 _PackedRows = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _Stencil = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
@@ -166,6 +173,9 @@ class LamlDerivatives:
     ``penalty_hessian`` drops the likelihood's third and fourth derivatives
     (exact for a Gaussian identity link); a gradient-only pass judges its stop
     with it. ``evaluations`` counts this call's packed-curvature evaluations.
+    When the layout holds coefficients (``smoothing.held``), ``held`` carries their
+    Newton step, ``hessian`` is profiled over them via Schur complement, and
+    ``response`` gives the total coefficient derivative ``dbeta/drho`` by column.
     """
 
     names: tuple[str, ...]
@@ -178,10 +188,14 @@ class LamlDerivatives:
     third_derivative_authority: str
     evaluations: int
     provenance: tuple[object, ...]
+    held: HeldStep | None = None
+    response: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
         names = tuple(self.names)
-        if not names or any(not isinstance(name, str) or not name for name in names):
+        if (not names and self.held is None) or any(
+            not isinstance(name, str) or not name for name in names
+        ):
             raise ValueError("names must be a non-empty tuple of component names")
         if len(set(names)) != len(names):
             raise ValueError("names must be unique")
@@ -1442,6 +1456,8 @@ class _GradientPass(_RowPass):
     beta_k: list[NDArray[np.float64]]
     coefficient_directions: NDArray[np.float64]
     third_vector: NDArray[np.float64]
+    held_curvature: NDArray[np.float64]
+    held_gradient: NDArray[np.float64]
     result: LamlDerivatives
 
     def matches(
@@ -1507,7 +1523,7 @@ def laml_pass_inputs(
         evaluation = _compute_penalty_logdet_evaluation(dict(lambdas), list(layout.penalties))
     except PenaltyNumericalError:
         return None
-    inverse: Matrix = fit.terminal_pseudo_inverse()
+    inverse: Matrix = determinant_inverse(layout, fit)
     if isinstance(inverse, np.ndarray):
         inverse.setflags(write=False)
     return LamlPassInputs(
@@ -1725,7 +1741,7 @@ def _endpoint_rows(
             y,
             likelihood_plan,
             fit=fit,
-            inverse=fit.terminal_pseudo_inverse(),
+            inverse=determinant_inverse(layout, fit),
             dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
             tables=tables,
             differenced=(UnsupportedLikelihoodContractError,),
@@ -1784,14 +1800,25 @@ def _gradient_pass(
         )
     )
     names = _estimated_names(components)
-    if not names:
+    if not names and not layout.held:
         raise LamlDerivativeError("no estimated smoothing component to differentiate")
+    free = len(names)
     estimated = tuple(component for component in components if component.name in set(names))
+    # Append held coefficients as unpenalised directions alongside estimated smoothing components.
+    estimated += tuple(
+        EFSComponentState(
+            f"held:{at}", slice(at, at + 1), np.zeros((1, 1)), 0.0, 0.0, LambdaPolicy.fixed(0.0)
+        )
+        for at in layout.held
+    )
     rank_hessian = _rank_hessian(layout, lambdas, face, evaluation=penalty_evaluation)
     penalty_hessian_error = np.array(
         [
-            [penalty_evaluation.hessian_error.get((left, right), 0.0) for right in names]
-            for left in names
+            [
+                penalty_evaluation.hessian_error.get((left.name, right.name), 0.0)
+                for right in estimated
+            ]
+            for left in estimated
         ]
     )
 
@@ -1799,7 +1826,7 @@ def _gradient_pass(
     beta = np.asarray(fit.coefficients, dtype=np.float64)
     if beta.shape != (width,):
         raise ValueError("fit coefficients do not match the layout width")
-    inverse: Matrix = inputs.inverse if inputs is not None else fit.terminal_pseudo_inverse()
+    inverse: Matrix = inputs.inverse if inputs is not None else determinant_inverse(layout, fit)
     reading = _read_rows(
         family,
         layout,
@@ -1827,7 +1854,9 @@ def _gradient_pass(
     )
     inverse_traces, product_traces = _penalty_traces(inverse, estimated)
     trace = np.array([lambda_values[k] * inverse_traces[k] for k in range(count)])
-    beta_k = [-(inverse @ (lambda_values[k] * penalty_beta[k])) for k in range(count)]
+    beta_k = [-(inverse @ (lambda_values[k] * penalty_beta[k])) for k in range(free)]
+    held_directions, held_score, held_curvature = held_response(layout, fit, inverse)
+    beta_k += list(held_directions.T)
     coefficient_directions = np.column_stack(beta_k)
     # The third-derivative term of g_k is beta_k . v with v = sum_q X_q' P_q, P_q the
     # first leverage; its certificate is sum_q sum_i |eta_k[i, q]| N_q[i], N_q the
@@ -1868,10 +1897,11 @@ def _gradient_pass(
     # other closed-form terms it adds nothing to the certificate, which bounds the
     # finite-difference and penalty-geometry errors.
     score_term = -(fit.terminal_score @ coefficient_directions)
+    score_term[free:] = -held_score
     gradient = fs_gradient + 0.5 * (third_vector @ coefficient_directions) + score_term
     gradient_certificate *= 0.5
     gradient_certificate += 0.5 * np.asarray(
-        [penalty_evaluation.gradient_error[name] for name in names]
+        [penalty_evaluation.gradient_error.get(component.name, 0.0) for component in estimated]
     )
     # Every term of h_kl that needs no third or fourth likelihood derivative:
     #   1/2 delta_kl lambda_k (beta'S_k beta + tr(H^-1 S_k)) + lambda_k beta'S_k beta_l
@@ -1898,15 +1928,20 @@ def _gradient_pass(
     )
     result = LamlDerivatives(
         names=names,
-        gradient=gradient,
+        gradient=gradient[:free],
         hessian=None,
-        gradient_certificate=gradient_certificate,
+        gradient_certificate=gradient_certificate[:free],
         hessian_certificate=None,
-        fs_gradient=fs_gradient,
-        penalty_hessian=penalty_hessian,
+        fs_gradient=fs_gradient[:free],
+        penalty_hessian=penalty_hessian[:free, :free],
         third_derivative_authority=rows_pass.authority,
         evaluations=rows_pass.evaluations,
         provenance=provenance,
+        held=held_step(
+            layout, held_directions, gradient[free:], held_curvature, np.zeros((free, count - free))
+        )
+        if layout.held
+        else None,
     )
     return _GradientPass(
         **vars(rows_pass),
@@ -1929,6 +1964,8 @@ def _gradient_pass(
         beta_k=beta_k,
         coefficient_directions=coefficient_directions,
         third_vector=third_vector,
+        held_curvature=held_curvature,
+        held_gradient=gradient[free:],
         result=result,
     )
 
@@ -2187,6 +2224,20 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         certificate += 0.5 * p.penalty_hessian_error[k, ell]
         hessian_certificate[k, ell] = hessian_certificate[ell, k] = certificate
     base = p.result
+    held, free, response = base.held, len(base.names), None
+    if held is not None:
+        coupling = hessian[:free, free:]
+        held = held_step(
+            p.layout,
+            p.coefficient_directions[:, free:],
+            p.held_gradient,
+            p.held_curvature + hessian[free:, free:],
+            coupling,
+        )
+        response = p.coefficient_directions[:, :free] + held.directions @ held.response
+        profiled = hessian[:free, :free] - held.reduction
+        hessian = 0.5 * (profiled + profiled.T)
+        hessian_certificate = hessian_certificate[:free, :free]
     return LamlDerivatives(
         names=base.names,
         gradient=base.gradient,
@@ -2198,6 +2249,8 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         third_derivative_authority=base.third_derivative_authority,
         evaluations=evaluations,
         provenance=base.provenance,
+        held=held,
+        response=response,
     )
 
 
