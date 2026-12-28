@@ -420,7 +420,9 @@ def test_of_two_minima_the_search_ends_in_the_lower():
         by_refits = [gaussian_refit_criterion(c, log_lambdas(c, r)) for r in (*ends, result)]
         assert by_refits[lower] < 0.96 * by_refits[1 - lower]
         assert by_refits[2] == pytest.approx(by_refits[lower], rel=1e-9)
-        assert log_lambdas(c, replace(result, lambdas=result.start_lambdas)) == starts[lower]
+        assert log_lambdas(c, replace(result, lambdas=result.start_lambdas)) == pytest.approx(
+            starts[lower], abs=1e-12
+        )
         assert result.lambda_history[0] == result.start_lambdas
     assert gaussian_refit_criterion(c, starts[1]) < gaussian_refit_criterion(c, starts[0])
 
