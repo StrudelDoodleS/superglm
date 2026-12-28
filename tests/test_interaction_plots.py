@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import superglm as sg
 from superglm.distributions import Tweedie
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
@@ -395,6 +396,28 @@ class TestInteractionPlotAPI:
         assert len(payload["grid_axes"]["bm"]) == 41
         assert payload["density"] is not None
         assert {"age", "bm", "density", "hdr_mass"} <= set(payload["density"].columns)
+
+    def test_the_shading_of_a_closed_axis_joins_at_its_ends(self):
+        """Uniformly spaced rows round a closed axis shade both ends at the same density as the middle instead of dropping by half at the join."""
+        month, age = np.meshgrid(np.arange(1.0, 13.0, 0.25), np.linspace(18.0, 80.0, 25))
+        X = pd.DataFrame({"month": month.ravel(), "age": age.ravel()})
+        y = np.random.default_rng(1).poisson(1.0, len(X)).astype(float)
+        a, b = sg.s("month", period=12, k=6), sg.s("age", k=5)
+        model = sg.SuperGLM(family="poisson", terms=[a, b, sg.interaction(a, b)]).fit(X, y)
+        shading = model.plot_data("month:age", X=X, sample_weight=np.ones(len(X)))["density"]
+        by_month = shading.groupby("month")["density"].mean().to_numpy()
+        np.testing.assert_allclose(by_month, by_month.max(), rtol=0.01)
+
+    def test_equal_exposure_shades_alike_in_any_row_order(self):
+        """Equally dense cells on closed axes receive the same highest-density mass regardless of row order instead of splitting into uneven bands."""
+        hour, month = np.meshgrid(np.arange(24.0), np.arange(12.0))
+        X = pd.DataFrame({"hour": hour.ravel(), "month": month.ravel()})
+        y = np.random.default_rng(1).poisson(1.0, len(X)).astype(float)
+        a, b = sg.s("hour", period=24, k=6), sg.s("month", period=12, k=6)
+        model = sg.SuperGLM(family="poisson", terms=[a, b, sg.interaction(a, b)]).fit(X, y)
+        for rows in (X, X.sample(frac=1, random_state=10)):
+            shading = model.plot_data("hour:month", X=rows, n_points=13)["density"]
+            np.testing.assert_allclose(shading["hdr_mass"], 1.0, rtol=1e-9)
 
     def test_polars_tensor_payload_and_renderers_match_pandas(self, interaction_data, monkeypatch):
         import matplotlib.pyplot as plt

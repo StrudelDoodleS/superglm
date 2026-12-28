@@ -341,7 +341,12 @@ default="uniform"
         Knot-placement rule. ``"uniform"`` spaces knots evenly;
         ``"quantile"`` places them at quantiles of the distinct values,
         ``"quantile_rows"`` follows the training data and
-        ``"quantile_tempered"`` tempers that concentration.
+        ``"quantile_tempered"`` tempers that concentration. Interactions
+        follow this rule, except that ``"uniform"`` on a ``"cr"`` spline without
+        explicit ``knots`` places interaction knots at quantiles of the distinct
+        values. Interaction knots remain evenly spaced when ``period`` is set,
+        ``m`` is not ``2``, a ``.with_interactions`` rule applies to either
+        parent term, or (for a curve by group) ``select=True``.
     penalty : {"ssp", "none"} or None, default="ssp"
         Enable SSP basis reparametrization, or disable it with ``"none"``
         (``None`` also disables it).
@@ -746,6 +751,7 @@ def ti(
     Both columns must have spline terms in the same predictor. For example,
     use ``s("age"), s("value"), ti("age", "value")`` together. The tensor
     describes their interaction; the two ``s`` terms provide the main effects.
+    See ``knot_strategy`` in :func:`s` for how marginal knots are placed.
 
     Parameters
     ----------

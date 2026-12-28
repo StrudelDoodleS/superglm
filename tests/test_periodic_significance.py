@@ -193,14 +193,12 @@ def test_what_a_curve_lends_other_terms_is_not_in_its_own_test():
     assert abs(row.wald_p - borrowed) > 0.05
 
 
+@pytest.mark.pins_behaviour
 def test_a_crossing_on_part_of_the_circle_is_tested_as_the_open_curve_it_is():
-    """An interaction restricted to a stretch of the circle uses the open-curve test in summary and ``drop1``."""
+    """Pins summary()'s open-curve test for an interaction restricted to a stretch of a closed axis."""
     model = _held(regions=1.0, within=(3, 9))
     for name, row in _rows(model).items():
         assert (row.ref_df > 1.05 * row.edf) == (":" in name)
-    region = model.drop1(*_book()).set_index("feature").loc["region"]
-    open_curve = stats.chi2.sf(region["statistic"], region["delta_df"])
-    assert region["p_value"] == pytest.approx(open_curve)
 
 
 @pytest.mark.parametrize("retained", [True, False], ids=["kept", "released"])
@@ -324,27 +322,16 @@ def test_a_season_beside_a_large_random_effect_is_tested_as_on_full_matrices(mon
 @pytest.mark.parametrize(
     "test, family, held", [("Chisq", "poisson", 100.0), ("F", "gaussian", 1e4)]
 )
-def test_dropping_a_season_is_referred_to_its_own_shrinkage(test, family, held):
-    """``drop1`` refers closed curves to ``sum(F_j (2 - F_j) chi2_1)`` while leaving other terms on ``max(delta_df, 1)`` for both the printed F statistic and its p-value (here ``age`` has ``delta_df`` 0.98 and uses 1 d.f.)."""
+def test_dropping_a_season_takes_the_test_in_summary(test, family, held):
+    """drop1() reports summary()'s Wood (2013) statistic and p-value for closed and open curves alike instead of over-rejecting via a fixed-smoothing deviance drop."""
     X, y = _book(family)
     month = _month(lambda_policy=LambdaPolicy.fixed(held))
     model = SuperGLM(family=family, terms=[month, sg.s("age"), sg.cat("region")]).fit_reml(X, y)
     table = model.drop1(X, y, test=test).set_index("feature")
-    F = _blocks(model)["month"][1]
-    residual_df = N - model.result.effective_df
-    estimated = residual_df if test == "F" else None
-    for name, row in table.iterrows():
-        df = max(row["delta_df"], 1.0)
-        per = row["delta_df"] if name == "month" else df
-        change = row["statistic"] * (per if test == "F" else 1.0)
-        plain = stats.chi2.sf(change, df)
-        if test == "F":
-            plain = stats.f.sf(change / df, df, residual_df)
-        if name == "month":
-            expected = _tail(change, 2 * F - F @ F, estimated)
-            assert row["p_value"] == expected and plain != expected
-        else:
-            assert row["p_value"] == pytest.approx(plain, rel=1e-9)
+    curves = [row for row in model.summary()._coef_rows if row.is_spline]
+    assert [row.name for row in curves] == ["month", "age"]
+    for row in curves:
+        assert tuple(table.loc[row.name, ["statistic", "p_value"]]) == (row.wald_chi2, row.wald_p)
 
 
 def test_months_by_name_have_the_tests_of_the_numbers():

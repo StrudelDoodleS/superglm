@@ -12,7 +12,7 @@ import pytest
 from superglm import Spline, SuperGLM
 from superglm.inference._term_types import SmoothCurve, TermInference
 from superglm.plotting import common, plot_relativities, plot_term
-from superglm.plotting.common import _exposure_kde
+from superglm.plotting.common import _exposure_kde, _kde_2d
 
 U = np.finfo(np.float64).eps / 2
 
@@ -245,6 +245,27 @@ def test_the_density_strip_never_forms_a_grid_by_row_matrix():
     finally:
         tracemalloc.stop()
     assert peak < grid.size * n_rows * 8 / 10
+
+
+def test_the_shading_of_a_pair_is_the_exact_kde_in_blocks_of_rows():
+    """2D interaction density shading matches the full weighted Gaussian KDE while bounding peak memory to one row block."""
+    import tracemalloc
+
+    rng = np.random.default_rng(10)
+    n_rows = 60_000
+    x1, x2, weights = rng.uniform(0, 1, n_rows), rng.normal(5, 1, n_rows), rng.uniform(1, 2, n_rows)
+    g1, g2 = np.linspace(0.0, 1.0, 40), np.linspace(3.0, 7.0, 50)
+    tracemalloc.start()
+    try:
+        shading = _kde_2d(x1, x2, weights, g1, g2)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < (g1.size + g2.size) * n_rows * 8 / 4
+    k1 = np.exp(-0.5 * ((g1[:, None] - x1) / 0.05) ** 2)
+    k2 = np.exp(-0.5 * ((g2[:, None] - x2) / 0.2) ** 2)
+    exact = (k2 * weights) @ k1.T
+    np.testing.assert_allclose(shading, exact / exact.max(), rtol=0, atol=n_rows * U)
 
 
 def test_manual_axis_position_survives_automatic_layout_draw():

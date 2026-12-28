@@ -601,6 +601,43 @@ class TestAdoptionHooks:
         assert spec._declared_levels == ["a", "b", "c"]
         assert spec._level_source == "dtype"
 
+    def test_a_category_the_grouping_leaves_out_is_read_as_in_a_text_column(self):
+        """A categorical column with an unused category outside its grouping fits and predicts like a string column instead of failing with a KeyError."""
+        X = pd.DataFrame({"g": np.tile(["a", "b", "c", "d"], 30)})
+        y, named = np.tile([1.0, 2.0, 3.0, 5.0], 30), X.astype("category")
+        rows = X["g"] != "a"
+        grouping = collapse_levels(["b", "c", "d"], groups={"one": ["c", "d"]})
+
+        def model():
+            return SuperGLM(family="poisson", terms=[cat("g", grouping=grouping)])
+
+        text = model().fit(X[rows], y[rows]).predict(X[rows])
+        fitted = model().fit(named[rows], y[rows])
+        np.testing.assert_array_equal(fitted.predict(named[rows]), text)
+        with pytest.raises(ValueError, match=r"unseen categorical levels.*\['a'\]"):
+            fitted.predict(named)
+        with pytest.raises(ValueError, match=r"'g'.*grouping does not cover: \['a'\]"):
+            model().fit(named, y)
+
+    @pytest.mark.parametrize("kind", ["codes", "dates"])
+    def test_the_categories_of_a_grouped_column_are_read_as_its_labels(self, kind):
+        """Categorical columns of nullable numeric codes or dates match a grouping's labels just like plain columns instead of losing their categories or failing with a KeyError."""
+        code = pd.Series(np.tile([0.0, 1.0, 2.0, 3.0, np.nan], 24))
+        names, groups = ["1", "2", "3"], {"Other": ["2", "3"]}
+        if kind == "dates":
+            code = pd.to_datetime(code.map({k: f"2020-0{k + 1}-01" for k in range(4)}))
+            names = ["2020-02-01", "2020-03-01", "2020-04-01"]
+            groups = {"Other": names[1:]}
+        X, y = pd.DataFrame({"g": code}), np.tile([9.0, 1.0, 2.0, 4.0, 3.0], 24)
+        named, rows = X.astype("category"), np.arange(120) % 5 != 0
+        term = cat("g", grouping=collapse_levels(names, groups=groups), missing="level")
+
+        def fitted(frame):
+            model = SuperGLM(family="poisson", terms=[term]).fit(frame[rows], y[rows])
+            return model.predict(frame[rows])
+
+        np.testing.assert_array_equal(fitted(named), fitted(X))
+
     def test_adopt_does_not_override_declared(self):
         spec = Categorical(base="first", levels=["x", "y"])
         spec.adopt_dtype_categories(["a", "b"])

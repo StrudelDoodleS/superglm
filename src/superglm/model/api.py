@@ -2035,29 +2035,36 @@ class SuperGLM:
 
         At zero fitted dispersion, a zero deviance change has statistic zero
         and p-value one; a non-zero deviance change is undefined and raises.
-        Comparison fits report each separation notice once per call. A closed
-        curve with ``period=`` leaves no direction unpenalised, so its p-value
-        comes from its own shrinkage mixture rather than a chi-square on the
-        printed ``delta_df``.
+        Comparison fits report each separation notice once per call.
 
-        Whenever dropping a feature removes a ``Spline(select=True)`` curve
-        (with positive dispersion), smoothing selection on the same rows can
-        shrink the curve to zero and invalidates a standard deviance-drop
-        reference. ``statistic`` and ``p_value`` are then taken from the
-        ``summary()`` tests of the active parts removed (the curve, any
-        per-level curve or factor block, and any blank or special level):
-        ``p_value`` is the smallest part p-value multiplied by the number of
-        parts, at most 1 (Bonferroni; Dunn 1961), and ``statistic`` is that
-        part's statistic. With a single part this equals the ``summary()``
-        p-value (Wood 2013); if any removed part lacks a test in ``summary()``,
-        both values are ``NaN`` and a warning names the part.
+        Whenever a drop removes any smooth curve (open, closed or
+        ``select=True``) and ``phi > 0``, ``statistic`` and ``p_value`` come
+        from ``summary()`` tests of the active removed parts (each curve,
+        per-level curve, factor block, blank level or special level) because a
+        fixed-smoothing deviance drop ignores smoothing selection: ``p_value``
+        is the smallest part p-value multiplied by the number of parts, capped
+        at 1 (Bonferroni; Dunn 1961), and ``statistic`` is that part's
+        statistic. With one active part this equals the ``summary()`` p-value
+        (Wood 2013). If any removed part lacks a test in ``summary()``, a drop
+        containing a ``Spline(select=True)`` curve returns ``NaN`` for both
+        with a warning naming the part; otherwise it falls back to the
+        deviance-drop test.
 
-        A non-closed, non-``select`` term whose effective d.f. drops by at most
-        ``1e-4`` gets ``NaN``; a positive drop below 1 degree of freedom is
-        referred to 1 degree of freedom (including the denominator of an F
-        statistic). For estimated-scale families, a warning names any term with
-        ``p_value < 0.05`` where a single row accounts for over a quarter of
-        the reduced model's Pearson chi-square.
+        In Gamma and Tweedie fits (not Gaussian, where both dispersions agree),
+        any non-curve term with more than one coefficient (such as a factor
+        with three or more levels, a polynomial or a numeric slope paired with
+        a factor) divides its deviance drop by the larger of the fitted
+        dispersion and the dispersion implied by the reduced fit without that
+        term, guarding against deflated dispersion on sparse levels. A warning
+        names any such term with ``p_value < 0.05`` and fewer than 10 non-zero
+        responses per tested coefficient.
+
+        A term whose effective d.f. drops by at most ``1e-4`` receives ``NaN``
+        unless ``summary()`` tests it as a curve; a positive drop below 1
+        degree of freedom is referred to 1 degree of freedom (including the
+        denominator of an F statistic). For estimated-scale families, a
+        warning also names any term with ``p_value < 0.05`` where a single row
+        accounts for over a quarter of the reduced model's Pearson chi-square.
         """
         from superglm.diagnostics.separation import disclosure_scope
 

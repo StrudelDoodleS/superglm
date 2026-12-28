@@ -1537,6 +1537,89 @@ def test_the_declared_levels_of_a_tail_term_stand():
     assert scale.compiled.specs["region"]._levels == ["c", "b"]
 
 
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_a_level_a_tails_grouping_leaves_out_is_named_at_the_fit(dtype):
+    """Fitting a splice warns with the column and level when a tail grouping leaves out a body-only level, and prediction refuses that level."""
+    X, y = _claims_missing_above(["a"])
+    tail, named = GeneralizedParetoLSS(), X.astype({"region": dtype})
+    region = cat("region", grouping=collapse_levels(["b", "c"], groups={"one": ["c"]}))
+    splice = Splice(GammaLS(), tail.scale(region), tail=tail, threshold=2000.0)
+    with pytest.warns(
+        UserWarning, match=r"tail \(scale\): .*'region' has levels \['a'\].*grouping"
+    ):
+        splice.fit(named, y)
+    assert np.isfinite(splice.predict(named[X["region"] != "a"])).all()
+    with pytest.raises(ValueError, match=r"unseen categorical levels.*\['a'\]"):
+        splice.predict(named)
+
+
+@pytest.mark.parametrize("uncovered", ["one", "every row"])
+def test_a_raw_level_named_like_a_group_and_a_tail_of_uncovered_rows_are_named(uncovered):
+    """A raw level sharing a group's name and a tail containing only an uncovered level are both named in the splice fit warning."""
+    if uncovered == "one":
+        X, y = _claims_missing_above(["a"])
+        X, match = X.replace({"region": {"a": "one"}}), r"has levels \['one'\].*grouping"
+    else:
+        X, y = _claims_missing_above(["b", "c"])
+        match = r"only one level \('a'\).*grouping does not cover \['a'\]"
+    tail = GeneralizedParetoLSS()
+    region = cat("region", grouping=collapse_levels(["b", "c", "d"], groups={"one": ["c", "d"]}))
+    with pytest.warns(UserWarning, match=match):
+        Splice(GammaLS(), tail.scale(region), tail=tail, threshold=2000.0).fit(X, y)
+
+
+@pytest.mark.parametrize("elsewhere", [True, False])
+@pytest.mark.parametrize("method", ["layer", "split"])
+def test_a_tail_lowers_a_polynomial_its_levels_cannot_identify(method, elsewhere):
+    """An ordered polynomial whose degree exceeds what the tail's observed curve levels can identify is lowered with a warning and matches a plain factor on those levels."""
+    X, y = _claims_missing_above(["c"])
+    if not elsewhere:
+        X, y = X[X["region"] != "c"], y[X["region"] != "c"]
+
+    def fitted(spec):
+        return Splice(GammaLS(), threshold=2000.0, terms=[spec], method=method).fit(X, y)
+
+    ordered = OrderedCategorical(order=["a", "b", "c"], basis=Polynomial(degree=2))
+    with pytest.warns(
+        UserWarning, match=r"'region' has rows for 2 curve levels.*Polynomial\(degree=1\)"
+    ):
+        lowered = fitted(term("region", ordered))
+    free = _quiet(fitted, cat("region"))
+    met = ROWS[:2]
+    np.testing.assert_allclose(lowered.predict(met), free.predict(met), rtol=1e-6)
+    assert np.isfinite(lowered.predict(ROWS)).all()
+
+
+def _crossed_tail(**region):
+    """A splice whose tail scale has a curve of ``x`` for each region but the reference."""
+    tail, x, by = GeneralizedParetoLSS(), s("x", kind="cr", k=5), cat("region", **region)
+    scale = tail.scale(x, by, interaction(x, by))
+    return Splice(GammaLS(), scale, tail=tail, threshold=2000.0)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+def test_held_strengths_do_not_move_a_reference_level_the_caller_named(fit):
+    """Pins that an explicit observed base level stands and incompatible held smoothing strengths fitted against another base are refused."""
+    X, y = _claims_missing_above(["c"])
+    held = {"tail.scale:x#wiggle": 2.0, "tail.scale:x:region[b]#wiggle": 6.0}
+    with pytest.raises(ValueError, match=r"names the tail does not have: .*\[b\]#wiggle"):
+        _quiet(getattr(_crossed_tail(base="b"), fit), X, y, lambdas=held)
+
+
+def test_held_strengths_whose_reference_level_has_no_large_claim_take_another():
+    """When the reference level implied by held smoothing strengths has no tail rows, the most common tail level becomes the reference and its strength is dropped, while truly unknown names are still refused."""
+    X, y = _claims_missing_above(["a"])
+    X["region"] = np.where((X["region"] == "b") & (X["x"] < 0.7) & (y > 2000.0), "c", X["region"])
+    held = {f"tail.scale:x{at}#wiggle": 3.0 for at in ("", ":region[b]", ":region[c]")}
+    splice = _quiet(_crossed_tail(base="a").fit, X, y, lambdas=held)
+    assert "tail.scale:x:region[c]#wiggle" not in splice.lambdas_
+    by_hand = _quiet(_crossed_tail(base="c").fit, X, y, lambdas=splice.lambdas_)
+    np.testing.assert_array_equal(_quiet(splice.predict, X), _quiet(by_hand.predict, X))
+    with pytest.raises(ValueError, match=r"names the tail does not have: .*\[z\]#wiggle"):
+        _quiet(splice.fit, X, y, lambdas={**held, "tail.scale:x:region[z]#wiggle": 1.0})
+
+
 def test_an_ordered_level_with_no_large_claim_is_named_and_read_on_the_tails_curve():
     """An ordered factor warns when a trained level has no tail rows and follows the tail's fitted curve.
 

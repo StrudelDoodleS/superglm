@@ -109,16 +109,16 @@ A closed term prints its period on its summary detail line (for example `period 
 closed curve has no unpenalised directions, its hypothesis test uses the random-effect smooth test
 of Wood (2013, *Biometrika* 100(4), 1005–1010) with reference degrees of freedom equal to its EDF.
 The main curve, each regional interaction row, `SuperLSS.term_test()`, and ordered closed terms all
-use this test, and `drop1()` uses the matching drop-in-deviance reference.
+use this test, and `drop1()` reports it too.
 
 - A curve shrunk to nothing prints a p-value between about `0.4` and `1` (`0.37` to `0.99` across
   200 simulated null curves), and exactly `1.0` once the penalty leaves less than $10^{-6}$ of every
   direction.
-- In `drop1()`, a closed curve's p-value cannot be worked out from a chi-square table on the
-  `statistic` and `delta_df` columns beside it: for example, a statistic of `3.78` on `delta_df`
-  `1.22` gives `0.070` by a chi-square table and prints as `0.110` from the shrinkage mixture.
-  Beside another penalised term it is an approximation; below about $3 \times 10^{-6}$, the tail
-  uses a moment-matched chi-square (printed as `<0.001`).
+- `drop1()` uses the `summary()` test for every smooth curve (closed or open), so its p-value
+  cannot be read from a chi-square table on the `statistic` and `delta_df` columns beside it.
+  When a drop removes several curves or blocks together, `drop1()` reports the smallest part
+  p-value multiplied by the number of active parts (capped at `1`). Below about $3 \times 10^{-6}$,
+  the closed-curve tail falls back to a moment-matched chi-square (printed as `<0.001`).
 - Like other GAM smooth tests, the p-value takes the smoothing parameter as known rather than
   estimated on the same data, so small p-values occur slightly more often than the nominal level:
   across 300,000 simulated null years, 1.18% fell below `0.01` and 5.5% below `0.05` (0.98% below

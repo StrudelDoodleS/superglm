@@ -1908,6 +1908,35 @@ def _analyze_smoothing_identification(
     )
 
 
+def _analyze_scale_floor(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
+    """Report a diagnostic finding when fitted scales sit at or near ``scale_floor``."""
+    note = context.fitted_result.floor_note
+    if note is None:
+        return ()
+    return (
+        _finding(
+            "numerics.scale_floor",
+            priority=2,
+            impacts=("fit_reliability", "prediction_reliability"),
+            confidence="suggestive",
+            headline="Fitted scales sit at or near the family's scale_floor.",
+            observed=note,
+            interpretation=(
+                "Nearness to scale_floor is a warning sign, not proof of distortion: "
+                "only refitting with a smaller floor shows whether fitted scales and "
+                "standard errors change."
+            ),
+            evidence=_evidence_set("fit_result", ("scale_near_floor", True)),
+            action_kind="lower_scale_floor",
+            action_question=(
+                "Refit with a smaller scale_floor and check whether fitted scales and "
+                "standard errors move."
+            ),
+            action_metrics=("fitted scale", "standard errors", _ALL_FITTED_PARAMETERS),
+        ),
+    )
+
+
 def _analyze_flat_reach(context: _LSSDiagnosticContext) -> tuple[DiagnosticFinding, ...]:
     """One sentence per term whose flat stretches reach and whose rules have no rows.
 
@@ -2165,6 +2194,7 @@ _ANALYZERS = (
     _analyze_smoothing_identification,
     _analyze_shape_rules,
     _analyze_change_points,
+    _analyze_scale_floor,
     _analyze_flat_reach,
     _analyze_shape_repairs,
 )

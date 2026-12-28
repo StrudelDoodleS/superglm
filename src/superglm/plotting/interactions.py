@@ -153,6 +153,7 @@ def plot_interaction(
                 density_x1,
                 density_x2,
                 density_weight[rows],
+                tuple(getattr(model._specs.get(p), "period", None) for p in (p0, p1)),
             )
 
     if isinstance(ispec, SplineNumeric):
@@ -519,8 +520,8 @@ def _plot_surface_mpl(raw, name, parent_names, figsize, colormap, show_contours,
     fig.colorbar(cf, ax=ax, label="Relativity")
 
     if density_data is not None:
-        d1, d2, w = density_data
-        D = _kde_2d(d1, d2, w, x1, x2)
+        d1, d2, w, periods = density_data
+        D = _kde_2d(d1, d2, w, x1, x2, periods=periods)
         ax.contour(
             X1,
             X2,
@@ -802,8 +803,8 @@ def _plot_surface_plotly(
     )
 
     if density_data is not None:
-        d1, d2, w = density_data
-        D = _kde_2d(d1, d2, w, x1, x2)
+        d1, d2, w, periods = density_data
+        D = _kde_2d(d1, d2, w, x1, x2, periods=periods)
         # Suppress the diffuse low-density wash so the floor reads as a
         # concentration map rather than a tinted rectangle.
         D_focus = np.clip((D - 0.06) / 0.94, 0.0, 1.0)
@@ -911,8 +912,8 @@ def _plot_surface_contour_pair_plotly(raw, name, parent_names, colormap, density
     x1 = np.asarray(raw["x1"], dtype=np.float64)
     x2 = np.asarray(raw["x2"], dtype=np.float64)
     z = np.asarray(raw["relativity"], dtype=np.float64)
-    d1, d2, w = density_data
-    density = _kde_2d(d1, d2, w, x1, x2)
+    d1, d2, w, periods = density_data
+    density = _kde_2d(d1, d2, w, x1, x2, periods=periods)
     mass_field = _highest_density_mass_field(density)
     hdr_scale = [
         [0.0, "#7A0403"],
@@ -1028,13 +1029,18 @@ def _plot_surface_contour_pair_plotly(raw, name, parent_names, colormap, density
 
 
 def _highest_density_mass_field(density: np.ndarray) -> np.ndarray:
-    """Map each cell to the mass of its highest-density superlevel set."""
+    """Map each cell to the mass of its highest-density superlevel set.
+
+    Sorted densities within ``1e-10`` of the peak are merged into one level so
+    floating-point summation differences across row orders do not split equal cells.
+    """
     flat = np.asarray(density, dtype=np.float64).ravel()
     total = float(np.sum(flat))
     if total <= 0:
         return np.zeros_like(density, dtype=np.float64)
 
-    _, inverse = np.unique(flat, return_inverse=True)
+    values, inverse = np.unique(flat, return_inverse=True)
+    inverse = np.cumsum(np.diff(values, prepend=values[0]) > 1e-10 * values[-1])[inverse]
     mass_by_value = np.bincount(inverse, weights=flat)
     cumulative_desc = np.cumsum(mass_by_value[::-1]) / total
     mass_field = cumulative_desc[::-1][inverse]

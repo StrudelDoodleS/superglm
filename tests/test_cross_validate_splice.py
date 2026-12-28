@@ -219,6 +219,69 @@ def test_a_level_no_large_loss_has_is_scored_in_every_fold(rows):
     assert np.isfinite(result.oof_predictions[region == "Z"]).all()
 
 
+def test_held_strengths_keep_the_reference_level_they_were_fitted_with(rows):
+    """Cross-validation with held splice smoothing strengths keeps the reference level implied by those strengths on each fold, even when another level has more rows in a piece, rather than failing with unknown lambda names."""
+    X, y, _ = rows
+    above, place = y > U, np.arange(len(y)) % 100
+    X = X.assign(area=np.where(place < np.where(above, 95, 48), "A", "B"))
+    assert np.mean(X["area"] == "A") > 0.5 > np.mean(X["area"][~above] == "A")
+    body, tail = sg.LogNormalLS(), sg.GeneralizedParetoLSS()
+
+    def crossed(**area):
+        age, by = s("age", kind="cr", k=5), cat("area", **area)
+        return [age, by, sg.interaction(age, by)]
+
+    def splice(mean, scale):
+        return sg.Splice(body, body.mean(*mean), tail.scale(*scale), tail=tail, threshold=U)
+
+    held = splice(crossed(), crossed()).fit_reml(X, y).lambdas_
+    assert {"body.mean:age:area[A]#wiggle", "tail.scale:age:area[B]#wiggle"} <= set(held)
+    result = sg.cross_validate(
+        splice(crossed(), crossed()),
+        X,
+        y,
+        cv=FOLDS,
+        fit_mode="fit",
+        fit_kwargs={"lambdas": held},
+        error_score="raise",
+    )
+    for k, (train, test) in enumerate(FOLDS.split(X)):
+        by_hand = splice(crossed(base="B"), crossed(base="A"))
+        by_hand.fit(X.iloc[train], y[train], lambdas=held)
+        expected = by_hand.scores(X.iloc[test], y[test], which=("log",))["log"].mean()
+        assert result.fold_scores.loc[k, "nll"] == pytest.approx(expected, rel=1e-10)
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_held_strengths_of_a_level_held_out_whole_are_left_out_of_its_fold(rows, dtype):
+    """When an entire level sits in a test fold, cross-validation drops that level's held smoothing strengths from the training fold instead of failing with unknown lambda names."""
+    X, y, _ = rows
+    X = X.assign(area=np.array(["A", "A", "B", "C"])[np.arange(len(y)) % 4]).astype({"area": dtype})
+    away = (X["area"] == "C").to_numpy()
+    curves = [f"age{at}" for at in ("", ":area[B]", ":area[C]")]
+    held = {f"exceedance.{curve}": 2.0 for curve in curves}
+    held |= {f"{at}:{curve}#wiggle": 2.0 for at in ("body.mean", "tail.scale") for curve in curves}
+
+    def splice():
+        age, by = s("age", kind="cr", k=5), cat("area", base="A")
+        return sg.Splice(sg.LogNormalLS(), threshold=U, terms=[age, by, sg.interaction(age, by)])
+
+    result = sg.cross_validate(
+        splice(),
+        X,
+        y,
+        cv=_Stored([(np.flatnonzero(~away), np.flatnonzero(away)), next(FOLDS.split(X))]),
+        fit_mode="fit",
+        fit_kwargs={"lambdas": held},
+        error_score="raise",
+    )
+    held = {name: value for name, value in held.items() if "[C]" not in name}
+    by_hand = splice().fit(X[~away].astype({"area": object}), y[~away], lambdas=held)
+    # Held-out level C falls back to the reference level.
+    expected = by_hand.scores(X[away].assign(area="A"), y[away], which=("log",))["log"].mean()
+    assert result.fold_scores.loc[0, "nll"] == pytest.approx(expected, rel=1e-10)
+
+
 @pytest.mark.parametrize("method", ["split", "layer"])
 def test_a_fold_whose_tail_has_one_level_is_scored_without_that_factor(rows, method):
     """Score a fold whose tail has only one level by omitting that factor and its interactions.

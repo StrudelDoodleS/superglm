@@ -546,13 +546,24 @@ class Categorical(RuledTerm):
         return f"Categorical(base={self.base!r}{blanks})"
 
     def adopt_dtype_categories(self, categories: list) -> None:
-        """Adopt a dtype-declared universe unless one is already declared."""
+        """Adopt a dtype-declared universe unless one is already declared.
+
+        Under a grouping, categories are converted with the same label normalisation
+        used during fitting and any category outside the grouping is dropped, so
+        rows holding it are rejected or routed just like the same label in a string
+        column.
+        """
         if self._declared_levels is None:
             from superglm.features._level_source import resolve_level_source
 
-            self._declared_levels = resolve_level_source(
-                list(categories), context="Categorical dtype categories"
-            )
+            levels = resolve_level_source(list(categories), context="Categorical dtype categories")
+            if self._grouping is not None:
+                import pandas as pd
+
+                raw = _grouping_labels(labelled(self, pd.Series(levels).to_numpy()))
+                known = self._grouping.original_to_group
+                levels = [v if str(v) == at else at for v, at in zip(levels, raw) if at in known]
+            self._declared_levels = levels
             self._level_source = "dtype"
 
     def apply_level_binding(self, binding) -> None:

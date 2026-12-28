@@ -8,7 +8,6 @@ import hashlib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from functools import cache
 from types import MappingProxyType, MethodType
 from typing import Any, ClassVar, Literal, NamedTuple
 
@@ -20,7 +19,7 @@ from scipy import special
 
 from superglm._experimental import warn_experimental
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._warn import quiet_warnings
+from superglm._warn import quiet_warnings, warn_caller
 from superglm.distributional._common import readonly
 from superglm.distributional.api import SuperLSS, _renderer
 from superglm.distributional.binding import BoundPredictor, bind_predictor
@@ -52,7 +51,7 @@ from superglm.distributional.row_law import (
     refuse_missing,
     row_log_density,
 )
-from superglm.distributional.splice_levels import PieceLevels
+from superglm.distributional.splice_levels import PieceLevels, factorised, lower_degree
 from superglm.distributional.splice_scores import (
     _body_layer,
     _gpd_log_survival,
@@ -66,6 +65,8 @@ from superglm.distributional.weights import (
     _weight_values,
 )
 from superglm.distributions import Binomial, resolve_distribution
+from superglm.features.categorical import Categorical
+from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.model.api import SuperGLM
 from superglm.model.base import NoPredictedMeanError, model_build_design_matrix
 from superglm.model.fit_state import edited_statistics_unavailable, fitted_lambda2
@@ -125,6 +126,22 @@ def _split_offsets(
         yield
     finally:
         model._predictors = templates
+
+
+def _fit_piece(
+    model: SuperLSS, method: str, levels: PieceLevels, inputs: NDArray, *data: Any, **options: Any
+) -> list[str]:
+    """Fit ``model`` using the prepared predictors and smoothing strengths in ``levels``.
+
+    ``inputs`` indexes the rows of the caller's frame corresponding to ``data``, used to
+    slice array offsets. Returns the consolidated level notes from :meth:`PieceLevels.teach`.
+    """
+    with (
+        quiet_warnings(message="Feature .*: Categorical levels with no effective training"),
+        _split_offsets(model, inputs, levels.predictors),
+    ):
+        getattr(model, method)(*data, lambdas=levels.lambdas(), **options)
+    return levels.teach(model._require_fitted().compiled_predictors)
 
 
 def _row_values(X: FrameLike, values: ArrayLike, name: str) -> NDArray[np.float64]:
@@ -1421,6 +1438,7 @@ class Splice:
         offset: NDArray | None,
         given: Mapping[str, float],
         options: Mapping[str, Any],
+        coded: Any,
     ) -> tuple[SuperGLM, dict[str, float]]:
         """Fit a copy of the exceedance template and read its smoothing strengths.
 
@@ -1429,6 +1447,13 @@ class Splice:
         """
         assert self._config.exceedance is not None
         model = copy.deepcopy(self._config.exceedance)
+        terms = dict(model._config.feature_templates)
+        for name, spec in terms.items():
+            if isinstance(spec, OrderedCategorical) and name in as_eager_frame(X).columns:
+                if lower := lower_degree(spec, coded(name)[1], name, "exceedance"):
+                    terms[name], text = lower
+                    model._config = model._config.with_value(feature_templates=tuple(terms.items()))
+                    warn_caller(f"Splice exceedance: {text}")
         start = {}
         if given and fit_method == "fit":
             model.lambda2 = dict(given)
@@ -1440,7 +1465,16 @@ class Splice:
             getattr(model, fit_method)(X, response, weights, offset, **options, **start)
         components = _glm_components(model, X, response, weights)
         known = {name for item in components for name in (item.name, item.group_name)}
-        unknown = sorted(set(reported_lambdas(given)) - known)
+        # Ignore held strengths for level curves absent from this fit or replaced as reference.
+        spare = tuple(
+            f"{term}[{level}]"
+            for term, smooth in model._interaction_specs.items()
+            for spec in map(model._specs.get, smooth.parent_names)
+            if isinstance(spec, Categorical)
+            for level in (*spec._pinned_levels, *(spec._base_fallback or ())[1:])
+        )
+        names = set(reported_lambdas(given)) - known
+        unknown = sorted(name for name in names if not name.startswith(spare))
         missing = [
             item.name
             for item in components
@@ -1519,9 +1553,9 @@ class Splice:
         exceedance, lambdas_ = None, {}
         rows_X = X if len(positions) == len(frame) else frame.take_rows(positions)
         kept = frame if len(positions) == len(frame) else as_eager_frame(rows_X)
-        coded = cache(
-            lambda column: pd.factorize(kept.column_labels(column), use_na_sentinel=False)
-        )
+        coded = factorised(kept)
+        counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)
+        exposure = counts if self._weight_contract.semantics == "frequency" else None
         if config.method == "split":
             exceedance, fitted = self._fit_exceedance(
                 fit_method,
@@ -1531,35 +1565,29 @@ class Splice:
                 offset,
                 parts["exceedance"],
                 options,
+                coded,
             )
             lambdas_ = {f"exceedance.{name}": value for name, value in fitted.items()}
 
         def piece(role, template, rows, response, **bounds) -> SuperLSS:
             model = copy.deepcopy(template)
             inputs = positions[rows]
-            levels = PieceLevels(role, model._predictors, kept, rows, coded)
-            with (
-                quiet_warnings(message="Feature .*: Categorical levels with no effective training"),
-                _split_offsets(model, inputs, levels.predictors),
-            ):
-                try:
-                    getattr(model, fit_method)(
-                        frame.take_rows(inputs),
-                        response,
-                        None if weights is None else weights[rows],
-                        lambdas=levels.lambdas(parts[role]) or None,
-                        **bounds,
-                        **options,
-                    )
-                except ValueError as error:
-                    restated = _lambda_error(role, error)
-                    if restated is None:
-                        raise
-                    raise restated from error
-            levels.teach(model._require_fitted().compiled_predictors)
+            given = parts[role]
+            levels = PieceLevels(role, model._predictors, kept, rows, coded, given, exposure)
+            own = None if weights is None else weights[rows]
+            data = (frame.take_rows(inputs), response, own)
+            try:
+                notes = _fit_piece(model, fit_method, levels, inputs, *data, **bounds, **options)
+            except ValueError as error:
+                restated = _lambda_error(role, error)
+                if restated is None:
+                    raise
+                raise restated from error
+            for note in notes:
+                warn_caller(f"Splice {note}")
+            model._given_lambdas = given or None
             return model
 
-        counts = np.ones(len(loss)) if weights is None else np.asarray(weights, dtype=np.float64)
         tail_rows = np.flatnonzero(is_tail)
         if config.method == "split":
             body_rows = np.flatnonzero(~is_tail)

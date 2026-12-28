@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import chi2, norm
+from scipy.stats import chi2, f_oneway, norm
 from scipy.stats import f as f_dist
 
 from superglm import LambdaPolicy, OrderedCategorical, RandomEffect, SuperGLM, Tweedie
@@ -423,14 +423,64 @@ class TestDrop1DispersionScaling:
         assert row["delta_deviance"] == pytest.approx(expected_delta)
         assert row["statistic"] == pytest.approx(expected_delta)
 
-    def test_a_curve_that_can_shrink_away_has_near_nominal_false_alarms(self):
-        """Across 40 seeded gamma datasets with an irrelevant ``select=True`` curve, ``drop1()`` matches ``summary()``'s p-value and keeps false positives near 5% (at most 6, three binomial SEs; a raw deviance-drop test rejected 24)."""
+    def test_an_idle_factor_of_many_levels_has_near_nominal_false_alarms(self):
+        """Across 20 Gamma fits with an idle 40-level factor (5 rows per level), dividing by the larger of the full and reduced-implied dispersions prevents false-alarm inflation while keeping p_value consistent with statistic and delta_df."""
+        X = pd.DataFrame({"g": np.repeat(np.arange(40), 5).astype(str)})
+        tables = []
+        for seed in range(20):
+            y = np.random.default_rng(seed).lognormal(size=200)
+            model = SuperGLM(family="gamma", features={"g": Categorical()}).fit(X, y)
+            tables.append(model.drop1(X, y).assign(phi=model.result.phi))
+        rows = pd.concat(tables)
+        assert (chi2.sf(rows["delta_deviance"] / rows["phi"], rows["delta_df"]) < 0.05).sum() > 8
+        assert (rows["p_value"] < 0.05).sum() <= 3
+        np.testing.assert_allclose(rows["p_value"], chi2.sf(rows["statistic"], rows["delta_df"]))
+
+    @pytest.mark.pins_behaviour
+    def test_a_gaussian_factor_keeps_the_exact_f_test(self):
+        """Pins the drop1() F test for a Gaussian factor with unequal group sizes to scipy.stats.f_oneway."""
+        sizes = [90, 60, 30, 12, 5, 2, 1]
+        X = pd.DataFrame({"g": np.repeat(list("ABCDEFG"), sizes)})
+        y = np.random.default_rng(1).normal(size=200)
+        row = SuperGLM(family="gaussian", features={"g": Categorical()}).fit(X, y)
+        row = row.drop1(X, y, test="F").iloc[0]
+        expected = f_oneway(*np.split(y, np.cumsum(sizes)[:-1]))
+        assert row["statistic"] == pytest.approx(expected.statistic, rel=1e-10)
+        assert row["p_value"] == pytest.approx(expected.pvalue, rel=1e-10)
+
+    def test_levels_with_too_few_claims_are_said(self):
+        """drop1() warns when a significant multi-level factor has too few non-zero responses per tested coefficient, and stays quiet when each level is well populated."""
+        rng = np.random.default_rng(0)
+        for rows, told in ((500, True), (15_000, False)):
+            level = rng.integers(0, 40, rows)
+            X = pd.DataFrame({"g": level.astype(str)})
+            claims = rng.poisson(0.16 * np.exp(1.2 * (-1.0) ** level) / np.cosh(1.2))
+            y = np.where(claims > 0, rng.gamma(np.maximum(claims, 1), 1000.0), 0.0)
+            model = SuperGLM(family=Tweedie(p=1.5), features={"g": Categorical()})
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                assert model.fit(X, y).drop1(X, y)["p_value"].item() < 1e-3
+            assert sum("too few" in str(w.message) for w in caught) == told
+
+    def test_a_curve_smoothed_to_nothing_keeps_the_test_in_summary(self):
+        """A curve penalised down to effective d.f. below 1e-4 reports its summary() p-value in drop1() instead of NaN."""
+        rng = np.random.default_rng(3)
+        X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 600)})
+        y = rng.poisson(np.exp(0.4 * np.sin(X["x"]))).astype(float)
+        model = SuperGLM(
+            family="poisson", spline_penalty=1e9, features={"x": Spline(kind="ps", k=7, m=1)}
+        ).fit(X, y)
+        (row,) = (r for r in model.summary()._coef_rows if r.is_spline)
+        assert model.drop1(X, y)["p_value"].item() == row.wald_p
+
+    def test_an_idle_curve_has_near_nominal_false_alarms(self):
+        """Across 40 Gamma datasets with an idle curve (half with select=True, half without), drop1() reports summary()'s Wood (2013) p-value and keeps false alarms near 5% (at most 6 of 40)."""
         called = 0
         for seed in range(40):
             rng = np.random.default_rng(600 + seed)
             X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 400), "z": rng.normal(size=400)})
             y = rng.gamma(2.0, np.exp(0.2 * X["z"]) / 2.0)
-            curves = {name: Spline(k=8, select=True) for name in X}
+            curves = {name: Spline(k=8, select=seed % 2 == 0) for name in X}
             model = SuperGLM(family="gamma", link="log", features=curves).fit_reml(X, y)
             tested = model.drop1(X, y).set_index("feature").loc["x"]
             (row,) = (r for r in model.summary()._coef_rows if r.name == "x" and r.is_spline)
@@ -539,18 +589,19 @@ class TestDrop1DispersionScaling:
         table = beside.drop1(X, y).set_index("feature")
         assert table.loc["again", "delta_df"] < 0.01 and not table.loc["again", "p_value"] <= 0.9
 
+    @pytest.mark.pins_behaviour
     def test_one_amount_that_leads_the_dispersion_is_said(self):
-        """When one extreme response inflates the reduced model's Pearson chi-square and makes an irrelevant factor appear significant in ``drop1()``, a warning names the term; ordinary gamma responses stay quiet."""
+        """Pins the dominant-row warning in drop1(): one extreme response pulling a Gamma curve significant emits a warning naming the term, while ordinary responses stay quiet."""
         rng = np.random.default_rng(0)
-        X = pd.DataFrame({"g": rng.integers(0, 40, 2000).astype(str)})
-        model = SuperGLM(family="gamma", selection_penalty=0.0, features={"g": Categorical()})
+        X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 2000)})
+        model = SuperGLM(family="gamma", selection_penalty=0.0, features={"x": Spline()})
         amounts = 1000.0 * rng.gamma(1.0, 1.0, 2000)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            model.fit(X, amounts).drop1(X, amounts)
+            model.fit_reml(X, amounts).drop1(X, amounts)
         amounts[0] = 5e6
         with pytest.warns(UserWarning, match="one row holds over a quarter"):
-            table = model.fit(X, amounts).drop1(X, amounts)
+            table = model.fit_reml(X, amounts).drop1(X, amounts)
         assert table["p_value"].item() < 0.05
 
     def test_a_model_without_terms_has_an_empty_table(self):

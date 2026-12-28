@@ -271,8 +271,19 @@ def drawn_blank(effect: ParameterTermEffect) -> MissingLevel | None:
     )
 
 
-#: Kernel values ``_exposure_kde`` forms at once: a block of rows against the whole grid.
+#: Kernel values a density forms at once: a block of rows against the whole grid.
 _KDE_BLOCK_VALUES = 2**19
+
+
+def _kernel(grid, values, bw, period):
+    """Return unnormalised Gaussian kernel values for ``values`` (columns) on ``grid`` (rows), wrapping distances modulo ``period`` when set."""
+    kernel = np.subtract.outer(grid, values)
+    if period is not None:
+        kernel -= period * np.rint(kernel / period)
+    kernel /= bw
+    np.square(kernel, out=kernel)
+    kernel *= -0.5
+    return np.exp(kernel, out=kernel)
 
 
 def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03, period=None):
@@ -298,14 +309,8 @@ def _exposure_kde(x_vals, sample_weight, grid, bw_factor=0.03, period=None):
     step = max(1, _KDE_BLOCK_VALUES // grid.size)
     density = np.zeros(grid.shape, dtype=np.float64)
     for start in range(0, values.size, step):
-        kernel = np.subtract.outer(grid, values[start : start + step])
-        if period is not None:
-            kernel -= period * np.rint(kernel / period)
-        kernel /= bw
-        np.square(kernel, out=kernel)
-        kernel *= -0.5
-        np.exp(kernel, out=kernel)
-        density += kernel @ weights[start : start + step]
+        rows = slice(start, start + step)
+        density += _kernel(grid, values[rows], bw, period) @ weights[rows]
     peak = density.max()
     return density / peak if peak > 0 else np.zeros_like(density)
 
@@ -428,22 +433,26 @@ def _kde_2d(
     x1_grid: NDArray,
     x2_grid: NDArray,
     bw_factor: float = 0.05,
+    periods: tuple[float | None, float | None] = (None, None),
 ) -> NDArray:
-    """Exposure-weighted 2D KDE evaluated on a meshgrid.
+    """Return a weighted 2D Gaussian KDE on a meshgrid, normalised to [0, 1].
 
-    Returns a (len(x2_grid), len(x1_grid)) array normalised to [0, 1], excluding
-    rows blank in either coordinate.
+    Rows blank in either coordinate are excluded. ``periods`` gives each axis's period
+    (or ``None`` for an open axis) so distances wrap round closed axes. Rows are summed
+    in blocks to bound peak memory regardless of row count.
     """
     if (blank := np.isnan(x1_vals) | np.isnan(x2_vals)).any():
         x1_vals, x2_vals, weights = x1_vals[~blank], x2_vals[~blank], weights[~blank]
     bw1 = bw_factor * (x1_grid[-1] - x1_grid[0])
     bw2 = bw_factor * (x2_grid[-1] - x2_grid[0])
 
-    # Vectorised product of two 1D Gaussian kernels
-    d1 = np.exp(-0.5 * ((x1_grid[:, None] - x1_vals[None, :]) / bw1) ** 2)  # (g1, n)
-    d2 = np.exp(-0.5 * ((x2_grid[:, None] - x2_vals[None, :]) / bw2) ** 2)  # (g2, n)
-    # Weighted outer-product sum: D[j, i] = Σ_k w_k * d1[i,k] * d2[j,k]
-    D = (d2 * weights[None, :]) @ d1.T  # (g2, g1)
+    step = max(1, _KDE_BLOCK_VALUES // (x1_grid.size + x2_grid.size))
+    D = np.zeros((x2_grid.size, x1_grid.size), dtype=np.float64)
+    for start in range(0, x1_vals.size, step):
+        rows = slice(start, start + step)
+        # Weighted outer-product sum: D[j, i] = Σ_k w_k * d1[i,k] * d2[j,k]
+        d2 = _kernel(x2_grid, x2_vals[rows], bw2, periods[1]) * weights[rows]
+        D += d2 @ _kernel(x1_grid, x1_vals[rows], bw1, periods[0]).T
     peak = D.max()
     if peak > 0:
         D /= peak

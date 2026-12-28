@@ -387,6 +387,25 @@ AGE = {"kind": "cr", "knots": [4.0, 8.0, 12.0, 16.0], "boundary": (0.0, 20.0), "
 REGION = sg.cat("region", base="North", missing="level")
 
 
+@pytest.mark.parametrize("missing", ["level", "average"])
+def test_a_blank_is_read_against_a_reference_level_that_is_a_group(missing):
+    """A grouped categorical factor with blanks prints summary() and matches the ungrouped blank effect and standard error when its reference level is a group name."""
+    X, _, _ = book()
+    y, family = severity(X), GammaLS()
+    X["area"] = X["area"].astype(object).mask(np.arange(len(X)) % 7 == 0, None)
+    named = sg.collapse_levels(["A", "B", "C"], groups={"one": ["A"]})
+
+    def fitted(**area):
+        mean = family.mean(sg.cat("area", missing=missing, **area))
+        return sg.SuperLSS(family, mean, family.scale()).fit(X, y)
+
+    grouped, plain = fitted(grouping=named, base="one"), fitted(base="A")
+    assert "one" in str(grouped.summary())
+    found, expected = (m.term_inference("mean", "area").missing for m in (grouped, plain))
+    assert found.relativity == pytest.approx(expected.relativity, rel=1e-10)
+    assert found.se_log_relativity == pytest.approx(expected.se_log_relativity, rel=1e-10)
+
+
 def outside_book():
     d = pd.read_csv(Path(__file__).parent / "fixtures" / "missing_values_book.csv")
     return d.assign(log_years=np.log(d.months / 12)), d.claims.to_numpy(float)

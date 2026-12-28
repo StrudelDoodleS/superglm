@@ -6,13 +6,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
-import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._warn import warn_caller
-from superglm.distributions import prior_weights_in_normalizer, scale_is_known
-from superglm.features._spline_runtime import closes
+from superglm.distributions import Gaussian, prior_weights_in_normalizer, scale_is_known
 from superglm.features.interaction import SplineNumeric
 from superglm.features.missing import BLOCK, centred_on
 from superglm.features.points import found_points
@@ -20,13 +18,11 @@ from superglm.inference._number_slope import number_slope
 from superglm.inference._term_covariance import as_determinacy, blank_level, feature_se_from_cov
 from superglm.inference._term_helpers import _VALID_CENTERING
 from superglm.inference._term_types import MissingLevel, _safe_exp
-from superglm.inference.covariance import covariance_selected_block, own_influence
 from superglm.inference.information import (
     carry_estimates,
     counted_parameters,
     information_criteria,
 )
-from superglm.stats.wood_pvalue import shrunk_tail
 
 if TYPE_CHECKING:
     from superglm.solvers.pirls import PIRLSResult
@@ -325,36 +321,14 @@ def _drop1_reduced_frame(model, X: FrameLike) -> FrameLike:
     return frame.select_native(selected)
 
 
-def _dropped_tail(model, dropped: set, statistic: float, res_df: float = -1.0) -> float:
-    """Return the drop-in-deviance p-value for dropping a closed curve or full-circle interaction.
-
-    Under the null with fixed smoothing, the scaled deviance drop follows
-    ``sum(F_j (2 - F_j) chi2_1)`` over the eigenvalues of the dropped columns' own influence block
-    ``F_tt``. Solves the symmetric generalised eigenproblem ``(F_tt V_tt, V_tt)`` to halve the cost.
-    """
-    inference = model._fit_inference_info
-    active = [g for g in inference["active_groups"] if g.feature_name in dropped]
-    if not active:
-        return 1.0
-    columns = np.concatenate([np.arange(g.start, g.end) for g in active])
-    own = own_influence(inference["XtWX_inv_aug"], inference["R_a"], columns)
-    covariance = covariance_selected_block(inference["XtWX_inv_aug"], columns + 1)
-    try:
-        shares = scipy.linalg.eigh(own @ covariance, covariance, eigvals_only=True)
-    except np.linalg.LinAlgError:  # Fallback when the covariance block is singular.
-        shares = np.linalg.eigvals(own).real
-    return shrunk_tail(statistic, shares, res_df, dropped=True)
-
-
 def _parts_test(rows: list, dropped: set) -> tuple[float, float, str]:
     """Return ``(statistic, p_value, untested)`` for ``dropped`` from ``summary()`` rows.
 
-    Used when a dropped term has ``select=True`` and a deviance-drop reference does
-    not apply. Combines the active parts removed (each curve, per-level curve, factor
-    block or free level) via Bonferroni (Dunn 1961, *JASA* 56(293), 52-64): ``p_value``
-    is the smallest part p-value times the number of parts, at most 1, and ``statistic``
-    is that part's statistic. If any part lacks a test, returns ``NaN`` for both and
-    names the untested parts in ``untested``; returns ``(NaN, NaN, "")`` if no part is active.
+    Used whenever a drop removes a smooth curve. Combines the active removed parts
+    (each curve, per-level curve, factor block or free level) via Bonferroni
+    (Dunn 1961, *JASA* 56(293), 52-64): ``p_value`` is the smallest part p-value times
+    the number of parts, capped at 1, and ``statistic`` is that part's statistic.
+    Returns ``(NaN, NaN, names)`` if any part lacks a test, or ``(NaN, NaN, "")`` if none is active.
     """
     import scipy.spatial
     from scipy.stats import norm
@@ -442,35 +416,37 @@ def drop1(
 ) -> pd.DataFrame:
     """Drop-one deviance analysis for each feature.
 
-    ``test="Chisq"`` compares the deviance change divided by the family's
-    dispersion with a chi-square reference on the effective-d.f. difference.
-    Estimated-scale families divide by the fitted ``phi``; known-scale
-    families such as Poisson and Binomial divide by their unit scale, taken
-    from the family. ``test="F"`` compares
-    ``(delta_deviance / reference_df) / phi`` (where ``reference_df`` is
-    ``max(delta_df, 1)``, or ``delta_df`` when a closed curve is dropped) with
-    an F reference whose residual d.f. follows the fitted family's
-    sample-weight contract; an F reference presumes an estimated scale, so
-    that path always divides by the fitted dispersion. For an estimated-scale
-    fit with zero dispersion, an unchanged reduced deviance reports statistic
-    0 and p-value 1; a non-zero deviance change raises an explicit error.
+    ``statistic`` is the deviance change divided by the dispersion: the fitted
+    ``phi`` for estimated-scale families, or unit scale for known-scale families
+    such as Poisson and Binomial. ``test="F"`` also divides by
+    ``reference_df = max(delta_df, 1)`` and always uses the fitted dispersion,
+    with residual d.f. following the family's sample-weight contract.
 
-    Dropping a closed curve, or an interaction with the whole of one, refers
-    the deviance drop to the chi-square mixture of its own shrinkage rather
-    than to ``delta_df``. When a dropped term has ``select=True`` (and
-    ``phi > 0``), smoothing selection on the same rows can shrink a curve to
-    zero and invalidates a standard chi-square or F reference; ``statistic``
-    and ``p_value`` then come from ``summary()``'s tests of the active parts
-    removed via ``_parts_test`` (Bonferroni: smallest p-value times the number
-    of parts, at most 1; ``NaN`` with a warning if any part lacks a test).
-    When other columns explain all of a non-closed, non-``select`` term
-    (``edf_full - edf_reduced <= 1e-4``), ``p_value`` is ``NaN``; when
-    ``delta_df`` is positive but below 1, both the F statistic and the
-    chi-square or F reference use 1 degree of freedom. For estimated-scale
-    families, a warning names any term with ``p_value < 0.05`` where one row
-    contributes over a quarter of the reduced model's Pearson chi-square.
-    Pass ``criteria=True`` to append ``delta_aic`` and ``delta_bic`` columns
-    (via ``_criteria_moved``).
+    In non-Gaussian estimated-scale families (Gamma, Tweedie), a term with more
+    than one coefficient (``delta_df > 1.5``) divides by the larger of ``phi``
+    and ``(P0 - delta_deviance) / spread_df``, where ``P0`` is the reduced fit's
+    Pearson chi-square, because the full fit follows sparse levels and understates
+    ``phi`` (for Gaussian responses both coincide with the F test; score tests
+    likewise read dispersion at the null, Smyth 2003, IMS Lecture Notes 40). A
+    warning names any such term with ``p_value < 0.05`` and fewer than 10 non-zero
+    responses per tested coefficient.
+
+    For an estimated-scale fit with zero dispersion, a zero deviance change gives
+    statistic 0 and p-value 1; a non-zero change raises ``ValueError``.
+
+    Two references supply ``statistic`` and ``p_value`` when ``phi > 0``:
+
+    - Dropping any smooth curve (open, closed or ``select=True``) uses ``summary()``
+      tests of all active removed parts via :func:`_parts_test` (Bonferroni: smallest
+      p-value times the number of parts, capped at 1), because a fixed-smoothing
+      deviance drop ignores smoothing selection. If a removed part has no test in
+      ``summary()``, a drop containing ``select=True`` reports ``NaN`` with a warning;
+      otherwise it falls back to the chi-square or F test below.
+    - Any other drop uses chi-square or F on ``reference_df``.
+
+    Collinear terms whose effective d.f. drops by at most ``1e-4`` without a
+    ``summary()`` curve test receive ``NaN``. Pass ``criteria=True`` to append
+    ``delta_aic`` and ``delta_bic`` via ``_criteria_moved``.
     """
     import scipy.spatial
     from scipy.stats import chi2
@@ -514,9 +490,10 @@ def drop1(
 
     phi = solver_dispersion(model._result)
     exponent = model._result.weight_exponent
+    estimated = not scale_is_known(model._distribution)
     # A known-scale family's chi-square reference is its unit dispersion, not the
     # result's: fit() pins phi to 1.0 but fit_path() publishes Pearson dispersion.
-    chisq_scale = 1.0 if scale_is_known(model._distribution) else phi
+    chisq_scale = phi if estimated else 1.0
     if sample_weight is None:
         diagnostic_weights = np.ones(n, dtype=np.float64)
     else:
@@ -551,11 +528,29 @@ def drop1(
             fitted._distribution, y, np.ldexp(diagnostic_weights, exponent), mu, held
         )
 
+    def in_dispersions(change, scale):
+        """Return ``change / scale`` in the physical weight units."""
+        lifted = not estimated or getattr(model._result, "solver_phi", None) is None
+        return np.ldexp(change / scale, -exponent) if exponent and lifted else change / scale
+
     if exponent:
         dev_full = deviance_in_units(model, X)
+    from superglm.solvers import dispersion as counts
+
+    semantics = counts.model_weight_semantics(model)
+    residual_df = counts.pearson_residual_degrees_of_freedom(
+        solved_weights(diagnostic_weights, model._result),
+        model._result.free_df,
+        weight_semantics=semantics,
+    )
+    spread_df = counts.pearson_dispersion_denominator(
+        diagnostic_weights, edf_full, weight_semantics=semantics
+    )
+    # Features with at least one smooth group tested as a curve in summary().
+    curves = {g.feature_name for g in model._groups if g.term_test_basis is not None}
     rows = []
     separated = []
-    led, untested, summary_rows = {}, {}, None
+    led, thin, untested, summary_rows = {}, {}, {}, None
     for name in model._feature_order:
         drop_set = {name}
         for iname in model._interaction_order:
@@ -579,10 +574,9 @@ def drop1(
         edf_reduced = reduced.result.effective_df
         delta_dev = dev_reduced - dev_full
         delta_df = max(edf_full - edf_reduced, 1e-4)
-        closed = any(closes(model._specs, model._interaction_specs, term) for term in drop_set)
         # Floor the reference d.f. at 1 so a partially collinear term with a fractional
         # delta_df is not given an artificially small p-value.
-        reference_df = delta_df if closed else max(delta_df, 1.0)
+        reference_df = max(delta_df, 1.0)
         shrinks = any(
             getattr(spec, "select", False) or getattr(spec, "_select", False)
             for spec in ({**model._specs, **model._interaction_specs}[term] for term in drop_set)
@@ -592,6 +586,13 @@ def drop1(
             raise ValueError(
                 f"drop1 requires a finite nonnegative fitted dispersion; got phi={phi!r}"
             )
+        # Multi-coefficient terms (1.5 guards against float rounding above 1) can deflate phi.
+        bends = estimated and delta_df > 1.5 and not isinstance(model._distribution, Gaussian)
+        summarised = False
+        if estimated:
+            mu = np.asarray(reduced.predict(reduced_X, offset=offset), dtype=np.float64)
+            spread = np.ldexp(diagnostic_weights, exponent) * (np.asarray(y, np.float64) - mu) ** 2
+            spread /= reduced._distribution.variance(mu)
         if phi == 0.0:
             if delta_dev != 0.0:
                 raise ValueError(
@@ -601,55 +602,37 @@ def drop1(
                 )
             stat = 0.0
             p_value = 1.0
-        elif test == "F":
-            from superglm.solvers.dispersion import (
-                model_weight_semantics,
-                pearson_residual_degrees_of_freedom,
-            )
-
-            stat = (delta_dev / reference_df) / phi
-            if exponent and (
-                scale_is_known(model._distribution)
-                or getattr(model._result, "solver_phi", None) is None
-            ):
-                stat = float(np.ldexp(stat, -exponent))
-            resid_df = pearson_residual_degrees_of_freedom(
-                solved_weights(diagnostic_weights, model._result),
-                model._result.free_df,
-                weight_semantics=model_weight_semantics(model),
-            )
-            p_value = (
-                _dropped_tail(model, drop_set, stat * delta_df, resid_df)
-                if closed
-                else float(f_dist.sf(stat, reference_df, resid_df))
-            )
         else:
-            stat = delta_dev / chisq_scale
-            if exponent and (
-                scale_is_known(model._distribution)
-                or getattr(model._result, "solver_phi", None) is None
-            ):
-                stat = float(np.ldexp(stat, -exponent))
-            p_value = (
-                _dropped_tail(model, drop_set, stat)
-                if closed
-                else float(chi2.sf(stat, reference_df))
-            )
-        if shrinks and phi > 0.0:
-            summary_rows = summary_rows or model.summary()._coef_rows
-            stat, p_value, part = _parts_test(summary_rows, drop_set)
-            if part:
-                untested[name] = part
+            scale = phi if test == "F" else chisq_scale
+            if bends:
+                scale = max(scale, in_dispersions(spread.sum() - delta_dev, spread_df))
+            drop = in_dispersions(delta_dev, scale)
+            stat = drop / reference_df if test == "F" else drop
+            if test == "F":
+                p_value = float(f_dist.sf(stat, reference_df, residual_df))
+            else:
+                p_value = float(chi2.sf(stat, reference_df))
+            if shrinks or not curves.isdisjoint(drop_set):
+                summary_rows = summary_rows or model.summary()._coef_rows
+                tested, tail, part = _parts_test(summary_rows, drop_set)
+                # Non-select curves lacking a summary() test fall back to the deviance test.
+                summarised = shrinks or not np.isnan(tail)
+                if summarised:
+                    stat, p_value = tested, tail
+                if part and shrinks:
+                    untested[name] = part
         if found_points(model._specs[name]):
             p_value = np.nan  # its place was chosen on these data
-        elif not (shrinks or closed) and edf_full - edf_reduced <= 1e-4:
+        elif edf_full - edf_reduced <= 1e-4 and not summarised:
             p_value = np.nan  # Other columns explain the term, leaving no effective d.f. drop.
-        if p_value < 0.05 and not scale_is_known(model._distribution):
-            mu = np.asarray(reduced.predict(reduced_X, offset=offset), dtype=np.float64)
-            spread = diagnostic_weights * (np.asarray(y, dtype=np.float64) - mu) ** 2
-            spread /= reduced._distribution.variance(mu)
+        if p_value < 0.05 and estimated:
             if spread.max() > 0.25 * spread.sum():
                 led[name] = spread.max() / spread.sum()
+            held = counts.observation_count(
+                diagnostic_weights[np.asarray(y) != 0.0], weight_semantics=semantics
+            )
+            if bends and not summarised and held < 10.0 * delta_df:
+                thin[name] = held / delta_df
 
         rows.append(
             {
@@ -681,6 +664,14 @@ def drop1(
             f"model without {named}. Adding the term can pull down the estimated dispersion and "
             "make an unrelated term appear significant; cap or model extreme responses separately "
             "before relying on these p-values."
+        )
+    if thin:
+        named = ", ".join(f"{name!r} ({share:.1f})" for name, share in thin.items())
+        warn_caller(
+            f"drop1(): p-values can read too small for {named}: too few non-zero responses "
+            "per tested coefficient (shown in brackets; about 10 are needed), so an unrelated "
+            "term can appear significant. Merge sparse levels, simplify the term, or compare "
+            "with a RandomEffect."
         )
     if untested:
         named = "; ".join(f"{name!r}: {part}" for name, part in untested.items())
