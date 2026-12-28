@@ -355,6 +355,23 @@ def test_a_score_undefined_on_the_rows_is_a_sentence_never_another_score():
     assert body["available"] and body["score_label"] == "Tweedie deviance, power 1.5"
 
 
+def test_a_row_without_a_distribution_is_a_sentence_on_the_mean_card():
+    """A held-out row whose generalised gamma parameters have no valid distribution under the model would crash the editor's mean card instead of marking it unavailable with the affected row's original split position (including zero-weight rows)."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"g": rng.choice(GROUPS, 600)})
+    y = rng.gamma(2.0, 500.0, 600)
+    lss = SuperLSS(sg.GeneralizedGammaLSS(), mean=[cat("g")]).fit(X, y)
+    split = dataclasses.replace(
+        _validation(X.iloc[:50], y[:50], sample_weight=np.r_[0.0, np.ones(49)]),
+        offset={"shape": np.where(np.arange(50) == 3, -5.0, 0.0)},
+    )
+    body = check_body("check_mean", lss, split, inputs=[])
+    assert not body["available"]
+    assert body["reason"].startswith(
+        "1 of 50 rows have no prediction under this model (row positions 3)"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Exceedance reliability
 # --------------------------------------------------------------------------- #

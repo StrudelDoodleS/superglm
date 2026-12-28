@@ -574,9 +574,6 @@ class SuperLSS:
         # saw.  It is kept by reference, not copied, and pickling does not
         # carry it: a restored model is given one through ``X_train=``.
         self._training_frame: FrameLike | EagerFrame | None = None
-        # Cached interaction QR factors shared with views of ``_training_frame`` so
-        # repeated ``summary()`` and ``term_test()`` calls avoid re-reading rows; not pickled.
-        self._row_factors: dict[Any, Any] = {}
 
     to_bytes = _RemovedMethod(
         "SuperLSS.to_bytes() was removed. Save a fitted model with "
@@ -602,7 +599,7 @@ class SuperLSS:
             self._model is not None
         ):  # Compute score spread before dropping retained training rows on save.
             self._model.fit_state.know_spread(self._model.family)
-        state = {**self.__dict__, "_training_frame": None, "_row_factors": {}}
+        state = {**self.__dict__, "_training_frame": None}
         return _restore_superlss, (type(self), pickle_state(state))
 
     def __deepcopy__(self, memo: dict[int, Any]) -> SuperLSS:
@@ -787,7 +784,6 @@ class SuperLSS:
         self._model = candidate
         self._fit_phase_snapshot = phase_snapshot
         self._training_frame = training_frame
-        self._row_factors = {}
         self._fit_settings, self._given_lambdas = settings, None
         self._free_levels_model = alternate
         # A fit whose final curvature fell back, or whose size has rows at the
@@ -2044,13 +2040,6 @@ class SuperLSS:
             )
         return self._training_frame
 
-    def _term_test_frame(self, X_train: FrameLike | EagerFrame | None) -> EagerFrame:
-        """Return the eager training frame for term tests, sharing ``_row_factors`` when ``X_train`` is ``None``."""
-        frame = as_eager_frame(self._term_training_frame(X_train))
-        if X_train is None:
-            frame._row_factors = self._row_factors
-        return frame
-
     def _parameter_terms(self, parameter: str, asked: tuple[str, ...] | None) -> tuple[str, ...]:
         """Terms of one predictor that have a one-dimensional effect grid."""
         fitted = self._require_fitted()
@@ -2681,8 +2670,13 @@ class SuperLSS:
         the Wood (2013) test: a Wald form on the rank-truncated pseudo-inverse
         of the term's Bayesian covariance, with the rank tied to the term's
         effective degrees of freedom; because the scale is itself modelled, the
-        reference is chi-squared rather than F. Smooth terms are evaluated on
-        the fit's own rows and columns (``n_points`` is ignored). An ordered
+        reference is chi-squared rather than F. Each row of a smooth term is
+        weighted by the information it carries for that parameter in the fit
+        (combining its sample weight and local curvature), matching mgcv and
+        ``SuperGLM``; ``n_points`` is ignored. When a fit-time shape rule binds,
+        smooth terms, closed curves and ``"fs"`` interactions are tested on the
+        unconstrained fit's information and influence alongside its covariance.
+        An ordered
         factor with a spline is tested as a smooth curve, and an ``"fs"``
         interaction uses a restricted likelihood ratio test with a deterministic
         simulated null distribution. Factors, ordered factors without a spline,
@@ -2698,7 +2692,7 @@ class SuperLSS:
         """
         test = term_test(
             self._require_fitted(),
-            self._term_test_frame(X_train),
+            self._term_training_frame(X_train),
             parameter,
             term,
             covariance=covariance,
@@ -2798,7 +2792,7 @@ class SuperLSS:
         from superglm.distributional.summary_report import summary
 
         table = summary(
-            self._require_fitted(), self._term_test_frame(X_train), covariance=covariance
+            self._require_fitted(), self._term_training_frame(X_train), covariance=covariance
         )
         self._warn_if_hand_edited(withheld=True)
         return table
@@ -2899,7 +2893,13 @@ class SuperLSS:
         fitted value in every draw on rows scored at a categorical level, pair,
         or base level whose training responses are all 0 (so those rows add no
         spread), and an undetermined scalar ``theta`` stays at its fitted value
-        on every row, each with one warning.
+        on every row, each with one warning. Regardless of
+        ``parameter_uncertainty``, rows where ``theta`` has no estimate (every
+        matching training response is 0, outside count hurdles) are drawn as
+        Poisson counts at the predicted mean with one warning; at a fitted
+        ``theta`` near 0, nearly every draw would be 0. Where another term
+        determines ``theta``, draws use the fitted law; where a fit-time cap or
+        link floor keeps it finite, draws hold ``theta`` at that fitted value.
 
         With ``parameter_uncertainty=True``, log-linked means for the families
         listed in :meth:`portfolio` are centred as described there; the
@@ -3205,8 +3205,11 @@ class SuperLSS:
         share of its link-scale variance given the other coefficients: 0 for
         Poisson, 1 for Gamma, the variance power minus 1 for Tweedie,
         ``mean / (mean + theta)`` for negative binomial, 1/2 for log-normal
-        and -1 for Gaussian. Other families keep uncentred normal draws, which
-        average above ``predict`` on a log link.
+        and -1 for Gaussian. A ``Hurdle`` over ``GammaLS`` (in its default
+        overall-mean form) uses Gamma's share, and ``ZIP``, ``ZINB`` and ``ZIT``
+        with an overall mean use a share near their base family's. Other
+        families, tied zero-inflated models and other hurdles keep uncentred
+        normal draws, which average above ``predict`` on a log link.
 
         For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
         each draw samples one between-level effect shared across all rows of that
@@ -3215,11 +3218,11 @@ class SuperLSS:
         A row with no value of a parameter, at the fit or at some draws, is
         refused with ``NoPredictedMeanError`` naming it: a total cannot leave it out.
         With ``parameter_uncertainty=True``, ``Portfolio.held_rows`` records, per
-        parameter, how many rows every draw keeps at their fitted value: for a held
-        mean the total does not carry the risk of those rows, and for a held scalar
-        size draws omit that parameter's uncertainty. It is empty when
-        ``parameter_uncertainty=False`` (when every parameter stays at its fitted
-        value).
+        parameter, how many rows every draw keeps fixed: for a held mean the
+        total omits those rows' variation, and for a held ``size`` predictor
+        draws omit its parameter uncertainty (plus any extra dispersion beyond
+        Poisson on rows drawn as Poisson counts). It is empty when
+        ``parameter_uncertainty=False``.
         """
         require_scalar_response(self.family, "portfolio")
         self._refuse_frequency_row_law(sample_weight)

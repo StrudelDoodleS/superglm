@@ -298,8 +298,6 @@ class DistributionalFitState:
     result: DistributionalFitResult
     retained_rows: DistributionalRowState | None
     exact_face_components: tuple[str, ...] = ()
-    # Per-row frequency counts for frequency-weighted fits, retained even when training rows are dropped.
-    row_counts: NDArray | None = None
     # Rows read as truncated and as censored; class defaults read older pickles.
     truncated_row_count: int = 0
     censored_row_count: int = 0
@@ -318,6 +316,8 @@ class DistributionalFitState:
     score_spread: tuple[float, ...] | None = None
     # Cached per-parameter null directions separated only by boundary-only rows (``link_predictors._unclaimed``); None until first queried.
     unclaimed: tuple | None = None
+    # Cached simulated ``"fs"`` tests (``terms._drawn_curves_test``) by qualified term; None until first queried.
+    drawn_tests: Mapping[str, tuple[float, float, float]] | None = None
 
     def know_spread(self, family: DistributionalFamily) -> tuple[float, ...]:
         """Compute and cache ``score_spread`` on first query from retained training rows, or return ``()``."""
@@ -1234,22 +1234,20 @@ def prepare_distributional_fit_state(
     requested_n_bins: int | Mapping[str, int],
     requested_chunk_size: ChunkSize | None,
     shape_fit: ShapeFit | None = None,
-    rule_free_covariance: NDArray | None = None,
-    rule_free_solver_result: DenseSolverResult | None = None,
+    rule_free: DenseSolverResult | None = None,
     change_points: Placements | None = None,
 ) -> DistributionalFitState:
     """Finish every terminal calculation before returning a publishable candidate.
 
-    ``rule_free_covariance`` is the covariance of the fit before its shape rules were applied,
-    which a fit whose rules bind reports (``compute_joint_inference``).
+    When fit-time shape rules bind, ``rule_free`` is the unconstrained fit at the same smoothing
+    parameters; its covariance, information and influence are carried into inference and term
+    tests (``compute_joint_inference``).
     """
     if not isinstance(retain_rows, bool):
         raise TypeError("retain_rows must be bool")
     if solver_result.family_likelihood_plan_identifier != likelihood_plan.plan_identifier:
         raise ValueError("solver result must identify the supplied root likelihood plan")
-    inference = compute_joint_inference(
-        layout, solver_result, rule_free_covariance=rule_free_covariance
-    )
+    inference = compute_joint_inference(layout, solver_result, rule_free=rule_free)
     requested_solver_config = (
         solver_result.config if smoothing is None else smoothing.coefficient_fits[0].config
     )
@@ -1296,7 +1294,7 @@ def prepare_distributional_fit_state(
         likelihood_plan,
         layout,
         covariance=kept(inference, "covariance"),
-        covariance_source=rule_free_solver_result,
+        covariance_source=rule_free,
         separated=_separated(layout, compiled_predictors),
     )
     floor_note = _floor_note(family, solver_result, layout)
@@ -1372,7 +1370,6 @@ def prepare_distributional_fit_state(
     else:
         solver_result, smoothing = release_rows(solver_result, smoothing)
     bounds = plan_observation(likelihood_plan).bounds
-    repeated = likelihood_plan.weights.provenance.contract.semantics == "frequency"
     return DistributionalFitState(
         revision=revision,
         weight_contract=likelihood_plan.weights.provenance.contract,
@@ -1396,7 +1393,6 @@ def prepare_distributional_fit_state(
         censored_row_count=0 if bounds is None else len(bounds.censored_rows()),
         shape_fit=shape_fit,
         change_points=change_points,
-        row_counts=likelihood_plan.weights.geometry_values if repeated else None,
     )
 
 

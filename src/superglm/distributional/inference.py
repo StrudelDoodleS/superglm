@@ -60,6 +60,9 @@ class JointInference:
     reconciliation_tolerance: float
     slice_reconciliation_error: float
     predictor_reconciliation_error: float
+    # Unpenalised data curvature and influence of the unconstrained fit before binding shape rules;
+    # paired with ``covariance`` so term tests draw all three from one fit, or ``None`` when no rule binds.
+    rule_free: tuple[Matrix, Matrix] | None = None
 
     def __post_init__(self) -> None:
         covariance = _owned(kept(self, "covariance"), name="covariance")
@@ -255,17 +258,18 @@ def compute_joint_inference(
     layout: StackedLayout,
     result: DenseSolverResult,
     *,
-    rule_free_covariance: NDArray | None = None,
+    rule_free: DenseSolverResult | None = None,
 ) -> JointInference:
-    """Compute stabilized covariance and EDF from one accepted terminal geometry.
+    """Compute stabilised covariance and EDF from one accepted terminal geometry.
 
-    ``rule_free_covariance`` is the covariance of the fit at the same smoothing without its
-    shape rules. A fit whose rules bind reports it, because the rows that bind are themselves
-    estimated: the covariance on their face ``Z (Z' H Z)^+ Z'`` is conditional on them and
-    its intervals cover too rarely (Wood 2026, "Shape constrained additive smooth models",
-    Statistical Modelling 26(4), section 5.1, p. 397), while the covariance that ignores the
-    rows covers at least as often as the fit without the rules. The degrees of freedom stay
-    those of the fit on the face (Meyer and Woodroofe 2000).
+    When fit-time shape rules bind, ``rule_free`` is the fit at the same smoothing without those
+    rules. The returned inference reports its covariance — because the binding rows are themselves
+    estimated, the active-face covariance ``Z (Z' H Z)^+ Z'`` is conditional on them and its
+    intervals cover too rarely (Wood 2026, *Statistical Modelling* 26(4), section 5.1, p. 397),
+    whereas the unconstrained covariance covers at least as often as the unconstrained fit — and
+    keeps its data curvature and influence in ``rule_free`` so term tests read all three matrices
+    from one fit. Reported degrees of freedom remain those on the active constraint face (Meyer
+    and Woodroofe 2000).
     """
     if not isinstance(layout, StackedLayout):
         raise TypeError("layout must be a StackedLayout")
@@ -278,12 +282,12 @@ def compute_joint_inference(
     if terminal_rank.width != width:
         raise ValueError("terminal rank decomposition does not match the global layout")
 
-    covariance = result.terminal_pseudo_inverse()
-    if rule_free_covariance is not None:
-        covariance = np.array(rule_free_covariance, dtype=np.float64, copy=True)
-        if covariance.shape != (width, width):
-            raise ValueError("rule_free_covariance must match the global layout")
+    covariance = (rule_free or result).terminal_pseudo_inverse()
+    before = None
+    if rule_free is not None:
+        covariance = np.array(covariance, dtype=np.float64)
         covariance = 0.5 * (covariance + covariance.T)
+        before = kept(rule_free, "terminal_data_curvature"), _influence(rule_free)
     influence = _influence(result)
     diagonal = influence.diagonal().copy()
     if not is_finite(covariance) or not is_finite(influence):
@@ -320,6 +324,7 @@ def compute_joint_inference(
         reconciliation_tolerance=reconciliation_tolerance,
         slice_reconciliation_error=abs(slice_total - total_edf),
         predictor_reconciliation_error=abs(predictor_total - total_edf),
+        rule_free=before,
     )
 
 

@@ -8,8 +8,9 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
+from sklearn.model_selection import KFold
 
-from superglm import Categorical, Spline, SuperGLM
+from superglm import Categorical, Spline, SuperGLM, cross_validate, re
 
 _U = np.finfo(np.float64).eps / 2
 
@@ -538,3 +539,20 @@ def test_the_comparison_plot_reads_the_curves_scale(family, title, baseline):
     assert fig.layout.yaxis.title.text == title
     (line,) = [shape for shape in fig.layout.shapes if shape.type == "line"]
     assert line.y0 == baseline and line.visible is not False
+
+
+def test_a_model_with_no_curve_to_compare_keeps_its_fold_estimators():
+    """A user running cross_validate(return_estimators=True) on a random-effect-only model would see it fail after fitting all folds instead of returning the fold estimators with empty curve_similarity."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"g": np.repeat(np.arange(20), 30).astype(str)})
+    y = rng.poisson(1.0, 600).astype(float)
+    result = cross_validate(
+        SuperGLM("poisson", terms=[re("g")]),
+        X,
+        y,
+        cv=KFold(3, shuffle=True, random_state=0),
+        fit_mode="fit_reml",
+        return_estimators=True,
+    )
+    assert len(result.estimators) == 3
+    assert result.curve_similarity == {}

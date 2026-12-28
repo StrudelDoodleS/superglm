@@ -451,13 +451,8 @@ def test_the_rows_the_training_rows_leave_open_are_blank_for_every_reader(hole):
         summary = model.summary().set_index(["parameter", "term"])
         assert named in summary.loc[("mean", "(intercept)"), "note"]
 
-    # Whole-frame posterior draws hold all-zero mean levels at the fit while drawing other
-    # undetermined rows and ``theta``; where an all-zero level in ``theta`` leaves parameter
-    # support, draws are refused, naming the parameter and level.
-    if "theta" in hole:
-        with pytest.raises(ValueError, match="put theta outside .* on a row at 'region' 'D'"):
-            model.portfolio(quotes, n_draws=200)
-        return
+    # Whole-frame posterior draws hold all-zero levels in ``mean`` and ``theta`` at their fitted
+    # values while drawing other undetermined rows, so ``portfolio()`` answers the book.
     fitted, held = model._require_fitted(), blank & (claimless is not None)
     draws = posterior_draws(fitted, 200, seed=3)
 
@@ -470,10 +465,12 @@ def test_the_rows_the_training_rows_leave_open_are_blank_for_every_reader(hole):
     np.testing.assert_allclose(whole[:, held, 0], fit, rtol=1e-10)
     np.testing.assert_allclose(whole[:, ~blank], pushed(quotes[~blank]), rtol=1e-8)
     spread = whole.std(axis=0)
-    assert spread[~held, 0].min() > 0.01 and spread[:, 1].min() > 0.01
+    size_held = held & ("theta" in hole)
+    assert spread[~held, 0].min() > 0.01 and spread[~size_held, 1].min() > 0.01
     book, said = said_by(lambda: model.portfolio(quotes, n_draws=200))
     assert len(said) == 1 and abs(book.total_mean - model.predict(quotes).sum()) < book.total_sd
-    assert book.held_rows == ({"mean": held.sum()} if held.any() else {})
+    counts = {"mean": held.sum(), "theta": size_held.sum()}
+    assert book.held_rows == {name: n for name, n in counts.items() if n}
 
 
 def _brokers_80():

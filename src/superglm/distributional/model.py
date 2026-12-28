@@ -1052,6 +1052,29 @@ def _clone_predictor_templates(predictors: Sequence[Predictor]) -> tuple[Predict
     return tuple(templates)
 
 
+def _held_by_levels(
+    lambdas: Mapping[str, float], compiled: Sequence[CompiledPredictor], names: Sequence[str]
+) -> dict[str, float]:
+    """Return ``lambdas`` without penalty names for interaction levels absent in this fit.
+
+    When a fold lacks a declared level of a curve-by-level interaction (or lacks its reference
+    level, turning the replacement base into the uncurved level), that level has no penalty
+    component in ``names``. Only complete component names matching ``names`` suffixes are
+    dropped, never any active name in ``names`` or any misspelt key.
+    """
+    gone: set[str] = set()
+    for predictor in compiled:
+        terms = predictor.compiled
+        for name, spec in terms.interaction_specs.items():
+            curve = f"{predictor.name}:{name}["
+            ends = {own[own.rindex("]") :] for own in names if own.startswith(curve)}
+            for factor in (terms.specs.get(parent) for parent in spec.parent_names):
+                absent = [*getattr(factor, "_pinned_levels", ())]
+                absent += (getattr(factor, "_base_fallback", None) or ())[1:]
+                gone |= {f"{curve}{level}{end}" for level in absent for end in ends}
+    return {k: v for k, v in lambdas.items() if k in names or k not in gone}
+
+
 def _fixed_fit_lambdas(
     layout: StackedLayout,
     supplied: Mapping[str, float] | None,
@@ -1454,6 +1477,8 @@ def _fit_once(
         layout = build_stacked_layout(compiled)
     if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
         lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))
+    elif isinstance(lambdas, Mapping):
+        lambdas = _held_by_levels(lambdas, compiled, layout.penalty_names)
     floors = _level_constant_floors(
         family,
         layout,
@@ -1504,8 +1529,7 @@ def _fit_once(
         ordered_lambdas = dict(smoothing.lambdas)
         result = smoothing.terminal_fit
     shape_fit = None
-    rule_free_covariance = None
-    rule_free_solver_result = None
+    before_rules = None
     rule_free = result
     shape = shape_rows(layout, compiled)
     if shape is not None:
@@ -1546,8 +1570,7 @@ def _fit_once(
     if result is not rule_free and isinstance(result.coefficient_face, ShapeFace):
         # The rows that bind are estimated, so the fit reports the covariance it had
         # before the rules, not the one conditional on those rows.
-        rule_free_covariance = rule_free.terminal_pseudo_inverse()
-        rule_free_solver_result = rule_free
+        before_rules = rule_free
     with measure_phase(phase_recorder, "inference_edf"):
         candidate = prepare_distributional_fit_state(
             family,
@@ -1565,8 +1588,7 @@ def _fit_once(
             requested_n_bins=n_bins,
             requested_chunk_size=chunk_size,
             shape_fit=shape_fit,
-            rule_free_covariance=rule_free_covariance,
-            rule_free_solver_result=rule_free_solver_result,
+            rule_free=before_rules,
             change_points=placements,
         )
     if (

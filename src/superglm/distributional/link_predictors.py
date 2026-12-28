@@ -50,6 +50,7 @@ from superglm.inference.undetermined import (
 )
 from superglm.links import LogLink
 from superglm.solvers._structured.arrow import Matrix, kept, principal_block
+from superglm.types import stack_group_constraints
 
 #: Log-scale SE threshold above which posterior draws keep a scalar negative-binomial size
 #: fixed at its fitted value: beyond 1, the overdispersion ``1 / theta`` is less than one SE
@@ -172,12 +173,14 @@ def _unclaimed(fitted: Any, predictors: list[LinkPredictor]) -> tuple:
     return state.unclaimed
 
 
-def _open_in(fitted: Any, predictor: LinkPredictor, rows: NDArray[np.bool_]) -> tuple | None:
+def _open_in(
+    fitted: Any, predictor: LinkPredictor, rows: NDArray[np.bool_], levels: bool = False
+) -> tuple | None:
     """Return ``unclaimed_directions`` of ``rows`` under the fit's smoothing parameters."""
     own = predictor.predictor.penalties
     pairs = zip(own, predictor.state.penalties, strict=True)
     lambdas = {its.name: fitted.fit_state.lambdas[full.name] for its, full in pairs}
-    return unclaimed_directions(predictor, rows, lambdas, own)
+    return unclaimed_directions(predictor, rows, lambdas, own, levels)
 
 
 def _as_designed(fitted: Any, predictor: LinkPredictor) -> LinkPredictor:
@@ -324,16 +327,72 @@ def kept_at_the_end(n: int, name: str, tied: bool = False) -> str:
     )
 
 
+def open_sizes(fitted: Any, frame: EagerFrame) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Return ``(open, at_zero)`` masks of shape ``(rows, parameters)`` for undetermined ``size`` predictors.
+
+    A row is marked in ``open`` when its design moves along a direction determined only by
+    training rows recorded with all-zero responses. It is also marked in ``at_zero`` when the
+    predictor uses an unfloored ``LogLink`` and no fit-time constraint stops ``size`` from
+    running to 0. Count hurdles are skipped because zero responses do not enter their count law.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    found, at_zero = np.zeros((2, len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
+    for at, parameter in enumerate(getattr(fitted.family, "parameters", ())):
+        if parameter.role != "size" or getattr(fitted.family, "_cut", False):
+            continue
+        predictor = link_predictors(fitted)[at]
+        state, compiled = predictor.state, predictor.predictor.compiled
+        claimless, first = claimless_rows(compiled), int(predictor.predictor.intercept)
+        ways = recorded_directions(predictor, specials=True)
+        for way in () if ways is None else ways.T:
+            moved = np.abs(compiled.design.matvec(way[first:]) + way[:first].sum())
+            claimless |= moved > PREDICTION_TOLERANCE * np.max(moved)
+        null = _open_in(fitted, predictor, ~claimless, True) if claimless.any() else None
+        if null is None:
+            continue
+        test = Directions((), *null)
+        blocks = prediction_design.map_design_blocks(
+            frame,
+            fitted.compiled_predictors,
+            fitted.layout,
+            lambda _, local, test=test, name=state.name: test.open_in(local[name]),
+        )
+        found[:, at] = np.concatenate([found[:0, at], *blocks])
+        # Fit-time constraints have form ``A b >= c``; a row increasing along ``up`` bounds log-size from below.
+        rules = stack_group_constraints(state.groups, len(predictor.coefficients), offset=first)[0]
+        up = null[0].T @ np.append(
+            [claimless.sum()] * first, compiled.design.rmatvec(1.0 * claimless)
+        )
+        stopped = np.any(rules @ (null[0] @ up) > PREDICTION_TOLERANCE * np.linalg.norm(up))
+        at_zero[:, at] = found[:, at] & (type(state.link) is LogLink and not stopped)
+    return found, at_zero
+
+
+def poisson_notes(fitted: Any, at_zero: NDArray[np.bool_]) -> list[str]:
+    """Return draw-warning clauses for rows drawn as Poisson counts under ``open_sizes``."""
+    return [
+        f"{n} row{'s' * (n != 1)} whose {state.name} has no estimate "
+        "(every training response there is 0): drawn as Poisson counts so draws "
+        "average predict() there, leaving out any extra spread beyond Poisson — "
+        "merge any affected level with one that has responses above 0, or remove "
+        f"the term from {state.name}, and refit"
+        for state, n in zip(fitted.layout.predictors, at_zero.sum(axis=0).tolist(), strict=True)
+        if n
+    ]
+
+
 def held_in_draws(
     fitted: Any,
     frame: EagerFrame,
     *,
     said: bool = True,
     offsets: Mapping[str, NDArray] | None = None,
+    poisson: bool = False,
 ) -> NDArray[np.bool_]:
     """Return a ``(rows, parameters)`` mask of predictors held at their fitted values in draws.
 
-    Marks three cases:
+    Marks four cases:
 
     - A ``mean``, ``location`` or ``zero`` predictor on rows scored at a separated categorical
       level, pair, or numeric value (every training response is 0), where the effect has no
@@ -343,16 +402,14 @@ def held_in_draws(
     - A parameter near a declared range boundary whose link-scale standard error is missing,
       non-positive, or above ``_LOOSE_END`` (``open_at_an_end``): a zero-part probability near
       0 or 1, or a base-form count hurdle's ``mean`` near 0, marked row by row.
+    - A ``size`` predictor with terms on rows where it has no estimate (``open_sizes``); when
+      ``poisson=True`` and the size runs to 0, the notice reports that those rows are drawn as
+      Poisson counts instead.
 
-    Rows with only zero training responses in a ``size`` predictor with terms are drawn
-    rather than held: their ``size`` sits near 0 with a huge error, so each draw gives
-    them either their whole expected total or none and a simulated total comes out at
-    about half of ``predict()`` (a very small book may still refuse if a draw leaves
-    parameter support). When ``said`` is ``True``, emits the consolidated draw warning
-    via ``undetermined_rows``, including that notice when such rows are present.
+    When ``said`` is ``True``, emits the consolidated draw warning via ``undetermined_rows``.
     """
-    held = open_at_an_end(fitted, frame, offsets)
-    kept_at_fit = []
+    held, (sizes, at_zero) = open_at_an_end(fitted, frame, offsets), open_sizes(fitted, frame)
+    kept_at_fit = poisson_notes(fitted, at_zero := at_zero & poisson)
     empty, other = "every training response there is 0", "responses above 0"
     if isinstance(fitted.family, ClassFamily):
         empty, other = (
@@ -379,14 +436,9 @@ def held_in_draws(
                     "an affected numeric column, and refit, to include it"
                 )
         elif parameter.role == "size" and predictor.compiled.groups:
-            if n := int(claimless_rows(predictor.compiled, frame).sum()):
-                kept_at_fit.append(
-                    f"{n} row{'s' * (n != 1)} whose {parameter.name} the data put near 0 "
-                    "(every training response there is 0): drawn rather than held, so a "
-                    "simulated total counts those rows at about half of predict() — merge "
-                    "each affected level with a level that has responses above 0, or leave "
-                    f"the term out of {parameter.name}, and refit"
-                )
+            if n := int(np.count_nonzero(sizes[:, at] & ~at_zero[:, at])):
+                kept_at_fit.append(kept_at_the_end(n, parameter.name))
+            held[:, at] |= sizes[:, at]
         elif parameter.role == "size" and type(state.link) is LogLink and predictor.intercept:
             block = principal_block(kept(fitted.inference, "covariance"), state.coefficient_slice)
             error = np.sqrt(block.diagonal()[0])  # 0 when the fit found no curvature in the size.

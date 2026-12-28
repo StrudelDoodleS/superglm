@@ -10,7 +10,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike
-from superglm.plotting.comparison import _build_term_comparison_data
+from superglm.plotting.comparison import _build_term_comparison_data, _resolve_comparable_terms
 
 
 def _both_valued(
@@ -155,10 +155,12 @@ def build_cv_curve_similarity(
 
     A correlation is NaN where two curves share fewer than two finite points
     or either is flat there, and a fold's distance to the fold mean is NaN
-    where it shares no point with another fold.
+    where it shares no point with another fold. Models with no comparable
+    main effect (for example, an intercept-only model or a random effect
+    alone) return an empty dict.
     """
     labeled_models = {f"fold_{i}": model for i, model in enumerate(models) if model is not None}
-    if not labeled_models:
+    if not labeled_models or not _resolve_comparable_terms(labeled_models)[0]:
         return {}
 
     comparison_data = _build_term_comparison_data(

@@ -375,8 +375,12 @@ def rows_on_sets(compiled: Any, frame: EagerFrame) -> NDArray[np.bool_]:
     return np.zeros(len(frame), dtype=bool) if moved is None else moved
 
 
-def recorded_directions(predictor: Any) -> NDArray | None:
-    """Return ``(k, m)`` directions of recession for recorded numeric terms and per-level slopes, or ``None``."""
+def recorded_directions(predictor: Any, *, specials: bool = False) -> NDArray | None:
+    """Return ``(k, m)`` directions of recession for recorded numeric terms and per-level slopes, or ``None``.
+
+    Set ``specials=True`` to include the indicator directions of an ordered factor's separated
+    special levels.
+    """
     compiled, ways = predictor.predictor.compiled, []
     for group in without_level(compiled.groups):
         spec = compiled.specs.get(group.feature_name)
@@ -384,6 +388,10 @@ def recorded_directions(predictor: Any) -> NDArray | None:
             sides = spec._separated_levels_at_fit.values()
             for edge in {low if np.isfinite(low) else high for low, high in sides}:
                 ways.append({0: -edge, 1 + group.start: 1.0})
+        elif specials and group.subgroup_type == "special":
+            shown, separated = spec._special_display, getattr(spec, "_separated_levels_at_fit", ())
+            own = [shown[j] in separated for j in spec._active_special_cols]
+            ways += [{1 + group.start + at: 1.0} for at in np.flatnonzero(own)]
     for spec in compiled.interaction_specs.values():
         ways += (getattr(spec, "_separated_places", None) or {}).values()
     ways += [its.places for its in separated_sets_of(compiled.specs, compiled.interaction_specs)]
@@ -393,13 +401,14 @@ def recorded_directions(predictor: Any) -> NDArray | None:
 
 
 def unclaimed_directions(
-    predictor: Any, rows: NDArray[np.bool_], lambdas: Any, penalties: Any
+    predictor: Any, rows: NDArray[np.bool_], lambdas: Any, penalties: Any, levels: bool = False
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
     """Return ``(null, size)`` for directions determined by neither non-separated ``rows`` nor penalties.
 
     Random effects and factor smooths are excluded because their priors anchor them;
-    individual separated categorical levels are excluded because ``read_inputs`` handles
-    them directly by name.
+    individual separated categorical levels are excluded by default because ``read_inputs``
+    handles them directly by name. Set ``levels=True`` to include those separated levels while
+    excluding directions that move no training row.
     """
     from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
     from superglm.inference.covariance import _active_penalty_components
@@ -431,12 +440,16 @@ def unclaimed_directions(
         omega = np.eye(its.stop - its.start) if omega is None else omega
         size = np.trace(omega) or 1.0  # Guard against zero-trace penalty blocks.
         gram[its, its] += omega * ((np.trace(gram[its, its]) or 1.0) / size)
-    kept = (np.diag(gram) > 0.0) | ~named[at]
+    kept = (np.diag(gram) > 0.0) | ~named[at] | levels
     gram, at = gram[np.ix_(kept, kept)], at[kept]
     # Equilibrate columns to unit diagonal so eigenvalues match squared relative projections.
     scale = np.sqrt(np.where(np.diag(gram) > 0.0, np.diag(gram), 1.0))
     values, vectors = np.linalg.eigh(gram / np.outer(scale, scale))
     dual = vectors[:, values <= PREDICTION_TOLERANCE**2]
+    if levels:
+        left = design.execution_plan.moments((~rows).astype(np.float64)).gram
+        values, vectors = np.linalg.eigh(dual.T @ (left / np.outer(scale, scale)) @ dual)
+        dual = dual @ vectors[:, values > PREDICTION_TOLERANCE**2]
     if not dual.shape[1]:
         return None
     null, size = np.zeros((len(shrunk), dual.shape[1])), np.zeros(len(shrunk))

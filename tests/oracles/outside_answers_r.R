@@ -43,9 +43,10 @@ for (n in names(law)) {
   if (n == "hurdle_gamma") {  # Portfolio total and 95% quantile interval simulated from the fitted parameters and covariance.
     draw <- function(k) matrix(rnorm(14 * k), k) %*% chol(V) + rep(b, each=k)
     rate <- function(X, Z, S, le, B) { on <- -expm1(-exp(tcrossprod(Z, B[, 7:12]) + le)); list(on=on, mu=exp(tcrossprod(X, B[, 1:6]) + le) / on, k=exp(-2 * tcrossprod(S, B[, 13:14]))) }
-    total <- unlist(lapply(1:200, function(i) { p <- rate(X, Z, S, le, draw(500)); colSums(matrix(ifelse(runif(length(p$on)) < p$on, rgamma(length(p$on), shape=p$k, scale=p$mu / p$k), 0), nrow(d))) }))
+    less <- exp(-se(X, V, 1:6)^2 / 2)  # Remove the exp(v / 2) log-link draw inflation to match portfolio().
+    total <- unlist(lapply(1:200, function(i) { p <- rate(X, Z, S, le, draw(500)); colSums(matrix(ifelse(runif(length(p$on)) < p$on, rgamma(length(p$on), shape=p$k, scale=less * p$mu / p$k), 0), nrow(d))) }))
     p <- rate(Xa, Za, Sa, log(at$months / 12), draw(2e5)); q <- matrix(qgamma(pmax(0, 1 - 0.05 / p$on), shape=p$k, scale=p$mu / p$k), 6)
-    cases$total <- list(call="100,000 books drawn from hurdle_gamma's numbers and covariance", mean=mean(total), sd=sd(total), quantiles=as.numeric(quantile(total, c(0.5, 0.9, 0.99))))
+    cases$total <- list(call="100,000 books drawn from hurdle_gamma's numbers and covariance, each mean over exp(half its log variance)", mean=mean(total), sd=sd(total), quantiles=as.numeric(quantile(total, c(0.5, 0.9, 0.99))))
     cases$quantile <- list(call="95% point of a policy at 200,000 draws of hurdle_gamma's numbers", sd=apply(q, 1, sd), lower=apply(q, 1, quantile, 0.05), upper=apply(q, 1, quantile, 0.95))
   }
 }

@@ -98,9 +98,11 @@ for (n in c("size", "size_dealers", "power")) {
 
 # SuperLSS cases: gaulss(b=0) matches GaussianLS(scale_floor=0); gammals(b=-30) matches GammaLS.
 # Parametric p-values in pTerms.table give the joint factor test for region.
-two <- function(formula, spread="~ 1", kn=knots) {
-  f <- gam(list(as.formula(formula), as.formula(spread)), family=gaulss(b=0), data=d, method="REML", knots=kn, control=tight); p <- predict(f, at, se.fit=TRUE); s <- summary(f)
-  list(call=sprintf('gam(list(%s, %s), gaulss(b=0), method="REML")', formula, spread), link=list(location=p$fit[, 1], scale=p$fit[, 2]), error=list(location=p$se.fit[, 1], scale=p$se.fit[, 2]), edf=sum(f$edf),
+# mgcv's gammals models log dispersion, which is twice superglm's log CV.
+two <- function(formula, spread="~ 1", kn=knots, family="gaulss(b=0)") {
+  gamma <- startsWith(family, "gammals"); half <- if (gamma) 0.5 else 1; both <- function(m) setNames(list(m[, 1], half * m[, 2]), c(if (gamma) "mean" else "location", "scale"))
+  f <- gam(list(as.formula(formula), as.formula(spread)), family=eval(parse(text=family)), data=d, method="REML", knots=kn, control=tight); p <- predict(f, at, se.fit=TRUE); s <- summary(f)
+  list(call=sprintf('gam(list(%s, %s), %s, method="REML")', formula, spread, family), link=both(p$fit), error=both(p$se.fit), edf=sum(f$edf),
     p=as.list(c(setNames(as.numeric(s$s.table[, "p-value"]), rownames(s$s.table)), if (length(s$pTerms.table)) setNames(as.numeric(s$pTerms.table[, "p-value"]), rownames(s$pTerms.table)))))
 }
 cases$lss_curves <- two(paste("la ~", A, "+", V, "+", I, "+ region"), paste("~", V, "+", A))
@@ -110,6 +112,11 @@ cases$lss_by <- two(paste("la ~", A, '+ region + s(age2, by=own, bs="cr", k=8)')
 r <- range(d$age) + c(-1, 1) * 0.001 * diff(range(d$age)); wide_knots <- knots; wide_knots$age2 <- r[1] + diff(r) / 3 * (-3:6)  # Match superglm's widened P-spline knot grid.
 cases$lss_groups <- two(paste("idle ~", A, '+ s(age2, region, bs="sz", k=6, m=2, xt=list(bs="ps"), id=1)'), kn=wide_knots)  # Idle is independent of age, keeping the p-value away from 0.
 cases$lss_ordered <- two(paste("la ~", curve("group", 6), "+", A))
+cases$lss_gamma <- two(paste("amount ~", A, "+", V), paste("~", A, "+", V), family="gammals(b=-30)")
+# Synthetic responses whose spread grows along the tested column, giving rows unequal information.
+d$fan <- (d$la - 5.6) * exp(d$value / 15); d$wave <- sin(40 * d$idle) * exp(d$group / 3)
+cases$lss_fan <- two(paste("fan ~", A, "+", V, "+", I), paste("~", V, "+", A))
+cases$lss_wave <- two(paste("wave ~", curve("group", 6)), paste("~", curve("group", 6)))
 
 # Workbook references: fitted values for the first 300 policies, rounded to 7 significant digits.
 f <- gam(claims ~ s(age, bs="cr", k=8) + s(value, bs="cr", k=8) + region + s(group, bs="cr", k=6) + idle + region:idle + s(age2, by=own, bs="cr", k=8) + s(dealer, bs="re") + offset(le), family=poisson, data=d, method="REML", knots=knots, control=tight)

@@ -210,6 +210,7 @@ def test_the_tab_fills_the_report_panel_and_its_header_scrolls_with_it(cv_widget
         # The header scrolls away with the cards, so it never sits over them.
         header = page.locator("#reportPanel .report-header")
         card = page.locator("#reportFrame .cv-card").first
+        page.evaluate("() => document.fonts.ready.then(() => null)")
         gap = card.bounding_box()["y"] - header.bounding_box()["y"]
         card.hover()
         page.mouse.wheel(0, 200)
