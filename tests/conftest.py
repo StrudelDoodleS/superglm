@@ -74,7 +74,7 @@ def _register_numba_numpy_overloads() -> None:
     worker's first compile lands inside one, the overload is keyed on the guard
     and every later ``np.zeros`` compile in that worker fails with "Use of
     unsupported NumPy function 'numpy.empty'". Which worker that is depends on
-    how the shards and worksteal fall, so it surfaced as one shard failing on
+    how test files are assigned, so it surfaced as one shard failing on
     every platform. Measured in a fresh process: a first compile under a guarded
     ``np.empty`` breaks the next ``np.zeros`` compile; one compile before it
     does not.

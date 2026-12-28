@@ -3,17 +3,25 @@
 Stage 1 runs every selected test not marked ``threads`` under pytest-xdist,
 with one worker per logical CPU and each worker pinned to one BLAS, OpenMP
 and numba thread. Unpinned workers each start a full thread pool and
-oversubscribe the machine. Stage 2 runs the ``threads`` tests serially with
-the default thread pools, whatever the calling shell pinned, because they
-assert on thread counts or need a pool with more than one thread.
+oversubscribe the machine. Each test file stays on one worker so its shared
+fixtures are built once, and the longest files start first. Stage 2 runs the
+``threads`` tests serially with the default thread pools, whatever the calling
+shell pinned, because they assert on thread counts or need a pool with more
+than one thread.
 
     uv run python scripts/run_test_suite.py                  # the full suite
     uv run python scripts/run_test_suite.py -m "not slow"    # the quick pass
     uv run python scripts/run_test_suite.py --splits 4 --group 1   # a CI shard
 
+``--splits N --group G`` runs one of ``N`` groups of whole test files,
+balanced by the seconds recorded in ``.test_durations``. A file without a
+record is given the median recorded file duration.
+
 Every other argument goes to both stages; no ``--`` separator is needed, so
 the same command line works under PowerShell. Select tests with ``-m`` or
 ``-k``: the runner runs ``tests/``, so it refuses a file path or node ID.
+It passes every test file to pytest by name, so ``--ignore`` has no effect and
+is refused; use ``--deselect PATH`` instead.
 ``--files-from PATH`` runs the test files ``PATH`` lists, one per line,
 instead of ``tests/`` (``scripts/pre_push.py`` passes its selection so).
 A junit report from stage 2 is written beside stage 1's (``-threads``
@@ -30,11 +38,14 @@ policy throughout.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
+import statistics
 import subprocess
 import sys
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 PINNED_POOLS = (
@@ -86,15 +97,45 @@ def _threads_arguments(passthrough: list[str]) -> list[str]:
     return ["--cov-append", *_junit_beside(passthrough)]
 
 
-def stage_commands(
-    markers: str, passthrough: list[str], files: list[str] | None = None
-) -> list[tuple[list[str], bool]]:
-    """The two pytest invocations, each with whether its thread pools are pinned.
+def test_files(root: Path = ROOT) -> list[str]:
+    """Return sorted POSIX paths under ``tests/`` matching pytest's default file patterns."""
+    found = {path for name in ("test_*.py", "*_test.py") for path in (root / "tests").rglob(name)}
+    return sorted(path.relative_to(root).as_posix() for path in found)
 
-    They run ``files`` when given, else all of ``tests/``.
+
+def longest_first(files: Iterable[str], recorded: Mapping[str, float]) -> dict[str, float]:
+    """Map each file to its total seconds from per-test ``recorded`` times, longest first.
+
+    Unrecorded files take the median recorded file total; ties break by path name.
     """
-    base = [sys.executable, "-m", "pytest", *(files or ["tests/"]), "-q", "--maxfail=0"]
-    parallel = [*base, "-m", f"({markers}) and not threads", "-n", "logical", "--dist", "worksteal"]
+    seconds: dict[str, float] = {}
+    for test, time in recorded.items():
+        name = test.partition("::")[0]
+        seconds[name] = seconds.get(name, 0.0) + time
+    unrecorded = statistics.median(seconds.values()) if seconds else 0.0
+    timed = {name: seconds.get(name, unrecorded) for name in files}
+    return dict(sorted(timed.items(), key=lambda item: (-item[1], item[0])))
+
+
+def divide(seconds: Mapping[str, float], splits: int) -> list[list[str]]:
+    """Assign files in order to ``splits`` groups, each to the group with the fewest seconds."""
+    groups: list[list[str]] = [[] for _ in range(splits)]
+    totals = [0.0] * splits
+    for name, time in seconds.items():
+        emptiest = totals.index(min(totals))
+        groups[emptiest].append(name)
+        totals[emptiest] += time
+    return groups
+
+
+def stage_commands(
+    markers: str, passthrough: list[str], tests: str
+) -> list[tuple[list[str], bool]]:
+    """Return the two pytest commands for ``tests`` and whether each pins its thread pools."""
+    base = [sys.executable, "-m", "pytest", tests, "-q", "--maxfail=0"]
+    parallel = [*base, "-m", f"({markers}) and not threads", "-n", "logical"]
+    # Keep the longest-first file order; by default xdist runs files with the most tests first.
+    parallel += ["--dist", "loadfile", "--no-loadscope-reorder"]
     threaded = [*base, "-m", f"({markers}) and threads"]
     return [
         ([*parallel, *passthrough], True),
@@ -120,7 +161,7 @@ def stage_environment(pinned: bool, base: Mapping[str, str]) -> dict[str, str]:
     return environment
 
 
-# Options that take a separate value, which may itself be a path (``--ignore
+# Options that take a separate value, which may itself be a path (``--deselect
 # tests/x.py``) and so is not a test this runner would add. Any other option's
 # value can be joined to it with ``=``.
 VALUE_OPTIONS = frozenset(
@@ -133,8 +174,6 @@ VALUE_OPTIONS = frozenset(
         "-n",
         "-W",
         "-r",
-        "--ignore",
-        "--ignore-glob",
         "--deselect",
         "--junitxml",
         "--junit-xml",
@@ -152,10 +191,6 @@ VALUE_OPTIONS = frozenset(
         "--durations-min",
         "--maxfail",
         "--dist",
-        "--splits",
-        "--group",
-        "--splitting-algorithm",
-        "--durations-path",
         "--timeout",
     }
 )
@@ -189,9 +224,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--files-from", type=Path, help="run the test files this file lists instead of tests/"
     )
+    parser.add_argument(
+        "--splits", type=int, help="divide the test files into this many balanced groups"
+    )
+    parser.add_argument("--group", type=int, help="group of test files to run, from 1 to --splits")
     # Drop "--" before parsing: a -m after it would reach pytest and override both stages.
     argv = [arg for arg in (sys.argv[1:] if argv is None else argv) if arg != "--"]
     args, passthrough = parser.parse_known_args(argv)
+    whole = args.splits is None and args.group is None
+    splits, group = (1, 1) if whole else (args.splits or 0, args.group or 0)
+    if not 1 <= group <= splits:
+        parser.error("pass --splits and --group together, with --group from 1 to --splits")
+    if any(arg.startswith("--ignore") for arg in passthrough):
+        parser.error(
+            "--ignore and --ignore-glob have no effect because every test file is passed by name; "
+            "use --deselect=PATH instead"
+        )
     named = named_tests(passthrough)
     if named:
         parser.error(
@@ -199,15 +247,23 @@ def main(argv: list[str] | None = None) -> int:
             "suite; select with -k or -m, give an option's path value as --option=value, or run "
             "`uv run python -m pytest <file>` directly"
         )
-    files = None
     if args.files_from is not None:
         files = args.files_from.read_text(encoding="utf-8").split()
-        if not files:
-            return NO_TESTS_COLLECTED
-    codes = [
-        subprocess.call(command, cwd=ROOT, env=stage_environment(pinned, os.environ))
-        for command, pinned in stage_commands(args.markers, passthrough, files)
-    ]
+    else:
+        files = test_files()
+    recorded = json.loads((ROOT / ".test_durations").read_text(encoding="utf-8"))
+    files = divide(longest_first(files, recorded), splits)[group - 1]
+    if not files:
+        return NO_TESTS_COLLECTED
+    with tempfile.TemporaryDirectory() as scratch:
+        # Pass the paths via an @file: listing every test file on the command line nears
+        # Windows' length limit.
+        listed = Path(scratch) / "files.txt"
+        listed.write_text("\n".join(files) + "\n", encoding="utf-8")
+        codes = [
+            subprocess.call(command, cwd=ROOT, env=stage_environment(pinned, os.environ))
+            for command, pinned in stage_commands(args.markers, passthrough, f"@{listed}")
+        ]
     # Either stage may be empty (a shard without ``threads`` tests, a threads-only
     # selection); both empty means the selection matched nothing.
     if all(code == NO_TESTS_COLLECTED for code in codes):

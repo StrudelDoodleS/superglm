@@ -1,21 +1,11 @@
 name: CI
 
 on:
-  push:
-    branches: [master]
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "benchmarks/**"
-      - "scripts/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - "package.json"
-      - "package-lock.json"
-      - "jsconfig.json"
-      - "tests/editor_frontend/**"
-      - ".github/workflows/**"
-      - ".test_durations"
+  # Every pull request passes this suite before merging, so a merge does not repeat it.
+  # master runs once a night, or when started by hand: gh workflow run ci.yml --ref master.
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
   pull_request:
     branches: [master]
 
@@ -23,7 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Include the event name so a nightly run cannot replace a waiting manual one.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -38,11 +29,11 @@ jobs:
     # and 19 on Windows.
     # macOS runs all four parts in one job, so its limit covers four of its
     # slowest shards.
-    # The push run's Python 3.12 shards run under branch coverage, which on
+    # The master run's Python 3.12 shards run under branch coverage, which on
     # 3.12 only coverage.py's trace-function core can measure (sys.monitoring
     # measures branches from 3.14). The same tests take 1.5-2x as long there,
     # so those four get 30.
-    timeout-minutes: ${{ github.event_name == 'push' && matrix.runtime.python-version == '3.12' && 30 || matrix.runtime.hang-limit }}
+    timeout-minutes: ${{ github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12' && 30 || matrix.runtime.hang-limit }}
     # GitHub cancels a job that waits 15 minutes for a runner. This account often gets one
     # Mac at a time, and a macOS job takes about 50 minutes. Across runs, macOS jobs share
     # one group so only one asks for a Mac while the rest wait. Setting queue: max keeps up
@@ -168,11 +159,10 @@ jobs:
       # worker, then the few `threads` tests serially with the default pools.
       - name: Run duration-balanced regression shard
         id: regression
-        if: github.event_name != 'push' || matrix.runtime.python-version != '3.12'
+        if: github.event_name == 'pull_request' || matrix.runtime.python-version != '3.12'
         run: >-
           uv run --with mpmath python scripts/run_test_suite.py -m "not browser and not docs"
           --splits 4 --group ${{ matrix.group }}
-          --splitting-algorithm least_duration
           --junitxml=pytest-results.xml
 
       # All three parts run even when part A or an earlier part fails. Each runs in
@@ -185,20 +175,18 @@ jobs:
           for group in 2 3 4; do
             uv run --with mpmath python scripts/run_test_suite.py -m "not browser and not docs" \
               --splits 4 --group $group \
-              --splitting-algorithm least_duration \
               --junitxml=pytest-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.runtime.python-version }}-$group/pytest-results.xml \
               || status=1
           done
           exit $status
 
       - name: Run duration-balanced coverage shard
-        if: github.event_name == 'push' && matrix.runtime.python-version == '3.12'
+        if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'
         env:
           COVERAGE_FILE: .coverage.${{ matrix.group }}
         run: >-
           uv run --with mpmath python scripts/run_test_suite.py -m "not browser and not docs"
           --splits 4 --group ${{ matrix.group }}
-          --splitting-algorithm least_duration
           --junitxml=pytest-results.xml
           --cov=superglm --cov-branch --cov-report=
 
@@ -225,7 +213,7 @@ jobs:
           retention-days: 7
 
       - name: Upload coverage database
-        if: github.event_name == 'push' && matrix.runtime.python-version == '3.12'
+        if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: coverage-Linux-py312-${{ matrix.group }}
@@ -356,13 +344,12 @@ jobs:
           uv run --no-sync python scripts/run_test_suite.py
           -m "not slow and not browser and not docs"
           --splits 3 --group ${{ matrix.group }}
-          --splitting-algorithm least_duration
           --deselect tests/test_shape_rule_rows.py::test_u_turn_slope_zero_only_at_turn
           --deselect "tests/test_tweedie_response_bounds.py::test_bounded_fixed_and_smoothing_fits_use_normalized_natural_rows[True-prior]"
 
   coverage:
     name: Python 3.12 · combined branch coverage
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     needs: test-compatibility
     runs-on: ubuntu-latest
 
@@ -399,7 +386,7 @@ jobs:
           fail_ci_if_error: false
 
   lint:
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -421,7 +408,7 @@ jobs:
 
   frontend-browser:
     name: frontend-browser
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -191,7 +191,7 @@ def test_a_robust_covariance_is_its_dense_formula(monkeypatch, kind, law, stated
 def test_a_broker_without_a_curve_is_a_level_of_its_term(law, discrete) -> None:
     """Sparse brokers without a curve would get wrong robust standard errors or be double-counted in cluster messages if curveless level blocks were misread."""
     X, y = _book(law)
-    X = X.assign(x=np.round(X.x, 2))
+    X, y = X.assign(x=np.round(X.x, 2)), y.copy()
     for broker in range(6):
         its = np.flatnonzero(X.broker == broker)
         y[its[broker % 3 :]] = 0.0

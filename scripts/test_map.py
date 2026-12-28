@@ -18,9 +18,9 @@ A map is recorded by running the quick suite with ``test_map_site`` first on ``P
 the contexts; both describe what they record). It is local, kept beside the git objects
 (``<git common dir>/superglm-test-map/<commit>.json``, shared by every worktree, never committed),
 and stays usable for any later tree. The change is what the branch makes: the files that differ
-between its merge base with ``origin/master`` and the working tree, since GitHub has run every
-test on what is already on master. The map of the commit with the fewest files differing from the
-working tree is used. ``pre_push.py --full`` records a new one on a clean tree, and the newest
+between its merge base with ``origin/master`` and the working tree, since GitHub runs every
+test on a pull request before it merges. The map of the commit with the fewest files differing from
+the working tree is used. ``pre_push.py --full`` records a new one on a clean tree, and the newest
 ``KEEP`` are kept.
 
 A test file *ran* a function when one of its tests, its module's collection, or a fixture broader
