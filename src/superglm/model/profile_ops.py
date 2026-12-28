@@ -10,13 +10,13 @@ from functools import partial
 
 import numpy as np
 
-from superglm._tweedie import TweedieRows, solve_ml_phi, weighted_deviance
 from superglm.diagnostics.convergence import initial_precision_advisory
 from superglm.distributions import NegativeBinomial, Tweedie
 from superglm.model.fit_state import configured_family
 from superglm.model.input_validation import THETA_ESTIMATED
 from superglm.profiling._reporting import cached_tweedie_profile_ci
 from superglm.profiling._scalar import warn_caller
+from superglm.profiling.tweedie import profile_phi_at
 from superglm.reml.observed_geometry import ObservedModeNotCertifiedError
 from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 
@@ -123,7 +123,6 @@ def estimate_p(
     X, y, sample_weight, offset = validated
     fit_ops._check_random_effect_nesting(model, X)
     _refuse_replication_weights(model, sample_weight)
-    anchors_by_power = {}
     result = _search_power_privately(
         model,
         validated,
@@ -131,7 +130,6 @@ def estimate_p(
         p_bounds=p_bounds,
         xatol=xatol,
         report=report,
-        anchors_by_power=anchors_by_power,
     )
     result.fit_mode = publish_mode
     if ci_alpha is not None:
@@ -142,12 +140,13 @@ def estimate_p(
     # A fresh payload per phase: a callback may keep or annotate the first.
     report("best_found", {"profile_estimate": _tweedie_estimate_payload(result)})
     report("final_refit", {"profile_estimate": _tweedie_estimate_payload(result)})
+    searched = getattr(result._objective, "_objective", None)
+    if search_mode == publish_mode == "fit_reml" and searched is not None:
+        references |= {"level_anchors": searched.anchors_by_power.get(result.p_hat)}
     _publish_profiled_family(
         model,
         validated,
-        references | {"level_anchors": anchors_by_power.get(result.p_hat)}
-        if publish_mode == "fit_reml"
-        else references,
+        references,
         fit_mode=publish_mode,
         family=Tweedie(p=result.p_hat),
         parameter="p",
@@ -158,9 +157,7 @@ def estimate_p(
     return result
 
 
-def _search_power_privately(
-    model, validated, *, fit_mode, p_bounds, xatol, report, anchors_by_power
-):
+def _search_power_privately(model, validated, *, fit_mode, p_bounds, xatol, report):
     """The power search on an attempt-local copy of the model.
 
     The result's lazy interval keeps refitting this private model, never the
@@ -172,7 +169,6 @@ def _search_power_privately(
     profile_workspace = FitWorkspace.start(
         model, mode="estimate_p_profile", validated_inputs=validated
     )
-    profile_workspace.model._profile_anchors_by_power = anchors_by_power
     return search_power(
         profile_workspace.model,
         *validated,
@@ -220,10 +216,7 @@ def _resolve_power_request(
     # The interval checks its level too; this one fails before the search runs.
     if ci_alpha is not None and not 0.0 < ci_alpha < 1.0:
         raise ValueError(f"ci_alpha must be strictly between 0 and 1, got {ci_alpha!r}")
-    if fit_mode is None:
-        # Default: publish under the model's last fit mode, while searching with ordinary fits.
-        fit_mode, search_fit_mode = "inherit", search_fit_mode or "fit"
-    publish_mode = _resolve_profile_fit_mode(model, fit_mode)
+    publish_mode = _resolve_profile_fit_mode(model, "inherit" if fit_mode is None else fit_mode)
     search_mode = (
         publish_mode
         if search_fit_mode is None
@@ -489,8 +482,7 @@ def _reprofile_published_dispersion(result, y_arr, weights, mu) -> None:
     The publication refit does not reproduce the candidates' means, so the
     search's phi would describe coefficients the caller never receives.
     """
-    rows = TweedieRows.profile(y_arr, weights, result.p_hat)
-    solved = solve_ml_phi(rows, weighted_deviance(y_arr, mu, result.p_hat, weights))
+    solved = profile_phi_at(y_arr, mu, weights, result.p_hat)
     result.phi_hat = solved.phi
     result.nll = solved.criterion / float(len(y_arr))
 

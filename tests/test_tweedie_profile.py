@@ -804,6 +804,8 @@ class TestMaximumLikelihoodPhi:
         profile, and agree to their rooting; each says once that it moved.  Mutation
         check: an interval without refits (``_refiner`` returning None, the rule before
         #672) inverts the cents interval from p_hat."""
+        # Force the full interval walk (used after an infeasible power or censored surrogate end).
+        monkeypatch.setattr(tweedie_module._PowerProfile, "near", lambda *_: None)
         euros, cents = self._premium_search(1.0), self._premium_search(100.0)
         assert self._pair_bound(euros) < self._pair_bound(cents)
         drop = math.sqrt(self._pair_bound(euros) * self._pair_bound(cents))
@@ -860,8 +862,10 @@ class TestMaximumLikelihoodPhi:
         """Saved before intervals recorded their centres, a result's intervals were inverted
         from the centre the fits' bounds alone chose: in cents, p_hat. Its plot measures
         from p_hat, so the shaded ends still sit on the cutoff."""
-        # The rule such a result was computed under: no refits.
+        # Simulate a legacy result computed without refits and with likelihood-ranked REML candidates.
         monkeypatch.setattr(TweedieProfileResult, "_refiner", lambda self: None)
+        absent = property(lambda _: False, lambda _, value: None)
+        monkeypatch.setattr(tweedie_module._PowerProfile, "by_criterion", absent)
         saved, interval = self._premium_profile(100.0, p_bounds=(1.3, 1.7), xatol=0.05)
         monkeypatch.undo()
         lower = saved._objective.best()[0]
@@ -993,10 +997,10 @@ class TestMaximumLikelihoodPhi:
         return pd.DataFrame({"x": x}), y
 
     @staticmethod
-    def _slope_search(frame, y, fit_mode):
+    def _slope_search(frame, y, fit_mode, feature=None):
         model = SuperGLM(
             family=TweedieDistribution(p=1.5),
-            features={"x": Numeric()},
+            features={"x": Numeric() if feature is None else feature},
             selection_penalty=0,
             tol=2e-3,
         )
@@ -1007,23 +1011,25 @@ class TestMaximumLikelihoodPhi:
     def test_fit_reml_without_a_reml_term_refits_at_the_tolerance_its_bounds_are_read_from(
         self,
     ):
-        """With no REML-eligible term, fit_reml runs an ordinary fit at the model's tol,
-        which each candidate's bound is read from, so a refit runs at that tol scaled to
-        the drop's quarter, as under explicit ML, not at the search's REML stop (2,000
-        times tighter at tol 2e-3).  A power planted below p_hat by half the smaller
-        pair bound needs refits in both units; they run for real through the fallback
-        and report the planted value, so they confirm it: one centre and one caution in
-        both units, and the same refit tolerances as explicit ML.  Mutation check: a
-        profile whose tolerance is the REML stop's for every fit_reml search (the check
-        for a REML objective removed from ``_PowerProfile.tolerance``) asks for refits
-        2,000 times tighter."""
+        """A user running a REML power search on a shape-constrained model with fixed smoothing
+        would see ``search_fit_mode`` misreported or interval refits requested 2,000 times too
+        tightly if candidate error bounds used the REML tolerance instead of the model's ``tol``.
+
+        With fixed smoothing beside a shape rule, ``fit_reml`` produces no REML criterion, runs
+        an ordinary fit at the model's ``tol`` and reports ``search_fit_mode="fit"``. Mutation
+        check: removing the REML-objective check from ``_PowerProfile.tolerance`` asks for refits
+        2,000 times tighter at ``tol=2e-3``."""
+        from superglm import Constraint, LambdaPolicy
+
         frame, y = self._slope_book(17, 1.5)
-        euros = self._slope_search(frame, y, "reml")
-        cents = self._slope_search(frame, 100.0 * y, "reml")
-        ml = self._slope_search(frame, 100.0 * y, "fit")
-        drop = 0.5 * min(self._pair_bound(result) for result in (euros, cents, ml))
+        policy = LambdaPolicy.fixed(1.0)
+        rule = Spline(kind="cr", constraint=Constraint.fit.increasing, lambda_policy=policy)
+        euros = self._slope_search(frame, y, "reml", rule)
+        cents = self._slope_search(frame, 100.0 * y, "reml", rule)
+        drop = 0.5 * min(self._pair_bound(result) for result in (euros, cents))
         lows, calls = {}, {}
-        for name, result in (("euros", euros), ("cents", cents), ("ml", ml)):
+        for name, result in (("euros", euros), ("cents", cents)):
+            assert (result.fit_mode, result.search_fit_mode) == ("fit_reml", "fit")
             assert result._objective._objective.tolerance == 2e-3
             lows[name] = self._plant_lower(result, drop, 0.01)
             planted = {lows[name]: result._objective.values[lows[name]]}
@@ -1033,7 +1039,7 @@ class TestMaximumLikelihoodPhi:
                 result.interval(0.9)
             del result._objective._objective.refit
 
-        for name, result in (("euros", euros), ("cents", cents), ("ml", ml)):
+        for name, result in (("euros", euros), ("cents", cents)):
             wanted = self._expected_refit_tol(result, lows[name])
             assert sorted(p for p, _ in calls[name]) == sorted([result.p_hat, lows[name]])
             assert [tol for _, tol in calls[name]] == pytest.approx([wanted, wanted], rel=1e-12)
@@ -1041,9 +1047,6 @@ class TestMaximumLikelihoodPhi:
             assert result._ci_centres[0.9] == (lows[name], result._objective.values[lows[name]])
             (caution,) = result._ci_cautions[0.9]
             assert "more than its fits resolve" in caution
-        assert [tol for _, tol in calls["cents"]] == pytest.approx(
-            [tol for _, tol in calls["ml"]], rel=1e-6
-        )
         np.testing.assert_allclose(
             [cents._ci_cache[0.9].lower, cents._ci_cache[0.9].upper],
             [euros._ci_cache[0.9].lower, euros._ci_cache[0.9].upper],
@@ -1120,7 +1123,7 @@ class TestMaximumLikelihoodPhi:
     def test_a_candidate_bounds_its_error_by_its_routes_ratio(self):
         """error = ratio tol (1 + |objective|) / n: the REML objective at the search
         tolerance, or n nll at the model's tol with its solver route's ratio."""
-        from superglm import Constraint
+        from superglm import Constraint, LambdaPolicy
 
         rng = np.random.default_rng(1)
         x = rng.uniform(0.0, 1.0, 400)
@@ -1134,17 +1137,24 @@ class TestMaximumLikelihoodPhi:
             return profile, nll, profile.candidates[1.5].error
 
         scoring, other = tweedie_module._SCORING_ERROR_RATIO, tweedie_module._CANDIDATE_ERROR_RATIO
-        reml, _, error = candidate("fit_reml", Spline(n_knots=6))
-        objective = reml.clone._reml_result.objective
-        assert error == other * tweedie_module._SEARCH_REML_TOL * (1.0 + abs(objective)) / 400
+        for feature in (Spline(n_knots=6), Numeric()):
+            reml, _, error = candidate("fit_reml", feature)
+            objective = reml.clone._reml_result.objective
+            assert error == tweedie_module._SEARCH_REML_TOL * (1.0 + abs(objective)) / 400
 
+        rule = {"kind": "cr", "constraint": Constraint.fit.increasing}
         cases = [
             ("fit", Spline(n_knots=6), {}, scoring),
             # A selection penalty's proximal route, and a shape constraint's active set.
             ("fit", Spline(n_knots=6), {"selection_penalty": "auto"}, other),
-            ("fit", Spline(kind="cr", constraint=Constraint.fit.increasing), {}, other),
-            # No REML-eligible term: fit_reml is an ordinary fit at the model's tol.
-            ("fit_reml", Numeric(), {"tol": 1e-4}, scoring),
+            ("fit", Spline(**rule), {}, other),
+            # Fixed smoothing beside a shape rule runs an ordinary fit at the model's tol.
+            (
+                "fit_reml",
+                Spline(**rule, lambda_policy=LambdaPolicy.fixed(1.0)),
+                {"tol": 1e-4},
+                other,
+            ),
         ]
         for fit_mode, feature, settings, ratio in cases:
             profile, nll, error = candidate(fit_mode, feature, **settings)
@@ -1632,6 +1642,144 @@ def test_public_tweedie_profile_entry_points_default_to_lazy_ci(function):
 
 
 class TestEstimatePFitMode:
+    def test_the_power_beside_a_thin_random_effect_matches_mgcv(self):
+        """A user estimating Tweedie power after ``fit_reml()`` beside a random effect with three
+        rows per group would get a power pulled far below the truth instead of matching mgcv 1.9-5
+        (``gam(y ~ x + s(g, bs = "re"), tw(1.02, 1.98), method = "REML")``) and its 95% cutoff.
+
+        Ranking by fitted-mean likelihood gave about 1.40 here on data drawn at p = 1.5."""
+        rng = np.random.default_rng(1)
+        g, x = np.repeat(np.arange(300), 3), rng.uniform(size=900)
+        mu = 100.0 * np.exp(rng.normal(0.0, 0.5, 300)[g] + 0.3 * x)
+        y = generate_tweedie_cpg(900, mu, 20.0, 1.5, rng=rng)
+        X = pd.DataFrame({"g": np.char.add("g", g.astype(str)), "x": x})
+        features = {"x": Numeric(), "g": RandomEffect()}
+        model = SuperGLM(family=TweedieDistribution(p=1.4), features=features).fit_reml(X, y)
+        result = model.estimate_p(X, y)
+        assert result.p_hat == pytest.approx(1.51481, abs=1e-3)
+        assert 900 * result.search_nll == pytest.approx(4244.4336, abs=1e-3)
+        assert len(result.evaluations) <= 5
+        for end in result.ci(0.05):
+            statistic = 2 * 900 * (result._objective(end) - result.search_nll)
+            assert statistic == pytest.approx(chi2.isf(0.05, 1), rel=0.02)
+
+    @staticmethod
+    def _small_book(seed, groups, rows, spread, power, phi, *, start, redraw=None, slope=True):
+        """Build a small grouped dataset and a callable running its REML power search from ``start``."""
+        rng = np.random.default_rng(seed)
+        n, g = groups * rows, np.repeat(np.arange(groups), rows)
+        x = rng.uniform(size=n)
+        offset = np.log(rng.uniform(0.25, 1.3, n)) if seed % 2 == 0 else np.zeros(n)
+        effect = spread * rng.standard_normal(groups)
+        if redraw is not None:
+            effect = redraw * rng.standard_normal(groups)
+        mu = 100.0 * np.exp(0.8 * x + offset + effect[g])
+        y = generate_tweedie_cpg(n, mu, phi, power, rng=rng)
+        X = pd.DataFrame({"g": np.char.add("g", g.astype(str)), "x": x})
+        features = {"g": RandomEffect()} | ({"x": Numeric()} if slope else {})
+        model = SuperGLM(family=TweedieDistribution(p=start), features=features)
+
+        def search(y=y, **options):
+            return model.estimate_p(X, y, offset=offset, fit_mode="reml", **options)
+
+        return search, y
+
+    @pytest.mark.parametrize(
+        ("book", "bounds", "power", "interval"),
+        [
+            (dict(seed=4465, groups=60, rows=2, spread=1.3, power=1.08, phi=60.0, start=1.5),
+             (1.05, 1.95), 1.06631, (1.0430, 1.1177)),
+            (dict(seed=4465, groups=60, rows=2, spread=1.3, power=1.08, phi=60.0, start=1.5),
+             (1.02, 1.98), 1.06631, (1.0430, 1.1177)),
+            (dict(seed=4452, groups=25, rows=4, spread=0.75, redraw=0.26, power=1.52, phi=25.0,
+                  start=1.85), (1.05, 1.95), 1.54722, (1.4520, 1.6495)),
+            (dict(seed=4472, groups=25, rows=4, spread=0.3, power=1.5, phi=340.0, start=1.1,
+                  slope=False), (1.05, 1.95), 1.33533, (1.1379, 1.7195)),
+            (dict(seed=4473, groups=60, rows=2, spread=0.75, power=1.5, phi=340.0, start=1.85),
+             (1.05, 1.95), 1.45399, (1.2445, 1.7294)),
+        ],
+        ids=["low", "low-wide", "shrunk-start", "rare", "shrunk-interval"],
+    )  # fmt: skip
+    def test_a_reml_search_reaches_the_minimum(self, book, bounds, power, interval):
+        """A user running a REML power search on small grouped datasets would get an estimate up
+        to one standard error away from the REML minimum, or an interval shifted by a collapsed
+        group effect, instead of matching the fresh-fit REML score of mgcv 1.9-5
+        (``gam(family = Tweedie(p), method = "REML")``)."""
+        result = self._small_book(**book)[0](p_bounds=bounds)
+        found = result.interval(0.05)
+        assert result.converged
+        assert result.p_hat == pytest.approx(power, abs=2e-3)
+        assert (found.lower, found.upper) == pytest.approx(interval, abs=1e-3)
+        assert not found.lower_censored and not found.upper_censored
+
+    @pytest.mark.pins_behaviour
+    def test_a_reml_search_fits_a_bound_within_its_tolerance(self):
+        """Pins that a search bound closer to a fitted power than ``xatol`` is still evaluated
+        before stopping so an optimum on the bound is reported as converged and censored."""
+        search, _ = self._small_book(4454, 35, 6, 0.3, 1.9, 1.7, start=1.5)
+        for upper, xatol in ((1.5005, 1e-3), (1.51, 0.02)):
+            result = search(p_bounds=(1.05, upper), xatol=xatol)
+            found = result.interval(0.05)
+            assert (result.p_hat, result.converged) == (upper, True)
+            assert (found.upper, found.upper_censored, found.lower_censored) == (upper, True, False)
+
+    def test_an_interval_end_moved_onto_a_bound_is_fitted_there(self):
+        """A user whose 95% interval endpoint reaches a search bound before crossing the
+        chi-squared cutoff (3.833 vs 3.841 at p = 1.98) would see the endpoint reported closed
+        instead of censored."""
+        search, y = self._small_book(4454, 35, 6, 0.3, 1.9, 1.7, start=1.5)
+        found = search(100.0 * (y / 100.0) ** 1.12).interval(0.05)
+        assert (found.upper, found.upper_censored, found.lower_censored) == (1.98, True, False)
+
+    def test_free_groups_have_the_reml_power_of_mgcv(self):
+        """A user running a REML power search on unpenalised free groups (80 groups of three rows)
+        would get the biased profile-likelihood power (1.433) instead of mgcv 1.9-5's REML power
+        and 95% interval (``gam(y ~ x + g, Tweedie(p), method = "REML")``); all-zero groups leave
+        the estimate unchanged."""
+        rng = np.random.default_rng(311)
+        g, x = np.repeat(np.arange(80), 3), rng.normal(size=240)
+        mu = np.exp(4.5 + 0.4 * x + rng.normal(0.0, 0.3, 80)[g])
+        y = generate_tweedie_cpg(240, mu, 10.0, 1.5, rng=rng)
+        X = pd.DataFrame({"g": np.char.add("g", g.astype(str)), "x": x})
+        model = SuperGLM(TweedieDistribution(p=1.5), features={"x": Numeric(), "g": Categorical()})
+        result = model.estimate_p(X, y, fit_mode="reml")
+        assert result.p_hat == pytest.approx(1.51109, abs=1e-3)
+        assert result.ci(0.05) == pytest.approx((1.4384, 1.5859), abs=1e-3)
+        empty = X.assign(g=np.char.add("none", (g // 4).astype(str)))
+        both = pd.concat([X, empty[:60]], ignore_index=True)
+        again = model.estimate_p(both, np.append(y, np.zeros(60)), fit_mode="reml")
+        assert again.p_hat == pytest.approx(result.p_hat, abs=1e-3)
+
+    def test_one_fit_never_ends_a_reml_search(self):
+        """A user whose first fitted power happens to minimise the held-mean likelihood would see
+        the REML search stop after one fit away from the criterion's true minimum."""
+
+        class Profile(tweedie_module._PowerProfile):
+            def __init__(self):
+                self.n, self.mu = 1, np.ones(1)
+
+            def __call__(self, p):
+                return 1000.0 * (p - 1.52) ** 2
+
+            def _at_mean(self, mu, p):
+                return SimpleNamespace(criterion=1000.0 * (p - 1.5) ** 2)
+
+        objective, limits = RecordedObjective(Profile()), {"xatol": 1e-3, "maxiter": 50}
+        assert tweedie_module._search_at_held_means(objective, 1.5, (1.05, 1.95), **limits)
+        assert objective.best()[0] == pytest.approx(1.52, abs=1e-3)
+
+    def test_the_search_uses_the_published_fits_automatic_penalty(self):
+        """A user running ``estimate_p()`` with ``selection_penalty="auto"`` and an offset would
+        search under a different automatic penalty than the published fit uses."""
+        X, y, sample_weight, offset = _offset_spline_tweedie_data()
+        features = {"x1": Spline(n_knots=4)}
+        model = SuperGLM(
+            family=TweedieDistribution(p=1.5), selection_penalty="auto", features=features
+        )
+        profile = tweedie_module._PowerProfile(model, X, y, sample_weight, offset, "fit")
+        model.fit(X, y, sample_weight=sample_weight, offset=offset)
+        assert profile.penalty.lambda1 == pytest.approx(model._selection_penalty_fitted, rel=1e-12)
+
     def test_reml_mode_rejects_selection_before_profile_work(self, monkeypatch):
         X, y, _ = _tweedie_data(n=24, seed=20260721)
         model = SuperGLM(
@@ -2995,7 +3143,8 @@ class TestProfileFitParity:
         # Candidate evaluations run at the search tolerance; a 1e-8 parity
         # claim against them requires the independent fit at the same bar.
         independent.fit_reml(X, y, reml_tol=tweedie_module._SEARCH_REML_TOL)
-        independent_phi, independent_nll = self._fixed_p_metrics(independent, y)
+        independent_phi = independent.result.phi_likelihood
+        independent_nll = independent._reml_result.objective / len(y)
         expected_groups = [
             ("x1", 8),
             ("x2", 9),
@@ -3250,7 +3399,8 @@ class TestProfileFitParity:
         independent.fit_reml(X, y, offset=offset, reml_tol=tweedie_module._SEARCH_REML_TOL)
         independent_mu = independent._fit_mu
         assert independent_mu is not None
-        independent_phi, independent_nll = self._fixed_p_metrics(independent, y)
+        independent_phi = independent.result.phi_likelihood
+        independent_nll = independent._reml_result.objective / n
         offset_free = profile_phi_at(y, independent.predict(X), np.ones(n), 1.5)
 
         _, phi, nll = self._profile_at_one_point(

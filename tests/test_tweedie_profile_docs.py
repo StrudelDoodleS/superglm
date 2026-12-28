@@ -73,8 +73,7 @@ def test_tweedie_family_guide_documents_current_profile_contract():
     assert "does not enter the linear predictor or automatically scale" in tweedie
     assert "Use an explicit offset" in tweedie
     assert "Zero-weight observations must be removed" in tweedie
-    assert "REML selects spline smoothing penalties" in tweedie
-    assert "does not jointly estimate *p* and φ" in tweedie
+    assert "judged by its REML criterion" in normalized
     assert "Near *p*=1 such an edge maximum can be an artefact of rounded responses" in normalized
 
 
@@ -117,7 +116,7 @@ def test_tweedie_notebook_describes_the_current_profile():
     assert "model's independently owned summary cache" in source
     assert "preceding `result.ci()` call populated the cache" not in source
     assert "Zero-weight observations must be removed" in source
-    assert "REML selects spline smoothing penalties" in source
+    assert "scored by the REML criterion" in " ".join(source.split())
     assert "near `p=1` and `p=2`" in source
 
 

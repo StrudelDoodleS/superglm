@@ -295,10 +295,10 @@ On a model last fitted with `fit_reml()`, both `estimate_theta()` and
 parameters are re-selected rather than reset to the configured default. Under a
 REML refit, `estimate_theta()` uses a fixed-smoothing alternation as a starting
 value and then solves jointly for theta and the smoothing parameters just as
-`fit_reml()` does with `NegativeBinomial("auto")`. By default,
-`estimate_p()` searches candidate powers with ordinary fits before publishing
-a REML refit at the chosen power. Pass `fit_mode="fit"` to publish an ordinary
-fit instead.
+`fit_reml()` does with `NegativeBinomial("auto")`. `estimate_p()` searches
+candidate powers under REML as well, ranking them by the same REML criterion
+that chooses the smoothing parameters. Pass `fit_mode="fit"` to search and
+publish with ordinary fits instead.
 
 ### Profile confidence interval
 
@@ -357,7 +357,7 @@ print(result.p_hat)  # estimated Tweedie power
 print(model.summary(alpha=0.05))
 ```
 
-How the estimate is made (Dunn & Smyth 2005):
+How the estimate is made under ordinary fitting (Dunn & Smyth 2005):
 
 - *p* is the power that maximises the profile likelihood. At each candidate
   power the mean is refitted, so every candidate is a full fit.
@@ -381,16 +381,39 @@ profiler rejects non-positive prior weights.
 `sample_weight` does not enter the linear predictor or automatically scale the
 conditional mean. Use an explicit offset when exposure should also enter the mean.
 
-With `fit_mode="reml"`, REML selects spline smoothing penalties within each
-candidate fit. The *p*/φ profile is then evaluated conditionally; it does not jointly estimate *p* and φ
-using an mgcv-style REML objective.
+After `fit_reml()`, or with `fit_mode="reml"`, each candidate power is judged by
+its REML criterion — the same criterion that chooses the smoothing parameters,
+with φ profiled inside it and every term in *p* kept (Wood, Pya & Säfken 2016,
+§3.3). mgcv's `tw()` minimises the same criterion. Ranking candidates by the
+likelihood at the fitted means ignores the degrees of freedom those means use,
+pulling *p* too low when a model has many parameters for its rows: on 300 groups
+of three rows drawn at *p* = 1.5, profile likelihood averages about 1.38 while
+the REML criterion averages 1.50. Free group levels fitted with `Categorical()`
+use just as many degrees of freedom, so an unpenalised model under REML is
+scored by the same criterion (only a shape-constrained model with every
+smoothing parameter fixed falls back to ordinary profile likelihood and reports
+`search_fit_mode="fit"`). In `result.evaluations`, `nll` is the REML criterion
+divided by the number of rows, and `phi` is its profiled dispersion.
+
+The confidence interval inverts the same REML criterion. Near *p* = 2 with few
+rows per group, that interval can be narrow: on 200 simulated datasets of 300
+groups of three rows drawn at *p* = 1.9, the 95% interval held 1.9 in 171
+datasets.
+
+A REML search usually needs three to five candidate fits. Between fits, it
+follows the fixed-mean likelihood at the latest fitted mean (one pass over the
+rows) adjusted by the difference from the REML criterion at the powers already
+fitted. It stops once the best fitted power is the minimum and a nearby fit
+confirms the slope there; if the fits disagree or meet an infeasible power, it
+falls back to a bounded search directly on the REML criterion.
 
 ### Searching and publishing under different regimes
 
-A REML-mode search runs a full smoothing-parameter selection inside every
-candidate *p* evaluation, so its cost is roughly the number of search steps
-times the cost of one `fit_reml`. `search_fit_mode` decouples the two: select
-*p* under ordinary ML, then publish one REML fit at the selected *p*.
+By default, `estimate_p()` searches and publishes in the same mode — REML after
+`fit_reml()`, or ordinary fitting otherwise. Pass `search_fit_mode` when the
+candidate search should use a different mode from the published fit. For
+example, the call below selects *p* by ordinary profile likelihood at the
+configured smoothing and publishes one REML fit at that *p*:
 
 ```python
 result = model.estimate_p(
@@ -401,11 +424,6 @@ result = model.estimate_p(
     search_fit_mode="fit",  # what selects p
 )
 ```
-
-Calling `estimate_p()` without `fit_mode` on a model last fitted with
-`fit_reml()` uses this decoupled split by default — searching candidate powers
-with ordinary fits and publishing a REML refit; pass `fit_mode="fit"` to
-publish an ordinary fit instead.
 
 Whichever coupling you choose, the published fit is publication-grade.
 Candidate fits exist only to rank powers, so they run at a loose smoothing
@@ -426,14 +444,11 @@ back, never the fits the search discarded.
 The two couplings differ in which objective *chooses* p, and in what can go
 wrong on the way:
 
-- **Agreement.** Selecting *p* under ML and publishing under REML is an
-  approximation. On the synthetic benchmark fixture in
-  `benchmarks/tweedie_reml_search_cost.py` it moved *p̂* by 1.1e-6 and ran
-  about 1.8× faster, and across a synthetic sweep spanning a 600× range of
-  fitted penalty strength the mode disagreement was uncorrelated with how
-  strongly REML actually shrinks. That is evidence, not a guarantee —
-  compare against `fit_mode="reml"` alone on your own data before adopting
-  it.
+- **Agreement.** Selecting *p* under ordinary ML and publishing under REML is an
+  approximation. It agrees closely when the model uses few degrees of freedom
+  for its row count, and drifts downward when it uses many. Ordinary fitting
+  cannot estimate a `RandomEffect`, so this split is unavailable when one is
+  present.
 - **Robustness.** A coupled search evaluates REML at every candidate power,
   and some powers can have no certifiable penalized mode there; the search
   routes around them and warns when the selected optimum sits against that

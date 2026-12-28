@@ -720,7 +720,8 @@ def test_power_profile_publishes_the_separated_price_at_its_selected_power(route
     m = model(1.5)
     result = m.estimate_p(X, y, fit_mode="reml", p_bounds=(1.3, 1.7), xatol=0.03)
     direct = model(result.p_hat).fit_reml(X, y)
-    assert _effect(m, "r", "Z") == pytest.approx(_effect(direct, "r", "Z"), abs=1e-6)
+    relativity = [np.exp(_effect(fitted, "r", "Z")) for fitted in (m, direct)]
+    assert relativity[0] == pytest.approx(relativity[1], abs=1e-6)
     assert m.result.effective_df == pytest.approx(direct.result.effective_df)
 
 

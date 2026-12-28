@@ -212,8 +212,8 @@ def test_estimating_the_family_after_fit_reml_keeps_the_smoothing(estimate):
     assert _owner().method_of(model) == "fit_reml"
     assert model.result.effective_df == pytest.approx(chosen, rel=0.05)
     if not theta:
-        # Candidate powers are searched with ordinary fits, producing the same power as after fit().
-        assert result.p_hat == fitted("fit").estimate_p(X, y).p_hat
+        # Candidate powers are searched under the same REML mode as the published fit.
+        assert result.search_fit_mode == "fit_reml"
 
 
 def test_a_reml_fit_with_nothing_to_estimate_has_no_result_to_check():

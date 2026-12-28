@@ -343,6 +343,7 @@ class TestScaleProfileUnit:
         step = np.log(solved.phi) - np.log(last_phi)
         assert abs(last_score * step) > abs(slope) * tolerance**2
 
+    @pytest.mark.pins_behaviour
     @pytest.mark.parametrize("power", [1.2, 1.5, 1.8])
     def test_newton_profile_matches_the_bounded_search(self, power, monkeypatch):
         """Newton on the analytic score reaches the profile's root in a few passes.
@@ -374,7 +375,8 @@ class TestScaleProfileUnit:
 
         monkeypatch.setattr(TweedieRows, "saturated", counted)
         solved = solve_log_phi(rows, penalized_deviance, nullity)
-        assert passes <= 8
+        # At p = 1.2 an extra Newton start checks for positive responses clustered near one size.
+        assert passes <= 10
 
         def criterion(log_phi):
             saturated = real_saturated(rows, float(np.exp(log_phi)))[0]

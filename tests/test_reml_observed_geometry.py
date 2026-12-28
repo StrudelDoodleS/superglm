@@ -3387,6 +3387,7 @@ class TestModeCertificationRecovery:
         assert loose.reml_diagnostics()["converged"] is True
         assert tight.reml_diagnostics()["converged"] is True
 
+    @pytest.mark.pins_behaviour
     def test_uncertifiable_candidate_is_infeasible_not_fatal(self, monkeypatch):
         """One bad candidate p must not abort the whole power search.
 
@@ -3412,7 +3413,7 @@ class TestModeCertificationRecovery:
 
         with _warnings.catch_warnings(record=True) as caught:
             _warnings.simplefilter("always")
-            result = self._model().estimate_p(
+            result = self._model(p=1.7).estimate_p(
                 X, y, sample_weight=weights, fit_mode="reml", p_bounds=(1.05, 1.95)
             )
 
@@ -3532,6 +3533,7 @@ class TestModeCertificationRecovery:
         assert isinstance(excinfo.value.__cause__, ObservedGeometryInfeasibleError)
         assert "not finite" in str(excinfo.value)
 
+    @pytest.mark.pins_behaviour
     def test_an_infeasible_terminal_refit_is_infeasible_not_fatal(self, monkeypatch):
         """The terminal refit is a place the power search names, so it must speak the type.
 
@@ -3564,7 +3566,7 @@ class TestModeCertificationRecovery:
             finalize_module, "build_observed_reml_geometry", infeasible_in_the_upper_region
         )
 
-        result = self._model().estimate_p(
+        result = self._model(p=1.7).estimate_p(
             X, y, sample_weight=weights, fit_mode="reml", p_bounds=(1.05, 1.95)
         )
 

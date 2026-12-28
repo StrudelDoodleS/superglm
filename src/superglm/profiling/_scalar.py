@@ -6,8 +6,10 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import scipy.linalg
 import scipy.spatial
 from scipy.optimize import brentq, minimize_scalar
+from scipy.special import chdtri
 
 from superglm._warn import warn_caller as warn_caller
 
@@ -22,6 +24,8 @@ _INFEASIBLE = 1e50
 # Times one interval re-centres on a lower point, a budget like maxiter: each
 # pass inverts both sides again, a model fit per evaluation.
 _MAX_RECENTRINGS = 2
+# Maximum refits per endpoint; each secant step may at most double the distance from the estimate.
+_REFITS_A_SIDE = 8
 
 
 class RecordedObjective:
@@ -220,6 +224,40 @@ def likelihood_ratio_interval(
         if below is None or not below.resolved or recentrings == _MAX_RECENTRINGS:
             return Interval(lower, upper, lower_censored, upper_censored), x_hat, nll_hat
         x_hat, nll_hat, recentrings = below.x, below.nll, recentrings + 1
+
+
+def refitted_interval(rise, centre, quick: Interval, bounds, alpha) -> Interval | None:
+    """Return ``quick`` with each closed end moved to where ``rise`` meets the cutoff.
+
+    Returns ``None`` if any refit gives a non-finite rise. ``rise(x)`` is the
+    criterion at ``x`` minus its value at ``centre``, one refit per call.
+    Because the square root of twice the rise is nearly linear in ``x`` (Bates
+    et al. 2015, section 5.1), secant steps (each at most doubling the distance
+    from ``centre``) stop once a move is within 5% of that distance. Censored
+    sides stay censored.
+    """
+    cut = math.sqrt(chdtri(1, alpha))
+    sides = (quick.lower, quick.lower_censored), (quick.upper, quick.upper_censored)
+    ends: list[tuple[float, bool]] = []
+    for (end, censored), bound in zip(sides, bounds, strict=True):
+        side, reach = math.copysign(1.0, bound - centre), abs(bound - centre)
+        away, last, last_root = abs(end - centre), 0.0, 0.0
+        for _ in range(0 if censored else _REFITS_A_SIDE):
+            root = math.sqrt(2.0 * max(rise(centre + side * away), 0.0))
+            if not math.isfinite(root):
+                return None
+            slope = (root - last_root) / (away - last)
+            # Without a rise since the last point, look twice as far.
+            step = min((cut - root) / slope, away) if slope > 0.0 else away
+            censored = away == reach and step > 0.0
+            last, last_root = away, root
+            away = min(away + max(step, -0.5 * away), reach)
+            # Evaluate an end that has just reached a bound before setting its censored flag.
+            if censored or (abs(away - last) <= away / 20.0 and not last < away == reach):
+                break
+        ends.append((centre + side * away, censored))
+    (lower, lower_censored), (upper, upper_censored) = ends
+    return Interval(lower, upper, lower_censored, upper_censored)
 
 
 def _interval_side(excess, recorded, x_hat, bound, cutoff, xtol) -> tuple[float, bool]:

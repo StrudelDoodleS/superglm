@@ -4273,7 +4273,9 @@ def _fit_reml_in_workspace(
     from superglm._frame import as_eager_frame
     from superglm.model.reml_level_hold import REMLLevelHold
 
-    if not reml_groups and not _has_monotone:
+    # A REML power search still needs the REML criterion's determinant and
+    # dispersion terms when no smoothing parameter is estimated.
+    if not reml_groups and not _has_monotone and not getattr(model, "_in_power_search", False):
         if not _INTENTIONAL_FREE_LEVELS.get():
             logger.warning("fit_reml: no REML-eligible groups found, falling back to fit()")
         model._result = _solve_coefficients(

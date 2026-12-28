@@ -41,6 +41,7 @@ def _model(features, p=1.5):
     return SuperGLM(family=families.tweedie(p=p), features=features)
 
 
+@pytest.mark.pins_behaviour
 def test_bracket_endpoint_without_a_converged_mode_is_routed_around(recwarn, monkeypatch):
     """The search must survive a probe power whose penalized mode fails.
 
@@ -65,7 +66,8 @@ def test_bracket_endpoint_without_a_converged_mode_is_routed_around(recwarn, mon
 
     monkeypatch.setattr(SuperGLM, "fit_reml", wall_from_195)
 
-    coupled = _model(features).estimate_p(
+    # A REML search starts from the model's own power.
+    coupled = _model(features, p=1.95).estimate_p(
         frame, y, sample_weight=weights, offset=offset, fit_mode="reml"
     )
     assert 1.05 < float(coupled.p_hat) < 1.95
@@ -119,6 +121,7 @@ class TestTypedModeFailureContract:
         # handlers format must exist and be safely non-finite.
         assert not np.isfinite(exc.relative_max)
 
+    @pytest.mark.pins_behaviour
     def test_an_injected_unconverged_mode_is_scored_infeasible(self, monkeypatch):
         """The search must route around the new type wherever it is raised.
 
@@ -139,10 +142,11 @@ class TestTypedModeFailureContract:
 
         monkeypatch.setattr(SuperGLM, "fit_reml", failing_above_19)
 
-        result = _model(features).estimate_p(
+        result = _model(features, p=1.95).estimate_p(
             frame, y, sample_weight=weights, offset=offset, fit_mode="reml"
         )
 
+        assert np.isinf(result.evaluations["nll"]).any()
         assert float(result.p_hat) < 1.9
 
 

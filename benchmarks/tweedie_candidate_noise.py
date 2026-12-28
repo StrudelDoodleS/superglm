@@ -1,19 +1,21 @@
 """Measure how far a Tweedie power search's recorded profile values sit from the exact profile.
 
 The lower-point floor in ``superglm.profiling.tweedie`` bounds each recorded
-value's error by its fit's certificate times a measured ratio
-(``_CANDIDATE_ERROR_RATIO`` for REML, shape-constrained and selection-penalty
-fits, ``_SCORING_ERROR_RATIO`` for Fisher scoring). This script is that
+value's error by its fit's certificate times a measured ratio (ratio 1 for
+criterion-ranked REML fits; ``_CANDIDATE_ERROR_RATIO`` for legacy
+likelihood-ranked REML, shape-constrained and selection-penalty fits;
+``_SCORING_ERROR_RATIO`` for Fisher scoring). This script is that
 measurement. Each row is a JSON line.
 
 ``reml SHAPE N P_TRUE SEED [REFERENCE_TOL]`` fits candidates at powers
 ``P_TRUE + offset`` over ``OFFSETS``, once at the search grade
 ``_SEARCH_REML_TOL = 1e-6`` and once at a tight reference, each from a cold
-start, and reports ``n |e| / (tol (1 + |V|))``: ``e`` is the mean-NLL
-difference and ``V`` the candidate's REML objective, whose change and projected
-gradient are what ``tol (1 + |V|)`` certifies. A REML fit minimises ``V``, not
-the NLL, so ``e`` is two-sided and first order in the smoothing parameters'
-residual error.
+start, and reports ``n |e| / (tol (1 + |V|))``: ``e`` is the per-row profile
+difference and ``V`` is the candidate's REML objective, whose change and
+projected gradient ``tol (1 + |V|)`` certifies. Because each REML candidate is
+ranked by ``V / n``, ``e`` is the error in ``V / n`` itself (unlike ranking by
+profile NLL, where ``e`` is two-sided and first order in the smoothing
+parameters' residual error).
 
 ``ml SHAPE N SEED TOL [TOL ...]`` runs ``estimate_p(fit_mode="fit")`` with its 95%
 interval at model ``tol``, replays its evaluation sequence (checked bitwise),
@@ -32,9 +34,13 @@ e.g. ``re_flat_p18``, ``re_flat_p15_lowzero``, ``re_ident_p15``, 3,000 rows
 with a random effect); ``lasso:<shape>`` adds ``selection_penalty="auto"`` and
 ``qp:<shape>`` an increasing cr constraint on ``x``.
 
+Recorded 2026-12-28 with REML candidates ranked by ``V / n``: ratio at most
+9e-4 on ``char:re_flat_p18`` and 0.55 on ``flat`` (12k), below the ratio of 1
+used for criterion-ranked REML fits.
+
 Recorded 2026-09-28 (threads pinned, ``0d42d1b8`` plus the floor):
 
-* REML, 198 fits over ``char:re_flat_p18``, ``char:re_flat_p15_lowzero``,
+* REML ranked by the NLL, 198 fits over ``char:re_flat_p18``, ``char:re_flat_p15_lowzero``,
   ``char:re_ident_p15`` (3k), ``flat`` (12k and 100k) and ``book`` (100k) at
   ``P_TRUE`` 1.3, 1.5 and 1.7, reference 1e-11 (1e-9 on ``flat`` at 100k):
   ratio 6e-5 to 5.4, worst ``char:re_flat_p18`` at p = 1.701.

@@ -286,6 +286,14 @@ def test_the_size_and_the_power(name):
     np.testing.assert_allclose(found.ci(0.05), kept["interval"], rtol=part)
 
 
+def test_the_power_beside_curves():
+    """A user calling ``estimate_p()`` after ``fit_reml()`` with smooth curves would get a power differing from mgcv's by more than 0.01%."""
+    d, kept = _policies(), KEPT["mgcv"]["power"]
+    model = sg.SuperGLM(sg.Tweedie(p=1.5), terms=[AGE, VALUE, REGION]).fit_reml(d, d.cost)
+    found = model.estimate_p(d, d.cost, xatol=1e-6)
+    assert found.p_hat == pytest.approx(kept["value"], rel=1e-4)
+
+
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("name, dealers", [("size", []), ("size_dealers", [effect("dealer")])])
 def test_the_size_beside_curves_and_a_random_effect(name, dealers):

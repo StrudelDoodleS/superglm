@@ -12,7 +12,7 @@ from scipy.optimize import minimize_scalar
 from scipy.special import digamma, gammaln, i1e, polygamma
 
 import superglm._tweedie as density_module
-from superglm import SuperGLM
+from superglm import Spline, SuperGLM
 from superglm._tweedie import (
     NearPoissonDispersionError,
     TweedieRows,
@@ -686,6 +686,22 @@ def test_the_published_dispersion_is_the_likeliest_for_amounts_of_nearly_one_siz
     published = tweedie_logpdf(y, mean, model.result.phi_likelihood, p).sum()
     others = [tweedie_logpdf(y, mean, phi, p).sum() for phi in np.geomspace(4.0, 150.0, 181)]
     assert published >= max(others)
+
+
+def test_a_reml_fit_takes_the_likelier_dispersion_for_amounts_of_nearly_one_size():
+    """A user running ``fit_reml()`` at low Tweedie power on positive responses clustered near one
+    size would get a dispersion roughly 250 log-likelihood points worse than the global optimum."""
+    rng = np.random.default_rng(3)
+    x = rng.uniform(size=800)
+    events = rng.poisson(0.15 * np.exp(0.8 * np.sin(6 * x)))
+    y = events * 100.0 * (1.0 + rng.uniform(-0.1, 0.1, 800))
+    X = pd.DataFrame({"x": x})
+    model = SuperGLM(family=Tweedie(1.05), selection_penalty=0.0, features={"x": Spline(n_knots=8)})
+    mean = model.fit_reml(X, y).predict(X)
+    published = tweedie_logpdf(y, mean, model.result.phi_likelihood, 1.05).sum()
+    others = [tweedie_logpdf(y, mean, phi, 1.05).sum() for phi in np.geomspace(4.0, 400.0, 181)]
+    # The REML criterion accounts for fitted degrees of freedom, so its dispersion differs slightly from the ML value.
+    assert published >= max(others) - 1.0
 
 
 def test_repeated_rows_collapse_into_counts_for_the_profile():

@@ -34,7 +34,7 @@ import pandas as pd
 import scipy.linalg
 from numpy.typing import NDArray
 from scipy.optimize import brentq
-from scipy.special import chdtri, digamma
+from scipy.special import digamma
 
 from superglm._roundoff import EPS
 from superglm.distributions import NegativeBinomial, clip_mu, weighted_log_likelihood
@@ -52,6 +52,7 @@ from superglm.profiling._scalar import (
     censoring_warnings,
     likelihood_ratio_interval,
     profile_plot,
+    refitted_interval,
     warn_caller,
 )
 from superglm.reml.penalty_algebra import build_penalty_context
@@ -78,8 +79,6 @@ _CI_RANGE = (0.01, 500.0)
 #: relative; roots to 1e-6 in log theta place each endpoint five times finer
 #: than that at every scale the ten-decade range admits.
 _CI_LOG_XTOL = 1e-6
-# Maximum REML refits per endpoint; each secant step may at most double the log-distance from theta_hat.
-_REFITS_A_SIDE = 8
 #: Direct-route mean fits stop at this relative objective change; at the model default 1e-6
 #: the unrounded theta moves 4e-6 to 9e-6 relative, a unit in the sixth published digit.
 _DIRECT_MEAN_FIT_TOL = 1e-8
@@ -761,34 +760,20 @@ class NBProfileResult:
         """Return ``interval`` profiled on the REML criterion, or ``None`` if any refit fails.
 
         Re-selecting smoothing cannot raise the REML criterion, so each finite endpoint moves
-        outward from the fixed-mean ``interval`` and censored sides stay censored. Because the
-        square root of twice the rise is nearly linear in log theta (Bates et al. 2015, section
-        5.1), secant steps (each at most doubling the log-distance) stop once the move is within
-        5% of the distance.
+        outward from the fixed-mean ``interval`` and censored sides stay censored
+        (``refitted_interval``, in log theta).
         """
         if (rise := self._refits.rises()) is None:
             return None
-        cut, centre = math.sqrt(chdtri(1, alpha)), math.log(self.theta_hat)
-        quick = (interval.lower, interval.lower_censored), (interval.upper, interval.upper_censored)
-        ends: list[tuple[float, bool]] = []
-        for (end, censored), bound in zip(quick, self._log_search_range(), strict=True):
-            side, reach = math.copysign(1.0, bound - centre), abs(bound - centre)
-            away, last, last_root = abs(math.log(end) - centre), 0.0, 0.0
-            for _ in range(0 if censored else _REFITS_A_SIDE):
-                root = math.sqrt(2.0 * max(rise(math.exp(centre + side * away)), 0.0))
-                if math.isnan(root):
-                    return None
-                slope = (root - last_root) / (away - last)
-                # Without a rise since the last point, look twice as far.
-                step = min((cut - root) / slope, away) if slope > 0.0 else away
-                censored = away == reach and step > 0.0
-                last, last_root = away, root
-                away = min(away + max(step, -0.5 * away), reach)
-                if censored or abs(away - last) <= away / 20.0:
-                    break
-            ends.append((math.exp(centre + side * away), censored))
-        (lower, lower_censored), (upper, upper_censored) = ends
-        return Interval(lower, upper, lower_censored, upper_censored)
+        logs = replace(interval, lower=math.log(interval.lower), upper=math.log(interval.upper))
+        found = refitted_interval(
+            lambda log_theta: rise(math.exp(log_theta)),
+            math.log(self.theta_hat),
+            logs,
+            self._log_search_range(),
+            alpha,
+        )
+        return found and replace(found, lower=math.exp(found.lower), upper=math.exp(found.upper))
 
     def _log_search_range(self) -> tuple[float, float]:
         """Where each side of the interval may look, in log theta.
