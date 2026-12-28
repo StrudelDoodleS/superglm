@@ -116,8 +116,8 @@ class TestAnalyticPenalties:
 
     Uses the raw (unprojected) penalty so that the identifiability
     constraint does not change the integral domain.  Expected values
-    are computed analytically over the full knot span [a, b] (which
-    extends beyond [0, 1] due to open-knot padding), in the units of
+    are computed analytically over [a, b], the domain on which the curve is
+    evaluated (excluding the open-knot padding outside it), in the units of
     ``x``, and converted to the mean knot interval's units the penalty
     is measured in.
     """
@@ -136,7 +136,7 @@ class TestAnalyticPenalties:
         y = x**2
         spec = BSplineSmooth(n_knots=20, degree=3, penalty="none", m=2)
         penalty_val = _fit_raw_and_penalise(spec, x, y, order=2)
-        a, b = spec._knots[0], spec._knots[-1]
+        a, b = spec._knots[3], spec._knots[-4]
         expected = 4.0 * (b - a) * _knot_units(spec, 2)
         np.testing.assert_allclose(penalty_val, expected, rtol=1e-3)
 
@@ -146,7 +146,7 @@ class TestAnalyticPenalties:
         y = x**3
         spec = BSplineSmooth(n_knots=20, degree=3, penalty="none", m=2)
         penalty_val = _fit_raw_and_penalise(spec, x, y, order=2)
-        a, b = spec._knots[0], spec._knots[-1]
+        a, b = spec._knots[3], spec._knots[-4]
         expected = 36.0 * (b**3 - a**3) / 3.0 * _knot_units(spec, 2)
         np.testing.assert_allclose(penalty_val, expected, rtol=1e-3)
 
@@ -156,7 +156,7 @@ class TestAnalyticPenalties:
         y = x**2
         spec = BSplineSmooth(n_knots=20, degree=3, penalty="none", m=1)
         penalty_val = _fit_raw_and_penalise(spec, x, y, order=1)
-        a, b = spec._knots[0], spec._knots[-1]
+        a, b = spec._knots[3], spec._knots[-4]
         expected = 4.0 * (b**3 - a**3) / 3.0 * _knot_units(spec, 1)
         np.testing.assert_allclose(penalty_val, expected, rtol=1e-3)
 

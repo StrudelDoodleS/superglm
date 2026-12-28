@@ -6,8 +6,13 @@ import math
 from typing import TYPE_CHECKING
 
 import numpy as np
+from numpy.typing import NDArray
 
-from superglm.solvers.irls_state import _irls_objective_relative_change, newton_model_decrease
+from superglm.solvers.irls_state import (
+    _irls_means_settled,
+    _irls_objective_relative_change,
+    newton_model_decrease,
+)
 from superglm.solvers.mode_score import has_stagnated, rate_exhausts_budget, stagnation_window
 
 if TYPE_CHECKING:
@@ -103,7 +108,7 @@ class _IRLSDirectConvergence:
     to Newton steps and the judge may engage the mean space's Newton steps.
     """
 
-    __slots__ = ("stagnation_window", "_mode_ratios", "last_mode_residual")
+    __slots__ = ("stagnation_window", "_mode_ratios", "last_mode_residual", "_means_before")
 
     def __init__(self, max_iter: int, mode_bar: float) -> None:
         # iterations over which a resolved score must at least halve
@@ -112,6 +117,8 @@ class _IRLSDirectConvergence:
         # stagnation stop
         self._mode_ratios: list[float] = []
         self.last_mode_residual: ModeResidual | None = None
+        # Fitted means from the state before the currently committed one.
+        self._means_before: NDArray | None = None
 
     def restart(self) -> None:
         """Forget the mode score's history: the fit's rows changed (``_IRLSDirectClipOverlay``)."""
@@ -135,7 +142,8 @@ class _IRLSDirectConvergence:
         - ``"coefficients"``, and ``"mode_score"`` on a route that sets no
           centre: the largest relative change in the coefficients and the
           intercept.
-        - ``"deviance"``: the relative change in the penalised objective.
+        - ``"deviance"``: the relative change in the penalised objective,
+          followed by settled fitted means (``_irls_means_settled``).
           Rules excluding zero also require the data deviance to settle.
         """
         convergence, tol, beta = fit.convergence, fit.tol, fit.beta
@@ -261,6 +269,11 @@ class _IRLSDirectConvergence:
                         )
                         dev_rel_change = max(dev_rel_change, data_change)
                 converged_this_iter = dev_rel_change is not None and dev_rel_change < tol
+                if converged_this_iter:
+                    means = (retained.mu, committed.mu, self._means_before)
+                    converged_this_iter = _irls_means_settled(
+                        fit.y, fit.weights, fit.family, means, tol
+                    )
                 convergence_value = dev_rel_change
         else:
             converged_this_iter = False
@@ -302,6 +315,7 @@ class _IRLSDirectConvergence:
             # certificate.
             converged_this_iter = convergence == "coefficients" and not step_rejected
             score_stagnated = convergence == "mode_score"
+        self._means_before = committed.mu
         fit.dev_rel_change, fit.coef_change = dev_rel_change, coef_change
         fit.convergence_value, fit.converged_this_iter = convergence_value, converged_this_iter
         fit.score_stagnated, self.last_mode_residual = score_stagnated, _last_mode_residual

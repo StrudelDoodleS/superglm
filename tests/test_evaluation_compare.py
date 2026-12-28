@@ -98,6 +98,31 @@ def test_frequency_weights_equal_duplicated_rows() -> None:
 # --------------------------------------------------------------------------- #
 
 
+def test_frequency_weights_and_duplicated_rows_agree_on_a_heavy_tail() -> None:
+    """Grouped frequency-weighted rows would trigger a false heavy-tail note that disappears when the same observations are expanded one per row."""
+    rng = np.random.default_rng(522)
+    size = np.where(np.arange(100) % 17 == 0, 2400, 60)
+    X = pd.DataFrame({"x": np.repeat(np.linspace(-1.0, 1.0, 100), 2)})
+    X["z"] = np.repeat(rng.normal(size=100), 2)
+    chance = 1.0 / (1.0 + np.exp(1.8 - 0.4 * X["x"][::2] - 0.3 * X["z"][::2]))
+    lapsed = rng.binomial(size, chance)
+    y, w = np.tile([0.0, 1.0], 100), np.column_stack([size - lapsed, lapsed]).ravel()
+    a, b = (
+        SuperGLM(
+            family="binomial",
+            features={name: Numeric()},
+            selection_penalty=0.0,
+            weight_semantics="frequency",
+        ).fit(X, y, sample_weight=w)
+        for name in ("x", "z")
+    )
+    each = np.repeat(np.arange(200), w)
+    for which in ("squared_error", "log"):
+        grouped = sg.compare(a, b, X, y, which=which, sample_weight=w)
+        single = sg.compare(a, b, X.iloc[each].reset_index(drop=True), y[each], which=which)
+        assert grouped.notes == single.notes == ()
+
+
 def test_the_cluster_standard_error_is_statsmodels_cluster_covariance(two_glms) -> None:
     sm = pytest.importorskip("statsmodels.api")
     full, small, X, e, y = two_glms
@@ -1118,8 +1143,9 @@ def test_every_comparison_route_reads_or_refuses_each_argument(two_exposed_lss) 
 
 @pytest.mark.parametrize("name", ["GeneralizedParetoLSS", "LomaxLSS"])
 def test_a_family_whose_support_includes_zero_is_scored_at_a_zero_outcome(name) -> None:
-    """GPD and Lomax admit y = 0. The Gamma score is undefined there, so their default is
-    Tweedie 1.5, and compare and mean reliability both read a book that holds a zero."""
+    """GPD and Lomax admit y = 0. The Gamma score is undefined there, so their default score for
+    the mean is Tweedie 1.5, and compare and mean reliability both read a book that holds a
+    zero. Two such ``SuperLSS`` models default to the log score unless ``exposure`` is passed."""
     rng = np.random.default_rng(828)
     n = 1500
     X = pd.DataFrame({"x": np.zeros(n)})
@@ -1131,10 +1157,167 @@ def test_a_family_whose_support_includes_zero_is_scored_at_a_zero_outcome(name) 
         warnings.simplefilter("ignore")
         model.fit(X, y)
 
-    assert sg.compare(model, model, X, y).score == "tweedie(1.5)"
+    assert sg.compare(model, model, X, y).score == "log"
+    assert sg.compare(model, model, X, y, exposure=np.ones(n)).score == "tweedie(1.5)"
+    # Neither law places mass at 0, so truncation=(0, None) removes no probability mass.
+    kept = y > 0.0
+    crps = sg.compare(model, model, X[kept], y[kept], truncation=(0.0, None), which="crps")
+    assert crps.score == "crps"
     replicates = rng.permuted(np.tile(y, (19, 1)), axis=1)
     chart = sg.mean_reliability(model, X, y, replicates=replicates)
     assert chart.score == "tweedie(1.5)"
+
+
+def test_the_function_and_the_method_take_the_same_default_score(two_gamma_lss) -> None:
+    """``sg.compare(a, b)`` and ``a.compare(b)`` would choose different default scores instead of both taking the log score for same-measure ``SuperLSS`` models and a mean score across mixed measures."""
+    a, b, X, y = two_gamma_lss
+    result = sg.compare(a, b, X, y)
+    assert result.score == "log"
+    assert result.to_json() == a.compare(b, X, y).to_json()
+
+    y = np.where(np.arange(len(y)) % 3 == 0, 0.0, y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tweedie = SuperLSS(sg.TweedieLSS(), mean=[cat("g")]).fit(X, y)
+        gaussian = SuperLSS(sg.GaussianLS(), location=[cat("g")]).fit(X, y)
+    result = sg.compare(gaussian, tweedie, X, y)
+    assert result.score == "squared_error"
+    assert result.to_json() == gaussian.compare(tweedie, X, y).to_json()
+
+
+def test_a_log_score_across_two_measures_says_it_does_not_rank() -> None:
+    """Comparing log scores across a density and a point mass at 0 would silently flip sign when outcomes are rescaled instead of warning and noting the mixed measures across every route.
+
+    CRPS, strictly positive rows and left-censored zeros stay quiet.
+    """
+    rng = np.random.default_rng(247)
+    X = pd.DataFrame({"x": rng.normal(size=600)})
+    y = rng.gamma(rng.poisson(0.3 * np.exp(0.2 * X["x"])), 1000.0)
+    gains = []
+    for unit in (1.0, 1e4):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            glms = [
+                SuperGLM(family=family, features={"x": Numeric()}, selection_penalty=0.0).fit(
+                    X, y / unit
+                )
+                for family in ("gaussian", sg.distributions.Tweedie(p=1.5))
+            ]
+        with pytest.warns(UserWarning, match="different measures"):
+            result = sg.compare(*glms, X, y / unit, which="log")
+        assert any("different measures" in note for note in result.notes)
+        gains.append(result.overall["mean_diff"])
+    assert gains[0] > 0.0 > gains[1]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        a = SuperLSS(sg.GaussianLS(), location=["x"]).fit(X, y)
+        b = SuperLSS(sg.TweedieLSS(), mean=["x"]).fit(X, y)
+    for call in (
+        lambda: sg.compare(a, b, X, y, which="log"),
+        lambda: a.compare(b, X, y, which="log"),
+        lambda: sg.score_ladder({"a": a, "b": b}, X, y),
+    ):
+        with pytest.warns(UserWarning, match="different measures"):
+            call()
+    for rows, which in ((y > 0.0, "log"), (y >= 0.0, "crps")):
+        result = a.compare(b, X[rows], y[rows], which=which)
+        assert not any("different measures" in note for note in result.notes)
+
+    # A left-censored 0 is scored by its interval probability under both laws.
+    for first, second in ((a, b), (b, a)):
+        result = first.compare(second, X, y, censored=np.where(y == 0.0, "left", "none"))
+        assert result.score == "log"
+        assert not any("different measures" in note for note in result.notes)
+        with pytest.warns(UserWarning, match="different measures"):
+            first.compare(second, X, y, censored=np.where(y > 2000.0, "right", "none"))
+
+
+def _pair(families, X, y, **options):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return [
+            SuperLSS(family, **{family.parameters[0].name: ["x"]}, **options).fit(X, y)
+            for family in families
+        ]
+
+
+def _both_routes(a, b, X, y, **kwargs):
+    """``sg.compare(a, b)``, after checking that ``a.compare(b)`` says the same."""
+    result = sg.compare(a, b, X, y, **kwargs)
+    assert result.to_json() == a.compare(b, X, y, **kwargs).to_json()
+    return result
+
+
+def test_two_probabilities_of_a_zero_are_compared_by_the_log_score() -> None:
+    """Comparing Poisson and Tweedie on all-zero outcomes would warn or fall back to a mean score instead of taking the unwarned log-score difference of ``-log P(Y = 0)``."""
+    rng = np.random.default_rng(550)
+    X = pd.DataFrame({"x": rng.normal(size=400)})
+    counts = rng.poisson(0.7 * np.exp(0.3 * X["x"])).astype(float)
+    poisson = _pair([sg.PoissonLS()], X, counts)[0]
+    tweedie = _pair([sg.TweedieLSS()], X, rng.gamma(counts, 1.0))[0]
+    rows = X[:100]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = _both_routes(poisson, tweedie, rows, np.zeros(100))
+    mean, dispersion, power = tweedie.predict_parameters(rows).to_numpy().T
+    rate = mean ** (2.0 - power) / (dispersion * (2.0 - power))
+    assert result.score == "log"
+    expected = np.mean(poisson.predict(rows) - rate)
+    assert result.overall["mean_diff"] == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize("which", [0.0, "gamma"])
+def test_the_method_takes_a_score_for_the_mean(two_gamma_lss, which) -> None:
+    """``SuperLSS.compare(..., which=...)`` would reject mean scores or treat ``which=0.0`` (squared error) as the default."""
+    a, b, X, y = two_gamma_lss
+    result = _both_routes(a, b, X, y, which=which)
+    first, second = a.predict(X), b.predict(X)
+    if which == 0.0:
+        expected = (y - first) ** 2 - (y - second) ** 2
+    else:
+        expected = 2.0 * (np.log(first / second) + y / first - y / second)
+    assert result.overall["mean_diff"] == pytest.approx(np.mean(expected), rel=1e-9)
+
+
+def test_a_heavy_tail_is_noted_on_every_route() -> None:
+    """Heavy-tailed log-score differences would omit the heavy-tail caution on complete rows or under an open lower bound."""
+    rng = np.random.default_rng(49)
+    X = pd.DataFrame({"x": rng.normal(size=1500)})
+    gamma, lognormal = _pair([GammaLS(), sg.LogNormalLS()], X, rng.gamma(2.0, 50.0, 1500))
+    y = stats.lomax.rvs(1.3, scale=100.0, size=1500, random_state=rng) + 1.0
+    for bounds in (None, (0.0, None), (0.5, None)):
+        result = _both_routes(gamma, lognormal, X, y, truncation=bounds)
+        assert result.score == "log"
+        assert sum("heavy tail" in note for note in result.notes) == 1
+
+
+def test_a_row_outside_a_bound_that_changes_nothing_is_refused(two_gamma_lss) -> None:
+    """An uncensored 0 under ``truncation=(0, None)`` would be scored under a mean score instead of being refused as outside the truncation bounds."""
+    a, b, X, y = two_gamma_lss
+    y = np.where(np.arange(len(y)) == 3, 0.0, y)
+    for route in (sg.compare, SuperLSS.compare):
+        with pytest.raises(ValueError, match="outside the truncation bounds"):
+            route(a, b, X, y, truncation=(0.0, None), which="squared_error")
+
+
+def test_rows_without_a_log_score_default_to_a_score_for_the_mean() -> None:
+    """``SuperLSS`` pairs whose weights or outcomes have no valid log-likelihood would fail instead of falling back to a mean score, or differ for a scalar outcome."""
+    rng = np.random.default_rng(550)
+    X = pd.DataFrame({"x": rng.normal(size=400)})
+    y = rng.gamma(2.0, np.exp(0.3 * X["x"]))
+    laws = _pair([GammaLS(), sg.LogNormalLS()], X, y)
+    assert _both_routes(*laws, X, y).score == "log"
+    assert _both_routes(*laws, X, y, sample_weight=rng.integers(1, 5, 400)).score == "gamma"
+
+    counts = rng.poisson(np.exp(0.3 * X["x"])).astype(float)
+    poisson = _pair([sg.PoissonLS()], X, counts)[0]
+    assert _both_routes(poisson, poisson, X, counts / 2.0).score == "poisson"
+
+    laws = _pair([sg.GaussianLS(), sg.TweedieLSS()], X, rng.gamma(counts, 1.0))
+    scalar = _both_routes(*laws, X, 0.0)
+    assert scalar.score == "squared_error"
+    assert scalar.to_json() == _both_routes(*laws, X, np.zeros(400)).to_json()
 
 
 # --------------------------------------------------------------------------- #

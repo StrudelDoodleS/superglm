@@ -195,8 +195,12 @@ Limits:
   interaction knots from each year's rows, and `knot_summary()` lists the main
   spline's knots alone. Pass the same `knots=` and `boundary=` on the spline in
   both models (on `basis=Spline(...)` for an `OrderedCategorical`, refitting
-  `last_year` with them if needed). A cap on a curve by a factor can still be
-  refused on the same knots where a level has few claims.
+  `last_year` with them if needed). Where a level's curve in `last_year` was
+  held flat past the data support of that level, this year's curve for that
+  level is held flat from the same cut if no smooth curve meets the cap. This
+  does not apply on a stretch, on an `OrderedCategorical`, or when a reaching
+  cap meets a curve with a searched jump or kink; such a cap can still be
+  refused even on the same knots.
 - For two factors, a pair of levels last year has no estimate for is left free
   with a warning naming it. Any level or pair with no rows being fitted is 1.0.
 - For two factors, `against=` also accepts a dict keyed by level pairs in term

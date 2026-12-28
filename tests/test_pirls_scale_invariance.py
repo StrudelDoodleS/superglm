@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import warnings
 from fractions import Fraction
 
 import numpy as np
+import pandas as pd
 import pytest
 import scipy.linalg
 
+from superglm import Categorical, Numeric, SeparationWarning, SuperGLM
 from superglm.distributions import Gaussian, Poisson
 from superglm.links import IdentityLink, LogLink
 from superglm.penalties.group_elastic_net import GroupElasticNet
@@ -490,3 +493,108 @@ def test_public_nearly_inactive_group_finishes_with_a_certified_score():
         violation = scipy.linalg.norm(score + threshold * result.beta / beta_norm)
     bound = 32 * _EPS * (len(y) + X.shape[1]) * threshold
     assert violation <= bound
+
+
+@pytest.mark.parametrize("family", ["poisson", "gamma"])
+def test_a_fit_does_not_depend_on_the_scale_of_its_prior_weights(family):
+    """A ``SuperGLM`` fit with tiny or normalised prior weights would stop early as converged with wrong coefficients instead of matching unit-weight iterations and estimates."""
+    rng = np.random.default_rng(1)
+    n = 2_000
+    frame = pd.DataFrame({"x": rng.uniform(size=n)})
+    mean = np.exp(-1.0 + 1.5 * frame["x"].to_numpy())
+    y = rng.poisson(mean).astype(float) if family == "poisson" else rng.gamma(2.0, mean / 2.0)
+
+    def fit(weight):
+        model = SuperGLM(family=family, features={"x": Numeric()}, selection_penalty=0.0)
+        return model.fit(frame, y, sample_weight=np.full(n, weight)).result
+
+    unit = fit(1.0)
+    for weight in (1.0 / n, 1e-9):
+        small = fit(weight)
+        assert small.converged
+        assert small.n_iter == unit.n_iter
+        np.testing.assert_allclose(small.beta, unit.beta, rtol=1e-10)
+
+
+@pytest.mark.parametrize("solver", ["gram", "qr"])
+def test_a_fit_does_not_depend_on_how_equal_rows_are_joined(solver):
+    """A Poisson rate fit would depend on weight units or on whether identical rows are aggregated or split, stopping early with wrong group means."""
+    kilometres, claims = np.array([1.0e8, 2.5e7]), np.array([125.0, 100.0])
+    rounds = set()
+    for copies in (1, 5):
+        frame = pd.DataFrame({"region": np.repeat([0.0, 1.0], copies)})
+        rate = np.repeat(claims / kilometres, copies)
+        for unit in (1.0, 1.0 / kilometres.sum(), 1e-9):
+            model = SuperGLM(
+                family="poisson",
+                features={"region": Numeric()},
+                selection_penalty=0.0,
+                direct_solve=solver,
+            )
+            weight = np.repeat(kilometres * unit / copies, copies)
+            result = model.fit(frame, rate, sample_weight=weight).result
+            assert result.converged
+            rounds.add(result.n_iter)
+            np.testing.assert_allclose(model.predict(frame), rate, rtol=1e-8)
+    assert len(rounds) == 1
+
+
+@pytest.mark.parametrize("solver", ["gram", "qr"])
+@pytest.mark.parametrize("family", ["poisson", "binomial"])
+def test_a_small_group_beside_a_large_one_reaches_its_own_mean(family, solver):
+    """A small group beside a much larger weighted group would stop early with a badly wrong fitted mean because the large group's deviance hides its movement."""
+    frame = pd.DataFrame({"x": [0.0, 0.0, 1.0, 1.0]})
+    y = np.array([0.0, 1.0, 0.0, 1.0])
+    weight = np.array([8.5e8, 1.5e8, 3.0, 2.0])
+    model = SuperGLM(
+        family=family, features={"x": Numeric()}, selection_penalty=0.0, direct_solve=solver
+    )
+    assert model.fit(frame, y, sample_weight=weight).result.converged
+    np.testing.assert_allclose(model.predict(frame), [0.15, 0.15, 0.4, 0.4], rtol=1e-3)
+
+
+@pytest.mark.parametrize("low", [0.03, 0.05, 0.3])
+def test_a_slow_fit_is_converged_only_at_its_answer(low):
+    """A slowly converging Gamma log-link fit would stop early and claim convergence 3%–6% from the true mean instead of running until accurate or warning at ``max_iter``.
+
+    At mean ``exp(0.95 x)`` both Gamma score equations vanish, so the true slope is 0.95.
+    """
+    x = np.repeat([-1.0, 0.0, 1.0], 10)
+    mean = 1000.0 * np.exp(0.95 * x)
+    frame = pd.DataFrame({"x": x})
+    model = SuperGLM(family="gamma", features={"x": Numeric()}, selection_penalty=0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = model.fit(frame, mean * np.where(x == 0.0, 3.0 - 2.0 * low, low)).result
+    gap = np.max(np.abs(model.predict(frame) / mean - 1.0))
+    assert result.converged == (low == 0.3)
+    assert gap < 1e-3 or not result.converged
+
+
+@pytest.mark.pins_behaviour
+def test_a_book_without_claims_stops_at_once():
+    """Pins that an all-zero Poisson response (zero deviance scale) still converges in one iteration with near-zero predictions."""
+    frame = pd.DataFrame({"x": np.linspace(0.0, 1.0, 50)})
+    model = SuperGLM(family="poisson", features={"x": Numeric()}, selection_penalty=0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = model.fit(frame, np.zeros(50)).result
+    assert result.converged
+    assert result.n_iter == 1
+    assert np.max(model.predict(frame)) < 1e-9
+
+
+@pytest.mark.pins_behaviour
+def test_a_small_level_without_claims_costs_no_rounds():
+    """Pins that a separated zero-response level does not stall convergence of a large Poisson fit because boundary-heading rows are excluded from the mean-step check."""
+    rng = np.random.default_rng(3)
+    n = 50_000
+    level = np.where(np.arange(n) < 5, "none", rng.choice(["a", "b", "c"], n))
+    y = np.where(level == "none", 0.0, rng.poisson(0.1 + 0.05 * (level == "b"), n))
+    model = SuperGLM(
+        family="poisson", features={"level": Categorical(base="a")}, selection_penalty=0.0
+    )
+    with pytest.warns(SeparationWarning):
+        result = model.fit(pd.DataFrame({"level": level}), y).result
+    assert result.converged
+    assert result.n_iter == 5

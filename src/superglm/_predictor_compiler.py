@@ -45,9 +45,9 @@ from superglm.features.categorical import Categorical
 from superglm.features.constraint import reaches_interactions, rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.given_curve import (
+    meetable,
     read_given,
     read_given_crossing,
-    refuse_unmeetable,
     say_apart,
     say_free_levels,
 )
@@ -931,9 +931,10 @@ def _resolve_lambda_policies(spec: Any, infos: list[GroupInfo]) -> None:
 
 
 def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: int):
-    """A QP main effect's shape rows in solver coordinates, rebuilt from its raw rows.
+    """Return a QP main effect's shape constraints in solver coordinates.
 
-    None for a term whose only rules wait for a change point's position.
+    Returns ``None`` when all rules await a change point's position, or when the
+    rules are unmeetable until a searched jump or kink is placed (``given_curve.meetable``).
     """
     raw_builder = getattr(spec, "_build_monotone_constraints_raw", None)
     if raw_builder is None:
@@ -947,8 +948,8 @@ def _solver_qp_constraints(spec: Any, name: str, r_inv: NDArray | None, n_cols: 
         raise RuntimeError(
             f"QP constraint width for feature {name!r} does not match its solver-coordinate group"
         )
-    if not reaches_interactions(spec):
-        refuse_unmeetable(name, spec, constraints)
+    if not reaches_interactions(spec) and not meetable(name, spec, constraints):
+        return None
     waits = not constraints.n_constraints and rules_of(spec).change_points
     return None if waits else constraints
 
@@ -1335,6 +1336,8 @@ def _zero_rows(infos: Iterable[GroupInfo], gap: NDArray[np.bool_]) -> None:
     for info in infos:
         columns, support = info.columns, info.row_support
         if info.spline_cat_mask is not None:
+            if info.spline_cat_bin_idx_is_level:  # One entry per row of spline_cat_mask.
+                info.spline_cat_bin_idx = info.spline_cat_bin_idx[~gap[info.spline_cat_mask]]
             info.spline_cat_mask = info.spline_cat_mask & ~gap
             continue
         # Tensor subgroups share one basis and support object; transform each once.

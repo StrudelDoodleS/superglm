@@ -637,8 +637,8 @@ class TestMonotoneFixedLambdaREML:
 
     def test_fixed_lambda_constrained_fit_at_zero_deviance_publishes_pearson(self):
         """A constant response fits with zero deviance, where the REML scale profile
-        has no interior optimum and the unconstrained route refuses the fit; this route
-        publishes the solver's Pearson value, zero.  Mutation check: without the
+        has no interior optimum; this route publishes the solver's Pearson value,
+        zero.  Mutation check: without the
         boundary value the profiler's positive-deviance guard raised ValueError."""
         x = np.linspace(0, 1, 80)
         y = np.full(80, 3.0)
@@ -836,6 +836,7 @@ class TestSummaryMonotoneEngine:
     """summary() shows the monotone engine alongside the direction."""
 
     @pytest.mark.slow
+    @pytest.mark.pins_behaviour
     def test_summary_shows_engine_for_qp(self):
         """BSplineSmooth monotone summary shows 'qp' engine."""
         rng = np.random.default_rng(42)
@@ -857,8 +858,7 @@ class TestSummaryMonotoneEngine:
         model.fit(df[["x"]], df["y"])
         summary_str = str(model.summary())
 
-        assert "qp" in summary_str.lower()
-        assert "mono=increasing (qp)" in summary_str
+        assert "mono=increasing (qp" in summary_str
 
     @pytest.mark.slow
     def test_summary_shows_engine_for_pspline(self):

@@ -226,6 +226,8 @@ def test_predictors_and_their_errors(case):
 # (model key, superglm term name, mgcv table row). Smooth terms with mgcv p-values below
 # about 1e-5 are omitted because mgcv prints 0 or a coarse value there.
 P_VALUES = [
+    ("lss_curves", "value", "s(value)"),
+    ("lss_tensor", "value", "s(value)"),
     ("tensor", "age:value", "ti(age2,value2)"),
     ("curves_gaussian", "value", "s(value)"),
     ("curves_gaussian", "idle", "s(idle)"),
@@ -245,7 +247,8 @@ def test_p_values(model, term, name):
     """Term p-values in summary() or term_test() would disagree with mgcv.
 
     Pins SuperGLM and SuperLSS p-values for curves, a factor, a random effect, tensors, curves
-    by group and an ``"sz"`` factor smooth within 0.5%; REML stopping differences of 0.001 in
+    by group and an ``"sz"`` factor smooth within 0.5%, and the ``lss_curves`` curve on the
+    skewed ``value`` column within 2% (1.1% observed); REML stopping differences of 0.001 in
     log smoothing parameter can shift them by up to 0.3%.
     """
     if model.startswith("lss"):
@@ -256,7 +259,8 @@ def test_p_values(model, term, name):
     else:
         rows = _one_number(("mgcv", model)).summary()._coef_rows
         found = next(row.wald_p for row in rows if row.name == term and row.wald_p is not None)
-    assert found == pytest.approx(KEPT["mgcv"][model]["p"][name], rel=5e-3)
+    within = 2e-2 if (model, term) == ("lss_curves", "value") else 5e-3
+    assert found == pytest.approx(KEPT["mgcv"][model]["p"][name], rel=within)
 
 
 @pytest.mark.pins_behaviour

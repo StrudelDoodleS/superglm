@@ -209,7 +209,9 @@ def test_a_test_line_has_the_figures_of_the_tables_row(every_kind):
             continue
         rank = f"{row.rank:.1f}".removesuffix(".0")
         p = "p <0.001" if row.p_value < 0.001 else f"p = {row.p_value:.3f}"
-        assert line.words.endswith(f"chi2({rank}) = {row.statistic:,.1f}, {p}")
+        # An "fs" term reports its simulated likelihood ratio rather than a chi-square test.
+        law = "simulated likelihood ratio" if row.term.endswith(":fs") else f"chi2({rank})"
+        assert line.words.endswith(f"{law} = {row.statistic:,.1f}, {p}")
     (jump,) = [line for line in _lines(table) if line.name == "jump at 40"]
     assert jump.under and jump.words == ""
     assert (jump.coef, jump.se) == tuple(table.loc[2, ["estimate", "se"]])
@@ -341,6 +343,16 @@ def test_a_level_reads_as_its_relativity_in_the_rating_table(claims):
         filed = blocks[key].table.set_index("gas")["Relativity"]
         (diesel,) = [line for line in _lines(table, at) if line.name == "Diesel"]
         assert math.exp(sign * diesel.coef) == pytest.approx(filed["Diesel"], rel=1e-9)
+
+
+def test_a_tweedie_power_is_printed_on_its_own_scale():
+    """A Tweedie ``SuperLSS`` summary would show the power intercept only on the bounded link scale instead of also printing the fitted power between 1 and 2 in the heading."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"g": rng.choice(list("ab"), 1000)})
+    y = np.array([rng.gamma(2.0, 500.0, k).sum() for k in rng.poisson(0.5, 1000)])
+    model = _quiet(sg.SuperLSS(sg.TweedieLSS(), mean=[sg.cat("g")]).fit, X, y)
+    power = model.predict_parameters(X)["power"].iloc[0]
+    assert f"power {power:.3f}" in " ".join(_said(model.summary(), 2))
 
 
 def test_names_are_escaped_and_a_long_one_stands_above_its_figures(claims):

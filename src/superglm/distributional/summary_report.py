@@ -215,7 +215,12 @@ def summary(
     for spec, predictor in zip(fitted.family.parameters, predictors, strict=True):
         own = [row for row in rows if row.cells["parameter"] == predictor.name]
         edf = sum(row.cells["edf"] for row in own)
-        facts = f"{link_name(predictor.state.link).replace('_', ' ')} link, edf {edf:,.1f}"
+        link = link_name(predictor.state.link)
+        facts = f"{link.replace('_', ' ')} link, edf {edf:,.1f}"
+        if link == "bounded_power" and predictor.predictor.intercept:
+            # Show the intercept on the power scale (1, 2) alongside the bounded link.
+            power = float(predictor.state.link.inverse(predictor.coefficients[0]))
+            facts += f", intercept is {predictor.name} {power:.3f}"
         reader = _Reader(fitted, predictor)
         lines = tuple(line for row in own for line in reader.lines(row))
         parameters.append(Parameter(predictor.name, facts, _meaning(spec), lines))
@@ -332,7 +337,9 @@ class _Reader:
         test = "no test"
         if math.isfinite(p):
             chance = _p(p) if p < 0.001 else f"= {_p(p)}"
-            test = f"chi2({f'{rank:.1f}'.removesuffix('.0')}) = {statistic:,.1f}, p {chance}"
+            law = f"chi2({f'{rank:.1f}'.removesuffix('.0')})"
+            law = law if prepared.drawn is None else "simulated likelihood ratio"
+            test = f"{law} = {statistic:,.1f}, p {chance}"
         special = group.subgroup_type == "special"
         name = group.name if group.level is None else str(group.feature_name)
         name, words = "special levels" if special else name, f"{kind}, {test}"

@@ -987,6 +987,7 @@ def _lss_forecast(
     censored: Any,
 ) -> Forecast:
     from superglm._frame import as_eager_frame
+    from superglm.distributional._common import require_laws
     from superglm.distributional.checks.calibration import _retained_rows
     from superglm.distributional.family import DefaultPredictionFamily, family_label
     from superglm.distributional.observation import unvalidated_bound_arrays
@@ -1015,6 +1016,7 @@ def _lss_forecast(
     )
     with np.errstate(over="ignore", invalid="ignore"):
         kept_mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+    require_laws(family, theta, rows.positions, n, "a mean check")
     weights = np.zeros(n, dtype=np.float64)
     weights[rows.positions] = rows.weights
     mean = np.full(n, np.nan)

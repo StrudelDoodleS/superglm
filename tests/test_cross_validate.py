@@ -2025,7 +2025,7 @@ class TestGiniScorer:
         assert reverse == pytest.approx(-1.0)
 
     def test_gini_all_zero_response(self, poisson_data, base_model):
-        """Gini scorer returns 0.0 when all y=0 (no division by zero)."""
+        """Folds whose outcomes are all zero would report a Gini of 0 instead of NaN."""
         df, y, _ = poisson_data
         y_zero = np.zeros_like(y)
         result = cross_validate(
@@ -2035,7 +2035,22 @@ class TestGiniScorer:
             cv=SimpleKFold(3),
             scoring="gini",
         )
-        assert all(np.isfinite(result.fold_scores["gini"]))
+        assert np.all(np.isnan(result.fold_scores["gini"]))
+
+    def test_a_fold_without_claims_is_left_out_of_the_mean_gini(
+        self, poisson_data, base_model, caplog
+    ):
+        """A cross-validation fold with zero total response would score 0 and bias the mean Gini instead of logging a warning, returning NaN and being omitted from the mean."""
+        df, y, _ = poisson_data
+        held_out = next(iter(SimpleKFold(3).split(df)))[1]
+        y = y.copy()
+        y[held_out] = 0.0
+        with caplog.at_level("WARNING"):
+            result = cross_validate(base_model, df, y, cv=SimpleKFold(3), scoring="gini")
+        folds = result.fold_scores["gini"].to_numpy()
+        assert np.isnan(folds[0]) and np.all(np.isfinite(folds[1:]))
+        assert result.mean_scores["gini"] == pytest.approx(np.mean(folds[1:]), rel=1e-12)
+        assert sum("Gini" in record.getMessage() for record in caplog.records) == 1
 
     @pytest.mark.parametrize(
         ("y", "sample_weight"),

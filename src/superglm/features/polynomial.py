@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 import numpy as np
 import scipy.linalg as la
-from numpy.polynomial.legendre import legvander
+from numpy.polynomial import legendre
 from numpy.typing import NDArray
 
 from superglm.features.hand_drawn import with_drawn
@@ -166,7 +166,7 @@ class Polynomial:
 
     def _seed_basis(self, x_scaled: NDArray) -> NDArray:
         """Legendre seed for degrees 0..degree (constant column included)."""
-        return legvander(x_scaled, self.degree)
+        return legendre.legvander(x_scaled, self.degree)
 
     def _components(self, seed: NDArray) -> NDArray:
         """Push a seed-basis matrix through the stored triangular factor.

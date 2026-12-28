@@ -24,8 +24,8 @@ Test file names are in `tests/` unless another folder is given. Where a script i
 
 - **Surfaces and factor smooths in the workbook:** none; compared only with our own `predict` (other workbook tables are checked on pull requests against mgcv, glmmTMB and R).
 - **Simpler and less-used terms:** none for `"bs"` and `"ns"` splines, steps between ordered levels, polynomials, change points, joined levels, number-by-factor, number-by-number or polynomial pairs, the value shown for claimless levels, or `Piecewise` beyond one rising line against SciPy.
-- **Negative binomial size and Tweedie power with REML:** beside curves or random effects, pull requests check negative binomial size only to 5%–10% (and it must only pass 100 on the French book against mgcv's 17,541) and do not check Tweedie power; by hand on 27 December 2026, negative binomial size is 2.5% to 10% too high (a known fault) and Tweedie power is 0.11 to 0.12 too low beside a thin random effect (an open fault).
-- **Curve p-values in `SuperLSS` and robust standard errors:** in `SuperLSS`, a curve on a skewed column, an `OrderedCategorical` and an `"fs"` factor smooth have three open faults found by hand against mgcv and no pull-request check; robust and cluster standard errors have none with curves or in `SuperLSS`.
+- **Tweedie power with REML:** no pull request checks Tweedie power beside curves or random effects; by hand on 27 December 2026 it is 0.11 to 0.12 too low beside a thin random effect (an open fault). Negative binomial size is checked to 0.001 against mgcv beside two curves and beside two curves with a random effect on one synthetic dataset; on the French motor dataset it must only exceed 100 (where mgcv gives 17,541).
+- **Some curve p-values in `SuperLSS` and robust standard errors:** in `SuperLSS`, p-values for `OrderedCategorical` splines and `"fs"` factor smooths have no outside pull-request check (curves on skewed columns are checked against mgcv in `test_outside_answers.py`); robust and cluster standard errors have none with curves or in `SuperLSS`.
 - **Binned fits (`discrete=True`):** checked against mgcv only for Poisson with a random effect, `"fs"` and `"sz"` factor smooths, the AIC count and `curve_check`; everything else is checked only against our unbinned fit.
 - **Large-loss laws and splices as whole fits:** none for `TwoPieceLogNormalLSS`, `ZIT` or whole `Splice` fits; `LomaxLSS`, curve-free censored or truncated fits and `Splice` pieces use SciPy on written-out likelihoods, with none for censored or truncated amounts with a curve.
 - **Intervals of a chance or a layer:** none (quantile intervals and `portfolio` are checked for a hurdle gamma against R's simulation).
@@ -97,7 +97,7 @@ Libraries and uses not covered yet, and the gap each could close:
 | | pscl | The yes/no half of a two-model hurdle, complementary log-log link, no curves: 1e-6 | `test_outside_pins.py` | PR |
 | | mgcv | All terms: 14 of 18 agree, 3 are close, 1 is off | | sweep |
 | `NegativeBinomial` | mgcv | Size found with REML: 10% and 5% on two books | `test_nb_theta_estimation_correctness.py`; `dispersion_mgcv_reference.R` | PR |
-| | mgcv | 1,200-policy book: size 2.5% too high, and 10% beside a random effect: a known fault | `outside_answers_mgcv.R` | by hand, 27 December 2026 |
+| | mgcv | 1,200-row dataset, two curves, and two curves with a random effect: size 0.001, linear predictors 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | | glmmTMB, MASS, gamlss | AIC and BIC with the size found, no curves: 0.001 | `test_information_criteria.py`; `aic_engines_reference.R` | PR |
 | | mgcv | French counts with the size *given* as 1000: degrees of freedom within 2, average 5% | `test_realdata_parity.py` | real data |
 | | mgcv, glmmTMB | All terms: 25 of 27 agree | | sweep |
@@ -202,7 +202,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `fit_ncv` | mgcv | Gaussian and Poisson, five ways of holding out: score, fit, standard errors | `test_fit_ncv_mgcv.py`; `ncv_mgcv_reference.py`, `ncv_mgcv_reference.R` | PR |
 | | mgcv | Poisson with an offset, leaving out rows or groups: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | | none | Other families | | |
-| Size of a negative binomial | mgcv | 10% and 5%, see `NegativeBinomial` | | PR |
+| Size of a negative binomial | mgcv | 0.001 on one dataset, 10% and 5% on two others, see `NegativeBinomial` | | PR |
 | | mgcv | French counts: ours need only pass 100, where mgcv has 17,541 | `test_realdata_parity.py` | real data |
 | | own reference | Interval of the size, against SciPy: 2e-6 | `test_profile_ci.py` | PR |
 | | MASS, R | Without curves: size 1e-5; 95% interval 0.1% (ours holds the mean fixed) | `test_outside_answers.py`; `outside_answers_r.R` | PR |
@@ -246,9 +246,9 @@ Every density below, together with its derivatives, is checked on every pull req
 | | mgcv | Robust standard errors beside a random effect, Poisson: 1e-6 | `test_random_effect_mgcv_parity.py` | PR |
 | | none | With curves, and in `SuperLSS` | | |
 | p-value of a curve | mgcv | Two: a Poisson P-spline (1e-6) and a closed curve (0.1%) | `test_wood_pvalue.py`, `test_outside_pins.py`; `wood_pvalue_mgcv_reference.R` | PR |
-| | mgcv | Gaussian curves and a tensor, plus in `SuperLSS` an idle curve, random effect, tensor, curves by group and `"sz"`: 0.5% | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
-| | mgcv | In `SuperLSS`, a curve on a skewed column, an `OrderedCategorical` and `"fs"` are off: three faults, open | | by hand, 27 December 2026 |
-| p-value of a factor | mgcv, statsmodels | Joint tests and `drop1`: 1e-6 (except `drop1` on a Gamma or Tweedie factor with three or more levels, which divides by the larger of the fitted dispersion and the dispersion implied by the reduced fit) | `test_outside_pins.py`, `test_audit_cross_oracles.py` | PR |
+| | mgcv | Gaussian curves and a tensor, plus in `SuperLSS` an idle curve, skewed-column curves (`lss_tensor` 0.5%, `lss_curves` 2%), random effect, tensor, curves by group and `"sz"`: 0.5% otherwise | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
+| | none | `SuperLSS` p-values for `OrderedCategorical` splines and `"fs"` factor smooths | | |
+| p-value of a factor | mgcv, statsmodels | Joint tests and `drop1`: 1e-6 | `test_outside_pins.py`, `test_audit_cross_oracles.py` | PR |
 | Degrees of freedom | mgcv | 0.001 to 0.02 in most rows above | | PR |
 | AIC and BIC | glmmTMB, gamlss, MASS | Gamma, negative binomial, Tweedie, no curves: 0.001 | `test_information_criteria.py` | PR |
 | | mgcv | What smoothing adds, six families: 0.02 | the same; `aic_count_reference.R` | PR |
@@ -288,7 +288,6 @@ These known differences between libraries can look like faults when comparing fi
 - `gam()` reports Fletcher's dispersion; ours is Pearson's. They are the same for gamma with a log link.
 - The log-likelihood it prints for a multinomial is higher than ours by one for each row of the reference class.
 - With a repeated column it drops one and shows zero; we say which are not determined.
-- `bs="bs"` charges for bends between the ends of the data; ours also charges beyond them.
 - `gammals()` curves the logarithm of the dispersion, which is twice our logarithm of the CV, and has a lower limit on it.
 
 **glmmTMB**

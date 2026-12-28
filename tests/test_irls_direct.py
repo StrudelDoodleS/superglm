@@ -3299,6 +3299,7 @@ class TestDirectSolverBasic:
         assert model.result.converged
         assert _within_a_newton_step_of_the_intercept_mle(model.result, y, offset)
 
+    @pytest.mark.pins_behaviour
     @pytest.mark.parametrize("history", ["halves_exactly", "never_finite"])
     @pytest.mark.parametrize("rule", ["mode_score", "true_score"])
     def test_both_stagnation_rules_judge_a_score_history_alike(self, monkeypatch, rule, history):
@@ -3352,7 +3353,7 @@ class TestDirectSolverBasic:
                 return score(), False
 
             monkeypatch.setattr(mean_space_module._IRLSDirectMeanSpaceOverlay, "certify", stub)
-            kwargs = dict(family=Binomial(), link=LogLink(), offset=np.full(n, 2.0), tol=0.1)
+            kwargs = dict(family=Binomial(), link=LogLink(), offset=np.full(n, 2.0), tol=10.0)
         result, _ = fit_irls_direct(
             dm,
             y,

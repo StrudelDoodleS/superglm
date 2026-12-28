@@ -59,11 +59,17 @@ Section 2.4 also settles which rows ``f_hat`` is evaluated on: the statistic is
 computed through the QR factor of the term's model matrix, and "for large
 datasets, little is usually gained by using the whole of ``X_j`` to compute
 ``T_r``, and we might as well use a random sample of ``n_s`` of its rows".
-A one-variable term is therefore evaluated on its own ``n_points`` grid across
-the training range -- the same grid the reported effect uses -- and a continuous
-or mixed smooth interaction on the training design itself. Categorical cell
+Every curve and smooth interaction is evaluated on its own fit's rows and columns
+(``_row_root``), rather than an even grid that would weight a skewed column's sparse tail
+equally with its body. Categorical cell
 interactions and numeric-by-categorical slopes use the same coefficient-block
 Wald chi-square test as a factor, without reading training rows.
+
+**An ``"fs"`` interaction** has no effect when all its variance components are zero, on the
+boundary of the parameter space. It is tested with a restricted likelihood ratio statistic
+whose null distribution is simulated (Crainiceanu and Ruppert 2004, *JRSS B* 66(1), 165-185;
+Greven et al. 2008, *JCGS* 17(4), 870-891, holding other variance components fixed; Chen,
+Xiao and Staicu 2019, arXiv:1906.03320, on working responses).
 
 **A random effect** is tested by Wood (2013), *Biometrika* 100(4), 1005-1010, "A simple
 test for random effects in regression models": ``b' V^-1 b`` for its levels ``b`` and their
@@ -93,7 +99,8 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from functools import reduce
+from functools import partial
+from itertools import product
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -103,6 +110,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._group_matrix._group_matrix_execution import MatrixExecutionPlan
 from superglm._row_arrays import label_values
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
@@ -117,13 +125,10 @@ from superglm.distributional.posterior import (
     simultaneous_critical_value,
 )
 from superglm.distributional.prediction_design import (
-    DESIGN_BLOCK_ROWS,
     DesignRows,
-    InteractionReader,
     _required_columns,
     build_feature_rows,
     build_predictor_design,
-    map_blocks,
     own_predictor,
 )
 from superglm.distributional.predictor import on_fitted_axis
@@ -151,6 +156,7 @@ from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
 from superglm.features.random_effect import RandomEffect
 from superglm.links import _is_shifted_log_link
+from superglm.reml.penalty_algebra import penalty_component_dense_matrix
 from superglm.solvers._structured.arrow import (
     ArrowInverse,
     Matrix,
@@ -160,10 +166,9 @@ from superglm.solvers._structured.arrow import (
     row_forms,
     square_trace,
 )
-from superglm.solvers.rank import _leaf_qr, _tsqr_merge
 from superglm.stats.wood_pvalue import shrunk_tail, term_test_basis, wood_test_smooth
 from superglm.terms import resolve_label
-from superglm.types import reported_groups, reported_lambdas
+from superglm.types import reported_lambdas
 
 if TYPE_CHECKING:
     from superglm.inference._term_types import MissingLevel
@@ -206,6 +211,8 @@ POPULATION_NOTE = (
     "in the intercept, not this term's coefficients alone; judge it from its standard errors or "
     "confidence band"
 )
+#: Note reported in place of a term test for an ``"fs"`` interaction under non-unit case weights.
+CASE_WEIGHTS_NOTE = "no test: null distribution is unknown for case weights other than 1"
 #: What the intercept of a parameter with a repaired term reports in place of its inference.
 REPAIRED_INTERCEPT_NOTE = (
     "re-estimated after the post-fit repair of {terms} (Constraint.postfit): inference withheld"
@@ -414,10 +421,12 @@ class _PreparedTermTest:
     # Fixed-covariance block read by the test of a random effect or closed curve
     # (paired with ``closed_influence``).
     random_effect: Matrix | None
-    # For interactions, populated as the QR ``R`` factor over the rows by ``_with_row_factors``.
+    # ``_row_root`` factor for a curve or smooth interaction, or ``None``.
     design: NDArray[np.float64] | None
     alternative_edf: float | None
     closed_influence: NDArray[np.float64] | None = None
+    # Cached ``_drawn_curves_test`` triple for an ``"fs"`` term, or ``None``.
+    drawn: tuple[float, float, float] | None = None
     term_basis: NDArray | None = None
     # Why there is no test, or "".
     withheld: str = ""
@@ -1228,6 +1237,38 @@ def _closed_curve_wald(
     return statistic, float(np.trace(own)), shrunk_tail(statistic, np.linalg.eigvals(own).real)
 
 
+def _drawn_curves_test(
+    beta: NDArray, block: NDArray, own: NDArray, penalties: Sequence[NDArray]
+) -> tuple[float, float, float]:
+    """Return ``(statistic, tr(own), p_value)`` for an ``"fs"`` term (see module docstring).
+
+    Evaluates twice the restricted log-likelihood gain over a grid of variance ratios and
+    active penalty subsets. Null draws use standard normals for the whitened score with a
+    fixed seed so repeated calls agree, and compute Barnard's p-value.
+    """
+    inverse, width = np.linalg.pinv(block, hermitian=True), len(beta)
+    information = inverse @ own
+    size, axes = np.linalg.eigh(0.5 * (information + information.T))
+    read = size > 1e-12 * max(size[-1], np.finfo(np.float64).tiny)
+    size, axes = np.sqrt(size[read]), axes[:, read]
+    draws = int(np.clip(2e7 / width**2, 999, 9_999))
+    normals = np.random.default_rng(0).standard_normal((draws, len(size)))
+    scores = np.vstack([axes.T @ (inverse @ beta) / size, normals])
+    # Each penalty acts on a diagonal subset of coefficients; penalties from the third onward share one variance.
+    on = [penalty.diagonal() > 0.0 for penalty in penalties]
+    roots = [(axes * size)[at] for at in (*on[:2], np.any(on[2:], axis=0)) if np.any(at)]
+    shares = [root.T @ root * (len(size) / np.sum(root**2)) for root in roots if root.any()]
+    gain = np.zeros(1 + draws)
+    for acting in list(product((0.0, 1.0), repeat=len(shares)))[1:]:
+        ratio, turn = np.linalg.eigh(sum(a * share for a, share in zip(acting, shares)))
+        squares = (scores @ turn) ** 2
+        for variance in np.logspace(-3.0, 4.0, 15):
+            grown = variance * np.maximum(ratio, 0.0)
+            gain = np.maximum(gain, squares @ (grown / (1.0 + grown)) - np.log1p(grown).sum())
+    p_value = np.mean(gain >= gain[0] * (1.0 - 1e-9))
+    return float(gain[0]), float(np.trace(own)), float(p_value)
+
+
 def term_effect(
     fitted: Any,
     X_train: FrameLike | EagerFrame,
@@ -1526,12 +1567,12 @@ def term_test(
 ) -> TermTest:
     """Test one term against zero.
 
-    A term with a one-dimensional grid gets the Wood (2013) statistic quoted in
+    A curve or smooth interaction uses the Wood (2013) statistic quoted in
     the module docstring, at rank ``nu = sum diag(2F - FF)`` over the term's
     coefficients and against the chi-square mixture of section 2.3 -- the scale
-    is modelled here, so the reference is never an F.  Smooth interactions have
-    no one-dimensional grid and are evaluated on the training design instead,
-    which is the construction of section 2.4 without the subsample.  A factor,
+    is modelled here, so the reference is never an F.  Smooth terms are
+    evaluated on the fit's own rows and columns (``n_points`` is ignored), and
+    an ``"fs"`` interaction uses the simulated restricted likelihood ratio test.  A factor,
     a categorical cell interaction, or a numeric-by-categorical slope term gets
     the chi-square Wald test of its coefficient block without reading training
     rows.  A random effect, a closed curve with a period, and an interaction
@@ -1560,7 +1601,6 @@ def term_test(
         term,
         n_points=n_points,
     )
-    [prepared] = _with_row_factors(fitted, frame, fitted.layout.predictor(parameter), [prepared])
     matrix, resolved = _resolved_posterior_covariance(fitted, covariance)
     note = _covariance_note(covariance, resolved)
     if prepared.separation_note:
@@ -1608,11 +1648,13 @@ def _prepare_term_test(
     tested = () if parent is None or at_blank is not None else points_of(spec)
     compiled = _compiled_predictor(fitted, parameter).compiled
     labels = _coefficient_labels(compiled.interaction_specs.get(term) if spec is None else spec)
+    # Test a spline-backed ordered factor as a smooth curve rather than level by level.
+    ordered_curve = parent is None and getattr(spec, "basis_kind", None) == "spline"
     # Jumps, kinks, categorical cells and numeric-by-level slopes use the block Wald test.
     level_term = (
         bool(tested or labels)
         or at_blank is not None
-        or (spec is not None and _level_domain(spec) is not None)
+        or (spec is not None and _level_domain(spec) is not None and not ordered_curve)
     )
     identified = None
     separation_note = ""
@@ -1659,20 +1701,28 @@ def _prepare_term_test(
         _feature_label(fitted, parameter, term), compiled.interaction_specs
     ):
         withheld = POPULATION_NOTE
+    owner = next((g.feature_name for g in compiled.groups if g.name == str(term)), None)
+    drawn_curves = getattr(compiled.interaction_specs.get(owner), "basis", None) == "fs"
+    weights = fitted.fit_state.weight_provenance
+    if drawn_curves and weights.contract.semantics == "case" and not weights.all_unit:
+        withheld = withheld or CASE_WEIGHTS_NOTE
     # Closed curve or full-circle interaction only, not free special levels beside it.
-    closed = parent is None and any(
-        group.name == str(term)
-        and closes(compiled.specs, compiled.interaction_specs, group.feature_name)
-        for group in compiled.groups
-    )
-    design: NDArray[np.float64] | None = None
-    basis = grid = None
-    if spec is not None and not level_term:
-        column = _feature_label(fitted, parameter, term)
-        grid = _term_grid(frame, spec, column, points)
-        if not closed:
-            design = _own_columns(fitted, state, column, grid, term_slice)
-    if not (level_term or closed):
+    closed = parent is None and closes(compiled.specs, compiled.interaction_specs, owner)
+
+    def drawn_test() -> tuple[float, float, float]:
+        parts = [kept(fitted.inference, part) for part in ("covariance", "influence")]
+        blocks = [np.asarray(principal_block(part, term_slice)) for part in parts]
+        own = [part for part in fitted.layout.penalties if part.group_sl == term_slice]
+        return _drawn_curves_test(beta, *blocks, [penalty_component_dense_matrix(p) for p in own])
+
+    design = drawn = basis = grid = None
+    if drawn_curves and not withheld:
+        drawn = _kept_with(frame, fitted.inference, qualified, drawn_test)
+    if spec is not None and not level_term and not ordered_curve:
+        grid = _term_grid(frame, spec, _feature_label(fitted, parameter, term), points)
+    if not (level_term or closed or drawn_curves or withheld):
+        root = partial(_row_root, fitted, state, term, term_slice)
+        design = _kept_with(frame, fitted.inference, qualified, root)
         for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
             if group.name == str(term):
                 basis = term_test_basis(group, matrix)
@@ -1694,9 +1744,12 @@ def _prepare_term_test(
         closed_influence=(
             principal_block(kept(fitted.inference, "influence"), term_slice) if closed else None
         ),
+        drawn=drawn,
         design=design,
         alternative_edf=(
-            None if level_term or closed else _alternative_edf(fitted, term_slice, edf)
+            None
+            if level_term or closed or drawn_curves
+            else _alternative_edf(fitted, term_slice, edf)
         ),
         term_basis=basis,
         withheld=withheld,
@@ -1716,57 +1769,39 @@ def _prepare_term_test(
     )
 
 
-# Entry limit for cached interaction QR factors (~8 MB in float64, 1,000 columns square);
-# larger interactions are re-read on each summary rather than retained on the frame.
+# Maximum entry count for a cached ``_row_root`` (~8 MB in float64, 1,000 columns square);
+# larger interactions are recomputed on each summary rather than retained on the frame.
 _KEPT_FACTOR_SIZE = 1_000_000
 
 
-def _with_row_factors(
-    fitted: Any, frame: EagerFrame, state: Any, tests: list[_PreparedTermTest]
-) -> list[_PreparedTermTest]:
-    """Return ``tests`` with each interaction's ``design`` set to its row-block QR ``R`` factor.
+def _row_root(fitted: Any, state: Any, term: str, term_slice: slice) -> NDArray[np.float64]:
+    """Return a square root of ``X'X`` on a smooth term's fitted rows and columns.
 
-    Reuses cached factors in ``frame._row_factors`` and streams ``frame`` once in row blocks
-    for any unread interactions of ``state``, building only their own columns and caching
-    factors up to ``_KEPT_FACTOR_SIZE`` entries so no full dense matrix is built.
+    Wood's (2013, section 2.4) test reads training rows only through this factor: binned when
+    the fit was binned, weighted by frequency counts under frequency semantics, with blank rows
+    contributing zero.
     """
-    predictor, kept = _compiled_predictor(fitted, state.name), frame._row_factors
-    factors = dict(kept)
-    groups = reported_groups(predictor.compiled.groups)
-    owners: dict[str, Any] = {group.name: group.feature_name for group in groups}
-    specs = predictor.compiled.interaction_specs
-    waiting = [
-        test
-        for test in tests
-        if test.design is None and test.alternative_edf is not None and not test.withheld
-    ]
-    keys = {test.qualified: (id(specs[owners[test.term]]), test.term) for test in waiting}
-    unread = [test for test in waiting if keys[test.qualified] not in factors]
-    if unread:
+    compiled = _compiled_predictor(fitted, state.name).compiled
+    columns = zip(compiled.groups, compiled.design.group_matrices, strict=True)
+    start = state.coefficient_slice.start + (state.intercept_index is not None)
+    own = [x for group, x in columns if term_slice.start <= start + group.start < term_slice.stop]
+    fit, rows = fitted.fit_state, fitted.fit_state.retained_rows
+    counts = fit.row_counts if rows is None else rows.likelihood_weights.geometry_values
+    counts = np.ones(compiled.design.n) if counts is None else counts
+    gram = MatrixExecutionPlan(own, n=len(counts)).moments(counts).gram
+    scale = np.sqrt(np.maximum(gram.diagonal(), np.finfo(np.float64).tiny))
+    size, axes = np.linalg.eigh(gram / scale / scale[:, None])
+    size[size < len(size) * np.finfo(np.float64).eps * size[-1]] = 0.0
+    return np.sqrt(size)[:, None] * axes.T * scale
 
-        def block_factors(_: slice, columns: Mapping[str, NDArray]) -> list[NDArray[np.float64]]:
-            parts = [columns[test.term] for test in unread]
-            # Drop all-zero rows (such as other levels' rows) before each block QR.
-            return [_leaf_qr(part[part.any(axis=1)]) for part in parts]
 
-        names = dict.fromkeys(owners[test.term] for test in unread)
-        widths = [test.term_slice.stop - test.term_slice.start for test in unread]
-        found = map_blocks(
-            InteractionReader(frame, predictor, tuple(names)),
-            block_factors,
-            block_rows=max(DESIGN_BLOCK_ROWS, 2 * max(widths)),
-        )
-        # A zero-row frame yields no blocks; seed empty factors so zip(*found) aligns with unread.
-        found = found or [[np.empty((0, width)) for width in widths]]
-        for test, parts in zip(unread, zip(*found, strict=True), strict=True):
-            key = keys[test.qualified]
-            factors[key] = specs[owners[test.term]], reduce(_tsqr_merge, parts)
-            if factors[key][1].size <= _KEPT_FACTOR_SIZE:
-                kept[key] = factors[key]
-    return [
-        replace(test, design=factors[keys[test.qualified]][1]) if test.qualified in keys else test
-        for test in tests
-    ]
+def _kept_with(frame: EagerFrame, held: Any, name: str, form: Callable[[], Any]) -> Any:
+    """Return ``form()``, cached on ``frame`` under ``name`` for the fit owning ``held``."""
+    known, key = frame._row_factors, (id(held), name)
+    found = known[key] if key in known else (held, form())
+    if np.size(found[1]) <= _KEPT_FACTOR_SIZE:
+        known[key] = found
+    return found[1]
 
 
 def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
@@ -1811,6 +1846,8 @@ def _term_test_from_covariance(
     if prepared.at_blank is not None:
         statistic, rank = float((prepared.beta[0] / prepared.at_blank.error(matrix)) ** 2), 1.0
         p_value = float(stats.chi2.sf(statistic, rank))
+    elif prepared.drawn is not None:
+        statistic, rank, p_value = prepared.drawn
     elif prepared.closed_influence is not None:
         assert prepared.random_effect is not None
         statistic, rank, p_value = _closed_curve_wald(
@@ -2222,8 +2259,6 @@ def summary_rows(
                 n_points=200,
             )
             prepared_tests.setdefault(state.name, []).extend(_each_point(fitted, prepared))
-        if tests := prepared_tests.get(state.name):
-            prepared_tests[state.name] = _with_row_factors(fitted, frame, state, tests)
 
     if not has_intercept and not prepared_tests:
         return [], link_predictors(fitted), covariance

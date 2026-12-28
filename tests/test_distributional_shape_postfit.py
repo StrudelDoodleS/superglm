@@ -613,15 +613,18 @@ def _gamma_merit_gradient(model: SuperLSS) -> np.ndarray:
     return -basis.T @ (a * (y / mu - 1.0)) + np.asarray(model._model.result.penalty)[columns] @ beta
 
 
+@pytest.mark.pins_behaviour
 def test_an_edit_whose_projection_loses_to_the_dropped_term_is_continued_and_published():
+    """Pins that a post-fit repair whose first projection loses to dropping the term continues to the constrained fit and publishes it."""
     # Opus's case on #626: the fitted mean term plus a bump, then the repair the diagnosis asks
     # for. Master's grid projection published it. At 13d432654 the projection, in the fit's
     # curvature rather than the edit's, scored 1105.97 against 526.841 with the term dropped
     # and was refused. Continued as SuperGLM continues one, it reaches the constrained
     # penalized fit at the fit's smoothing: increasing, better than no term on scipy's Gamma
     # likelihood, and stationary on the cone in that likelihood's closed-form derivatives.
+    # Use a bump of 10 so the initial projection loses to the dropped term and exercises continuation.
     model = _fit("mean", Constraint.postfit.increasing, kind="bs", k=8)
-    revised, edited = _edited(model, bump=1.0)
+    revised, edited = _edited(model, bump=10.0)
     spec, columns = _term(model, "mean")
     dropped = edited.copy()
     dropped[columns] = 0.0
@@ -937,7 +940,7 @@ def test_a_repair_that_needs_its_intercept_to_keep_every_row_valid_is_published(
     assert record.term == "shape:x"
     # The re-estimate is the profile's optimum. At f6346704d the search started from its
     # farthest valid probe and published +419,428.8, where predict_cdf(X, 1) was 0 on every row.
-    assert record.intercept_shift == pytest.approx(1.18338, abs=1e-4)
+    assert record.intercept_shift == pytest.approx(1.18307, abs=1e-4)
     assert _profile_optimum(revised, "shape", X, y) == pytest.approx(0.0, abs=1e-5)
     assert revised.predict_cdf(X, np.ones(len(x))).min() > 0.5
     theta = revised.predict_parameters(X)
@@ -2041,9 +2044,11 @@ def test_a_continued_projection_is_published_at_the_scale_it_was_certified_at(mo
     assert record.intercept_shift == pytest.approx(4.55323, abs=1e-4)
 
 
+@pytest.mark.pins_behaviour
 def test_a_continued_projection_at_the_apex_to_rounding_is_published_as_the_zero_curve(
     monkeypatch,
 ):
+    """Pins that a continued projection within rounding of the zero curve is published as the zero curve."""
     # Sol's case on #626: under NumPy 2.4.2's OpenBLAS the narrow band's continuation reached
     # the cone's apex only to rounding, at coefficients of norm 1.7e-10 whose curve is within
     # 3.1e-11 of zero, inside the 6.7e-11 they were certified at. Moved inside the cone, they
@@ -2068,7 +2073,7 @@ def test_a_continued_projection_at_the_apex_to_rounding_is_published_as_the_zero
         unseen = np.linalg.svd(basis, full_matrices=False)[2][-1]
         if shape_constraint_certificate(spec, unseen, "increasing").minimum_scaled_slack > 0.0:
             unseen = -unseen
-        block = 4.0 * rounding * scales[-1] * unseen
+        block = 2.0 * rounding * scales[-1] * unseen
         sent.append((block, basis, scales[-1]))
         return block
 

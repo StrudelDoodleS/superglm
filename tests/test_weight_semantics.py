@@ -26,9 +26,13 @@ from superglm import (
     NegativeBinomial,
     Numeric,
     Poisson,
+    PoissonLS,
     PriorWeightLatticeWarning,
     Spline,
     SuperGLM,
+    SuperLSS,
+    offset,
+    term,
 )
 from superglm.distributions import Binomial, Tweedie, weighted_log_likelihood
 from superglm.reml.scale import (
@@ -1037,6 +1041,27 @@ class TestPriorCountingRatesAreQuiet:
             assert np.isfinite(metrics.log_likelihood)
         np.testing.assert_array_equal(y, original_y)
         np.testing.assert_array_equal(exposure, original_weights)
+
+    def test_the_exposure_as_offset_and_as_weight_warns_once(self):
+        """Passing the same scale factor as both log-offset and ``sample_weight`` in a count fit would silently double-count it instead of warning once, while valid count-offset and rate-weight fits stay silent."""
+        frame, counts, exposure = self._counts()
+        frame["o"] = o = np.log(exposure)
+        rates, x = counts / exposure, term("x", Numeric())
+
+        def said(model, *rows, **given):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                model.fit(frame, *rows, **given)
+            return sum("proportional to exp(offset)" in str(w.message) for w in caught)
+
+        def lss(*mean):
+            return SuperLSS(PoissonLS(), mean=[x, *mean], weight_semantics="case")
+
+        glm = SuperGLM(family=Poisson(), terms=[x])
+        assert said(glm, counts, sample_weight=exposure, offset=o) == 1
+        assert said(glm, counts, offset=o) == said(glm, rates, sample_weight=exposure) == 0
+        assert said(lss(offset("o")), counts, sample_weight=exposure) == 1
+        assert said(lss(offset("o")), counts) == said(lss(), counts, sample_weight=exposure) == 0
 
     def test_a_released_fit_reports_exactly_what_a_retained_one_does(self):
         """Releasing the rows must not change a single published number.

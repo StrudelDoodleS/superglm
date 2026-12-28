@@ -374,7 +374,8 @@ def _interval_blocks(knots, degree, order, excluded):
 
 def _interval_nodes(knots, degree, order, excluded):
     """Each unpinned interval's ``order``-th basis derivatives at its Gauss-Legendre nodes, and weights."""
-    unique_knots = np.unique(knots)
+    # Padded open knot vectors add ``degree`` intervals beyond each boundary, outside the spline domain.
+    unique_knots = np.unique(knots[degree : len(knots) - degree])
     starts, ends = unique_knots[:-1], unique_knots[1:]
     bounds = np.asarray(excluded, dtype=np.float64).reshape(-1, 2)
     pinned = (starts[:, None] >= bounds[:, 0]) & (ends[:, None] <= bounds[:, 1])

@@ -737,6 +737,11 @@ class GeneralizedGammaLSS(
         values[:, 2] = 0.0
         return values
 
+    @property
+    def mean_needs_law(self) -> bool:
+        """Return whether a row's mean requires a valid distribution (True for the mean parametrisation)."""
+        return self.parametrisation == "mean"
+
     #: Explanation appended to the prediction warning for rows where ``has_law`` is False.
     no_law_reason = (
         "On those rows the shape is negative with scale * |shape| >= 1, where no generalised "

@@ -558,13 +558,15 @@ def test_an_event_no_row_reaches_or_every_row_reaches_is_still_checked(calm):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.pins_behaviour
 def test_compare_body_equals_library(calm, halved):
     """The mean diagram, the overall difference and the power sweep are ``compare``'s, edit
     minus fit; the sweep's names are the card's own and its notes the editor's. Mutation check:
-    the fit compared against the edit flips every sign."""
+    the fit compared against the edit flips every sign.
+    Pins the editor card's numbers against ``compare(..., which="gamma")``."""
     body = compare_body(halved, calm.lss, calm.validation, None)
     library = sg.compare(
-        halved, calm.lss, calm.validation.X, calm.validation.y, murphy="mean"
+        halved, calm.lss, calm.validation.X, calm.validation.y, which="gamma", murphy="mean"
     ).to_json()
     assert body["mean"] == library["murphy"]
     assert body["overall"] == library["overall"]
@@ -849,12 +851,14 @@ def test_no_edit_and_the_fitted_rows_are_said(calm):
     )
 
 
+@pytest.mark.pins_behaviour
 def test_split_by_equals_compare_by(calm, halved):
     """A column the model does not read, by level: each group's difference, SE and t are
-    ``compare``'s by segment, its weight the group's rows."""
+    ``compare``'s by segment, its weight the group's rows.
+    Pins the editor card's split table against ``compare(..., which="gamma")``."""
     rows = _with_columns(calm.validation)
     body = compare_body(halved, calm.lss, rows, "year")
-    library = sg.compare(halved, calm.lss, rows.X, rows.y, by="year").by_segment
+    library = sg.compare(halved, calm.lss, rows.X, rows.y, which="gamma", by="year").by_segment
     assert body["by"]["column"] == "year" and body["by"]["kind"] == "levels"
     segments = body["by"]["segments"]
     assert [segment["label"] for segment in segments] == ["2019", "2020", "2021", "2022"]
@@ -905,16 +909,18 @@ def test_quantile_mode_has_its_own_split_table(calm):
         _close_widgets(session)
 
 
+@pytest.mark.pins_behaviour
 def test_split_by_bands_a_numeric_column(calm, halved):
     """A numeric column of more than 30 values is cut into five bands of equal weight, each
-    labelled by its least and greatest value."""
+    labelled by its least and greatest value.
+    Pins the editor card's banded split against ``compare(..., which="gamma")``."""
     rows = _with_columns(calm.validation)
     body = compare_body(halved, calm.lss, rows, "z")
     z = rows.X["z"].to_numpy()
     band = np.empty(len(z), dtype=int)
     band[np.argsort(z, kind="stable")] = np.arange(len(z)) * 5 // len(z)
     labels = np.array([f"{z[band == k].min():.6g} to {z[band == k].max():.6g}" for k in band])
-    library = sg.compare(halved, calm.lss, rows.X, rows.y, by=labels).by_segment
+    library = sg.compare(halved, calm.lss, rows.X, rows.y, which="gamma", by=labels).by_segment
     segments = body["by"]["segments"]
     assert body["by"]["kind"] == "number"
     assert [segment["label"] for segment in segments] == [
@@ -926,12 +932,14 @@ def test_split_by_bands_a_numeric_column(calm, halved):
         assert segment["mean_diff"] == row["mean_diff"] and segment["se"] == row["se"]
 
 
+@pytest.mark.pins_behaviour
 def test_split_groups_keep_their_identities_when_their_names_read_alike(calm, halved):
     """Rows are grouped by value, never by the text the table writes. Numbers whose six-figure
     texts coincide (Sol's 0.12345671 and 0.12345672, Codex's 1.0000001 and 1.0000002) are two
     groups of half the rows, each written in full with ``compare``'s numbers for its value, and
     a literal "(missing)" level and missing values are two groups. Mutation check: grouping by
-    the written text gives one group of every row and one of none."""
+    the written text gives one group of every row and one of none.
+    Pins the editor card's segment values against ``compare(..., which="gamma")``."""
     rows = calm.validation
     n = rows.n_obs
     alternate = np.arange(n) % 2 == 0
@@ -939,7 +947,7 @@ def test_split_groups_keep_their_identities_when_their_names_read_alike(calm, ha
         z = np.where(alternate, *pair)
         split = dataclasses.replace(rows, X=rows.X.assign(z=z))
         segments = compare_body(halved, calm.lss, split, "z")["by"]["segments"]
-        library = sg.compare(halved, calm.lss, split.X, split.y, by=z).by_segment
+        library = sg.compare(halved, calm.lss, split.X, split.y, which="gamma", by=z).by_segment
         assert [segment["label"] for segment in segments] == [repr(value) for value in pair]
         for segment, (_, row) in zip(segments, library.iterrows(), strict=True):
             assert segment["n"] == row["n"] == segment["weight"] == n // 2
@@ -950,7 +958,7 @@ def test_split_groups_keep_their_identities_when_their_names_read_alike(calm, ha
     split = dataclasses.replace(rows, X=rows.X.assign(hole=holes))
     segments = compare_body(halved, calm.lss, split, "hole")["by"]["segments"]
     labels = np.where(alternate, "a literal level", "a missing value")
-    library = sg.compare(halved, calm.lss, split.X, split.y, by=labels).by_segment
+    library = sg.compare(halved, calm.lss, split.X, split.y, which="gamma", by=labels).by_segment
     assert [segment["n"] for segment in segments] == [n // 2, n // 2]
     assert [segment["mean_diff"] for segment in segments] == list(library["mean_diff"])
 
@@ -989,21 +997,25 @@ def test_split_by_refuses_a_wide_text_column(calm, halved):
     )
 
 
+@pytest.mark.pins_behaviour
 def test_split_by_missing_values_are_one_segment(calm, halved):
-    """A missing label is one group, "(missing)", after the levels."""
+    """A missing label is one group, "(missing)", after the levels.
+    Pins the editor card's missing-value segment against ``compare(..., which="gamma")``."""
     rows = _with_columns(calm.validation)
     body = compare_body(halved, calm.lss, rows, "hole")
     labels = rows.X["hole"].fillna("(missing)").to_numpy()
-    library = sg.compare(halved, calm.lss, rows.X, rows.y, by=labels).by_segment
+    library = sg.compare(halved, calm.lss, rows.X, rows.y, which="gamma", by=labels).by_segment
     segments = body["by"]["segments"]
     assert [segment["label"] for segment in segments] == ["u", "v", "(missing)"]
     for segment in segments:
         assert segment["mean_diff"] == library.loc[segment["label"], "mean_diff"]
 
 
+@pytest.mark.pins_behaviour
 def test_split_segment_of_zero_weight_reads_none(calm, halved):
     """A group whose rows all have weight zero has no rows to read: its numbers are None and
-    its weight 0, and the other groups read the rows of weight."""
+    its weight 0, and the other groups read the rows of weight.
+    Pins the editor card's zero-weight segment handling against ``compare(..., which="gamma")``."""
     rows = _with_columns(calm.validation)
     weights = np.where(rows.X["year"] == 2022, 0.0, 1.0)
     weighted = dataclasses.replace(rows, sample_weight=weights)
@@ -1013,7 +1025,7 @@ def test_split_segment_of_zero_weight_reads_none(calm, halved):
     }  # fmt: skip
     kept = rows.X["year"] != 2022
     library = sg.compare(
-        halved, calm.lss, rows.X[kept], rows.y[kept.to_numpy()], by="year"
+        halved, calm.lss, rows.X[kept], rows.y[kept.to_numpy()], which="gamma", by="year"
     ).by_segment
     np.testing.assert_allclose(
         [s["mean_diff"] for s in segments[:3]], library["mean_diff"], rtol=1e-12, atol=0

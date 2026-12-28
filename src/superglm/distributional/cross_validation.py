@@ -19,6 +19,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
+from superglm.distributional._common import require_laws
 from superglm.distributional.checks.scores import (
     _retained_crps,
     _retained_log_score,
@@ -43,7 +44,7 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 from superglm.model.binding_ops import bind_feature_templates
-from superglm.validation import _normalized_gini
+from superglm.validation import _fold_gini
 
 logger = logging.getLogger(__name__)
 
@@ -87,12 +88,10 @@ def _scored_means(
     weights = (
         None if sample_weight is None else np.asarray(sample_weight, np.float64)[rows.positions]
     )
-    mean = np.asarray(
-        model._require_fitted().family.default_prediction(
-            model._require_fitted()._predict_parameters_resolved(rows.frame, rows.offsets)
-        ),
-        dtype=np.float64,
-    )
+    fitted = model._require_fitted()
+    theta = fitted._predict_parameters_resolved(rows.frame, rows.offsets)
+    require_laws(fitted.family, theta, rows.positions, rows.n_observations, "a score of the mean")
+    mean = np.asarray(fitted.family.default_prediction(theta), dtype=np.float64)
     return rows.response, mean, weights
 
 
@@ -106,21 +105,9 @@ def _actual_expected_parts(model, X, y, *, sample_weight=None, offset=None) -> t
 
 
 def _gini(model, X, y, *, sample_weight=None, offset=None) -> float:
-    """Normalized Gini of the conditional mean; NaN where the rows' total is not positive.
-
-    It measures how the mean orders a share of a positive total, so with none
-    there is no such share to order, on a response that can be negative or a
-    fold with no claims.
-    """
+    """Normalized Gini of the conditional mean; NaN where the rows' total is not positive."""
     require_scalar_response(model.family, "gini")
-    response, mean, weights = _scored_means(model, X, y, sample_weight, offset)
-    total = np.sum(response) if weights is None else np.sum(weights * response)
-    if total > 0.0:
-        return _normalized_gini(response, mean, weights)
-    logger.warning(
-        "A fold's total response is not positive, so it has no Gini, and the mean Gini leaves it out."
-    )
-    return float("nan")
+    return _fold_gini(*_scored_means(model, X, y, sample_weight, offset))
 
 
 def parts_ratio(numerator: float, denominator: float) -> float:

@@ -438,16 +438,20 @@ def test_reml_ranks_a_skewed_integrated_penalty_at_its_structural_rank(
         assert geometry.coordinate_map is None and geometry.raw_inputs is None
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("fit", ["fit", "fit_reml"])
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
 @pytest.mark.parametrize(
     ("kind", "sigma", "n_knots", "nullity"),
-    [("bs", 2.0, 20, 2), ("bs", 2.25, 20, 2), ("cr", 2.5, 10, 4)],
+    [("bs", 2.0, 20, 2), ("bs", 2.15, 20, 2), ("cr", 2.5, 10, 4)],
 )
 def test_select_splits_a_long_tail_binary64_still_resolves(
     kind, sigma, n_knots, nullity, discrete, fit
 ):
-    """These tails sit at 1.5e-13, 6.8e-15 and 6.3e-15 of the largest curvature. The
+    """Pins that ``select=True`` splits long-tailed smooths that binary64 still resolves.
+
+    These tails sit at 3.8e-14, 6.0e-15 and 6.3e-15 of the largest curvature (``bs`` on
+    lognormal(0, 2.15), integrated over the data domain). The
     split refused anything under 32 times the eigensolver's ``p(n) eps`` (1.7e-13 here),
     30 times above that resolution for bs on lognormal(0, 2); 0.39 fitted them. It now
     refuses only where Rump's test cannot certify the range penalty positive definite

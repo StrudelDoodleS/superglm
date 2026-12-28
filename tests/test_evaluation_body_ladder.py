@@ -246,7 +246,7 @@ def test_superlss_compare_reads_bounds_as_the_top_level_compare(body):
     method = a.compare(b, X, y, truncation=WINDOW, by=segment)
     function = sg.compare(a, b, X, y, truncation=WINDOW, by=segment)
     assert method.to_json() == function.to_json()
-    with pytest.warns(UserWarning, match="pass the same truncation= and censored= for training"):
+    with pytest.warns(UserWarning, match="pass the rows' truncation= and censored= to compare"):
         a.compare(b, X, y)
 
 
@@ -561,6 +561,7 @@ BOUND_FORMS = {
         lambda n: {"truncation": (np.full(n, -np.inf), None), "censored": ["none"] * n},
         "complete",
     ),
+    "window from the support's end": (lambda n: {"truncation": (0.0, None)}, "complete"),
     "window": (lambda n: {"truncation": (None, U)}, "bounded"),
     "window with an infinite side": (lambda n: {"truncation": (-np.inf, U)}, "bounded"),
     "malformed pair": (lambda n: {"truncation": [None]}, "refused"),

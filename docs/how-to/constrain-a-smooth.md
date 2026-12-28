@@ -298,7 +298,10 @@ Limits:
 - An unmeetable cap is refused before the fit (reporting how far the closest
   curve misses), as is a term absent from `last_year`. Against a model with a
   step drawn by hand in the editor, a cap narrower than the step cannot be met
-  by a smooth curve and is refused. A narrow cap can fail
+  by a smooth curve and is refused. The same applies to any comparator curve in
+  `against=` that jumps: add `.jump(at=)` at the jump, or a change point whose
+  `within=` range contains it (candidate positions are the column's observed
+  values, or the first value of each of 256 bins when there are more). A narrow cap can fail
   when default knots or the covariate's range shift between years; to reuse
   last year's placement from a `SuperGLM`, read
   `own = last_year.knot_summary()["age"]` and pass
@@ -1207,3 +1210,8 @@ stronger than level-only ordinal constraints (Rufibach 2010; Barlow et al.
 2022; Helwig 2017; Hofner, Kneib and Hothorn 2016, §3.3; Meyer 2008, §1-2),
 costing roughly 1-8% of weighted SSE at $L \in [6, 12]$. Caps and `max_step`
 bind at the levels directly.
+
+Under a convex or concave rule, the curve spans the first and last declared
+levels even when an end level has no rows. An explicit `boundary=` stays as
+given, and any declared level beyond it is evaluated on the straight line
+continuing the curve from that boundary.

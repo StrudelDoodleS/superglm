@@ -62,6 +62,11 @@ class LinearConstraintSet:
     def n_params(self) -> int:
         return self.A.shape[1]
 
+    @property
+    def whole(self) -> NDArray:
+        """Return the constraint rows across the carrying group and all linked groups."""
+        return np.hstack([self.A, *(part for _, part in self.linked)])
+
     def is_feasible(
         self, theta: NDArray, tol: float = -1e-10, linked: Mapping[str, NDArray] | None = None
     ) -> bool:

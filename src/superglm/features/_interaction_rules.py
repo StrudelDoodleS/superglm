@@ -33,7 +33,7 @@ from superglm.features.constraint import (
     ConstraintSpec,
     rules_of,
 )
-from superglm.features.given_curve import refuse_unmeetable
+from superglm.features.given_curve import meetable
 from superglm.features.numeric import Numeric
 from superglm.types import GroupSlice, LinearConstraintSet
 
@@ -232,7 +232,7 @@ def attach_interaction_rows(
         sides = ispec._rule_sides(group.level, specs)
         _refuse_unordered(group.feature_name, rules, ispec.parent_names, sides)
         rows = _table_rows(rules, sides, _solver_map(matrix))
-        refuse_unmeetable(group.name, ispec, rows)
+        meetable(group.name, ispec, rows)
         if rows.n_constraints:
             group.monotone_engine, group.constraints = "qp", rows
         number, bounds = specs.get(ispec.parent_names[1]), rules._split(_BOUNDS)[0]

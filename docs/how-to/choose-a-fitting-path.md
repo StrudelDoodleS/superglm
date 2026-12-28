@@ -302,8 +302,8 @@ features, global splines and other random effects; beside a random effect, it
 also handles any number of factor smooths. It works with every family
 and link, and with both `basis="fs"` and `basis="sz"` factor smooths; the one
 exception under `direct_solve="auto"` is eliminating a random effect beside a
-factor smooth in a binomial model with a log link, which uses Gram because only
-Gram's smoothing search keeps the search inside predicted means below 1. See
+factor smooth in a binomial model with a log link, which uses Gram; both
+solvers keep predicted means below 1 there, so `direct_solve="structured"` fits it too. See
 [Credibility terms](../explanation/credibility-as-smoothing.md) for model
 semantics and the French motor example.
 

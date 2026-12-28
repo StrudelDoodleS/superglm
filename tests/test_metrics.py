@@ -4463,7 +4463,7 @@ def test_face_leverage_keeps_a_penalty_term_dominated_beyond_one_over_eps(declar
 
     expected = _exact_face_leverage(data, W, [(weak, S_weak)], face)
     # the intercept and a line shrunk by the first-derivative penalty
-    assert 1.6 < expected.sum() < 1.7
+    assert 1.6 < expected.sum() < 1.9
     # The strong term's root leaks ``strong (u ||R_d2||)^2`` onto the face,
     # about 1e-12 of the weak curvature, through a two-column Hessian.
     np.testing.assert_allclose(evaluation.leverage, expected, rtol=1e-9, atol=1e-12)

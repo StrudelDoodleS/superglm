@@ -35,7 +35,7 @@ from superglm.model.reml_setup import live_reml_lambdas
 from superglm.offset_input import OFFSET
 from superglm.solvers.clip_rows import unheld_weights, weighted_deviance_sum
 from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
-from superglm.validation import _normalized_gini
+from superglm.validation import _fold_gini
 
 logger = logging.getLogger(__name__)
 
@@ -549,7 +549,7 @@ def _held_out_without_value(model, X_val, offset, weights) -> NDArray[np.bool_] 
     SuperLSS and Splice read only positive-weight rows, as their scores do, because a
     zero-weight row may hold an unseen level. Returns None when ``model`` has no link.
     """
-    from superglm.model.base import _no_mean_rows, predict_eta_raw_exact
+    from superglm.model.base import _no_mean_rows, no_mean_warning_quiet, predict_eta_raw_exact
 
     if isinstance(model, _law_models()):
         kept = np.arange(len(X_val)) if weights is None else np.flatnonzero(weights > 0.0)
@@ -558,8 +558,8 @@ def _held_out_without_value(model, X_val, offset, weights) -> NDArray[np.bool_] 
         missing = np.zeros(len(X_val), dtype=bool)
         if isinstance(model, SuperLSS):
             fitted = model._require_fitted()
-            eta = fitted.predict_eta(frame, offsets=offsets)
-            missing[kept] = fitted.outside_domain(eta).any(axis=1)
+            with no_mean_warning_quiet():
+                missing[kept] = fitted._predicted_parameters(frame, offsets)[1].any(axis=1)
         else:
             missing[kept] = np.isnan(model.predict(frame, offsets=offsets))
         return missing
@@ -585,9 +585,9 @@ def _score_nll(model, X_val, y_val, *, sample_weight=None, offset=None):
 
 
 def _score_gini(model, X_val, y_val, *, sample_weight=None, offset=None):
-    """Tie-collapsed normalized Gini for binary/frequency models."""
+    """Return tie-collapsed normalised Gini, or ``NaN`` when the fold's total response is not positive."""
     mu = _scored_mean(model, X_val, sample_weight, offset, "the Gini")
-    return _normalized_gini(y_val, mu, sample_weight)
+    return _fold_gini(y_val, mu, sample_weight)
 
 
 def _pooled_deviance_parts(model, X_val, y_val, *, sample_weight=None, offset=None):
@@ -1047,9 +1047,9 @@ def cross_validate(
         ``"frequency"``, the count of positive-weight rows under ``"prior"``, so
         the NLL of the two model types can be compared on the same folds.
         ``"actual_expected"`` is ``sum(w * y) / sum(w * mean)``. Gini remains a
-        separately weighted ranking metric. On a SuperLSS, a fold whose total
-        response is not positive has no Gini: it reads NaN, and the mean leaves
-        it out, as it does a CRPS that cannot be resolved. Both are logged.
+        separately weighted ranking metric. For every model type, a fold whose total
+        response is not positive has no Gini: it records NaN and the mean leaves
+        it out, as it does a SuperLSS CRPS that cannot be resolved. Both are logged.
         A ``Splice`` uses the same four built-in metrics as ``SuperLSS``,
         evaluated on the whole spliced distribution, with ``sample_weight``
         read as whole-number counts.

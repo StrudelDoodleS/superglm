@@ -1994,8 +1994,8 @@ def test_a_relative_risk_fit_keeps_curves_on_the_dense_solver(
 ):
     """Check that a log-link binomial fit with curves stays on Gram across both engines.
 
-    Because only the dense solver's smoothing search respects a log-link
-    binomial model's upper bound of 1 on predicted means, ``auto`` keeps a
+    Both solvers respect a log-link binomial model's upper bound of 1 on
+    predicted means; ``auto`` still keeps a
     random effect beside a ``FactorSmooth`` on Gram on both unbinned and binned
     paths, and both the REML engine and inner IRLS solve make the same choice.
     Mutation: omitting ``wall_constrained`` from either engine's

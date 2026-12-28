@@ -8,6 +8,7 @@ All functions accept raw numpy arrays and are usable with any model framework.
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from itertools import chain
@@ -546,6 +547,16 @@ def _normalized_gini(y_obs, y_pred, sample_weight=None) -> float:
     if not all(np.all(np.isfinite(np.asarray(value, dtype=np.float64))) for value in operands):
         raise ValueError("Gini coefficients must be finite")
     return _gini_coefficients(y_obs, y_pred, sample_weight)[2]
+
+
+def _fold_gini(y_obs, y_pred, sample_weight=None) -> float:
+    """Return ``_normalized_gini`` for a fold, or log a warning and return ``NaN`` if total response <= 0."""
+    if not np.sum(y_obs if sample_weight is None else sample_weight * y_obs) <= 0.0:
+        return _normalized_gini(y_obs, y_pred, sample_weight)
+    logging.getLogger(__name__).warning(
+        "A fold's total response is not positive, so it has no Gini, and the mean Gini leaves it out."
+    )
+    return float("nan")
 
 
 def _make_ax(ax: Axes | None):

@@ -630,6 +630,35 @@ def test_a_separating_offset_has_no_finite_slope_and_says_so():
     assert check.notes == (offset_diagnostics.NO_ESTIMATE_NOTE,)
 
 
+@pytest.mark.parametrize("model", ["poisson", "binomial", "PoissonLS"])
+def test_claims_at_one_end_of_the_offset_have_no_finite_slope(model):
+    """An offset check whose positive responses all sit at one end of the offset range would publish a diverging recalibration slope instead of NaN with ``NO_ESTIMATE_NOTE``."""
+    o = np.repeat([np.log(0.04), 0.0], 500)
+    X, y = pd.DataFrame({"o": o}), np.r_[np.zeros(500), np.ones(30), np.zeros(470)]
+    trained = np.r_[np.ones(2), np.zeros(498), y[500:]]
+    if model == "PoissonLS":
+        fitted = sg.SuperLSS(sg.PoissonLS(), mean=[sg.offset("o")]).fit(X, trained)
+        check = fitted.offset_check(X, y)
+    else:
+        fitted = sg.SuperGLM(family=model, features={}).fit(X[[]], trained, offset=o)
+        check = fitted.offset_check(X[[]], y, offset=o)
+    assert np.isnan(check.slope) and np.isnan(check.slope_se)
+    assert check.notes == (offset_diagnostics.NO_ESTIMATE_NOTE,)
+
+
+def test_a_row_of_weight_zero_makes_no_band_and_moves_no_level():
+    """Zero-weight rows outside the active offset range would create empty bands and dilute the Bonferroni level instead of being excluded."""
+    o = np.repeat([-2.0, -1.0, 0.0], 400)
+    X, w = pd.DataFrame(index=range(1200)), np.repeat([0.0, 1.0, 1.0], 400)
+    y = np.random.default_rng(1).poisson(0.3 * np.exp(o)).astype(float)
+    glm = sg.SuperGLM(family="poisson", features={}).fit(X, y, offset=o)
+    edges = [-3.0, -1.5, -0.5, 1.0]
+    check = glm.offset_check(X, y, sample_weight=w, offset=o, edges=edges)
+    read = glm.offset_check(X[400:], y[400:], offset=o[400:], edges=edges[1:])
+    assert check.n_bands == 2 and check.band_level == 0.025
+    pd.testing.assert_frame_equal(check.bands, read.bands)
+
+
 def test_the_fit_rows_carry_the_attenuation_note_and_held_out_rows_do_not(poisson_fit):
     glm, X, y, o, w = poisson_fit
     assert sg.offset_check(glm, X, y, sample_weight=w, offset=o).rows_fitted
@@ -649,6 +678,64 @@ def test_the_payload_is_json_clean_and_says_what_it_read(poisson_fit):
     assert payload["weight_semantics"] == "prior"
     assert payload["bands"]["source_lo"] == [None] * len(payload["bands"]["ratio"])
     json.dumps(payload, allow_nan=False)
+
+
+def test_a_binomial_band_of_few_events_has_the_exact_limits():
+    """Low-count binomial offset-check bands would use normal intervals instead of exact Clopper–Pearson limits matching SciPy."""
+    n, o = 130, np.repeat([-1.0, 0.0], 130)
+    y = np.r_[np.ones(4), np.zeros(126), np.ones(6), np.zeros(124)]
+    X = pd.DataFrame(index=range(2 * n))
+    glm = sg.SuperGLM(family="binomial", features={}).fit(X, y, offset=o)
+    check = glm.offset_check(X, y, offset=o, edges=[-2.0, -0.5, 1.0])
+    rate, events, level = glm.predict(X, offset=o)[[0, n]], np.array([4.0, 6.0]), 0.025
+    lower = stats.beta.ppf(level / 2, events, n - events + 1) / rate
+    upper = stats.beta.ppf(1 - level / 2, events + 1, n - events) / rate
+    assert check.interval == "binomial_or_normal"
+    np.testing.assert_allclose(check.bands["lower"], lower, rtol=1e-6)
+    np.testing.assert_allclose(check.bands["upper"], upper, rtol=1e-6)
+
+
+def test_a_source_level_of_weight_zero_is_no_level_of_the_source():
+    """A discrete offset source with 20 active levels plus a zero-weight 21st level would drop out of discrete per-level banding instead of keeping all 20 active levels."""
+    e = np.repeat(np.arange(1.0, 22.0) / 21.0, 30)
+    X, o, w = pd.DataFrame({"e": e}), np.log(e), (e < 1.0).astype(float)
+    y = np.random.default_rng(99).poisson(0.35 * e).astype(float)
+    glm = sg.SuperGLM(family="poisson", features={}).fit(X, y, offset=o, sample_weight=w)
+    kept = w > 0.0
+    for source in ("e", X["e"]):
+        check = glm.offset_check(X, y, offset=o, sample_weight=w, offset_source=source)
+        read = glm.offset_check(X[kept], y[kept], offset=o[kept], offset_source="e")
+        assert (check.relation, check.n_bands) == ("discrete", 20)
+        pd.testing.assert_frame_equal(check.bands, read.bands)
+
+
+def test_poisson_superlss_bands_have_the_exact_limits():
+    """``PoissonLS.offset_check()`` would use normal intervals instead of matching a Poisson ``SuperGLM``'s exact Garwood limits."""
+    o = np.repeat([-2.0, -1.0, 0.0], 300)
+    X, y = pd.DataFrame({"o": o}), np.random.default_rng(1).poisson(0.05 * np.exp(o)).astype(float)
+    glm = sg.SuperGLM(family="poisson", features={}).fit(X[[]], y, offset=o)
+    lss = sg.SuperLSS(sg.PoissonLS(), mean=[sg.offset("o")]).fit(X, y)
+    edges = [-3.0, -1.5, -0.5, 1.0]
+    check, read = (
+        lss.offset_check(X, y, edges=edges),
+        glm.offset_check(X[[]], y, offset=o, edges=edges),
+    )
+    assert check.interval == read.interval == "garwood"
+    pd.testing.assert_frame_equal(check.bands, read.bands, rtol=1e-6)
+
+
+def test_a_superlss_band_of_few_claims_is_flagged_where_the_exact_limits_flag_it():
+    """Low-count ``PoissonLS`` offset bands would over-flag modest count fluctuations instead of flagging only where exact Garwood limits do."""
+    exposure, rows = np.array([1.0, 0.5, 0.25, 0.2, 0.1]), np.array([200, 400, 800, 1000, 2000])
+    o, first = np.log(np.repeat(exposure, rows)), np.concatenate([np.arange(k) for k in rows])
+    X, edges = pd.DataFrame({"o": o}), [-3.0, -2.0, -1.5, -1.0, -0.5, 1.0]
+    trained = (first < 2).astype(float)
+    glm = sg.SuperGLM(family="poisson", features={}).fit(X[[]], trained, offset=o)
+    lss = sg.SuperLSS(sg.PoissonLS(), mean=[sg.offset("o")]).fit(X, trained)
+    for claims, outside in ((6, 0), (9, 1)):
+        y = np.where(o == 0.0, first < claims, trained).astype(float)
+        assert glm.offset_check(X[[]], y, offset=o, edges=edges).n_outside == outside
+        assert lss.offset_check(X, y, edges=edges).n_outside == outside
 
 
 def test_a_gamma_glm_reads_its_band_interval_from_the_fitted_law():
@@ -1036,7 +1123,7 @@ def test_likelihood_noise_within_its_rounding_leaves_the_recalibration_as_read(b
     quantum = 4 * U * float(np.abs(score) @ (np.abs(base) + np.abs(eta - base)))
     ascend, hidden = offset_diagnostics._ascend, []
 
-    def noisy(columns, weighted, start, evaluate, *rest):
+    def noisy(columns, start, evaluate, *rest):
         best = -np.inf
 
         def known(params):
@@ -1050,7 +1137,7 @@ def test_likelihood_noise_within_its_rounding_leaves_the_recalibration_as_read(b
             best = max(best, found[1])
             return found
 
-        return ascend(columns, weighted, start, known, *rest)
+        return ascend(columns, start, known, *rest)
 
     monkeypatch.setattr(offset_diagnostics, "_ascend", noisy)
     forced = check()

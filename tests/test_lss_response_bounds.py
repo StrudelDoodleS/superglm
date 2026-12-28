@@ -2330,7 +2330,7 @@ def test_compare_warns_when_either_model_is_bounded():
     bounded = _bounded_model(body, truncation=(None, u))
     complete = _bounded_model(body)
     for other in (bounded, bounded._require_fitted()):
-        with pytest.warns(UserWarning, match="other was fitted with") as seen:
+        with pytest.warns(UserWarning, match="model b was fitted with") as seen:
             complete.compare(other, X, body)
         assert len(seen) == 1
 
@@ -2354,7 +2354,7 @@ def test_top_level_compare_warns_for_each_bounded_candidate():
         (lambda: sg.compare(bounded, bounded, X, body, which="log"), ["model a", "model b"]),
         (lambda: sg.compare(complete, bounded, X, body), ["model b"]),
         (lambda: complete.compare(complete, X, body), []),
-        (lambda: bounded.compare(bounded, X, body), ["this model", "other"]),
+        (lambda: bounded.compare(bounded, X, body), ["model a", "model b"]),
     ]
     for call, subjects in cases:
         with warnings.catch_warnings(record=True) as seen:

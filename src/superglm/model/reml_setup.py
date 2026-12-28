@@ -314,6 +314,10 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
     attach_interaction_rows(
         model._specs, model._interaction_specs, groups, dm.group_matrices, warn=False
     )
+    for index, *_ in saved_state:
+        # Keep constraints off when no coefficients meet them before a jump is placed (given_curve.meetable).
+        if getattr(model._specs.get(groups[index].feature_name), "_unmet", None):
+            groups[index].constraints = None
     short = [
         groups[index].name
         for index, _, rows in saved_state

@@ -1832,7 +1832,7 @@ class NestedSchurFactor:
         """
         if border_centred is not None:
             head = np.asarray(rhs, dtype=np.float64)[:1].reshape(1, -1)
-            tail = np.asarray(border_centred, dtype=np.float64).reshape(len(self._center) - 1, -1)
+            tail = np.asarray(border_centred, dtype=np.float64).reshape(-1, head.shape[1])
             border_centred = np.vstack((head, tail))
         return self._solve(
             rhs,

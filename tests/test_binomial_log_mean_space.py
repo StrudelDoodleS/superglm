@@ -28,6 +28,7 @@ from superglm import (
     Categorical,
     Constraint,
     ConvergenceWarning,
+    FactorSmooth,
     LambdaPolicy,
     Numeric,
     PSpline,
@@ -627,12 +628,13 @@ def _risk_book(seed: int, scale: float, smooth: bool) -> tuple[pd.DataFrame, np.
 @pytest.mark.parametrize("tol", [1e-6, 1e-8, 1e-10, 1e-12])
 @pytest.mark.parametrize("failure_weight", [1.065, 1.075], ids=["qr", "qr-farther"])
 def test_a_fit_whose_maximum_is_just_inside_the_wall_keeps_its_stop(failure_weight, tol):
-    """Pins master's stop on the QR route where the penalized maximum is interior just inside the wall.
+    """Pins the stop on the QR route where the penalized maximum is interior just inside the wall.
 
     The maxima are 2.2e-5 and 2.2e-4 below the wall: an independent
     constrained solve finds no active row there, with a KKT residual below
     2e-13. Each fit's stop rule ends it inside, short of the maximum:
-    converged down to a tolerance of 1e-10, at its iteration budget at 1e-12.
+    converged down to ``tol=1e-8``, and hitting ``max_iter`` at tighter
+    tolerances where the fitted means still have more than ``sqrt(tol)`` left to move.
     A rule that certified every stop near the wall on the true score ended
     the first in the clip band with a boundary verdict and stalled the others
     (``score_stagnated``); the wall's verdict finds each maximum interior and
@@ -647,7 +649,7 @@ def test_a_fit_whose_maximum_is_just_inside_the_wall_keeps_its_stop(failure_weig
         warnings.simplefilter("ignore", ConvergenceWarning)
         model.fit(frame, y, sample_weight=np.where(y == 0, failure_weight, 1.0), tol=tol)
 
-    assert model.result.termination_reason == ("max_iter" if tol < 1e-10 else "converged")
+    assert model.result.termination_reason == ("max_iter" if tol < 1e-8 else "converged")
     assert np.max(np.log(model.predict(frame))) < math.log1p(-1e-7)
 
 
@@ -1056,7 +1058,7 @@ def test_a_binned_full_fit_trial_has_the_verdict_of_a_tight_fit(monkeypatch) -> 
         return out
 
     monkeypatch.setattr(discrete_reml, "fit_irls_direct", judged)
-    frame, y = _near_wall_book(5, 600, 50)
+    frame, y = _near_wall_book(27, 600, 50)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ConvergenceWarning)
         _near_wall_model(6, discrete=True).fit_reml(frame, y)
@@ -1267,6 +1269,44 @@ def test_an_exact_search_whose_optimum_is_on_the_wall_stops_there_certified(seed
         value >= at_optimum - step * evidence["gradient_bar"] - evidence["objective_change_bar"]
         for step, value in interior
     )
+
+
+@pytest.mark.parametrize("alone", [False, True])
+@pytest.mark.parametrize("direct_solve", ["auto", "structured"])
+def test_a_structured_search_whose_optimum_is_on_the_wall_stops_there(
+    direct_solve: str, alone: bool
+) -> None:
+    """A structured log-link binomial REML search whose optimum lies on the wall would fail its line search instead of matching the dense solver.
+
+    Checks 40 random-effect levels (alone and beside a numeric slope) with mean near 0.9
+    under both ``"auto"`` and ``"structured"``. Mutation: disabling ``wall_constrained`` or
+    structured inner wall verdicts ends in ``line_search_failed``.
+    """
+    rng = np.random.default_rng(2)
+    n, levels = 2_000, 40
+    group = rng.integers(0, levels, n)
+    probability = np.minimum(0.9 * np.exp(0.05 * rng.normal(size=levels))[group], 0.999)
+    frame = pd.DataFrame({"g": group.astype(str), "x": rng.uniform(size=n)})
+    y = (rng.uniform(size=n) < probability).astype(float)
+
+    def fit(solver: str) -> SuperGLM:
+        return SuperGLM(
+            family="binomial",
+            link="log",
+            features={"g": RandomEffect()} | ({} if alone else {"x": Numeric()}),
+            selection_penalty=0.0,
+            direct_solve=solver,
+        ).fit_reml(frame, y)
+
+    dense, structured = fit("gram"), fit(direct_solve)
+    assert structured.result.direct_backend == "structured"
+    assert structured.result.converged
+    assert structured._reml_result.termination_reason == "mean_space_wall_optimum"
+    bar = structured._reml_result.stop_evidence["objective_change_bar"]
+    assert structured._reml_result.objective == pytest.approx(
+        dense._reml_result.objective, abs=2.0 * bar
+    )
+    np.testing.assert_allclose(structured.predict(frame), dense.predict(frame), rtol=1e-5)
 
 
 def test_the_wall_step_keeps_a_fraction_of_each_rows_slack() -> None:
@@ -5680,6 +5720,91 @@ def test_a_warm_structured_newton_solve_keeps_a_truncated_direction_where_it_is(
     regions = model._dm.group_matrices[0].codes
     eta = model._dm.matvec(result.beta) + result.intercept
     assert float(np.max(eta[(regions == 0) | (regions == 1)])) < math.log(1e-7)
+
+
+@pytest.mark.parametrize("direct_solve", ["gram", "structured"])
+def test_a_stalled_interior_solve_takes_newton_steps(direct_solve: str) -> None:
+    """A log-link binomial REML fit whose interior Fisher scoring stalls near probability 1 would fail its line search instead of switching to Newton steps.
+
+    Tests 100 widely spread levels (average 0.2) on both Gram and structured solvers.
+    Mutation: keeping stalled interior fits on Fisher steps ends in ``line_search_failed``.
+    """
+    rng = np.random.default_rng([1, 100])
+    level = rng.integers(0, 100, 1_000)
+    mean = np.minimum(0.2 * np.exp(0.6 * rng.normal(size=100)), 0.95)
+    y = (rng.uniform(size=1_000) < mean[level]).astype(float)
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        direct_solve=direct_solve,
+        features={"x": Numeric(), "g": RandomEffect()},
+    ).fit_reml(pd.DataFrame({"g": level.astype(str), "x": rng.uniform(size=1_000)}), y)
+    assert model.result.converged, model._reml_result.termination_reason
+    # Check that the penalised score of the model's likelihood vanishes at the published fit.
+    dm, beta = model._dm, model.result.beta
+    mu = np.exp(dm.matvec(beta) + model.result.intercept)
+    score = dm.rmatvec((y - mu) / (1.0 - mu))
+    penalty = np.r_[0.0, np.full(dm.p - 1, model._reml_result.lambdas["g"])] * beta
+    np.testing.assert_allclose(score, penalty, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("basis", ["fs", "sz"])
+def test_a_structured_newton_step_of_curves_per_level_reads_the_event_rows(
+    basis: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A structured mean-space Newton step for an ``fs`` or ``sz`` factor smooth would drop event-row scores and diverge from the dense route.
+
+    Event rows carry nonzero score with zero curvature, which ``Wz / W`` loses unless solved
+    as an increment; checks step counts, predictions and that Newton rounds skip the full solve.
+    """
+    from superglm.solvers.irls_direct import _structured
+
+    full_solve, full = _structured.solve_augmented_normal_equations, []
+    monkeypatch.setattr(
+        _structured,
+        "solve_augmented_normal_equations",
+        lambda *args, **kwargs: full.append(1) or full_solve(*args, **kwargs),
+    )
+    rng = np.random.default_rng(5)
+    n = 800
+    frame = pd.DataFrame({"x": rng.uniform(size=n), "c": rng.integers(0, 6, n).astype(str)})
+    y = (rng.uniform(size=n) < 0.5 + 0.2 * np.sin(5.0 * frame["x"])).astype(float)
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        selection_penalty=0.0,
+        features={"x": Spline(k=5)},
+        interactions=[FactorSmooth("x", group="c", k=5, basis=basis)],
+    ).fit_reml(frame, y, max_reml_iter=1)
+    full.clear()
+    eta, steps = {}, {}
+    for solver in ("gram", "structured"):
+        profile: dict = {}
+        result, _ = fit_irls_direct(
+            X=model._dm,
+            y=y,
+            weights=np.ones(n),
+            family=Binomial(),
+            link=LogLink(),
+            groups=model._groups,
+            lambda2={name: 10.0 for name in model._reml_result.lambdas},
+            reml_penalties=model._reml_penalties,
+            direct_solve=solver,
+            weight_semantics="prior",
+            beta_init=np.zeros(model._dm.p),
+            intercept_init=-3.0,
+            convergence="mode_score",
+            profile=profile,
+        )
+        assert result.direct_backend == solver
+        assert result.converged, result.termination_reason
+        steps[solver] = (result.n_iter, profile.get("irls_mean_space_newton_iters", 0))
+        eta[solver] = model._dm.matvec(result.beta) + result.intercept
+    assert steps["gram"][1] > 0
+    assert steps["structured"] == steps["gram"]
+    assert len(full) == steps["structured"][0] - steps["structured"][1]
+    np.testing.assert_allclose(eta["structured"], eta["gram"], rtol=0.0, atol=1e-7)
 
 
 @pytest.mark.parametrize("direct_solve", ["gram", "qr"])

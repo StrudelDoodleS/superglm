@@ -348,8 +348,10 @@ How to read the report:
 - **Intercept:** the linear predictor with every factor (including ordered factors) at
   its base level, every curve at its training average, and every `Numeric` slope at `0`.
 - **Term tests and curves:** each term's line tests whether it has any effect (Wood
-  2013 for curves and random effects; Wald chi-square for factors, ordered factors,
-  cells and slopes). `no test` appears for a searched change point, a separated base or
+  2013 for curves, spline-backed ordered factors and random effects; a simulated
+  restricted likelihood ratio for `"fs"` curves by level; Wald chi-square for factors,
+  non-spline ordered factors, cells and slopes). `no test` appears for `"fs"` curves
+  under case weights other than 1, a searched change point, a separated base or
   all non-base levels separated, collinear terms, a common curve beside an `sz` smooth,
   or a post-fit repair. Where some levels or cells are dropped on their own alongside
   others with standard errors, the test covers the others and notes how many it leaves
@@ -893,11 +895,12 @@ mass cannot be certified below its numerical tolerance.
 | A residual for a family with a CDF | Randomised quantile residual, `r = Φ⁻¹(F(y \| θ̂))` | Dunn and Smyth (1996), *JCGS* 5(3) |
 | Is the predictive distribution calibrated? | PIT histogram; calibration and sharpness | Gneiting, Balabdaoui and Raftery (2007), *JRSS-B* 69(2) |
 | Detrended Q-Q; misfit by covariate region | Worm plot with pointwise bands; Q-statistics per interval | van Buuren and Fredriks (2001), *Statistics in Medicine* 20; Royston and Wright (2000), *Statistics in Medicine* 19 |
-| Checking a GAM at scale | Binned residual checks with bootstrap bands; subsampled simulated envelopes | Fasiolo, Nedellec, Goude and Wood (2020), *JCGS* 29(1) |
+| Checking a GAM at scale | Binned residual checks with bootstrap bands; simulated Q-Q envelopes (above `max_points` rows, exact order-statistic bands over all rows unless `parameter_uncertainty=True`) | Fasiolo, Nedellec, Goude and Wood (2020), *JCGS* 29(1) |
 | Bands on a smooth effect | Bayesian posterior `N(β̂, V)`; across-the-function coverage | Marra and Wood (2012), *Scandinavian Journal of Statistics* 39(1); Wood (2017), *GAMs*, 2nd ed. |
 | Smoothing-parameter uncertainty | First-order corrected covariance | Wood, Pya and Säfken (2016), *JASA* 111(516) |
 | Simultaneous bands | Max-deviation quantile over posterior draws | Ruppert, Wand and Carroll (2003), *Semiparametric Regression* §6.5 |
 | Is a term flat? | Wald test on a rank-truncated pseudo-inverse, rank tied to the EDF | Wood (2013), *Biometrika* 100(1) |
+| Do `"fs"` curves by level have any effect? | Restricted likelihood ratio with a simulated null distribution | Crainiceanu and Ruppert (2004), *JRSS-B* 66(1); Greven, Crainiceanu, Küchenhoff and Peters (2008), *JCGS* 17(4) |
 | Which model is better? | Log score; CRPS with closed forms per family; CRPS as the quantile-score integral | Gneiting and Raftery (2007), *JASA* 102; Jordan, Krüger and Lerch (2019), *JSS* 90(12); Laio and Tamea (2007), *HESS* 11 |
 | Which model is better *in the tail*? | Threshold-weighted CRPS | Gneiting and Ranjan (2011), *JBES* 29(3) |
 | Where does one model win? | Murphy diagram of elementary scores | Ehm, Gneiting, Jordan and Krüger (2016), *JRSS-B* 78(3) |

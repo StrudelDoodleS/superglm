@@ -528,17 +528,19 @@ def test_a_reaching_cap_with_one_side_open():
         assert held.min() < 0.8 if lo is None else held.min() >= lo * (1 - 1e-9)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
     """A cap the slices already stay inside leaves the predictions as they were, across a spline partner.
 
     The control's cap is too wide for any row to bind; it draws the interaction on the same
-    basis, which the word moves on ``cr``.
+    basis, which the word moves on ``cr``. The 5% margin clears coefficient-level cap slack
+    (up to 3% stricter than the curve itself).
     """
     df, y, _ = _tensor_data()
     free = _tensor(kind, C.cap(1e-3, 1e3).with_interactions).fit(df, y, tol=1e-10)
     slices = np.exp(_centred_on_training_rows(free, df, B_VALUES))
-    cap = C.cap(0.98 * slices.min(), 1.02 * slices.max()).with_interactions
+    cap = C.cap(0.95 * slices.min(), 1.05 * slices.max()).with_interactions
     met = _tensor(kind, cap).fit(df, y, tol=1e-10)
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 

@@ -409,6 +409,8 @@ def place(
         }
 
     if outcome.chosen is None or outcome.reference is None:
+        for unmet in filter(None, (getattr(spec, "_unmet", None) for spec in terms.values())):
+            raise ValueError(f"{unmet}; no candidate change-point position meets the rules either")
         for point, report in _reports(sought, outcome, scale, refits, fits={}).items():
             placements.move(point, Placement("not_found", None, report))
         warn_nothing_fitted(terms)

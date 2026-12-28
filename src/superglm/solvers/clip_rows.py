@@ -699,7 +699,7 @@ def _probit_event_rows(eta: NDArray) -> tuple[NDArray, NDArray, NDArray, NDArray
     the asymptotic series of ``_inverse_mills_series`` in ``1 / eta^2``,
     which no difference enters.
     """
-    from numpy.polynomial.polynomial import polyval
+    from numpy.polynomial import polynomial
     from scipy.special import log_ndtr
 
     log_mills = -0.5 * eta * eta - 0.5 * math.log(2.0 * math.pi) - log_ndtr(eta)
@@ -717,7 +717,7 @@ def _probit_event_rows(eta: NDArray) -> tuple[NDArray, NDArray, NDArray, NDArray
     if np.any(lower):
         x = -eta[lower]
         v = 1.0 / (x * x)
-        sums = polyval(v, _MILLS_SERIES)
+        sums = polynomial.polyval(v, _MILLS_SERIES)
         mills[lower], curvature[lower] = x + sums[0] / x, 1.0 - v * sums[1]
         first[lower], second[lower] = -(v / x) * sums[2], -(v * v) * sums[3]
     return mills, curvature, first, second

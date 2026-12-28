@@ -49,6 +49,7 @@ from superglm._count_lattice import (
     refuse_broken_counts,
 )
 from superglm._roundoff import UNIT_ROUNDOFF
+from superglm._warn import warn_caller
 
 LawKind = Literal["law", "spliced"]
 #: ``log 2^-969``: a splice body's mass below its threshold under this is divided in logs.
@@ -256,6 +257,39 @@ def same_rows(a: RowLaw, b: RowLaw) -> None:
             f"{b.weight_reading}); compare them without sample_weight, or fit both under one "
             "weight reading"
         )
+
+
+def mixed_measures(families: list[Any], y: NDArray) -> bool:
+    """Return whether one family assigns a point mass and the other a density to some value in ``y``.
+
+    ``families`` holds two families (``None`` for a splice) and ``y`` the scored uncensored
+    outcomes; continuous amount laws can carry a point mass only at 0. When true, the log
+    score difference shifts with the units of ``y``.
+    """
+    from superglm.distributional.family import AtomFamily
+    from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
+
+    def at_a_mass(family: Any) -> NDArray[np.bool_]:
+        glm_counts = isinstance(family, Poisson | NegativeBinomial | Binomial)
+        if glm_counts or getattr(family, "count_response", False):
+            return np.ones(len(y), dtype=bool)
+        return (y == 0.0) & isinstance(family, AtomFamily | Tweedie)
+
+    return bool(np.any(at_a_mass(families[0]) != at_a_mass(families[1])))
+
+
+def mixed_measures_note(families: list[Any], rows: Any) -> tuple[str, ...]:
+    """Warn and return a note when a log-score comparison spans :func:`mixed_measures`."""
+    bounds = getattr(rows, "bounds", None)
+    if not mixed_measures(families, rows.response[... if bounds is None else bounds.side == 0]):
+        return ()
+    note = (
+        "On some rows one model assigns the outcome a probability and the other a density; "
+        "log scores on different measures change (even in sign) when the response is rescaled "
+        "and do not rank the models. Use which='crps' or a mean score instead."
+    )
+    warn_caller(note)
+    return (note,)
 
 
 def law_offsets(

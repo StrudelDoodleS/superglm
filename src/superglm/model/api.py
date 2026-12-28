@@ -228,9 +228,10 @@ class SuperGLM:
         max_iter : int
             Maximum IRLS / PIRLS outer iterations.  Default ``100``.
         convergence : {"deviance", "coefficients"}
-            Convergence criterion.  ``"deviance"`` (default) stops when
-            relative deviance change drops below *tol* — fast, since
-            well-identified coefficients lock in early.
+            Convergence criterion.  ``"deviance"`` (default) stops when the
+            relative deviance change drops below *tol* and every fitted mean
+            has less than about ``sqrt(tol)`` of its scale left to move
+            (excluding rows still heading toward a boundary response).
             ``"coefficients"`` (**experimental**) stops when the maximum
             relative coefficient change drops below *tol*.  May not
             converge for near-separated levels where the MLE is at −∞.

@@ -8,6 +8,8 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._warn import warn_caller
+
 
 def declared(obj: object, name: str, default: object = None) -> object:
     """``obj.name`` where ``obj``'s class declares ``name``, else ``default``.
@@ -79,6 +81,25 @@ def contract_weights(
     if finite_sum and not np.isfinite(np.sum(weights, dtype=np.float64)):
         raise ValueError(f"{name} must have a finite sum")
     return weights
+
+
+def warn_exposure_twice(offset: NDArray | None, weights: NDArray) -> None:
+    """Warn when a count fit's ``sample_weight`` is proportional to ``exp(offset)``.
+
+    A log offset already multiplies the expected count by that scale factor, so passing
+    the same factor in ``sample_weight`` counts it twice. Zero-weight rows are excluded
+    and constant weights are ignored.
+    """
+    if offset is None:
+        return
+    kept = weights > 0.0
+    if np.ptp(weights[kept]) > 0.0 and np.ptp(offset[kept] - np.log(weights[kept])) < 1e-6:
+        warn_caller(
+            "sample_weight is proportional to exp(offset), so the same size factor enters twice: "
+            "large rows are over-weighted and standard errors are wrong. For count responses keep "
+            "the offset and drop sample_weight; for rates (counts divided by sample_weight) keep "
+            "sample_weight and drop the offset. The fit continued as requested."
+        )
 
 
 def weighted_row_sum(weights, row_term: Callable[..., NDArray], *rows) -> float:

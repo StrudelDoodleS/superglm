@@ -150,7 +150,7 @@ def test_cells_are_tested_as_superglm_tests_them(crossed, empty, monkeypatch):
         model.fit(X, y)
         theta = model.predict_parameters(X.iloc[[0]])["theta"].item()
         glm = SuperGLM(NegativeBinomial(theta=theta), terms=terms).fit(X, y, tol=1e-12)
-    monkeypatch.setattr(terms_module, "map_blocks", None)
+    monkeypatch.setattr(terms_module, "_row_root", None)
     table = model.summary().query("parameter == 'mean'").set_index("term")
     tests = [row.heading for row in glm.summary()._coef_rows if row.heading is not None]
     assert [test.group for test in tests] == ["area", "gas", "area:gas"]

@@ -1128,12 +1128,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             if self.weight_exponent:
                 weights = np.ldexp(weights, self.weight_exponent)
                 self.lambda2 = scale_penalties(self.lambda2, self.weight_exponent)
-        objective_merit_scale = _irls_objective_scale(
-            y=self.y,
-            weights=weights,
-            family=family,
-            link=link,
-        )
+        objective_merit_scale = _irls_objective_scale(y=self.y, weights=weights, family=family)
 
         structured_decision = resolve_structured_backend(
             gms,

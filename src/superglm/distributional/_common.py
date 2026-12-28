@@ -111,3 +111,17 @@ def no_law_rows(family: Any, theta: NDArray, outside: NDArray[np.bool_]) -> NDAr
     missing = ~family.has_law(theta) & ~outside.any(axis=1)
     warn_no_law(missing, family.no_law_reason)
     return missing
+
+
+def require_laws(family: Any, theta: NDArray, positions: NDArray, n_rows: int, what: str) -> None:
+    """Raise ``NoPredictedMeanError`` for ``what`` if any retained row forms no valid law.
+
+    ``positions`` maps retained rows back to their indices among ``n_rows`` input rows.
+    """
+    from superglm.model.base import _no_mean_error, no_mean_warning_quiet
+
+    with no_mean_warning_quiet():
+        missing = no_law_rows(family, theta, np.zeros(theta.shape, dtype=bool))
+    if np.any(missing):
+        advice = f". {family.no_law_reason}".rstrip(".")
+        raise _no_mean_error(positions[missing], n_rows, type(family).__name__, what, advice)

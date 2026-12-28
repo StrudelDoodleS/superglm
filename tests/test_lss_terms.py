@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import pickle
 
 import numpy as np
 import pandas as pd
@@ -17,8 +18,10 @@ from superglm import (
     NegativeBinomialLS,
     Numeric,
     Spline,
+    SuperGLM,
     SuperLSS,
     cat,
+    interaction,
     re,
     s,
     term,
@@ -590,6 +593,150 @@ def test_interaction_term_is_tested_on_the_training_design(interaction_case) -> 
 
     with pytest.raises(NotImplementedError, match="one-dimensional"):
         term_effect(fitted, frame, "location", "x1:x2")
+
+
+def _superglm_p(frame, y, spec=None) -> float:
+    glm = SuperGLM("gaussian", terms=[term("x", spec or Spline("ps", k=9))]).fit_reml(frame, y)
+    [p] = [row.wald_p for row in glm.summary()._coef_rows if row.wald_p is not None]
+    return p
+
+
+@pytest.mark.parametrize(("kind", "seed"), [("skewed column", 3), ("ordered factor", 7)])
+def test_a_curve_is_tested_at_its_rows_as_superglm_tests_it(kind, seed) -> None:
+    """A ``SuperLSS`` smooth on a skewed column or spline-backed ordered factor would miss a real effect by testing on an even grid or level by level instead of matching ``SuperGLM`` on the fitted rows."""
+    rng, n = np.random.default_rng(seed), 600
+    if kind == "skewed column":
+        x, spec = np.exp(rng.normal(0.0, 1.2, n)), Spline("ps", k=9)
+        effect = 0.35 * np.minimum(x / 2.0, 1.0)
+    else:
+        levels = [f"g{j}" for j in range(1, 11)]
+        at = rng.integers(0, 10, n)
+        x, spec = (
+            np.array(levels)[at],
+            OrderedCategorical(order=levels, basis=Spline(kind="cr", k=8)),
+        )
+        effect = 0.2 * np.sin(0.4 * at)
+    frame, y = pd.DataFrame({"x": x}), effect + rng.normal(size=n)
+    expected, law = _superglm_p(frame, y, spec), GaussianLS()
+    lss = SuperLSS(law, law.location(term("x", spec)), law.scale()).fit_reml(frame, y)
+    assert expected < 0.05
+    assert lss.term_test("location", "x").p_value == pytest.approx(expected, rel=0.2)
+
+
+def test_curves_by_level_are_told_from_none() -> None:
+    """The ``"fs"`` simulated test would fail to separate an active curve-by-level term from an idle one in the same fit, or vary across repeated calls."""
+    rng, n = np.random.default_rng([5, 2]), 800
+    levels = np.array(list("ABCDEFGH"))
+    frame = pd.DataFrame(
+        {"x": rng.uniform(size=n), "z": rng.uniform(size=n), "g": rng.choice(levels, n)}
+    )
+    height = dict(zip(levels, rng.normal(size=8), strict=True))
+    y = 0.25 * frame["g"].map(height) * np.sin(6.0 * frame["z"]) + rng.normal(size=n)
+    curves = [interaction(FactorSmooth(v, group="g", basis="fs", k=5)) for v in "xz"]
+    law = GaussianLS()
+    model = SuperLSS(law, law.location(*curves), law.scale()).fit_reml(frame, y.to_numpy())
+    idle, real = (model.term_test("location", f"{v}:g:fs").p_value for v in "xz")
+    assert real < 0.1 < 0.3 < idle
+    assert model.term_test("location", "z:g:fs").p_value == real
+
+
+def _skewed_book(n=600, seed=3, height=0.35):
+    rng = np.random.default_rng(seed)
+    x = np.exp(rng.normal(0.0, 1.2, n))
+    return pd.DataFrame({"x": x}), height * np.minimum(x / 2.0, 1.0) + rng.normal(size=n)
+
+
+def _curve_fit(frame, y, w=None, spec=None, **options) -> SuperLSS:
+    law, curve = GaussianLS(), term("x", spec or Spline("ps", k=9))
+    return SuperLSS(law, law.location(curve), law.scale(), **options).fit_reml(
+        frame, y, sample_weight=w
+    )
+
+
+def test_a_frequency_weight_counts_as_so_many_rows_in_a_curves_test() -> None:
+    """A frequency-weighted spline-backed ordered factor would ignore row replication counts in its curve test instead of matching expanded rows and ``SuperGLM``."""
+    rng, levels = np.random.default_rng(13), [f"g{j}" for j in range(10)]
+    rng.normal(size=1200)
+    at = rng.integers(10, size=600)
+    frame, y = pd.DataFrame({"x": np.array(levels)[at]}), 0.2 * np.sin(0.4 * at)
+    y, w = y + rng.normal(size=600), np.select([at > 6, at > 1], [18, 3], 1)
+    spec = OrderedCategorical(order=levels, basis=Spline(kind="cr", k=8))
+    copies = np.repeat(np.arange(600), w)
+    written = frame.iloc[copies].reset_index(drop=True), y[copies]
+    p = _curve_fit(frame, y, w.astype(float), spec, weight_semantics="frequency").term_test(
+        "location", "x"
+    )
+    full = _curve_fit(*written, spec=spec).term_test("location", "x")
+    assert p.p_value == pytest.approx(full.p_value, rel=1e-6)
+    assert p.p_value == pytest.approx(_superglm_p(*written, spec), rel=0.2)
+
+
+def test_a_saved_model_tests_the_rows_it_was_fitted_on() -> None:
+    """Summarising a reloaded model with its original frame including zero-weight rows would shift a curve's p-value instead of matching the fitted rows."""
+    book, y = _skewed_book()
+    zeros = pd.DataFrame({"x": np.full(1800, book["x"].max())})
+    frame, w = pd.concat([book, zeros], ignore_index=True), np.r_[np.ones(600), np.zeros(1800)]
+    model = _curve_fit(frame, np.r_[y, np.zeros(1800)], w, weight_semantics="frequency")
+    saved = pickle.loads(pickle.dumps(model)).term_test("location", "x", X_train=frame).p_value
+    assert saved == model.term_test("location", "x").p_value
+    assert saved == pytest.approx(_superglm_p(book, y), rel=0.2)
+
+
+def test_a_binned_curve_is_tested_on_its_bins() -> None:
+    """A binned ``SuperLSS`` curve test would evaluate unbinned columns instead of the binned design columns used by the fit."""
+    frame, y = _skewed_book()
+    model = _curve_fit(frame, y, discrete=True, n_bins=10)
+    fitted = model._require_fitted()
+    [columns] = fitted.compiled_predictors[0].compiled.design.group_matrices
+    at = fitted.layout.term_slices["location:x"]
+    own = terms_module._prepare_term_test(fitted, frame, "location", "x", n_points=20)
+    _, expected, _ = terms_module.wood_test_smooth(
+        fitted.coefficients[at],
+        columns.toarray(),
+        np.asarray(fitted.inference.covariance)[at, at],
+        own.alternative_edf,
+        term_basis=own.term_basis,
+    )
+    assert model.term_test("location", "x").p_value == pytest.approx(expected, rel=1e-6)
+
+
+@pytest.mark.parametrize("pair", [[1.0, 3.0], [2.0, 2.0]], ids=["unequal", "equal"])
+def test_case_weights_leave_curves_by_level_without_a_p_value(pair) -> None:
+    """An ``"fs"`` term under non-unit case weights would report an uncalibrated p-value instead of withholding the test with a note, whereas frequency weights keep a valid p-value."""
+    rng, n = np.random.default_rng(522), 240
+    frame = pd.DataFrame({"x": rng.random(n), "g": rng.choice(list("ABC"), n)})
+    curves = interaction(FactorSmooth("x", group="g", basis="fs", k=5))
+    law, w, y = GaussianLS(), np.tile(pair, n // 2), rng.normal(size=n)
+    for semantics in ("case", "frequency"):
+        model = SuperLSS(law, law.location(curves), law.scale(), weight_semantics=semantics)
+        model.fit(frame, y, sample_weight=w, lambdas=3.0)
+        outcome = model.term_test("location", "x:g:fs")
+        assert np.isnan(outcome.p_value) == (semantics == "case")
+        assert ("case weights other than 1" in outcome.note) == (semantics == "case")
+        assert ("case weights other than 1" in str(model.summary())) == (semantics == "case")
+
+
+def test_the_simulated_test_is_run_once_on_few_choices_of_variance(monkeypatch) -> None:
+    """Repeated summaries would re-simulate an ``"fs"`` test, or high difference orders would search exponentially many penalty combinations instead of grouping penalties from the third onward."""
+    rng, n = np.random.default_rng(4), 300
+    frame = pd.DataFrame({"x": rng.random(n), "g": rng.choice(list("ABC"), n)})
+    curves = interaction(FactorSmooth("x", group="g", basis="fs", k=8, m=4))
+    law = GaussianLS()
+    model = SuperLSS(law, law.location(curves), law.scale())
+    model.fit(frame, rng.normal(size=n), lambdas=3.0)
+    real, calls, work = terms_module._drawn_curves_test, [], []
+    eigh = np.linalg.eigh
+
+    def counted(*args):
+        calls.append(len(args[-1]))
+        with monkeypatch.context() as patch:
+            patch.setattr(np.linalg, "eigh", lambda *a, **k: work.append(1) or eigh(*a, **k))
+            return real(*args)
+
+    monkeypatch.setattr(terms_module, "_drawn_curves_test", counted)
+    first, second = model.summary(), model.summary()
+    assert calls == [5] and len(work) <= 9
+    pd.testing.assert_frame_equal(first, second)
 
 
 def test_test_rank_is_woods_alternative_edf(fit_case) -> None:

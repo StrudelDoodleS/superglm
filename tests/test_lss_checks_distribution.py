@@ -309,9 +309,7 @@ def test_atom_distribution_checks_use_aligned_occurrences(frequency_case, monkey
     qq = qq_payload(stub, residuals, X=X, offsets=offsets, max_points=cap, n_sim=2)
     expected = np.sort(sample.quantile)
     if cap < len(sample.rows):
-        expected = np.interp(
-            _order_statistic_grid(cap), _order_statistic_grid(len(sample.rows)), expected
-        )
+        expected = expected[len(expected) * (2 * np.arange(cap) + 1) // (2 * cap)]
     np.testing.assert_array_equal(qq.observed, expected)
 
 
@@ -344,30 +342,29 @@ def test_qq_payload_envelope_covers_the_true_model(gaussian_case):
         assert not getattr(payload, name).flags.writeable
 
 
-def test_qq_payload_subsamples_the_envelope_grid_above_max_points(gaussian_case):
+def test_qq_payload_above_max_points_keeps_the_band_of_every_row(gaussian_case):
+    """A Q-Q plot above ``max_points`` rows would show a subsample's wide band instead of the exact order-statistic envelope of all 1,500 rows."""
     fitted, X, _, residuals = gaussian_case
     payload = qq_payload(fitted, residuals, n_sim=40, max_points=200, X=X)
 
     assert payload.subsampled is True and payload.n_rows == 1500
     for name in ("theoretical", "observed", "envelope_lower", "envelope_upper"):
         assert len(getattr(payload, name)) == 200
-    assert np.allclose(payload.theoretical, _order_statistic_grid(200), rtol=0, atol=1e-12)
-    expected = np.interp(
-        payload.theoretical, _order_statistic_grid(1500), np.sort(residuals.quantile)
-    )
-    assert np.allclose(payload.observed, expected, rtol=0, atol=1e-12)
-    inside = (payload.observed >= payload.envelope_lower) & (
-        payload.observed <= payload.envelope_upper
-    )
-    assert inside.mean() >= 0.85
+    # Each displayed point sits at an integer rank with its exact Beta(k, n + 1 - k) band.
+    rank = np.floor(7.5 * np.arange(200) + 4.75)
+    at = rank.astype(int) - 1
+    np.testing.assert_array_equal(payload.theoretical, _order_statistic_grid(1500)[at])
+    np.testing.assert_array_equal(payload.observed, np.sort(residuals.quantile)[at])
+    for band, share in ((payload.envelope_lower, 0.025), (payload.envelope_upper, 0.975)):
+        np.testing.assert_allclose(special.ndtr(band), stats.beta.ppf(share, rank, 1501 - rank))
 
 
+@pytest.mark.pins_behaviour
 def test_qq_payload_parameter_uncertainty_widens_the_envelope(gaussian_case):
+    """Pins that enabling ``parameter_uncertainty=True`` widens a simulated Q-Q envelope on the same rows."""
     fitted, X, _, residuals = gaussian_case
-    plug_in = qq_payload(fitted, residuals, n_sim=60, max_points=400, X=X)
-    posterior = qq_payload(
-        fitted, residuals, n_sim=60, max_points=400, X=X, parameter_uncertainty=True
-    )
+    plug_in = qq_payload(fitted, residuals, n_sim=60, X=X)
+    posterior = qq_payload(fitted, residuals, n_sim=60, X=X, parameter_uncertainty=True)
     plug_width = float(np.mean(plug_in.envelope_upper - plug_in.envelope_lower))
     posterior_width = float(np.mean(posterior.envelope_upper - posterior.envelope_lower))
     assert posterior_width > plug_width

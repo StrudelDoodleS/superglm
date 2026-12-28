@@ -457,9 +457,7 @@ class _ZeroFamily(
             own = float(np.exp(self._log_zero(theta[None, :-1], 0)[0][0][0, 0]))
             share = max((share - own) / (1.0 - own), 0.02)
         theta[-1] = min(max(share, 0.5 / len(response)), 1.0 - 0.5 / len(response))
-        if (
-            self.mean_needs_law
-        ):  # Ensure initial E[Y] > P(Y > 0) for any shared log-exposure offset.
+        if self._count_bound:  # Ensure initial E[Y] > P(Y > 0) for any shared log-exposure offset.
             theta[0] = max(theta[0], -1.05 * np.log(theta[-1]))
         elif self._overall and not law.inflated:
             theta[0] *= 1.0 - theta[-1]
@@ -474,12 +472,12 @@ class _ZeroFamily(
         values = self._theta(theta)
         own = getattr(self.base, "has_law", None)
         lawful = np.ones(len(values), bool) if own is None else own(values[:, : self._law.k])
-        return lawful & (values[:, 0] > 1.0 - values[:, -1]) if self.mean_needs_law else lawful
+        return lawful & (values[:, 0] > 1.0 - values[:, -1]) if self._count_bound else lawful
 
     def with_law(self, theta: NDArray) -> NDArray[np.float64]:
         """Return substitute valid parameters on invalid rows so downstream callers can evaluate and blank them."""
         values = np.array(self._theta(theta), dtype=np.float64)
-        if self.mean_needs_law:
+        if self._count_bound:
             values[:, 0] = np.maximum(values[:, 0], 1.0)
         else:
             k = self._law.k
@@ -488,6 +486,11 @@ class _ZeroFamily(
 
     @property
     def mean_needs_law(self) -> bool:
+        """Return whether a row's mean requires a valid distribution."""
+        return self._count_bound or getattr(self.base, "mean_needs_law", False)
+
+    @property
+    def _count_bound(self) -> bool:
         """Return whether the family enforces the count-hurdle bound ``E[Y] > P(Y > 0)``."""
         return self._overall and self._cut
 
@@ -498,7 +501,7 @@ class _ZeroFamily(
     @property
     def no_start_reason(self) -> str:
         """Return extra guidance appended when starting coefficients leave some rows outside the law's domain."""
-        if not self.mean_needs_law:
+        if not self._count_bound:
             return ""
         return (
             "Every count above zero is at least 1, so a row's mean must exceed its probability of a "
@@ -509,7 +512,7 @@ class _ZeroFamily(
 
     def diagnose_repeated_curvature_failure(self, y, weights) -> Exception | None:
         """Return the count-hurdle domain diagnosis for ``FitFailureDiagnosingFamily``, or ``None``."""
-        return ValueError(self.no_start_reason) if self.mean_needs_law else None
+        return ValueError(self.no_start_reason) if self._count_bound else None
 
     def limit_row_count(self, theta: NDArray, plan) -> tuple[int, int]:
         """Return the NB2 size index and count of rows at ``_POISSON_SIZE`` for ``LimitRowDisclosingFamily``."""

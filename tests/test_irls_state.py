@@ -11,10 +11,12 @@ from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.links import IdentityLink, PowerLink, SqrtLink
 from superglm.penalties.group_lasso import GroupLasso
 from superglm.penalties.ridge import Ridge
+from superglm.solvers import irls_state
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _immutable_array,
+    _irls_means_settled,
     _irls_objective_relative_change,
     _irls_objective_scale,
     _irls_trial_is_unsafe,
@@ -295,7 +297,6 @@ def test_poisson_sqrt_objective_convergence_ratio_is_response_scale_equivariant(
         y=np.array([response_scale]),
         weights=np.ones(1),
         family=Poisson(),
-        link=SqrtLink(),
     )
     ratio = _irls_objective_relative_change(
         objective=0.5 * response_scale,
@@ -303,7 +304,8 @@ def test_poisson_sqrt_objective_convergence_ratio_is_response_scale_equivariant(
         objective_scale=objective_scale,
     )
 
-    assert ratio == pytest.approx(0.5)
+    # 1.5 over (2 + 1e-3) times response scale, invariant to units.
+    assert ratio == pytest.approx(1.5 / 2.001)
 
 
 def test_direct_sqrt_irls_computes_objective_scale_once_per_fit(monkeypatch) -> None:
@@ -348,7 +350,6 @@ def test_poisson_sqrt_merit_roundoff_uses_response_units() -> None:
         y=np.array([1.0e-30]),
         weights=np.ones(1),
         family=Poisson(),
-        link=SqrtLink(),
     )
 
     assert _irls_trial_is_unsafe(
@@ -922,6 +923,7 @@ def _fit_controlled_direct(
     *,
     convergence: str = "deviance",
     trace_run: TraceRun | None = None,
+    max_iter: int = 1,
 ):
     n = 6
     X = np.zeros((n, 1))
@@ -935,7 +937,7 @@ def _fit_controlled_direct(
         lambda2=0.0,
         beta_init=np.zeros(1),
         intercept_init=0.0,
-        max_iter=1,
+        max_iter=max_iter,
         tol=1e-12,
         record_diagnostics=True,
         convergence=convergence,
@@ -1185,14 +1187,17 @@ def test_direct_null_trace_does_not_change_results_or_evaluation_count() -> None
     assert results[1].state_id is None
 
 
+@pytest.mark.pins_behaviour
 def test_direct_convergence_claim_uses_the_committed_state_identity() -> None:
+    """Pins that a converged fit's final trace events record the same state identity that the result publishes."""
     sink = MemoryTraceSink()
     result = _fit_controlled_direct(
         lambda mu: 2.0,
         trace_run=TraceRun("direct-converged", sink=sink),
+        max_iter=2,  # Iteration 1 still moves the mean from 0 to 1.
     )
 
-    decision = next(event for event in sink.events if event.event_kind == "step_decision")
+    decision = [event for event in sink.events if event.event_kind == "step_decision"][-1]
     commit = [event for event in sink.events if event.event_kind == "state_commit"][-1]
     assert result.converged
     assert decision.payload["fit_converged"]
@@ -1316,3 +1321,18 @@ def test_pirls_merit_convention_matches_stable_delta() -> None:
         ),
     )
     assert decision == _IRLSStepDecision(1.0, 0, False, trials_attempted=1)
+
+
+@pytest.mark.parametrize("rows_at_once", [1, 1 << 16])
+@pytest.mark.parametrize("zero", [0, 1])
+@pytest.mark.parametrize("family, settled", [(Gaussian(), False), (Poisson(), True)])
+def test_only_a_bounded_mean_may_still_move_toward_a_zero_response(
+    family, settled, zero, rows_at_once, monkeypatch
+) -> None:
+    """A Gaussian fit would claim convergence while a row's mean still moves toward a zero response.
+    A Poisson fit would fail to stop while a row's mean moves toward 0, an edge it cannot reach.
+    """
+    monkeypatch.setattr(irls_state, "_ROWS_AT_ONCE", rows_at_once)
+    y = np.roll([0.0, 2.0], zero)
+    means = tuple(np.roll([mean, 2.0], zero) for mean in (0.8, 0.9, 1.0))
+    assert _irls_means_settled(y, np.ones(2), family, means, 1e-8) == settled

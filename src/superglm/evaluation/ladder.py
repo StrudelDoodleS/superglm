@@ -48,6 +48,7 @@ from superglm.distributional.observation import BoundPair, CensoredRows
 from superglm.distributional.posterior import CovarianceKind, posterior_covariance
 from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.response import response_spec
+from superglm.evaluation._law import mixed_measures_note
 from superglm.evaluation._moments import PairedUnits, paired_summary
 from superglm.evaluation.bounded import fitted_model, paired_bounded_scores
 
@@ -269,6 +270,10 @@ def score_ladder(
         censored=censored,
         sample_weight=sample_weight,
     )
+    first, rows = fitted[0].family, scored[0].rows
+    any(
+        mixed_measures_note([first, model.family], rows) for model in fitted[1:]
+    )  # Warn at most once.
     obs_mass = scored[0].observation_mass
     units = PairedUnits(mass, obs_mass)
     means = [paired_summary(score.values, units)["mean_diff"] for score in scored]
