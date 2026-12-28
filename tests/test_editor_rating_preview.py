@@ -17,11 +17,15 @@ from superglm import (
     Numeric,
     OrderedCategorical,
     Piecewise,
+    PoissonLS,
     RandomEffect,
     Spline,
     SuperGLM,
+    SuperLSS,
 )
-from superglm.editor import EditorSession
+from superglm import re as random_effect
+from superglm.editor import EditorSession, edit
+from superglm.editor.payloads import _reference_payload
 from superglm.editor.rating_preview import EXPORT_REFUSED, UNSUPPORTED_TERMS
 from superglm.export.rating_tables import ANY_OTHER
 
@@ -227,6 +231,31 @@ def test_a_random_effect_is_shown_as_the_workbook_has_it():
     assert [row[0] for row in preview["rows"]] == [*(f"g{c}" for c in range(8)), ANY_OTHER]
     for sent, written in zip(preview["rows"], rows, strict=True):
         _assert_same_cells(sent, written)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("policy", [None, LambdaPolicy.off()], ids=["shrunken", "unshrunk"])
+@pytest.mark.parametrize("library", [SuperGLM, SuperLSS])
+def test_the_editor_opens_a_random_effect_which_has_no_reference_level(library, policy):
+    """Opening a shrunken or unshrunk random effect in the editor would fail or report wrong rating-table ratios."""
+    X = pd.DataFrame({"group": np.repeat(list("ABCD"), 60)})
+    y = np.random.default_rng(38).poisson(np.repeat([1.0, 2.0, 3.0, 4.0], 60)).astype(np.float64)
+    term = random_effect("group", lambda_policy=policy)
+    if library is SuperGLM:
+        model, key = SuperGLM("poisson", terms=[term]), "group"
+    else:
+        model, key = SuperLSS(PoissonLS(), mean=[term]), "mean:group"
+    session = edit(model.fit_reml(X, y), train_data=(X, y))
+    widget = session.widget()
+    try:
+        rows = widget._rating_table(key)["rows"]
+        assert _reference_payload(session, key) is None
+    finally:
+        widget.close()
+    seen = {row[0]: row[1] for row in rows}
+    fitted = pd.Series(model.predict(X)).groupby(X["group"]).first()
+    for level in "BCD":
+        assert seen[level] / seen["A"] == pytest.approx(fitted[level] / fitted["A"], rel=1e-9)
 
 
 def test_a_sum_to_zero_smooth_has_tables_until_the_data_leave_a_level_open():

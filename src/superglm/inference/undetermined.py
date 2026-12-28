@@ -55,7 +55,7 @@ from superglm.features.missing import (
 )
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
-from superglm.features.random_effect import RandomEffect
+from superglm.features.random_effect import RandomEffect, is_free_factor
 
 #: Sentinel key for whole-row figures; per-term figures are keyed by term name.
 ROW = object()
@@ -330,7 +330,8 @@ def claimless_rows(
             place = _place([spec._base_level, *spec._non_base])
             if reads_average(spec):
                 place[LEVEL] = -1
-            own = np.array([place.get(level, 0) for level in spec._levels])
+            # Trailing 0 catches -1 from unseen RandomEffect levels, which score with zero effect.
+            own = np.array([*(place.get(level, 0) for level in spec._levels), 0])
             return own[spec._scored_codes(frame.column_array(name))]
         matrix = coded[name]
         codes = getattr(matrix, "codes", None)
@@ -342,7 +343,7 @@ def claimless_rows(
     record = "_absent_at_fit" if absent else "_separated_levels_at_fit"
     for name, spec in compiled.specs.items():
         labels = getattr(spec, record, ())
-        if isinstance(spec, Categorical) and labels:
+        if is_free_factor(spec) and labels:
             place = _place([spec._base_level, *spec._non_base])
             found |= np.isin(places(name), [place[level] for level in labels if level in place])
         elif isinstance(spec, Numeric) and labels and frame is not None:
@@ -405,7 +406,7 @@ def unclaimed_directions(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
     """Return ``(null, size)`` for directions determined by neither non-separated ``rows`` nor penalties.
 
-    Random effects and factor smooths are excluded because their priors anchor them;
+    Shrunken random effects and factor smooths are excluded because their priors anchor them;
     individual separated categorical levels are excluded by default because ``read_inputs``
     handles them directly by name. Set ``levels=True`` to include those separated levels while
     excluding directions that move no training row.
@@ -418,10 +419,10 @@ def unclaimed_directions(
     shrunk, named = np.zeros((2, len(predictor.coefficients)), dtype=np.bool_)
     for name, columns in predictor.columns.items():
         spec = compiled.specs.get(name) or compiled.interaction_specs.get(name)
-        if name in predictor.shrunk:
-            shrunk |= columns
-        elif isinstance(spec, Categorical | CategoricalInteraction):
+        if is_free_factor(spec) or isinstance(spec, CategoricalInteraction):
             named |= columns
+        elif name in predictor.shrunk:
+            shrunk |= columns
     for group in compiled.groups:  # Active off-curve special levels are named too.
         if group.subgroup_type == "special":
             named[first + group.start : first + group.end] = True
@@ -440,14 +441,19 @@ def unclaimed_directions(
         omega = np.eye(its.stop - its.start) if omega is None else omega
         size = np.trace(omega) or 1.0  # Guard against zero-trace penalty blocks.
         gram[its, its] += omega * ((np.trace(gram[its, its]) or 1.0) / size)
-    kept = (np.diag(gram) > 0.0) | ~named[at] | levels
+    reached = np.diag(gram) > 0.0
+    kept = reached | ~named[at] | levels
+    for name in predictor.shrunk if first else ():
+        # Drop one occupied level so the full indicator block does not alias the intercept.
+        if is_free_factor(compiled.specs.get(name)):
+            kept[np.flatnonzero(reached & predictor.columns[name][at])[:1]] = False
     gram, at = gram[np.ix_(kept, kept)], at[kept]
     # Equilibrate columns to unit diagonal so eigenvalues match squared relative projections.
     scale = np.sqrt(np.where(np.diag(gram) > 0.0, np.diag(gram), 1.0))
     values, vectors = np.linalg.eigh(gram / np.outer(scale, scale))
     dual = vectors[:, values <= PREDICTION_TOLERANCE**2]
     if levels:
-        left = design.execution_plan.moments((~rows).astype(np.float64)).gram
+        left = design.execution_plan.moments((~rows).astype(np.float64)).gram[np.ix_(kept, kept)]
         values, vectors = np.linalg.eigh(dual.T @ (left / np.outer(scale, scale)) @ dual)
         dual = dual @ vectors[:, values > PREDICTION_TOLERANCE**2]
     if not dual.shape[1]:
@@ -609,6 +615,7 @@ def read_inputs(
         elif isinstance(specs[name], RandomEffect) and not population:
             codes = [side.read.labels[(predictor.name, name)][side.rows] for side in sides]
             _new_levels(found, predictor, name, sides, codes)
+            _open_specials(found, name, specs[name], sides)
         elif isinstance(specs[name], OrderedCategorical):
             _open_specials(found, name, specs[name], sides)
         elif isinstance(specs[name], Numeric) and specs[name]._separated_levels_at_fit:
@@ -647,7 +654,12 @@ def read_inputs(
 
 
 def _open_specials(found, name, spec, sides) -> None:
-    """Flag rows falling on ordered special levels with no training rows or only boundary responses."""
+    """Flag rows on separated or absent levels of an ordered factor or unshrunk random effect.
+
+    Marks ``OrderedCategorical`` special levels with no training rows or boundary-only
+    responses, and ``RandomEffect`` levels with smoothing fixed at zero whose training
+    responses are all 0 or all 1.
+    """
     claimless = getattr(spec, "_separated_levels_at_fit", ())
     causes = {"no_rows": getattr(spec, "_pinned_specials", ()), "no_claims": claimless}
     causes = {cause: levels for cause, levels in causes.items() if levels}

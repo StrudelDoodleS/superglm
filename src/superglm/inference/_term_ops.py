@@ -249,9 +249,19 @@ class _TermReport:
     # ── Reports ───────────────────────────────────────────────────
 
     def random_effect(self) -> TermInference:
+        from superglm.model.separated_levels import level_flags
+
         raw = self.spec.reconstruct(self.beta_combined)
         levels = raw["levels"]
         log_rels = np.asarray([raw["effects"][level] for level in levels])
+        separated, centre_on = level_flags(
+            self.groups,
+            self.specs,
+            self.interaction_specs,
+            self.name,
+            levels,
+            centering=self.centering,
+        )
         se = self.feature_errors()
         ci_lo, ci_hi = self.interval(log_rels, se)
         return _recenter_term(
@@ -270,8 +280,10 @@ class _TermReport:
                 edf=self.edf,
                 smoothing_lambda=self.lam,
                 alpha=self.alpha,
+                separated=separated,
             ),
             self.centering,
+            centre_on=centre_on,
             se_centered=self.centred_errors(),
         )
 

@@ -1,3 +1,6 @@
+import re
+import warnings
+
 import mpmath as mp
 import numpy as np
 import pandas as pd
@@ -227,7 +230,9 @@ def test_exponential_data_give_the_scale_an_error_and_the_shape_none():
     level = rng.normal(0.0, 0.3, 40)[frame["u"].astype(int)]
     y = rng.exponential(np.exp(np.sin(3.0 * frame["x"]) + level))
     law = LomaxLSS()
-    model = SuperLSS(law, law.scale(s("x", k=8), re("u"))).fit_reml(frame, y)
+    with pytest.warns(UserWarning, match="no heavier tail than an exponential") as told:
+        model = SuperLSS(law, law.scale(s("x", k=8), re("u"))).fit_reml(frame, y)
+    assert not any("collinear" in str(each.message) for each in told)
     assert model.result_.converged and model.result_.coefficient_converged
     with pytest.warns(UserWarning, match="cannot tell apart: shape"):
         _, error = model.predict_link(frame[:1], se_fit=True)
@@ -268,7 +273,76 @@ def test_a_shape_without_an_estimate_leaves_totals_and_blanks_quantiles(seed, te
     assert total == pytest.approx(y.sum(), rel=0.05)
 
 
+@pytest.mark.parametrize(
+    ("seed", "n", "groups"), [(7, 3000, False), (4, 600, True), (11, 600, True)]
+)
+def test_totals_near_the_exponential_limit_match_the_generalised_pareto(seed, n, groups):
+    """Simulated totals from a ``LomaxLSS`` fitted to light-tailed data whose shape stops just inside its exponential limit would explode (to 5.9e24 or 7e68) or raise ``ValueError``.
+
+    Compares against ``GeneralizedParetoLSS``, which parametrises the same ``Lomax(s, a)`` law as
+    ``GPD(s/a, 1/a)`` with its own draw path.
+    """
+    from superglm import GeneralizedParetoLSS, LomaxLSS, cat
+
+    y = np.random.default_rng(seed).exponential(1000.0, n)
+    frame = pd.DataFrame({"g": np.tile(["a", "b"], n // 2)})
+    totals = []
+    for law in (LomaxLSS(), GeneralizedParetoLSS()):
+        parts = [law.scale(cat("g")), law.shape(cat("g"))] if groups else [law.scale()]
+        model = SuperLSS(law, *parts).fit(frame, y)
+        book = model.portfolio(frame[:600], seed=5, n_draws=2000, quantiles=(0.025, 0.5, 0.975))
+        assert book.total_mean == pytest.approx(float(np.sum(model.predict(frame[:600]))), rel=0.02)
+        totals.append([book.total_mean, *book.total_quantiles.values()])
+    np.testing.assert_allclose(totals[0], totals[1], rtol=0.025)
+
+
+def test_a_total_whose_draws_have_no_finite_mean_says_so():
+    """A ``LomaxLSS`` portfolio total with infinite-mean draws from a small heavy-tailed group would report an unstable mean silently instead of warning with the share of affected draws."""
+    from superglm import LomaxLSS, cat
+
+    law, rng = LomaxLSS(), np.random.default_rng(1)
+    frame = pd.DataFrame({"g": np.repeat(["a", "b"], [600, 25])})
+    y = 100.0 * np.expm1(np.repeat([0.1, 0.6], [600, 25]) * rng.exponential(size=625))
+    model = SuperLSS(law, law.scale(cat("g")), law.shape(cat("g"))).fit(frame, y)
+    draws = model.posterior_draws(2000, seed=5)
+    _, mean = model.posterior_bounds(frame[600:601], "mean", draws=draws, return_draws=True)
+    share = np.mean(np.isinf(mean))
+    assert 0.0 < share < 0.5
+    with pytest.warns(UserWarning, match=re.escape(f"In {share:.1%} of the draws")):
+        model.portfolio(frame, seed=5, n_draws=2000)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.portfolio(frame[:600], seed=5, n_draws=2000)
+
+
+def test_draws_are_normal_in_the_tail_index_and_the_mean_excess_scale():
+    """Joint ``LomaxLSS`` draws in ``posterior_parameters()`` and ``posterior_bounds()`` would diverge from the normal tail-index (``1/shape``) and ``log(scale/shape)`` reparametrisation."""
+    from superglm import LomaxLSS
+    from superglm.distributional.posterior import posterior_parameters
+
+    rng = np.random.default_rng(4)
+    y = 100.0 * np.expm1(0.25 * rng.exponential(size=1000)) / 0.25
+    frame = pd.DataFrame({"unused": np.zeros(1000)})
+    law = LomaxLSS()
+    model = SuperLSS(law, law.scale()).fit(frame, y)
+    draws = model.posterior_draws(400, seed=1)
+    fitted = np.log(model.predict_parameters(frame[:1]).to_numpy()[0])
+    index = np.exp(-fitted[1]) * (1.0 - (draws.coefficients[:, 1] - fitted[1]))
+    assert index.min() > 0.0
+    size = np.exp(draws.coefficients[:, 0] - draws.coefficients[:, 1])
+    ((_, theta),) = posterior_parameters(model._require_fitted(), frame[:1], draws)
+    theta = theta[:, 0]
+    np.testing.assert_allclose(1.0 / theta[:, 1], index, rtol=1e-12)
+    np.testing.assert_allclose(theta[:, 0] / theta[:, 1], size, rtol=1e-12)
+    row = model.posterior_bounds(frame[:1], ("quantile", 0.9), draws=draws, level=0.9).iloc[0]
+    direct = size * np.expm1(index * np.log(10.0)) / index
+    assert row["mean"] == pytest.approx(direct.mean(), rel=1e-12)
+    assert row["upper"] == pytest.approx(np.quantile(direct, 0.95), rel=1e-12)
+
+
+@pytest.mark.pins_behaviour
 def test_nonfinite_tail_posterior_is_disclosed(family):  # noqa: F811
+    """Pins that ``posterior_bounds()`` refuses a non-finite expected shortfall from a draw with ``shape <= 1`` by name rather than averaging it."""
     from superglm.distributional.checks.scores import crps_numeric
     from superglm.distributional.posterior import PosteriorDraws
 
@@ -277,10 +351,12 @@ def test_nonfinite_tail_posterior_is_disclosed(family):  # noqa: F811
     frame = pd.DataFrame({"unused": np.zeros(len(y))})
     model = SuperLSS(family, family.scale(), family.shape()).fit(frame, y)
     ordinary = model.posterior_draws(2, seed=1)
+    coefficients_at_fit = model.result_.coefficients
     coefficients = ordinary.coefficients.copy()
     shape = ordinary.coefficient_names.index("shape:(intercept)")
-    coefficients[0, shape] = np.log(0.75)
-    coefficients[1, shape] = np.log(3.0)
+    # Tail index 1/shape is linear in the drawn log-shape shift, so these map to shapes 0.75 and 3.
+    at_fit = coefficients_at_fit[shape]
+    coefficients[:, shape] = at_fit + 1.0 - np.exp(at_fit) / np.array([0.75, 3.0])
     draws = PosteriorDraws(coefficients, "fixed", 1, ordinary.coefficient_names)
     with pytest.raises(ValueError, match="non-finite.*posterior.*quantity"):
         model.posterior_bounds(frame.iloc[:2], ("expected_shortfall", 0.9), draws=draws)

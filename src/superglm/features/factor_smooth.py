@@ -432,7 +432,7 @@ def _declared_policy(lambda_policy: Any, component: str) -> LambdaPolicy | None:
 
 def _fixed_at_zero(policy: LambdaPolicy | None) -> bool:
     """Whether ``policy`` fixes its smoothing parameter at zero (``LambdaPolicy.off()``)."""
-    return policy is not None and policy.mode == "fixed" and float(cast(float, policy.value)) == 0.0
+    return policy is not None and policy.is_off
 
 
 class FactorSmooth:

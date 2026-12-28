@@ -490,6 +490,8 @@ def bootstrap_seed_lambdas(
     seeds = {
         pc.name: box.clip(1.0 if groups[pc.group_index].interaction else 1e-4) for pc in penalties
     }
+    # Start unshrunk random effects at 0.0: the first fit determines what separated levels publish.
+    seeds.update({pc.name: 0.0 for pc in penalties if pc.is_free_effect})
     cold_random_effects = [
         pc
         for index, pc in enumerate(penalties)

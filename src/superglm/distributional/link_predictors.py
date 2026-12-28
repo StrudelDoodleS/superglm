@@ -311,15 +311,15 @@ def open_at_an_end(
     return loose
 
 
-def kept_at_the_end(n: int, name: str, tied: bool = False) -> str:
+def kept_at_the_end(n: int, name: str, tied: bool = False, terms: bool = True) -> str:
     """Return the draw warning text for ``n`` rows held at fitted ``name`` by ``open_at_an_end``.
 
-    Pass ``tied=True`` when scalar tied extra-zero parameters are held jointly.
+    Pass ``tied=True`` when scalar tied extra-zero parameters are held jointly, and
+    ``terms=False`` when the parameter is a constant with no predictor terms to simplify.
     """
     remedy = "simplify that predictor's terms and refit if you need its uncertainty in draws"
-    if tied:
-        # Scalar zero_level and zero_slope have no predictor terms to simplify.
-        name = "chance of an extra zero"
+    if tied or not terms:  # Constant or tied parameter: no predictor terms to simplify.
+        name = "chance of an extra zero" if tied else name
         remedy = "compare the fit with the base family before you rely on those rows"
     return (
         f"{n} row{'s' * (n != 1)} kept at the fitted {name} in every draw "
@@ -382,6 +382,35 @@ def poisson_notes(fitted: Any, at_zero: NDArray[np.bool_]) -> list[str]:
     ]
 
 
+def draw_the_tail_index(
+    fitted: Any, etas: Mapping[int, NDArray[np.float64]], at_fit: Callable[[int], NDArray]
+) -> None:
+    """Transform drawn ``(scale, shape)`` log-predictors in place so the tail index ``1 / shape`` is normal.
+
+    Reparametrises ``Lomax(scale=s, shape=a)`` as the generalised Pareto distribution
+    ``GPD(sigma=s / a, xi=1 / a)``, whose likelihood is regular and asymptotically normal at
+    the exponential limit ``xi = 0`` (Smith 1985, as cited in Belzile and Davison,
+    arXiv:2606.28540). Evaluates ``xi`` along the tangent of ``1 / a`` at the fit (matching
+    ``GeneralizedParetoLSS``), clamps negative draws at ``0``, and shifts ``log(scale)`` by
+    the same amount so ``scale / shape`` keeps its drawn value.
+
+    Because the shift depends on each row's drawn ``shape``, joint draws move ``scale`` by a
+    second-order term even when ``scale`` is shared across rows or fixed by an offset.
+    Intervals for the mean, ratios of group means, and totals still match parametric refits;
+    to read uncertainty for ``scale`` alone, ask ``("parameter", "scale")`` rather than a
+    callable over joint draws. ``at_fit(index)`` must broadcast against ``etas[index]``.
+    Families without ``tail_pair`` or without log links on both predictors are left unchanged.
+    """
+    pair = getattr(fitted.family, "tail_pair", ())
+    if not pair or any(type(fitted.layout.predictors[at].link) is not LogLink for at in pair):
+        return
+    drawn = etas[pair[1]] - at_fit(pair[1])
+    # Floor 1 - drawn at 2**-53 (unit roundoff u), exponential to float64 rounding.
+    moved = -np.log(np.maximum(1.0 - drawn, 2.0**-53)) - drawn
+    for at in pair:
+        etas[at][...] += moved
+
+
 def held_in_draws(
     fitted: Any,
     frame: EagerFrame,
@@ -394,7 +423,7 @@ def held_in_draws(
 
     Marks four cases:
 
-    - A ``mean``, ``location`` or ``zero`` predictor on rows scored at a separated categorical
+    - A ``mean``, ``location`` or ``zero`` predictor on rows scored at a separated free-factor
       level, pair, or numeric value (every training response is 0), where the effect has no
       finite estimate and the boundary limit is a valid prediction.
     - A scalar ``size`` predictor (intercept-only, unfloored ``LogLink``) whose log-scale
@@ -425,7 +454,8 @@ def held_in_draws(
             claimless = claimless_rows(predictor.compiled, frame)
             if n := int(np.count_nonzero(held[:, at] & ~claimless)):
                 tied = hasattr(fitted.family, "tied_chance") and parameter.role == "zero"
-                kept_at_fit.append(kept_at_the_end(n, parameter.name, tied))
+                terms = bool(predictor.compiled.groups)
+                kept_at_fit.append(kept_at_the_end(n, parameter.name, tied, terms))
             held[:, at] |= claimless
             if n := int(claimless.sum()):
                 kept_at_fit.append(

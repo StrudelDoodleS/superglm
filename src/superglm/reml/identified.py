@@ -127,7 +127,7 @@ def penalized_columns(width: int, penalties: Sequence | None) -> NDArray:
     mask = np.zeros(width, dtype=bool)
     for component in penalties or ():
         policy = getattr(component, "lambda_policy", None)
-        if policy is not None and policy.mode == "fixed" and float(policy.value) == 0.0:
+        if policy is not None and policy.is_off:
             continue
         mask[component.group_sl] = True
     return mask
@@ -873,20 +873,20 @@ def final_mode_weak_slopes(
 
 
 def _column_label(spec: Any, group, column: int) -> str:
-    """What ``column`` of ``group`` is called: its level, its crossed cell, or its position.
+    """Return the display label for ``column`` of ``group``: level, cell, or position.
 
-    A ``Categorical`` column is a non-base level and a ``CategoricalInteraction`` column a
-    cell of non-base levels, in emitted order; any other column, or a group whose width
-    is not its spec's, is named by its position within the group. An
-    ``OrderedCategorical`` special column is named by its special level.
+    A ``Categorical`` column uses its non-base level, an unshrunk ``RandomEffect`` column
+    uses its level, a ``CategoricalInteraction`` column uses its cell of non-base levels,
+    and an ``OrderedCategorical`` special column uses its special level. Any other column,
+    or a group whose width does not match its spec, is named by its position in the group.
     """
-    from superglm.features.categorical import Categorical
     from superglm.features.interaction import CategoricalInteraction
     from superglm.features.missing import BLOCK, LEVEL
+    from superglm.features.random_effect import is_free_factor
 
     if group.subgroup_type == BLOCK:
         return f"{group.feature_name}[{LEVEL}]"
-    if isinstance(spec, Categorical) and group.size == len(spec._non_base):
+    if is_free_factor(spec) and group.size == len(spec._non_base):
         return f"{group.name}[{spec._non_base[column]}]"
     if isinstance(spec, CategoricalInteraction) and group.size == len(spec._pairs):
         first, second = spec._pairs[column]

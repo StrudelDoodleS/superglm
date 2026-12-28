@@ -9,14 +9,15 @@ from __future__ import annotations
 import math
 import warnings
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._roundoff import gamma
 from superglm.distributions import NegativeBinomial, Poisson, clip_mu, scale_is_known
-from superglm.group_matrix import DesignMatrix
+from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.reml.penalty_algebra import (
     build_penalty_matrix,
     cached_logdet_s_plus,
@@ -275,6 +276,16 @@ def reml_laml_objective(
             decomposition = decompose_gram(M)
             centered_hessian_rank = decomposition.rank
             logdet_m = decomposition.log_pdet
+
+    # An unshrunk random effect's K occupied level indicators sum to the intercept when no
+    # level is held out, inflating the pseudo-determinant by K relative to reference coding.
+    # Subtract log(K) per such effect; nested or overlapping effects leave a further constant.
+    for component in reml_penalties or ():
+        if component.is_free_effect:
+            block = cast(CategoricalGroupMatrix, dm.group_matrices[component.group_index])
+            used = _bincount_levels(block.codes, sample_weight, block.n_levels + 1) > 0.0
+            if not used[-1]:
+                logdet_m -= math.log(np.count_nonzero(used))
 
     # A binomial/log state certified on the model's own score
     # (``PIRLSResult.mean_space_true_mode``) is the model's mode, where the

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 
 import numpy as np
 import scipy.sparse as sp
@@ -131,6 +131,11 @@ class LambdaPolicy:
     def off(cls) -> LambdaPolicy:
         """Disable this penalty component (equivalent to ``fixed(0.0)``)."""
         return cls.fixed(0.0)
+
+    @property
+    def is_off(self) -> bool:
+        """Whether this smoothing parameter is fixed at zero, via ``off()`` or ``fixed(0.0)``."""
+        return self.mode == "fixed" and float(cast(float, self.value)) == 0.0
 
 
 # ── Bound level universe for the categorical family ─────────────
@@ -496,6 +501,12 @@ class PenaltyComponent:
     penalty_kind: Literal["dense", "identity", "repeated", "sum_to_zero"] = "dense"
     repeat_count: int = 1
     block_width: int | None = None
+
+    @property
+    def is_free_effect(self) -> bool:
+        """Whether this component is a random effect with its smoothing parameter fixed at zero."""
+        policy = self.lambda_policy
+        return self.penalty_kind == "identity" and policy is not None and policy.is_off
 
 
 # ── Tensor marginal ingredients ────────────────────────────────

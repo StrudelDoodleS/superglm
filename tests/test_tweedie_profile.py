@@ -1180,10 +1180,17 @@ class TestMaximumLikelihoodPhi:
             result = model.estimate_p(pd.DataFrame({"x": x}), y)
         assert any("raise max_iter" in message for message in result.warnings)
 
-    def test_an_unsettled_reml_winner_names_its_cause_and_keeps_the_interval(self, monkeypatch):
-        """One smoothing-parameter iteration per candidate: max_iter cannot help there."""
+    @pytest.mark.parametrize("group", [pytest.param(False, marks=pytest.mark.pins_behaviour), True])
+    def test_an_unsettled_reml_winner_names_its_cause_and_keeps_the_interval(
+        self, monkeypatch, group
+    ):
+        """An unsettled REML Tweedie power winner would misattribute the stall to ``max_iter`` or advise ``search_fit_mode='fit'`` on a model with random effects that ``fit()`` refuses.
+
+        Pins that models without random effects still receive the ``search_fit_mode='fit'`` advice.
+        """
         import pandas as pd
 
+        from superglm import RandomEffect
         from superglm.features.spline import Spline
 
         fit_reml = SuperGLM.fit_reml
@@ -1198,9 +1205,12 @@ class TestMaximumLikelihoodPhi:
         rng = np.random.default_rng(6)
         x = rng.uniform(0.0, 1.0, 800)
         y = generate_tweedie_cpg(800, np.exp(0.3 + 0.5 * np.sin(4 * x)), 1.3, 1.5, rng=rng)
-        model = SuperGLM(family=TweedieDistribution(p=1.5), features={"x": Spline(n_knots=8)})
+        features = {"x": Spline(n_knots=8)} | ({"u": RandomEffect()} if group else {})
+        model = SuperGLM(family=TweedieDistribution(p=1.5), features=features)
+        frame = pd.DataFrame({"x": x, "u": [f"u{k % 20}" for k in range(800)]})
         with pytest.warns(UserWarning, match="smoothing parameters did not converge"):
-            result = model.estimate_p(pd.DataFrame({"x": x}), y, fit_mode="reml", ci_alpha=0.05)
+            result = model.estimate_p(frame, y, fit_mode="reml", ci_alpha=0.05)
+        assert any("search_fit_mode" in message for message in result.warnings) is not group
         assert sum("smoothing parameters did not converge" in msg for msg in result.warnings) >= 2
         assert not any("budget" in message for message in result.warnings)
         assert not any("max_iter" in message for message in result.warnings)

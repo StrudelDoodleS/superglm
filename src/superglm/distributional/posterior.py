@@ -68,8 +68,9 @@ from superglm.distributional.smoothing.derivatives import LamlDerivatives, laml_
 from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.distributional.solver.binned_rows import binned_layout
 from superglm.evaluation._tail import row_chance_above
-from superglm.features.categorical import Categorical, unseen_routing_quiet
+from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.hand_drawn import drawn_on, drawn_part
+from superglm.features.random_effect import is_free_factor
 from superglm.links import SqrtLink, _declared_with, _is_shifted_log_link
 from superglm.reml.multi_penalty import (
     _UNIT_ROUNDOFF,
@@ -1034,7 +1035,11 @@ def _posterior_blocks(
     returns the link-scale shift subtracted from each row's log-linked mean
     draws (``_simulation_centre``).
     """
-    from superglm.distributional.link_predictors import RowDraws, held_in_draws
+    from superglm.distributional.link_predictors import (
+        RowDraws,
+        draw_the_tail_index,
+        held_in_draws,
+    )
 
     _check_draws(fitted, draws)
     layout = fitted.layout
@@ -1068,15 +1073,18 @@ def _posterior_blocks(
         rows: slice, local: dict[str, DesignRows], first: int, block: NDArray, outside: NDArray
     ) -> None:
         cells = slice(rows.start - first, rows.stop - first)
-        for index, state in enumerate(layout.predictors):
-            design = local[state.name]
-            at_fit = partial(
-                predictors, fitted.prediction_coefficients[None, :], rows, design, index
-            )
-            eta = predictors(draws.coefficients, rows, design, index)
+
+        def pushed(coefficients: NDArray, index: int) -> NDArray:
+            return predictors(coefficients, rows, local[layout.predictors[index].name], index)
+
+        at_fit = partial(pushed, fitted.prediction_coefficients[None, :])
+        etas = {index: pushed(draws.coefficients, index) for index in range(n_parameters)}
+        draw_the_tail_index(fitted, etas, at_fit)
+        for index, eta in etas.items():
             if centre is not None and index == _log_mean(fitted):
-                eta -= centre(design, rows)  # Excludes unseen-level draws, which are added below.
-            about = row_draws.settle(eta.T, rows, index, lambda: at_fit().T)
+                # Excludes unseen-level draws, which are added below.
+                eta -= centre(local[layout.predictors[index].name], rows)
+            about = row_draws.settle(eta.T, rows, index, lambda: at_fit(index).T)
             values, lost = _drawn_parameter(fitted, eta, index, lambda: about().T, frame, rows, 0)
             block[:, cells, index] = values
             outside[:, cells, index] = lost
@@ -1157,7 +1165,7 @@ def _drawn_parameter(
         refusal = f"Posterior draws put {parameter.name} outside its supported range"
         row = rows.start + int(np.argmin(inside.all(axis=draws_axis)))
         specs = fitted.compiled_predictors[index].compiled.specs
-        factors = [term for term, spec in specs.items() if isinstance(spec, Categorical)]
+        factors = [term for term, spec in specs.items() if is_free_factor(spec)]
         at = ", ".join(f"{term!r} {str(frame.column_array(term)[row])!r}" for term in factors)
         # Mean and location predictors hold separated levels at the fit, so another cause applies.
         if at and parameter.role not in ("mean", "location"):
@@ -1371,7 +1379,7 @@ def _map_named_quantity(
     pieces run on the worker pool, each row in one of them. A quantity that is the one
     parameter ``read`` pushes that one alone. ``held`` forwards to ``RowDraws``.
     """
-    from superglm.distributional.link_predictors import RowDraws
+    from superglm.distributional.link_predictors import RowDraws, draw_the_tail_index
 
     _check_draws(fitted, draws)
     row_draws = RowDraws(fitted, frame, draws.seed, held)
@@ -1397,10 +1405,10 @@ def _map_named_quantity(
         eta += beside[name][rows, None]
         return eta
 
-    def predictors_at_fit(rows: slice, design: DesignRows, index: int) -> NDArray:
+    def predictors_at_fit(rows: slice, designs: Mapping[int, DesignRows], index: int) -> NDArray:
         state = layout.predictors[index]
         beta = fitted.prediction_coefficients[state.coefficient_slice, None]
-        return predictors(beta, rows, design, state.name)
+        return predictors(beta, rows, designs[index], state.name)
 
     def push(rows: slice, local: dict[str, DesignRows]) -> NDArray[np.bool_]:
         lost_parameters = np.zeros(len(layout.predictors), dtype=bool)
@@ -1408,12 +1416,18 @@ def _map_named_quantity(
             piece = slice(start, min(start + step, rows.stop))
             theta = []
             lost = None
-            for index in pushed:
-                name = layout.predictors[index].name
-                design = local[name][piece.start - rows.start : piece.stop - rows.start]
-                at_fit = partial(predictors_at_fit, piece, design, index)
-                eta = predictors(coefficients[index], piece, design, name)
-                about = row_draws.settle(eta, piece, index, at_fit)
+            cut = slice(piece.start - rows.start, piece.stop - rows.start)
+            names = {index: layout.predictors[index].name for index in pushed}
+            designs = {index: local[name][cut] for index, name in names.items()}
+            etas = {
+                index: predictors(coefficients[index], piece, designs[index], name)
+                for index, name in names.items()
+            }
+            at_fit = partial(predictors_at_fit, piece, designs)
+            if read is None:
+                draw_the_tail_index(fitted, etas, at_fit)
+            for index, eta in etas.items():
+                about = row_draws.settle(eta, piece, index, partial(at_fit, index))
                 drawn, outside = _drawn_parameter(fitted, eta, index, about, frame, piece, 1)
                 theta.append(drawn)
                 if outside.any():
@@ -1533,7 +1547,8 @@ def posterior_bounds(
     for at in np.flatnonzero(loose[:, : -1 if tied else None].any(axis=0)):
         if at == 0 or wall is None or wall.side is None:
             n, name = int(np.count_nonzero(loose[:, at])), fitted.family.parameters[at].name
-            warn_caller(kept_at_the_end(n, name, tied and bool(at > 0)))
+            terms = bool(fitted.compiled_predictors[at].compiled.groups)
+            warn_caller(kept_at_the_end(n, name, tied and bool(at > 0), terms))
     held = undetermined[:, None] | loose
     mean_asked = not callable(quantity) and quantity in ("mean", ("mean",))
 
@@ -1982,10 +1997,11 @@ def _predictive_inputs(
 
 @dataclass
 class _NoValueRows:
-    """Rows with no value of a parameter, and which parameters lost one."""
+    """Track rows with invalid parameters, affected parameter indices, and draws with infinite mean."""
 
     rows: NDArray[np.bool_]
     parameters: NDArray[np.bool_]
+    endless: NDArray[np.bool_] = field(default_factory=lambda: np.zeros(1, dtype=bool))
 
 
 def _predictive_blocks(
@@ -2027,6 +2043,9 @@ def _predictive_blocks(
         if np.any(lost):
             no_value.rows[chunk] = lost
             no_value.parameters |= outside.any(axis=0)
+        if parameter_uncertainty and hasattr(fitted.family, "tail_pair"):
+            shape = theta[:, :, fitted.family.tail_pair[1]]
+            no_value.endless = no_value.endless | np.any(shape <= 1.0, axis=1)
         if stop_at_no_value and np.any(no_value.rows):
             continue
         probabilities = uniform_rng.uniform(
@@ -2162,6 +2181,13 @@ def posterior_predictive(
             no_value.parameters,
             "their predictive draws are NaN",
             draws=bool(parameter_uncertainty),
+        )
+    if combine is not None and centred and no_value.endless.any():
+        # Infinite-mean tail draws keep the sample mean and SD of totals from converging.
+        warn_caller(
+            f"In {np.mean(no_value.endless):.1%} of the draws, some rows have a tail too heavy "
+            "for a finite mean, so the mean and standard deviation of the simulated total do "
+            "not converge across draws; read the median and quantiles instead."
         )
     if not pieces:
         if combine is not None:
