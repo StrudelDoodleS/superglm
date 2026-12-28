@@ -1,7 +1,7 @@
 # Feature Types
 
-Choose the simplest feature type that matches the shape you want in the final
-pricing model.
+Choose the simplest feature type that matches the shape you want in the fitted
+model.
 
 ## Declaring terms
 
@@ -840,9 +840,9 @@ RandomEffect(levels=df["Region"].unique())  # bind the level universe
 
 For a level never seen during training, `predict` returns the middle level's
 prediction, while standard errors, intervals, and `SuperLSS` posterior draws
-include the estimated between-level spread (`random_effects("broker").tau_squared`
+include the estimated between-level spread (`random_effects("Region").tau_squared`
 on `SuperGLM`, or `1` divided by the term's smoothing parameter such as
-`smoothing_parameters_["mean:broker#wiggle"]` on `SuperLSS`). See
+`smoothing_parameters_["mean:Region#wiggle"]` on `SuperLSS`). See
 [How sure is a quote, and what is driving it?](how-sure-is-a-quote.md).
 
 `export_rating_tables` writes a `RandomEffect` with one row per fitted level
@@ -879,7 +879,7 @@ new-customer predictions by it (0.99, 1.02, 1.00). In an exported workbook,
 multiply the customer table's `(any other level)` factor by that ratio rather
 than overwriting it, because under `centering="mean"` the factor need not be
 `1.0`. `random_effects="population"`
-drops every random effect, brokers and vehicle models too. An unknown or
+drops every random effect, postcodes and vehicle models too. An unknown or
 misspelt label is predicted without a message unless the term sets
 `RandomEffect(unseen="error")`.
 

@@ -1,6 +1,6 @@
 # Rate policies with a blank value
 
-By default, `superglm` refuses any blank value (`NaN`, `NaT`, `None`, pandas `NA`, or Polars `null`) in a rating column at fit and prediction time. In a plain factor that has not opted in, literal `"(missing)"` is an ordinary level; once a factor or ordered term opts in, literal `"(missing)"` counts as blank too. Opt in on a term with `missing="level"` for a number of its own, or `missing="average"` to read the term's average.
+By default, `superglm` refuses any blank value (`NaN`, `NaT`, `None`, pandas `NA`, or Polars `null`) in an input column at fit and prediction time. In a plain factor that has not opted in, literal `"(missing)"` is an ordinary level; once a factor or ordered term opts in, literal `"(missing)"` counts as blank too. Opt in on a term with `missing="level"` for a number of its own, or `missing="average"` to read the term's average.
 
 The examples below use the public French motor book `freMTPL2` (678,007 policies, 26,383 claims recounted from `freMTPL2sev`):
 

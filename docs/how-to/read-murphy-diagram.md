@@ -2,7 +2,7 @@
 
 One overall deviance difference tells you which model wins on average; a mean
 Murphy diagram (`superglm.compare(..., murphy="mean")`) shows *at which
-predicted-risk cut-offs* the gain sits, whether every Bregman score agrees, and
+predicted-mean cut-offs* the gain sits, whether every Bregman score agrees, and
 how wide the simultaneous uncertainty band is.
 
 **What this figure shows (`freMTPL2` recounted claims).** Paired comparison of

@@ -1,6 +1,6 @@
 # Read an exceedance reliability diagram
 
-When a severity model says a claim has a 6% chance of exceeding 10,000, does it exceed 10,000 about 6% of the time? The CORP reliability diagram checks predicted exceedance probabilities without asking you to pick bins.
+When a distributional model says an observation has a 6% chance of exceeding a threshold such as 10,000, does it exceed 10,000 about 6% of the time? The CORP reliability diagram checks predicted exceedance probabilities without asking you to pick bins.
 
 **What this figure shows (simulated book).** A `LogNormalLS` model fitted to 8,813 simulated training claims with driver age in Mean and one constant CV (scale) across all ages, evaluated on 8,846 held-out claims at threshold 10,000 with `SuperLSS.calibration` and `superglm.plotting.plot_calibration`. Hover or click any note to highlight its ring.
 

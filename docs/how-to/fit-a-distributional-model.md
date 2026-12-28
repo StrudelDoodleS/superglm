@@ -3,7 +3,7 @@
 `SuperLSS` fits several linked predictors jointly. `GaussianLS` has one predictor
 for conditional location and another for conditional standard deviation. Use it
 when a continuous response is reasonably Gaussian after any documented
-transformation but its spread changes with risk characteristics. The
+transformation but its spread changes with the covariates. The
 distributional surface also includes `GammaLS`, with predictors for conditional
 mean and coefficient of variation, for strictly positive responses. `TweedieLSS`
 adds a three-predictor model for nonnegative responses with a zero atom.
@@ -64,7 +64,7 @@ Any parameter left out, or given `[]`, is estimated as one constant for the
 whole book (an intercept only). At least one parameter must be given. The model
 copies the declarations and family configuration at construction.
 
-Use `s("age")` for a spline, `cat("region")` for categories, `re("broker")` for
+Use `s("age")` for a spline, `cat("region")` for categories, `re("district")` for
 a random effect, a bare column name (`"age"`) for a straight line, and
 `offset("log_exposure")` for a link-scale offset. A bare column name never
 infers categories from the data. A single term needs no list. A `{column: spec}`
@@ -91,7 +91,7 @@ model = SuperLSS(
         s("vehicle_age", kind="cr", k=8),
         ti("age", "vehicle_age"),
         cat("region"),
-        re("broker"),
+        re("district"),
         term("density", Numeric()),
     ],
 )

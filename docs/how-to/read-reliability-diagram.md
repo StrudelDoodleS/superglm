@@ -1,11 +1,11 @@
 # Read a reliability diagram
 
-When a model predicts an expected claim frequency of 0.10 claims per
-policy-year (or an expected claim size of 1,000, or a pure premium of 300),
-does the realised weighted average match it? The CORP mean reliability diagram
-(`superglm.mean_reliability`) checks calibration across the entire range of
-predictions with no arbitrary bin count, adds a whole-graph consistency band,
-and splits the mean score into miscalibration, discrimination and uncertainty.
+When a model predicts a mean of 0.10 events per unit of observation time (or an
+average outcome of 1,000), does the realised weighted average match it? The CORP
+mean reliability diagram (`superglm.mean_reliability`) checks calibration across
+the entire range of predictions with no arbitrary bin count, adds a whole-graph
+consistency band, and splits the mean score into miscalibration, discrimination
+and uncertainty.
 
 **What this figure shows (`freMTPL2` recounted claims).** A Poisson `SuperGLM`
 predicting expected claim frequency (claims per policy-year, weighted by policy

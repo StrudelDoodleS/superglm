@@ -1,26 +1,34 @@
-"""SuperGLM: Penalised GLMs for insurance pricing.
+"""Generalised additive models (SuperGLM) and distributional models (SuperLSS) in Python.
 
-Core API:
-    from superglm import SuperGLM, Spline, Categorical, Numeric
+SuperGLM:
+    import superglm as sg
 
-    model = SuperGLM(
-        penalty="group_lasso", selection_penalty=0.01,
-        features={
-            "driver_age": Spline(kind="ps", k=14),
-            "region": Categorical(base="most_exposed"),
-            "density": Numeric(),
-        },
+    model = sg.SuperGLM(
+        family="gaussian",
+        terms=[
+            sg.s("temperature", k=12),
+            sg.s("hour", k=12, period=24),
+            sg.cat("day_type"),
+            sg.re("region"),
+        ],
     )
-    model.fit(X, y, sample_weight=weights)
+    model.fit_reml(df, y)
 
-sklearn-compatible API:
-    from superglm import SuperGLMRegressor
-
-    model = SuperGLMRegressor(
-        penalty="group_lasso", selection_penalty=0.01,
-        spline_features=["driver_age"],
+SuperLSS:
+    dist = sg.SuperLSS(
+        sg.GaussianLS(),
+        location=[sg.s("temperature", k=12), sg.cat("day_type")],
+        scale=[sg.s("temperature", k=8)],
     )
-    model.fit(X, y, sample_weight=weights)
+    dist.fit_reml(df, y)
+
+scikit-learn wrapper:
+    reg = sg.SuperGLMRegressor(
+        family="gaussian",
+        terms=[sg.s("temperature", k=12), sg.cat("day_type")],
+        smoothing="reml",
+    )
+    reg.fit(df, y)
 """
 
 import typing as _typing

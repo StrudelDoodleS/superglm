@@ -1,6 +1,6 @@
 # Check the size of a curve
 
-A curve of `k` functions can bend only so often, and smoothing never adds a bend. When rows hold a pattern the curve has no room for, nothing in the fit says so. `model.curve_check()` reads the fitted rows without refitting and gives one row per curve: what to type and how much deviance it should save on as many new rows from the same book. It runs only on request; `summary()` neither runs nor mentions it.
+A curve of `k` functions can bend only so often, and smoothing never adds a bend. When rows hold a pattern the curve has no room for, nothing in the fit says so. `model.curve_check()` reads the fitted rows without refitting and gives one row per curve: what to type and how much deviance it should save on as many new rows from the same population. It runs only on request; `summary()` neither runs nor mentions it.
 
 **What this figure shows (`freMTPL2` recounted claims).** A Poisson `SuperGLM` on 678,007 policies (26,383 claims, 358,359 policy-years) with four 10-function curves, three factors (`VehBrand`, `Region`, `VehGas`) and log exposure as offset. Left: each Bonus-Malus value's claims over expected. Right: the curve before and after holding named values off it. Hover or click a note to highlight its ring.
 

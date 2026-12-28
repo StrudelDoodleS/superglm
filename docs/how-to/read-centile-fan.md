@@ -1,6 +1,6 @@
 # Read a centile fan
 
-A mean curve tells you the average claim size at each value of an input; a centile fan shows the whole spread — from the 10th to the 95th percentile — so you see immediately when spread changes even if the average barely moves.
+A mean curve tells you the average response at each value of an input; a centile fan shows the whole spread — from the 10th to the 95th percentile — so you see immediately when spread changes even if the average barely moves.
 
 **What this figure shows (`freMTPL2` recounted claims).** A `LogNormalLS` severity model fitted to 18,564 training claims with smooth `DrivAge` in both Mean and CV (scale) and smooth `BonusMalus` in Mean, swept across `DrivAge` (at `BonusMalus = 50`) via `SuperLSS.risk_curves` and drawn directly by `superglm.plotting.plot_risk_curves` on a log axis. Hover or click any note to highlight its ring.
 

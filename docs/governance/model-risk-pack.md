@@ -1,7 +1,7 @@
 # SuperGLM Model Risk Telemetry Pack
 
 This document describes how to collect SuperGLM training telemetry for model
-risk, software governance, and pricing model review. SuperGLM is tracking-system
+risk, software governance, and model review. SuperGLM is tracking-system
 agnostic: it does not import MLflow and does not expose a `superglm.mlflow`
 integration. Instead, fitted models expose plain Python telemetry that project
 orchestration code can log to MLflow, files, model cards, or another governance

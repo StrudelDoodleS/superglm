@@ -1,6 +1,6 @@
 # Read a threshold stability plot
 
-A spliced severity model puts a body family below a threshold and a generalised Pareto tail above it. A threshold stability plot tells you the lowest threshold where the tail parameters stop drifting and settle into a plateau.
+A spliced model puts a body family below a threshold and a generalised Pareto tail above it. A threshold stability plot tells you the lowest threshold where the tail parameters stop drifting and settle into a plateau.
 
 **What this figure shows (`freMTPL2` recounted claims).** Classical threshold stability (one scale, one shape) across 16 candidate thresholds from 2,000 (3,825 claims above) to 50,000 (88 claims above) on all 26,383 recounted claims from `freMTPL2`, drawn directly by `superglm.plot_threshold_stability`. Hover or click any note to highlight its ring.
 

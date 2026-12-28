@@ -1,7 +1,7 @@
 # Validation And Model Comparison
 
-Validation should be part of the default pricing workflow, not something added
-after the model is already chosen.
+Validation belongs in the default modelling workflow, not as an afterthought
+once a model is already chosen.
 
 ## Recommended Workflow
 

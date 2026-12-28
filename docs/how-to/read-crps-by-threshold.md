@@ -1,7 +1,7 @@
 # Read CRPS by threshold
 
-One book-wide CRPS tells you which distributional model is closer to reality on
-average, not *at which claim amounts* the gain sits or *where* a model's spread
+One overall CRPS tells you which distributional model is closer to reality on
+average, not *at which outcome levels* the gain sits or *where* a model's spread
 and tail are miscalibrated. CRPS by threshold (`superglm.crps_by_threshold`)
 plots each model's Brier score of the binary event $Y \le z$ across every
 threshold $z$: the area under each curve equals the model's mean CRPS, the

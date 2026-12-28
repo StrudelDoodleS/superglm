@@ -1,6 +1,6 @@
 # Read a return-level plot
 
-How large a single claim should this book expect once a year, once in ten years, or once in a century? A return-level plot turns a fitted tail into those amounts and shows how fast uncertainty grows when you extrapolate.
+How large an extreme observation should a dataset expect once a year, once in ten years, or once in a century — whether a peak river flow, a wind gust or a single large claim? A return-level plot turns a fitted tail into those levels and shows how fast uncertainty grows when you extrapolate.
 
 **What this figure shows (`freMTPL2` recounted claims).** A book-level `Splice` at threshold 20,000 fitted to all 26,383 recounted claims (215 above 20,000, tail scale 23,266, tail shape 0.769). Return levels come from `Splice.predict_quantile` and the 90% band from `splice.tail_.posterior_bounds`. Hover or click any note to highlight its ring.
 

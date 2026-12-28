@@ -2,7 +2,7 @@
 
 Every check on a fitted model tests a different failure. A chart that catches a
 miscalibrated tail will miss a ranking problem; a single holdout score will
-average away a real miss in one corner of the book.
+average away a real miss in one corner of the data.
 
 These charts check **predictions**, never a commercial tariff: expected claim
 frequency, expected claim size, or pure premium (expected loss cost).
