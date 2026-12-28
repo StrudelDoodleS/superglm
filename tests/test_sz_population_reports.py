@@ -39,6 +39,9 @@ from superglm.solvers import rank
 
 KINDS = ("SuperGLM", "SuperLSS")
 
+# Keep thin sz level lines free in SuperGLM so these tests exercise population-curve reporting.
+pytestmark = pytest.mark.usefixtures("amounts_keep_every_curve")
+
 
 def _book():
     """Build an eight-level Gamma dataset where the first two levels have one row each."""

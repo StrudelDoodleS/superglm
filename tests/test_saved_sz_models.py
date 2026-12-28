@@ -296,8 +296,10 @@ def test_an_sz_model_saved_before_0_41_does_not_read_its_group_term_into_the_rul
     assert np.all(np.abs((eta - eta_without) - own) <= bound)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 def test_an_sz_model_saved_before_0_36_is_rebuilt_with_the_orthogonal_projector() -> None:
-    """A pickle without the level record predicts, off its rows, as 0.36 to 0.40 rebuilt it (PR 508 round 1).
+    """Pins that a pickle saved before 0.36 without a level record predicts thin levels off their rows using the orthogonal projector, matching 0.36–0.40 rebuild behaviour.
 
     Those releases rebuilt the record at the first prediction and predicted a
     thin level by the orthogonal projector (``_free_complement`` absent).  The

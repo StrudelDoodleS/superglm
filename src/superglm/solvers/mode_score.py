@@ -95,7 +95,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -1623,7 +1623,7 @@ def _form_row_sets(blocks: tuple[tuple[int, CategoricalGroupMatrix], ...], p: in
     )
 
 
-def _joint_cells(blocks: tuple[tuple[int, CategoricalGroupMatrix], ...]) -> tuple[NDArray, NDArray]:
+def _joint_cells(blocks: Sequence[tuple[int, Any]]) -> tuple[NDArray, NDArray]:
     """``np.unique`` of the blocks' stacked codes over rows, with ``return_inverse``.
 
     Codes lie in ``[0, n_levels]``, so a row's mixed-radix number orders rows as its

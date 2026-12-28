@@ -286,6 +286,13 @@ class SeparatedTerm:
     occupied: tuple = field(default=(), compare=False, repr=False)
 
 
+def has_boundary(distribution: Any) -> bool:
+    """Return whether ``distribution`` puts probability mass on 0 (or 1 for binary data), regardless of link."""
+    from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
+
+    return isinstance(distribution, Binomial | NegativeBinomial | Poisson | Tweedie)
+
+
 def response_boundaries(distribution: Any, link: Any) -> tuple[str, ...]:
     """Boundaries of the response support reachable only at infinite eta.
 
@@ -1437,6 +1444,266 @@ def separated_slopes(
     return found
 
 
+class SeparatedSet(NamedTuple):
+    """One direction of recession across multiple factors, recorded on the term owning its pinned column.
+
+    ``labels`` names the driven row sets, ``terms`` lists every term the direction moves,
+    and ``places`` maps ``[intercept, beta]`` indices to non-zero entries.
+    """
+
+    labels: tuple[str, ...]
+    terms: tuple[str, ...]
+    places: dict[int, float]
+
+
+def separated_sets_of(specs: Mapping[str, Any], interaction_specs: Mapping[str, Any]) -> list:
+    """Return all ``SeparatedSet`` directions recorded on ``specs`` and ``interaction_specs``."""
+    every = (*specs.values(), *interaction_specs.values())
+    return [its for spec in every for its in getattr(spec, "_separated_sets_at_fit", ())]
+
+
+def dense_directions(places: Sequence[Mapping[int, float]], width: int) -> NDArray | None:
+    """Assemble sparse index-to-value maps into a dense ``(width, k)`` array, or ``None`` if empty."""
+    ways = np.zeros((width, len(places)))
+    for column, way in enumerate(places):
+        ways[list(way), column] = list(way.values())
+    return ways if places else None
+
+
+class _Coded(NamedTuple):
+    """Design block encoded as row indices into a compact lookup ``table``.
+
+    ``names`` labels each row of ``table`` (column index, ``None`` for base, or display string).
+    Numeric blocks store values scaled as ``(value - low) / wide``.
+    """
+
+    start: int
+    codes: NDArray
+    table: Any
+    names: Sequence[int | str | None]
+    low: float = 0.0
+    wide: float = 1.0
+
+    @property
+    def n_levels(self) -> int:
+        return len(self.names) - 1
+
+
+def _coded(start: int, matrix: Any, spec: Any, rows: NDArray, constant: bool) -> _Coded | None:
+    """Encode a design block at ``start`` over ``rows`` for joint scanning, or return ``None``.
+
+    Handles one-hot blocks, support-compressed blocks with averaged blanks, and numeric
+    columns with at most three distinct values (such as a binary flag plus its blank average).
+    """
+    import pandas as pd
+    from scipy.sparse import csr_array, eye_array
+
+    from superglm.features.missing import LEVEL
+    from superglm.features.numeric import Numeric
+
+    width = matrix.shape[1]
+    if hasattr(matrix, "codes"):
+        table = eye_array(width + 1, width, format="csr")
+        return _Coded(start, matrix.codes[rows], table, [*range(width), None])
+    if hasattr(matrix, "bin_idx"):  # Averaged blank rows map to no level; label as missing.
+        table = csr_array(matrix.B_unique @ matrix.R_inv)
+        blank = [LEVEL] * (table.shape[0] - width - 1)
+        return _Coded(start, matrix.bin_idx[rows], table, [*range(width), None, *blank])
+    codes, values = rows, np.zeros(4)
+    if isinstance(spec, Numeric) and len(np.unique(matrix.row_subset(rows[:200]).toarray())) <= 3:
+        codes, values = pd.factorize(matrix.row_subset(rows).toarray().ravel(), sort=True)
+    if len(values) > 3:
+        return None
+    low = values[0] if constant else 0.0
+    wide = np.max(np.abs(values - low)) or 1.0
+    table = csr_array((values[:, None] - low) / wide)
+    blank = spec._blank.row if spec._blank is not None and len(values) == 3 else ()
+    names = [LEVEL if value in blank else f"{value:.12g}" for value in values]
+    return _Coded(start, codes, table, names, low, wide)
+
+
+#: Warning emitted when the linear programme in ``_moved_cells`` fails to reach an optimum.
+_UNDECIDED = (
+    "Search for separated level combinations did not finish: none is named and none is "
+    "ruled out. Affected predictions may be extreme; check fitted values and standard errors. "
+    + SILENCED
+)
+
+
+def separated_sets(
+    specs: Mapping[str, Any],
+    interaction_specs: Mapping[str, Any],
+    groups: Sequence,
+    design: Any,
+    y: NDArray,
+    weights: NDArray,
+    boundaries: Collection[str],
+    blocked: NDArray,
+) -> tuple[Recession, list[tuple[tuple, NDArray]]] | None:
+    """Find joint directions of recession across free factor columns, or return ``None``.
+
+    Covers multi-term combinations missed by single-term scans (Correia, Guimarães and Zylkin
+    2019, Proposition 1) by solving on the joint cells (``_moved_cells``). Numeric columns with
+    at most three distinct values are included alongside factors (``_coded``). ``blocked`` has
+    shape ``(1 + p,)`` as in ``separated_slopes``. Rows where ``y`` is NaN are treated as
+    already held out; if no live row moves, returns directions that move only held-out rows.
+    Returns ``(recession, sets)``, where each entry of ``sets`` pairs a cell descriptor for
+    ``separated_set_labels`` with its row indices.
+    """
+    from scipy.sparse import csr_array, hstack
+
+    from superglm.features.categorical import Categorical
+    from superglm.features.interaction import CategoricalInteraction
+    from superglm.features.missing import BLOCK
+    from superglm.features.numeric import Numeric
+    from superglm.solvers.mode_score import _joint_cells
+
+    rows, terms = np.flatnonzero(weights > 0.0), {}
+    blocks: list[Any] = []
+    if not boundaries or not rows.size:
+        return None
+    for g, matrix in zip(groups, design.group_matrices, strict=True):
+        spec = specs.get(g.feature_name, interaction_specs.get(g.feature_name))
+        kinds = Categorical | CategoricalInteraction | Numeric
+        if not isinstance(spec, kinds) and g.subgroup_type not in ("special", BLOCK):
+            continue
+        if not blocked[1 + g.start : 1 + g.end].all():
+            block = _coded(g.start, matrix, spec, rows, not blocked[0])
+            blocks += [block] if block is not None else []
+            terms[g.start] = g.feature_name
+    if not blocks:
+        return None
+
+    cells, at = _joint_cells([(block.start, block) for block in blocks])
+    seen = ~np.isnan(y[rows])
+    above, below, live = (
+        np.bincount(at[own], minlength=len(cells)) > 0
+        for own in (y[rows] > 0.0, y[rows] < 1.0, seen)
+    )
+    side = 1.0 * (("one" in boundaries) & ~below) - (("zero" in boundaries) & ~above)
+    if live.all() and not side.any():
+        return None
+    parts = [block.table[cells[:, i]] for i, block in enumerate(blocks)]
+    X = hstack([csr_array(np.ones((len(cells), 1))), *parts], format="csr")
+    column = np.concatenate([[0], *(1 + b.start + np.arange(b.table.shape[1]) for b in blocks)])
+    free = np.flatnonzero(~blocked[column] & (abs(X).sum(axis=0) > 0.0))
+    X, free, hit = X[:, free], column[free], None
+    if free.size and side[live].any():
+        hit = _moved_cells(X[live], side[live])
+    if hit is None and free.size and not live.all():
+        hit = np.pad(_unmoved(X[live]), ((0, 0), (0, 1)))
+    if hit is None:
+        return None
+
+    every = np.zeros((1 + design.p, hit.shape[1]))
+    every[free] = hit
+    if (found := _pinned(every[:, :-1], every[:, -1])) is None:
+        return None
+    pins, directions, size = found
+    by_cell = _cut(X @ directions[free], size)
+    kept = by_cell.any(axis=0)  # Drop pure aliases that move no cell.
+    if not kept.any():
+        return None
+    kept[-1] = True
+    pins, directions, size = pins[kept[:-1]], directions[:, kept], size[kept]
+    names: list[list] = [[] for _ in pins]
+    part = []
+    for i, block in enumerate(blocks):
+        own = directions[1 + block.start : 1 + block.start + block.table.shape[1]]
+        for way in np.flatnonzero(own[:, :-1].any(axis=0)):
+            names[way].append(terms[block.start])
+        if own[:, :-1].any() and len(block.names) > 1:  # A constant block adds no cell label.
+            part.append(i)
+        own /= block.wide  # Convert back to original design coordinates.
+        directions[0] -= block.low * own.sum(axis=0) if block.low else 0.0
+    directions[0] = _cut(directions[0], size)
+    moves = by_cell[:, kept][at]
+    leaves, moved = seen & (moves[:, -1] != 0.0), moves.any(axis=1)
+    reach = np.flatnonzero(directions.any(axis=1))
+    named = [tuple(dict.fromkeys(name)) for name in names]
+    where = pins, reach, directions[reach]
+    item = Recession(*where, rows[moved], leaves[moved], moves[moved], named)
+
+    driven = np.flatnonzero(leaves)
+    sets, of = np.unique(cells[at[driven]][:, part], axis=0, return_inverse=True)
+    its = np.split(
+        rows[driven][np.argsort(np.ravel(of), kind="stable")],
+        np.cumsum(np.bincount(np.ravel(of)))[:-1],
+    )
+    labels = [
+        tuple((blocks[i].start, blocks[i].names[code]) for i, code in zip(part, cell, strict=True))
+        for cell in sets
+    ]
+    return item, list(zip(labels, its)) if driven.size else []
+
+
+def without_found(weights: NDArray, findings: Sequence[SeparatedTerm]) -> NDArray:
+    """Return a copy of ``weights`` zeroed on rows already covered by ``findings``."""
+    left = weights.copy()
+    for finding in findings:
+        for rows in finding.rows:
+            left[rows] = 0.0
+    return left
+
+
+def _moved_cells(X: Any, side: NDArray) -> NDArray | None:
+    """Find directions moving sparse ``X`` rows only towards ``side``, or return ``None``.
+
+    ``side`` is -1 or 1 on boundary rows and 0 on interior rows that must stay fixed; the final
+    returned column moves every separable row simultaneously. A weighted least-squares step
+    screens out designs whose residuals keep the sign of ``side`` everywhere (Stiemke 1915).
+    Remaining designs are decided by a linear programme maximising moved rows (Konis 2007),
+    adding violated constraints iteratively until feasible on all rows.
+    """
+    from scipy.optimize import linprog
+    from scipy.sparse import csr_array, diags_array, eye_array, hstack
+
+    ends, (n, p) = side != 0.0, X.shape
+    share = 0.5 + 0.5 * np.sum(side) / (1.0 + n)
+    weight = np.where(ends, np.where(side > 0.0, 1.0 - share, share), 1e3)
+    gram = (X.T @ (diags_array(weight) @ X)).toarray()
+    gram[np.diag_indices(p)] += 1e-13 * (1.0 + np.trace(gram))
+    step = scipy.linalg.solve(gram, X.T @ (side * weight), assume_a="pos", overwrite_a=True)
+    if np.max(side * (X @ step)) < 0.9:
+        return None
+    towards = diags_array(np.where(ends, side, 1.0)) @ X
+    asked = np.zeros(n, dtype=bool)
+    asked[np.linspace(0, n - 1, min(n, 4 * p)).astype(np.intp)] = True
+    while True:
+        least, still = np.flatnonzero(asked & ends), np.flatnonzero(asked & ~ends)
+        q = least.size
+        best = linprog(
+            np.repeat([0.0, -1.0], [p, q]),
+            A_ub=hstack([-towards[least], eye_array(q)]),
+            b_ub=np.zeros(q),
+            A_eq=hstack([X[still], csr_array((still.size, q))]),
+            b_eq=np.zeros(still.size),
+            bounds=[(None, None)] * p + [(0.0, 1.0)] * q,
+            method="highs",
+        )
+        if best.status != 0:
+            warn_separation(_UNDECIDED, stacklevel=_caller_level())
+            return None
+        way = best.x[:p]
+        far = towards @ way
+        moved = ends & (far > 0.5)
+        far = np.where(ends, np.minimum(far, 0.0), -np.abs(far)) * ~asked
+        if not np.any(far < -1e-7):
+            left = _unmoved(X[asked & ~moved])
+            some = left @ np.random.default_rng(0).normal(size=left.shape[1])
+            far = -np.abs(X @ some) * ~(asked | moved)
+        more = np.flatnonzero(far < -1e-7)
+        if not more.size:
+            return np.column_stack([left, way]) if moved.any() else None
+        asked[more[np.argsort(far[more], kind="stable")[: 2 * p]]] = True
+
+
+def _unmoved(X: Any) -> NDArray:
+    """Return an orthonormal basis for the null space of sparse ``X``."""
+    sizes, turned = np.linalg.eigh((X.T @ X).toarray())
+    return turned[:, sizes <= 1e-10 * max(sizes[-1], 1.0)]
+
+
 def _slope_families(specs, interaction_specs, groups, blocks, weights, together: bool) -> list:
     """Group slopes that share row support and a constant: main-effect numbers and per-level slopes.
 
@@ -1578,22 +1845,37 @@ def _several_slopes(
     found = separated_curve_support(points, np.eye(free.shape[1]), lower, upper, nowhere)
     gone, turn = found or (nowhere, _unseen_directions(points))
     free = free @ turn
-    _, sizes, turned = np.linalg.svd(free[1:])
-    span = free @ turned[: np.count_nonzero(sizes > 1e-9)].T
-    if not span.shape[1]:
-        return None
-    pins = scipy.linalg.qr(span[1:].T, mode="r", pivoting=True)[1][: span.shape[1]]
     sign = np.where(lower[gone], -1.0, 1.0)
     push = np.zeros(turn.shape[1])
     _held_rows(sign[:, None] * (points[gone] @ turn), push)
-    directions = np.column_stack([np.linalg.solve(span[1 + pins].T, span.T).T, free @ push])
-    largest = np.max(np.abs(directions), axis=0)
-    directions = _cut(directions, largest)
+    if (hit := _pinned(free, free @ push)) is None:
+        return None
+    pins, directions, largest = hit
     moves = _cut(rows @ directions, largest)
     directions[1:] /= wide[:, None]
     size = np.abs(directions[0]) + np.abs(least) @ np.abs(directions[1:])
     directions[0] = _cut(directions[0] - least @ directions[1:], size)
     return pins, directions, moves, (least, wide, free)
+
+
+def _pinned(free: NDArray, push: NDArray) -> tuple[NDArray, NDArray, NDArray] | None:
+    """Pin non-constant directions in ``free`` to unit pivots and append ``push``, or return ``None``.
+
+    Returns ``(pins, directions, size)`` where each basis column is 1 at its own pin and 0 at
+    other pins, followed by ``push`` decomposed along those pins, and each column's max norm.
+    """
+    _, sizes, turned = np.linalg.svd(free[1:], full_matrices=False)
+    span = free @ turned[: np.count_nonzero(sizes > 1e-9)].T
+    if not span.shape[1]:
+        return None
+    pins = scipy.linalg.qr(span[1:].T, mode="r", pivoting=True)[1][: span.shape[1]]
+    each = np.linalg.solve(span[1 + pins].T, span.T).T
+    # Express push in the pinned basis (suppressing round-off) plus its constant remainder.
+    share = _cut(push[1 + pins], np.max(np.abs(push)))
+    directions = np.column_stack([each, each @ share])
+    directions[0, -1] += _cut(push[0] - each[0] @ push[1 + pins], np.max(np.abs(push)))
+    size = np.max(np.abs(directions), axis=0)
+    return pins, _cut(directions, size), size
 
 
 def _cut(values: NDArray, size: NDArray | float = 1.0) -> NDArray:
@@ -1760,6 +2042,9 @@ class SeparatedRange:
     driven_to: float | None = None
     beside: float | None = None
     odds: bool = False
+    # Which end of the training rows a driven range touches (-1 lower, 1 upper, 0 interior);
+    # predictions beyond that end also count as falling on the driven range.
+    past: int = 0
     # Whether the fit leaves the range's rows out (``features.interaction._left_out``).
     left_out: bool = False
 
@@ -1776,6 +2061,14 @@ class SeparatedCurve:
     # Whether ``separation="error"`` refuses on this finding; a factor base's
     # range, found on the main effect alone, is reported only.
     refusable: bool = True
+    # (axis position, level label) pairs for an ordered covariate; empty for a numeric column.
+    names: tuple[tuple[float, Any], ...] = ()
+
+    def at(self, value: Any) -> str:
+        """Format a covariate position as a number, or as the nearest ordered level label."""
+        if not self.names:
+            return f"{value:g}"
+        return repr(min(self.names, key=lambda named: abs(named[0] - value))[1])
 
 
 class LevelResponses(NamedTuple):
@@ -1825,7 +2118,11 @@ def driven_ranges(
     starts = np.flatnonzero(np.diff(side, prepend=2))
     if len(starts) < 2:
         return []
-    first = read(level.value[:: 1 + len(level.value) // _FIRST_VALUES])
+    value = level.value
+    # Also sample evenly across the value span so isolated endpoints are not skipped.
+    even = np.searchsorted(value, np.linspace(value[0], value[-1], _FIRST_VALUES // 16))
+    every = np.arange(0, len(value), 1 + len(value) // _FIRST_VALUES)
+    first = read(value[np.union1d(every, even)])
     if link is None and 2.0 * np.ptp(first) < -np.log(DRIVEN_SHARE):
         return []
     curve = read(level.value)
@@ -1843,8 +2140,8 @@ def driven_ranges(
             share = (mu / (1.0 - mu) * (1.0 - level.mean) / level.mean) ** -toward
         multiple = np.where(toward > 0, 1.0 / share, share)
     runs = np.flatnonzero((toward != 0) & (share < DRIVEN_SHARE))
-    # Off a binomial's link, only right-censored responses are on an upper boundary.
-    upper = "right-censored" if link is None else "one"
+    # Right-censored responses are encoded as infinite, making the level mean non-finite.
+    upper = "one" if np.isfinite(level.mean) else "right-censored"
     nearest = np.where(left >= right, starts - 1, stops + 1)
     return [
         SeparatedRange(
@@ -1856,6 +2153,7 @@ def driven_ranges(
             driven_to=float(multiple[run]),
             beside=float(level.value[nearest[run]]),
             odds=link is not None,
+            past=int(run == len(starts) - 1) - int(run == 0),
         )
         for run in runs
     ]
@@ -2103,19 +2401,20 @@ BOUNDARY_WORDS = {
 }
 
 
-def range_text(r: SeparatedRange, covariate: str) -> tuple[str, str]:
-    """Where a separated range lies and what the fit did with the curve there."""
-    where = f"{r.low:g}" if r.low == r.high else f"{r.low:g} to {r.high:g}"
+def range_text(r: SeparatedRange, curve: SeparatedCurve) -> tuple[str, str]:
+    """Where a separated range of ``curve`` lies and what the fit did with the curve there."""
+    covariate, at = curve.covariate, curve.at
+    where = at(r.low) if r.low == r.high else f"{at(r.low)} to {at(r.high)}"
     if r.held_at is not None:
-        how = f"held at its value at {covariate} {r.held_at:g}"
+        how = f"held at its value at {covariate} {at(r.held_at)}"
         if r.tapered_to is not None:
-            how += f" and tapered to 1.0 at {covariate} {r.tapered_to:g}"
+            how += f" and tapered to 1.0 at {covariate} {at(r.tapered_to)}"
     elif r.driven_to is not None:
         times = "of" if r.driven_to < 1.0 else "times"
         value = (
             f"odds {r.driven_to:.2g} {times} those" if r.odds else f"{r.driven_to:.2g} of its value"
         )
-        how = f"driven to {value} at {covariate} {r.beside:g}"
+        how = f"driven to {value} at {covariate} {at(r.beside)}"
     elif r.interpolated:
         how = "held at the smooth interpolation of the curve on either side"
     else:
@@ -2123,35 +2422,40 @@ def range_text(r: SeparatedRange, covariate: str) -> tuple[str, str]:
     return f"{covariate} {where}", how
 
 
-def _span(r: SeparatedRange, covariate: str) -> str:
+def _span(r: SeparatedRange, curve: SeparatedCurve) -> str:
     """A separated range, its rows and what the fit did there."""
-    where, how = range_text(r, covariate)
+    where, how = range_text(r, curve)
     return (
         f"{where} ({r.n_rows} rows, total weight {r.weight:.4g}, "
         f"{BOUNDARY_WORDS[r.boundary]}): {how}" + ", its rows left out of the fit" * r.left_out
     )
 
 
-def left_out_notes(interaction_specs: dict[str, Any]) -> dict[str, str]:
-    """The ranges of each ``term[level]`` whose rows a fit left out."""
+def left_out_notes(specs: Mapping[Any, Any], driven: bool = False) -> dict[str, str]:
+    """Return formatted range notes keyed by ``term`` or ``term[level]`` for left-out rows.
+
+    When ``driven`` is true, also includes ranges where the fit drove the curve to a boundary.
+    """
     notes = {}
-    for name, spec in interaction_specs.items():
+    for name, spec in specs.items():
         for curve in getattr(spec, "_separated_curves", ()):
-            spans = [_span(r, curve.covariate) for r in curve.ranges if r.left_out]
-            if spans:
-                notes[f"{name}[{curve.level}]"] = "; ".join(spans)
+            told = (r for r in curve.ranges if r.left_out or driven and r.driven_to is not None)
+            if spans := [_span(r, curve) for r in told]:
+                level = "" if curve.level is None else f"[{curve.level}]"
+                notes[f"{name}{level}"] = "; ".join(spans)
     return notes
 
 
 def _curve_lines(findings: Sequence[SeparatedCurve]) -> list[str]:
-    """One line for each level: its ranges, their rows and what the fit did there."""
+    """Format one line per curve listing its ranges, row counts, and what the fit did there."""
     lines = []
     for item in findings[:_MAX_LISTED_LABELS]:
-        spans = [_span(r, item.covariate) for r in item.ranges]
+        spans = [_span(r, item) for r in item.ranges]
         note = f" ({item.note})" if item.note else ""
-        lines.append(f"  {item.term!r}, level {item.level!r}{note}: " + "; ".join(spans))
+        level = "" if item.level is None else f", level {item.level!r}"
+        lines.append(f"  {item.term!r}{level}{note}: " + "; ".join(spans))
     if len(findings) > _MAX_LISTED_LABELS:
-        lines.append(f"  ... and {len(findings) - _MAX_LISTED_LABELS} more levels")
+        lines.append(f"  ... and {len(findings) - _MAX_LISTED_LABELS} more curves")
     return lines
 
 
@@ -2165,24 +2469,28 @@ def _boundary_text(findings: Sequence[SeparatedCurve]) -> str:
 def format_driven_curves(
     findings: Sequence[SeparatedCurve], *, parameter_effects: bool = False
 ) -> str:
-    """One plain message naming each level, the range and how far the fit drove its curve.
+    """Format a warning naming each curve, its boundary-only range, and how far the fit drove it.
 
-    ``parameter_effects``: the curves are SuperLSS parameters'.
+    Set ``parameter_effects=True`` when reporting ``SuperLSS`` parameter curves.
     """
     edge = _boundary_text(findings)
     what = "A parameter" if parameter_effects else "Predictions"
     to = "an extreme" if parameter_effects else f"almost {edge}"
     above = "" if edge == "0" and not parameter_effects else f" or above {1.0 / DRIVEN_SHARE:g}"
+    remedies = {
+        False: "group those values or set boundary=",
+        True: "merge the level (Categorical(grouping=...)) or drop the interaction",
+    }
+    by_level = sorted({item.level is not None for item in findings})
+    where = f"{len(findings)} {'level' if by_level == [True] else 'spline'} curve(s)"
+    remedy = ", or ".join(remedies[key] for key in by_level)
     head = (
-        f"{what} driven to {to} in a spline-by-factor term: {len(findings)} level(s) have a "
-        f"range of the covariate where every response is {edge} and the fitted curve goes below "
-        f"{DRIVEN_SHARE:g}{above} times its value beside the range:"
+        f"{what} driven to {to} in {where}: on a range where every response is {edge}, "
+        f"the curve goes below {DRIVEN_SHARE:g}{above} times the value beside it:"
     )
     tail = (
-        "The rows beside such a range hold the curve on it only weakly, through the spline they "
-        "share, so the smoothing and not the data sets how far it goes: do not read it as an "
-        "estimate. To keep the curve from following the range, merge the level into a similar "
-        f"one (Categorical(grouping=...)) or drop the interaction. {SILENCED}"
+        "Smoothing, not the data, sets the curve there; do not read it as an estimate. "
+        f"To avoid this, {remedy}. {SILENCED}"
     )
     return "\n".join([head, *_curve_lines(findings), tail])
 

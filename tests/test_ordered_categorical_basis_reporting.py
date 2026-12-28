@@ -38,6 +38,9 @@ from superglm import (
 from superglm.solvers.rank import SHARED_RANK_POLICY
 from superglm.types import LambdaPolicy
 
+# Keep thin sz level lines free so single-row levels leave the population curve unconstrained here.
+pytestmark = pytest.mark.usefixtures("amounts_keep_every_curve")
+
 LEVELS = [f"Mi{i:03d}" for i in range(10)]
 
 

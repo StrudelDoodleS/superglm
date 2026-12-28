@@ -17,6 +17,7 @@ from superglm.diagnostics.separation import (
     _flagged_rows,
     emit_separation_findings,
     response_boundaries,
+    separated_sets,
     separated_slopes,
 )
 from superglm.features.constraint import rule_reach, rules_of
@@ -42,19 +43,18 @@ from superglm.model.estimability_ops import (
 )
 from superglm.model.separated_levels import (
     named_rows,
+    own_columns,
     reads_stopped,
     record_separated_slopes,
     separated_labels,
+    set_findings,
 )
 from superglm.reml.identified import (
     penalized_columns,
-    random_effect_columns,
-    separated_bases,
-    separated_set_labels,
 )
 from superglm.solvers.clip_rows import record_rescored, scored_held_rows, weighted_deviance_sum
 from superglm.solvers.irls_state import working_eta
-from superglm.solvers.mode_score import linear_predictor, one_hot_blocks
+from superglm.solvers.mode_score import linear_predictor
 from superglm.solvers.rank import _earliest_representatives
 
 
@@ -141,41 +141,39 @@ def open_directions(model):
     return scipy.sparse.hstack([held, np.vstack([first, slopes])], format="csc")
 
 
-def _set_rows(dm, described):
-    """The rows of a set ``separated_bases`` names: each named block at the named code."""
-    codes = {start: matrix for start, matrix in one_hot_blocks(dm)}
-    rows = np.ones(dm.n, dtype=bool)
-    for start, level in described:
-        matrix = codes[start]
-        rows &= matrix.codes == (matrix.n_levels if level is None else level)
-    return rows
-
-
-def _bounded_columns(model) -> np.ndarray:
+def bounded_columns(specs, interaction_specs, groups) -> np.ndarray:
     """``(p,)`` bool: the columns a fit-time rule holds, on its own term or one it reaches.
 
     A cap or shape bounds every direction through such a column, so the constrained
     fit has a finite optimum along it: no direction of recession, nothing to hold. A
     level or cell recorded as separated is one its cap has no floor for.
     """
-    mask = np.zeros(model._dm.p, dtype=bool)
-    reach = rule_reach(model._specs, model._interaction_specs)
-    for group in model._groups:
+    mask = np.zeros(max((group.end for group in groups), default=0), dtype=bool)
+    reach = rule_reach(specs, interaction_specs)
+    for group in groups:
         name = group.feature_name
-        spec = model._specs.get(name, model._interaction_specs.get(name))
+        spec = specs.get(name, interaction_specs.get(name))
         if name in reach.held or any(rule.mode == "fit" for rule in rules_of(spec)):
             bounded = np.ones(group.size, dtype=bool)
             if levels := getattr(spec, "_capped_levels", None):
                 loose = separated_labels(spec)
                 bounded = levels() & [own not in loose for own in spec._non_base]
             elif hasattr(spec, "_pairs") and name in set(reach.held) - reach.held_from_below:
-                loose = _cells_below(model, spec, [owner for owner, _ in reach.held[name]])
+                loose = _cells_below(specs, spec, [owner for owner, _ in reach.held[name]])
                 bounded = np.array([pair not in loose for pair in spec._pairs])
             mask[group.start : group.end] = bounded
     return mask
 
 
-def _cells_below(model, cross, owners) -> set:
+def _one_hot_columns(groups, dm) -> np.ndarray:
+    """Return a ``(p,)`` boolean mask of one-hot factor and crossed-cell columns."""
+    mask = np.zeros(dm.p, dtype=bool)
+    for group, matrix in zip(groups, dm.group_matrices, strict=True):
+        mask[group.sl] = isinstance(matrix, CategoricalGroupMatrix)
+    return mask
+
+
+def _cells_below(specs, cross, owners) -> set:
     """The separated cells of ``cross`` that run to zero below a ceiling on its ``owners``.
 
     A ceiling holds a cell to the one at its owner's base. Where that one is separated too,
@@ -186,8 +184,8 @@ def _cells_below(model, cross, owners) -> set:
     for i, parent in enumerate(cross.parent_names):
         if parent not in owners:
             continue
-        base = model._specs[parent]._base_level
-        gone = separated_labels(model._specs[cross.parent_names[1 - i]])
+        base = specs[parent]._base_level
+        gone = separated_labels(specs[cross.parent_names[1 - i]])
         loose -= {c for c in cells if c[1 - i] in gone or (*c[:i], base, *c[i + 1 :]) in cells}
     return loose
 
@@ -269,27 +267,33 @@ class REMLLevelHold:
     """
 
     @classmethod
-    def for_model(cls, model, weights, offset, anchors, *, y, penalties=None, frame=None):
+    def for_model(
+        cls, model, weights, offset, anchors, *, y, penalties=None, frame=None, ruled=True
+    ):
         """Build a level hold for ``model``'s design, or ``None`` if no direction separates.
 
-        ``anchors`` is empty on the first call, or holds the first-fit anchors reused
-        from an earlier hold on the same design.
+        ``anchors`` is empty on the first call, or holds the first-fit anchors reused from an
+        earlier hold on the same design. Pass ``ruled=False`` during an unconstrained REML search
+        so capped factor and cell columns stay held until ``under_rules`` restores the caps.
         """
         boundaries = response_boundaries(model._distribution, model._link)
         if not boundaries or getattr(model, "_separation", "warn") != "warn":
             return None
-        hold = cls(model, weights, offset, anchors, y, penalties)
+        hold = cls(model, weights, offset, anchors, y, penalties, frame)
+        hold._factor_blocked = hold._blocked & ~(hold.capped & (not ruled))
         hold._find(model, boundaries, frame)
         return hold._close(model, boundaries, penalties) if hold.findings else None
 
-    def __init__(self, model, weights, offset, anchors, y, penalties):
+    def __init__(self, model, weights, offset, anchors, y, penalties, frame):
         self.given_weights = self.weights = np.asarray(weights, dtype=np.float64)
-        self.given_offset, self.anchors = offset, anchors
+        self.given_offset, self.anchors, self.frame = offset, anchors, frame
         self.original = self.free = model._dm
         self.groups = model._groups
         self.y = np.asarray(y, dtype=np.float64)
         # A direction through a column a penalty or a fit-time rule bounds has a finite optimum.
-        self._blocked = penalized_columns(model._dm.p, penalties) | _bounded_columns(model)
+        bounded = bounded_columns(model._specs, model._interaction_specs, model._groups)
+        self._blocked = penalized_columns(model._dm.p, penalties) | bounded
+        self.capped = bounded & _one_hot_columns(self.groups, self.original)
 
     def _hold(self, finding: Recession, *, named: bool) -> None:
         if not self.findings:
@@ -310,11 +314,12 @@ class REMLLevelHold:
         )
 
     def _find(self, model, boundaries, frame, numbers=()) -> None:
-        """Hold build-recorded findings, then alternate indicator-set and slope scans until fixed.
+        """Hold build-recorded findings, then alternate slope and joint scans until fixed.
 
-        Rows excluded by one round no longer anchor remaining terms, so scanning repeats
-        until nothing new separates; late findings are recorded and disclosed here.
-        ``numbers`` preserves numeric findings across a ``_read_again`` restart.
+        Exhausts slope scans before running joint factor scans so a numeric term separating on its
+        own is recorded as a numeric value rather than a joint set. Excluded rows drop out of
+        later rounds; late findings are recorded and disclosed here. ``numbers`` preserves numeric
+        findings across a ``_read_again`` restart.
         """
         specs = {**model._specs, **model._interaction_specs}
         looked = -1  # the findings at the last look at the slopes
@@ -326,17 +331,7 @@ class REMLLevelHold:
         self.live = self.y  # Copy of ``y`` with ``NaN`` on excluded rows.
         self._hold_named(model)
         named = named_rows(model, frame)
-        crossings = [
-            {name, *cross.parent_names}
-            for name, cross in model._interaction_specs.items()
-            if (getattr(cross, "_base1", None), getattr(cross, "_base2", None))
-            in separated_labels(cross)
-        ]
         while True:
-            before = len(self.findings)
-            found += self._hold_sets(specs, boundaries, named)
-            for crossing in crossings if len(self.findings) == before else ():
-                found += self._hold_sets(specs, boundaries, named, crossing)
             if len(self.findings) > looked:
                 looked = len(self.findings)
                 slopes = separated_slopes(
@@ -359,13 +354,30 @@ class REMLLevelHold:
                 for item in slopes:
                     told = all(reads_stopped(specs, name) for its in item.terms for name in its)
                     self._hold(item, named=told)
-                if slopes and self._read_again(specs, frame):
-                    numbers = [finding for finding in found if finding.kind == "values"]
-                    return self._find(model, boundaries, frame, numbers)
+                if slopes:
+                    if self._read_again(specs, frame):
+                        numbers = [finding for finding in found if finding.kind == "values"]
+                        return self._find(model, boundaries, frame, numbers)
+                    continue
+            before = len(self.findings)
+            found += [f for f in self._hold_joint(model, boundaries) if not named[f.rows[0]].all()]
             if len(self.findings) == before:
                 break
         given = self.given_weights, self.given_offset
         emit_separation_findings(SeparatedLevels(found, specs, *given, model._link, frame), "warn")
+
+    def _hold_joint(self, model, boundaries) -> list[SeparatedTerm]:
+        """Hold all remaining joint directions across free factor columns and return their findings."""
+        blocked = np.r_[False, self._factor_blocked]
+        blocked[1 + np.array(self.columns, dtype=np.intp)] = True
+        of = model._specs, model._interaction_specs, self.groups
+        rows = self.live, self.given_weights
+        sets = separated_sets(*of, self.original, *rows, boundaries, blocked)
+        if sets is not None:
+            self._hold(sets[0], named=False)
+        found = set_findings(sets, *of)
+        self.held_sets += [name for finding in found for name in finding.labels]
+        return found
 
     def _hold_named(self, model) -> None:
         """Hold separated categorical levels and crossed cells recorded at build time."""
@@ -373,13 +385,18 @@ class REMLLevelHold:
             spec = model._specs.get(group.feature_name)
             one_hot = type(matrix) is CategoricalGroupMatrix and group.subgroup_type != BLOCK
             codes = matrix.codes if one_hot else averaged_codes(matrix, spec)
-            if codes is None or self._blocked[group.sl].all():
+            if codes is None or self._factor_blocked[group.sl].all():
                 continue
             cross = model._interaction_specs.get(group.feature_name)
             labels = set(separated_labels(spec if cross is None else cross))
             # A crossed cell has its own indicator only on the emitted non-base
             # grid. Margins and pruned cells have no column in this block.
-            names = [*spec._non_base, spec._base_level] if cross is None else [*cross._pairs, None]
+            if cross is not None:
+                names = [*cross._pairs, None]
+            elif group.subgroup_type == "special":  # Special levels have no base level.
+                names = [*own_columns(self.groups, group.feature_name, spec), None]
+            else:
+                names = [*spec._non_base, spec._base_level]
             if not labels or group.size + 1 != len(names):
                 continue
             held = np.array([name in labels for name in names])
@@ -400,62 +417,6 @@ class REMLLevelHold:
                     at = np.r_[0, 1 + group.start : 1 + group.end]
                     direction = np.r_[1.0, np.full(group.size, -1.0)]
                     self._hold_set(group.start + healthy[0], at, direction, inside, every, every)
-
-    def _hold_sets(self, specs, boundaries, named, crossing=()) -> list[SeparatedTerm]:
-        """Hold separated indicator sets spanned by free one-hot columns and return new findings.
-
-        Catches cross-term sets, margin or pruned cells, and compound sets missed by the
-        per-term build scan. When ``crossing`` names an interaction and its parents, scans
-        only those blocks on remaining rows so a separated base-by-base cell is isolated.
-        """
-        free = self.free = _emptied(self.original, self.groups, self.columns)
-        looked = np.arange(self.y.size)
-        if crossing:
-            looked = np.flatnonzero((self.weights > 0.0) & ~np.isnan(self.live))
-            matrices = [
-                CategoricalGroupMatrix(np.full(looked.size, m.n_levels), m.n_levels)
-                if isinstance(m, CategoricalGroupMatrix) and g.feature_name not in crossing
-                else m.row_subset(looked)
-                for g, m in zip(self.groups, free.group_matrices)
-            ]
-            free = DesignMatrix(matrices, looked.size, free.p)
-        pivots, sets, bases = separated_bases(
-            free,
-            self.live[looked],
-            self.given_weights[looked],
-            self._blocked,
-            random_effect_columns(free),
-            boundaries=boundaries,
-        )
-        if not pivots.size:
-            return []
-        # Columns held in earlier rounds are empty in ``free``: a basis entry on one moves
-        # no free row, but would move that column's rows on the original design.
-        bases[self.columns] = 0.0
-        left, found, seen = np.isnan(self.live), [], []
-        blocks = one_hot_blocks(self.original)
-        for pivot, described, basis in zip(pivots.tolist(), sets, bases.T, strict=True):
-            members = _set_rows(free, described)
-            by = sum(np.append(basis[at : at + m.n_levels], 0.0)[m.codes] for at, m in blocks)
-            # the intercept part that, with ``basis``, moves no row outside the set
-            row = int(np.argmin(members))
-            direction = np.append(float(members[row]) - by[looked[row]], basis)
-            by += direction[0]
-            by[np.abs(by) <= PREDICTION_TOLERANCE] = 0.0
-            direction[np.abs(direction) <= PREDICTION_TOLERANCE * np.max(np.abs(basis))] = 0.0
-            at, rows = np.flatnonzero(direction), np.flatnonzero((by != 0.0) & (self.weights > 0.0))
-            self._hold_set(pivot, at, direction[at], rows, ~left[rows], by[rows], named=False)
-            if left[rows].all() or any(np.array_equal(members, other) for other in seen):
-                continue
-            seen.append(members)
-            (name,) = separated_set_labels(self.groups, [described], specs)
-            self.held_sets.append(name)
-            leaves = rows[~left[rows]]
-            if named[leaves].all():  # Already covered by a build-recorded level or cell.
-                continue
-            boundary = "one" if self.y[leaves[0]] > 0.0 else "zero"
-            found.append(SeparatedTerm(name, "sets", boundary, [name], len(sets), rows=(leaves,)))
-        return found
 
     def _read_again(self, specs, frame) -> bool:
         """Rebuild numeric blocks with clamping applied and return whether any block changed.
@@ -585,21 +546,39 @@ class REMLLevelHold:
         for key in ("_initial_data_reuse", "_fisher_data_reuse", "_raw_moment_policy"):
             kwargs.pop(key, None)
         result, inverse, gram = solve(**kwargs)
+        return self._from(kwargs["X"], result), inverse, gram
+
+    def _from(self, dm, result):
+        """Project full-design ``result`` on ``dm`` onto the free design, moving held parts into ``offset``."""
         self.anchors["columns"] = result.beta[self.columns]
-        self.anchors["predictor"] = linear_predictor(kwargs["X"], result, self.given_offset)
+        self.anchors["predictor"] = linear_predictor(dm, result, self.given_offset)
         self._anchor()
         out = self.directions @ self.amounts
         beta = result.beta - out[1:]
         beta[self.columns] = 0.0
         # The next solve re-centres the raw intercept in the free design.
-        result = replace(
+        return replace(
             result,
             beta=beta,
             intercept=result.intercept - out[0],
             centred_intercept=None,
             state_center=None,
         )
-        return result, inverse, gram
+
+    def under_rules(self, model, result, penalties):
+        """Release held directions bounded by fit-time caps and return ``(hold, result)`` for the constrained refit.
+
+        Returns ``(self, result)`` unchanged when no fit-time cap reaches a held direction.
+        """
+        if not self.directions[1:].tocsr()[self.capped].nnz:
+            return self, result
+        full = self.lift(model, result)
+        given = self.given_weights, self.given_offset
+        hold = self.for_model(model, *given, {}, y=self.y, penalties=penalties, frame=self.frame)
+        if hold is None:
+            return None, full
+        full, model._dm = hold._from(model._dm, full), hold.free
+        return hold, full
 
     def _no_higher(self, now: NDArray) -> NDArray:
         """Compute an ``[intercept, beta]`` shift so no excluded row exceeds its first-fit predictor.

@@ -17,13 +17,13 @@ import lzma
 import pickle
 import warnings
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-import superglm
 from superglm import (
     Categorical,
     Constraint,
@@ -599,28 +599,6 @@ def program_rows(monkeypatch):
     return sizes
 
 
-def test_an_exact_binomial_scan_reads_few_rows(program_rows):
-    """One row to a covariate value: 1,500 values, and a range where level B's responses are all
-    0.  The scan's programs, over both levels, read fewer rows between them than there are
-    values.  It took 455, reading 310,000, when the one program meant to decide every value
-    failed and each value was asked alone."""
-    rng = np.random.default_rng(0)
-    x = np.sort(rng.uniform(size=1500))
-    f = rng.choice(["A", "B"], len(x))
-    y = rng.uniform(size=len(x)) < 1.0 / (1.0 + np.exp(0.4 - np.sin(5.0 * x) - 0.2 * (f == "B")))
-    y[(f == "B") & (x >= 0.6)] = False
-    model = SuperGLM(
-        family="binomial",
-        features={"x": Spline(n_knots=10), "f": Categorical(base="A")},
-        interactions=[("x", "f")],
-        discrete=False,
-    )
-    with pytest.warns(SeparationWarning, match="level 'B': x 0.6"):
-        model.fit(pd.DataFrame({"x": x, "f": f}), y.astype(float))
-    assert program_rows
-    assert sum(program_rows) < len(x)
-
-
 @pytest.mark.parametrize("response", ["varies", "range"])
 def test_the_programs_over_a_level_read_few_of_its_values(response, program_rows):
     """The programs over a spline level's 1,600 values read fewer rows than that between them,
@@ -647,42 +625,21 @@ def test_the_programs_over_a_level_read_few_of_its_values(response, program_rows
     assert sum(program_rows) < n
 
 
-def test_a_counting_program_hit_the_certificate_rules_out_does_not_refuse_the_design():
-    """A level whose signed rows have an exactly positive dual null vector cannot separate.
+@pytest.mark.pins_behaviour
+def test_a_counting_program_hit_the_certificate_rules_out_holds_no_row():
+    """A level whose signed rows have an exact positive dual null vector cannot separate.
 
-    Level B's eight responses alternate along ``x``, two of its values ``2e-7`` apart.  HiGHS's
-    program moves rows by breaking its constraints by about ``5.6e-9``, under its feasibility
-    tolerance.  The certificate (``_unmoved_rows``) covers all eight rows, so ``_held_rows``
-    drops the hits.  Mutation check: kept, they are six of the eight.
+    Pins the scan helper ``_held_rows`` directly: when HiGHS moves rows by violating constraints
+    within feasibility tolerance on eight alternating points, the certificate drops all hits.
     """
-    import superglm.diagnostics.separation as separation
+    from superglm.diagnostics.separation import _held_rows
+    from superglm.features.spline import CardinalCRSpline
 
-    xa = np.linspace(0.0, 1.0, 50)
-    xb = np.array([0.347, 0.37, 0.403, 0.4030002, 0.47, 0.588, 0.808, 0.952])
-    X = pd.DataFrame({"x": np.r_[xa, xa, xb], "f": ["A"] * 100 + ["B"] * 8})
-    y = np.r_[np.zeros(50), np.ones(50), np.arange(8) % 2].astype(float)
-    decided = []
-    real = separation._held_rows
-
-    def recorded(D):
-        decided.append(real(D))
-        return decided[-1]
-
-    model = SuperGLM(
-        family="binomial",
-        features={
-            "x": Spline(knots=[0.2, 0.4, 0.6, 0.8], boundary=(0.0, 1.0)),
-            "f": Categorical(base="A"),
-        },
-        interactions=[("x", "f")],
-        discrete=False,
-        separation="error",
-    )
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(separation, "_held_rows", recorded)
-        model.fit(X, y)
-    assert [held.tolist() for held in decided] == [[False] * 8]
-    assert model.predict(X).shape == (len(X),)
+    spec = CardinalCRSpline(knots=[0.2, 0.4, 0.6, 0.8], boundary=(0.0, 1.0))
+    spec.build(np.linspace(0.0, 1.0, 50))
+    at = np.array([0.347, 0.37, 0.403, 0.4030002, 0.47, 0.588, 0.808, 0.952])
+    raw = np.asarray(spec._raw_basis_matrix(at), dtype=np.float64)
+    assert not _held_rows(np.where(np.arange(8) % 2 == 0, -1.0, 1.0)[:, None] * raw).any()
 
 
 # ── A held level's main effect and curve ──────────────────────────────────
@@ -1065,7 +1022,7 @@ def test_a_range_the_fit_drives_to_almost_nothing_is_named_once(ages, method, di
     X, y = emptied_book(*ages)
     model, messages = by_area_fit(X, y, method, discrete=discrete)
     (message,) = messages
-    assert message.startswith("Predictions driven to almost 0 in a spline-by-factor term")
+    assert message.startswith("Predictions driven to almost 0 in 1 level curve(s)")
     (line,) = level_lines(message)
     n_rows = int(((X["Area"] == "B") & X["DrivAge"].between(*ages)).sum())
     assert line.startswith(
@@ -1086,6 +1043,174 @@ def test_a_range_the_fit_drives_to_almost_nothing_is_named_once(ages, method, di
     assert expected < 0.01
     np.testing.assert_allclose(found["driven_to"], expected, rtol=1e-6)
     assert f"driven to {expected:.2g} of its value at DrivAge {found['beside']:g}" in line
+
+
+def curve_book_fit(kind, engine, X, y, method="fit_reml", **options):
+    """Fit a ``DrivAge`` spline (plain, ``fs``, or ``sz``) on ``SuperGLM`` or ``SuperLSS`` and capture warnings."""
+    from superglm import FactorSmooth, PoissonLS, SuperLSS, cat, interaction, s
+
+    age = s("DrivAge", n_knots=10)
+    by = cat("Area")
+    if kind != "plain":
+        by = interaction(FactorSmooth("DrivAge", group="Area", basis=kind))
+    if engine == "SuperLSS":
+        model = SuperLSS(PoissonLS(), mean=[age, by], **options)
+    else:
+        model = SuperGLM(family="poisson", terms=[age, by], selection_penalty=0.0, **options)
+    return separation_warnings(getattr(model, method), X, y)
+
+
+@pytest.mark.parametrize("ages, beside", [((78, 90), 77), ((18, 29), 30)], ids=["upper", "lower"])
+@pytest.mark.parametrize(
+    "kind, engine, method",
+    [
+        ("plain", "SuperGLM", "fit"),
+        ("plain", "SuperGLM", "fit_ncv"),
+        ("plain", "SuperLSS", "fit_reml"),
+        ("fs", "SuperGLM", "fit_reml"),
+        ("sz", "SuperGLM", "fit_reml"),
+        ("fs", "SuperLSS", "fit_reml"),
+        ("sz", "SuperLSS", "fit_reml"),
+    ],
+)
+def test_every_curve_driven_at_an_end_is_named_and_left_as_fitted(
+    kind, engine, method, ages, beside
+):
+    """Without this disclosure, a plain, ``fs``, or ``sz`` curve driven to 0 over a boundary-only end would go unnamed.
+
+    Verifies that the fit warning, ``summary()``, and ``predict()`` report the range while leaving predictions unchanged.
+    """
+    X, y = emptied_book(*ages, levels="ABC" if kind == "plain" else "B")
+    model, (message,) = curve_book_fit(kind, engine, X, y, method)
+    (line,) = level_lines(message)
+    assert f"DrivAge {ages[0]} to {ages[1]} (" in line and f"value at DrivAge {beside}" in line
+    assert ("level 'B'" in line) == (kind != "plain") and "driven to" in line
+    summary = " ".join(str(model.summary()).replace("║", " ").split())
+    assert f"DrivAge {ages[0]} to {ages[1]} (" in summary and "driven to" in summary
+
+    grid = pd.DataFrame({"DrivAge": np.array([beside, *ages], float), "Area": "B"})
+    grid.loc[3] = 95.0 if ages[1] == 90 else 17.0, "B"  # Beyond the training endpoint.
+    prices, (said,) = separation_warnings(model.predict, grid)
+    assert f": 3 at DrivAge {ages[0]} to {ages[1]} or past it" in said
+    assert prices[[1, 2]].min() < 0.01 * prices[0]
+    own, none = curve_book_fit(kind, engine, X, y, method, separation="ignore")
+    np.testing.assert_array_equal(prices, own.predict(grid))
+    assert none == []
+    if engine == "SuperGLM" and kind != "plain":  # Population prediction skips group curves.
+        read = partial(model.predict, random_effects="population")
+        assert separation_warnings(read, grid)[1] == []
+
+
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+def test_a_blank_and_a_row_of_no_weight_hide_no_driven_end(engine):
+    """Missing covariate values or zero-weight rows would otherwise mask a boundary-driven tail from the warning and ``predict()``."""
+    from superglm import PoissonLS, SuperLSS, s
+
+    X, y = emptied_book(78, 90, levels="ABC")
+    weight = np.ones(len(y))
+    X.loc[::50, "DrivAge"], y[::50] = np.nan, 1.0
+    X.loc[1, "DrivAge"], y[1], weight[1] = 90.0, 5.0, 0.0
+    terms = [s("DrivAge", n_knots=10, missing="level")]
+    glm = engine == "SuperGLM"
+    model = SuperGLM(family="poisson", terms=terms) if glm else SuperLSS(PoissonLS(), mean=terms)
+    model, (message,) = separation_warnings(partial(model.fit_reml, sample_weight=weight), X, y)
+    assert "DrivAge 78 to 90 (" in level_lines(message)[0]
+    grid = pd.DataFrame({"DrivAge": [30.0, 85.0, np.nan]})
+    _, (said,) = separation_warnings(model.predict, grid)
+    assert ": 1 at DrivAge 78 to 90" in said
+
+
+def test_a_lone_row_past_thousands_of_ages_does_not_hide_its_driven_end():
+    """With more than 4,096 distinct covariate values, an isolated boundary-only endpoint would go unnamed if the pre-screen skipped it."""
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"DrivAge": np.r_[rng.uniform(18.0, 70.0, 4999), 110.0]})
+    y = np.r_[rng.poisson(1.0, 4999), 0.0].astype(float)
+    y[X["DrivAge"].iloc[:-1].argmax()] = 1.0
+    model = SuperGLM(family="poisson", features={"DrivAge": Spline(n_knots=10)})
+    fit = partial(model.fit, offset=np.log(np.r_[np.ones(4999), 200.0]))
+    _, (message,) = separation_warnings(fit, X, y)
+    assert "DrivAge 110 (1 rows" in level_lines(message)[0]
+
+
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+@pytest.mark.parametrize("kind", ["plain", "by"])
+def test_a_range_of_an_ordered_term_is_named_by_its_levels(kind, engine):
+    """Without ordered-level formatting, fit warnings, ``summary()``, and ``predict()`` would report raw internal axis numbers instead of level labels."""
+    from superglm import OrderedCategorical, PoissonLS, PSpline, SuperLSS, cat, interaction, term
+
+    X, y = emptied_book(70, 90, levels="ABC" if kind == "plain" else "B")
+    X["Band"] = (X["DrivAge"] // 10).astype(int).astype(str) + "0s"
+    order = sorted(X["Band"].unique())
+    band = term("Band", OrderedCategorical(order=order, basis=PSpline(n_knots=4)))
+    terms = [band] if kind == "plain" else [band, cat("Area", base="A")]
+    if kind == "by":
+        terms.append(interaction(*terms))
+    if engine == "SuperLSS":
+        model = SuperLSS(PoissonLS(), mean=terms)
+    else:
+        model = SuperGLM(family="poisson", terms=terms)
+    model, (message,) = separation_warnings(model.fit_reml, X, y)
+    (line,) = level_lines(message)
+    where = f"Band {order[-3]!r} to {order[-1]!r}"
+    assert f"{where} (" in line and f"its value at Band {order[-4]!r}" in line
+    if kind == "plain":
+        _, (said,) = separation_warnings(model.predict, pd.DataFrame({"Band": order}))
+        assert f": 3 at {where}" in said
+    summary = " ".join(str(model.summary()).replace("║", " ").split())
+    assert f"its value at Band {order[-4]!r}" in summary
+
+
+def test_a_group_curve_beside_an_ordered_term_is_named_on_the_columns_numbers():
+    """A ``FactorSmooth`` paired with an ``OrderedCategorical`` evaluates on numeric column values and must name its driven range on that scale."""
+    from superglm import FactorSmooth, OrderedCategorical, PSpline, interaction, term
+
+    X, y = emptied_book(70, 90)
+    X["Band"] = X["DrivAge"] // 10 * 10
+    order = sorted(X["Band"].unique())
+    band = term("Band", OrderedCategorical(order=order, basis=PSpline(n_knots=4)))
+    by = interaction(FactorSmooth("Band", group="Area", basis="fs"))
+    model = SuperGLM(family="poisson", terms=[band, by])
+    model, (message,) = separation_warnings(model.fit_reml, X, y)
+    assert "level 'B': Band 70 to 90 (" in message and "value at Band 60" in message
+    grid = pd.DataFrame({"Band": order, "Area": "B"})
+    _, (said,) = separation_warnings(model.predict, grid)
+    assert ": 3 at Band 70 to 90" in said
+
+
+def test_a_probit_curve_that_loses_its_odds_is_named():
+    """A probit curve whose odds collapse by more than 100x over a shorter link-scale span than logit would otherwise go unnamed."""
+    from superglm import s
+
+    rng = np.random.default_rng(3)
+    x = np.sort(rng.uniform(0.0, 1.0, 200))
+    y = ((x < 0.7) & (rng.random(200) < 0.3)).astype(float)
+    model = SuperGLM(family="binomial", link="probit", terms=[s("x", k=6)])
+    model, (message,) = separation_warnings(model.fit_reml, pd.DataFrame({"x": x}), y)
+    p = model.predict(pd.DataFrame({"x": [x[y > 0.0].max(), 1.0]}))
+    odds = p / (1.0 - p)
+    assert odds[1] < 0.001 * odds[0]
+    assert "every response 0): driven to odds" in message
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+@pytest.mark.parametrize("declared", [True, False], ids=["no-row", "a-row-of-no-weight"])
+def test_a_group_without_a_row_to_read_stops_no_fit(declared, engine):
+    """Pins that an ``fs`` group with no positive-weight rows (declared empty or zero-weight) does not crash the driven-curve scan."""
+    from superglm import FactorSmooth, PoissonLS, SuperLSS, interaction, s
+
+    rng = np.random.default_rng(42)
+    x, g = rng.integers(18, 91, 3000).astype(float), rng.choice([*"ABC"], 3000)
+    y, weight = rng.poisson(np.exp(0.075 * (x - 18.0) - 1.0)).astype(float), np.ones(3000)
+    if not declared:
+        g[0], weight[0] = "D", 0.0
+    levels = {"levels": [*"ABCD"]} if declared else {}
+    by = interaction(FactorSmooth("x", group="g", basis="fs", k=5, **levels))
+    terms, X = [s("x", k=5), by], pd.DataFrame({"x": x, "g": g})
+    glm = engine == "SuperGLM"
+    model = SuperGLM(family="poisson", terms=terms) if glm else SuperLSS(PoissonLS(), mean=terms)
+    model, said = separation_warnings(partial(model.fit_reml, sample_weight=weight), X, y)
+    assert said == []
 
 
 @pytest.mark.parametrize("separation, warned", [("error", 1), ("ignore", 0)])
@@ -1150,23 +1275,23 @@ def test_a_base_level_the_scan_names_is_not_named_again():
 
 @pytest.mark.pins_behaviour
 def test_a_base_level_is_not_named_where_no_other_level_has_a_response():
-    """Pins that no level is named as driven where every level's prediction falls with the main
-    effect's: none is driven apart from the others."""
+    """Pins that no level curve is named as driven when every level falls together with the main effect (which is named instead)."""
     X, y = held_level_book(cut=200.0)
     y[X["DrivAge"] >= 80] = 0.0
     _, messages = by_area_fit(X, y)
-    assert not any("driven" in message for message in messages)
+    assert not any("driven" in message and "level '" in message for message in messages)
 
 
 def test_a_range_held_at_an_interpolation_that_falls_to_nothing_is_named_as_driven():
     """Held between the curve's two sides, B's prediction on 30 to 75 is still almost nothing."""
     X, y = emptied_book(30, 75)
     model, messages = by_area_fit(X, y, "fit")
-    assert [m.split(" in a ")[0] for m in messages] == [
+    assert [m.split(" in ")[0] for m in messages] == [
         "Separation",
         "Predictions driven to almost 0",
     ]
     assert "held at the smooth interpolation" in messages[0]
+    assert "driven to almost 0 in 1 level curve(s)" in messages[1]
     assert "level 'B': DrivAge 30 to 75" in level_lines(messages[1])[0]
     at = pd.DataFrame({"DrivAge": np.arange(30.0, 76.0), "Area": "B"})
     assert model.predict(at).min() < 1e-6
@@ -1402,41 +1527,34 @@ def binomial_book(upper, ones, n=600):
     return pd.DataFrame({"x": x, "f": f}), y
 
 
+def yes_no_fit(X, y, method, discrete=False, separation="warn", n_knots=8):
+    """Fit a binomial spline-by-factor model on ``x`` by ``f`` and capture separation warnings."""
+    model = SuperGLM(
+        family="binomial",
+        selection_penalty=0.0,
+        features={"x": Spline(n_knots=n_knots), "f": Categorical(base="A")},
+        interactions=[("x", "f")],
+        discrete=discrete,
+        separation=separation,
+    )
+    return separation_warnings(getattr(model, method), X, y)
+
+
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 @pytest.mark.parametrize("ones", [False, True], ids=["zeros", "ones"])
 @pytest.mark.parametrize("upper", [True, False], ids=["upper", "lower"])
-def test_a_binomial_level_is_held_when_no_value_has_both_outcomes(upper, ones, method):
-    """Held at its last value with the other outcome, as in the binned fit of the same rows."""
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+def test_a_yes_no_level_follows_a_range_of_one_outcome(upper, ones, discrete, method):
+    """A binary level curve with over 100 consecutive identical outcomes would mispredict near 0.5 if held; it must follow the data and name the driven range."""
     X, y = binomial_book(upper, ones)
-    b = (X["f"] == "B").to_numpy()
-    x = X["x"].to_numpy()
-    other = x[b & (y == (0.0 if ones else 1.0))]
-    edge = other.max() if upper else other.min()
-    clips = []
-    for discrete in (False, True):
-        model = SuperGLM(
-            family="binomial",
-            features={"x": Spline(n_knots=8), "f": Categorical(base="A")},
-            interactions=[("x", "f")],
-            discrete=discrete,
-        )
-        _, messages = separation_warnings(getattr(model, method), X, y)
-        assert len(messages) == 1 and "held at its value at x" in messages[0]
-        clips.append(np.array(model._interaction_specs["x:f"]._level_clip["B"]))
-        if not discrete:
-            exact = model
-    assert clips[0][int(upper)] == edge and np.isinf(clips[0][int(not upper)])
-    # A bin holds up to a few rows past the edge.
-    assert abs(clips[1][int(upper)] - edge) < 4.0 / 256
-
-    beyond = np.linspace(edge, 1.0 if upper else 0.0, 5)
-    odds = [
-        p / (1.0 - p)
-        for p in (exact.predict(pd.DataFrame({"x": beyond, "f": [level] * 5})) for level in "BA")
-    ]
-    # Both levels read O(1) terms of one basis row, so their odds keep one ratio.
-    contrast = np.log(odds[0] / odds[1])
-    np.testing.assert_allclose(contrast, contrast[0], rtol=0, atol=1e-9)
+    past = ((X["f"] == "B") & ((X["x"] >= 0.6) if upper else (X["x"] <= 0.4))).to_numpy()
+    model, (message,) = yes_no_fit(X, y, method, discrete)
+    (line,) = [line for line in level_lines(message) if "level 'B'" in line]
+    assert past.sum() > 100 and "driven to odds" in line and "held" not in line
+    predicted, (said,) = separation_warnings(model.predict, X[past])
+    assert abs(predicted - ones).mean() < 0.05 and "drove the curve" in said
+    own, _ = yes_no_fit(X, y, method, discrete, separation="ignore")
+    np.testing.assert_array_equal(predicted, own.predict(X[past]))
 
 
 # ── A level whose claims lie at one or two values ─────────────────────────────
@@ -1515,32 +1633,35 @@ def test_a_level_with_claims_at_two_ages_has_nothing_to_smooth(ages, route):
     assert group.size == 1 and not model._dm.group_matrices[index].omega.any()
 
 
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+def test_a_level_with_nothing_to_smooth_leaves_the_others_their_errors():
+    """Beside a zero-only level, a level whose linear curve has a zero penalty matrix would otherwise divide by zero and fail in ``predict_link(..., se_fit=True)``."""
+    from superglm import PoissonLS, SuperLSS, cat, interaction, s
+
+    X, y = few_ages_book([30.0, 50.0], each=4)
+    X.loc[X.index[:-60:40], "f"] = "E"
+    y[X["f"] == "E"] = 0.0
+    x, f = s("x", n_knots=4), cat("f", base="A")
+    model = SuperLSS(PoissonLS(), mean=[x, f, interaction(x, f)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        warnings.simplefilter("error", RuntimeWarning)
+        model.fit_reml(X, y)
+        errors = np.ravel(model.predict_link(X, se_fit=True)[1])
+    assert np.isfinite(errors[X["f"] == "A"]).all()
+    assert np.isnan(errors[X["f"] == "E"]).all()
+
+
+@pytest.mark.parametrize("method, least", [("fit", 2.0), ("fit_reml", 25.0)])
 @pytest.mark.parametrize("ages", [[47.0], [47.0, 47.5]], ids=["one-yes", "two-side-by-side"])
-def test_a_yes_no_level_whose_yeses_are_one_block_is_one_value(ages, discrete, method):
-    """When a binomial level's positive responses form one contiguous block at covariate values
-    with no zeros, a free curve drives fitted probabilities to 0 and 1 and prevents REML from
-    settling. Holding the curve at one value matches the model without the curve and emits one
-    ``SeparationWarning``.
-    """
+def test_a_yes_no_level_whose_yeses_are_one_block_follows_them(ages, method, least):
+    """A binary level whose few positive responses form one contiguous block would flatten to the level mean if held; it must follow them and name the driven range."""
     X, y = few_ages_book(ages, yes_no=True)
-
-    def fitted(curve):
-        model = SuperGLM(
-            family="binomial",
-            selection_penalty=0.0,
-            features={"x": Spline(n_knots=4), "f": Categorical(base="A")},
-            interactions=[("x", "f")] if curve else [],
-            discrete=discrete,
-        )
-        return separation_warnings(getattr(model, method), X, y)
-
-    (model, messages), (alone, none) = fitted(True), fitted(False)
-    assert len(messages) == 1 and "held at its value at x 47" in messages[0] and not none
-    np.testing.assert_allclose(model.predict(X), alone.predict(X), rtol=1e-4)
-    if method == "fit_reml":
-        assert model.reml_diagnostics()["converged"]
+    model, (message,) = yes_no_fit(X, y, method, n_knots=4)
+    assert "level 'D'" in message and "driven to odds" in message and "held" not in message
+    own = (X["f"] == "D").to_numpy()
+    predicted = model.predict(X)[own]
+    assert predicted[y[own] == 1.0].min() > least * y[own].mean()
+    assert predicted.mean() == pytest.approx(y[own].mean(), rel=0.05)
 
 
 @pytest.mark.pins_behaviour
@@ -1615,29 +1736,3 @@ def test_a_yes_no_level_with_as_many_yeses_as_noes_does_not_depend_on_the_coding
     X, y = yes_no_region(ages, ages[2:7])
     (renewal, _), (lapse, _) = (few_ages_fit(X, z, family="binomial") for z in (y, 1.0 - y))
     np.testing.assert_allclose(renewal.predict(X), 1.0 - lapse.predict(X), atol=1e-6)
-
-
-def test_a_yes_no_level_in_one_block_inside_a_stretch_is_one_value_there():
-    """A stretched interaction (``x.below(30)``) whose binomial level has its ones in one block
-    inside the stretch (ages 26 and 27) would raise during fitting or miscount rows above 30.
-    Rows outside the stretch are ignored; the fit converges with a constant step beside the main
-    curve up to its first 1 that tapers to zero at 30.
-    """
-    ages = np.r_[18.0:29.0, 39.0, 48.0]
-    X, y = yes_no_region(ages, [26.0, 27.0])
-    x, f = superglm.s("x", kind="cr", k=10), superglm.cat("f", base="A")
-    model = SuperGLM(
-        family="binomial",
-        selection_penalty=0.0,
-        terms=[x, f, superglm.interaction(x.below(30), f)],
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model.fit_reml(X, y)
-    assert model.reml_diagnostics()["converged"]
-    young = np.arange(18.0, 27.0)
-    odds = [
-        p / (1.0 - p)
-        for p in (model.predict(pd.DataFrame({"x": young, "f": level})) for level in "DA")
-    ]
-    assert np.ptp(np.log(odds[0] / odds[1])) < 1e-6

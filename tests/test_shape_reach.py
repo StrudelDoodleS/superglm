@@ -1364,7 +1364,7 @@ def test_an_ordered_cap_reaches_a_held_level_as_it_is_scored():
             sg.cat("r", base="A"),
             sg.interaction(SplineCategorical("band", "r")),
         ]
-        with pytest.warns(UserWarning, match="level 'T': band .* held at its value at band 6"):
+        with pytest.warns(UserWarning, match="level 'T': band .* held at its value at band 'B5'"):
             model = _model(terms).fit(df, y)
         assert model._interaction_specs["band:r"]._level_clip["T"] == (-np.inf, 6.0)
         levels = _levels(model, [{"r": "A"}, {"r": "T"}])

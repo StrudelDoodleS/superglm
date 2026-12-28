@@ -1280,6 +1280,7 @@ def capture_fit_state(
         from superglm.diagnostics.separation import (
             disclose_levels_without_curves,
             disclose_runtime_separation,
+            has_boundary,
             restates_separated_level,
         )
         from superglm.features.factor_smooth import disclose_factors_of_groups
@@ -1291,10 +1292,11 @@ def capture_fit_state(
 
         mode = getattr(workspace.model, "_separation", "warn")
         curves = workspace.model._interaction_specs.items()
-        disclose_levels_without_curves(curves, mode, table=True)
+        amounts = not has_boundary(workspace.model._distribution)
+        disclose_levels_without_curves(curves, mode, amounts=amounts, table=True)
         disclose_factors_of_groups(curves)
         disclose_held_levels(workspace.model)
-        disclosed = disclose_driven_curves(workspace.model)
+        disclosed = disclose_driven_curves(workspace.model, workspace.validated_inputs)
         named: tuple[str, ...] = ()
         if separation_statement is None:
             result = getattr(workspace.model, "_result", None)

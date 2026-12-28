@@ -171,6 +171,23 @@ def test_a_row_of_weight_eight_is_eight_rows_in_what_a_blank_reads(kind):
     np.testing.assert_allclose(prices[0], prices[1], rtol=1e-6)
 
 
+def test_blank_rows_are_counted_with_their_copies_before_a_scale_gets_a_level():
+    """Four blank rows with frequency weights summing to 24 must clear the 10-row threshold on a ``SuperLSS`` scale parameter and match expanded unit-weight rows instead of falling back to the average."""
+    X = pd.DataFrame({"region": np.repeat(["a", "b", None], 4)})
+    y = np.tile([-1.0, -0.5, 0.5, 1.0], 3) * np.repeat([1.0, 2.0, 4.0], 4)
+    count = np.tile([4, 8, 8, 4], 3)
+    scales = []
+    for rows, weight in ((np.arange(12), count), (np.repeat(np.arange(12), count), None)):
+        family = sg.GaussianLS()
+        spread = family.scale(sg.cat("region", missing="level"))
+        fitted = sg.SuperLSS(family, family.location(), spread, weight_semantics="frequency")
+        fitted, said, _ = warned(lambda: fitted.fit(X.iloc[rows], y[rows], sample_weight=weight))
+        scales.append(fitted.predict_parameters(X[::4])["scale"])
+        assert said == []
+    np.testing.assert_allclose(*scales, rtol=1e-6)
+    assert scales[0].iloc[2] == pytest.approx(4.0 * scales[0].iloc[0], rel=1e-6)
+
+
 def test_a_blank_row_of_weight_zero_counts_for_nothing():
     X, y, rows = book()
     seen = X.age.notna().to_numpy()

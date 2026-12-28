@@ -287,6 +287,7 @@ class _TermReport:
         """
         from superglm.features.factor_smooth import with_population_curve
         from superglm.features.spline import _SplineBase
+        from superglm.model.separated_levels import level_flags, separation_flags
 
         spec, name = self.spec, self.name
         inner = spec._spline
@@ -301,7 +302,11 @@ class _TermReport:
         levels = raw["levels"]
         level_log_rels = np.array([raw["level_log_relativities"][lv] for lv in levels])
         special_labels = set(raw.get("special_levels") or ())
-        se = self.feature_errors()
+        flags = separation_flags(self.groups, self.specs, self.interaction_specs)
+        separated, _ = level_flags(
+            self.groups, self.specs, self.interaction_specs, name, levels, flags=flags
+        )
+        se = self.feature_errors(flags=flags)
         ci_lo, ci_hi = self.interval(level_log_rels, se)
         curve = (
             self.ordered_curve(raw, [lv for lv in levels if lv not in special_labels])
@@ -333,6 +338,7 @@ class _TermReport:
             spline=_build_spline_metadata(inner) if isinstance(inner, _SplineBase) else None,
             monotone=rules_of(spec).describe() or None,
             alpha=self.alpha,
+            separated=separated,
         )
         report = _recenter_term(
             native,

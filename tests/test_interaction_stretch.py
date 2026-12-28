@@ -901,7 +901,7 @@ def test_no_claim_from_an_open_end_is_held_flat(book, discrete):
     np.testing.assert_allclose(fitted_rows, _own(model, age, "B"), rtol=0, atol=1e-10)
 
 
-@pytest.mark.parametrize("family", ["poisson", "binomial", "binomial ones"])
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "stretch, empty, held",
     [
@@ -910,9 +910,8 @@ def test_no_claim_from_an_open_end_is_held_flat(book, discrete):
     ],
     ids=["end", "start"],
 )
-def test_a_binned_level_is_held_at_its_own_last_claim(stretch, empty, held, family):
-    """In 16 bins the last bin with a claim also holds ages past it. The curve is held at the
-    claim's own age, and every training row reads what a prediction at its bin's age reads."""
+def test_a_binned_level_is_held_at_its_own_last_claim(stretch, empty, held):
+    """Pins that a binned count level holds at its last positive response value and matches ``predict()`` on training rows (binary levels are not held)."""
     from superglm.diagnostics.separation import SeparationWarning
     from superglm.features._spline_runtime import bin_knots
     from superglm.features._stretch import binned_by_side
@@ -920,16 +919,10 @@ def test_a_binned_level_is_held_at_its_own_last_claim(stretch, empty, held, fami
     x = np.repeat(np.arange(18.0, 40.025, 0.05).round(2), 2)
     in_b = np.tile([False, True], x.size // 2)
     y = np.where(in_b, 2.0 + np.round((x - 18.0) / 2.0), 2.0)
-    if family != "poisson":
-        # A claim at every other age, 25 and 26 among them.
-        y = (np.arange(x.size) // 2 % 2 == 0).astype(float)
     y[in_b & (x > empty[0]) & (x < empty[1])] = 0.0
-    if family == "binomial ones":
-        y = 1.0 - y
     X = pd.DataFrame({"DrivAge": x, "Area": np.where(in_b, "B", "A")})
-    model = sg.SuperGLM(
-        family=family.split()[0], terms=_declared("ps", stretch), discrete=True, n_bins=16
-    )
+    terms = _declared("ps", stretch)
+    model = sg.SuperGLM(family="poisson", terms=terms, discrete=True, n_bins=16)
     with pytest.warns(SeparationWarning, match="held at its value at DrivAge 2[56] and tapered"):
         model.fit(X, y)
     spec = model._interaction_specs[PAIR]
@@ -1087,9 +1080,14 @@ def test_the_base_levels_separated_range_is_reported_as_on_the_whole_term(book, 
         model = sg.SuperGLM(family="poisson", discrete=discrete, terms=[age, area, pair])
         with pytest.warns(UserWarning, match="level 'A' .the factor's base"):
             model.fit(X, y)
-        found.append(model._interaction_specs[PAIR]._separated_curves)
+        ((named,),) = [curve.ranges for curve in model._interaction_specs[PAIR]._separated_curves]
+        found.append((named.low, named.high, named.n_rows, named.boundary))
         said.append(model._interaction_specs[PAIR].stretch_text())
-    assert found[0] == found[1] and found[0][0].ranges[0].low == 75.0
+    assert found[0] == found[1] and found[0][0] == 75.0
+    # Driven base-level ranges are disclosed by predict() and summary().
+    with pytest.warns(sg.SeparationWarning, match="level 'A': 1 at DrivAge 75 to 90"):
+        model.predict(pd.DataFrame({"DrivAge": [60.0, 85.0], "Area": "A"}))
+    assert "driven to" in str(model.summary())
     # The base's range is the main effect's, so the stretch's own line does not carry it.
     assert said == ["on DrivAge below 30: 1.0 from 30 upward", None]
 

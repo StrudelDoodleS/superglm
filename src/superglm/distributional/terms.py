@@ -1397,17 +1397,17 @@ def _prepare_term_effect(
     if levels is not None and len(names) > 1:
         marked = set(_special_domain(spec))
         special = tuple(str(level) in marked for level in levels)
-    from superglm.model.separated_levels import level_flags, separated_labels
+    from superglm.model.separated_levels import level_flags
 
     separated = None
-    if isinstance(spec, Categorical) and separated_labels(spec):
+    if levels is not None:
         compiled = _compiled_predictor(fitted, parameter).compiled
         separated, _ = level_flags(
             compiled.groups,
             compiled.specs,
             compiled.interaction_specs,
             _feature_label(fitted, parameter, term),
-            spec._levels,
+            getattr(spec, "_ordered_levels", None) or spec._levels,
         )
     if levels is not None:
         blank = levels_without_rows(spec)
@@ -1958,7 +1958,11 @@ def _size_note(prepared: _PreparedTermTest, state: Any, size: float) -> str:
 
 
 def _separated_intercept_note(fitted: Any, parameter: str) -> str:
-    from superglm.model.separated_levels import separated_labels, separation_flags
+    from superglm.model.separated_levels import (
+        separated_labels,
+        separated_sets_of,
+        separation_flags,
+    )
 
     compiled = _compiled_predictor(fitted, parameter).compiled
     flags = separation_flags(compiled.groups, compiled.specs, compiled.interaction_specs)
@@ -1976,6 +1980,8 @@ def _separated_intercept_note(fitted: Any, parameter: str) -> str:
     for block in flags.blocks:  # Numeric terms and per-level slopes that move the intercept.
         if flags.width - 1 in block.free:
             names += map(repr, block.terms - compiled.specs.keys() or block.terms)
+    for its in separated_sets_of(compiled.specs, compiled.interaction_specs):
+        names += its.labels if 0 in its.places else ()
     return f"SEP: The intercept depends on separated {', '.join(names)}."
 
 
@@ -2272,7 +2278,8 @@ def summary_rows(
     left_out = {
         f"{predictor.name}:{term}": note
         for predictor in fitted.compiled_predictors
-        for term, note in left_out_notes(predictor.compiled.interaction_specs).items()
+        for specs in (predictor.compiled.specs, predictor.compiled.interaction_specs)
+        for term, note in left_out_notes(specs, driven=True).items()
     }
     nan, found = float("nan"), []
     for at, (state, own) in enumerate(zip(fitted.layout.predictors, predictors, strict=True)):
@@ -2345,7 +2352,15 @@ def summary_rows(
                 (average_note(_feature_label(fitted, state.name, term), crossed), True),
                 (prepared.separation_note, no_test),
                 (prepared.unrecorded_note, True),
-                (left_out.get(qualified, ""), True),
+                # FactorSmooth (fs/sz) terms collect all level-range notes onto one summary row.
+                (
+                    "; ".join(
+                        f"{label.removeprefix(qualified)} {note}".strip()
+                        for label, note in left_out.items()
+                        if label == qualified or label.startswith(f"{qualified}[")
+                    ),
+                    True,
+                ),
                 (blank_notes.get(f"{state.name}:{term}", ""), True),
                 (
                     _absorption_note(fitted, state.name, term, outcome.edf, fit_beta[term_slice]),

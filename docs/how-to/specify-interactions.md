@@ -605,6 +605,8 @@ interactions (`Constraint.fit.*.with_interactions`), choose `SplineCategorical`,
 `TensorInteraction`, `CategoricalInteraction`, `NumericCategorical` or `SplineNumeric`. A
 `FactorSmooth` and a `PolynomialCategorical` are refused for a reaching rule;
 see [A rule that reaches the interactions](constrain-interactions.md#a-rule-that-reaches-the-interactions).
+A fit-time shape rule on a main spline beside a `FactorSmooth` (`sz` or `fs`) binds only
+the common curve; an individual group's curve can still violate that rule.
 
 ### Fully penalized FS curves
 
@@ -793,8 +795,8 @@ curve for those levels; export refuses the model, naming the term and levels.
 In count, claim-cost, and binary fits, rating-table export succeeds for all levels: a
 curveless level exports as a constant across every age, and beyond any curved level's
 own rows its column holds its endpoint ratio. Export still refuses when unidentified
-curves remain — in unbounded `SuperGLM` severity fits (normal, gamma), beside a main
-term on the same group, or in models saved by 0.45.0 or earlier.
+curves remain — when fewer than two levels of an unbounded continuous fit (Gaussian or Gamma)
+would keep a curve, beside a main term on the same group, or in models saved by 0.45.0 or earlier.
 `basis="fs"` has no such levels, and neither does `select=True` when every
 level carries positive weight and no plain `basis="sz"` term shares the same
 group (next section). `SuperLSS` omits any parameter containing a
@@ -1077,15 +1079,15 @@ the average with a fixed weight equivalent to 10 claims (fixed, not configurable
   `factor_smooth(name).table` reports `count`, `fit_weight`, `claims` (1s for binary),
   `own_curve`, `effect` (log offset), and `posterior_se` (level error alone); with
   several `sz` terms on one group, the last holds the shared level.
-- **`SuperLSS` and severity.** On non-mean parameters, a curve needs more than 10 counts
-  at 3 or more values, and any group curveless on the mean is curveless on every other
+- **`SuperLSS` and continuous families.** On non-mean parameters, a curve needs more than
+  10 counts at 3 or more values, and any group curveless on the mean is curveless on every other
   parameter regardless of covariate (groups with 11–12 counts can still drift on
-  overdispersion, causing non-convergence). For unbounded severity families (normal,
-  gamma), `SuperGLM` keeps every level's curve, whereas `SuperLSS` puts groups with
-  uncensored observations at fewer than $m$ distinct values onto the average curve plus
-  a level offset — unpenalised on the mean, or weight 10 on other parameters and when
-  every row is censored (one `UserWarning` regardless of `separation=`; if fewer than
-  two curves would remain, all levels keep a curve).
+  overdispersion, causing non-convergence). For unbounded continuous families (Gaussian,
+  Gamma), both `SuperGLM` and `SuperLSS` place groups with uncensored observations at fewer
+  than $m$ distinct covariate values onto the average curve plus a level offset —
+  unpenalised on the mean, or with weight 10 on other parameters and when every row is
+  censored. One `UserWarning` reports those groups regardless of `separation=`; if fewer
+  than two curves would remain, all groups keep their curves.
 
 On the first 3,000 training policies of the French motor book (71 claims, vehicle age by
 region beside driver age and Bonus-Malus), 18 of 22 regions have claims at fewer than
@@ -1212,19 +1214,25 @@ level blank against a separated base, so choose a base with claims
 warns once per call reaching a separated value or clamped tail (unclamped
 slopes, joint sets and `Polynomial` terms raise `NonEstimablePredictionWarning`).
 
-**Limits.** `fit()` checks levels, cells, numbers and per-level slopes one at
-a time; `fit_reml()` also catches multi-term sets, joint numbers and joint
-slopes on one level. Neither catches a number and factor level that separate
-only together, or two groups of levels joined only by claim-free rows across
-multiple cells (only the runtime backstop below can name those). Cross-validating
-a single-claim level scores the held-out claim where that fold stopped (set by
-`tol`). Filling blanks by hand with the column average hides a claim-free flag
+**Limits.** Every fit (`fit()`, `fit_ncv()`, `fit_reml()`, `SuperLSS`) checks
+single levels, crossed cells, numeric columns, and per-level slopes, as well as
+factor levels that separate only jointly (groups of levels joined only by
+boundary-only rows across one or more cells). A numeric column with at most
+three distinct values — such as a binary indicator, with or without averaged
+blanks — enters that joint scan as a factor. `fit_reml()` also catches joint
+numeric columns and joint slopes within a level. None of the design scans
+catches a multi-valued numeric column separating jointly with a factor level
+(only the runtime backstop below can name those). Cross-validating
+a level with a single positive response scores the held-out response where that fold stopped (set by
+`tol`). Filling blanks by hand with the column average hides a zero-only flag
 and biases predictions; leave blanks as `NaN` with [`missing=`](rate-blank-values.md)
-so the flag is caught and blanks read as the claim-bearing value (`missing="level"`
-measures blanks against 0 and blanks their error when claims sit away from 0).
-Beside a claim-free base region, other regions' spline-by-factor curves lose
-standard errors past their last claim (choose a base with claims); any curve
-past the last value where *any* policy has a claim still runs off.
+so the flag is caught and blanks read as the non-boundary value (`missing="level"`
+measures blanks against 0 and blanks their error when positive responses sit away from 0).
+Beside a zero-only base group, other groups' spline-by-factor curves lose
+standard errors past their last positive response (choose a base with positive responses);
+any curve past the last value with any positive response still runs off, and is
+named where it falls below one hundredth of its neighbouring value
+([below](#a-range-the-build-does-not-hold)).
 
 **Remedies.** Grouping gives the group's rate, a cap gives the cap, a
 `RandomEffect` shrinks towards zero, and leaving the term alone leaves other
@@ -1265,8 +1273,8 @@ Always include out-of-sample deviance (or another proper scoring rule)
 when interactions are on the table.
 ```
 
-Separation the design scan cannot see — for example a yes/no flag and a factor
-level that separate only together — is caught on the fitted
+Separation the design scan cannot see — for example a calendar year with four or
+more values separating jointly with a group level — is caught on the fitted
 model instead: a fit whose returned linear predictor is pinned at the link's
 overflow guard with an extreme working-weight range reports the same
 `SeparationWarning` once (or `SeparationError` under `separation="error"`).
@@ -1290,11 +1298,10 @@ small, and the curve then falls toward a zero mean on those rows.
 
 The build finds such ranges, with or without `discrete=True` and at any
 `n_bins`, and holds the curve there. Below, a response "off the boundary" is a
-nonzero one. A range where every response of a binomial is 1 is held the same
-way, and off the boundary is then a response other than 1. When a binomial
-level's 0s and 1s are completely separated along the curve and its rarer
-outcome lies in one contiguous block that random ordering would produce at
-least once in 1,000, the curve is held at one value across the level.
+nonzero one. On binary data (a binomial model under any link except log, or a
+multinomial class), no curve is held: each group's curve follows its rows, and
+any range where every response is 0 or every response is 1 that drives the curve
+to an extreme is named ([below](#a-range-the-build-does-not-hold)).
 
 - Before the first and past the last covariate value where the level has a
   response off the boundary, the curve keeps its value at that point, in the
@@ -1323,30 +1330,38 @@ errors do not account for the cap, and a level with responses on part of the
 range is still held and named beyond them. Elsewhere the hold applies whatever
 bounds the term, a selection penalty included; `separation="ignore"` turns it
 off. `separation="error"` refuses the design in `SuperGLM` (in `SuperLSS` it
-warns and fits). To let the data shape these ranges, merge the level into a
+warns and fits). Because binary curves are not held, `separation="error"` does
+not refuse them. To let the data shape these ranges, merge the level into a
 similar one or drop the interaction.
 
+(a-range-the-build-does-not-hold)=
 #### A range the build does not hold
 
-A range can pass that search and its predictions still fall to almost nothing.
-The curve's spline spreads each response over the values near it, so responses
-just outside a range hold the curve inside it a little: enough for the range
-not to count as one nothing holds, too little to keep the prediction up. Once
-the model is fitted, each range where a level's responses are all 0 is read
-again, and a `SeparationWarning` names one where the level's curve goes below a
-hundredth of its value beside the range:
+This check covers every smooth curve — plain splines, ordered-term splines,
+spline-by-factor level curves, and `FactorSmooth` (`fs`, `sz`) level curves — in
+both `SuperGLM` and `SuperLSS`. Only spline-by-factor level curves are ever held
+at build time; all other curves, and any spline-by-factor range that passes the
+build scan, are left as fitted. Because a spline spreads each response over
+neighbouring covariate values, responses just outside an all-zero (or all-one)
+range hold the curve only weakly — enough to pass the build scan, not enough to
+keep predictions realistic. After fitting, each curve is checked over every
+boundary-only range, and a `SeparationWarning` names any range where the curve
+goes below one hundredth of its value beside the range (or above 100 times on an
+upper boundary):
 
 ```text
-Predictions driven to almost 0 in a spline-by-factor term: 1 level(s) have a range of the covariate where every response is 0 and the fitted curve goes below 0.01 times its value beside the range:
+Predictions driven to almost 0 in 1 level curve(s): on a range where every response is 0, the curve goes below 0.01 times the value beside it:
   'DrivAge:Area', level 'B': DrivAge 80 to 90 (412 rows, total weight 412, every response 0): driven to 8.7e-05 of its value at DrivAge 79
 ```
 
-The predictions are named, not changed: this curve is not held, and
-`separation="error"` does not refuse it. The value beside the range is the
-lower of the two at the nearest values with a response. A binomial's is read on
-its odds. Comparing with the level's own value leaves out a level that is low
-everywhere, and the hundredth leaves out a range that is only thin, where the
-smoothing keeps the curve up. The base level is named where every other level
+The predictions are named, not changed: the curve is not held, and
+`separation="error"` does not refuse it. `summary()` repeats the range note, and
+`predict()` warns with the count of rows landing on the range (or past it when
+the range touches an end of the training covariate values). The value beside the
+range is the lower of the two at the nearest covariate values with an off-boundary
+response. A binomial curve is read on its odds. Comparing with the curve's own
+neighbouring value leaves out a group that is low everywhere, and the hundredth
+leaves out a range that is only thin, where smoothing keeps the curve up. The base level is named where every other level
 with a response on the range has a curve that rises to make up for the fall.
 A range held at "the smooth interpolation" of its two sides is named again
 here when that interpolation itself goes below a hundredth.

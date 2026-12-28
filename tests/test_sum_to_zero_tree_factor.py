@@ -548,6 +548,8 @@ def _thin_model(direct_solve: str, *, discrete: bool = False, main: Spline | Non
     return model, frame, caught
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
 @pytest.mark.parametrize("discrete", [False, True])
 def test_thin_levels_are_named_and_kept(discrete: bool) -> None:
     """Decision 4: a level with one row makes an exact alias; flagged and kept, never refused.

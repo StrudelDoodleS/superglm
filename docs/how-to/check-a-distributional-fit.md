@@ -565,9 +565,9 @@ A few rules apply across these draw-based checks:
   A numeric term whose responses above 0 all lie at one value (such as a 0/1
   indicator or start year) is held in the same way on its zero-response rows;
   drop the column and refit to include their risk.
-  A free level (`specials=`) of an ordered factor with only zero responses is not held and
-  refuses draws for the whole book (`ValueError: non-finite predictive draws
-  cannot be represented or reduced`).
+  Free levels (`specials=`) of an ordered factor with only zero responses, and
+  multi-factor level combinations that separate jointly, are held in the same
+  way.
 - **Levels with only zero responses in `theta` (and non-mean range refusals)**:
   in a `size` predictor (`theta`), a level whose training responses are all 0 is
   drawn rather than held. Its fitted `theta` sits near 0 with an enormous

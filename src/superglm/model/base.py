@@ -597,12 +597,22 @@ def _scored_eta(
                 separated_levels.append(("cells", f"{term['name']!r} cells {cells}"))
     if unidentified and warn:
         warn_caller(SZ_POPULATION_PREDICTION + "; ".join(unidentified) + ".")
+    driven: list[str] = []
+    if not fitted and warn:
+        from superglm.features.driven_curves import predicted_on_driven
+
+        read = {
+            name: spec
+            for name, spec in model._interaction_specs.items()
+            if random_effects != "population" or not isinstance(spec, FactorSmooth)
+        }
+        driven = predicted_on_driven(model._specs, read, frame)
     # A prediction warning names the caller of ``predict``, however deep the call.
-    if separated_levels or beyond:
+    if separated_levels or beyond or driven:
         from superglm.model.separated_levels import warn_separated_predictions
 
         caps = is_multiplicative(model._link)
-        warn_separated_predictions(separated_levels, beyond, caps=caps)
+        warn_separated_predictions(separated_levels, beyond, driven, caps=caps)
 
     total = eta.finish(consume=True)
     return total if offset is None else total + offset

@@ -680,6 +680,7 @@ def _curves_by_region(youngest_only=None, family="poisson"):
 
 
 @pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("amounts_keep_every_curve")  # Keep thin sz lines free here.
 def test_levels_drawn_at_the_common_curve_are_blank() -> None:
     """Unseen and thin ``sz`` levels must have blank SEs with distinct causes while known regions stay finite, including on legacy saves."""
     model = _curves_by_region(family="gaussian")

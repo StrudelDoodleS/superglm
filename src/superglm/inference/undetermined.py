@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache, partial
+from types import SimpleNamespace
 from typing import Any, cast
 
 import numpy as np
@@ -27,6 +28,7 @@ from scipy.sparse.csgraph import connected_components
 from superglm._frame import EagerFrame
 from superglm._row_arrays import label_values
 from superglm._warn import warn_caller
+from superglm.diagnostics.separation import dense_directions, separated_sets_of
 from superglm.distributional.prediction_design import (
     DesignReader,
     DesignRows,
@@ -52,6 +54,7 @@ from superglm.features.missing import (
     without_level,
 )
 from superglm.features.numeric import Numeric
+from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect
 
 #: Sentinel key for whole-row figures; per-term figures are keyed by term name.
@@ -310,14 +313,15 @@ def claimless_rows(
     When ``frame`` is ``None``, masks the training rows; otherwise masks ``frame``
     using each row's scored level (so a level routed to a separated base is marked,
     while blank rows scored at the average are not). On ``frame``, also marks rows
-    at separated numeric values; on training rows, ``recorded_directions`` supplies
-    the numeric directions instead. When ``absent`` is true (for class families),
+    at separated numeric values and on separated multi-term sets;
+    on training rows, ``recorded_directions`` supplies those directions instead. When ``absent`` is true (for class families),
     masks only rows where the predictor's own class never occurred at fit time
     (the remaining separated findings lack the reference class).
     """
     design = compiled.design
-    blocks = zip(compiled.groups, design.group_matrices, strict=True)
+    blocks = list(zip(compiled.groups, design.group_matrices, strict=True))
     coded = {group.feature_name: matrix for group, matrix in blocks}
+    free = {group.feature_name: m for group, m in blocks if group.subgroup_type == "special"}
 
     def places(name: Any) -> NDArray[np.intp]:
         """Map design codes to ``_own_levels`` order (base at 0; ``-1`` for averaged blank rows)."""
@@ -344,13 +348,31 @@ def claimless_rows(
         elif isinstance(spec, Numeric) and labels and frame is not None:
             rows = spec._separated_rows(frame.column_array(name))
             found |= np.any([rows[label] for label in labels], axis=0)
+        elif isinstance(spec, OrderedCategorical) and labels and frame is not None:
+            found |= spec._rows_at(frame.column_array(name), labels)
+        elif isinstance(spec, OrderedCategorical) and labels:
+            codes = [spec._fitted_specials.index(label) for label in labels]
+            found |= np.isin(spec._special_codes(free[name]), codes)
     for spec in compiled.interaction_specs.values():
         masks = _cell_masks(spec, absent) if isinstance(spec, CategoricalInteraction) else {}
         if "no_claims" in masks:
             first, second = map(places, spec.parent_names)
             cells = first * (len(spec._non_base2) + 1) + second
             found |= masks["no_claims"][np.where((first < 0) | (second < 0), -1, cells)]
+    if frame is not None and separated_sets_of(compiled.specs, compiled.interaction_specs):
+        found |= rows_on_sets(compiled, frame)
     return found
+
+
+def rows_on_sets(compiled: Any, frame: EagerFrame) -> NDArray[np.bool_]:
+    """Return a boolean mask of ``frame`` rows moved by any recorded multi-term separated set on ``compiled``."""
+    from superglm.model.base import _build_prediction_plan
+    from superglm.model.estimability_ops import held_direction_rows
+
+    fields = "specs", "interaction_specs", "groups", "feature_order", "interaction_order"
+    view = SimpleNamespace(**{f"_{name}": getattr(compiled, name) for name in fields})
+    moved = held_direction_rows(view, frame, _build_prediction_plan(view), "conditional")
+    return np.zeros(len(frame), dtype=bool) if moved is None else moved
 
 
 def recorded_directions(predictor: Any) -> NDArray | None:
@@ -364,11 +386,10 @@ def recorded_directions(predictor: Any) -> NDArray | None:
                 ways.append({0: -edge, 1 + group.start: 1.0})
     for spec in compiled.interaction_specs.values():
         ways += (getattr(spec, "_separated_places", None) or {}).values()
+    ways += [its.places for its in separated_sets_of(compiled.specs, compiled.interaction_specs)]
     first = int(predictor.predictor.intercept)
-    null = np.zeros((1 + len(predictor.coefficients) - first, len(ways)))
-    for column, way in enumerate(ways):
-        null[list(way), column] = list(way.values())
-    return null[1 - first :] if ways else None
+    null = dense_directions(ways, 1 + len(predictor.coefficients) - first)
+    return None if null is None else null[1 - first :]
 
 
 def unclaimed_directions(
@@ -392,6 +413,9 @@ def unclaimed_directions(
             shrunk |= columns
         elif isinstance(spec, Categorical | CategoricalInteraction):
             named |= columns
+    for group in compiled.groups:  # Active off-curve special levels are named too.
+        if group.subgroup_type == "special":
+            named[first + group.start : first + group.end] = True
     at, groups, matrices = np.flatnonzero(~shrunk), compiled.groups, compiled.design.group_matrices
     own = [index for index, group in enumerate(groups) if not shrunk[group.start + first]]
     blocks = [DenseGroupMatrix(np.ones((len(rows), 1)))] * first + [
@@ -405,7 +429,8 @@ def unclaimed_directions(
         # Scale each penalty block to match its Gram trace; only the combined null space matters.
         its = slice(*np.searchsorted(at, (block.start + first, block.stop + first)))
         omega = np.eye(its.stop - its.start) if omega is None else omega
-        gram[its, its] += omega * ((np.trace(gram[its, its]) or 1.0) / np.trace(omega))
+        size = np.trace(omega) or 1.0  # Guard against zero-trace penalty blocks.
+        gram[its, its] += omega * ((np.trace(gram[its, its]) or 1.0) / size)
     kept = (np.diag(gram) > 0.0) | ~named[at]
     gram, at = gram[np.ix_(kept, kept)], at[kept]
     # Equilibrate columns to unit diagonal so eigenvalues match squared relative projections.
@@ -571,8 +596,8 @@ def read_inputs(
         elif isinstance(specs[name], RandomEffect) and not population:
             codes = [side.read.labels[(predictor.name, name)][side.rows] for side in sides]
             _new_levels(found, predictor, name, sides, codes)
-        elif getattr(specs[name], "_pinned_specials", ()):
-            _empty_specials(found, name, specs[name], sides)
+        elif isinstance(specs[name], OrderedCategorical):
+            _open_specials(found, name, specs[name], sides)
         elif isinstance(specs[name], Numeric) and specs[name]._separated_levels_at_fit:
             for side in sides:
                 x = numbers_of(specs[name], side.values(name, np.arange(n)))
@@ -608,14 +633,17 @@ def read_inputs(
     return found
 
 
-def _empty_specials(found, name, spec, sides) -> None:
-    """Flag rows falling on declared ordered special levels with no training rows."""
-    differ = rows_differ(sides, [name], found.n)
-    for side in sides:
-        empty = np.delete(spec._special_mask(side.column(name)), spec._active_special_cols, axis=1)
-        at = np.flatnonzero(empty.any(axis=1) & differ)
-        found.open(name, at)
-        found.name("no_rows", name, side.values(name, at), at)
+def _open_specials(found, name, spec, sides) -> None:
+    """Flag rows falling on ordered special levels with no training rows or only boundary responses."""
+    claimless = getattr(spec, "_separated_levels_at_fit", ())
+    causes = {"no_rows": getattr(spec, "_pinned_specials", ()), "no_claims": claimless}
+    causes = {cause: levels for cause, levels in causes.items() if levels}
+    differ = rows_differ(sides, [name], found.n) if causes else None
+    for side in sides if causes else ():
+        for cause, levels in causes.items():
+            at = np.flatnonzero(spec._rows_at(side.column(name), levels) & differ)
+            found.open(name, at)
+            found.name(cause, name, side.values(name, at), at)
 
 
 def _unseen_stretch(found, predictor, name, spec, sides) -> None:

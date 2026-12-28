@@ -682,6 +682,8 @@ def test_an_sz_leafs_trailing_factor_forms_no_stack_of_level_triangles(_wide_bor
     assert np.all(np.abs(root.T @ root - reference.T @ reference) <= bound)
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("amounts_keep_every_curve")
 def test_a_thin_level_sz_fit_runs_one_compact_pass_per_leaf_system(monkeypatch):
     """#432 c: beside a thin level every leaf system costs one compact pass, which merges its factor.
 

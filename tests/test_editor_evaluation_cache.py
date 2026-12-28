@@ -331,6 +331,8 @@ def test_training_split_pearson_uses_the_stable_kernel(excluded_weight):
     assert metrics["pearson_chi2"] == core
 
 
+@pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("amounts_keep_every_curve")
 def test_verified_training_rows_score_without_prediction_warnings():
     """The fit's own rows score quietly, as ``metrics()`` does, with the same values.
 

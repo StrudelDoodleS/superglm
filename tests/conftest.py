@@ -247,6 +247,22 @@ def every_sz_level_has_a_curve(monkeypatch):
     monkeypatch.setattr(every, lambda *args: {}, raising=False)
 
 
+@pytest.fixture
+def amounts_keep_every_curve(monkeypatch):
+    """Keep every ``sz`` level's curve in unbounded ``SuperGLM`` (Gaussian/Gamma) fits.
+
+    Used by solver and reporting tests that exercise free thin-level lines (as in legacy
+    saves or terms where fewer than two groups would retain a curve); the thin-group rule
+    itself is tested in ``test_sz_thin_groups.py``.
+    """
+    from superglm import dm_builder
+
+    claims = dm_builder._level_claims
+    monkeypatch.setattr(
+        dm_builder, "_level_claims", lambda *args: claims(*args) if args[-1] else None
+    )
+
+
 @pytest.fixture(autouse=True)
 def _close_matplotlib_figures():
     """Close all matplotlib figures after each test to prevent resource leaks."""

@@ -12,11 +12,13 @@ import pytest
 from scipy.stats import chi2
 
 from superglm import (
+    Categorical,
     CategoricalInteraction,
     Constraint,
     Numeric,
     NumericCategorical,
     OrderedCategorical,
+    Polynomial,
     Spline,
     SplineCategorical,
     SuperGLM,
@@ -30,6 +32,7 @@ from superglm.diagnostics.separation import SeparationError, SeparationWarning
 from superglm.distributional import LomaxLSS, NegativeBinomialLS
 from superglm.distributional import terms as terms_module
 from superglm.distributions import NegativeBinomial
+from superglm.model.estimability_ops import NonEstimablePredictionWarning
 from superglm.terms import interaction
 
 from ._custom_margin_splines import InRangeRaw
@@ -471,13 +474,19 @@ def test_a_capped_level_still_separates_in_the_rule_free_covariance(separated_bo
     assert effect.separated[j] and np.isnan(effect.se[j])
 
 
-@pytest.mark.pins_behaviour
-def test_an_intercept_free_reference_cannot_separate(two_levels):
-    """Pin the absence of a separation warning or flag for a fixed reference."""
-    model = _model(cat("lev", base="E"), intercept=False)
+@pytest.mark.parametrize(
+    "beside", [pytest.param((), marks=pytest.mark.pins_behaviour), ("u",)], ids=["alone", "slope"]
+)
+def test_an_intercept_free_reference_cannot_separate(two_levels, beside):
+    """Pins that an intercept-free factor base does not separate alone or beside a numeric slope carrying no constant."""
+    X, y = two_levels
+    X = X.assign(u=np.linspace(0.0, 1.0, len(X)))
+    family = NegativeBinomialLS()
+    mean = family.mean(cat("lev", base="E"), *beside, intercept=False)
+    model = SuperLSS(family, mean, family.theta())
     with warnings.catch_warnings():
         warnings.simplefilter("error", SeparationWarning)
-        model.fit(*two_levels)
+        model.fit(X, y)
     assert model.term_inference("mean", "lev", simultaneous=False).separated is None
 
 
@@ -777,6 +786,35 @@ def test_a_special_or_a_yes_no_value_without_a_claim_is_disclosed(other_level, d
         _other_model(term, discrete=discrete).fit(X, y, **options)
 
 
+@pytest.mark.parametrize("found", ["special", "set"])
+def test_draws_keep_a_claimless_special_or_set_at_its_fitted_mean(found):
+    """Without holding a zero-only special level or jointly separated cell during predictive sampling, draws overflow and ``posterior_predictive()`` / ``portfolio()`` refuse the entire dataset."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": rng.choice([*"012", "blank"], 900), "a": "p"}, dtype=object)
+    if found == "special":
+        steps = OrderedCategorical(order=[*"012"], specials=["blank"], basis=Polynomial(degree=1))
+        terms, empty = {"x": steps}, X["x"].eq("blank").to_numpy()
+    else:  # "blank" has positive responses only in "q", and "q" occurs only in "blank".
+        X.loc[X["x"].eq("blank") & (rng.random(900) < 0.5), "a"] = "q"
+        terms = {"x": Categorical(base="0"), "a": Categorical(base="p")}
+        empty = (X["x"].eq("blank") & X["a"].eq("p")).to_numpy()
+    y = np.where(empty, 0.0, rng.poisson(1.5, 900))
+    family = NegativeBinomialLS()
+    with pytest.warns(SeparationWarning):
+        model = SuperLSS(family, family.mean(terms), family.theta()).fit(X, y)
+    with pytest.warns(
+        NonEstimablePredictionWarning, match=f"{empty.sum()} rows kept at the fitted"
+    ):
+        draws = model.posterior_predictive(X, 20)
+    assert not draws[:, empty].any() and draws[:, ~empty].mean() == pytest.approx(1.5, rel=0.1)
+    with pytest.warns(NonEstimablePredictionWarning):
+        book = model.portfolio(X, n_draws=20)
+    assert book.held_rows == {"mean": empty.sum()}
+    if found == "special":
+        effect = model.term_inference("mean", "x", X_train=X)
+        assert np.isnan(effect.se).tolist() == list(effect.separated) == [False] * 3 + [True]
+
+
 @pytest.mark.parametrize("beside", [{}, {"u": Numeric()}], ids=["alone", "beside a slope"])
 @pytest.mark.parametrize(
     ("level", "warned"),
@@ -893,3 +931,26 @@ def test_a_special_or_a_yes_no_value_with_only_censored_rows_is_disclosed(other_
         _other_model(term, parameter="scale", family=family, separation="error").fit(
             X, amount, **options
         )
+
+
+@pytest.mark.parametrize("shape", ["bridge", "loop"])
+def test_levels_that_separate_only_together_are_named_and_have_no_error(shape):
+    """In ``SuperLSS``, jointly separated factor levels would otherwise leave unseen combinations with extreme predictions, finite errors, and no warning."""
+    pairs = {"AP": 0.3, "BP": 0.0, "BQ": 0.3} | ({"AR": 0.3, "BR": 0.0} if shape == "loop" else {})
+    rng = np.random.default_rng(1)
+    pair = rng.choice(list(pairs), 3000)
+    X = pd.DataFrame({"a": [p[0] for p in pair], "b": [p[1] for p in pair]})
+    y = rng.poisson([pairs[p] for p in pair]).astype(float)
+    family = NegativeBinomialLS()
+    model = SuperLSS(family, family.mean(cat("a", base="A"), cat("b", base="P")), family.theta())
+    with pytest.warns(SeparationWarning) as said:
+        model.fit(X, y)
+    said = "".join(str(w.message) for w in said if w.category is SeparationWarning)
+    assert all((f"mean:a[{a}] x b[{b}]" in said) == (pairs[a + b] == 0.0) for a, b in pairs)
+
+    new = pd.DataFrame({"a": list("AABB"), "b": list("PQPQ")})
+    with pytest.warns(match="do not determine") as caught:
+        model.predict(new)
+    assert [w.message.rows.tolist() for w in caught] == [[1, 2]]
+    _, error = model.predict_link(new, se_fit=True)
+    np.testing.assert_array_equal(np.isnan(error["mean"]), [False, True, True, False])

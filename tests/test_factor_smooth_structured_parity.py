@@ -1260,6 +1260,7 @@ def test_factor_smooth_summary_uses_dense_estimability_within_workspace_budget(m
 )
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("amounts_keep_every_curve")
 def test_auto_factor_smooth_falls_back_for_unsupported_local_geometry(
     basis: str,
     fallback_reason: str,

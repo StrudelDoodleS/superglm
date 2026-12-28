@@ -55,6 +55,10 @@ EPS = float(np.finfo(np.float64).eps)
 _U = EPS / 2.0
 
 
+# Keep thin sz level lines free so these tests exercise solver and reader behaviour on free thin lines.
+pytestmark = pytest.mark.usefixtures("amounts_keep_every_curve")
+
+
 def _gamma(count: float) -> float:
     return count * _U / (1.0 - count * _U)
 

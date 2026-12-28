@@ -12,7 +12,7 @@ covers for the notices that must not report them twice.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import product
 from typing import Any
@@ -27,12 +27,16 @@ from superglm.diagnostics.separation import (
     SeparatedCurve,
     SeparatedLevels,
     SeparatedLine,
+    SeparatedSet,
     SeparatedTerm,
     SeparationWarning,
+    dense_directions,
     format_driven_curves,
     format_separated_levels,
     held_lines,
     remedies,
+    response_boundaries,
+    separated_sets_of,
     take_held_levels,
 )
 from superglm.distributions import Binomial
@@ -47,7 +51,7 @@ from superglm.features.missing import (
     without_level,
 )
 from superglm.features.numeric import Numeric
-from superglm.features.ordered_categorical import resolve_interaction_parent
+from superglm.features.ordered_categorical import OrderedCategorical, resolve_interaction_parent
 from superglm.links import LogLink
 from superglm.model import fit_method
 
@@ -120,6 +124,50 @@ def record_separated_slopes(
     return findings
 
 
+def set_findings(found, specs, interaction_specs, groups) -> list[SeparatedTerm]:
+    """Convert ``separated_sets`` output into one ``SeparatedTerm`` per driven cell, labelled as in REML."""
+    from superglm.reml.identified import separated_set_labels
+
+    if found is None:
+        return []
+    item, sets = found
+    every = {**specs, **interaction_specs}
+    labels = separated_set_labels(groups, [named for named, _ in sets], every)
+    sides = item.moves[np.searchsorted(item.rows, [rows[0] for _, rows in sets]), -1]
+    return [
+        SeparatedTerm(label, "sets", "one" if side > 0.0 else "zero", [label], len(sets), (rows,))
+        for label, (_, rows), side in zip(labels, sets, sides, strict=True)
+    ]
+
+
+def record_separated_sets(
+    found, specs: Mapping[str, Any], interaction_specs: Mapping[str, Any], groups
+) -> list[SeparatedTerm]:
+    """Replace each term's ``_separated_sets_at_fit`` record from ``found`` and return its findings."""
+    every = {**specs, **interaction_specs}
+    for spec in every.values():
+        if getattr(spec, "_separated_sets_at_fit", ()):
+            spec._separated_sets_at_fit = ()
+    findings = set_findings(found, specs, interaction_specs, groups)
+    if not findings:
+        return []
+    item, _ = found
+    labels = [finding.term for finding in findings]
+    moves = item.moves[np.searchsorted(item.rows, [f.rows[0][0] for f in findings])]
+    for way, (pin, terms) in enumerate(zip(item.pins, item.terms, strict=True)):
+        own = tuple(label for label, by in zip(labels, moves[:, way], strict=True) if by)
+        at = np.flatnonzero(item.directions[:, way])
+        places = dict(zip(item.at[at].tolist(), item.directions[at, way].tolist(), strict=True))
+        spec = every[next(g.feature_name for g in groups if g.start <= pin < g.end)]
+        record = getattr(spec, "_separated_sets_at_fit", ())
+        spec._separated_sets_at_fit = (*record, SeparatedSet(own, terms, places))
+    # A set moved only by the intercept leaves every row driven; record the constant direction alone.
+    still = ~moves[:, :-1].any(axis=1)
+    if alone := tuple(label for label, by in zip(labels, still, strict=True) if by):
+        spec._separated_sets_at_fit += (SeparatedSet(alone, (), {0: 1.0}),)
+    return findings
+
+
 def _carried(item) -> Iterator[tuple[tuple[str, ...], str, NDArray]]:
     """Yield ``(terms, boundary, row_mask)`` for rows ``item`` drives towards each response boundary."""
     for terms, side in product(dict.fromkeys(item.terms), (-1.0, 1.0)):
@@ -166,7 +214,7 @@ def unnamed_curves(curves, specs: Mapping[str, Any]) -> list[SeparatedCurve]:
 
     def named(curve) -> bool:
         factor = curve.term.removeprefix(f"{curve.covariate}:")
-        return curve.level in separated_labels(specs[factor])
+        return factor in specs and curve.level in separated_labels(specs[factor])
 
     return [curve for curve in curves if not named(curve)]
 
@@ -190,10 +238,13 @@ def predicted_beyond(name, spec, values: NDArray) -> str | None:
     return f"{name!r}: {rows.size} {side} {read[rows[0]]:.12g}" if rows.size else None
 
 
-def warn_separated_predictions(hits, beyond: list[str], *, caps: bool = False) -> None:
-    """Emit one ``SeparationWarning`` for a prediction call naming separated hits and clamped rows.
+def warn_separated_predictions(
+    hits, beyond: list[str], driven: Sequence[str] = (), *, caps: bool = False
+) -> None:
+    """Emit one ``SeparationWarning`` for a prediction call naming separated hits, clamped rows, and driven ranges.
 
     ``hits`` holds ``(kind, text)`` pairs per term; ``beyond`` lists clamped-value counts;
+    ``driven`` lists counts of rows landing on boundary-driven curve ranges;
     ``caps`` controls whether log-link relativity cap remedies are included.
     """
     said = []
@@ -212,6 +263,11 @@ def warn_separated_predictions(hits, beyond: list[str], *, caps: bool = False) -
             + "; ".join(beyond)
             + "."
         )
+    if driven:
+        said.append(
+            "Rows fall on a range where the fit drove the curve to a boundary; smoothing, not the "
+            "data, sets their predictions: " + "; ".join(driven) + "."
+        )
     if said and _HELD.get() is None:
         warn_caller(" ".join(said), SeparationWarning)
 
@@ -222,7 +278,8 @@ def separated_terms(model) -> set[str]:
     for name, spec in model._interaction_specs.items():
         if separated_labels(spec) or getattr(spec, "_separated_places", ()):
             terms.update({name, *spec.parent_names})
-    return terms
+    sets = separated_sets_of(model._specs, model._interaction_specs)
+    return terms.union(*(its.terms for its in sets))
 
 
 # ── which reported contrasts the healthy rows leave undetermined ─────────────
@@ -336,12 +393,26 @@ def _term_group(groups, name: str, width: int):
     return found[0] if len(found) == 1 and found[0].size == width else None
 
 
+def own_columns(groups, name: str, spec) -> dict:
+    """Return ``{level: beta_index}`` for levels of ``name`` that have their own coefficient.
+
+    Covers non-base levels of a ``Categorical`` and active special levels of an
+    ``OrderedCategorical``; levels with no fitted column are omitted.
+    """
+    if isinstance(spec, OrderedCategorical):
+        levels = spec._fitted_specials
+        found = [g for g in groups if g.feature_name == name and g.subgroup_type == "special"]
+        group = found[0] if found else None
+    else:
+        levels, group = spec._non_base, _term_group(groups, name, len(spec._non_base))
+    return {} if group is None else {level: group.start + j for j, level in enumerate(levels)}
+
+
 _NONE = np.zeros(0, dtype=np.intp)
 
 
-def _level_block(name: str, spec, group, held: frozenset, intercept: int) -> _Block | None:
-    """A treatment-coded term's block, from its labels (module comment above)."""
-    at = {level: group.start + j for j, level in enumerate(spec._non_base)}
+def _level_block(name: str, spec, at: dict, held: frozenset, intercept: int) -> _Block | None:
+    """Build a treatment-coded term's separation block from its recorded labels and ``own_columns`` map ``at``."""
     free = np.array([at[level] for level in held if level in at], dtype=np.intp)
     columns, null = _NONE, np.zeros((0, 1))
     if spec._base_level in held:
@@ -537,16 +608,17 @@ def separation_flags(
         _free_block({name, *interaction_specs[name].parent_names}, places, intercept)
         for name, _, places in _slopes(interaction_specs)
     ]
+    for its in separated_sets_of(specs, interaction_specs):
+        columns = np.array([place - 1 if place else intercept for place in its.places])
+        null = np.array(list(its.places.values()))[:, None]
+        blocks.append(_Block(frozenset(its.terms), _NONE, columns, null / np.linalg.norm(null)))
     if not (record.levels or record.cells or blocks):
         return None
     for name, held in record.levels.items():
         spec = specs.get(name)
-        group = (
-            _term_group(groups, name, len(spec._non_base))
-            if isinstance(spec, Categorical)
-            else None
-        )
-        block = None if group is None else _level_block(name, spec, group, held, intercept)
+        coded = isinstance(spec, Categorical | OrderedCategorical)
+        at = own_columns(groups, name, spec) if coded else {}
+        block = _level_block(name, spec, at, held, intercept) if at else None
         if isinstance(sides := getattr(spec, "_separated_levels_at_fit", ()), dict):
             # Numeric slope always separates; intercept moves too unless 0 lies in the separated range.
             at_zero = all(0.0 in interval for interval in sides.values())
@@ -618,27 +690,27 @@ def level_flags(
     groups,
     specs: dict,
     interaction_specs: dict,
-    name: str,
+    name: Any,
     levels,
     *,
     centering: str = "native",
     flags: SeparationFlags | None = None,
 ) -> tuple[NDArray | None, NDArray | None]:
-    """``(flags, centre)`` for a ``Categorical``'s reported levels, each ``None`` when moot.
+    """Return ``(flags, centre)`` for a ``Categorical`` or ``OrderedCategorical`` term's levels, each ``None`` when moot.
 
-    ``flags`` marks the levels reported blank: a recorded level, and a level whose
-    reported contrast a separating direction moves (against the base, or against the
-    mean under ``centering="mean"``).  ``centre`` marks the levels a mean-centred
-    report centres on: those whose contrast against the base is determined.  A
-    separated base moves every contrast against it, so the centre is then the levels
-    not recorded, and every centred contrast is reported blank as well: their
-    covariance is a difference of entries the walk has grown to about ``1e14``.
-    ``flags=`` takes the reader's ``separation_flags``.
+    ``flags`` marks levels reported blank: recorded separated levels and levels whose reported
+    contrast a separating direction moves (against the base, or against the mean under
+    ``centering="mean"``). On an ``OrderedCategorical``, only special levels off the curve own
+    separate coefficients and can be flagged. ``centre`` marks the levels a mean-centred
+    report centres on: those whose contrast against the base is determined. A separated base
+    moves every contrast against it, so the centre is then the levels not recorded, and every
+    centred contrast is reported blank as well: their covariance is a difference of entries
+    that drift to about ``1e14``. ``flags=`` takes the reader's ``separation_flags``.
     """
     from superglm.features.categorical import Categorical
 
     spec = specs.get(name)
-    if not isinstance(spec, Categorical):
+    if not isinstance(spec, Categorical | OrderedCategorical):
         return None, None
     levels = list(levels)
     valued = centred_on(spec, len(levels))
@@ -649,8 +721,7 @@ def level_flags(
     if not (held or blocks):
         return None, valued
     recorded = np.fromiter((level in held for level in levels), dtype=bool, count=len(levels))
-    group = _term_group(groups, name, len(spec._non_base))
-    at = {} if group is None else {level: group.start + j for j, level in enumerate(spec._non_base)}
+    at = own_columns(groups, name, spec)
     column = np.fromiter((at.get(level, -1) for level in levels), dtype=np.intp, count=len(levels))
     against_base = recorded | _moved(blocks, column)
     valued = np.ones(len(levels), dtype=bool) if valued is None else valued
@@ -757,6 +828,9 @@ def separated_sources(model, name: str) -> list[tuple[str, str]]:
             carried.append(("slopes", f"level {level} of {term!r} beyond its non-boundary values"))
     sets = (getattr(model, "_reml_profile", None) or {}).get("reml_held_separated_labels", ())
     joint = [("sets", label) for label in sets if f"'{name}'" in label]
+    recorded = separated_sets_of(model._specs, model._interaction_specs)
+    joint += [("sets", label) for its in recorded if name in its.terms for label in its.labels]
+    joint = list(dict.fromkeys(joint))
     return levels(name) + crossed + list(dict.fromkeys(carried)) + joint
 
 
@@ -927,6 +1001,8 @@ def named_rows(model, frame) -> NDArray:
         if held and isinstance(spec, Numeric):
             for rows in spec._separated_rows(frame.column_array(name)).values():
                 named |= rows
+        elif held and isinstance(spec, OrderedCategorical):
+            named |= spec._rows_at(frame.column_array(name), held)
         elif held and name in model._specs:
             codes = [spec._levels.index(level) for level in held]
             named |= np.isin(spec._scored_codes(frame.column_array(name)), codes)
@@ -940,7 +1016,11 @@ def unnamed_directions(model) -> NDArray | None:
     """Return dense held directions not named by a term record (``held_unnamed``), or ``None``."""
     result = getattr(model, "_result", None)
     held, unnamed = (getattr(result, f"held_{name}", None) for name in ("directions", "unnamed"))
-    if held is None or unnamed is None:
+    if held is None:
+        sets = separated_sets_of(model._specs, model._interaction_specs)
+        width = 1 + max((group.end for group in model._groups), default=0)
+        return dense_directions([its.places for its in sets], width)
+    if unnamed is None:
         return held  # Model saved when only unnamed directions were stored.
     return held[:, list(unnamed)].toarray() if unnamed else None
 
@@ -1111,7 +1191,9 @@ def separated_levels_message(held: list[SeparatedLevels], model) -> str | None:
     holds none of them.
     """
     specs = {**model._specs, **model._interaction_specs}
-    sets = (getattr(model, "_reml_profile", None) or {}).get("reml_held_separated_labels", ())
+    sets = {*(getattr(model, "_reml_profile", None) or {}).get("reml_held_separated_labels", ())}
+    for its in separated_sets_of(model._specs, model._interaction_specs):
+        sets.update(its.labels)
     by_build: dict[int, tuple[SeparatedLevels, list[tuple[SeparatedLine, NDArray]]]] = {}
     for line, found, rows in held_lines(held):
         spec = specs.get(line.term)
@@ -1141,24 +1223,28 @@ def disclose_held_levels(model) -> None:
         warn_caller(message, SeparationWarning)
 
 
-def disclose_driven_curves(model) -> set[str]:
-    """Warn of the spline-by-factor ranges the fit ``model`` is about to publish drove to 0 or 1.
+def disclose_driven_curves(model, inputs: tuple) -> set[str]:
+    """Warn about boundary-driven ranges on ``model``'s fitted curves and return their group names.
 
-    Read from its fitted curves (``SplineCategorical._name_driven_ranges``), which the
-    build's scan (``emit_curve_separation``) cannot see. Returns the groups of those curves.
+    Checks ``SplineCategorical`` terms (``SplineCategorical._name_driven_ranges``) and, using
+    training ``inputs`` ``(X, y, sample_weight, ...)``, all plain, ordered, ``fs``, and ``sz``
+    curves (``features.driven_curves``).
     """
-    from superglm.features.interaction import driven_curves
+    from superglm._frame import as_eager_frame
+    from superglm.features import driven_curves, interaction
 
     odds = isinstance(model._distribution, Binomial) and not isinstance(model._link, LogLink)
-    found = driven_curves(
-        model._interaction_specs,
-        model._groups,
-        model._result.beta,
-        link=model._link if odds else None,
-    )
+    link = model._link if odds else None
+    of = model._interaction_specs, model._groups, model._result.beta
+    found = interaction.driven_curves(*of, link=link)
+    if getattr(model, "_separation", "warn") != "ignore":
+        X, y, weights = inputs[:3]
+        rows = y, weights, response_boundaries(model._distribution, model._link)
+        found += driven_curves.driven_curves(model._specs, *of, as_eager_frame(X), rows, link=link)
     if found:
         warn_caller(format_driven_curves(found), SeparationWarning)
-    driven = {(curve.term, curve.level) for curve in found}
+    # Match level-keyed groups (SplineCategorical) and term-keyed groups (plain splines, FactorSmooth).
+    driven = {(curve.term, level) for curve in found for level in (curve.level, None)}
     return {g.name for g in model._groups if (g.feature_name, g.level) in driven}
 
 
@@ -1174,6 +1260,7 @@ __all__ = [
     "separated_columns",
     "separated_labels",
     "separated_levels_message",
+    "separated_sets_of",
     "separated_sources",
     "separated_terms",
     "separation_flags",

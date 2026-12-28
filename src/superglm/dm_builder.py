@@ -1049,15 +1049,18 @@ def _scan_separation(
     """
     from superglm.features.categorical import Categorical
     from superglm.features.constraint import rule_reach
+    from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.model.separated_levels import (
         record_separated_cells,
         record_separated_levels,
+        record_separated_sets,
         record_separated_slopes,
         unnamed_curves,
     )
 
+    record_separated_sets(None, compiled.specs, compiled.interaction_specs, compiled.groups)
     for spec in compiled.specs.values():
-        if isinstance(spec, Categorical):
+        if isinstance(spec, Categorical | OrderedCategorical):
             record_separated_levels(spec)
     for spec in compiled.interaction_specs.values():
         if getattr(spec, "_separated_cells_at_fit", ()):
@@ -1071,8 +1074,12 @@ def _scan_separation(
         SeparatedLevels,
         scan_categorical_term,
         scan_interaction_term,
+        scan_levels,
+        separated_sets,
         separated_slopes,
+        without_found,
     )
+    from superglm.model.reml_level_hold import bounded_columns
     from superglm.penalties.base import penalty_targets_group
 
     def _penalised(name: str) -> bool:
@@ -1169,6 +1176,19 @@ def _scan_separation(
         blocked,
     )
     findings += record_separated_slopes(slopes, compiled.specs, compiled.interaction_specs, X)
+    if caps_enforced:
+        blocked[1:] |= bounded_columns(compiled.specs, compiled.interaction_specs, compiled.groups)
+    for g, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
+        spec: Any = compiled.specs.get(g.feature_name)
+        if g.subgroup_type == "special" and not blocked[1 + g.start : 1 + g.end].any():
+            of = spec._fitted_specials, spec._special_codes(matrix), y, sample_weight, boundaries
+            found = scan_levels(str(g.feature_name), *of, kind="specials")
+            findings.extend(found)
+            record_separated_levels(spec, found)
+    of = compiled.specs, compiled.interaction_specs, compiled.groups
+    left = without_found(sample_weight, findings)
+    sets = separated_sets(*of, compiled.design, y, left, boundaries, blocked)
+    findings += record_separated_sets(sets, *of)
     levels = SeparatedLevels(
         findings=findings,
         specs={**compiled.specs, **compiled.interaction_specs},
@@ -1181,17 +1201,18 @@ def _scan_separation(
 
 
 def _level_claims(distribution, link, y, sample_weight, offset, weight_semantics, boundaries):
-    """Build ``LevelClaims`` for scalar ``sz`` terms, or ``None`` for unbounded responses.
+    """Build ``LevelClaims`` for scalar ``sz`` terms, or return ``None`` when links have no boundary infinity.
 
-    Scales ``TEN_CLAIMS`` by the mean Fisher information per count at the null fit (10 for
-    Poisson, ``10 * theta / (theta + mu)`` for negative binomial; per positive-response row
-    for Tweedie, so aggregated cells carry greater weight; per rarer outcome for Binomial,
-    counting both 0s and 1s under every enabled link).
+    For unbounded distributions (Gaussian, Gamma), counts positive-weight rows as ``SuperLSS``
+    does. For bounded families, scales ``TEN_CLAIMS`` by the null-fit mean Fisher information
+    per count (10 for Poisson, ``10 * theta / (theta + mu)`` for negative binomial, per
+    positive-response row for Tweedie, and per rarer outcome for Binomial across both 0 and 1).
     """
-    from superglm.diagnostics.separation import TEN_CLAIMS, LevelClaims, claims_held
+    from superglm.diagnostics.separation import TEN_CLAIMS, LevelClaims, claims_held, has_boundary
 
     if not boundaries:
-        return None
+        seen = (np.asarray(sample_weight) > 0.0).astype(np.float64)
+        return None if has_boundary(distribution) else LevelClaims((seen,), (), lambda: TEN_CLAIMS)
     if isinstance(distribution, Binomial):
         boundaries = ("zero", "one")
     replicated = weight_semantics == FREQUENCY_WEIGHTS
@@ -1349,8 +1370,7 @@ def build_design_matrix(
         claims=_level_claims(
             distribution, link, y, sample_weight, offset, weight_semantics, response_ends
         )
-        if response_ends
-        and any(_has_free_lines(s) and s.group not in specs for s in interaction_specs.values())
+        if any(_has_free_lines(s) and s.group not in specs for s in interaction_specs.values())
         else None,
         response_ends=response_ends,
     )

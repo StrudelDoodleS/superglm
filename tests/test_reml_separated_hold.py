@@ -7,7 +7,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, Constraint, Numeric, RandomEffect, Spline, SuperGLM
+from superglm import (
+    Categorical,
+    Constraint,
+    Numeric,
+    RandomEffect,
+    Spline,
+    SuperGLM,
+    cat,
+    interaction,
+    s,
+)
 from superglm.diagnostics.separation import SeparationWarning
 from superglm.distributions import NegativeBinomial, Tweedie
 from superglm.model.telemetry_ops import edf_by_term
@@ -1122,3 +1132,54 @@ def test_a_repair_keeps_the_scale_of_the_policies_with_claims():
             fitted = model.fit_reml(X[rows], y[rows], reml_tol=1e-10)
             scales.append(fitted.monotonize(X[rows]).result.phi)
     assert scales[0] == pytest.approx(scales[1], rel=1e-5)
+
+
+def test_two_sets_that_separate_only_together_are_held():
+    """When two zero-only cells disconnect the design only together, ``fit_reml()`` would miss them and drift to extreme predictions; holding both keeps healthy rows equal to the fit without them."""
+    rng = np.random.default_rng(1)
+    pair = rng.choice(["AP", "AR", "BP", "BR", "BQ"], 3000)
+    X = pd.DataFrame({"a": [p[0] for p in pair], "b": [p[1] for p in pair]})
+    X["x"] = rng.uniform(0.0, 1.0, len(X))
+    healthy = ~np.isin(pair, ["BP", "BR"])
+    y = rng.poisson(0.3 * np.exp(np.sin(5.0 * X.x))) * healthy.astype(float)
+
+    def fitted(rows):
+        a, b = Categorical(base="A"), Categorical(base="P")
+        model = SuperGLM(family="poisson", features={"a": a, "b": b, "x": Spline(n_knots=6)})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return model.fit_reml(X[rows], y[rows])
+
+    model = fitted(np.ones(len(y), dtype=bool))
+    held = model._reml_profile["reml_held_separated_labels"]
+    assert sorted(held) == ["a[B] x b[P]", "a[B] x b[R]"] and model._reml_result.converged
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        price, alone = model.predict(X[healthy]), fitted(healthy).predict(X[healthy])
+        assert model.predict(X[~healthy]).max() < 1e-4
+    np.testing.assert_allclose(price, alone, rtol=1e-3)  # Each REML search stops at its own lambda.
+
+
+@pytest.mark.parametrize("bounds", [(None, 100.0), (0.5, 2.0)], ids=["ceiling", "both"])
+def test_a_cap_reaching_cells_without_a_claim_leaves_the_smoothing_its_optimum(bounds):
+    """Under ``Constraint.fit.cap(...).with_interactions``, zero-only crossed cells would stop the unconstrained REML search short and end unconverged; holding them until the capped refit converges to the same smoothing."""
+    rng = np.random.default_rng(2)
+    X = pd.MultiIndex.from_product([list("ABCDE"), list("PQRST"), range(40)]).to_frame(index=False)
+    X = X.set_axis(["a", "b", "x"], axis=1).assign(x=rng.uniform(18, 85, 1000))
+    y = rng.poisson(0.1 * np.exp(0.7 * np.sin(X["x"] / 11))).astype(float)
+    cap = Constraint.fit.cap(*bounds).with_interactions
+
+    def model(rule, **options):
+        a, b = cat("a", base="A", constraint=rule), cat("b", base="P")
+        terms = [s("x", k=8), a, b, interaction(a, b)]
+        return SuperGLM(family="poisson", selection_penalty=0.0, terms=terms, **options)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        free, capped = model(None).fit_reml(X, y), model(cap).fit_reml(X, y)
+        smoothing = capped.reml_diagnostics()["lambdas"]["x"]
+        alone = model(cap, spline_penalty=smoothing).fit(X, y)
+        prices = capped.predict(X), alone.predict(X)
+    assert capped.result.converged
+    assert smoothing == pytest.approx(free.reml_diagnostics()["lambdas"]["x"], rel=1e-6)
+    np.testing.assert_allclose(*prices, rtol=1e-4, atol=1e-5)

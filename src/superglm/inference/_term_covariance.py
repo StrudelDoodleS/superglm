@@ -13,7 +13,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._roundoff import EPS, SQRT_EPS, TINY
-from superglm.features.missing import centred_on, curve_alone, without_level
+from superglm.features.missing import curve_alone, without_level
 from superglm.features.points import curve_grid
 from superglm.inference._term_helpers import _spline_se, mean_centered_variance
 from superglm.inference._term_types import _safe_exp
@@ -786,8 +786,19 @@ def feature_se_from_cov(
         return np.where(levels_without_rows(spec), np.nan, held)
     if isinstance(spec, OrderedCategorical):
         if spec.basis == "spline":
+            from superglm.model.separated_levels import level_flags
+
             every = np.array(spec._ordered_levels, dtype=object)
-            valued = centred_on(spec, len(every)) if center else None
+            separated, valued = level_flags(
+                groups,
+                dict(specs),
+                dict(interaction_specs),
+                name,
+                every,
+                centering="mean" if center else "native",
+                flags=flags,
+            )
+            valued = valued if center else None
             base = np.array([spec._base_level], dtype=object)
             se = _spline_se(
                 spec,
@@ -800,7 +811,8 @@ def feature_se_from_cov(
                 center=center and valued is None,
                 determines=determines,
             )
-            return np.where(levels_without_rows(spec), np.nan, se)
+            blank = levels_without_rows(spec)
+            return np.where(blank if separated is None else blank | separated, np.nan, se)
         active_subs = [ag for ag in active_groups if ag.feature_name == name]
         if not active_subs:
             return np.zeros(len(spec._ordered_levels))
