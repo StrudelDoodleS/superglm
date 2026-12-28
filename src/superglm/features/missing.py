@@ -17,7 +17,8 @@ One rule governs every term and both model classes:
   (0, 1 for binary responses, or right-censored): for each boundary,
   positive-weight blank rows with a response off that boundary must meet the
   threshold (at least one row in ``SuperGLM`` and the first ``SuperLSS``
-  parameter; ten in later parameters). Thus a binary fit requires blank rows
+  parameter; ten in later parameters; under frequency weights, each row counts
+  for its weight). Thus a binary fit requires blank rows
   with both 0 and 1.
 - The term's average is taken over non-blank rows using the term's own geometry
   weights, excluding levels or values that separate unless held by a relativity

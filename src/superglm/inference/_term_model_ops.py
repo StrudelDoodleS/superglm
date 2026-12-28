@@ -12,7 +12,7 @@ from superglm._frame import FrameLike, as_eager_frame
 from superglm._warn import warn_caller
 from superglm.distributions import Gaussian, prior_weights_in_normalizer, scale_is_known
 from superglm.features.interaction import SplineNumeric
-from superglm.features.missing import BLOCK, centred_on
+from superglm.features.missing import BLOCK
 from superglm.features.points import found_points
 from superglm.inference._number_slope import number_slope
 from superglm.inference._term_covariance import as_determinacy, blank_level, feature_se_from_cov
@@ -137,9 +137,15 @@ def relativities(
                     specs,
                     interaction_specs,
                     center=center_se,
+                    flags=flags,
                     determines=_determinacy(name),
                 )
-            out[name] = _center_df(df, centred_on(spec_cur, len(levels)))
+            separated, centre_on = level_flags(
+                groups, specs, interaction_specs, name, levels, centering=centering, flags=flags
+            )
+            if separated is not None:
+                df["separated"] = separated
+            out[name] = _center_df(df, centre_on)
             continue
 
         if "x" in raw:

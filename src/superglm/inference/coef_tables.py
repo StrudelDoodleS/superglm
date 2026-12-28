@@ -1205,9 +1205,12 @@ class _CoefTable:
         carried by an unpenalized parametric block is "piecewise"/"polynomial", not
         "smooth", beside its "free" neighbours.
         """
+        from superglm.model.separated_levels import own_columns
+
         special_labels = set(raw.get("special_levels") or ()) if spec.has_specials else None
         pinned_labels = set(raw.get("pinned_specials") or ())
         main_fit = "smooth" if inner_kind == "spline" else inner_kind
+        own = own_columns(self.groups, g.feature_name, spec)
         rows = []
         # Trailing ``(missing)`` is reported separately by ``blank_level_rows``.
         for i, level in enumerate(raw["levels"][: None if spec._blank is None else -1]):
@@ -1215,7 +1218,8 @@ class _CoefTable:
             se: float | None = (
                 float(se_levels[i]) if feature_active and i < len(se_levels) else None
             )
-            estimable = se is None or not np.isnan(se)
+            separated = level in own and self.moves(own[level])
+            estimable = separated or se is None or not np.isnan(se)
             ci_lo: float | None
             ci_hi: float | None
             if se is not None and np.isfinite(se) and se > 0.0:
@@ -1236,6 +1240,7 @@ class _CoefTable:
                     ci_low=ci_lo,
                     ci_high=ci_hi,
                     estimable=estimable,
+                    separated=separated,
                     level_fit=fit,
                 )
             )

@@ -44,7 +44,10 @@ from superglm.diagnostics.separation import (
     scan_categorical_term,
     scan_interaction_term,
     scan_levels,
+    separated_sets,
+    separated_sets_of,
     separated_slopes,
+    without_found,
 )
 from superglm.distributional.family import (
     CensoredSeparationFamily,
@@ -58,15 +61,16 @@ from superglm.distributional.family import (
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, ResponseBounds
 from superglm.distributional.predictor import CompiledPredictor, of_predictor
+from superglm.features import interaction
 from superglm.features.categorical import Categorical
-from superglm.features.interaction import CategoricalInteraction, driven_curves
+from superglm.features.driven_curves import driven_curves, predicted_on_driven
+from superglm.features.interaction import CategoricalInteraction
 from superglm.features.missing import BLOCK, numbers_of, valued
 from superglm.features.numeric import Numeric, two_values
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent_of,
 )
-from superglm.group_matrix import CategoricalGroupMatrix
 from superglm.links import (
     CauchitLink,
     CloglogLink,
@@ -236,13 +240,9 @@ def _scan_other_levels(
     if isinstance(spec, OrderedCategorical):
         for group, matrix in zip(design.groups, design.design.group_matrices, strict=True):
             if group.feature_name == name and group.subgroup_type == "special":
-                specials = [spec._special_display[j] for j in spec._active_special_cols]
-                # Averaged blank rows store the block by distinct rows rather than one-hot codes.
-                coded = isinstance(matrix, CategoricalGroupMatrix)
-                places = matrix.codes if coded else cast(Any, matrix).bin_idx
-                codes = np.where(places < len(specials), places, -1)
+                levels, codes = spec._fitted_specials, spec._special_codes(matrix)
                 return scan_levels(
-                    name, specials, codes, response, weights, boundaries, kind="specials"
+                    name, levels, codes, response, weights, boundaries, kind="specials"
                 )
     if isinstance(spec, Numeric) and boundaries:
         column = frame.column_array(name)
@@ -380,6 +380,7 @@ def scan_predictor_separation(
     from superglm.model.separated_levels import (
         record_separated_cells,
         record_separated_levels,
+        record_separated_sets,
         record_separated_slopes,
         unnamed_curves,
     )
@@ -392,7 +393,6 @@ def scan_predictor_separation(
         zip(compiled_tuple, boundary_tuple, strict=True)
     ):
         response, own_curves, by_term = of_predictor(y, at), [], []
-        n_terms = len(predictor.compiled.specs) + len(predictor.compiled.interaction_specs)
         for term, spec in predictor.compiled.specs.items():
             if isinstance(spec, Numeric):  # Handled below by the shared slope scan.
                 continue
@@ -423,9 +423,9 @@ def scan_predictor_separation(
                     weight_values,
                     predictor_boundaries,
                     codes,
-                    # Without an intercept the base is pinned only when nothing else
-                    # in the predictor can carry a constant (a numeric column of ones).
-                    bounded=() if predictor.intercept or n_terms > 1 else (spec._base_level,),
+                    # Without an intercept the base mean is fixed, unless other terms span a
+                    # constant (caught by ``separated_sets``).
+                    bounded=() if predictor.intercept else (spec._base_level,),
                 )
                 # An empty record too: it tells a scanned term from one saved before the record.
                 by_term.append((record_separated_levels, spec, found))
@@ -475,9 +475,12 @@ def scan_predictor_separation(
         named_later.append(own_curves)
     if y.ndim > 1:
         _drop_finite(scanned, compiled_tuple, free, there & (weight_values > 0.0)[:, None])
-    for predictor, own_curves, (by_term, slopes) in zip(compiled_tuple, named_later, scanned):
+    for at, (predictor, own_curves, (by_term, slopes)) in enumerate(
+        zip(compiled_tuple, named_later, scanned)
+    ):
+        own: list[SeparatedTerm] = []
         for record, spec, found in by_term:
-            findings.extend(found)
+            own.extend(found)
             record(spec, found)
         of = predictor.compiled.specs, predictor.compiled.interaction_specs
         # Deduplicate by (term, boundary, labels): both class-family scans can flag the same values.
@@ -485,15 +488,32 @@ def scan_predictor_separation(
             (f.term, f.boundary, *f.labels): replace(f, term=f"{predictor.name}:{f.term}")
             for f in record_separated_slopes(itertools.chain(*slopes), *of, frame)
         }
-        findings += numbers.values()
+        own += numbers.values()
+        # A class is driven to 0 wherever it is absent; the reference side depends on all classes
+        # together (``_drop_finite``).
+        response, sides = (y, boundary_tuple[at]) if y.ndim == 1 else (share[:, at], ("zero",))
+        told = [f for f in own if y.ndim == 1 or f.boundary == "zero"]
+        left = without_found(weight_values, told)
+        terms, design = (*of, predictor.compiled.groups), predictor.compiled.design
+        sets = separated_sets(*terms, design, response, left, sides, ~free[at])
+        findings += own
+        for f, (named, _) in zip(record_separated_sets(sets, *terms), sets[1] if sets else ()):
+            name, labels = f.term, [f"{predictor.name}:{f.term}"]
+            # Without an intercept a base level can separate as a singleton set; reclassify it
+            # as a level so ``policy="error"`` refuses it.
+            base: list[Any] = [g.feature_name for g in terms[2] if named == ((g.start, None),)]
+            spec: Any = of[0].get(base[0]) if base else None
+            if spec is not None:
+                f, name, labels = replace(f, kind="levels"), base[0], [spec._base_level]
+            findings.append(replace(f, term=f"{predictor.name}:{name}", labels=labels))
         curves += _on_parameter(predictor, unnamed_curves(own_curves, predictor.compiled.specs))
     for predictor in compiled_tuple:
         predictor.compiled.scan_codes.clear()
     if findings and y.ndim > 1:
         # Record labels where this class itself is absent (boundary "zero"); remaining findings lack the reference.
         for term, spec in _named_specs(compiled_tuple).items():
-            own = [f.labels for f in findings if (f.term, f.boundary) == (term, "zero")]
-            spec._absent_at_fit = tuple(label for labels in own for label in labels)
+            absent = [f.labels for f in findings if (f.term, f.boundary) == (term, "zero")]
+            spec._absent_at_fit = tuple(label for labels in absent for label in labels)
     emit_curve_separation(curves, "warn", parameter_effects=True)
     return findings
 
@@ -515,24 +535,33 @@ def _on_parameter(
 
 
 def disclose_driven_curves(
-    compiled: Sequence[CompiledPredictor], layout: StackedLayout, coefficients: NDArray
+    compiled: Sequence[CompiledPredictor],
+    layout: StackedLayout,
+    coefficients: NDArray,
+    read: tuple[EagerFrame, NDArray, NDArray, Sequence[tuple[str, ...]]] | None,
 ) -> None:
-    """Warn of the spline-by-factor ranges a fit drove to almost nothing, with their parameter."""
+    """Warn about boundary-driven ranges on fitted parameter curves, prefixed with their parameter name.
+
+    ``read`` supplies ``(frame, y, weights, boundaries)`` from the fitted rows, or ``None``
+    when separation disclosure is ignored.
+    """
     found = []
-    for predictor, state in zip(compiled, layout.predictors, strict=True):
+    for at, (predictor, state) in enumerate(zip(compiled, layout.predictors, strict=True)):
+        built = predictor.compiled
         if not is_multiplicative(predictor.link):
             # Only there is a curve's move a multiple of the prediction.
-            for spec in predictor.compiled.interaction_specs.values():
+            for spec in built.interaction_specs.values():
                 vars(spec).pop("_responses", None)
             continue
         beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
         # Responses of 0 send a dispersion to infinity, and a mean or a size to 0.
-        curves = driven_curves(
-            predictor.compiled.interaction_specs,
-            predictor.compiled.groups,
-            beta,
-            rises=predictor.name == "dispersion",
-        )
+        rises = predictor.name == "dispersion"
+        curves = interaction.driven_curves(built.interaction_specs, built.groups, beta, rises=rises)
+        if read is not None:
+            frame, y, weights, boundaries = read
+            rows = of_predictor(y, at), weights, boundaries[at]
+            of = built.specs, built.interaction_specs, built.groups, beta, frame, rows
+            curves += driven_curves(*of, rises=rises)
         found.extend(_on_parameter(predictor, curves))
     if found:
         warn_caller(format_driven_curves(found, parameter_effects=True), SeparationWarning)
@@ -565,14 +594,19 @@ def warn_on_separated_prediction(
     parameters: tuple[str, ...] | None = None,
 ) -> None:
     """Collect the hits across predictors after scoring has validated the input."""
+    asked = [p for p in compiled if parameters is None or p.name in parameters]
     recorded = [
         (predictor.name, name, spec)
-        for predictor in compiled
-        if parameters is None or predictor.name in parameters
+        for predictor in asked
         for name, spec in predictor.compiled.specs.items()
         if getattr(spec, "_separated_levels_at_fit", ()) or getattr(spec, "_censored_at_fit", ())
     ]
-    if not recorded:
+    frame, driven = as_eager_frame(X), []
+    for p in asked:
+        of = p.compiled.specs, p.compiled.interaction_specs
+        driven += predicted_on_driven(*of, frame, f"{p.name}:")
+    _warn_of_sets([p.compiled for p in asked], frame)
+    if not (recorded or driven):
         return
 
     from superglm.model.separated_levels import (
@@ -581,11 +615,11 @@ def warn_on_separated_prediction(
         warn_separated_predictions,
     )
 
-    frame = as_eager_frame(X)
     told = [(f"{at}:{name}", spec, frame.column_array(name)) for at, name, spec in recorded]
     warn_separated_predictions(
         [hit for each in told if (hit := predicted_separated_levels(*each))],
         [past for each in told if (past := predicted_beyond(*each))],
+        driven,
     )
     censored = [
         finding
@@ -595,6 +629,22 @@ def warn_on_separated_prediction(
     ]
     if censored:
         warn_caller(format_censored_separation_message(censored), SeparationWarning)
+
+
+def _warn_of_sets(compiled: list, frame: EagerFrame) -> None:
+    """Emit a ``NonEstimablePredictionWarning`` naming ``frame`` rows moved by any recorded separated set."""
+    moving = [own for own in compiled if separated_sets_of(own.specs, own.interaction_specs)]
+    if not moving:
+        return
+    from superglm.inference.undetermined import rows_on_sets
+    from superglm.model.estimability_ops import (
+        NonEstimablePredictionWarning,
+        non_estimable_message,
+    )
+
+    rows = np.flatnonzero(np.any([rows_on_sets(own, frame) for own in moving], axis=0))
+    if rows.size:
+        warn_caller(NonEstimablePredictionWarning(non_estimable_message(rows), rows))
 
 
 def record_factor_smooth_levels(
@@ -867,9 +917,13 @@ def apply_separation_policy(
     stacklevel: int,
     formatter: Callable[[list[SeparatedTerm]], str] = format_separation_message,
 ) -> None:
-    """Warn, refuse, or ignore separation findings as on the scalar path; per-level slopes are never refused."""
+    """Warn, refuse, or ignore separation findings as on the scalar path.
+
+    Per-level slopes and joint factor sets are warned rather than refused under
+    ``policy="error"``, matching ``SuperGLM`` (``REFUSED``).
+    """
     if policy == "error":
-        findings = [finding for finding in findings if finding.kind != "slopes"]
+        findings = [finding for finding in findings if finding.kind not in ("slopes", "sets")]
     if not findings or policy == "ignore":
         return
     message = formatter(list(findings))

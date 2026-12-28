@@ -2969,11 +2969,13 @@ def test_run_cv_gives_level_advice_only_for_a_separated_level(monkeypatch):
     assert run.value.public_message == cv.FOLD_FAILED.format(fold=2, reason=cv.FOLD_DIVERGED)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("slope_scale", [0.0, 1.5])
 def test_final_fit_warns_about_separation_in_the_model_it_returns(slope_scale, monkeypatch):
     """Final fit's runtime warning describes the model after the carried edits.
 
-    The numeric build scan is disabled here so the runtime backstop triggers instead.
+    Pins what the runtime separation backstop reports when both build-time scans (which catch
+    a binary indicator earlier) are disabled.
 
     The refit of a claim-free numeric indicator walks its slope to the log
     link's guard.  An edit setting the slope to zero makes every returned
@@ -2987,6 +2989,7 @@ def test_final_fit_warns_about_separation_in_the_model_it_returns(slope_scale, m
     from superglm.editor.cv import capture_final_fit, run_final_fit
 
     monkeypatch.setattr(separation_module, "separated_slopes", lambda *_a, **_k: [])
+    monkeypatch.setattr(separation_module, "separated_sets", lambda *_a: None, raising=False)
     z = np.repeat([0.0, 1.0], 64)
     X, y = pd.DataFrame({"z": z}), 1.0 - z
     with warnings.catch_warnings():

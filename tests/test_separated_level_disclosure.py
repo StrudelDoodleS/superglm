@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -37,8 +38,10 @@ from superglm import (
     GroupLasso,
     Numeric,
     OrderedCategorical,
+    PoissonLS,
     RandomEffect,
     SuperGLM,
+    SuperLSS,
     collapse_levels,
 )
 from superglm import Spline as SplineTerm
@@ -47,6 +50,7 @@ from superglm.diagnostics.separation import (
     SeparationWarning,
     format_runtime_message,
 )
+from superglm.model.estimability_ops import NonEstimablePredictionWarning
 from superglm.reml.identified import WeakIdentificationWarning, coefficient_labels
 
 
@@ -622,12 +626,26 @@ def test_a_crossed_cell_is_labelled_by_its_levels():
     assert "'a:b' cell 'C' x 'Q'" in message and "base cell 'A' x 'P'" in message
 
 
-def test_a_special_level_is_named_as_the_book_names_it():
-    """A claim-free ``OrderedCategorical`` special level must be reported by its label in the separation warning."""
+@pytest.mark.parametrize("method", ["fit", "fit_reml", "fit_ncv"])
+def test_a_special_level_is_named_as_the_book_names_it(method):
+    """A boundary-only ``OrderedCategorical`` special level must be named at fit and ``predict()``, with blank errors in every reader while other levels keep theirs."""
     X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
     lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=SplineTerm(k=4))
-    (notice,) = _of(_fit(_model(lev=lev), X, y, exposure, "fit_reml"), SeparationWarning)
-    assert f"lev[unknown]: {X['lev'].eq('unknown').sum()} rows, " in notice
+    (notice,) = _of(_fit(model := _model(lev=lev), X, y, exposure, method), SeparationWarning)
+    without = X["lev"].eq("unknown")
+    assert f"'lev' level 'unknown': {without.sum()} rows, " in notice
+    with pytest.warns(SeparationWarning, match="'lev' levels unknown") as told:
+        model.predict(X[without], offset=np.log(exposure[without]))
+    assert len(told) == 1
+    with pytest.warns(NonEstimablePredictionWarning, match="'lev' 'unknown'"):
+        assert np.isnan(model.predict_link(X[without][:1], se_fit=True)[1]).all()
+    for options in ({}, {"covariance": model.sandwich_covariance()}):
+        for centering in ("native", "mean"):
+            frame = model.relativities(with_se=True, centering=centering, **options)["lev"]
+            assert frame["se_log_relativity"].isna().tolist() == [False] * 4 + [True]
+        row = next(r for r in model.summary(**options)._coef_rows if r.name == "lev[unknown]")
+        assert row.separated and row.se is None
+    assert np.mean(frame["log_relativity"][:4]) == pytest.approx(0.0, abs=1e-12)
 
 
 # ── row 3: flagged, Wald statistics blank ─────────────────────────────────
@@ -2018,3 +2036,108 @@ def test_separated_base_warning_advises_choosing_a_healthy_base():
     assert ti_good["separated"].tolist() == [False, False, False, False, True]
     assert bool(np.all(np.isfinite(ti_good["se_log_relativity"].iloc[:4])))
     assert bool(np.isnan(ti_good["se_log_relativity"].iloc[4]))
+
+
+# ── Multi-factor combinations that separate only jointly ──────────────────
+
+#: Cell maps with whether each pair has positive responses; in ``bridge`` one zero-only cell
+#: disconnects the two halves, and in ``loop`` two do (Correia, Guimarães and Zylkin 2019, sec. 2).
+_TOGETHER = {
+    "bridge": {"AP": True, "BP": False, "BQ": True},
+    "loop": {"AP": True, "AR": True, "BP": False, "BR": False, "BQ": True},
+}
+
+
+def _pairs(shape, n=3000):
+    rng = np.random.default_rng(1)
+    pair = rng.choice(list(_TOGETHER[shape]), n)
+    X = pd.DataFrame({"a": [p[0] for p in pair], "b": [p[1] for p in pair]})
+    X["x"] = rng.uniform(0.0, 1.0, n)
+    y = rng.poisson(0.3, n) * np.array([_TOGETHER[shape][p] for p in pair], dtype=float)
+    return X, y
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_ncv", "fit_reml"])
+@pytest.mark.parametrize("shape", list(_TOGETHER))
+def test_levels_that_separate_only_together_are_named_and_have_no_error(shape, method):
+    """When every single level has positive responses but combinations separate jointly, affected and unseen cells would otherwise receive silent predictions with finite errors."""
+    X, y = _pairs(shape)
+    terms = {"a": Categorical(base="A"), "b": Categorical(base="P"), "x": SplineTerm(n_knots=4)}
+    model = SuperGLM(family="poisson", features=terms, selection_penalty=0.0)
+    (said,) = _of(_fit(model, X, y, np.ones(len(y)), method), SeparationWarning)
+    without = [pair for pair, claims in _TOGETHER[shape].items() if not claims]
+    assert all(f"a[{a}] x b[{b}]" in said for a, b in without)
+    assert said.count(" x b[") == len(without)
+
+    new = pd.DataFrame({"a": list("AABB"), "b": list("PQPQ"), "x": 0.5})
+    with pytest.warns(match="does not determine|do not determine") as caught:
+        model.predict(new)
+    assert [w.message.rows.tolist() for w in caught] == [[1, 2]]
+    _, error = model.predict_link(new, se_fit=True)
+    np.testing.assert_array_equal(np.isnan(error), [False, True, True, False])
+    table = model.relativities(with_se=True)
+    for name, moved in (("a", "B"), ("b", "Q")):  # Contrasts moved by the recession direction.
+        assert table[name].level[table[name].separated].tolist() == [moved]
+    assert next(r for r in model.summary()._coef_rows if r.name == "a[B]").p is None
+
+
+@pytest.mark.parametrize("engine", ["fit", "fit_reml", "SuperLSS"])
+def test_a_search_for_sets_that_gives_no_answer_rules_none_out(engine, monkeypatch):
+    """When the joint-separation linear programme fails to finish, the fit must warn that no combination is ruled out rather than passing silently."""
+    X, y = _pairs("bridge")
+    monkeypatch.setattr("scipy.optimize.linprog", lambda *_, **__: SimpleNamespace(status=1))
+    terms = {"a": Categorical(base="A"), "b": Categorical(base="P")}
+    if engine == "SuperLSS":
+        fit = SuperLSS(PoissonLS(), mean=terms).fit
+    else:
+        fit = getattr(SuperGLM(family="poisson", features=terms, selection_penalty=0.0), engine)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fit(X, y)
+    (said,) = _of(caught, SeparationWarning)
+    assert "none is ruled out" in said and " x b[" not in said
+
+
+@pytest.mark.parametrize("engine", ["fit", "fit_reml", "SuperLSS"])
+@pytest.mark.parametrize("form", ["number", "averaged blanks"])
+def test_a_factor_in_another_form_is_read_beside_the_levels_it_separates_with(form, engine):
+    """A 0/1 numeric indicator or a factor with averaged blanks would otherwise hide joint separation, leaving extreme unseen-cell predictions and finite errors."""
+    X, y = _pairs("bridge")
+    X, new = X[["a", "b"]], pd.DataFrame({"a": list("AABB"), "b": list("PQPQ")})
+    if form == "number":
+        X["a"], new["a"] = (1.0 * (rows["a"] == "B") for rows in (X, new))
+        a, names = Numeric(), ["a[1] x b[P]"]
+    else:  # Zero-only averaged blanks separate alongside the pair they share.
+        X.loc[X.index[(y == 0.0) & (X["b"] == "P")][:40], "a"] = None
+        a, names = Categorical(base="A", missing="average"), ["a[B] x b[P]", "a[(missing)]"]
+    terms = {"a": a, "b": Categorical(base="P")}
+    if engine == "SuperLSS":
+        model, method = SuperLSS(PoissonLS(), mean=terms), "fit"
+    else:
+        model, method = SuperGLM(family="poisson", features=terms, selection_penalty=0.0), engine
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        getattr(model, method)(X, y)
+    said = "".join(_of(caught, SeparationWarning))
+    assert all(name in said for name in names) and said.count("every response 0") == len(names)
+    with pytest.warns(match="do not determine") as caught:
+        model.predict(new)
+    assert [w.message.rows.tolist() for w in caught] == [[1, 2]]
+    error = np.ravel(model.predict_link(new, se_fit=True)[1])
+    np.testing.assert_array_equal(np.isnan(error), [False, True, True, False])
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("ones", [False, True], ids=["zeros", "ones"])
+def test_a_yes_no_cell_left_by_the_levels_found_is_named(ones, method):
+    """After single-level scans remove one binary boundary, the remaining opposite-boundary cell would otherwise get a silent prediction and finite standard error."""
+    cells = pd.DataFrame({"a": list("ABB"), "b": list("PPQ")})
+    X, y = cells.loc[np.repeat(range(3), 100)], np.repeat([0.0, 1.0, 0.0], 100)
+    terms = {"a": Categorical(base="A"), "b": Categorical(base="P")}
+    model = SuperGLM(family="binomial", features=terms, selection_penalty=0.0)
+    (said,) = _of(_fit(model, X, 1.0 - y if ones else y, np.ones(300), method), SeparationWarning)
+    assert f"a[B]: 100 rows, every response {int(not ones)}" in said
+    _, error = model.predict_link(cells, se_fit=True)
+    assert np.isnan(error).all()
+    with pytest.warns(NonEstimablePredictionWarning):
+        model.predict(cells.iloc[[1]])

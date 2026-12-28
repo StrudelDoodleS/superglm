@@ -197,6 +197,9 @@ def _separation_report(result, specs, interactions) -> dict:
             ]
         if curves := getattr(spec, "_separated_curves", ()):
             ranges[name] = [asdict(curve) for curve in curves]
+    for name, spec in specs.items():
+        if curves := getattr(spec, "_separated_curves", ()):
+            ranges[name] = [asdict(curve) for curve in curves]
     return {
         "levels": levels,
         "cells": cells,
@@ -543,8 +546,8 @@ def summary(
     from superglm.inference.summary import shared_cell_row_notes
 
     model_info["shared_cell_rows"] = shared_cell_row_notes(model._interaction_specs)
-    left_out = left_out_notes(model._interaction_specs)
-    model_info["left_out_rows"] = [f"{name}: {note}." for name, note in left_out.items()]
+    ranges = left_out_notes({**model._specs, **model._interaction_specs}, driven=True)
+    model_info["left_out_rows"] = [f"{name}: {note}." for name, note in ranges.items()]
     add_change_points(model, data, model_info)
     termination_reason, convergence_note = _terminal_stop(model, res)
     if convergence_note is None and termination_reason == "converged_at_precision":

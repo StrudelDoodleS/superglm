@@ -4411,6 +4411,7 @@ def _fit_reml_in_workspace(
             y=y,
             penalties=reml_penalties,
             frame=as_eager_frame(X),
+            ruled=not _qp_passthrough,
         )
         if hold is not None:
             model._dm = hold.free

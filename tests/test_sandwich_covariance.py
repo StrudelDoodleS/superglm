@@ -1933,6 +1933,22 @@ class TestCoefficientsTheFitDoesNotDetermine:
         assert np.isnan(errors[1])
         assert next(r for r in summary._coef_rows if r.name == "x[C]").se is None
 
+    def test_a_claimless_level_leaves_the_other_levels_their_robust_errors(self):
+        """A zero-only level held by ``fit_reml`` would otherwise blank robust standard errors for the whole factor in term readers instead of only that level."""
+        rng = np.random.default_rng(4)
+        X = pd.DataFrame({"x": rng.choice(list("ABCD"), 600), "z": rng.uniform(size=600)})
+        y = np.where(X["x"] == "D", 0.0, rng.poisson(1.0, 600))
+        features = {"x": Categorical(base="A"), "z": Spline(kind="cr", k=5)}
+        model = SuperGLM(family="poisson", features=features)
+        with pytest.warns(superglm.SeparationWarning):
+            model.fit_reml(X, y)
+        cov = model.sandwich_covariance(cluster=np.arange(600) % 40)
+        shown = [0.0, *cov.se[1:3], np.nan]
+        frame = model.relativities(with_se=True, covariance=cov)["x"]
+        np.testing.assert_allclose(frame["se_log_relativity"], shown, rtol=1e-12)
+        term = model.term_inference("x", covariance=cov)
+        np.testing.assert_allclose(term.se_log_relativity, shown, rtol=1e-12)
+
     @staticmethod
     def _twin_ordered_splines(base_b: str):
         """Two ordered splines on one column: only their sum is determined."""

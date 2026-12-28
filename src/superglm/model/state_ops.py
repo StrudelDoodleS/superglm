@@ -35,7 +35,7 @@ from superglm.model.reml_level_hold import (
     open_directions,
 )
 from superglm.model.retired_state import retained_linear_state
-from superglm.model.separated_levels import separated_coefficients
+from superglm.model.separated_levels import separated_coefficients, separated_sets_of
 from superglm.solvers._structured.balance_tree import (
     ProfiledSumToZeroTreeFactor,
 )
@@ -695,6 +695,8 @@ def _names_an_unpriced_level(model) -> bool:
     for spec in model._interaction_specs.values():
         if any(getattr(spec, record, None) for record in records):
             return True
+    if separated_sets_of(model._specs, model._interaction_specs):
+        return True
     # A separated numeric term's own error is blanked from its record; no other column drifts with it.
     levels = (spec for spec in model._specs.values() if not isinstance(spec, Numeric))
     if any(getattr(spec, "_separated_levels_at_fit", ()) for spec in levels):

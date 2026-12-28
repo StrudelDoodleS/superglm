@@ -86,6 +86,7 @@ from superglm.features.missing import (
 from superglm.features.numeric import NumberScale, Numeric, number_scale, value_with_claims
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
+    axis_names,
     resolve_interaction_parent_of,
 )
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
@@ -675,7 +676,9 @@ def _level_holders(
         if spec.missing != "level" or not gap.any():
             continue
         sides = [(np.flatnonzero(gap & at), np.flatnonzero(at & ~gap)) for at in build.informative]
-        if min(len(inside) for inside, _ in sides) < build.least_blank_rows:
+        # Under frequency weights, each row contributes its frequency weight to the blank-row count.
+        weights = np.ones_like(live) if build.physical_rows else build.sample_weight
+        if min(weights[inside].sum() for inside, _ in sides) <= build.least_blank_rows - 1:
             continue
         flag = spec._term_kind == "categorical" and _is_one_level(spec, column(name), live & ~gap)
         for other in () if flag else order:
@@ -1391,6 +1394,8 @@ def _build_interaction(
         ispec._claims_at = build.claims_at(x2)
     read_given_crossing(ispec, iname, build.parameter, declared)
     records: list[tuple] = []
+    if isinstance(ispec, SplineCategorical):
+        ispec._axis_names = axis_names(specs.get(p1))
     if build.separation_boundaries and isinstance(ispec, CategoricalInteraction):
         records.append(("inter", iname, spec1, spec2, x1, x2, p1, p2))
     if spec1 is specs.get(p1) and spec2 is specs.get(p2):

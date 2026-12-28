@@ -22,7 +22,6 @@ import warnings
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import partial, wraps
-from math import lgamma, log
 from typing import Any, cast
 
 import numpy as np
@@ -446,6 +445,8 @@ def _support_flags(
 
 def _separated_points(support: NDArray, scan_map: NDArray, flags: tuple, scan) -> tuple | None:
     """``scan`` over the support points a level's rows use; separated points as support indices."""
+    if scan is None:
+        return None
     lower, upper, inside = flags
     used = np.flatnonzero(lower | upper | inside)
     result = scan(support[used], scan_map, lower[used], upper[used], inside[used])
@@ -470,37 +471,6 @@ def _anchors(separated: NDArray, flags: tuple) -> NDArray:
     low, high = off(separated[0]), off(separated[-1])
     both = low.size and high.size and low[0] <= high[-1]
     return np.array([low[0], high[-1]] if both else [], dtype=np.intp)
-
-
-def _one_block_by_chance(
-    separated: NDArray, flags: tuple, idx: NDArray, ones: NDArray, weights: NDArray
-) -> bool:
-    """Whether a binomial level's rarer outcome forms one separated block consistent with chance.
-
-    ``ones`` marks which scanned rows, at support points ``idx``, equal 1, with
-    each row contributing ``weights`` trials as in the likelihood. When both
-    outcomes occur and every support point is separated, one contiguous block of
-    a rarer outcome sends lambda toward zero and fitted probabilities to 0 and 1.
-    Multiple blocks let smoothing settle, and a single block below ``_CHANCE``
-    signals a covariate split, so the curve stays in both cases. Both outcomes
-    are checked when equally weighted so flipping 0 and 1 gives the same decision.
-    """
-    lower, upper, inside = flags
-    mixed = lower.any() and upper.any()
-    if not mixed or separated.size < np.count_nonzero(lower | upper | inside):
-        return False
-    order = np.argsort(idx, kind="stable")
-    ones, weights, n = ones[order], weights[order], weights.sum()
-    for rare in (ones, ~ones):
-        k = weights[rare].sum()
-        blocks = np.count_nonzero(np.diff(rare, prepend=False) & rare)
-        # Share of orderings of n trials with all k rare ones contiguous: (n - k + 1) / C(n, k).
-        chance = log(n - k + 1.0) + lgamma(k + 1.0) + lgamma(n - k + 1.0) - lgamma(n + 1.0)
-        # Rounding slack (1e-9) keeps cases sitting on the threshold (such as 2 of 2,000)
-        # from flipping across platforms due to lgamma/log rounding.
-        if 2.0 * k <= n and blocks == 1 and chance >= log(_CHANCE) - 1e-9:
-            return True
-    return False
 
 
 def _level_responses(
@@ -709,6 +679,8 @@ class SplineCategorical:
     _given: Any = (None, None)
     # Whether either parent opts in to blank values (``_zero_where_unpaired``).
     _reads_blanks: bool = False
+    # (axis position, level label) pairs from an ordered spline parent for range formatting.
+    _axis_names: tuple = ()
 
     # level -> raw directions of its curve that its fitted rows and the penalty do not see
     # (``_declare_curve``).
@@ -824,7 +796,7 @@ class SplineCategorical:
         ]
         texts = [
             f". {self.cat_name} {curve.level!r} has {BOUNDARY_WORDS[r.boundary]} on "
-            f"{', where its curve is '.join(range_text(r, curve.covariate))}"
+            f"{', where its curve is '.join(range_text(r, curve))}"
             for curve, r in found[:3]
         ]
         if len(found) > 3:
@@ -1224,6 +1196,9 @@ class SplineCategorical:
             inside = weights_inside(self._spline_spec, x_spline, None) != 0.0
             level_kinds = tuple(kind & inside for kind in rows_by_kind)
         fitted = np.any(level_kinds, axis=0)
+        # Binary curves are not held at build time; they follow their rows and driven ranges are
+        # named post-fit by ``_name_driven_ranges``.
+        support_scan = None if "one" in boundaries else separated_curve_support
         # Only the shares matter: scaled to the largest, no offset overflows.
         exposure = weights if offset is None else weights * np.exp(offset - np.max(offset))
 
@@ -1238,7 +1213,7 @@ class SplineCategorical:
             else:
                 support, idx, values = binned[0], binned[1][rows], binned[2]
             flags = _support_flags(idx, rows, len(support), level_kinds)
-            result = _separated_points(support, scan_map, flags, separated_curve_support)
+            result = _separated_points(support, scan_map, flags, support_scan)
             separated = None if result is None else result[0]
             return rows, support, idx, flags, separated, values
 
@@ -1261,7 +1236,7 @@ class SplineCategorical:
                 constant = np.linalg.lstsq(support, np.ones(len(support)), rcond=None)[0]
                 base_map = np.column_stack([base_map, constant])
             flags = _support_flags(idx, rows, len(support), rows_by_kind)
-            result = _separated_points(support, base_map, flags, separated_curve_support)
+            result = _separated_points(support, base_map, flags, support_scan)
             separated = None if result is None else result[0]
             return rows, support, idx, flags, separated, values
 
@@ -1325,15 +1300,6 @@ class SplineCategorical:
                 continue
             rows, support, idx, flags, separated, values = scanned
             anchors = _anchors(separated, flags)
-            read = fitted[rows]
-            apart = upper == "one" and _one_block_by_chance(
-                separated, flags, idx[read], upper_rows[rows[read]], weights[rows[read]]
-            )
-            if apart:
-                # Hold the level's curve at one constant value (its first support point with a 1);
-                # keep all rows, because dropping held ranges would leave only one outcome.
-                anchors = np.repeat(np.flatnonzero(flags[1])[:1], 2)
-                separated = separated[separated != anchors[0]]
             if circle and anchors.size and anchors[0] < anchors[1]:
                 # A closed curve has no boundary ends to hold flat, so an empty season lies
                 # between observed responses and is bridged smoothly across the join.
@@ -1347,7 +1313,7 @@ class SplineCategorical:
             if low.size or high.size:
                 x_rows = x_spline[rows][positive[rows]]
                 idx_rows = idx[positive[rows]]
-                if stretch is None or apart:
+                if stretch is None:
                     clip = (
                         float(x_rows[idx_rows == first].min()) if low.size else -np.inf,
                         float(x_rows[idx_rows == last].max()) if high.size else np.inf,
@@ -1444,15 +1410,13 @@ class SplineCategorical:
             )
             own = rows[fitted[rows]]
             x, responses, shares = x_spline[own], y[own], exposure[own]
-            left_out = [
-                own[:0] if apart else own[_left_out(r, x, responses, shares)] for r in ranges
-            ]
+            left_out = [own[_left_out(r, x, responses, shares)] for r in ranges]
             ranges = tuple(
                 replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
             )
             self._left_out += left_out
             found.append(SeparatedCurve(term, str(self.spline_name), level, ranges))
-        self._separated_curves = tuple(found)
+        self._separated_curves = tuple(replace(curve, names=self._axis_names) for curve in found)
         return held_groups
 
     def _name_driven_ranges(self, beta: NDArray, **options: Any) -> tuple:
@@ -1501,9 +1465,19 @@ class SplineCategorical:
                         ranges=tuple(new),
                         note="the factor's base, whose curve every level shares" if is_base else "",
                         refusable=False,
+                        names=self._axis_names,
                     )
                 )
-        self._separated_curves += tuple(found)
+
+        def driven_there(r, level):
+            free = () if r.held_at is not None or r.interpolated else by_level.get(level, ())
+            return next((d for d in free if r.low <= d.high and d.low <= r.high), r)
+
+        # Replace unheld build-time ranges with post-fit driven metrics so summary and predict report them.
+        self._separated_curves = tuple(
+            replace(c, ranges=tuple(driven_there(r, c.level) for r in c.ranges))
+            for c in self._separated_curves
+        ) + tuple(found)
         return tuple(found)
 
     def _centred_as_scored(

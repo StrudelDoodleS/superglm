@@ -1434,6 +1434,7 @@ def _fit_once(
         )
         resolved_weights = without_rows(resolved_weights, left_out)
         retained_y, scanned = retained_y[kept], scanned[kept]
+        curves_read = curves_read[0], curves_read[1][kept]
         retained_frame = as_eager_frame(retained_frame.take_rows(kept))
         likelihood_plan = bind(retained_y, resolved_weights, observation.take(kept))
     if _input_positions is not None:
@@ -1583,7 +1584,10 @@ def _fit_once(
     disclose_predictor_separation(
         separation_findings, compiled, given_weights, classes=isinstance(family, ClassFamily)
     )
-    disclose_driven_curves(compiled, layout, result.coefficients)
+    read = None
+    if separation_boundaries is not None and curves_read[0] is not None:
+        read = retained_frame, curves_read[1], resolved_weights.values, curves_read[0]
+    disclose_driven_curves(compiled, layout, result.coefficients, read)
     curves = [
         (f"{predictor.name}:{term}", spec)
         for predictor in compiled

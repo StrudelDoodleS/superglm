@@ -94,14 +94,20 @@ def _resolve_robust_slope_covariance(model, covariance):
 
 
 def _aliased_features(model, covariance) -> set[str]:
-    """Terms holding a coefficient the fit does not determine, by ``str`` as the readers key them.
+    """Return names of terms containing an undetermined coefficient, keyed by ``str``.
 
-    The term readers report contrasts of a whole block, so a robust reader
-    withholds the errors of such a term, as it does a repaired one's;
-    ``summary(covariance=...)`` blanks the coefficients themselves.
+    Term readers withhold errors for whole blocks with undetermined contrasts, while
+    ``summary(covariance=...)`` blanks individual coefficients. Separated levels' own
+    coefficients are excluded here so term readers blank only those levels rather than the
+    entire factor, whether fitted by ``fit`` or held by ``fit_reml``.
     """
+    from superglm.model.separated_levels import separated_coefficients
+
     active = {group.name for group in covariance.active_groups}
     estimable = covariance.coefficient_estimable
+    separated = separated_coefficients(model._groups, model._specs, model._interaction_specs)
+    if separated is not None:
+        estimable = estimable | separated[:-1]
     return {
         str(group.feature_name)
         for group in model._groups

@@ -212,7 +212,10 @@ def test_every_edited_statistics_move_publishes_the_new_scoring_outcome():
         assert revised._fit_state.edited_statistics.status == destination
 
 
+@pytest.mark.pins_behaviour
 def test_only_a_validated_unavailable_revision_can_publish_missing_deviance():
+    """Control: pins that an edited model may be published without a deviance only when it
+    carries a reason and its scores are missing; every other attempt is refused with an error."""
     from superglm.model.fit_state import FittedStateRevision, capture_fit_state
 
     model = editor_fit()
@@ -224,8 +227,9 @@ def test_only_a_validated_unavailable_revision_can_publish_missing_deviance():
 
     revision = FittedStateRevision.start(model).with_edited_statistics(reason="Unpriced rows")
     # Fresh fit publication has its own finite-result contract, even for an edited input.
+    fresh = SimpleNamespace(model=revision.model, validated_inputs=(CELLS, CELLS_Y, None))
     with pytest.raises(RuntimeError, match="scalar results must be finite"):
-        capture_fit_state(SimpleNamespace(model=revision.model), model, revision=2)
+        capture_fit_state(fresh, model, revision=2)
     with pytest.raises(RuntimeError, match="require a reason"):
         replace(revision, edited_statistics=replace(revision.edited_statistics, reason="")).commit()
     revision.model._fit_stats = model._fit_stats

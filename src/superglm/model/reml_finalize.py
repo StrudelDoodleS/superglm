@@ -999,6 +999,11 @@ def finalize_reml_fit(
         model._nb_half_leverage = nb_half_leverage(
             model, y, sample_weight, offset_arr, solver_result, None, working
         )
+    if qp_passthrough and level_hold is not None:
+        level_hold, solver_result = level_hold.under_rules(model, solver_result, reml_penalties)
+        sample_weight = given_weight if level_hold is None else level_hold.weights
+        offset_arr = np.zeros(len(y)) if offset is None else offset
+        offset_arr = offset_arr if level_hold is None else level_hold.offset
     final_pirls = maybe_qp_passthrough_refit(
         model,
         qp_passthrough=qp_passthrough,

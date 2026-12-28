@@ -14,7 +14,7 @@ from __future__ import annotations
 import copy
 import numbers
 import warnings
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -961,9 +961,7 @@ class OrderedCategorical:
         inner.constraint_rules = rules
         inner.constraint_kind = inner.monotone = kind
         inner.constraint_mode = inner.monotone_mode = mode
-        inner._axis_levels = tuple(
-            (float(self._level_to_value[level]), level) for level in self._smooth_levels
-        )
+        inner._axis_levels = axis_names(self)
         inner._always_level = always_level(self)
 
     def _refuse_stretches_in_levels(self, rules: ConstraintRules) -> None:
@@ -2049,6 +2047,23 @@ class OrderedCategorical:
         met = self._special_mask(labels).any(axis=0)
         return {level for level, hit in zip(self._special_display, met, strict=True) if hit}
 
+    @property
+    def _fitted_specials(self) -> list:
+        """Return active off-curve special levels in fitted column order."""
+        return [self._special_display[j] for j in self._active_special_cols]
+
+    def _special_codes(self, matrix: Any) -> NDArray:
+        """Return each training row's special-block column index, or ``-1`` for rows on the curve."""
+        # Averaged blank rows use a support-compressed block (bin_idx) rather than one-hot codes.
+        places = getattr(matrix, "codes", None)
+        places = matrix.bin_idx if places is None else places
+        return np.where(places < self._n_special_cols, places, -1)
+
+    def _rows_at(self, x: NDArray, levels: Collection) -> NDArray[np.bool_]:
+        """Return a boolean mask of raw rows ``x`` matching any off-curve special level in ``levels``."""
+        columns = [self._special_display.index(level) for level in levels]
+        return self._special_mask(self._resolved_labels(x))[:, columns].any(axis=1)
+
     # ── Reconstruct ────────────────────────────────────────────────
 
     def _base_log_effect(self, beta: NDArray[np.floating]) -> float:
@@ -2112,6 +2127,13 @@ class OrderedCategorical:
     def set_reparametrisation(self, R_inv: NDArray) -> None:
         """Store the inverse reparametrisation matrix on the underlying spline basis."""
         self._basis_spline.set_reparametrisation(R_inv)
+
+
+def axis_names(spec: Any) -> tuple[tuple[float, Any], ...]:
+    """Return ``(axis_position, level_label)`` pairs for an ``OrderedCategorical``, or ``()`` otherwise."""
+    if not isinstance(spec, OrderedCategorical):
+        return ()
+    return tuple((float(spec._level_to_value[level]), level) for level in spec._smooth_levels)
 
 
 def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:

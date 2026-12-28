@@ -109,11 +109,13 @@ def test_a_level_keeps_its_rate_up_to_where_its_responses_stop(empty, near, meth
     np.testing.assert_allclose(ratio, ratio[0], rtol=1e-9)
 
 
-def test_a_level_with_every_response_1_past_a_value_keeps_its_rate_before_it():
+def test_a_level_with_every_response_1_past_a_value_keeps_its_rate_well_before_it():
+    """On binary data, rows in a one-outcome tail must remain in the fit so the level's curve follows them instead of flattening to the preceding rate."""
     X, mean, out = book(n=20_000)
     y = np.where(out, 1.0, np.random.default_rng(3).uniform(size=len(X)) < 0.4)
     model = fitted(declared(family="binomial", discrete=True), X, y)
-    np.testing.assert_allclose(level_rates(model, [55, 59, 60, 90]), 0.4, rtol=0.15)
+    np.testing.assert_allclose(level_rates(model, [20, 30, 40]), 0.4, rtol=0.15)
+    assert left_out(model) == 0 and level_rates(model, [65, 90]).min() > 0.95
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
@@ -139,18 +141,15 @@ def family_book(name):
     if name == "nb2":
         y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
         return X, y, out, dict(offset=offset)
-    if name == "tweedie":
-        k = rng.poisson(mean)
-        y = np.array([rng.gamma(2.0, 1.0, j).sum() for j in k])
-        return X, y, out, dict(sample_weight=weights, offset=offset)
-    return X, rng.binomial(1, 0.4, len(X)).astype(float), out, dict(sample_weight=weights)
+    k = rng.poisson(mean)
+    y = np.array([rng.gamma(2.0, 1.0, j).sum() for j in k])
+    return X, y, out, dict(sample_weight=weights, offset=offset)
 
 
 FAMILIES = {
     "poisson": "poisson",
     "nb2": families.nb2(theta="auto"),
     "tweedie": families.tweedie(p=1.5),
-    "binomial": "binomial",
 }
 
 

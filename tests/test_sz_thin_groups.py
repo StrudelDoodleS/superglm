@@ -769,6 +769,43 @@ def test_superlss_a_severity_group_at_one_age_keeps_a_free_level(law):
     assert said_by(lambda: model.predict(X))[1] == []
 
 
+@pytest.mark.parametrize("law", ["gamma", "normal"])
+def test_superglm_a_severity_group_at_one_age_keeps_a_free_level(law):
+    """A one-row group in an unbounded ``SuperGLM`` continuous fit (Gaussian or Gamma) would otherwise keep an unsupported curve instead of sharing the average curve plus a level offset as in ``SuperLSS``."""
+    _, X, y, _ = _amounts(law)
+    terms = [
+        s("x", kind="ps", k=8, extrapolation="extend"),
+        interaction(FactorSmooth("x", group="g", basis="sz", k=5)),
+    ]
+    model = SuperGLM(family="gamma" if law == "gamma" else "gaussian", terms=terms)
+    _, said = said_by(lambda: model.fit_reml(X, y))
+    ages = pd.DataFrame({"x": [5.0, 20.0, 21.0, 24.0]})
+    family = GammaLS() if law == "gamma" else GaussianLS()
+    first = getattr(family, family.parameters[0].name)
+    lss = SuperLSS(family, first(*terms), family.scale()).fit_reml(X, y)
+    for group in ("3", "row", "age"):
+        prices = (m.predict(ages.assign(g=group)) for m in (model, lss))
+        np.testing.assert_allclose(*prices, rtol=0.02)
+    assert ["'age', 'row'" in str(notice) for notice in said] == [True]
+
+
+def test_a_rule_holds_beside_groups_of_one_claim():
+    """Under a monotone rule on the main spline, one-row ``sz`` groups would otherwise carry unpenalised lines that satisfy the rule for the whole term while well-populated groups still fall."""
+    rng = np.random.default_rng(5)
+    x, g = rng.uniform(0.0, 20.0, 3000), rng.integers(2, 10, 3000)
+    y = rng.gamma(2.0, np.exp(0.9 * np.sin(x / 5.0) - 0.03 * x) / 2.0)
+    x[:2], g[:2], y[:2] = [3.0, 17.0], [0, 1], 0.4
+    terms = [
+        s("x", kind="ps", k=8, constraint=Constraint.fit.increasing),
+        interaction(FactorSmooth("x", group="g", basis="sz", k=6)),
+    ]
+    model = SuperGLM(family="gamma", terms=terms)
+    said_by(lambda: model.fit_reml(pd.DataFrame({"x": x, "g": g.astype(str)}), y))
+    ages = pd.DataFrame({"x": np.linspace(0.0, 20.0, 81)})
+    average = np.mean([np.log(model.predict(ages.assign(g=str(k)))) for k in range(2, 10)], axis=0)
+    assert np.max(np.maximum.accumulate(average) - average) < 0.01
+
+
 def test_superlss_a_severity_group_at_one_age_has_a_weight_of_ten_on_the_scale():
     """On a severity scale predictor, a one-row group without a ridge would collapse the scale instead of shrinking under fixed weight 10."""
     family, X, y, _ = _amounts("normal")

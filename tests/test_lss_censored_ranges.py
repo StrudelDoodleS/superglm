@@ -178,7 +178,7 @@ def test_a_range_the_scan_does_not_hold_is_named_where_the_curve_runs_up(level):
     y = np.where(low, 8.0, responses("gamma", X, rng))
     model, (message,) = fitted(declared("gamma"), X, y, low, "fit_reml")
     assert spec(model)._level_clip == {}
-    assert "where every response is right-censored and the fitted curve goes below" in message
+    assert "on a range where every response is right-censored, the curve goes below" in message
     assert (
         f"DrivAge 18 to 30 ({low.sum()} rows, total weight {low.sum()}, every response "
         "right-censored): driven to"

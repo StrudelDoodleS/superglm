@@ -20,8 +20,8 @@ spike and B12 is smoothed far more, but its tail still has no claims (VehAge 23
 to 49, 24 training rows) and is still held, as are ten other levels.
 
 The build now finds those ranges and holds the curve there. A response "off
-the boundary" is a nonzero one, or for a binomial response one strictly
-between 0 and 1 (a range of all-1 responses is held the same way):
+the boundary" is a nonzero one (for binary data, curves are no longer held after
+0.45.0; see below):
 
 - Before the first and past the last value where the level has a response off
   the boundary, the curve keeps its value at that point, in the fit and in
@@ -66,6 +66,17 @@ levels' curves too: on a simulated negative binomial book with `theta` 2
 everywhere and the interaction on `theta`, level A's `theta` at 55 was 10,662 and
 is now 2.30. A row right-censored at 0 is no longer read as a response of 0 when
 such ranges are found.
+
+## After 0.45.0: binary curves stay free, and every driven curve is named
+
+- A spline-by-factor curve on binary data (any link except log) is no longer held at its
+  last mixed covariate value: where 66 consecutive rows of one group all respond 0, the curve
+  now follows those rows instead of staying near 0.99, and `separation="error"` does not
+  refuse it. Driven ranges are still named as below.
+- Plain splines, ordered-term splines, and `FactorSmooth` (`fs` and `sz`) level curves
+  driven below one hundredth of their neighbouring value over a boundary-only range are now
+  named by the fit warning, `summary()`, and `predict()`, just like spline-by-factor curves.
+  Fitted coefficients and predictions are unchanged.
 
 ## Who is affected
 

@@ -247,23 +247,7 @@ def separated_directions(
     weak: NDArray | Sequence[int] = (),
     boundaries: Sequence[str] = ("zero", "one"),
 ) -> tuple[NDArray, tuple]:
-    """``(pivots, sets)`` of ``separated_bases``."""
-    pivots, sets, _ = separated_bases(
-        dm, y, sample_weight, penalized, generator_columns, weak, boundaries
-    )
-    return pivots, sets
-
-
-def separated_bases(
-    dm: DesignMatrix,
-    y: NDArray,
-    sample_weight: NDArray,
-    penalized: NDArray,
-    generator_columns: NDArray,
-    weak: NDArray | Sequence[int] = (),
-    boundaries: Sequence[str] = ("zero", "one"),
-) -> tuple[NDArray, tuple, NDArray]:
-    """``(pivots, sets, bases)``: a fit's separated unpenalized directions.
+    """``(pivots, sets)``: a fit's separated unpenalized directions.
 
     **The class.** A set of rows the one-hot blocks move on their own
     (``mode_score.row_sets``) whose positive-weight responses are all 0, or
@@ -291,8 +275,7 @@ def separated_bases(
     determinant differs by a constant no smoothing parameter moves. ``weak`` slopes come first, so no
     pivot is a weak column. ``pivots`` are in discovery order and ``sets``
     match them, each a tuple of ``(block's first column, level code or None
-    for its reference)`` (``separated_set_labels``). ``bases`` is ``(p, k)``:
-    each pivot's direction as found, moving its own set's rows alone.
+    for its reference)`` (``separated_set_labels``).
 
     ``boundaries`` (``diagnostics.separation.response_boundaries``) names the
     response values a set may sit at: ``"zero"``, all 0, and ``"one"``, all 1.
@@ -313,7 +296,7 @@ def separated_bases(
     rising = (positive & (response > 0.0)).astype(np.float64)
     falling = (positive & (response < 1.0)).astype(np.float64)
     carried = positive.astype(np.float64)
-    none = (np.zeros(0, dtype=np.intp), (), np.zeros((width, 0)))
+    none = (np.zeros(0, dtype=np.intp), ())
     blocks = one_hot_blocks(dm)
     if not blocks:
         return none
@@ -365,7 +348,6 @@ def separated_bases(
             candidates.append((direction, described))
     pivots: list[int] = []
     taken: list[NDArray] = []
-    found: list[NDArray] = []
     named: list[tuple] = []
     for direction, described in candidates:
         reduced = direction.copy()
@@ -380,10 +362,8 @@ def separated_bases(
             continue
         pivots.append(int(np.argmax(magnitude >= (1.0 - SQRT_EPS) * largest)))
         taken.append(reduced)
-        found.append(direction)
         named.append(described)
-    bases = np.column_stack(found) if found else none[2]
-    return np.asarray(pivots, dtype=np.intp), tuple(named), bases
+    return np.asarray(pivots, dtype=np.intp), tuple(named)
 
 
 def _on_boundary(up: NDArray, down: NDArray, boundaries: Sequence[str]) -> NDArray:
@@ -408,7 +388,9 @@ def separated_set_labels(
                 parts.append(f"coef[{int(start)}][{'reference' if level is None else int(level)}]")
                 continue
             spec = (specs or {}).get(group.feature_name)
-            if level is not None:
+            if isinstance(level, str):  # Numeric value label or missing-row marker.
+                parts.append(f"{group.feature_name}[{level}]")
+            elif level is not None:
                 parts.append(_column_label(spec, group, int(level)))
             else:
                 base = getattr(spec, "_base_level", None)
@@ -910,7 +892,7 @@ def _column_label(spec: Any, group, column: int) -> str:
         first, second = spec._pairs[column]
         return f"{group.name}[{first}×{second}]"
     if spec is not None and group.subgroup_type == "special":
-        level = spec._special_display[spec._active_special_cols[column]]
+        level = spec._fitted_specials[column]
         return f"{group.feature_name}[{level}]"
     return f"{group.name}[{column}]"
 

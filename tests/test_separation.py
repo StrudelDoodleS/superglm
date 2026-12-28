@@ -317,14 +317,16 @@ def test_an_unpenalised_refit_keeps_the_models_separation_mode():
 
 
 def separated_numeric_design(seed=7, n=3000, share=0.25):
-    """Return a design where ``z == 1`` has claims only in region B (which only has ``z == 1``).
+    """Return a design where ``z >= 1`` has claims only in region B (which only has ``z == 1``).
 
-    Both ``z`` values and both regions have claims individually, so the build scan does not
-    catch the joint number-plus-level separation, letting the runtime backstop fire.
+    Both regions have claims, and ``z`` has more values than the build scan reads as a factor's
+    beside a level, so it does not catch the joint number-plus-level separation, letting the
+    runtime backstop fire.
     """
     rng = np.random.default_rng(seed)
     z = (rng.uniform(size=n) < share).astype(float)
     y = np.where(z == 1.0, 0.0, _tweedie_response(rng, n, rate=0.5))
+    z *= 1.0 + 0.01 * (np.arange(n) % 3)
     region_b = _tweedie_response(rng, 300, rate=0.5)
     df = pd.DataFrame({"z": np.r_[z, np.ones(300)], "r": np.repeat(["A", "B"], [n, 300])})
     return df, np.r_[y, region_b], np.ones(n + 300)
@@ -1257,6 +1259,7 @@ def test_a_refused_fit_says_nothing_else_about_itself(monkeypatch, route):
         x = rng.uniform(0.0, 1.0, n)
         z = np.zeros(n)
         z[1:200] = 1.0
+        z[-2:] = 1e-9, 2e-9  # More values than the build scan reads as a factor's.
         y = rng.poisson(np.exp(0.3 + np.sin(3.0 * x))).astype(float)
         y[1] = 0.0
         region = np.where((np.arange(n) > 1) & (z == 1.0), "B", "A")
@@ -1666,3 +1669,112 @@ def test_delegated_categorical_build_keeps_warning_attribution():
     assert fallback.category is UserWarning
     assert str(fallback.message).startswith("Feature 'band': ")
     assert Path(fallback.filename).name == "dm_builder.py"
+
+
+def _separated_by_programme(X, y, weights, boundaries):
+    """Return row indices moved by a recession direction via the reference row linear programme (Konis 2007; Correia, Guimarães and Zylkin 2019, eq. 15)."""
+    from scipy.optimize import linprog
+
+    live = np.flatnonzero((weights > 0.0) & ~np.isnan(y))
+    X, y = X[live], y[live]
+    side = np.where((y <= 0.0) & ("zero" in boundaries), 1.0, 0.0)
+    side = np.where((y >= 1.0) & ("one" in boundaries), -1.0, side)
+    ends, inside, p = np.flatnonzero(side), np.flatnonzero(side == 0.0), X.shape[1]
+    found = linprog(
+        np.r_[np.zeros(p), -np.ones(ends.size)],
+        A_ub=np.c_[side[ends, None] * X[ends], np.eye(ends.size)],
+        b_ub=np.zeros(ends.size),
+        A_eq=np.c_[X[inside], np.zeros((inside.size, ends.size))],
+        b_eq=np.zeros(inside.size),
+        bounds=[(None, None)] * p + [(0.0, 1.0)] * ends.size,
+    )
+    return live[ends[found.x[p:] > 0.5]]
+
+
+@pytest.mark.parametrize("boundaries", [("zero",), ("zero", "one")])
+def test_the_joint_scan_finds_the_rows_a_linear_programme_does(boundaries):
+    """Checks that ``separated_sets`` matches the full-design linear programme across random multi-factor designs, including binary numeric columns, averaged blanks, blocked columns, and intercept-free fits."""
+    from types import SimpleNamespace
+
+    from superglm.diagnostics.separation import separated_sets
+    from superglm.group_matrix import (
+        CategoricalGroupMatrix,
+        DenseGroupMatrix,
+        DesignMatrix,
+        SupportCompressedSSPGroupMatrix,
+    )
+
+    rng, separated, joint = np.random.default_rng(0), 0, 0
+
+    def block(codes, level):
+        """Build one random factor block, returning ``(width, group_matrix, spec)``."""
+        if level == 2 and rng.random() < 0.5:
+            values = rng.permutation([(0.0, 1.0), (-3.0, 0.1), (2019.0, 2020.0)])[0]
+            return 1, DenseGroupMatrix(values[codes][:, None]), Numeric()
+        if level > 2 and rng.random() < 0.25:
+            share = rng.dirichlet(np.ones(level - 1))[:-1]
+            table = np.vstack([np.eye(level - 2), np.zeros(level - 2), share])
+            matrix = SupportCompressedSSPGroupMatrix(table, np.eye(level - 2), codes)
+            return level - 2, matrix, Categorical()
+        return level - 1, CategoricalGroupMatrix(codes, int(level) - 1), Categorical()
+
+    for _ in range(60):
+        levels, n = rng.integers(2, 6, rng.integers(1, 5)), int(rng.integers(8, 60))
+        y = (rng.random(n) < rng.uniform(0.2, 0.9)).astype(float)
+        y[:2] = 0.0, 1.0
+        y[2:][rng.random(n - 2) < 0.1] = np.nan
+        weights = np.r_[1.0, 1.0, rng.random(n - 2) > 0.1]
+        widths, blocks, terms = zip(*(block(rng.integers(0, k, n), k) for k in levels))
+        ends = np.cumsum(widths)
+        design = DesignMatrix(blocks, n, int(ends[-1]))
+        groups = [
+            SimpleNamespace(start=int(e - k), end=int(e), feature_name=str(e), subgroup_type="")
+            for e, k in zip(ends, widths)
+        ]
+        blocked = np.r_[rng.random() < 0.15, rng.random(design.p) < 0.1]
+        specs = {group.feature_name: term for group, term in zip(groups, terms)}
+        X = np.c_[np.ones(n), design.toarray()]
+        want = _separated_by_programme(X[:, ~blocked], y, weights, boundaries)
+        hit = separated_sets(specs, {}, groups, design, y, weights, boundaries, blocked)
+        found = np.zeros(0, dtype=int)
+        if hit is not None:
+            item, sets = hit
+            found = item.rows[item.leaves]
+            np.testing.assert_allclose(
+                X[np.ix_(item.rows, item.at)] @ item.directions, item.moves, atol=1e-8
+            )
+            assert not blocked[item.at].any()
+            assert np.unique(np.concatenate([rows for _, rows in sets])).tolist() == found.tolist()
+            joint += any(len(named) > 1 for named, _ in sets)
+        np.testing.assert_array_equal(found, want)
+        separated += bool(want.size)
+    assert separated > 10 and joint >= 5
+
+
+def test_the_joint_scan_of_an_ordinary_book_forms_no_dense_table():
+    """Without sparse assembly, scanning three large factors would allocate a dense cell-by-column matrix and inflate peak memory on ordinary fits."""
+    import tracemalloc
+    from types import SimpleNamespace
+
+    from superglm.diagnostics.separation import separated_sets
+    from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+
+    rng, n, k = np.random.default_rng(0), 20_000, 149
+    blocks = [CategoricalGroupMatrix(rng.integers(0, k + 1, n), k) for _ in range(3)]
+    groups = [
+        SimpleNamespace(start=k * i, end=k * (i + 1), feature_name=str(i), subgroup_type="")
+        for i in range(3)
+    ]
+    specs = {group.feature_name: Categorical() for group in groups}
+    y, free = rng.poisson(0.05, n).astype(float), np.zeros(1 + 3 * k, dtype=bool)
+    design = DesignMatrix(blocks, n, 3 * k)
+    cells = len(np.unique(np.column_stack([block.codes for block in blocks]), axis=0))
+    args = specs, {}, groups, design, y, np.ones(n), ("zero",), free
+    assert separated_sets(*args) is None  # Warm lazy imports before tracing memory.
+    tracemalloc.start()
+    try:
+        separated_sets(*args)
+        most = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert most < 0.5 * cells * (1 + 3 * k) * 8

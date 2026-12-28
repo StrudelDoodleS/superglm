@@ -180,13 +180,14 @@ def test_bands_placed_by_the_errors_of_the_curves_are_refused_for_a_factor_smoot
 
 
 @pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("amounts_keep_every_curve")
 def test_a_sum_to_zero_smooth_is_refused_only_while_the_data_leave_a_level_open(book):
     """Export or impact would emit wrong curves for unidentified sz levels, or fail after select=True identifies them.
 
-    Pins export refusal for unbounded severity fits (count and Tweedie models export above).
+    Pins export refusal when a thin level's line stays free (as in legacy saves or when fewer
+    than two levels keep a curve).
     """
     # predict() substitutes another curve for unidentified sz levels, so a per-level column would be wrong.
-    # Gamma severity keeps a curve for one-age levels; count and Tweedie fits give them a level offset.
     X, y = book[0].copy(), book[1] + 1.0
     X.loc[:59, "region"], X.loc[:59, "age"] = "thin", 30.0
     model = _fit((X, y), "age", family="gamma", basis="sz")
