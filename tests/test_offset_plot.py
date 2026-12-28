@@ -123,7 +123,9 @@ def test_a_model_without_an_offset_keeps_its_plot_data_terms():
         }
 
 
+@pytest.mark.pins_behaviour
 def test_a_refit_offsets_clone_draws_its_held_terms_and_the_user_offset_alone(offset_model):
+    """Pin that a held curve is plotted at the offset applied to its rows within floating-point rounding."""
     model, X, y, o, w = offset_model
     session = EditorSession.from_model(model, terms=["region", "x"])
     session.select_levels("region", ["B"]).shift("region", 0.3)
@@ -140,7 +142,7 @@ def test_a_refit_offsets_clone_draws_its_held_terms_and_the_user_offset_alone(of
     assert terms["x"]["metadata"]["label"] == "held at the edit, not estimated"
     grid = held_x["x"].to_numpy()
     on_grid = session.edited_offset("x", X=pd.DataFrame({"x": grid}))
-    np.testing.assert_array_equal(held_x["log_relativity"].to_numpy(), on_grid)
+    np.testing.assert_allclose(held_x["log_relativity"].to_numpy(), on_grid, rtol=0, atol=1e-12)
 
     held_region = terms["region"]["effect"]
     levels = held_region["level"].tolist()
@@ -159,10 +161,11 @@ def _held_region_clone(offset_model):
     return first, first.refit_with_edited_offset(terms=["region"], method="fit")
 
 
+@pytest.mark.pins_behaviour
 def test_a_refit_offsets_clone_refitted_again_keeps_both_held_terms_and_the_user_offset(
     offset_model,
 ):
-    """The reviewer's reproduction: hold ``region``, open that clone, hold ``x``.
+    """Pin holding ``region``, opening that clone, and then holding ``x``.
 
     The second clone's offset is the user's, ``region``'s curve and ``x``'s; it draws both
     held terms from the edits, in the order they were held, and its offset panel the user's
@@ -186,9 +189,11 @@ def test_a_refit_offsets_clone_refitted_again_keeps_both_held_terms_and_the_user
         first.edited_offset("region", X=pd.DataFrame({"region": levels})),
     )
     grid = terms["x"]["effect"]["x"].to_numpy()
-    np.testing.assert_array_equal(
+    np.testing.assert_allclose(
         terms["x"]["effect"]["log_relativity"].to_numpy(),
         second.edited_offset("x", X=pd.DataFrame({"x": grid})),
+        rtol=0,
+        atol=1e-12,
     )
     np.testing.assert_array_equal(
         terms[sg.OFFSET]["effect"]["x"], np.linspace(o.min(), o.max(), 30)

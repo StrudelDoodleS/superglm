@@ -123,8 +123,9 @@ def offset_label_payload(session, terms: list[str]) -> list[dict[str, Any]]:
     relativity, an additive term's as the amount it adds to the linear predictor.
     """
     labels: list[dict[str, Any]] = []
+    held = session._held_terms(terms)
     for name in terms:
-        term = session.terms[name]
+        term = held[name]
         additive = display_for(session.model, name).kind == "additive"
         values, omitted = _offset_values(term, additive=additive)
         labels.append(
@@ -208,6 +209,8 @@ def _compact_summary_payload(
             "tweedie_p_ci": _compact_profile_ci(info.get("tweedie_p_ci")),
             "tweedie_p_ci_status": _compact_scalar(info.get("tweedie_p_ci_status")),
             "nb_theta": _compact_scalar(info.get("nb_theta")),
+            "nb_theta_ci": _compact_profile_ci(info.get("nb_theta_ci")),
+            "nb_theta_ci_status": _compact_scalar(info.get("nb_theta_ci_status")),
         },
         "rows": rows,
         "offset_terms": offset_terms,

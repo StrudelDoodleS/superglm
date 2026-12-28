@@ -116,7 +116,7 @@ def open_lss(
     model: Any,
     terms: Sequence[str] | None,
     *,
-    n_points: int,
+    n_points: Any,
     centering: str,
     with_se: bool,
     train_data,

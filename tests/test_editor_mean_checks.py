@@ -11,6 +11,7 @@ import math
 import re
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import mpmath as mp
 import numpy as np
@@ -34,6 +35,7 @@ from superglm import (
     cat,
     s,
 )
+from superglm._frame import as_eager_frame
 from superglm.distributional.checks.calibration import reliability_curve
 from superglm.distributional.posterior import posterior_draws, posterior_parameters
 from superglm.editor import EditorSession, checks, mean_checks
@@ -1469,3 +1471,24 @@ def test_refit_payload_without_a_moving_edit_has_no_share(poisson_session, monke
     finally:
         poisson_session.undo()
         widget.close()
+
+
+def test_an_unseen_level_draws_anew_in_every_block_of_draws(monkeypatch):
+    """A user checking unseen random-effect levels across draw blocks would get repeated draws between blocks (replicates 0 and 30 identical) if every block reused the same seed."""
+    monkeypatch.setattr(mean_checks, "_DRAW_BLOCK_FLOATS", 60)
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"g": np.repeat(np.arange(20), 10).astype(str)})
+    y = rng.gamma(5.0, np.exp(rng.normal(0.0, 0.6, 20)).repeat(10) / 5.0)
+    fit = SuperLSS(GammaLS(), mean=[sg.re("g")]).fit_reml(X, y)._model
+    rows = SimpleNamespace(positions=np.arange(1), frame=as_eager_frame(X[:1].assign(g="new")))
+    rows.offsets = None
+    draws = posterior_draws(fit, 90)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        blocks = mean_checks._DrawBlocks(fit, rows, draws, None)
+        known = draws.coefficients[:, 0]
+        effect = np.array([np.log(blocks(b)[0, 0]) for b in range(90)]) - known
+    assert blocks.size == 30
+    assert np.unique(effect.round(9)).size == 90
+    lam = fit.lambdas["mean:g#wiggle"]
+    assert np.std(effect) == pytest.approx(lam**-0.5, rel=0.25)

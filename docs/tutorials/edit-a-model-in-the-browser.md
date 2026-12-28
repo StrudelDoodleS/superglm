@@ -174,7 +174,8 @@ An ordered categorical fitted with a spline basis, such as
 level. Special levels (`specials=`) are drawn as separate dots.
 
 - **Handles** works as it does on a numeric spline. Each handle is one spline coefficient, and
-  moving it sets every level to the spline the handles draw, so a handle can sit off the curve.
+  moving it shifts every level by the spline's change there, so a level edited on its own keeps
+  its offset from the spline and a handle can sit off the curve.
 - Special levels do not move with the handles. Moving a special level directly changes predictions
   for that level alone in both SuperGLM and SuperLSS (except on a SuperLSS term that also has a
   fit-time shape rule).
@@ -265,9 +266,12 @@ charts, across `SuperGLM`, `SuperLSS`, `Splice`, and every kind of curve:
   them as drawn on terms that were not restructured: see
   [Waiting Changes and Refit](#waiting-changes-and-refit).
 - Tools act on the chart's grid points, so an edit fades out between the last selected grid point
-  and the next one. For integer covariates, end the selection between two whole numbers so the final
-  whole value moves in full — for example `session.select_x("DrivAge", 18, 24.5)` to cover ages 18
-  to 24.
+  and the next one. For an evenly spaced numeric column (such as whole numbers or half steps
+  spanning up to 400 steps), the chart places a grid point on every observed value, so
+  `session.select_x("DrivAge", 18, 24)` moves ages 18 to 24 in full. When values are not evenly
+  spaced, or when `n_points=` is given explicitly, a value between two grid points moves by only
+  part of the edit. A piecewise linear term has grid points at its knots only, so an edit up to
+  24 fades out from the last selected knot to the next knot regardless of column spacing.
 
 ## Waiting Changes and Refit
 

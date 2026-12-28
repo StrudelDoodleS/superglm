@@ -1052,7 +1052,9 @@ def test_a_binned_term_refit_gives_a_new_range_bins_of_its_own():
     assert _ranges(session.model._specs["age"]) == [(18.0, 18.5, 3)]
 
 
+@pytest.mark.pins_behaviour
 def test_the_palette_counts_the_values_in_the_range_a_refit_builds(aged):
+    """Pin the positive-weight value count reported by the palette for a 200-point chart range."""
     # A run i..j holds through[j] - below[i] values: the distinct positive-
     # weight ages inside the snapped range the refit is built on. Age 30
     # carries no weight, so it counts for nothing.
@@ -1066,7 +1068,9 @@ def test_the_palette_counts_the_values_in_the_range_a_refit_builds(aged):
         features={"age": Spline(kind="bs", k=12), "region": Categorical(base="first")},
     )
     weighted.fit(X, y, sample_weight=weight)
-    session = EditorSession.from_model(weighted, terms=["age"], train_data=(X, y, weight))
+    session = EditorSession.from_model(
+        weighted, terms=["age"], train_data=(X, y, weight), n_points=200
+    )
     grid = session.terms["age"].x
     support = session_payload(session)["age"]["shape"]["support"]
     counted = np.unique(X["age"][weight > 0])

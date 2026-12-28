@@ -10,13 +10,13 @@ from functools import partial
 
 import numpy as np
 
+from superglm._tweedie import TweedieRows, solve_ml_phi, weighted_deviance
 from superglm.diagnostics.convergence import initial_precision_advisory
 from superglm.distributions import NegativeBinomial, Tweedie
 from superglm.model.fit_state import configured_family
 from superglm.model.input_validation import THETA_ESTIMATED
 from superglm.profiling._reporting import cached_tweedie_profile_ci
 from superglm.profiling._scalar import warn_caller
-from superglm.profiling.tweedie import profile_phi_at
 from superglm.reml.observed_geometry import ObservedModeNotCertifiedError
 from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
 
@@ -489,7 +489,8 @@ def _reprofile_published_dispersion(result, y_arr, weights, mu) -> None:
     The publication refit does not reproduce the candidates' means, so the
     search's phi would describe coefficients the caller never receives.
     """
-    solved = profile_phi_at(y_arr, mu, weights, result.p_hat)
+    rows = TweedieRows.profile(y_arr, weights, result.p_hat)
+    solved = solve_ml_phi(rows, weighted_deviance(y_arr, mu, result.p_hat, weights))
     result.phi_hat = solved.phi
     result.nll = solved.criterion / float(len(y_arr))
 

@@ -502,6 +502,27 @@ def test_a_scroll_over_the_chart_moves_the_column_and_leaves_the_zoom(open_lss_e
         )
 
 
+def test_the_column_stays_where_it_is_scrolled_when_the_fonts_land(open_lss_editor_page):
+    """A user scrolled down to the distribution panel before web fonts finish loading would be jumped back to the top if scroll anchoring were active."""
+    held = []
+
+    def opener(*, prepare, **options):
+        def hold_fonts(page) -> None:
+            page.route("**/*.woff2", lambda route: held.append(route))
+            prepare(page)
+
+        return open_lss_editor_page(prepare=hold_fonts, **options)
+
+    with _spread_page(opener, case=scalar_family_case("LomaxLSS")) as (page, _requests):
+        for route in held:
+            route.continue_()
+        page.unroute("**/*.woff2")
+        page.wait_for_function("() => document.fonts.status === 'loaded'")
+        page.evaluate(_TWO_FRAMES)
+        page.evaluate(_TWO_FRAMES)
+        assert page.evaluate("document.querySelector('.plot-column').scrollTop") == 200
+
+
 @pytest.mark.parametrize("keys", [[True, False], [False, True]], ids=["ctrl-or-pinch", "cmd"])
 def test_ctrl_or_cmd_with_the_wheel_zooms_where_the_column_scrolls(open_lss_editor_page, keys):
     with open_lss_editor_page(selected_term="scale:age") as (page, _session):

@@ -538,7 +538,7 @@ export function panelModel(panel, state, etaSet) {
   const splice = isSplicePanel(panel);
   const pinnedNote = splice
     ? `The CV is drawn at ${GAMMA_CV_MAX}; the figures read the model's own CV.`
-    : `The CV is drawn at ${GAMMA_CV_MAX}, the largest the panel computes.`;
+    : `The CV is drawn at ${GAMMA_CV_MAX}, the largest the panel computes, and the figures are read at ${GAMMA_CV_MAX} rather than the model's own CV.`;
 
   const rows = panel.rows.map((row, i) => {
     const label = row.level ?? fmt(Number(row.x));
@@ -604,7 +604,7 @@ export function panelModel(panel, state, etaSet) {
     axis,
     axisNote: axis.clipped_below ? AXIS_NOTE : null,
     spreadNote: anyPinned
-      ? `Where the CV exceeds ${GAMMA_CV_MAX}, the panel draws it at ${GAMMA_CV_MAX}, the largest it ${splice ? "draws" : "computes"}${pinnedLabels.length ? `: ${panel.feature} ${pinnedLabels.join(", ")}` : ""}.${splice ? " Every figure reads the model's own CV." : ""}`
+      ? `Where the CV exceeds ${GAMMA_CV_MAX}, the panel draws it at ${GAMMA_CV_MAX}, the largest it ${splice ? "draws" : "computes"}${pinnedLabels.length ? `: ${panel.feature} ${pinnedLabels.join(", ")}` : ""}.${splice ? " Every figure reads the model's own CV." : ` The chance and percentiles there are read at a CV of ${GAMMA_CV_MAX} rather than the model's own CV.`}`
       : null,
     zeroNote: anyZero ? ZERO_NOTE : null,
     undrawnNote: undrawnText(panel.feature, rows, columns.some(({ law }) => law === null), byEdit),

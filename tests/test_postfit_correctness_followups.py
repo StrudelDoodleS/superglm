@@ -198,7 +198,7 @@ def test_a_concentrated_weight_lss_projection_uses_the_centered_metric():
     assert certificate.kkt_residual <= 5e-8
 
 
-def test_two_parameter_lss_repairs_settle_both_intercepts_on_the_final_likelihood():
+def test_two_parameter_lss_repairs_keep_the_total_and_settle_the_other_intercept():
     rng = np.random.default_rng(1240)
     x = rng.uniform(0.0, 1.0, 500)
 
@@ -216,18 +216,17 @@ def test_two_parameter_lss_repairs_settle_both_intercepts_on_the_final_likelihoo
         family.scale(s("x", kind="bs", k=6, constraint=Constraint.postfit.decreasing)),
     ).fit_reml(X, y)
     fitted = model._model
+    total = np.sum(model.predict(X))
 
     model.apply_shape_postfit()
 
+    # The mean intercept holds the unrepaired total; the CV intercept settles on the likelihood there.
+    assert np.sum(model.predict(X)) == pytest.approx(total, rel=1e-12)
     theta = model.predict_parameters(X)
     mu, a = theta["mean"].to_numpy(), 1.0 / theta["scale"].to_numpy() ** 2
-    # Independent Gamma likelihood derivatives in log mean and log CV.
-    score_mean = a * (y / mu - 1.0)
-    score_scale = (
-        -2.0 * a * (np.log(a) + 1.0 - np.log(mu) + np.log(y) - y / mu - special.digamma(a))
-    )
-    for score in (score_mean, score_scale):
-        assert abs(score.sum()) <= 1e-6 * np.abs(score).sum()
+    # Independent Gamma likelihood derivative in log CV.
+    score = -2.0 * a * (np.log(a) + 1.0 - np.log(mu) + np.log(y) - y / mu - special.digamma(a))
+    assert abs(score.sum()) <= 1e-6 * np.abs(score).sum()
     records = model._model.fit_state.hand_edit.repairs
     assert len(records) == 2
     for record in records:

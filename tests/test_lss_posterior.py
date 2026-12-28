@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import pickle
 import threading
 import warnings
 from functools import partial
@@ -20,11 +21,13 @@ from superglm import (
     LomaxLSS,
     NegativeBinomialLS,
     Numeric,
+    PoissonLS,
     Spline,
     SuperLSS,
     TweedieLSS,
     TwoPieceNormalLSS,
     cat,
+    re,
     term,
 )
 from superglm import _blas_threads as blas_threads
@@ -489,6 +492,65 @@ def test_a_count_models_one_size_is_held_where_its_error_is_above_one(
         monkeypatch.setitem(vars(fitted.inference), "covariance", np.diag([0.01, 0.0]))
         book, _ = said_by(lambda: model.portfolio(X, n_draws=20))
         assert book.held_rows == {"theta": len(y)}
+
+
+def test_a_simulated_total_over_many_thin_levels_averages_the_claims() -> None:
+    """A user simulating portfolio totals over many thin random-effect levels would see Poisson totals inflated above the observed sum if log-link normal draws were left uncentred.
+
+    On 300 groups of 2 rows, uncentred normal draws averaged 1.17 times the observed sum, whereas
+    the exact posterior mean under a free intercept matches the observed sum.
+    """
+    rng = np.random.default_rng(0)
+    customer = np.repeat(np.arange(300), 2)
+    y = rng.poisson(0.3 * np.exp(rng.normal(0.0, 0.6, 300)[customer])).astype(float)
+    X, family = pd.DataFrame({"customer": customer.astype(str)}), PoissonLS()
+    model, _ = said_by(lambda: SuperLSS(family, family.mean(re("customer"))).fit_reml(X, y))
+    (_, theta), _ = said_by(
+        lambda: next(
+            iter(posterior_parameters(model._require_fitted(), X, model.posterior_draws(2000)))
+        )
+    )
+    assert theta[..., 0].sum(axis=1).mean() > 1.1 * y.sum()  # The draws themselves stay as drawn.
+    book, _ = said_by(lambda: model.portfolio(X, n_draws=2000))
+    assert book.total_mean == pytest.approx(y.sum(), rel=0.02)
+    total, _ = said_by(lambda: model.posterior_predictive(X, 2000, reduce="sum"))
+    assert total.mean() == pytest.approx(y.sum(), rel=0.02)
+    assert book.total_sd > np.sqrt(y.sum())  # The coefficients' own spread stays in.
+
+
+@pytest.mark.parametrize("law", ["gamma", "counts"])
+def test_a_simulated_total_keeps_a_random_effects_share_of_its_uncertainty(law) -> None:
+    """A user simulating totals with a random effect would get biased totals or reload mismatches if draws dropped the conditional random-effect share or depended on retained training rows.
+
+    On 40 groups of 4 rows, group draws average ``exp(share * w)`` times the fitted mean, with
+    ``share = 1`` for Gamma and ``mean / (mean + theta)`` for negative binomial; uncentred draws
+    averaged ``exp(v / 2)``.
+    """
+    rng = np.random.default_rng(4)
+    group, level = np.repeat(np.arange(40), 4), np.exp(rng.normal(0.0, 0.5, 40))
+    X = pd.DataFrame({"group": group.astype(str)})
+    if law == "gamma":
+        family, y = GammaLS(), rng.gamma(1.2, 1000.0 * level[group] / 1.2)
+    else:
+        family = NegativeBinomialLS()
+        y = rng.poisson(30.0 * level[group] * rng.gamma(1.5, 1.0 / 1.5, 160)).astype(float)
+    model = SuperLSS(family, mean=[re("group")])
+    model.fit_reml(X, y, retain_rows=False)
+    theta = model.predict_parameters(X).to_numpy()
+    mean = theta[:, 0]
+    # The curvature of each row's negative log likelihood in its log mean, in closed form.
+    ratio = mean / (mean + theta[:, 1])
+    curvature = theta[:, 1] ** -2.0 * y / mean
+    if law == "counts":
+        curvature = (y + theta[:, 1]) * ratio * (1.0 - ratio)
+    smoothing = model.smoothing_parameters_["mean:group#wiggle"]
+    w = 1.0 / (np.bincount(group, curvature) + smoothing)[group]
+    expected = np.sum(mean * np.exp((1.0 if law == "gamma" else ratio) * w))
+    assert expected > 1.03 * mean.sum()
+    book = model.portfolio(X, n_draws=4000)
+    assert book.total_mean == pytest.approx(expected, rel=0.01)
+    restored = pickle.loads(pickle.dumps(model)).portfolio(X, n_draws=4000)
+    assert restored.total_mean == book.total_mean
 
 
 def test_refused_draws_name_the_level_they_are_at() -> None:

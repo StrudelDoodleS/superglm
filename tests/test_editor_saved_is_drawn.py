@@ -651,13 +651,14 @@ def ruled_after_the_fit(engine, kind, rate=None):
     "engine, kind",
     [("SuperGLM", "decreasing"), ("SuperGLM", "convex"), ("SuperLSS", "decreasing")],
 )
+@pytest.mark.pins_behaviour
 def test_rule_leaves_an_edit_that_keeps_it(engine, kind):
     """If this fails, ``apply_shape_postfit()`` overwrites a hand-drawn curve that already satisfies its post-fit shape rule."""
     X, _ = book()
     fitted, _, age, _ = ruled_after_the_fit(engine, kind)
     session, ages = opened(fitted), np.linspace(18, 90, 721)
     if kind == "decreasing":
-        session.select_indices(age, np.arange(200)).isotonic(age, "decreasing")
+        session.select_indices(age, np.arange(session.terms[age].size)).isotonic(age, "decreasing")
     else:
         for low, high in ((18, 50), (50, 90)):
             session.select_x(age, low, high).linear_interpolate(age, strength=1.0)
@@ -855,6 +856,7 @@ def test_contributions_hold_the_edit(key):
 
 
 @pytest.mark.parametrize("name", ["cubic", "ordered"])
+@pytest.mark.pins_behaviour
 def test_draws_hold_the_edit(name):
     """If this fails, ``posterior_bounds()``, ``posterior_predictive()`` or ``term_inference()`` on an edited ``SuperLSS`` omits the drawn curve."""
     fitted, rows = lss(name), book()[0].query("age != 25").head(40)
@@ -868,6 +870,6 @@ def test_draws_hold_the_edit(name):
     before, after = (m.posterior_predictive(rows, **draws) for m in (fitted, saved))
     np.testing.assert_allclose(after, before * factor, rtol=AS_DRAWN)
     before, after = (m.term_inference(*key.split(":")) for m in (fitted, saved))
-    low = after.x < 25 if after.levels is None else np.isin(after.levels, BANDS[:2])
-    moved = after.effect - before.effect
-    np.testing.assert_allclose(moved, np.where(low, UP, 0.0), rtol=0, atol=AS_DRAWN)
+    places = after.x if after.levels is None else after.levels
+    moved, asked = after.effect - before.effect, drawn_change(session, fitted, key, places)
+    np.testing.assert_allclose(moved, asked, rtol=0, atol=AS_DRAWN)

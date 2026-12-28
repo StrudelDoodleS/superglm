@@ -1231,6 +1231,32 @@ def test_structured_draws_hold_each_predictions_variance(penalty, unit):
     np.testing.assert_allclose(spread, reference, rtol=0.06, atol=0)
 
 
+def test_replicate_totals_of_claim_free_levels_stay_at_their_fitted_means():
+    """A user running training checks on a factor with all-zero levels would get exploding replicate totals if extreme log-mean variance were not centred on training rows.
+
+    On 60 levels of 6 rows, uncentred draws averaged 1e33 times the observed sum; positive levels
+    and held-out rows keep uncentred normal draws.
+    """
+    rng = np.random.default_rng(0)
+    level = np.repeat(np.arange(60), 6)
+    y = rng.poisson(0.3 * np.exp(rng.normal(0.0, 0.5, 60)[level])).astype(float)
+    assert np.any(np.bincount(level, y) == 0.0)
+    X = pd.DataFrame({"g": level.astype(str)})
+    model = SuperGLM(family="poisson", features={"g": superglm.Categorical()}).fit(X, y)
+    claims = np.bincount(level, y)
+    fitted, held_out = (
+        checks.glm_null_replicates(model, X, checks.glm_residual_rows(model, X, on), n_draws=2_000)
+        for on in (y, rng.permutation(y))
+    )
+    by_level = np.add.reduceat(fitted.totals, np.arange(0, 360, 6), axis=1).mean(axis=0)
+    assert np.all(by_level[claims == 0.0] == 0.0)
+    # A level's log mean has variance 1 / claims, and its normal draws average exp(v / 2) times it.
+    claimed = claims > 0.0
+    expected = np.sum(claims[claimed] * np.exp(0.5 / claims[claimed]))
+    assert by_level.sum() == pytest.approx(expected, rel=0.03)
+    assert held_out.totals.sum(axis=1).mean() > 1e6 * y.sum()
+
+
 def test_structured_draws_resolve_directions_far_below_the_largest():
     """``C^{1/2} z`` from the products of a diagonal ``C``, exact to each entry's rounding as a
     solve with the fit's precision is in the directions the data determine: three eigenvalues

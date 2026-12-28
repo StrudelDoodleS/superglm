@@ -50,15 +50,12 @@ class _EndToEndProfileCase:
     xatol: float
 
 
-def _bounded_inner_phi_reference(y, mu, weights, p, *, optimizer_successes, grouping=None):
+def _bounded_inner_phi_reference(rows, deviance, *, optimizer_successes):
     """Replace only the Newton phi solve with a bounded value-only minimization.
 
     It minimises the same criterion, Q(u) = D e^-u / 2 - l_sat(e^u) over
-    u = log phi, one series pass per value, on the uncollapsed rows: the
-    search's ``grouping`` only merges equal rows, which the sum does not need.
+    u = log phi, one series pass per value.
     """
-    rows = density_module.TweedieRows.prepare(y, weights, p)
-    deviance = float(np.sum(weights * density_module.tweedie_unit_deviance(y, mu, p)))
 
     def criterion(u):
         return 0.5 * deviance * np.exp(-u) - rows.saturated(float(np.exp(u)))[0]
@@ -143,26 +140,31 @@ def _run_end_to_end_profile_once(
         passes["inside_phi"] += passes["active"]
         return real_series(log_t, a, **kwargs)
 
-    solve = (
-        partial(_bounded_inner_phi_reference, optimizer_successes=local_optimizer_successes)
-        if mode == "reference-bounded-inner"
-        else tweedie_module.profile_phi_at
-    )
+    def counted(solve):
+        if mode == "reference-bounded-inner":
+            solve = partial(
+                _bounded_inner_phi_reference, optimizer_successes=local_optimizer_successes
+            )
 
-    def counted_solve(y, mu, weights, p, **options):
-        passes["active"] = True
-        passes["phi_solves"] += 1
-        try:
-            return solve(y, mu, weights, p, **options)
-        finally:
-            passes["active"] = False
+        def counted_solve(rows, deviance):
+            passes["active"] = True
+            passes["phi_solves"] += 1
+            try:
+                return solve(rows, deviance)
+            finally:
+                passes["active"] = False
+
+        return counted_solve
 
     started = time.perf_counter()
     with ExitStack() as stack:
         stack.enter_context(patch.object(density_module, "series_moments", counted_series))
         # The search and the publication's re-profile each bind the solve by name.
-        stack.enter_context(patch.object(tweedie_module, "profile_phi_at", counted_solve))
-        stack.enter_context(patch.object(profile_ops_module, "profile_phi_at", counted_solve))
+        for module, name in (
+            (tweedie_module, "solve_log_phi"),
+            (profile_ops_module, "solve_ml_phi"),
+        ):
+            stack.enter_context(patch.object(module, name, counted(getattr(module, name))))
         result = model.estimate_p(
             case.X,
             case.y,
@@ -256,7 +258,7 @@ def run_end_to_end_profile_benchmark(*, repeats: int = 4) -> list[dict[str, obje
     """Warm, counterbalance, and compare the Newton and bounded inner phi solves."""
     timed_orders = _counterbalanced_mode_orders(repeats)
 
-    original_solve = tweedie_module.profile_phi_at
+    original_solve = tweedie_module.solve_log_phi
     original_series = density_module.series_moments
     rows = []
     for case in _end_to_end_profile_cases():
@@ -267,13 +269,13 @@ def run_end_to_end_profile_benchmark(*, repeats: int = 4) -> list[dict[str, obje
         # Warm both complete public paths, but exclude warm-up timings from medians.
         for mode in runs_by_mode:
             _run_end_to_end_profile_once(mode, case)
-            assert tweedie_module.profile_phi_at is original_solve
+            assert tweedie_module.solve_log_phi is original_solve
             assert density_module.series_moments is original_series
 
         for order in timed_orders:
             for mode in order:
                 runs_by_mode[mode].append(_run_end_to_end_profile_once(mode, case))
-                assert tweedie_module.profile_phi_at is original_solve
+                assert tweedie_module.solve_log_phi is original_solve
                 assert density_module.series_moments is original_series
         rows.extend(_aggregate_end_to_end_runs(runs) for runs in runs_by_mode.values())
     return rows

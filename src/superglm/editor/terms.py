@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 from types import SimpleNamespace
 
@@ -68,6 +69,45 @@ def term_from_inference(ti) -> EditableTerm:
         ci_upper_log_effect=upper,
         metadata=metadata,
     )
+
+
+#: Default numeric curve grid size and maximum automatic size for evenly spaced columns.
+_CHART_POINTS, _MOST_POINTS = 200, 401
+
+
+def chart_points(
+    n_points, spec=None, X=None, sample_weight=None, name: str = "", column: str | None = None
+) -> int:
+    """Return the grid point count for numeric term ``name``.
+
+    Uses ``n_points`` when given (as an integer or per-term mapping). When ``None``, returns
+    200, or the smallest count from 200 to 401 that lands on every observed positive-weight
+    value (leaving non-lattice columns at 200). Zero-weight rows are ignored. Pass ``column``
+    for a ``SuperLSS`` term so the grid spans the observed data range rather than the fitted
+    spline bounds.
+    """
+    n_points = n_points.get(name) if isinstance(n_points, Mapping) else n_points
+    if n_points is not None:
+        return int(n_points)
+    frame = None if X is None else as_eager_frame(X)
+    if frame is None or (column or name) not in frame.columns or not hasattr(spec, "_lo"):
+        return _CHART_POINTS
+    values = frame.column_array(column or name)
+    if sample_weight is not None:
+        values = values[np.asarray(sample_weight, dtype=np.float64).ravel() > 0]
+    values = numbers_of(spec, on_axis(spec, values))
+    few = len(np.unique(values[:2000])) <= _MOST_POINTS
+    own = pd.unique(values) if few else values
+    if len(own) > _MOST_POINTS:
+        return _CHART_POINTS
+    lo, hi = spec._lo, spec._hi
+    if column is not None and getattr(spec, "period", None) is None:
+        lo, hi = np.nanmin(own), np.nanmax(own)
+    share = (own[(own > lo) & (own < hi)] - lo) / (hi - lo)
+    for steps in range(_CHART_POINTS - 1, _MOST_POINTS):
+        if np.all(np.abs(steps * share - np.rint(steps * share)) <= 1e-3):
+            return steps + 1
+    return _CHART_POINTS
 
 
 # The editor's label for each term kind.
@@ -246,7 +286,7 @@ def term_offset_values(term: EditableTerm, values) -> NDArray:
     effects = native_log_effect_values(term)
     if term.levels is not None:
         mapping = {level: float(effects[i]) for i, level in enumerate(term.levels)}
-        raw = [str(v) for v in np.asarray(values, dtype=object).ravel()]
+        raw = _level_texts(values, term.levels)
         missing = sorted({v for v in raw if v not in mapping})
         if missing:
             raise EditorKeyError(

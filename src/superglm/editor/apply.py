@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from types import ModuleType
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -328,21 +329,58 @@ def with_kept_edits(model, changed: list[EditableTerm]) -> dict[str, dict]:
 def on_kept_edit(kept: EditableTerm | None, term: EditableTerm) -> EditableTerm:
     """Compose ``term``'s edit on top of an earlier stored edit ``kept`` of the same term.
 
-    Returns a copy on ``kept``'s grid keeping ``kept``'s original fitted curve, the combined
-    change from both edits, and the union of their hand-set level names.
+    Returns a copy keeping ``kept``'s original fitted curve, the combined change from both edits,
+    and the union of their hand-set level names. Numeric curves keep the union of both edits'
+    grid points so neither edit rounds off a corner on the other's grid.
     """
     if kept is None:
         return term
     change = term.edited_log_effect - term.original_log_effect
+    both = kept.copy()
     if kept.levels is not None:
         by_level = dict(zip(term.levels or (), change.tolist(), strict=True))
         change = np.array([by_level.get(level, 0.0) for level in kept.levels])
     elif kept.size > 1:
-        change = np.interp(kept.x, term.x, change)
-    both = kept.copy()
-    both.edited_log_effect = kept.edited_log_effect + change
+        x, own = np.asarray(term.x), np.asarray(kept.x)
+        beside = np.min(np.abs(np.subtract.outer(x, own)), axis=1) > 1e-9 * np.ptp(own)
+        # ``term`` was opened on the curve ``kept`` ends on, up to one constant.
+        start = kept.edited_log_effect[0] - np.interp(own[0], x, term.original_log_effect)
+        both = with_points(both, x[beside], term.original_log_effect[beside] + start)
+        change = np.interp(np.asarray(both.x), x, change)
+    both.edited_log_effect = both.edited_log_effect + change
     both.metadata["hand_set"] = hand_set(kept) | hand_set(term)
     return both
+
+
+def with_points(term: EditableTerm, x, height) -> EditableTerm:
+    """Return ``term`` with extra points ``x`` at edited height ``height`` merged into its grid.
+
+    The existing edit is linearly interpolated between ``term``'s own points and held constant
+    at its end values outside them.
+    """
+    own = np.asarray(term.x)
+    change = np.interp(x, own, term.edited_log_effect - term.original_log_effect)
+    order = np.argsort(np.concatenate([own, x]))
+    return replace(
+        term,
+        x=np.concatenate([own, x])[order],
+        original_log_effect=np.concatenate([term.original_log_effect, height - change])[order],
+        edited_log_effect=np.concatenate([term.edited_log_effect, height])[order],
+        weights=None,
+        ci_lower_log_effect=None,
+        ci_upper_log_effect=None,
+    )
+
+
+def scored_curve(model, name: str, x) -> NDArray[np.float64]:
+    """Return the link-scale curve ``model`` scores for spline or polynomial ``name`` at ``x``, including hand edits."""
+    from superglm.features.factor_smooth import population_curve_shift
+
+    spec = model._specs[name]
+    shift = population_curve_shift(
+        name, spec, x, model._interaction_specs, model._groups, np.asarray(model.result.beta)
+    )
+    return spec.score(x, _term_coefficients(model, name)) + shift
 
 
 def _release_hand_set(spec, term: EditableTerm) -> None:

@@ -8,6 +8,7 @@ density, the fitted/null pair and the dispersion profile.
 
 from __future__ import annotations
 
+import itertools
 import math
 import operator
 from collections.abc import Callable
@@ -432,6 +433,32 @@ def _lattice_scan(rows: TweedieRows, deviance: float, nullity: float, local: Phi
         if polished.criterion < best.criterion:
             best = polished
     return replace(best, n_passes=n_passes)
+
+
+def solve_ml_phi(rows: TweedieRows, deviance: float) -> PhiSolve:
+    """Return the ML dispersion at a fitted mean, including when positive amounts cluster near one size.
+
+    ``_lattice_scan`` only compares identical peaks, so amounts clustered tightly around one size
+    can settle in the wrong local optimum. For 1, 2, ... whole events at the median peak, starts a
+    Newton solve while the coherent sum ``|sum exp(2 pi i j)|`` can still bend the profile.
+    """
+    best = solve_log_phi(rows, deviance)
+    curvature = 0.5 * deviance / best.phi
+    # The scan's own limit: the density bound needs p <= 1.5, and no more rows than all can bend Q.
+    if rows.a < 1.0 or _lattice_bands(rows.p, curvature, np.array([rows.size]))[1][0] == 0.0:
+        return best
+    log_peak, sizes = rows.peak_groups
+    middle = float(log_peak[np.searchsorted(np.cumsum(sizes), 0.5 * rows.size)])
+    turns = 2j * math.pi * np.exp(log_peak - middle)
+    for claims in itertools.count(1):
+        in_phase = max(abs(sizes @ np.exp(claims * turns)), 1.0)
+        low, high = _lattice_bands(rows.p, curvature, np.array([in_phase]))
+        # Rows out of phase at m events stay further out of phase at larger m.
+        if not low[0] <= claims <= high[0]:
+            return best
+        solved = _newton_log_phi(rows, deviance, 0.0, middle - math.log(claims))
+        if solved.criterion < best.criterion:
+            best = solved
 
 
 def _scan_window(

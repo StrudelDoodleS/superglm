@@ -26,6 +26,7 @@ from superglm._weight_units import (
     unit_log_likelihood,
 )
 from superglm.diagnostics.separation import left_out_notes
+from superglm.distributions import nothing_claimed
 from superglm.features.missing import without_level
 from superglm.features.points import curve_grid
 from superglm.group_matrix import DesignMatrix
@@ -85,8 +86,7 @@ from superglm.model.state_ops import (
 from superglm.penalties.base import selection_shrunk_group_names
 from superglm.profiling._reporting import (
     cached_tweedie_profile_ci,
-    profile_cautioned,
-    reported_interval,
+    reported_size,
 )
 from superglm.solvers.centered_system import (
     chunked_projected_factor,
@@ -890,6 +890,8 @@ class ModelMetrics:
         return weighted_deviance_sum(self._family, self._y, weights, mu, held)
 
     def _log_likelihood(self, mu: NDArray, held: HeldRows | None) -> float:
+        if math.isnan(getattr(self._model._fit_stats, "log_likelihood", 0.0)):
+            return math.nan  # Unbounded likelihood on an exact fit (``distributions.no_spread``).
         value = unit_log_likelihood(
             self._family,
             self._y,
@@ -933,11 +935,15 @@ class ModelMetrics:
     @cached_property
     def null_log_likelihood(self) -> float:
         """Log-likelihood at the intercept-only (null) model."""
+        if nothing_claimed(self._family, self._y, self._weights):
+            return 0.0
         return self._log_likelihood(*self._null)
 
     @cached_property
     def null_deviance(self) -> float:
         """Weighted deviance of the intercept-only (null) model."""
+        if nothing_claimed(self._family, self._y, self._weights):
+            return 0.0
         return self._weighted_deviance(self._weights, *self._null)
 
     @cached_property
@@ -2738,12 +2744,7 @@ class ModelMetrics:
         # NB theta profile info
         nb_pr = getattr(self._model, "_nb_profile_result", None)
         if nb_pr is not None:
-            ci, ci_status = reported_interval(
-                nb_pr._interval(alpha), caution=profile_cautioned(nb_pr, alpha)
-            )
-            model_info["nb_theta"] = nb_pr.theta_hat
-            model_info["nb_theta_ci"] = ci
-            model_info["nb_theta_ci_status"] = ci_status
+            model_info.update(reported_size(nb_pr, alpha))
 
         # Tweedie p profile info
         tw_pr = getattr(self._model, "_tweedie_profile_result", None)

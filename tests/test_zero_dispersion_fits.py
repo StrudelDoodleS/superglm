@@ -1,8 +1,9 @@
 """A continuous family's fit with dispersion 0 (#829): its law is the point mass at each mean.
 
-References: the hand log-likelihood at the floored dispersion every shipped density reads, the
-randomised PIT of Dunn and Smyth (1996, *JCGS* 5(3)) at a point mass (uniform where the response
-equals its mean, 0 below, 1 above), and SciPy's laws for a fit with spread.
+Its likelihood has no upper bound, so log-likelihood and information criteria are reported as
+unavailable (``NaN``). References: the randomised PIT of Dunn and Smyth (1996, *JCGS* 5(3)) at a
+point mass (uniform where the response equals its mean, 0 below, 1 above), and SciPy's laws for a
+fit with spread.
 """
 
 from __future__ import annotations
@@ -14,11 +15,10 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from superglm import Numeric, SuperGLM, families
+from superglm import Numeric, Spline, SuperGLM, families
 from superglm.inference import checks
 
 U = 2.0**-53
-TINY = np.finfo(np.float64).tiny
 CLIP = (1e-10, 1.0 - 1e-10)
 N = 20
 SEED = 7
@@ -52,32 +52,28 @@ def _exact_fit(family: str, contract: str):
     return model, X, y, weights
 
 
-# The Gaussian, and the gamma under prior weights, already read the floor; they pin it as the
-# value the Tweedie and the gamma's frequency form now agree with.
-_FLOORED_ON_MASTER = {("gaussian", c) for c in CONTRACTS} | {
-    ("gamma", c) for c in ("unit", "prior", "lifted")
-}
-
-
-@pytest.mark.parametrize(
-    ("family", "contract"),
-    [
-        pytest.param(f, c, marks=pytest.mark.pins_behaviour)
-        if (f, c) in _FLOORED_ON_MASTER
-        else (f, c)
-        for f in FAMILIES
-        for c in CONTRACTS
-    ],
-)
-def test_exact_fit_finishes_and_reads_the_floored_likelihood(family, contract):
-    """The fit finishes with dispersion 0, and every family reads the log-likelihood at the
-    least normal dispersion: ``sum 0.5 (log w - log 2 pi - log tiny)`` at ``y = mu = 1``.
-    The Gaussian and prior-weighted gamma cases pin that existing floor as the reference."""
-    model, _, _, weights = _exact_fit(family, contract)
+@pytest.mark.parametrize("contract", list(CONTRACTS))
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_an_exact_fit_has_no_likelihood_to_report(family, contract):
+    """A user inspecting an exact fit (zero dispersion) would see arbitrary floored log-likelihood and AIC values instead of ``NaN`` in ``metrics()`` and ``unavailable`` in ``summary()``."""
+    model, X, y, weights = _exact_fit(family, contract)
     assert model.result.phi == 0.0
-    w = np.ones(N) if weights is None else weights
-    expected = math.fsum(0.5 * (np.log(w) - math.log(2.0 * math.pi) - math.log(TINY)))
-    assert model._fit_stats.log_likelihood == pytest.approx(expected, rel=1024 * U, abs=0)
+    summary, metrics = model.summary(), model.metrics(X, y, weights)
+    for name in ("log_likelihood", "aic", "bic"):
+        assert math.isnan(summary._info[name]) and math.isnan(getattr(metrics, name))
+    assert str(summary).count("unavailable") >= 3
+
+
+@pytest.mark.parametrize("value", [0.0, 3.0, 300.0])
+def test_a_constant_response_has_no_likelihood_under_reml(value):
+    """A user running ``fit_reml()`` on a constant Gaussian response would see arbitrary shift-dependent log-likelihood and AIC values (13,609 at 3 versus 11,767 at 300) from rounding-sized dispersion."""
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 100)})
+    model = SuperGLM(family="gaussian", features={"x": Spline(k=6)}).fit_reml(
+        X, np.full(100, value)
+    )
+    summary, metrics = model.summary(), model.metrics(X, np.full(100, value))
+    for name in ("log_likelihood", "aic", "aicc"):
+        assert math.isnan(summary._info[name]) and math.isnan(getattr(metrics, name))
 
 
 @pytest.mark.parametrize("contract", list(CONTRACTS))

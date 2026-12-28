@@ -120,8 +120,7 @@ from superglm.editor.threshold_checks import THRESHOLD_REPORTS
 from superglm.inference.summary_levels import validate_level_display
 from superglm.profiling._reporting import (
     cached_tweedie_profile_ci,
-    profile_cautioned,
-    reported_interval,
+    reported_size,
 )
 from superglm.solvers import change_point_search
 
@@ -333,13 +332,15 @@ class EditorWidget:
         self._lock = _FollowingLock(lambda: self.session)
         self._closed = False
         self._evaluation_cache = EvaluationCache()
-        # Four evidence lanes, each running one job with one waiting: the Editor's (edit
-        # materialisation and scores), the checks', the threshold views' and the rule
-        # comparisons', whose two refits hold no other up. A check's first
+        # Four evidence lanes, each running one job at a time. The Editor lane retains every
+        # waiting request for the model in force so multiple windows or panels do not supersede
+        # each other; the other three lanes retain only the latest waiting request. They are
+        # the Editor's (edit materialisation and scores), the checks', the threshold views' and
+        # the rule comparisons', whose two refits hold no other up. A check's first
         # simulation on a held-out split runs for seconds, and on its own lane the Editor never
         # waits behind it; a threshold view reads every row at 200 thresholds, for seconds on a
         # large split, and on its own lane no check waits behind it.
-        self._evidence = EvidenceCoordinator(f"editor-{id(self):x}")
+        self._evidence = EvidenceCoordinator(f"editor-{id(self):x}", shared=True)
         self._check_evidence = EvidenceCoordinator(f"checks-{id(self):x}")
         self._threshold_evidence = EvidenceCoordinator(f"thresholds-{id(self):x}")
         self._rule_costs = EvidenceCoordinator(f"rules-{id(self):x}")
@@ -664,13 +665,29 @@ class EditorWidget:
             )
             return {"model": model}
 
-        outcome = self._evidence.submit(key, prepare_model).result()
-        if outcome.status == "superseded" or outcome.payload is None:
-            return None, source
-        model = outcome.payload["model"]
-
+        made = self._ask_in_force(self._evidence, source, key, prepare_model)
         with self._lock:
-            return (model if source.describes(self.session) else None), source
+            current = made is not None and source.describes(self.session)
+            return (made["model"] if current else None), source
+
+    def _ask_in_force(
+        self,
+        lane: EvidenceCoordinator,
+        source: InForce,
+        key: EvidenceKey,
+        compute: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Submit ``compute`` to ``lane`` only while ``source`` stays in force, returning ``None`` otherwise.
+
+        Admits the work under ``self._lock`` so a stale request overtaken by an edit cannot
+        enter the queue and supersede requests for the newer model in force.
+        """
+        with self._lock:
+            if not source.describes(self.session):
+                return None
+            work = lane.submit(key, compute)
+        outcome = work.result()
+        return None if outcome.status == "superseded" else outcome.payload
 
     def _model_materialized_for_dataset(self, dataset) -> tuple[Any, InForce]:
         """Materialize the model in force against one purpose-specific dataset without caching it."""
@@ -835,15 +852,15 @@ class EditorWidget:
             )
             return {"metrics": metrics, "scores": scores}
 
-        outcome = self._evidence.submit(evidence_key, compute_metrics).result()
-        if outcome.status == "superseded" or outcome.payload is None:
+        scored = self._ask_in_force(self._evidence, source, evidence_key, compute_metrics)
+        if scored is None:
             return None
-        values = outcome.payload["metrics"]
+        values = scored["metrics"]
         with self._lock:
             if not source.describes(self.session):
                 return None
             if revision == self.session.model_revision:
-                self._evaluation_cache.put(request.key, values, outcome.payload.get("scores"))
+                self._evaluation_cache.put(request.key, values, scored.get("scores"))
             return dict(values)
 
     def _validate_dataset_offset(self, dataset, *, model=None) -> None:
@@ -909,10 +926,10 @@ class EditorWidget:
         def compute_paired() -> dict[str, Any]:
             return {"paired": metrics_module.paired_metrics(edited, reference, dataset, scores)}
 
-        outcome = self._evidence.submit(evidence_key, compute_paired).result()
-        if outcome.status == "superseded" or outcome.payload is None:
+        scored = self._ask_in_force(self._evidence, source, evidence_key, compute_paired)
+        if scored is None:
             return None
-        values = outcome.payload["paired"]
+        values = scored["paired"]
         with self._lock:
             if not source.describes(self.session):
                 return None
@@ -1601,13 +1618,13 @@ class EditorWidget:
             source, revision = InForce.of(self.session), self.session.model_revision
             job = rule_cost_job(self.session, term, index)
         key = EvidenceKey(source.token, "rule_cost", f"{term}#{index}")
-        outcome = self._rule_costs.submit(key, job).result()
-        if outcome.payload is None:
+        cost = self._ask_in_force(self._rule_costs, source, key, job)
+        if cost is None:
             raise _RequestSupersededError(revision, request_sequence, source.token)
         with self._lock:
             self._require_source_in_force(source, revision, request_sequence)
             return {
-                **outcome.payload,
+                **cost,
                 "model_revision": self.session.model_revision,
                 "request_sequence": request_sequence,
                 "in_force": source.token,
@@ -1791,7 +1808,7 @@ class EditorWidget:
         require_available(self.session.model, "refit_offset")
         level_display = validate_level_display(level_display)
         with self._lock:
-            terms = self.session.edited_terms()
+            terms = self.session._hand_edited_terms()
             if not terms:
                 return {
                     "available": False,
@@ -2462,9 +2479,8 @@ def _profile_estimate_payload(result: Any, parameter: str) -> dict[str, Any]:
         # The recorded interval keeps its censoring and caution, which ci()
         # drops, and reading it raises no warning.
         try:
-            (ci_low, ci_high), ci_status = reported_interval(
-                result._interval(0.05), caution=profile_cautioned(result, 0.05)
-            )
+            shown = reported_size(result, 0.05)
+            (ci_low, ci_high), ci_status = shown["nb_theta_ci"], shown["nb_theta_ci_status"]
         except Exception:
             ci_status = "not computed"
 

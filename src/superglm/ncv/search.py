@@ -43,6 +43,11 @@ can be stationary at a maximum, so a start at which the search takes no step is 
 the answer while another start remains: the half-EDF point, then the configured smoothing
 (where the provisional fit was usable), are searched in turn until one moves, and the
 lowest end is returned.  A start with no finite criterion passes to the next in the same way.
+Because the criterion can have two minima, when no start is supplied and the provisional fit is
+usable a second search runs from the smoother share in ``START_SHARES``.  The lower-scoring end
+is returned, keeping its own start, steps and path while evaluation counts cover both searches.
+The second search stops without recording an end once it enters the basin of the first end
+(:meth:`Descent.joined`).
 When ``trust_start`` is true (used when a model has separated categorical levels or
 crossed cells and starts from ``fit_reml``'s smoothing, since this search does not hold
 those levels fixed), a feasible start at which the search takes no step is accepted as
@@ -103,8 +108,12 @@ from superglm.ncv.result import NCVResult, StopReason, TrialFailure
 
 DEFAULT_MAX_NCV_ITER = 100
 
-START_SHARE = 0.5
-"""The share of a penalty's range the default start leaves unpenalised."""
+START_SHARES = (0.5, 0.2)
+"""Shares of each penalty's range left unpenalised by the two default starts.
+
+The second start is smoother because spurious cross-validation minima lie mostly at too little
+smoothing (Hall and Marron, 1991, *J. R. Stat. Soc. B* 53(1)).
+"""
 
 UNDECLARED_LAMBDA = 0.1
 """The smoothing a model declares when given none (``SuperGLM(spline_penalty=None)``)."""
@@ -200,7 +209,8 @@ class Descent:
     ``ends`` holds, for every start with a finite criterion, the point its search ended on and
     why; ``path`` each such start and each accepted step.  ``warm`` is the last usable inner
     fit, which starts the next one and carries the bar it runs to (``engine.first_bar``).
-    ``reasons`` counts the infeasible trials by reason.
+    ``reasons`` counts the infeasible trials by reason, and ``beside`` holds an earlier end that a
+    later search stops at when it enters the same valley (:meth:`joined`).
     """
 
     criterion: Criterion
@@ -208,6 +218,7 @@ class Descent:
     tol: float = DEFAULT_NCV_TOL
     max_iter: int = DEFAULT_MAX_NCV_ITER
     warm: ModeFit | None = None
+    beside: Point | None = None
     ends: list[tuple[Point, StopReason]] = field(default_factory=list)
     path: list[Point] = field(default_factory=list)
     steps: int = 0
@@ -276,12 +287,29 @@ class Descent:
             if self.run(start) or (trust and self.ends):
                 return
 
+    def joined(self, point: Point) -> bool:
+        """Return whether the criterion appears to fall throughout the line from ``point`` to ``beside``.
+
+        True when no component's slope at either point opposes the step toward ``beside`` and the
+        cubic through both values and directional slopes is monotone — neither slope exceeds three
+        times the secant slope (Fritsch and Carlson, 1980, *SIAM J. Numer. Anal.* 17(2)) — within
+        ``tol`` of ``beside.value``.
+        """
+        if (end := self.beside) is None:
+            return False
+        along, bar = end.rho - point.rho, self.tol * abs(end.value)
+        falls = -along * np.array([point.gradient, end.gradient])
+        steepest = falls.sum(axis=1).max()
+        return bool(falls.min() >= -bar and steepest <= 3.0 * (point.value - end.value + bar))
+
     def run(self, start: NDArray[np.float64]) -> bool:
         """Search from ``start``, a point of the box; whether a step was accepted."""
         here = self.at(start)
         if here is None:
             return False
         self.path.append(here)
+        if self.joined(here):
+            return False
         order = self.first_order(here)
         if order.met:
             self.ends.append((here, "gradient"))
@@ -306,7 +334,8 @@ class Descent:
             },
         )
         self.steps += run.steps
-        self.ends.append((run.here, run.stop or _optimiser_stop(halted, self.max_iter)))
+        if not self.joined(run.here):
+            self.ends.append((run.here, run.stop or _optimiser_stop(halted, self.max_iter)))
         return run.steps > 0
 
     def outcome(self) -> tuple[Point | None, StopReason]:
@@ -390,7 +419,7 @@ class _Run:
         self.here = point
         self.steps += 1
         self.descent.path.append(point)
-        if self.descent.first_order(point).met:
+        if self.descent.joined(point) or self.descent.first_order(point).met:
             self.stop = "gradient"
             raise StopIteration
 
@@ -461,14 +490,22 @@ def search(
         if name in problem.names
     }
     provisional = solve_mode(problem, declared, work=descent.work)
-    default = declared
+    default = smoother = declared
     if provisional.usable:
         descent.warm = provisional
-        default = edf_share_start(problem, provisional, box, declared)
+        default, smoother = edf_share_start(problem, provisional, box, declared)
     first = np.array(
         [asked.get(name, rho) for name, rho in zip(problem.names, default.tolist(), strict=True)]
     )
     descent.descend(_distinct([first, default, declared]), trust_start)
+    if provisional.usable and not asked:
+        # Search again from the smoother start and keep whichever end scores lower.
+        descent.beside = descent.outcome()[0]
+        before = first, descent.steps, descent.path, descent.warm
+        first, descent.steps, descent.path = smoother, 0, []
+        descent.run(smoother)
+        if descent.outcome()[0] is descent.beside:
+            first, descent.steps, descent.path, descent.warm = before
     return _outcome(problem, descent, first)
 
 
@@ -553,9 +590,9 @@ def edf_share_start(
     fit: ModeFit,
     box: LambdaBox,
     fallback: NDArray[np.float64],
-    share: float = START_SHARE,
+    shares: Sequence[float] = START_SHARES,
 ) -> NDArray[np.float64]:
-    """``log lambda`` at which each estimated penalty, taken alone, leaves ``share`` of its range.
+    """Return ``log lambda`` leaving each share in ``shares`` of each penalty's range unpenalised, one row per share.
 
     A heuristic for a start, not an estimate.  For one component with penalty ``S`` on its
     term's columns and the data's Gram ``D`` on them (``fit.data_gram``, the solver's own),
@@ -576,14 +613,14 @@ def edf_share_start(
     this can read, and starts at ``fallback``; so does every component of a fit that carries
     no data Gram.
     """
-    rho = np.array(fallback, dtype=np.float64)
+    rho = np.tile(np.asarray(fallback, dtype=np.float64), (len(shares), 1))
     data = fit.data_gram
     if data is None:
         return np.clip(rho, box.log_floor, box.log_ceiling)
     for j, (columns, block) in enumerate(problem.blocks):
         ratios = _penalty_over_data(block, data[columns, columns])
         if ratios is not None:
-            rho[j] = _share_point(ratios, share)
+            rho[:, j] = [_share_point(ratios, share) for share in shares]
     return np.clip(rho, box.log_floor, box.log_ceiling)
 
 

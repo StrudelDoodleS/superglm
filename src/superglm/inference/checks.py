@@ -108,6 +108,7 @@ from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale, solved_size
 from superglm.features.missing import blanks_last
+from superglm.links import _is_shifted_log_link
 from superglm.offset_input import offset_frame
 from superglm.solvers.dispersion import (
     CASE_WEIGHTS,
@@ -535,6 +536,8 @@ class GLMResidualRows:
     _input_weights: NDArray[np.float64] | None = field(default=None, repr=False)
     #: The input rows' offset, which ``glm_null_replicates`` reads them with.
     _input_offset: NDArray[np.float64] | None = field(default=None, repr=False)
+    #: Whether the input rows match the model's training rows.
+    _fitted: bool = field(default=False, repr=False)
 
     def transform(self, y: ArrayLike) -> NDArray[np.float64]:
         """Each of these rows' ``pit`` had its response been ``y``, read exactly as ``pit`` is.
@@ -638,6 +641,7 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
             full[index] = values
             return _quantile_transform(model, full, input_mu, given, observed_seed, raw_eta)[index]
 
+    guard, own = getattr(model, "_fit_geometry_guard", None), metrics._X is model._fit_X_ref
     rows = GLMResidualRows(
         y=_readonly(found.y),
         mu=_readonly(found.mu),
@@ -657,6 +661,8 @@ def _residual_rows(model, X, y, sample_weight, offset, seed: int) -> _ResidualRo
         _input_eta=_readonly(raw_eta),
         _input_weights=_readonly(weights),
         _input_offset=None if offset is None else _readonly(offset),
+        _fitted=guard is not None
+        and guard.matches_training(metrics._X, input_y, weights, metrics._offset, own_frame=own),
     )
     return _ResidualRowSet(rows, metrics, weights)
 
@@ -1197,6 +1203,8 @@ def glm_null_replicates(
     approximation. Pass the result as ``replicates`` to :func:`qq_check`, :func:`pit_check`,
     :func:`residual_bins` and :func:`actual_expected_table`, and each reads its level from it by
     Barnard's rule.
+    On training rows with a log link, rows whose log-mean standard error exceeds 2
+    (such as all-zero levels) are centred to average at their fitted mean.
 
     On rows held out from the fit, this is the holdout predictive check (Moran, Blei and
     Ranganath 2024; Li and Huggins 2024): the fit's noise is shared by every held-out row, so
@@ -1242,6 +1250,11 @@ def glm_null_replicates(
         if uncertain
         else None
     )
+    # Normal draws on a log link average exp(v / 2) times the fitted mean, which explodes on
+    # all-zero levels (v > 4). Centre only those training rows; centring others increases false flags.
+    centre = 0.0
+    if shifts is not None and rows._fitted and _is_shifted_log_link(link):
+        centre = np.where((v := shifts.var(axis=0)) > 4.0, 0.5 * v, 0.0)
     # A drawn dispersion scales the Pearson estimate the covariance pairs with; the fitted
     # density's own scale is the plug-in replicates'.
     scale = model.result if ratios is not None else likelihood_scale(model.result)
@@ -1287,7 +1300,7 @@ def glm_null_replicates(
                     family, mu, active_weights, sim_weights, draw_phi, prior=prior
                 )
         else:
-            shift = shifts[b]
+            shift = shifts[b] - centre
             eta = rows._input_eta + shift
             mu = _replicate_mean(family, link, eta)
             if not _replicate_draw_valid(
@@ -1297,7 +1310,7 @@ def glm_null_replicates(
                 draw_scale = None if ratios is None else np.sqrt(ratios[b : b + 1])
                 for _ in range(32):
                     shift_try = _coefficient_shifts(model, coef_frame, 1, coef_rng, draw_scale)[0]
-                    eta_try = rows._input_eta + shift_try
+                    eta_try = rows._input_eta + shift_try - centre
                     mu_try = _replicate_mean(family, link, eta_try)
                     if _replicate_draw_valid(
                         family,

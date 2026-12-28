@@ -478,7 +478,7 @@ def _reference_log_effect(session, name: str, term) -> np.ndarray:
         ti = reference_model.term_inference(
             name,
             with_se=False,
-            n_points=session.n_points,
+            n_points=term.metadata.get("n_points", session.n_points),
             centering=session.centering,
         )
     except Exception:
@@ -667,7 +667,7 @@ def _ordered_spline_payloads(
         if original is None
         else [float(v) for v in display.to_display(original)],
         "level_indices": geometry.level_index.astype(int).tolist(),
-        "fits_levels": spline_fits_levels(geometry, term, session.history),
+        "fits_levels": spline_fits_levels(geometry, coefficients, term.edited_log_effect),
     }
 
 

@@ -87,7 +87,9 @@ from superglm.editor.shapes import shape_support
 from superglm.editor.splice.view import is_splice
 from superglm.editor.staging import _COLLAPSE_SENTENCES, _range_refusal
 from superglm.editor.terms import (
+    chart_points,
     held_curve,
+    native_log_effect_values,
     resolve_refit_method,
     term_from_inference,
     term_offset_values,
@@ -97,9 +99,10 @@ from superglm.editor.terms import (
 )
 from superglm.editor.timeline import Timeline
 from superglm.editor.unseen import UnseenChoice
-from superglm.features._spline_runtime import period_of, prepare_eval_points
+from superglm.features._spline_runtime import period_of
 from superglm.features.missing import numbers_of
 from superglm.features.piecewise import Piecewise
+from superglm.features.polynomial import Polynomial
 from superglm.features.rebuild import base_names_level, clone_with_replaced_features
 from superglm.features.spline import _SplineBase
 from superglm.inference.information import carry_estimates
@@ -458,7 +461,7 @@ class EditorSession:
         model,
         terms: dict[str, EditableTerm],
         *,
-        n_points: int = 200,
+        n_points: int | None = 200,
         centering: str = "native",
         reference_model=None,
         evaluation_data: dict[str, Any] | None = None,
@@ -480,7 +483,9 @@ class EditorSession:
         # or repair of the opened model in place replaces it (``cv._on_the_opened_fit``).
         self._opened_fit = _fit_in_force(self.reference_model)
         self.terms = terms
-        self.n_points = int(n_points)
+        # Requested point count (or None for per-term automatic sizing); ``n_points`` is always an int.
+        self._chart_points = n_points
+        self.n_points = chart_points(n_points)
         self.centering = centering
         self.with_se = bool(with_se)
         self._evaluation_data = dict(evaluation_data or {})
@@ -585,7 +590,7 @@ class EditorSession:
         model,
         terms: list[str] | tuple[str, ...] | None = None,
         *,
-        n_points: int = 200,
+        n_points: int | None = None,
         centering: str = "native",
         with_se: bool = True,
         train_data=None,
@@ -597,6 +602,11 @@ class EditorSession:
         amount_unit: str | None = None,
     ) -> EditorSession:
         """Build an editor session from fitted 1D main-effect inference.
+
+        ``n_points`` sets the uniform grid size for each numeric curve. When
+        ``None`` (the default), each curve uses 200 points, or the fewest up
+        to 401 that place a grid point on every observed value
+        (``superglm.editor.terms.chart_points``).
 
         ``cv`` is a :func:`superglm.cross_validate` result for
         Cross-validation, under the editor's Assess tab, and ``cv_data`` the
@@ -830,12 +840,27 @@ class EditorSession:
             warnings.warn(notice, EditorFitReplacedWarning, stacklevel=5)
         return notice
 
+    def _has_work(self) -> bool:
+        """Return whether the session holds any live edit, waiting structural change or selection."""
+        chosen = any(len(indices) for indices in self._selection.values())
+        return self._timeline.has_live_work() or chosen
+
+    def _points_to_keep(self):
+        """Return grid counts for an in-place refit.
+
+        Preserves open curves' point counts while the session has live edits, waiting changes
+        or selections to keep on their existing grids; otherwise returns ``_chart_points``.
+        """
+        if not self._has_work():
+            return self._chart_points
+        return {name: term.metadata.get("n_points") for name, term in self._terms.items()}
+
     def _carry_onto_the_fit_in_force(self) -> FitFollow:
         stale = self._terms
         fresh = self._editable_terms_from_model(
             self.model,
             list(stale),
-            n_points=self.n_points,
+            n_points=self._points_to_keep(),
             centering=self.centering,
             with_se=self.with_se,
             train_data=self._evaluation_data.get("train"),
@@ -851,10 +876,7 @@ class EditorSession:
             and not self._carry_inside_rules(term, history, redo_stack)
         ]
         if len(moved) < len(moves) or taken_back:
-            dropped = bool(
-                self._timeline.has_live_work()
-                or any(len(chosen) for chosen in self._selection.values())
-            )
+            dropped = self._has_work()
             self.replace_in_force_model(self.model, with_se=self.with_se)
             if dropped:
                 regridded = ", ".join(name for name, move in moves.items() if move is None)
@@ -911,7 +933,7 @@ class EditorSession:
         model,
         names: list[str],
         *,
-        n_points: int,
+        n_points,
         centering: str,
         with_se: bool,
         train_data=None,
@@ -942,18 +964,20 @@ class EditorSession:
                 raise EditorValueError(f"Interactions are not editable in v1: {name!r}")
             if name not in model._specs:
                 raise EditorKeyError(f"Term not found: {name!r}")
+            points = chart_points(n_points, model._specs[name], *refit_data, name)
             ti = model.term_inference(
                 name,
                 with_se=with_se,
-                n_points=n_points,
+                n_points=points,
                 centering=centering,
             )
             term = term_from_inference(ti)
+            term.metadata["n_points"] = points
             if centering != "native":
                 native_ti = model.term_inference(
                     name,
                     with_se=False,
-                    n_points=n_points,
+                    n_points=points,
                     centering="native",
                 )
                 EditorSession._attach_native_log_effect(term, native_ti)
@@ -1046,7 +1070,13 @@ class EditorSession:
         if editable.x is None:
             raise EditorTypeError(f"Term {term!r} does not have a numeric x grid.")
         lo, hi = sorted((float(start), float(stop)))
-        idx = np.flatnonzero((editable.x >= lo) & (editable.x <= hi)).astype(np.intp)
+        x = np.asarray(editable.x, dtype=np.float64)
+        # Treat a grid point within 1e-3 of a grid step of lo/hi as matching, excluding the
+        # opposite side of a jump discontinuity whose two points sit closer than that.
+        near = 1e-3 * np.ptp(x) / x.size
+        after = (x >= lo) | ((x >= lo - near) & (np.diff(x, append=np.inf) > near))
+        before = (x <= hi) | ((x <= hi + near) & (np.diff(x, prepend=-np.inf) > near))
+        idx = np.flatnonzero(after & before).astype(np.intp)
         self._selection[term] = idx
         return self
 
@@ -1417,23 +1447,24 @@ class EditorSession:
         *,
         n_handles: int | None,
     ) -> None:
-        """Set one coefficient, and every smooth level to the spline it draws.
+        """Set one spline coefficient and shift every smooth level by the spline's change there.
 
-        The levels become ``B(level positions) @ c``. Special levels have no
-        place on the spline, so the edit leaves them alone. The record keeps
-        the coefficients, so the next handle starts from them.
+        Levels previously edited off the spline keep their offset from it, matching the live
+        drag preview. Special levels stay unchanged; the record stores the coefficients so
+        subsequent handle moves start from them.
         """
         coefficients = self.ordered_spline_coefficients(term, geometry)
         moved, column = ordered_control_after_move(
             geometry, coefficients, handle_index, log_effect, n_handles=n_handles
         )
         smooth = geometry.level_index
+        before = self.terms[term].edited_log_effect[smooth].copy()
         self._commit(
             term,
             "control_point",
             smooth,
-            self.terms[term].edited_log_effect[smooth].copy(),
-            geometry.level_basis @ moved,
+            before,
+            before + geometry.level_basis[:, column] * (moved[column] - coefficients[column]),
             {
                 "handle_index": handle_index,
                 "log_effect": log_effect,
@@ -1763,6 +1794,12 @@ class EditorSession:
             )
         ]
 
+    def _hand_edited_terms(self) -> list[str]:
+        """Return :meth:`edited_terms` plus terms already edited before the opened model was saved."""
+        names = {*self.edited_terms(), *apply.kept_edits(self.model)}
+        names.update(apply.unkept_edits(self.model))
+        return [name for name in self.model._specs if name in names]
+
     def edited_offset(
         self,
         terms: str | list[str] | tuple[str, ...] | None = None,
@@ -1774,9 +1811,10 @@ class EditorSession:
 
         This is the additive offset to pass to ``fit``/``fit_reml`` when the
         edited terms should be treated as fixed rating factors. If ``terms`` is
-        omitted, all changed terms in the session are used. A held smooth of
-        the model's own offset (``OFFSET``) reads the rows' offset:
-        ``offset`` when given, else the training rows' own.
+        omitted, all hand-edited terms are used, including edits already
+        saved on the opened model. A held smooth of the model's own offset
+        (``OFFSET``) reads the rows' offset: ``offset`` when given, else the
+        training rows' own.
         """
         from superglm.offset_input import OFFSET, offset_frame
 
@@ -1799,16 +1837,27 @@ class EditorSession:
                 raise EditorKeyError(f"Offset data is missing column {name!r}.")
         n = len(frame)
         offset = np.zeros(n, dtype=np.float64)
+        held = self._held_terms(names)
+        edited = apply.model_for_split_scoring(self.model, {name: held[name] for name in names})
         for name in names:
             values, spec = frame.column_array(name), self.model._specs[name]
-            if self.terms[name].levels is None:
+            if held[name].levels is None:
                 values = numbers_of(spec, values)
-            if isinstance(spec, _SplineBase):
-                # Enforce extrapolation="error" as predict() does; the return value is
-                # discarded, so "extend" still holds the end values here.
-                prepare_eval_points(spec, values)
-            offset += term_offset_values(self.terms[name], values)
+            if not isinstance(spec, _SplineBase | Polynomial):
+                offset += term_offset_values(held[name], values)
+                continue
+            # Score the curve as ``predict`` does, anchored to the chart's starting native offset.
+            offset += apply.scored_curve(edited, name, values)
+            offset -= apply.scored_curve(edited, name, np.asarray(held[name].x)[:1])
+            offset += native_log_effect_values(held[name])[0]
         return offset
+
+    def _held_terms(self, names: list[str]) -> dict[str, EditableTerm]:
+        """Return ``EditableTerm`` objects for ``names``, building any omitted from the open session from the model."""
+        left_out = [name for name in names if name not in self.terms]
+        return self.terms | self._editable_terms_from_model(
+            self.model, left_out, n_points=None, centering="native", with_se=False
+        )
 
     def edited_offset_factor(
         self,
@@ -1879,8 +1928,9 @@ class EditorSession:
             held_terms=names,
         )
 
+        held = self._held_terms(names)
         refit_model._editor_offset = _held_offset_tag(
-            self.model, names, [held_curve(self.terms[name]) for name in names], base_offset
+            self.model, names, [held_curve(held[name]) for name in names], base_offset
         )
         return refit_model
 
@@ -2451,7 +2501,7 @@ class EditorSession:
         new_terms = self._editable_terms_from_model(
             model,
             list(self._term_names),
-            n_points=self.n_points,
+            n_points=self._points_to_keep(),
             centering=self.centering,
             with_se=with_se,
             train_data=effective_train,
@@ -2542,14 +2592,15 @@ class EditorSession:
         self,
         terms: str | list[str] | tuple[str, ...] | None,
     ) -> list[str]:
+        edited = self._hand_edited_terms()
         if terms is None:
-            names = self.edited_terms()
-            if not names:
+            if not edited:
                 raise EditorValueError("No edited terms are available to convert into an offset.")
-            return names
+            return edited
         names = [terms] if isinstance(terms, str) else list(terms)
         for name in names:
-            self._require_term(name)
+            if name not in edited:
+                self._require_term(name)
         return names
 
     def _require_offset_smooth_held(self, names: list[str]) -> None:
@@ -2805,7 +2856,7 @@ class EditorSession:
         ti = source_model.term_inference(
             term,
             with_se=False,
-            n_points=self.n_points,
+            n_points=self.terms[term].metadata.get("n_points", self.n_points),
             centering=self.centering,
         )
         fresh = term_from_inference(ti)
@@ -2954,7 +3005,7 @@ def edit(
     model,
     terms: list[str] | tuple[str, ...] | None = None,
     *,
-    n_points: int = 200,
+    n_points: int | None = None,
     centering: str = "native",
     with_se: bool = True,
     train_data=None,

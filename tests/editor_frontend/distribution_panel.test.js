@@ -208,15 +208,12 @@ test("a gamma CV above GAMMA_CV_MAX is drawn at GAMMA_CV_MAX and shown pinned", 
   assert.equal(model.rows[1].spreadPinned, true);
   const capped = lawOf("gamma", [6.0, Math.log(GAMMA_CV_MAX)], [LOG, LOG]);
   assert.equal(model.rows[1].beyond, capped.sf(AMOUNT.value));
-  assert.ok(
-    model.rows[1].title.endsWith(
-      `The CV is drawn at ${GAMMA_CV_MAX}, the largest the panel computes.`
-    )
-  );
-  assert.ok(!model.rows[0].title.includes("The CV is drawn"));
-  assert.equal(
+  // The words say the figures, not only the picture, are read at the cap.
+  assert.match(model.rows[1].title, /CV is drawn at 20, the largest the panel computes.*figures.*20/);
+  assert.ok(!model.rows[0].title.includes("CV is drawn"));
+  assert.match(
     model.spreadNote,
-    `Where the CV exceeds ${GAMMA_CV_MAX}, the panel draws it at ${GAMMA_CV_MAX}, the largest it computes: age b.`
+    /^Where the CV exceeds 20, the panel draws it at 20, the largest it computes: age b\..*chance.*percentiles.*20/
   );
   assert.ok(model.fan.columns[1].spreadPinned);
   // Level rows are labelled by their level.

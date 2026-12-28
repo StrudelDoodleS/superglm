@@ -95,7 +95,8 @@ class ShapeRepairRecord:
     certificate measures it. ``largest_change`` is the largest change of the curve on the
     repair grid, on the linear-predictor scale; ``log_scale`` says that scale is a log, so the
     change is a log relativity. ``intercept_shift`` is how far the parameter's intercept moved
-    when it was re-estimated with every term held at its repaired value. ``flat`` says the
+    when it was re-estimated with every term held at its repaired value, or shifted to
+    keep the training rows' predicted total. ``flat`` says the
     repair published the term flat, its curve zero, as no curve the rule allows fitted better
     than the term dropped.
     """

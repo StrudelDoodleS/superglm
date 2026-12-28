@@ -1308,7 +1308,7 @@ class CVRunPlan(_Plan):
     fit_kwargs: dict[str, Any]
     scoring: tuple[str, ...]
     splitter: str | None
-    n_points: int
+    n_points: Any
     # The supplied result's fit_ncv group labels, passed again so each fold holds out as it did.
     groups: NDArray | None = None
 
@@ -1343,7 +1343,7 @@ def capture_cv_run(session) -> CVRunPlan:
         fit_kwargs=dict(cv.fit_kwargs or {}),
         scoring=supplied or tuple(name for name, *_ in _metrics_of(session.model)),
         splitter=cv.splitter,
-        n_points=session.n_points,
+        n_points=session._chart_points,
         groups=getattr(cv, "ncv_groups", None),
     )
 
@@ -1770,7 +1770,7 @@ class FinalFitPlan(_Plan):
     test: EvaluationDataset | None
     edited: dict[str, EditableTerm]
     pending: int
-    n_points: int
+    n_points: Any
 
 
 def capture_final_fit(session) -> FinalFitPlan:
@@ -1796,7 +1796,7 @@ def capture_final_fit(session) -> FinalFitPlan:
         test=session._evaluation_data.get("test"),
         edited=standing_edits(session),
         pending=len(session.pending),
-        n_points=session.n_points,
+        n_points=session._chart_points,
     )
 
 
@@ -1855,7 +1855,14 @@ def run_final_fit(plan: FinalFitPlan, context) -> FinalFit:
         context.progress("carrying", terms=sorted(plan.edited))
         with held_warnings():  # Prediction notices during statistics refresh are emitted below.
             model = model_with_edited_curves(
-                model, plan.edited, X, y, sample_weight, offset, n_points=plan.n_points
+                model,
+                plan.edited,
+                X,
+                y,
+                sample_weight,
+                offset,
+                n_points=plan.n_points,
+                drawn_on=plan.model,
             )
         context.check()
         held_back = bool(refit_at_guard) and not _predictor_at_guard(

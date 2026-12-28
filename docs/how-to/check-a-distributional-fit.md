@@ -511,6 +511,22 @@ the dependence the shared coefficient draws induce — which is why the book
 99th percentile is not the sum of the rows' 99th percentiles. With prior
 weights, what the book pays is `Σ w y`: the rate times the exposure that
 bought it.
+
+For families with a single log-linked mean parameter (`PoissonLS`, `GammaLS`,
+`TweedieLSS`, `NegativeBinomialLS`, mean-parametrised `LogNormalLS` and
+log-linked `GaussianLS`), simulated totals centre on the weighted sum of
+`predict` rather than carrying the `exp(v / 2)` normal-draw inflation from
+thin levels, so on Poisson training rows `total_mean` matches the observed
+total. When a random effect is present, each row retains a family-specific
+share of the random effect's link-scale variance given the other coefficients:
+`0` for Poisson, `1` for Gamma, the variance power minus `1` for Tweedie,
+`mean / (mean + theta)` for negative binomial, `1/2` for log-normal and `-1`
+for Gaussian (holding 88% to 90% coverage of 90% intervals for future totals
+in controlled simulations). Other families — including generalised gamma,
+zero-inflated and hurdle distributions — keep uncentred normal draws, which
+average `exp(v / 2)` times `predict` where `v` is the row's link-scale
+variance. `posterior_bounds` keeps uncentred draws for every family, so the
+sum of its `mean` column is not the portfolio total: use `portfolio`.
 ```
 
 Under all four sits one primitive, and you can call it directly for any

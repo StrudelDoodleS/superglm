@@ -419,9 +419,14 @@ def load_session(session_cls, path: str | Path, *, model):
     session = session_cls.from_model(
         model,
         terms=[term["name"] for term in term_payloads],
-        n_points=int(payload.get("n_points", 200)),
+        # Restore each curve's saved grid size because the rows that chose it may not be present.
+        n_points={
+            term["name"]: term["metadata"].get("n_points", payload.get("n_points", 200))
+            for term in term_payloads
+        },
         centering=str(payload.get("centering", "native")),
     )
+    session.n_points = int(payload.get("n_points", 200))
     session._level_orders = {
         str(name): [str(label) for label in labels]
         for name, labels in payload.get("level_orders", {}).items()

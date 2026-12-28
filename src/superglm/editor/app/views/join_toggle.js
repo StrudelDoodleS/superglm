@@ -72,7 +72,9 @@ export function bindJoinToggle(root, { onChange }) {
   function onClick(event) {
     const element = event.target instanceof Element ? event.target.closest("[data-join]") : null;
     if (!(element instanceof HTMLButtonElement) || !root.contains(element)) return;
-    if (isDisabled(element)) return;
+    // Clicking the already active join changes nothing, so do not record it as a preference
+    // for other terms (a degree-1 spline always shows Corner).
+    if (isDisabled(element) || element.getAttribute("aria-checked") === "true") return;
     const join = element.dataset.join;
     if (isShapeJoin(join)) onChange(join);
   }

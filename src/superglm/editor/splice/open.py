@@ -352,7 +352,7 @@ def open_splice_pieces(
     train_data: Any,
     validation_data: Any = None,
     test_data: Any = None,
-    n_points: int = 200,
+    n_points: Any = None,
     with_se: bool = True,
     amount_unit: str | None = None,
     centering: str = "native",
@@ -429,7 +429,7 @@ def cv_rows(splice: Any, cv_data: Any) -> EvaluationDataset | None:
 
 
 def piece_sessions(
-    view: SpliceModelView, keys: Mapping[str, Sequence[str]], *, n_points: int, with_se: bool
+    view: SpliceModelView, keys: Mapping[str, Sequence[str]], *, n_points: Any, with_se: bool
 ) -> dict[str, Any]:
     """One ``EditorSession`` per piece of the fit ``view`` reads now, in the editor's piece
     order, holding the terms of ``keys`` (each piece's own keys) over the rows that piece was

@@ -16,7 +16,9 @@ Fixture provenance (all synthetic):
   mgcv ``nb()`` theta: 0.99574. v0.28.0 published theta_hat = 0.5541 (-45%).
 """
 
+import html
 import math
+import pickle
 import re
 import warnings
 from pathlib import Path
@@ -26,9 +28,10 @@ import pandas as pd
 import pytest
 from scipy.stats import chi2
 
-from superglm import Constraint, LambdaPolicy, PSpline, RandomEffect, SuperGLM
+from superglm import Constraint, LambdaPolicy, Numeric, PSpline, RandomEffect, SuperGLM
 from superglm.distributions import NegativeBinomial
 from superglm.features.spline import CubicRegressionSpline
+from superglm.profiling.nb import NBThetaBoundWarning
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -231,6 +234,24 @@ class TestLargeThetaScoreStability:
         solve = solve_theta(y, mu, weights, 1.0, weight_semantics="frequency", bounds=(1e-8, 1e8))
         assert solve.at_upper
         assert solve.theta == 1e8
+
+    def test_one_light_policy_does_not_put_every_row_on_the_cancelling_form(self):
+        """A user estimating NB2 size on under-dispersed weighted counts would see a spurious finite converged size near 1e7 if one light row forced every row onto the cancelling digamma form.
+
+        With 0 or 1 events per row at a common rate, the exact score is positive at every finite
+        size; the search must stop at the upper bound (1e8) with ``converged=False`` and warn on
+        the Poisson limit.
+        """
+        w = np.tile(np.r_[0.003, np.full(9, 0.25), np.full(20, 0.5), np.ones(70)], 2)
+        claims = np.tile(np.r_[0.0, np.ones(4), np.zeros(95)], 2)
+        X = pd.DataFrame({"x": np.repeat([0.0, 1.0], 100)})
+        model = SuperGLM(
+            family=NegativeBinomial(1.0), features={"x": Numeric()}, selection_penalty=0.0
+        )
+        with pytest.warns(NBThetaBoundWarning, match="Poisson limit"):
+            result = model.estimate_theta(X, claims / w, sample_weight=w)
+        assert result.theta_hat == 1e8
+        assert not result.converged
 
 
 class TestAlternationToleranceIsRelative:
@@ -509,6 +530,25 @@ class TestThetaBesideARandomEffect:
         given = self._fit(X, y, model.theta_)
         np.testing.assert_allclose(given.predict(X), model.predict(X), rtol=1e-4)
 
+    def test_the_reported_objective_compares_two_sizes_under_prior_weights(self):
+        """A user comparing REML objectives across NB2 sizes under prior weights would see the largest size look best if the objective dropped the theta-dependent prior-weight normaliser."""
+        rng = np.random.default_rng(3)
+        broker = np.repeat(np.arange(60), 10)
+        w = rng.integers(1, 6, broker.size).astype(float)
+        mu = 0.8 * np.exp(rng.normal(0.0, 0.3, 60)[broker])
+        y = rng.poisson(w * mu * rng.gamma(1.5 * w, 1 / (1.5 * w))) / w
+        X = pd.DataFrame({"broker": broker.astype(str)})
+
+        def fit(theta):
+            model = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial(theta))
+            return model.fit_reml(X, y, sample_weight=w)
+
+        size = fit("auto").theta_
+        below, at, above = (
+            fit(size * math.exp(step)).reml_diagnostics()["objective"] for step in (-0.1, 0.0, 0.1)
+        )
+        assert abs(0.05 * (below - above) / (below - 2.0 * at + above)) < 0.02
+
     def test_a_size_the_rows_cannot_tell_from_the_random_effect_is_said(self):
         """Thin random-effect count models emit one warning kept on the result; dense ones stay quiet.
 
@@ -524,6 +564,124 @@ class TestThetaBesideARandomEffect:
             warnings.simplefilter("error", UserWarning)
             ordinary = self._fit(*self._brokers(20, 60), "auto")
         assert ordinary._nb_profile_result.warnings == []
+
+    @pytest.mark.parametrize("seed, scatter", [(1, 0.5), (6, 0.15)], ids=["varied", "flat"])
+    def test_the_interval_chooses_the_smoothing_anew(self, seed, scatter):
+        """A user requesting a 95% NB2 size interval after ``fit_reml()`` on thin random-effect levels would get a fixed-mean interval 1.4 to 1.8 times too narrow (or too short at the top when the effect collapses) if smoothing were not re-selected at each endpoint."""
+        rng = np.random.default_rng(seed)
+        broker = np.repeat(np.arange(200), 2)
+        mu = np.exp(rng.normal(0.0, scatter, 200)[broker])
+        X = pd.DataFrame({"broker": broker.astype(str)})
+        y = rng.poisson(mu * rng.gamma(1.2, 1 / 1.2, 400)).astype(float)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            model = self._fit(X, y, "auto")
+        result = model._nb_profile_result
+        assert (model.result.effective_df < 1.1) == (scatter < 0.5)
+        least = model.reml_diagnostics()["objective"]
+        for end in result.ci():
+            rise = self._fit(X, y, end).reml_diagnostics()["objective"] - least
+            assert 2.0 * rise == pytest.approx(chi2.isf(0.05, 1), rel=0.01)
+
+    @pytest.mark.parametrize("lost", ["released", "changed", "returned"])
+    def test_an_interval_without_its_rows_is_said_not_to_be_profiled(self, lost):
+        """A user fitting with ``retain_fit_state=False`` or mutating the training frame would either retain unwanted row copies on ``estimate_theta()``'s result or receive an unwarned fixed-mean interval from ``ci()``."""
+        X, y = self._brokers(5, 40)
+        X["unused"] = "a text to look for"
+        family = NegativeBinomial(1.0 if lost == "returned" else "auto")
+        kept = lost == "changed"
+        model = SuperGLM(features={"broker": RandomEffect()}, family=family, retain_fit_state=kept)
+        if lost == "returned":
+            result = model.estimate_theta(X, y, fit_mode="reml")
+        else:
+            result = model.fit_reml(X, y)._nb_profile_result
+        assert (b"a text to look for" in pickle.dumps(result)) == kept
+        if lost == "changed":
+            X["broker"] = X["broker"].to_numpy()[::-1]
+        with pytest.warns(UserWarning, match="interval could not be profiled"):
+            lower, upper = result.ci()
+        assert lower < model.theta_ < upper
+        assert model.summary()._info["nb_theta_ci"] == (lower, upper)
+        assert model.summary()._info["nb_theta_ci_status"] == "censored, approximate"
+
+    @staticmethod
+    def _three_rows_a_broker(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+        rng = np.random.default_rng(seed)
+        broker = np.tile(np.arange(30), 3)
+        mu = np.exp(rng.normal(0.0, 0.5, 30)[broker])
+        y = rng.negative_binomial(1.2, 1.2 / (1.2 + mu)).astype(float)
+        return pd.DataFrame({"broker": broker.astype(str)}), y
+
+    def test_rows_that_say_nothing_do_not_narrow_the_interval(self):
+        """A user with zero-weight rows alongside thin levels would get a narrowed fixed-mean interval (0.373 to 1.267 instead of 0.365 to 1.701) if row counts gated REML profiling."""
+        X, y = self._three_rows_a_broker(42)
+        padded = pd.concat([X] + [X.iloc[:30]] * 97, ignore_index=True)
+        counts, weights = np.r_[y, np.zeros(2910)], np.r_[np.ones(90), np.zeros(2910)]
+        model = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial("auto"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            alone = self._fit(X, y, "auto")._nb_profile_result.ci()
+            model.fit_reml(padded, counts, sample_weight=weights)
+        np.testing.assert_allclose(model._nb_profile_result.ci(), alone, rtol=1e-3)
+        np.testing.assert_allclose(alone, (0.3645, 1.7007), rtol=1e-3)
+
+    def test_the_intervals_refits_converge_or_are_said_not_to(self):
+        """A user who passed a tight ``max_reml_iter`` to ``fit_reml()`` would get a biased size interval (0.774 instead of 0.728 at the lower end) from unconverged refits, or no warning when a refit fails to converge."""
+        X, y = self._three_rows_a_broker(6)
+        short, full = (
+            SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial("auto"))
+            .fit_reml(X, y, max_reml_iter=allowed)
+            ._nb_profile_result
+            for allowed in (2, None)
+        )
+        assert short.converged
+        np.testing.assert_allclose(short.ci(), full.ci(), rtol=2e-3)
+        full._refits.limits["max_pirls_iter"] = 1
+        with pytest.warns(UserWarning, match="90% interval could not be profiled"):
+            full.ci(alpha=0.1)
+
+    def test_a_summary_never_refits_and_ci_refits_once(self, monkeypatch):
+        """A user calling ``summary()``, ``metrics().summary()``, workbook export or editor summary after ``fit_reml()`` would pay unexpected refits or see unmarked narrow intervals before ``ci()`` has run, or repeat refits on a second ``ci()``."""
+        import superglm.model.fit_ops as fit_ops
+        from superglm.editor.widget import _profile_estimate_payload
+        from superglm.export.summary import build_summary_export_payload
+
+        X, y = self._brokers(2, 200)
+        model = self._fit(X, y, 1.0)
+        with pytest.warns(UserWarning, match="times as wide") as caught:
+            result = model.estimate_theta(X, y, fit_mode="reml")
+        fits, fit = [], fit_ops._fit_reml_in_workspace
+        monkeypatch.setattr(
+            fit_ops, "_fit_reml_in_workspace", lambda *a, **k: fits.append(1) or fit(*a, **k)
+        )
+
+        def shown():
+            summaries = model.summary(), model.metrics(X, y).summary()
+            book = build_summary_export_payload(model)
+            row = {row.metric: row.value for row in book.overview}
+            editor = _profile_estimate_payload(result, "nb2_theta")
+            seen = {
+                (*each._info["nb_theta_ci"], each._info["nb_theta_ci_status"]) for each in summaries
+            }
+            seen.add(tuple(row[f"NB2 Theta CI {part}"] for part in ("Lower", "Upper", "Status")))
+            seen.add(tuple(editor[part] for part in ("ci_low", "ci_high", "ci_status")))
+            assert len(seen) == 1
+            page = html.unescape(summaries[0]._repr_html_())
+            texts = " ".join(str(summaries[0]).split()), page
+            return *seen.pop(), (*texts, " ".join(book.notes))
+
+        lower, upper, status, texts = shown()
+        assert status == "approximate"
+        assert all("] approximate" in text for text in texts[:2])
+        for text in texts:
+            assert "takes the fitted means as known" in text and str(caught[0].message) in text
+        assert not fits
+        ends, paid = result.ci(), len(fits)
+        assert ends[0] < lower and upper < ends[1]
+        *exact, texts = shown()
+        assert exact == [*ends, "available"]
+        assert not any("approximate" in text or "times as wide" in text for text in texts)
+        assert result.ci() == ends and len(fits) == paid > 0
 
     def test_estimate_theta_by_reml_finds_the_size_fit_reml_does(self):
         """``estimate_theta(fit_mode="reml")`` matches ``fit_reml`` with ``NegativeBinomial("auto")``.
@@ -566,13 +724,14 @@ class TestThetaBesideARandomEffect:
         y = rng.negative_binomial(3, 3 / (3 + mu)).astype(float)
         return pd.DataFrame({"broker": broker.astype(str)}), y
 
+    @pytest.mark.pins_behaviour
     @pytest.mark.parametrize("seed, warns", [(2, False), (3, True)])
     def test_the_interval_factor_is_the_solutions_not_the_searchs(self, seed, warns):
         """The warning's interval factor reflects local curvature at the solution, independent of start.
 
         If this fails, the factor depends on the starting smoothing strength: a collapsed random
         effect (seed 2, local factor 1.008) warns with 2.6x-3.0x, and seed 3 (local factor 2.1)
-        shifts between 1.9x and 2.8x.
+        shifts between 1.9x and 2.8x. The profiled interval from ``ci()`` must also be independent of the starting smoothing strength.
         """
         X, y = self._single_policy_brokers(seed)
 
@@ -581,6 +740,7 @@ class TestThetaBesideARandomEffect:
             family = NegativeBinomial(theta)
             return SuperGLM(features=features, family=family, spline_penalty=start).fit_reml(X, y)
 
+        ends = []
         for start in (2.0, 100.0):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
@@ -593,6 +753,8 @@ class TestThetaBesideARandomEffect:
             assert len(told) == len(result.warnings) == int(warns)
             for factor in told:
                 assert float(factor) == pytest.approx(math.sqrt(fixed_mean / joint), rel=0.05)
+            ends.append(result.ci())
+        np.testing.assert_allclose(ends[0], ends[1], rtol=0.01)
 
     def test_an_unfinished_search_gives_no_factor(self, monkeypatch):
         """An unfinished joint search warns that size and levels barely separate, omitting any factor.
@@ -653,6 +815,16 @@ class TestTheSizeSearchSmoothsAsTheFit:
             assert result._optimum()[0] == pytest.approx(result.theta_hat, rel=1e-3)
             sizes.append(result.theta_hat)
         assert sizes[0] == pytest.approx(sizes[1], rel=1e-3)
+
+    def test_a_fixed_strength_under_a_shape_rule_has_its_interval_refitted(self):
+        """A user combining a fixed smoothing strength with an inactive shape rule would get the narrower fixed-mean interval (1.247 to 1.878 instead of 1.238 to 1.896) if the REML criterion were not profiled."""
+        X, y = self._curve()
+        free, ruled = (
+            self._model(held=1e4, **rule).fit_reml(X, y)._nb_profile_result.ci()
+            for rule in ({}, {"constraint": Constraint.fit.increasing})
+        )
+        np.testing.assert_allclose(ruled, free, rtol=1e-3)
+        np.testing.assert_allclose(free, (1.238, 1.896), rtol=1e-3)
 
     def test_a_size_that_misses_at_the_published_fit_is_not_converged(self, monkeypatch):
         """With every smoothing parameter fixed under a shape rule, theta is checked at the published fit.

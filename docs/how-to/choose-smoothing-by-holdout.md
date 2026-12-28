@@ -94,7 +94,7 @@ age, 44.1 on men's age difference, 19.0 on seniority). Its curves turn 20 times
 for women and 27 times for men, sitting between 9.9% below (at age 12) and
 13.0% above (at age 0) `fit_ncv`'s curve for women, and between 8.2% below (at
 age 89) and 8.8% above (at age 40) for men. Holding out each policy with
-`fit_ncv` converges in 13 evaluations at 74.1 total degrees of freedom (20.4 on
+`fit_ncv` converges in 21 evaluations at 74.1 total degrees of freedom (20.4 on
 women's age, 11.1 on men's difference, 18.6 on seniority) and leaves 4 turning
 points on each age curve.
 
@@ -186,8 +186,8 @@ central 90% of exposure, the curves differ by at most 2.0% on driver age (ages
 31 to 69) and 1.3% on vehicle age (ages 8 to 46), reaching 6.5% only at driver
 age 85 (the end of the range) and 2.6% at vehicle age 0. On five folds of
 unseen insureds, held-out Poisson deviance per row is 0.507529 for `fit_reml`
-(mean EDF 63.2) and 0.507556 for `fit_ncv` (mean EDF 63.5): a difference of
-+0.000028 (+0.0055%, SD 0.000026; `fit_ncv` better on 1 of 5 folds). Because
+(mean EDF 63.2) and 0.507542 for `fit_ncv` (mean EDF 62.5): a difference of
++0.000013 (+0.0026%, SD 0.000030; `fit_ncv` better on 2 of 5 folds). Because
 the held-out criterion is flat there, `fit_ncv`'s fold EDF moves slightly more
 from fold to fold (59.1 to 66.8 against 61.5 to 65.5) with no effect on the
 score.
@@ -322,8 +322,7 @@ model.fit_ncv(X, y, neighbours=neighbours)
 On a simulated $16 \times 16$ hexagonal grid (256 cells) with a local 1-ring
 disturbance, removing each cell's 2-ring neighbourhood (up to 19 cells; corner
 and edge cells remove 7 to 18) drops EDF from 52.2 (`fit_reml`, RMSE 0.374) to
-30.8 (`fit_ncv`, RMSE 0.302, a 19.3% reduction), though some pockets still
-remain:
+10.3 (`fit_ncv`, RMSE 0.235, a 37.0% reduction):
 
 ```{figure} ../images/ncv/spatial_ring_grid.png
 :name: fig-ncv-spatial-ring-grid
@@ -426,7 +425,7 @@ When rows share a customer or a month, start with a `RandomEffect` under
 | Rows share a customer you cannot name | Plain `fit_reml()` (`fit_ncv` without `groups=` does worse) |
 
 On 24 simulated fleet books (60 customers of 25 rows), `fit_reml()` with a
-customer `RandomEffect` gives curve error 0.107 against 0.136 for
+customer `RandomEffect` gives curve error 0.107 against 0.122 for
 `fit_ncv(groups=...)` and 0.196 for plain `fit_reml()` (smaller is better); its
 95% confidence bands hold the truth 96% of the time against 59% and 60% because
 both of the others treat rows as independent. The same holds for shared months.
@@ -467,7 +466,7 @@ Spanish portfolios above mark out the boundary:
   `RandomEffect`, when rows share a customer you cannot name, on motor-like
   frequency books where counts are close to Poisson and one insured's claims
   barely correlate across years (on the Spanish motor book the two methods
-  agree to within 0.0055% while `fit_ncv` does several times the work), or when
+  agree to within 0.0026% while `fit_ncv` does several times the work), or when
   you have only a handful of neighbourhoods.
 
 To make the small-neighbourhood and independent-row trade-offs concrete, the
@@ -490,23 +489,23 @@ RMSE ratio (`fit_ncv` / `fit_reml`) against the true curve over 50 random seeds 
 
 | Setting (50 seeds each) | `fit_ncv` closer | Median RMSE (`fit_reml`) | Median RMSE (`fit_ncv`) | Median ratio | 90th pct ratio | Worst ratio | Median work (`fit_reml` iter / `fit_ncv` evals) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Correlated groups (30 groups × 20 rows) | 48 / 50 | 0.246 | 0.172 | 0.71× | 0.88× | 1.02× | 5 / 10 |
-| Few groups (5 groups × 120 rows) | 21 / 50 | 0.348 | 0.367 | 1.00× | 1.12× | 1.94× | 6 / 8 |
-| Independent rows (600 rows, single-row) | 29 / 50 | 0.052 | 0.052 | 0.98× | 1.17× | 1.76× | 6 / 9 |
+| Correlated groups (30 groups × 20 rows) | 49 / 50 | 0.246 | 0.172 | 0.71× | 0.86× | 1.06× | 5 / 12 |
+| Few groups (5 groups × 120 rows) | 21 / 50 | 0.348 | 0.356 | 1.00× | 1.10× | 1.60× | 6 / 10 |
+| Independent rows (600 rows, single-row) | 30 / 50 | 0.052 | 0.051 | 0.97× | 1.17× | 1.76× | 6 / 10 |
 
 Read the three rows plainly:
 
 - **Where `fit_ncv` wins**: with 30 correlated groups, it beats `fit_reml` on
-  48 of 50 seeds (median ratio 0.71×, worst 1.02×).
+  49 of 50 seeds (median ratio 0.71×, worst 1.06×).
 - **Where `fit_ncv` loses — few groups**: with 5 groups, every fit warns that
   the criterion is noisy (50 of 50 seeds), `fit_ncv` loses on 29 of 50 seeds,
-  and the worst seed reaches 1.94× `fit_reml`'s error.
+  and the worst seed reaches 1.60× `fit_reml`'s error.
 - **Where `fit_ncv` does not pay — independent rows**: with no shared group
-  noise and a well-specified law, medians tie (0.0515 against 0.0520), mean
-  RMSE is slightly higher for `fit_ncv` (0.0548 against 0.0542), occasional
+  noise and a well-specified law, medians tie (0.0507 against 0.0520), mean
+  RMSE is slightly higher for `fit_ncv` (0.0546 against 0.0542), occasional
   seeds under-smooth up to 1.76×, and it still does more fitting work (median
-  10 inner solves against 6 REML iterations; on the 30-group model, also a
-  median of 300 leave-out factorisations).
+  11 inner solves against 6 REML iterations; on the 30-group model, also a
+  median of 360 leave-out factorisations).
 
 ### Practical limits to keep in mind
 
@@ -538,22 +537,14 @@ Read the three rows plainly:
   groups, 28 coefficients). Treat Poisson `fit_ncv` carefully on very small books, very large folds, or
   models with thin factor levels (see
   [How `fit_ncv` relates to `cross_validate`](#how-fit_ncv-relates-to-cross_validate)).
-- **Fitting cost**: `fit_ncv` typically takes about three times as long as
-  `fit_reml`. On the public French motor book (freMTPL2), measured on one
-  machine with default threads: `fit_reml` takes 4.6 s, `fit_ncv` with five
-  folds of policies takes 12.5 s (about 2.7 times `fit_reml`), and `fit_ncv`
-  with each policy held out takes 16.2 s (about 3.5 times `fit_reml`). It stays
-  within a few times `fit_reml` because each evaluation of the held-out
-  criterion costs about one ordinary coefficient fit plus a cheap update per
-  held-out group. When the two methods choose the same curves, that extra work
-  buys nothing.
-
-  ```{figure} ../images/ncv/cost_motor.png
-  :name: fig-ncv-cost-motor
-  :alt: Horizontal bars of wall time on the French motor book: fit_reml 4.6 s, fit_ncv with five folds of policies 12.5 s, fit_ncv with each policy held out 16.2 s.
-
-  Wall time of one complete fit of a Poisson claim frequency model to 80% of the French motor book (542,406 policies, 68 coefficients), on one machine with default threads. Each case ran twice, alternating; the bar is the mean and the circles are the two runs.
-  ```
+- **Fitting cost**: `fit_ncv` evaluates the held-out criterion across two
+  smoothing starts and does more work than `fit_reml`. On 80% of the public
+  French motor book (freMTPL2: 542,406 policies, 68 coefficients), `fit_ncv`
+  takes 22 criterion evaluations with five folds of policies and 16 with each
+  policy held out. Each evaluation costs about one ordinary coefficient fit
+  plus a cheap update per held-out group, so runtime stays within a small
+  multiple of `fit_reml`, though when both methods choose the same curves
+  that extra work buys nothing.
 - **Standard errors and scale**: `fit_ncv` chooses the smoothing parameters and
   then publishes the ordinary fit at those smoothing parameters. Standard
   errors, effective degrees of freedom and the Pearson scale are the same ones
@@ -749,8 +740,14 @@ interaction curve nearly straight), unless `lambda2_init` names every estimated
 component or `separation="ignore"` is set.
 
 The held-out deviance can have two local minima — one at a wigglier curve and
-one at a smoother one — and `fit_ncv` stops in whichever basin its local search
-reaches first. To check for another minimum, fit the same specification twice
+one at a smoother one. By default, `fit_ncv` searches from two starts — one
+where each penalty alone leaves half of its range unpenalised and a smoother
+one where it leaves a fifth — and returns the lower-scoring end (when
+`lambda2_init` is given, it searches from that start alone). Across 144
+simulated fleet books of the kind above, the two-start search ends more than
+0.001% above the best score found from any tried start in 4 books, compared
+with 23 from the first start alone. To check for another minimum, fit the same
+specification twice
 more and keep the fit with the lowest `ncv_diagnostics()["criterion_mean"]`:
 once from 100 times the first fit's smoothing
 (`model.fit_ncv(..., lambda2_init={name: 100 * value for name, value in first.ncv_diagnostics()["lambdas"].items()})`)
@@ -761,14 +758,13 @@ rather than a hundredth of the chosen smoothing matters when a curve came out
 nearly straight, because a hundredth of a very large smoothing parameter still
 leaves the curve nearly straight. Running both checks costs two extra `fit_ncv`
 fits. On the 24 simulated fleet books [above](#rows-that-share-a-customer-or-a-month),
-one of the two restarts finds a lower `criterion_mean` in 5 books, reducing the
-curve error in 4 and raising it in 1 (mean error moving from 0.198 to 0.131 on
-those 5, and from 0.136 to 0.122 across all 24). A lower held-out deviance is a
+one of the two restarts finds a lower `criterion_mean` in 1 book, leaving the
+curve error virtually unchanged (0.236 to 0.239). A lower held-out deviance is a
 check of the search rather than a guarantee of a better curve: on 24 simulated
 books of 680 policies with a separate curve per region and one claim-free
-region, one of the two restarts finds a lower `criterion_mean` in 8 books,
-reducing the log-rate error in 5 and raising it in 3 (mean error moving from
-0.266 to 0.301 on those 8, and from 0.261 to 0.273 across all 24).
+region, one of the two restarts finds a lower `criterion_mean` in 7 books,
+reducing the log-rate error in 4 and raising it in 3 (mean error moving from
+0.263 to 0.304 on those 7, and from 0.261 to 0.273 across all 24).
 
 ### Warnings you may see
 

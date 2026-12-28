@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -406,6 +407,29 @@ def test_direct_gamma_prepares_rows_once_and_reuses_reduced_stats(
     assert prepare_calls == 1
     assert len(forwarded_ids) >= 2
     assert len(set(forwarded_ids)) == 1
+
+
+@pytest.mark.parametrize("value", [3.0, 0.0, -2e5])
+@pytest.mark.parametrize("discrete", [False, True])
+def test_a_constant_gaussian_response_fits_under_reml(value: float, discrete: bool) -> None:
+    """A user calling ``fit_reml()`` on a constant Gaussian response (exact or binned) would hit a positive-deviance ValueError instead of fitting the constant cleanly with zero deviance."""
+    import pandas as pd
+
+    from superglm import RandomEffect, Spline, SuperGLM
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"x": rng.uniform(size=400), "g": rng.integers(0, 8, 400).astype(str)})
+    model = SuperGLM(
+        family="gaussian",
+        features={"x": Spline(n_knots=6), "g": RandomEffect()},
+        discrete=discrete,
+    )
+    model.fit_reml(X, np.full(400, value))
+    np.testing.assert_allclose(model.predict(X), value, rtol=1e-12, atol=1e-12)
+    assert model.reml_diagnostics()["converged"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        str(model.summary())
 
 
 @pytest.mark.pins_behaviour

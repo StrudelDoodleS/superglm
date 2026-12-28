@@ -15,7 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._roundoff import gamma
-from superglm.distributions import Poisson, clip_mu, scale_is_known
+from superglm.distributions import NegativeBinomial, Poisson, clip_mu, scale_is_known
 from superglm.group_matrix import DesignMatrix
 from superglm.reml.penalty_algebra import (
     build_penalty_matrix,
@@ -141,7 +141,9 @@ def reml_laml_objective(
     The known-scale branch below is unaffected by it -- the two contracts'
     log-likelihoods differ there only by a term in ``y`` and ``w``, and this
     objective is already defined up to additive constants -- so it is used
-    only where it changes a decision.
+    only where it changes a decision. For ``NegativeBinomial`` under prior weights,
+    the density normaliser depends on ``theta``, so the full prior-weighted density
+    is evaluated to make objective values comparable across sizes.
     """
     weight_semantics = validate_weight_semantics(weight_semantics)
     mu = None
@@ -405,7 +407,12 @@ def reml_laml_objective(
                 distribution, link, linear_predictor(dm, result, offset_arr), sample_weight
             )
             mu = working_mean(distribution, link, eta)
-        nll = -distribution.log_likelihood(y, mu, sample_weight, phi=1.0)
+        if isinstance(distribution, NegativeBinomial) and weight_semantics == "prior":
+            from superglm.distributions import prior_weight_log_density
+
+            nll = -float(np.sum(prior_weight_log_density(distribution, y, mu, sample_weight, 1.0)))
+        else:
+            nll = -distribution.log_likelihood(y, mu, sample_weight, phi=1.0)
     if true_mode_gain is not None:
         nll = nll - true_mode_gain
     evaluation = REMLObjectiveEvaluation(

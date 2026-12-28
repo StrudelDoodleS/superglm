@@ -15,6 +15,7 @@ import scipy.linalg
 from numpy.typing import NDArray
 from scipy.special import betaln, gammaln, xlogy
 
+from superglm._roundoff import EPS
 from superglm._utils import declared
 
 # ── Numerical guard constants for positive-mean families ─────────
@@ -30,6 +31,33 @@ def _zero_dispersion_floor(phi: float) -> float:
     """``phi``, or the smallest normal float where an exact fit leaves it 0; a positive ``phi``,
     subnormal included, is the law's own and is kept."""
     return _FLOAT64_MIN_NORMAL if phi == 0.0 else phi
+
+
+def no_spread(family: Distribution, y: NDArray, weights: NDArray, deviance: float) -> bool:
+    """Return whether a fit is exact to rounding, leaving a continuous family's likelihood unbounded.
+
+    Outside ``Gaussian``, only a constant positive-weight response qualifies so the decision does
+    not depend on the final solver iteration.
+    """
+    if scale_is_known(family):
+        return False
+    counted = y[weights > 0.0]
+    top = np.max(np.abs(counted), initial=0.0, keepdims=True)
+    if not isinstance(family, Gaussian) and (top[0] == 0.0 or np.any(counted != counted[0])):
+        return False
+    with np.errstate(all="ignore"):
+        residual = np.sqrt(deviance / np.sum(weights) * family.variance(top))
+    return bool(residual[0] <= 64.0 * EPS * top[0])
+
+
+def nothing_claimed(family: Distribution, y: NDArray, weights: NDArray) -> bool:
+    """Return whether all positive-weight responses are zero under an unbounded positive mean domain.
+
+    In that boundary case the intercept-only null model tends to mean 0 with null deviance and
+    null log-likelihood both equal to 0.
+    """
+    domain = mean_domain(family)
+    return domain.positive and not domain.bounded_above and not np.any(y[weights > 0.0])
 
 
 def _poisson_half_deviance(y: NDArray, mu: NDArray) -> NDArray:
@@ -440,7 +468,10 @@ class Gaussian:
         from superglm.solvers.dispersion import dispersion_likelihood_size
 
         size = dispersion_likelihood_size(sample_weight, weight_semantics=weight_semantics)
-        return GaussianScaleProfile(size, sample_weight, weight_semantics)
+        # Floor deviance at float64 rounding scale so an exact fit (such as a constant response) does not send phi to 0.
+        top = float(np.max(np.abs(y), initial=0.0, where=sample_weight > 0.0)) or 1.0
+        exact = float(np.sum(sample_weight)) * (EPS * min(top, 1e150)) ** 2
+        return GaussianScaleProfile(size, sample_weight, weight_semantics, exact)
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
         """Gaussian log-likelihood with dispersion φ = σ²."""

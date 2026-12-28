@@ -1432,6 +1432,11 @@ class SuperLSS:
         required monotone or curvature cone using the fit's penalised Hessian
         (other coefficients held fixed and the parameter's intercept profiled),
         then re-estimates that parameter's intercept on the joint likelihood.
+        For a single log-linked mean parameter, the mean's intercept instead
+        keeps the weighted predicted total of the training rows, unless the
+        model has editor edits or a row would leave the family's valid
+        parameter domain; a ``RuntimeWarning`` fires whenever a repair moves
+        the training predicted total by more than 1%.
         If the projection worsens the penalised objective relative to dropping
         the term, the repair continues toward the constrained optimum; if no
         feasible curve beats dropping the term, the term is published flat with
@@ -2911,6 +2916,11 @@ class SuperLSS:
         spread), and an undetermined scalar ``theta`` stays at its fitted value
         on every row, each with one warning.
 
+        With ``parameter_uncertainty=True``, log-linked means for the families
+        listed in :meth:`portfolio` are centred as described there; the
+        uncentred normal draws of :meth:`posterior_bounds` and
+        :meth:`posterior_draws` average higher on a log link.
+
         For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
         each draw samples one between-level effect shared across all rows of that
         level, and one warning names the level.
@@ -3202,6 +3212,16 @@ class SuperLSS:
         enters twice under prior semantics -- every row is simulated on its own
         prior-weighted law and what the book pays is ``sum w y`` -- and is
         refused under frequency semantics, which has no row-law slot.
+
+        For a single log-linked mean parameter in ``PoissonLS``, ``GammaLS``,
+        ``TweedieLSS``, ``NegativeBinomialLS``, mean-parametrised
+        ``LogNormalLS`` and log-linked ``GaussianLS``, ``total_mean`` averages
+        to the weighted sum of ``predict``, adjusted for a random effect by a
+        share of its link-scale variance given the other coefficients: 0 for
+        Poisson, 1 for Gamma, the variance power minus 1 for Tweedie,
+        ``mean / (mean + theta)`` for negative binomial, 1/2 for log-normal
+        and -1 for Gaussian. Other families keep uncentred normal draws, which
+        average above ``predict`` on a log link.
 
         For an unseen level of a ``RandomEffect`` or ``FactorSmooth(basis="fs")``,
         each draw samples one between-level effect shared across all rows of that

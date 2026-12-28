@@ -329,10 +329,12 @@ class TestMetricsCaching:
         assert refreshed is not cached
         assert refreshed.log_likelihood == pytest.approx(independent.log_likelihood)
 
+    @pytest.mark.pins_behaviour
     def test_mutated_fit_offset_invalidates_identity_cache(self):
+        """Pin that mutating the fit offset in place invalidates the identity cache (uses a curved response because an exact fit has no finite likelihood to compare)."""
         x = np.linspace(-1.0, 1.0, 120)
         X = pd.DataFrame({"x": x})
-        y = 0.4 + 0.7 * x
+        y = 0.4 + 0.7 * x + 0.1 * x**2
         offset = np.zeros_like(x)
         model = SuperGLM(
             family="gaussian",
@@ -1480,6 +1482,20 @@ class TestNullModel:
         assert zeros.null_log_likelihood == pytest.approx(0.0, abs=2e-10 * 100)
         ones = self._null_metrics("binomial", np.ones(100), np.repeat([-20.0, 20.0], 50))
         assert ones.null_deviance == pytest.approx(-2.0 * 100 * np.log1p(-1e-7), rel=1e-6)
+
+    @pytest.mark.parametrize("family", ["poisson", Tweedie(1.99)], ids=["poisson", "tweedie"])
+    @pytest.mark.parametrize("spread", [0.0, 1e-12, 1.0])
+    def test_a_claim_free_holdout_has_nothing_to_explain(self, family, spread):
+        """A user evaluating ``metrics()`` on an all-zero Poisson or Tweedie holdout would see negative explained deviance (-13.3, or -4,249 with tiny offset spread) or inflated null deviance (8,987 at p=1.99) instead of 0."""
+        rng = np.random.default_rng(0)
+        X = pd.DataFrame({"x": rng.uniform(size=500)})
+        model = SuperGLM(family=family, selection_penalty=0.0, features={"x": Numeric()})
+        model.fit(X, rng.poisson(0.2, 500).astype(float))
+        held = X.iloc[:50]
+        offset = np.linspace(0.0, spread, 50)
+        metrics = model.metrics(held, np.zeros(50), offset=offset)
+        assert metrics.null_deviance == metrics.null_log_likelihood == 0.0
+        assert metrics.explained_deviance == 0.0
 
     @staticmethod
     def _missed_poisson_offsets_120_apart():

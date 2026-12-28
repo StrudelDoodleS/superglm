@@ -7,11 +7,14 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
+import scipy.linalg  # noqa: F401  (scipy.special enters it; tests/test_import_compat.py)
 from numpy.typing import NDArray
+from scipy.special import logsumexp
 
 from superglm._family_link import pair_of
 from superglm._frame import as_eager_frame
 from superglm._utils import weighted_row_sum
+from superglm._warn import warn_caller
 from superglm.distributions import (
     Poisson,
     scale_is_known,
@@ -20,7 +23,7 @@ from superglm.features.constraint import rules_of
 from superglm.features.hand_drawn import carrying, drawn_on, drawn_part, follows
 from superglm.features.missing import curve_alone, numbers_of, record_claims
 from superglm.group_matrix import DesignMatrix, GroupMatrix
-from superglm.links import IdentityLink
+from superglm.links import IdentityLink, _is_shifted_log_link
 from superglm.model import fit_method
 from superglm.model.fit_state import (
     FittedStateRevision,
@@ -1541,6 +1544,33 @@ def flat_publication_message(term: str, kind: str) -> str:
     )
 
 
+def total_keeping_shift(before: NDArray, after: NDArray, weights: NDArray) -> float:
+    """Return the log-link intercept shift that gives ``after`` the weighted total of ``before``.
+
+    Multiplies every mean by one common factor (Lindholm and Wüthrich, *Scand. Actuar. J.* 2026(5),
+    section 3).
+    """
+    kept = weights > 0.0
+    return float(np.subtract(*(logsumexp(eta[kept], b=weights[kept]) for eta in (before, after))))
+
+
+def say_a_moved_total(before: NDArray, after: NDArray, weights: NDArray) -> None:
+    """Warn when a post-fit repair moves the weighted predicted total by over 1% of its magnitude."""
+    if before.ndim != 1:  # Multi-class probability arrays have no scalar total.
+        return
+    old, moved = float(weights @ before), float(weights @ (after - before))
+    size = float(weights @ np.abs(before))
+    if abs(moved) > 0.01 * size:
+        warn_caller(
+            f"apply_shape_postfit moved the predicted total of the training rows from "
+            f"{old:,.6g} to {old + moved:,.6g} ({moved / size:+.1%}) because the total was not "
+            "held by an intercept shift. A repair preserves the total for a log-linked mean with "
+            "an intercept, except on edited models, binned Poisson fits, or where holding the "
+            "total leaves a row without a valid distribution.",
+            RuntimeWarning,
+        )
+
+
 @dataclass
 class _PendingRepair:
     """One term whose declared post-fit shape has to be projected.
@@ -2052,6 +2082,21 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
             if kind in {"increasing", "decreasing"}:
                 work_model._monotone_repairs[name] = repair_result
 
+    from superglm.model.base import predict_eta_exact
+
+    # Score rows as ``predict`` does rather than on a binned grid. Canonical links (such as
+    # Poisson-log) hold the design's total via the likelihood; edited models have left the fit's total.
+    link, weights = work_model._link, scoring_weights_arr
+    before, after = (
+        predict_eta_exact(at, frame, scoring_offset, warn=False) for at in (model, work_model)
+    )
+    holds = pair_of(work_model._distribution, link).fisher_equals_observed
+    if _is_shifted_log_link(link) and not holds and not getattr(model, "_editor_edits", None):
+        shift = total_keeping_shift(before, after, weights)
+        move_public_intercept(work_model, shift)
+        after = after + shift
+    means = link.inverse(before), link.inverse(after)
+
     publish_revised_coefficients(work_model, revision_beta)
     _invalidate_repair_caches(work_model)
     from superglm.editor.apply import _refresh_fit_statistics
@@ -2080,4 +2125,5 @@ def _apply_shape_postfit(model, X, sample_weight, offset, *, n_grid: int):
     committed = revision.commit()
     for message in flat:
         warnings.warn(message, RuntimeWarning, stacklevel=4)
+    say_a_moved_total(*means, weights)
     return committed

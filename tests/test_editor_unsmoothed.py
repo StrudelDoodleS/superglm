@@ -112,8 +112,9 @@ def test_a_spline_line_is_the_refit_with_its_smoothing_off_and_every_other_held(
     assert line["note"] is None
 
 
+@pytest.mark.pins_behaviour
 def test_an_identity_link_line_is_the_refits_added_effect():
-    """On an identity link the line is drawn as the curve is, the amount added, not exp of it."""
+    """Pins that on an identity link the line is drawn as the curve is, the amount added, not exp of it."""
     x = np.linspace(0.0, 1.0, 160)
     X = pd.DataFrame({"x": x})
     y = 3000.0 + 100.0 * (x - 0.5)
@@ -126,7 +127,7 @@ def test_an_identity_link_line_is_the_refits_added_effect():
             features={"x": Spline(n_knots=4)},
         ).fit(X, y)
 
-    session = EditorSession.from_model(fitted(0.1), train_data=(X, y, None))
+    session = EditorSession.from_model(fitted(0.1), train_data=(X, y, None), n_points=200)
     line = unsmoothed_job(session, "x")()
     inference = fitted(0.0).term_inference(
         "x", with_se=False, n_points=session.n_points, centering=session.centering

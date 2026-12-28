@@ -1304,6 +1304,22 @@ def test_a_handle_drag_keeps_the_chart_and_rewrites_the_curve_in_place(open_edit
         page.mouse.up()
 
 
+def test_the_handles_slider_says_how_many_coefficients_have_no_handle(open_editor_page):
+    """A user lowering the Handles slider below the curve's coefficient count would get no tooltip explaining how many coefficients have no handle."""
+    with open_editor_page() as (page, session):
+        page.get_by_role("radiogroup", name="Chart tools").get_by_role(
+            "radio", name="Handles", exact=True
+        ).click()
+        handles = page.locator("#chart .control-handle")
+        handles.first.wait_for()
+        columns = len(session.control_points("curve")["build_log_effect"])
+        wrap = page.locator("#handleCountWrap")
+        assert handles.count() == columns and wrap.get_attribute("title") == ""
+        page.locator("#handleCount").fill("4")
+        page.wait_for_function("() => document.querySelectorAll('.control-handle').length === 4")
+        assert f"{columns} coefficients" in wrap.get_attribute("title")
+
+
 def test_a_zoom_leaves_out_the_hidden_points_until_the_wheel_rests(open_editor_page):
     with open_editor_page() as (page, _session):
         page.locator("#chart .point-layer[data-dense='true']").wait_for(state="attached")

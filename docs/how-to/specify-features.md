@@ -890,8 +890,10 @@ push the size toward the Poisson limit. Below about four rows per customer, the
 data still barely separate the size from customer-to-customer spread: the fit
 warns, naming the random effect. When the search converges, the fit remains
 usable and the warning usually states how much wider the size's confidence
-interval should be on the log scale, since the reported interval treats the
-fitted means as known.
+interval should be on the log scale, since the interval in `summary()` treats the
+fitted means as known. Calling `ci()` on the result of `estimate_theta()` profiles
+the REML criterion by re-estimating smoothing at each endpoint, accounting for that
+joint uncertainty.
 
 ## OrderedCategorical
 

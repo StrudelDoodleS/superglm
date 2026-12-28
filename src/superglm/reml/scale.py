@@ -13,7 +13,7 @@ from numpy.typing import NDArray
 from scipy.optimize import brentq
 from scipy.special import digamma, gammaln, polygamma, zeta
 
-from superglm._tweedie import TweedieRows, solve_log_phi
+from superglm._tweedie import TweedieRows, solve_log_phi, solve_ml_phi
 from superglm._utils import declared
 from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
 
@@ -885,6 +885,8 @@ class GaussianScaleProfile:
     likelihood_size: float
     sample_weight: NDArray = field(repr=False, compare=False)
     weight_semantics: str
+    # Minimum deviance floor corresponding to an exact fit within float64 rounding.
+    exact_deviance: float = 0.0
 
     @functools.cached_property
     def saturated_log_weight(self) -> float:
@@ -903,7 +905,7 @@ class GaussianScaleProfile:
                 "before calling fit_reml()."
             )
         return profile_gaussian_reml_scale(
-            penalized_deviance,
+            max(penalized_deviance, self.exact_deviance),
             self.likelihood_size,
             penalty_nullity,
             saturated_log_weight=self.saturated_log_weight,
@@ -948,6 +950,8 @@ class TweedieScaleProfile:
         return profile_tweedie_reml_scale(self.rows, penalized_deviance, penalty_nullity)
 
     def phi(self, penalized_deviance: float, penalty_nullity: float) -> float:
+        if penalty_nullity == 0.0:
+            return solve_ml_phi(self.rows, penalized_deviance).phi
         return self.profile(penalized_deviance, penalty_nullity).phi
 
     def no_residual_size(self, penalty_nullity: float) -> bool:

@@ -806,6 +806,20 @@ def test_a_waiting_range_is_a_dashed_box_until_refit_pins_it(open_editor_page):
         assert page.locator("#chart .shape-range").count() == 1
 
 
+def test_a_waiting_ranges_tag_is_fitted_again_when_the_fonts_land(open_editor_page):
+    """A user viewing a waiting shape range drawn before web fonts finish loading would see its tag stay truncated ('Line') instead of refitting once fonts arrive."""
+    with open_editor_page() as (page, session):
+        session.stage_structural(
+            "shape", "curve", {"lo": 3.0, "hi": 5.0, "degree": 1, "join": "tangent"}
+        )
+        _reload_editor(page, "curve")
+        page.wait_for_function("() => document.fonts.status === 'loaded'")
+        for size, tag in (("40px", "Line"), ("4px", "Line · waiting for refit")):
+            page.add_style_tag(content=f".pending-range-label {{ font-size: {size} !important }}")
+            page.evaluate("() => document.fonts.dispatchEvent(new Event('loadingdone'))")
+            assert page.locator("#chart .pending-range-label").text_content() == tag
+
+
 def test_a_waiting_rule_is_a_dashed_bracket_until_refit_holds_it(open_editor_page):
     with open_editor_page() as (page, session):
         turn = {"find": [2.0, 8.0], "name": "turn"}
