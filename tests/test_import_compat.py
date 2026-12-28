@@ -723,7 +723,14 @@ _ENTER_FIRST = {
 }
 #: Packages whose bodies import their submodules, so each submodule comes after its package (or
 #: after another of its submodules, which imports the package first).
-_PARENT_FIRST = ("html", "numba", "numpy.random", "scipy.linalg", "scipy.spatial")
+_PARENT_FIRST = (
+    "html",
+    "numba",
+    "numpy.polynomial",
+    "numpy.random",
+    "scipy.linalg",
+    "scipy.spatial",
+)
 #: Submodules of other packages that the package's own body imports, under the same rule.
 _AFTER_PARENT = ("matplotlib.colors", "matplotlib.rcsetup", "narwhals.dependencies", "pandas.api")
 #: Functions that import a package only once ``sys.modules`` holds it, which waits for an import
@@ -870,11 +877,12 @@ os._exit(0)
     [
         ("scipy.linalg", "features._spline_ranges"),
         ("scipy.spatial", "plotting.diagnostics"),
+        ("numpy.polynomial", "features.given_curve"),
         ("numpy.random", "_nb2_deviance"),
         ("numba", "_numba_compile"),
         ("html", "plotting.editor_style"),
     ],
-    ids=["scipy-linalg", "scipy-spatial", "numpy-random", "numba", "html"],
+    ids=["scipy-linalg", "scipy-spatial", "numpy-polynomial", "numpy-random", "numba", "html"],
 )
 def test_a_cold_import_waits_for_a_package_that_another_thread_is_entering(package, module):
     """A cold superglm import that reaches ``package`` while another thread holds its lock finishes.

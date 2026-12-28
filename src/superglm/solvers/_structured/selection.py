@@ -253,8 +253,8 @@ def _structured_auto_cost_decision(
     elif wall_constrained and beside_curves:
         use_structured = False
         fallback_reason = (
-            "only the dense solver's smoothing search respects the bound of a "
-            "log-link binomial model on its predicted mean"
+            "auto keeps a random effect beside a factor smooth on the dense solver in a "
+            "log-link binomial model; pass direct_solve='structured' to use the structured solver"
         )
     logger.debug(
         "structured auto crossover: %s %s (p=%d, %s, estimated_cost_ratio=%.4f)",
@@ -743,8 +743,8 @@ def resolve_structured_backend(
     the design's layout cache.  ``wall_constrained`` indicates that the family
     and link bound the predicted mean (``FamilyLinkPair.mean_space_violation``,
     a log-link binomial model), a property of the problem like a coefficient
-    constraint.  Because only the dense solver's smoothing search respects that
-    bound (``reml/mean_space_wall.py``), ``"auto"`` keeps a ``RandomEffect``
+    constraint.  Both solvers' smoothing searches respect that bound
+    (``reml/mean_space_wall.py``), while ``"auto"`` keeps a ``RandomEffect``
     beside a ``FactorSmooth`` on the dense solver; a ``RandomEffect`` without
     curves and forced ``"structured"`` fits are chosen as without the bound.
     """

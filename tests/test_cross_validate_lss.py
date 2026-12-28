@@ -14,6 +14,7 @@ from superglm import (
     Categorical,
     GammaLS,
     GaussianLS,
+    GeneralizedGammaLSS,
     NegativeBinomialLS,
     Spline,
     SuperGLM,
@@ -672,3 +673,32 @@ def test_a_negative_total_has_no_gini_and_its_ratio_still_pools(caplog):
     assert caplog.text.count("has no Gini") == 3
     assert result.fold_scores["actual_expected"].notna().all()
     assert result.pooled_scores["actual_expected"] == pytest.approx(1.0, abs=0.05)
+
+
+@pytest.mark.parametrize("return_oof", [False, True])
+def test_a_held_out_row_without_a_law_is_refused_by_the_scores_for_the_mean(return_oof):
+    """A held-out positive-weight row whose generalised gamma parameters form no valid law would silently enter Gini or actual/expected scores instead of failing under ``error_score`` and naming its frame position.
+
+    Zero-weight rows with invalid parameters remain excluded and do not fail the fold.
+    """
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": rng.uniform(size=300)})
+    y = rng.gamma(4.0, 0.25, 300)
+    bad = np.arange(300) == 271
+    family = GeneralizedGammaLSS()
+    shape = family.shape(offset=np.where(bad, -4.0, 0.0))
+    model = SuperLSS(family, family.mean("x"), family.scale(), shape)
+    folds = _Stored([(np.arange(270), np.arange(270, 300))])
+    options = {"cv": folds, "fit_mode": "fit", "return_oof": return_oof}
+    for scoring in ("gini", "actual_expected"):
+        with pytest.raises(
+            ValueError, match=r"no predicted mean .*\(row positions 271 in the frame\)"
+        ):
+            cross_validate(model, X, y, scoring=scoring, error_score="raise", **options)
+        refused = cross_validate(model, X, y, scoring=scoring, error_score=-9.0, **options)
+        assert refused.fold_scores[scoring].tolist() == [-9.0]
+        weight = np.where(bad, 0.0, 1.0)
+        scored = cross_validate(
+            model, X, y, scoring=scoring, error_score="raise", sample_weight=weight, **options
+        )
+        assert np.isfinite(scored.fold_scores[scoring][0])

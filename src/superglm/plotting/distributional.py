@@ -300,11 +300,7 @@ def _draw_qq(ax: Axes, payload: QQPayload) -> None:
         ax.plot(grid, payload.observed, **_line(CHART["edited"]))
     else:
         ax.scatter(grid, payload.observed, **_points(CHART["point"]))
-    subsampled = ", subsampled" if payload.subsampled else ""
-    ax.set_title(
-        f"Q-Q of the quantile residuals: {payload.n_rows} rows, "
-        f"{payload.n_sim} simulations{subsampled}"
-    )
+    ax.set_title(f"Q-Q of the quantile residuals: {payload.n_rows} rows, {payload.shown_as}")
     ax.set_xlabel("theoretical quantile")
     ax.set_ylabel("observed quantile residual")
 

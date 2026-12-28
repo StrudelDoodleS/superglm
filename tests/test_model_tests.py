@@ -9,6 +9,7 @@ import pytest
 from superglm import Numeric, Spline, SuperGLM
 from superglm._roundoff import UNIT_ROUNDOFF, gamma
 from superglm.distributions import Binomial, Gamma, NegativeBinomial
+from superglm.stats import model_tests
 from superglm.stats.model_tests import (
     DispersionTestResult,
     ScoreTestZIResult,
@@ -1265,3 +1266,93 @@ class TestUpperTailPValues:
         result = vuong_test(model_x, model_z, X, y, correction="none")
         assert result.statistic > 10.0
         assert 0.0 < result.p_value == 2.0 * stats.norm.sf(result.statistic)
+
+
+class TestFewClaims:
+    """Sparse Poisson count tests would report invalid asymptotic p-values instead of the conditional multinomial null distribution."""
+
+    N = 1200
+
+    def _book(self, y):
+        X = pd.DataFrame(index=np.arange(self.N))
+        return SuperGLM(family="poisson", features={}).fit(X, y), X, y
+
+    def test_zero_inflation_p_value_is_the_chance_of_two_claims_on_one_policy(self):
+        """``score_test_zi`` on 18 counts with one pair would report a spuriously small chi-square p-value (0.017) instead of the exact birthday-collision chance (0.120), or depend on row order."""
+        y = np.zeros(self.N)
+        y[:17] = 1.0
+        y[0] = 2.0
+        exact = 1.0 - np.prod(1.0 - np.arange(18) / self.N)
+        result = score_test_zi(*self._book(y))
+        assert result.direction == "inflated"
+        assert result.p_value == pytest.approx(exact, abs=0.005)  # five Monte Carlo errors
+        shuffled = np.random.default_rng(3).permutation(y)
+        assert score_test_zi(*self._book(shuffled)).p_value == result.p_value
+
+    def test_dispersion_p_value_is_the_chance_of_no_shared_policy(self):
+        """``dispersion_test`` on 60 single counts in 1,200 rows would report a tiny t-test p-value (4e-5) instead of the exact no-collision probability (0.223)."""
+        y = np.zeros(self.N)
+        y[:60] = 1.0
+        exact = np.prod(1.0 - np.arange(60) / self.N)
+        book = self._book(y)
+        for alternative, p in {"less": exact, "greater": 1.0, "two-sided": 2.0 * exact}.items():
+            result = dispersion_test(*book, alternative=alternative)
+            assert result.p_value == pytest.approx(p, abs=0.015)  # five Monte Carlo errors
+
+    @pytest.mark.parametrize(("rows", "claims"), [(200, 20), (450, 30)])
+    def test_a_slope_of_zero_ties_with_itself(self, rows, claims):
+        """A zero dispersion slope would suffer tie-breaking round-off and report a two-sided p-value below 1, or vary with row order."""
+        y = np.zeros(rows)
+        y[: claims - 1] = 1.0
+        y[0] = 2.0
+        for book in (y, np.random.default_rng(3).permutation(y), np.zeros(rows)):
+            X = pd.DataFrame(index=np.arange(rows))
+            model = SuperGLM(family="poisson", features={}).fit(X, book)
+            assert dispersion_test(model, X, book, alternative="two-sided").p_value == 1.0
+
+    def test_few_annual_policies_among_many_short_ones_keep_the_redrawn_p_value(self):
+        """``dispersion_test`` with highly unequal fitted means (1,000 large beside 9,000 small) would jump abruptly across 50 expected pairs instead of matching the redrawn null p-value (~0.251)."""
+        rows, claims = np.repeat([1000, 9000], [1000, 9000]), 360
+        y = np.repeat([4.0, 3.0, 2.0, 1.0, 0.0, 1.0, 0.0], [3, 3, 34, 231, 729, 40, 8960])
+        X = pd.DataFrame(index=np.arange(10_000))
+        for pairs in (49.9999, 50.0001):
+            a, b, c = 1 / 1000 + 1 / 9000, -2 / 9000, 1 / 9000 - pairs / (claims * (claims - 1) / 2)
+            annual = (-b + np.sqrt(b * b - 4 * a * c)) / (2 * a)
+            offset = np.log(claims * np.where(rows == 1000, annual, 1 - annual) / rows)
+            model = SuperGLM(family="poisson", features={}).fit(X, y, offset=offset)
+            result = dispersion_test(model, X, y, offset=offset, alternative="two-sided")
+            assert result.p_value == pytest.approx(0.251, abs=0.063)  # five Monte Carlo errors
+
+    def test_a_few_rows_with_large_means_keep_the_redrawn_p_value(self):
+        """``score_test_zi`` when ten large-mean rows dominate the score variance would report an overly conservative chi-square p-value (~0.59) instead of the conditional multinomial p-value (~0.03)."""
+        mu = np.repeat([0.3, 6.0], [1000, 10])
+        y = np.repeat([0.0, 1.0, 2.0, 3.0, 6.0], [773, 167, 47, 13, 10])
+        X, offset = pd.DataFrame(index=np.arange(1010)), np.log(mu)
+        model = SuperGLM(family="poisson", features={}).fit(X, y, offset=offset)
+        books = np.random.default_rng(1).multinomial(360, mu / 360.0, size=4000)
+        books = np.concatenate([y[None], books])
+        scores = np.sum(np.where(books == 0, np.expm1(mu) - mu, books - 1.0 - mu), axis=1)
+        expected = np.mean(np.abs(scores) >= abs(scores[0]) - 1e-9)
+        result = score_test_zi(model, X, y, offset=offset)
+        assert result.statistic < 0.5
+        assert result.p_value == pytest.approx(expected, abs=0.015)  # four Monte Carlo errors
+
+
+def test_redraws_taken_in_several_blocks_are_those_of_one_block(monkeypatch) -> None:
+    """Splitting simulated null counts into blocks to limit memory would change the redrawn
+    statistics and p-values of ``score_test_zi`` and ``dispersion_test``.
+    """
+    rng = np.random.default_rng(11)
+    mu = rng.uniform(0.05, 0.4, 200)
+    y = rng.poisson(mu).astype(float)
+
+    def redraw():
+        return model_tests._redrawn_sums(
+            y, mu, 1.0, lambda counts, rows: np.stack((counts * mu[rows], counts**2))
+        )[1]
+
+    one = redraw()
+    monkeypatch.setattr(model_tests, "_EVENTS_AT_ONCE", 7_000 * int(y.sum()))
+    several = redraw()
+    assert several.shape[1] > one.shape[1] > 7_000
+    np.testing.assert_allclose(several[:, : one.shape[1]], one, rtol=1e-12)

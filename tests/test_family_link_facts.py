@@ -76,7 +76,6 @@ from superglm.reml.scale import (
 )
 from superglm.solvers.dispersion import family_default_weight_semantics
 from superglm.solvers.irls_state import (
-    _irls_objective_scale,
     mean_space_boundary_rows,
     mean_space_clipped_rows,
 )
@@ -305,9 +304,6 @@ PAIR_PROBES = {
     ),
     "linear_model": lambda f, k: (
         exact_reml_cost_message(n_rows=10**7, n_coef=10**3, distribution=f, link=k) is None
-    ),
-    "objective_scale": lambda f, k: _irls_objective_scale(
-        y=np.array([2.0, 3.0]), weights=_PROBE_W, family=f, link=k
     ),
     "zero_start": _zero_start,
     "weight_power_bound": _fisher_weight_power_bound,
@@ -573,7 +569,6 @@ PAIR_FACTS = {
         k.exact == "log" and f.lineage in ("poisson", "gamma", "tweedie")
     ),
     "linear_model": lambda f, k: _exact(f, k) == ("gaussian", "identity"),
-    "objective_scale": lambda f, k: 5.0 if _exact(f, k) == ("poisson", "sqrt") else 1.0,
     "zero_start": _expected_zero_start,
     "weight_power_bound": _expected_weight_power,
     "mean_space_bounded_by_link": lambda f, k: (f.lineage, k.lineage) == ("binomial", "log"),

@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 
 from superglm import (
+    Constraint,
     GaussianLS,
     OrderedCategorical,
     Piecewise,
@@ -286,6 +287,38 @@ def test_extrapolation_parameter_is_inert_on_the_level_axis() -> None:
         model.fit(X, y)
         fits[mode] = model.predict(X.head(100))
     assert np.array_equal(fits["clip"], fits["error"])
+
+
+@pytest.mark.parametrize("empty", ["Mi000", "Mi007"])
+def test_a_convex_curve_stays_convex_at_an_end_level_with_no_rows(empty) -> None:
+    """A convex spline on an ``OrderedCategorical`` would flatten past the last populated level and break convexity at an empty end level."""
+    claims = [6, 7, 9, 12, 16, 25, 45][:: 1 if empty == "Mi007" else -1]
+    X = pd.DataFrame({"band": np.repeat([level for level in LEVELS if level != empty], 100)})
+    y = np.concatenate([np.arange(100) < n for n in claims]).astype(float)
+    curve = Spline(kind="cr", k=6, constraint=Constraint.fit.convex)
+    bands = term("band", OrderedCategorical(order=LEVELS, basis=curve))
+    model = SuperGLM(family="poisson", terms=[bands]).fit(X, y)
+    log_rate = np.log(model.predict(pd.DataFrame({"band": LEVELS})))
+    assert np.diff(log_rate, 2).min() > -1e-9
+
+
+@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+def test_an_explicit_boundary_keeps_the_fit_and_the_shape_past_it(kind) -> None:
+    """A convex spline with an explicit ``boundary=`` would flatten at an empty declared level past the boundary and break convexity, or change predictions on the interior levels."""
+    X = pd.DataFrame({"band": np.repeat(LEVELS[:-1], 100)})
+    y = np.concatenate([np.arange(100) < n for n in (6, 7, 9, 12, 16, 25, 45)]).astype(float)
+
+    def rates(levels, extrapolation):
+        rule, ends = Constraint.fit.increasing & Constraint.fit.convex, (0.0, 6 / 7)
+        curve = Spline(kind=kind, k=6, constraint=rule, boundary=ends, extrapolation=extrapolation)
+        bands = term("band", OrderedCategorical(order=LEVELS, basis=curve))
+        model = SuperGLM(family="poisson", terms=[bands]).fit(X, y)
+        return model.predict(pd.DataFrame({"band": levels}))
+
+    clipped = rates(LEVELS, "clip")
+    assert np.diff(np.log(clipped), 2).min() > -1e-9
+    # "error" reads nothing past the boundary, so it is the fit on the boundary's own range.
+    np.testing.assert_array_equal(clipped[:-1], rates(LEVELS[:-1], "error"))
 
 
 def test_unseen_level_contract_is_untouched() -> None:

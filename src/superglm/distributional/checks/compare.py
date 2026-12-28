@@ -45,7 +45,7 @@ from superglm.distributional.weights import (
     WeightContract,
     resolve_likelihood_weights,
 )
-from superglm.evaluation._law import _refuse_lss_outside_support
+from superglm.evaluation._law import _refuse_lss_outside_support, mixed_measures_note
 
 # The Murphy diagram lives with the other mean tools; these names stay importable from here.
 from superglm.evaluation._moments import PairedUnits, paired_summary
@@ -55,6 +55,7 @@ from superglm.evaluation.murphy import (
     _murphy_diagram,
     murphy_diagram,
 )
+from superglm.evaluation.paired import SWEEP_POWERS, _heavy_note, _sweep
 from superglm.features.missing import grouped
 
 ScoreName = Literal["log", "crps"]
@@ -436,9 +437,9 @@ def compare_models(
                 labels, differences, aggregation_mass, cluster_labels, observation_mass
             )
         )
-    diagram = None
+    diagram = sweep = None
     if murphy == "mean":
-        diagram = _mean_murphy(
+        diagram, sweep = _mean_murphy(
             (a_fitted, b_fitted),
             rows,
             observation_mass,
@@ -492,12 +493,18 @@ def compare_models(
                 "df": summary["df"],
                 "p": summary["p"],
             }
+    families = [a_fitted.family, b_fitted.family]
+    notes = mixed_measures_note(families, rows[0]) if which == "log" else ()
+    units = PairedUnits(aggregation_mass, observation_mass)
+    heavy = _heavy_note(differences - overall["mean_diff"], units, which)
     return Comparison(
         score=str(which),
         overall=overall,
         by_segment=segments,
         murphy=diagram,
         clusters=cluster_record,
+        power_sweep=sweep,
+        notes=notes if heavy is None else (*notes, heavy),
     )
 
 
@@ -537,10 +544,12 @@ def _mean_murphy(
     *,
     alpha: float,
     seed: int,
-) -> MurphyPayload:
-    """The mean Murphy diagram of two distributional fits' predicted means, per unit of
-    sample weight: a prior weight is the exposure, a frequency weight a count of rows. With
-    ``exposure``, means and outcomes are read per unit of it and it joins the weight."""
+) -> tuple[MurphyPayload, tuple[dict[str, Any], ...]]:
+    """Return the mean Murphy diagram and Tweedie power sweep for two distributional fits.
+
+    Means and outcomes are scored per unit of prior weight or per observation under
+    frequency weights, and per unit of ``exposure`` when supplied.
+    """
     from superglm.distributional.family import DefaultPredictionFamily
     from superglm.evaluation.forecast import _exposure, _unit
     from superglm.evaluation.murphy import (
@@ -584,16 +593,18 @@ def _mean_murphy(
         points = _COUNT_MURPHY_POINTS if count_data else _DEFAULT_MURPHY_POINTS
         grid = default_mean_grid(means[0], means[1], weight, points)
     unit = _unit(not rows[0].resolved.provenance.all_unit, exposed is not None)
-    return mean_murphy_diagram(
+    units = PairedUnits(weight, aggregation_mass, cluster_labels)
+    diagram = mean_murphy_diagram(
         means[0],
         means[1],
         response,
-        PairedUnits(weight, aggregation_mass, cluster_labels),
+        units,
         thresholds=np.asarray(grid, dtype=np.float64),
         unit=unit,
         alpha=alpha,
         seed=seed,
     )
+    return diagram, _sweep(means[0], means[1], response, units, SWEEP_POWERS)
 
 
 __all__ = [

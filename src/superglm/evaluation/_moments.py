@@ -278,22 +278,26 @@ def paired_summary(differences: NDArray[np.float64], units: PairedUnits) -> dict
     return {"mean_diff": mean, "se": se, "t": t, "n": result.n_rows, "df": result.df, "p": p}
 
 
-def tail_shape(values: NDArray[np.float64]) -> float | None:
+def tail_shape(values: NDArray[np.float64], copies: NDArray[np.float64]) -> float | None:
     """Hill's (1975, *Ann. Statist.* 3(5)) estimate of the tail shape of ``|values|`` from its
     top ``sqrt(n)``.
 
-    Read on each row's weighted contribution ``w (d - D)``, the terms the standard error sums.
+    Read on each row's weighted contribution ``w (d - D)`` (or one observation's contribution
+    counted ``copies`` times under frequency weights).
     A shape of 1/2 or more means a variance that may not be finite, where a paired ``t`` and
     its bands are unreliable (Frederiksen, Matsui and Pedersen 2026, arXiv 2605.16866).
     ``None`` with fewer than 100 nonzero values.
     """
-    magnitude = np.sort(np.abs(np.asarray(values, dtype=np.float64)))
-    magnitude = magnitude[magnitude > 0.0]
-    if len(magnitude) < 100:
+    magnitude = np.abs(np.asarray(values, dtype=np.float64))
+    order = np.argsort(-magnitude)
+    order = order[magnitude[order] > 0.0]
+    magnitude, reached = magnitude[order], np.cumsum(copies[order])
+    if not len(order) or reached[-1] < 100:
         return None
-    k = int(np.sqrt(len(magnitude)))
-    top = magnitude[-k:]
-    return float(np.mean(np.log(top / magnitude[-k - 1])))
+    k = int(np.sqrt(reached[-1]))
+    last = int(np.searchsorted(reached, k + 1))  # the row holding the (k + 1)-st largest
+    counted = np.diff(np.minimum(reached[: last + 1], k), prepend=0.0)
+    return float(counted @ np.log(magnitude[: last + 1] / magnitude[last]) / k)
 
 
 __all__ = ["Moments", "PairedUnits", "one_pass_moments", "paired_summary", "tail_shape"]

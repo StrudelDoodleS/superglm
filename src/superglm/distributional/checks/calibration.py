@@ -52,6 +52,7 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedVarianceFamily,
+    ResponseWindowFamily,
     VarianceFamily,
     family_label,
 )
@@ -65,6 +66,7 @@ from superglm.distributional.offsets import prediction_offsets, take_prediction_
 from superglm.distributional.posterior import _predictive_variance
 from superglm.distributional.residuals import (
     ResidualSet,
+    _log_windows,
     _residual_rng,
     _sample_residuals,
     _validate_residual_evaluation,
@@ -86,8 +88,6 @@ from superglm.evaluation.reliability import corp_decomposition
 _DECILES = 10
 #: Percentiles of the resampling distribution reported as a band.
 _BAND_PERCENTILES = (0.025, 0.975)
-#: A probability is pulled inside this closed interval before a log score.
-_LOG_SCORE_FLOOR = 1.0e-15
 #: Default grid for quantile calibration.
 _QUANTILE_GRID = (0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99)
 #: Default interval levels for coverage.
@@ -443,6 +443,30 @@ def _row_law(family: Any, prior_law: NDArray | None) -> tuple[Any, Any]:
     return weighted_cdf, weighted_quantile
 
 
+def _log_zero(fitted: Any, rows: _Rows, theta: NDArray) -> NDArray[np.float64]:
+    """The log chance that each retained row's occurrences are all zero, ``-inf`` for a law
+    without a mass there, and NaN on every row where a ratio is not read as a gamma: some
+    outcome can be negative, so a total can be, or the rows' law cannot be read at zero."""
+    family = fitted.family
+    support = getattr(family, "response_support", None)
+    if support is not None and (support.lower is None or support.lower < 0.0):
+        return np.full(len(theta), np.nan)
+    zero = np.zeros(len(theta))
+    try:
+        cdf, _ = _row_law(family, rows.prior_law)
+        at_zero = np.asarray(cdf(zero, theta), dtype=np.float64)
+        below = at_zero
+        if isinstance(family, AtomFamily):
+            below = np.asarray(family.cdf_left_limit(zero, theta, weights=rows.prior_law))
+    except (NotImplementedError, ValueError):
+        return np.full(len(theta), np.nan)
+    if not np.all(below == 0.0):
+        return np.full(len(theta), np.nan)
+    with np.errstate(divide="ignore"):
+        logs = np.log(at_zero)
+    return rows.weights * logs if rows.semantics == "frequency" else logs
+
+
 def _count_weights(family: Any, rows: _Rows) -> NDArray[np.float64] | None:
     """Return per-row count weights after validating count outcomes, or ``None`` for non-count families."""
     if not getattr(family, "count_response", False):
@@ -467,7 +491,14 @@ def _exceedance(
     below = cdf(t, theta)
     chance, log_above = row_chance_above(family, lambda *_: below, t, theta, prior_law)
     with np.errstate(divide="ignore"):
-        return chance, log_above, np.log(below)
+        log_below = np.log(below)
+    # Below float64 normal range, cdf(t) loses precision or underflows; read log P(Y <= t) from the law.
+    far = np.flatnonzero(below < TINY)
+    if far.size and isinstance(family, ResponseWindowFamily):
+        law = None if prior_law is None else prior_law[far]
+        window = _log_windows(family, np.full(far.size, -np.inf), t[far], theta[far], law)
+        log_below[far] = np.where(np.isnan(window), log_below[far], window)
+    return chance, log_above, log_below
 
 
 def _log_sums(codes: NDArray[np.intp], logs: NDArray, width: int) -> NDArray[np.float64]:
@@ -859,8 +890,7 @@ def calibration_payload(
             log_weight_factor = 2.0 * np.log(weights) if case_weighted else np.log(weights)
             log_variance = log_weight_factor + log_above + log_below
         event = (response > threshold).astype(np.float64)
-        clipped = np.clip(exceedance, _LOG_SCORE_FLOOR, 1.0 - _LOG_SCORE_FLOOR)
-        score = -(event * np.log(clipped) + (1.0 - event) * np.log1p(-clipped))
+        score = -np.where(event, log_above, log_below)
         tail_groupings = [_overall(n_rows)]
         if by_parameter_deciles:
             tail_groupings.append(_decile_grouping(exceedance, "exceedance"))
@@ -869,9 +899,9 @@ def calibration_payload(
             realised, expected, _ = grouped_ratio(
                 weights * event, weights * exceedance, grouping.codes, n_groups=width
             )
-            _, exposure, mean_score = grouped_ratio(
-                weights * score, weights, grouping.codes, n_groups=width
-            )
+            exposure = np.bincount(grouping.codes, weights, minlength=width)
+            # Infinite when an observed event had probability zero under the fitted law.
+            mean_score = np.bincount(grouping.codes, weights * score, minlength=width) / exposure
             counts = np.bincount(grouping.codes, minlength=width).astype(np.int64)
             # Each row's variance is ``w^2 p q`` under case weights and ``w p q`` under
             # frequency weights (unit weights under prior), summed and rooted in logs so

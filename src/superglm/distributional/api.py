@@ -52,7 +52,7 @@ from superglm.distributional.checks.calibration import (
     actual_expected_check,
     calibration_payload,
 )
-from superglm.distributional.checks.compare import Comparison, ScoreName, compare_models
+from superglm.distributional.checks.compare import Comparison
 from superglm.distributional.checks.pit import PITPayload, pit_payload
 from superglm.distributional.checks.qq import QQPayload, qq_payload
 from superglm.distributional.checks.scores import class_calibration, score_table
@@ -2134,22 +2134,19 @@ class SuperLSS:
         *,
         stacklevel: int | None = 3,
         takes_bounds: bool = True,
-        fitted: DenseDistributionalModel | None = None,
-        subject: str = "this model",
     ) -> None:
         """Warn when a bounded fit's diagnostic is given no bounds to read its rows by.
 
-        ``fitted`` is the model whose rows are read, this one by default.
         ``stacklevel=None`` warns at the first frame outside superglm.
         """
         if truncation is not None or censored is not None:
             return
         warn_bounds_unread(
-            self._require_fitted() if fitted is None else fitted,
+            self._require_fitted(),
             method,
             stacklevel=stacklevel,
             takes_bounds=takes_bounds,
-            subject=subject,
+            subject="this model",
         )
 
     def residuals(
@@ -2525,7 +2522,7 @@ class SuperLSS:
         X: FrameLike | EagerFrame,
         y: NDArray,
         *,
-        which: ScoreName = "log",
+        which: str | float | None = None,
         by: str | Sequence[Any] | NDArray | None = None,
         sample_weight: NDArray | None = None,
         offsets: Mapping[str, NDArray] | None = None,
@@ -2551,6 +2548,9 @@ class SuperLSS:
         the candidates' declared likelihood-weight semantics; incompatible
         non-unit semantics are refused.  A negative mean difference favours
         this model.
+        ``which`` accepts ``"log"``, ``"crps"`` or a mean score, interpreted and
+        defaulted as in :func:`superglm.compare`; ``Comparison.score`` names the
+        score used.
         Use ``a_offsets`` and ``b_offsets`` for different predictor offsets;
         ``offsets`` is shared shorthand and cannot be mixed with either.
         ``truncation`` and ``censored`` are the bounds the rows were recorded
@@ -2558,38 +2558,17 @@ class SuperLSS:
         each row's bounded law, as :func:`superglm.compare` compares them, and
         ``truncation=(None, None)`` says the rows come from a complete source.
         """
-        self._warn_bounds_unread("compare", truncation, censored)
         candidate = other._require_fitted() if isinstance(other, SuperLSS) else other
-        if isinstance(candidate, DenseDistributionalModel):
-            self._warn_bounds_unread(
-                "compare", truncation, censored, fitted=candidate, subject="other"
-            )
-        from superglm.evaluation.paired import _reads_bounds, compare
-
-        if _reads_bounds(truncation, censored, X, y, sample_weight):
-            return compare(
-                self,
-                candidate,
-                X,
-                y,
-                which=which,
-                by=by,
-                sample_weight=sample_weight,
-                offsets=offsets,
-                a_offsets=a_offsets,
-                b_offsets=b_offsets,
-                truncation=truncation,
-                censored=censored,
-                **kwargs,
-            )
         if not isinstance(candidate, DenseDistributionalModel):
             raise TypeError(
                 f"SuperLSS.compare compares two fitted SuperLSS models; got "
                 f"{type(other).__name__}. Use superglm.compare(a, b, X, y), which also accepts a "
                 'SuperGLM or a Splice; pass which="log" to compare whole distributions.'
             )
-        return compare_models(
-            self._require_fitted(),
+        from superglm.evaluation.paired import compare
+
+        return compare(
+            self,
             candidate,
             X,
             y,
@@ -2599,6 +2578,8 @@ class SuperLSS:
             offsets=offsets,
             a_offsets=a_offsets,
             b_offsets=b_offsets,
+            truncation=truncation,
+            censored=censored,
             **kwargs,
         )
 
@@ -2695,8 +2676,12 @@ class SuperLSS:
         the Wood (2013) test: a Wald form on the rank-truncated pseudo-inverse
         of the term's Bayesian covariance, with the rank tied to the term's
         effective degrees of freedom; because the scale is itself modelled, the
-        reference is chi-squared rather than F. Factors, ordered factors (and
-        their special levels), categorical cells, numeric-by-level slopes,
+        reference is chi-squared rather than F. Smooth terms are evaluated on
+        the fit's own rows and columns (``n_points`` is ignored). An ordered
+        factor with a spline is tested as a smooth curve, and an ``"fs"``
+        interaction uses a restricted likelihood ratio test with a deterministic
+        simulated null distribution. Factors, ordered factors without a spline,
+        special levels, categorical cells, numeric-by-level slopes,
         jumps, kinks and blank-row levels use the Wald chi-square of their
         coefficient block, with one degree of freedom per identified coefficient
         (excluding separated levels or cells). A random effect uses Wood (2013,

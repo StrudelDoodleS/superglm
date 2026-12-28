@@ -37,6 +37,7 @@ from superglm.features.categorical import (
     _validate_categorical_levels,
     _validate_missing_only,
 )
+from superglm.features.change_point import ChangePoint
 from superglm.features.constraint import (
     _CURVATURE_KINDS,
     _DIRECTION_KINDS,
@@ -1729,6 +1730,14 @@ class OrderedCategorical:
         )
         if isinstance(inner, _SplineBase):
             self._place_basis_rules()
+            levels = [self._level_to_value[level] for level in self._smooth_levels]
+            inner._bent_to = tuple(
+                float(end if held is None else held)
+                for rule in rules_of(inner)
+                if rule.kind in _CURVATURE_KINDS
+                for held, end in zip(rule.stretch, (min(levels), max(levels)), strict=True)
+                if not isinstance(held, ChangePoint)
+            )
             try:
                 info = build(numeric, sample_weight=sample_weight, **warning_context)
             except OneValueError:

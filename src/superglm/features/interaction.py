@@ -38,6 +38,7 @@ from superglm._warn import quiet_warnings
 from superglm.features import _basis_kernels
 from superglm.features._interaction_rules import (
     Side,
+    _table_rows,
     interaction_rules,
     level_rows,
     level_side,
@@ -81,8 +82,16 @@ from superglm.features.constraint import (
     ConstraintSpec,
     _fmt,
     reaches_interactions,
+    rules_of,
 )
-from superglm.features.given_curve import logs_of_pairs
+from superglm.features.given_curve import (
+    GivenCurve,
+    closest_miss,
+    given_slice,
+    logs_of_pairs,
+    side_by_side,
+    weighed,
+)
 from superglm.features.missing import (
     LEVEL,
     Blank,
@@ -93,6 +102,7 @@ from superglm.features.missing import (
     unpaired,
 )
 from superglm.features.numeric import NumberScale, Numeric, number_scale
+from superglm.features.points import to_find
 from superglm.solvers.rank import SHARED_RANK_POLICY, _eigensolver_relative_bar
 from superglm.types import (
     DiscreteTensorBuildResult,
@@ -1002,7 +1012,9 @@ class SplineCategorical:
         self._separated_curves = ()
         self._level_clip, self._held_means, self._responses = {}, {}, {}
         if separation is None or not separation[2]:
-            return groups
+            return self._hold_as_given(
+                groups, x_cat, x_spline, parent_specs, sample_weight, own_effect
+            )
         groups = self._hold_separated_levels(
             groups, x_cat, x_spline, separation, sample_weight, own_effect
         )
@@ -1075,7 +1087,10 @@ class SplineCategorical:
         self._separated_curves = ()
         self._level_clip, self._held_means, self._responses = {}, {}, {}
         if separation is None or not separation[2]:
-            return groups
+            binned = np.asarray(bin_idx, np.intp), np.asarray(support, np.float64)
+            return self._hold_as_given(
+                groups, x_cat, x_spline, parent_specs, sample_weight, own_effect, binned
+            )
         groups = self._hold_separated_levels(
             groups,
             x_cat,
@@ -1086,6 +1101,68 @@ class SplineCategorical:
             binned=(B_unique, np.asarray(bin_idx, np.intp), np.asarray(support, np.float64)),
         )
         self._held_means = self._held_basis_means(x_spline, sample_weight)
+        return groups
+
+    def _hold_as_given(
+        self,
+        groups: list[GroupInfo],
+        x_cat: NDArray,
+        x_spline: NDArray,
+        specs: Mapping,
+        weight: NDArray | None,
+        own_effect: bool,
+        binned: tuple[NDArray, NDArray] | None = None,
+    ) -> list[GroupInfo]:
+        """Hold a level's curve flat where its comparator curve is flat, if needed for the cap.
+
+        A comparator curve held flat beyond its data support has a slope break that a smooth
+        curve cannot follow inside a narrow relativity cap; holding this level at the same
+        cut makes the cap feasible. Checks this term's cap or a spline cap reaching it;
+        ``binned`` is the discrete path's ``(bin_idx, bin_values)``.
+        """
+        spec = specs[self.spline_name]
+        reaching = [
+            given[1:] for given in getattr(spec, "_given_crossed", ()) if given[0] == self.cat_name
+        ]
+        along, across = reaching[0] if reaching else self._given
+        # Multiple comparator interactions are compared together (_reach._beside_the_given), and
+        # an unplaced jump cannot yet tell whether the cap is feasible; hold neither.
+        left = len(reaching) > 1 or (reaching and to_find(spec))
+        left = left or self._spline_spec._stretch_inside is not None
+        if left or not isinstance(along, GivenCurve):
+            return groups
+        groups, weights = list(groups), np.ones(len(x_cat)) if weight is None else weight
+        for at, level in enumerate(self._non_base):
+            if level not in across:
+                continue
+            clip = weighed(along, across[level]).moves_between
+            if not np.isfinite(clip).any():
+                continue
+            if reaching:
+                both = given_slice(spec, side_by_side([spec._given, along]), [1.0, *across[level]])
+                rows = both._build_monotone_constraints_raw().compose(self._projection)
+            else:
+                rows = _table_rows(rules_of(self), self._rule_sides(level, specs), self._projection)
+            if not closest_miss(rows.whole, rows.b):
+                continue
+            self._level_clip[level], mine = clip, np.flatnonzero(x_cat == level)
+            if binned is None:
+                values, index = np.unique(x_spline[mine], return_inverse=True)
+            else:
+                values, index = binned[1], binned[0][mine]
+            support = self._held_rows(values, clip)
+            held = replace(
+                groups[at],
+                spline_cat_basis=None,
+                spline_cat_basis_unique=support,
+                spline_cat_bin_idx=index,
+                spline_cat_bin_idx_is_level=True,
+                spline_cat_support_lossless=binned is None,
+            )
+            groups[at] = held = self._centred_as_scored(held, x_spline, clip, weight)
+            mass = np.bincount(index, weights=weights[mine], minlength=len(support))
+            _declare_curve(self, level, held, support[mass > 0.0], mass[mass > 0.0], own_effect)
+        self._held_means = self._held_basis_means(x_spline, weight)
         return groups
 
     def _hold_separated_levels(

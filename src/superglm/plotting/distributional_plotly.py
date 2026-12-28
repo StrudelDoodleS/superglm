@@ -411,7 +411,7 @@ def _qq_panel(
             theoretical,
             lower,
             upper,
-            name=f"{payload.n_sim}-replicate envelope",
+            name=f"{payload.n_sim}-replicate envelope" if payload.n_sim else "exact 95% envelope",
             showlegend=row is None,
         ),
         **cell,
@@ -451,14 +451,10 @@ def plotly_qq(payload: Any) -> go.Figure:
     """The Q-Q plot of the quantile residuals against its simulation envelope."""
     fig = go.Figure()
     _qq_panel(fig, payload, max_points=len(payload.observed) + 1)
-    subsample = " on a subsample" if payload.subsampled else ""
     _axis_titles(fig, x="theoretical quantile", y="observed quantile")
     return _finalise(
         fig,
-        title=(
-            f"Q-Q of quantile residuals — {payload.n_rows:,} rows, "
-            f"{payload.n_sim} replicates{subsample}"
-        ),
+        title=f"Q-Q of quantile residuals — {payload.n_rows:,} rows, {payload.shown_as}",
     )
 
 

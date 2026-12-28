@@ -405,6 +405,41 @@ def _log_zi_information(mu: NDArray) -> NDArray:
     return np.where(mu < _ZI_SERIES_BELOW, series, closed)
 
 
+#: Total count above which multinomial redrawing is skipped because 999 redraws would be too slow.
+_MOST_EVENTS = 50_000
+#: Maximum simulated events held in memory per redraw block.
+_EVENTS_AT_ONCE = 1_000_000
+
+
+def _redrawn_sums(y: NDArray, mu: NDArray, enough: float, row_terms) -> tuple:
+    """Return the redrawing blend weight and ``row_terms`` summed over each multinomial redraw.
+
+    Conditional on the total count, independent Poisson counts follow a multinomial with
+    probabilities ``mu / sum(mu)`` (Fisher 1950; Rao and Chakravarti 1956). ``enough`` runs
+    from 1 (where the asymptotic law starts to hold) to 2 (asymptotic only) so p-values blend
+    smoothly; returns ``None`` for sums above ``_MOST_EVENTS``, non-integer counts, or totals
+    more than 5 standard errors from ``sum(mu)``.
+    """
+    fits = np.all((y >= 0.0) & (y == np.floor(y))) and np.sum(y - mu) ** 2 <= 25.0 * np.sum(mu)
+    share = float(fits * np.clip(2.0 - enough, 0.0, 1.0))
+    if share == 0.0 or np.sum(y) > _MOST_EVENTS:
+        return share, None
+    events, n, order = int(np.sum(y)), len(mu), np.argsort(mu, kind="stable")
+    edges, rng = np.cumsum(mu[order]), np.random.default_rng(0)
+    # Cap total simulated events near 1e6 rather than fixing replicate count.
+    books, sums = int(np.clip(1e6 / max(events, 1), 999, 99_999)), []
+    size = min(books, max(1, _EVENTS_AT_ONCE // max(events, 1)))
+    for _ in range(0, books, size):
+        drawn = np.sort(rng.random((size, events)), axis=1) * edges[-1]
+        cells = np.searchsorted(edges[:-1], drawn, side="right") + n * np.arange(size)[:, None]
+        cells, counts = np.unique(cells, return_counts=True)
+        rows = order[cells % n]
+        moved = row_terms(counts, rows) - row_terms(np.zeros(len(rows)), rows)
+        sums.append([np.bincount(cells // n, weights=term, minlength=size) for term in moved])
+    empty = np.sum(row_terms(np.zeros(n), slice(None)), axis=1)
+    return share, empty[:, None] + np.concatenate(sums, axis=1)
+
+
 def score_test_zi(
     model: SuperGLM,
     X,
@@ -420,6 +455,13 @@ def score_test_zi(
     as too many.  ``p_value`` is the upper tail of ``statistic`` under chi-square with one degree
     of freedom; ``direction`` is the sign of the score ``S`` (``"inflated"`` when ``S > 0``,
     ``"deflated"`` otherwise).
+
+    When expected same-row pairs are few (below 50, blending to the chi-square
+    reference up to 100) or a few large means dominate the score variance,
+    ``p_value`` uses conditional multinomial redraws (999 to 99,999 replicates
+    dealing the observed total count in proportion to ``mu``; Erlemann and
+    Lindqvist 2020), falling back to the chi-square tail above 50,000 total
+    events (where large-mean designs can remain conservative).
 
     A rejection says the fitted Poisson model does not account for the zeros, not that a
     zero-inflated model should replace it; a wrong mean or other overdispersion makes it reject.
@@ -442,14 +484,6 @@ def score_test_zi(
     - **A misspecified or over-smoothed mean.**  The mean must be right.  A missing term, or one
       smoothed or shrunk further than the data support, leaves counts more spread than their
       fitted means, and the test rejects for that as it does for any other overdispersion.
-    - **Few non-zero counts.**  The chi-square p-value rests on a large-sample normal
-      approximation for the score.  When the total count is small and fitted means are low,
-      the score is discrete and right-skewed: a single row with two or more events can yield
-      a large statistic, so the approximate p-value is too small and the test rejects too often.
-    - **Large fitted means.**  The chi-square reference is a large-sample one.  Each row weighs
-      in proportion to ``exp(mu)``, so a few rows with large means can carry the variance and make
-      the test conservative: in simulation it kept its rate with means up to about 4, and rejected
-      0.2% of null samples with means from 0.3 to 12.
 
     Penalised fits (smooth terms, ``fit_reml``, a selection penalty), offsets and other links use
     the same statistic, subject to the same accuracy requirements on ``mu`` (see *Notes*).
@@ -524,6 +558,9 @@ def score_test_zi(
     Baillo, A., Berrendero, J. R. and Carcamo, J. (2008). Tests for zero-inflation and
     overdispersion. arXiv:0809.4205.
 
+    Erlemann, R. and Lindqvist, B. H. (2020). Conditional goodness-of-fit tests for discrete
+    distributions. arXiv:2010.03891.
+
     van den Broek, J. (1995), *Biometrics* 51, 738-743, and Jansakul, N. and Hinde, J. P. (2002),
     *Computational Statistics and Data Analysis* 40, 75-96, are the original papers; they were not
     read directly, and the statement here follows the three references above and the documentation
@@ -555,19 +592,35 @@ def score_test_zi(
             "finite, or every predicted mean is 0 and the Poisson model expects nothing "
             "but zeros. Check the rows and the offset passed."
         )
-    with np.errstate(over="ignore"):
-        zero_rows = np.exp(log_information - 0.5 * top)
-        other_rows = (y - 1.0 - mu) / np.exp(0.5 * top)
-    score = float(np.sum(np.where(y == 0, zero_rows, other_rows)))
+
+    def row_scores(counts: NDArray, rows) -> NDArray:
+        with np.errstate(over="ignore"):
+            zero_rows = np.exp(log_information[rows] - 0.5 * top)
+            other_rows = (counts - 1.0 - mu[rows]) / np.exp(0.5 * top)
+        return np.where(counts == 0, zero_rows, other_rows)[None]
+
+    scores = row_scores(y, slice(None))
+    score = float(np.sum(scores))
     variance = float(np.sum(np.exp(log_information - top)))
 
     # Squared after it is standardised, so that the square overflows only where
     # the statistic does.
     standardised = score / float(np.sqrt(variance))
     statistic = standardised * standardised
+    p_value = float(stats.chi2.sf(statistic, df=1))
+    # (sum v)^2 / sum(v * max(1, v * exp(mu))) with v = exp(mu) - 1 - mu approximates
+    # 1 / excess kurtosis of S; chi-square holds near 5% once this exceeds ~5 and pairs exceed 50.
+    fourth = log_information + np.maximum(0.0, log_information + mu)
+    rare = np.exp(2.0 * np.logaddexp.reduce(log_information) - np.logaddexp.reduce(fourth))
+    enough = min(np.sum(mu**2) / (50.0 if np.sum(y) > 5_000 else 100.0), rare / 2.4)
+    share, redrawn = _redrawn_sums(y, mu, enough, row_scores)
+    if redrawn is not None:
+        # Tolerance absorbs summation round-off on tied scores; include the observed dataset (Barnard 1963).
+        tied = np.abs(redrawn[0]) >= abs(score) - 1e-9 * np.sum(np.abs(scores))
+        p_value = share * float(np.mean(np.append(tied, True))) + (1.0 - share) * p_value
     return ScoreTestZIResult(
         statistic=statistic,
-        p_value=float(stats.chi2.sf(statistic, df=1)),
+        p_value=p_value,
         direction="inflated" if score > 0.0 else "deflated",
     )
 
@@ -584,6 +637,12 @@ def dispersion_test(
     """Cameron & Trivedi (1990) regression-based overdispersion test.
 
     Tests H0: Var(Y) = mu (equidispersion) vs H1: Var(Y) = mu + alpha*mu^2.
+
+    ``p_value`` uses Student's ``t`` distribution when fitted means are well balanced,
+    blending below ``n**2 / (2 * sum(mu**-2)) = 100`` (fully below 50) to conditional
+    multinomial redraws as in :func:`superglm.score_test_zi` for up to 5,000 total
+    events, and above 5,000 events to the normal approximation for ``alpha_hat``
+    with Poisson standard error ``sqrt(2 / sum(mu**2))``.
 
     Parameters
     ----------
@@ -632,25 +691,39 @@ def dispersion_test(
     n = len(y)
 
     # Auxiliary regression: ((y - mu)^2 - y) / mu  on  mu  (no intercept)
-    dep_var = ((y - mu) ** 2 - y) / np.maximum(mu, 1e-10)
-    reg_var = mu
+    def row_products(counts: NDArray, rows) -> NDArray:
+        dep_var = ((counts - mu[rows]) ** 2 - counts) / np.maximum(mu[rows], 1e-10)
+        return np.stack([mu[rows] * dep_var, dep_var**2])
 
-    # OLS no intercept: alpha_hat = sum(x*y) / sum(x^2)
-    alpha_hat = float(np.sum(reg_var * dep_var) / np.sum(reg_var**2))
+    # OLS no intercept: alpha_hat = sum(x*y) / sum(x^2), and its t from the residual variance
+    information = np.sum(mu**2)
 
-    # Standard error of the slope
-    resid = dep_var - alpha_hat * reg_var
-    s2 = float(np.sum(resid**2) / (n - 1))
-    se = np.sqrt(s2 / np.sum(reg_var**2))
+    def slope_t(cross, squares):
+        s2 = np.maximum(squares - cross**2 / information, 0.0) / (n - 1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(s2 > 0.0, cross / np.sqrt(information * s2), 0.0)
 
-    t_stat = alpha_hat / se if se > 0 else 0.0
+    products = row_products(y, slice(None))
+    cross, squares = np.sum(products, axis=1)
+    alpha_hat, t_stat = float(cross / information), float(slope_t(cross, squares))
 
-    if alternative == "greater":
-        p_value = float(stats.t.sf(t_stat, df=n - 1))
-    elif alternative == "less":
-        p_value = float(stats.t.cdf(t_stat, df=n - 1))
-    else:  # two-sided
-        p_value = float(2.0 * stats.t.sf(abs(t_stat), df=n - 1))
+    above, below = stats.t.sf(t_stat, df=n - 1), stats.t.cdf(t_stat, df=n - 1)
+    # Relative variance of t's residual-variance denominator scales as 1 / even; small means dominate it.
+    even = 0.5 * n**2 / float(np.sum(np.maximum(mu, 1e-10) ** -2.0))
+    share = float(np.clip(2.0 - even / 50.0, 0.0, 1.0))
+    if share > 0.0:
+        # Under Poisson H0, Var((y - mu)^2 - y) = 2 * mu^2 (Dean and Lawless 1989); normal from 25-50 pairs.
+        rare = stats.norm.cdf(alpha_hat * np.sqrt(0.5 * information) * np.array([-1.0, 1.0]))
+        part, redrawn = _redrawn_sums(y, mu, (np.sum(y) > 5_000) * information / 50.0, row_products)
+        if redrawn is not None:
+            # Perturb cross by summation round-off so tied slopes (including 0) count as ties.
+            drawn, slack = slope_t(*redrawn), 1e-9 * np.sum(np.abs(products[0]))
+            tied = [slope_t(cross + shift, squares) for shift in (-slack, 0.0, slack)]
+            sides = np.stack([drawn >= min(tied), drawn <= max(tied)])
+            rare = part * (1 + sides.sum(axis=1)) / (1 + len(drawn)) + (1.0 - part) * rare
+        above, below = share * rare + (1.0 - share) * np.array([above, below])
+    both = min(1.0, 2.0 * min(above, below))
+    p_value = float({"greater": above, "less": below, "two-sided": both}[alternative])
 
     return DispersionTestResult(
         statistic=float(t_stat),

@@ -9,9 +9,10 @@ restriction. :func:`offset_check` reads it two ways on the rows it is given:
   one band per level of a discrete source. Each band reports actual
   ``sum w y`` over expected ``sum w mu_hat`` (CAS Monograph 5, sections 6.3.2
   and 7.1) with an interval held for the whole graph by Bonferroni over the
-  bands: exact Poisson limits (Garwood 1936) for a Poisson GLM, and otherwise
-  ``ratio -/+ z se`` with the standard error from the fitted law, as
-  ``SuperLSS.actual_expected`` reads it.
+  bands: exact Poisson limits (Garwood 1936) for a Poisson GLM or ``PoissonLS``, exact
+  binomial limits (Clopper and Pearson 1934) in low-variance binomial GLM bands, and
+  otherwise ``ratio -/+ z se`` from the fitted law (using a gamma approximation after
+  Fay and Feuer 1997 for non-negative ``SuperLSS`` families).
 * **Free slope.** The recalibration of Cox (1958, *Biometrika* 45, 562-565)
   taken along the offset: with each row's fitted linear predictor held, fit
   ``eta = eta_hat + a + gamma * offset`` by the model's own family, link and
@@ -43,6 +44,8 @@ from scipy import stats
 from superglm._frame import as_eager_frame
 from superglm._roundoff import newton_step_within_noise
 from superglm._utils import score_bins
+from superglm.diagnostics.separation import _one_slope, response_boundaries
+from superglm.stats._check_scores import ae_interval
 from superglm.stats.intervals import garwood_interval
 
 #: Bands a check cuts the offset into by default.
@@ -70,9 +73,9 @@ NO_EVENTS_NOTE = (
     "finite estimate and the free slope is not read"
 )
 NO_ESTIMATE_NOTE = (
-    "The recalibration has no finite estimate on these rows (it did not settle in "
-    f"{_MAX_NEWTON_STEPS} steps), as when the offset separates zero from nonzero "
-    "responses, so the free slope is not read"
+    "The recalibration has no finite estimate on these rows: the offset separates boundary "
+    "responses (such as all zeros or all ones) at one end of its range, or the fit did not "
+    f"settle in {_MAX_NEWTON_STEPS} steps, so the free slope is not read"
 )
 LINE_SEARCH_NOTE = (
     "The recalibration could not find a valid step that increased the likelihood "
@@ -93,6 +96,7 @@ FISHER_BREAD_NOTE = (
 )
 
 Relation = Literal["per_unit", "discrete"]
+Interval = Literal["garwood", "binomial_or_normal", "normal"]
 
 
 @dataclass(frozen=True)
@@ -106,8 +110,10 @@ class OffsetCheck:
     (``sum w mu_hat``), ``ratio``, ``lower`` and ``upper`` (the interval) and
     ``outside`` (whether it excludes 1).
 
-    ``interval`` names how the limits were read: ``"garwood"`` (exact Poisson)
-    or ``"normal"`` (``ratio -/+ z se`` from the fitted law). ``band_level`` is
+    ``interval`` names how the limits were computed: ``"garwood"`` (exact Poisson),
+    ``"binomial_or_normal"`` (binomial GLM: exact Clopper–Pearson 1934 limits where
+    band variance is below 30, normal otherwise) or ``"normal"`` (``ratio -/+ z se``
+    from the fitted law, or a gamma approximation for non-negative ``SuperLSS`` families). ``band_level`` is
     each band's two-sided level, ``alpha`` over the number of bands, so the
     whole graph keeps every band inside with probability at least
     ``1 - alpha`` when the offset is right.
@@ -127,7 +133,7 @@ class OffsetCheck:
     source: str | None
     relation: Relation | None
     bands: pd.DataFrame
-    interval: Literal["garwood", "normal"]
+    interval: Interval
     band_level: float
     alpha: float
     slope: float
@@ -319,9 +325,10 @@ def _band_table(
     return table
 
 
-def _normal_limits(ratio: NDArray, ratio_se: NDArray, band_level: float) -> tuple[NDArray, NDArray]:
-    critical = float(stats.norm.isf(band_level / 2.0))
-    return ratio - critical * ratio_se, ratio + critical * ratio_se
+def _garwood_limits(actual: NDArray, expected: NDArray, band_level: float) -> tuple:
+    low, high = garwood_interval(actual, band_level)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return low / expected, high / expected, "garwood"
 
 
 # --------------------------------------------------------------------------- #
@@ -350,8 +357,7 @@ def _centred(offset: NDArray, weights: NDArray) -> tuple[NDArray, float] | None:
     weight spread over at most ``8 u`` of its size hold one value rounded more
     than one way, which centring would turn into a column of rounding residue.
     """
-    kept = offset[weights > 0.0]
-    if kept.size == 0 or np.ptp(kept) <= _CONSTANT_ROUNDOFFS * _U * np.max(np.abs(kept)):
+    if np.ptp(offset) <= _CONSTANT_ROUNDOFFS * _U * np.max(np.abs(offset)):
         return None
     centre = float(np.dot(weights, offset) / np.sum(weights))
     return offset - centre, centre
@@ -370,10 +376,19 @@ def _covariance(
     return bread @ meat @ bread
 
 
-def _unsettled(response: NDArray, weights: NDArray, note: str = NO_ESTIMATE_NOTE) -> _Slope:
+def _unsettled(response: NDArray, note: str = NO_ESTIMATE_NOTE) -> _Slope:
     """No slope from a recalibration that did not settle, saying why when the rows show it."""
-    no_events = not np.any(response[weights > 0.0] != 0.0)
-    return _no_slope(NO_EVENTS_NOTE if no_events else note)
+    return _no_slope(note if np.any(response) else NO_EVENTS_NOTE)
+
+
+def _separated(response: NDArray, offset: NDArray, ends: tuple[str, ...]) -> bool:
+    """Return whether the offset separates boundary responses so no finite recalibration exists.
+
+    ``ends`` lists the response boundaries reachable only at an infinite predictor
+    (Albert and Anderson 1984).
+    """
+    down, up = (response <= 0.0) & ("zero" in ends), (response >= 1.0) & ("one" in ends)
+    return _one_slope(offset[:, None], down, up, constant=True, halfway=False) is not None
 
 
 def _finish(
@@ -434,7 +449,7 @@ def _evaluation_error(
     return _gamma_k(len(base) + 4) * size + _gamma_k(4) * spread
 
 
-def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivatives, base):
+def _ascend(columns: NDArray, start: float, evaluate, derivatives, base):
     """Safeguarded Newton ascent of the recalibration's likelihood: ``(params, state)`` or None.
 
     From ``(start, 0)`` or, where that has no likelihood, predict's predictor (``_NO_START`` if
@@ -457,7 +472,6 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
         params, current = np.zeros(2), evaluate(np.zeros(2))
     if current is None:
         return _NO_START
-    moves, held = columns[weighted], base[weighted]
     radius = config.max_predictor_step
     for _ in range(_MAX_NEWTON_STEPS):
         gradient_rows, hessian_rows = derivatives(current[0])
@@ -470,13 +484,13 @@ def _ascend(columns: NDArray, weighted: NDArray, start: float, evaluate, derivat
         except DenseSolverError:
             return _LINE_SEARCH_FAILED
         step = np.asarray(direction.step)
-        error = _evaluation_error(current[2], gradient_rows[weighted], held, moves, params)
+        error = _evaluation_error(current[2], gradient_rows, base, columns, params)
         if direction.levenberg_shift == 0.0 and newton_step_within_noise(
             float(gradient @ step), 0.0, error
         ):
             final = evaluate(params + step)
             return (params, current[0]) if final is None else (params + step, final[0])
-        move = float(np.max(np.abs(moves @ step), initial=0.0))
+        move = float(np.max(np.abs(columns @ step)))
         capped = move > radius
         step = step * (radius / move) if capped else step
         for halving in range(_MAX_HALVINGS + 1):
@@ -515,7 +529,7 @@ def _glm_recalibration(
     from superglm._family_link import _inverse_owner, pair_of, working_mean
     from superglm.distributions import Binomial
     from superglm.inference.sandwich import _observed_score_and_curvature
-    from superglm.links import NegativeBinomialLink, interior_eta, stabilize_eta
+    from superglm.links import NegativeBinomialLink, stabilize_eta
     from superglm.solvers.clip_rows import tail_rows
     from superglm.solvers.irls_state import (
         _log_one_minus_exp,
@@ -526,11 +540,12 @@ def _glm_recalibration(
     centred = _centred(offset, weights)
     if centred is None:
         return _no_slope(CONSTANT_OFFSET_NOTE)
+    if _separated(y, offset, response_boundaries(distribution, link)):
+        return _unsettled(y)
     deviation, centre = centred
     columns = np.column_stack([np.ones_like(deviation), deviation])
     pair = pair_of(distribution, link)
     outside = pair.boundary_violation
-    weighted = weights > 0.0
     unclipped = pair.tail_rows
     log_binomial = pair.mean_space_violation is not None
     nb_binomial = (
@@ -542,7 +557,6 @@ def _glm_recalibration(
     nb_log_theta = math.log(nb_theta) if nb_binomial else 0.0
     nb_log_1p_theta = math.log1p(nb_theta) if nb_binomial else 0.0
     unit_weights = np.ones_like(weights)
-    stand_in = interior_eta(link)
 
     def evaluate(params: NDArray):
         """The trial's state, ``-deviance / 2`` and ``sum |w l|``; None where it has no likelihood."""
@@ -550,8 +564,7 @@ def _glm_recalibration(
         if outside is not None and outside(raw, weights):
             return None
         if unclipped:
-            # a row of weight zero is read at eta = 0, where every row is finite, and adds 0
-            log_likelihood, score, _, curvature = tail_rows(link, y, np.where(weighted, raw, 0.0))
+            log_likelihood, score, _, curvature = tail_rows(link, y, raw)
             value = float(np.dot(weights, log_likelihood))
             size = float(np.dot(weights, np.abs(log_likelihood)))
             return ((score, curvature), value, size) if math.isfinite(value) else None
@@ -562,19 +575,16 @@ def _glm_recalibration(
             return (raw, value, size) if math.isfinite(value) else None
         if nb_binomial:
             with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
-                e = np.where(weighted, raw, -1.0)
-                log_q = np.log(-np.expm1(e))
-                log_mu = nb_log_theta + e - log_q
-                log_comp = _log_one_minus_exp(e + nb_log_1p_theta) - log_q
-                rows_ll = np.where(weighted, y * log_mu + (1.0 - y) * log_comp, 0.0)
+                log_q = np.log(-np.expm1(raw))
+                log_mu = nb_log_theta + raw - log_q
+                log_comp = _log_one_minus_exp(raw + nb_log_1p_theta) - log_q
+                rows_ll = y * log_mu + (1.0 - y) * log_comp
             value = float(np.dot(weights, rows_ll))
             size = float(np.dot(weights, np.abs(rows_ll)))
             return (raw, value, size) if math.isfinite(value) else None
-        safe_raw = np.where(weighted, raw, stand_in)
-        eta = stabilize_eta(safe_raw, link)
+        eta = stabilize_eta(raw, link)
         mu = working_mean(distribution, link, eta)
-        half = np.zeros(len(y), dtype=np.float64)
-        half[weighted] = 0.5 * distribution.deviance_unit(y[weighted], mu[weighted])
+        half = 0.5 * distribution.deviance_unit(y, mu)
         value, size = -float(np.dot(weights, half)), float(np.dot(weights, np.abs(half)))
         return ((eta, mu), value, size) if math.isfinite(value) else None
 
@@ -586,41 +596,36 @@ def _glm_recalibration(
             raw = state
             score, odds = mean_space_score_rows(y, unit_weights, raw)
             with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
-                curvature = np.where(weighted, (1.0 - y) * odds / -np.expm1(raw), 0.0)
-            return np.where(weighted, score, 0.0), curvature, True
+                curvature = (1.0 - y) * odds / -np.expm1(raw)
+            return score, curvature, True
         if nb_binomial:
             raw = state
             with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
-                e = np.where(weighted, raw, -1.0)
-                u = np.exp(e)
-                q = -np.expm1(e)
-                r = -np.expm1(e + nb_log_1p_theta)
+                u = np.exp(raw)
+                q = -np.expm1(raw)
+                r = -np.expm1(raw + nb_log_1p_theta)
                 score = y / q - (1.0 - y) * nb_theta * u / (q * r)
                 curvature = (1.0 - y) * (1.0 + nb_theta) * u / (r * r) - u / (q * q)
-            return np.where(weighted, score, 0.0), np.where(weighted, curvature, 0.0), True
+            return score, curvature, True
         eta, mu = state
         observed = _observed_score_and_curvature(distribution, link, y, mu, eta)
         if observed is not None:
-            return np.where(weighted, observed[0], 0.0), np.where(weighted, observed[1], 0.0), True
+            return observed[0], observed[1], True
         slope_mu, variance = link.deriv_inverse(eta), distribution.variance(mu)
-        return (
-            np.where(weighted, (y - mu) * slope_mu / variance, 0.0),
-            np.where(weighted, slope_mu**2 / variance, 0.0),
-            False,
-        )
+        return (y - mu) * slope_mu / variance, slope_mu**2 / variance, False
 
     def derivatives(state) -> tuple[NDArray, NDArray]:
         score, curvature, _ = rows(state)
         return weights * score, -weights * curvature
 
     start = _closed_form_level(y, mu_hat, weights, link)
-    found = _ascend(columns, weighted, start, evaluate, derivatives, eta_hat)
+    found = _ascend(columns, start, evaluate, derivatives, eta_hat)
     if found is _NO_START:
         return _no_slope(NO_START_NOTE)
     if found is _LINE_SEARCH_FAILED:
-        return _unsettled(y, weights, LINE_SEARCH_NOTE)
+        return _unsettled(y, LINE_SEARCH_NOTE)
     if found is None:
-        return _unsettled(y, weights, NO_ESTIMATE_NOTE)
+        return _unsettled(y, NO_ESTIMATE_NOTE)
     params, state = found
     score, curvature, observed = rows(state)
     information = (columns * (weights * curvature)[:, None]).T @ columns
@@ -650,8 +655,9 @@ def _lss_recalibration(
     which the family already weights).
     """
     from superglm.distributional.family import COMPLETE_OBSERVATION
+    from superglm.distributional.separation import predictor_response_boundaries
     from superglm.distributional.solver.packing import packed_pairs
-    from superglm.links import interior_eta, outside_eta_domain
+    from superglm.links import outside_eta_domain
 
     centred = _centred(offset, weights)
     if centred is None:
@@ -660,8 +666,10 @@ def _lss_recalibration(
     columns = np.column_stack([np.ones_like(deviation), deviation])
     family = fitted.family
     link = fitted.layout.predictors[index].link
+    ends = predictor_response_boundaries(family, [own.link for own in fitted.layout.predictors])
+    if _separated(response, offset, ends[index]):
+        return _unsettled(response)
     outside = outside_eta_domain(link)
-    weighted = weights > 0.0
     plan = family.bind_likelihood(response, resolved_weights, COMPLETE_OBSERVATION)
     channel = packed_pairs(theta.shape[1]).index((index, index))
     base = np.array(theta, dtype=np.float64, copy=True)
@@ -669,11 +677,8 @@ def _lss_recalibration(
     def evaluate(params: NDArray):
         """The trial's predictor and evaluation, log-likelihood and ``sum |l|``; None outside."""
         moved = eta[:, index] + columns @ params
-        if outside is not None:
-            bad = outside(moved)
-            if np.any(bad & weighted):
-                return None
-        moved = np.where(weighted, moved, interior_eta(link))
+        if outside is not None and np.any(outside(moved)):
+            return None
         trial = base.copy()
         try:
             with np.errstate(over="ignore", under="ignore"):
@@ -696,13 +701,13 @@ def _lss_recalibration(
     mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
     is_mean = np.array_equal(mean, theta[:, index])
     start = _closed_form_level(response, mean, weights, link) if is_mean else 0.0
-    found = _ascend(columns, weights > 0.0, start, evaluate, derivatives, eta[:, index])
+    found = _ascend(columns, start, evaluate, derivatives, eta[:, index])
     if found is _NO_START:
         return _no_slope(NO_START_NOTE)
     if found is _LINE_SEARCH_FAILED:
-        return _unsettled(response, weights, LINE_SEARCH_NOTE)
+        return _unsettled(response, LINE_SEARCH_NOTE)
     if found is None:
-        return _unsettled(response, weights, NO_ESTIMATE_NOTE)
+        return _unsettled(response, NO_ESTIMATE_NOTE)
     params, state = found
     gradient_rows, curvature_rows = derivatives(state)
     hessian = (columns * curvature_rows[:, None]).T @ columns
@@ -746,7 +751,8 @@ def _glm_check(
     alpha: float,
 ) -> OffsetCheck:
     from superglm._utils import contract_weights
-    from superglm.distributions import Poisson, scale_is_known
+    from superglm.distributions import Poisson
+    from superglm.inference.checks import _Groups, _table
     from superglm.model.base import predict_eta_raw_exact, predict_priced
     from superglm.model.input_validation import validate_prediction_offset
     from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, model_weight_semantics
@@ -775,57 +781,40 @@ def _glm_check(
     # predict's means, with its checks: a weighted row with no mean is refused by name, and a
     # capped one is named; a row of weight zero adds nothing and may have none.
     mu = predict_priced(model, frame, o, weights, "offset_check")
-    mu = np.where(weights > 0.0, mu, 0.0)
     # Read the unclipped predictor so offset variation past clip_eta (log, negative binomial,
     # power, tail links) is preserved in ``eta_hat + a + gamma * o``.
     eta = np.asarray(predict_eta_raw_exact(model, frame, o, warn=False), dtype=np.float64)
 
-    source = None if offset_source is None else _source_relation(o, frame, offset_source, weights)
+    fitted_rows = _rows_fitted(model, response, o)
+    # Exclude zero-weight rows before forming bands, source levels or relations.
+    kept = np.flatnonzero(weights > 0.0)
+    response, mu, eta, o, weights = (rows[kept] for rows in (response, mu, eta, o, weights))
+    source = None
+    if offset_source is not None:
+        book = as_eager_frame(frame.take_rows(kept))
+        source = _source_relation(o, book, _retained_source(offset_source, X, kept), weights)
     codes = _band_codes(o, weights, source, n_bins, edges)
     count = int(codes.max()) + 1
-    actual = np.bincount(codes, weights=weights * response, minlength=count)
-    expected = np.bincount(codes, weights=weights * mu, minlength=count)
     band_level = alpha / count
-    positive_weights = weights[weights > 0.0]
-    if isinstance(distribution, Poisson) and (
-        semantics != CASE_WEIGHTS or (positive_weights.size > 0 and np.all(positive_weights == 1.0))
-    ):
-        low, high = garwood_interval(actual, band_level)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            lower, upper = low / expected, high / expected
-        interval: Literal["garwood", "normal"] = "garwood"
-    else:
-        phi = 1.0 if scale_is_known(distribution) else float(model.result.phi)
-        if semantics == CASE_WEIGHTS:
-            largest = np.zeros(count, dtype=np.float64)
-            np.maximum.at(largest, codes, weights)
-            power = np.where(largest > 0.0, np.frexp(largest)[1] - 1, 0)
-            scaled_w = np.ldexp(weights, -power[codes])
-            scaled_var = phi * np.bincount(
-                codes, weights=scaled_w * scaled_w * distribution.variance(mu), minlength=count
-            )
-            total_sd = np.ldexp(np.sqrt(scaled_var), power)
-        else:
-            total_variance = phi * np.bincount(
-                codes, weights=weights * distribution.variance(mu), minlength=count
-            )
-            total_sd = np.sqrt(total_variance)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            lower, upper = _normal_limits(
-                actual / expected, total_sd / np.abs(expected), band_level
-            )
-        interval = "normal"
+    # Reuse actual_expected_table's band limits, overriding with Garwood limits for Poisson totals.
+    how: dict[str, Any] = {"alpha": alpha, "weight_semantics": semantics, "center": None}
+    groups = _Groups(codes, None, None, None, count)
+    read = _table(distribution, model.result, response, mu, weights, groups, name="offset", **how)
+    actual, expected, lower, upper = read.actual, read.expected, read.lower, read.upper
+    interval: Interval = "binomial_or_normal" if "binomial" in read.interval else "normal"
+    if isinstance(distribution, Poisson) and (semantics != CASE_WEIGHTS or np.all(weights == 1.0)):
+        lower, upper, interval = _garwood_limits(actual, expected, band_level)
     table = _band_table(codes, o, source, weights, actual, expected, lower, upper)
 
-    if semantics != FREQUENCY_WEIGHTS and positive_weights.size > 0:
-        w_exp = math.frexp(float(np.max(positive_weights)))[1] - 1
+    if semantics != FREQUENCY_WEIGHTS:
+        w_exp = math.frexp(float(np.max(weights)))[1] - 1
         w_scaled = np.ldexp(weights, -w_exp)
         slope = _glm_recalibration(
             response, mu, eta, o, w_scaled, w_scaled * w_scaled, distribution, link
         )
     else:
         slope = _glm_recalibration(response, mu, eta, o, weights, weights, distribution, link)
-    fitted_rows = _rows_fitted(model, response, o)
+    n = len(response)
     return _payload(
         None, source, table, interval, band_level, alpha, slope, fitted_rows, semantics, n
     )
@@ -889,9 +878,11 @@ def _lss_check(
     from superglm.distributional.checks.calibration import (
         _actual_expected,
         _count_weights,
+        _log_zero,
         _retained_rows,
         _row_variance,
     )
+    from superglm.distributional.families.poisson import PoissonLS
     from superglm.distributional.offsets import prediction_offsets
     from superglm.distributional.response import require_scalar_response
     from superglm.distributional.weights import resolve_likelihood_weights
@@ -930,19 +921,16 @@ def _lss_check(
     mean = np.asarray(fitted.family.default_prediction(theta), dtype=np.float64)
     table_ae = _actual_expected(rows, mean, binning, name=name, variance=variance)
     band_level = alpha / count
-    ratio = np.asarray(table_ae.ratio, dtype=np.float64)
-    with np.errstate(invalid="ignore"):
-        lower, upper = _normal_limits(ratio, np.asarray(table_ae.ratio_se), band_level)
-    table = _band_table(
-        codes,
-        o,
-        source,
-        rows.weights,
-        np.asarray(table_ae.actual),
-        np.asarray(table_ae.expected),
-        lower,
-        upper,
-    )
+    actual, expected = np.asarray(table_ae.actual), np.asarray(table_ae.expected)
+    # Use gamma-approximated limits for non-negative families because small band totals are skewed.
+    log_zero = np.bincount(codes, weights=_log_zero(fitted, rows, theta), minlength=count)
+    critical = float(stats.norm.isf(band_level / 2.0))
+    lower, upper = ae_interval(table_ae.ratio, table_ae.ratio_se, log_zero, critical)
+    interval: Interval = "normal"
+    whole = rows.semantics == "frequency" or np.all(rows.weights == 1.0)
+    if whole and isinstance(fitted.family, PoissonLS):
+        lower, upper, interval = _garwood_limits(actual, expected, band_level)
+    table = _band_table(codes, o, source, rows.weights, actual, expected, lower, upper)
 
     resolved = resolve_likelihood_weights(
         sample_weight,
@@ -961,7 +949,7 @@ def _lss_check(
         label,
         source,
         table,
-        "normal",
+        interval,
         band_level,
         alpha,
         slope,

@@ -2438,7 +2438,7 @@ class FactorSmoothLeafFactor:
         rhs_small = rhs_small - self._c_full[:, None] * rhs_small[:1]
         if border_centred is not None:
             rhs_small[1:] = np.asarray(border_centred, dtype=np.float64).reshape(
-                len(self.small_indices) - 1, -1
+                -1, values.shape[1]
             )
         rhs_structured = values[self.structured_indices]
         D_inv_rhs = self._local_solve(rhs_structured)

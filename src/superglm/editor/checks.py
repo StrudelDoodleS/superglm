@@ -94,6 +94,7 @@ from superglm.distributional.checks.calibration import (
     _VARIANCE_DRAWS,
     ActualExpected,
     _actual_expected,
+    _log_zero,
     _retained_rows,
     _row_law,
     _row_variance,
@@ -689,30 +690,6 @@ class _AETable(NamedTuple):
     codes: NDArray[np.intp]
     by: str
     log_zero: NDArray[np.float64]
-
-
-def _log_zero(fitted, rows, theta) -> NDArray[np.float64]:
-    """The log chance that each retained row's occurrences are all zero, ``-inf`` for a law
-    without a mass there, and NaN on every row where a ratio is not read as a gamma: some
-    outcome can be negative, so a total can be, or the rows' law cannot be read at zero."""
-    family = fitted.family
-    support = getattr(family, "response_support", None)
-    if support is not None and (support.lower is None or support.lower < 0.0):
-        return np.full(len(theta), np.nan)
-    zero = np.zeros(len(theta))
-    try:
-        cdf, _ = _row_law(family, rows.prior_law)
-        at_zero = np.asarray(cdf(zero, theta), dtype=np.float64)
-        below = at_zero
-        if isinstance(family, AtomFamily):
-            below = np.asarray(family.cdf_left_limit(zero, theta, weights=rows.prior_law))
-    except (NotImplementedError, ValueError):
-        return np.full(len(theta), np.nan)
-    if not np.all(below == 0.0):
-        return np.full(len(theta), np.nan)
-    with np.errstate(divide="ignore"):
-        logs = np.log(at_zero)
-    return rows.weights * logs if rows.semantics == "frequency" else logs
 
 
 def _ae_table(fitted, rows, theta, covariate, name: str, by: str, variance, zero) -> _AETable:

@@ -1258,12 +1258,7 @@ def _fit_pirls_inner(
     # Always an empty list; only ``record_diagnostics`` decides whether rows are
     # appended and whether it is published on the result.
     iteration_log: list[IterationDiagnostics] = []
-    objective_merit_scale = _irls_objective_scale(
-        y=y,
-        weights=weights,
-        family=family,
-        link=link,
-    )
+    objective_merit_scale = _irls_objective_scale(y=y, weights=weights, family=family)
     pair = pair_of(family, link)
     outside_link_domain = pair.link_domain_violation
     outside_mean_space = pair.mean_space_violation

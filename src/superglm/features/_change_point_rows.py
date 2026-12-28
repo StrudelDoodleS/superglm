@@ -30,6 +30,7 @@ from superglm.features.constraint import (
     ConstraintSpec,
     rules_of,
 )
+from superglm.features.given_curve import closest_miss
 from superglm.features.missing import level_in_cap
 from superglm.features.ordered_categorical import _LEVEL_RULE_KINDS, OrderedCategorical
 from superglm.features.piecewise import Piecewise
@@ -304,6 +305,8 @@ def rows_at(
         (rows, _, base), name = change_point_rows(spec, positions), group.feature_name
         rows = _shape_rule_rows.with_bends(of_term(rows, name, n_found.get(name, 0)), spec)
         rows = level_in_cap(spec, name, rows, base)
+        if positions and getattr(spec, "_unmet", None) and closest_miss(rows.whole, rows.b):
+            raise ValueError("no coefficients meet the constraints at this change-point position")
         current = getattr(matrices[at], "R_inv", None)
         if current is not None:
             rows = rows.compose(current)

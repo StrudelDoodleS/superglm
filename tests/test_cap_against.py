@@ -139,6 +139,40 @@ def test_it_joins_with_a_jump_where_the_given_curve_has_one(given):
     assert ratio.max() > 1.09
 
 
+def test_it_holds_on_both_sides_of_the_edges_of_last_years_bands():
+    """A relativity cap against a step-function (degree-0) model would be breached just below its knots."""
+    age = np.repeat(np.arange(21.0), 60)
+    X, claim = pd.DataFrame({"age": age}), np.arange(len(age)) % 60 < np.where(age < 7, 15, 18)
+    bands = sg.term("age", sg.Spline(kind="ps", degree=0, m=1, knots=[7.0, 14.0]))
+    old = sg.SuperGLM(family="poisson", terms=[bands], spline_penalty=0.0).fit(X, claim * 1.0)
+    rate = np.exp(-1.25 - 0.5 * np.cos((age - 6) * 0.48))
+    this = X, np.random.default_rng(0).poisson(rate).astype(float)
+    _inside(_over(_fit(C.cap(0.9, 1.1, against=old), data=this), old.predict, X), 0.9, 1.1)
+
+
+@pytest.mark.parametrize(
+    "engine, method", [("GLM", "fit"), ("GLM", "fit_reml"), ("LSS", "fit_reml")]
+)
+def test_it_joins_with_a_jump_the_fit_finds(engine, method):
+    """A relativity cap that requires a searched jump to become feasible would be refused before the change-point search runs."""
+    (X0, y0), (X1, y1) = (_ages(seed, lambda a: 0.4 * (a < 40)) for seed in (3, 4))
+    last, this = (np.floor(X0), y0), (np.floor(X1), y1)
+    old = sg.SuperGLM(family="poisson", terms=[sg.s("age", k=6).jump(at=40)]).fit(*last)
+
+    def fit(**within):
+        place = sg.change_point(**within)
+        terms = [sg.s("age", k=6, constraint=C.cap(0.9, 1.1, against=old)).jump(at=place)]
+        if engine == "GLM":
+            model = sg.SuperGLM(family="poisson", terms=terms)
+        else:
+            model = sg.SuperLSS(sg.PoissonLS(), mean=terms)
+        return getattr(model, method)(*this).change_point(place).position
+
+    assert fit(within=(35, 45)) == 40
+    with pytest.raises(ValueError, match="nothing meets cap"):
+        fit(within=(60, 70))
+
+
 def test_what_no_curve_meets_is_refused_and_says_by_how_much():
     step = lambda r: pd.Series([1, r], index=pd.IntervalIndex.from_breaks([0, 40, 100]))  # noqa: E731
     # The widest step a curve can follow is 1.1 / 0.9.
@@ -295,6 +329,74 @@ def test_a_slice_with_no_responses_past_an_age_stays_near_last_years():
     y = np.where((X["area"] == "B") & (X["age"] > 60), 0.0, y)
     held = _slices(_counts(_crossed("age", "area", cap), (X, y)), old, "age", "area")
     _inside(held, 0.95, 1.05)
+
+
+@pytest.mark.parametrize("reaches", [False, True])
+def test_a_slice_follows_last_years_that_was_held_flat_past_its_last_claim(reaches):
+    """A narrow relativity cap against a comparator curve held flat past a level's data support would be refused instead of holding that slice flat."""
+    X, y = _year(1)
+    y = np.where((X["area"] == "B") & (X["age"] > 32), 0.0, y)
+    old, this = _counts(_crossed("age", "area"), (X, y)), _year(2)
+    cap = C.cap(0.97, 1.03, against=old)
+    age, area, by_area = _crossed("age", "area", cap.with_interactions if reaches else None)
+    if not reaches:
+        by_area = sg.interaction(age, area, constraint=cap)
+    held = np.log(_slices(_counts([age, area, by_area], this), old, "age", "area"))
+    # A cap on the interaction holds each area's curve less A's.
+    _inside(np.exp(held if reaches else held[1:] - held[0]), 0.97, 1.03)
+
+
+@pytest.mark.pins_behaviour
+def test_a_jump_in_both_years_keeps_a_slice_free_where_the_cap_can_be_met():
+    """Pins that a shared jump counts toward cap feasibility so a level's curve stays free when the cap can be met without holding it flat."""
+    X, _ = _year(2)
+    step = np.exp(-1.0 + 0.8 * (X["age"] < 40) + 0.3 * np.sin(X["age"] / 15) * (X["area"] == "B"))
+    then, now = (np.random.default_rng(seed).poisson(step).astype(float) for seed in (5, 6))
+    then = np.where((X["area"] == "B") & (X["age"] > 32), 0.0, then)
+
+    def fit(y, cap=None):
+        age, area = sg.s("age", k=8, constraint=cap).jump(at=40), sg.cat("area", base="A")
+        return _counts([age, area, sg.interaction(age, area)], (X, y), "fit")
+
+    old = fit(then)
+    held = _slices(fit(now, C.cap(0.8, 1.2, against=old).with_interactions), old, "age", "area")
+    _inside(held, 0.8, 1.2)
+    # Last year's B less A is level past 32, so B less A follows it exactly only where held.
+    assert np.ptp(np.log(held[1] / held[0])[-20:]) > 1e-3
+
+
+@pytest.mark.pins_behaviour
+def test_two_interactions_of_last_year_with_one_factor_are_compared_together():
+    """Pins that a reaching cap against a comparator with two stretch interactions on the same factor compares them together and fits cleanly."""
+    data, area = _year(1), sg.cat("area", base="A")
+
+    def fit(parts, cap=None):
+        age = sg.s("age", k=8, constraint=cap)
+        crossed = [sg.interaction(part(age), area, name=name) for name, part in parts.items()]
+        return _counts([age, area, *crossed], data, "fit")
+
+    old = fit({"young": lambda age: age.below(35), "old": lambda age: age.above(65)})
+    cap = C.cap(0.6, 1.4, against=old).with_interactions
+    _inside(_slices(fit({"all": lambda age: age}, cap), old, "age", "area"), 0.6, 1.4)
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_a_held_slice_does_not_depend_on_which_row_comes_first(capped):
+    """A missing covariate value in a held interaction slice would fail with a length mismatch or change predictions depending on row order."""
+    X, y = _year(1)
+    y = np.where((X["area"] == "B") & (X["age"] > 32), 0.0, y)
+    cap = C.cap(0.97, 1.03, against=_counts(_crossed("age", "area"), (X, y))) if capped else None
+    X, y = _year(2) if capped else (X, y)
+    X = X.assign(age=X["age"].astype(float).where(np.arange(len(X)) % 500 != 499))
+    age, area = sg.s("age", k=8, missing="average"), sg.cat("area", base="A")
+    rates = []
+    for first in "AB":
+        rows = np.argsort(X["area"].to_numpy() != first, kind="stable")
+        data = X.iloc[rows].reset_index(drop=True), y[rows]
+        model = _counts([age, area, sg.interaction(age, area, constraint=cap)], data, "fit")
+        assert model._interaction_specs["age:area"]._level_clip
+        rates.append(model.predict(X))
+    np.testing.assert_allclose(*rates, rtol=1e-8)
 
 
 @pytest.mark.parametrize("by_region", [False, True])

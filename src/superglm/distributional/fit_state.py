@@ -298,6 +298,8 @@ class DistributionalFitState:
     result: DistributionalFitResult
     retained_rows: DistributionalRowState | None
     exact_face_components: tuple[str, ...] = ()
+    # Per-row frequency counts for frequency-weighted fits, retained even when training rows are dropped.
+    row_counts: NDArray | None = None
     # Rows read as truncated and as censored; class defaults read older pickles.
     truncated_row_count: int = 0
     censored_row_count: int = 0
@@ -1370,6 +1372,7 @@ def prepare_distributional_fit_state(
     else:
         solver_result, smoothing = release_rows(solver_result, smoothing)
     bounds = plan_observation(likelihood_plan).bounds
+    repeated = likelihood_plan.weights.provenance.contract.semantics == "frequency"
     return DistributionalFitState(
         revision=revision,
         weight_contract=likelihood_plan.weights.provenance.contract,
@@ -1393,6 +1396,7 @@ def prepare_distributional_fit_state(
         censored_row_count=0 if bounds is None else len(bounds.censored_rows()),
         shape_fit=shape_fit,
         change_points=change_points,
+        row_counts=likelihood_plan.weights.geometry_values if repeated else None,
     )
 
 

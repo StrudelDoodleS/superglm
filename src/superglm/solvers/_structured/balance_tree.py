@@ -2326,7 +2326,9 @@ class SumToZeroTreeFactor:
         if border_centred is None:
             values[border] -= self._center[:, None] * values[:1]
         else:
-            values[border] = np.asarray(border_centred, dtype=np.float64).reshape(len(border), -1)
+            values[border] = np.asarray(border_centred, dtype=np.float64).reshape(
+                -1, values.shape[1]
+            )
         coordinates = self._coordinates(True)
         beta, x = self._cov_apply(*self._vectors_to_level(values, coordinates))
         solution = self._level_to_public(beta, x, coordinates)

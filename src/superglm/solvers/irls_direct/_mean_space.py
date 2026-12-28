@@ -14,6 +14,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -390,6 +391,14 @@ def _relaxed_merit(fit: _IRLSDirectFit, beta: NDArray, eta: NDArray) -> tuple[fl
     return float(np.sum(rows)) - penalty_part, 64.0 * _EPS_FLOAT * size
 
 
+def _relaxed_newton_rows(
+    fit: _IRLSDirectFit, eta: NDArray, event: NDArray
+) -> tuple[NDArray, NDArray] | None:
+    """Return ``mean_space_newton_rows`` for the relaxed problem at ``eta``."""
+    # an event row's score w and zero curvature hold at every eta: read them inside the space
+    return mean_space_newton_rows(fit.y, fit.weights, np.where(event, np.minimum(eta, -1.0), eta))
+
+
 def _relaxed_system(
     fit: _IRLSDirectFit, eta: NDArray, event: NDArray
 ) -> tuple[NDArray, CenteredSystem, NDArray] | None:
@@ -397,8 +406,7 @@ def _relaxed_system(
 
     ``None`` where ``mean_space_newton_rows`` has no rows.
     """
-    # an event row's score w and zero curvature hold at every eta: read them inside the space
-    newton = mean_space_newton_rows(fit.y, fit.weights, np.where(event, np.minimum(eta, -1.0), eta))
+    newton = _relaxed_newton_rows(fit, eta, event)
     if newton is None:
         return None
     W, score = newton
@@ -449,8 +457,8 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
     finds the relaxed maximum, and a verdict is read only once certified: a
     unique maximum with every row's bound below the cap or one at or past it
     (``_newton_point_error``), or a direction of unbounded increase
-    (``_recession_rows``).  ``None`` for a constrained or structured fit, a
-    failed line search, a bound straddling the cap at rounding, or the budget.
+    (``_recession_rows``).  ``None`` for a constrained fit, a failed line search, a bound
+    straddling the cap at rounding, the iteration budget or a truncated structured factor.
     """
     # The lemma decides only whether an interior maximiser exists: with no
     # relaxed maximum, or many along truncated directions that move rows, it
@@ -458,7 +466,7 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
     # direction of increase.  Truncated directions that move no row (exact
     # aliases) leave every maximiser's rows where they are, and the verdict is
     # read on the subspace the Hessian identifies.
-    if fit.qp is not None or fit.S is None:
+    if fit.qp is not None:
         return None
     dm = fit.dm
     positive, event, barrier = _relaxed_rows(fit)
@@ -469,17 +477,25 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
     eta = np.array(state.eta_unclipped, dtype=np.float64)
     value, rounding = _relaxed_merit(fit, beta, eta)
     for _ in range(fit.max_iter):
-        relaxed = _relaxed_system(fit, eta, event)
-        if relaxed is None:
-            return None
-        score, system, data_score = relaxed
         fit.recorder.count("irls_wall_verdict_steps")
-        rank = decompose_gram(system.hessian)
-        if rank.rank_truncated and not _truncation_is_aliasing(fit, system, rank, positive):
-            rising = _recession_rows(fit, system, rank, event, barrier)
-            return None if rising is None else _WallVerdict(rising.size, True, rising)
-        beta_step = rank.solve(data_score - fit.penalty_matvec(beta))
-        intercept_step = system.mean_z - float(system.mean_x @ (beta + beta_step)) - intercept
+        if fit.S is None:
+            newton = _relaxed_newton_rows(fit, eta, event)
+            step = None if newton is None else fit.step.newton_step(fit, *newton, beta)
+            if newton is None or step is None:
+                return None
+            score, (beta_step, intercept_step, leverages) = newton[1], step
+        else:
+            relaxed = _relaxed_system(fit, eta, event)
+            if relaxed is None:
+                return None
+            score, system, data_score = relaxed
+            rank = decompose_gram(system.hessian)
+            if rank.rank_truncated and not _truncation_is_aliasing(fit, system, rank, positive):
+                rising = _recession_rows(fit, system, rank, event, barrier)
+                return None if rising is None else _WallVerdict(rising.size, True, rising)
+            beta_step = rank.solve(data_score - fit.penalty_matvec(beta))
+            intercept_step = system.mean_z - float(system.mean_x @ (beta + beta_step)) - intercept
+            leverages = partial(_relaxed_leverages, dm, system, rank)
         eta_step = intercept_step + dm.matvec(beta_step)
         # the squared Newton decrement, within the objective's rounding of zero at the maximum
         ascent = float(score @ eta_step) - float(fit.penalty_matvec(beta) @ beta_step)
@@ -490,7 +506,7 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
             eta[barrier], eta_step[barrier], decrement
         ):
             fit.recorder.count("irls_wall_certificates")
-            leverage = _relaxed_leverages(dm, system, rank, positive)
+            leverage = leverages(positive)
             error = _newton_point_error(eta[barrier], leverage[barrier], decrement)
             if error is not None:
                 spread = np.sqrt(leverage[positive]) * error
@@ -602,6 +618,8 @@ def _constrained_maximum(
     # heavy block's rounding can fill while a light block's score is still
     # far from zero.  The bound is the cap band's middle, so a row held there
     # is on the boundary (``mean_space_boundary_rows``) whatever its rounding.
+    if fit.S is None:  # A structured fit forms no dense Hessian for the inner QP.
+        return None
     from superglm.solvers.constrained_qp import solve_constrained_qp
 
     dm = fit.dm
@@ -1077,6 +1095,11 @@ class _IRLSDirectMeanSpaceOverlay:
                 engaged = True
                 _true_ratios.clear()
                 score_stagnated = False
+        if score_stagnated and self.available and not (engaged or at_boundary or self.wall):
+            # Fisher scoring stalled at an interior state that no verdict placed on the wall;
+            # switch the remaining iterations to mean-space Newton steps.
+            engaged, score_stagnated = True, False
+            _true_ratios.clear()
         if self.wall is not None and not at_boundary:
             converged_this_iter = False
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
 
-from superglm import Spline, SuperLSS
+from superglm import Spline, SuperLSS, compare
 from superglm.distributional import GammaLS, Predictor
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
@@ -276,3 +277,33 @@ def test_a_row_with_no_law_reads_nan_and_leaves_the_others_their_answers(monkeyp
     theta = theta[[1, 1, 1]]
     with pytest.raises(ValueError, match="between 0 and 1|\\(0, 1\\)"):
         model.predict_quantile(rows, 1.5)
+
+
+def test_a_row_with_no_law_has_no_predicted_mean():
+    """A generalised gamma row whose shape and scale form no valid law would return a finite predicted mean or enter a mean comparison instead of warning with NaN on ``predict`` and raising on ``compare``."""
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({"x": rng.uniform(size=200)})
+    y = rng.gamma(4.0, 0.25, 200)
+    family = GeneralizedGammaLSS()
+    model = SuperLSS(family, family.mean("x"), family.scale(), family.shape()).fit(frame, y)
+    offsets = {"shape": np.where(np.arange(200) == 1, -4.0, 0.0)}
+    with pytest.warns(UserWarning, match=r"1 of 200 rows .*\(row positions 1\)") as caught:
+        mean = model.predict(frame, offsets=offsets)
+    assert sum("row positions" in str(w.message) for w in caught) == 1
+    assert np.isnan(mean[1])
+    others = np.arange(200) != 1
+    np.testing.assert_array_equal(mean[others], model.predict(frame)[others])
+    # The reported row index must stay in caller coordinates even after a zero-weight row.
+    weight = np.where(np.arange(200) == 0, 0.0, 1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match=r"no predicted mean .*\(row positions 1\)"):
+            compare(
+                model,
+                np.ones(200),
+                frame,
+                y,
+                which="gamma",
+                a_offsets=offsets,
+                sample_weight=weight,
+            )

@@ -954,10 +954,8 @@ def optimize_direct_reml(
     # The binomial/log wall is part of the search's problem: each candidate
     # linearises it (``mean_space_wall``), which holds no row while none is
     # within a step of the cap, its Newton step stays inside the
-    # linearisation, and its stop reads the KKT residual. A structured
-    # design's blocks have no single centre to linearise on, and its fits get
-    # no wall verdict (``_mean_space``) either.
-    wall_constrained = pair.mean_space_violation is not None and not use_structured
+    # linearisation, and its stop reads the KKT residual.
+    wall_constrained = pair.mean_space_violation is not None
     for outer in range(max_reml_iter):
         n_iter = outer + 1
         rho_clipped = np.clip(rho, log_lo, log_hi)

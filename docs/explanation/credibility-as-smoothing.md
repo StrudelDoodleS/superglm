@@ -378,8 +378,8 @@ model's columns and leaves the smaller dense part; with two or more factor
 smooths beside a random effect, only the random-effect tree can be eliminated,
 and all the factor smooths join the dense part. Under `direct_solve="auto"`, a
 binomial model with a log link (relative risks) is an exception: it does not
-eliminate a random effect beside a factor smooth, staying on Gram so the
-smoothing search respects the bound on predicted means (see
+eliminate a random effect beside a factor smooth, staying on Gram even though
+both solvers respect the upper bound of 1 on predicted means (see
 [Structured credibility terms](../how-to/choose-a-fitting-path.md#structured-credibility-terms)).
 
 ```python

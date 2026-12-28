@@ -285,8 +285,8 @@ groups outside 95% band: 0
   `check.outside` counts groups falling outside the 95% consistency band.
 
 You can also compare two class models on log score with
-`trained.compare(other, X[held], y[held])` (top-level `sg.compare()` defaults
-to scalar mean scores and refuses class models unless `which="log"` is passed)
+`trained.compare(other, X[held], y[held])` (top-level `sg.compare()` gives the
+same log-score comparison by default)
 and simulate class labels per row with
 `trained.posterior_predictive(X[held], 500)` (passing blocks of labels to
 `reduce=`). Scalar-only tools — quantiles, CDFs, CRPS, residuals,

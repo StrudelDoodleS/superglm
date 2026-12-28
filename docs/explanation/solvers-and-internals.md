@@ -88,7 +88,7 @@ for t in 1, 2, ...:
     η = Xβ                            # update linear predictor
     μ = g⁻¹(η)                        # update predicted mean
 
-    if converged(deviance):            # check relative deviance change
+    if converged(deviance, μ):         # relative deviance change, then remaining move in μ
         break
 ```
 

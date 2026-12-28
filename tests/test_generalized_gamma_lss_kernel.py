@@ -849,6 +849,19 @@ def test_cdf_quantile_and_mean_match_scipy_gengamma(mu, sigma, q):
     assert _rel(float(mean), float(reference.mean())) <= 1.0e-10
 
 
+@pytest.mark.parametrize("q", [20.0, -20.0])
+def test_cdf_where_the_gamma_argument_is_below_float64s_range(q):
+    """Generalised gamma CDF values would underflow to 0 (``q > 0``) or 1 (``q < 0``) when ``exp(q * w)`` falls below float64 range instead of matching 60-digit ``mpmath``."""
+    mp = pytest.importorskip("mpmath")
+    w = np.linspace(-60.0, 60.0, 25)
+    with mp.workdps(60):
+        k = mp.mpf(q) ** -2
+        lower = [mp.gammainc(k, 0, k * mp.exp(mp.mpf(q) * v), regularized=True) for v in w]
+        reference = [float(p if q > 0 else 1 - p) for p in lower]
+    ours = gg.generalized_gamma_cdf(np.exp(w), np.zeros(25), np.ones(25), np.full(25, q))
+    np.testing.assert_allclose(ours, reference, rtol=0, atol=1e-14)
+
+
 def test_cdf_and_quantile_at_the_lognormal_point_and_infinite_mean():
     y = np.array([0.5, 2.0])
     ours = gg.generalized_gamma_cdf(y, np.zeros(2), np.full(2, 0.8), np.zeros(2))

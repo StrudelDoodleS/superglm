@@ -890,9 +890,15 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "solvers/mode_score.py::weighted_column_centring": (
         "test_chunk_boundaries.py::test_the_dense_centres_and_centring_read_every_chunk"
     ),
+    "solvers/irls_state.py::_largest_mean_step": (
+        "test_irls_state.py::test_only_a_bounded_mean_may_still_move_toward_a_zero_response"
+    ),
     "stats/bands.py::_order_statistic_levels": (
         "test_stats_bands.py::test_replicates_past_the_screening_block_read_as_one_block_does",
         "test_stats_bands.py::test_a_screening_target_of_zero_reads_every_row",
+    ),
+    "stats/model_tests.py::_redrawn_sums": (
+        "test_model_tests.py::test_redraws_taken_in_several_blocks_are_those_of_one_block"
     ),
 }
 _SRC = Path(importlib.import_module("superglm").__file__).parent

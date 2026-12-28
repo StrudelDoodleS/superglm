@@ -4,9 +4,12 @@ Randomised quantile residuals (Dunn and Smyth 1996, *JCGS* 5(3)) are standard
 normal under a correct family, so their order statistics plot on
 ``Phi^{-1}((i - 0.5) / n)``. The envelope simulates ``n_sim`` responses from
 the fit, transforms and sorts them, and reads the pointwise 2.5–97.5 percent
-band (Fasiolo, Nedellec, Goude and Wood 2020, *JCGS* 29(1)), on a seeded
-subsample above ``max_points`` rows. ``parameter_uncertainty=True`` draws
-``theta`` from the posterior per replicate, widening the band.
+band (Fasiolo, Nedellec, Goude and Wood 2020, *JCGS* 29(1)).
+Above ``max_points`` rows, nothing is simulated: ``max_points`` order statistics
+evenly spaced in rank are plotted against their exact distribution (the ``k``-th of
+``n`` standard uniforms follows ``Beta(k, n + 1 - k)``). ``parameter_uncertainty=True``
+draws ``theta`` from the posterior per replicate and widens the band; because that has
+no closed-form order-statistic law, it simulates on a seeded subsample above ``max_points``.
 
 Simulated responses (:func:`~superglm.distributional.posterior.posterior_predictive`)
 are transformed through the law they were drawn from, the row's own
@@ -57,7 +60,11 @@ def order_statistic_grid(n: int) -> NDArray[np.float64]:
 
 @dataclass(frozen=True)
 class QQPayload:
-    """Sorted quantile residuals against the normal grid, with a simulated band."""
+    """Sorted quantile residuals against the normal grid, with a confidence envelope.
+
+    ``n_sim`` is 0 when the band is the exact order-statistic envelope of all rows rather
+    than a simulation.
+    """
 
     theoretical: NDArray[np.float64]
     observed: NDArray[np.float64]
@@ -84,6 +91,13 @@ class QQPayload:
         object.__setattr__(self, "n_rows", int(self.n_rows))
         object.__setattr__(self, "seed", int(self.seed))
         object.__setattr__(self, "subsampled", bool(self.subsampled))
+
+    @property
+    def shown_as(self) -> str:
+        """Return the band description appended to Q-Q plot titles."""
+        if self.n_sim == 0:
+            return f"exact 95% band, shown at {len(self.observed):,} points"
+        return f"{self.n_sim} simulations{', subsampled' if self.subsampled else ''}"
 
     def to_json(self) -> dict[str, Any]:
         """Return a JSON-safe payload of lists, numbers, strings and ``None``."""
@@ -191,8 +205,9 @@ def qq_payload(
 
     ``X`` and ``offsets`` must be the design the residuals were computed on.
     Rows are those :func:`superglm.distributional.residuals.replication_sample`
-    gives. Above ``max_points`` rows the envelope uses a seeded subsample and
-    the observed curve is interpolated onto its grid (``subsampled`` records it).
+    gives. Above ``max_points`` rows (recorded in ``subsampled``), ``max_points``
+    order statistics are shown with the exact envelope of all rows, or a seeded
+    subsample's simulated envelope when ``parameter_uncertainty=True``.
     """
     if not isinstance(residuals, ResidualSet):
         raise TypeError("residuals must be a ResidualSet")
@@ -249,12 +264,16 @@ def qq_payload(
 
     subsampled = n_rows > cap
     envelope_rows = rows
+    if subsampled and not parameter_uncertainty:
+        rank = n_rows * (2 * np.arange(cap) + 1) // (2 * cap) + 1
+        level = np.array([[_LOWER_PERCENTILE], [_UPPER_PERCENTILE]]) / 100.0
+        lower, upper = special.ndtri(special.betaincinv(rank, n_rows + 1.0 - rank, level))
+        theoretical, observed = theoretical[rank - 1], observed[rank - 1]
+        return QQPayload(theoretical, observed, lower, upper, 0, n_rows, True, seed)
     if subsampled:
         chosen = _residual_rng(seed, 2).choice(n_rows, size=cap, replace=False)
         envelope_rows = rows[np.sort(chosen)]
-        grid = order_statistic_grid(cap)
-        observed = np.interp(grid, theoretical, observed)
-        theoretical = grid
+        observed, theoretical = np.sort(sample.quantile[chosen]), order_statistic_grid(cap)
 
     lower, upper = _simulated_envelope(
         fitted,

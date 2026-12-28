@@ -37,6 +37,7 @@ from superglm.distributional.observation import (
     BoundPair,
     CensoredRows,
     bounds_left_open,
+    resolve_response_bounds,
     unvalidated_bound_arrays,
 )
 from superglm.distributional.weights import UnsupportedLikelihoodContractError
@@ -90,7 +91,9 @@ def rows_bounded(
     truncation: BoundPair,
     censored: CensoredRows,
     n_rows: int,
-    scored: NDArray[np.bool_] | None = None,
+    scored: NDArray[np.bool_] | None,
+    floor: float,
+    y: Any,
 ) -> bool:
     """Whether the bounds given for ``n_rows`` rows may leave a scored row truncated or censored.
 
@@ -99,12 +102,20 @@ def rows_bounded(
     flag uncensored are complete: ``truncation=(None, None)``, ``(-inf, inf)`` and
     ``censored=False`` each say so. ``scored`` marks the rows a score reads (those of
     positive weight); a row it leaves out, as the scorer leaves it out, does not make the
-    rows bounded. Any other bounds are read row by row where the rows are scored.
+    rows bounded. A lower truncation bound at or below ``floor`` (the scoring laws' lower
+    support end) cuts off no probability mass once every ``y`` lies inside the given bounds.
+    Any other bounds are read row by row where the rows are scored.
     """
     arrays = unvalidated_bound_arrays(truncation, censored, n_rows)
     if arrays is not None and scored is not None:
         arrays = (arrays[0][scored], arrays[1][scored], arrays[2][scored])
-    return not bounds_left_open(arrays)
+    if floor == -np.inf or bounds_left_open(arrays):
+        return not bounds_left_open(arrays)
+    rows = np.arange(n_rows) if scored is None else np.flatnonzero(scored)
+    outcomes = np.broadcast_to(np.asarray(y, dtype=np.float64), (n_rows,))[rows]
+    bounds = resolve_response_bounds(outcomes, arrays, rows)
+    bounds = None if bounds is None else bounds.on_support(floor)
+    return bounds is not None and bool(len(bounds.truncated_rows()) + len(bounds.censored_rows()))
 
 
 def require_bounds(

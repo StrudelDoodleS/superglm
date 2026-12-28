@@ -191,6 +191,9 @@ def _bspline_design(spec: Any, x: NDArray, *, extrapolate: bool) -> Any:
 
 def basis_matrix(spec: Any, x: NDArray):
     """Evaluate the raw B-spline basis under the extrapolation policy."""
+    if spec._read_to is not None and spec.extrapolation != "error":
+        # Continue linearly past an explicit boundary so convex/concave rules still hold there.
+        return linear_tail_basis_matrix(spec, np.clip(x, *spec._read_to))
     x_eval, extrapolate = prepare_eval_points(spec, x)
     return _bspline_design(spec, x_eval, extrapolate=extrapolate)
 
@@ -273,10 +276,12 @@ def place_knots(
             "as numbers."
         )
     x, sample_weight = _spline_knots.knot_geometry_data(on_axis(spec, x), sample_weight)
-    if spec._explicit_boundary is not None:
-        spec._lo, spec._hi = spec._explicit_boundary
-    else:
-        spec._lo, spec._hi = float(x.min()), float(x.max())
+    given = spec._explicit_boundary
+    lo, hi = given or (float(x.min()), float(x.max()))
+    if lo < hi:
+        lo, hi = min([lo, *spec._bent_to]), max([hi, *spec._bent_to])
+    spec._lo, spec._hi = given or (lo, hi)
+    spec._read_to = (lo, hi) if given and given != (lo, hi) else None
     spec._basis_lo = None
     spec._basis_hi = None
     spec._basis_d1_lo = None

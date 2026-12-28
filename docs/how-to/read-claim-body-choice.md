@@ -82,7 +82,9 @@ rows — including by segment (`by=`) or with cluster-robust standard errors
 - **Bounds belong to the rows:** pass `truncation=(None, None)` (or
   `(-inf, inf)`, or `censored=False`) if you want to score complete rows with a
   model fitted on bounded rows (no warning); every route then reads them as
-  complete, as `SuperLSS.scores` does. If you
+  complete, as `SuperLSS.scores` does. Passing `truncation=(0, None)` has the same
+  effect for two positive-support laws (which assign no probability at or below 0),
+  once every outcome lies inside the bounds. If you
   omit both `truncation=` and `censored=` on a bounded fit, `score_ladder`
   **refuses** rather than scoring silently as complete, while `sg.compare` and
   `SuperLSS.compare` emit a warning naming `truncation=` and `censored=` and

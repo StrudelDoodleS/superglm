@@ -775,6 +775,25 @@ def test_a_mean_too_small_for_the_counts_above_zero_has_no_law():
         assert np.isfinite(found[0]) and np.isnan(found[1])
 
 
+@pytest.mark.parametrize("form", ["base", "mean"])
+def test_a_hurdle_over_a_law_that_does_not_exist_has_no_mean(form):
+    """A hurdle over a generalised gamma row whose shape and scale form no valid law would return finite predictions or intervals instead of warning with NaN on ``predict``, ``mean_interval`` and ``predict_quantile`` (both fitted and reloaded)."""
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({"x": rng.uniform(size=400)})
+    y = np.where(np.arange(400) % 3 == 0, 0.0, rng.gamma(4.0, 0.25, 400))
+    law = sg.Hurdle(sg.GeneralizedGammaLSS(), form)
+    fit = SuperLSS(law, law.mean("x"), law.scale(), law.shape(), law.zero()).fit(frame, y)
+    offsets = {"shape": np.where(np.arange(5) == 1, -4.0, 0.0)}
+    for model in (fit, pickle.loads(pickle.dumps(fit))):
+        for found in (
+            lambda: model.predict(frame[:5], offsets=offsets),
+            lambda: model.mean_interval(frame[:5], offsets=offsets)["mean"],
+            lambda: model.predict_quantile(frame[:5], 0.8, offsets=offsets),
+        ):
+            with pytest.warns(UserWarning, match=r"\(row positions 1\)"):
+                np.testing.assert_array_equal(np.isnan(found()), np.arange(5) == 1)
+
+
 def test_the_draws_of_a_mean_too_small_for_its_counts_are_blank_too():
     """Return ``NaN`` with one warning from ``posterior_bounds()`` for hurdle rows whose offset makes the mean impossible.
 

@@ -563,9 +563,8 @@ class TestPenaltyUnits:
         derivative values are the same bits. The blocks differ only in assembly:
         one rounding for ``Dm_q * w_q``, three for each 3-term sum of products
         (whose BLAS kernel depends on the matrix width: ARM64 rounded one entry an
-        ulp apart), and five for the sum over at most six interval blocks (for bs,
-        the three intervals past the open knot vector's end, where scipy extends
-        the last piece, are integrated too). So each entry is within ``gamma_9`` of
+        ulp apart), and at most five for the sum over the interval blocks (at most
+        three for either spline kind). So each entry is within ``gamma_9`` of
         ``sum |w d_i d_j|``, which Cauchy-Schwarz bounds by
         ``sqrt(P_ii P_jj) / (1 - gamma_9)``. The unfixed hbar moves the block by
         (9/8)**3, 42%."""
@@ -589,13 +588,12 @@ class TestPenaltyUnits:
         knots (Li and Cao, arXiv:2201.06808, section 2.4), ``G`` the Gram of the
         linear B-splines on unit spacing, ``tridiag(1/6, 2/3, 1/6)``: the
         standard second-difference penalty weighted by a matrix whose
-        eigenvalues lie in (1/3, 1), which is why a fixed ``spline_penalty``
+        eigenvalues lie in (1/6, 1), which is why a fixed ``spline_penalty``
         smooths these kinds about as a P-spline. Gauss-Legendre is exact on
         the piecewise quadratic integrand, so the two agree to the round-off
-        of the quadrature's sums. The comparison is on the basis functions
-        four or more from either end, whose entries see only knot intervals
-        inside ``[t[3], t[n]]``: the builder also integrates the intervals
-        outside it, where the evaluator extends the end polynomials."""
+        of the quadrature's sums. The first and last linear B-splines have
+        half their support inside ``[t[3], t[n]]``, so ``G``'s end diagonal
+        entries are 1/3; the padding intervals outside it contribute nothing."""
         from superglm.features._spline_penalties import build_integrated_derivative_penalty
 
         knots = 0.37 * np.arange(-3.0, 16.0)  # open, evenly spaced, cubic
@@ -607,9 +605,8 @@ class TestPenaltyUnits:
             + np.diag(np.full(n_basis - 3, 1.0 / 6.0), 1)
             + np.diag(np.full(n_basis - 3, 1.0 / 6.0), -1)
         )
-        inside = slice(4, n_basis - 4)
-        expected = (D2.T @ G @ D2)[inside, inside]
-        penalty = penalty[inside, inside]
+        G[[0, -1], [0, -1]] = 1.0 / 3.0
+        expected = D2.T @ G @ D2
         u = np.finfo(np.float64).eps / 2
         # Each entry sums at most 4 intervals' blocks of 3 nodes, each a product
         # of B-spline derivative values below 4 in magnitude, over unit knots

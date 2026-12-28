@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import numpy as np
 import pandas as pd
-from numpy.polynomial.chebyshev import chebpts1, chebval, chebvander
+from numpy.polynomial import chebyshev
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import linprog
 
@@ -21,12 +21,14 @@ from superglm.features.constraint import _fmt, rules_of
 from superglm.features.hand_drawn import cuts_of
 from superglm.features.missing import refuse_counts
 from superglm.features.numeric import NumberScale, number_scale
-from superglm.features.points import points_of
+from superglm.features.points import points_of, to_find
 from superglm.links import _is_shifted_log_link
 from superglm.types import LinearConstraintSet
 
 # How far past a rule, on the log scale, the closest curve may be before the rule is refused.
 _MISS = 1e-6
+# Minimum log-scale gap between adjacent pieces treated as a jump rather than rounding.
+_STEP = 1e-9
 
 
 @dataclass(frozen=True, eq=False)
@@ -34,33 +36,30 @@ class GivenCurve:
     """A log relativity that is a polynomial between neighbours in ``ends``, and on past both.
 
     ``pieces`` has a column of Chebyshev coefficients for each, and for several curves at once a
-    third axis. ``steps`` says that they need not meet, and ``closed_right`` that the value at an
-    end is the piece's below it, as in a band ``(25, 30]``. ``span`` holds the outer edges of
-    bands; ``period`` is the turn length of a closed curve; ``jump`` records ``(last, first,
-    change)`` where an open comparator read round a circle steps across the join.
+    third axis. ``closed_right`` says that the value at an end is the piece's below it, as in a
+    band ``(25, 30]``. ``span`` holds the outer edges of bands; ``period`` is the turn length of a
+    closed curve; ``jump`` records ``(last, first, change)`` where an open comparator read round a
+    circle steps across the join.
     """
 
     ends: NDArray
     pieces: NDArray
-    steps: bool = False
     closed_right: bool = False
     span: tuple[float, float] | None = None
     period: float | None = None
     jump: tuple[float, float, Any] | None = None
 
     @classmethod
-    def read(
-        cls, curve: Any, cuts: Any, degree: int, steps: bool = False, closed_right: bool = False
-    ) -> GivenCurve:
+    def read(cls, curve: Any, cuts: Any, degree: int, closed_right: bool = False) -> GivenCurve:
         """``curve``, a polynomial of ``degree`` between neighbours in ``cuts`` and beyond them."""
         cuts = np.unique(np.asarray(cuts, dtype=np.float64))
         beyond = np.ptp(cuts) or 1.0
         ends = np.concatenate([[cuts[0] - beyond], cuts, [cuts[-1] + beyond]])
-        u = chebpts1(degree + 1)
+        u = chebyshev.chebpts1(degree + 1)
         x = (ends[:-1] + ends[1:] + np.outer(u, np.diff(ends))) / 2
         values = np.asarray(curve(x.ravel()))
-        pieces = np.linalg.solve(chebvander(u, degree), values.reshape(len(u), -1))
-        return cls(ends, pieces.reshape(*x.shape, *values.shape[1:]), steps, closed_right)
+        pieces = np.linalg.solve(chebyshev.chebvander(u, degree), values.reshape(len(u), -1))
+        return cls(ends, pieces.reshape(*x.shape, *values.shape[1:]), closed_right)
 
     @property
     def cuts(self) -> NDArray:
@@ -69,6 +68,24 @@ class GivenCurve:
     @property
     def degree(self) -> int:
         return len(self.pieces) - 1
+
+    @property
+    def steps(self) -> bool:
+        """Return whether any adjacent pieces meet with a log-scale jump above ``_STEP``."""
+        start, stop = np.tensordot(
+            chebyshev.chebvander(np.array([-1.0, 1.0]), self.degree), self.pieces, 1
+        )
+        return bool(np.any(np.abs(start[1:] - stop[:-1]) > _STEP))
+
+    @property
+    def moves_between(self) -> tuple[float, float]:
+        """Return the cuts beyond which the curve is constant, or ``+-inf`` where it never flattens."""
+        moves = np.flatnonzero(np.any(np.abs(self.pieces[1:]) > _STEP, axis=0))
+        first, last = moves[[0, -1]] if moves.size else (0, len(self.ends))
+        return (
+            float(self.ends[first]) if first > 1 else -np.inf,
+            float(self.ends[last + 1]) if last < len(self.ends) - 3 else np.inf,
+        )
 
     def _place(self, x: NDArray) -> tuple[NDArray, NDArray]:
         """The piece each of ``x`` is on, and where on it, from -1 to 1."""
@@ -79,13 +96,13 @@ class GivenCurve:
     def __call__(self, x: NDArray) -> NDArray:
         at, u = self._place(x)
         u = u if self.pieces.ndim == 2 else u[:, None]
-        return chebval(u, self.pieces[:, at], tensor=False)
+        return chebyshev.chebval(u, self.pieces[:, at], tensor=False)
 
     def less_average(self, x: NDArray, weight: NDArray | None) -> GivenCurve:
         """Several curves, each less its average over the rows ``x``."""
         at, u = self._place(np.asarray(x, dtype=np.float64))
         count = np.ones(len(u)) if weight is None else weight
-        powers = chebvander(u, self.degree).T
+        powers = chebyshev.chebvander(u, self.degree).T
         totals = [np.bincount(at, count * power, self.pieces.shape[1]) for power in powers]
         pieces = self.pieces.copy()
         pieces[0] -= np.tensordot(totals, pieces, 2) / np.sum(count)
@@ -274,7 +291,6 @@ def _spline_curve(
         lambda x: read(np.clip(x, *held)),
         [*ends, *spec.fitted_knots, *(p.at for p in points_of(spec)), *cuts_of(spec), *places],
         spec.degree if degree is None else degree,
-        steps=any(point.kind == "jump" for point in points_of(spec)),
     )
     return replace(curve, period=spec.period)
 
@@ -320,7 +336,7 @@ def _from_table(table: pd.Series) -> Given:
         left, right = as_numbers(index.left), as_numbers(index.right)
         at = left[1:]
         steps = GivenCurve.read(
-            lambda x: logs[np.searchsorted(at, x)], at, 0, True, index.closed == "right"
+            lambda x: logs[np.searchsorted(at, x)], at, 0, index.closed == "right"
         )
         curves[None] = replace(steps, span=(left[0], right[-1]))
     elif pd.api.types.is_numeric_dtype(index):
@@ -349,7 +365,7 @@ def round_the_circle(part: Any, spec: Any, rule: str, x: ArrayLike) -> Any:
             "or pass a table of one turn."
         )
     change = (part(np.array([first])) - part(np.array([last])))[0]
-    jump = (last, first, change) if np.max(np.abs(change)) > 1e-9 else None
+    jump = (last, first, change) if np.max(np.abs(change)) > _STEP else None
     # Take the left piece at a cut, except for half-open [a, b) bands.
     below = part.closed_right or not part.steps
 
@@ -362,8 +378,7 @@ def round_the_circle(part: Any, spec: Any, rule: str, x: ArrayLike) -> Any:
     turns = np.arange(np.floor((lo - last) / period), np.ceil((hi - first) / period) + 1.0)
     cuts = np.add.outer(period * turns, [first, last, *part.cuts])
     cuts = cuts[(cuts > lo + beside) & (cuts < hi - beside)]
-    steps = part.steps or (jump is not None and gap <= beside)
-    curve = GivenCurve.read(read, [lo, hi, *cuts], max(part.degree, 1), steps, below)
+    curve = GivenCurve.read(read, [lo, hi, *cuts], max(part.degree, 1), below)
     return replace(curve, jump=jump)
 
 
@@ -443,7 +458,6 @@ def side_by_side(parts: Sequence[Any]) -> Any:
         lambda x: np.column_stack([part(x) for part in parts]),
         np.concatenate([part.cuts for part in parts]),
         max(part.degree for part in parts),
-        any(part.steps for part in parts),
     )
     return replace(curve, period=parts[0].period)
 
@@ -582,15 +596,16 @@ def closest_miss(A: NDArray, b: NDArray) -> float:
     return closest.x[-1] if closest.x is not None and closest.x[-1] > _MISS else 0.0
 
 
-def refuse_unmeetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> None:
-    """Refuse rows no coefficients meet, saying by how much the closest miss a limit.
+def meetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> bool:
+    """Return whether coefficients can meet ``rows``; raise ``ValueError`` if not.
 
-    Without ``against=`` or an anchor the zero curve meets every rule, so there is nothing to ask.
+    Without ``against=`` or an anchor, the zero curve is feasible and this returns ``True``.
+    If the term has a change point to search for, an unmeetable rule returns ``False`` and
+    stores the refusal message on ``spec._unmet`` so the initial fit can run unconstrained.
     """
-    whole = np.hstack([rows.A, *(part for _, part in rows.linked)])
     rules = rules_of(spec)
-    anchored = any(rule.kind == "anchor" for rule in rules)
-    if (rules.against or anchored) and (miss := closest_miss(whole, rows.b)):
+    anchored, refusal = any(rule.kind == "anchor" for rule in rules), None
+    if (rules.against or anchored) and (miss := closest_miss(rows.whole, rows.b)):
         remedy = "move an anchor or change its value" if anchored else "widen the cap"
         if (jump := getattr(getattr(spec, "_given", None), "jump", None)) is not None:
             last, first, change = jump
@@ -599,6 +614,12 @@ def refuse_unmeetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> N
                 f"{last:.12g} to {first:.12g}, across the join, where a curve with "
                 f"period={spec.period:.12g} runs through and cannot stay within the limits on "
                 f"these knots; refit an open comparator model with period=, {remedy}"
+            )
+        elif getattr(getattr(spec, "_given", None), "steps", False) and not points_of(spec):
+            # The comparator curve jumps, while this term has no jump of its own.
+            remedy = (
+                "the comparator curve jumps, and a smooth curve without a jump cannot stay inside "
+                f"a narrow cap there: add .jump(at=) at the jump, {remedy}"
             )
         elif (
             rules.against
@@ -612,7 +633,12 @@ def refuse_unmeetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> N
                 "a curve whose knots or boundary differ between models can miss a narrow cap: "
                 f"pass the same knots= and boundary= in both models, {remedy}"
             )
-        raise ValueError(
+        refusal = (
             f"Feature {name!r}: nothing meets {rules.describe()}. The closest misses by "
             f"{100 * np.expm1(miss):.2g}%; {remedy}, or drop a rule"
         )
+    if to_find(spec):
+        spec._unmet = refusal
+    elif refusal is not None:
+        raise ValueError(refusal)
+    return refusal is None

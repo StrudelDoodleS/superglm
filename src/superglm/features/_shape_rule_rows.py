@@ -622,7 +622,7 @@ def scaled_rows(A: NDArray, b: NDArray, log: bool = False) -> LinearConstraintSe
     """The rows ``A @ c >= b`` without those that bound nothing.
 
     Each is scaled by its largest entry, or with ``log`` left on the log scale, on which a
-    refusal says by how much they miss (``given_curve.refuse_unmeetable``).
+    refusal says by how much they miss (``given_curve.meetable``).
     """
     scale = np.max(np.abs(A), axis=1)
     keep = (scale > 0.0) & (b > -np.inf)

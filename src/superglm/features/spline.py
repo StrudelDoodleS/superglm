@@ -173,6 +173,10 @@ class _SplineBase:
     # ``(value, label)`` of each level when the spline is an ordered term's basis,
     # so a message names levels rather than their values; None otherwise.
     _axis_levels: tuple[tuple[float, Any], ...] | None = None
+    # Value endpoints of an ordered term's convex/concave rules so empty end levels lie on the
+    # constrained curve rather than a flat extension; ``_read_to`` extends linearly past an explicit boundary.
+    _bent_to: tuple[float, ...] = ()
+    _read_to: tuple[float, float] | None = None
     # Its term's ``_change_point_rows.always_level``, where the spline cannot tell it.
     _always_level: ConstraintRules | None = None
     # The jumps and kinks in the curve, and the training means of their columns,
@@ -182,6 +186,8 @@ class _SplineBase:
     _point_means: NDArray | None = None
     _support: tuple[NDArray, ...] | None = None
     _found: Found | None = None
+    # Refusal message when rules are unmeetable before change points are placed (given_curve.meetable).
+    _unmet: str | None = None
     # True when every bin of a binned fit holds one distinct column value, read by curve_check().
     _one_value_a_bin: bool = False
     # The default policy (REML estimates the smoothing parameter), for a spline

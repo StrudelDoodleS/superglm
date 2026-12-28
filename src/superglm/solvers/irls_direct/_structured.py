@@ -55,6 +55,7 @@ from superglm.solvers._structured.operators import (
 from superglm.solvers._structured.state import (
     centred_data_operator,
 )
+from superglm.solvers.centered_system import grouped_augmented_row_quadratic_forms
 from superglm.solvers.hessian_factor import HessianFactor
 from superglm.solvers.irls_direct._finalise import _IRLSDirectFinalGeometry
 from superglm.solvers.irls_direct._step import _IRLSDirectStep
@@ -339,33 +340,84 @@ class _IRLSDirectStructuredStep(_IRLSDirectStep):
         state_center[layout.small_indices] = border_center
         return state_center
 
-    def propose(self, fit: _IRLSDirectFit, it: int) -> None:
-        # the block system of [1 X]' W [1 X] + S and its right-hand side
-        _t0 = time.perf_counter()
-        z_off = fit.z - fit.offset
-        W, dm, committed, newton_score = fit.W, fit.dm, fit.committed, fit.newton_score
-        _state_center, recorder = fit._state_center, fit.recorder
-        proposal_centred_intercept = fit.proposal_centred_intercept
-        observed = fit.working_rows.curvature_source == "observed"
-        Wz = W * z_off if newton_score is None else W * z_off + newton_score
-        structured_system = build_structured_system(
+    def _system(self, fit: _IRLSDirectFit, W: NDArray, Wz: NDArray, *, signed: bool):
+        """Build the block system ``[1 X]' W [1 X]`` and right-hand side ``[1 X]' Wz``."""
+        return build_structured_system(
             fit.gms,
             fit.groups,
             W,
             Wz,
-            signed=observed,
+            signed=signed,
             dominant_group_index=self._group_index,
             layout=self._layout,
             prior_weights=fit.weights,
         )
-        penalized_operator = build_penalized_structured_operator(
-            structured_system,
+
+    @staticmethod
+    def _penalized(fit: _IRLSDirectFit, system):
+        """Add the fit's smoothing penalty to ``system``'s structured operator."""
+        return build_penalized_structured_operator(
+            system,
             fit.gms,
             fit.groups,
             fit.lambda2,
             reml_penalties=fit.reml_penalties,
             S_override=fit.S_override,
         )
+
+    @staticmethod
+    def _increment(fit: _IRLSDirectFit, factor, rows: NDArray, beta: NDArray) -> NDArray:
+        """Return the minimum-norm increment ``H^+ ([1 X]' rows - [0; S beta])``.
+
+        Entry 0 is in the state's intercept coordinate (centred alpha when centred);
+        a centred score uses ``(X - 1 c')' rows`` so large offsets do not cancel the border.
+        """
+        gradient = np.empty(fit.p + 1, dtype=np.float64)
+        gradient[0] = float(np.sum(rows))
+        centre = fit._state_center
+        if centre is None:
+            gradient[1:] = fit.dm.rmatvec(rows) - fit.penalty_matvec(beta)
+            return factor.solve(gradient)
+        gradient[1:] = centred_data_score(fit.dm, rows, centre) - fit.penalty_matvec(beta)
+        return factor.solve(
+            gradient, centred=True, border_centred=gradient[factor.small_indices[1:]]
+        )
+
+    def newton_step(
+        self, fit: _IRLSDirectFit, W: NDArray, score: NDArray, beta: NDArray
+    ) -> tuple[NDArray, float, Callable[[NDArray], NDArray]] | None:
+        """Return ``(slope_step, raw_intercept_step, leverages)`` for a relaxed Newton step.
+
+        ``leverages(rows)`` returns each row's ``a_i' H^-1 a_i``. Returns ``None`` if the
+        structured factor fails or is rank-truncated.
+        """
+        system = self._system(fit, W, score, signed=False)
+        try:
+            factor, _ = build_augmented_structured_factor(system, self._penalized(fit, system))
+        except np.linalg.LinAlgError:
+            return None
+        if factor.rank_truncated:
+            return None
+        step = self._increment(fit, factor, score, beta)
+        slopes, intercept = step[1:], float(step[0])
+        if fit._state_center is not None:
+            intercept -= math.fsum(fit._state_center * slopes)
+        return (
+            slopes,
+            intercept,
+            lambda rows: grouped_augmented_row_quadratic_forms(fit.dm, factor, W, rows),
+        )
+
+    def propose(self, fit: _IRLSDirectFit, it: int) -> None:
+        _t0 = time.perf_counter()
+        z_off = fit.z - fit.offset
+        W, committed, newton_score = fit.W, fit.committed, fit.newton_score
+        _state_center, recorder = fit._state_center, fit.recorder
+        proposal_centred_intercept = fit.proposal_centred_intercept
+        observed = fit.working_rows.curvature_source == "observed"
+        Wz = W * z_off if newton_score is None else W * z_off + newton_score
+        structured_system = self._system(fit, W, Wz, signed=observed)
+        penalized_operator = self._penalized(fit, structured_system)
         self._last_system = structured_system
         recorder.t_gram += time.perf_counter() - _t0
 
@@ -374,37 +426,14 @@ class _IRLSDirectStructuredStep(_IRLSDirectStep):
             augmented_factor, rhs, levenberg_shift, shift_diagonal = _build_iterate_factor(
                 structured_system, penalized_operator, observed=observed
             )
-            beta_aug = solve_augmented_normal_equations(
-                structured_system,
-                augmented_factor,
-                rhs,
-                centred=_state_center is not None,
-                extra=(
-                    None
-                    if shift_diagonal is None
-                    else np.concatenate(
-                        (
-                            [0.0],
-                            shift_diagonal(committed.beta)
-                            if callable(shift_diagonal)
-                            else shift_diagonal * committed.beta,
-                        )
-                    )
-                ),
-            )
         if levenberg_shift:
             recorder.count("irls_levenberg_shifts")
             recorder.peak("irls_levenberg_max_shift", levenberg_shift)
-        beta = beta_aug[1:]
-        if _state_center is not None:
-            # the solve's intercept is the centred alpha about the same c0
-            proposal_centred_intercept = float(beta_aug[0])
-            intercept = proposal_centred_intercept - math.fsum(_state_center * beta)
-        else:
-            intercept = float(beta_aug[0])
-        if augmented_factor.rank_truncated and (
-            isinstance(augmented_factor, SumToZeroTreeFactor) or newton_score is not None
+        if newton_score is not None or (
+            augmented_factor.rank_truncated and isinstance(augmented_factor, SumToZeroTreeFactor)
         ):
+            # Always take a mean-space Newton step as an increment, matching the dense route:
+            # event rows carry W = 0 and nonzero score, which an fs/sz leaf's Wz / W drops.
             # On a truncated factor, step by the minimum-norm increment
             # ``Delta = H^+ g``, ``g = [1 X]' W (z - eta) - [0; S beta]`` (Pes &
             # Rodriguez 2021, arXiv 2101.07560, eqs. 1.2-1.4), not the
@@ -412,46 +441,43 @@ class _IRLSDirectStructuredStep(_IRLSDirectStep):
             # iterate along every truncated direction, which throws a level
             # with no finite mode (Geyer 2009, Theorem 4) arbitrarily far.  The
             # two agree in exact arithmetic when nothing is truncated.
-            if newton_score is not None:
+            if newton_score is not None and augmented_factor.rank_truncated:
                 # a mean-space Newton step taken as the increment on a
                 # truncated structured factor
                 recorder.count("irls_truncated_newton_increments")
             residual_rows = (
                 W * (fit.z - fit.working_response_eta) if newton_score is None else newton_score
             )
-            gradient = np.empty(fit.p + 1, dtype=np.float64)
-            gradient[0] = float(np.sum(residual_rows))
-            # The intercept entry is in the state's own coordinate (alpha about
-            # the centre when centred), and a centred state's score is formed
-            # on centred rows, ``(X - 1 c')' r``, so a large column offset never
-            # cancels the border's ``X' r``.
-            if _state_center is not None:
-                gradient[1:] = centred_data_score(
-                    dm, residual_rows, _state_center
-                ) - fit.penalty_matvec(committed.beta)
-                increment = augmented_factor.solve(
-                    gradient,
-                    centred=True,
-                    border_centred=gradient[augmented_factor.small_indices[1:]],
+            start = committed.intercept if _state_center is None else committed.centred_intercept
+            assert start is not None
+            with _structured_solver_errors():
+                beta_aug = self._increment(fit, augmented_factor, residual_rows, committed.beta)
+            beta_aug += np.concatenate(([start], committed.beta))
+        else:
+            extra = None
+            if callable(shift_diagonal):
+                extra = np.concatenate(([0.0], shift_diagonal(committed.beta)))
+            elif shift_diagonal is not None:
+                extra = np.concatenate(([0.0], shift_diagonal * committed.beta))
+            with _structured_solver_errors():
+                beta_aug = solve_augmented_normal_equations(
+                    structured_system,
+                    augmented_factor,
+                    rhs,
+                    centred=_state_center is not None,
+                    extra=extra,
                 )
-            else:
-                gradient[1:] = dm.rmatvec(residual_rows) - fit.penalty_matvec(committed.beta)
-                increment = augmented_factor.solve(gradient)
-            beta = committed.beta + increment[1:]
-            if _state_center is not None:
-                assert committed.centred_intercept is not None
-                proposal_centred_intercept = float(committed.centred_intercept) + float(
-                    increment[0]
-                )
-                intercept = proposal_centred_intercept - math.fsum(_state_center * beta)
-            else:
-                intercept = float(committed.intercept) + float(increment[0])
+        beta, intercept = beta_aug[1:], float(beta_aug[0])
+        if _state_center is not None:
+            # the solve's intercept is the centred alpha about the same c0
+            proposal_centred_intercept = intercept
+            intercept -= math.fsum(_state_center * beta)
         fit._used_svd = False  # one path: the engine has no SVD fallback
         fit._cond_est = augmented_factor.schur_condition_estimate
         fit.rank_truncated = augmented_factor.rank_truncated
         if fit.convergence == "mode_score":
             fit._score_centre = _structured_score_centre(
-                structured_system, augmented_factor, dm, W, _state_center
+                structured_system, augmented_factor, fit.dm, W, _state_center
             )
         recorder.t_solve += time.perf_counter() - _t0
         fit.beta, fit.intercept = beta, intercept
@@ -464,32 +490,20 @@ class _IRLSDirectStructuredStep(_IRLSDirectStep):
         materialised.  An fREML performance iteration publishes the system its
         last step solved, every other fit the export rows' system.
         """
-        W, dm, p, gms, groups = fit.W, fit.dm, fit.p, fit.gms, fit.groups
+        W, dm, p = fit.W, fit.dm, fit.p
         _return_working_system, cache_out = fit._return_working_system, fit.cache_out
         if _return_working_system:
             structured_final = self._last_system
             if structured_final is None:
                 raise RuntimeError("working structured system was not computed")
         else:
-            z_off = fit.z - fit.offset
-            structured_final = build_structured_system(
-                gms,
-                groups,
+            structured_final = self._system(
+                fit,
                 W,
-                W * z_off,
+                W * (fit.z - fit.offset),
                 signed=fit.export_rows.curvature_source == "observed",
-                dominant_group_index=self._group_index,
-                layout=self._layout,
-                prior_weights=fit.weights,
             )
-        penalized_operator = build_penalized_structured_operator(
-            structured_final,
-            gms,
-            groups,
-            fit.lambda2,
-            reml_penalties=fit.reml_penalties,
-            S_override=fit.S_override,
-        )
+        penalized_operator = self._penalized(fit, structured_final)
         XtWX_beta = structured_final.operator
         XtW1 = np.empty(p, dtype=np.float64)
         XtW1[XtWX_beta.small_indices] = structured_final.xtw_small

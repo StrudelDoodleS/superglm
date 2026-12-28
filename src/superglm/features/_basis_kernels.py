@@ -268,8 +268,9 @@ def dense_basis(spec: Any, x: NDArray, *, in_range: bool = False) -> NDArray:
     )
 
     evaluations = _evaluations(np.size(x))
-    if getattr(spec, "_scop_Sigma", None) is not None or evaluations is None:
-        return spec._basis_matrix(x).toarray()  # a saved SCOP term keeps its exact route
+    scop = getattr(spec, "_scop_Sigma", None) is not None  # a saved SCOP term keeps its exact route
+    if scop or evaluations is None or spec._read_to is not None:
+        return spec._basis_matrix(x).toarray()
     bspline, cardinal = evaluations
     extends = spec.extrapolation == "extend" and not in_range
     if type(spec) is CardinalCRSpline and not extends:

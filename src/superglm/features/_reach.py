@@ -70,7 +70,7 @@ from superglm.features.given_curve import (
     GivenCurve,
     _levels,
     given_slice,
-    refuse_unmeetable,
+    meetable,
     round_the_circle,
     side_by_side,
 )
@@ -806,7 +806,8 @@ def attach_reaching_rows(
         )
         if not parents:
             if warn and owner is not None:
-                refuse_unmeetable(name, spec, cast(Any, groups[owner].constraints))
+                if not meetable(name, spec, cast(Any, groups[owner].constraints)):
+                    groups[owner].constraints = None
             continue
         curve = _curve(spec)
         if isinstance(spec, Categorical):
@@ -853,8 +854,8 @@ def attach_reaching_rows(
         at_corners = [rows(each, positions, bounds if stages else None) for each in slices]
         stages.append((at_corners, reached))
         _attach(stages, owner, groups, matrices)
-        if warn:
-            refuse_unmeetable(name, spec, cast(Any, groups[owner].constraints))
+        if warn and not meetable(name, spec, cast(Any, groups[owner].constraints)):
+            groups[owner].constraints = None
 
 
 def _beside_the_given(

@@ -62,9 +62,9 @@ class EagerFrame:
     # Level columns coded for this frame's prediction, kept for the operation (see
     # ``prediction_design.label_columns``): a second pass over the same frame reads them back.
     _label_columns: dict[object, Any] = field(default_factory=dict, repr=False)
-    # Cached QR factors of interaction columns over these rows, keyed by ``(id(spec), term)``
-    # (``terms._with_row_factors``); each entry holds ``spec`` so its ``id`` is not reused, and
-    # ``SuperLSS`` shares one dict across views of its retained training frame.
+    # Cached term-test artefacts keyed by ``(id(inference), term)`` (``terms._kept_with``);
+    # each entry retains ``inference`` so its ``id`` is not reused, and ``SuperLSS`` shares
+    # one dict across views of its retained training frame.
     _row_factors: dict[tuple[int, Any], tuple[Any, NDArray]] = field(
         default_factory=dict, repr=False
     )

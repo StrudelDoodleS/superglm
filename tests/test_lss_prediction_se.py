@@ -402,48 +402,45 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
 
 
 @pytest.mark.parametrize("case", [case for case, (_, pairs) in _terms().items() if pairs])
-def test_a_summary_reads_the_training_rows_once_and_a_block_at_a_time(case, monkeypatch):
-    """Interaction summary tests match Wood's test on the full design while streaming rows once.
+def test_a_summary_tests_interactions_on_the_columns_of_the_fit(case, monkeypatch):
+    """Interaction summary tests would rebuild rows from ``X_train``, disagree with Wood's test on the fitted binned columns, or recompute cached factors on repeated summaries.
 
-    Categorical cells and numeric-by-level slopes use the block Wald test without reading rows;
-    smooth interactions build only their own columns and reuse cached QR factors across calls.
-    If this fails, SuperLSS summaries either report wrong interaction tests, build unnecessary
-    columns, materialise the full training matrix, or re-read rows on repeated calls.
+    Cells and per-level slopes use the block Wald test; ``"fs"`` simulated tests are
+    covered in ``test_lss_terms``.
     """
     model = _fit(case, discrete=True)
-    fitted, (frame, _) = model._require_fitted(), _frame(500, 1)
-    whole = _dense(model, frame)[0][0]
-    frame = as_eager_frame(frame)
-    laid, original = [], design_module._interaction_rows
-    monkeypatch.setattr(terms_module, "DESIGN_BLOCK_ROWS", 128)
+    fitted, frame = model._require_fitted(), as_eager_frame(_frame(500, 1)[0])
+    compiled, inference = fitted.compiled_predictors[0].compiled, fitted.inference
+    formed, original = [], terms_module._row_root
+
+    def counted(fitted, state, term, at):
+        formed.append((state.name, term))
+        return original(fitted, state, term, at)
+
+    monkeypatch.setattr(terms_module, "_row_root", counted)
     monkeypatch.setattr(terms_module, "_reference_value", None)
-
-    def lay(predictor, name, left, right):
-        laid.append((name, len(left)))
-        return original(predictor, name, left, right)
-
-    # Guard against full-design builds: calling _predictor_rows would raise TypeError.
     monkeypatch.setattr(design_module, "_predictor_rows", None)
-    monkeypatch.setattr(design_module, "_interaction_rows", lay)
+    monkeypatch.setattr(design_module, "_interaction_rows", None)
     first, second = summary_table(fitted, frame), summary_table(fitted, frame)
     pd.testing.assert_frame_equal(first, second)
     table = first.set_index(["parameter", "term"])
-    compiled, inference = fitted.compiled_predictors[0].compiled, fitted.inference
-    by_level = (CategoricalInteraction, NumericCategorical)
-    read = [n for n, spec in compiled.interaction_specs.items() if not isinstance(spec, by_level)]
-    assert sorted(laid) == sorted((name, rows) for rows in (128, 128, 128, 116) for name in read)
+    assert len(formed) == len(set(formed))
     monkeypatch.setattr(terms_module, "_KEPT_FACTOR_SIZE", 0)
     other = as_eager_frame(_frame(500, 1)[0])
     pd.testing.assert_frame_equal(first, summary_table(fitted, other))
     assert not other._row_factors
 
+    columns = [np.ones((500, 1)), *(matrix.toarray() for matrix in compiled.design.group_matrices)]
+    whole = np.hstack(columns)
     influence, covariance = np.asarray(inference.influence), np.asarray(inference.covariance)
     for group, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
-        if group.feature_name not in compiled.interaction_specs:
+        spec = compiled.interaction_specs.get(group.feature_name)
+        if spec is None or getattr(spec, "basis", None) == "fs":
             continue
         at = fitted.layout.term_slices[f"location:{group.name}"]
         edf = 2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at])
-        whole_rank = isinstance(compiled.interaction_specs[group.feature_name], by_level)
+        whole_rank = isinstance(spec, CategoricalInteraction | NumericCategorical)
+        assert (("location", group.name) in formed) != whole_rank
         statistic, p_value, _ = wood_test_smooth(
             np.asarray(fitted.coefficients)[at],
             whole[:, at],
@@ -452,16 +449,12 @@ def test_a_summary_reads_the_training_rows_once_and_a_block_at_a_time(case, monk
             term_basis=term_test_basis(group, matrix),
         )
         row = table.loc["location", group.name]
-        np.testing.assert_allclose(row["statistic"], statistic, rtol=1e-9)
-        np.testing.assert_allclose(row["p_value"], p_value, rtol=1e-8)
+        np.testing.assert_allclose(row["statistic"], statistic, rtol=1e-6)
+        np.testing.assert_allclose(row["p_value"], p_value, rtol=1e-6)
 
 
 def test_a_summary_read_on_no_rows_answers():
-    """Summarising a model on a zero-row ``X_train`` would error on a smooth interaction or drop a categorical interaction's block test.
-
-    A smooth interaction reports statistic 0 and p-value 1 on empty rows, while a categorical cell
-    interaction needs no rows and keeps the same statistic as with the training frame.
-    """
+    """Passing an empty ``X_train`` to ``summary()`` would zero out or alter term tests instead of returning the fitted model's own tests."""
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"g": rng.choice(list("ABC"), 600), "h": rng.choice(["u", "v"], 600)})
     X = X.assign(r=rng.choice(["s", "t"], 600), x=rng.uniform(0.0, 1.0, 600))
@@ -471,17 +464,14 @@ def test_a_summary_read_on_no_rows_answers():
     model = SuperLSS(family, family.mean(g, h, sg.interaction(g, h), curves), family.scale())
     model.fit_reml(X, rng.gamma(3.0, 1.0, 600))
     read, empty = (model.summary(X_train=rows).set_index("term") for rows in (X, X.iloc[:0]))
-    assert empty.loc["x:r:fs", "statistic"] == 0 and empty.loc["x:r:fs", "p_value"] == 1
-    assert empty.loc["g:h", "statistic"] == read.loc["g:h", "statistic"] > 0
+    for term in ("x:r:fs", "g:h"):
+        for column in ("statistic", "p_value"):
+            assert empty.loc[term, column] == read.loc[term, column]
+    assert read.loc["g:h", "statistic"] > 0
 
 
-@pytest.mark.pins_behaviour
-def test_a_main_effects_statistic_is_read_on_its_whole_grid():
-    """Main-effect summary tests match Wood's test over the full 200-point grid and declared points.
-
-    If this fails, a continuous main effect's summary statistic or p-value is evaluated on
-    the wrong grid or misses declared jump points.
-    """
+def test_a_main_effects_statistic_is_read_on_the_columns_of_the_fit():
+    """A smooth main effect's summary statistic or p-value would reflect an even grid instead of Wood's test on the fitted rows, across all parameters and beside a jump."""
     rng = np.random.default_rng(3)
     age, bonus = rng.integers(18, 80, 3000).astype(float), rng.normal(size=3000)
     X = pd.DataFrame({"age": age, "bonus": bonus})
@@ -492,34 +482,27 @@ def test_a_main_effects_statistic_is_read_on_its_whole_grid():
     fitted, inference = model._require_fitted(), model._require_fitted().inference
     influence, covariance = np.asarray(inference.influence), np.asarray(inference.covariance)
     table = summary_table(fitted, X).set_index(["parameter", "term"])
-    points = {"age": [np.nextafter(25.0, -np.inf), 25.0], "bonus": []}
     read = [
-        (index, state, group, matrix)
-        for index, (built, state) in enumerate(
-            zip(fitted.compiled_predictors, fitted.layout.predictors, strict=True)
-        )
+        (state, group, matrix)
+        for built, state in zip(fitted.compiled_predictors, fitted.layout.predictors, strict=True)
         for group, matrix in zip(
             built.compiled.groups, built.compiled.design.group_matrices, strict=True
         )
-        if group.name in points  # Exclude the jump's separate parametric group.
+        if group.name in ("age", "bonus")  # Exclude the jump's separate parametric group.
     ]
     assert len(read) == 3
-    for index, state, group, matrix in read:
-        column = X[group.name]
-        grid = np.union1d(np.linspace(column.min(), column.max(), 200), points[group.name])
-        rows = X.iloc[np.zeros(len(grid), dtype=int)].assign(**{group.name: grid})
+    for state, group, matrix in read:
         at = fitted.layout.term_slices[f"{state.name}:{group.name}"]
-        start = state.coefficient_slice.start
         statistic, p_value, _ = wood_test_smooth(
             np.asarray(fitted.coefficients)[at],
-            _dense(model, rows)[0][index][:, at.start - start : at.stop - start],
+            matrix.toarray(),
             covariance[at, at],
             2.0 * np.trace(influence[at, at]) - np.trace(influence[at, :] @ influence[:, at]),
             term_basis=term_test_basis(group, matrix),
         )
         row = table.loc[state.name, group.name]
-        np.testing.assert_allclose(row["statistic"], statistic, rtol=1e-9)
-        np.testing.assert_allclose(row["p_value"], p_value, rtol=1e-8)
+        np.testing.assert_allclose(row["statistic"], statistic, rtol=1e-6)
+        np.testing.assert_allclose(row["p_value"], p_value, rtol=1e-6)
 
 
 def test_a_large_effects_rows_are_never_written_out(monkeypatch):

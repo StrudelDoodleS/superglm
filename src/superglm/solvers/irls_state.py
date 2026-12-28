@@ -1992,27 +1992,80 @@ def _state_merit(state: _IRLSState) -> float:
     return float(state.deviance)
 
 
-def _irls_objective_scale(
-    *,
+# Share of the typical deviance scale (_irls_objective_scale) added to the stopping
+# denominator so noiseless fits (zero deviance) still have a unit-consistent reference.
+_TYPICAL_SHARE = 1e-3
+_ROWS_AT_ONCE = 1 << 16
+
+
+def _irls_objective_scale(*, y: NDArray, weights: NDArray, family: Distribution) -> float:
+    """Return the typical deviance scale in objective units, ``sum(w) m^2 / V(ybar)``.
+
+    ``m`` is the weighted mean response (distance to the nearer mean-space bound when bounded
+    above, or weighted mean absolute deviation when unbounded below), so a relative shift ``r``
+    in every mean changes deviance by about ``r^2`` times this scale; falls back to ``sum(w)``.
+    """
+    domain = mean_domain(family)
+    with np.errstate(all="ignore"):
+        total = float(np.sum(weights))
+        mean = float(np.sum(weights * y)) / total
+        size = min(mean, domain.upper - mean)
+        if not domain.positive:
+            size = float(np.sum(weights * np.abs(y - mean))) / total
+        scale = total * float(size * size / family.variance(np.array([mean]))[0])
+    scale = scale if 0.0 < scale < np.inf else total
+    return max(scale, np.finfo(np.float64).tiny) if np.isfinite(scale) else 1.0
+
+
+def _largest_mean_step(
+    y: NDArray,
+    weights: NDArray,
+    lower: float,
+    upper: float,
+    typical: float,
+    new: NDArray,
+    old: NDArray,
+) -> float:
+    """Return the largest positive-weight row's ``|new - old| / max(|new|, typical)``.
+
+    Rows with ``y`` at ``lower`` or ``upper`` whose fitted mean is still moving toward ``y`` are
+    skipped because a separated boundary group never settles.
+    """
+    largest = 0.0
+    for start in range(0, y.size, _ROWS_AT_ONCE):
+        rows = slice(start, start + _ROWS_AT_ONCE)
+        response, mean = y[rows], new[rows]
+        step = mean - old[rows]
+        settling = (response == lower) | (response == upper)
+        settling &= step * (response - mean) > 0.0
+        step = np.abs(step) / np.maximum(np.abs(mean), typical)
+        counted = (weights[rows] > 0.0) & ~settling
+        largest = max(largest, float(np.max(step, where=counted, initial=0.0)))
+    return largest
+
+
+def _irls_means_settled(
     y: NDArray,
     weights: NDArray,
     family: Distribution,
-    link: Link,
-) -> float:
-    """Return the natural additive scale for an IRLS objective."""
-    if isinstance(family, Gaussian) and not isinstance(link, IdentityLink):
-        with np.errstate(over="ignore", invalid="ignore"):
-            y2_mass = float(np.sum(weights * y * y, dtype=np.float64))
-        if np.isfinite(y2_mass):
-            return max(min(1.0, y2_mass), np.finfo(np.float64).tiny)
-    if not pair_of(family, link).reaches_zero_mean:
-        return 1.0
+    means: tuple[NDArray, NDArray, NDArray | None],
+    tol: float,
+) -> bool:
+    """Return whether every fitted mean has less than ``sqrt(tol)`` of its scale left to move.
 
-    with np.errstate(over="ignore", invalid="ignore"):
-        response_mass = float(np.sum(weights * y, dtype=np.float64))
-    if not np.isfinite(response_mass):
-        return 1.0
-    return max(response_mass, np.finfo(np.float64).tiny)
+    ``means`` holds the latest state and the two before it (``None`` after one iteration).
+    With contraction ratio ``theta``, the remaining move is estimated as
+    ``step * theta / (1 - theta)`` (Hairer & Wanner 1996, *Solving Ordinary Differential Equations II*).
+    """
+    new, old, older = means
+    typical = float(np.sum(weights * np.abs(y)) / np.sum(weights))
+    domain = mean_domain(family)
+    rows = (y, weights, 0.0 if domain.positive else -np.inf, domain.upper, typical)
+    step = _largest_mean_step(*rows, new, old)
+    if step <= tol:
+        return True
+    before = 2.0 * step if older is None else _largest_mean_step(*rows, old, older)
+    return before > step and step * step <= math.sqrt(tol) * (before - step)
 
 
 def _irls_objective_relative_change(
@@ -2021,12 +2074,10 @@ def _irls_objective_relative_change(
     previous: float,
     objective_scale: float,
 ) -> float:
-    """Return a convergence ratio with link-appropriate objective units."""
-    # Poisson deviance is homogeneous of degree one when y and μ are rescaled
-    # together.  A fixed ``+1`` denominator therefore declares convergence
-    # prematurely for genuinely tiny sqrt-link means.  Response mass carries
-    # the same units and makes this stopping rule scale-equivariant.  Callers
-    # compute this fit-invariant scale once and reuse it for every iteration.
+    """Return the relative objective change, invariant to weight and response units."""
+    # A fixed +1 denominator lacks objective units and stops small-weight or small-mean fits
+    # early; scale by a fraction of the typical objective size (Dennis & Schnabel 1983).
+    objective_scale = _TYPICAL_SHARE * objective_scale
     reference = max(abs(objective), abs(previous), objective_scale)
     if reference == 0.0:
         return 0.0

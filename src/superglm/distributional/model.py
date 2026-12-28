@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import _has_free_lines
+from superglm._utils import warn_exposure_twice
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.separation import disclose_levels_without_curves
 from superglm.distributional._common import no_law_rows
@@ -1391,6 +1392,8 @@ def _fit_once(
                 response_ends=curves_read[0],
             )
         warn_no_level(designs_of(compiled))
+    if getattr(family, "count_response", False):
+        warn_exposure_twice(compiled[0].offset, resolved_weights.values)
     if placements is None:
         placements = _awaited_change_points(compiled, retained_frame, learned.geometry_values)
     separation_findings = []

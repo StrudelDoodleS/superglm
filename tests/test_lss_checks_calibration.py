@@ -1640,6 +1640,30 @@ def test_a_tail_table_keeps_a_deep_chance_float64_holds(case, request) -> None:
     assert row["realised"] == 0.0
 
 
+def test_a_tail_log_score_keeps_a_deep_chance_float64_holds(gamma_case) -> None:
+    """Calibration tail log scores would read artificially low when an observed event exceeds a threshold with probability near 1e-20 instead of matching SciPy's ``-mean(log P(event))``."""
+    fitted, X, y = gamma_case
+    theta = np.asarray(fitted.predict_parameters(X), dtype=np.float64)
+    law = stats.gamma(a=theta[:, 1] ** -2.0, scale=theta[:, 0] * theta[:, 1] ** 2)
+    threshold = float(np.max(law.isf(1e-20)))
+    y = np.where(np.arange(len(y)) == 0, 2.0 * threshold, y)
+    payload = calibration_payload(fitted, X, y, thresholds=(threshold,), by_parameter_deciles=False)
+    expected = -np.mean(np.where(y > threshold, law.logsf(threshold), law.logcdf(threshold)))
+    assert payload.tails.iloc[0]["log_score"] == pytest.approx(expected, rel=1e-10, abs=0)
+
+
+def test_a_tail_log_score_reads_the_law_below_every_row(gaussian_case) -> None:
+    """Calibration tail log scores would turn infinite when thresholds sit 38–40 standard deviations below every row (where ``cdf`` underflows) instead of matching SciPy's ``logcdf``."""
+    fitted, X, y = gaussian_case
+    law = stats.norm(*np.asarray(fitted.predict_parameters(X), dtype=np.float64).T)
+    thresholds = tuple(float(np.min(law.mean() - k * law.std())) for k in (38.0, 40.0))
+    y = np.where(np.arange(len(y)) == 0, 2.0 * thresholds[1], y)
+    payload = calibration_payload(fitted, X, y, thresholds=thresholds, by_parameter_deciles=False)
+    for t, score in zip(payload.tails["threshold"], payload.tails["log_score"], strict=True):
+        expected = -np.mean(np.where(y > t, law.logsf(t), law.logcdf(t)))
+        assert score == pytest.approx(expected, rel=1e-10, abs=0)
+
+
 def test_a_tail_table_se_float64_holds_is_read_from_both_tails(gaussian_case) -> None:
     """Thresholds 40 standard deviations above every GaussianLS row and 12 below every row. The
     standard error is ``sqrt(sum p q)``, each row's ``p = P(Y > t)`` and ``q = P(Y <= t)``: above,

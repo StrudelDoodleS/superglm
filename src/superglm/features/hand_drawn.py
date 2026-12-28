@@ -167,7 +167,7 @@ def hand_drawn(
     jumps = [point.at for point in points if point.kind == "jump"]
     above = np.nextafter(cuts, np.inf)  # Snap breakpoints immediately below a jump onto it.
     cuts = np.where(np.isin(above, jumps), above, cuts)
-    return GivenCurve.read(move, cuts, degree, steps=bool(jumps))
+    return GivenCurve.read(move, cuts, degree)
 
 
 def follows(curve: Any, beta: NDArray[np.float64], kind: str) -> bool:

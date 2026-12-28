@@ -21,13 +21,14 @@ from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._lookup_tables import release_lookup_plan
-from superglm._utils import _explained_deviance, weighted_row_sum
+from superglm._utils import _explained_deviance, warn_exposure_twice, weighted_row_sum
 from superglm._warn import quiet_warnings, warn_caller
 from superglm.diagnostics.convergence import initial_precision_advisory
 from superglm.diagnostics.separation import refuse_published_separation, refuses_on_publication
 from superglm.distributions import (
     Distribution,
     NegativeBinomial,
+    Poisson,
     Tweedie,
     _zero_dispersion_floor,
     clip_mu,
@@ -2221,6 +2222,8 @@ def _validate_entrypoint_input(model, X, y, sample_weight, offset, *, theta_role
             "use splines=[] for legacy auto-detection, or pass features={} for "
             "an explicit intercept-only model"
         )
+    if isinstance(distribution, Poisson | NegativeBinomial):
+        warn_exposure_twice(validated.offset, validated.sample_weight)
     return validated.X, validated.y, validated.sample_weight, validated.offset
 
 

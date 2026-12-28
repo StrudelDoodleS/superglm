@@ -53,6 +53,7 @@ from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._gg_uniform_tail import Q_MAX as _UNIFORM_SHAPE
 from superglm.distributional.kernels._gg_uniform_tail import W_MAX as _UNIFORM_REACH
 from superglm.distributional.kernels.gamma import (
+    _LOG_TINY,
     gamma_shape_plus_one_log_increment,
     small_gamma_log_inverse,
 )
@@ -1799,6 +1800,12 @@ def generalized_gamma_cdf(
             tail, rising = np.empty_like(w), q_inside > 0.0
             tail[rising] = special.gammainc(k[rising], argument[rising])
             tail[~rising] = special.gammaincc(k[~rising], argument[~rising])
+            # When x falls below float64 normal range, evaluate P(k, x) from its leading
+            # term x^k / Gamma(k + 1) in log space, matching small_gamma_log_inverse.
+            log_argument = np.log(k) + q_inside * w
+            small = log_argument < _LOG_TINY
+            log_lower = k[small] * log_argument[small] - special.gammaln(k[small] + 1.0)
+            tail[small] = np.where(rising[small], np.exp(log_lower), -np.expm1(log_lower))
         inside_cdf[~large] = tail
         out[interior] = inside_cdf
     _finite_or_raise("cdf", out)

@@ -782,6 +782,7 @@ def _exact_fit(case: str):
     return SuperGLM(family=law, features={}).fit(X, y), X, y, {}
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "case",
     [
@@ -799,7 +800,8 @@ def test_a_law_with_no_spread_redraws_its_mean(case: str) -> None:
     """Twenty equal outcomes fitted exactly: at dispersion 0 each redraw is the point mass at
     the mean, so the band is the staircase, nothing is flagged and MCB is 0, and the
     comparison returns. At 3.7 the fit leaves a dispersion near 1e-32, whose Tweedie
-    redraws, past the Poisson generator's range, stay finite and within a few u of the mean."""
+    redraws, past the Poisson generator's range, stay finite and within a few u of the mean.
+    Pins the reliability chart and self-comparison under a mean score for a zero-spread law."""
     model, X, y, keywords = _exact_fit(case)
     forecast = Forecast.from_model(model, X, y, **keywords)
     draw = forecast.sampler(np.random.default_rng(0))
@@ -807,7 +809,9 @@ def test_a_law_with_no_spread_redraws_its_mean(case: str) -> None:
     chart = sg.mean_reliability(model, X, y, n_redraws=19, **keywords)
     assert chart.band_source == "model_law"
     assert np.all(np.isfinite(chart.lower)) and np.all(np.isfinite(chart.upper))
-    compared = sg.compare(model, model, X, y, **keywords)
+    # Two SuperLSS models default to the log score, which is undefined for a zero-spread law.
+    which = "gamma" if case.startswith("GammaLS") else None
+    compared = sg.compare(model, model, X, y, which=which, **keywords)
     assert compared.overall["mean_diff"] == 0.0 and compared.overall["n"] == 20
     if case.endswith("@1"):
         assert np.array_equal(draw, forecast.mean)
