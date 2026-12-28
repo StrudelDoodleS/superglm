@@ -743,13 +743,14 @@ def test_the_public_intercept_pair_carries_the_fold_exactly(folded):
 
 
 @pytest.mark.parametrize("change", [0.0, 0.0123], ids=["no_intercept_change", "intercept_change"])
-def test_a_revision_publishes_one_predictor_in_both_coordinates(change):
+def test_a_revision_publishes_one_predictor_in_both_coordinates(change, monkeypatch):
     """A revision's published pair and its solver predictor read the revised coefficients.
 
     A ``PSpline``'s columns are sparse, so the solver centres none of them
     (``c = 0``) and the public pair folds the means its public columns lose:
-    ``alpha_pub = alpha + m' beta``, ``m`` the unweighted means, which differ
-    from the weighted centre under unequal weights.  The revision halves
+    ``alpha_pub = alpha + m' beta``, ``m`` the unweighted means a model saved with
+    row-based curve centring reads, which differ from the weighted centre under
+    unequal frequency weights.  The revision halves
     ``beta`` and moves the public intercept by ``change``, as an editor edit
     (with and without an intercept change) or a shape repair (its profiled
     shift) does.  The published pair moves by the change alone, bit for bit
@@ -762,7 +763,7 @@ def test_a_revision_publishes_one_predictor_in_both_coordinates(change):
     solver predictor kept the old ``m' beta`` (off by ``m' beta / 2``), and
     re-reading the pair from it moved the public one by as much (#433, a7871319).
     """
-    from superglm.model import shape_ops
+    from superglm.model import runtime_canonicalize, shape_ops
     from superglm.model.fit_state import (
         FittedStateRevision,
         move_public_intercept,
@@ -773,16 +774,19 @@ def test_a_revision_publishes_one_predictor_in_both_coordinates(change):
     y = 1.5 - 1.1 * x + 0.08 * np.sin(7.0 * x)
     weights = np.resize(np.array([1.0, 3.0, 2.0, 4.0]), x.size)
     frame = pd.DataFrame({"x": x})
-    model = SuperGLM(
-        family="gaussian",
-        selection_penalty=0.0,
-        spline_penalty=0.8,
-        features={"x": PSpline(n_knots=6, knot_strategy="uniform")},
-        weight_semantics="frequency",
-    ).fit(frame, y, sample_weight=weights)
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime_canonicalize, "_centring_weight", lambda model: None)
+        model = SuperGLM(
+            family="gaussian",
+            selection_penalty=0.0,
+            spline_penalty=0.8,
+            features={"x": PSpline(n_knots=6, knot_strategy="uniform")},
+            weight_semantics="frequency",
+        ).fit(frame, y, sample_weight=weights)
+    model._runtime_canonical_state["centre_rows"] = "positive_weight"
     solver = model._solver_pirls_result()
     assert solver.state_center is not None and not np.any(solver.state_center)
-    assert model.result.centred_intercept != solver.centred_intercept  # m' beta is folded in
+    assert model.result.centred_intercept - solver.centred_intercept > 1e-3  # m' beta is folded in
     published = (model.result.centred_intercept, model.result.centred_intercept_lo)
 
     revision = FittedStateRevision.start(model)
