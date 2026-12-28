@@ -11,6 +11,7 @@ import pickle
 import shutil
 import subprocess
 import tracemalloc
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -27,6 +28,7 @@ from superglm import (
     GroupElasticNet,
     GroupLasso,
     InverseLink,
+    LambdaPolicy,
     LogitLink,
     LogLink,
     NegativeBinomial,
@@ -2087,6 +2089,91 @@ class TestCoefficientsTheFitDoesNotDetermine:
             row.se, math.sqrt(slope_change @ single_cov.covariance @ slope_change), rtol=1e-10
         )
         assert np.isfinite(row.p)
+
+    @pytest.mark.parametrize("book", ["copy", "level without events", "total and a small fee"])
+    def test_a_structured_fit_blanks_what_its_summary_does(self, book):
+        """Match default-summary blanks in structured robust SEs and match dense SEs elsewhere.
+
+        Beside a large random effect, a scaled copy (``z = 1.2 * x``), an event-free
+        factor level, or a small component (0.5) beside a 2,000,000 total must blank
+        the same standard errors as the default summary without blanking unrelated
+        coefficients or giving the small component a spurious robust standard error.
+        """
+        rng = np.random.default_rng(31)
+        n = 1500
+        x, site, kind = rng.normal(size=n), rng.integers(0, 120, n), rng.choice(list("abcd"), n)
+        y = rng.poisson(np.exp(0.3 * x + rng.normal(0, 0.4, 120)[site])).astype(float)
+        X = pd.DataFrame({"x": x, "z": 1.2 * x, "kind": kind, "site": [f"s{i}" for i in site]})
+        features, blank = {"x": Numeric(), "z": Numeric()}, [0, 1, 2]
+        if book == "level without events":
+            y[kind == "d"] = 0.0
+            features, blank = {"x": Numeric(), "kind": Categorical(base="a")}, [4]
+        elif book == "total and a small fee":
+            fee, net = 0.5 * (kind == "d"), np.round(rng.uniform(0, 2e6, n), 2)
+            X = X.assign(x=net, z=net + fee, fee=fee)
+            features, blank = {**features, "fee": Numeric()}, [0, 1, 2, 3]
+        features["site"] = RandomEffect(lambda_policy=LambdaPolicy.fixed(5.0))
+        errors = {}
+        for solver in ("structured", "gram"):
+            model = SuperGLM(family="poisson", features=features, direct_solve=solver)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", superglm.SeparationWarning)
+                model.fit_reml(X, y)
+            cov = model.sandwich_covariance(cluster=site)
+            errors[solver] = cov.se
+            if solver == "structured":
+                default, robust = (
+                    np.array(
+                        [row.se for row in model.summary(covariance=c)._coef_rows], dtype=float
+                    )
+                    for c in (None, cov)
+                )
+                np.testing.assert_array_equal(np.isnan(robust), np.isnan(default))
+        shown = np.setdiff1d(np.arange(len(cov.se)), blank)
+        assert np.flatnonzero(np.isnan(errors["structured"])).tolist() == blank
+        np.testing.assert_allclose(errors["structured"][shown], errors["gram"][shown], rtol=1e-6)
+
+    def test_a_direction_only_the_observed_curvature_drops_keeps_its_error(self):
+        """Fall back to expected information when observed curvature drops a fitted direction.
+
+        Under a log-link binomial model, event rows carry zero observed curvature, so two
+        amounts differing only on events lose their difference in the observed bread while
+        the fit keeps both slopes; without this fallback, each slope's robust SE silently
+        collapses (6.5e-8 instead of 9.0e-4) and predictions where the amounts differ omit
+        that variance.
+        """
+        rng = np.random.default_rng(4)
+        n, k, penalty = 1600, 80, 3.0
+        x, site, e = rng.uniform(0, 2e6, n), np.arange(n) % k, rng.normal(size=n)
+        mean = np.exp(0.1 * e + 1.5e-7 * x + rng.normal(0, 0.2, k)[site] - 2.5)
+        y = (rng.random(n) < mean).astype(float)
+        gap = np.zeros(n)
+        gap[np.flatnonzero(y)[:40]] = np.resize([1.0, -1.0], 40)
+        X = pd.DataFrame({"x": x, "z": x + 1000.0 * gap, "e": e, "site": site.astype(str)})
+        effect = RandomEffect(lambda_policy=LambdaPolicy.fixed(penalty))
+        features = {name: Numeric() for name in ("x", "z", "e")} | {"site": effect}
+        model = SuperGLM(
+            family=Binomial(), link=LogLink(), features=features, direct_solve="structured"
+        ).fit_reml(X, y)
+        cov = model.sandwich_covariance()
+        assert (cov.bread_rank, cov.bread_curvature) == (cov.n_params, "fisher")
+
+        # Well-scaled columns (x + z) / 2e6 and (z - x) / 1e3; z's slope is 0.5e-6 a + 1e-3 b.
+        columns = np.column_stack([np.ones(n), (x + X["z"]) / 2e6, gap, e, np.eye(k)[site]])
+        mu = model.predict(X)
+        prior = np.diag(np.r_[np.zeros(4), np.full(k, penalty)])
+        bread = np.linalg.inv(columns.T @ ((mu / (1 - mu))[:, None] * columns) + prior)
+        scores = ((y - mu) / (1 - mu))[:, None] * (columns @ bread)
+        scores -= scores.mean(axis=0)
+        reference = scores.T @ scores + bread @ prior @ bread
+        slope = np.zeros(4 + k)
+        slope[1:3] = 0.5e-6, 1e-3
+        np.testing.assert_allclose(cov.se[2], np.sqrt(slope @ reference @ slope), rtol=1e-4)
+        # A row whose two amounts differ by 5,000 carries that slope's variance.
+        quote = X.iloc[[0]].assign(z=x[0] + 5000.0)
+        row = np.r_[1.0, (x[0] + 2500.0) / 1e6, 5.0, e[0], columns[0, 4:]]
+        error = model.predict_link(quote, se_fit=True, covariance=cov)[1]
+        np.testing.assert_allclose(error, np.sqrt(row @ reference @ row), rtol=1e-4)
 
 
 class TestWaldTestsACovarianceCanCarry:

@@ -60,6 +60,7 @@ Where the tolerances come from.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 import re
 import warnings
@@ -1312,7 +1313,9 @@ def near_copy_book():
 def _warned_names(caught) -> list[str] | None:
     """The coefficients a ``WeakIdentificationWarning`` names, ``None`` without one."""
     for record in caught:
-        found = re.search(r"\): (.*?)\. They stay", str(record.message))
+        found = re.search(
+            r"(?:\)|separate them): (.*?)\. (?:They stay|The fit)", str(record.message)
+        )
         if issubclass(record.category, WeakIdentificationWarning) and found:
             return found.group(1).split(", ")
     return None
@@ -1560,14 +1563,14 @@ def _routed_copies_fit(noise_scale: float, direct_solve: str):
 
 
 def test_dense_and_structured_fits_of_a_near_copy_agree_or_the_dense_one_names_it() -> None:
-    """#802: the two routes keep or drop ``x - z`` alike, or the dense fit names ``x``, ``z``.
+    """#802: the two routes keep or drop ``x - z`` alike, or both fits name ``x``, ``z``.
 
     A structured fit drops the direction below its border's scatter cut (``tau``, about
     1.4e-12 of its scaled curvature here), a dense fit only below its row factor's (about
     4e-16). Between the two the decisions differ: at noise 3e-7 (curvature 4.5e-14) the
-    structured fit splits the effect and the dense one keeps a cancelling pair, which it
-    names. The structured border cannot tell a curvature below its own rounding ``u_s``
-    from an exact copy's, so it names neither; its predictions off the copy warn instead.
+    structured fit splits the effect and the dense one keeps a cancelling pair. Both name
+    it because the structured fit checks the dropped direction on the rows, where it is
+    not an exact copy.
     At 4e-6 both keep the pair inside the band of the cut and both name it; an exact copy
     (noise 0) and a direction far above the band (noise 1e-4) are named by neither. Where
     the decisions agree, fitted values agree to the pair's coefficient spread along
@@ -1577,7 +1580,7 @@ def test_dense_and_structured_fits_of_a_near_copy_agree_or_the_dense_one_names_i
         frame, structured, structured_names = _routed_copies_fit(noise_scale, "structured")
         _, dense, dense_names = _routed_copies_fit(noise_scale, "gram")
         if structured.result.reml_hessian_rank != dense.result.reml_hessian_rank:
-            assert (structured_names, dense_names) == (None, ["x[0]", "z[0]"]), noise_scale
+            assert structured_names == dense_names == ["x[0]", "z[0]"], noise_scale
             continue
         assert structured_names == dense_names, noise_scale
         index = next(group.start for group in structured._groups if group.name == "x")
@@ -1588,6 +1591,92 @@ def test_dense_and_structured_fits_of_a_near_copy_agree_or_the_dense_one_names_i
         width = len(dense.result.beta) + 1
         bound = 2.0 * spread * contrast + len(frame) * width * EPS / 2 * size
         assert float(np.max(np.abs(fitted[0] - fitted[1]))) <= bound, noise_scale
+
+
+def _pair_beside_an_effect(width, names=("x", "z")):
+    """Fit a structured Gaussian model with ``z`` within ``width`` of ``x`` beside a 200-level effect."""
+    rng = np.random.default_rng(5)
+    n = 3000
+    x, gap, site = rng.uniform(0, 2e6, n), rng.uniform(-1, 1, n), rng.integers(0, 200, n)
+    y = 1e-6 * x + rng.normal(0, 0.5, 200)[site] + rng.normal(size=n)
+    frame = pd.DataFrame({"x": x, "z": x + width * gap, "site": [f"s{i}" for i in site]})
+    features = {**{name: Numeric() for name in names}, "site": RandomEffect()}
+    model = SuperGLM(family="gaussian", features=features, direct_solve="structured")
+    return frame, *_fit_warned(model, frame, y)
+
+
+def test_a_dropped_near_copy_is_named_and_leaves_every_other_error() -> None:
+    """Name a dropped near copy, blank the pair and intercept, and keep all other errors.
+
+    The structured fit drops ``z - x`` (size 1e-7 relative to the columns), names
+    only ``x`` and ``z`` in the warning and diagnostics, blanks ``Intercept``, ``x``
+    and ``z`` in every summary and robust table, and matches the one-column model's
+    remaining robust and prediction standard errors.
+    """
+    frame, model, names = _pair_beside_an_effect(0.1)
+    _, single, _ = _pair_beside_an_effect(0.1, names=("x",))
+    assert names == model.diagnostics()["_model"]["weakly_identified"] == ["x[0]", "z[0]"]
+    new = frame.iloc[:200].assign(site=frame["site"].to_numpy()[-200:])
+    for robust in (None, {}, {"cluster": frame["site"].to_numpy()}):
+        pair, one = (
+            None if robust is None else m.sandwich_covariance(**robust) for m in (model, single)
+        )
+        rows = {row.name: row.se for row in model.summary(covariance=pair)._coef_rows}
+        shown = np.array([rows["Intercept"], rows["x"], rows["z"]], dtype=float)
+        assert np.isnan(shown).all()
+        if robust is not None:
+            assert np.flatnonzero(np.isnan(pair.se)).tolist() == [0, 1, 2]
+            np.testing.assert_allclose(pair.se[3:], one.se[2:], rtol=1e-5)
+        for rows, effects in itertools.product((frame, new), ("conditional", "population")):
+            errors, expected = (
+                m.predict_link(rows, se_fit=True, covariance=c, random_effects=effects)[1]
+                for m, c in ((model, pair), (single, one))
+            )
+            np.testing.assert_allclose(errors, expected, rtol=1e-5)
+
+
+def _named_pair(x, z, site, penalty):
+    rng = np.random.default_rng(9)
+    y = (x - x.min()) / np.ptp(x) + rng.normal(0, 0.4, site.max() + 1)[site]
+    frame = pd.DataFrame({"x": x, "z": z, "site": site.astype(str)})
+    effect = RandomEffect(lambda_policy=LambdaPolicy.fixed(penalty))
+    features = {"x": Numeric(), "z": Numeric(), "site": effect}
+    model = SuperGLM(family="gaussian", features=features, direct_solve="structured")
+    model, names = _fit_warned(model, frame, y + rng.normal(size=len(x)))
+    assert model._linear_system_state.profiled_factor.rank_truncated
+    return names
+
+
+def test_two_clocks_in_unix_seconds_are_named_and_a_copy_in_milliseconds_is_not() -> None:
+    """Name near-copy timestamps at a large origin while staying silent on a scaled copy.
+
+    Shifting columns by a weighted row before centring prevents a 1.7e9-second origin
+    from hiding a microsecond near copy or falsely flagging an exact millisecond copy.
+    """
+    rng = np.random.default_rng(3)
+    x, site = 1.7e9 + rng.uniform(0, 20, 2000), np.arange(2000) % 100
+    assert _named_pair(x, x + rng.uniform(-1e-5, 1e-5, 2000), site, 3.0) == ["x[0]", "z[0]"]
+    assert _named_pair(x, 1000.0 * x, site, 3.0) is None
+
+
+def test_an_adjustment_constant_by_level_is_named_at_a_small_penalty() -> None:
+    """Name a dropped near copy whose difference is constant within each random-effect level.
+
+    Including the random-effect penalty in the dropped direction's curvature ensures a
+    small level-constant adjustment is still named even at a small fixed penalty.
+    """
+    rng = np.random.default_rng(3)
+    x, site = rng.uniform(0, 2e6, 1800), np.arange(1800) % 90
+    assert _named_pair(x, x + rng.uniform(-1, 1, 90)[site], site, 0.2) == ["x[0]", "z[0]"]
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("width, dropped", [(0.0, True), (1e3, False)])
+def test_an_exact_copy_and_an_ordinary_pair_are_not_named(width, dropped) -> None:
+    """Pin silence on an exact copy and on a well-separated pair beside a random effect."""
+    _, model, names = _pair_beside_an_effect(width)
+    assert model._linear_system_state.profiled_factor.rank_truncated == dropped
+    assert names is None
 
 
 def test_a_dense_fit_reads_its_near_copies_at_the_rank_of_its_identified_part() -> None:

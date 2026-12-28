@@ -12,6 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.group_matrix import (
+    CategoricalGroupMatrix,
     FactorSmoothGroupMatrix,
     GroupMatrix,
     RandomEffectGroupMatrix,
@@ -101,6 +102,10 @@ _AUTO_EXACT_CURVE_ROW_WORK = 30.0
 # no chain is declined for its family or link, and none for working rows or memory.
 _AUTO_MAX_NESTED_COST_RATIO = 0.75
 _AUTO_NESTED_ROW_PASSES = 0.08
+# Per-row and per-pair work constants for crossed random-effect borders in
+# ``_crossed_auto_cost_ratio`` (in factorisation flops, calibrated on complete
+# crossed ``fit_reml`` designs).
+_AUTO_CROSSED_ROW_WORK, _AUTO_PAIR_WORK = 1000.0, 50.0
 # FactorSmooth and sum-to-zero blocks take the structured route below this
 # factorization cost ratio (issue #343); a sum-to-zero block takes the balance
 # tree.
@@ -127,6 +132,33 @@ def _random_effect_auto_cost_ratio(
     if exact_curves:
         rows = max(1.0, rows / (1.0 + _AUTO_EXACT_CURVE_ROW_WORK * n_rows / width**2))
     return (border / width) ** 2 * rows
+
+
+def _crossed_auto_cost_ratio(
+    group_matrices: list[GroupMatrix], chain: tuple[int, ...], coefficient_width: int
+) -> float:
+    """Return the structured/dense cost ratio for crossed random effects, or ``inf``.
+
+    Applies when the border holds at least one crossed ``RandomEffect`` and at most
+    one other term, which must be a ``Categorical`` with rows at every level (full
+    rank beside shrunk effects). Such a border is summed by ``(leaf, level)`` pair
+    (``moments._indicator_pairs``), where a leaf of ``m`` rows meets at most ``m``
+    levels; all other designs return ``inf`` to keep the column-count price.
+    """
+    border = [gm for index, gm in enumerate(group_matrices) if index not in chain]
+    others = [gm for gm in border if not isinstance(gm, RandomEffectGroupMatrix)]
+    full_rank = len(others) <= 1 and all(
+        isinstance(gm, CategoricalGroupMatrix)
+        and np.bincount(gm.codes, minlength=gm.n_levels + 1).all()
+        for gm in others
+    )
+    if not full_rank or len(others) == len(border):
+        return np.inf
+    leaf_rows = np.bincount(cast(RandomEffectGroupMatrix, group_matrices[chain[-1]]).codes)
+    met = 1.0 + sum(np.minimum(leaf_rows, gm.shape[1]) for gm in border)
+    width, border_width = coefficient_width + 1, 1 + sum(gm.shape[1] for gm in border)
+    passes = _AUTO_CROSSED_ROW_WORK * leaf_rows.sum() + _AUTO_PAIR_WORK * np.sum(met**2)
+    return float((width * border_width**2 + passes) / width**3)
 
 
 def _block_structured_auto_is_beneficial(
@@ -197,6 +229,7 @@ def _structured_auto_cost_decision(
     chain: tuple[int, ...],
     nested_fallback_reason: str | None,
     wall_constrained: bool,
+    unshrunk: frozenset[int],
 ) -> StructuredBackendDecision:
     """Return the automatic crossover decision for one selected block."""
     dominant_matrix = group_matrices[cast(int, selection.group_index)]
@@ -217,6 +250,10 @@ def _structured_auto_cost_decision(
         cost_ratio = _random_effect_auto_cost_ratio(
             dominant_matrix.shape[0], coefficient_width, sizes, exact_curves=exact_curves
         )
+        if not wall_constrained and not unshrunk:
+            cost_ratio = min(
+                cost_ratio, _crossed_auto_cost_ratio(group_matrices, chain, coefficient_width)
+            )
         use_structured = coefficient_width >= least_width and cost_ratio <= bound
         geometry_name = "RandomEffect"
         dimensions = f"n={dominant_matrix.shape[0]}, levels={sizes}"
@@ -734,10 +771,10 @@ def resolve_structured_backend(
     no curved level has no eliminable candidate and falls back to the dense
     solver in either mode.
 
-    The decision reads only the compiled groups, sizes, penalties and
-    ``wall_constrained`` (for an ``sz`` term, compiled group sizes already
-    reflect which levels qualified for a curve), never row values, weights,
-    responses or the sign of
+    The decision reads only the compiled groups, sizes, level row counts,
+    penalties and ``wall_constrained`` (for an ``sz`` term, compiled group sizes
+    already reflect which levels qualified for a curve), never row values,
+    weights, responses or the sign of
     the working rows.  A chain on which ``S_override`` is not diagonal is
     declined to its leaf (``nested_fallback_reason``).  ``nesting_cache`` is
     the design's layout cache.  ``wall_constrained`` indicates that the family
@@ -745,8 +782,10 @@ def resolve_structured_backend(
     a log-link binomial model), a property of the problem like a coefficient
     constraint.  Both solvers' smoothing searches respect that bound
     (``reml/mean_space_wall.py``), while ``"auto"`` keeps a ``RandomEffect``
-    beside a ``FactorSmooth`` on the dense solver; a ``RandomEffect`` without
-    curves and forced ``"structured"`` fits are chosen as without the bound.
+    beside a ``FactorSmooth`` on the dense solver and prices crossed random
+    effects by column count rather than by ``(leaf, level)`` pairs; other
+    ``RandomEffect`` models without curves and forced ``"structured"`` fits are
+    chosen as without the bound.
     """
     if direct_solve not in ("auto", "structured"):
         return StructuredBackendDecision(
@@ -828,6 +867,7 @@ def _resolve_candidate(
             chain,
             nested_fallback_reason,
             wall_constrained,
+            _zero_penalty_random_effects(group_matrices, groups, lambda2, S_override),
         )
         if mode == "auto"
         else None

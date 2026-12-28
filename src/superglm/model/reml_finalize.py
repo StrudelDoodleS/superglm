@@ -9,6 +9,7 @@ from functools import partial
 from typing import Any
 
 import numpy as np
+import scipy.linalg
 
 from superglm._family_link import pair_of
 from superglm._fit_trace import TraceRun
@@ -19,7 +20,7 @@ from superglm._reporting_state import (
     build_reporting_support_state,
 )
 from superglm._warn import warn_caller
-from superglm._weight_units import likelihood_scale
+from superglm._weight_units import likelihood_scale, scale_penalties
 from superglm.diagnostics.separation import refuse_published_separation
 from superglm.distributions import Gamma, Gaussian, Tweedie, scale_is_known
 from superglm.features.constraint import rules_of
@@ -58,6 +59,7 @@ from superglm.reml.penalty_algebra import (
     build_tensor_pair_logdet_summaries,
     compute_penalty_nullity,
     evaluate_tensor_pair_logdet_summaries,
+    total_penalty_matvec,
     total_penalty_quadratic,
 )
 from superglm.reml.result import _map_beta_between_bases, _map_centred_state_between_bases
@@ -83,6 +85,7 @@ from superglm.solvers._structured.operators import (
     BlockSymmetricOperator,
     CenteredBlockOperator,
     SumToZeroBlockOperator,
+    compact_operator_diagonal,
 )
 from superglm.solvers._structured.state import (
     StructuredLinearSystemState,
@@ -105,6 +108,7 @@ from superglm.solvers.mode_score import (
     linear_predictor,
     mode_certification_bar,
 )
+from superglm.solvers.rank import SHARED_RANK_POLICY
 
 
 def _build_structured_linear_system_state(
@@ -458,7 +462,7 @@ def variance_component(scale, lambda_value: float, exponent: int = 0) -> float:
     ``exponent`` is the solver's ``weight_exponent`` used to lift smoothing penalties into
     the objective unit.
     """
-    from superglm._weight_units import physical_variance, scale_penalties
+    from superglm._weight_units import physical_variance
 
     if lambda_value == 0.0:
         return float("inf")
@@ -519,6 +523,18 @@ def maybe_qp_passthrough_refit(
         # vanishing working weights and lose curvature at the warm start; a cold start
         # restores positive working weights for the constrained refit.
         qp_output = refit()
+    if qp_output[0].termination_reason == "mean_space_boundary":
+        # Near probability 1 the Fisher working weight mu / (1 - mu) can pin the
+        # warm start on the boundary even when a fit-time rule moves the maximum
+        # inside; keep a cold refit if it converges with no worse penalised deviance.
+        cold = refit()
+        warm_merit, cold_merit = (
+            end.deviance
+            + total_penalty_quadratic(end.beta, lambdas, reml_penalties, model._dm.group_matrices)
+            for end in (qp_output[0], cold[0])
+        )
+        if cold[0].converged and cold_merit <= warm_merit:
+            qp_output = cold
     return change_point_ops.search(
         model,
         qp_output[0],
@@ -641,14 +657,14 @@ def _disclose_weak_identification(
 ) -> None:
     """Publish every weakly identified slope of a finished REML fit.
 
-    Once per fit: the final-mode test (``final_mode_weak_slopes``; ``at_mode``), the slopes
-    the Laplace term left out, and the directions the border factor or certificate flagged.
-    ``profile["reml_weakly_identified"]`` holds their indices, ``model.diagnostics()`` their
-    names, and one ``WeakIdentificationWarning`` names them. Slopes near either route's rank
-    cut (``near_cut_slopes``, ``dense_near_cut_slopes``) are named beside them and held in
-    ``profile["reml_near_cut_slopes"]``, outside the standard-error rule and any exclusion.
-    An NB2 theta alternation's refits hold the warning, and ``smoothing_note``'s, for the
-    fit it publishes.
+    Records final-mode, Laplace-excluded and border-flagged slopes in
+    ``profile["reml_weakly_identified"]`` and ``model.diagnostics()`` under one
+    ``WeakIdentificationWarning``.  Near-cut slopes (``near_cut_slopes``,
+    ``dense_near_cut_slopes``) join ``profile["reml_near_cut_slopes"]`` outside the
+    standard-error rule.  Structured dropped near copies (``_near_copies``) join
+    ``diagnostics()``, warn separately and are recorded in
+    ``profile["reml_near_copies"]``, which blanks their standard errors.  An NB2
+    theta alternation holds these warnings and ``smoothing_note`` for its final fit.
     """
     flagged: set[int] = set(held_columns)
     if at_mode:
@@ -730,10 +746,11 @@ def _disclose_weak_identification(
         # power-search candidate, a drop1 comparison) and a fold cross_validate scores and
         # drops (``_scored_only``) have no reader for it.
         unread = getattr(model, "_discarded_fit", False) or getattr(model, "_scored_only", False)
+        copies = set() if unread else _near_copies(model, named, lambdas, reml_penalties)
         near_cut = (
             set()
             if unread
-            else {int(index) for index in _near_cut_slopes(factor, dense_geometry)} - flagged
+            else {*map(int, _near_cut_slopes(factor, dense_geometry)), *copies} - flagged
         )
         shown = tuple(sorted(flagged | near_cut))
         if near_cut:
@@ -741,7 +758,21 @@ def _disclose_weak_identification(
             profile["reml_weakly_identified_labels"] = coefficient_labels(
                 model._groups, shown, specs
             )
-        labels = coefficient_labels(model._groups, [i for i in shown if i not in named], specs)
+        if copies:
+            profile["reml_near_copies"] = tuple(sorted(copies))
+            warnings.warn(
+                "These columns repeat one another too closely for the fit to separate them: "
+                f"{', '.join(coefficient_labels(model._groups, sorted(copies), specs))}. "
+                "The fit kept their shared effect and dropped the small difference between "
+                "them, so they have no separate standard errors. "
+                "If that difference matters, replace one column with it directly (for example, "
+                "with the difference between two nearly equal columns, or with one minus a "
+                "multiple of another).",
+                WeakIdentificationWarning,
+                stacklevel=stacklevel + 1,
+            )
+        rest = [i for i in shown if i not in named | copies]
+        labels = coefficient_labels(model._groups, rest, specs)
         if labels:
             left_out = (
                 f" Left out of smoothing-parameter selection: {', '.join(excluded_labels)}."
@@ -770,6 +801,56 @@ def _disclose_weak_identification(
         model._held_weak_identification = disclose
     else:
         disclose(4)
+
+
+def _near_copies(model, separated: set[int], lambdas, penalties) -> set[int]:
+    """Return border slopes of near-copy columns dropped by a structured factor.
+
+    Evaluates each dropped null direction's penalised curvature ``d'(X'WX + S)d``
+    on the weighted centred rows (penalties in solver weight units) relative to
+    its columns' own norms.  Directions clearing the dense Gram rank cutoff plus
+    column rounding are not exact copies, and name every non-separated border
+    slope to which they would contribute over half its variance (Belsley, Kuh &
+    Welsch 1980).
+    """
+    state = model._linear_system_state
+    if state is None or not state.profiled_factor.rank_truncated:
+        return set()
+    from superglm.model.state_ops import _solver_space_working_weights
+
+    factor, raw = state.profiled_factor, state.centered_data_operator.raw
+    null, border = factor.null_directions(), np.asarray(raw.small_indices)
+    size = np.sqrt(compact_operator_diagonal(raw))[:, None]
+    null = null[:, np.any(size * null, axis=0)]
+    null = null / np.max(size * np.abs(null), axis=0)
+    own = size * null
+    carriers = border[np.any(np.abs(own[border]) > SHARED_RANK_POLICY.factor_rcond, axis=1)]
+    if len({*carriers.tolist()} - separated) < 2:
+        return set()
+    weights, matvec, rest = _solver_space_working_weights(model), model._dm.matvec, null.copy()
+    rest[carriers] = 0.0
+    columns = np.column_stack([matvec(np.eye(1, len(null), j)[0]) for j in carriers])
+    # Shift by a weighted row first so a large column origin cancels before centring.
+    columns -= columns[np.flatnonzero(weights)[0]]
+    columns -= np.average(columns, axis=0, weights=weights)
+    rows = columns @ null[carriers] + np.column_stack([matvec(d) for d in rest.T])
+    rows -= np.average(rows, axis=0, weights=weights)
+    lambdas = scale_penalties(lambdas, model._solver_result.weight_exponent)
+    held = [total_penalty_matvec(d, lambdas, penalties, model._dm.group_matrices) for d in null.T]
+    spread = np.sqrt(weights @ columns**2)
+    own[carriers] = np.where(spread > 0.0, spread, size[carriers, 0])[:, None] * null[carriers]
+    _, norms, turn = scipy.linalg.svd(own, full_matrices=False)
+    live = norms > SHARED_RANK_POLICY.factor_rcond * norms[0]
+    turn = (turn[live] / norms[live, None]).T
+    whole = rows.T @ (weights[:, None] * rows) + np.array(held) @ null
+    curvature, vectors = scipy.linalg.eigh(turn.T @ whole @ turn)
+    scaled, unit = size * (null @ turn @ vectors), np.finfo(np.float64).eps / 2
+    cut = SHARED_RANK_POLICY.gram_rcond * max(1.0, curvature[-1])
+    kept = curvature > cut + np.sum((unit * scaled) ** 2, axis=0)
+    share = np.sum(scaled[border][:, kept] ** 2 / curvature[kept], axis=1)
+    held = size[border, 0] ** 2 * factor.selected_inverse_diagonal(border)
+    named = {*border[share > held].tolist()} - separated
+    return named if len(named) > 1 else set()
 
 
 def _near_cut_slopes(factor, dense_geometry: tuple | None) -> tuple[int, ...]:
@@ -1346,7 +1427,7 @@ def finalize_reml_fit(
         likelihood_phi=likelihood_phi,
         likelihood_method=likelihood_method,
     )
-    model._result = corrected
+    model._result = model._solver_result = corrected
     model._reml_result.pirls_result = corrected
     # Under "error" a separated fit is refused before anything describes it.
     refuse_published_separation(model, corrected)
@@ -1356,6 +1437,7 @@ def finalize_reml_fit(
     ) or thin_level_record(model, y, final_xtwx, estimated_names, size)
     if smoothing_record is not None:
         profile["reml_smoothing_identification"] = smoothing_record
+    model._linear_system_state = structured_linear_state
     _disclose_weak_identification(
         model,
         profile=profile,
@@ -1380,7 +1462,6 @@ def finalize_reml_fit(
         dense_geometry=_dense_geometry(model, final_factor, final_cache, solver_result, disclosed),
     )
     model._reporting_support_state = reporting_state
-    model._linear_system_state = structured_linear_state
     release_leaf_memo(getattr(model._dm, "_structured_layout_cache", None))
     release_lookup_plan(getattr(model._dm, "_structured_layout_cache", None))
 
@@ -1424,7 +1505,6 @@ def finalize_reml_fit(
         likelihood_eta=eta_unclipped if on_likelihood_rows(model._result) else None,
         row_noise=has_group_spread(model),
     )
-    model._solver_result = corrected
 
     from superglm.model import fit_method
 

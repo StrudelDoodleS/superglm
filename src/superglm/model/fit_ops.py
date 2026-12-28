@@ -4407,8 +4407,6 @@ def _fit_reml_in_workspace(
             _maybe_release_fit_state(model)
             return debug_recorder
 
-        if estimated_names and not model._discrete:
-            _warn_slow_exact_reml(model, lambdas)
         hold = REMLLevelHold.for_model(
             model,
             sample_weight,
@@ -4422,6 +4420,8 @@ def _fit_reml_in_workspace(
         if hold is not None:
             model._dm = hold.free
             offset_arr = hold.offset
+        if estimated_names and not model._discrete:
+            _warn_slow_exact_reml(model, lambdas)
         best = optimize_reml_best(
             model,
             y=y,

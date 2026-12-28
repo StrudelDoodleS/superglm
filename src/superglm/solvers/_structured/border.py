@@ -196,13 +196,21 @@ def rump_constant(size: int, trace: float, largest_diagonal: float) -> float:
     return bound * (1.0 + 4.0 * _UNIT_ROUNDOFF)
 
 
+def _symmetrized(values: NDArray) -> NDArray:
+    """Return ``0.5 * (values + values.T)`` with a single allocation."""
+    result = values + values.T
+    result *= 0.5
+    return result
+
+
 def _shifted_down(block: NDArray, shift: float) -> NDArray:
-    """``block`` with every diagonal entry replaced by a float at most ``a_ii - shift``.
+    """Return symmetric ``block`` with every diagonal entry at most ``a_ii - shift``.
 
     Rump (2006), Lemma 2.5 and (2.11): ``fl(d - phi |d|)`` with ``d =
-    fl(a_ii - shift)`` and ``phi = u (1 + 2 u)``.
+    fl(a_ii - shift)`` and ``phi = u (1 + 2 u)``. The copy is column-major so
+    LAPACK can factor it in place.
     """
-    shifted = np.array(block, dtype=np.float64, copy=True)
+    shifted = np.array(block.T, dtype=np.float64, order="F")
     diagonal = np.diag(shifted) - shift
     np.fill_diagonal(shifted, diagonal - _PHI * np.abs(diagonal))
     return shifted
@@ -221,7 +229,7 @@ def verified_positive_definite(block: NDArray, shift: float) -> bool:
     if np.any(diagonal <= 0.0):
         return False
     constant = rump_constant(size, float(np.sum(diagonal)), float(np.max(diagonal)))
-    _, info = dpotrf(_shifted_down(block, constant + shift), lower=1, clean=0)
+    _, info = dpotrf(_shifted_down(block, constant + shift), lower=1, clean=0, overwrite_a=1)
     return info == 0
 
 
@@ -537,11 +545,12 @@ class BorderFactor:
         own rounding (``||dQ_s||_2 <= u_s``), which together bound the computed eigenvalue
         of an exact null (Weyl). A kept one has a finite estimate carrying little
         information; a truncated one is a near copy, not an exact one, which a dense fit
-        keeps. Both are disclosed beside the weak truncated directions. Below that bound a
-        near copy cannot be told from an exact one and neither is named; the factor's null
-        basis carries both to the prediction check. One symmetric eigendecomposition per
-        call, kept nowhere: the published fit's disclosure reads it once, and no rank
-        decision reads it.
+        keeps. Both are disclosed beside the weak truncated directions. Below that bound the
+        formed border matrix alone cannot tell a near copy from an exact one; the factor's
+        null basis carries both to the prediction check and to ``reml_finalize._near_copies``,
+        which evaluates dropped directions on the weighted rows to separate and disclose near
+        copies. One symmetric eigendecomposition per call, kept nowhere: the published fit's
+        disclosure reads it once, and no rank decision reads it.
         """
         source = self.source
         if source is None:
@@ -895,9 +904,11 @@ def _deflate(Q_d, S, U, generators):
     a_MN = SN[M]
     Y = scipy.linalg.solve_triangular(lower, a_MN.T, lower=True, check_finite=False)
     correction = Y.T @ Y
-    S_M = S[np.ix_(M, M)] - correction
-    S_M = 0.5 * (S_M + S_M.T)
-    Q = Q_d[np.ix_(M, M)] + S_M
+    S_M = S[np.ix_(M, M)]
+    S_M -= correction
+    S_M = _symmetrized(S_M)
+    Q = Q_d[np.ix_(M, M)]
+    Q += S_M
     count = N.shape[1]
     # the elimination's own rounding, componentwise on the diagonal
     bound = U[M] + (count + 3) * _EPS * (np.abs(np.diag(S)[M]) + np.diag(correction))
@@ -955,10 +966,11 @@ def factor_border(
     live = np.flatnonzero(~exact_null)
     scale = np.ones(width)
     scale[live] = 1.0 / np.sqrt(diagonal[live])
-    Q_scaled = scale[:, None] * Q * scale[None, :]
+    Q_scaled = scale[:, None] * Q
+    Q_scaled *= scale[None, :]
     Q_scaled[exact_null, :] = 0.0
     Q_scaled[:, exact_null] = 0.0
-    Q_scaled = 0.5 * (Q_scaled + Q_scaled.T)
+    Q_scaled = _symmetrized(Q_scaled)
     live_matrix = Q_scaled if len(live) == width else Q_scaled[np.ix_(live, live)]
     n_live = len(live)
     u_s = float(np.sum(bound[live] / diagonal[live]))
@@ -976,7 +988,7 @@ def factor_border(
     if n_live and verified_positive_definite(live_matrix, tau):
         # Step 3 on the whole live block certifies lambda_min(Q_s) > tau:
         # nothing is truncated, and the unpivoted Cholesky factors Q_s.
-        factor, info = dpotrf(live_matrix, lower=1, clean=1)
+        factor, info = dpotrf(np.array(live_matrix.T, order="F"), lower=1, clean=1, overwrite_a=1)
         if info != 0:  # pragma: no cover - the shifted factorization completed
             raise np.linalg.LinAlgError(
                 f"{term_kind} {term_name!r} verified border block failed its Cholesky."

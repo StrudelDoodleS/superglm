@@ -1457,8 +1457,11 @@ _TIMED_OUT_RUN, _TIMED_OUT_JOB = "45383368232", 138407881658
 
 @pytest.mark.pins_behaviour
 def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code() -> None:
-    """The rerun starts after a failed first attempt of CI only, checks out no code, and leaves
-    the check it unblocks as strict as before."""
+    """Pin the starved-shard rerun workflow's trigger, permissions and strictness.
+
+    The workflow runs only after a failed first CI attempt without checking out code,
+    and keeps the 20-shard completeness check and its two judge jobs unchanged.
+    """
     workflow = yaml.safe_load(_RERUN_WORKFLOW.read_text(encoding="utf-8"))
     ci = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     # PyYAML reads the bare key ``on`` as True.

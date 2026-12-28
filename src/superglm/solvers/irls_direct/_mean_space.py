@@ -122,13 +122,13 @@ def _wall_identified(committed: _IRLSState, retained: _IRLSState, weights: NDArr
 class _WallVerdict:
     """The relaxed problem's certified verdict (``_relaxed_wall_rows``).
 
-    ``rows`` is 0 for an interior maximum, and ``point`` is then the Newton
-    point ``(beta, intercept)`` the certificate bounds: the fit's own mode
-    lies within its proven distance.  On the wall ``rows`` counts the rows
-    whose certified bound reaches the cap at the relaxed maximum, or, along a
-    direction of unbounded increase (``recession``), the event rows that
-    rise; ``candidates`` are those event rows, where the constrained maximum's
-    active set starts (``_constrained_maximum``).
+    ``rows`` is 0 for an interior maximum, where ``point`` is the certified
+    Newton point ``(beta, intercept)`` bounding the fit's mode.  On the wall,
+    ``rows`` counts rows whose certified bound reaches the predictor cap at
+    the relaxed maximum (with ``point`` at that relaxed maximum) or, under
+    ``recession``, event rows rising along a direction of unbounded increase
+    (with ``point`` set to ``None``).  ``candidates`` are those event rows,
+    seeding ``_constrained_maximum``.
     """
 
     rows: int
@@ -517,7 +517,10 @@ def _relaxed_wall_rows(fit: _IRLSDirectFit, state: _IRLSState) -> _WallVerdict |
                     reached = np.zeros_like(positive)
                     reached[positive] = upper >= _BINOMIAL_LOG_CAP_ETA
                     return _WallVerdict(
-                        int(np.count_nonzero(reached)), False, np.flatnonzero(reached & event)
+                        int(np.count_nonzero(reached)),
+                        False,
+                        np.flatnonzero(reached & event),
+                        (beta + beta_step, intercept + intercept_step),
                     )
         if ascent <= rounding:
             # at the maximum within its rounding, and the bound still straddles the cap

@@ -368,6 +368,10 @@ class PIRLSResult:
     # in the cap band or past the wall (``irls_direct._mean_space``'s certified
     # ``_relaxed_wall_rows``): the maximum lies in the band or on the boundary.
     mean_space_wall_verdict: bool = False
+    # Relaxed-maximum ``(beta, intercept)`` certified past the wall when a
+    # smoothing search discards the trial state (``mean_space_wall.wall_at_trial``);
+    # ``None`` for a recession verdict or an adopted state.
+    mean_space_wall_point: tuple[NDArray, float] | None = None
     # The returned state was certified on the binomial/log true score: it is
     # the model's own penalized mode, where the clipped objective need not be
     # stationary, so a criterion read at it uses the model's own likelihood

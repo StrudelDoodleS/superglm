@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -1309,6 +1310,215 @@ def test_a_structured_search_whose_optimum_is_on_the_wall_stops_there(
     np.testing.assert_allclose(structured.predict(frame), dense.predict(frame), rtol=1e-5)
 
 
+def _along_the_wall_book(seed: int, rate: float = 0.9) -> tuple[pd.DataFrame, np.ndarray]:
+    """Return 2,000 simulated binary rows across 40 groups near probability ``rate``, with two covariates and an idle factor."""
+    rng = np.random.default_rng(seed)
+    group = rng.integers(0, 40, 2_000)
+    probability = np.minimum(rate * np.exp(0.05 * rng.normal(size=40))[group], 0.999)
+    frame = pd.DataFrame({"g": group.astype(str), "x0": rng.uniform(size=2_000)})
+    y = (rng.uniform(size=2_000) < probability).astype(float)
+    frame["x1"] = rng.uniform(size=2_000)
+    frame["f"] = rng.choice(list("abcd"), 2_000)
+    return frame, y
+
+
+def _along_the_wall_fit(
+    seed: int, features: dict, direct_solve: str = "auto", rate: float = 0.9, **search
+) -> SuperGLM:
+    frame, y = _along_the_wall_book(seed, rate)
+    return SuperGLM(
+        family="binomial",
+        link="log",
+        features=features | {"g": RandomEffect()},
+        selection_penalty=0.0,
+        direct_solve=direct_solve,
+    ).fit_reml(frame, y, **search)
+
+
+@pytest.mark.parametrize("direct_solve", ["gram", "structured"])
+@pytest.mark.parametrize(
+    "seed, rate, criterion",
+    [(2, 0.9, 695.361942), (4, 0.9, 652.552626), (6, 0.9, 574.622355), (22, 0.97, 314.056441)],
+)
+def test_a_search_whose_optimum_lies_along_the_wall_reaches_it(
+    seed: int, rate: float, criterion: float, direct_solve: str
+) -> None:
+    """A log-link binomial REML fit with a random effect beside a curve near probability 1 would fail to converge or stop above its optimum on either solver route.
+
+    ``criterion`` is the minimum found by SciPy's SLSQP on an independent NumPy
+    Laplace objective with ``eta <= log(1 - 1e-7)`` on every event row.  Seeds 2,
+    4, 6 and 22 exercise the two-gradient flatness check, the Lagrangian BFGS
+    update, the second-order correction, and suppressing shoulder steps on the wall.
+    """
+    model = _along_the_wall_fit(seed, {"x0": Spline(k=8)}, direct_solve=direct_solve, rate=rate)
+
+    assert model.result.direct_backend == direct_solve
+    assert model.result.converged
+    assert model._reml_result.termination_reason == "mean_space_wall_optimum"
+    assert model._reml_result.objective == pytest.approx(criterion, abs=1.5e-4)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    "seed, curves, options",
+    [
+        (10, 1, {"reml_tol": 1e-12}),
+        (20, 2, {"rate": 0.97, "direct_solve": "gram"}),
+        (18, 2, {"rate": 0.97}),
+    ],
+    ids=["tight", "corner", "held"],
+)
+def test_a_search_along_the_wall_still_ends_there(seed: int, curves: int, options: dict) -> None:
+    """Pins convergence on the wall at tight ``reml_tol`` and on two-curve datasets near probability 1.
+
+    Without scaling the slack reserve with ``reml_tol`` the tight-tolerance fit
+    hits ``max_reml_iter``; without keeping ``pressing`` in corrections the
+    two-curve corner fails its line search; without scaling the KKT linear
+    programme by its bars the held-curve fit fails to stop.
+    """
+    model = _along_the_wall_fit(seed, {f"x{i}": Spline(k=8) for i in range(curves)}, **options)
+
+    assert model.result.converged
+    assert model._reml_result.termination_reason == "mean_space_wall_optimum"
+
+
+def _beside_a_factor_fit(seed: int, weighted: bool, direct_solve: str) -> SuperGLM:
+    """Fit a log-link binomial model with a curve, a factor and a 32-level random effect on 1,250 rows near probability 1."""
+    rng = np.random.default_rng(108_000 + seed)
+    group = rng.integers(32, size=1_250)
+    x, _ = rng.random((2, 1_250))
+    factor = rng.choice(list("abcd"), 1_250)
+    weights = rng.uniform(0.4, 2.0, 1_250) if weighted else None
+    eta = 0.061 * rng.normal(size=32)[group] + 0.041 * np.sin(5.5 * x)
+    eta += 0.055 * (factor == "b") - 0.02 * (factor == "c")
+    y = rng.binomial(1, np.minimum(0.965 * np.exp(eta), 0.999)).astype(float)
+    features = {"x": Spline(k=8), "f": Categorical(base="a"), "g": RandomEffect()}
+    frame = pd.DataFrame({"x": x, "f": factor, "g": group.astype(str)})
+    return SuperGLM(
+        family="binomial",
+        link="log",
+        features=features,
+        selection_penalty=0.0,
+        direct_solve=direct_solve,
+        weight_semantics="case" if weighted else "prior",
+    ).fit_reml(frame, y, sample_weight=weights)
+
+
+@pytest.mark.parametrize("direct_solve", ["gram", "structured"])
+@pytest.mark.parametrize(
+    "seed, weighted, criterion",
+    [
+        pytest.param(2, True, 243.690692, marks=pytest.mark.pins_behaviour),
+        (5, False, 230.055522),
+    ],
+    ids=["long-correction", "curve-that-must-bend"],
+)
+def test_a_search_beside_a_factor_reaches_its_optimum_on_the_wall(
+    seed: int, weighted: bool, criterion: float, direct_solve: str
+) -> None:
+    """A fit with a curve, a factor and a random effect near probability 1 would either jump to a suboptimal wall point or fail to find an interior start.
+
+    ``criterion`` is the independent SLSQP minimum.  ``long-correction`` pins
+    convergence to 243.690692 rather than jumping ~18 log units along a flat
+    curve to 244.15; ``curve-that-must-bend`` requires raising curve penalties
+    separately when raising every penalty together leaves no interior start.
+    """
+    model = _beside_a_factor_fit(seed, weighted, direct_solve)
+
+    assert model.result.converged
+    assert model._reml_result.termination_reason == "mean_space_wall_optimum"
+    assert model._reml_result.objective == pytest.approx(criterion, abs=1.5e-4)
+
+
+@pytest.mark.parametrize("direct_solve", ["gram", "structured"])
+def test_a_random_effect_held_on_the_wall_is_flat_along_it(direct_solve: str) -> None:
+    """A random effect frozen as flat in the raw score would stop early while still improving the REML criterion along the wall.
+
+    With twelve rows tied at the upper end of ``x``, the random effect's raw
+    score is ~5e-5 while its Lagrangian gradient along the wall is ~1.7e-4.
+    Judging held directions against ``hold_score_bar`` with the final
+    multipliers brings both solver routes within 1e-4 of SLSQP's 523.477107.
+    """
+    rng = np.random.default_rng(4130)
+    rng.beta(1.7, 2.1, 1_650)
+    x = rng.uniform(0.0, 0.77, 1_650)
+    x[-12:] = 1.0
+    group = rng.integers(35, size=1_650)
+    rng.normal(size=35)
+    p = (0.67 + 0.29 * (1.0 - np.exp(-6.0 * x))) * np.exp(0.022 * rng.normal(size=35)[group])
+    y = rng.binomial(1, np.minimum(p, 0.995)).astype(float)
+    model = SuperGLM(
+        family="binomial",
+        link="log",
+        features={"x": Spline(k=8), "g": RandomEffect()},
+        selection_penalty=0.0,
+        direct_solve=direct_solve,
+    ).fit_reml(pd.DataFrame({"x": x, "g": group.astype(str)}), y)
+
+    assert model._reml_result.termination_reason == "mean_space_wall_optimum"
+    assert -1e-6 < model._reml_result.objective - 523.477107 < 1e-4
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_a_refused_trial_no_held_row_explains_takes_the_shorter_step(monkeypatch) -> None:
+    """A refused line-search trial where every linearised wall row stays inside would loop indefinitely if corrected instead of halved."""
+    import superglm.reml.direct as direct
+
+    asked = []
+
+    def all_inside(wall, eta):
+        asked.append(eta)
+        assert len(asked) < 200, "the same trial is corrected for ever"
+        return replace(wall, slack=np.full_like(wall.slack, 1e-9))
+
+    monkeypatch.setattr(direct, "wall_at_trial", all_inside)
+    _along_the_wall_fit(6, {"x0": Spline(k=8)})
+
+    assert asked
+
+
+def test_a_cap_that_moves_the_maximum_off_the_wall_is_fitted_there() -> None:
+    """A factor with a relativity cap that pulls fitted probabilities off 1 would stay stuck unconverged on the wall after REML finishes.
+
+    When the warm-started constrained refit ends at ``mean_space_boundary``, a
+    cold refit reaches the interior maximum whose peak probability matches an
+    independent NumPy Newton fit (``exp(-1.691e-3)``).
+    """
+    capped = Categorical(base="a", constraint=Constraint.fit.cap(None, 1.02))
+    model = _along_the_wall_fit(9, {"x0": Spline(k=8), "f": capped})
+
+    assert model._reml_result.termination_reason == "mean_space_wall_optimum"
+    assert model.result.converged
+    highest = float(np.max(model.predict(_along_the_wall_book(9)[0])))
+    assert highest == pytest.approx(math.exp(-1.691e-3), abs=1e-5)
+
+
+def test_a_refused_trial_is_brought_back_inside_the_wall() -> None:
+    """Repeated second-order corrections on two curved active wall rows would pull one row far off its 1% slack target without the step's ``pressing`` gradient, preventing KKT convergence."""
+    from superglm.reml.mean_space_wall import MeanSpaceWall, wall_at_trial, wall_step
+
+    hessian, gradient, free = (
+        np.array([[2.0, 0.3], [0.3, 1.0]]),
+        np.array([-3.0, -2.0]),
+        np.arange(2),
+    )
+    normals, cap = np.array([[0.02, -0.01], [-0.01, 0.02]]), math.log1p(-1e-7)
+    wall = MeanSpaceWall(rows=np.array([3, 7]), normals=normals, slack=np.array([1e-4, 2e-4]))
+
+    def eta_after(move):
+        eta = np.full(9, -3.0)
+        eta[wall.rows] = cap - wall.slack + normals @ move + np.array([0.02, 0.06]) * (move @ move)
+        return eta
+
+    move = wall_step(hessian, gradient, wall, free, np.zeros(2))
+    assert np.all(eta_after(move)[wall.rows] > cap)
+    pressing = gradient + hessian @ move
+    for _ in range(4):
+        at_trial = wall_at_trial(wall, eta_after(move))
+        move = move + wall_step(hessian, pressing, at_trial, free, np.zeros(2))
+    np.testing.assert_allclose(cap - eta_after(move)[wall.rows], 0.01 * wall.slack, rtol=0.1)
+
+
 def test_the_wall_step_keeps_a_fraction_of_each_rows_slack() -> None:
     """The projected step is the Newton model's minimum inside the linearised wall, short of it.
 
@@ -1414,7 +1624,7 @@ def test_the_wall_kkt_judges_a_bound_held_direction_with_the_walls_multiplier(si
         assert point is not None
         return point
 
-    lagrangian, _, error = judge(0.25)
+    lagrangian, _, error, _ = judge(0.25)
     assert error > 1.0
     np.testing.assert_allclose(lagrangian, [-0.375, -sign * 0.375], rtol=1e-6)
     descent = np.array([1.0, sign])

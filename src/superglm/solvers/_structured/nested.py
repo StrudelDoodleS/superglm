@@ -53,9 +53,11 @@ from superglm._group_matrix._group_matrix_discretized import (
 from superglm.solvers._structured.border import (
     BorderCertificate,
     BorderGenerators,
+    _symmetrized,
     factor_border,
 )
 from superglm.solvers._structured.factors import _penalty_product, _ProfiledInterceptFactor
+from superglm.solvers._structured.leaf_kernels import _one_hot_products
 from superglm.solvers._structured.operators import (
     CenteredBlockOperator,
     LowRankSymmetricOperator,
@@ -945,7 +947,6 @@ def _weighted_scatter(
         rows, columns = np.nonzero((values != 0.0)[:, indicator])
     entries, shape = values[rows, sparse_columns[columns]], (len(values), len(sparse_columns))
     sparse = scipy.sparse.csr_array((entries, (rows, columns)), shape=shape)
-    weighted_sparse = scipy.sparse.csr_array((weight[rows] * entries, (rows, columns)), shape)
     dense_values = values[:, dense] if center is None else values[:, dense] - center[dense]
     weighted = weight[:, None] * dense_values
     scatter = np.empty((values.shape[1],) * 2)
@@ -953,13 +954,41 @@ def _weighted_scatter(
     cross = sparse.T @ weighted
     scatter[np.ix_(indicator, dense)] = cross
     scatter[np.ix_(dense, indicator)] = cross.T
-    scatter[np.ix_(indicator, indicator)] = (sparse.T @ weighted_sparse).toarray()
+    scatter[np.ix_(indicator, indicator)] = _one_hot_products(
+        *_pattern(sparse), sparse.data, weight[rows] * entries, shape[1]
+    )
     mass = np.empty(values.shape[1])
     mass[dense] = magnitude @ dense_values**2
     mass[indicator] = np.bincount(
         columns, weights=magnitude[rows] * entries**2, minlength=len(sparse_columns)
     )
     return scatter, mass
+
+
+def _pattern(table: scipy.sparse.csr_array) -> tuple[NDArray, NDArray]:
+    """Return ``(indptr, indices)`` as int64 arrays matching the warmed kernel layout."""
+    return table.indptr.astype(np.int64, copy=False), table.indices.astype(np.int64, copy=False)
+
+
+def _leaf_products(left: NDArray, right: NDArray, indicator: NDArray | None) -> NDArray:
+    """Return ``left' right`` ``(q, q)``, multiplying indicator columns via their non-zeros."""
+    if indicator is None or not indicator.any():
+        return left.T @ right
+    dense, one_hot = ~indicator, np.flatnonzero(indicator)
+    rows, columns = np.nonzero(((left != 0.0) | (right != 0.0))[:, indicator])
+    shape = (len(left), len(one_hot))
+    X, Y = (
+        scipy.sparse.csr_array((side[rows, one_hot[columns]], (rows, columns)), shape)
+        for side in (left, right)
+    )
+    products = np.empty((left.shape[1],) * 2)
+    products[np.ix_(dense, dense)] = left[:, dense].T @ right[:, dense]
+    products[np.ix_(indicator, dense)] = X.T @ right[:, dense]
+    products[np.ix_(dense, indicator)] = (Y.T @ left[:, dense]).T
+    products[np.ix_(indicator, indicator)] = _one_hot_products(
+        *_pattern(X), X.data, Y.data, shape[1]
+    )
+    return products
 
 
 def _carried_deviation(
@@ -1577,8 +1606,9 @@ class NestedSchurFactor:
         if np.any(super_deviation):
             carried_Q -= np.outer(super_deviation, super_deviation) / D0
             carried_mass += super_deviation**2 / D0
-        Q_data = leaf.within[1:, 1:] + between + carried_Q
-        Q_data = 0.5 * (Q_data + Q_data.T)
+        between += leaf.within[1:, 1:]
+        between += carried_Q
+        Q_data = _symmetrized(between)
         S_rest = operator.border_penalty[1:, 1:]
         # the super-root's multiplier F_0 = c* + delta_0 / D_0 (sigma_0 = 1)
         center_effective = center_star + super_deviation / D0
@@ -1746,6 +1776,8 @@ class NestedSchurFactor:
         division, and a backward pass roots to leaves.
         """
         tree, depth = self._tree, self._tree.depth
+        if depth == 1:  # No ancestors: T is diagonal and equals the leaf pivots.
+            return [(np.asarray(rhs[0]).T / self._pivots[0]).T]
         y: list[Any] = [None] * depth
         carried = np.zeros_like(np.asarray(rhs[-1], dtype=np.float64))
         for level in reversed(range(depth)):
@@ -2224,9 +2256,9 @@ class NestedSchurFactor:
         # every Q^+ here sits beside F-derived blocks: the data side
         Q_inverse = self._Q_inverse_data
         t2 = 2.0 * float(np.sum(Q_inverse * (self._F[right_level].T @ Y[right_level])))
-        t3 = float(
-            np.sum((Q_inverse @ self._gram(right_level)) * (Q_inverse @ self._gram(left_level)).T)
-        )
+        right = Q_inverse @ self._gram(right_level)
+        left = right if left_level == right_level else Q_inverse @ self._gram(left_level)
+        t3 = float(np.sum(right * left.T))
         return t1 + t2 + t3
 
     def _penalty_pair(self, left: tuple, right: tuple) -> float:
@@ -2338,12 +2370,11 @@ class NestedSchurFactor:
     def _piece(self, operator: NestedDataOperator) -> _Piece:
         """Row-pass quantities of a leaf-form operator about the factor's leaf means (§3.6)."""
         leaf, e = operator.leaf, self._e_leaf
-        weighted = leaf.weight[:, None] * e
-        V = weighted if leaf.deviation is None else leaf.deviation + weighted
-        UOU = leaf.within + weighted.T @ e
-        if leaf.deviation is not None:
-            UOU = UOU + leaf.deviation.T @ e + e.T @ leaf.deviation
-        return _Piece(leaf.weight, V, 0.5 * (UOU + UOU.T))
+        # e'Ae + d'e + e'd = T'e + e'T with T = d + Ae / 2, taking one product instead of three.
+        half = 0.5 * leaf.weight[:, None] * e
+        T = half if leaf.deviation is None else leaf.deviation + half
+        cross = _leaf_products(T, e, leaf.indicator)
+        return _Piece(leaf.weight, T + half, _symmetrized(leaf.within + 2.0 * cross))
 
     def _direction(
         self,
@@ -2405,6 +2436,7 @@ class NestedSchurFactor:
         Q_inverse = self._Q_inverse_data
         tree_solve = self._tree_solve(tree.subtree_sum(piece.V))
         P = Q_inverse @ piece.UOU @ Q_inverse
+        VQ = piece.V @ Q_inverse
         table = self._ancestor[-1]
         values = np.empty(depth)
         for level in range(depth):
@@ -2416,18 +2448,19 @@ class NestedSchurFactor:
             covariance = self._kappa_all[table[level]] ** 2 * self._pi[level] ** 2 + np.sum(
                 self._v_all[above] ** 2 * self._pi[:level] ** 2 * mass, axis=0
             )
-            F = self._F[level]
+            # At depth 1 the tree solve divides V by the pivots, so its product with Q^-1 scales VQ.
+            solved = (VQ.T / self._pivots[0]).T if depth == 1 else tree_solve[level] @ Q_inverse
             values[level] = (
                 piece.a @ covariance
-                - 2.0 * np.sum((tree_solve[level] @ Q_inverse) * F)
-                + np.sum((F @ P) * F)
+                - 2.0 * np.sum(solved * self._F[level])
+                + np.sum(P * self._gram(level))  # tr(F P F') = tr(P F' F)
             )
         weight: list[Any] = [None] * (depth - 1) + [piece.a]
         for level in reversed(range(1, depth)):
             weight[level - 1] = _to_parent(tree, level, self._rho[level] ** 2 * weight[level])
         return _Prepared(
             zhat=tree.path_sum(tree_solve),
-            VQ=piece.V @ Q_inverse,
+            VQ=VQ,
             P=P,
             weight=tuple(weight),
             level=values,

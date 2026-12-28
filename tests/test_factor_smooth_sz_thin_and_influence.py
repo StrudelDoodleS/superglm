@@ -1082,6 +1082,21 @@ def test_an_sz_term_whose_every_level_is_thin_reproduces_its_fit() -> None:
     _assert_rule_follows(spec, blocks, shifted, step)
 
 
+@pytest.mark.pins_behaviour
+def test_an_all_thin_books_robust_intercept_is_blank_where_the_default_is() -> None:
+    """Leave the robust intercept SE blank when every ``sz`` level is thin.
+
+    Each level's line trades against the intercept, so the default summary blanks its
+    standard error; if this fails, the robust summary displays a spurious intercept SE.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = _all_thin_model("structured").fit_reml(*_all_thin_frame())
+    assert model.summary()._coef_rows[0].se is None
+    robust = model.summary(covariance=model.sandwich_covariance())._coef_rows[0]
+    assert robust.name == "Intercept" and np.isnan(robust.se)
+
+
 def test_the_all_thin_border_decision_does_not_follow_the_penalty_products_rounding(
     monkeypatch,
 ) -> None:
@@ -4569,7 +4584,10 @@ def test_an_sz_near_copy_names_the_coefficients_whose_variance_it_carries(monkey
     model, names = _near_copy_sz_fit(3e-5, pair=0.02, shared=True)
     assert names == ["x[0]", "z[0]"]
     assert _near_copy_sz_fit(3e-5, pair=0.02, z_units=1e9)[1] == ["x[0]", "z[0]"]
-    assert _near_copy_sz_fit(2.6e-5, pair=4e-6)[1] == ["x[0]", "z[0]"]
+    both, names = _near_copy_sz_fit(2.6e-5, pair=4e-6)
+    assert names == ["u[0]", "v[0]"]  # Dropped near-copy pair, warned separately.
+    labels = both._reml_profile["reml_weakly_identified_labels"]
+    assert sorted(labels) == ["u[0]", "v[0]", "x[0]", "z[0]"]
 
     factor = model._linear_system_state.profiled_factor
     with monkeypatch.context() as patch:

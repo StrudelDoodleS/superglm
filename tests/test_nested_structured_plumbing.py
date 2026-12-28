@@ -24,7 +24,16 @@ import superglm.reml.discrete as discrete_reml
 import superglm.solvers._structured.nested as nested_module
 import superglm.solvers._structured.selection as selection
 import superglm.solvers.irls_direct._fit as irls_fit
-from superglm import FactorSmooth, LambdaPolicy, Numeric, RandomEffect, Spline, SuperGLM
+from superglm import (
+    FactorSmooth,
+    LambdaPolicy,
+    Numeric,
+    RandomEffect,
+    Spline,
+    SuperGLM,
+    cat,
+    re,
+)
 from superglm.distributions import Gaussian, Poisson
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
@@ -1829,6 +1838,119 @@ def test_auto_prices_a_lone_random_effect_as_a_chain_of_one(n, q, size, structur
     assert decision.use_structured is structured
     assert decision.chain_group_indices == (1,)
     assert decision.auto_cost_ratio == _random_effect_auto_cost_ratio(n, p, (size,))
+
+
+def _crossed_case(n, sizes, *, factors=(), numerics=0, sharing=None):
+    """Build crossed random effects, categorical factors and numeric columns in that order.
+
+    When ``sharing`` is set, only the first ``sharing`` rows avoid level 0 of the
+    first random effect; all remaining rows fall into level 0.
+    """
+    rng = np.random.default_rng(3)
+    codes = [rng.integers(0, size, n) for size in sizes]
+    if sharing is not None:
+        codes[0][sharing:] = 0
+    matrices = [RandomEffectGroupMatrix(c, size) for c, size in zip(codes, sizes, strict=True)]
+    matrices += [CategoricalGroupMatrix(rng.integers(0, k + 1, n), k) for k in factors]
+    if numerics:
+        matrices.append(DenseGroupMatrix(np.broadcast_to(0.0, (n, numerics))))
+    ends = np.cumsum([matrix.shape[1] for matrix in matrices]).tolist()
+    groups = [
+        GroupSlice(name=f"term{i}", start=start, end=end, penalized=i < len(sizes))
+        for i, (start, end) in enumerate(zip([0, *ends], ends, strict=False))
+    ]
+    return matrices, groups, ends[-1]
+
+
+@pytest.mark.parametrize(
+    ("n", "sizes", "factors", "sharing", "structured"),
+    [
+        pytest.param(5_000, (250,) * 4, (), None, True, id="issue-1083"),
+        pytest.param(5_000, (250,) * 4, (19,), None, True, id="beside-a-factor"),
+        pytest.param(20_000, (100,) * 4, (), None, False, id="few-levels"),
+        pytest.param(50_000, (200,) * 3, (), None, False, id="leaves-meet-every-level"),
+        pytest.param(10_000, (50, 50), (), 300, False, id="one-catch-all-level"),
+        pytest.param(50_000, (150, 150), (), 3_000, False, id="wider-catch-all-level"),
+    ],
+)
+def test_auto_prices_crossed_effects_by_their_rows_and_pairs(
+    n, sizes, factors, sharing, structured
+):
+    """Route equal crossed random effects to the structured solver only where cheaper.
+
+    If automatic routing reverts to dense-column pricing, sparse crossed fits stay slow
+    on the dense solver; if it underprices dense overlap or catch-all levels, fits that
+    run slower on the structured solver are misrouted to it.
+    """
+    matrices, groups, p = _crossed_case(n, sizes, factors=factors, sharing=sharing)
+    decision = resolve_structured_backend(
+        matrices, groups, direct_solve="auto", coefficient_width=p
+    )
+    assert decision.use_structured is structured
+    assert decision.chain_group_indices == (0,)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    ("border", "penalty", "wall"),
+    [
+        pytest.param({"numerics": 2}, 1.0, False, id="numeric-columns"),
+        pytest.param({"factors": (19, 1)}, 1.0, False, id="two-factors"),
+        pytest.param({"factors": (19,)}, 1.0, False, id="factor-level-without-rows"),
+        pytest.param({}, 0.0, False, id="unshrunk-effect"),
+        pytest.param({}, 1.0, True, id="log-link-binomial"),
+    ],
+)
+def test_crossed_effects_keep_the_solver_where_two_could_differ(border, penalty, wall):
+    """Pin dense-column pricing for crossed designs where the two solvers can diverge.
+
+    Models with numeric columns, multiple factors, an empty factor level, an unshrunk
+    effect or a log-link probability bound keep the column price and stay on the dense
+    solver so rank or boundary decisions do not shift.
+    """
+    matrices, groups, p = _crossed_case(5_000, (250,) * 4, **border)
+    if border == {"factors": (19,)}:
+        matrices[4].codes[matrices[4].codes == 7] = 19
+    decision = resolve_structured_backend(
+        matrices,
+        groups,
+        direct_solve="auto",
+        coefficient_width=p,
+        lambda2={group.name: penalty if i == 3 else 1.0 for i, group in enumerate(groups)},
+        wall_constrained=wall,
+    )
+    assert not decision.use_structured
+    assert decision.auto_cost_ratio == _random_effect_auto_cost_ratio(5_000, p, [250])
+
+
+def test_a_factor_level_without_events_keeps_one_solver_and_the_intercept_error(monkeypatch):
+    """Keep one solver across every step when a factor level has no events.
+
+    With events at every level the crossed design runs structured throughout; when one
+    level has no events and is held during REML, the first fit and search must both
+    stay dense so only that level's robust standard error is missing.
+    """
+    chosen = []
+    decide = selection._structured_auto_cost_decision
+
+    def spied(*args):
+        decision = decide(*args)
+        chosen.append(decision.use_structured)
+        return decision
+
+    monkeypatch.setattr(selection, "_structured_auto_cost_decision", spied)
+    rng, n = np.random.default_rng(1083), 2_450
+    frame = pd.DataFrame({f"g{i}": rng.integers(0, 140, n).astype(str) for i in range(4)})
+    kind = rng.integers(0, 10, n)
+    frame["kind"] = kind.astype(str)
+    effects = [re(name, lambda_policy=LambdaPolicy.fixed(8)) for name in frame.columns[:4]]
+    events = rng.poisson(0.8, n).astype(float)
+    for y, structured, missing in ((events, True, 0), (np.where(kind == 7, 0.0, events), False, 1)):
+        chosen.clear()
+        model = SuperGLM(family="poisson", terms=[cat("kind"), *effects]).fit_reml(frame, y)
+        assert set(chosen) == {structured}
+        errors = model.sandwich_covariance().se
+        assert np.isnan(errors).sum() == missing and np.isfinite(errors[0])
 
 
 def _beside_curves(n: int, size: int, levels: int = 4, binned: bool = False):

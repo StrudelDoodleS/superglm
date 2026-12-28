@@ -54,17 +54,19 @@ _CHUNK = 8192
 class WeakIdentificationWarning(UserWarning):
     """Some coefficients carry information only at the noise level of the data.
 
-    Fires once per ``fit_reml`` and names the coefficients.  Each belongs to a
-    factor level or column with little or no weight, few observations or
-    little information, or to columns that repeat one another to within
-    rounding: the data pin it down no better than the rounding of the
-    computation does.  The fit keeps these coefficients in the model and
-    says so plainly: those whose information is at noise level are left out
-    of smoothing-parameter (REML) selection, and every named coefficient's
-    estimate and standard error carry little information.  They are listed
-    in ``model.diagnostics()`` (per group under ``"weakly_identified"`` and,
-    with a note, under ``"_model"``).  To remove the warning, drop the column
-    or merge the level, or give its rows more weight or data.
+    Fires on ``fit_reml`` and names the affected coefficients.  Each belongs
+    to a factor level or column with little or no weight, few observations or
+    little information, or to columns that repeat one another closely: the
+    data pin it down no better than the rounding of the computation does.
+    Coefficients kept in the model stay in the estimates while those at the
+    noise level are left out of smoothing-parameter (REML) selection; when
+    the structured solver drops the small difference between nearly equal
+    columns, it warns separately and leaves those columns without separate
+    standard errors.  All named coefficients appear in ``model.diagnostics()``
+    (per group under ``"weakly_identified"`` and under ``"_model"``).  To
+    remove the warning, drop or merge the affected column or level, replace
+    one near-copy column with the difference, or give its rows more weight or
+    data.
     """
 
 

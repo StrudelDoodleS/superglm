@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 import numpy as np
+import scipy.linalg
 import scipy.sparse
 from numpy.typing import NDArray
 
@@ -56,10 +57,14 @@ _FACTOR_CHUNK_BYTES = 16 * 1024 * 1024
 _GREY_LEAF_ROWS = 2048
 _GREY_SPAN_ROWS = 65536
 _FACTOR_CHUNK_ROWS = 8192
+(dpotrf,) = scipy.linalg.get_lapack_funcs(("potrf",), dtype=np.float64)
 
 
 def _freeze(values: NDArray) -> NDArray:
-    result = np.array(values, dtype=float, copy=True)
+    values = np.asarray(values, dtype=float)
+    if values.flags.owndata and not values.flags.writeable:
+        return values  # Already frozen and owns its buffer (not a view of a writeable array).
+    result = np.array(values, copy=True)
     result.setflags(write=False)
     return result
 
@@ -1841,10 +1846,10 @@ def _attach_centered_penalty(
     # first: beside a heavy penalty, an unscaled rebuild rounds at the largest entry's
     # size and shifts data entries and the null space off the right-hand side.
     active = np.flatnonzero(np.any(hessian != 0.0, axis=0) | np.any(hessian != 0.0, axis=1))
-    active_hessian = hessian[np.ix_(active, active)]
-    try:
-        np.linalg.cholesky(active_hessian)
-    except np.linalg.LinAlgError:
+    # A symmetric matrix's transpose is column-major, letting LAPACK factor this copy in place.
+    trial = hessian[np.ix_(active, active)].T
+    if len(active) and dpotrf(trial, lower=1, clean=0, overwrite_a=1)[1] != 0:
+        active_hessian = hessian[np.ix_(active, active)]
         scale = np.sqrt(np.abs(np.diag(active_hessian)))
         scale[scale == 0.0] = 1.0
         units = np.outer(scale, scale)
@@ -1856,6 +1861,8 @@ def _attach_centered_penalty(
             active_hessian = 0.5 * (active_hessian + active_hessian.T) * units
             hessian = np.zeros_like(hessian)
             hessian[np.ix_(active, active)] = active_hessian
+    penalty_symmetric.setflags(write=False)
+    hessian.setflags(write=False)
     return CenteredSystem(
         sum_w=sum_w,
         mean_x=_freeze(mean_x),

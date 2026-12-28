@@ -566,6 +566,9 @@ class REMLLevelHold:
         # No geometry formed on the unrestricted columns can seed a later
         # coefficient solve. Its inverse still seeds the initial lambda step.
         kwargs["X"] = self.design(kwargs["X"], original=True)
+        if kwargs["direct_solve"] == "auto" and kwargs["S_override"] is not None:
+            # Only a dense search passes S_override; keep the first fit on the dense solver.
+            kwargs["direct_solve"] = "gram"
         kwargs["weights"] = self.given_weights
         for key in ("_initial_data_reuse", "_fisher_data_reuse", "_raw_moment_policy"):
             kwargs.pop(key, None)

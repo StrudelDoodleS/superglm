@@ -23,9 +23,11 @@ import pytest
 import scipy.sparse
 
 from superglm import RandomEffect, Spline, SuperGLM
+from superglm._group_matrix._group_matrix_centered import _compensated_add
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, RandomEffectGroupMatrix
 from superglm.inference.covariance import covariance_selected_diagonal
-from superglm.solvers._structured import moments
+from superglm.solvers import centered_system
+from superglm.solvers._structured import border, leaf_kernels, moments, nested
 from superglm.solvers._structured.layout import get_structured_layout
 from superglm.solvers._structured.nested import ProfiledNestedSchurFactor
 from superglm.types import GroupSlice
@@ -508,6 +510,108 @@ def test_the_pair_scratch_is_sized_by_the_chunk_not_by_a_leafs_levels(
     finally:
         tracemalloc.stop()
     assert excess and max(excess) <= 0
+
+
+def _wide_border_steps():
+    """Return ``(border_width, steps)`` for crossed-fit operations on whole border matrices."""
+    rng = np.random.default_rng(1083)
+    leaves, levels, n = 40, (150, 150), 2400
+    codes = [rng.integers(0, k, n) for k in levels]
+    layout, matrices = _design(rng.permutation(np.arange(n) % leaves), list(zip(codes, levels)))
+    weights = rng.uniform(0.5, 2.0, n)
+    q = sum(levels)
+    rows = rng.standard_normal((2 * q, q))
+    gram = rows.T @ rows
+    gram = 0.5 * (gram + gram.T)
+    return q, {
+        "row pass": lambda: build_nested_leaf_statistics(layout, matrices, weights, chunk_size=300),
+        "verified": lambda: border.verified_positive_definite(gram, 0.0),
+        "factor": lambda: border.factor_border(gram, np.eye(q), np.zeros(q), None, term_name="t"),
+        "trial penalty": lambda: centered_system._attach_centered_penalty(
+            1.0, np.zeros(q), 0.0, gram, np.zeros(q), np.eye(q)
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "step, matrices",
+    [("row pass", 6.5), ("verified", 1.5), ("factor", 4.6), ("trial penalty", 6.0)],
+)
+def test_a_wide_border_is_never_copied_to_be_read(step, matrices) -> None:
+    """Cap peak traced memory in border-sized matrices for each wide-border step.
+
+    If a step joins chunk blocks, symmetrises through extra temporaries or passes a
+    row-major copy to LAPACK, crossed random-effect fits allocate extra wide-border
+    matrices and spend longer copying memory than factoring.
+    """
+    q, steps = _wide_border_steps()
+    steps[step]()  # Warm kernels outside the memory trace.
+    tracemalloc.start()
+    try:
+        held = tracemalloc.get_traced_memory()[0]
+        steps[step]()
+        peak = tracemalloc.get_traced_memory()[1] - held
+    finally:
+        tracemalloc.stop()
+    assert peak <= matrices * 8 * q * q, peak / (8 * q * q)
+
+
+@pytest.mark.pins_behaviour
+def test_a_curvature_rounded_below_zero_is_projected() -> None:
+    """Pin PSD projection of a slightly indefinite centred Hessian.
+
+    Only the negative eigenvalue is clamped to zero; a column with zero data and
+    penalty stays zero, and the unpenalised data Gram is left unchanged.
+    """
+    axes = np.linalg.qr(np.random.default_rng(1).standard_normal((5, 5)))[0]
+    gram = np.zeros((6, 6))
+    gram[:5, :5] = (axes * [2.0, 1.5, 1.0, 0.5, -1e-3]) @ axes.T
+    gram = 0.5 * (gram + gram.T)
+    system = centered_system._attach_centered_penalty(
+        1.0, np.zeros(6), 0.0, gram, np.zeros(6), np.zeros((6, 6))
+    )
+    assert np.linalg.eigvalsh(system.hessian)[0] >= -20 * EPS
+    assert not system.hessian[5].any() and not system.hessian[:, 5].any()
+    assert np.max(np.abs(system.hessian - gram)) <= 5e-3
+    np.testing.assert_array_equal(system.data_gram, gram)
+
+
+def test_the_compiled_border_sums_are_the_sums_they_replace() -> None:
+    """Check compiled border sums match compensated addition and exact leaf products.
+
+    If either kernel diverges, crossed random-effect fits accumulate wrong border
+    scatters or lose bit-for-bit parity with the compensated chunk sum.
+    """
+    rng = np.random.default_rng(5)
+    for width in (0, 3, 9):
+        totals = [np.zeros((9, 9)) for _ in range(4)]
+        for scale in (1.0, 1e-9, 1e12, -1e12):
+            block = scale * rng.standard_normal((9, 9))
+            block += block.T
+            _compensated_add(totals[0], totals[1], block)
+            leaf_kernels._add_chunk(
+                totals[2], totals[3], block[:width, :width].copy(), block[width:].copy()
+            )
+        np.testing.assert_array_equal(totals[0], totals[2])
+        np.testing.assert_array_equal(totals[1], totals[3])
+    for leaves, columns in ((30, 40), (400, 6)):
+        X = np.where(rng.random((leaves, columns)) < 0.3, rng.random((leaves, columns)), 0.0)
+        weight = rng.standard_normal(leaves)
+        table = scipy.sparse.csr_array(X)
+        # Same sparsity pattern, weighted on the right-hand side.
+        weighted = table.data * np.repeat(weight, np.diff(table.indptr))
+        product = leaf_kernels._one_hot_products(
+            table.indptr, table.indices, table.data, weighted, columns
+        )
+        bound = (leaves + 2) * EPS * (X.T * np.abs(weight)) @ X
+        assert np.all(np.abs(product - (X.T * weight) @ X) <= bound)
+        # Two leaf tables with different zero patterns and interleaved indicator columns.
+        left, right = X * weight[:, None], np.where(rng.random(X.shape) < 0.5, X, 0.0)
+        one_hot = np.arange(columns) % 3 > 0
+        left[:, ~one_hot], right[:, ~one_hot] = rng.standard_normal((2, leaves, sum(~one_hot)))
+        bound = (leaves + 2) * EPS * np.abs(left).T @ np.abs(right)
+        product = nested._leaf_products(left, right, one_hot)
+        assert np.all(np.abs(product - left.T @ right) <= bound)
 
 
 @pytest.mark.parametrize("chain", ["lone", "nested"])

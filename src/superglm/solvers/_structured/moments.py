@@ -11,7 +11,6 @@ from numpy.typing import NDArray
 
 from superglm._blas_threads import pooled_blas_threads
 from superglm._group_matrix._group_matrix_algebra import _cross_gram
-from superglm._group_matrix._group_matrix_centered import _compensated_add
 from superglm._group_matrix._group_matrix_kernels import _dense_small_weighted_moments
 from superglm._parallel import (
     fit_pool,
@@ -37,6 +36,7 @@ from superglm.solvers._structured.layout import (
 )
 from superglm.solvers._structured.leaf_kernels import (
     _absent_levels,
+    _add_chunk,
     _center_pairs,
     _center_rows,
     _center_rows_readonly,
@@ -610,7 +610,7 @@ def _centered_leaf_pass(
                     error_chunk,
                     weighted,
                 )
-            _compensated_add(within, compensation, _chunk_scatter(dense, scatter))
+            _add_chunk(within, compensation, dense, scatter)
             absolute[width:] += np.bincount(column, weights=mass, minlength=q - width)
             if not data_pass:
                 deviation[leaves, :width] += sums
@@ -838,7 +838,6 @@ def _pipelined_leaf_chunks(
             column = np.empty(0, np.intp)
             pair_deviation = np.empty((0, 3))
             mass = np.empty(0)
-        chunk_scatter = _chunk_scatter(dense, scatter)
         return (
             lo,
             hi,
@@ -849,7 +848,7 @@ def _pipelined_leaf_chunks(
             error_chunk,
             signed_chunk,
             centered,
-            chunk_scatter,
+            (dense, scatter),
             owner,
             column,
             pair_deviation,
@@ -904,7 +903,7 @@ def _pipelined_leaf_chunks(
                         mean[leaves] = chunk_mean
                     else:
                         mean[leaves, :width] = chunk_mean
-                _compensated_add(within, compensation, chunk_scatter)
+                _add_chunk(within, compensation, *chunk_scatter)
                 absolute[:width] += chunk_absolute
                 if indicators:
                     absolute[width:] += np.bincount(column, weights=mass, minlength=q - width)
@@ -973,20 +972,8 @@ def _root_scatter(positive: NDArray, negative: NDArray) -> NDArray:
     upper = syrk(1.0, positive.T) if positive.shape[0] else np.zeros((width, width))
     if negative.shape[0]:
         upper = upper - syrk(1.0, negative.T)
-    return upper + np.triu(upper, 1).T
-
-
-def _chunk_scatter(dense: NDArray, scatter: NDArray) -> NDArray:
-    """A chunk's ``sum_r a_r x_r x_r'`` on ``[dense | indicator]``.
-
-    ``dense`` is the dense columns' block (``_root_scatter``) and ``scatter``
-    the indicator columns' rows (``_indicator_pairs``); without any the dense
-    block is the whole product.
-    """
-    if not scatter.shape[0]:
-        return dense
-    width = len(dense)
-    return np.block([[dense, scatter[:, :width].T], [scatter]])
+    # The mirrored matrix is symmetric, so transposing turns BLAS's column-major array row-major.
+    return np.ascontiguousarray((upper + np.triu(upper, 1).T).T)
 
 
 def _indicator_means(
@@ -1188,7 +1175,7 @@ def _combine_leaf_pieces(
         deviation[leaf[first]] = np.add.reduceat(
             piece_deviation - 2.0 * negative[:, None] * delta, first, axis=0
         )
-    _compensated_add(within, compensation, update)
+    _add_chunk(within, compensation, update, np.zeros((0, len(within))))
     absolute += np.sum(2.0 * delta * error_residual + error[:, None] * delta**2, axis=0)
 
 

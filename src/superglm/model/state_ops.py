@@ -805,6 +805,11 @@ def rank_standard_error_mask(model, rank_info) -> NDArray:
     return standard_error_mask(model, rank_info.augmented, rank_info.coefficient_estimable)
 
 
+def _near_copies(model) -> list[int]:
+    """Return slope indices named by a structured REML fit's near-copy warning."""
+    return list((getattr(model, "_reml_profile", None) or {}).get("reml_near_copies", ()))
+
+
 def _record_coefficient_mask(model) -> NDArray | None:
     """Which coefficients the default covariance shows a standard error for, from the fit's
     rank record or structured state; ``None`` for a fit with neither.
@@ -819,7 +824,7 @@ def _record_coefficient_mask(model) -> NDArray | None:
         factor = state.profiled_factor
         # an sz factor reads the data's null space on the balance tree of the data
         # (SumToZeroTreeFactor.coefficient_estimable)
-        return standard_error_mask(
+        mask = standard_error_mask(
             model,
             factor,
             lambda: (
@@ -828,6 +833,7 @@ def _record_coefficient_mask(model) -> NDArray | None:
                 else centered_operator_coefficient_estimable(state.centered_data_operator)
             ),
         )
+        return mask & ~np.isin(np.arange(len(mask)), _near_copies(model))
     return None if rank_info is None else rank_standard_error_mask(model, rank_info)
 
 
@@ -937,7 +943,10 @@ def _structured_contrast_estimable(
     ``RankInfo.is_estimable``'s, which the geometry decides with that mean
     (``BorderNullSpace.is_estimable``).  With ``design_rows``, ``contrast`` marks a term's
     coefficients and the answer is of its fitted function (``function_estimable``).
+    Any zero-intercept contrast or term weighing a named near copy is non-estimable.
     """
+    if not intercept and np.any(np.asarray(contrast)[inference.get("near_copies", [])]):
+        return False
     factor = state.profiled_factor
     population = shared is not None and isinstance(factor, ProfiledSumToZeroTreeFactor)
     decision = _structured_decision(inference, state, population)
@@ -1165,6 +1174,7 @@ def _free_inference_info(model):
             "edf1": edf1,
             "group_edf_map": group_edf_map,
             "coefficient_estimable": _record_coefficient_mask(model),
+            "near_copies": _near_copies(model),
             "structured_covariance": True,
         }
     if solver.rank_info is not None:
