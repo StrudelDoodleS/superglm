@@ -27,31 +27,22 @@ jobs:
     # 2026-12-11 the slowest shard took 8 minutes on Linux ARM64, 13-14 on Linux
     # 3.12 and 3.14, 15 on macOS, where a limit of 15 cancelled passing shards,
     # and 19 on Windows.
-    # macOS runs all four parts in one job, so its limit covers four of its
-    # slowest shards.
-    # The master run's Python 3.12 shards run under branch coverage, which on
-    # 3.12 only coverage.py's trace-function core can measure (sys.monitoring
-    # measures branches from 3.14). The same tests take 1.5-2x as long there,
-    # so those four get 30.
-    timeout-minutes: ${{ github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12' && 30 || matrix.runtime.hang-limit }}
-    # GitHub cancels a job that waits 15 minutes for a runner. This account often gets one
-    # Mac at a time, and a macOS job takes about 50 minutes. Across runs, macOS jobs share
-    # one group so only one asks for a Mac while the rest wait. Setting queue: max keeps up
-    # to 100 waiting, first come, first served; the default cancels earlier waiting jobs.
-    # Every other shard takes its own group.
-    concurrency:
-      group: ${{ matrix.runtime.os == 'macos-15' && 'ci-macos' || format('ci-shard-{0}-{1}', github.run_id, strategy.job-index) }}
-      queue: max
+    # Python 3.12 runs under branch coverage with coverage.py's trace core
+    # (sys.monitoring measures branches from 3.14), which makes the suite
+    # 1.5-2x slower, so its hang-limit is 30.
+    timeout-minutes: ${{ matrix.runtime.hang-limit }}
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
+        event: ["${{ github.event_name }}"]
         group: [1, 2, 3, 4]
         runtime:
-          - python-version: "3.12"
+          - &coverage-runtime
+            python-version: "3.12"
             os: ubuntu-latest
             suffix: ""
-            hang-limit: 20
+            hang-limit: 30
           - python-version: "3.14"
             os: ubuntu-latest
             suffix: ""
@@ -60,24 +51,19 @@ jobs:
             os: windows-2025
             suffix: " · Windows"
             hang-limit: 25
-          - &macos
-            python-version: "3.13"
-            os: macos-15
-            suffix: " + B + C + D · macOS ARM64"
-            hang-limit: 80
+          - python-version: "3.13"
+            os: macos-26
+            suffix: " · macOS ARM64"
+            hang-limit: 25
           - python-version: "3.13"
             os: ubuntu-24.04-arm
             suffix: " · Linux ARM64"
             hang-limit: 15
-        # Mac runners are scarce, so one macOS job runs all four parts. The step
-        # "Run parts B, C and D on the same Mac" runs the excluded three.
+        # On pull requests, dependency-floors runs the quick suite on Python 3.12;
+        # the full 3.12 coverage suite runs only on nightly and manual runs.
         exclude:
-          - group: 2
-            runtime: *macos
-          - group: 3
-            runtime: *macos
-          - group: 4
-            runtime: *macos
+          - event: pull_request
+            runtime: *coverage-runtime
         include:
           - group: 1
             label: A
@@ -127,6 +113,8 @@ jobs:
       # and its features are in the key because a
       # kernel compiled for one CPU is not reused on another, and the shard is too,
       # since each shard compiles what its own tests reach.
+      # The runner label is in the key because a kernel compiled on another
+      # macOS version may not be reused.
       - name: Name the host CPU for the numba kernel cache
         id: numba-host
         shell: bash
@@ -153,35 +141,19 @@ jobs:
             src/superglm/**/__pycache__/*.nbi
             src/superglm/**/__pycache__/*.nbc
           key: >-
-            numba-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.runtime.python-version }}-${{ steps.numba-host.outputs.cpu }}-shard${{ matrix.group }}-${{ steps.numba-sources.outputs.hash }}
+            numba-${{ matrix.runtime.os }}-${{ runner.arch }}-py${{ matrix.runtime.python-version }}-${{ steps.numba-host.outputs.cpu }}-shard${{ matrix.group }}-${{ steps.numba-sources.outputs.hash }}
 
       # The runner mirrors local runs: a parallel pass with one BLAS/numba thread per
       # worker, then the few `threads` tests serially with the default pools.
       - name: Run duration-balanced regression shard
-        id: regression
-        if: github.event_name == 'pull_request' || matrix.runtime.python-version != '3.12'
+        if: matrix.runtime.python-version != '3.12'
         run: >-
           uv run --with mpmath python scripts/run_test_suite.py -m "not browser and not docs"
           --splits 4 --group ${{ matrix.group }}
           --junitxml=pytest-results.xml
 
-      # All three parts run even when part A or an earlier part fails. Each runs in
-      # its own session to stay within the Mac runner's 7 GB of memory. Each writes
-      # its reports to a directory using the artifact name of a separate shard.
-      - name: Run parts B, C and D on the same Mac
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.regression.outcome != 'skipped' }}
-        run: |
-          status=0
-          for group in 2 3 4; do
-            uv run --with mpmath python scripts/run_test_suite.py -m "not browser and not docs" \
-              --splits 4 --group $group \
-              --junitxml=pytest-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.runtime.python-version }}-$group/pytest-results.xml \
-              || status=1
-          done
-          exit $status
-
       - name: Run duration-balanced coverage shard
-        if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'
+        if: matrix.runtime.python-version == '3.12'
         env:
           COVERAGE_FILE: .coverage.${{ matrix.group }}
         run: >-
@@ -195,9 +167,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pytest-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.runtime.python-version }}-${{ matrix.group }}
-          path: |
-            pytest-results*.xml
-            pytest-*/pytest-results*.xml
+          path: pytest-results*.xml
           if-no-files-found: warn
           retention-days: 7
 
@@ -213,7 +183,7 @@ jobs:
           retention-days: 7
 
       - name: Upload coverage database
-        if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'
+        if: matrix.runtime.python-version == '3.12'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: coverage-Linux-py312-${{ matrix.group }}
@@ -223,26 +193,23 @@ jobs:
           retention-days: 1
 
   python-floor:
-    # Preserve the existing required context and gate it on the entire matrix,
-    # the Polars floor and the check that every test ran somewhere.
+    # Keep the required status-check name and pass only when every job in needs
+    # succeeds; dependency-floors is the job that tests Python 3.12 on pull requests.
     name: Python 3.12 · non-browser suite · version floor
     if: ${{ always() }}
-    needs: [test-compatibility, polars-floor, never-run]
+    needs: [test-compatibility, polars-floor, dependency-floors, never-run]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every compatibility shard, the Polars floor and the run check to pass
+      - name: Require every compatibility shard, both floors and the run check to pass
         env:
-          TEST_RESULT: ${{ needs.test-compatibility.result }}
-          POLARS_FLOOR_RESULT: ${{ needs.polars-floor.result }}
-          NEVER_RUN_RESULT: ${{ needs.never-run.result }}
-        run: python -c "import os, sys; sys.exit(any(os.environ[k] != 'success' for k in ('TEST_RESULT', 'POLARS_FLOOR_RESULT', 'NEVER_RUN_RESULT')))"
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: python -c "import os, sys; sys.exit(set(os.environ['RESULTS'].split()) != {'success'})"
 
   never-run:
     # A test every platform skipped passed in no shard. The shards' junit reports
     # name them; scripts/check_never_run_tests.py fails on one unless it names
-    # the workflow that does run it, and unless every one of the matrix's 20
-    # shards (groups times runtimes) reported a test.
-    # The single macOS job covers four of those 20 shards.
+    # the workflow that does run it, and unless every shard of the matrix
+    # (16 on a pull request, 20 when Python 3.12 runs) reported a test.
     name: Every test runs on some platform
     if: ${{ always() }}
     needs: test-compatibility
@@ -257,13 +224,8 @@ jobs:
           pattern: pytest-*
           path: junit
 
-      # The macOS artifact unpacks as part A with nested directories for parts B, C and D.
-      # check_never_run_tests.py expects one top-level directory per shard under junit/.
-      - name: Put the Mac's other parts beside the other shards
-        run: find junit -mindepth 2 -type d -name 'pytest-*' -prune -exec mv {} junit/ \;
-
       - name: Fail on a test skipped on every platform
-        run: python3 scripts/check_never_run_tests.py junit --shards 20
+        run: python3 scripts/check_never_run_tests.py junit --shards ${{ github.event_name == 'pull_request' && 16 || 20 }}
 
   polars-floor:
     # The lock holds the newest Polars, so the matrix never runs the declared

@@ -67,27 +67,19 @@ def test_a_coverage_runtime_given_by_path_is_flagged(tmp_path, capsys) -> None:
     assert "ran under coverage" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("master_event", refresh.MASTER_EVENTS)
-def test_a_master_run_drops_its_coverage_shards_and_a_pull_request_run_keeps_them(
-    tmp_path, monkeypatch, master_event
-) -> None:
-    def fake(event):
-        def run(cmd, **kwargs):
-            if cmd[:3] == ["gh", "run", "download"]:
-                into = Path(cmd[cmd.index("-D") + 1])
-                for name in (f"pytest-Linux-X64{COVERAGE_RUNTIME}1", "pytest-Linux-X64-py3.14-1"):
-                    (into / name).mkdir(parents=True, exist_ok=True)
-                    (into / name / "pytest-results.xml").write_text(CASES, encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0)
-            return subprocess.CompletedProcess(cmd, 0, stdout=f"{event}\n")
+def test_a_downloaded_run_drops_its_coverage_shards(tmp_path, monkeypatch) -> None:
+    """Downloading a CI run must drop coverage shards so inflated times do not skew splitting."""
 
-        return SimpleNamespace(run=run)
+    def run(cmd, **kwargs):
+        into = Path(cmd[cmd.index("-D") + 1])
+        for name in (f"pytest-Linux-X64{COVERAGE_RUNTIME}1", "pytest-Linux-X64-py3.14-1"):
+            (into / name).mkdir(parents=True)
+            (into / name / "pytest-results.xml").write_text(CASES, encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(refresh, "subprocess", fake(master_event))
+    monkeypatch.setattr(refresh, "subprocess", SimpleNamespace(run=run))
     kept = refresh.download("1", None, tmp_path)
     assert [f.parent.name for f in kept] == ["pytest-Linux-X64-py3.14-1"]
-    monkeypatch.setattr(refresh, "subprocess", fake("pull_request"))
-    assert len(refresh.download("2", None, tmp_path)) == 2
 
 
 def test_the_listing_is_given_time_for_a_first_run_in_a_new_worktree(monkeypatch) -> None:
