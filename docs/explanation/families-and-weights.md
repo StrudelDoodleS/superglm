@@ -245,6 +245,26 @@ smoothing into spurious overdispersion (biasing theta low and overstating
 `model._nb_profile_result.theta_hat`, and the fit always describe the same
 final state.
 
+Under `fit_reml()`, theta is chosen by the REML criterion itself alongside the
+smoothing parameters (Wood, Pya & Säfken 2016, §3.3), rather than by maximising
+the likelihood at the fitted means alone. Subtracting the theta-derivative of
+half the log-determinant charges for the degrees of freedom spent estimating
+the mean, which prevents flexible smooths and random effects from making
+residuals appear less dispersed than they are. Models fitted with `fit()` have
+no smoothing selection and use the fixed-mean profile likelihood.
+
+When a model includes a random effect with very few rows per level (around four
+or fewer), the data barely separate the negative binomial size from variation
+across levels, because a larger size with wider spread between levels fits
+almost as well. In that regime `fit_reml()` warns, naming the random effect.
+When the search converges, the fit still reaches the REML optimum and the
+warning estimates how much wider the size's confidence interval should be on
+the log scale, measured at the published size. If the search does not converge,
+or its final steps do not agree on that width, the warning omits the factor and
+notes only that the interval is too narrow. The reported interval treats the
+fitted means as known: it is well calibrated from about 20 rows per level, and
+roughly 1.4 to 1.8 times too narrow on the log scale at two rows per level.
+
 `estimate_theta()` uses the classical alternating scheme (Venables & Ripley
 2002, ch. 7.4): fit the GLM at the current theta, then update theta by a
 bracketed root find on the closed-form NB2 profile score given the fitted
@@ -254,6 +274,17 @@ guard rails `(1e-8, 1e8)`; an estimate that lands on an active bound is
 reported with `converged=False` plus an `NBThetaBoundWarning` rather than
 published as a converged interior value.
 
+On a model last fitted with `fit_reml()`, both `estimate_theta()` and
+`estimate_p()` publish a REML refit by default (`fit_mode="inherit"` for
+`estimate_theta()`, and `fit_mode=None` for `estimate_p()`), so smoothing
+parameters are re-selected rather than reset to the configured default. Under a
+REML refit, `estimate_theta()` uses a fixed-smoothing alternation as a starting
+value and then solves jointly for theta and the smoothing parameters just as
+`fit_reml()` does with `NegativeBinomial("auto")`. By default,
+`estimate_p()` searches candidate powers with ordinary fits before publishing
+a REML refit at the chosen power. Pass `fit_mode="fit"` to publish an ordinary
+fit instead.
+
 ### Profile confidence interval
 
 ```python
@@ -261,11 +292,9 @@ ci = result.ci(alpha=0.05)  # (lower, upper) via profile likelihood ratio
 ```
 
 The interval is centred on the best theta for the published mean. That is
-`theta_hat` itself unless the alternation stopped before it settled, or the
-published mean was refitted after theta was estimated (for example by
-`fit_mode="reml"`). The interval is still given in both cases. A caution
-explains why when the alternation did not settle, or when `theta_hat` falls
-outside the interval.
+`theta_hat` itself unless the alternation stopped before it settled. The
+interval is still given then. A caution explains why when the alternation did
+not settle, or when `theta_hat` falls outside the interval.
 
 ### Profile plot
 
@@ -354,6 +383,11 @@ result = model.estimate_p(
     search_fit_mode="fit",  # what selects p
 )
 ```
+
+Calling `estimate_p()` without `fit_mode` on a model last fitted with
+`fit_reml()` uses this decoupled split by default — searching candidate powers
+with ordinary fits and publishing a REML refit; pass `fit_mode="fit"` to
+publish an ordinary fit instead.
 
 Whichever coupling you choose, the published fit is publication-grade.
 Candidate fits exist only to rank powers, so they run at a loose smoothing

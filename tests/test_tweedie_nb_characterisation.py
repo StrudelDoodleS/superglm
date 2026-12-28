@@ -431,13 +431,26 @@ def test_an_unconverged_reml_candidate_leaves_the_estimate_unconverged(
     assert not result.converged
 
 
-def test_theta_steps_reach_the_progress_callback_while_the_search_runs(characterisation_case):
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("fit_mode", ["fit", "reml"])
+def test_theta_steps_reach_the_progress_callback_while_the_search_runs(
+    characterisation_case, fit_mode
+):
+    """Pin that ``progress_callback`` receives every evaluation and announces the returned ``theta_hat`` last.
+
+    If this fails under REML or ordinary fits, live progress listeners miss joint refit steps or
+    display an intermediate starting size as the final estimate.
+    """
     model, X, y = characterisation_case("nb_worst")
     events = []
-    result = model.estimate_theta(X, y, progress_callback=lambda *event: events.append(event))
+    result = model.estimate_theta(
+        X, y, fit_mode=fit_mode, progress_callback=lambda *event: events.append(event)
+    )
     rows = [payload["profile_trace"][0] for phase, payload in events if phase == "profiling"]
     assert rows == result.evaluations.to_dict("records")
     assert [phase for phase, _ in events[len(rows) :]] == ["best_found", "final_refit"]
+    told = [payload["profile_estimate"]["value"] for _, payload in events[len(rows) :]]
+    assert told == [result.theta_hat] * 2
 
 
 def _one_published_digit(value: float) -> float:
@@ -463,6 +476,13 @@ def test_estimate_theta_matches_master(row, characterisation_case):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = model.estimate_theta(X, y, fit_mode=row["fit_mode"])
+    if row["fit_mode"] == "reml":
+        # Under REML, theta is estimated jointly with smoothing by the REML criterion,
+        # matching mgcv's nb().
+        mgcv = {"nb_clamp005": 0.05067559, "nb_worst": 0.9957376}
+        assert result.theta_hat == pytest.approx(mgcv[row["case"]], rel=1e-3)
+        assert result.converged and result.warnings == []
+        return
     messages = [str(w.message) for w in caught if issubclass(w.category, NBThetaBoundWarning)]
     assert messages == row["warnings"] == result.warnings
     assert result.converged == row["converged"]
@@ -486,13 +506,6 @@ def test_estimate_theta_matches_master(row, characterisation_case):
         _ci_cache={},
     )
     assert abs(at_master.nll - row["nll"]) <= band
-    if row["fit_mode"] == "reml":
-        # Master inverted from theta_hat, which a REML publication's mean does
-        # not maximise: theta_hat is estimated at the configured penalty. The
-        # rebuild inverts from that mean's own profile optimum, so each end is
-        # checked as that curve's crossing instead.
-        _assert_crossings_from_the_optimum(at_master, 0.05, n)
-        return
     # Each side is rooted to 1e-6 relative (master in theta, the rebuild in
     # log theta); an NLL offset of `band` at the estimate and at the endpoint
     # moves the statistic by 4 n band, hence the crossing by that over its slope.
@@ -639,30 +652,31 @@ def test_frequency_moment_start_is_free_of_the_counts_common_scale():
 
 
 def test_estimate_theta_interval_is_the_crossing_at_the_published_mean(characterisation_case):
-    from superglm.profiling.nb import nb_nll
-
     model, X, y = characterisation_case("nb_worst")
-    with pytest.warns(UserWarning, match="lies outside its 90% interval"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         result = model.estimate_theta(X, y, fit_mode="reml", ci_alpha=0.1)
     installed = model._nb_profile_result
     assert result is not installed
     assert installed._ci_cache[0.1] == result._ci_cache[0.1]
     cutoff = chi2.ppf(0.9, 1)
     y = np.asarray(y, dtype=float)
-    # The published REML mean's own profile optimum, which the interval is
-    # inverted from; theta_hat, estimated at the configured penalty, is not it.
-    _, optimum_nll = result._optimum()
+    # The published REML mean's profile optimum (including the REML log-determinant term),
+    # from which the likelihood-ratio interval is inverted.
+    optimum, optimum_nll = result._optimum()
+    assert result.theta_hat == pytest.approx(optimum, rel=1e-3)
 
     def excess(theta):
-        nll = nb_nll(y, model._fit_mu, np.ones_like(y), theta, weight_semantics="prior")
-        return 2.0 * y.size * (nll - optimum_nll) - cutoff
+        return 2.0 * y.size * (result._profile_nll(theta) - optimum_nll) - cutoff
 
     # Each endpoint is the crossing to 1e-6 in log theta: the excess changes
     # sign across a 1e-5 relative neighbourhood of it.
     for end in result.ci(0.1):
         assert excess(end * (1.0 - 1e-5)) * excess(end * (1.0 + 1e-5)) < 0.0
-    # Both ends are crossings, but theta_hat lies outside them: a caution.
-    assert model.summary(alpha=0.1)._info["nb_theta_ci_status"] == "caution"
+    # Joint REML estimation keeps theta_hat inside its interval with no mismatch caution
+    # (a fixed-mean ordinary-fit estimate of 0.554 fell outside the REML interval).
+    assert result.ci(0.1)[0] < result.theta_hat < result.ci(0.1)[1]
+    assert model.summary(alpha=0.1)._info["nb_theta_ci_status"] != "caution"
 
 
 def test_estimate_theta_signature_is_the_slim_one():

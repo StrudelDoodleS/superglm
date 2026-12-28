@@ -8,7 +8,11 @@ from typing import Any
 
 from superglm._weight_units import likelihood_scale
 from superglm.model import change_point_ops
-from superglm.model.reml_finalize import has_group_spread, profiled_likelihood_scale
+from superglm.model.reml_finalize import (
+    has_group_spread,
+    nb_half_leverage,
+    profiled_likelihood_scale,
+)
 from superglm.reml.observed_geometry import ObservedModeNotConvergedError
 from superglm.solvers.clip_rows import on_likelihood_rows
 from superglm.solvers.dispersion import model_weight_semantics, publish_scales
@@ -141,7 +145,9 @@ def run_fixed_monotone_reml(
     debug_recorder=None,
 ) -> None:
     """Run the fixed-lambda monotone REML path and update the model in place."""
-    result, _ = fit_irls_direct(
+    # Retained only during an NB2 size search so the search can judge theta at this fit.
+    working: dict | None = {} if getattr(model, "_nb_theta_search", False) else None
+    result, factor = fit_irls_direct(
         X=model._dm,
         y=y,
         weights=sample_weight,
@@ -150,6 +156,7 @@ def run_fixed_monotone_reml(
         groups=model._groups,
         lambda2=lambdas,
         offset=offset,
+        cache_out=working,
         max_iter=max_pirls_iter,
         tol=pirls_tol,
         convergence="deviance",
@@ -160,6 +167,13 @@ def run_fixed_monotone_reml(
         weight_semantics=model_weight_semantics(model),
         _published=True,
     )
+    if working is not None:
+        working["factor"] = factor
+        model._nb_half_leverage = (
+            nb_half_leverage(model, y, sample_weight, offset, result, None, working)
+            if reml_penalties
+            else 0.0
+        )
     result = change_point_ops.search(
         model,
         result,
@@ -169,6 +183,7 @@ def run_fixed_monotone_reml(
         lambda2=lambdas,
         tol=pirls_tol,
         reml_penalties=reml_penalties if reml_penalties else None,
+        theta_open=True,
         max_iter=max_pirls_iter,
     )
     # A violated shape row prevents publication. A feasible mode short of its

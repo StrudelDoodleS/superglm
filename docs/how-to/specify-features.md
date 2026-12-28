@@ -884,10 +884,14 @@ misspelt label is predicted without a message unless the term sets
 `RandomEffect(unseen="error")`.
 
 With `families.nb2()` (`NegativeBinomial("auto")`) beside a customer
-`RandomEffect`, the estimated size comes out too large below about 25 rows a
-customer, up to its upper search limit (Poisson). State the size
-(`families.nb2(theta=...)`) or leave the customer out; predicted means do not
-suffer.
+`RandomEffect`, `fit_reml()` estimates the negative binomial size under the
+REML criterion alongside the smoothing, so overfitted customer effects do not
+push the size toward the Poisson limit. Below about four rows per customer, the
+data still barely separate the size from customer-to-customer spread: the fit
+warns, naming the random effect. When the search converges, the fit remains
+usable and the warning usually states how much wider the size's confidence
+interval should be on the log scale, since the reported interval treats the
+fitted means as known.
 
 ## OrderedCategorical
 

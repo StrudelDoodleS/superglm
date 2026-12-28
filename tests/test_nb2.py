@@ -1,6 +1,5 @@
 """Tests for Negative Binomial (NB2) distribution."""
 
-import math
 import warnings
 
 import numpy as np
@@ -1270,7 +1269,11 @@ class TestNB2AutoTheta:
 
     @pytest.mark.parametrize("direct_solve", ["auto", "structured"])
     def test_reml_theta_is_the_score_root_at_the_penalized_mean(self, direct_solve):
-        """The alternation's mean fits carry the RandomEffect penalty that fit_reml publishes."""
+        """Under REML, ``estimate_theta`` solves the REML criterion's theta derivative at the penalised mean.
+
+        If this fails, the published NB2 size ignores either the random-effect penalty or the
+        REML log-determinant adjustment.
+        """
         rng = np.random.default_rng(422)
         g = np.repeat(np.arange(20), 10)
         x = rng.normal(size=g.size)
@@ -1287,12 +1290,9 @@ class TestNB2AutoTheta:
             features={"x": Numeric(), "g": RandomEffect(lambda_policy=LambdaPolicy.fixed(50.0))},
         )
 
-        result = model.estimate_theta(X, y, fit_mode="reml", xatol=1e-8)
+        result = model.estimate_theta(X, y, fit_mode="reml")
 
-        # theta_hat is the root at that mean rounded to six significant digits; the
-        # published mean sits at the rounded theta, which moves the root by less
-        # than the rounding itself (the alternation contracts), plus xatol.
-        rounding = 0.5 * 10.0 ** (math.floor(math.log10(result.theta_hat)) - 5) / result.theta_hat
+        # The joint theta/REML search stops within 1e-3 relative of that root.
         root = solve_theta(
             y,
             model.predict(X),
@@ -1300,9 +1300,10 @@ class TestNB2AutoTheta:
             result.theta_hat,
             weight_semantics=PRIOR_WEIGHTS,
             bounds=(1e-8, 1e8),
+            half_leverage=result._half_leverage,
         )
-        assert result.converged
-        assert root.theta == pytest.approx(result.theta_hat, rel=2.0 * rounding + 1e-8)
+        assert result.converged and result._half_leverage > 0.0
+        assert root.theta == pytest.approx(result.theta_hat, rel=1e-3)
 
 
 # =====================================================================

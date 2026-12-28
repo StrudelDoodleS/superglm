@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, NegativeBinomial, Spline, SuperGLM
+from superglm import Categorical, NegativeBinomial, Spline, SuperGLM, Tweedie
 from superglm.editor.terms import resolve_refit_method
 from superglm.model.fit_state import FittedStateRevision
 from superglm.model.profile_ops import _resolve_profile_fit_mode
@@ -186,6 +186,34 @@ def test_an_estimate_theta_publication_refit_is_the_fit_it_inherits(prior):
         warnings.simplefilter("ignore")
         model.estimate_theta(X, y, fit_mode="inherit")
     assert fit_method.method_of(model) == fit_method.MOVES[prior][refit_as] == prior
+
+
+@pytest.mark.parametrize("estimate", ("estimate_theta", "estimate_p"))
+def test_estimating_the_family_after_fit_reml_keeps_the_smoothing(estimate):
+    """After ``fit_reml()``, ``estimate_theta()`` and ``estimate_p()`` publish a REML refit by default.
+
+    If this fails, estimating the family parameter resets smoothing to the configured default
+    and inflates effective degrees of freedom (from ~5.8 / 5.3 to ~25.5 / 26.2 here).
+    """
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 1200)})
+    counts = rng.poisson(np.exp(0.4 + np.sin(2.0 * X["x"])) * rng.gamma(2.0, 0.5, 1200))
+    theta = estimate == "estimate_theta"
+    y = counts.astype(float) if theta else np.where(counts, rng.gamma(np.maximum(counts, 1)), 0.0)
+
+    def fitted(method):
+        family = NegativeBinomial(theta=2.0) if theta else Tweedie(p=1.5)
+        model = SuperGLM(family=family, features={"x": Spline(kind="ps", k=30)})
+        return _fit(model, method, X, y)
+
+    model = fitted("fit_reml")
+    chosen = model.result.effective_df
+    result = getattr(model, estimate)(X, y)
+    assert _owner().method_of(model) == "fit_reml"
+    assert model.result.effective_df == pytest.approx(chosen, rel=0.05)
+    if not theta:
+        # Candidate powers are searched with ordinary fits, producing the same power as after fit().
+        assert result.p_hat == fitted("fit").estimate_p(X, y).p_hat
 
 
 def test_a_reml_fit_with_nothing_to_estimate_has_no_result_to_check():

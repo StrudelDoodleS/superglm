@@ -2260,7 +2260,7 @@ class SuperGLM:
         sample_weight: NDArray | None = None,
         offset: NDArray | None = None,
         *,
-        fit_mode: str = "fit",
+        fit_mode: str | None = None,
         search_fit_mode: str | None = None,
         p_bounds: tuple[float, float] = (1.05, 1.95),
         xatol: float = 1e-3,
@@ -2292,15 +2292,18 @@ class SuperGLM:
             and ``offset`` before calling this method.
         offset : array-like, optional
             Offset added to the linear predictor.
-        fit_mode : {"fit", "reml", "inherit"}, default "fit"
+        fit_mode : {"fit", "reml", "inherit"}, optional
             Fitting regime for the published final fit, and by default for each
-            candidate ``p`` evaluation. ``"inherit"`` uses REML if this model
-            was last fitted with :meth:`fit_reml`, and ordinary :meth:`fit`
-            otherwise.
+            candidate ``p`` evaluation when set explicitly. ``"inherit"`` uses
+            REML if this model was last fitted with :meth:`fit_reml`, and
+            ordinary :meth:`fit` otherwise. ``None`` (default) publishes as
+            under ``"inherit"`` — keeping REML smoothing after :meth:`fit_reml`
+            — while searching candidate powers with ordinary fits.
         search_fit_mode : {"fit", "reml", "inherit"}, optional
             Fitting regime for the candidate ``p`` evaluations alone, when it
-            should differ from ``fit_mode``. ``None`` (default) searches under
-            ``fit_mode``.
+            should differ from ``fit_mode``. ``None`` (default) uses ordinary
+            fits when ``fit_mode`` is ``None``, and matches ``fit_mode``
+            otherwise.
 
             ``fit_mode="reml", search_fit_mode="fit"`` selects ``p`` under
             ordinary ML and then publishes one REML fit at the selected ``p``,
@@ -2335,10 +2338,11 @@ class SuperGLM:
         max_reml_iter : int, optional
             Outer-iteration budget (integer ``>= 1``) for the REML publication
             refit alone; candidate search fits keep their own budget of 20.
-            Requires ``fit_mode="reml"`` or ``"inherit"`` resolving to REML;
-            raises ``ValueError`` under an ordinary ML publication. Defaults
-            to the same budget as :meth:`fit_reml` (50), which only stops the
-            refit's search and never changes a step before it.
+            Requires a REML publication (``fit_mode="reml"``, or ``None`` or
+            ``"inherit"`` after :meth:`fit_reml`); raises ``ValueError`` under
+            an ordinary ML publication. Defaults to the same budget as
+            :meth:`fit_reml` (50), which only stops the refit's search and
+            never changes a step before it.
         progress_callback : callable, optional
             Called as ``progress_callback(phase, payload)``: ``"profiling"``
             with ``{"profile_trace": [row]}`` for each feasible search
@@ -2377,18 +2381,22 @@ class SuperGLM:
         sample_weight: NDArray | None = None,
         offset: NDArray | None = None,
         *,
-        fit_mode: str = "fit",
+        fit_mode: str = "inherit",
         theta_bounds: tuple[float, float] = (1e-8, 1e8),
         xatol: float = 1e-2,
         ci_alpha: float | None = None,
         max_reml_iter: int | None = None,
         progress_callback: Callable[..., None] | None = None,
     ):
-        """Estimate NB2 theta via profile likelihood, refit, and return result.
+        """Estimate NB2 theta, refit, and return the profile result.
 
-        The mean fit alternates with the root of the closed-form profile score
-        in theta at that mean (Venables & Ripley 2002, ch. 7.4; Lawless 1987)
-        until theta settles, and the published fit is refitted at the estimate.
+        Under an ordinary fit, the mean fit alternates with the root of the
+        closed-form profile score in theta (Venables & Ripley 2002, ch. 7.4;
+        Lawless 1987) until theta settles, then refits at the estimate. Under
+        REML, that alternation supplies a starting value and the size and
+        smoothing parameters are estimated jointly by the REML criterion
+        (Wood, Pya & Säfken 2016, §3.3), matching :meth:`fit_reml` with
+        ``NegativeBinomial("auto")``.
 
         Parameters
         ----------
@@ -2400,16 +2408,25 @@ class SuperGLM:
             Observation weights, read under the model's ``weight_semantics``.
         offset : array-like, optional
             Offset added to the linear predictor.
-        fit_mode : {"fit", "reml", "inherit"}, default "fit"
+        fit_mode : {"fit", "reml", "inherit"}, default "inherit"
             Fitting regime for the published final fit. ``"inherit"`` uses REML
             if this model was last fitted with :meth:`fit_reml`, and ordinary
-            :meth:`fit` otherwise. The alternation itself uses ordinary fits.
+            :meth:`fit` otherwise. Under REML, a fixed-smoothing alternation
+            supplies a starting value, and theta and the smoothing parameters
+            are then chosen together by the REML criterion as in
+            :meth:`fit_reml` with ``theta="auto"``. Under ``"fit"``, the
+            alternation uses ordinary fits and the fixed-mean profile score.
         theta_bounds : tuple of float, default (1e-8, 1e8)
             Search range for theta. An estimate on a bound warns with
-            ``NBThetaBoundWarning`` and reports ``converged=False``.
+            ``NBThetaBoundWarning`` and reports ``converged=False``. Only
+            bounds at or beyond the default range are interpreted as extreme
+            overdispersion or the Poisson limit; a narrower bound reports only
+            that the search stopped there.
         xatol : float, default 1e-2
-            The alternation stops once theta moves by at most this fraction of
-            itself between successive mean fits.
+            Relative move in theta at which the starting alternation stops
+            between successive mean fits. Under REML this controls only that
+            initial estimate; the joint theta and smoothing search stops at
+            ``1e-3`` relative.
         ci_alpha : float, optional
             Compute the ``1 - ci_alpha`` likelihood-ratio interval at the
             published mean before returning. It is inverted from that mean's
@@ -2418,15 +2435,18 @@ class SuperGLM:
             interval), a caution is warned, recorded, and shown in the
             interval's status.
         max_reml_iter : int, optional
-            Outer-iteration budget for the REML publication refit. Requires
-            ``fit_mode="reml"`` or ``"inherit"`` resolving to REML. The theta
-            alternation uses its own ordinary fits. Defaults to the same
-            budget as ``fit_reml()`` (50), which only stops the refit's
-            search and never changes a step before it.
+            Outer-iteration budget for each REML fit in the joint search.
+            Requires ``fit_mode="reml"`` or ``"inherit"`` resolving to REML;
+            raises ``ValueError`` under an ordinary fit. Defaults to the same
+            budget as :meth:`fit_reml` (50), which only stops a fit's search
+            and never changes a step before it.
         progress_callback : callable, optional
             Called as ``progress_callback(phase, payload)``: ``"profiling"``
-            with ``{"profile_trace": [row]}`` for each alternation step, then
+            with ``{"profile_trace": [row]}`` for each step, then
             ``"best_found"`` and ``"final_refit"`` with ``{"profile_estimate": ...}``.
+            Under REML, ``"profiling"`` also includes each refit of the joint
+            search, and ``"best_found"`` and ``"final_refit"`` follow the final
+            refit with the returned estimate.
 
         Returns
         -------

@@ -1,18 +1,23 @@
-"""NB2 shape theta: the profile-score root, alternating with the mean fit.
+"""NB2 size theta: the profile-score root, alternating with the mean fit.
 
 Given a fitted mean, the NB2 log-likelihood in theta has a closed-form score
-(Lawless 1987). theta is its bracketed root, alternating with a warm-started
-refit of the mean until theta settles: the scheme of Venables & Ripley (2002,
-ch. 7.4) and MASS ``glm.nb``. A fixed-start Newton step can ascend the
-negative log-likelihood where the profile information turns negative, so the
-root is bracketed. The interval inverts the likelihood-ratio test on the
-fixed-mean profile.
+(Lawless 1987). Under ordinary fits, theta is its bracketed root, alternating
+with a warm-started mean refit until theta settles (Venables & Ripley 2002,
+ch. 7.4; MASS ``glm.nb``). Under REML fits, ``solve_theta`` and
+``NBProfileResult`` subtract the REML log-determinant derivative so theta
+optimises the REML criterion alongside the smoothing parameters (Wood, Pya
+& Säfken 2016, §3.3). A fixed-start Newton step can ascend the negative
+log-likelihood where profile information turns negative, so the root is
+bracketed. The interval inverts the likelihood-ratio test on the fixed-mean
+profile.
 
 References
 ----------
 - Venables & Ripley (2002): Modern Applied Statistics with S, Ch 7.4.
 - Lawless (1987): Negative binomial and mixed Poisson regression,
   Canadian Journal of Statistics 15(3), 209-225.
+- Wood, Pya & Säfken (2016): Smoothing parameter and model selection for
+  general smooth models, JASA 111(516), 1548-1563.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import cache
 from typing import Any
 
 import numpy as np
@@ -38,7 +44,7 @@ from superglm.model.fit_ops import (
     _uses_direct_solver,
 )
 from superglm.model.fit_state import configured_family, configured_lambda2, configured_penalty
-from superglm.model.reml_setup import collect_reml_groups
+from superglm.model.reml_setup import collect_reml_groups, initialize_component_lambdas
 from superglm.profiling._scalar import (
     Interval,
     RecordedObjective,
@@ -81,10 +87,12 @@ class NBThetaBoundWarning(UserWarning):
 
     The reported ``theta_hat`` is the constrained boundary value, not an
     interior maximum-likelihood estimate, and the accompanying result carries
-    ``converged=False``. An active upper bound usually means the data are no
-    more dispersed than Poisson at the fitted mean (the profile likelihood
-    increases toward the Poisson limit ``theta -> inf``); an active lower
-    bound means overdispersion beyond the searchable range.
+    ``converged=False``. At the default bounds, an active upper bound means the
+    data are no more dispersed than Poisson at the fitted mean (the profile
+    likelihood increases toward the Poisson limit ``theta -> inf``), and an
+    active lower bound means overdispersion beyond the searchable range. At a
+    narrower caller-supplied bound, the warning states only that the search
+    stopped at that bound.
     """
 
 
@@ -95,6 +103,15 @@ class NBThetaBoundWarning(UserWarning):
 #: expansion drops ``1/(120 a^4)``, 6.7e-17 relative at ``a = 1e5``, and agrees with the
 #: naive form to ~1e-9 across the switch.
 _THETA_SCORE_ASYMPTOTIC_MIN = 1e5
+
+
+def _count_digamma(y: NDArray, theta: float) -> NDArray:
+    """Return ``digamma(y + theta)``, looking up integer counts once each when ``y`` holds small whole numbers."""
+    counts = y.astype(np.intp)
+    top = int(counts.max(initial=0))
+    if top >= y.size or not np.array_equal(counts, y):
+        return digamma(y + theta)
+    return digamma(np.arange(top + 1.0) + theta)[counts]
 
 
 def theta_score(
@@ -157,7 +174,7 @@ def theta_score(
         np.sum(
             weights
             * (
-                digamma(psi_scale * (y + theta))
+                (digamma(psi_scale * (y + theta)) if prior else _count_digamma(y, theta))
                 - digamma(psi_scale * theta)
                 + np.log(theta)
                 + 1.0
@@ -166,6 +183,29 @@ def theta_score(
             )
         )
     )
+
+
+def determinant_slope(mu: NDArray, weights: NDArray, theta: float) -> float:
+    """Return ``sum(w * (mu / (theta + mu)) ** 2)``, the theta-derivative of the log-link total Fisher working weight."""
+    return float(np.sum(weights * (mu / (theta + mu)) ** 2))
+
+
+def size_row_derivatives(y, mu, weights, theta, slope, curvature) -> tuple[NDArray, NDArray]:
+    """Return ``(dW/dtheta, d(dl/deta)/dtheta)`` per row at fixed ``eta`` for an NB2 model.
+
+    ``weights`` are the observation ``sample_weight``, ``slope`` is ``dmu/deta``,
+    and ``curvature`` is ``d2mu/deta2``. Working weights ``W`` are observed
+    (``-d2l/deta2``) when ``curvature`` is given, or Fisher expected working
+    weights when ``curvature`` is ``None``. Both expressions are differentiated
+    directly from ``dl/deta = w * (y - mu) * mu' * theta / (mu * (mu + theta))``
+    without cancelling differences in ``theta``.
+    """
+    shrink = 1.0 / (theta + mu)
+    pull = weights * (y - mu) * shrink**2
+    weight = weights * (slope * shrink) ** 2
+    if curvature is not None:
+        weight = weight + pull * (2.0 * slope**2 * shrink - curvature)
+    return weight, pull * slope
 
 
 def _theta_moment_start(
@@ -220,18 +260,29 @@ def solve_theta(
     *,
     weight_semantics: str,
     bounds: tuple[float, float],
+    half_leverage: float = 0.0,
 ) -> ThetaSolve:
-    """Root of the fixed-mean NB2 score, bracketed by decades from the start (MASS ``theta.ml``).
+    """Return the bracketed score root in theta at fixed ``mu`` (MASS ``theta.ml``).
 
-    The walk moves the way the likelihood rises, so every bracket end lies on
-    the ascending side and the root is the profile maximum. A score that keeps
-    its sign up to a bound puts the maximum at or past it; that bound is
-    returned and flagged.
+    With ``half_leverage=0``, solves the fixed-mean NB2 profile score; with a
+    non-zero ``half_leverage`` (from a REML fit), subtracts the REML
+    log-determinant slope so the root solves the REML criterion's theta
+    derivative.
+
+    The walk steps by decades in the direction the objective improves, so every
+    bracket end lies on the ascending side and the root is the profile maximum.
+    A score that keeps its sign up to a bound puts the maximum at or past it;
+    that bound is returned and flagged.
     """
     lower, upper = bounds
 
+    # Cache evaluations because brentq re-evaluates the bracket endpoints.
+    @cache
     def score(theta: float) -> float:
-        return theta_score(y, mu, weights, theta, weight_semantics=weight_semantics)
+        value = theta_score(y, mu, weights, theta, weight_semantics=weight_semantics)
+        if half_leverage:
+            value -= half_leverage * determinant_slope(mu, weights, theta)
+        return value
 
     start = min(max(theta_start, lower), upper)
     start_score = score(start)
@@ -267,9 +318,15 @@ def nb_nll(
 
 
 class _MeanFit:
-    """The NB2 mean at a given theta on one design, each fit warm-started from the last."""
+    """Warm-started NB2 mean solver on one design for successive values of theta.
 
-    def __init__(self, model, X, y, sample_weight, offset):
+    With ``reml=True`` on a direct-IRLS model with REML-eligible groups, builds
+    the penalty components, expands term-keyed smoothing parameters and applies
+    fixed policies just as ``fit_reml`` starts, retaining ``working`` state for
+    the determinant slope. Otherwise matches ``fit``.
+    """
+
+    def __init__(self, model, X, y, sample_weight, offset, *, reml: bool):
         if model._splines is not None and not model._specs:
             model._auto_detect_features(X, sample_weight)
         # The design does not depend on theta, and the family may still read
@@ -288,12 +345,19 @@ class _MeanFit:
         _reject_monotone_fit_conflicts(model, self.penalty, self.has_lambda1_targets)
         direct = _uses_direct_solver(model, self.penalty, self.has_lambda1_targets)
         self.tol = min(model._tol, _DIRECT_MEAN_FIT_TOL) if direct else model._tol
-        # Once per design: RandomEffect and FactorSmooth penalties reach the
-        # direct solver only as REML components.
-        reml_groups = collect_reml_groups(model._groups, model._dm.group_matrices) if direct else []
-        self.reml_penalties = (
-            build_penalty_context(model._dm.group_matrices, reml_groups)[0] if reml_groups else None
-        )
+        self.lambda2 = configured_lambda2(model)
+        self.reml_penalties = None
+        # Last direct-solver factor and centring state, retained only for REML starts.
+        self.working: dict | None = None
+        # Build REML penalty components once per design; ordinary fit() passes none.
+        if (
+            reml
+            and direct
+            and (groups := collect_reml_groups(model._groups, model._dm.group_matrices))
+        ):
+            self.reml_penalties = build_penalty_context(model._dm.group_matrices, groups)[0]
+            self.lambda2, _ = initialize_component_lambdas(self.reml_penalties, self.lambda2)
+            self.working = {}
         self.offset = np.zeros_like(self.y) if offset is None else offset
         self.warm_beta = self.warm_intercept = None
 
@@ -306,7 +370,7 @@ class _MeanFit:
             self.w,
             self.offset,
             penalty=self.penalty,
-            lambda2=configured_lambda2(model),
+            lambda2=self.lambda2,
             has_lambda1_targets=self.has_lambda1_targets,
             max_iter=model._max_iter,
             tol=self.tol,
@@ -317,7 +381,9 @@ class _MeanFit:
             reml_penalties=self.reml_penalties,
             # Only the mean is read; the published fit computes its own.
             compute_rank_info=False,
+            working=self.working,
         )
+        self.result = result
         self.warm_beta, self.warm_intercept = result.beta, result.intercept
         from superglm.solvers.irls_state import working_eta
 
@@ -328,6 +394,14 @@ class _MeanFit:
             self.w,
         )
         return clip_mu(model._link.inverse(eta), model._distribution)
+
+    def half_leverage(self) -> float:
+        """Return ``NBProfileResult._half_leverage`` at the last mean fit using retained ``working`` state."""
+        from superglm.model.reml_finalize import nb_half_leverage
+
+        return nb_half_leverage(
+            self.model, self.y, self.w, self.offset, self.result, None, self.working
+        )
 
 
 def estimate_nb_theta(
@@ -350,18 +424,29 @@ def estimate_nb_theta(
     the previous theta; the lower bound floors the relative step's scale.
     ``on_evaluation`` receives each step as ``{"theta", "nll"}`` while the
     alternation runs. With ``announce=False``, convergence and search-bound
-    messages are recorded on ``result.warnings`` without emitting warnings.
+    messages are recorded on ``result.warnings`` without emitting warnings; this
+    path starts ``fit_reml``'s joint search, so when the model has REML-eligible
+    penalised groups each step solves the REML criterion's theta derivative at
+    the last mean rather than the fixed-mean profile score.
     """
-    mean = _MeanFit(model, X, y, sample_weight, offset)
+    mean = _MeanFit(model, X, y, sample_weight, offset, reml=not announce)
     semantics = model_weight_semantics(model)
-    theta, rows, settled = 1.0, [], False
+    theta, rows, settled, half_leverage = 1.0, [], False, 0.0
     for _ in range(maxiter):
         mu = mean.fit(theta)
+        if mean.working is not None:
+            half_leverage = mean.half_leverage()
         start = (
             theta if rows else _theta_moment_start(mean.y, mu, mean.w, weight_semantics=semantics)
         )
         solve = solve_theta(
-            mean.y, mu, mean.w, start, weight_semantics=semantics, bounds=theta_bounds
+            mean.y,
+            mu,
+            mean.w,
+            start,
+            weight_semantics=semantics,
+            bounds=theta_bounds,
+            half_leverage=half_leverage,
         )
         nll = nb_nll(mean.y, mu, mean.w, solve.theta, weight_semantics=semantics)
         rows.append({"theta": solve.theta, "nll": nll})
@@ -405,6 +490,7 @@ def estimate_nb_theta(
         _weight_semantics=semantics,
         _bound_side=solve.side,
         _caution=caution,
+        _half_leverage=half_leverage,
     )
     if announce:
         warn_unsettled(result)
@@ -423,7 +509,16 @@ def warn_unsettled(result: NBProfileResult) -> None:
 
 
 def bound_meaning(solve: ThetaSolve) -> str:
-    """Return the dispersion interpretation for a theta estimate on a search bound."""
+    """Return the clause explaining why a theta estimate stopped on a search bound.
+
+    Only bounds at or beyond ``_THETA_DEFAULT_BOUNDS`` are interpreted as
+    statements about the data (extreme overdispersion or the Poisson limit).
+    Any narrower bound set by the caller reports only where the search stopped.
+    """
+    lowest, highest = _THETA_DEFAULT_BOUNDS
+    if lowest < solve.theta < highest:
+        side = "below" if solve.at_lower else "above"
+        return f"the search stopped at the given bound, and the best size is {side} it"
     if solve.at_lower:
         return "the data show overdispersion beyond the searchable range"
     return (
@@ -472,6 +567,10 @@ class NBProfileResult:
     # (theta, NLL, whether theta is the end of the interval's range) at that
     # optimum, solved once per published mean.
     _optimum_point: tuple[float, float, bool] | None = field(default=None, repr=False)
+    # After a REML fit, d(log|H| / 2)/dtheta divided by determinant_slope at
+    # the fit; 0.0 when no REML fit ran. _profile_nll adds this times
+    # sum(w * mu * theta / (theta + mu)) / _size for the REML determinant term.
+    _half_leverage: float = field(default=0.0, repr=False)
     # Cautions about one interval: theta_hat outside it, or a higher optimum it found.
     _ci_cautions: dict[float, list[str]] = field(default_factory=dict, repr=False)
 
@@ -504,9 +603,13 @@ class NBProfileResult:
         )
 
     def _profile_nll(self, theta: float) -> float:
-        return nb_nll(
+        nll = nb_nll(
             self._y, self._mu, self._weights, theta, weight_semantics=self._weight_semantics
         )
+        if self._half_leverage:
+            weight = float(np.sum(self._weights * self._mu * (theta / (theta + self._mu))))
+            nll += self._half_leverage * weight / self._size
+        return nll
 
     @property
     def _size(self) -> float:
@@ -535,12 +638,12 @@ class NBProfileResult:
         return self._ci_cautions[alpha] + censored
 
     def _optimum(self) -> tuple[float, float]:
-        """theta and NLL of the fixed-mean profile's maximum the interval inverts from.
+        """Return ``(theta, nll)`` of the fixed-mean profile maximum that the interval inverts from.
 
-        That is the score root at the published mean, one bracketed O(n) solve.
-        theta_hat sits there only to the alternation's tolerance, and not at all
-        where the published mean was fitted differently (a REML publication, or
-        an alternation or joint refinement that stopped short).
+        Found as the bracketed score root at the published mean (including the REML
+        determinant term when ``_half_leverage`` is non-zero). ``theta_hat`` sits
+        there within the search tolerance unless an alternation or joint search
+        stopped short.
         """
         if self._optimum_point is None:
             low, high = self._log_search_range()
@@ -551,6 +654,7 @@ class NBProfileResult:
                 self.theta_hat,
                 weight_semantics=self._weight_semantics,
                 bounds=(math.exp(low), math.exp(high)),
+                half_leverage=self._half_leverage,
             )
             at_end = root.at_lower or root.at_upper
             self._optimum_point = (root.theta, self._profile_nll(root.theta), at_end)

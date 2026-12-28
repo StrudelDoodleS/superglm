@@ -868,6 +868,25 @@ test("censored Tweedie profile interval is marked censored", async () => {
   assert.match(nodes.profileTraceLegend.innerHTML, /CI \[1\.6, 1\.7\] censored/);
 });
 
+// Each step of a size search records NLL at its own fitted mean, so loss can rise at the end;
+// if this fails, the editor highlights an earlier step instead of the final size estimate.
+test("a size search marks its last step, a power search its least loss", async () => {
+  for (const { parameter, name, marked } of [{ parameter: "nb2_theta", name: "theta", marked: 2 }, { parameter: "tweedie_p", name: "p", marked: 1 }]) {
+    const nodes = profileTraceNodes();
+    const sizes = [1.12, 1.26, 0.87];
+    const trace = [1.516, 1.502, 1.759].map((nll, step) => ({ step, [name]: sizes[step], nll }));
+    const profile_estimate = { parameter: name, label: `${name}_hat`, value: sizes[marked] };
+    const request = async () => ({ status: "complete", job_id: "job", parameter, trace, profile_estimate, result: {} });
+    await runDistributionProfile(nodes, parameter, async () => {}, { request, pause: async () => {} });
+
+    const dots = [...nodes.profileTracePlot.innerHTML.matchAll(/class="profile-trace-dot" cx="([^"]+)"/g)].map((m) => Number(m[1]));
+    const best = /class="profile-trace-best" cx="([^"]+)"/.exec(nodes.profileTracePlot.innerHTML);
+    assert.equal(Number(best?.[1]), marked === 2 ? Math.min(...dots) : Math.max(...dots));
+    const legend = nodes.profileTraceLegend.innerHTML.replace(/\s+/g, " ");
+    assert.match(legend, new RegExp(`profile-legend-best"> <span[^>]*></span> <strong>${name} ${sizes[marked]}`));
+  }
+});
+
 test("NB2 profile keeps its pending CI wording until its interval is available", async () => {
   const nodes = await completedProfileLegend(undefined, "nb2_theta");
 

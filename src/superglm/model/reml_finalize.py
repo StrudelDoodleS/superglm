@@ -6,6 +6,7 @@ import time as _time
 import warnings
 from dataclasses import replace
 from functools import partial
+from typing import Any
 
 import numpy as np
 
@@ -96,6 +97,7 @@ from superglm.solvers.dispersion import (
     observation_count,
     publish_scales,
 )
+from superglm.solvers.hessian_factor import as_hessian_factor
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import (
     centred_warm_start,
@@ -551,6 +553,44 @@ def _interaction_rule_changes(model, change, sample_weight) -> dict[str, float]:
     return changes
 
 
+def nb_half_leverage(
+    model, y, sample_weight, offset_arr, result, geometry, working: Any = None
+) -> float:
+    """Return ``NBProfileResult._half_leverage`` at a fitted NB2 mean.
+
+    Computes ``d(log|H| / 2) / dtheta`` divided by ``determinant_slope`` from
+    the observed ``geometry`` used by the REML criterion. When ``geometry`` is
+    ``None`` (Fisher-curvature REML fits such as shape-constrained or binned
+    fits, and the initial size search), uses Fisher working weights and the
+    direct solver's ``working`` dict (``cache_out`` plus ``"factor"``).
+    """
+    from superglm.profiling.nb import determinant_slope, size_row_derivatives
+    from superglm.reml.w_derivatives import compute_dW_deta, half_log_det_derivative
+
+    link = model._link
+    if geometry is not None:
+        eta, mu, weights = geometry.eta, geometry.mu, geometry.weights
+        factor, mean_x, sum_w = geometry.hessian_inverse, geometry.mean_x, geometry.sum_w
+        weight_slope, curvature = geometry.weight_derivative, link.deriv2_inverse(eta)
+    else:
+        from superglm._family_link import working_mean
+        from superglm.solvers.irls_state import working_eta
+
+        eta = linear_predictor(model._dm, result, offset_arr)
+        eta = working_eta(model._distribution, link, eta, sample_weight)
+        mu, weights = working_mean(model._distribution, link, eta), sample_weight
+        factor, curvature = working["factor"], None
+        mean_x, sum_w = working["mean_x"], working["sum_W"]
+        weight_slope: Any = compute_dW_deta(link, model._distribution, mu, eta, sample_weight)
+    theta = float(model._distribution.theta)
+    slope = link.deriv_inverse(eta)
+    moved = size_row_derivatives(y, mu, sample_weight, theta, slope, curvature)
+    pull = half_log_det_derivative(
+        model._dm, as_hessian_factor(factor), mean_x, sum_w, weights, weight_slope, *moved
+    )
+    return pull / determinant_slope(mu, sample_weight, theta)
+
+
 def _disclose_thin_levels(profile: dict, factor) -> None:
     """Name the ``sz`` levels too thin to identify their polynomial deviation.
 
@@ -953,6 +993,12 @@ def finalize_reml_fit(
     if certified_terminal:
         terminal_certified = bool(solver_result.converged)
 
+    sizing = bool(getattr(model, "_nb_theta_search", False))
+    if sizing and not observed_terminal:
+        working = {**final_cache, "factor": final_factor}
+        model._nb_half_leverage = nb_half_leverage(
+            model, y, sample_weight, offset_arr, solver_result, None, working
+        )
     final_pirls = maybe_qp_passthrough_refit(
         model,
         qp_passthrough=qp_passthrough,
@@ -1100,9 +1146,9 @@ def finalize_reml_fit(
                 offset_arr=offset_arr,
                 result=final_pirls,
                 penalty=S_final,
-                derivative_order=0,
+                derivative_order=int(sizing),
                 # the identified part rebuilds the structured factor returned here
-                compute_inverse=bool(identified),
+                compute_inverse=bool(identified) or sizing,
                 groups=model._groups,
                 lambdas=lambdas,
                 reml_penalties=reml_penalties,
@@ -1121,6 +1167,10 @@ def finalize_reml_fit(
             ) from exc
         profile["reml_terminal_observed_geometry_s"] = _time.perf_counter() - geometry_start
         objective_geometry = identified.geometry(terminal_geometry)
+        if sizing:
+            model._nb_half_leverage = nb_half_leverage(
+                model, y, sample_weight, offset_arr, final_pirls, objective_geometry
+            )
         try:
             mode_score = observed_penalized_mode_score(
                 dm=model._dm,

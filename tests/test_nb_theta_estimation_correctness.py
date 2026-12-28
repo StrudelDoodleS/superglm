@@ -17,15 +17,16 @@ Fixture provenance (all synthetic):
 """
 
 import math
+import re
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.optimize import minimize_scalar
-from scipy.stats import chi2, nbinom
+from scipy.stats import chi2
 
-from superglm import RandomEffect, SuperGLM
+from superglm import Constraint, LambdaPolicy, PSpline, RandomEffect, SuperGLM
 from superglm.distributions import NegativeBinomial
 from superglm.features.spline import CubicRegressionSpline
 
@@ -124,6 +125,29 @@ class TestThetaWrongRootAndClamp:
         # The bracketed solve stops at the *near* end of the constraint.
         assert result.theta_hat == pytest.approx(0.1, rel=1e-6)
         assert not result.converged
+
+    @pytest.mark.parametrize("fit_mode", ["fit", "reml"])
+    def test_a_bound_the_user_set_says_nothing_about_the_data(self, fit_mode):
+        """A narrow caller-supplied ``theta_bounds`` reports where the search stopped, not a data limit.
+
+        If this fails, an overdispersed dataset (optimum near 1.0) is misreported as at most
+        Poisson-dispersed when capped at 0.2, or as beyond the searchable range when floored at 5.
+        """
+        from superglm.profiling.nb import NBThetaBoundWarning
+
+        data = pd.read_csv(FIXTURES / "nb_worst.csv")
+        for bounds, best in (((0.05, 0.2), "above"), ((5.0, 9.0), "below")):
+            model = SuperGLM(
+                features={"x": CubicRegressionSpline(n_knots=20)}, family=NegativeBinomial(1.0)
+            )
+            with pytest.warns(NBThetaBoundWarning, match=f"best size is {best} it") as caught:
+                result = model.estimate_theta(
+                    data[["x"]], data["y"], fit_mode=fit_mode, theta_bounds=bounds
+                )
+            assert not result.converged
+            assert not re.search(
+                "Poisson|searchable range", " ".join(str(w.message) for w in caught)
+            )
 
 
 class TestLargeThetaScoreStability:
@@ -448,30 +472,72 @@ class TestThetaBesideARandomEffect:
         y = rng.poisson(mu * rng.gamma(1.2, 1 / 1.2, 600)).astype(float)
         return pd.DataFrame({"broker": broker}), y
 
-    @pytest.mark.filterwarnings("error::UserWarning")
-    def test_the_alternation_reaches_the_joint_fixed_point(self):
-        """Without secant acceleration, auto-theta ``fit_reml`` beside a thin random effect
-        exhausts 15 refits at theta 2.33 with ``converged=False`` and leaks a Poisson-limit
-        warning from the initial estimate. The joint fit must converge quietly to the fixed point
-        where theta maximises the profile likelihood at the REML means.
+    @staticmethod
+    def _brokers(rows: int, brokers: int) -> tuple[pd.DataFrame, np.ndarray]:
+        """Generate ``brokers`` groups of ``rows`` count observations each, with spread 0.3 and true NB2 size 1.2."""
+        rng = np.random.default_rng([1, rows, 5, 3])
+        broker = np.repeat(np.arange(brokers), rows)
+        mu = 0.5 * np.exp(rng.normal(0.0, 0.3, brokers)[broker])
+        y = rng.poisson(mu * rng.gamma(1.2, 1 / 1.2, broker.size)).astype(float)
+        return pd.DataFrame({"broker": broker.astype(str)}), y
+
+    @staticmethod
+    def _fit(X, y, theta) -> SuperGLM:
+        family = NegativeBinomial(theta)
+        return SuperGLM(features={"broker": RandomEffect()}, family=family).fit_reml(X, y)
+
+    @pytest.mark.parametrize("rows, brokers", [(2, 200), (20, 60)])
+    def test_the_size_minimises_the_criterion_that_chose_the_smoothing(self, rows, brokers):
+        """Under ``fit_reml``, the estimated NB2 size minimises the REML criterion across fixed-size fits.
+
+        If this fails, overfitted random-effect means bias theta sharply upward (13.84 instead of
+        1.18 at 2 rows per level, and 1.079 instead of 0.967 at 20 rows per level). The 0.02 bound
+        allows for the quadratic interpolation step.
         """
-        X, y = self._book()
-        model = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial("auto"))
-        model.fit_reml(X, y)
-        result = model._nb_profile_result
-        assert result.converged and result.warnings == []
-        theta, mu = result.theta_hat, model.predict(X)
+        X, y = self._brokers(rows, brokers)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            model = self._fit(X, y, "auto")
+        assert model._nb_profile_result.converged
+        below, at, above = (
+            self._fit(X, y, model.theta_ * math.exp(step))._reml_result.objective
+            for step in (-0.1, 0.0, 0.1)
+        )
+        least = 0.05 * (below - above) / (below - 2.0 * at + above)
+        assert abs(least) < 0.02
+        # Published predictions match a fixed-theta fit_reml at the estimated size.
+        given = self._fit(X, y, model.theta_)
+        np.testing.assert_allclose(given.predict(X), model.predict(X), rtol=1e-4)
 
-        # Theta maximises the profile likelihood at the published means, ...
-        def nll(log_theta):
-            size = math.exp(log_theta)
-            return -np.sum(nbinom.logpmf(y, size, size / (size + mu)))
+    def test_a_size_the_rows_cannot_tell_from_the_random_effect_is_said(self):
+        """Thin random-effect count models emit one warning kept on the result; dense ones stay quiet.
 
-        best = minimize_scalar(nll, bounds=(-3.0, 5.0), method="bounded", options={"xatol": 1e-7})
-        assert theta == pytest.approx(math.exp(best.x), rel=1.1e-3)
-        # ... and those means match a REML fit with theta fixed at that value.
-        given = SuperGLM(features={"broker": RandomEffect()}, family=NegativeBinomial(theta))
-        np.testing.assert_allclose(given.fit_reml(X, y).predict(X), mu, rtol=1e-4)
+        If this fails, users either miss the disclosure when rows barely separate the NB2 size
+        from a random effect (2 rows per level) or receive a spurious warning with 20 rows per level.
+        """
+        with pytest.warns(
+            UserWarning, match=r"barely separate the negative binomial size.*from 'broker'"
+        ) as caught:
+            thin = self._fit(*self._brokers(2, 200), "auto")
+        assert [str(w.message) for w in caught] == thin._nb_profile_result.warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            ordinary = self._fit(*self._brokers(20, 60), "auto")
+        assert ordinary._nb_profile_result.warnings == []
+
+    def test_estimate_theta_by_reml_finds_the_size_fit_reml_does(self):
+        """``estimate_theta(fit_mode="reml")`` matches ``fit_reml`` with ``NegativeBinomial("auto")``.
+
+        If this fails, ``estimate_theta`` publishes the biased ordinary-fit size (5.77 here)
+        instead of solving jointly under the REML criterion.
+        """
+        X, y = self._brokers(5, 200)
+        model = self._fit(X, y, 1.0)
+        result = model.estimate_theta(X, y, fit_mode="reml")
+        auto = self._fit(X, y, "auto")
+        assert result.converged
+        assert model.family.theta == result.theta_hat == pytest.approx(auto.theta_, rel=1e-3)
+        np.testing.assert_allclose(model.predict(X), auto.predict(X), rtol=1e-3)
 
     def test_a_poisson_limit_the_reml_fit_keeps_is_warned_about_once(self):
         """When the refitted REML model still places theta on the upper search bound, the fit
@@ -489,6 +555,144 @@ class TestThetaBesideARandomEffect:
         assert bound == model._nb_profile_result.warnings and len(bound) == 1
         assert "Poisson limit" in bound[0]
         assert not model._nb_profile_result.converged
+
+    @staticmethod
+    def _single_policy_brokers(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+        """Simulate 64 broker levels (57 single-row, 7 two-row) with true size 3 and log-SD 0.6."""
+        rng = np.random.default_rng([810, 1, seed])
+        broker = np.r_[np.arange(64), np.arange(7)]
+        rng.random(broker.size)
+        mu = 6.0 * np.exp(rng.normal(0.0, 0.6, 64)[broker])
+        y = rng.negative_binomial(3, 3 / (3 + mu)).astype(float)
+        return pd.DataFrame({"broker": broker.astype(str)}), y
+
+    @pytest.mark.parametrize("seed, warns", [(2, False), (3, True)])
+    def test_the_interval_factor_is_the_solutions_not_the_searchs(self, seed, warns):
+        """The warning's interval factor reflects local curvature at the solution, independent of start.
+
+        If this fails, the factor depends on the starting smoothing strength: a collapsed random
+        effect (seed 2, local factor 1.008) warns with 2.6x-3.0x, and seed 3 (local factor 2.1)
+        shifts between 1.9x and 2.8x.
+        """
+        X, y = self._single_policy_brokers(seed)
+
+        def fit(theta, start=0.1):
+            features = {"broker": RandomEffect()}
+            family = NegativeBinomial(theta)
+            return SuperGLM(features=features, family=family, spline_penalty=start).fit_reml(X, y)
+
+        for start in (2.0, 100.0):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                result = fit("auto", start)._nb_profile_result
+            assert result.converged
+            near = [result.theta_hat * math.exp(step) for step in (-0.015, 0.0, 0.015)]
+            joint = np.diff([fit(theta)._reml_result.objective for theta in near], n=2)[0]
+            fixed_mean = result._size * np.diff([result._profile_nll(t) for t in near], n=2)[0]
+            told = re.findall(r"about ([\d.]+) times as wide", " ".join(result.warnings))
+            assert len(told) == len(result.warnings) == int(warns)
+            for factor in told:
+                assert float(factor) == pytest.approx(math.sqrt(fixed_mean / joint), rel=0.05)
+
+    def test_an_unfinished_search_gives_no_factor(self, monkeypatch):
+        """An unfinished joint search warns that size and levels barely separate, omitting any factor.
+
+        If this fails, a search that exhausts its refit budget still prints a spurious widening
+        factor (10.0x here) or tells the user the fit can still be used.
+        """
+        import superglm.model.fit_ops as fit_ops
+
+        monkeypatch.setattr(fit_ops, "_NB_JOINT_MAX_REFITS", 2)
+        X, y = self._single_policy_brokers(3)
+        with pytest.warns(UserWarning, match="did not reach a joint fixed point"):
+            model = self._fit(X, y, "auto")
+        result = model._nb_profile_result
+        assert not result.converged
+        (said,) = (text for text in result.warnings if "barely separate" in text)
+        assert "times as wide" not in said and "can still be used" not in said
+
+
+class TestTheSizeSearchSmoothsAsTheFit:
+    """The starting mean fits in an NB2 size search use the same smoothing parameters as the published fit."""
+
+    @staticmethod
+    def _curve() -> tuple[pd.DataFrame, np.ndarray]:
+        rng = np.random.default_rng(863)
+        x = rng.random(380)
+        mu = np.exp(-1 + 4 / (1 + np.exp(-30 * (x - 0.5))))
+        return pd.DataFrame({"x": x}), rng.negative_binomial(5, 5 / (mu + 5)).astype(float)
+
+    @staticmethod
+    def _model(theta="auto", spline_penalty=0.1, held=None, **spline) -> SuperGLM:
+        if held is not None:
+            spline["lambda_policy"] = LambdaPolicy.fixed(held)
+        return SuperGLM(
+            features={"x": PSpline(n_knots=10, **spline)},
+            family=NegativeBinomial(theta),
+            spline_penalty=spline_penalty,
+        )
+
+    @pytest.mark.parametrize("rule", [Constraint.fit.increasing, Constraint.fit.cap(0.8, 1.3)])
+    @pytest.mark.parametrize("method", ["fit_reml", "estimate_theta"])
+    def test_a_fixed_strength_under_a_shape_rule_is_searched_at(self, rule, method):
+        """A shape-constrained spline with a fixed smoothing parameter ignores ``spline_penalty`` in the size search.
+
+        If this fails, the search uses ``spline_penalty`` instead of ``LambdaPolicy.fixed`` (giving
+        theta 5.51 instead of 1.53 under an increasing rule), leaving ``theta_hat`` outside its own
+        confidence interval while reporting ``converged=True``.
+        """
+        X, y = self._curve()
+        sizes = []
+        for start in (0.1, 1e4):
+            theta = "auto" if method == "fit_reml" else 1.0
+            model = self._model(theta, start, held=1e4, constraint=rule).fit_reml(X, y)
+            if method == "estimate_theta":
+                model.estimate_theta(X, y)
+            result = model._nb_profile_result
+            assert result.converged
+            assert result._optimum()[0] == pytest.approx(result.theta_hat, rel=1e-3)
+            sizes.append(result.theta_hat)
+        assert sizes[0] == pytest.approx(sizes[1], rel=1e-3)
+
+    def test_a_size_that_misses_at_the_published_fit_is_not_converged(self, monkeypatch):
+        """With every smoothing parameter fixed under a shape rule, theta is checked at the published fit.
+
+        ``xatol=10.0`` stops the starting alternation after one mean fit. If this fails, that
+        unrefined starting size is published as converged without checking the constrained fit.
+        """
+        import superglm.model.fit_ops as fit_ops
+
+        X, y = self._curve()
+        given = {"held": 1e4, "constraint": Constraint.fit.increasing}
+        settled = self._model(**given).fit_reml(X, y).theta_
+        result = self._model(1.0, **given).fit_reml(X, y).estimate_theta(X, y, xatol=10.0)
+        assert result.converged
+        assert result.theta_hat == pytest.approx(settled, rel=2e-3)
+        monkeypatch.setattr(fit_ops, "_NB_JOINT_MAX_REFITS", 0)
+        model = self._model(1.0, **given).fit_reml(X, y)
+        with pytest.warns(UserWarning, match="did not reach a joint fixed point"):
+            assert not model.estimate_theta(X, y, xatol=10.0).converged
+
+    @pytest.mark.parametrize(
+        "method, term",
+        [
+            ("fit", {"select": True}),
+            ("fit_reml", {"select": True}),
+            ("fit_reml", {"held": 21.0}),
+        ],
+    )
+    def test_a_smoothing_dictionary_names_terms(self, method, term):
+        """A term-keyed ``spline_penalty`` dictionary matches the equivalent scalar in NB2 size searches.
+
+        If this fails, models with multi-component or fixed-policy splines crash during the
+        starting size search with ``KeyError: 'x:null'`` or ``'x:wiggle'``.
+        """
+        X, y = self._curve()
+        sizes = [
+            getattr(self._model("auto", penalty, **term), method)(X, y).theta_
+            for penalty in (15.0, {"x": 15.0})
+        ]
+        assert sizes[0] == sizes[1]
 
 
 class TestThetaFrozenBeforeReml:
