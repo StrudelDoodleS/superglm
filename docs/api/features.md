@@ -3,8 +3,8 @@
 Feature specifications turn raw columns into model terms. `Spline` is the
 public factory for smooth terms; the concrete spline classes are what it
 returns. Categorical, ordered-categorical, numeric, polynomial and piecewise
-terms cover the rest of a rating structure; `FactorSmooth` and
-`RandomEffect` add credibility-style shrinkage; `Constraint` requests
+terms cover the remaining fixed-effect structures; `FactorSmooth` and
+`RandomEffect` add partial-pooling shrinkage across groups; `Constraint` requests
 monotone or curvature constraints; `OFFSET` names the model's own offset as an
 input column and `offset_smooth` declares a penalised smooth of it (`SuperGLM`
 or a single-column-offset `SuperLSS` predictor). `offset` declares a fixed

@@ -1,9 +1,9 @@
 # Credibility And Factor-Varying Smooths
 
-`RandomEffect` and `FactorSmooth(..., basis="fs")` are REML-selected
-credibility terms. They are useful when a categorical level has its own
-experience, but thinner levels should borrow strength from the portfolio
-instead of receiving unrestricted fixed effects.
+`RandomEffect` and `FactorSmooth(..., basis="fs")` are REML-smoothed
+partial-pooling terms (known as credibility terms in actuarial work). They fit
+when a grouping column has many levels and sparse levels should borrow strength
+from the overall population instead of receiving unrestricted fixed effects.
 
 `FactorSmooth(..., basis="sz")` is related but has a different interpretation:
 it estimates centered level deviations around a required global curve. Its
@@ -93,13 +93,14 @@ dispersion when REML estimates $\lambda$, or `result.phi` when you state
 $\lambda$ with `LambdaPolicy.fixed()`; see
 [Which dispersion a fit publishes](families-and-weights.md#which-dispersion-a-fit-publishes)
 for the dispersion split and the hand formula for `posterior_se`. Here
-`posterior_se` is the standard error of a broker's or region's fitted effect on
-the log scale, and a broker with no training rows reads the spread between
-brokers, $\sqrt{\tau^2}$. Because the effect is already shrunk, an interval
-excluding 1.00 is not a finding: load by the effect, check it on held-out
-claims, and use `posterior_se` to judge how sure it is. Compare two brokers
-through `predict_link(one, reference=other, se_fit=True)`, since overlapping
-intervals decide nothing.
+`posterior_se` is the standard error of a group's or region's fitted effect on
+the log scale (a group is a level of a `RandomEffect` or `FactorSmooth`), and a
+group with no training rows reads the spread between groups, $\sqrt{\tau^2}$.
+Because the effect is already shrunk, an interval excluding 1.00 is not a
+finding: apply the effect, check it on held-out data, and use `posterior_se` to
+judge how sure it is. Compare two groups through
+`predict_link(one, reference=other, se_fit=True)`, since overlapping intervals
+decide nothing.
 
 When claim amounts vary far more than the fitted distribution allows,
 `random_effects()` warns when row noise and credibilities indicate that new
@@ -109,13 +110,13 @@ only that rows are more than twice as noisy and warns that the spread is too
 large. For curves, check whether they hold on held-out claims (on freMTPL2,
 curves of age by 22 regions had 60% of the fitted curves found again on the
 other half of the policies at a cap of 20,000, and 16% at 100,000). The spread
-between brokers and their credibilities are likely overstated: check on claims
+between groups and their credibilities are likely overstated: check on claims
 the fit did not see — near the limit it can speak on sound effects, and with
 about ten levels it is no better than chance — then cap the largest amounts,
-merge thin brokers into larger groups (a group is a level of a `RandomEffect`
-or `FactorSmooth`), or drop the term. For claim amounts — not a loss cost,
-where short policies inflate `result.phi` — a broker whose `posterior_se`
-exceeds the spread is better left at the average. Both warnings stay silent for
+merge thin groups into larger ones, or drop the term. For claim amounts — not a
+loss cost, where short policies inflate `result.phi` — a group whose
+`posterior_se` exceeds the spread is better left at the average. Both warnings
+stay silent for
 `basis="sz"` and for a stated $\lambda$, though typing REML's own $\lambda$
 into `LambdaPolicy.fixed()` moves the printed spread and standard errors even
 as the effects stay unchanged.
@@ -264,8 +265,8 @@ average with a fixed prior weight equivalent to 10 claims:
   includes both). For counts `posterior_se` is at most $0.32$ ($0.24$ with zero
   claims where $7.7$ are predicted); for claim cost it grows with severity spread
   ($1.71$ on 2 claims and $1.80$ on none on a French motor book). Across simulated
-  books of 30 to 300 brokers, nominal 90% intervals cover 93%–99% of true values
-  when broker log-effects have standard deviation $0.2$, falling to 71%–73% when
+  datasets of 30 to 300 groups, nominal 90% intervals cover 93%–99% of true values
+  when group log-effects have standard deviation $0.2$, falling to 71%–73% when
   true spread is $0.54$ because the fixed weight shrinks further than the data warrant.
 - **Not an estimated smoothing parameter.** The fixed ridge is omitted from
   `factor_smooth().lambdas`, `summary()`, `Splice.lambdas_`, and AIC's smoothing
@@ -319,11 +320,11 @@ targets the middle level itself without adding between-level spread. Because
 for an unseen level covers it in 88%, 92%, and 94% of cases when the training
 book has 5, 10, and 30 well-measured levels respectively.
 
-## Robust errors for brokers and regions
+## Robust errors for groups and regions
 
 `sandwich_covariance()` uses observed row scatter while keeping each group's
 pull towards the average and each curve's pull towards a straight line; a
-broker with no training rows still reads the spread between brokers. Pass
+group with no training rows still reads the spread between groups. Pass
 `cluster=` when rows share something the model omits (a policy, fleet or area).
 
 ```python
@@ -339,19 +340,19 @@ rest. `robust.message` and `summary(covariance=robust)` report how many levels
 of each term lie in one or two clusters (find which ones with
 `pandas.crosstab`). A level is counted when most of what the data say about it
 comes from one cluster or two uneven ones; two equal halves are not counted, so
-silence does not mean that no broker is cut in two.
+silence does not mean that no group is cut in two.
 
 | Goal | Cluster by | What this captures |
 |---|---|---|
-| Read a broker's error | Policy (`policy_id`) | Repeat claims on one policy across a broker |
-| Compare regions | Broker (`broker`) | Shared broker shocks; each broker reads the model's own error |
-| Small book, few rows a broker | Row index | Without `cluster=`, a made linear model of 12 equal brokers (spread equal to noise) reads 0.82, 0.91, 0.98 of the truth at 1, 4, 20 rows a broker; row index gives 1.00 (not for `weight_semantics="frequency"`, where one row stands for many) |
+| Read a group's error | Policy (`policy_id`) | Repeat observations on one unit within a group |
+| Compare regions | Group (`group`) | Shared group shocks; each group reads the model's own error |
+| Small dataset, few rows per group | Row index | Without `cluster=`, a simulated linear model of 12 equal groups (spread equal to noise) reads 0.82, 0.91, 0.98 of the truth at 1, 4, 20 rows per group; row index gives 1.00 (not for `weight_semantics="frequency"`, where one row stands for many) |
 
 What to distrust:
 
-- **Few or no claims in count or yes-or-no fits (however many rows):** read the model's own error there; in made books (100 policies and ten clusters a broker, no claims), clustered errors read 0.64 to 0.73 of the truth and 95% intervals hold 80% to 89% of the time (prediction errors over all brokers: 0.88 to 0.97). Not a limit in claim amounts.
-- **Clusters that cut each broker in two, where something the model does not know moves only one of the halves:** keep clusters holding whole brokers or many pieces, because *another factor's* error reads 0.72 to 0.84 of the truth in a made linear book.
-- **Unmodelled cluster effects or few clusters:** put the cluster term in the model when a broker sits inside one cluster, and treat few clusters with care (in a made linear model, a shared slope reads 0.85, 0.92 and 0.97 of the truth at 3, 5 and 10 clusters).
+- **Few or no claims in count or yes-or-no fits (however many rows):** read the model's own error there; in simulated datasets (100 units and ten clusters per group, no events), clustered errors read 0.64 to 0.73 of the truth and 95% intervals hold 80% to 89% of the time (prediction errors over all groups: 0.88 to 0.97). Not a limit in claim amounts.
+- **Clusters that cut each group in two, where something the model does not know moves only one of the halves:** keep clusters holding whole groups or many pieces, because *another factor's* error reads 0.72 to 0.84 of the truth in a simulated linear dataset.
+- **Unmodelled cluster effects or few clusters:** put the cluster term in the model when a group sits inside one cluster, and treat few clusters with care (in a simulated linear model, a shared slope reads 0.85, 0.92 and 0.97 of the truth at 3, 5 and 10 clusters).
 - **Heavy-tailed claim amounts:** cap the largest amounts first, because robust errors do not cure a heavy tail.
 - **Models without `RandomEffect` or `FactorSmooth`:** `Categorical`, factor-pair or factor-by-spline levels in one or two clusters — as well as a term's blank-row level (`missing="level"`) and any level of an averaged factor (`missing="average"`), plus the intercept when the base level is affected — read errors that are too small with one warning; factor-by-numeric slopes do the same without a warning.
 

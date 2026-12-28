@@ -12,7 +12,7 @@ html_theme.sidebar_secondary.remove: true
   <div class="sg-hero__logo"><img src="_static/logo.png" alt="superglm"></div>
   <div class="sg-hero__copy">
     <div class="sg-hero__title">Super GLM</div>
-    <p>Penalised GLMs and GAM pricing models for insurance, with the smoothness chosen by REML and the constraints you would otherwise enforce by hand.</p>
+    <p>Generalised additive and distributional models in Python, with smoothness chosen by REML, fit-time shape constraints, random effects, an interactive editor, and built-in support for insurance pricing.</p>
     <a class="sg-btn" href="get-started/index.html">Get started</a>
     <a class="sg-btn sg-btn--ghost" href="tutorials/index.html">Tutorials</a>
     <span class="sg-hero__meta">MIT licensed · free for everyone · built on NumPy, SciPy and pandas</span>
@@ -34,7 +34,7 @@ Install, then the quick start: which fit to call, and how to read the summary it
 :link: tutorials/index
 :link-type: doc
 
-Executed notebooks you can open in Colab. First, a distributional model; pricing tutorials on French motor data follow.
+Executed notebooks you can open in Colab: start with a distributional model, edit a fit in the browser, or work through full examples including French motor insurance.
 :::
 
 :::{grid-item-card} How-to guides
@@ -48,7 +48,7 @@ One goal per page: choosing a fit path, features and levels, constraints, screen
 :link: explanation/index
 :link-type: doc
 
-Why REML, what weights mean, how credibility becomes smoothing, what screening can and cannot detect.
+Why REML chooses smoothness, what sample weights mean, random effects and factor smooths, and what interaction screening can and cannot detect.
 :::
 
 ::::
@@ -56,27 +56,27 @@ Why REML, what weights mean, how credibility becomes smoothing, what screening c
 ```{rst-class} sg-section-title
 ```
 
-## Fit a pricing model
+## Fit a model
 
 ```python
-import numpy as np
-from superglm import Categorical, Numeric, Spline, SuperGLM
+import superglm as sg
 
-features = {
-    "DrivAge": Spline(kind="ps", k=14, knot_strategy="quantile_rows"),
-    "VehAge": Spline(kind="cr", k=10, knot_strategy="quantile_rows"),
-    "BonusMalus": Spline(kind="cr", k=12, knot_strategy="quantile_tempered"),
-    "Area": Categorical(base="most_exposed"),
-    "LogDensity": Numeric(),
-}
-model = SuperGLM(family="poisson", features=features)
-model.fit_reml(df, claims, offset=np.log(exposure))
+model = sg.SuperGLM(
+    family="gaussian",
+    terms=[
+        sg.s("temperature", k=12),
+        sg.s("hour", k=12, period=24),
+        sg.cat("day_type"),
+        sg.re("region"),
+    ],
+)
+model.fit_reml(df, y)
 print(model.summary())
 ```
 
-Here `claims` is each policy's claim count and `exposure` is its years on risk
-(above 0); `model.predict(df)` gives expected claims in a full year (pass
-`offset=np.log(exposure)` for each policy's own time).
+Here `df` is a pandas or Polars DataFrame of hourly electricity readings with
+columns `temperature`, `hour` (0 to 24), `day_type` and `region`, and `y` is
+demand in megawatts; `model.predict(df)` returns expected demand per row.
 
 Why the fitted curves look the way they do: [How REML chooses smoothness](explanation/how-reml-chooses-smoothness.md).
 

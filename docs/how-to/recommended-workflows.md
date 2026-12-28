@@ -1,7 +1,6 @@
 # Recommended Workflows
 
-This page is the fastest way to map a real pricing task to the right SuperGLM
-workflow.
+This page maps common modelling tasks to the right `SuperGLM` workflow.
 
 ## 1. Standard Pricing Model
 

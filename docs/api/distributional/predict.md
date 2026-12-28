@@ -65,7 +65,7 @@ For row-level uncertainty and attribution across every parameter (see
   log link, the draws' mean sits around `exp(tau^2 / 2)` times `predict`, where
   `tau^2` is the estimated link-scale variance between levels (`1` divided by
   the term's smoothing parameter, such as
-  `smoothing_parameters_["mean:broker#wiggle"]`). That is closer to the average
+  `smoothing_parameters_["mean:group#wiggle"]`). That is closer to the average
   unseen level than `predict` except on sparse counts averaging under about one
   claim per level (where the draws' mean can overshoot more than `predict`
   undershoots), and is not the average itself.

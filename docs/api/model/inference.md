@@ -60,7 +60,7 @@ and fitted.
 
 {py:meth}`~superglm.SuperGLM.sandwich_covariance` computes robust standard
 errors by row or by cluster for `covariance=`; see
-[Robust errors for brokers and regions](../../explanation/credibility-as-smoothing.md#robust-errors-for-brokers-and-regions)
+[Robust errors for groups and regions](../../explanation/credibility-as-smoothing.md#robust-errors-for-groups-and-regions)
 for how clusters interact with `RandomEffect` and `FactorSmooth` levels.
 
 ```{eval-rst}

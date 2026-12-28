@@ -1,6 +1,6 @@
 # Read the offset check
 
-An offset enters a model's linear predictor with its coefficient fixed at 1 — assuming, for example, that expected claim counts scale strictly in proportion to exposure, or that a fixed factor carries through unchanged into expected claim frequency, expected claim size, or pure premium (expected loss cost). The offset check tests that assumption on held-out rows by banding actual over expected across the offset and refitting its free slope.
+An offset enters a model's linear predictor with its coefficient fixed at 1 — assuming, for example, that expected counts scale strictly in proportion to observation time or population size, or that a fixed log-scale baseline carries through unchanged into the predicted mean. The offset check tests that assumption on held-out rows by banding actual over expected across the offset and refitting its free slope.
 
 **What this figure shows (`freMTPL2` recounted claims).** A banded Poisson `SuperGLM` (9 categorical features, offset log exposure) on the public `freMTPL2` book (`678,007` policies, `26,383` claims, `358,359` policy-years), fitted on `542,553` training policies (80%) and checked on `135,454` held-out policies (20%) with `SuperGLM.offset_check`, before (grey, orange rings) and after (blue) adding `sg.offset_smooth(k=10)`. Hover or click any note to highlight its ring.
 

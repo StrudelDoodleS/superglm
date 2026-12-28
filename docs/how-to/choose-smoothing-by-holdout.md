@@ -420,8 +420,8 @@ When rows share a customer or a month, start with a `RandomEffect` under
 | Your book | What to use |
 |---|---|
 | Fleet (many rows a customer) or shared month | `fit_reml()` with the customer or month as a `RandomEffect` |
-| Ordinary renewals (1 to 5 rows a customer), claim counts | `fit_reml()` with brokers and vehicle models as `RandomEffect`; omit the customer |
-| Ordinary renewals, claim amounts or pure premium | `fit_reml()` with brokers, vehicle models and customers as `RandomEffect`; restore the level for new customers |
+| Ordinary renewals (1 to 5 rows a customer), claim counts | `fit_reml()` with postcodes and vehicle models as `RandomEffect`; omit the customer |
+| Ordinary renewals, claim amounts or pure premium | `fit_reml()` with postcodes, vehicle models and customers as `RandomEffect`; restore the level for new customers |
 | Grouped rows where `RandomEffect` cannot be used (from ~10 claims a customer), or spatial/time neighbours | `fit_ncv(groups=...)` or `fit_ncv(neighbours=...)` |
 | Rows share a customer you cannot name | Plain `fit_reml()` (`fit_ncv` without `groups=` does worse) |
 
@@ -430,7 +430,7 @@ customer `RandomEffect` gives curve error 0.107 against 0.136 for
 `fit_ncv(groups=...)` and 0.196 for plain `fit_reml()` (smaller is better); its
 95% confidence bands hold the truth 96% of the time against 59% and 60% because
 both of the others treat rows as independent. The same holds for shared months.
-On ordinary renewals (~0.3 claims a customer), broker and vehicle-model random
+On ordinary renewals (~0.3 claims a customer), postcode and vehicle-model random
 effects cut new-customer prediction error from 0.290 to 0.206 on counts (a
 customer effect adds nothing), while a customer effect helps on claim amounts
 (0.287 to 0.150) and pure premium (0.444 to 0.318); see
@@ -805,7 +805,7 @@ reducing the log-rate error in 5 and raising it in 3 (mean error moving from
 | Method | What chooses the smoothing | What it assumes | When to use it |
 |---|---|---|---|
 | `fit()` | Fixed by you (`spline_penalty`) | Nothing about automatic smoothness; you set the penalties | Sparse screening (`selection_penalty > 0`), fixed-penalty challengers, or reproducing known penalties |
-| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and rows are conditionally independent given the covariates | Default for GAMs, rows sharing a customer, month, broker or vehicle model via `RandomEffect`, motor-like books where the declared law fits well, large binned books (`discrete=True`), Gamma/Tweedie/NB/Binomial, monotone terms and `FactorSmooth` |
+| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and rows are conditionally independent given the covariates | Default for GAMs, rows sharing a subject, period or high-cardinality group via `RandomEffect`, datasets where the declared law fits well, large binned datasets (`discrete=True`), Gamma/Tweedie/NB/Binomial, monotone terms and `FactorSmooth` |
 | `fit_ncv()` | Held-out deviance over neighbourhoods you define | Observations outside a neighbourhood predict it without sharing its noise (does not trust the count law or row independence) | Gaussian/identity or Poisson/log unbinned fits when counts are far more variable than the declared law allows, or for spatial/period neighbourhoods or grouped rows (from ~10 claims a group) where `RandomEffect` cannot be used, with at least ~10 neighbourhoods |
 
 ## How `fit_ncv` works

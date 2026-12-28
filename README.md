@@ -6,11 +6,29 @@
 [![codecov](https://codecov.io/github/StrudelDoodleS/superglm/graph/badge.svg?token=2HO71TA2ZY)](https://codecov.io/github/StrudelDoodleS/superglm)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue)](https://github.com/StrudelDoodleS/superglm/actions/workflows/ci.yml)
 
-Penalised GLMs and GAM-style pricing models for insurance. SuperGLM combines
-explicit feature specs, exact REML, large-`n` discrete REML, solver-backed
-monotone splines, actuarial validation tooling, and deployable fitted
-estimators for Poisson, Gamma, NB2, Tweedie, Binomial, Gaussian, and Gaussian
-or Gamma location–scale models.
+Generalised additive models (`SuperGLM`) and distributional models
+(`SuperLSS`) in Python, where every parameter of a response distribution gets
+its own additive formula.
+
+- **Smoothness selection:** unbinned REML, binned REML for large datasets,
+  held-out neighbourhood cross-validation (`fit_ncv`), and fixed-penalty sparse
+  selection (`fit`, `fit_path`).
+- **Terms and shape constraints:** cubic, P-, natural and periodic splines,
+  tensor and varying-slope interactions, random effects, factor smooths, and
+  fit-time shape constraints (monotonicity, curvature, flat stretches, caps on
+  term effects, point anchors and slope limits).
+- **Families:** Gaussian, Poisson, negative binomial, Gamma, Tweedie and
+  binomial in `SuperGLM`; location–scale–shape, heavy-tailed (generalised
+  Pareto, Lomax, log-logistic), zero-inflated (`ZIP`, `ZINB`, `ZIT`), `Hurdle`,
+  spliced body-and-tail (`Splice`), multinomial and Dirichlet in `SuperLSS`,
+  with censoring and truncation on supported laws.
+- **Review and production:** a built-in browser editor, prediction intervals
+  and term contributions, pandas and Polars input support, scikit-learn
+  wrappers, and self-contained fitted estimators.
+
+Built for general statistical modelling, with dedicated support for insurance
+pricing (exposure offsets, credibility summaries, tail diagnostics and
+rating-table export).
 
 ## Install
 
@@ -22,33 +40,33 @@ Interactive Plotly charts are optional: `pip install "superglm[plotting]"`.
 The browser model editor is included.
 Agent skills for Claude Code, Codex and Cursor ship inside the package — see [Work with a coding agent](https://strudeldoodles.github.io/superglm/how-to/work-with-a-coding-agent.html).
 
-## Fit a pricing model
+## Fit a model
 
 ```python
-import numpy as np
-from superglm import Categorical, Numeric, Spline, SuperGLM
+import superglm as sg
 
-features = {
-    "DrivAge": Spline(kind="ps", k=14, knot_strategy="quantile_rows"),
-    "VehAge": Spline(kind="cr", k=10, knot_strategy="quantile_rows"),
-    "BonusMalus": Spline(kind="cr", k=12, knot_strategy="quantile_tempered"),
-    "Area": Categorical(base="most_exposed"),
-    "LogDensity": Numeric(),
-}
-model = SuperGLM(family="poisson", features=features)
-model.fit_reml(df, claims, offset=np.log(exposure))
+model = sg.SuperGLM(
+    family="gaussian",
+    terms=[
+        sg.s("temperature", k=12),
+        sg.s("hour", k=12, period=24),
+        sg.cat("day_type"),
+        sg.re("region"),
+    ],
+)
+model.fit_reml(df, y)
 print(model.summary())
 ```
 
-Here `df` is a pandas DataFrame with one row per policy and columns `DrivAge`,
-`VehAge`, `BonusMalus`, `Area` and `LogDensity`, `claims` is each policy's claim
-count, and `exposure` is its years on risk (above 0); `model.predict(df)` gives
-expected claims in a full year (pass `offset=np.log(exposure)` for each policy's
-own time).
+Here `df` is a pandas or Polars DataFrame of hourly electricity readings with
+columns `temperature`, `hour` (0 to 24), `day_type` and `region`, and `y` is
+demand in megawatts; `model.predict(df)` returns expected demand per row.
 
-REML chooses the smoothness of every spline. Monotone and curvature
-constraints are enforced inside the fit. `SuperLSS` fits location, scale and
-shape parameters together for severity and distributional work.
+REML chooses the smoothness of each spline and the random-effect variance
+automatically. Shape constraints such as monotonicity, curvature and slope
+limits are enforced inside the fit. `SuperLSS` extends the same syntax to every
+parameter of a distribution — location, scale, shape, zero mass or class
+probabilities.
 
 ## Documentation
 

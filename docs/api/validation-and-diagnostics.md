@@ -1,8 +1,8 @@
 # Validation and diagnostics
 
-Cross-validation, the actuarial ranking and lift charts, the offset check, and
-the model-adequacy tests for dispersion, zero inflation and non-nested
-comparison.
+Cross-validation, ranking and lift charts (Lorenz/Gini, lift, double-lift and
+loss-ratio), the offset check, and model-adequacy tests for dispersion, zero
+inflation and non-nested comparison.
 
 ```{eval-rst}
 .. autosummary::

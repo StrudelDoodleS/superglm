@@ -5,10 +5,10 @@
 | Family | Variance function | Default link | Use case |
 |--------|------------------|-------------|----------|
 | `Gaussian()` | V(μ) = 1 | identity | Continuous outcomes |
-| `Poisson()` | V(μ) = μ | log | Claim frequency |
-| `NegativeBinomial(theta=1.0)` | V(μ) = μ + μ²/θ | log | Overdispersed frequency |
-| `Gamma()` | V(μ) = μ² | log | Claim severity |
-| `Tweedie(p=1.5)` | V(μ) = μᵖ | log | Pure premium (frequency × severity) |
+| `Poisson()` | V(μ) = μ | log | Counts and rates (e.g. event counts, claim frequency) |
+| `NegativeBinomial(theta=1.0)` | V(μ) = μ + μ²/θ | log | Overdispersed counts and rates |
+| `Gamma()` | V(μ) = μ² | log | Positive continuous outcomes (e.g. durations, costs, claim severity) |
+| `Tweedie(p=1.5)` | V(μ) = μᵖ | log | Non-negative outcomes with zeros (e.g. rainfall, pure premium) |
 | `Binomial()` | V(μ) = μ(1 − μ) | logit | Binary classification |
 
 The native API examples below assume `features` is an explicit mapping from
@@ -549,7 +549,7 @@ fits, shape repair and `estimate_p`):
 - **Checking `posterior_se` by hand:** leaving aside the intercept's and other
   terms' error, a level's error is `spread * sqrt((1 - Z) * (1 - Z + Z * r))`
   rather than the textbook `spread * sqrt(1 - Z)`, where `Z` is `credibility`
-  and `r = model.result.phi / model.random_effects("broker").phi`.
+  and `r = model.result.phi / model.random_effects("group").phi`.
 - **A user-stated constant (`LambdaPolicy.fixed(k)`):** both noise and pull use
   `result.phi`, and `tau² = result.phi / k`. Setting `k = s2 / a` recovers your
   own `a` when `s2` is this fit's `result.phi`: `k` is measured in claims for

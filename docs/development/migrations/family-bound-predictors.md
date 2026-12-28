@@ -38,7 +38,7 @@ model = SuperLSS(
 
 An empty helper replaces the empty feature mapping for an intercept-only
 predictor. A bare column name replaces `Numeric()`. Use `cat("region")` for a
-categorical effect, `re("broker")` for a random effect, or
+categorical effect, `re("group")` for a random effect, or
 `term("column", existing_spec)` for another feature specification.
 
 The old constructor keywords raise `TypeError`. Lower-level `Predictor`

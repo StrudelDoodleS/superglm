@@ -522,7 +522,7 @@ def re(
 ) -> BoundTerm:
     """Declare a random effect with a coefficient for every group level.
 
-    For example, ``re("broker")`` lets broker effects shrink toward the
+    For example, ``re("hospital")`` lets hospital effects shrink towards the
     population value. Use ``fit_reml`` to estimate the variance component.
     This encoding does not drop a reference level.
 

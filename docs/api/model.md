@@ -1,6 +1,6 @@
 # SuperGLM
 
-`SuperGLM` is the estimator for penalised GLMs and GAM-style pricing models.
+`SuperGLM` is the estimator for penalised GLMs and generalised additive models.
 Construct it with a family and a feature specification, fit it with
 {py:meth}`~superglm.SuperGLM.fit_reml` for REML smoothness selection or
 {py:meth}`~superglm.SuperGLM.fit` for fixed penalties, then read the fit

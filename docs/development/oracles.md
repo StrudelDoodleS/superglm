@@ -200,7 +200,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `fit_reml`, `SuperLSS` | mgcv | Gaussian, gamma, multinomial and Poisson hurdle above | | PR |
 | | mgcv, glmmTMB | Other families above | | sweep |
 | `fit_ncv` | mgcv | Gaussian and Poisson, five ways of holding out: score, fit, standard errors | `test_fit_ncv_mgcv.py`; `ncv_mgcv_reference.py`, `ncv_mgcv_reference.R` | PR |
-| | mgcv | Poisson with an offset, leaving out rows or brokers: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
+| | mgcv | Poisson with an offset, leaving out rows or groups: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | | none | Other families | | |
 | Size of a negative binomial | mgcv | 10% and 5%, see `NegativeBinomial` | | PR |
 | | mgcv | French counts: ours need only pass 100, where mgcv has 17,541 | `test_realdata_parity.py` | real data |

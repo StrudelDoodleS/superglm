@@ -2,7 +2,7 @@
 
 When a newer period arrives and you also have a new feature to test, comparing
 the new-feature model directly against the older deployed model mixes two
-separate effects: **portfolio drift** (the world moved since the deployed model
+separate effects: **data drift** (the world moved since the deployed model
 was fitted) and **new features** (what the updated specification actually adds).
 Splitting the evaluation into two `superglm.compare` steps separates them on the
 same held-out rows.

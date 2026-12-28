@@ -1,7 +1,7 @@
 # Choosing A Fitting Path
 
-The most important decision is whether you are fitting a REML-selected pricing
-model or a fixed-penalty sparse model.
+The first decision is whether you are fitting a REML-smoothed additive model or
+a fixed-penalty sparse model.
 
 | Situation | Recommended path | Why |
 |---|---|---|
@@ -58,7 +58,7 @@ When rows share a customer or a month, start with a `RandomEffect` under
 `fit_reml()` rather than `fit_ncv()`: on fleets and shared months it lowers
 curve error and its 95% confidence bands hold, whereas plain `fit_reml()` and
 `fit_ncv()` both treat rows as independent. On ordinary renewals, use
-`RandomEffect` for brokers and vehicle models, adding a customer effect on claim
+`RandomEffect` for postcodes and vehicle models, adding a customer effect on claim
 amounts and pure premium (restoring the overall level for new customers; see
 [RandomEffect](specify-features.md#randomeffect)).
 
