@@ -41,6 +41,14 @@ jobs:
     # measures branches from 3.14). The same tests take 1.5-2x as long there,
     # so those four get 30.
     timeout-minutes: ${{ github.event_name == 'push' && matrix.runtime.python-version == '3.12' && 30 || matrix.runtime.hang-limit }}
+    # GitHub cancels a job that waits 15 minutes for a runner. This account often gets one Mac
+    # at a time, and a macOS shard takes about 12 minutes. Every run's macOS shards share one
+    # group, so only one asks for a Mac while the rest wait. Setting queue: max keeps up to
+    # 100 waiting, first come first served. The default cancels earlier waiting jobs. Every
+    # other shard takes a group of its own.
+    concurrency:
+      group: ${{ matrix.runtime.os == 'macos-15' && 'ci-macos' || format('ci-shard-{0}-{1}', github.run_id, strategy.job-index) }}
+      queue: max
     strategy:
       fail-fast: false
       max-parallel: 20

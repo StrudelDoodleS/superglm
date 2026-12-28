@@ -242,6 +242,19 @@ def test_compatibility_shards_do_not_queue_platforms_behind_each_other() -> None
     assert strategy.get("max-parallel", len(cases)) >= len(cases)
 
 
+def test_macos_shards_wait_in_one_line_and_only_the_first_asks_for_a_runner() -> None:
+    """If macOS shards ask for a Mac together, later ones can wait 15 minutes and be cancelled
+    before they run. Without ``queue: max``, a third shard in the group cancels the second."""
+    job = _compatibility_job()
+    assert job["concurrency"] == {
+        "group": "${{ matrix.runtime.os == 'macos-15' && 'ci-macos' || "
+        "format('ci-shard-{0}-{1}', github.run_id, strategy.job-index) }}",
+        "queue": "max",
+    }
+    systems = {runtime["os"] for runtime in job["strategy"]["matrix"]["runtime"]}
+    assert {name for name in systems if name.startswith("macos")} == {"macos-15"}
+
+
 def test_compatibility_shards_collect_all_failures_with_a_hang_limit() -> None:
     workflow = (_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     job = yaml.safe_load(workflow)["jobs"]["test-compatibility"]
