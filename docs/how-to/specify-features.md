@@ -644,7 +644,11 @@ is the opt-in policy for that: rows carrying a level outside the universe
 predict as the base level, and one warning per `predict` call names the novel
 levels and how many rows they cover. It is deliberately never silent — a routed
 row is indistinguishable from a genuine base row in the output, so the warning
-is the only record that it happened.
+is the only record that it happened. A blank is not an unseen level: `NaN`,
+`None`, `pd.NA` and `pd.NaT` are refused under every `unseen=` policy unless
+the term opts in with `missing=`. In an exported rating workbook, a term with
+`unseen="base"` includes an `(any other level)` row at the base level's
+relativity (and a named group uses that group's relativity).
 
 **New levels can go to a group.** `unseen=` can also name a group of the term's
 `grouping=`. A level the fit never saw, or a label the grouping does not list,

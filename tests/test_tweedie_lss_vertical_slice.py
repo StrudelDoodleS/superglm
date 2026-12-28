@@ -1506,7 +1506,6 @@ def _fit_tweedie_cross_family_route(
         lambdas=_fixed_lambdas(4) if lambdas is None else lambdas,
         initial=initial,
         efs_config=DistributionalEFSConfig(**config_options),
-        retain_rows=False,
         discrete=False,
         chunk_size=None,
     )

@@ -165,12 +165,15 @@ count, as a summary of the fitted exposure rather than something to rate from.
 Under the default `"exposure_quantile"` (or `"winsorized"`) binning, a column of
 whole numbers with at most `n_bins` distinct values gets one rating band per
 value and matches the fitted curve at each — on the French motor book at
-`n_bins=150`, `DrivAge` exports as 83 bands, `VehAge` as 78, `BonusMalus` as
-115 and `VehPower` as 12, each right at every value (`0.00%` error). Every other
+`n_bins=150`, `DrivAge` exports as 83 bands, `VehAge` as 87, `BonusMalus` as
+123 and `VehPower` as 12, each right at every observed value (`0.00%` error).
+`VehAge` has 78 observed values and `BonusMalus` has 115; the extra rows split
+gaps where no policy appears and the curve varies by more than `band_max_error`
+(10% by default). Every other
 binned smooth — a column with decimals, or a whole-number column with more
 distinct values than `n_bins` — is an approximation by construction: on the same
 book, `LogDensity` (1,607 distinct values) exports as 145 bands, with the worst
-value **13.51% out** (7 policies; 6,728 policies more than 1% out).
+value **6.42% out** (7 policies; 1,808 policies more than 1% out).
 `continuous_kind="ppform"` exports any fitted spline as the piecewise cubic
 polynomial it already is: across the five curves of that book it matches
 `model.predict` within **4.9e-15**, in 13 rows rather than 145 for `LogDensity`.
@@ -244,7 +247,7 @@ Rules a loader must implement (and one it must not assume):
    [20.0, 20.0]    0.600714  5354.0
       (missing)    0.982691 33757.0
    ```
-6. **Handle `(any other level)` on random effects and factor smooths, and match
+6. **Handle `(any other level)` on terms that predict unseen levels, and match
    each level by the workbook's type.** A `RandomEffect` table ends with a
    trailing `(any other level)` row, and a `FactorSmooth` grid ends with a
    trailing `(any other level)` column. Match that label by its text (available
@@ -255,19 +258,34 @@ Rules a loader must implement (and one it must not assume):
    random effect shifts every row of its table together), with `Weight` equal
    to the weight of unlisted non-blank rows in the exported data.
 
+   A `Categorical` term that predicts unseen levels (`unseen="base"` or a named
+   group) ends with the same `(any other level)` row, holding the relativity of
+   the base level or that group, with a note above the block naming that level.
+   Its interaction blocks carry a matching `(any other level)` row or column.
+   Under the default `unseen="error"`, no `(any other level)` entry is emitted.
+
    Look up every listed level using the type stored in the sheet, because a
    missed lookup silently falls through to `(any other level)`:
 
    - In a `SuperGLM` workbook, look up by the level's value — numbers stay
      numbers, dates stay dates, and booleans stay booleans (in Python, `100`
      and `100.0` match the same row, while `"100"` does not — the same rule
-     `predict()` uses). Both `RandomEffect` rows and `FactorSmooth` column
-     headings keep their raw values; only a spline-by-categorical interaction
-     uses text headings.
-   - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values, so
-     look them up by value as in a `SuperGLM` workbook. Categorical levels are
-     stored as text (`str(level)`, so `"100"` for a whole number and `"100.0"`
-     for a decimal): compare those as text.
+     `predict()` uses). Whole numbers outside `[-2**53, 2**53]`, which Excel
+     rounds as numbers, `pd.cut` interval labels, and timestamps finer than a
+     millisecond (such as `23:59:59.999999`) are written as text, so look those
+     up as text (`str(value)`); days, whole seconds and whole milliseconds stay
+     dates. Text labels such as `#N/A` or values starting with `=`, `+`, `-` or
+     `@` stay literal text and never become errors or formulas. Every
+     interaction row and column heading keeps the type of the factor's own
+     table, and a grouped factor lists its original levels in both.
+   - In a `SuperLSS` workbook, `RandomEffect` rows keep their raw values (with
+     the same text conversions as `SuperGLM`), so look them up by value as in a
+     `SuperGLM` workbook. Categorical levels are stored as text (`str(level)` of
+     the level as fitted, so `"100"` for a whole number and `"100.0"` for a
+     decimal) in both main tables and interaction row and column headings:
+     compare those as text. If a column's type has changed since the fit (for
+     example `100` now arrives as `100.0`), convert it back to the fitted type
+     before the lookup.
 
    Always rate the training data once from the workbook and compare with
    `predict()` (or `predict_parameters()` for `SuperLSS`): a training level that
@@ -280,8 +298,10 @@ Rules a loader must implement (and one it must not assume):
    grouping value a label first (such as `.fillna("unknown")`) so it reads
    `(any other level)`, and fill a blank numeric value in a factor smooth with a
    number. Keep the literal label `(any other level)` out of your data: export
-   refuses a fitted level with that name whenever `unseen="population"`. The
-   `(any other level)` factor is the middle level, not the average new customer;
+   refuses any factor whose exported rows would share one cell value (including
+   a fitted level named `(any other level)`, whether standalone or inside a
+   group, unless `unseen="error"`). The
+   `(any other level)` factor of a random effect is the middle level, not the average new customer;
    see [RandomEffect](specify-features.md#randomeffect).
 
    ```text

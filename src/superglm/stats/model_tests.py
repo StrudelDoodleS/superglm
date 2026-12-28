@@ -335,14 +335,22 @@ def zero_inflation_index(
     """
     from superglm.model.input_validation import _finite_vector
 
-    y_raw = np.asarray(y)
-    if y_raw.ndim != 1 or y_raw.size == 0:
-        raise ValueError("y must be a non-empty one-dimensional array")
-    n = len(y_raw)
-    y = _finite_vector("y", y_raw, n)
+    for name, value in (("y", y), ("mu", mu)):
+        if np.ndim(value) != 1 or np.size(value) == 0:
+            raise ValueError(
+                f"{name} must be a non-empty one-dimensional array. Call zero_inflation_index(y, mu) "
+                "with observed counts first and predicted means second."
+            )
+    n = len(y)
+    y = _finite_vector("y", y, n)
     mu = _finite_vector("mu", mu, n)
     if np.any(mu < 0.0):
         raise ValueError("mu must be nonnegative")
+    if np.any(y % 1) and not np.any(mu % 1):
+        raise ValueError(
+            "y has fractional values while mu holds only whole numbers. Call "
+            "zero_inflation_index(y, mu) with observed counts first and predicted means second."
+        )
     weights, likelihood_size = _frequency_weights(sample_weight, n)
 
     family_lower = family.lower()

@@ -1027,16 +1027,15 @@ def _factor(model, line: SeparatedLine) -> float | None:
 def _priced(
     model, entries: list[tuple[SeparatedLine, NDArray]], found: SeparatedLevels
 ) -> list[SeparatedLine]:
-    """``entries``' lines with the published fit's response totals over their rows.
+    """Return ``entries``' lines with fitted and base-rate response totals over their rows.
 
-    Every line's rows are scored through the fit's own prediction path, offset
-    included and every other term kept (an interaction the level enters, a
-    spline): as they are, for the fitted total, and with the term's label set to
-    its base (``_at_base``), for the total expected at the base's rate.  Both are
-    finite for every link and weight each row by its ``sample_weight``.  The
-    expected total is omitted when the move takes a row into an empty or separated
-    crossed cell (``_reaches_unpriced_cell``).  A total float64 cannot hold is
-    stated so, and never stops the fit.
+    Each line's rows are predicted through the fit's own path with offsets and
+    other terms kept: as observed for the fitted total, and with separated
+    terms set to their base (``_at_base``) for the base-rate total. A row
+    shared by separated lines of multiple non-cell terms is moved to every such
+    term's base. Totals are weighted by ``sample_weight``; the base-rate total
+    is omitted when the move enters an empty or separated crossed cell, and
+    overflowing totals are reported without stopping the fit.
     """
     import pandas as pd
 
@@ -1045,6 +1044,7 @@ def _priced(
 
     specs = {**model._specs, **model._interaction_specs}
     rows = np.concatenate([part for _, part in entries])
+    distinct, row = np.unique(rows, return_inverse=True)
     plan = _prediction_plan(model)
     names = dict.fromkeys(
         [term["name"] for term in plan["features"]]
@@ -1069,21 +1069,23 @@ def _priced(
     moved = dict(columns)
     for line, part in entries:
         start, end = end, end + len(part)
-        values = _at_base(line, specs)
+        span, values = slice(start, end), _at_base(line, specs)
+        alone = line.kind == "cells" or len(distinct) == len(rows)
+        at = span if alone else np.isin(row, row[span])
         for name, value in (values or {}).items():
             if moved[name] is columns[name]:
                 spec, own = specs[name], columns[name]
                 # Copy as float64 (converting date columns to seconds) before overwriting base values.
                 number = numbers_of(spec, own) + 0.0 if isinstance(spec, Numeric) else None
                 moved[name] = label_values(own).astype(object) if number is None else number
-            base = np.empty(end - start, dtype=object)
+            base = np.empty(len(row[at]), dtype=object)
             base.fill(value)  # one value per row, a tuple-valued level among them
-            moved[name][start:end] = base
-        spans.append((slice(start, end), values))
+            moved[name][at] = base
+        spans.append((span, values))
+    changed = {name for name, column in moved.items() if column is not columns[name]}
     cache: dict[str, NDArray] = {}
     priced = [
-        values is not None
-        and not _reaches_unpriced_cell(model, found, moved, span, set(values), cache)
+        values is not None and not _reaches_unpriced_cell(model, found, moved, span, changed, cache)
         for span, values in spans
     ]
     weight = found.sample_weight[rows]

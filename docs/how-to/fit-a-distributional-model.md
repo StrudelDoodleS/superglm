@@ -2206,9 +2206,11 @@ every fit but the terminal one, during optimization. The terminal fit and recent
 plateau checks retain real rows. For debugging, pass
 `retain_history_rows=True` to `fit_reml`, or set it on
 `DistributionalEFSConfig`, to keep every historical fit's arrays. The separate
-`retain_rows` option still controls final row diagnostics and defaults to
-`True`. Rowless historical fits expose `eta=None`, `theta=None`, and their
-original `row_shape`; a released matrix is `None` too. When using `dataclasses.replace` to give a solver result
+`retain_rows` option controls final row diagnostics and defaults to `True`;
+setting `retain_rows=False` also clears the per-row `eta` and `theta` arrays
+from the terminal fit and recent plateau checks, unless
+`retain_history_rows=True`. Rowless fits expose `eta=None`, `theta=None`, and
+their original `row_shape`; a released matrix is `None` too. When using `dataclasses.replace` to give a solver result
 new `eta` and `theta` arrays with a different shape, also pass
 `row_shape=eta.shape`. Memory still grows with row count, predictor count and
 coefficient-space history. Report complete-fit memory and actual backend
@@ -2351,17 +2353,16 @@ telemetry, null model, and discrete configuration. It also keeps row-level
 fit state, one value per training row:
 
 - with the default `retain_rows=True`: the response, the likelihood weights,
-  the offsets, and the fitted and null linear predictors and parameters;
-- with any setting: the fitted linear predictors and parameters of the final
-  fit and of the last few fits in the smoothing history (the rows kept for
-  the plateau checks), and each predictor's offsets.
+  the offsets, and the fitted and null linear predictors and parameters
+  (including those kept for the smoothing history's plateau checks);
+- with any setting: each predictor's offsets and compiled design (each row's
+  level code or bin index, plus the basis values of any curve fitted without
+  `discrete=True`), which `summary()` reads.
 
 It does not keep the training frame, so term-level reading methods on a
 restored model take `X_train=`. Treat the file as you treat the training
-data: the response and fitted values are in it. `retain_rows=False` drops the
-first group; no option drops the second, so a file saved without retained
-rows still holds fitted values for every training row. A joblib file is a
-pickle: load it only from sources you trust.
+data: `retain_rows=False` drops the first group, and no option drops the
+second. A joblib file is a pickle: load it only from sources you trust.
 
 `SuperLSS.to_bytes()` and `SuperLSS.from_bytes()` were removed. To convert a
 file that `to_bytes()` wrote, open it with superglm 0.41 and save the model

@@ -293,9 +293,13 @@ puts every risk in the same bin the model did.
 
 ### Exact continuous blocks with `continuous_kind="ppform"`
 
-The default `n_bins=150` is a **budget** rather than a target: the exporter emits at most that many
-intervals (and at most one more for each end of
-[an interaction on a stretch](specify-interactions.md#rating-tables)).
+The default `n_bins=150` is a **budget** rather than a target for the initial intervals (plus at
+most one extra interval for each end of
+[an interaction on a stretch](specify-interactions.md#rating-tables)). Under non-`"exact"`
+strategies, any rating band in which the reported main curve — or an interaction
+level's total curve — varies by more than `band_max_error` (10% by default) and more than four
+times an even share of its total variation is repeatedly halved. Data gaps and sparse tails can
+therefore add rows beyond `n_bins`, while bands that stay within that threshold are untouched.
 
 Under `bin_strategy="exposure_quantile"` (the default) and `"winsorized"`, a column of whole numbers
 with at most `n_bins` distinct values gets a rating band for each value — `[30.0, 31.0)` and so on,
@@ -307,7 +311,7 @@ seen in the data or not, with the curve's own factor). Thus 30 distinct ages exp
 Every other banded column is an approximation: a column with decimals is binned even when it has fewer
 distinct values than the budget, and a whole-number column with more than `n_bins` values groups
 several values into one band. On freMTPL2's log density (1,607 distinct values, 145 bands), the worst
-value reads **13.5% out** (7 policies, in the least dense communes) and 1% of the book reads more than
+value reads **6.4% out** (7 policies, in the least dense communes) and 0.3% of the book reads more than
 1% out — concentrated in the wide intervals the quantile strategy opens in the sparse tails, where
 exposure is thinnest and a single large risk absorbs all of it.
 
@@ -321,8 +325,8 @@ note above the block names any part of the turn without training rows (at least 
 wide) and points to `continuous_kind="ppform"`, whose rows cover the whole circle.
 
 A band's relativity averages the curve over the rows in the band. A band that holds no rows, which
-the equal-width bands of `bin_strategy="uniform"` can leave, takes the curve's own relativity inside
-the band.
+`bin_strategy="uniform"` or a split across a gap can leave, takes the curve's own relativity inside
+the band (at a whole number when the column holds only whole numbers).
 
 `continuous_kind="ppform"` declines that approximation and exports the fitted spline as the exact
 piecewise cubic it already is — one row per knot interval, four coefficients:

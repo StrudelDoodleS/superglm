@@ -180,6 +180,7 @@ def compare(
     y : array-like, optional
         The observed outcomes, on the models' response scale.
     which : str or float, optional
+        The scoring rule (passed as ``which=``, unlike ``mean_reliability`` which takes ``score=``).
         A score for the mean: ``"squared_error"``, ``"poisson"``, ``"gamma"`` or a Tweedie
         power from 1 to 2; by default the one ``a``'s family suggests (Poisson deviance for
         counts, Gamma for positive amounts, Tweedie 1.5 for amounts that can be zero, the

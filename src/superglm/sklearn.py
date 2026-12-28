@@ -37,7 +37,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
 from sklearn.utils.multiclass import check_classification_targets
-from sklearn.utils.validation import check_is_fitted
+from sklearn.utils.validation import assert_all_finite, check_is_fitted
 
 from superglm._frame import (
     EagerFrame,
@@ -1148,26 +1148,31 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
     ) -> SuperGLMClassifier:
         """Fit the classifier to ``X`` and ``y`` and return ``self``.
 
-        ``y`` may hold two or more distinct class labels (such as strings, dates
-        or numbers). For two classes, integer ``0`` and ``1`` stay integers in
-        ``classes_``, whereas float ``0.0`` and ``1.0`` or booleans are stored as
-        ``[0.0, 1.0]``; :meth:`predict` returns integer ``0`` and ``1`` for all
-        of these (never booleans, so do not use it as a boolean mask). Any other
+        ``y`` may hold two or more distinct class labels (such as strings, dates,
+        booleans or numbers). For two classes, boolean labels stay booleans in
+        ``classes_`` and from :meth:`predict`; integer ``0`` and ``1`` stay
+        integers in ``classes_``, whereas float ``0.0`` and ``1.0`` are stored as
+        ``[0.0, 1.0]``, and :meth:`predict` returns integer ``0`` and ``1`` for
+        both. Any other
         two labels are stored sorted in ``classes_`` and the model estimates the
         probability of ``classes_[1]``. For three or more labels, ``classes_``
         stores them in sorted order and each class receives a probability, with
         the training class of largest total weight (the most common class
         without ``sample_weight``) as reference. Raises ``ValueError`` if
-        ``y`` has fewer than two distinct classes, any missing value, or (with
+        ``y`` has fewer than two distinct classes, any missing or infinite value, or (with
         three or more distinct values) continuous numeric values.
         """
         from superglm.distributions import Binomial, validate_response
 
         codes, classes = pd.factorize(np.ravel(y), sort=True)
+        # Check floating-point labels separately because assert_all_finite skips infinity checks on object arrays.
+        numbers = [label for label in classes if isinstance(label, float | np.floating)]
+        assert_all_finite(numbers, input_name="y")
         if set(classes.tolist()) <= {0, 1}:
             y = np.asarray(y, dtype=np.float64)
-            # Keep integer labels intact: scikit-learn indexes probability columns with them.
-            classes = classes if classes.dtype.kind in "iu" else np.array([0.0, 1.0])
+            # Preserve integer and boolean label dtypes (including from object columns)
+            # so scikit-learn can index probability columns and boolean predictions work as masks.
+            classes = np.array(classes.tolist())
         elif len(classes) == 2:
             # Map missing labels (-1 from factorize) to NaN so validate_response rejects them.
             y = np.where(codes < 0, np.nan, codes)
@@ -1242,7 +1247,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         """Return predicted class labels.
 
         For two classes, chooses ``classes_[1]`` at or above ``threshold``
-        (returning integer ``0`` and ``1`` when ``classes_`` is ``[0.0, 1.0]``).
+        (returning booleans when fitted on booleans, and integer ``0`` and ``1``
+        when ``classes_`` is ``[0.0, 1.0]``).
         For three or more classes, returns the class with the highest predicted
         probability.
         """
@@ -1250,7 +1256,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         if len(self.classes_) > 2:
             return self.classes_[probabilities.argmax(axis=1)]
         second = (probabilities[:, 1] >= self.threshold).astype(int)
-        return second if np.array_equal(self.classes_, (0, 1)) else self.classes_[second]
+        numbers = self.classes_.dtype.kind != "b" and np.array_equal(self.classes_, (0, 1))
+        return second if numbers else self.classes_[second]
 
     def decision_function(self, X) -> NDArray:
         """Return log-odds linear predictors.

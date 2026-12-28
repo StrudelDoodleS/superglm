@@ -186,3 +186,111 @@ def test_each_row_weighs_the_policies_a_prediction_gives_its_factor(kind):
         blank = np.arange(len(X)) < 100
         priced = np.bincount(row[~blank], w[~blank])
         np.testing.assert_allclose(weights(X.broker.mask(blank)), priced)
+
+
+@pytest.mark.parametrize(
+    "engine, unseen",
+    [("native", "base"), ("mean", "base"), ("mean", "north"), ("SuperLSS", "base")],
+)
+def test_a_categorical_that_prices_a_new_level_has_a_row_and_a_column_for_it(engine, unseen):
+    """A ``Categorical`` term that predicts unseen levels (``unseen='base'`` or a named group) would lack an ``(any other level)`` row and matching interaction column in the rating workbook."""
+    X, y, seen = _book()
+    groups = sg.collapse_levels(X.region[seen], groups={"north": ["R1", "R2"]})
+    grouping = {"grouping": groups} if unseen == "north" else {}
+    region, area = sg.cat("region", unseen=unseen, **grouping), sg.cat("area")
+    terms = [region, area, sg.interaction(area, region)]
+    if engine == "SuperLSS":
+        model = sg.SuperLSS(sg.GammaLS(), mean=terms).fit_reml(X[seen], y[seen] + 1.0)
+        payload = model.rating_table_payload(X).parameters[0]
+    else:
+        model = sg.SuperGLM(family="poisson", terms=terms).fit(X[seen], y[seen])
+        payload = model.rating_table_payload(X, y, impact_bins=(), centering=engine)
+    main = {block.name: block.table.set_index(block.name) for block in payload.main_effects}
+    pair = payload.interactions[0].table.set_index("area")
+    new = X[X.region == NEW_REGION].iloc[:20]
+    factor = main["area"].loc[new.area, "Relativity"].to_numpy() * pair.loc[new.area, ANY_OTHER]
+    factor *= payload.base_relativity * main["region"].loc[ANY_OTHER, "Relativity"]
+    with pytest.warns(UserWarning, match="unseen at fit"):
+        np.testing.assert_allclose(factor, model.predict(new), rtol=1e-12)
+    assert main["region"].loc[ANY_OTHER, "Weight"] == np.sum(X.region == NEW_REGION)
+
+
+def _rate_pair(path, X, names, spell):
+    """Predict ``X`` by looking up two main-effect blocks and their interaction in the first sheet of ``path``."""
+    rows = list(load_workbook(path).worksheets[0].iter_rows(values_only=True))
+    end = next(at for at in range(7, len(rows)) if not any(v is not None for v in rows[at]))
+    title = next(at for at in range(end, len(rows)) if rows[at][0] is not None)
+    header, *cells = rows[title + 2 :]
+    pair = {row[0]: dict(zip(header[1:], row[1:], strict=True)) for row in cells}
+    main = {
+        rows[6][at - 1]: {row[at - 1]: row[at] for row in rows[7:end] if row[at] is not None}
+        for at, title in enumerate(rows[6])
+        if title == "Relativity"
+    }
+    one, two = names
+    keys = ([k if k in main[name] else ANY_OTHER for k in map(spell, X[name])] for name in names)
+    return [rows[1][2] * main[one][a] * main[two][b] * pair[a][b] for a, b in zip(*keys)]
+
+
+_LEVELS = {
+    "grouped": ["A", "B", "C", "D"],
+    "whole numbers": [1, 2, 3, 4],
+    "days": list(pd.date_range("2025-01-01", periods=4)),
+    "month ends": [
+        *(pd.date_range("2025-02-01", periods=2, freq="MS") - pd.Timedelta("1us")),
+        *pd.date_range("2025-02-01", periods=2, freq="MS"),
+    ],
+    "number beside its text": [1, "1", "2", "3"],
+}
+_NEW = {"grouped": "North", "whole numbers": 9, "days": pd.Timestamp("2030-01-01")}
+_NEW["month ends"] = _NEW["days"]
+
+
+@pytest.mark.parametrize("down", [True, False], ids=["down the side", "across the top"])
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+@pytest.mark.parametrize("kind", _LEVELS)
+def test_a_saved_pair_of_factors_rates_fitted_and_new_levels_as_predict_does(
+    tmp_path, kind, engine, down
+):
+    """A workbook loader reading grouped factors, numeric codes, dates, sub-millisecond timestamps or mixed-type labels would miss a cell or pick the wrong prediction."""
+    levels, lss = _LEVELS[kind], engine == "SuperLSS"
+    at, cover = np.repeat(np.arange(4), 100), np.tile([0, 1], 200)
+    name = "code" if lss else 2  # Exercise an integer column name in SuperGLM.
+    code = pd.Series([levels[i] for i in at], name=name)
+    X = pd.DataFrame({name: code, "cover": np.array(["P", "Q"])[cover]})
+    y = np.array([[6.0, 9.0], [2.0, 8.0], [4.0, 1.0], [3.0, 5.0]])[at, cover]
+    options = {"base": levels[1]}
+    if kind == "grouped":
+        options = {"base": "C", "grouping": sg.collapse_levels(code, groups={"North": ["A", "B"]})}
+    one, two = sg.cat(name, unseen="base", **options), sg.cat("cover")
+    terms = [one, two, sg.interaction(one, two) if down else sg.interaction(two, one)]
+    # Export with float-typed whole-number codes to verify keys keep their fitted spelling.
+    frame = X.astype({name: float}) if kind == "whole numbers" else X
+    path = tmp_path / "t.xlsx"
+    if lss:
+        model = sg.SuperLSS(sg.PoissonLS(), mean=terms).fit(X, y)
+        if kind in ("grouped", "number beside its text"):
+            with pytest.raises(ValueError, match="groups levels|would both read"):
+                model.export_rating_tables(path, frame)
+            return
+        model.export_rating_tables(path, frame)
+    else:
+        model = sg.SuperGLM(family="poisson", terms=terms, selection_penalty=0).fit(X, y)
+        model.export_rating_tables(path, frame, y, impact_bins=())
+    new = pd.DataFrame({name: [_NEW.get(kind, "new")] * 2, "cover": ["P", "Q"]})
+    quotes = pd.concat([X, new], ignore_index=True)
+    spell = str if lss else (lambda v: str(v) if getattr(v, "microsecond", 0) else v)
+    names = (name, "cover") if down else ("cover", name)
+    with pytest.warns(UserWarning, match="unseen at fit"):
+        expected = model.predict(quotes)
+    np.testing.assert_allclose(_rate_pair(path, quotes, names, spell), expected, rtol=1e-12)
+
+
+def test_a_level_named_as_the_new_level_row_is_refused_inside_a_group():
+    """A fitted level named ``(any other level)`` hidden inside a group would export two rows under that key instead of being refused."""
+    X = pd.DataFrame({"g": np.repeat([ANY_OTHER, "b", "c"], 40)})
+    groups = sg.collapse_levels(X.g, groups={"North": [ANY_OTHER, "b"]})
+    term, y = sg.cat("g", unseen="base", base="c", grouping=groups), np.arange(120) % 5
+    model = sg.SuperGLM(family="poisson", terms=[term]).fit(X, y)
+    with pytest.raises(ValueError, match=r"both read '\(any other level\)'"):
+        model.rating_table_payload(X, y, impact_bins=())

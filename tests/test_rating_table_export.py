@@ -13,6 +13,7 @@ import pytest
 from openpyxl import load_workbook
 from openpyxl.utils.cell import range_boundaries
 
+import superglm as sg
 from superglm import (
     Categorical,
     Constraint,
@@ -760,7 +761,8 @@ def test_default_selected_bins_are_150():
     assert payload.selected_n_bins == 150
     assert isinstance(payload.summary, SummaryExportPayload)
     assert not hasattr(payload, "summary_lines")
-    assert len(age_block.table) <= 150
+    # Initial 150 bands plus splits where this noisy curve varies by more than 10%.
+    assert 150 < len(age_block.table) < 1.1 * 150
     assert {"age", "Relativity", "Weight"} <= set(age_block.table.columns)
 
 
@@ -1185,7 +1187,7 @@ _CONTINUOUS_KIND_CLAIMS = (
     # ``to - from`` has no such column to divide by.
     "u = (x - lower) / (upper - lower)",
     "a band for each number",
-    "13.5% out",
+    "6.4% out",
     "SEVEN columns rather than three",
     "both bounds back out of the interval key",
     "un-upgraded loader still reads it as a step function",
@@ -1249,6 +1251,7 @@ def test_both_export_entry_points_document_the_continuous_kind_mode(entry_point)
     assert ", ".join(f"``{column}``" for column in _PPFORM_COLUMNS) in doc
 
 
+@pytest.mark.pins_behaviour
 def test_the_continuous_kind_documentation_states_what_the_payload_emits():
     """Every claim asserted here is measured here and stated there.
 
@@ -1273,15 +1276,18 @@ def test_the_continuous_kind_documentation_states_what_the_payload_emits():
 
     # ``n_bins`` is a budget: 30 whole ages under it get one row each, a budget of
     # 29 forces binning, and 30 ages with half-integer decimals bin into fewer rows.
-    def ages(model, X, n_bins):
-        payload = build_rating_table_payload(model, X, y, n_bins=n_bins)
+    def ages(model, X, n_bins, band_max_error=0.10):
+        payload = build_rating_table_payload(
+            model, X, y, n_bins=n_bins, band_max_error=band_max_error
+        )
         return next(block for block in payload.main_effects if block.name == "age")
 
     assert ages(model, X, 150).kind == "continuous"
     assert len(ages(model, X, 150).table) == X["age"].nunique() == 30
     assert len(ages(model, X, 29).table) < 30
     halved, X_halved, _ = _fit_ppform_doc_model(age_step=0.5)
-    assert len(ages(halved, X_halved, 150).table) < X_halved["age"].nunique() == 30
+    # Use band_max_error=1.0 so high-variation splitting does not add extra rows on this noisy curve.
+    assert len(ages(halved, X_halved, 150, 1.0).table) < X_halved["age"].nunique() == 30
 
     for function in _CONTINUOUS_KIND_ENTRY_POINTS.values():
         assert "``Polynomial`` terms stay binned" in _flat(function.__doc__ or "")
@@ -1348,7 +1354,7 @@ def test_the_unbounded_tails_survive_the_workbook_as_text(tmp_path):
         "content digest",
         "`Polynomial` terms stay binned",
         "30 distinct ages export as 30 rows",
-        "13.5% out",
+        "6.4% out",
         "`Constraint.postfit`",
         "allow_unbounded_extrapolation=True",
     ):
@@ -3581,3 +3587,56 @@ def test_export_writes_no_file_for_an_unsupported_format(tmp_path, name, format,
         export_rating_tables(model, target, X, y, sample_weight=w, format=format)
 
     assert not target.exists()
+
+
+def test_export_refuses_a_folder_by_name(tmp_path):
+    """Passing a directory path to ``export_rating_tables`` would fail with an unsupported-format or openpyxl OS error instead of stating that the path is a folder."""
+    model, X, y, w = _fit_export_model()
+    for format in (None, "xlsx"):
+        with pytest.raises(ValueError, match="is a folder"):
+            export_rating_tables(model, tmp_path, X, y, sample_weight=w, format=format)
+
+
+def _coded_book(codes):
+    """400 rows with one of four codes in ``g`` and a Poisson response."""
+    g = pd.Series(codes)[np.random.default_rng(7).integers(0, 4, 400)].reset_index(drop=True)
+    return pd.DataFrame({"g": g}), np.random.default_rng(8).poisson(1.0, 400) + 1.0
+
+
+@pytest.mark.parametrize(
+    "term",
+    [sg.cat("g"), sg.term("g", OrderedCategorical(order=["1", "2", "3", "4"]))],
+    ids=["factor", "ordered, declared as text"],
+)
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+def test_a_level_holds_its_weight_whatever_number_type_spells_it(term, engine):
+    """Whole-number level codes exported from a float column would report ``Weight`` 0 on every level."""
+    X, y = _coded_book([1, 2, 3, 4])
+    decimals = X.astype(float)
+    if engine == "SuperGLM":
+        model = SuperGLM(family="poisson", terms=[term]).fit_reml(X, y)
+        block = model.rating_table_payload(decimals, y, impact_bins=()).main_effects[0]
+    else:
+        model = sg.SuperLSS(sg.GammaLS(), mean=[term]).fit_reml(X, y)
+        block = model.rating_table_payload(decimals).parameters[0].main_effects[0]
+    assert list(block.table["Weight"]) == list(np.bincount(X["g"])[1:])
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ["=1+1", "+44", "-3", "@home"],
+        ["#N/A", "b", "c", "d"],
+        [2**53 + 1, 2**53 + 3, 2**53 + 5, 2**53 + 7],
+        pd.interval_range(0, 4),
+    ],
+    ids=["formula", "error", "whole numbers past 2**53", "bands"],
+)
+def test_a_label_excel_would_change_is_saved_as_its_text(tmp_path, codes):
+    """Formula-like labels, error text, integers past ``2**53`` or ``pd.Interval`` bands would be corrupted by Excel or rejected during workbook export."""
+    X, y = _coded_book(codes)
+    model = SuperGLM(family="poisson", terms=[sg.cat("g")]).fit(X, y)
+    path = export_rating_tables(model, tmp_path / "t.xlsx", X, y, impact_bins=())
+    column = load_workbook(path)["Rating Tables"]["A"][_MAIN_EFFECT_HEADER_ROW:]
+    assert {(cell.value, cell.data_type) for cell in column} == {(str(code), "s") for code in codes}
+    assert all(cell.quotePrefix == (cell.value[0] in "=+-@") for cell in column)

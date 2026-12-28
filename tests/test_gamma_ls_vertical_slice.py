@@ -928,6 +928,7 @@ def _assert_same_basin_then_observables(
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "initial_lambda,outer",
     [(0.1, "efs"), (None, "efs+newton")],
@@ -938,6 +939,7 @@ def test_gamma_two_surface_smoothing_is_start_stable_and_algorithm_matched(
     initial_lambda: float | None,
     outer: Literal["efs", "efs+newton"],
 ) -> None:
+    """Pins that different starting values reach the same GammaLS fit across EFS and EFS+Newton routes."""
     # Hold the EFS penalty start at the original value to isolate coefficient
     # initialization. Information-scaled starts depend on the initial Fisher
     # information; exercise those separately with the full-gradient endgame.
@@ -969,7 +971,6 @@ def test_gamma_two_surface_smoothing_is_start_stable_and_algorithm_matched(
             reml_tol=outer_tolerance,
             max_inner_iter=100,
             inner_tol=inner_tolerance,
-            retain_rows=False,
             practical_reml=False,
             outer=outer,
         )
@@ -1069,7 +1070,6 @@ def _fit_gamma_cross_family_route(
             coefficient_curvature="observed",
         ),
         efs_config=DistributionalEFSConfig(**config_options),
-        retain_rows=False,
         discrete=False,
         chunk_size=None,
     )
@@ -1245,13 +1245,13 @@ def _fit_gamma_compact_route(
         sample_weight=fixture.counts if weights is None and response is None else weights,
         lambdas={"mean:x#wiggle": 0.25 * _per_knot(4), "scale:z#wiggle": 0.5 * _per_knot(4)},
         config=DenseSolverConfig(tolerance=_COMPLETE_FIT_TOLERANCE),
-        retain_rows=False,
         discrete=discrete,
         n_bins=n_bins,
         chunk_size=chunk_size,
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("route", "expected_chunk", "n_bins", "lossless"),
     [
@@ -1266,6 +1266,7 @@ def test_gamma_fixed_fit_matches_dense_on_generic_compact_routes(
     n_bins: int,
     lossless: bool,
 ) -> None:
+    """Pins that chunked and lossless binned routes reproduce the dense fixed-lambda GammaLS fit."""
     fixture = _gamma_surface_fixture(repetitions=4)
     dense = _fit_gamma_compact_route(fixture)
     actual = _fit_gamma_compact_route(
@@ -1295,8 +1296,6 @@ def test_gamma_fixed_fit_matches_dense_on_generic_compact_routes(
             assert all(group.B_unique.shape[0] < 12 for group in groups)
 
     law = (fixture.response, fixture.counts, "prior")
-    assert dense.fit_state.retained_rows is None
-    assert actual.fit_state.retained_rows is None
     if lossless:
         _assert_fit_reproducibility(dense, actual, fixture.frame, law, law)
     else:

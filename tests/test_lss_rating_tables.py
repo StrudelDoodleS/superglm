@@ -22,6 +22,7 @@ from superglm import (
     GammaLS,
     GaussianLS,
     LogNormalLS,
+    LomaxLSS,
     NegativeBinomialLS,
     Numeric,
     OrderedCategorical,
@@ -509,7 +510,6 @@ def _summary_sheet(path):
 
 def test_the_summary_names_each_parameter_as_the_editor_does_with_its_code_name_beside(tmp_path):
     from superglm.editor.display import parameter_display
-    from superglm.export.lss_rating_tables import parameter_label
 
     model, X, offsets = negative_binomial()
     path = model.export_rating_tables(tmp_path / "nb.xlsx", X, offsets=offsets)
@@ -518,10 +518,16 @@ def test_the_summary_names_each_parameter_as_the_editor_does_with_its_code_name_
         ("Mean", "mean", "Mean"),
         ("Overdispersion", "theta", "Overdispersion"),
     ]
-    # The names are the editor's own, so the workbook and the editor read alike.
-    for family in (LogNormalLS(), GammaLS(), NegativeBinomialLS(), TweedieLSS()):
-        for spec in family.parameters:
-            assert parameter_label(spec.name) == parameter_display(spec, average=False).label
+    # Each family supplies its own parameter display names, matching the editor (not a fixed lookup table).
+    X, y = pd.DataFrame({"g": ["a", "b"] * 60}), np.random.default_rng(3).gamma(2.0, 1.0, 120)
+    for family in (GaussianLS(), LomaxLSS(), LogNormalLS(), GammaLS()):
+        names = {
+            spec.name: parameter_display(spec, average=False).label for spec in family.parameters
+        }
+        model = SuperLSS(family, **{family.parameters[0].name: [cat("g")]}).fit_reml(X, y)
+        tables = model.rating_table_payload(X).parameters
+        assert {table.parameter: table.label for table in tables}.items() <= names.items()
+        assert "scale" in {table.parameter for table in tables}
 
 
 def test_the_summary_has_a_floor_column_only_when_a_parameter_has_a_floor(tmp_path):

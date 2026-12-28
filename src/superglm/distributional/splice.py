@@ -763,11 +763,11 @@ def _boolean(right: NDArray) -> NDArray:
 
 def _lambda_error(role: str, error: ValueError) -> ValueError | None:
     """A piece's refusal of ``lambdas`` names, restated in the splice's names."""
-    problem, _, names = str(error).partition(": ")
-    if problem not in ("unknown penalty lambda names", "missing penalty lambda names"):
+    problem, found, names = str(error).partition(" penalty lambda names: ")
+    if not found:
         return None
     qualified = ", ".join(f"{role}.{name}" for name in ast.literal_eval(names))
-    if problem.startswith("unknown"):
+    if problem == "unknown":
         return ValueError(
             f"lambdas has {role} names the {role} does not have: {qualified}. Copy the names "
             "from a fitted splice's lambdas_."

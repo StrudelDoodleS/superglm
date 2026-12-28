@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Hashable, Mapping
+from collections import Counter
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, replace
+from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +27,7 @@ from superglm.features.interaction import (
     SplineCategorical,
     SplineNumeric,
     average_numbers,
+    interaction_cells,
 )
 from superglm.features.missing import (
     LEVEL,
@@ -121,7 +124,9 @@ class InteractionTableBlock:
     of the number (documented in ``note``).
     A ``FactorSmooth`` also exports as ``"spline_cells"``, with one column per
     fitted level (keyed by the level value) and a trailing ``ANY_OTHER`` column
-    at ``1.0`` for unlisted levels (omitted under ``unseen="error"``).
+    at ``1.0`` for unlisted levels (omitted under ``unseen="error"``). A ``Categorical``
+    parent that predicts unseen levels adds an ``ANY_OTHER`` row or column copying the
+    level it routes unseen levels to.
     Recording ``kind`` here lets ``_gridded_interaction_names`` read
     the approximation set directly from the built blocks.
     """
@@ -262,7 +267,11 @@ def _preflight_rating_table_terms(model: SuperGLM) -> None:
 
 
 def _require_excel_format(file_path: Path, format: str | None) -> None:
-    """Refuse any export format but Excel, named by ``format`` or the file suffix."""
+    """Raise ``ValueError`` if ``file_path`` is a folder or the export format is not Excel."""
+    if file_path.is_dir():
+        raise ValueError(
+            f"{str(file_path)!r} is a folder, not a file. Pass a workbook path such as 'rates.xlsx' inside it."
+        )
     fmt = (format if format is not None else file_path.suffix).lower().lstrip(".")
     if fmt in {"xlsx", "xlsm", "excel"}:
         return
@@ -626,8 +635,13 @@ def _require_exact_banding_settings(
     A binned offset has no fitted curve to band exactly, so that refusal comes
     before any main effect is solved rather than after.
     """
-    from superglm.diagnostics.discretize import _positive_finite, refuse_exact_factor_smooths
+    from superglm.diagnostics.discretize import (
+        _positive_finite,
+        refuse_exact_factor_smooths,
+        require_bin_strategy,
+    )
 
+    require_bin_strategy(bin_strategy)
     refuse_exact_factor_smooths(model, model._interaction_order, bin_strategy)
     _positive_finite("band_se", band_se)
     _positive_finite("band_max_error", band_max_error)
@@ -711,30 +725,72 @@ def _require_ppform_exportable(
             )
 
 
-def _weights_by_level(
-    values: NDArray,
-    levels: list[str],
-    sample_weight: NDArray | None,
-) -> np.ndarray:
-    weights = (
-        np.ones(len(values), dtype=np.float64)
-        if sample_weight is None
-        else np.asarray(sample_weight, dtype=np.float64)
-    )
-    # Box datetime/timedelta scalars so astype(str) matches str(level) on fitted levels.
-    text = pd.Series(values.astype(object), dtype=object) if values.dtype.kind in "mM" else values
-    grouped = (
-        pd.DataFrame(
-            {
-                "level": pd.Series(text).astype(str),
-                "weight": weights,
-            }
+def _read_at_new(spec: Any) -> Any:
+    """Return the fitted level that a ``Categorical`` routes unseen levels to.
+
+    Returns ``None`` when ``spec`` is not a ``Categorical`` or refuses unseen levels.
+    """
+    if not isinstance(spec, Categorical) or spec.unseen == "error":
+        return None
+    return spec._base_level if spec.unseen == "base" else spec.unseen
+
+
+def as_cell(value: Any) -> Any:
+    """Return ``value``, or ``str(value)`` when a worksheet number or date would lose precision.
+
+    Converts integers outside ``[-2**53, 2**53]`` and timestamps finer than a millisecond
+    (non-zero sub-millisecond microseconds or nanoseconds) to text; other values pass
+    through unchanged.
+    """
+    if isinstance(value, Integral) and abs(int(value)) > 2**53:
+        return str(value)
+    finer = getattr(value, "microsecond", 0) % 1000 or getattr(value, "nanosecond", 0)
+    return str(value) if finer else value
+
+
+def level_table(
+    spec: Any,
+    name: str,
+    column: NDArray,
+    levels: list,
+    relativity: NDArray,
+    weights: NDArray | None,
+    shift: float = 0.0,
+    spell: Callable = as_cell,
+) -> pd.DataFrame:
+    """Return a factor rating table with level, ``Relativity`` and ``Weight`` columns.
+
+    Row weights match ``column`` to ``levels`` using the same value-matching rules as
+    prediction (by text when grouped), excluding blank entries. When the term accepts
+    unseen levels, appends an ``ANY_OTHER`` row holding the unseen-level relativity
+    (``exp(-shift)`` for random effects, or the routed level's relativity for a
+    ``Categorical``) and the total weight of unlisted non-blank rows.
+
+    Applies ``spell`` to turn each level into its cell value, and raises ``ValueError``
+    if two rows would share the same cell value.
+    """
+    rows, distinct = pd.factorize(labelled(spec, column))
+    spelled = getattr(spec, "_canonical", None) or getattr(spec, "_canonical_level_labels", None)
+    labels = np.asarray(distinct if spelled is None else spelled(distinct))
+    if (grouping := getattr(spec, "_grouping", None)) is not None:
+        labels = pd.Series(labels).astype(str).to_numpy()
+    codes = _codes_against(labels, levels)
+    codes = np.append(np.where(codes < 0, len(levels), codes), len(levels) + 1)[rows]
+    held = np.bincount(codes, weights, len(levels) + 2).astype(np.float64)
+    keys, factors = list(levels), list(relativity)
+    if getattr(spec, "unseen", "error") != "error":
+        keys.append(ANY_OTHER)
+        read = _read_at_new(spec)
+        groups = {} if grouping is None else grouping.original_to_group
+        at = [groups.get(level, level) for level in levels]
+        factors.append(np.exp(-shift) if read is None else factors[at.index(read)])
+    keys = [spell(key) for key in keys]
+    if shared := [key for key, rows in Counter(keys).items() if rows > 1]:
+        raise ValueError(
+            f"{name!r} cannot be exported: two rows of its table would both read {shared[0]!r}. "
+            "Rename one of the levels in that column and refit."
         )
-        .groupby("level", sort=False)["weight"]
-        .sum()
-    )
-    level_keys = [str(level) for level in levels]
-    return grouped.reindex(level_keys, fill_value=0.0).to_numpy(dtype=np.float64)
+    return pd.DataFrame({name: keys, "Relativity": factors, "Weight": held[: len(keys)]})
 
 
 def _main_effect_inference(model: SuperGLM, name: str, centering: str) -> TermInference:
@@ -792,16 +848,11 @@ def _categorical_block(
             own = [value for key, value in every.items() if key not in out]
             shift = float(np.mean(own or list(every.values())))
         relativity = np.exp(log_relativity - shift)
-    labels = labelled(spec, X.column_array(name))
     return RatingTableBlock(
         name=name,
         kind="categorical",
-        table=pd.DataFrame(
-            {
-                name: levels,
-                "Relativity": relativity,
-                "Weight": _weights_by_level(labels, levels, sample_weight),
-            }
+        table=level_table(
+            spec, name, X.column_array(name), levels, relativity, sample_weight, shift
         ),
         centering_shift=shift,
         note=note,
@@ -927,13 +978,13 @@ def _unlisted_note(spec: RandomEffect | FactorSmooth) -> str:
 
 
 def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
-    """Raise ``ValueError`` if any term with ``unseen="population"`` has a fitted level named ``ANY_OTHER``.
+    """Raise ``ValueError`` if any term that predicts unseen levels has a fitted level named ``ANY_OTHER``.
 
     That label is reserved for the unlisted-level entry, so a fitted level
     with the same name would leave a loader with two entries under one key.
     """
     for name, spec in specs.items():
-        if getattr(spec, "unseen", None) == "population" and ANY_OTHER in spec._levels:
+        if getattr(spec, "unseen", "error") != "error" and ANY_OTHER in spec._levels:
             raise ValueError(
                 f"{name!r} cannot be exported because it contains a level {ANY_OTHER!r}, "
                 "which is reserved for unlisted levels in the rating table. "
@@ -941,35 +992,61 @@ def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
             )
 
 
-def with_any_other(
-    block: RatingTableBlock, spec: RandomEffect, column: NDArray, weights: NDArray
-) -> RatingTableBlock:
-    """Return ``block`` with prediction-matched weights, notes, and any trailing ``ANY_OTHER`` row.
-
-    Recomputes each fitted row's ``Weight`` by value matching (the same rule
-    as prediction) and excludes blank entries from every row. When
-    ``spec.unseen == "population"``, appends ``ANY_OTHER`` with factor
-    ``exp(-block.centering_shift)`` and the weight of unlisted non-blank
-    rows; omits that row under ``unseen="error"``.
-    """
-    read = (
-        "Fitted-level factors (already pulled towards 1 by credibility); "
-        "1 is the middle of the levels, not a base level."
+def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
+    """Return ``block`` with a note stating how unlisted levels are predicted."""
+    if isinstance(spec, RandomEffect):
+        read = (
+            "Fitted-level factors (already pulled towards 1 by credibility); "
+            "1 is the middle of the levels, not a base level."
+        )
+        return replace(block, note=_joined(block.note, read, _unlisted_note(spec)))
+    if (read := _read_at_new(spec)) is None:
+        return block
+    return replace(
+        block,
+        note=_joined(block.note, f"{ANY_OTHER}: unlisted levels are predicted as {str(read)!r}."),
     )
-    note, levels = _joined(block.note, read, _unlisted_note(spec)), spec._levels
-    codes = _codes_against(column, levels)
-    listed, unlisted = codes >= 0, (codes < 0) & ~pd.isna(column)
-    table = block.table.assign(Weight=np.bincount(codes[listed], weights[listed], len(levels)))
-    if spec.unseen == "population":
-        last = [ANY_OTHER, np.exp(-block.centering_shift), np.sum(weights[unlisted])]
-        table = pd.concat([table, pd.DataFrame([last], columns=table.columns)], ignore_index=True)
-    return replace(block, table=table, note=note)
+
+
+def _as_listed(table: pd.DataFrame, spec: Any, axis: int, spell: Callable) -> pd.DataFrame:
+    """Align ``table`` along ``axis`` (0 for rows, 1 for columns) to the levels of ``spec``'s main table.
+
+    Leaves non-``Categorical`` axes unchanged. Expands grouped factors to their
+    original levels, maps any fitted level missing from ``table`` to the base level,
+    appends ``ANY_OTHER`` when ``spec`` predicts unseen levels, and formats keys via
+    ``spell``.
+    """
+    if not isinstance(spec, Categorical):
+        return table
+    keys = list(table.columns[1:] if axis else table.iloc[:, 0])
+    reads = {level: level for level in (*keys, *spec._levels)}
+    if (grouping := spec._grouping) is not None:
+        reads = {level: grouping.original_to_group[level] for level in grouping.all_original_levels}
+    if (read := _read_at_new(spec)) is not None:
+        reads[ANY_OTHER] = read
+    at, fitted = {level: place for place, level in enumerate(keys)}, set(spec._levels)
+    places = [at.get(read, at[spec._base_level]) for read in reads.values() if read in fitted]
+    levels = [spell(level) for level, read in reads.items() if read in fitted]
+    if levels == keys:
+        return table
+    if axis:
+        table = table.iloc[:, [0, *(place + 1 for place in places)]]
+        return table.set_axis([table.columns[0], *levels], axis=1)
+    table = table.iloc[places].reset_index(drop=True)
+    table.isetitem(0, pd.Series(levels, dtype=object))
+    return table
 
 
 def with_blank_cells(
-    block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any]
+    block: InteractionTableBlock, ispec: Any, specs: Mapping[Any, Any], spell: Callable = as_cell
 ) -> InteractionTableBlock:
-    """Add 1.0 ``"(missing)"`` row/column entries and numeric-blank notes to an interaction block."""
+    """Return ``block`` with ``"(missing)"`` entries, notes and each categorical parent's main-table levels.
+
+    Appends ``1.0`` ``"(missing)"`` entries for parents that opt in to blanks (or a
+    training-average note for numeric slopes), then aligns each ``Categorical``
+    parent's axis to its main table via ``_as_listed`` using ``spell``. Leaves
+    ``FactorSmooth`` blocks unchanged because prediction refuses blanks there.
+    """
     if isinstance(ispec, FactorSmooth):
         return block  # Prediction refuses blanks in either FactorSmooth column.
     one, two = (specs.get(name) for name in ispec.parent_names)
@@ -986,7 +1063,18 @@ def with_blank_cells(
     if getattr(one, "_blank", None) is not None and LEVEL not in set(table.iloc[:, 0]):
         row = pd.DataFrame([[LEVEL, *np.ones(table.shape[1] - 1)]], columns=table.columns)
         table = pd.concat([table.astype({table.columns[0]: object}), row], ignore_index=True)
+    table = _as_listed(_as_listed(table, two, 1, spell), one, 0, spell)
     return replace(block, table=table, note=note)
+
+
+def pair_block(name: str, raw: dict, parent1: str, sign: float = 1.0) -> InteractionTableBlock:
+    """Return a categorical interaction's cell block, keyed by raw fitted levels and raised to ``sign``."""
+    # Look up by level pair rather than "level1:level2" strings, which collide if a level contains a colon.
+    cells, levels1, levels2 = interaction_cells(raw), raw["levels1"], raw["levels2"]
+    values = [[cells.get((one, two), 1.0) ** sign for two in levels2] for one in levels1]
+    table = pd.DataFrame(values, columns=pd.Index(levels2, dtype=object))
+    table.insert(0, _row_key_header(parent1, levels2), pd.Series(levels1, dtype=object))
+    return InteractionTableBlock(name=name, table=table, kind="cells")
 
 
 def _fit_used_offset(model: SuperGLM) -> bool:
@@ -1027,9 +1115,9 @@ def _require_log_link_export(model: SuperGLM) -> None:
 def _require_distinct_level_texts(model: SuperGLM) -> None:
     """Raise ``ValueError`` when a curve-by-level interaction has distinct levels with the same text.
 
-    A ``SplineCategorical`` keys columns by level text, so ``1`` and ``"1"``
-    would collide on one column. A ``FactorSmooth`` uses raw level values as
-    column headers, but text-comparing readers still could not tell them apart.
+    ``SplineCategorical`` and ``FactorSmooth`` both use raw level values as column
+    headers, but a reader comparing text could not distinguish levels such as ``1``
+    and ``"1"``.
     """
     for name in model._interaction_order:
         ispec = model._interaction_specs[name]
@@ -1822,7 +1910,7 @@ def _continuous_interaction_block(
     (rows, at1), (columns, at2) = (
         _grid_axis_keys(model, parent, nodes) for parent, nodes in ((parent1, x1), (parent2, x2))
     )
-    table = pd.DataFrame(relativity[np.ix_(at1, at2)], columns=[str(key) for key in columns])
+    table = pd.DataFrame(relativity[np.ix_(at1, at2)], columns=columns)
     table.insert(0, _row_key_header(parent1, columns), rows)
     return InteractionTableBlock(name=name, table=table, kind=kind, note=note)
 
@@ -1862,7 +1950,12 @@ def _number_by_factor_block(
     held = {at: ends for at, ends in raw["held_ranges"].items() if at != ispec._base_level}
     if held:
         # Predictions clamp the numeric column to a separated level's observed range.
-        ranges = ", ".join(f"{_fmt(lo)} to {_fmt(hi)} at {at}" for at, (lo, hi) in held.items())
+        members = getattr(ispec._cat_grouping, "group_to_originals", {})
+        ranges = ", ".join(
+            f"{_fmt(lo)} to {_fmt(hi)} at {level}"
+            for at, (lo, hi) in held.items()
+            for level in members.get(at, [at])
+        )
         block = replace(
             block,
             note=(
@@ -1881,6 +1974,7 @@ def _spline_categorical_block(
     sample_weight: NDArray | None,
     n_bins: int,
     bin_strategy: str,
+    band_max_error: float,
     banded: pd.DataFrame | None = None,
 ) -> InteractionTableBlock:
     """A per-level spline deviation as one relativity per row key and level.
@@ -1908,7 +2002,6 @@ def _spline_categorical_block(
         has_ordinal_parent,
         ordinal_parent_cells,
         spline_categorical_bins,
-        stretch_ends,
     )
 
     parent1, axis = ispec.parent_names[0], axis_term(ispec)
@@ -1932,13 +2025,14 @@ def _spline_categorical_block(
         rows = paired(ispec, x)
         x = x[rows]
         edges, log_deviation = spline_categorical_bins(
+            model,
             ispec,
             _interaction_beta(model, name),
             x,
             geometry_weight[rows],
             n_bins,
             bin_strategy,
-            stretch_ends(model, axis, x, n_bins),
+            band_max_error,
         )
         keys = _interval_keys(edges[:-1], edges[1:], closed=closed)
         kind = "spline_cells"
@@ -1950,14 +2044,13 @@ def _spline_categorical_block(
         )
         return block if note is None else replace(block, note=f"{block.note}. {note}")
     curves, ones = np.exp(log_deviation).T, np.ones(len(keys))
+    # Key columns by raw level value, matching the factor's own main-effect rows.
+    factor = dict(zip(ispec.banded_levels, curves, strict=True))
     if isinstance(ispec, FactorSmooth):
-        # Key columns by the raw level value, matching random-effect rows so value lookups find them.
-        factor = dict(zip(ispec.banded_levels, curves, strict=True))
         levels = [*factor, *([ANY_OTHER] if ispec.unseen == "population" else [])]
         note = _joined(note, _unlisted_note(ispec))
     else:
-        factor = dict(zip(map(str, ispec._non_base), curves, strict=True))
-        levels = [str(level) for level in ispec._cat_levels]
+        levels = ispec._cat_levels
     columns = {_row_key_header(parent1, levels): keys}
     for level in levels:
         columns[level] = factor.get(level, ones)
@@ -1971,6 +2064,7 @@ def _interaction_blocks(
     frame: EagerFrame | None = None,
     sample_weight: NDArray | None = None,
     bin_strategy: str = "exposure_quantile",
+    band_max_error: float = 0.10,
     banded_tables: dict[str, pd.DataFrame] | None = None,
 ) -> list[InteractionTableBlock]:
     from superglm.diagnostics.discretize import is_spline_categorical
@@ -1988,7 +2082,15 @@ def _interaction_blocks(
             banded = banded_tables.get(name) if banded_tables is not None else None
             blocks.append(
                 _spline_categorical_block(
-                    model, name, ispec, frame, sample_weight, n_bins, bin_strategy, banded
+                    model,
+                    name,
+                    ispec,
+                    frame,
+                    sample_weight,
+                    n_bins,
+                    bin_strategy,
+                    band_max_error,
+                    banded,
                 )
             )
             continue
@@ -2038,24 +2140,10 @@ def _interaction_blocks(
                 f"Interaction {name!r} is not yet exportable as a rating table."
             )
 
-        from superglm.features.interaction import interaction_cells
-
-        levels2 = raw["levels2"]
-        cells = interaction_cells(raw)
-        rows = [
-            [level1, *(cells.get((level1, level2), 1.0) for level2 in levels2)]
-            for level1 in raw["levels1"]
-        ]
-        columns = [_row_key_header(parent1, levels2), *levels2]
-        table = pd.DataFrame(rows, columns=columns)
         from superglm.model.separated_levels import marked_cells
 
-        marked = marked_cells(model, name)
-        blocks.append(
-            InteractionTableBlock(
-                name=name, table=table, kind="cells", note=separated_block_note(model, name, marked)
-            )
-        )
+        note = separated_block_note(model, name, marked_cells(model, name))
+        blocks.append(replace(pair_block(name, raw, parent1), note=note))
     return [
         with_blank_cells(block, model._interaction_specs[block.name], model._specs)
         for block in blocks
@@ -2318,13 +2406,9 @@ def build_rating_table_payload(
     ``Categorical``, ``OrderedCategorical``, ``Numeric``, ``Piecewise``, and
     categorical-by-categorical (or ordinal-parent spline-by-categorical, or
     ordinal-by-ordinal tensor) interactions are tabulated without binning and
-    reproduce ``model.predict`` to float64 round-off. One interaction limitation
-    applies: interactions whose ``Categorical`` parent uses ``grouping=`` are
-    keyed on grouped level labels while the main-effect block expands to raw
-    labels with no map between them (so the multiplicative product contract
-    holds for ungrouped categorical interaction parents). An
-    ``OrderedCategorical`` parent, grouped or not, is keyed on the same raw
-    level labels as its main block.
+    reproduce ``model.predict`` to float64 round-off. Every interaction's rows
+    and columns use the same level keys and types as its parents' main blocks,
+    expanding grouped ``Categorical`` parents to their original levels.
 
     ``RandomEffect`` is also unbinned and matches default ``model.predict`` to
     float64 round-off: one row per fitted level, followed by ``(any other
@@ -2386,8 +2470,13 @@ def build_rating_table_payload(
     - ``"binned"`` approximates each spline or polynomial curve by interval
       averages (geometry-weighted under ``"frequency"``, unweighted per
       positive-weight physical row under ``"prior"``); a bin that no row of
-      positive weight falls in, which ``bin_strategy="uniform"`` can leave, has
-      the curve's relativity inside it. ``n_bins`` is a BUDGET, not a target.
+      positive weight falls in, which ``bin_strategy="uniform"`` or a split
+      across a gap can leave, has the curve's relativity inside it (at a whole
+      number when the column holds only whole numbers). ``n_bins`` is a BUDGET,
+      not a target, though a rating band is halved while the reported main curve
+      (or a companion interaction level's total curve) varies across it by more
+      than ``band_max_error`` and more than four times an even share of its total
+      variation, so gaps or sparse tails can push the row count past ``n_bins``.
       Under ``"exposure_quantile"`` and ``"winsorized"``, a column of whole
       numbers with at most ``n_bins`` distinct values gets a band for each
       number, reading the curve at that value. Every other banded column is an
@@ -2396,8 +2485,8 @@ def build_rating_table_payload(
       their average. In every binned block (main effect, interaction or banded
       offset, under every ``bin_strategy``), the last band's key is right-closed
       at the largest value, such as ``[81.0, 90.0]``. On freMTPL2's log density
-      (1,607 distinct values) at ``n_bins=150``, the worst value reads 13.5% out
-      and 1% of policies read more than 1% out. Under
+      (1,607 distinct values) at ``n_bins=150``, the worst value reads 6.4% out
+      and 0.3% of policies read more than 1% out. Under
       ``bin_strategy="exact"``, the fewest bands up to ``n_bins`` are placed to
       keep the band average within
       ``min(band_se * SE, log(1 + band_max_error))`` of the curve at every
@@ -2459,12 +2548,13 @@ def build_rating_table_payload(
     grid-shaped interaction over a ``Categorical`` or unspec'd parent is refused
     with ``NotImplementedError``. ``SplineCategorical`` interactions on
     numeric parents export as ``"spline_cells"`` blocks keyed on covariate bins
-    and categorical level text (base level ``1.0``; distinct levels sharing one
-    text raise ``ValueError``). A level unseen in training has no column and
-    would be rated as the base level (``1.0``), which matches the model only
-    under ``unseen="base"``; the parent's other unseen-level policies still
-    apply when scoring with the model (the default ``unseen="error"`` raises
-    ``ValueError``, and a named group routes unseen levels to that group). Under
+    and categorical levels (base level ``1.0``; distinct levels sharing one
+    text raise ``ValueError``). When the categorical parent predicts unseen
+    levels (``unseen="base"`` or a named group), the block ends with an
+    ``(any other level)`` column matching the base level (``1.0``) or that
+    group's column; under the default ``unseen="error"``, there is no
+    ``(any other level)`` column because the model raises ``ValueError`` on
+    unseen levels. Under
     non-``"exact"`` strategies, cells are evaluated at bin representatives
     (exact at representatives, approximate between them). When the spline parent
     is an ``OrderedCategorical``, the interaction exports as an exact
@@ -2517,15 +2607,16 @@ def build_rating_table_payload(
     Raises
     ------
     ValueError
-        If ``centering``, ``continuous_kind``, or ``offset_kind`` is invalid;
+        If ``bin_strategy``, ``centering``, ``continuous_kind``, or
+        ``offset_kind`` is invalid;
         if ``band_se`` or ``band_max_error`` is not positive and finite; if
         ``bin_strategy="exact"`` is combined with ``offset_kind="binned"`` on an
         offset-fitted model, a ``FactorSmooth``, a ``Constraint.postfit`` term,
         or an editor-edited model; if the model link is not ``log`` or the
         family is ``Binomial``; if a ``SplineCategorical`` or ``FactorSmooth``
-        has distinct levels sharing the same string text; if a ``RandomEffect``
-        or ``FactorSmooth`` with ``unseen="population"`` has a fitted level
-        named ``"(any other level)"``; if ``offset`` or ``offset_source`` is missing, mismatched,
+        has distinct levels sharing the same string text; if two rows of a factor
+        table would write the same cell value (including a fitted level named
+        ``"(any other level)"`` on a term that predicts unseen levels); if ``offset`` or ``offset_source`` is missing, mismatched,
         non-proportional (``OffsetRelationError``), or exceeds
         ``offset_max_exact_levels`` under ``offset_kind="discrete"``; if
         ``model.predict`` saturates on ``X``; if any emitted relativity or
@@ -2729,9 +2820,7 @@ def build_rating_table_payload(
             main_effects[-1] = with_blanks(
                 block, spec, value, frame.column_array(name), export_weights
             )
-        if isinstance(spec, RandomEffect):
-            values = frame.column_array(name)
-            main_effects[-1] = with_any_other(main_effects[-1], spec, values, export_weights)
+        main_effects[-1] = with_new_level_note(main_effects[-1], spec)
 
     if export_offset is not None:
         if offset_source is None:
@@ -2769,6 +2858,7 @@ def build_rating_table_payload(
         frame=frame,
         sample_weight=sample_weight,
         bin_strategy=bin_strategy,
+        band_max_error=band_max_error,
         banded_tables=selected.interaction_tables if selected is not None else None,
     )
 
@@ -2891,7 +2981,9 @@ def export_rating_tables(
         Relative tolerance when verifying an ``offset_source`` relation.
     n_bins : int, default 150
         Bin budget for binned continuous terms, sampled interaction grids, and
-        maximum band count under ``bin_strategy="exact"``.
+        hard maximum band count under ``bin_strategy="exact"``. Under other
+        strategies, splitting bands that exceed ``band_max_error`` can increase
+        the band count past ``n_bins``.
     impact_bins : tuple of int, default (20, 50, 100, 200, 250)
         Bin counts swept on the discretization-impact sheet alongside ``n_bins``.
         Passing an empty tuple ``()`` leaves the impact table and sheet empty
@@ -2910,7 +3002,10 @@ def export_rating_tables(
     band_se : float, default 1.0
         Pointwise standard-error tolerance under ``bin_strategy="exact"``.
     band_max_error : float, default 0.10
-        Maximum relative error tolerance under ``bin_strategy="exact"``.
+        Maximum relative error tolerance under ``bin_strategy="exact"``. Under
+        other strategies, the relative curve variation across a band above which
+        the band is split, provided it also exceeds four times an even share of
+        the curve's total variation over ``n_bins``.
     format : str or None, default None
         Optional explicit output format (``"xlsx"``, ``"xlsm"``, or ``"excel"``;
         inferred from ``file_path`` when ``None``).
@@ -2930,7 +3025,7 @@ def export_rating_tables(
           (under ``"exposure_quantile"`` and ``"winsorized"``, a whole-number
           column with at most ``n_bins`` distinct values gets a band for each
           number; every other column is approximated — on freMTPL2's log density
-          at ``n_bins=150``, the worst value reads 13.5% out).
+          at ``n_bins=150``, the worst value reads 6.4% out).
         - ``"ppform"`` writes each spline of ``degree <= 3`` in its exact
           piecewise-polynomial form as SEVEN columns rather than three:
           ``<feature>``, ``Relativity``, and ``Weight`` followed by ``a``,

@@ -44,7 +44,9 @@ where p is the model's power.
 A parameter on any other link, such as the identity-link location of a Gaussian, has no table,
 because a term changes it by adding to it. A parameter holding a term that has no exact table is
 also left out: `Polynomial` and `Piecewise` terms, surface interactions (`ti`),
-spline-by-categorical interactions, factor smooths, and grouped categoricals. Each left-out parameter gets one
+spline-by-categorical interactions, factor smooths, and grouped categoricals. A parameter is also
+left out if two rows of a factor table would write the same cell key (for example `1` beside `"1"`,
+or a fitted level named `(any other level)` under `unseen="base"`). Each left-out parameter gets one
 sentence in `payload.omitted`, and the others are still exported. If no parameter qualifies,
 the call raises `ValueError` with every sentence.
 
@@ -56,9 +58,14 @@ the call raises `ValueError` with every sentence.
 as for a SuperGLM workbook in [Deployment](deploy-a-fitted-model.md); a closed spline (`period=`)
 emits bounded `[lower, upper)` rows with the first piece repeated one turn on and writes the same
 whole-turn lookup note above its table (under the block's title) as in `SuperGLM`. A categorical is one factor per level
-against its reference level. A random effect has one factor per fitted level followed by a trailing
-`(any other level)` row at `1.0` for any unlisted level (omitted under `unseen="error"`).
-Random-effect levels keep their raw values, so look them up by value as in a `SuperGLM` workbook,
-whereas categorical levels are stored as text (`str(level)`). A training
+against its reference level, with a trailing `(any other level)` row at its base level's factor when
+`unseen="base"` (and a matching row or column in its interactions). A random effect has one factor per
+fitted level followed by a trailing `(any other level)` row at `1.0` for any unlisted level (omitted
+under `unseen="error"`).
+Random-effect levels keep their raw values (converting worksheet-unsafe values such as
+timestamps finer than a millisecond to text), so look them up by value as in a `SuperGLM`
+workbook. Categorical levels are stored as text (`str(level)` of the level as fitted) in both
+main tables and interaction headings: compare them as text, and convert any column whose type
+has changed since fitting back to its fitted type before looking up a level. A training
 level that is not found is a lookup mistake, not an unseen level. The tables follow the curves the
 model predicts with, so a model whose curves were changed by hand is tabulated as drawn.

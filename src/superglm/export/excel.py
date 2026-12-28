@@ -8,7 +8,7 @@ from typing import BinaryIO
 
 import pandas as pd
 
-from superglm.export.rating_tables import ONE_TURN
+from superglm.export.rating_tables import ONE_TURN, as_cell
 from superglm.features.missing import LEVEL
 
 _TERM_COLUMNS = (
@@ -139,6 +139,26 @@ def _add_excel_table(
     ws.add_table(table)
 
 
+def _put(ws, row: int, column: int, value):
+    """Write ``value`` into one worksheet cell and return the cell.
+
+    Values a worksheet cannot hold accurately (converted via ``as_cell``) and values
+    openpyxl refuses (such as ``pd.Interval`` labels) are written as text. All strings
+    keep data type ``"s"`` so error-like labels stay literal text, and strings starting
+    with ``=``, ``+``, ``-`` or ``@`` set ``quotePrefix`` so spreadsheets never evaluate
+    them as formulas.
+    """
+    value = as_cell(value)
+    cell = ws.cell(row=row, column=column)
+    try:
+        cell.value = value
+    except ValueError:
+        cell.value = value = str(value)
+    if isinstance(value, str):
+        cell.data_type, cell.quotePrefix = "s", value.startswith(("=", "+", "-", "@"))
+    return cell
+
+
 def _write_summary_sheet(ws, summary) -> None:
     from openpyxl.styles import Alignment, Font
 
@@ -178,7 +198,7 @@ def _write_summary_sheet(ws, summary) -> None:
     for row_number, term_row in enumerate(term_rows, start=term_header_row + 1):
         for column, (header, attribute) in enumerate(_TERM_COLUMNS, start=1):
             value = None if term_row is None else getattr(term_row, attribute)
-            cell = ws.cell(row=row_number, column=column, value=value)
+            cell = _put(ws, row_number, column, value)
             if value is not None and header in _TERM_NUMERIC_COLUMNS:
                 cell.number_format = "0.000000E+00" if header == "P Value" else "0.000000"
 
@@ -205,11 +225,11 @@ def _write_dataframe(ws, df: pd.DataFrame, start_row: int, start_col: int) -> tu
     from openpyxl.styles import Font
 
     for c, column in enumerate(df.columns, start=start_col):
-        cell = ws.cell(row=start_row, column=c, value=column)
+        cell = _put(ws, start_row, c, column)
         cell.font = Font(bold=True)
     for r, row in enumerate(df.itertuples(index=False), start=start_row + 1):
         for c, value in enumerate(row, start=start_col):
-            ws.cell(row=r, column=c, value=value)
+            _put(ws, r, c, value)
     return start_row + len(df), start_col + len(df.columns) - 1
 
 
@@ -484,7 +504,7 @@ def _write_rating_blocks(ws, main_effects, interactions) -> None:
         _main_effect_start_columns(main_effects),
         strict=True,
     ):
-        title_cell = ws.cell(row=_MAIN_EFFECT_TITLE_ROW, column=start_col, value=block.name)
+        title_cell = _put(ws, _MAIN_EFFECT_TITLE_ROW, start_col, block.name)
         title_cell.font = Font(bold=True)
         end_row, _ = _write_dataframe(ws, block.table, _MAIN_EFFECT_HEADER_ROW, start_col)
         max_main_row = max(max_main_row, end_row)
@@ -505,7 +525,7 @@ def _write_rating_blocks(ws, main_effects, interactions) -> None:
 
     interaction_row = max_main_row + 3
     for block in interactions:
-        title_cell = ws.cell(row=interaction_row, column=1, value=block.name)
+        title_cell = _put(ws, interaction_row, 1, block.name)
         title_cell.font = Font(bold=True)
         if getattr(block, "note", None):
             ws.cell(row=interaction_row + 1, column=1, value=block.note)
@@ -589,8 +609,6 @@ def write_lss_rating_table_workbook(
     from openpyxl import Workbook
     from openpyxl.styles import Font
 
-    from superglm.export.lss_rating_tables import parameter_label
-
     out = _resolve_workbook_target(target)
     wb = Workbook()
     wb.remove(wb.active)
@@ -620,7 +638,7 @@ def write_lss_rating_table_workbook(
     summary = pd.DataFrame(
         [
             {
-                "Parameter": parameter_label(t.parameter),
+                "Parameter": t.label,
                 "Name in code": t.parameter,
                 "Table": t.quantity,
                 "Link": t.link,

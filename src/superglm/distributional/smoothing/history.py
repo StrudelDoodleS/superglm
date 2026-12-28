@@ -7,7 +7,37 @@ from superglm.distributional.results.iteration import (
     DistributionalEFSConfig,
     DistributionalEFSIteration,
 )
+from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverResult
+
+
+def _released(fit: DenseSolverResult, **released: object) -> DenseSolverResult:
+    """Return a shallow copy of ``fit`` with the named attributes replaced."""
+    # The solver already validated this frozen result and published its
+    # arrays with immutable byte backing. Only private history references
+    # lose arrays; rebuilding would copy geometry and recertify the stop.
+    compact = copy(fit)
+    for name, value in released.items():
+        object.__setattr__(compact, name, value)
+    return compact
+
+
+def release_rows(
+    fit: DenseSolverResult, smoothing: DistributionalEFSResult | None
+) -> tuple[DenseSolverResult, DistributionalEFSResult | None]:
+    """Return copies of ``fit`` and ``smoothing`` with per-row ``eta`` and ``theta`` arrays cleared.
+
+    When ``smoothing`` has ``retain_history_rows=True``, both objects are returned unchanged.
+    """
+    if smoothing is None:
+        return _released(fit, eta=None, theta=None), None
+    if smoothing.config.retain_history_rows:
+        return fit, smoothing
+    searched = smoothing.coefficient_fits
+    bare = {id(each): _released(each, eta=None, theta=None) for each in (fit, *searched)}
+    smoothing = copy(smoothing)
+    object.__setattr__(smoothing, "coefficient_fits", tuple(bare[id(each)] for each in searched))
+    return bare[id(fit)], smoothing
 
 
 def compact_coefficient_history(
@@ -48,10 +78,4 @@ def compact_coefficient_history(
             if fit.terminal_reduced_rank is not None:
                 released["terminal_reduced_rank"] = fit.terminal_reduced_rank.estimability_only()
         if released:
-            # The solver already validated this frozen result and published its
-            # arrays with immutable byte backing. Only private history references
-            # lose arrays; rebuilding would copy geometry and recertify the stop.
-            compact = copy(fit)
-            for name, value in released.items():
-                object.__setattr__(compact, name, value)
-            coefficient_fits[index] = compact
+            coefficient_fits[index] = _released(fit, **released)

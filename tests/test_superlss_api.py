@@ -1069,6 +1069,14 @@ def test_fixed_fit_honours_component_lambda_policy_without_duplicate_input() -> 
     assert model.result_.smoothing_converged is None
 
 
+def test_a_fixed_fit_of_a_curve_without_strengths_points_to_fit_reml() -> None:
+    """Calling ``SuperLSS.fit`` on a model with smooths and no ``lambdas=`` would fail with only internal penalty names instead of pointing to ``fit_reml()``."""
+    frame, response, _, _ = _fixture()
+    model = SuperLSS(GaussianLS(), location=[s("x", k=6)])
+    with pytest.raises(ValueError, match=r"call fit_reml.*'location:x#wiggle'"):
+        model.fit(frame, response)
+
+
 def test_scalar_offset_keyword_is_not_part_of_the_public_fit_contract() -> None:
     frame, response, _, _ = _fixture()
     model = _linear_model()

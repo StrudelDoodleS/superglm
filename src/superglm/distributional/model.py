@@ -1100,7 +1100,10 @@ def _fixed_fit_lambdas(
             "select=False for unpenalized lines, or pass a positive lambda."
         )
     if missing:
-        raise ValueError(f"missing penalty lambda names: {sorted(missing)}")
+        raise ValueError(
+            "fit() does not estimate smoothing parameters; call fit_reml() to estimate them, "
+            f"or supply every value in lambdas=; missing penalty lambda names: {sorted(missing)}"
+        )
     _refuse_aliased_level_constants(resolved, level_constant_floors or {})
     return resolved
 

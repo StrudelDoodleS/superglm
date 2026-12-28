@@ -236,6 +236,15 @@ def _winsorized_edges(x: NDArray, sample_weight: NDArray, n_bins: int) -> NDArra
     return edges
 
 
+def require_bin_strategy(strategy: str) -> None:
+    """Raise ``ValueError`` if ``strategy`` is not a supported binning strategy."""
+    if strategy not in ("exposure_quantile", "uniform", "winsorized", "exact"):
+        raise ValueError(
+            f"Unknown bin_strategy: {strategy!r}. "
+            "Use 'exposure_quantile', 'uniform', 'winsorized' or 'exact'."
+        )
+
+
 def _compute_edges(x: NDArray, sample_weight: NDArray, n_bins: int, strategy: str) -> NDArray:
     """Return ascending rating-band edges for ``x`` under ``strategy``.
 
@@ -259,17 +268,11 @@ def _compute_edges(x: NDArray, sample_weight: NDArray, n_bins: int, strategy: st
         return _uniform_edges(x[sample_weight > 0.0], n_bins)
     elif strategy == "winsorized":
         return _winsorized_edges(x, sample_weight, n_bins)
-    elif strategy == "exact":
-        raise ValueError(
-            "bin_strategy='exact' places bands on a fitted curve and its standard "
-            "errors, and this block has no fitted curve. Use 'exposure_quantile', "
-            "'uniform' or 'winsorized' here."
-        )
-    else:
-        raise ValueError(
-            f"Unknown bin_strategy: {strategy!r}. "
-            "Use 'exposure_quantile', 'uniform', 'winsorized' or 'exact'."
-        )
+    raise ValueError(
+        "bin_strategy='exact' places bands on a fitted curve and its standard "
+        "errors, and this block has no fitted curve. Use 'exposure_quantile', "
+        "'uniform' or 'winsorized' here."
+    )
 
 
 class StretchEnds(NamedTuple):
@@ -281,7 +284,7 @@ class StretchEnds(NamedTuple):
     before: NDArray  # the last value before each stretch that has a start
     inside: NDArray  # the first value inside it
     past: NDArray  # the first value past each stretch that has a stop
-    whole: bool  # whether a stretch starts and every value of the covariate is a whole number
+    whole: bool  # whether every value of the covariate is a whole number
     circle: tuple[float, float] | None = None  # ends (lo, hi) of a closed covariate
     edges: NDArray | None = None  # explicit band edges replacing the binning strategy's
 
@@ -299,8 +302,9 @@ def stretch_ends(model, covariate: Hashable | None, x: NDArray, n_bins: int) -> 
     whole-number covariate, gives each integer of the turn its own band (such as ``[12, 13)``
     for December), seen or not, whenever ``n_bins`` has room for a full turn.
     """
+    whole = bool(np.all(x == np.floor(x)))
     if covariate is None:
-        return StretchEnds(np.empty(0), np.empty(0), np.empty(0), False)
+        return StretchEnds(np.empty(0), np.empty(0), np.empty(0), whole)
     terms = [
         model._interaction_specs[name] for name in banding_companions(model).get(covariate, [])
     ]
@@ -319,9 +323,8 @@ def stretch_ends(model, covariate: Hashable | None, x: NDArray, n_bins: int) -> 
     if period_of(spec) is not None:
         lo, hi = ends = circle(spec)
         first, last = np.ceil([lo, hi]) if lo in x else np.floor([lo, hi]) + 1.0
-        if last - first <= n_bins and np.all(x == np.floor(x)):
+        if last - first <= n_bins and whole:
             edges = np.arange(first, last + 1.0)
-    whole = bool((before.size or edges is not None) and np.all(x == np.floor(x)))
     step = np.spacing(np.maximum(np.abs(before), 1.0))
     inside = np.floor(before) + 1.0 if whole else before + step
     return StretchEnds(before, inside, past, whole, ends, edges)
@@ -354,11 +357,16 @@ def _edges_at_stretch_ends(edges: NDArray, ends: StretchEnds) -> NDArray:
 
 
 def _points_inside(edges: NDArray, whole: bool) -> NDArray:
-    """A value in each band: its middle, a whole number in a band of ``whole`` numbers."""
+    """Return one point inside each rating band: its midpoint, or a whole number near it when ``whole``.
+
+    Falls back to the midpoint for any band containing no whole number in ``[lower, upper)``.
+    """
     lower, upper = edges[:-1], edges[1:]
     middle = 0.5 * lower + 0.5 * upper
     middle = np.where(middle < upper, middle, lower)  # the middle of adjacent doubles is an end
-    return np.maximum(np.floor(middle), lower) if whole else middle
+    below, above = np.floor(middle), np.ceil(middle)
+    near = np.where(below >= lower, below, np.where(above < upper, above, middle))
+    return near if whole else middle
 
 
 def _positive_finite(name: str, value) -> float:
@@ -1052,14 +1060,81 @@ def unidentified_factor_smooths(model) -> dict[Hashable, str]:
     return named
 
 
+#: A rating band is split when a curve's movement across it exceeds both ``band_max_error`` and
+#: this multiple of an even share of the curve's total movement over ``n_bins``.
+_STARVED = 4.0
+
+
+def _curves_on_bands(model, covariate: Hashable, x: NDArray) -> NDArray:
+    """Return the log-scale curves evaluated on the rating bands of ``covariate`` at ``x``.
+
+    Column 0 holds the reported main curve (including any ``sz`` population share
+    from ``_population_share``), followed by each level's total curve (main effect
+    plus deviation) for every interaction banded on ``covariate``
+    (``is_spline_categorical``).
+    """
+    from superglm.model import base
+
+    plan, beta = base._prediction_plan(model), model.result.beta
+    main = share = np.zeros(len(x))
+    for term in plan["features"]:
+        if term["name"] == covariate:
+            main = base._score_feature(term["spec"], x, beta=beta[term["beta_idx"]])
+            share = _population_share(model, covariate, term["spec"], x)
+    columns = [(main + share)[:, None]]
+    for term in plan["interactions"]:
+        ispec = term["spec"]
+        if ispec.parent_names[0] == covariate and is_spline_categorical(ispec):
+            columns.append(main[:, None] + ispec.level_log_deviations(x, beta[term["beta_idx"]]))
+    return np.hstack(columns)
+
+
+def rating_edges(
+    model,
+    covariate: Hashable,
+    x: NDArray,
+    geometry_weight: NDArray,
+    n_bins: int,
+    bin_strategy: str,
+    band_max_error: float,
+    ends: StretchEnds,
+) -> NDArray:
+    """Return ascending rating-band edges for ``covariate`` after splitting high-variation bands.
+
+    Starts from ``bin_strategy``'s edges and ``ends``, then repeatedly halves any band where
+    a curve on ``covariate`` (see ``_curves_on_bands``) varies across five points by more than
+    both ``log1p(band_max_error)`` and ``_STARVED`` times an even share of its initial total
+    movement over ``n_bins``. Splits can push the band count past ``n_bins`` across data gaps
+    or sparse tails. Whole-number columns are split only at whole numbers.
+    """
+    edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
+    whole, limit = ends.whole, None
+    while True:
+        lower, top = edges[:-1], np.nextafter(edges[1:], edges[:-1])
+        if ends.circle is None:
+            top[-1] = edges[-1]  # Open curves close their last band at its upper edge.
+        points = [(1.0 - share) * lower + share * top for share in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        middle = np.ceil(points[2]) if whole else points[2]
+        inside = np.clip(np.floor(points) if whole else points, lower, top)
+        curves = _curves_on_bands(model, covariate, ends.on_curve(inside.ravel()))
+        moves = np.ptp(curves.reshape(*inside.shape, -1), axis=0)
+        if limit is None:
+            limit = np.maximum(np.log1p(band_max_error), _STARVED * moves.sum(axis=0) / n_bins)
+        cut = np.any(moves > limit, axis=1) & (middle > lower) & (middle <= top)
+        if not np.any(cut):
+            return edges
+        edges = np.insert(edges, np.flatnonzero(cut) + 1, middle[cut])
+
+
 def spline_categorical_bins(
+    model,
     ispec,
     beta: NDArray,
     x: NDArray,
     geometry_weight: NDArray,
     n_bins: int,
     bin_strategy: str,
-    ends: StretchEnds,
+    band_max_error: float,
 ) -> tuple[NDArray, NDArray]:
     """Bin a ``SplineCategorical`` covariate and tabulate each level's curve.
 
@@ -1070,22 +1145,32 @@ def spline_categorical_bins(
     workbook ships and the table the sheet measures are one computation.
 
     The bins are the main effect's: the same covariate, geometry weights,
-    ``n_bins`` and strategy through the same ``_compute_edges``, so a binned
+    ``n_bins`` and strategy through the same ``rating_edges``, so a binned
     main effect on this covariate and this block carry identical intervals.
     ``bin_strategy="exact"`` has no edges to compute from the covariate alone:
     it bands curves against their standard errors, jointly with the main
     effect, which ``discretization_impact`` does (``_joint_exact_bands``) and
     ``banded_cells`` reads back.
 
-    A bin is evaluated at its geometry-weighted mean covariate (its midpoint
-    when it holds no mass), which is a POINT, not an average of the curve over
+    A bin is evaluated at its geometry-weighted mean covariate (or a point inside
+    it from ``_points_inside`` — a whole number for whole-number covariates,
+    otherwise its midpoint — when it holds no mass), which is a POINT, not an
+    average of the curve over
     the bin: the table is then the model itself at the representative, for
     every level, whether or not the level has rows in that bin.
-
-    ``ends`` is the covariate's ``stretch_ends``, which the bins keep an edge at.
     """
     x = np.asarray(x, dtype=np.float64)
-    edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
+    ends = stretch_ends(model, axis_term(ispec), x, n_bins)
+    edges = rating_edges(
+        model,
+        ispec.parent_names[0],
+        x,
+        geometry_weight,
+        n_bins,
+        bin_strategy,
+        band_max_error,
+        ends,
+    )
     n_edge_bins = len(edges) - 1
     index = np.clip(np.digitize(x, edges, right=False), 1, n_edge_bins) - 1
 
@@ -1338,7 +1423,7 @@ def _nearest_grid_index(grid: NDArray, x: NDArray) -> NDArray:
     return np.where(take_left, right - 1, right).astype(np.intp)
 
 
-def _population_share(model, name: str, spec, x: NDArray) -> NDArray | float:
+def _population_share(model, name: Hashable, spec, x: NDArray) -> NDArray | float:
     """Return what ``sz`` terms add to main curve ``name`` at ``x``, or 0.0 when none apply."""
     from superglm.features.factor_smooth import population_curve_shift
 
@@ -1437,7 +1522,9 @@ def discretization_impact(
         Link-scale offset aligned to ``X``. Used when comparing original and
         discretized predictions for offset-fitted models.
     n_bins : int, default 100
-        Number of bins per feature (or maximum band count under ``"exact"``).
+        Bin budget per feature (or hard maximum band count under ``"exact"``).
+        Under non-``"exact"`` strategies, splitting bands that exceed
+        ``band_max_error`` can increase the band count beyond ``n_bins``.
         Where a spline-by-categorical interaction is on a stretch of the
         feature, an edge at each stretch end keeps every bin on one side of it;
         each adds at most one bin to ``n_bins``, but counts towards the maximum
@@ -1483,7 +1570,9 @@ def discretization_impact(
         term's log relativity (native centering).
     band_max_error : float, default 0.10
         Under ``"exact"``: the largest relative error of a band factor against
-        the curve.
+        the curve. Under other strategies: the relative curve variation across a
+        band above which the band is split, provided it also exceeds four times
+        an even share of the curve's total variation over ``n_bins``.
 
     Returns
     -------
@@ -1513,6 +1602,7 @@ def discretization_impact(
     if isinstance(n_bins, bool) or not isinstance(n_bins, int | np.integer) or n_bins < 1:
         raise ValueError(f"n_bins must be a positive integer, got {n_bins!r}")
     n_bins = int(n_bins)
+    require_bin_strategy(bin_strategy)
     # Checked under every strategy, as the export does: the defaults are valid.
     band_se = _positive_finite("band_se", band_se)
     band_max_error = _positive_finite("band_max_error", band_max_error)
@@ -1725,8 +1815,8 @@ def discretization_impact(
             band_diagnostics.update(banded.diagnostics)
         else:
             ends = stretch_ends(model, name, x_raw, n_bins)
-            edges = _edges_at_stretch_ends(
-                _compute_edges(x_raw, band_geometry, n_bins, bin_strategy), ends
+            edges = rating_edges(
+                model, name, x_raw, band_geometry, n_bins, bin_strategy, band_max_error, ends
             )
             exact_factors = None
         actual_n_bins = len(edges) - 1
@@ -1920,13 +2010,14 @@ def discretization_impact(
             log_deviation = joint_bands[parent1].cells[name]
         else:
             edges, log_deviation = spline_categorical_bins(
+                model,
                 ispec,
                 beta_term,
                 x_values,
                 geometry_weight[rows],
                 n_bins,
                 bin_strategy,
-                stretch_ends(model, axis, x_values, n_bins),
+                band_max_error,
             )
         band = np.clip(np.digitize(x_values, edges, right=False), 1, len(edges) - 1) - 1
         total_delta[rows] += ispec.banded_deviation(band, labels, log_deviation) - log_rel_exact
