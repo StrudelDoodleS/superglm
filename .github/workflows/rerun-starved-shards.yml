@@ -59,7 +59,7 @@ jobs:
               return never_started or any(STARVED in note["message"] for note in notes)
 
 
-          # The CI workflow has 26 jobs; one page holds 100.
+          # The CI workflow has fewer than 30 jobs; one page holds 100.
           jobs = api(f"repos/{repo}/actions/runs/{run}/attempts/1/jobs?per_page=100")["jobs"]
           not_passed = [job for job in jobs if job["conclusion"] not in ("success", "skipped", "neutral")]
           never_ran = [job["name"] for job in not_passed if starved(job)]

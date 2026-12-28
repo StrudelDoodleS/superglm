@@ -9,9 +9,9 @@ only useful when they reflect what CI runners see, so rebuild the file from the
     uv run python scripts/update_test_durations.py --run 39563911618 --run 39560218439
     uv run python scripts/update_test_durations.py path/to/junit-dir-or-file ...
 
-``--run`` downloads a CI run's artifacts with ``gh``. On master, the Python 3.12
-job runs under coverage, which slows pure-Python tests far more than numerical
-ones, so it is dropped from master runs rather than scaled.
+``--run`` downloads a CI run's artifacts with ``gh``. Python 3.12 shards run
+under coverage, which slows pure-Python tests far more than numerical ones, so
+``--run`` drops them rather than scaling them.
 
 One duration per test: the mean over every runtime and run that executed it. The
 shared fixtures that tests build lazily (an ``lru_cache`` reference) are paid by
@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COVERAGE_RUNTIME = "-py3.12-"  # the master run measures this one under coverage
+COVERAGE_RUNTIME = "-py3.12-"  # matrix runtime CI runs under coverage
 MASTER_EVENTS = ("schedule", "workflow_dispatch")  # events that run ci.yml on master
 DEFAULT_MIN_COVERAGE = 0.995
 PR_BRANCH = "ci/refresh-test-durations"
@@ -658,22 +658,15 @@ def node_id(classname: str, name: str) -> str | None:
 
 
 def download(run: str, repo: str | None, into: Path) -> list[Path]:
-    """Download one CI run's junit files, dropping the coverage runtime on master runs."""
+    """Download one CI run's junit files and return them, omitting the coverage runtime."""
     scope = ["--repo", repo] if repo else []
     subprocess.run(
         ["gh", "run", "download", run, *scope, "-p", "pytest-*", "-D", str(into / run)],
         check=True,
         cwd=ROOT,
     )
-    event = subprocess.run(
-        ["gh", "run", "view", run, *scope, "--json", "event", "--jq", ".event"],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-    ).stdout.strip()
     files = sorted((into / run).rglob("pytest-results*.xml"))
-    return [f for f in files if event == "pull_request" or COVERAGE_RUNTIME not in str(f)]
+    return [f for f in files if COVERAGE_RUNTIME not in str(f)]
 
 
 def read_times(files: list[Path]) -> tuple[dict[str, list[float]], set[str]]:
@@ -797,8 +790,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if any(COVERAGE_RUNTIME in str(f) for f in files):
         print(
-            f"warning: {COVERAGE_RUNTIME} files are timed as given; if they come from a master run, "
-            "they ran under coverage and should be left out (--run drops them itself)",
+            f"warning: {COVERAGE_RUNTIME} files are timed as given; they ran under coverage "
+            "and should be left out (--run drops them itself)",
             file=sys.stderr,
         )
     if not runs and not files and args.latest_master_run:

@@ -392,18 +392,24 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
     # No path filter: every change, including .test_durations, runs the suite.
     assert "paths" not in header
 
-    cases = _compatibility_cases(compatibility_job)
-    assert len(cases) == 17
-    assert set(cases) == {
-        (version, os, group, label, suffix)
-        for version, os, suffix in (
-            ("3.12", "ubuntu-latest", ""),
-            ("3.14", "ubuntu-latest", ""),
-            ("3.13", "windows-2025", " · Windows"),
-            ("3.13", "ubuntu-24.04-arm", " · Linux ARM64"),
-        )
-        for group, label in enumerate("ABCD", start=1)
-    } | {("3.13", "macos-15", 1, "A", " + B + C + D · macOS ARM64")}
+    runtimes = [
+        ("3.14", "ubuntu-latest", ""),
+        ("3.13", "windows-2025", " · Windows"),
+        ("3.13", "macos-26", " · macOS ARM64"),
+        ("3.13", "ubuntu-24.04-arm", " · Linux ARM64"),
+    ]
+    nightly = [("3.12", "ubuntu-latest", ""), *runtimes]
+    for event, expected in {
+        "pull_request": runtimes,
+        "schedule": nightly,
+        "workflow_dispatch": nightly,
+    }.items():
+        cases = _compatibility_cases(compatibility_job, event)
+        assert cases == [
+            (version, os, group, label, suffix)
+            for version, os, suffix in expected
+            for group, label in enumerate("ABCD", start=1)
+        ], event
     assert set(_check_run_names(workflow)["test-compatibility"]) == {
         f"Python {version} · non-browser regression suite · balanced {label}{suffix}"
         for version, _os, _group, label, suffix in cases
@@ -416,22 +422,16 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
     run_steps = re.findall(r"(?ms)^      - name: [^\n]+\n(.*?)(?=^      - |\Z)", compatibility_job)
     runner = "uv run --with mpmath python scripts/run_test_suite.py"
     pytest_steps = [step for step in run_steps if runner in step]
-    assert len(pytest_steps) == compatibility_job.count("scripts/run_test_suite.py") == 3
-    regression, mac_parts, coverage = pytest_steps
+    assert len(pytest_steps) == compatibility_job.count("scripts/run_test_suite.py") == 2
+    regression, coverage = pytest_steps
     # Complementary conditions make coverage replace the normal invocation.
-    assert (
-        "if: github.event_name == 'pull_request' || matrix.runtime.python-version != '3.12'"
-        in regression
-    )
-    assert (
-        "if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'"
-        in coverage
-    )
+    assert "        if: matrix.runtime.python-version != '3.12'\n" in regression
+    assert "        if: matrix.runtime.python-version == '3.12'\n" in coverage
     for step in pytest_steps:
         assert '-m "not browser and not docs"' in step
         assert "--splits 4" in step
-        assert ("--group $group" if step is mac_parts else "--group ${{ matrix.group }}") in step
-    assert "--cov" not in regression + mac_parts
+        assert "--group ${{ matrix.group }}" in step
+    assert "--cov" not in regression
     assert "--cov=superglm" in coverage
     assert "--cov-branch" in coverage
     assert "--cov-report=" in coverage
@@ -441,10 +441,7 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
         for step in run_steps
         if "actions/upload-artifact@" in step and "name: coverage-Linux-py312-" in step
     )
-    assert (
-        "if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'"
-        in upload
-    )
+    assert "        if: matrix.runtime.python-version == '3.12'\n" in upload
     assert "name: coverage-Linux-py312-${{ matrix.group }}" in upload
     assert "path: .coverage.${{ matrix.group }}" in upload
     assert "if-no-files-found: error" in upload
