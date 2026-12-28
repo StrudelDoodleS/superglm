@@ -1326,11 +1326,14 @@ def build_observed_reml_geometry(
     # decides it; the Gram is not consulted, as its rounding may read indefinite.
     decomposition = None
     if column_error is None:
+        spectrum: dict = {}
         try:
             # With non-negative working weights the Hessian is PSD by construction:
             # a negative eigenvalue is formation rounding and defers to the factor below.
             decomposition = (
-                decompose_gram_if_authoritative(hessian, psd_by_construction=True)
+                decompose_gram_if_authoritative(
+                    hessian, psd_by_construction=True, spectrum=spectrum
+                )
                 if nonnegative
                 else decompose_gram(hessian)
             )
@@ -1339,6 +1342,10 @@ def build_observed_reml_geometry(
                 "observed REML coefficient Hessian is indefinite; "
                 "the fitted coefficients do not define a valid Laplace mode"
             ) from error
+        if decomposition is None and groups:
+            from superglm.solvers.irls_direct._finalise import _projected_rank
+
+            decomposition = _projected_rank(dm, groups, observed_w, centered, hessian, spectrum)
     if decomposition is None:
         # As above: the inputs are validated, so a refusal is the iterate's.
         from superglm.inference.covariance import declared_penalty_factor

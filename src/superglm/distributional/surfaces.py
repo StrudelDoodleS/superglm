@@ -38,7 +38,7 @@ from superglm.distributional.family import (
 )
 from superglm.distributional.offsets import offset_columns, take_prediction_replacements
 from superglm.distributional.posterior import (
-    CovarianceKind,
+    CovarianceChoice,
     _prior_weight_law,
     posterior_bounds,
     posterior_draws,
@@ -459,7 +459,7 @@ def risk_curves(
     n_points: int = 100,
     level: float = 0.9,
     n_draws: int = 1000,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
     seed: int = 42,
     offsets: Mapping[str, NDArray] | None = None,
     weights: NDArray | None = None,

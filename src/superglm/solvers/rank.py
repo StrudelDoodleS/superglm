@@ -2993,12 +2993,13 @@ _GREY_GAP = 8.0
 
 def decompose_gram_deflated(
     gram: NDArray,
-    project: Callable[[NDArray], tuple[NDArray, NDArray, int, NDArray]],
+    project: Callable[[NDArray], tuple[NDArray, NDArray, int, NDArray] | None],
     *,
     rows: int,
     structural: Sequence[tuple[slice, NDArray, float]] = (),
     policy: RankPolicy = SHARED_RANK_POLICY,
     spectrum: dict | None = None,
+    floor: float = 0.0,
 ) -> tuple[RankDecomposition | None, dict[str, float]]:
     """The factor-route decision from the formed Gram plus one pass over the rows on its grey subspace.
 
@@ -3061,6 +3062,12 @@ def decompose_gram_deflated(
     differently (``G / (d_i d_j)`` there, ``G / d_i / d_j`` here), by a few
     units in the last place of each entry, inside the formation bound the
     error ``e`` below already carries.
+
+    An eigenvector with eigenvalue ``w`` kept above the split can rotate the
+    null basis by order ``u * lambda_max / w``; setting ``floor`` pulls every
+    direction below ``floor * lambda_max`` into the grey subspace (and assembles
+    the surrogate SVD from the split blocks instead of running a dense SVD).
+    ``project`` may return ``None`` when the caller's route does not apply.
 
     Returns ``(None, info)`` whenever the certificate fails (no split, no gap,
     a grey singular value within the shift of the cut): the caller then runs
@@ -3135,7 +3142,8 @@ def decompose_gram_deflated(
     )
     # Every direction below the floor is grey; the split is searched from the
     # first eigenvalue above it up to the ceiling (that first one at least).
-    first = int(np.searchsorted(values, _GREY_FLOOR * error, side="left"))
+    lowest = max(_GREY_FLOOR * error, floor * largest)
+    first = int(np.searchsorted(values, lowest, side="left"))
     if first >= values.size:
         return None, info
     if first == 0:
@@ -3155,7 +3163,10 @@ def decompose_gram_deflated(
     if split:
         basis = np.zeros((gram.shape[0], split))
         basis[active] = grey / d[:, None]
-        factor, cross, roundings, magnitudes = project(basis)
+        projected = project(basis)
+        if projected is None:
+            return None, info
+        factor, cross, roundings, magnitudes = projected
         factor = np.asarray(factor, dtype=np.float64)
         if factor.shape[0] < split:
             # Fewer rows than grey directions: the factor's missing rows are zero.
@@ -3235,7 +3246,18 @@ def decompose_gram_deflated(
         * d[None, :]
     )
     info["certified"] = 1.0
-    decomposition = decompose_factor(surrogate, policy=policy)
+    svd = None
+    if floor:
+        # Assemble the surrogate's right singular vectors from the split blocks without a
+        # dense SVD: V1 + V2 K' and V2 - V1 K are orthogonal and unit-norm to O(||K||^2),
+        # with S_eq (V2 - V1 K) = [0; R2], so R2's SVD rotates the grey block (no left vectors).
+        above, turn = vectors[:, split:], coupling / values[split:, None]
+        _, low, right = np.linalg.svd(factor)
+        turned = np.hstack((above + grey @ turn.T, (grey - above @ turn) @ right.T))
+        sizes = np.r_[np.sqrt(values[split:]), low]
+        order = np.argsort(-sizes)
+        svd = None, sizes[order], turned[:, order].T
+    decomposition = decompose_factor(surrogate, policy=policy, svd=svd)
     return replace(decomposition, grey_subspace=dict(info)), info
 
 
@@ -3767,6 +3789,7 @@ def decompose_factor(
     policy: RankPolicy = SHARED_RANK_POLICY,
     retain_factor_solve: bool = False,
     column_error: NDArray | None = None,
+    svd: tuple | None = None,
 ) -> RankDecomposition:
     """Decompose a weighted/augmented factor using the factor-space rule.
 
@@ -3775,6 +3798,9 @@ def decompose_factor(
     column formed by cancellation rounds in proportion to its terms. Such a
     column is scaled by at least ``error_scaled_floor``, scaling the errors
     alike (Stewart 1984), and the cut stays at least ``factor_rcond``.
+    When provided, ``svd`` supplies a precomputed ``(U, s, Vh)`` of the
+    column-equilibrated active factor (``U`` may be ``None`` if
+    ``retain_factor_solve`` is false).
     """
     factor = np.asarray(factor, dtype=float)
     if factor.ndim != 2 or not np.all(np.isfinite(factor)):
@@ -3802,7 +3828,7 @@ def decompose_factor(
     # requesting a full U would allocate O(n²) memory.  A wide factor still
     # needs full right vectors so exact row-rank null directions are retained.
     full_matrices = equilibrated.shape[0] < equilibrated.shape[1]
-    left_vectors, singular_values, Vh = np.linalg.svd(
+    left_vectors, singular_values, Vh = svd or np.linalg.svd(
         equilibrated,
         full_matrices=full_matrices,
     )

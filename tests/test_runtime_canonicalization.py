@@ -464,14 +464,14 @@ class TestRuntimeCanonicalization:
 
 
 @pytest.mark.pins_behaviour
-def test_a_shape_repair_keeps_the_centre_a_saved_state_records(monkeypatch) -> None:
-    """Pins a saved model's centre: a postfit repair keeps the centre its state records.
+@pytest.mark.parametrize("recorded", [None, "positive_weight"])
+def test_a_shape_repair_keeps_the_centre_a_saved_state_records(monkeypatch, recorded) -> None:
+    """Pins that a post-fit shape repair preserves the centring convention recorded by a saved model.
 
-    A model saved before the printed centre left out rows of weight zero averaged every stored
-    row and records no ``"centre_rows"``; it is built here by fitting with every row in the
-    centre and removing that entry, which is what unpickling such a model gives. Its repair
-    publishes, as it did when the model was saved. Mutation: the repair's centring guard on the
-    fit's own rows (``_centring_rows``) refuses it, "fitted centering changed".
+    Saved models without ``"centre_rows"`` averaged every stored row, and models recording
+    ``"positive_weight"`` averaged each positive-weight row once. Both preserve their recorded
+    centre during ``apply_shape_postfit``; mutating the guard to use ``_centring_weight`` rejects
+    them with "fitted centering changed".
     """
     from superglm.model import runtime_canonicalize
 
@@ -481,11 +481,17 @@ def test_a_shape_repair_keeps_the_centre_a_saved_state_records(monkeypatch) -> N
     rows = pd.DataFrame({"x": np.r_[x, 5.0]})
     weights = np.r_[np.ones(x.size), 0.0]
     spline = Spline(kind="ps", k=10, constraint=Constraint.postfit.increasing)
-    model = SuperGLM(family="gaussian", features={"x": spline})
+    options, centre = {}, None
+    if recorded:
+        weights[:-1] = 1.0 + 8.0 * (x < 4.0)
+        options, centre = {"weight_semantics": "frequency"}, (weights > 0.0).astype(float)
+    model = SuperGLM(family="gaussian", features={"x": spline}, **options)
     with monkeypatch.context() as patch:
-        patch.setattr(runtime_canonicalize, "_centring_rows", lambda model: None)
+        patch.setattr(runtime_canonicalize, "_centring_weight", lambda model: centre)
         model.fit(rows, np.r_[y, 1.0], sample_weight=weights)
     del model._runtime_canonical_state["centre_rows"]
+    if recorded:
+        model._runtime_canonical_state["centre_rows"] = recorded
     unrepaired = model.predict(rows)
 
     model.apply_shape_postfit(rows, sample_weight=weights)

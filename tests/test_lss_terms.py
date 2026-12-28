@@ -948,6 +948,10 @@ def test_summary_table_keeps_the_level_term_an_sz_smooth_aliases(absorbed_case) 
     basis the same alias split between the two terms by seed and lambda --
     ``g`` kept 0 to ``K - 1`` columns over 12 seeds x 2 lambdas, K = 3 to 6 --
     and this fixture happened to give ``g`` none.
+
+    Because the split between ``g`` and the smooth's level constants is not uniquely
+    determined by the rows, ``g`` has blank standard errors and no test, while the
+    smooth keeps its own test.
     """
     from superglm.distributional import terms as module
 
@@ -956,9 +960,11 @@ def test_summary_table_keeps_the_level_term_an_sz_smooth_aliases(absorbed_case) 
 
     assert fitted.inference.term_edf["location:g"] == pytest.approx(2.0, abs=1e-12)
     kept = table[(table["parameter"] == "location") & (table["term"] == "g")].iloc[0]
-    assert kept["note"] == ""
-    assert float(kept["statistic"]) > 0.0
-    assert set(table["note"]) == {""}
+    assert kept["note"] == module.UNTOLD_NOTE and np.isnan(kept["statistic"])
+    assert set(table["note"]) == {"", module.UNTOLD_NOTE}
+    assert table.loc[table["term"] == "x:g:sz", "statistic"].item() > 0.0
+    # The location intercept is aliased with the base level's smooth constant; scale's is identified.
+    assert np.isnan(table.loc[table["term"] == "(intercept)", "se"]).tolist() == [True, False]
     # The note itself: a level term left with no estimable direction names the
     # interaction that spans it.
     assert module._absorption_note(fitted, "location", "g", 0.0, np.ones(1)) == "absorbed by x:g:sz"

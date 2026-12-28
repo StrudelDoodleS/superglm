@@ -233,6 +233,7 @@ def strip_qp_constraints(groups: list[GroupSlice]) -> list[tuple[int, Any, Any]]
         saved_state.append((group_index, group.monotone_engine, group.constraints))
         group.monotone_engine = None
         group.constraints = None
+        group.rules_set_aside = True
     return saved_state
 
 
@@ -255,6 +256,7 @@ def restore_qp_constraints(model, saved_state: list[tuple[int, Any, Any]]) -> No
     for group_index, monotone_engine, constraints in saved_state:
         group = groups[group_index]
         group.monotone_engine = monotone_engine
+        group.rules_set_aside = False
 
         spec = model._specs.get(group.feature_name)
         if spec is None:

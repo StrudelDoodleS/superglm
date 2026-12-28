@@ -103,7 +103,7 @@ from superglm.solvers.clip_rows import (
     unheld_weights,
     weighted_deviance_sum,
 )
-from superglm.solvers.dispersion import likelihood_scale_method, scale_method
+from superglm.solvers.dispersion import likelihood_scale_method, scale_method, training_divisor
 from superglm.solvers.mode_score import corrected_two_pass_pair
 from superglm.solvers.rank import (
     RankDecomposition,
@@ -541,6 +541,24 @@ def _large_shape_gamma_rows(probability, shape, log_ratio, *, upper=False):
         root = np.sqrt(shape[large])
         probability[large] = log_tail_cdf(root * log_ratio[large], 1.0 / root, upper=upper)
     return probability
+
+
+def training_leverage(model) -> NDArray:
+    """Return per-row leverages on the model's retained training rows.
+
+    When ``_fit_mu`` is absent, the fitted mean is rebuilt in solver
+    coordinates to match ``model._dm``. Leverage does not depend on observed
+    responses, so ``mu`` stands in for ``y`` with the weight-contract check
+    skipped.
+    """
+    from superglm.solvers.mode_score import linear_predictor
+
+    mu, rows = model._fit_mu, dict(sample_weight=model._fit_weights, offset=model._fit_offset)
+    if mu is None:
+        solved = model._solver_pirls_result()
+        mu = model._link.inverse(linear_predictor(model._dm, solved, model._fit_offset))
+    checked = dict(_fit_data_matches=True, _contract_checked=True)
+    return ModelMetrics(model, y=mu, _mu=mu, **checked, **rows).leverage
 
 
 class ModelMetrics:
@@ -2152,11 +2170,12 @@ class ModelMetrics:
         weights = getattr(model, "_fit_weights", None)
         if weights is None:
             _ = self._active_info  # Raises naming the retained state required.
-        from superglm.solvers.dispersion import CASE_WEIGHTS, pearson_dispersion_denominator
+        from superglm.solvers.dispersion import CASE_WEIGHTS
 
-        residual_df = pearson_dispersion_denominator(
+        residual_df, _ = training_divisor(
             solved_weights(weights, self._result),
             self._result.free_df,
+            partial(training_leverage, model),
             weight_semantics=self._weight_semantics,
         )
         # Scale into the fit inverse's objective unit, matching ``_pearson_dispersion``.
@@ -2176,9 +2195,16 @@ class ModelMetrics:
                 denom_weights = scaled
         else:
             pearson = self._pearson_chi2(denom_weights)
-        residual_df = pearson_dispersion_denominator(
-            denom_weights, edf, weight_semantics=self._weight_semantics
-        )
+        semantics, own = self._weight_semantics, self._X is getattr(self._model, "_fit_X_ref", None)
+        residual_df = pearson_dispersion_denominator(denom_weights, edf, weight_semantics=semantics)
+        guard = getattr(self._model, "_fit_geometry_guard", None)
+        rows = self._X, self._y, self._weights, self._offset
+        if semantics == CASE_WEIGHTS and guard and guard.matches_training(*rows, own_frame=own):
+            residual_df *= self._result.pearson_divisor_ratio or 1.0
+            if self._known_scale:
+                residual_df, _ = training_divisor(
+                    denom_weights, edf, lambda: self._hat_diag, weight_semantics=semantics
+                )
         return max(float(pearson) / residual_df, 0.0)
 
     def _se_unit_exponent(self, scaled):
@@ -2735,6 +2761,7 @@ class ModelMetrics:
             "phi_method": scale_method(self._result),
             "phi_likelihood": self.phi_likelihood,
             "phi_likelihood_method": likelihood_scale_method(self._result),
+            "pearson_divisor_ratio": self._result.pearson_divisor_ratio,
             "deviance": self.deviance,
             "log_likelihood": self.log_likelihood,
             "aic": self.aic,
@@ -2763,6 +2790,7 @@ class ModelMetrics:
         from superglm.model.report_ops import (
             _drop_repaired_basis_detail,
             add_blank_notes,
+            add_thin_factor_note,
             shape_repaired_feature_names,
         )
 
@@ -2770,6 +2798,7 @@ class ModelMetrics:
         if self._fit_geometry_matches:
             coef_rows = self._build_coef_rows(alpha=alpha)
             add_blank_notes(self._model, coef_rows, model_info, alpha)
+            add_thin_factor_note(self._model, coef_rows, model_info)
 
             XtWX_inv_aug, active_groups = self._unscaled_covariance, self._active_info[4]
             basis_detail = build_basis_detail(

@@ -55,7 +55,7 @@ from superglm.solvers.clip_rows import (
     note_solve,
     published_rows,
 )
-from superglm.solvers.dispersion import pearson_dispersion_denominator
+from superglm.solvers.dispersion import hat_diagonal, training_divisor
 from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _irls_objective_relative_change,
@@ -402,6 +402,8 @@ class PIRLSResult:
     # Class defaults also restore results saved before these fields existed.
     weight_exponent: int = 0
     solver_phi: float | None = None
+    # Ratio from ``dispersion.training_divisor`` used for ``phi``, or ``None`` for the classical divisor.
+    pearson_divisor_ratio: float | None = None
     # ``phi`` is the scale standard errors, intervals and Wald tests read (Pearson's
     # estimate, or 1 for a known scale). ``phi_likelihood`` is the scale densities read and
     # variance components pair with lambda (the REML profile, or ML at the fitted mean);
@@ -2482,12 +2484,13 @@ def _fit_pirls_inner(
     # form under either weight contract -- both scale a row's squared residual by its
     # weight -- so only the denominator's likelihood size distinguishes them.
     if scale_is_known(family):
-        phi = 1.0
+        phi, divisor_ratio = 1.0, None
     else:
         pearson_sum = pearson_chi2(distribution=family, y=y, mu=mu_new, sample_weight=weights)
-        df_resid = pearson_dispersion_denominator(
+        df_resid, divisor_ratio = training_divisor(
             weights,
             p_eff,
+            lambda: hat_diagonal(selected_dm, W_final, augmented_rank.pseudo_inverse(), centered),
             weight_semantics=weight_semantics,
         )
         phi = pearson_sum / df_resid
@@ -2502,6 +2505,7 @@ def _fit_pirls_inner(
         deviance=dev,
         converged=converged,
         phi=phi,
+        pearson_divisor_ratio=divisor_ratio,
         effective_df=p_eff,
         iteration_log=iteration_log if record_diagnostics else None,
         rank_info=rank_info,

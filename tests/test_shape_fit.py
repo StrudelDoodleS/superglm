@@ -17,6 +17,7 @@ from superglm import (
     SplineCategorical,
     SuperGLM,
     TensorInteraction,
+    s,
 )
 from superglm.constraints import shape_constraint_certificate, shape_derivative_matrix
 from superglm.features._spline_subclass_ops import build_shape_constraints_raw
@@ -495,31 +496,35 @@ def test_cap_with_monotone_uses_endpoint_rows():
 
 @pytest.mark.pins_behaviour
 def test_cap_rows_include_centring_shift(monkeypatch):
-    """Pins the cap's centre to the printed curve's: unweighted over the rows of positive weight.
+    """Pins that a relativity cap centres uncentred solver columns (such as a jump) on the printed centre.
 
-    Under frequency weights the solver centres its basis on the weighted rows,
-    the printed curve on each row of positive weight once, so the two centres
-    differ; half the rows below 5 carry zero weight, which neither reads. Under
-    prior weights the two centres are one (issue #791) and the shift is zero.
-    Mutation: rows built on the raw coefficients (no mean) print outside the cap.
+    Under frequency weights, both the spline basis and the jump column's cap rows centre over the
+    counted positive-weight rows (ignoring zero-weight rows). Mutation: dropping the stored mean
+    lets the printed curve leave the cap bounds.
     """
     from superglm.features import _spline_build
 
-    X, y = _rising_to_three()
+    X, _ = _rising_to_three()
     x = X["x"].to_numpy()
     rng = np.random.default_rng(5)
+    y = rng.poisson(np.exp(1.2 * (x >= 5.0)))
     unobserved = (x < 5.0) & (rng.uniform(size=x.size) < 0.5)
     weight = np.where(unobserved, 0.0, np.round(1.0 + 4.0 * (x / 10.0) ** 4))
-    fit = functools.partial(
-        _cap_fit, X, y, C.cap(0.6, 1.8), sample_weight=weight, weight_semantics="frequency"
-    )
+
+    def fit():
+        return SuperGLM(
+            family="poisson",
+            terms=[s("x", kind="ps", k=10, constraint=C.cap(0.6, 1.8)).jump(at=5.0)],
+            selection_penalty=0.0,
+            spline_penalty=1.0,
+            weight_semantics="frequency",
+        ).fit(X, y, sample_weight=weight)
+
     _assert_inside(_printed(fit()), 0.6, 1.8)
 
-    monkeypatch.setattr(
-        _spline_build, "training_basis_mean", lambda spec, *_: np.zeros(spec._n_basis)
-    )
-    unshifted = fit()
-    printed = _printed(unshifted)
+    average_row = _spline_build.average_row
+    monkeypatch.setattr(_spline_build, "average_row", lambda *a: np.zeros_like(average_row(*a)))
+    printed = _printed(fit())
     assert np.max(printed) > 1.8 * (1.0 + 1e-3) or np.min(printed) < 0.6 * (1.0 - 1e-3)
 
 

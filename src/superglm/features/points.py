@@ -106,22 +106,19 @@ def with_places(spec: Any, positions: Mapping[ChangePoint, Any]) -> Any:
     found = [replace(p, at=positions[p.at]) for p in spec._points if p.at in positions]
     spec._points = (*typed, *found)
     if found and not (spec._training_basis_mean is None and spec._blank is None):
-        values, *counts = spec._support
-        block = columns(spec, values)
-        means = [np.average(block, axis=0, weights=count)[len(typed) :] for count in counts]
+        values, count = spec._support
+        means = np.average(columns(spec, values), axis=0, weights=count)[len(typed) :]
         if spec._training_basis_mean is not None:
-            spec._training_basis_mean = np.append(spec._training_basis_mean, means[0])
+            spec._training_basis_mean = np.append(spec._training_basis_mean, means)
         if spec._blank is not None:
-            spec._blank = replace(spec._blank, row=np.append(spec._blank.row, means[-1]))
+            spec._blank = replace(spec._blank, row=np.append(spec._blank.row, means))
     return spec
 
 
 def support(spec: Any, x: NDArray, weight: NDArray) -> tuple[NDArray, ...]:
-    """The values of a spline's column on its rows of positive weight, and how much each counts.
+    """Return sorted non-blank positive-weight values of ``x`` and their summed geometry ``weight``.
 
-    That is a row as one, or as its weight where the curve is centred on the weights. A
-    ``Piecewise`` line stores these at build time. Blank rows are excluded; the final
-    element holds each distinct value's weight sum for blank-row averaging.
+    Returns the stored support directly for a ``Piecewise`` term.
     """
     if spec._term_kind == "piecewise":
         return spec._support
@@ -131,8 +128,7 @@ def support(spec: Any, x: NDArray, weight: NDArray) -> tuple[NDArray, ...]:
     weight = np.asarray(weight, dtype=np.float64)
     kept = (weight > 0.0) & ~np.isnan(values)
     values, at = np.unique(values[kept], return_inverse=True)
-    mass = np.bincount(at, weights=weight[kept])
-    return values, mass if spec._weighted_centre else np.bincount(at), mass
+    return values, np.bincount(at, weights=weight[kept])
 
 
 def jump_places(spec: Any) -> NDArray:

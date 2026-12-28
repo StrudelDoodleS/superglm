@@ -163,9 +163,6 @@ class _SplineBase:
     # The training basis mean a cap's rows are centred by, stored at each build
     # (``_spline_build.training_basis_mean``).
     _training_basis_mean: NDArray | None = None
-    # Whether the printed curve is centred on the build's weights, as SuperLSS prints
-    # it, rather than on each row of positive weight once, as SuperGLM does.
-    _weighted_centre: bool = False
     # The curve its cap is against, read at each fit (``given_curve.read_given``), and that
     # curve's mean over the same rows.
     _given: GivenCurve | None = None

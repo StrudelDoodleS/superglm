@@ -77,6 +77,13 @@ such ranges are found.
   driven below one hundredth of their neighbouring value over a boundary-only range are now
   named by the fit warning, `summary()`, and `predict()`, just like spline-by-factor curves.
   Fitted coefficients and predictions are unchanged.
+- In `SuperLSS`, terms the training rows cannot tell apart (such as `cat("g")` beside
+  `sz(x, g)` or collinear predictors) and parameters held at a limit of their range now
+  leave their standard error and p-value blank (`NaN`) in `summary()`, `term_test()`,
+  `term_inference()` and `plot()`, with the note
+  `"no test: the training rows do not tell it from the other terms"` for aliased terms.
+  Fitted coefficients and predictions do not move; an aliased curve with a positive
+  smoothing penalty keeps its ordinary Wood test.
 
 ## Who is affected
 

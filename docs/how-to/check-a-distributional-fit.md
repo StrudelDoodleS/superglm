@@ -434,6 +434,15 @@ matrix, the correction uses that replacement too and warns. Multi-panel
 calls (`plot()` and `summary()`) compute the correction once for the whole
 call rather than term by term.
 
+For robust standard errors by row or by cluster across all parameters jointly
+(holding smoothing fixed), compute `robust = model.sandwich_covariance(cluster=...)`
+and pass `covariance=robust` to `summary()`, `term_inference()`, `term_test()`,
+`predict_link()`, `term_contributions()`, `mean_interval()`, `posterior_draws()`,
+`posterior_bounds()` or `plot()`. Unpenalised blocks keep Wald tests when the
+cluster count allows, while penalised terms keep standard errors and bands without
+robust p-values; clustered covariance is unavailable beside a `RandomEffect` or
+`FactorSmooth`.
+
 ## 4. What does it mean for a policy and for a book?
 
 The parameters are not the story a business reads. These four views turn a

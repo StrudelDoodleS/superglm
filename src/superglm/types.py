@@ -366,6 +366,9 @@ class GroupSlice:
     level: Hashable | None = None
     # The builder removed this block's raw covariate units by SSP whitening.
     ssp_spline: bool = False
+    # True while fit-time rules are temporarily stripped during passthrough REML
+    # (model.reml_setup.strip_qp_constraints), keeping the design built for those rules.
+    rules_set_aside: bool = False
     # Constrained term basis in the coordinates held by the group matrix
     # (before its R_inv, if present). It orients the fractional Wood test.
     term_test_basis: NDArray | None = field(default=None, repr=False, compare=False)
@@ -619,3 +622,6 @@ class FitStats:
     #: Score-based row dispersion (``working_rows.score_dispersion``); ``None``
     #: for known-scale families, fits without group spreads and older saved models.
     row_noise: float | None = None
+    #: Observation count (matching ``likelihood_size``) with a non-zero response;
+    #: ``None`` for known-scale families, Gaussian, and older saved fits.
+    nonzero: float | None = None

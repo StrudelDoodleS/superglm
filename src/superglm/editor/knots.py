@@ -729,12 +729,13 @@ def probe_build(
         else np.asarray(sample_weight, dtype=np.float64)
     )
     _require_weights_shape(weights, n)
+    geometry = knot_geometry_weight(weights, model._weight_semantics)
     bindings = getattr(model, "_level_bindings", None)
     with quiet_warnings():
         compiled = compile_predictor_design(
             frame,
             weights,
-            geometry_weight=knot_geometry_weight(weights, model._weight_semantics),
+            geometry_weight=geometry,
             reporting_weight=weights,
             specs={name: replacement},
             feature_order=[name],
@@ -750,7 +751,7 @@ def probe_build(
     if rules_must_hold:
         built: Any = compiled.specs[name]
         if to_find(built):
-            built._support = support(built, frame.column_array(name), weights)
+            built._support = support(built, frame.column_array(name), geometry)
         check_combinations({name: built})
 
 

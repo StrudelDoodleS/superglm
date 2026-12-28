@@ -84,7 +84,9 @@ For row-level uncertainty and attribution across every parameter (see
   silent; nothing is said either when the ratio is within its own noise, when fewer
   than ten effective rows hold the information, or when `retain_rows=False` (or an
   older saved model) leaves no spread recorded, so silence on a small book proves
-  nothing.
+  nothing. Passing `covariance=model.sandwich_covariance(...)` computes robust
+  standard errors by row or by cluster across all parameters jointly and suppresses
+  this warning.
 
 {py:meth}`~superglm.SuperLSS.predict_cdf` and
 {py:meth}`~superglm.SuperLSS.predict_quantile` evaluate the fitted law per

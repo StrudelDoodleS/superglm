@@ -8,17 +8,21 @@ from itertools import permutations, product
 import numpy as np
 import pytest
 
-from superglm.solvers.change_point_search import Refit, search
+from superglm.solvers.change_point_search import Refit, on_refit, search
 
 D = 3.84
 TIE = 1e-6 * D  # the most two criteria can differ by and tie, at a dispersion of 1
 
 
-def look(table, *, states=None, stretches=None, unasked=None, scale=1.0):
-    """Search ``table``; ``unasked`` is the fit with a nested point's stronger rule given no stretch."""
+def look(table, *, states=None, stretches=None, unasked=None, scale=1.0, blocks=None):
+    """Search ``table``; ``unasked`` is the fit with a nested point's stronger rule given no stretch.
+
+    ``blocks`` groups coupled change-point indices; defaults to one block containing all points.
+    """
     states = states or {}
+    blocks = blocks or [tuple(range(len(next(iter(table)))))]
     return search(
-        table,
+        {points: {tuple(c[i] for i in points) for c in table} for points in blocks},
         lambda c: Refit(states.get(c, "converged"), table[c], fit=c),
         stretches=stretches or {},
         unasked=unasked or (lambda c, point: Refit("converged", table[c])),
@@ -57,7 +61,9 @@ def test_every_position_is_refitted_so_the_one_a_quick_score_passes_over_wins():
         seen.append(c)
         return Refit("converged", table[c])
 
-    out = search(table, refit, stretches={}, unasked=None, cutoff=D, scale=1.0, tolerance=1e-6)
+    out = search(
+        {(0,): table}, refit, stretches={}, unasked=None, cutoff=D, scale=1.0, tolerance=1e-6
+    )
     assert sorted(seen) == sorted(table)
     assert out.chosen == (6,)
     assert out.about_as_well == ((5,), (6,))
@@ -80,6 +86,88 @@ def test_two_change_points_are_chosen_together():
         ((1, 1), (2, 1), (3, 1), (4, 1)),
         ((4, 1), (4, 2), (4, 3), (4, 4)),
     )
+
+
+# Change points across several terms
+
+
+def valleys(a, b, c):
+    """Return a synthetic surface with two valleys in ``a`` (the deeper far from the middle) coupled to ``b`` and ``c``."""
+    deep, shallow = 6.0 * (a - 13) ** 2, 40.0 + 6.0 * (a - 6) ** 2
+    return min(deep, shallow) + 3.0 * (b - (12 - a) / 2) ** 2 + 5.0 * (c - 3 - a / 4) ** 2
+
+
+def test_blocks_are_searched_for_the_choice_of_the_whole_product():
+    """Heuristic search over 2,184 combinations finds the global optimum, profiles and ties in far fewer fits."""
+    table = {c: valleys(*c) for c in product(range(14), range(12), range(13))}
+    whole, told = look(table), []
+    token = on_refit.set(lambda i, n: told.append((i, n)))
+    try:
+        out = look(table, blocks=[(0,), (1,), (2,)])
+    finally:
+        on_refit.reset(token)
+    assert (out.chosen, out.reference) == (whole.chosen, whole.reference)
+    assert out.profiles == whole.profiles and out.tied == whole.tied
+    assert len(out.refits) < len(table) / 4
+    assert [i for i, _ in told] == [*range(1, len(out.refits) + 1)]
+    assert all(i <= n for i, n in told) and told[-1][1] == len(out.refits)
+
+
+def test_a_search_of_two_curves_leaves_a_worse_valley():
+    """Two-term search escapes a shallower valley reached from the middle to find the deeper minimum."""
+    table = {
+        (a, b): float(
+            min(
+                h + 7 * (a - i) ** 2 + 7 * (b - j) ** 2 + 9 * (a - i) * (b - j)
+                for i, j, h in ((2, 18, 10), (6, 8, 60))
+            )
+        )
+        for a, b in product(range(24), repeat=2)
+    }
+    out = look(table, blocks=[(0,), (1,)])
+    assert table[out.chosen] == min(table.values()) == 10.0
+    assert len(out.refits) < len(table)
+
+
+def test_the_change_points_of_two_curves_move_at_once():
+    """Paired diagonal moves find both the global optimum and the longest acceptable stretch along a correlated valley."""
+    table = {
+        (a, b): 9.0 * (a - b) ** 2 + (0.9 if a < 20 else 5.0) * abs(a - 20)
+        for a, b in product(range(26), repeat=2)
+    }
+    out = look(table, blocks=[(0,), (1,)], stretches={0: lambda c: 26.0 - c[0]})
+    assert (out.reference, out.chosen) == ((20, 20), (16, 16))
+    assert len(out.refits) < len(table)
+
+
+@pytest.mark.parametrize("places", [20, 26])
+def test_every_combination_is_refitted_up_to_the_limit(places):
+    """Two-term grids up to 500 combinations are fitted exhaustively; larger grids use heuristic search."""
+    table = {(a, b): float((a + b - 9) ** 2 + a) for a, b in product(range(places), range(25))}
+    out = look(table, blocks=[(0,), (1,)])
+    assert (len(out.refits) == len(table)) == (len(table) <= 500)
+    assert out.chosen == (0, 9)
+
+
+def test_the_change_points_of_one_curve_move_together():
+    """Two change points on the same curve are evaluated as one coupled block so joint moves find the optimum."""
+    table = {
+        (a, b, c): 9.0 * abs(a - c - 2) + 0.1 * (a - 11) ** 2 + (b - 3) ** 2 + 0.2 * a * b
+        for a, b, c in product(range(12), range(11), range(12))
+    }
+    whole, out = look(table), look(table, blocks=[(0, 2), (1,)])
+    assert out.chosen == whole.chosen and len(out.refits) < len(table) / 2
+
+
+def test_a_search_goes_on_until_a_fit_meets_its_rules_or_gives_up():
+    """Search keeps exploring when early candidates fail and stops around 500 fits if no candidate succeeds."""
+    table = {c: float(sum(c)) for c in product(range(30), repeat=2)}
+    failed = {c: "failed" for c in table if c[0] > 3 or c[1] > 4}
+    blocks = [(0,), (1,)]
+    out = look(table, states=failed, blocks=blocks)
+    assert out.chosen == (0, 0) and len(out.refits) < 400
+    out = look(table, states=dict.fromkeys(table, "failed"), blocks=blocks)
+    assert out.chosen is None and 500 <= len(out.refits) < 600
 
 
 # ties

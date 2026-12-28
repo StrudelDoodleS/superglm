@@ -191,19 +191,32 @@ def qp_geometry(
     return (raw if projection is None else raw.compose(projection)), "qp", projection
 
 
+def counted_rows(x: NDArray, weight: NDArray | None) -> tuple[NDArray, NDArray | None]:
+    """Return positive-weight entries of ``x`` and their weights, or ``None`` when all kept weights equal 1."""
+    if weight is None:
+        return x, None
+    weight = np.asarray(weight, dtype=np.float64).ravel()
+    kept = weight > 0.0
+    x, weight = np.asarray(x)[kept], weight[kept]
+    return x, None if np.all(weight == 1.0) else weight
+
+
+def value_counts(x: NDArray, weight: NDArray | None) -> tuple[NDArray, NDArray[np.float64]]:
+    """Return the sorted distinct values of ``x`` and the total ``weight`` (or row count) at each."""
+    if weight is None or np.all(weight == 1.0):  # Unit weights need counts only.
+        support, counts = np.unique(x, return_counts=True)
+        return support, counts.astype(np.float64)
+    support, index = np.unique(x, return_inverse=True)
+    return support, np.bincount(index, weights=weight)
+
+
 def training_basis_mean(spec: Any, x: NDArray, weight: NDArray | None = None) -> NDArray:
     """The mean of the raw basis over the training rows ``x``, each counted ``weight`` times.
 
     ``m @ c`` is the average of the curve ``c`` that its printed values leave
     out. Evaluated once per distinct value.
     """
-    x = np.asarray(x, dtype=np.float64).ravel()
-    if weight is None or np.all(weight == 1.0):  # Unit weights need counts only.
-        support, counts = np.unique(x, return_counts=True)
-    else:
-        support, index = np.unique(x, return_inverse=True)
-        counts = np.bincount(index, weights=weight)
-    counts = counts.astype(np.float64)
+    support, counts = value_counts(np.asarray(x, dtype=np.float64).ravel(), weight)
     stretch = spec._stretch_inside is not None
     basis = stretch_rows(spec, support) if stretch else spec._basis_matrix(support)
     total = np.asarray(basis.T @ counts, dtype=np.float64).ravel()
@@ -219,13 +232,12 @@ def average_row(spec: Any, x: NDArray, weight: NDArray | None) -> NDArray:
 
 
 def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | None) -> None:
-    """Store the basis mean a fit-time cap or anchor is stated against, or clear it without one.
+    """Store the training basis mean for fit-time relativity caps and anchors, or clear it if absent.
 
-    The mean is the one the printed curve is centred by: each row counted
-    ``sample_weight`` times where the spec says so (``_weighted_centre``), else
-    the rows of positive weight once each (``runtime_canonicalize._centring_rows``).
-    Every later rebuild of the cap rows (the REML restore, the design compiler)
-    reads it from the spec, so they are the build's rows.
+    Computes the mean over the build's geometry weights (``dm_builder.knot_geometry_weight``:
+    counts under frequency weights, 1 per positive-weight row otherwise), matching the printed
+    curve's centre (``runtime_canonicalize._centring_weight``). Later rebuilds of constraint
+    rows reuse this stored mean.
     """
     centred = _uses_fit_time_shape_constraints(spec) and any(
         rule.kind in ("cap", "anchor") for rule in rules_of(spec)
@@ -233,9 +245,7 @@ def _store_training_basis_mean(spec: Any, x: NDArray, sample_weight: NDArray | N
     if not centred:
         spec._training_basis_mean = None
         return
-    if sample_weight is not None and not spec._weighted_centre:
-        x = np.asarray(x)[np.asarray(sample_weight, dtype=np.float64).ravel() > 0.0]
-        sample_weight = None
+    x, sample_weight = counted_rows(x, sample_weight)
     spec._training_basis_mean = average_row(spec, x, sample_weight)
     if spec._given is not None:
         given = spec._given(np.asarray(x, dtype=np.float64))

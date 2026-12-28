@@ -22,14 +22,21 @@ from numpy.typing import NDArray
 from superglm._frame import as_eager_frame
 from superglm._warn import quiet_warnings
 from superglm.distributional.terms import _compiled_predictor
+from superglm.dm_builder import knot_geometry_weight
 from superglm.editor._types import EditableTerm
 from superglm.editor.display import display_for
 from superglm.editor.errors import EditorValueError
 from superglm.editor.knots import _hosted, _numeric_declaration
 from superglm.editor.lss.rules import as_drawn, declared_data, drawn_text, end_data
-from superglm.editor.lss.view import LSSModelView, column_of, interaction_users, split_key
+from superglm.editor.lss.view import (
+    LSSModelView,
+    column_of,
+    fitted_weights,
+    interaction_users,
+    split_key,
+)
 from superglm.features._reach import attach_reaching_rows
-from superglm.features._spline_build import training_basis_mean
+from superglm.features._spline_build import average_row, counted_rows
 from superglm.features._spline_config import _normalize_constraint
 from superglm.features._spline_runtime import period_of
 from superglm.features._spline_subclass_ops import prepare_shape_rules
@@ -56,6 +63,7 @@ from superglm.features.rebuild import (
     source_spline,
 )
 from superglm.model.fit_state import given_weights
+from superglm.model.runtime_canonicalize import recentred_by_a_refit
 from superglm.model_code import term_block
 from superglm.solvers.dispersion import model_weight_semantics
 from superglm.terms import declaration_text
@@ -350,24 +358,25 @@ _PROBE, _NUDGE = np.log([0.5, 2.0]), 0.1
 
 
 def _kept_mean(model, name: str, spec, reach: bool) -> NDArray | None:
-    """The training basis mean a cap declared at the fit would have kept on a SuperGLM's reaching
-    spline (``_store_training_basis_mean``): over the rows of positive weight, each once.
+    """Return the training basis mean (including point columns) for evaluating a relativity cap.
 
-    The fit's ``R_inv`` centres the curve on the rows the mean counts, so the term's own cap rows
-    read the same with the mean at 0, as a SuperLSS's interactions do; a SuperGLM centres its
-    interactions on frequency weights, so under them its reaching rows need the mean itself;
-    the same applies to a varying slope along it, centred on the fitting weights in both models.
-    Returns ``None`` when unneeded or when training rows were released; refuses mismatched rows.
+    Uses geometry weights: frequency counts under frequency semantics, or 1 per positive-weight
+    row otherwise. A reaching spline's ``R_inv`` already centres the curve and its ordinary
+    interactions, so the explicit mean is needed only for a varying slope (``SplineNumeric``)
+    or a saved ``SuperGLM`` that a refit will recentre (``recentred_by_a_refit``). Returns
+    ``None`` when unneeded or when training rows were released; raises on mismatched rows.
     """
     curve = not isinstance(spec, (Categorical, OrderedCategorical))
-    if not (reach and curve and spec._training_basis_mean is None):
+    old = not isinstance(model, LSSModelView) and recentred_by_a_refit(model)
+    if not (curve and (old or (reach and spec._training_basis_mean is None))):
         return None
     users = interaction_users(model, name)
     slope = any(isinstance(model._interaction_specs[user], SplineNumeric) for user in users)
     if slope and isinstance(model, LSSModelView):
         kept = as_eager_frame(model.X_train)
         column = kept.column_array(column_of(model, name))
-        return training_basis_mean(spec, numbers_of(spec, column))
+        weight = fitted_weights(model._fitted.fit_state, model._train).geometry_values
+        return average_row(spec, *counted_rows(numbers_of(spec, column), weight))
     rows = getattr(model, "_fit_X_ref", None)
     if rows is None or not (slope or model_weight_semantics(model) == "frequency"):
         return None
@@ -380,8 +389,9 @@ def _kept_mean(model, name: str, spec, reach: bool) -> NDArray | None:
             "fitted on, and this model now holds other rows; refit it, or declare the cap in "
             "code and refit."
         )
-    x, weight = numbers_of(spec, as_eager_frame(rows).column_array(name)), given_weights(model)
-    return training_basis_mean(spec, x if weight is None else x[np.asarray(weight) > 0.0])
+    x = numbers_of(spec, as_eager_frame(rows).column_array(name))
+    weight = knot_geometry_weight(given_weights(model), model_weight_semantics(model))
+    return average_row(spec, *counted_rows(x, weight))
 
 
 def _reach(model, name: str, spec, make, mean: NDArray | None = None) -> tuple[float, float]:
@@ -460,12 +470,13 @@ def _ruled(spec, rules: ConstraintRules, mean: NDArray | None = None):
             probe._place_basis_rules()
         return probe
     _hold(probe, rules)
-    if probe._training_basis_mean is None:
+    if mean is not None:
+        probe._training_basis_mean = mean
+    elif probe._training_basis_mean is None:
         # The fit's R_inv centres the curve by its training basis mean m (m @ R_inv = 0) and the
         # points by their means, so without ``mean`` a cap's rows read the same with m at 0.
         points = np.zeros(0) if spec._point_means is None else spec._point_means
-        curve = np.zeros(spec._R_inv.shape[0]) if mean is None else mean
-        probe._training_basis_mean = np.append(curve, points)
+        probe._training_basis_mean = np.append(np.zeros(spec._R_inv.shape[0]), points)
     with quiet_warnings():
         prepare_shape_rules(probe)
     return probe

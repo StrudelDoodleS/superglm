@@ -33,7 +33,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from statistics import NormalDist
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -45,7 +45,7 @@ from superglm.distributional._common import json_floats, json_number, readonly_f
 from superglm.distributional.checks.compare import response_mismatch
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.observation import BoundPair, CensoredRows
-from superglm.distributional.posterior import CovarianceKind, posterior_covariance
+from superglm.distributional.posterior import posterior_covariance
 from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.response import response_spec
 from superglm.evaluation._law import mixed_measures_note
@@ -429,7 +429,7 @@ class GGMap:
 
 
 def _link_variances(
-    fitted: Any, frame: EagerFrame, covariance: CovarianceKind
+    fitted: Any, frame: EagerFrame, covariance: Literal["fixed", "corrected"]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """``var(eta_sigma)``, ``var(eta_Q)`` and their covariance per row, from the design rows.
 
@@ -507,7 +507,7 @@ def gg_map(
     *,
     offsets: Mapping[str, NDArray] | None = None,
     level: float = 0.95,
-    covariance: CovarianceKind = "fixed",
+    covariance: Literal["fixed", "corrected"] = "fixed",
 ) -> GGMap:
     """Place a generalized gamma fit on the ``(sigma, Q)`` map of its named special cases.
 

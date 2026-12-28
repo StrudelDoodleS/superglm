@@ -21,7 +21,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -90,7 +90,14 @@ from superglm.solvers._structured.arrow import (
     row_forms,
 )
 
-CovarianceKind = Literal["fixed", "corrected"]
+if TYPE_CHECKING:
+    from superglm.inference._sandwich_core import FitBinding, SandwichCovariance
+
+CovarianceKind = Literal["fixed", "corrected", "robust"]
+#: Accepted ``covariance=`` values; a ``SandwichCovariance`` resolves to ``"robust"``.
+type CovarianceChoice = Literal["fixed", "corrected"] | SandwichCovariance
+#: Resolved covariance matrix paired with its kind, returned by ``_resolved_posterior_covariance``.
+type Resolved = tuple[Matrix, CovarianceKind]
 #: A quantity is a name, a name with one argument, or a callable on ``theta``.
 Quantity = str | tuple[Any, ...] | Callable[[NDArray], NDArray]
 
@@ -181,8 +188,8 @@ class PosteriorDraws:
         names = tuple(self.coefficient_names)
         if len(names) != values.shape[1]:
             raise ValueError("coefficient_names must name every drawn coefficient")
-        if self.covariance_kind not in ("fixed", "corrected"):
-            raise ValueError("covariance_kind must be 'fixed' or 'corrected'")
+        if self.covariance_kind not in ("fixed", "corrected", "robust"):
+            raise ValueError("covariance_kind must be 'fixed', 'corrected', or 'robust'")
         values.setflags(write=False)
         object.__setattr__(self, "coefficients", values)
         object.__setattr__(self, "coefficient_names", names)
@@ -582,7 +589,7 @@ def _add_covariance_correction(covariance: NDArray, root: NDArray) -> NDArray:
     return result
 
 
-def posterior_covariance(fitted: Any, *, kind: CovarianceKind = "fixed") -> NDArray[np.float64]:
+def posterior_covariance(fitted: Any, *, kind: CovarianceChoice = "fixed") -> NDArray[np.float64]:
     """Return the posterior coefficient covariance in global coordinates.
 
     ``kind="fixed"`` is the Bayesian covariance at the fitted smoothing
@@ -606,15 +613,41 @@ def posterior_covariance(fitted: Any, *, kind: CovarianceKind = "fixed") -> NDAr
     return np.array(_resolved_posterior_covariance(fitted, kind)[0], dtype=np.float64)
 
 
-def _resolved_posterior_covariance(
-    fitted: Any, kind: CovarianceKind
-) -> tuple[Matrix, CovarianceKind]:
+def fit_binding(fitted: Any) -> FitBinding:
+    """Return the :class:`FitBinding` identifying ``fitted`` by fit id, likelihood plan, revision and coefficients."""
+    from superglm.inference._sandwich_core import FitBinding, coef_digest
+
+    state = fitted.fit_state
+    return FitBinding(
+        model_kind="SuperLSS",
+        data_digest=state.result.fit_id.encode(),
+        specification_digest=state.family_likelihood_plan_identifier.encode(),
+        fit_revision=state.revision,
+        repair_revision=0,
+        coef_digest=coef_digest(0.0, fitted.coefficients),
+    )
+
+
+def _bound_covariance(fitted: Any, covariance: Any) -> NDArray[np.float64]:
+    """Validate that ``covariance`` is an available :class:`SandwichCovariance` for ``fitted`` and return its matrix."""
+    from superglm.inference._sandwich_core import SandwichCovariance
+
+    if not isinstance(covariance, SandwichCovariance):
+        raise ValueError(
+            "covariance must be 'fixed' or 'corrected', or an available sandwich_covariance() result"
+        )
+    matrix = covariance.require_available(fit_binding(fitted)).covariance
+    assert matrix is not None
+    return matrix
+
+
+def _resolved_posterior_covariance(fitted: Any, kind: CovarianceChoice) -> Resolved:
     """Return the covariance as the fit keeps it and its kind, which a fallback makes ``"fixed"``."""
     covariance = kept(fitted.inference, "covariance")
     if kind == "fixed":
         return covariance, "fixed"
     if kind != "corrected":
-        raise ValueError("covariance must be 'fixed' or 'corrected'")
+        return _bound_covariance(fitted, kind), "robust"
     if fitted.fit_state.hand_edit is not None:
         raise ValueError(CORRECTED_COVARIANCE_NEEDS_THE_FIT)
 
@@ -874,7 +907,7 @@ def posterior_draws(
     fitted: Any,
     n_draws: int = 1000,
     *,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
     seed: int = 42,
 ) -> PosteriorDraws:
     """Draw coefficients from ``N(beta_hat, V)`` with a checked principal square root.
@@ -1473,7 +1506,7 @@ def posterior_bounds(
     *,
     level: float = 0.9,
     n_draws: int = 1000,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
     seed: int = 42,
     draws: PosteriorDraws | None = None,
     offsets: Mapping[str, NDArray] | None = None,
@@ -1518,6 +1551,11 @@ def posterior_bounds(
     evaluate = resolve_quantity(fitted.family, quantity, weights=row_weights)
     if draws is None:
         draws = posterior_draws(fitted, n_draws, covariance=covariance, seed=seed)
+    elif not isinstance(covariance, str):
+        raise ValueError(
+            "covariance= is ignored when draws= is supplied; pass "
+            "draws=model.posterior_draws(covariance=...) or omit draws="
+        )
     if not isinstance(draws, PosteriorDraws):
         raise TypeError("draws must be a PosteriorDraws")
     if draws.n_draws < 2:
@@ -1537,7 +1575,7 @@ def posterior_bounds(
         outside_hat = outside_hat & (np.arange(outside_hat.shape[1]) == read)
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
-    undetermined = undetermined_rows(fitted, frame, read)
+    undetermined = undetermined_rows(fitted, frame, read, robust=draws.covariance_kind == "robust")
     loose = open_at_an_end(fitted, frame, offsets)
     if read is not None and hasattr(fitted.family, "tied_chance"):
         # Draws target one parameter itself, not the per-row tied extra-zero chance.
@@ -1671,7 +1709,7 @@ def link_standard_errors(
     fitted: Any,
     X: FrameLike | EagerFrame,
     *,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
 ) -> NDArray[np.float64]:
     """Return ``sqrt(x_i' V x_i)`` for every row and predictor, ``V`` the predictor's own block.
 
@@ -1689,8 +1727,8 @@ def link_standard_errors(
     """
     from superglm.distributional.link_predictors import link_errors
 
-    matrix = _resolved_posterior_covariance(fitted, covariance)[0]
-    return link_errors(fitted, matrix, as_eager_frame(X))
+    resolved = _resolved_posterior_covariance(fitted, covariance)
+    return link_errors(fitted, resolved, as_eager_frame(X))
 
 
 #: Posterior draws used by ``mean_interval`` when a family's mean combines several parameters
@@ -1703,7 +1741,7 @@ def mean_interval(
     X: FrameLike | EagerFrame,
     *,
     level: float = 0.95,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
     offsets: Mapping[str, NDArray] | None = None,
 ) -> pd.DataFrame:
     """Return ``mean``, ``mean_lower``, and ``mean_upper`` for each row of ``X``.
@@ -1718,8 +1756,8 @@ def mean_interval(
 
     frame = as_eager_frame(X)
     if isinstance(fitted.family, ClassFamily):
-        matrix = _resolved_posterior_covariance(fitted, covariance)[0]
-        found = _class_intervals(fitted, frame, matrix, normal_quantile(level), offsets)
+        resolved = _resolved_posterior_covariance(fitted, covariance)
+        found = _class_intervals(fitted, frame, resolved, normal_quantile(level), offsets)
         return found.set_axis(row_index(X, len(found)), axis=0)
     resolve_quantity(fitted.family, "mean")  # Validate family support before any work.
     quantile = normal_quantile(level)
@@ -1743,12 +1781,12 @@ def mean_interval(
         ends = np.minimum(lower, mean), np.maximum(upper, mean)
         return mean_frame(row_index(X, len(mean)), mean, *ends)
 
-    matrix = _resolved_posterior_covariance(fitted, covariance)[0]
+    resolved = _resolved_posterior_covariance(fitted, covariance)
     with unseen_routing_quiet():  # link_errors emits the consolidated level notice.
         every = fitted.predict_eta(frame, offsets=offsets)
     theta, outside = fitted._predicted_parameters(frame, offsets, eta=every)
     eta, mean = every[:, read], np.where(outside.any(axis=1), np.nan, theta[:, read])
-    error = link_errors(fitted, matrix, frame, read)[:, 0]
+    error = link_errors(fitted, resolved, frame, read)[:, 0]
 
     def mean_at(at: NDArray[np.float64]) -> NDArray[np.float64]:
         values, outside = fitted.inverse_on_domain(at, read)
@@ -1762,7 +1800,7 @@ def mean_interval(
 def _class_intervals(
     fitted: Any,
     frame: EagerFrame,
-    matrix: Matrix,
+    resolved: Resolved,
     quantile: float,
     offsets: Mapping[str, NDArray] | None,
 ) -> pd.DataFrame:
@@ -1771,7 +1809,7 @@ def _class_intervals(
     Applies the delta method on each class's logit so endpoints stay in ``(0, 1)``,
     matching the binomial interval for two classes. Diagonal predictor variances come
     from ``link_errors`` (handling unseen levels and undetermined rows) and cross-predictor
-    blocks from ``matrix``; rows where a class never occurred withhold its interval (and all
+    blocks from ``resolved``; rows where a class never occurred withhold its interval (and all
     intervals where only one class occurred).
     """
     from superglm.distributional.link_predictors import link_errors
@@ -1783,7 +1821,7 @@ def _class_intervals(
         return pd.DataFrame(columns=columns, dtype=np.float64)
     with unseen_routing_quiet():  # link_errors emits the consolidated level notice.
         theta = fitted._predicted_parameters(frame, offsets)[0]
-    errors = link_errors(fitted, matrix, frame)
+    matrix, errors = resolved[0], link_errors(fitted, resolved, frame)
     held, absent = (
         np.column_stack(
             [claimless_rows(p.compiled, frame, absent=only) for p in fitted.compiled_predictors]
@@ -1925,7 +1963,7 @@ def _theta_blocks(
     *,
     n_draws: int,
     parameter_uncertainty: bool,
-    covariance: CovarianceKind,
+    covariance: CovarianceChoice,
     seed: int,
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int,
@@ -2013,7 +2051,7 @@ def _predictive_blocks(
     no_value: _NoValueRows,
     stop_at_no_value: bool,
     parameter_uncertainty: bool,
-    covariance: CovarianceKind,
+    covariance: CovarianceChoice,
     seed: int,
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int,
@@ -2103,7 +2141,7 @@ def posterior_predictive(
     reduce: Any = None,
     offsets: Mapping[str, NDArray] | None = None,
     seed: int = 42,
-    covariance: CovarianceKind = "fixed",
+    covariance: CovarianceChoice = "fixed",
     chunk_rows: int | None = None,
     weights: NDArray | None = None,
     centred: bool = True,

@@ -61,6 +61,8 @@ class _IRLSDirectDenseStep(_IRLSDirectStep):
             iteration_rank = certified
             iteration_factor_rhs = certification.transformed_rhs
             fit.used_rank_certification = True
+        elif iteration_rank.grey_subspace is not None:
+            fit.used_rank_certification = True
         if newton_score is not None:
             beta = fit.mean_space.newton_iterate(fit, iteration_rank, data_score)
         else:

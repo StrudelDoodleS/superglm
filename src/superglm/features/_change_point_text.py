@@ -20,6 +20,7 @@ from superglm.features.constraint import (
     rules_of,
 )
 from superglm.features.ordered_categorical import OrderedCategorical
+from superglm.solvers.change_point_search import MAX_COMBINATIONS
 
 if TYPE_CHECKING:
     from superglm.features.change_point import ChangePoint, FoundChangePoint
@@ -149,6 +150,7 @@ def sentences(found: FoundChangePoint) -> Iterator[str]:
             f"No fit could be obtained at any of the {tried}, so this fit leaves out "
             f"{found.rules}{kept}."
         )
+        yield from _missed(found)
         return
 
     words, position = found.wording, at(found.position)
@@ -201,6 +203,7 @@ def sentences(found: FoundChangePoint) -> Iterator[str]:
         listed = ", ".join(map(at, found.about_as_well))
         yield f"Positions that fit about as well ({near}){others}: {listed}."
     yield from _troubles(found, at)
+    yield from _missed(found)
     if found.edited_after_fit:
         yield "The search ran before the changes made after the fit."
     yield "Standard errors take the position as given and do not account for the search."
@@ -227,6 +230,16 @@ def _unused(found: FoundChangePoint, words: Wording) -> str:
         return f"{said}."
     over = f", more than the {found.cutoff:g} allowed" if found.cost > found.cutoff else ""
     return f"{said}: the shortest on offer, {words.shortest}, costs {_amount(found.cost)}{over}."
+
+
+def _missed(found: FoundChangePoint) -> Iterator[str]:
+    """Yield a note when the search evaluated only a subset of all candidate combinations."""
+    if found.possible is not None and found.possible > found.combinations:
+        yield (
+            f"{found.combinations:,} of the {found.possible:,} combinations of positions were "
+            "fitted, so a better combination may have been missed; narrow the search with "
+            f"within= to {MAX_COMBINATIONS} or fewer to fit every combination."
+        )
 
 
 def _troubles(found: FoundChangePoint, at: Any) -> Iterator[str]:

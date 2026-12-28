@@ -62,12 +62,13 @@ from superglm.solvers.dispersion import (
     CASE_WEIGHTS,
     FREQUENCY_WEIGHTS,
     PRIOR_WEIGHTS,
-    pearson_dispersion_denominator,
+    hat_diagonal,
+    training_divisor,
 )
 from superglm.solvers.irls_direct._clip import _IRLSDirectClipOverlay
 from superglm.solvers.irls_direct._convergence import _IRLSDirectConvergence
 from superglm.solvers.irls_direct._dense import _IRLSDirectDenseStep
-from superglm.solvers.irls_direct._finalise import _IRLSDirectFinalGeometry
+from superglm.solvers.irls_direct._finalise import _IRLSDirectFinalGeometry, _projected_rank
 from superglm.solvers.irls_direct._mean_space import _IRLSDirectMeanSpaceOverlay
 from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL, _IRLSDirectQPStep
 from superglm.solvers.irls_direct._qr import _IRLSDirectQRStep
@@ -431,18 +432,19 @@ def _certify_centered_factor(
 def _authoritative_gram_rank(
     dm: DesignMatrix,
     memo: list[tuple[NDArray, RankDecomposition | None] | None],
+    groups: list[GroupSlice],
     system: CenteredSystem,
     W: NDArray,
 ) -> RankDecomposition | None:
-    """``decompose_gram_if_authoritative`` of the system's Hessian, cached per immutable matrix.
+    """Return the Gram rank of the system's Hessian, cached per immutable matrix.
 
-    Returns ``None`` when ``null_column_error`` flags spline-column rounding or
-    when a Gram with non-negative working weights rounds indefinite, deferring
-    rank to the weighted factor. Otherwise a pure function of the matrix. A
-    read-only array owning its data (every ``CenteredSystem`` Hessian) is cached
-    so the step and finaliser share one verdict. Owner and lifetime: this solve
-    (``memo`` is the fit's one-entry list), replaced by the next matrix;
-    writeable arrays and views are never cached.
+    Tries :func:`decompose_gram_if_authoritative`, then :func:`_projected_rank`
+    when a column under a fit-time rule is copied. Returns ``None`` to defer to
+    the weighted factor when ``null_column_error`` flags spline-column rounding
+    or neither route certifies (a negative eigenvalue with non-negative working
+    weights defers rather than raising). Owner and lifetime: this solve
+    (``memo`` is a one-entry list), caching only read-only arrays that own
+    their data so the step and finaliser share one verdict.
     """
     if null_column_error(dm, system, W) is not None:
         return None
@@ -450,12 +452,15 @@ def _authoritative_gram_rank(
     held = memo[0]
     if held is not None and held[0] is matrix:
         return held[1]
+    spectrum: dict = {}
     try:
-        decomposition = decompose_gram_if_authoritative(matrix)
+        decomposition = decompose_gram_if_authoritative(matrix, spectrum=spectrum)
     except _IndefiniteGramError:
         if np.any(W < 0.0):
             raise
         decomposition = None
+    if decomposition is None:
+        decomposition = _projected_rank(dm, groups, W, system, matrix, spectrum)
     if not matrix.flags.writeable and matrix.flags.owndata:
         memo[0] = (matrix, decomposition)
     return decomposition
@@ -1661,7 +1666,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             _certify_centered_factor, dm, _fisher_data_reuse, [None]
         )
         # the last Gram decomposition and the matrix it was taken of (``_authoritative_gram_rank``)
-        self.authoritative_gram_rank = partial(_authoritative_gram_rank, dm, [None])
+        self.authoritative_gram_rank = partial(_authoritative_gram_rank, dm, [None], self.groups)
         _initial_data_pair = (type(family) is Poisson and type(link) is LogLink) or (
             type(family) is Gaussian
             and type(link) is IdentityLink
@@ -2228,14 +2233,16 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             denom_weights = (
                 weights if self.weight_semantics == CASE_WEIGHTS else self._physical_weights
             )
-            df_resid = pearson_dispersion_denominator(
+            inverse = final.face_inverse or (lambda: XtWX_S_inv_beta)
+            df_resid, divisor_ratio = training_divisor(
                 denom_weights,
                 p_eff,
+                lambda: hat_diagonal(self.dm, self.W, inverse(), final.centered_final),
                 weight_semantics=self.weight_semantics,
             )
             phi = pearson_sum / df_resid
         else:
-            phi = 1.0
+            phi, divisor_ratio = 1.0, None
         if not self._compute_reml_geometry or not _compute_fit_statistics:
             # Stats-skipping in-loop REML fits have no
             # retained-fit statistics. NaN makes accidental publication fail
@@ -2337,6 +2344,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             mean_space_wall_verdict=mean_space is not None and mean_space.wall is not None,
             weight_exponent=exponent,
             solver_phi=solver_phi,
+            pearson_divisor_ratio=divisor_ratio,
             clip_rows="working" if self.clip is None else self.clip.published(self),
             clip_held_rows=(
                 self.clip.held_against if self.termination_reason == "clip_held" else 0

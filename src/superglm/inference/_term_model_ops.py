@@ -551,7 +551,7 @@ def drop1(
     )
     spread_df = counts.pearson_dispersion_denominator(
         diagnostic_weights, edf_full, weight_semantics=semantics
-    )
+    ) * (model._result.pearson_divisor_ratio or 1.0)
     # Features with at least one smooth group tested as a curve in summary().
     curves = {g.feature_name for g in model._groups if g.term_test_basis is not None}
     rows = []

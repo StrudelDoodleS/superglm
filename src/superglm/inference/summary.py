@@ -97,6 +97,8 @@ def information_notes(info: dict[str, Any]) -> list[tuple[str, str]]:
         if info["phi_likelihood_method"] == ML_AT_MEAN:
             # Rescale ML dispersion from ``n`` to ``n - effective_df`` to match Pearson's denominator.
             likelihood *= size / max(size - info["effective_df"], 1.0)
+        # Put the likelihood scale on the same denominator as ``phi`` under unequal case weights.
+        likelihood /= info.get("pearson_divisor_ratio") or 1.0
         if _SCALES_APART * likelihood < info["phi"]:
             apart = (
                 f"The responses vary {info['phi'] / likelihood:.1f} times more than the "

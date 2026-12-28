@@ -165,3 +165,41 @@ def test_a_summary_prints_where_the_box_characters_do_not_exist(model, monkeypat
     text = written.getvalue().decode("cp1252")
     assert [len(row) for row in text.splitlines()] == [len(row) for row in boxed.splitlines()]
     assert re.sub(r"[^\w.()]", "", text) == re.sub(r"[^\w.()]", "", boxed)
+
+
+def test_a_significant_line_on_thin_levels_is_said():
+    """A significant Gamma or Tweedie factor test with fewer than 10 non-zero responses per tested coefficient would miss its warning note in ``summary()`` or ``metrics().summary()``, or a well-populated or Gaussian fit would display it falsely."""
+    cases = [  # family, rows, share of rows with a non-zero response, told
+        ("gamma", 200, 1.0, True),
+        ("gamma", 2000, 1.0, False),
+        (sg.Tweedie(p=1.5), 1000, 0.2, True),
+        ("gaussian", 200, 1.0, False),
+    ]
+    for family, rows, claimed, told in cases:
+        level = np.arange(rows) % 40
+        X = pd.DataFrame({"site": level.astype(str)})
+        y = np.random.default_rng(3).gamma(2.0, np.exp(level % 2), rows)
+        y *= np.arange(rows) < claimed * rows
+        fit = sg.SuperGLM(family, terms=[sg.cat("site")], selection_penalty=0.0).fit(X, y)
+        for table in (fit.summary(), fit.metrics(X, y).summary()):
+            assert _tests(table)["site"].wald_p < 0.05
+            said = re.sub(r"\W+", " ", str(table))
+            assert ("site 5 1 non zero responses" in said) == told
+            assert ("drop1" in said) == told
+
+
+@pytest.mark.parametrize("model_has", ["variance component", "interaction"])
+def test_a_thin_line_drop1_cannot_test_is_sent_elsewhere(model_has):
+    """The thin-factor note would recommend ``drop1()`` for an interaction cell test or a model containing a random effect, where ``drop1()`` cannot test that term on its own."""
+    row = np.arange(200)
+    X = pd.DataFrame({"a": (row % 5).astype(str), "b": (row // 5 % 8).astype(str)})
+    X["site"], X["h"] = (row % 40).astype(str), (row % 7).astype(str)
+    y = np.random.default_rng(3).gamma(2.0, np.exp(1.3 * (row % 40 % 2)))
+    if model_has == "interaction":
+        factors = {"a": sg.Categorical(), "b": sg.Categorical()}
+        fit = sg.SuperGLM("gamma", features=factors, interactions=[("a", "b")]).fit(X, y)
+    else:
+        fit = sg.SuperGLM("gamma", terms=[sg.cat("site"), sg.re("h")]).fit_reml(X, y)
+    said = re.sub(r"\W+", " ", str(fit.summary()))
+    assert "non zero responses" in said and "held out" in said
+    assert "drop1" not in said

@@ -26,6 +26,7 @@ from superglm.inference._term_helpers import (
     spline_group_enrichment,
     spline_groups,
 )
+from superglm.inference._term_model_ops import _requires_reml_term_names
 from superglm.inference._term_types import MissingLevel, blank_notes
 from superglm.inference.covariance import covariance_selected_diagonal
 from superglm.inference.summary import _CoefRow
@@ -57,6 +58,7 @@ def _scale_info(res) -> dict:
         "phi_method": scale_method(res),
         "phi_likelihood": likelihood_scale(res).phi,
         "phi_likelihood_method": likelihood_scale_method(res),
+        "pearson_divisor_ratio": res.pearson_divisor_ratio,
     }
 
 
@@ -642,16 +644,7 @@ def summary(
         coef_estimable_override = covariance.coefficient_estimable
         contrast_estimable = intercept_centre = None
         model_info["standard_error_note"] = None
-        model_info["covariance_method"] = covariance.method_label
-        model_info["covariance_type"] = covariance.cov_type
-        model_info["covariance_clustered"] = covariance.clustered
-        model_info["covariance_centered"] = covariance.centered
-        model_info["covariance_penalized"] = covariance.penalized
-        model_info["covariance_correction"] = covariance.correction
-        model_info["covariance_n_units"] = covariance.n_units
-        model_info["covariance_n_clusters"] = covariance.n_clusters
-        model_info["covariance_bread_curvature"] = covariance.bread_curvature
-        model_info["covariance_message"] = covariance.message
+        model_info |= covariance.report_info
     else:
         active_groups = inf["active_groups"]
         coef_estimable_override = inf.get("coefficient_estimable")
@@ -714,6 +707,8 @@ def summary(
     )
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
     add_blank_notes(model, coef_rows, model_info, alpha)
+    if covariance is None:
+        add_thin_factor_note(model, coef_rows, model_info)
     mark_binding_rules(model, coef_rows)
     mark_interaction_rules(model, coef_rows)
 
@@ -1098,6 +1093,31 @@ def add_blank_notes(model, rows: list[_CoefRow], model_info: dict, alpha: float)
     notes = blank_notes(read, critical, counted=scale_is_known(model._distribution))
     if said := [f"{name}[{LEVEL}]: {note}." for name, note in notes.items() if note]:
         model_info["blank_notes"] = said
+
+
+def add_thin_factor_note(model, rows: list[_CoefRow], model_info: dict) -> None:
+    """Append a note to ``model_info['report_notes']`` for significant multi-coefficient tests on thin data.
+
+    Flags each joint heading line with ``p < 0.05``, more than one tested
+    coefficient, and fewer than 10 non-zero responses per tested coefficient
+    (on non-Gaussian estimated-scale fits). Names ``drop1()`` only for main
+    effects outside any interaction in models without variance-component terms.
+    """
+    held, thin = getattr(model._fit_stats, "nonzero", None) or np.inf, {}
+    for line in (row.heading for row in rows if row.heading is not None):
+        p, df = line.wald_p, line.ref_df or 0.0
+        if p is not None and p < 0.05 and df > 1.5 and held < 10.0 * df:
+            thin[line.group] = f"{line.group!r} ({held / df:.1f})"
+    if thin:
+        parents = {p for spec in model._interaction_specs.values() for p in spec.parent_names}
+        own = [] if _requires_reml_term_names(model) else set(model._feature_order) - parents
+        testable = ", ".join(repr(name) for name in thin if name in own)
+        advice = f"Use drop1() to re-test {testable}. " if testable else ""
+        model_info["report_notes"].append(
+            f"The p-value and level standard errors can read too small for {', '.join(thin.values())}: "
+            "non-zero responses per tested coefficient are shown in brackets, and about 10 are needed. "
+            f"{advice}Pool thin levels or compare models on held-out data."
+        )
 
 
 def rules_enforced(model) -> bool:

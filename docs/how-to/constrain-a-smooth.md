@@ -772,12 +772,21 @@ or [where an interaction stops](specify-interactions.md#finding-where-an-interac
   means all candidates fit about as well; `"It is the lowest position searched"`
   means the point may lie outside `within=`. `found.to_frame()` and
   `found.to_dict()` give the full search table.
-- **Every combination is fitted at fixed smoothing:** smoothing (plus negative
+- **Positions are compared at fixed smoothing:** smoothing (plus negative
   binomial theta or Tweedie power) is chosen first without the change-point
   rules, then every position or combination is fitted in full with the term's
   other rules (such as `max_step`) active. Ties go to the lowest position and
   the summary names all tied positions. One point on 12 knots adds 14 fits; two
   on the same term add about 105; CV multiplies by the number of folds.
+- **Points on different terms:** up to 500 combinations across terms are fitted
+  exhaustively. Above 500, the fit searches by moving one term's points, or a
+  point on each of two terms, at a time, spending roughly 500 to 650 fits (more
+  on very fine grids). Because the search is heuristic, it can miss the global
+  optimum (in 6,081 simulated searches above 500, 3 missed by more than 0.5 of
+  the 3.84 cut-off, all on closely correlated covariates). The summary then
+  reports how many combinations were fitted out of the total
+  (`found.combinations` and `found.possible`); narrow `within=` until 500 or
+  fewer remain to fit every combination.
 - **Standard errors:** take the found position as fixed and do not account for
   the search, so do not rely on them near the change point. For a found level
   stretch, only the part shared by every candidate (such as above 18 under
@@ -843,7 +852,7 @@ Differences in `SuperLSS`:
 | You wrote | Do this instead |
 |---|---|
 | Fewer than two candidate positions to search | Widen `within=`, add knots, or type the position |
-| More than 500 combinations of positions | Narrow the change points with `within=` |
+| More than 500 combinations of positions on one term, or on terms that share a change point | Narrow the change points with `within=` |
 | One change point on two different inputs | Declare one change point for each input |
 | `C.increasing.below(p) & C.increasing.above(p)` | Write `C.increasing` |
 | A found jump or kink with `fit_ncv()` or `selection_penalty > 0` | Type the place (or set `selection_penalty=0`) |

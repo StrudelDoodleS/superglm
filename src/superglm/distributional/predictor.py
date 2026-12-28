@@ -852,7 +852,6 @@ def compile_predictors(
                     ranged_margins=True,
                     term_coordinates=True,
                     intercept=predictor.intercept,
-                    weighted_centre=True,
                     parameter=predictor.name,
                     claims=told and told._replace(without={} if told.on_mean else without),
                     response_ends=() if response_ends is None else response_ends[parameter_index],

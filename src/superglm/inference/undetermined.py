@@ -63,6 +63,7 @@ ROW = object()
 #: Base wording per cause; the term name, affected levels, and row counts follow.
 _SAID = {
     "aliased": "terms the training rows cannot tell apart",
+    "limit": "parameter at a limit of its range in training (no finite effect)",
     "unclaimed": "terms separated only by training rows whose responses are all 0 or all 1 (no finite effect)",
     "no_claims": "training responses are all 0 or all 1 (no finite effect)",
     "beyond": "value past the last with responses off the boundary, read at that value",
@@ -95,8 +96,8 @@ class Directions:
 
     A contrast ``t`` is flagged when ``||t N|| > tol * ||t||`` with
     ``||t||^2 = max(size @ t^2 - 2 * t_0 * (t @ cross), floor * t_0^2)``.
-    ``terms`` names the terms moved by ``null``; ``cause`` is ``"aliased"`` or
-    ``"unclaimed"`` (directions separated only by boundary-only rows). When ``size``
+    ``terms`` names the terms moved by ``null``; ``cause`` is ``"aliased"``,
+    ``"limit"`` or ``"unclaimed"`` (directions separated only by boundary-only rows). When ``size``
     has the same shape as ``null`` (its elementwise squares), each direction is exact
     and tested individually.
     """
@@ -822,7 +823,7 @@ def warn_of(
     said = []
     for (cause, predictor, term), labels in grouped.items():
         # Direction causes name their affected terms; an intercept-only direction moves none.
-        several = cause in ("aliased", "unclaimed")
+        several = cause in ("aliased", "limit", "unclaimed")
         where = ", ".join(map(repr, term or ("Intercept",))) if several else repr(term)
         where = where if predictor is None else f"{predictor}: {where}"
         shown = ", ".join(

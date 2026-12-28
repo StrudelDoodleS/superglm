@@ -34,7 +34,7 @@ classifiers = [
 # release ships no wheel for them: on 3.13 scikit-learn 1.5.2; on 3.14 numpy
 # 2.3.3, scipy 1.16.1, numba 0.63.0, matplotlib 3.10.5 and scikit-learn 1.7.2.
 dependencies = [
-    "numpy>=2.3",
+    "numpy>=2.3.2",
     "scipy>=1.15",
     # Under pandas 2 a model saved under pandas 3 does not load, and a datetime
     # level quoted as a string routes to the base level.

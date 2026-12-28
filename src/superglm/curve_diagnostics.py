@@ -68,7 +68,7 @@ from superglm.features.rebuild import (
     stated_knots,
 )
 from superglm.features.spline import CardinalCRSpline, _SplineBase, n_knots_from_k
-from superglm.inference._sandwich_core import normalize_clusters
+from superglm.inference._sandwich_core import normalize_clusters, retained_clusters
 from superglm.links import IdentityLink, is_multiplicative
 
 #: Minimum saving in standard errors required before reporting a change in ``try``.
@@ -229,7 +229,9 @@ class _LssRows:
         )
         self.expected = expected_information_provider(self.family, self.plan)
 
-    def read(self, rows: slice, predictor: int = 0, shift: NDArray | None = None):
+    def read(
+        self, rows: slice | NDArray[np.intp], predictor: int = 0, shift: NDArray | None = None
+    ):
         """Return ``([(score, information), ...], -2 * log_likelihood)`` with optional ``shift`` on ``predictor``."""
         from superglm.distributional.solver.packing import packed_pairs
 
@@ -238,7 +240,7 @@ class _LssRows:
             eta, theta = eta.copy(), theta.copy()
             eta[:, predictor] += shift
             theta[:, predictor] = self.links[predictor].inverse(eta[:, predictor])
-        plan = self.plan.take(np.arange(rows.start, rows.stop, dtype=np.intp))
+        plan = self.plan.take(np.r_[rows])
         observed = self.expected is None
         value = self.family.evaluate_natural(
             self.y[rows], theta, plan, derivative_order=2 if observed else 1
@@ -1357,11 +1359,7 @@ def _lss_book(fitted: Any, cluster: Any) -> _Book:
     start = math.inf if scaled else 0.1
     clusters = None
     if cluster is not None:
-        # Map caller cluster labels over original input rows down to the positive-weight retained rows.
-        everyone = np.zeros(weights.provenance.original_count)
-        everyone[weights.input_positions] = weights.values
-        codes, count = normalize_clusters(cluster, everyone)
-        clusters = codes[weights.input_positions], count
+        clusters = retained_clusters(cluster, weights)
 
     def predictor(index: int) -> _Predictor:
         layout, declared = state.layout.predictors[index], state.compiled_predictors[index]
