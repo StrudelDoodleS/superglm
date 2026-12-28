@@ -1892,6 +1892,7 @@ def test_a_score_only_cross_validation_reads_no_kept_near_copy(monkeypatch) -> N
     assert scored.fold_scores["deviance"].to_list() == kept.fold_scores["deviance"].to_list()
 
 
+@pytest.mark.pins_behaviour
 def test_an_nb2_theta_alternation_names_a_kept_near_copy_once(monkeypatch) -> None:
     """#749: automatic NB2 theta discloses the fit it publishes, not the fits it replaces.
 
