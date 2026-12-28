@@ -376,11 +376,14 @@ def rows_on_sets(compiled: Any, frame: EagerFrame) -> NDArray[np.bool_]:
     return np.zeros(len(frame), dtype=bool) if moved is None else moved
 
 
-def recorded_directions(predictor: Any, *, specials: bool = False) -> NDArray | None:
-    """Return ``(k, m)`` directions of recession for recorded numeric terms and per-level slopes, or ``None``.
+def recorded_directions(
+    predictor: Any, *, specials: bool = False, sets: bool = True
+) -> NDArray | None:
+    """Return ``(k, m)`` directions of recession for recorded numeric terms, per-level slopes and joint sets, or ``None``.
 
     Set ``specials=True`` to include the indicator directions of an ordered factor's separated
-    special levels.
+    special levels. Set ``sets=False`` to omit joint separated sets when the caller already
+    supplies them in the fitted design's coordinates (``unnamed_directions``).
     """
     compiled, ways = predictor.predictor.compiled, []
     for group in without_level(compiled.groups):
@@ -395,7 +398,8 @@ def recorded_directions(predictor: Any, *, specials: bool = False) -> NDArray | 
             ways += [{1 + group.start + at: 1.0} for at in np.flatnonzero(own)]
     for spec in compiled.interaction_specs.values():
         ways += (getattr(spec, "_separated_places", None) or {}).values()
-    ways += [its.places for its in separated_sets_of(compiled.specs, compiled.interaction_specs)]
+    joint = separated_sets_of(compiled.specs, compiled.interaction_specs) if sets else ()
+    ways += [its.places for its in joint]
     first = int(predictor.predictor.intercept)
     null = dense_directions(ways, 1 + len(predictor.coefficients) - first)
     return None if null is None else null[1 - first :]

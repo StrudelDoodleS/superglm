@@ -15,6 +15,9 @@ fixed at the `lambdas` you pass. {py:meth}`~superglm.SuperLSS.diagnose`
 returns a {py:class}`~superglm.FitDiagnosticReport` that explains how the fit
 ran and how smoothing stopped: phase timings, iteration and refit counts, and
 the terminal state of every smoothing component.
+{py:meth}`~superglm.SuperLSS.reml_diagnostics` returns the terminal smoothing
+diagnostics as a plain dictionary, including the negative LAML `objective` used
+to compare fits from different starting values.
 {py:meth}`~superglm.SuperLSS.apply_shape_postfit` repairs the terms whose
 fitted curves break a `Constraint.postfit` rule, as
 {py:meth}`~superglm.SuperGLM.apply_shape_postfit` does.
@@ -63,6 +66,7 @@ second model's warnings shown first.
    ~superglm.SuperLSS.fit_reml
    ~superglm.SuperLSS.free_levels_model_
    ~superglm.SuperLSS.diagnose
+   ~superglm.SuperLSS.reml_diagnostics
    ~superglm.SuperLSS.apply_shape_postfit
    ~superglm.SuperLSS.change_point
    ~superglm.SuperLSS.change_points

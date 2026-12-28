@@ -228,13 +228,7 @@ def _lss_trace(lss) -> dict[str, Any]:
     return {
         "status": status,
         "verdict": status_sentence(report.fit_status),
-        "explanation": lss_nonconvergence_message(
-            fitted.fitted_result,
-            None if smoothing is None else smoothing.convergence_reason,
-            getattr(fitted.result, "convergence_reason", None),
-        )
-        if status == "not_converged"
-        else None,
+        "explanation": lss_nonconvergence_message(fitted) if status == "not_converged" else None,
         "search": None if outer is None else _search_text(outer),
         "rows": profile.n_observations,
         "rounds": fitted.fitted_result.n_smoothing_iter,

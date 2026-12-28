@@ -640,6 +640,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
         "test_distributional_bounded_derivatives.py::test_bounded_derivatives_match_identical_compiled_design",
         "test_distributional_laml_derivatives.py::test_binned_layout_derivatives_equal_the_dense_row_chunks",
     ),
+    "distributional/smoothing/derivatives.py::_hessian_pass.formed": (
+        "test_distributional_laml_derivatives.py::test_a_hessian_pass_in_runs_equals_the_one_that_holds_every_matrix"
+    ),
+    "distributional/smoothing/derivatives.py::_product_traces": (
+        "test_distributional_laml_derivatives.py::test_a_hessian_pass_in_runs_equals_the_one_that_holds_every_matrix"
+    ),
     "distributional/smoothing/derivatives.py::_row_contractions": (
         "test_distributional_laml_derivatives.py::test_the_passes_row_blocks_keep_their_bits_at_every_worker_count"
     ),

@@ -1250,7 +1250,7 @@ def test_a_fit_with_no_capped_term_never_holds_a_cap(monkeypatch) -> None:
     assert smoothing.objective == pytest.approx(271.937954313925, rel=1.0e-9)
 
 
-def _two_piece_wide_fit() -> SuperLSS:
+def _two_piece_wide_fit(outer: str | None = None) -> SuperLSS:
     """``TwoPieceNormalLSS`` on 20,000 rows with nine location terms, three of them tensors.
 
     Three tensor margins and the smooths of two covariates the response barely
@@ -1282,10 +1282,26 @@ def _two_piece_wide_fit() -> SuperLSS:
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ConvergenceWarning)
-        return model.fit_reml(frame.iloc[:rows], y[:rows])
+        return model.fit_reml(frame.iloc[:rows], y[:rows], outer=outer)
 
 
 @pytest.mark.slow
+def test_two_piece_wide_default_fit_is_stationary_on_every_kernel() -> None:
+    """Verify that a wide two-piece default fit converges to the same stationary point across BLAS kernels.
+
+    Without the default Newton finish, plain Fellner-Schall updates leave this fit at
+    ``lambda_cap_unresolved`` instead of reaching stationarity (#593).
+    """
+    model = _two_piece_wide_fit()
+
+    assert model.smoothing_convergence_reason_ == "stationary"
+    assert model.result_.converged
+    assert model.result_.total_effective_df == pytest.approx(56.827691, rel=1.0e-6)
+    assert model._require_fitted().smoothing.objective == pytest.approx(2379.538922, rel=1.0e-8)
+
+
+@pytest.mark.slow
+@pytest.mark.pins_behaviour
 def test_two_piece_wide_fit_is_one_answer_on_every_kernel() -> None:
     """A search with refused caps ends where its free terms end, whatever the BLAS kernel.
 
@@ -1294,8 +1310,9 @@ def test_two_piece_wide_fit_is_one_answer_on_every_kernel() -> None:
     moving 1.27 log units a round. Holding the caps, the search runs until no
     step improves the objective and gives the reference below on Haswell,
     SkylakeX and SandyBridge, to nine digits in the degrees of freedom.
+    Pins explicit ``outer="efs"`` behaviour, where held caps still reach the same stop across kernels.
     """
-    model = _two_piece_wide_fit()
+    model = _two_piece_wide_fit("efs")
     grid = pd.DataFrame(
         {
             "x1": np.linspace(0.5, 9.5, 7),

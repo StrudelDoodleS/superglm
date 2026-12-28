@@ -1669,6 +1669,9 @@ def _prepare_term_test(
     separation_note = ""
     from superglm.model.separated_levels import separated_coefficients, separated_labels
 
+    flags = separated_coefficients(compiled.groups, compiled.specs, compiled.interaction_specs)
+    own = [group.sl for group in compiled.groups if group.name == str(term)]
+    moved = np.zeros(0, dtype=bool) if flags is None or not own else flags[own[0]]
     held = separated_labels(spec) if isinstance(spec, Categorical) else ()
     if held and spec._base_level in held:
         separation_note = (
@@ -1676,11 +1679,9 @@ def _prepare_term_test(
             'such as the default base="most_exposed" when it has responses off the boundary.'
         )
     elif labels:
-        flags = separated_coefficients(compiled.groups, compiled.specs, compiled.interaction_specs)
-        own = next(group.sl for group in compiled.groups if group.name == str(term))
-        if flags is not None and flags[own].any():
-            identified = np.flatnonzero(~flags[own])
-            out = [labels[i] for i in np.flatnonzero(flags[own])]
+        if moved.any():
+            identified = np.flatnonzero(~moved)
+            out = [labels[i] for i in np.flatnonzero(moved)]
             # Preserve the spec's recorded separated labels first, then append any additional separated coefficients.
             named = ", ".join(map(repr, dict.fromkeys([*held, *out])))
             separation_note = f"SEP: Joint test excluded separated levels {named}."
@@ -1695,6 +1696,11 @@ def _prepare_term_test(
         labels = ", ".join(map(str, held))
         separation_note = (
             f"SEP: Every response at {labels} is 0 or 1, so the effect has no finite estimate."
+        )
+    elif spec is None and moved.any():
+        separation_note = (
+            "SEP: Test withheld because this level's responses outside the stretch all sit on one "
+            "boundary, so the data do not determine the curve's height."
         )
     unrecorded_note = ""
     if isinstance(spec, Categorical) and _scanned_without_record(fitted, parameter, spec):

@@ -114,7 +114,9 @@ with $\mathbf H$ the negative Hessian of $\ell$ at $\hat{\boldsymbol\beta}$
 of the non-zero eigenvalues, and $M_p$ the dimension of the null space. For
 a Gaussian response this is exactly the restricted likelihood; for every
 other family it is the Laplace approximation to it, which is what
-`fit_reml` maximises.
+`fit_reml` maximises. For a random effect with few binary observations per level
+the approximation biases the estimated standard deviation downwards, and
+`fit_reml` emits a warning ([Choose a fitting path](../how-to/choose-a-fitting-path.md#when-a-random-effect-has-few-rows-per-level)).
 
 | Term | What it does | Why it matters |
 |---|---|---|

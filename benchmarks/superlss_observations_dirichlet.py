@@ -1035,7 +1035,7 @@ def mathematical_spec(case, config):
         inner_tol=1e-7,
         max_reml_iter=config["max_reml_iter"],
         reml_tol=1e-6,
-        outer="family default: efs for two-piece, efs+finish otherwise",
+        outer="family default: efs+finish",
         offsets="link-scale sum, coefficient one",
     )
 

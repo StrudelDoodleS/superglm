@@ -4,9 +4,11 @@ import contextlib
 import io
 import pickle
 import sys
+import warnings
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -1642,7 +1644,7 @@ def test_fit_reml_outer_defaults_to_the_finish_and_is_validated() -> None:
     assert newton is not None
     assert newton.config.outer == "efs+newton"
     assert newton_model._fit_settings["outer"] == "efs+newton"
-    # The two-piece curvature jumps at the join; its default is plain Fellner-Schall.
+    # Two-piece families have discontinuous curvature at the join, yet still default to efs+finish.
     family = TwoPieceNormalLSS()
     assert family.capabilities.continuous_curvature is False
     two_piece = SuperLSS(
@@ -1654,7 +1656,7 @@ def test_fit_reml_outer_defaults_to_the_finish_and_is_validated() -> None:
     two_piece.fit_reml(frame, response)
     kinked = two_piece._require_fitted().smoothing
     assert kinked is not None
-    assert kinked.config.outer == "efs"
+    assert kinked.config.outer == "efs+finish"
     assert TwoPieceLogNormalLSS().capabilities.continuous_curvature is False
     # An explicit outer still runs the endgame there.
     two_piece.fit_reml(frame, response, outer="efs+newton")
@@ -1785,3 +1787,24 @@ def test_removed_byte_methods_say_what_to_use_instead(name: str, instruction: st
         model.to_byte
     with pytest.raises(AttributeError, match="has no attribute 'from_byte'"):
         SuperLSS.from_byte
+
+
+def test_reml_diagnostics_gives_the_score_to_compare_two_starts_by() -> None:
+    """Verify that ``SuperLSS.reml_diagnostics()`` reports matching scores for converged starts and a higher score when cut short."""
+    X, y = _gamma_curvature_fixture()
+
+    def ends(**options: Any) -> dict[str, Any]:
+        model = SuperLSS(GammaLS(), mean=[s("x", k=8)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit_reml(X, y, **options)
+        return model.reml_diagnostics()
+
+    default, other = ends(), ends(initial_lambda=100.0)
+    cut = ends(initial_lambda=1e6, max_reml_iter=1)
+    assert default["enabled"] and default["converged"] and other["converged"]
+    assert other["objective"] == pytest.approx(default["objective"], abs=1e-3)
+    assert not cut["converged"] and cut["objective"] > default["objective"] + 0.1
+    assert cut["n_reml_iter"] == 1 and set(cut["lambdas"]) == set(default["lambdas"])
+    fixed = SuperLSS(GammaLS(), mean=[s("x", k=8)]).fit(X, y, lambdas=default["lambdas"])
+    assert fixed.reml_diagnostics() == {"enabled": False, "lambdas": {}}

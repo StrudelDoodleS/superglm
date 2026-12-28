@@ -314,9 +314,13 @@ class FamilyCapabilities:
     ``"censored_truncated"`` observation contract: truncated and censored rows.
     ``continuous_curvature`` declares that the log density's curvature in the
     natural parameters is continuous. Newton steps in log smoothing parameters
-    assume it (Wood, Pya and Saefken 2016, section 3), so only such families default
-    to ``outer="efs+finish"`` and are told to refit with ``outer="efs+newton"`` by the
-    corrected-covariance warning.
+    assume this (Wood, Pya and Säfken 2016, section 3): only families with
+    continuous curvature profile unpenalised boundary-prone parameters outside
+    the Laplace determinant, measure plain-EFS stop slopes, retry an
+    exact-Hessian ``objective_rejected`` finish from its start, and receive the
+    ``outer="efs+newton"`` recommendation in the corrected-covariance warning.
+    Families without it receive the curvature-jump warning when a search with a
+    finish stops on ``objective_rejected``.
     """
 
     max_derivative_order: int

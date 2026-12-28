@@ -28,6 +28,7 @@ from superglm.model.base import rebuild_dm_with_lambdas
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.reml_state import update_reml_r_inv
 from superglm.model.separated_levels import separated_columns
+from superglm.model.thin_levels import thin_level_record
 from superglm.reml.identified import (
     IdentifiedLaplace,
     SmoothingIdentificationWarning,
@@ -1349,13 +1350,10 @@ def finalize_reml_fit(
     model._reml_result.pirls_result = corrected
     # Under "error" a separated fit is refused before anything describes it.
     refuse_published_separation(model, corrected)
+    size = observation_count(given_weight, weight_semantics=model_weight_semantics(model))
     smoothing_record = smoothing_identification(
-        model,
-        estimated_names=estimated_names,
-        likelihood_size=observation_count(
-            given_weight, weight_semantics=model_weight_semantics(model)
-        ),
-    )
+        model, estimated_names=estimated_names, likelihood_size=size
+    ) or thin_level_record(model, y, final_xtwx, estimated_names, size)
     if smoothing_record is not None:
         profile["reml_smoothing_identification"] = smoothing_record
     _disclose_weak_identification(

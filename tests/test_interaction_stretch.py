@@ -1917,3 +1917,139 @@ def test_a_level_at_two_values_keeps_every_direction_its_penalty_sees(discrete):
         terms=[x, g, sg.interaction(x, g)],
     ).fit(X, y)
     np.testing.assert_allclose(model.predict(X)[200:], y[200:], atol=1e-6)
+
+
+def _no_claim_below(first, levels, kind="ps", cap=None, nested=False):
+    """Build a dataset where ``levels`` have only zero responses below band ``first``, where their curves begin.
+
+    When ``nested`` is true, level ``"c"`` appears only in B1–B3 alongside a ``country`` factor
+    whose level ``"Y"`` coincides with ``area == "c"``.
+    """
+    rng = np.random.default_rng(0)
+    order = [f"B{i}" for i in range(1, 9)]
+    band, area = rng.integers(0, 8, 4000), rng.choice(["a", "b", "c"], 4000)
+    X = pd.DataFrame({"band": np.array(order)[band], "area": area})
+    X["country"] = np.where(area == "c", "Y", "X")
+    out = np.isin(area, levels) & (band < order.index(first))
+    y = np.where(out, 0.0, rng.poisson(0.5, 4000))
+    curve = sg.term("band", sg.OrderedCategorical(order=order, basis=sg.Spline(kind, n_knots=4)))
+    factor = sg.cat("area", base="a", constraint=cap)
+    terms = [curve, factor, sg.interaction(curve.above(first), factor)]
+    if nested:
+        terms, kept = [*terms, sg.cat("country", base="X")], (area != "c") | (band < 3)
+        X, y, out = X[kept].reset_index(drop=True), y[kept], out[kept]
+    return X, y, out, terms
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+@pytest.mark.parametrize("model", ["glm", "lss"])
+@pytest.mark.parametrize(
+    "book",
+    [
+        {"first": "B2", "levels": ["b", "c"]},
+        {"first": "B7", "levels": ["c"], "kind": "cr"},
+        {"first": "B2", "levels": ["c"], "nested": True},
+    ],
+    ids=["two_levels", "two_bands", "nested"],
+)
+def test_a_level_with_no_claim_outside_its_stretch_counts_once_on_every_route(
+    model, discrete, book
+):
+    """Verify that a level with all-zero responses outside its stretch counts 1 EDF on every route.
+
+    If this failed, exact and binned ``SuperGLM``/``SuperLSS`` fits would disagree on EDF,
+    double-count nested factors, fail to flag predictions outside the stretch, or blank healthy
+    standard errors inside the stretch.
+    """
+    X, y, out, terms = _no_claim_below(**book)
+
+    def fit(X, y):
+        if model == "glm":
+            return _fit_reml(X, y, terms, discrete=discrete)
+        family = sg.PoissonLS()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fitted = sg.SuperLSS(family, family.mean(*terms), discrete=discrete)
+            # Fit the nested case with fixed lambdas. Level "c" has rows at only two bands of its
+            # curve, so no row informs its smoothing and rounding decides where REML stops.
+            return fitted.fit(X, y, lambdas=100.0) if "nested" in book else fitted.fit_reml(X, y)
+
+    def edf(fitted):
+        return fitted.result.effective_df if model == "glm" else fitted.result_.total_effective_df
+
+    every, others = fit(X, y), fit(X[~out].reset_index(drop=True), y[~out])
+    assert edf(every) == pytest.approx(edf(others) + len(book["levels"]), abs=1e-2)
+    cells = X.assign(out=out).drop_duplicates(["band", "area"], ignore_index=True)
+    with pytest.warns(sg.NonEstimablePredictionWarning) as caught:
+        rates = every.predict(cells)
+    unseen = cells["out"].to_numpy()
+    assert caught[0].message.rows.tolist() == np.flatnonzero(unseen).tolist()
+    assert rates[unseen].max() < 1e-3
+    np.testing.assert_allclose(rates[~unseen], others.predict(cells[~unseen]), rtol=1e-3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        errors, own = (
+            np.ravel(fitted.predict_link(cells, se_fit=True)[1]) for fitted in (every, others)
+        )
+    assert np.isnan(errors).tolist() == unseen.tolist()
+    np.testing.assert_allclose(errors[~unseen], own[~unseen], rtol=1e-2)
+    if model == "lss":
+        assert np.isnan(every.term_test("mean", "band:area[c]").p_value)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_capped_effect_with_no_claim_outside_its_stretch_counts_nothing(discrete):
+    """Pin that a level held at a binding relativity cap contributes 0 EDF even with rank loss elsewhere.
+
+    Guards against counting a cap-bounded level as a separated direction when an unrelated
+    duplicated factor lowers the terminal rank.
+    """
+    X, y, _, terms = _no_claim_below("B2", ["c"], cap=sg.Constraint.fit.cap(0.5, 2.0))
+    X["plan"] = X["plan_name"] = np.random.default_rng(1).choice(["u", "v"], len(X))
+    terms += [sg.cat("plan", base="u"), sg.cat("plan_name", base="u")]
+    family = sg.PoissonLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(family, family.mean(*terms), discrete=discrete).fit_reml(X, y)
+    assert model.result_.term_edf["mean:area"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_curve_beside_no_claims_has_no_test_at_fixed_smoothing(discrete):
+    """Verify that fixed-smoothing ``SuperGLM.fit()`` withholds the Wald test for a stretch curve with undetermined height.
+
+    Otherwise ``summary()`` would print a spurious test statistic for a level whose outside-stretch
+    responses are all zero.
+    """
+    X, y, _, terms = _no_claim_below("B2", ["c"])
+    model = sg.SuperGLM(family="poisson", terms=terms, discrete=discrete)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X, y)
+    tests = {row.name: row.wald_chi2 for row in model.summary()._coef_rows}
+    assert tests["band:area[c]"] is None and tests["band:area[b]"] > 0.0
+
+
+@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
+def test_a_level_with_no_claim_outside_its_stretch_is_named(band_book, discrete):
+    """Verify that both exact and binned ``fit_reml()`` emit a single ``SeparationWarning`` naming the level.
+
+    Otherwise the exact route stays silent and the binned route misreports the separated level as
+    weakly identified noise.
+    """
+    X, y = band_book
+    X, y = X.iloc[:4000], y[:4000]
+    y = np.where((X["Area"] == "B") & ~X["Band"].isin(["B1", "B2", "B3"]), 0.0, y)
+    band, area = _band(kind="ps"), sg.cat("Area", base="A")
+    model = sg.SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        discrete=discrete,
+        terms=[band, area, sg.interaction(band.below("B3"), area)],
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_reml(X, y)
+    (said,) = [w for w in caught if issubclass(w.category, UserWarning)]
+    assert said.category is sg.SeparationWarning and "Area[B]" in str(said.message)

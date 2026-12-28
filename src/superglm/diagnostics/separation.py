@@ -1522,6 +1522,46 @@ def _coded(start: int, matrix: Any, spec: Any, rows: NDArray, constant: bool) ->
     return _Coded(start, codes, table, names, low, wide)
 
 
+def on_level_stretch(spec: Any) -> bool:
+    """Return whether ``spec`` is a curve-by-level interaction on a stretch of ordered levels.
+
+    Because the curve absorbs any constant shift on its stretch without smoothing penalty,
+    its factor level's main effect is identified only by rows outside the stretch.
+    """
+    inside = getattr(getattr(spec, "_spline_spec", None), "_stretch_inside", None)
+    return inside is not None and inside[2] and hasattr(spec, "cat_name")
+
+
+def _stretch_constants(
+    spec: Any, levels: list, rows: NDArray, y: NDArray, boundaries: Collection[str]
+) -> tuple[_Coded, dict[int, NDArray]]:
+    """Encode each level's constant direction on a stretch as a ``_Coded`` block and coefficient map.
+
+    ``levels`` supplies ``(group, matrix)`` pairs for the interaction's levels. Each valid
+    constant is placed in its curve's first column in the coded block and mapped back to its
+    full spline coefficients in the returned dict; curves that cannot represent a unit
+    constant on the stretch, or whose inside-stretch responses sit entirely on a boundary,
+    are omitted.
+    """
+    from scipy.sparse import lil_array
+
+    from superglm.features._stretch import stretch_words
+
+    start, where = levels[0][0].start, stretch_words(*spec._stretch[0])
+    codes, ways = np.full(rows.size, len(levels)), {}
+    table = lil_array((len(levels) + 1, levels[-1][0].end - start))
+    for j, (g, matrix) in enumerate(levels):
+        way = np.linalg.lstsq(matrix.R_inv, np.ones(len(matrix.R_inv)), rcond=None)[0]
+        moved = matrix.matvec(way)[rows]
+        own = {"zero": y[moved > 0.5] > 0.0, "one": y[moved > 0.5] < 1.0}
+        whole = np.all(np.minimum(abs(moved), abs(moved - 1.0)) < 1e-9)
+        if whole and all(own[boundary].any() for boundary in boundaries):
+            codes[moved > 0.5], table[j, g.start - start] = j, 1.0
+            ways[1 + g.start] = way
+    names = [*(f"{g.level} {where}" for g, _ in levels), f"outside {where}"]
+    return _Coded(start, codes, table.tocsr(), names), ways
+
+
 #: Warning emitted when the linear programme in ``_moved_cells`` fails to reach an optimum.
 _UNDECIDED = (
     "Search for separated level combinations did not finish: none is named and none is "
@@ -1544,7 +1584,8 @@ def separated_sets(
 
     Covers multi-term combinations missed by single-term scans (Correia, Guimarães and Zylkin
     2019, Proposition 1) by solving on the joint cells (``_moved_cells``). Numeric columns with
-    at most three distinct values are included alongside factors (``_coded``). ``blocked`` has
+    at most three distinct values are included alongside factors (``_coded``), together with each
+    level's constant direction on an ordered-level stretch (``_stretch_constants``). ``blocked`` has
     shape ``(1 + p,)`` as in ``separated_slopes``. Rows where ``y`` is NaN are treated as
     already held out; if no live row moves, returns directions that move only held-out rows.
     Returns ``(recession, sets)``, where each entry of ``sets`` pairs a cell descriptor for
@@ -1560,11 +1601,15 @@ def separated_sets(
 
     rows, terms = np.flatnonzero(weights > 0.0), {}
     blocks: list[Any] = []
+    curves: dict[Any, list] = {}
+    ways: dict[int, NDArray] = {}
     if not boundaries or not rows.size:
         return None
     for g, matrix in zip(groups, design.group_matrices, strict=True):
         spec = specs.get(g.feature_name, interaction_specs.get(g.feature_name))
         own = isinstance(spec, CategoricalInteraction | Numeric) or is_free_factor(spec)
+        if on_level_stretch(spec) and not blocked[1 + g.start : 1 + g.end].any():
+            curves.setdefault(g.feature_name, []).append((g, matrix))
         if not own and g.subgroup_type not in ("special", BLOCK):
             continue
         if not blocked[1 + g.start : 1 + g.end].all():
@@ -1573,6 +1618,11 @@ def separated_sets(
             terms[g.start] = g.feature_name
     if not blocks:
         return None
+    for name, levels in curves.items():
+        found = _stretch_constants(interaction_specs[name], levels, rows, y[rows], boundaries)
+        blocks.append(found[0])
+        ways |= found[1]
+        terms[found[0].start] = name
 
     cells, at = _joint_cells([(block.start, block) for block in blocks])
     seen = ~np.isnan(y[rows])
@@ -1604,7 +1654,7 @@ def separated_sets(
 
     every = np.zeros((1 + design.p, hit.shape[1]))
     every[free] = hit
-    if (found := _pinned(every[:, :-1], every[:, -1])) is None:
+    if (found := _pinned(every[:, :-1], every[:, -1], list(ways))) is None:
         return None
     pins, directions, size = found
     by_cell = _cut(X @ directions[free], size)
@@ -1624,6 +1674,8 @@ def separated_sets(
         own /= block.wide  # Convert back to original design coordinates.
         directions[0] -= block.low * own.sum(axis=0) if block.low else 0.0
     directions[0] = _cut(directions[0], size)
+    for place, way in ways.items():
+        directions[place : place + len(way)] = np.outer(way, directions[place])
     moves = by_cell[:, kept][at]
     leaves, moved = seen & (moves[:, -1] != 0.0), moves.any(axis=1)
     reach = np.flatnonzero(directions.any(axis=1))
@@ -1865,24 +1917,28 @@ def _several_slopes(
     return pins, directions, moves, (least, wide, free)
 
 
-def _pinned(free: NDArray, push: NDArray) -> tuple[NDArray, NDArray, NDArray] | None:
+def _pinned(
+    free: NDArray, push: NDArray, never: Sequence[int] = ()
+) -> tuple[NDArray, NDArray, NDArray] | None:
     """Pin non-constant directions in ``free`` to unit pivots and append ``push``, or return ``None``.
 
     Returns ``(pins, directions, size)`` where each basis column is 1 at its own pin and 0 at
     other pins, followed by ``push`` decomposed along those pins, and each column's max norm.
+    Row indices listed in ``never`` are excluded as pivot candidates.
     """
-    _, sizes, turned = np.linalg.svd(free[1:], full_matrices=False)
+    rows = np.setdiff1d(np.arange(1, len(free)), never)
+    _, sizes, turned = np.linalg.svd(free[rows], full_matrices=False)
     span = free @ turned[: np.count_nonzero(sizes > 1e-9)].T
     if not span.shape[1]:
         return None
-    pins = scipy.linalg.qr(span[1:].T, mode="r", pivoting=True)[1][: span.shape[1]]
-    each = np.linalg.solve(span[1 + pins].T, span.T).T
+    pins = rows[scipy.linalg.qr(span[rows].T, mode="r", pivoting=True)[1][: span.shape[1]]]
+    each = np.linalg.solve(span[pins].T, span.T).T
     # Express push in the pinned basis (suppressing round-off) plus its constant remainder.
-    share = _cut(push[1 + pins], np.max(np.abs(push)))
+    share = _cut(push[pins], np.max(np.abs(push)))
     directions = np.column_stack([each, each @ share])
-    directions[0, -1] += _cut(push[0] - each[0] @ push[1 + pins], np.max(np.abs(push)))
+    directions[0, -1] += _cut(push[0] - each[0] @ push[pins], np.max(np.abs(push)))
     size = np.max(np.abs(directions), axis=0)
-    return pins, _cut(directions, size), size
+    return pins - 1, _cut(directions, size), size
 
 
 def _cut(values: NDArray, size: NDArray | float = 1.0) -> NDArray:

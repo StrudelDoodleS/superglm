@@ -1,7 +1,7 @@
 """An affine restriction of a REML design to its freely fitted level, cell and slope effects."""
 
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import scipy.sparse
@@ -16,6 +16,7 @@ from superglm.diagnostics.separation import (
     SeparatedTerm,
     _flagged_rows,
     emit_separation_findings,
+    on_level_stretch,
     response_boundaries,
     separated_sets,
     separated_slopes,
@@ -296,7 +297,13 @@ class REMLLevelHold:
         self.y = np.asarray(y, dtype=np.float64)
         # A direction through a column a penalty or a fit-time rule bounds has a finite optimum.
         bounded = bounded_columns(model._specs, model._interaction_specs, model._groups)
-        self._blocked = penalized_columns(model._dm.p, penalties) | bounded
+        penalised = penalized_columns(model._dm.p, penalties)
+        crossed = [model._interaction_specs.get(g.feature_name) for g in self.groups]
+        self._curves = [i for i, spec in enumerate(crossed) if on_level_stretch(spec)]
+        # The smoothness penalty leaves a level-stretch curve's constant direction unpenalised.
+        for i in self._curves:
+            penalised[self.groups[i].sl] = False
+        self._blocked = penalised | bounded
         self.capped = bounded & _one_hot_columns(self.groups, self.original)
 
     def _hold(self, finding: Recession, *, named: bool) -> None:
@@ -530,6 +537,19 @@ class REMLLevelHold:
             scipy.sparse.linalg.spsolve(held.T.tocsc() if transposed else held, values)
         )
 
+    def _onto(self, dm):
+        """Return the ``[intercept, beta]`` coordinate map from ``self.original`` to ``dm``.
+
+        Each level-stretch curve's SSP coordinates change with its smoothing parameter, so
+        held directions touching those curves must be remapped whenever ``dm`` is rebuilt.
+        """
+        onto = scipy.sparse.eye_array(1 + dm.p, format="lil")
+        for i in self._curves:
+            own = slice(1 + self.groups[i].start, 1 + self.groups[i].end)
+            old, new = (cast(Any, d.group_matrices[i]).R_inv for d in (self.original, dm))
+            onto[own, own] = np.linalg.lstsq(new, old, rcond=None)[0]
+        return onto.tocsc()
+
     def _anchor(self) -> None:
         """Project first-fit held column values onto the direction basis and add them to ``offset``."""
         self.amounts = self._solve(self.anchors["columns"])
@@ -557,7 +577,7 @@ class REMLLevelHold:
         self.anchors["columns"] = result.beta[self.columns]
         self.anchors["predictor"] = linear_predictor(dm, result, self.given_offset)
         self._anchor()
-        out = self.directions @ self.amounts
+        out = self._onto(dm) @ (self.directions @ self.amounts)
         beta = result.beta - out[1:]
         beta[self.columns] = 0.0
         # The next solve re-centres the raw intercept in the free design.
@@ -606,9 +626,11 @@ class REMLLevelHold:
         """
         now = linear_predictor(model._dm, result, self.offset)
         model._dm = self.design(model._dm, original=True)
-        move = self.directions @ self.amounts
+        onto = self._onto(model._dm)
+        directions, move = onto @ self.directions, self.directions @ self.amounts
         if self.left.any():
             move += self._no_higher(now)
+        move = onto @ move
         pair = model._distribution, model._link
         eta, y, weights = now[self.left], self.y[self.left], self.given_weights[self.left]
         mu = working_mean(*pair, working_eta(*pair, eta, weights))
@@ -617,7 +639,7 @@ class REMLLevelHold:
         centre = result.state_center
         if centre is not None:
             centre = centre.copy()
-            moved = self.directions[[0]].toarray()[0] + self.directions[1:].T @ centre
+            moved = directions[[0]].toarray()[0] + directions[1:].T @ centre
             centre[self.columns] -= self._solve(moved, transposed=True)
         # The free design omits held columns, so its EDF excludes them. Each independent
         # unpenalised held direction counts 1 (``held_level_edf``).
@@ -633,9 +655,9 @@ class REMLLevelHold:
             - self.repeats.shape[1]
             + float(self.lines[1].sum()),
             held_level_columns=tuple(self.columns),
-            held_level_repeats=self.repeats,
+            held_level_repeats=onto[1:, 1:] @ self.repeats,
             held_level_lines=self.lines,
-            held_directions=self.directions,
+            held_directions=directions,
             held_unnamed=tuple(self.unnamed),
             separated_rows=np.flatnonzero(self.left),
         )

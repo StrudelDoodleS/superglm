@@ -297,12 +297,6 @@ def _coefficient_curvature(
     return cast(Literal["fisher", "observed"], requested)
 
 
-def _default_outer(family: Any) -> Literal["efs", "efs+finish"]:
-    """The Newton finish needs continuous curvature; a family declaring nothing runs plain EFS."""
-    capabilities = getattr(family, "capabilities", None)
-    return "efs+finish" if getattr(capabilities, "continuous_curvature", False) else "efs"
-
-
 def _positive_n_bins(value: Any, *, name: str) -> int:
     if isinstance(value, bool):
         raise TypeError(f"{name} must be a positive integer")
@@ -798,12 +792,7 @@ class SuperLSS:
         # and for class families, where a term can separate classes completely.
         fitted_result = getattr(candidate, "fitted_result", None)
         smoothing = getattr(candidate, "smoothing", None)
-        result = getattr(candidate, "result", None)
-        message = lss_nonconvergence_message(
-            fitted_result,
-            None if smoothing is None else smoothing.convergence_reason,
-            None if result is None else result.convergence_reason,
-        )
+        message = lss_nonconvergence_message(candidate)
         classes = isinstance(self.family, ClassFamily)
         if message is not None and (
             efs_config is not None or classes or lss_ill_conditioned_note(fitted_result)
@@ -1099,10 +1088,7 @@ class SuperLSS:
             on those terms and on the gradient's change along its steps, and one
             that stalls is run again on the exact Hessian. ``"efs+newton"`` and
             ``"efs+stationary"`` never step on those terms.
-            ``None`` (default) selects
-            ``"efs+finish"``, except for families with discontinuous curvature
-            (``TwoPieceNormalLSS``, ``TwoPieceLogNormalLSS``), which use
-            ``"efs"``.
+            ``None`` (default) selects ``"efs+finish"`` for every family.
         phase_recorder : FitPhaseRecorder, optional
             Optional timing recorder for :meth:`diagnose`.
         truncation : (lower, upper), optional
@@ -1129,7 +1115,7 @@ class SuperLSS:
         """
         if outer is None:
             # Resolved before the fit record reads the arguments, so it names what ran.
-            outer = _default_outer(self._family)
+            outer = "efs+finish"
         with fit_record(self, "fit_reml", locals()):
             if method != "efs":
                 raise NotImplementedError("SuperLSS currently supports only method='efs'")
@@ -1225,6 +1211,35 @@ class SuperLSS:
             self._require_fitted(),
             phase_snapshot=self._fit_phase_snapshot,
         )
+
+    def reml_diagnostics(self) -> dict[str, Any]:
+        """Return summary diagnostics from the smoothing search using ``SuperGLM.reml_diagnostics`` keys.
+
+        ``objective`` is the negative LAML criterion minimised by the search: between
+        two starts on the same data and model, the lower value is the better optimum.
+        Compare only fits without warnings on undetermined terms (a group whose
+        responses are all 0 can shift ``objective`` by several units between starts),
+        and do not judge on ``objective`` alone when a shape parameter sits at its
+        limit.
+
+        Returns
+        -------
+        dict[str, Any]
+            ``{"enabled": False, "lambdas": {}}`` when no smoothing parameters were
+            estimated; otherwise ``enabled``, ``lambdas``, ``n_reml_iter``,
+            ``converged``, ``termination_reason`` and ``objective``.
+        """
+        smoothing = self._require_fitted().smoothing
+        if smoothing is None:
+            return {"enabled": False, "lambdas": {}}
+        return {
+            "enabled": True,
+            "lambdas": dict(smoothing.lambdas),
+            "n_reml_iter": smoothing.iterations,
+            "converged": smoothing.converged,
+            "termination_reason": smoothing.convergence_reason,
+            "objective": smoothing.objective,
+        }
 
     @property
     def family_(self) -> DistributionalFamily:

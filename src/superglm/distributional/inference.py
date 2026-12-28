@@ -254,11 +254,32 @@ def _influence(result: DenseSolverResult) -> Matrix:
     return null @ projector @ null.T + result.solve_terminal(outside) + influence
 
 
+def _counting(influence: Matrix, result: DenseSolverResult, separated: NDArray | None) -> Matrix:
+    """Adjust ``influence`` so each rank-dropped direction in ``separated`` contributes 1 EDF.
+
+    An unpenalised direction of recession contributes 1 EDF at any finite point along it,
+    matching ``SuperGLM``'s ``held_level_edf``, whereas vanishing curvature can drop it below
+    the rank cutoff depending on where the solver stops. Directions excluded by a binding
+    fit-time constraint face contribute 0.
+    """
+    face = result.coefficient_face
+    rank = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")
+    if separated is None or rank.rank == rank.width:
+        return influence
+    # G^+ G = F + G^+ S, so I - F - G^+ S projects onto the subspace dropped by the rank cutoff.
+    influence, penalty = np.asarray(influence), np.asarray(result.penalty)
+    dropped = np.eye(len(separated)) - influence - result.solve_terminal(penalty)
+    if face is not None:
+        dropped = dropped @ face.null_basis @ face.null_basis.T
+    return influence + separated @ (np.linalg.pinv(separated) @ dropped)
+
+
 def compute_joint_inference(
     layout: StackedLayout,
     result: DenseSolverResult,
     *,
     rule_free: DenseSolverResult | None = None,
+    separated: NDArray | None = None,
 ) -> JointInference:
     """Compute stabilised covariance and EDF from one accepted terminal geometry.
 
@@ -269,7 +290,9 @@ def compute_joint_inference(
     whereas the unconstrained covariance covers at least as often as the unconstrained fit — and
     keeps its data curvature and influence in ``rule_free`` so term tests read all three matrices
     from one fit. Reported degrees of freedom remain those on the active constraint face (Meyer
-    and Woodroofe 2000).
+    and Woodroofe 2000). ``separated``, when supplied with shape ``(n_coefficients, K)``,
+    gives one direction per joint separated effect so rank-dropped directions still count
+    1 EDF (``_counting``).
     """
     if not isinstance(layout, StackedLayout):
         raise TypeError("layout must be a StackedLayout")
@@ -288,7 +311,7 @@ def compute_joint_inference(
         covariance = np.array(covariance, dtype=np.float64)
         covariance = 0.5 * (covariance + covariance.T)
         before = kept(rule_free, "terminal_data_curvature"), _influence(rule_free)
-    influence = _influence(result)
+    influence = _counting(_influence(result), result, separated)
     diagonal = influence.diagonal().copy()
     if not is_finite(covariance) or not is_finite(influence):
         raise ValueError("terminal rank solve produced non-finite inference state")

@@ -786,17 +786,34 @@ def lss_nonconvergence_reason(
     return f"smoothing selection stopped with reason {smoothing_reason!r}"
 
 
-def lss_nonconvergence_message(
-    fitted_result: Any, smoothing_reason: str | None, coefficient_reason: str | None = None
-) -> str | None:
-    """The statement a SuperLSS fit that did not converge publishes, or None.
+def lss_nonconvergence_message(fitted: Any) -> str | None:
+    """Return the non-convergence warning text for ``fitted``, or ``None`` if it converged.
 
-    The budget that ran out is named only when the stop was that budget.
+    Names an iteration budget only when that budget caused the stop.
     """
+    fitted_result = getattr(fitted, "fitted_result", None)
+    smoothing = getattr(fitted, "smoothing", None)
+    smoothing_reason = getattr(smoothing, "convergence_reason", None)
+    coefficient_reason = getattr(getattr(fitted, "result", None), "convergence_reason", None)
     why = lss_nonconvergence_reason(fitted_result, smoothing_reason, coefficient_reason)
     if why is None:
         return None
     coefficient = not bool(getattr(fitted_result, "coefficient_converged", True))
+    capabilities = getattr(getattr(fitted, "family", None), "capabilities", None)
+    if (
+        not coefficient
+        and smoothing is not None
+        and smoothing_reason == "objective_rejected"
+        and smoothing.config.outer != "efs"
+        and not getattr(capabilities, "continuous_curvature", True)
+    ):
+        return (
+            f"SuperLSS fit did not converge: {why}. This family's curvature jumps where its two "
+            "pieces meet, so the REML score can jump when an observation crosses the join and "
+            "halt the search. Refit from another initial_lambda and compare before relying on "
+            "the curves; do not rely on a lower REML score alone if a shape parameter sits at "
+            "its limit. model.diagnose() explains the stop."
+        )
     reason = coefficient_reason if coefficient else smoothing_reason
     budget = (
         ("max_inner_iter" if coefficient else "max_reml_iter")

@@ -670,7 +670,8 @@ def _glm_directions(model, predictor: LinkPredictor) -> tuple[Directions, ...]:
                 floor=floor,
             )
         )
-    for exact in (undetermined.recorded_directions(predictor), unnamed_directions(model)):
+    recorded = undetermined.recorded_directions(predictor, sets=False)
+    for exact in (recorded, unnamed_directions(model)):
         if exact is not None:
             found.append(Directions(predictor.moved(exact), exact, exact**2, cause="unclaimed"))
     if (unclaimed := keep_unclaimed(model, predictor)) is not None:

@@ -18,6 +18,7 @@ from superglm import (
     Spline,
     SuperGLM,
     SuperLSS,
+    TwoPieceNormalLSS,
     families,
     s,
 )
@@ -158,11 +159,39 @@ def test_lss_no_ascent_disclosure_does_not_claim_an_iteration_cap():
         frame, y, lambdas={"location:x#wiggle": 1.0}, max_inner_iter=1
     )
     message = lss_nonconvergence_message(
-        model.result_, None, coefficient_reason="no_ascent_direction"
+        SimpleNamespace(
+            fitted_result=model.result_,
+            result=SimpleNamespace(convergence_reason="no_ascent_direction"),
+        )
     )
     assert "no_ascent_direction" in message
     assert "larger max_inner_iter" not in message
     assert "larger max_reml_iter" not in message
+
+
+def test_lss_stop_at_a_curvature_jump_names_it():
+    """Verify that a two-piece default fit stopping on ``objective_rejected`` warns of a curvature jump.
+
+    Otherwise users hitting a two-piece join stop would see generic advice instead of being told
+    to compare another ``initial_lambda``, while plain ``outer="efs"`` keeps the general message.
+    """
+    rng = np.random.default_rng(4)
+    x, z = rng.uniform(size=(2, 500))
+    left = rng.uniform(size=500) < 0.3
+    noise = np.where(left, -np.abs(rng.normal(0, 0.3, 500)), np.abs(rng.normal(0, 0.7, 500)))
+    frame, y = pd.DataFrame({"x": x, "z": z}), np.sin(6 * x) + z + noise
+
+    def warning(**outer):
+        family = TwoPieceNormalLSS()
+        model = SuperLSS(family, location=[s("x"), s("z")], scale=[s("x")])
+        with pytest.warns(ConvergenceWarning, match="objective_rejected") as caught:
+            model.fit_reml(frame, y, **outer)
+        return str(caught[0].message)
+
+    stop = warning()
+    assert "can jump" in stop and "initial_lambda and compare" in stop
+    assert "usable" not in stop
+    assert "jump" not in warning(outer="efs")
 
 
 @pytest.mark.parametrize("edf", [-3.0e-17, -0.125], ids=["roundoff", "material"])

@@ -702,9 +702,11 @@ class _CoefTable:
         """Wood's (2013) test of ``term_groups``' fitted function, at ``columns`` of the active design.
 
         Withheld where the default covariance does not determine that function
-        (``function_determined``); ``catch`` is the failure that leaves the row untested.
+        (``function_determined``) or a separated direction moves it; ``catch`` is the failure
+        that leaves the row untested.
         """
-        if not self.function_determined(term_groups):
+        moved = any(self.moves(j) for group in term_groups for j in range(group.start, group.end))
+        if moved or not self.function_determined(term_groups):
             return _WITHHELD
         if closes(self.specs, self.interaction_specs, term_groups[0].feature_name):
             return self.closed_test(term_groups[0].name, coef, columns, covariance)

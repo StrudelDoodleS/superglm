@@ -553,13 +553,19 @@ class BinnedRows:
         return finish()
 
     def cross_jobs(
-        self, first: NDArray, eta: NDArray, slices: tuple[slice, ...], width: int
+        self,
+        first: NDArray,
+        eta: NDArray,
+        slices: tuple[slice, ...],
+        width: int,
+        into: NDArray | None = None,
     ) -> tuple[list[Callable[[], None]], Callable[[], NDArray | None], int] | None:
-        """:meth:`crosses` as jobs, what reads its value once they have run, and a job's scratch bytes.
+        """:meth:`crosses` as jobs, a finisher reading their result, and one job's scratch bytes.
 
-        None where :meth:`crosses` declines before any job runs. A job forms the rows' weights a
-        cache's worth at a time and takes them through its groups' tables, so no array holds
-        every row's; the caller runs the jobs on the fit's crew.
+        Returns ``None`` where :meth:`crosses` declines before any job runs. Each job forms row
+        weights a cache block at a time and contracts them through its groups' tables, so no
+        array holds all rows; the caller runs the jobs on the fit's crew. When ``into`` is
+        supplied, it must be a zero-filled ``(J, P, P)`` array and receives the result in place.
         """
         terms = self._flat_terms()
         if not self._index_fits():
@@ -574,13 +580,17 @@ class BinnedRows:
             return None
         codes = self._index()
         batches, *packed = self._cross_packing(slices)
-        out = np.zeros((n_sets, width, width), dtype=np.float64)
+        out = np.zeros((n_sets, width, width), dtype=np.float64) if into is None else into
 
         def sweep(at: int) -> None:
             _cross_job(*batches[at], codes, *packed, first, eta, out)
 
         def finish() -> NDArray | None:
-            return 0.5 * (out + np.transpose(out, (0, 2, 1))) if np.isfinite(out).all() else None
+            if not np.isfinite(out).all():
+                return None
+            for matrix in out:
+                matrix[:] = 0.5 * (matrix + matrix.T)
+            return out
 
         jobs = [partial(sweep, at) for at in range(len(batches))]
         return jobs, finish, 16 * cells * n_sets

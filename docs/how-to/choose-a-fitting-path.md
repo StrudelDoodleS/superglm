@@ -266,6 +266,42 @@ frequency weights, which need not be a whole number.
 `SmoothingIdentificationWarning` is a kind of `WeakIdentificationWarning`, so a
 filter on the latter covers both.
 
+### When a random effect has few rows per level
+
+`fit_reml` emits a `SmoothingIdentificationWarning` when an estimated
+`RandomEffect` (`re(...)`) has so few rows per level that its fitted standard
+deviation is likely 10% or more too small (unless the coefficient-count warning
+above has already fired). The fitted model itself is unchanged.
+
+- **What it means.** For non-Gaussian families, REML replaces the integral over
+  each level's effect with a Gaussian curve at the mode (the Laplace
+  approximation). That approximation is poor when levels have only a few binary
+  observations: across ten simulated datasets with 400 groups of 3 binary
+  observations (true standard deviation `1.0`), the average fitted standard
+  deviation is `0.83` against `0.99` from integrating each group directly.
+  Level effects are then shrunk too far towards the overall mean, and slopes on
+  other terms in a binary model are attenuated as well. At 30 observations per
+  group the warning stays silent.
+- **How far to trust the percentage.** The reported percentage is a
+  leading-order estimate: with one logit random effect it is usually within 5
+  percentage points of the true shortfall, and it reads low when several random
+  effects are thin together. The check covers binary responses (logit, probit
+  and cloglog links) and log-link Poisson, negative binomial and Tweedie fits.
+  It does not run for Gaussian (where REML is exact), Gamma (below 8% off
+  across trials), cauchit or other links, `fit_ncv`, `FactorSmooth` or
+  `SuperLSS`.
+- **What to do.** Group levels into fewer, larger groups where possible. A
+  binned fit (`discrete=True`) needs more rows per level than an unbinned fit;
+  refitting with `discrete=False` removes part of the bias (nearly all of it
+  for Poisson counts). Where the random-effect standard deviation or a
+  binary-model slope is itself the quantity of interest, use software that
+  integrates each level directly (such as `lme4`'s `glmer` with `nAGQ > 1`).
+
+The diagnostic record lives in
+`model.diagnostics()["_model"]["smoothing_identification"]["random_effects"]`
+with each flagged term's `standard_deviation`, `rows_per_level` and
+`missing_share`.
+
 ## Structured credibility terms
 
 `RandomEffect` and `FactorSmooth` are REML-only terms. With
