@@ -488,6 +488,13 @@ def test_a_stationary_endgame_revalidates_its_face_beside_another_cap(monkeypatc
     assert promoted and set(model.result_.exact_face_components) == promoted
 
 
+def _published_where_read(ended: DenseSolverResult, smoothing) -> None:
+    """Assert the published fit matches the endgame's after the terminal held-shape refit."""
+    published = smoothing.terminal_fit
+    np.testing.assert_allclose(published.coefficients, ended.coefficients, rtol=1e-9, atol=1e-12)
+    assert len(smoothing.held_slopes) == len(ended.held[0]) and published is not ended
+
+
 @pytest.mark.usefixtures("no_endpoint_trial")
 def test_a_face_beside_a_certified_cap_finishes_stationary_through_one_stop(monkeypatch) -> None:
     """The rich GeneralizedGammaLSS book's endgame, forced whole on one fit.
@@ -557,7 +564,7 @@ def test_a_face_beside_a_certified_cap_finishes_stationary_through_one_stop(monk
     promoted = {name for item in smoothing.history for name in item.activated_face_components}
     assert promoted and set(model.result_.exact_face_components) == promoted
     assert smoothing.history[-1].revalidated_face_components
-    assert stationary[-1] is smoothing.terminal_fit
+    _published_where_read(stationary[-1], smoothing)
     fallbacks = _corrected_covariance_fallbacks(fitted)
     assert _only_the_hessian_gate_declined(fallbacks), fallbacks
     loaded = pickle.loads(pickle.dumps(model))._require_fitted().smoothing
@@ -639,7 +646,7 @@ def test_a_revalidated_stationary_stop_publishes_derivatives_at_its_fit(
     smoothing = fitted.smoothing
     assert smoothing is not None and smoothing.convergence_reason == "stationary"
     assert smoothing.history[-1].revalidated_face_components
-    assert stationary[-1] is smoothing.terminal_fit
+    _published_where_read(stationary[-1], smoothing)
     if gate == "declined":
         import superglm.distributional.posterior as posterior
 
@@ -697,7 +704,7 @@ def test_a_revalidated_face_keeps_the_endgames_published_hessian(monkeypatch) ->
     assert smoothing is not None and smoothing.convergence_reason == "stationary"
     assert smoothing.history[-1].revalidated_face_components
     assert smoothing.smoothing_hessian is not None
-    assert stationary[-1].coefficients is smoothing.terminal_fit.coefficients
+    _published_where_read(stationary[-1], smoothing)
     # Without retained rows only the published Hessian can form the correction;
     # the positive-definiteness gate's verdict on it varies by platform here.
     fallbacks = _corrected_covariance_fallbacks(fitted)

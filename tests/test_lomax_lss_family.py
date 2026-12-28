@@ -213,6 +213,61 @@ def test_infinite_mean_does_not_preclude_bounded_layer(family):  # noqa: F811
     assert np.isinf(family.default_prediction(theta[:3])).all()
 
 
+def test_exponential_data_give_the_scale_an_error_and_the_shape_none():
+    """On light-tailed exponential data, Lomax must converge with a finite scale error and blank shape error.
+
+    Because scale and shape grow together near the exponential limit, retaining the
+    unidentified shape in the covariance previously left the scale without a valid
+    standard error too.
+    """
+    from superglm import LomaxLSS, re, s
+
+    rng = np.random.default_rng(16)
+    frame = pd.DataFrame({"x": rng.uniform(size=1000), "u": rng.integers(0, 40, 1000).astype(str)})
+    level = rng.normal(0.0, 0.3, 40)[frame["u"].astype(int)]
+    y = rng.exponential(np.exp(np.sin(3.0 * frame["x"]) + level))
+    law = LomaxLSS()
+    model = SuperLSS(law, law.scale(s("x", k=8), re("u"))).fit_reml(frame, y)
+    assert model.result_.converged and model.result_.coefficient_converged
+    with pytest.warns(UserWarning, match="cannot tell apart: shape"):
+        _, error = model.predict_link(frame[:1], se_fit=True)
+    assert 0.1 < error["scale"].iloc[0] < 0.4 and np.isnan(error["shape"].iloc[0])
+
+
+@pytest.mark.parametrize(
+    ("seed", "terms", "method"),
+    [(1, "terms", "fit_reml"), (1, "none", "fit"), (1, "none", "fit_reml")],
+)
+def test_a_shape_without_an_estimate_leaves_totals_and_blanks_quantiles(seed, terms, method):
+    """A Lomax shape at its exponential limit must blank quantile intervals and still answer in ``portfolio()``.
+
+    Drawing an unidentified shape (1,700 to 2,300 with log-scale SE above 3) sent
+    draws out of numerical range and raised ``UnrepresentableLawError`` in both
+    ``posterior_bounds()`` and ``portfolio()``.
+    """
+    from superglm import LomaxLSS, re, s
+
+    rng = np.random.default_rng(seed)
+    n = 3000 if terms == "none" else 1000
+    if terms == "none":
+        y = rng.exponential(1000.0, n)
+        frame, scale = pd.DataFrame({"x": rng.uniform(size=n)}), []
+    else:
+        frame = pd.DataFrame({"x": rng.uniform(size=n)})
+        frame["u"] = [f"u{k:02d}" for k in rng.integers(0, 40, n)]
+        level = rng.normal(0.0, 0.3, 40)[frame["u"].str[1:].astype(int)]
+        y = rng.exponential(np.exp(np.sin(3.0 * frame["x"]) + level))
+        scale = [s("x", k=8), re("u")]
+    model = getattr(SuperLSS(LomaxLSS(), scale=scale), method)(frame, y)
+    assert model.result_.converged
+    with pytest.warns(UserWarning, match="cannot tell apart: shape"):
+        row = model.posterior_bounds(frame[:1], ("quantile", 0.9)).iloc[0]
+    assert np.isfinite(row["estimate"]) and row[["mean", "lower", "upper"]].isna().all()
+    with pytest.warns(UserWarning, match="shape"):
+        total = model.portfolio(frame, seed=3).total_mean
+    assert total == pytest.approx(y.sum(), rel=0.05)
+
+
 def test_nonfinite_tail_posterior_is_disclosed(family):  # noqa: F811
     from superglm.distributional.checks.scores import crps_numeric
     from superglm.distributional.posterior import PosteriorDraws

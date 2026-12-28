@@ -392,12 +392,12 @@ def _replayed_smoothing_hessian(
     names: tuple[str, ...] | None,
     state: Any,
     terminal: Any,
-) -> tuple[tuple[str, ...], NDArray[np.float64]]:
+) -> tuple[tuple[str, ...], NDArray[np.float64], NDArray[np.float64] | None]:
     """Replay terminal smoothing curvature once, without publishing or caching it.
 
-    ``names`` is the row order a stationary stop published, which the replay
-    must reproduce; a non-stationary stop passes ``None`` and the replay's own
-    names are used.
+    Returns ``(names, hessian, smoothing_response)``, where ``names`` matches the
+    stationary stop's row order (or the replay's own order when ``names`` is
+    ``None``) and ``smoothing_response`` is ``None`` when no coefficients are held.
     """
     rows = state.retained_rows
     if rows is None:
@@ -486,14 +486,15 @@ def _replayed_smoothing_hessian(
     if derivatives.provenance != expected_provenance:
         raise RuntimeError("smoothing derivative replay changed the terminal derivative provenance")
     replayed_names = tuple(derivatives.names)
+    hessian = _trusted_smoothing_hessian(
+        derivatives.hessian,
+        derivatives.hessian_certificate,
+        count=len(replayed_names),
+        certificate_fraction=smoothing.config.hessian_certificate_fraction,
+        replayed=True,
+    )
     if names is None:
-        return replayed_names, _trusted_smoothing_hessian(
-            derivatives.hessian,
-            derivatives.hessian_certificate,
-            count=len(replayed_names),
-            certificate_fraction=smoothing.config.hessian_certificate_fraction,
-            replayed=True,
-        )
+        return replayed_names, hessian, derivatives.response
     stored_gradient = smoothing.terminal_gradient
     stored_certificate = smoothing.terminal_gradient_certificate
     if stored_gradient is None or stored_certificate is None:
@@ -517,34 +518,25 @@ def _replayed_smoothing_hessian(
         raise RuntimeError(
             "replayed smoothing derivatives disagree with the stored terminal gradient"
         )
-    return names, _trusted_smoothing_hessian(
-        derivatives.hessian,
-        derivatives.hessian_certificate,
-        count=len(names),
-        certificate_fraction=smoothing.config.hessian_certificate_fraction,
-        replayed=True,
-    )
+    return names, hessian, derivatives.response
 
 
 def _correction_inputs(
     fitted: Any, smoothing: Any
-) -> tuple[tuple[str, ...], NDArray[np.float64], str | None]:
-    """Return the smoothing names, the trusted LAML Hessian in log lambda, and any open stop.
+) -> tuple[tuple[str, ...], NDArray[np.float64], NDArray[np.float64] | None, str | None]:
+    """Return smoothing names, trusted LAML Hessian, ``smoothing_response`` and any open stop reason.
 
-    A stationary stop uses its endgame's Hessian, or replays it against the
-    stored terminal gradient. Any other stop replays at its own terminal point
-    and returns its reason for the disclosure. Both use the curvature the
-    terminal fit accepted.
+    A stationary stop uses its endgame's Hessian or replays it against the stored
+    terminal gradient; any other stop replays at its own terminal point and returns
+    its convergence reason for disclosure. Both use the accepted terminal curvature.
     """
     state, terminal = _authenticated_terminal_fit(fitted, smoothing)
     if not smoothing.converged or smoothing.convergence_reason != "stationary":
-        names, hessian = _replayed_smoothing_hessian(fitted, smoothing, None, state, terminal)
-        return names, hessian, str(smoothing.convergence_reason)
+        replay = _replayed_smoothing_hessian(fitted, smoothing, None, state, terminal)
+        return *replay, str(smoothing.convergence_reason)
     if smoothing.smoothing_hessian is None:
-        names, hessian = _replayed_smoothing_hessian(
-            fitted, smoothing, _smoothing_gradient_names(smoothing), state, terminal
-        )
-        return names, hessian, None
+        names = _smoothing_gradient_names(smoothing)
+        return *_replayed_smoothing_hessian(fitted, smoothing, names, state, terminal), None
     names = _smoothing_hessian_names(smoothing)
     hessian = _trusted_smoothing_hessian(
         smoothing.smoothing_hessian,
@@ -553,7 +545,7 @@ def _correction_inputs(
         certificate_fraction=smoothing.config.hessian_certificate_fraction,
         replayed=False,
     )
-    return names, hessian, None
+    return names, hessian, smoothing.smoothing_response, None
 
 
 def _add_covariance_correction(covariance: NDArray, root: NDArray) -> NDArray:
@@ -689,26 +681,24 @@ def _smoothing_corrected_covariance(
     fitted: Any, smoothing: Any, covariance: Matrix
 ) -> tuple[Matrix | None, str | None, str | None]:
     """Form ``V + J V_rho J'``; ``None`` when no smoothing parameter was estimated."""
-    names, rho_hessian, open_stop = _correction_inputs(fitted, smoothing)
+    names, rho_hessian, jacobian, open_stop = _correction_inputs(fitted, smoothing)
     substitute = _substitute_curvature(fitted.result)
     components = {component.name: component for component in fitted.layout.penalties}
     missing = [name for name in names if name not in components]
     if missing:
         raise RuntimeError(f"the smoothing Hessian names no layout penalty: {missing}")
 
-    beta = np.asarray(fitted.result.coefficients, dtype=np.float64)
-    columns = []
-    for name in names:
-        component = components[name]
-        rhs = np.zeros_like(beta)
-        block = component.group_sl
-        rhs[block] = float(smoothing.lambdas[name]) * penalty_component_matvec(
-            component, beta[block]
-        )
-        columns.append(-np.asarray(fitted.result.solve_terminal(rhs), dtype=np.float64))
-    if not columns:
+    if not names:
         return None, None, None
-    jacobian = np.column_stack(columns)
+    if jacobian is None:
+        beta = np.asarray(fitted.result.coefficients, dtype=np.float64)
+        pull = np.zeros((len(beta), len(names)))
+        for column, name in enumerate(names):
+            block = components[name].group_sl
+            pull[block, column] = -float(smoothing.lambdas[name]) * penalty_component_matvec(
+                components[name], beta[block]
+            )
+        jacobian = np.asarray(fitted.result.solve_terminal(pull), dtype=np.float64)
 
     # Apply every admitted smoothing direction. Forming H^-1 separately both
     # introduces an unrelated pinv cutoff and can overflow an unused inverse
@@ -1538,9 +1528,12 @@ def posterior_bounds(
     if read is not None and hasattr(fitted.family, "tied_chance"):
         # Draws target one parameter itself, not the per-row tied extra-zero chance.
         loose = np.zeros_like(loose)
-    # Parameter 0 has no fit-time wall notice, unlike a zero-part probability.
-    if n := int(np.count_nonzero(loose[:, 0])):
-        warn_caller(kept_at_the_end(n, fitted.family.parameters[0].name))
+    # Emit draw-hold warnings for loose parameters not already covered by a fit-time wall notice.
+    wall, tied = fitted.fit_state.result.wall, hasattr(fitted.family, "tied_chance")
+    for at in np.flatnonzero(loose[:, : -1 if tied else None].any(axis=0)):
+        if at == 0 or wall is None or wall.side is None:
+            n, name = int(np.count_nonzero(loose[:, at])), fitted.family.parameters[at].name
+            warn_caller(kept_at_the_end(n, name, tied and bool(at > 0)))
     held = undetermined[:, None] | loose
     mean_asked = not callable(quantity) and quantity in ("mean", ("mean",))
 

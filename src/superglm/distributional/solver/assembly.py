@@ -70,6 +70,10 @@ class DenseJointGeometry:
     formation: CurvatureFormation | Callable[[], CurvatureFormation] | None = field(
         default=None, compare=False, repr=False
     )
+    # Raw data score and data-curvature columns for ``StackedLayout.held`` before holding.
+    held: tuple[NDArray[np.float64], NDArray[np.float64]] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     @classmethod
     def taking(
@@ -80,6 +84,7 @@ class DenseJointGeometry:
         data_curvature: Matrix,
         penalty: Matrix,
         formation: CurvatureFormation | Callable[[], CurvatureFormation] | None = None,
+        held: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
     ) -> DenseJointGeometry:
         """A geometry that takes over its assembly's own arrays, neither copied nor checked again.
 
@@ -98,6 +103,7 @@ class DenseJointGeometry:
                 values.setflags(write=False)
             object.__setattr__(geometry, name, values)
         object.__setattr__(geometry, "formation", formation)
+        object.__setattr__(geometry, "held", held)
         return geometry
 
     def formed(self) -> CurvatureFormation | None:

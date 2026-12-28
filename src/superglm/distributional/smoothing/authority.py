@@ -61,7 +61,7 @@ def _fit_fixed_state(
     # The session's memoised dense predictor matrices serve every dense fit;
     # result reuse still needs an ordinary, face-free fit with a source.
     reuse_kwargs: dict[str, object] = {"_reuse_session": _reuse_session}
-    if not score_only and face is None:
+    if not score_only:
         reuse_kwargs["_reuse_source"] = _reuse_source
     return fit_solver(
         family,
@@ -299,6 +299,7 @@ def _fit_endpoint_authority_stationary(
     chunk_size: ChunkSize | None,
     phase_recorder: FitPhaseRecorder | None,
     _reuse_session: _DenseObservedReuseSession | None = None,
+    _reuse_source: DenseSolverResult | None = None,
 ) -> DenseSolverResult:
     """Require retained-score stationarity from a strict endpoint-authority fit.
 
@@ -321,6 +322,7 @@ def _fit_endpoint_authority_stationary(
         chunk_size=chunk_size,
         phase_recorder=phase_recorder,
         _reuse_session=_reuse_session,
+        _reuse_source=_reuse_source,
     )
     source_kkt = _endpoint_retained_kkt_relative(fit)
     score_only_refit = bool(

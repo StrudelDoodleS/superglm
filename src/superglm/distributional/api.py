@@ -862,6 +862,13 @@ class SuperLSS:
     ) -> SuperLSS:
         """Fit coefficients while holding smoothing parameters fixed.
 
+        Any unpenalised column of a size, tail shape, Tweedie power or untied
+        extra-zero probability (except in the two-piece families) is estimated
+        from the penalised log-likelihood here, rather than from the LAML
+        criterion used by :meth:`fit_reml`. Refitting with ``fit`` at the
+        smoothing parameters chosen by :meth:`fit_reml` therefore gives a
+        slightly different fit.
+
         Parameters
         ----------
         X : DataFrame or EagerFrame
@@ -985,6 +992,12 @@ class SuperLSS:
         progress_callback: FitProgress | None = None,
     ) -> SuperLSS:
         """Fit coefficients and estimate smoothing parameters jointly.
+
+        In families with smooth curvature (all built-in families except the
+        two-piece ones), any unpenalised column of a size, tail shape, Tweedie
+        power or untied extra-zero probability is estimated alongside the
+        smoothing parameters on the LAML criterion (Wood, Pya and Säfken 2016,
+        sec. 3.3).
 
         Parameters
         ----------

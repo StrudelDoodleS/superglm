@@ -21,7 +21,7 @@ import superglm.distributional.solver.certificate as certificate
 import superglm.distributional.solver.curvature as curvature_module
 import superglm.distributional.solver.solver as solver_module
 import superglm.solvers.rank as rank
-from superglm import NegativeBinomialLS, SuperLSS, re, s
+from superglm import GammaLS, NegativeBinomialLS, SuperLSS, re, s
 from superglm.distributional.inference import compute_joint_inference
 from superglm.distributional.serialization import pickle_state
 from superglm.distributional.smoothing.penalty_face import build_penalty_face
@@ -32,17 +32,16 @@ from superglm.types import LambdaPolicy
 LEVELS = 40
 
 
-def _fit(**options):
+def _fit(family=None, **options):
     rng = np.random.default_rng(11)
     n = 4000
     x, g = rng.uniform(size=n), rng.integers(LEVELS, size=n)
     mean = np.exp(0.4 * np.sin(5 * x) + 0.35 * rng.normal(size=LEVELS)[g])
-    y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)) + 0.5 * (family is not None)
     frame = pd.DataFrame({"x": x, "g": [f"g{level:02d}" for level in g]})
-    family = NegativeBinomialLS()
-    model = SuperLSS(
-        family, family.mean(s("x", k=8), re("g")), family.theta(s("x", k=5)), discrete=True
-    )
+    family = NegativeBinomialLS() if family is None else family
+    second = getattr(family, family.parameters[1].name)
+    model = SuperLSS(family, family.mean(s("x", k=8), re("g")), second(s("x", k=5)), discrete=True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model.fit_reml(frame, y, **options)
@@ -67,9 +66,11 @@ def _spy(monkeypatch, owner, name, calls, *, when=lambda *args, **kwargs: True):
     monkeypatch.setattr(owner, name, counted)
 
 
+@pytest.mark.pins_behaviour
 def test_a_fit_factors_its_curvature_once_a_step_and_twice_a_decision(monkeypatch):
-    """One Cholesky per Newton step, and per terminal decision its factor and its certificate.
+    """Pins one Cholesky per Newton step, and per terminal decision its factor and its certificate.
 
+    Uses ``GammaLS`` (no held columns); a held parameter adds one terminal covariance refit.
     Kills: factoring the terminal matrix again for the certificate, inverting the factor to
     bound its smallest eigenvalue, a tridiagonal reduction for the recorded smallest
     eigenvalue, and decomposing each fit's penalty at full width.
@@ -105,7 +106,7 @@ def test_a_fit_factors_its_curvature_once_a_step_and_twice_a_decision(monkeypatc
         others,
         when=lambda name, *_, **__: name == "trtri",
     )
-    fitted = _fit()
+    fitted = _fit(GammaLS())
     fits = len(fitted.smoothing.coefficient_fits)
     assert fitted.smoothing.converged and fits > 4
     assert len(decisions) == len(certificates) == fits
@@ -115,11 +116,15 @@ def test_a_fit_factors_its_curvature_once_a_step_and_twice_a_decision(monkeypatc
     assert others == []
 
 
+@pytest.mark.pins_behaviour
 def test_a_search_validates_each_penalty_once(monkeypatch):
-    """Kills checking a component's penalty for symmetry and definiteness at every round."""
+    """Pins that rounds do not re-validate a component's penalty for symmetry and definiteness.
+
+    Uses ``GammaLS`` (no held columns); an endgame-free search with held columns takes a gradient pass per round.
+    """
     validated = []
     _spy(monkeypatch, EFSComponentState, "__post_init__", validated)
-    fitted = _fit(outer="efs")
+    fitted = _fit(GammaLS(), outer="efs")
     assert len(fitted.smoothing.history) >= 4
     # The start's evidence, and the gradient pass that measures the slope at the stop.
     assert len(validated) <= 2 * len(fitted.layout.penalties)
@@ -158,8 +163,8 @@ def test_assembled_matrices_are_handed_over(monkeypatch):
     fits = len(_fit().smoothing.coefficient_fits)
     assert len(finished) > fits and all(finished)
     assert records and all(records)
-    # Each fit's, and the starting values'.
-    assert len(validated) == fits + 1
+    # Each coefficient fit's assembly, the starting values', and the terminal held-parameter refit.
+    assert len(validated) == fits + 2
 
 
 def _wide_arrays(value, width):

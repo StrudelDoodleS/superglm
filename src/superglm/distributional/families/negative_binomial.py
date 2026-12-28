@@ -550,7 +550,12 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
             "coefficients are not identified and the fit may stop short of convergence."
         )
         if not constant_offered:
-            return f"{head} No row identifies even a constant size; use the Poisson family instead."
+            return (
+                f"SuperLSS NegativeBinomialLS fit: {n_limit} of {n_rows} rows have a size at the "
+                "Poisson limit. The counts there show no more spread than a Poisson model, so the "
+                "size has no finite estimate and its standard error is blank; use the Poisson "
+                "family instead."
+            )
         dropped = "no terms and no size offset" if offset_varies else "no terms"
         remedy = (
             f"Fit a constant size (family.theta() with {dropped}) or the Poisson family instead."

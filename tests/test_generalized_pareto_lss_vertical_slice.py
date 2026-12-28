@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
-from scipy.special import expit
+from scipy.special import expit, logit
 
 from superglm import Spline
 from superglm.diagnostics.convergence import ConvergenceWarning
@@ -499,17 +499,43 @@ def test_a_shape_whose_optimum_lies_just_beyond_the_wall_is_disclosed(inner_tol)
     assert len(_wall_messages(model)) == 1
 
 
+def _start_the_shape_at(monkeypatch, *shape_coefficients):
+    """Force starting shape coefficients far into the link tail so curvature is lost.
+
+    A fit from the default starting values stops before losing curvature.
+    """
+    import superglm.distributional.solver.solver as solver
+
+    initial = solver._initial_coefficients
+
+    def past_the_curvature(context):
+        coefficients = np.array(initial(context))
+        coefficients[-len(shape_coefficients) :] = shape_coefficients
+        return coefficients
+
+    monkeypatch.setattr(solver, "_initial_coefficients", past_the_curvature)
+
+
+def _pressed_group_at(eta):
+    """Return shape intercept and slope placing group code 1 at ``eta`` and code 0.7 at shape 0.3."""
+    slope = (eta - logit(0.3)) / 0.3
+    return eta - slope, slope
+
+
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize("heavy, wall", [(1.5, "upper wall 1"), (-0.3, "lower wall 0")])
-def test_a_pressed_group_whose_direction_the_rank_decision_drops_is_disclosed(heavy, wall):
+@pytest.mark.parametrize(
+    "heavy, wall, eta", [(1.5, "upper wall 1", 35.0), (-0.3, "lower wall 0", -35.0)]
+)
+def test_a_pressed_group_whose_direction_the_rank_decision_drops_is_disclosed(
+    monkeypatch, heavy, wall, eta
+):
     """Pin the disclosure of a pressed group whose direction the terminal rank decision drops.
 
     The group, coded 1 beside an interior group coded 0.7, has no finite optimum: every
     coefficient fit carries it further into the link's tail, until the curvature along its
-    direction is lost. At ``inner_tol=1e-12`` the search's second fit is already there, so
-    the fit it stops on has dropped the direction however few rounds it takes. Mutation
-    check: without the dropped direction's score, neither case warns.
+    direction is lost. Mutation check: without the dropped direction's score, neither case warns.
     """
+    _start_the_shape_at(monkeypatch, *_pressed_group_at(eta))
     rng = np.random.default_rng(8)
     pressed = np.expm1(-heavy * np.log(rng.random(1_000))) / heavy
     interior = np.expm1(-0.3 * np.log(rng.random(1_000))) / 0.3
@@ -522,15 +548,35 @@ def test_a_pressed_group_whose_direction_the_rank_decision_drops_is_disclosed(he
         ),
     )
     with pytest.warns(ConvergenceWarning, match=wall):
-        model.fit_reml(frame, np.concatenate([pressed, interior]), inner_tol=1.0e-12)
+        model.fit(frame, np.concatenate([pressed, interior]), lambdas=1.0)
     assert model.result_.rank < len(model.result_.coefficients)
     (message,) = _wall_messages(model)
     assert "1000 of 2000 rows" in message and "the data put the shape" in message
 
 
 @pytest.mark.pins_behaviour
-def test_a_heavy_tail_fit_discloses_clipped_means_and_unreliable_uncertainty():
+@pytest.mark.parametrize("shape, wall", [(3.0, "upper wall 1"), (0.0, "lower wall 0")])
+def test_a_shape_at_its_wall_is_disclosed_after_a_smoothing_search(shape, wall):
+    """Pins that ``fit_reml`` discloses a held shape pressed against either wall.
+
+    Because the terminal fit leaves no residual score on a held shape, wall
+    detection relies on the variance test rather than the score step.
+    """
+    rng = np.random.default_rng(11)
+    frame = pd.DataFrame({"x": rng.uniform(size=2_000)})
+    y = stats.genpareto(shape).rvs(2_000, random_state=rng)
+    model = model_from_templates(family=GeneralizedParetoLSS(), predictors=_predictors())
+    with pytest.warns(ConvergenceWarning, match=wall):
+        model.fit_reml(frame, y)
+    assert len(_wall_messages(model)) == 1
+    if shape == 0.0:  # An exponential-limit shape still has a finite mean interval.
+        assert np.all(np.isfinite(model.mean_interval(frame[:5])))
+
+
+@pytest.mark.pins_behaviour
+def test_a_heavy_tail_fit_discloses_clipped_means_and_unreliable_uncertainty(monkeypatch):
     """Pin the rounded predictions and uncertainty warning on a full heavy-tail fit."""
+    _start_the_shape_at(monkeypatch, 60.0)
     rng = np.random.default_rng(11)
     y = stats.genpareto(3.0).rvs(2_000, random_state=rng)
     frame = pd.DataFrame({"x": rng.uniform(size=2_000), "z": rng.uniform(size=2_000)})
@@ -542,7 +588,7 @@ def test_a_heavy_tail_fit_discloses_clipped_means_and_unreliable_uncertainty():
         predictors=(Predictor("scale", scale), Predictor("shape", {})),
     )
     with pytest.warns(ConvergenceWarning, match="float64 can represent"):
-        model.fit_reml(frame, y, inner_tol=1.0e-12)
+        model.fit(frame, y, lambdas=1.0)
     assert model.result_.coefficient_converged
     theta = model.predict_parameters(frame).to_numpy()
     last_shape = np.nextafter(1.0, 0.0)
@@ -653,8 +699,9 @@ def test_gpd_dropped_shape_slope_on_offset_group_code_is_disclosed(monkeypatch, 
 
 
 @pytest.mark.pins_behaviour
-def test_gpd_wall_dropped_shape_keeps_only_wall_disclosure():
+def test_gpd_wall_dropped_shape_keeps_only_wall_disclosure(monkeypatch):
     """Pins that a GPD wall-dropped shape direction emits only its wall disclosure, not centring advice."""
+    _start_the_shape_at(monkeypatch, *_pressed_group_at(35.0))
     rng = np.random.default_rng(8)
     pressed = np.expm1(-1.5 * np.log(rng.random(1_000))) / 1.5
     interior = np.expm1(-0.3 * np.log(rng.random(1_000))) / 0.3
@@ -668,7 +715,7 @@ def test_gpd_wall_dropped_shape_keeps_only_wall_disclosure():
     )
     with warnings.catch_warnings(record=True):
         warnings.simplefilter("always")
-        model.fit_reml(frame, np.concatenate([pressed, interior]), inner_tol=1.0e-12)
+        model.fit(frame, np.concatenate([pressed, interior]), lambdas=1.0)
     assert model.result_.rank < len(model.result_.coefficients)
     assert len(_wall_messages(model)) == 1
     assert not any("dropped nonzero" in m or "Centre" in m for m in model.result_.warnings)

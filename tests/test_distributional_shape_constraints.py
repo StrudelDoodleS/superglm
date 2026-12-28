@@ -100,7 +100,8 @@ def _oracle(model: SuperLSS, y: np.ndarray) -> tuple[float, np.ndarray]:
     """The penalized negative log-likelihood's minimum under the model's own rows, by trust-constr.
 
     The objective is the family's log-likelihood at the linear predictors the layout's design
-    gives, less half the fitted penalty quadratic; the rows are the compiled shape rows.
+    gives, less half the fitted penalty quadratic and any terminal ``held_slopes`` tilt; the
+    rows are the compiled shape rows.
     """
     state = _state(model)
     layout, family = state.layout, model.family
@@ -112,13 +113,15 @@ def _oracle(model: SuperLSS, y: np.ndarray) -> tuple[float, np.ndarray]:
     )
     plan = family.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
     links = [predictor.link for predictor in layout.predictors]
+    slopes = np.zeros(layout.n_coefficients)
+    slopes[list(layout.held)] = layout.held_slopes or 0.0
 
     def objective(beta: np.ndarray) -> float:
         eta = _evaluate_predictors_from_matrices(layout, beta, matrices)
         theta = np.column_stack([link.inverse(eta[:, j]) for j, link in enumerate(links)])
         natural = family.evaluate_natural(y, theta, plan, derivative_order=0)
         loglik = float(np.sum(natural.optimizing_log_likelihood))
-        return -(loglik - 0.5 * float(beta @ penalty @ beta))
+        return -(loglik - 0.5 * float(beta @ penalty @ beta) - float(slopes @ beta))
 
     start = np.zeros(layout.n_coefficients)
     for predictor in layout.predictors:

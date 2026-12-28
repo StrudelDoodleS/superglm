@@ -1617,6 +1617,7 @@ def _corrected_shim(*, lambdas, gradient, hessian, penalties=()) -> SimpleNamesp
         smoothing_hessian_certificate=(
             None if hessian is None else np.zeros_like(hessian, dtype=float)
         ),
+        smoothing_response=None,
         convergence_reason="stationary",
         converged=True,
         terminal_fit=terminal,

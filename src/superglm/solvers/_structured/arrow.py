@@ -1370,6 +1370,27 @@ def principal_block(matrix: Matrix, columns: slice) -> Matrix:
     return np.ascontiguousarray(matrix[columns, columns])
 
 
+def without(inverse: Matrix, columns: NDArray) -> Matrix:
+    """Return the inverse of ``H`` with ``columns`` removed, zeroed at those entries.
+
+    Computes ``C - C_T' C_TT^+ C_T`` from ``C = H^-1``, skipping columns already
+    dropped from ``H`` (zero diagonal) and handling dependent columns once.
+    ``columns`` must not include any structured level column of an ``ArrowInverse``.
+    """
+    columns = columns[inverse.diagonal()[columns] > 0.0]
+    scale = np.sqrt(inverse.diagonal()[columns])
+    if isinstance(inverse, ArrowInverse):  # Project W off its scaled rows at columns.
+        across = scipy.linalg.orth((inverse.W[columns] / scale[:, None]).T)
+        root = inverse.W - (inverse.W @ across) @ across.T
+        root[columns] = 0.0
+        small, large = root[inverse.small_indices], root[inverse.structured_indices]
+        return replace(inverse, A=small @ small.T, C=large @ small.T, W=root)
+    rows = inverse[columns] / scale[:, None]
+    left = inverse - rows.T @ np.linalg.pinv(rows[:, columns] / scale, hermitian=True) @ rows
+    left[columns], left[:, columns] = 0.0, 0.0
+    return left
+
+
 def quadratic_form(matrix: Matrix, values: NDArray) -> float:
     """``values' M values``."""
     if isinstance(matrix, Arrow):

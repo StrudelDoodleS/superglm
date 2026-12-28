@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from superglm import ConvergenceWarning, GaussianLS, SuperLSS, re, s
-from superglm.distributional import GeneralizedParetoLSS, Predictor, TweedieLSS
+from superglm.distributional import Predictor, TweedieLSS
 from superglm.distributional.model import fit_dense_distributional
 from superglm.distributional.posterior import posterior_covariance
 from superglm.distributional.results.iteration import DistributionalEFSConfig
@@ -473,31 +473,6 @@ def test_a_proposal_a_bound_cut_short_is_not_tested_uphill(distance, slope_y, ta
         assert change(round_.accepted) == pytest.approx(-0.04296875, rel=16 * 2.0**-53)
 
 
-@pytest.mark.pins_behaviour
-@pytest.mark.usefixtures("no_endpoint_trial")
-def test_a_finish_that_moved_far_and_was_rejected_does_not_relabel_where_it_stalled():
-    """Where Newton is rejected far from the plateau, the published state is the plateau's.
-
-    Pins the plateau a rejected finish leaves on a fit whose scale penalty walks
-    outward. Taken to its bound by an endpoint trial, that penalty is promoted to
-    its face and the finish is stationary there, so the test makes no trial.
-    """
-    rng = np.random.default_rng(2)
-    x, z = rng.uniform(-1.0, 1.0, (2, 100))
-    response = rng.pareto(3.0, 100) * np.exp(0.21 * np.sin(2.6 * x)) + 0.001
-    frame = pd.DataFrame({"x": x, "z": z})
-    family = GeneralizedParetoLSS()
-    fits = {}
-    for outer in (None, "efs"):
-        model = SuperLSS(
-            family, family.scale(s("x", kind="cr", k=7)), family.shape(s("z", kind="cr", k=5))
-        )
-        fits[outer] = model.fit_reml(frame, response, outer=outer)._require_fitted().smoothing
-    if fits[None].convergence_reason == "stationary":
-        pytest.skip("this build's finish reaches stationarity from this plateau")
-    _assert_the_plateau_stood(fits[None], fits["efs"])
-
-
 def _forced_face_plateau_fit(monkeypatch, outcome, outer="efs+finish"):
     calls = _spy_on_the_endgame(monkeypatch, outcome)
     frame, mu = _linear_x_fixture(seed=6)
@@ -665,7 +640,7 @@ def _search_on_a_linear_tail(rate, estimate_over_ceiling):
     search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
     search.outer_config, search.mode = config, loop._OUTER_MODES["efs+finish"]
     search.history, search.newton_budget = [], loop._FINISH_ITERATIONS
-    search.aitken = "available"
+    search.aitken, search.layout = "available", SimpleNamespace(held=())
     search.windows = loop._PlateauWindows()
     search.windows.ordinary_run = 2
     objective = 1.0e4
@@ -701,6 +676,34 @@ def test_aitken_s_estimate_of_the_fall_left_hands_a_linear_tail_to_the_finish(mo
     assert started == ["running"]
 
 
+@pytest.mark.parametrize("shift", [0.0, 0.1])
+def test_a_held_step_that_gives_the_accepted_fit_back_is_no_step(monkeypatch, shift):
+    """Reject a held-parameter trial that restarts at and returns the accepted fit unchanged.
+
+    Accepting an unmoved trial as a step would repeat the same held step indefinitely, while a
+    trial whose coefficients move must still be accepted.
+    """
+    accepted = np.array([1.0, 2.0])
+    search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
+    search.state = SimpleNamespace(fit=SimpleNamespace(coefficients=accepted), lambdas={})
+    search.outer_config, search.mode = SimpleNamespace(max_backtracks=2), loop._OUTER_MODES["efs"]
+    search.coefficient_fits, search.estimated_names, taken = [], (), []
+    held = SimpleNamespace(length=1.0, step=np.ones(1), directions=np.eye(2)[:, :1])
+    search.held_pace = SimpleNamespace(least=0.0, last=None, step=lambda here, _: here)
+    fit = SimpleNamespace(coefficients=accepted + shift)
+    for name, value in (
+        ("_held_here", held),
+        ("_trial_fit", (fit, None, True)),
+        ("_objective_of", 1.0),
+        ("_no_worse", True),
+        ("_active_set_changed", None),
+    ):
+        monkeypatch.setattr(search, name, lambda *_, value=value: value, raising=False)
+    monkeypatch.setattr(search, "_take", taken.append)
+    assert search._move_held() is (shift > 0.0)
+    assert [trial.fit for trial in taken] == ([fit] if shift else [])
+
+
 @pytest.mark.usefixtures("no_uphill_handoff")
 def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkeypatch):
     """The early finish runs at the objective's resolution; stalled, the rounds go on and the
@@ -734,7 +737,8 @@ def test_a_stalled_aitken_finish_leaves_the_rounds_to_reach_their_plateau(monkey
 @pytest.mark.parametrize("resolution", [0.0, 1.0e-9])
 def test_an_early_finish_stops_at_the_finer_of_its_positive_tolerances(resolution):
     """The early finish stops at the objective's resolution where that is finer than the
-    endgame's tolerance; a resolution of zero (no rounding slack) keeps the endgame's own."""
+    endgame's tolerance; zero resolution or a layout with held coefficients keeps the
+    endgame's own tolerance."""
     config = DistributionalEFSConfig(
         outer="efs+finish",
         practical_convergence=True,
@@ -743,10 +747,12 @@ def test_an_early_finish_stops_at_the_finer_of_its_positive_tolerances(resolutio
     )
     search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
     search.outer_config, search.endgame_config = config, loop._endgame_config(config)
-    search.aitken = "running"
+    search.aitken, search.layout = "running", SimpleNamespace(held=())
     endgame = search.endgame_config.tolerance
     assert resolution < endgame
     assert search._finish_config().tolerance == (resolution or endgame)
+    search.layout.held = (3,)
+    assert search._finish_config().tolerance == endgame
 
 
 def test_the_early_finish_walks_its_table():

@@ -16,6 +16,7 @@ from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.kernels import _predictor_rows
 from superglm.distributional.kernels.dirichlet import evaluate_dirichlet_rows, prepare_log_shares
 from superglm.distributional.smoothing import derivatives as derivatives_module
+from superglm.distributional.solver import solver as solver_module
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.links import IdentityLink, LogLink
 
@@ -202,10 +203,12 @@ def test_the_rows_are_the_same_bits_at_any_number_of_threads(monkeypatch):
         np.testing.assert_array_equal(one, four)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(("k", "size"), [(2, 0.0), (4, 0.0), (3, 8.0), (3, -1.0)])
 def test_a_binned_fit_asks_the_natural_route_for_no_row(monkeypatch, k, size):
-    """Two and four components, a concentrated book and a sparse one, with weights and an offset.
-    The fit with the compiled rows put aside has the same answers."""
+    """Pins that a binned Dirichlet fit computes its likelihood rows by the compiled route and
+    gives the same answers as the uncompiled ("natural") route. The four cases cover two and four
+    components, a concentrated data set and a sparse one, with sample weights and an offset."""
     rng = np.random.default_rng([k, int(size) + 9])
     n = 1500
     X = pd.DataFrame(
@@ -235,6 +238,17 @@ def test_a_binned_fit_asks_the_natural_route_for_no_row(monkeypatch, k, size):
             return _method(*args, **kwargs)
 
         monkeypatch.setattr(DirichletLSS, name, counted)
+    bound = solver_module._evaluation_error
+
+    def rounding(*args):
+        # On a refused full step, _evaluation_error bounds objective rounding with one row read
+        # by the natural route; refusal near the end depends on platform rounding, so leave it out.
+        before = len(asked)
+        error = bound(*args)
+        del asked[before:]
+        return error
+
+    monkeypatch.setattr(solver_module, "_evaluation_error", rounding)
     compiled = fitted()
     assert asked == []
     monkeypatch.setattr(DirichletLSS, "predictor_rows", lambda *args: None)

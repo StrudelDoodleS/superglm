@@ -743,18 +743,20 @@ def gallery():
 
 
 @pytest.mark.slow
+@pytest.mark.pins_behaviour
 def test_the_splice_beats_the_log_normal_by_lesson_13cs_crps(gallery):
-    """Row 16: lesson 13c's paired CRPS, splice minus log-normal, -2.9990 (t = -4.081), and
+    """Row 16: pins lesson 13c's paired CRPS, splice minus log-normal, -2.9990 (t = -4.081), and
     its tail CRPS above 25k, -0.8853 (t = -3.019), from its seed. The lesson's quadrature
-    moved each model's mean CRPS by up to 4e-4 between its grid and the 4x grid, so the
-    difference is held to 1e-3 of it and t to 0.005."""
+    moved each model's mean CRPS by up to 4e-4 between its grid and the 4x grid, and estimating
+    the unpenalised tail shape on LAML rather than the penalised likelihood moves it by 6e-4, so
+    the difference is held to 2e-3 and t to 0.005."""
     from . import _gallery_book as book
 
     fits, held = gallery
     X, y = held[["driver_age", "vehicle_power"]], held["amount"].to_numpy()
     assert len(y) == 8846
     crps = sg.compare(fits["S"], fits["A"], X, y, which="crps").overall
-    assert crps["mean_diff"] == pytest.approx(-2.9990, abs=1e-3)
+    assert crps["mean_diff"] == pytest.approx(-2.9990, abs=2e-3)
     assert crps["t"] == pytest.approx(-4.081, abs=5e-3)
     tail = f"twcrps_{book.U:g}"
     s = fits["S"].scores(X, y, which=("crps",), thresholds=(book.U,))

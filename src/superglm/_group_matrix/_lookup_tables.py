@@ -1920,7 +1920,10 @@ def _warmup_lookup_tables() -> None:
     _acc_columns(i32, i32, f64_2d, f64_2d, np.zeros((0, 0, 0), dtype=np.float64))
     f64_3d = np.zeros((0, 0, 0), dtype=np.float64)
     _gather_sums(0, 0, codes, i64, i64, f64_2d, f64_2d)
-    _row_dots(f64_2d, f64_2d, f64)
+    # Warm _row_dots for exact-Hessian layouts: C-contiguous, broadcast read-only, and Fortran-ordered.
+    strided = np.broadcast_to(np.zeros((1, 2)), (2, 2))
+    for right in (np.zeros((2, 2)), strided, np.zeros((2, 2), order="F")):
+        _row_dots(np.zeros((2, 2)), right, np.zeros(2))
     _add_direction_forms(0, 0, f64_3d, 0, f64_2d, False, f64_2d)
     one_set = np.zeros((0, 1), dtype=np.float64)
     _pair_cross(

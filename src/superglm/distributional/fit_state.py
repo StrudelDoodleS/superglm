@@ -61,7 +61,13 @@ from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.telemetry import CurvatureTelemetry
-from superglm.distributional.walls import PRESSED_STEP, limited_slope, outward_step, wall_rows
+from superglm.distributional.walls import (
+    PRESSED_STEP,
+    limited_slope,
+    outward_step,
+    predictor_values,
+    wall_rows,
+)
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     WeightContract,
@@ -621,10 +627,21 @@ def _limit_row_disclosure(
     """
     theta = solver_result.theta
     index, n_limit = family.limit_row_count(theta, likelihood_plan)
-    if n_limit == 0:
-        return None
     state = next(state for state in layout.predictors if state.parameter_index == index)
-    if _block_coefficients_estimable(solver_result, state.coefficient_slice):
+    block = state.coefficient_slice
+    # Held coefficients left at an unbounded limit carry nan in held_slopes before the kernel
+    # saturates; count only affected rows where size exceeds mean (the Poisson limit, not size -> 0).
+    known, lost = np.zeros((2, layout.n_coefficients))
+    for at, slope in zip(layout.held, layout.held_slopes or (), strict=False):
+        (lost if np.isnan(slope) else known)[at] = 1.0
+    ended = bool(np.any(lost[block]))
+    if ended:
+        rows = predictor_values(state, lost[block]) != 0.0
+        if state.intercept_index is not None and lost[state.intercept_index]:
+            # Intercept at the limit covers the reference level's rows, or all rows for a constant size.
+            rows = predictor_values(state, known[block]) == 0.0
+        n_limit = int(np.count_nonzero(rows & (theta[:, 0] < theta[:, index])))
+    if n_limit == 0 or not ended and _block_coefficients_estimable(solver_result, block):
         return None
     if state.intercept_index is None:
         constant_offered = n_limit < len(theta)
@@ -703,6 +720,12 @@ def _wall_decision(
         return None
     score = solver_result.terminal_score
     pressed = outward_step(rows, solver_result.solve_terminal(score)) >= PRESSED_STEP
+    if layout.held:
+        # Held coefficients carry no residual score; detect a wall run via large terminal variance.
+        ended, held = np.zeros(len(score)), list(layout.held)
+        variance = solver_result.terminal_pseudo_inverse().diagonal()
+        ended[held] = variance[held] > _HELD_AT_A_WALL**2
+        pressed |= outward_step(rows, ended) != 0.0
     face = solver_result.coefficient_face
     rank = kept(solver_result, "terminal_rank")
     if face is None:
@@ -764,6 +787,9 @@ def _wall_decision(
         settled=bool(solver_result.converged),
     )
 
+
+# Link-scale standard error threshold above which a bounded held coefficient is treated as wall-pressed.
+_HELD_AT_A_WALL = 30.0
 
 #: Thresholds (multiples of ``scale_floor``) for warning about a floor-bound or floor-bent scale.
 #: A constant scale is unaffected unless held at the floor; a varying scale uses
