@@ -31,12 +31,12 @@ from superglm.factor_smooth_geometry import (
     expand_sum_to_zero_blocks,
 )
 from superglm.group_matrix import (
+    CategoricalGroupMatrix,
     DiscretizedSplineCategoricalGroupMatrix,
     DiscretizedSSPGroupMatrix,
     DiscretizedTensorGroupMatrix,
     FactorSmoothGroupMatrix,
     GroupMatrix,
-    RandomEffectGroupMatrix,
     SparseSSPGroupMatrix,
     SplineCategoricalGroupMatrix,
     penalty_coordinate_map,
@@ -2123,7 +2123,7 @@ def build_penalty_components(
         group_ssp_roots = group_ssp_errors = ()
         matrix_errors = []
 
-        if isinstance(gm, RandomEffectGroupMatrix):
+        if isinstance(gm, CategoricalGroupMatrix):  # RandomEffect or its level-held copy.
             lp_map = gm.lambda_policies or {}
             components.append(
                 PenaltyComponent(

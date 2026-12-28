@@ -91,6 +91,7 @@ from superglm.features.ordered_categorical import (
 )
 from superglm.features.piecewise import _PIECEWISE_BUILD, Piecewise
 from superglm.features.points import of_term, points_block, points_of, support
+from superglm.features.random_effect import is_free_factor
 from superglm.features.spline import _BUILT_IN_SPLINES, _SPLINE_BUILD, _SplineBase
 from superglm.group_matrix import (
     CategoricalGroupMatrix,
@@ -803,7 +804,7 @@ def _main_effect(
     x_col = build.X.column_labels(name) if codes_labels else build.X.column_array(name)
     if getattr(spec, "_dates_in", None):
         x_col = numbers_of(spec, x_col)
-    scan = bool(build.separation_boundaries) and isinstance(spec, Categorical)
+    scan = bool(build.separation_boundaries) and is_free_factor(spec)
     _adopt_level_universe(build, name, spec)
     weight = build.weight(spec)
     bins = _bins_as_built_in(name, spec, spline_bins(spec, build.model_discrete))

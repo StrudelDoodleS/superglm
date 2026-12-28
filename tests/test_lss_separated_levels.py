@@ -15,6 +15,7 @@ from superglm import (
     Categorical,
     CategoricalInteraction,
     Constraint,
+    LambdaPolicy,
     Numeric,
     NumericCategorical,
     OrderedCategorical,
@@ -28,8 +29,11 @@ from superglm import (
     s,
     term,
 )
+from superglm import (
+    re as random_effect,
+)
 from superglm.diagnostics.separation import SeparationError, SeparationWarning
-from superglm.distributional import LomaxLSS, NegativeBinomialLS
+from superglm.distributional import LomaxLSS, NegativeBinomialLS, PoissonLS
 from superglm.distributional import terms as terms_module
 from superglm.distributions import NegativeBinomial
 from superglm.model.estimability_ops import NonEstimablePredictionWarning
@@ -958,3 +962,63 @@ def test_levels_that_separate_only_together_are_named_and_have_no_error(shape):
     assert [w.message.rows.tolist() for w in caught] == [[1, 2]]
     _, error = model.predict_link(new, se_fit=True)
     np.testing.assert_array_equal(np.isnan(error["mean"]), [False, True, True, False])
+
+
+@pytest.mark.parametrize("intercept", [True, False])
+def test_a_zero_only_level_of_an_unshrunk_effect_is_disclosed(intercept):
+    """An all-zero level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would go unwarned at fit and predict time instead of being named like ``cat()``."""
+    rng = np.random.default_rng(2)
+    X = pd.DataFrame({"lev": rng.choice(list("ABCD"), 1200)})
+    y = np.where(X.lev == "C", 0, rng.poisson(1.5, 1200)).astype(float)
+    off = random_effect("lev", lambda_policy=LambdaPolicy.off())
+    model = _model(off, intercept=intercept)
+    with pytest.warns(SeparationWarning, match="'mean:lev' level 'C'"):
+        model.fit(X, y)
+    with pytest.warns(SeparationWarning, match="'mean:lev' levels C"):
+        mean = model.predict(X)
+    seen = pd.Series(y).groupby(X.lev).mean().drop("C")  # A saturated factor fits group means.
+    fitted = pd.Series(mean).groupby(X.lev).mean().drop("C")
+    np.testing.assert_allclose(fitted, seen, rtol=1e-5)
+
+
+@pytest.mark.parametrize("by_size", [False, True])
+def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
+    """An all-zero level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would produce exploding mean intervals (around 1e159) and make ``portfolio()`` fail instead of being held like ``cat()``.
+
+    ``by_size=True`` places the unshrunk effect in the negative binomial size predictor, where the
+    all-zero level has no finite estimate.
+    """
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"lev": np.repeat(list("ABCDE"), 200)})
+    y = rng.negative_binomial(2.0, 2.0 / (2.0 + np.repeat([1.0, 2.0, 0.0, 4.0, 5.0], 200)))
+    new, read = X.iloc[::200], []
+    for term_ in (cat("lev"), random_effect("lev", lambda_policy=LambdaPolicy.off())):
+        family = NegativeBinomialLS() if by_size else PoissonLS()
+        size = [family.theta(term_)] if by_size else []
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperLSS(family, family.mean(cat("lev") if by_size else term_), *size).fit(
+                X, y.astype(float)
+            )
+            ends = model.mean_interval(new).to_numpy()
+            error = model.predict_link(new, se_fit=True)[1].to_numpy()
+            book = model.portfolio(new, n_draws=20_000, seed=5)
+        assert book.total_mean == pytest.approx(model.predict(new).sum(), rel=0.03)
+        read.append((ends, error, book.held_rows))
+    factor, effect = read
+    assert effect[2] == factor[2] == ({"mean": 1, "theta": 1} if by_size else {"mean": 1})
+    np.testing.assert_array_equal(np.isnan(effect[1]), np.isnan(factor[1]))
+    assert np.isnan(effect[0][2, 1:]).all() and np.isfinite(effect[0][[0, 1, 3, 4]]).all()
+    if not by_size:  # With size tending to 0, neither coding converges so raw values stop apart.
+        np.testing.assert_allclose(effect[0], factor[0], rtol=1e-4, atol=1e-5)
+        np.testing.assert_allclose(effect[1], factor[1], rtol=1e-3)
+
+
+def test_a_level_of_an_unshrunk_effect_with_only_censored_rows_is_disclosed():
+    """A right-censored-only level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would escape ``separation='error'`` instead of raising like ``cat()``."""
+    rng, family = np.random.default_rng(4), LomaxLSS()
+    X = pd.DataFrame({"lev": rng.choice(list("ABCD"), 1200)})
+    off = random_effect("lev", lambda_policy=LambdaPolicy.off())
+    model = SuperLSS(family, scale=[off], shape=[], separation="error")
+    with pytest.raises(SeparationError, match="'scale:lev': 1 of 4 .*right-censored rows: 'C'"):
+        model.fit(X, rng.pareto(3.0, 1200) + 0.01, censored=X.lev == "C")

@@ -917,7 +917,7 @@ def level_lines(found: SeparatedLevels) -> list[SeparatedLine]:
         base: Any = None  # Specials, per-level slopes and joint sets have no base value.
         if finding.kind == "cells":
             base = (spec._base1, spec._base2)
-        elif finding.kind == "levels":
+        elif finding.kind == "levels":  # None for an unshrunk RandomEffect (no base).
             base = spec._base_level
         elif finding.kind == "values":  # Single value with off-boundary responses, if any.
             ends = spec._centred_values([-np.inf, np.inf])
@@ -1552,10 +1552,10 @@ def separated_sets(
     """
     from scipy.sparse import csr_array, hstack
 
-    from superglm.features.categorical import Categorical
     from superglm.features.interaction import CategoricalInteraction
     from superglm.features.missing import BLOCK
     from superglm.features.numeric import Numeric
+    from superglm.features.random_effect import RandomEffect, is_free_factor
     from superglm.solvers.mode_score import _joint_cells
 
     rows, terms = np.flatnonzero(weights > 0.0), {}
@@ -1564,8 +1564,8 @@ def separated_sets(
         return None
     for g, matrix in zip(groups, design.group_matrices, strict=True):
         spec = specs.get(g.feature_name, interaction_specs.get(g.feature_name))
-        kinds = Categorical | CategoricalInteraction | Numeric
-        if not isinstance(spec, kinds) and g.subgroup_type not in ("special", BLOCK):
+        own = isinstance(spec, CategoricalInteraction | Numeric) or is_free_factor(spec)
+        if not own and g.subgroup_type not in ("special", BLOCK):
             continue
         if not blocked[1 + g.start : 1 + g.end].all():
             block = _coded(g.start, matrix, spec, rows, not blocked[0])
@@ -1586,7 +1586,14 @@ def separated_sets(
     parts = [block.table[cells[:, i]] for i, block in enumerate(blocks)]
     X = hstack([csr_array(np.ones((len(cells), 1))), *parts], format="csr")
     column = np.concatenate([[0], *(1 + b.start + np.arange(b.table.shape[1]) for b in blocks)])
-    free = np.flatnonzero(~blocked[column] & (abs(X).sum(axis=0) > 0.0))
+    usable = ~blocked[column] & (abs(X).sum(axis=0) > 0.0)
+    # An unshrunk random effect's level indicators sum to the intercept; drop one as reference.
+    if not blocked[0]:
+        for b in blocks:
+            if isinstance(specs.get(terms[b.start]), RandomEffect):
+                own = (column > b.start) & (column <= b.start + b.n_levels)
+                usable[np.flatnonzero(usable & own)[:1]] = False
+    free = np.flatnonzero(usable)
     X, free, hit = X[:, free], column[free], None
     if free.size and side[live].any():
         hit = _moved_cells(X[live], side[live])

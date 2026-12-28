@@ -373,7 +373,7 @@ def test_a_penalty_fixed_at_zero_identifies_nothing(solve):
     model = _numeric_fit(
         frame, y, weight, ["a"], solve, u=RandomEffect(lambda_policy=LambdaPolicy.off())
     )
-    assert model._reml_profile["reml_laplace_excluded_labels"] == ("u[4]",)
+    assert model._reml_profile["reml_laplace_excluded_labels"] == ("u[u4]",)
     unsupported = model._reml_profile["reml_laplace_exclusion_unsupported"]
     assert (unsupported > 0) if solve == "structured" else (unsupported == 0)
 

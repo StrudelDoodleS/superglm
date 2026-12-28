@@ -223,7 +223,7 @@ def predicted_separated_levels(name, spec, values: NDArray) -> tuple[str, str] |
     """Return ``(kind, label_text)`` for recorded separated labels reached by ``values``, or ``None``."""
     met = spec._predicted_levels(values)
     named = [label for label in separated_labels(spec) if label in met]
-    kind = {"numeric": "values", "categorical": "levels"}.get(spec._term_kind, "specials")
+    kind = {"numeric": "values", "ordered": "specials"}.get(spec._term_kind, "levels")
     noun = "values" if kind == "values" else "levels"
     return (kind, f"{name!r} {noun} {', '.join(map(str, named))}") if named else None
 
@@ -599,8 +599,8 @@ def separation_flags(
 
     A reader that tests several terms, or one term twice, builds this once and passes it.
     """
-    from superglm.features.categorical import Categorical
     from superglm.features.interaction import CategoricalInteraction
+    from superglm.features.random_effect import is_free_factor
 
     record = _spec_record(specs, interaction_specs) if record is None else record
     intercept = max((group.end for group in groups), default=0)
@@ -616,7 +616,7 @@ def separation_flags(
         return None
     for name, held in record.levels.items():
         spec = specs.get(name)
-        coded = isinstance(spec, Categorical | OrderedCategorical)
+        coded = isinstance(spec, OrderedCategorical) or is_free_factor(spec)
         at = own_columns(groups, name, spec) if coded else {}
         block = _level_block(name, spec, at, held, intercept) if at else None
         if isinstance(sides := getattr(spec, "_separated_levels_at_fit", ()), dict):
@@ -696,21 +696,22 @@ def level_flags(
     centering: str = "native",
     flags: SeparationFlags | None = None,
 ) -> tuple[NDArray | None, NDArray | None]:
-    """Return ``(flags, centre)`` for a ``Categorical`` or ``OrderedCategorical`` term's levels, each ``None`` when moot.
+    """Return ``(flags, centre)`` for a free factor or ``OrderedCategorical`` term's levels, each ``None`` when moot.
 
+    Covers ``Categorical``, ``RandomEffect`` with smoothing fixed at zero, and
+    ``OrderedCategorical`` (where only off-curve special levels carry separate coefficients).
     ``flags`` marks levels reported blank: recorded separated levels and levels whose reported
     contrast a separating direction moves (against the base, or against the mean under
-    ``centering="mean"``). On an ``OrderedCategorical``, only special levels off the curve own
-    separate coefficients and can be flagged. ``centre`` marks the levels a mean-centred
-    report centres on: those whose contrast against the base is determined. A separated base
-    moves every contrast against it, so the centre is then the levels not recorded, and every
-    centred contrast is reported blank as well: their covariance is a difference of entries
-    that drift to about ``1e14``. ``flags=`` takes the reader's ``separation_flags``.
+    ``centering="mean"``). ``centre`` marks the levels a mean-centred report centres on:
+    those whose contrast against the base is determined. A separated base moves every contrast
+    against it, so the centre is then the levels not recorded, and every centred contrast is
+    reported blank as well: their covariance is a difference of entries that drift to about
+    ``1e14``. ``flags=`` takes the reader's ``separation_flags``.
     """
-    from superglm.features.categorical import Categorical
+    from superglm.features.random_effect import is_free_factor
 
     spec = specs.get(name)
-    if not isinstance(spec, Categorical | OrderedCategorical):
+    if not (isinstance(spec, OrderedCategorical) or is_free_factor(spec)):
         return None, None
     levels = list(levels)
     valued = centred_on(spec, len(levels))
@@ -847,9 +848,9 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         _separated_flags,
         response_boundaries,
     )
-    from superglm.features.categorical import Categorical
     from superglm.features.constraint import rule_reach
     from superglm.features.interaction import CategoricalInteraction
+    from superglm.features.random_effect import is_free_factor
     from superglm.model.fit_state import fitted_penalty
     from superglm.penalties.base import selection_shrunk_group_names
 
@@ -868,7 +869,7 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         codes = getattr(matrix, "codes", None)
         codes = averaged_codes(matrix, spec) if codes is None else codes
         if (
-            isinstance(spec, Categorical)
+            is_free_factor(spec)
             and group.size == len(spec._non_base)
             and codes is not None
             and len(codes) == len(response)
@@ -1099,7 +1100,7 @@ def _factor(model, line: SeparatedLine) -> float | None:
         return None
     spec = model._specs[line.term]
     group = _term_group(model._groups, line.term, len(spec._non_base))
-    if group is None or line.label not in spec._non_base:
+    if group is None or line.base is None or line.label not in spec._non_base:
         return None
     return float(_safe_exp(model.result.beta[group.start + list(spec._non_base).index(line.label)]))
 

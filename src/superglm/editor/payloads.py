@@ -513,8 +513,8 @@ def _reference_log_effect(session, name: str, term) -> np.ndarray:
 def _reference_payload(session, name: str) -> dict[str, str] | None:
     """The term's reference level and how it was chosen; None without levels."""
     spec = session.model._specs[name]
-    level = getattr(spec, "_base_level", "")
-    if level == "":
+    level = getattr(spec, "_base_level", None)
+    if level is None or level == "":
         return None
     if getattr(spec, KEPT_REFERENCE_ATTRIBUTE, False):
         policy = "kept"

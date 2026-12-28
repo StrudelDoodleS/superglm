@@ -525,8 +525,12 @@ def test_a_small_share_of_extra_zeros_is_an_estimate():
 def test_an_interval_that_draws_keep_at_the_fit_says_so():
     """When draws hold a loosely determined extra-zero share at the fit (zero-width interval), ``posterior_bounds()`` must warn."""
     frame, model = _few_extra_zeros(1)
-    with pytest.warns(UserWarning, match="1 row kept at the fitted extra_zero in every draw"):
+    with pytest.warns(
+        UserWarning, match="1 row kept at the fitted extra_zero in every draw"
+    ) as told:
         row = model.posterior_bounds(frame[:1], ("parameter", "extra_zero")).iloc[0]
+    # Constant extra-zero share has no predictor terms; advise comparing with the base family.
+    assert "terms" not in str(told[0].message) and "base family" in str(told[0].message)
     assert row["lower"] == row["upper"] == pytest.approx(row["estimate"])
 
 

@@ -126,9 +126,9 @@ class CategoricalGroupMatrix:
     bincount of K+1 bins and discard the last bin — no boolean masking.
     """
 
-    __slots__ = ("codes", "n_levels", "shape")
+    __slots__ = ("codes", "n_levels", "shape", "lambda_policies")
 
-    def __init__(self, codes: NDArray, n_levels: int):
+    def __init__(self, codes: NDArray, n_levels: int, *, lambda_policies=None):
         # Remap -1 (base level) → n_levels so bincount/indexing is mask-free
         c = row_array(len(codes), dtype=np.intp)
         c[:] = codes
@@ -136,6 +136,8 @@ class CategoricalGroupMatrix:
         self.codes = c
         self.n_levels = n_levels
         self.shape = (len(codes), n_levels)
+        # Present on a random effect's block and on its level-held copy with separated levels emptied.
+        self.lambda_policies = lambda_policies
 
     def matvec_levels(self, v: NDArray) -> tuple[NDArray, NDArray]:
         """``(levels, codes)`` with ``X @ v == levels[codes]``: ``v``, then 0 for the base level."""
@@ -179,7 +181,7 @@ class RandomEffectGroupMatrix(CategoricalGroupMatrix):
     through ``declared_parent``.
     """
 
-    __slots__ = ("lambda_policies", "nested_in")
+    __slots__ = ("nested_in",)
 
     def __init__(
         self,
@@ -194,8 +196,7 @@ class RandomEffectGroupMatrix(CategoricalGroupMatrix):
             raise ValueError(f"n_levels must be positive, got {n_levels}")
         if np.any((c < 0) | (c >= n_levels)):
             raise ValueError("RandomEffect codes must be between 0 and n_levels - 1.")
-        super().__init__(c, n_levels)
-        self.lambda_policies = lambda_policies
+        super().__init__(c, n_levels, lambda_policies=lambda_policies)
         self.nested_in = nested_in
 
     @property

@@ -40,7 +40,9 @@ from superglm.model.base import (
 )
 from superglm.model.change_point_ops import always_waits
 from superglm.model.fit_ops import (
+    _reject_lambda_policy_fit,
     _reject_monotone_fit_conflicts,
+    _reject_random_effect_selection_fit,
     _solve_coefficients,
     _uses_direct_solver,
 )
@@ -177,6 +179,16 @@ class _PowerProfile:
         if self._fit == self._fit_reml and getattr(self.clone, "_reml_result", None) is not None:
             return _SEARCH_REML_TOL
         return self.clone._tol
+
+    @property
+    def ml_advice(self) -> str:
+        """Return the ML-search advice sentence, or an empty string when ``fit()`` refuses this model."""
+        try:
+            _reject_random_effect_selection_fit(self.clone, "fit")
+            _reject_lambda_policy_fit(self.clone)
+        except NotImplementedError:
+            return ""
+        return " Set search_fit_mode='fit' to search p under ML."
 
     def refit(self, p: float, tol: float) -> tuple[float, float]:
         """The profile at p refitted from cold at ``tol``, and the bound on its error.
@@ -497,7 +509,7 @@ def _searched_result(profile, objective, fit_mode, p_bounds, search_converged):
         }
     )
     skipped, cautions = _search_warnings(objective.values, profile.infeasible, p_hat, p_bounds)
-    winner_caution = _winner_caution(best, p_hat)
+    winner_caution = _winner_caution(best, p_hat, profile.ml_advice)
     if winner_caution is not None:
         # Disclosed with the estimate, not only once an interval is asked for.
         cautions.append(winner_caution)
@@ -529,7 +541,7 @@ def _searched_result(profile, objective, fit_mode, p_bounds, search_converged):
     )
 
 
-def _winner_caution(best: _Candidate, p_hat: float) -> str | None:
+def _winner_caution(best: _Candidate, p_hat: float, ml_advice: str) -> str | None:
     """What the interval rests on when the winner's fit did not settle, per cause.
 
     The interval inverts the searched curve from its value at p_hat; a fit that
@@ -544,8 +556,7 @@ def _winner_caution(best: _Candidate, p_hat: float) -> str | None:
     if not best.reml_converged:
         return (
             f"p_hat={p_hat:.6g} and its interval rest on a candidate REML fit whose "
-            "smoothing parameters did not converge. Set "
-            "search_fit_mode='fit' to search p under ML."
+            f"smoothing parameters did not converge.{ml_advice}"
         )
     return None
 
@@ -828,8 +839,8 @@ class TweedieProfileResult:
             ),
             (
                 [p for p, fit in fits.items() if fit.pirls_converged and not fit.reml_converged],
-                "candidate REML fits at p={} whose smoothing parameters did not converge. "
-                "Set search_fit_mode='fit' to search p under ML.",
+                "candidate REML fits at p={} whose smoothing parameters did not converge."
+                + getattr(self._objective._objective, "ml_advice", ""),
             ),
         )
         for powers, cause in by_cause:

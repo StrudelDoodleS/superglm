@@ -1050,6 +1050,7 @@ def _scan_separation(
     from superglm.features.categorical import Categorical
     from superglm.features.constraint import rule_reach
     from superglm.features.ordered_categorical import OrderedCategorical
+    from superglm.features.random_effect import is_free_factor
     from superglm.model.separated_levels import (
         record_separated_cells,
         record_separated_levels,
@@ -1060,7 +1061,7 @@ def _scan_separation(
 
     record_separated_sets(None, compiled.specs, compiled.interaction_specs, compiled.groups)
     for spec in compiled.specs.values():
-        if isinstance(spec, Categorical | OrderedCategorical):
+        if isinstance(spec, OrderedCategorical) or is_free_factor(spec):
             record_separated_levels(spec)
     for spec in compiled.interaction_specs.values():
         if getattr(spec, "_separated_cells_at_fit", ()):

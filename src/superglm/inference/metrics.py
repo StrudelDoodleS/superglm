@@ -2440,11 +2440,16 @@ class ModelMetrics:
         indices = np.concatenate([np.arange(ag.start, ag.end) for ag in active_subs])
         aug_indices = indices + 1  # offset by 1 for intercept row/col
         if isinstance(spec, RandomEffect):
-            # One coefficient per level: the diagonal is the whole answer, and
-            # a compact covariance refuses the full block of a large term
-            # (every nested chain level counts against its cap, §6).
-            variance = phi * covariance_selected_diagonal(XtWX_inv_aug, aug_indices)
-            return {"se": np.sqrt(np.maximum(variance, 0.0))}
+            se = feature_se_from_cov(
+                name,
+                covariance_slope_view(XtWX_inv_aug, scale=phi),
+                active_groups,
+                self._result,
+                self._groups,
+                self._model._specs,
+                self._model._interaction_specs,
+            )
+            return {"se": se}
         # Each error the fit does not determine is NaN, as on the summary's rows.
         determines = Determinacy(
             self._current_coefficient_estimable, self._current_contrast_estimable

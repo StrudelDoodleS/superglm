@@ -69,7 +69,11 @@ def _emptied(dm, groups, columns) -> DesignMatrix:
         if isinstance(matrix, CategoricalGroupMatrix):
             codes = np.arange(matrix.n_levels + 1)
             codes[local] = matrix.n_levels
-            matrices[i] = CategoricalGroupMatrix(codes[matrix.codes], matrix.n_levels)
+            matrices[i] = CategoricalGroupMatrix(
+                codes[matrix.codes],
+                matrix.n_levels,
+                lambda_policies=getattr(matrix, "lambda_policies", None),
+            )
         elif isinstance(matrix, DenseGroupMatrix):
             values = matrix.M.copy()
             values[:, local] = 0.0
@@ -383,7 +387,7 @@ class REMLLevelHold:
         """Hold separated categorical levels and crossed cells recorded at build time."""
         for group, matrix in zip(self.groups, self.original.group_matrices, strict=True):
             spec = model._specs.get(group.feature_name)
-            one_hot = type(matrix) is CategoricalGroupMatrix and group.subgroup_type != BLOCK
+            one_hot = isinstance(matrix, CategoricalGroupMatrix) and group.subgroup_type != BLOCK
             codes = matrix.codes if one_hot else averaged_codes(matrix, spec)
             if codes is None or self._factor_blocked[group.sl].all():
                 continue

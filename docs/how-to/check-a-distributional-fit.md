@@ -530,7 +530,22 @@ same way: the Gamma hurdle uses Gamma's share, and each zero-inflated family
 uses a share near its base family's. Other families — including generalised
 gamma, two-piece log-normal, tied zero-inflated models, base-form zero laws and
 other hurdles — keep uncentred normal draws, which average `exp(v / 2)` times
-`predict` where `v` is the row's link-scale variance. `posterior_bounds` keeps uncentred draws for every family, so the
+`predict` where `v` is the row's link-scale variance.
+
+For `LomaxLSS`, draws are normal on the tail index (`1 / shape`) rather than on
+`log(shape)`, matching `GeneralizedParetoLSS`, with any negative index clamped
+at `0` (the exponential limit). A draw with tail index `1` or more has no finite
+mean, which can occur with few rows on a heavy tail: `mean_interval` then has an
+`inf` upper end and `total_mean` does not settle across draws, so read the
+median and quantiles of the total instead (`portfolio` warns with the share of
+affected draws). Keeping `scale / shape` at its drawn value shifts each row's
+drawn `scale` slightly with its own `shape`, even when `scale` is shared across
+rows or fixed by an offset. Intervals for the mean, a ratio of group means and
+the total still match parametric refits; for uncertainty on `scale` alone, call
+`posterior_bounds(X, ("parameter", "scale"))` rather than a custom function over
+the joint draws.
+
+`posterior_bounds` keeps uncentred draws for every family, so the
 sum of its `mean` column is not the portfolio total: use `portfolio`.
 ```
 

@@ -99,6 +99,20 @@ class LomaxLSS(
     """
 
     spec: ClassVar[DeclaredScalarSpec] = _SPEC
+    #: Predictor indices of ``(scale, shape)``, which diverge together towards the
+    #: exponential limit (``link_predictors.draw_the_tail_index``).
+    tail_pair: ClassVar[tuple[int, int]] = (0, 1)
+
+    def limit_disclosure(self, names) -> str:
+        """Return the fit warning when shape coefficients ``names`` diverge to the exponential limit."""
+        listed = ", ".join(repr(name) for name in names)
+        return (
+            "SuperLSS LomaxLSS fit: the responses have no heavier tail than an exponential "
+            f"distribution, so the tail shape has no finite estimate for {listed} and its "
+            "standard error is blank. Predictions and simulated totals are unaffected (draws "
+            "hold the shape at its fitted value); use GammaLS(), which includes the "
+            "exponential distribution, to estimate the scale with finite standard errors."
+        )
 
     def _law_rows(self, y, plan):
         return multiplied_rows("lomax", y, self._plan(plan, len(y)))

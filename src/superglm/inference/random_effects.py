@@ -351,6 +351,7 @@ def random_effect_result(
         variance_component_scale,
         warn_overstated_spread,
     )
+    from superglm.model.separated_levels import level_flags
     from superglm.model.state_ops import unscaled_covariance
 
     solver = model._solver_pirls_result()
@@ -456,9 +457,15 @@ def random_effect_result(
     )
     inverse_diagonal = covariance_selected_diagonal(unscaled_covariance(model), augmented_indices)
     posterior_se = standard_errors(inverse_diagonal, solver)
+    separated, _ = level_flags(
+        model._groups, model._specs, model._interaction_specs, name, spec._levels
+    )
+    if separated is not None:  # Separated levels have no finite estimate or standard error.
+        posterior_se = np.where(separated, np.nan, posterior_se)
 
     information = np.asarray(support.information, dtype=np.float64)
-    credibility = information / (information + solver_lambda)
+    with np.errstate(invalid="ignore"):  # 0 / 0 when a level is held out with zero smoothing.
+        credibility = information / (information + solver_lambda)
     if not collapsed:
         warn_overstated_spread(model, group.name, [component], credibility)
     credibility_violation = bool(

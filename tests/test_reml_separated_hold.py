@@ -10,11 +10,13 @@ import pytest
 from superglm import (
     Categorical,
     Constraint,
+    LambdaPolicy,
     Numeric,
     RandomEffect,
     Spline,
     SuperGLM,
     cat,
+    generate_tweedie_cpg,
     interaction,
     s,
 )
@@ -1184,3 +1186,114 @@ def test_a_cap_reaching_cells_without_a_claim_leaves_the_smoothing_its_optimum(b
     assert capped.result.converged
     assert smoothing == pytest.approx(free.reml_diagnostics()["lambdas"]["x"], rel=1e-6)
     np.testing.assert_allclose(*prices, rtol=1e-4, atol=1e-5)
+
+
+def _unshrunk(family, features, X, y, **options):
+    """Fit ``features`` alongside an unshrunk random effect ``h`` by REML with warnings suppressed."""
+    features = {**features, "h": RandomEffect(lambda_policy=LambdaPolicy.off())}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return SuperGLM(family, features=features, **options).fit_reml(X, y)
+
+
+def test_the_power_beside_an_unshrunk_effect_is_that_of_the_data_without_the_zero_groups():
+    """All-zero groups in an unshrunk ``RandomEffect`` would enter the dispersion and shift the estimated Tweedie power (from 1.479 to 1.494 on this fixture)."""
+    rng = np.random.default_rng(311)
+    h, x = np.repeat(np.arange(80), 3), rng.normal(size=240)
+    mean = np.exp(4.5 + 0.4 * x + rng.normal(0, 0.3, 80)[h])
+    y = generate_tweedie_cpg(240, mean, 25.0, 1.5, rng=rng)
+    X = pd.DataFrame({"h": h.astype(str), "x": x})
+    healthy = np.bincount(h, y)[h] > 0.0
+    assert 0 < np.count_nonzero(~healthy) < 60
+
+    def power(rows):
+        model = _unshrunk(Tweedie(p=1.5), {"x": Numeric()}, X[rows], y[rows])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            found = model.estimate_p(X[rows], y[rows], fit_mode="reml")
+        ends = found.interval(0.05)
+        return found.p_hat, ends.lower, ends.upper
+
+    assert power(np.ones(240, dtype=bool)) == pytest.approx(power(healthy), abs=1e-5)
+
+
+@pytest.mark.parametrize(
+    "groups, levels, each, discrete", [(20, 200, 3, False), (40, 100, 4, True)]
+)
+def test_a_yes_no_fit_beside_an_unshrunk_effect_is_that_of_the_data_without_the_one_sided_groups(
+    groups, levels, each, discrete
+):
+    """All-0 and all-1 groups in an unshrunk ``RandomEffect`` would stay in the binomial REML criterion, making unbinned fits raise and binned fits shift."""
+    rng = np.random.default_rng(2)
+    h = rng.permutation(np.repeat(np.arange(levels), each))
+    g = np.repeat(np.arange(groups), len(h) // groups)
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(0.5 - rng.normal(size=groups)[g]))).astype(float)
+    X = pd.DataFrame({"g": g.astype(str), "h": h.astype(str)})
+    healthy = np.isin(np.bincount(h, y), [0, each], invert=True)[h]
+    assert 0 < np.count_nonzero(~healthy) < len(h) // 2
+    whole, alone = (
+        _unshrunk("binomial", {"g": RandomEffect()}, X[rows], y[rows], discrete=discrete)
+        for rows in (np.ones(len(h), dtype=bool), healthy)
+    )
+    assert whole.result.converged and alone.result.converged
+    spread = [m.random_effects("g").standard_deviation for m in (whole, alone)]
+    assert spread[0] == pytest.approx(spread[1], rel=1e-5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fitted = whole.predict(X[healthy]), alone.predict(X[healthy])
+    np.testing.assert_allclose(*fitted, rtol=1e-5)
+
+
+def test_an_unshrunk_effect_scores_and_reports_as_the_factor_does():
+    """An unshrunk ``RandomEffect`` would report a REML criterion shifted by ``0.5 * log(K)`` relative to ``Categorical()`` and give a finite standard error to an all-zero level."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"h": rng.choice(list("ABCDEFGH"), 600), "x": rng.uniform(size=600)})
+    y = rng.poisson(np.exp(np.sin(5 * X.x))).astype(float)
+
+    def pair(y):
+        off = _unshrunk("poisson", {"x": Spline(n_knots=6)}, X, y)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            factor = SuperGLM("poisson", features={"x": Spline(n_knots=6), "h": Categorical()})
+            factor.fit_reml(X, y)
+        assert off._reml_result.objective == pytest.approx(factor._reml_result.objective, abs=1e-6)
+        assert off.result.effective_df == pytest.approx(factor.result.effective_df, abs=1e-4)
+        return off, factor
+
+    pair(y)
+    y[X.h == "C"] = 0.0
+    pairs = pair(y)
+    off, factor = (m.term_inference("h", centering="mean") for m in pairs)
+    assert off.levels == factor.levels
+    np.testing.assert_allclose(off.se_log_relativity, factor.se_log_relativity, rtol=1e-6)
+    error = pairs[0].random_effects("h").table.set_index("level").posterior_se
+    assert np.isnan(error["C"]) and error.drop("C").between(0.0, 1.0).all()
+
+
+def test_a_silenced_separation_stays_silent_for_an_unshrunk_effect():
+    """Fitting an unshrunk ``RandomEffect`` with an all-zero level under ``separation='ignore'`` would emit spurious noise-level warnings instead of staying silent like ``Categorical()``."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"h": np.repeat(list("ABCDEF"), 80), "x": rng.uniform(size=480)})
+    y = rng.poisson(np.exp(np.sin(4.0 * X["x"]) - 1.0)) * (X["h"] != "C").to_numpy(dtype=float)
+    features = {"x": Spline(n_knots=6), "h": RandomEffect(lambda_policy=LambdaPolicy.off())}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        SuperGLM("poisson", features=features, separation="ignore").fit_reml(X, y)
+
+
+@pytest.mark.pins_behaviour
+def test_a_shrunken_effect_keeps_a_zero_only_level_in_its_fit():
+    """Pins that an ordinary shrunken ``RandomEffect`` keeps an all-zero level in the fit with finite posterior standard errors and ridge shrinkage, rather than holding it out."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"h": rng.choice(list("ABCDEFGH"), 600), "x": rng.uniform(size=600)})
+    level = rng.normal(0.0, 0.5, 8)[X.h.map("ABCDEFGH".index)]
+    y = rng.poisson(np.exp(level + X.x)).astype(float)
+    y[X.h == "C"] = 0.0
+    model = SuperGLM("poisson", features={"x": Numeric(), "h": RandomEffect()})
+    model.fit_reml(X, y)
+    assert model.result.converged and model.result.separated_rows is None
+    table = model.random_effects("h").table.set_index("level")
+    score = pd.Series(y - model.predict(X)).groupby(X.h).sum()
+    ridge = model.reml_diagnostics()["lambdas"]["h"] * table.effect
+    np.testing.assert_allclose(score, ridge, atol=1e-5)
+    assert table.posterior_se.between(0.0, 1.0).all()

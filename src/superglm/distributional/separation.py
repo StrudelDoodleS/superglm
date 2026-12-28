@@ -62,7 +62,6 @@ from superglm.distributional.layout import StackedLayout
 from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, ResponseBounds
 from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features import interaction
-from superglm.features.categorical import Categorical
 from superglm.features.driven_curves import driven_curves, predicted_on_driven
 from superglm.features.interaction import CategoricalInteraction
 from superglm.features.missing import BLOCK, numbers_of, valued
@@ -71,6 +70,7 @@ from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent_of,
 )
+from superglm.features.random_effect import is_free_factor
 from superglm.links import (
     CauchitLink,
     CloglogLink,
@@ -425,7 +425,9 @@ def scan_predictor_separation(
                     codes,
                     # Without an intercept the base mean is fixed, unless other terms span a
                     # constant (caught by ``separated_sets``).
-                    bounded=() if predictor.intercept else (spec._base_level,),
+                    bounded=()
+                    if predictor.intercept or spec._base_level is None
+                    else (spec._base_level,),
                 )
                 # An empty record too: it tells a scanned term from one saved before the record.
                 by_term.append((record_separated_levels, spec, found))
@@ -449,7 +451,9 @@ def scan_predictor_separation(
         blocked[0] = not predictor.intercept
         for g in predictor.compiled.groups:
             spec = predictor.compiled.specs.get(g.feature_name)
-            blocked[1 + g.start : 1 + g.end] = not isinstance(spec, Categorical | Numeric | None)
+            blocked[1 + g.start : 1 + g.end] = not (
+                isinstance(spec, Numeric | None) or is_free_factor(spec)
+            )
         # Ordered special levels and blank-row levels can separate on their own, so mark them free
         # for the joint check even though their parent terms are blocked in the slope scan.
         free.append(~blocked)
@@ -729,7 +733,7 @@ def _scan_design_cells(
     """
     findings: list[SeparatedTerm] = []
     for name, spec in design.specs.items():
-        if not isinstance(spec, Categorical):
+        if not is_free_factor(spec):
             findings.extend(
                 _scan_other_levels(
                     design, name, frame, off_side, weights, ("zero",), intercept=intercept

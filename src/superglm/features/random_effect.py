@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._row_arrays import label_values
-from superglm.features.categorical import _codes_against
+from superglm.features.categorical import Categorical, _codes_against
 from superglm.features.missing import refuse_option
 from superglm.types import GroupInfo, LambdaPolicy
 
@@ -166,6 +166,13 @@ class RandomEffect:
                 raise ValueError("RandomEffect column contains missing values (NaN or None).")
             self._levels = uniques.tolist()
         self._level_to_code = {level: code for code, level in enumerate(self._levels)}
+        # Expose the attributes categorical readers expect only when smoothing is fixed at zero;
+        # clear them first so a shrunken rebuild never inherits attributes from an unshrunk build.
+        read = {"_non_base": self._levels, "_base_level": None, "_grouping": None}
+        for key, value in {**read, "_separated_levels_at_fit": ()}.items():
+            vars(self).pop(key, None)
+            if is_free_factor(self):
+                setattr(self, key, value)
         return GroupInfo(
             columns=None,
             n_cols=len(self._levels),
@@ -177,6 +184,23 @@ class RandomEffect:
             structured_kind="random_effect",
             random_effect_nested_in=getattr(self, "nested_in", None),
         )
+
+    def _canonical_level_labels(self, x: NDArray) -> NDArray:
+        """Return ``x`` converted to the label representation used by ``_levels``."""
+        return label_values(x)
+
+    def _bounded_levels(self) -> list:
+        """Return an empty list; random effects carry no relativity caps."""
+        return []
+
+    def _predicted_levels(self, x: NDArray) -> set:
+        """Return the set of fitted levels reached by the rows of ``x``."""
+        codes = self._prediction_codes(x)
+        return {self._levels[code] for code in np.unique(codes[codes >= 0])}
+
+    def _rows_at(self, x: NDArray, levels) -> NDArray[np.bool_]:
+        """Return a boolean mask of rows in ``x`` matching any label in ``levels``."""
+        return _codes_against(np.asarray(x).ravel(), list(levels)) >= 0
 
     def validate_prediction_values(self, x: NDArray) -> None:
         """Reject missing values without applying the unseen-level policy."""
@@ -194,6 +218,8 @@ class RandomEffect:
             if unseen := pd.unique(values[unseen_mask]).tolist():
                 raise ValueError(f"Encountered unseen RandomEffect levels: {unseen}.")
         return codes
+
+    _scored_codes = _prediction_codes  # Alias matching Categorical's reader interface.
 
     def score(
         self,
@@ -227,6 +253,18 @@ class RandomEffect:
             "log_relativities": effects.copy(),
             "relativities": {level: float(np.exp(value)) for level, value in effects.items()},
         }
+
+
+def is_free_factor(spec) -> TypeGuard[Any]:
+    """Return whether ``spec`` gives each level a coefficient free of a smoothing penalty.
+
+    True for ``Categorical`` and for ``RandomEffect`` with its smoothing parameter
+    fixed at zero. Levels of a free factor can separate, so separation scans inspect
+    them and the REML level hold excludes them from the criterion.
+    """
+    if isinstance(spec, RandomEffect):
+        return spec._lambda_policy is not None and spec._lambda_policy.is_off
+    return isinstance(spec, Categorical)
 
 
 # Near-nesting disclosure: an undeclared pair of random effects is named when all

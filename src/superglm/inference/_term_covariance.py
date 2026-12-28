@@ -862,17 +862,28 @@ def feature_se_from_cov(
 
     if isinstance(spec, RandomEffect):
         from superglm.inference.covariance import covariance_selected_diagonal
+        from superglm.model.separated_levels import level_flags
 
         variance = np.maximum(covariance_selected_diagonal(Cov_active, indices), 0.0)
+        separated, centre_on = level_flags(
+            groups,
+            dict(specs),
+            dict(interaction_specs),
+            name,
+            spec._levels,
+            centering="mean" if center else "native",
+            flags=flags,
+        )
         if center:
             # One coefficient per level and no base, so the map is a pure
             # selection and ``Vp`` is one matvec against the FULL covariance --
             # the block itself is the one this accessor may refuse to form.
             weights = np.zeros(Cov_active.shape[0], dtype=np.float64)
-            weights[indices] = 1.0 / len(indices)
+            over = indices if centre_on is None else indices[centre_on]
+            weights[over] = 1.0 / len(over)
             column = _covariance_apply(Cov_active, weights)
             variance = mean_centered_variance(variance, column[indices], float(weights @ column))
-        return cast(NDArray, np.sqrt(variance))
+        return np.where(False if separated is None else separated, np.nan, np.sqrt(variance))
 
     if slopes:
         Cov_g = level_covariance(Cov_active, indices, slopes)

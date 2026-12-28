@@ -1184,6 +1184,16 @@ def _disclosures(
             messages.append(family.slope_disclosure())
             if excluded is not None:
                 excluded[tie[1]] = True
+    disclose = getattr(family, "limit_disclosure", None)
+    if layout is not None and excluded is not None and disclose is not None:
+        ended = [
+            at
+            for at, slope in zip(layout.held, layout.held_slopes or (), strict=False)
+            if np.isnan(slope)
+        ]
+        if ended:  # Emit the family limit warning instead of generic dropped-direction advice.
+            messages.append(disclose([layout.coefficient_names[at] for at in ended]))
+            excluded[ended] = True
     if layout is not None:
         try:
             message = _dropped_direction_disclosure(
