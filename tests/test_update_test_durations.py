@@ -1,4 +1,4 @@
-"""scripts/update_test_durations.py: junit cases map back to the ids pytest-split looks up."""
+"""scripts/update_test_durations.py: junit cases map back to the ids .test_durations records."""
 
 from __future__ import annotations
 
@@ -67,8 +67,9 @@ def test_a_coverage_runtime_given_by_path_is_flagged(tmp_path, capsys) -> None:
     assert "ran under coverage" in capsys.readouterr().err
 
 
-def test_a_push_run_drops_its_coverage_shards_and_a_pull_request_run_keeps_them(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("master_event", refresh.MASTER_EVENTS)
+def test_a_master_run_drops_its_coverage_shards_and_a_pull_request_run_keeps_them(
+    tmp_path, monkeypatch, master_event
 ) -> None:
     def fake(event):
         def run(cmd, **kwargs):
@@ -82,7 +83,7 @@ def test_a_push_run_drops_its_coverage_shards_and_a_pull_request_run_keeps_them(
 
         return SimpleNamespace(run=run)
 
-    monkeypatch.setattr(refresh, "subprocess", fake("push"))
+    monkeypatch.setattr(refresh, "subprocess", fake(master_event))
     kept = refresh.download("1", None, tmp_path)
     assert [f.parent.name for f in kept] == ["pytest-Linux-X64-py3.14-1"]
     monkeypatch.setattr(refresh, "subprocess", fake("pull_request"))
@@ -452,8 +453,9 @@ def test_fork_pr_with_same_branch_name_is_ignored_for_sync_and_close(
     assert any(cmd[:3] == ["gh", "pr", "create"] for cmd in calls)
 
 
+@pytest.mark.parametrize("master_event", refresh.MASTER_EVENTS)
 def test_split_tokens_use_gh_token_for_actions_and_pr_token_for_pr_ops(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, master_event: str
 ) -> None:
     """gh api / gh run calls keep GH_TOKEN (actions:read); gh pr calls use PR_TOKEN."""
     monkeypatch.setenv("GH_TOKEN", "actions-read-token")
@@ -472,7 +474,7 @@ def test_split_tokens_use_gh_token_for_actions_and_pr_token_for_pr_ops(
                         "path": ".github/workflows/ci.yml",
                         "head_repository": {"full_name": "owner/repo"},
                         "head_branch": "master",
-                        "event": "push",
+                        "event": master_event,
                         "status": "completed",
                         "conclusion": "success",
                     }
@@ -559,7 +561,7 @@ def test_stale_artifacts_or_empty_collection_never_publish_broken_pr(
     ("override", "expected_fragment"),
     [
         ({"conclusion": "failure"}, "conclusion"),
-        ({"event": "pull_request"}, "event"),
+        ({"event": "pull_request"}, "event is .*, expected 'schedule' or 'workflow_dispatch'"),
         ({"head_repository": {"full_name": "fork/repo"}}, "head_repository"),
         ({"head_branch": "feature"}, "head_branch"),
         ({"path": ".github/workflows/dev-ci.yml"}, "workflow path"),
@@ -574,7 +576,7 @@ def test_validate_green_master_run_rejects_non_green_master_runs(
         "path": ".github/workflows/ci.yml",
         "head_repository": {"full_name": "owner/repo"},
         "head_branch": "master",
-        "event": "push",
+        "event": "schedule",
         "status": "completed",
         "conclusion": "success",
     }
@@ -584,8 +586,10 @@ def test_validate_green_master_run_rejects_non_green_master_runs(
         "run",
         lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(meta), stderr=""),
     )
-    with pytest.raises(RuntimeError, match=expected_fragment):
+    with pytest.raises(RuntimeError, match=expected_fragment) as raised:
         refresh.validate_green_master_run("99999", repo="owner/repo")
+    # Multiple problems are joined with '; '; none confirms only the override failed.
+    assert ";" not in str(raised.value)
 
 
 def test_local_run_without_open_pr_skips_green_master_validation(

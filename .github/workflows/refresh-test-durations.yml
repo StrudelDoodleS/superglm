@@ -1,13 +1,11 @@
 name: Refresh test durations
 
-# CI splits the test suite into four shards using .test_durations, and
-# tests/test_ci_contracts.py fails every branch once .test_durations covers
-# under 99% of collected non-browser tests. After each successful push CI run
-# on master, this workflow checks master's .test_durations coverage against the
-# collected suite using the exact same helper as tests/test_ci_contracts.py.
-# When coverage falls below 99.5% (giving headroom before 99% breaks open
-# branches), it refreshes .test_durations from that green CI run's shard junit
-# artifacts and opens or updates a single pull request on
+# CI divides test files across its jobs using the seconds in .test_durations.
+# An outdated record can unbalance the jobs, but it never omits a test. After
+# each successful nightly or manual CI run on master, this workflow checks
+# master's .test_durations coverage against the collected suite. When coverage
+# falls below 99.5%, it refreshes .test_durations from that green run's shard
+# junit artifacts and opens or updates a single pull request on
 # ci/refresh-test-durations. When coverage is already >= 99.5%, it exits
 # without downloading artifacts or touching any branch or pull request.
 #
@@ -25,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       run-id:
-        description: Optional green master CI run id (defaults to the latest green master CI push run)
+        description: Optional green master CI run id (defaults to the latest green nightly run)
         type: string
       min-coverage:
         description: Refresh when .test_durations covers less than this fraction of tests (default 0.995)
@@ -48,7 +46,7 @@ jobs:
     name: Refresh .test_durations when coverage drops below threshold
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'push' &&
+      (contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event.workflow_run.event) &&
        github.event.workflow_run.head_branch == 'master' &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository)

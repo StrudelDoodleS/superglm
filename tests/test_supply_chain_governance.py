@@ -389,7 +389,8 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
     compatibility_job = jobs["test-compatibility"]
     coverage_job = jobs["coverage"]
 
-    assert '      - ".test_durations"' in header
+    # No path filter: every change, including .test_durations, runs the suite.
+    assert "paths" not in header
 
     cases = _compatibility_cases(compatibility_job)
     assert len(cases) == 17
@@ -419,14 +420,17 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
     regression, mac_parts, coverage = pytest_steps
     # Complementary conditions make coverage replace the normal invocation.
     assert (
-        "if: github.event_name != 'push' || matrix.runtime.python-version != '3.12'" in regression
+        "if: github.event_name == 'pull_request' || matrix.runtime.python-version != '3.12'"
+        in regression
     )
-    assert "if: github.event_name == 'push' && matrix.runtime.python-version == '3.12'" in coverage
+    assert (
+        "if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'"
+        in coverage
+    )
     for step in pytest_steps:
         assert '-m "not browser and not docs"' in step
         assert "--splits 4" in step
         assert ("--group $group" if step is mac_parts else "--group ${{ matrix.group }}") in step
-        assert "--splitting-algorithm least_duration" in step
     assert "--cov" not in regression + mac_parts
     assert "--cov=superglm" in coverage
     assert "--cov-branch" in coverage
@@ -437,13 +441,16 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
         for step in run_steps
         if "actions/upload-artifact@" in step and "name: coverage-Linux-py312-" in step
     )
-    assert "if: github.event_name == 'push' && matrix.runtime.python-version == '3.12'" in upload
+    assert (
+        "if: github.event_name != 'pull_request' && matrix.runtime.python-version == '3.12'"
+        in upload
+    )
     assert "name: coverage-Linux-py312-${{ matrix.group }}" in upload
     assert "path: .coverage.${{ matrix.group }}" in upload
     assert "if-no-files-found: error" in upload
     assert "include-hidden-files: true" in upload
 
-    assert "if: github.event_name == 'push'" in coverage_job
+    assert "if: github.event_name != 'pull_request'" in coverage_job
     assert "needs: test-compatibility" in coverage_job
     assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in coverage_job
     assert "pattern: coverage-Linux-py312-*" in coverage_job

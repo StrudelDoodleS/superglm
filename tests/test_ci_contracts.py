@@ -93,62 +93,19 @@ def _mirror_workflows(root: Path, *, dev_ci: str, compatibility: str) -> None:
     (workflows / "ci.yml").write_text(compatibility, encoding="utf-8")
 
 
-def _collect_non_browser_nodeids() -> set[str]:
-    from scripts.update_test_durations import collect_non_browser_nodeids
+def test_the_durations_record_covers_most_test_files() -> None:
+    """Catch a stale ``.test_durations`` before unrecorded files unbalance CI's jobs.
 
-    return collect_non_browser_nodeids(_ROOT)
-
-
-def _duration_shortfall(collected: set[str], recorded: dict[str, float]) -> str | None:
-    """What to do when ``.test_durations`` records under 99% of the suite, else None.
-
-    pytest-split gives an unrecorded test the mean recorded time, about 50 ms,
-    whatever it really takes. At 95% the 1,132 tests added by #611 and #612 went
-    unrecorded, 4-12% of a CI shard's measured time.
+    A file without a record affects job balance only and is never omitted, so up to
+    10% of test files may be unrecorded before a refresh is required.
     """
-    from scripts.update_test_durations import duration_coverage
-
-    report = duration_coverage(collected, recorded)
-    if report.meets(0.99):
-        return None
-    return (
-        f"{len(report.missing)} of {report.collected} collected tests have no entry in .test_durations "
-        f"(at most 1% may), for example {', '.join(report.missing[:3])}. Refresh it from this pull "
-        "request's own CI run, whose shards upload their per-test times even when they fail: "
-        "`uv run python scripts/update_test_durations.py --run <run id>`, then commit "
-        ".test_durations. The run id is the number after /actions/runs/ in the link of any of "
-        "the pull request's CI checks, or what `gh run list --workflow ci.yml --event "
-        "pull_request --branch <your branch> --limit 1 --json databaseId -q '.[0].databaseId'` "
-        "prints. Its artifacts last 7 days."
-    )
-
-
-def test_duration_manifest_covers_the_non_browser_suite() -> None:
     recorded = json.loads((_ROOT / ".test_durations").read_text(encoding="utf-8"))
-    collected = _collect_non_browser_nodeids()
-
-    assert collected
-    shortfall = _duration_shortfall(collected, recorded)
-    assert shortfall is None, shortfall
-
-
-def test_a_stale_duration_manifest_says_how_to_refresh_it() -> None:
-    """The failure names the unrecorded tests and the refresh command a pull request
-    can run from its own CI run, rather than a bare ratio."""
-    collected = {f"tests/test_x.py::test_{i}" for i in range(1000)}
-    recorded = {node: 0.05 for node in sorted(collected)[:989]}
-
-    assert _duration_shortfall(collected, {**recorded, "tests/test_x.py::test_999": 0.05}) is None
-    message = _duration_shortfall(collected, recorded)
-    assert message is not None
-    assert message.startswith("11 of 1000 collected tests have no entry in .test_durations")
-    assert sorted(collected)[989] in message
-    assert "scripts/update_test_durations.py --run <run id>" in message
-    assert "/actions/runs/" in message
-    # gh run list's first column is the run's status; --json prints the id alone.
-    assert (
-        "`gh run list --workflow ci.yml --event pull_request --branch <your branch> --limit 1 "
-        "--json databaseId -q '.[0].databaseId'`" in message
+    files = set(_suite_runner().test_files())
+    missing = sorted(files - {node.partition("::")[0] for node in recorded})
+    assert len(missing) <= 0.1 * len(files), (
+        f".test_durations has no recorded time for {len(missing)} of {len(files)} test files "
+        "(at most 10% may be unrecorded). "
+        "Refresh it with `uv run python scripts/update_test_durations.py --run <CI run id>`."
     )
 
 
@@ -165,9 +122,15 @@ def test_required_workflow_runs_for_pull_requests_and_python_floor() -> None:
     assert "pull_request:" in workflow
     pull_request = workflow.split("  pull_request:\n", maxsplit=1)[1].split("\n\n", maxsplit=1)[0]
     assert "paths:" not in pull_request and "paths-ignore:" not in pull_request
-    push = workflow.split("  push:\n", maxsplit=1)[1].split("  pull_request:\n", maxsplit=1)[0]
-    assert '"scripts/**"' in push, "a change to the suite runner must run master CI"
-    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
+    parsed = yaml.safe_load(workflow)
+    # PyYAML reads the bare key ``on`` as True.
+    assert parsed[True].keys() == {"schedule", "workflow_dispatch", "pull_request"}
+    ((nightly,),) = [trigger.values() for trigger in parsed[True]["schedule"]]
+    assert re.fullmatch(r"[1-9]\d? \d+ \* \* \*", nightly), "master runs once every night"
+    assert parsed["concurrency"] == {
+        "group": "ci-${{ github.event_name }}-${{ github.ref }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
     assert len(floor) == 1, f"exactly one job must publish {_PYTHON_FLOOR_CHECK!r}"
     assert "if: ${{ always() }}" in floor[0]
     assert "needs: [test-compatibility, polars-floor, never-run]" in floor[0]
@@ -266,7 +229,7 @@ def test_compatibility_shards_collect_all_failures_with_a_hang_limit() -> None:
     workflow = (_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     job = yaml.safe_load(workflow)["jobs"]["test-compatibility"]
     for runtime in job["strategy"]["matrix"]["runtime"]:
-        assert 0 < _shard_hang_limit(job, runtime, push=False) <= 30 * _parts(job, runtime)
+        assert 0 < _shard_hang_limit(job, runtime, master=False) <= 30 * _parts(job, runtime)
     assert job["strategy"].get("fail-fast", True) is False
     suite_commands = [
         shlex.split(step["run"])
@@ -275,7 +238,7 @@ def test_compatibility_shards_collect_all_failures_with_a_hang_limit() -> None:
     ]
     assert len(suite_commands) == 2
     assert all("--junitxml=pytest-results.xml" in command for command in suite_commands)
-    for command, _ in _suite_runner().stage_commands("not browser and not docs", []):
+    for command, _ in _suite_runner().stage_commands("not browser and not docs", [], "tests/"):
         assert "-x" not in command and "--exitfirst" not in command
         assert "--maxfail=0" in command
     report_step = next(step for step in job["steps"] if step.get("name") == "Upload shard results")
@@ -348,9 +311,7 @@ def test_one_mac_job_runs_every_part_and_the_never_run_check_reads_each(
     ran = [" ".join(command[:-1]).split(" --group ") for command in commands]
     assert len({before for before, _ in ran}) == 1, "every part takes the first part's arguments"
     groups = jobs["test-compatibility"]["strategy"]["matrix"]["group"]
-    assert [after for _, after in ran] == [
-        f"{group} --splitting-algorithm least_duration" for group in groups
-    ]
+    assert [after for _, after in ran] == [str(group) for group in groups]
 
     for group, report in zip(groups, reports, strict=True):
         written = _junit(
@@ -372,17 +333,17 @@ def test_one_mac_job_runs_every_part_and_the_never_run_check_reads_each(
 
 
 def _coverage_condition(job: dict) -> tuple[str, str]:
-    """The coverage step's ``if`` and the Python version whose push run it covers."""
+    """The coverage step's ``if`` and the Python version whose master run it covers."""
     (coverage_if,) = {step["if"] for step in job["steps"] if "--cov=" in step.get("run", "")}
     covered_version = re.fullmatch(
-        r"github\.event_name == 'push' && matrix\.runtime\.python-version == '([\d.]+)'",
+        r"github\.event_name != 'pull_request' && matrix\.runtime\.python-version == '([\d.]+)'",
         coverage_if,
     ).group(1)
     return coverage_if, covered_version
 
 
-def _shard_hang_limit(job: dict, runtime: dict, *, push: bool) -> int:
-    """The minutes ``ci.yml`` gives one runtime's compatibility shard on a push or a
+def _shard_hang_limit(job: dict, runtime: dict, *, master: bool) -> int:
+    """The minutes ``ci.yml`` gives one runtime's compatibility shard on a master or a
     pull-request run: its ``timeout-minutes`` expression evaluated for that runtime."""
     coverage_if, covered_version = _coverage_condition(job)
     match = re.fullmatch(
@@ -390,7 +351,7 @@ def _shard_hang_limit(job: dict, runtime: dict, *, push: bool) -> int:
         str(job["timeout-minutes"]),
     )
     assert match, "the coverage shards' limit must key on the coverage step's own condition"
-    if push and runtime["python-version"] == covered_version:
+    if master and runtime["python-version"] == covered_version:
         return int(match.group(1))
     return runtime["hang-limit"] if match.group(2).startswith("matrix.") else int(match.group(2))
 
@@ -406,13 +367,13 @@ def test_coverage_shards_get_a_longer_limit_than_the_uninstrumented_ones() -> No
     job = _compatibility_job()
     runtimes = job["strategy"]["matrix"]["runtime"]
     (linux_312,) = [r for r in runtimes if r["python-version"] == "3.12"]
-    plain = _shard_hang_limit(job, linux_312, push=False)
-    covered = _shard_hang_limit(job, linux_312, push=True)
+    plain = _shard_hang_limit(job, linux_312, master=False)
+    covered = _shard_hang_limit(job, linux_312, master=True)
     assert plain < covered <= 2 * plain
     for runtime in runtimes:
         if runtime is not linux_312:
-            on_push = _shard_hang_limit(job, runtime, push=True)
-            assert on_push == _shard_hang_limit(job, runtime, push=False)
+            on_master = _shard_hang_limit(job, runtime, master=True)
+            assert on_master == _shard_hang_limit(job, runtime, master=False)
 
 
 # The slowest shard of each runtime, in job seconds, over the 12 CI runs from
@@ -454,15 +415,15 @@ def _headroom_shortfalls(job: dict, slowest: dict, cancelled: dict) -> list[str]
     under 20% over it, plus table entries that match no shard of the matrix."""
     _, covered_version = _coverage_condition(job)
     shards = [
-        ((runtime["python-version"], runtime["suffix"], push), runtime)
+        ((runtime["python-version"], runtime["suffix"], master), runtime)
         for runtime in job["strategy"]["matrix"]["runtime"]
-        for push in (False, True)
-        if not push or runtime["python-version"] == covered_version
+        for master in (False, True)
+        if not master or runtime["python-version"] == covered_version
     ]
     shortfalls = []
     for key, runtime in shards:
-        limit = _shard_hang_limit(job, runtime, push=key[2])
-        shard = f"Python {key[0]}{key[1]}{' under coverage (push)' if key[2] else ''}"
+        limit = _shard_hang_limit(job, runtime, master=key[2])
+        shard = f"Python {key[0]}{key[1]}{' under coverage (master)' if key[2] else ''}"
         seconds = slowest.get(key)
         if seconds is None:
             shortfalls.append(f"{shard} has no slowest-shard figure. {_MEASURE_A_SHARD}")
@@ -507,14 +468,14 @@ def test_a_runtime_without_a_measured_shard_says_how_to_measure_one() -> None:
 
     lowered = {**_CANCELLED_SHARD_SECONDS, ("3.12", "", True): 1800}
     assert _headroom_shortfalls(_compatibility_job(), _SLOWEST_SHARD_SECONDS, lowered) == [
-        "Python 3.12 under coverage (push): a shard was cancelled after 1800 s"
+        "Python 3.12 under coverage (master): a shard was cancelled after 1800 s"
     ]
 
 
 @pytest.mark.parametrize("stage", [0, 1], ids=["parallel", "threads"])
 def test_suite_runner_stages_report_both_failures(tmp_path: Path, stage: int) -> None:
     """Changing either stage of the suite runner back to exit-first loses the second failure."""
-    command, _ = _suite_runner().stage_commands("not browser and not docs", [])[stage]
+    command, _ = _suite_runner().stage_commands("not browser and not docs", [], "tests/")[stage]
     stop_options = [
         arg for arg in command if arg in ("-x", "--exitfirst") or arg.startswith("--maxfail=")
     ]
@@ -668,7 +629,7 @@ def test_frontend_check_names_are_unambiguous() -> None:
     assert "\n  frontend-browser:\n" in compatibility, (
         "ci.yml's browser job must keep the disambiguated frontend-browser id"
     )
-    assert "if: github.event_name == 'push'" in _jobs(compatibility)["frontend-browser"]
+    assert "if: github.event_name != 'pull_request'" in _jobs(compatibility)["frontend-browser"]
     assert "frontend" not in {
         name for names in _check_run_names(compatibility).values() for name in names
     }, "ci.yml must not define a job that publishes the required 'frontend' check run"
@@ -801,41 +762,135 @@ def test_the_suite_runner_refuses_a_test_file_it_would_run_beside_the_suite(
     assert "always runs all of tests/" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--splits", "4"],
+        ["--group", "1"],
+        ["--splits", "4", "--group", "0"],
+        ["--splits", "4", "--group", "5"],
+        ["--ignore", "tests/test_reml.py"],
+        ["--ignore-glob=*reml*"],
+    ],
+)
+def test_the_suite_runner_refuses_arguments_that_would_run_the_wrong_files(
+    arguments, monkeypatch
+) -> None:
+    """Refuse invalid shard flags and ``--ignore`` options instead of running the wrong files."""
+    runner, started = _suite_runner(), []
+    monkeypatch.setattr(
+        runner.subprocess, "call", lambda command, **_: started.append(command) or 0
+    )
+    with pytest.raises(SystemExit) as stopped:
+        runner.main(arguments)
+    assert stopped.value.code == 2 and started == []
+
+
+def _files_run(runner, monkeypatch, *arguments: str) -> list[str]:
+    """Return the ordered test files ``run_test_suite.py`` passes to both pytest stages."""
+    stages = []
+
+    def fake_call(command, cwd, env):
+        listed = Path(command[3].removeprefix("@"))
+        stages.append(listed.read_text(encoding="utf-8").splitlines())
+        return 0
+
+    monkeypatch.setattr(runner.subprocess, "call", fake_call)
+    assert runner.main(list(arguments)) == 0
+    assert stages[0] == stages[1]
+    return stages[0]
+
+
+@pytest.mark.parametrize("splits", [3, 4])
+def test_the_groups_divide_the_test_files_the_same_way_on_every_machine(
+    splits, monkeypatch, tmp_path
+) -> None:
+    """Every test file, recorded or not, lands in the same single group regardless of disk order.
+
+    Otherwise CI shards on different platforms could duplicate or skip test files.
+    """
+    recorded = {"tests/test_b.py::test_1": 2.0, "tests/test_b.py::test_2": 2.0}
+    recorded |= {f"tests/{name}.py::test": 3.0 for name in ("test_a", "test_c", "test_gone")}
+    recorded |= {"tests/editor/test_d.py::TestD::test": 9.0}
+    runner = _suite_runner()
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    (tmp_path / ".test_durations").write_text(json.dumps(recorded), encoding="utf-8")
+    files = [f"tests/test_{name}.py" for name in ("a", "b", "c", "new", "newer")]
+    files.append("tests/editor/test_d.py")
+    divisions = []
+    for listing in (files, files[::-1]):
+        monkeypatch.setattr(runner, "test_files", lambda listing=listing: listing)
+        divisions.append(
+            [
+                _files_run(runner, monkeypatch, "--splits", str(splits), "--group", str(group))
+                for group in range(1, splits + 1)
+            ]
+        )
+    assert divisions[0] == divisions[1]
+    assert sorted(sum(divisions[0], [])) == sorted(files)
+    assert (
+        divisions[0][:3]
+        == {
+            3: [
+                ["tests/editor/test_d.py"],
+                ["tests/test_b.py", "tests/test_new.py"],
+                ["tests/test_a.py", "tests/test_c.py", "tests/test_newer.py"],
+            ],
+            4: [
+                ["tests/editor/test_d.py"],
+                ["tests/test_b.py"],
+                ["tests/test_a.py", "tests/test_new.py"],
+            ],
+        }[splits]
+    )
+
+
+def test_the_suite_runner_starts_the_longest_files_first(monkeypatch, tmp_path) -> None:
+    """Start the longest files first, including with ``--files-from``.
+
+    Also keeps the four CI jobs within 5% of the mean duration so no shard lags behind.
+    """
+    runner = _suite_runner()
+    recorded = json.loads((_ROOT / ".test_durations").read_text(encoding="utf-8"))
+    seconds = runner.longest_first(runner.test_files(), recorded)
+    assert _files_run(runner, monkeypatch) == list(seconds)
+    listed = tmp_path / "selected.txt"
+    listed.write_text("\n".join(sorted(seconds)[:50]), encoding="utf-8")
+    chosen = _files_run(runner, monkeypatch, "--files-from", str(listed))
+    assert sorted(chosen) == sorted(seconds)[:50]
+    assert [seconds[name] for name in chosen] == sorted(map(seconds.get, chosen), reverse=True)
+    totals = [sum(map(seconds.get, group)) for group in runner.divide(seconds, 4)]
+    assert max(totals) <= 1.05 * sum(totals) / 4
+
+
 def test_the_suite_runner_passes_option_values_through() -> None:
     passthrough = [
-        *["--splits", "4", "--group", "1", "-k", "reml and not slow", "--junitxml=r.xml"],
-        *["--ignore", "tests/test_reml.py", "--deselect", "tests/test_reml.py::TestExactPresolve"],
-        *["--junitxml", "tests/out.xml", "--ignore=tests/docs"],
+        *["-k", "reml and not slow", "--junitxml=r.xml", "--junitxml", "tests/out.xml"],
+        *["--deselect", "tests/test_reml.py::TestExactPresolve", "--deselect=tests/docs"],
     ]
     assert _suite_runner().named_tests(passthrough) == []
 
 
 def test_the_suite_runner_pins_pools_in_parallel_and_frees_them_for_threads() -> None:
     runner = _suite_runner()
-    passthrough = [
-        "--splits",
-        "4",
-        "--group",
-        "1",
-        "--junitxml=pytest-results.xml",
-        "--cov=superglm",
-    ]
+    passthrough = ["--junitxml=pytest-results.xml", "--cov=superglm"]
     (parallel, pinned), (threaded, unpinned) = runner.stage_commands(
-        "not browser and not docs", passthrough
+        "not browser and not docs", passthrough, "tests/"
     )
     assert (pinned, unpinned) == (True, False)
     # Markers follow tests/; the first -m in each command is `python -m pytest`.
     marks = parallel.index("-m", parallel.index("tests/"))
     assert parallel[marks + 1] == "(not browser and not docs) and not threads"
     start = parallel.index("-n")
-    assert parallel[start : start + 4] == ["-n", "logical", "--dist", "worksteal"]
+    distribution = ["-n", "logical", "--dist", "loadfile", "--no-loadscope-reorder"]
+    assert parallel[start : start + 5] == distribution, "whole files, in the order given"
     marks = threaded.index("-m", threaded.index("tests/"))
     assert threaded[marks + 1] == "(not browser and not docs) and threads"
     assert threaded[-2:] == ["-n", "0"], "stage 2 stays serial after any forwarded -n"
     assert "--junitxml=pytest-results.xml" in parallel and "--cov-append" not in parallel
     assert "--junitxml=pytest-results-threads.xml" in threaded and "--cov-append" in threaded
     # Coverage enabled by PYTEST_ADDOPTS or the config must not erase stage 1's data.
-    assert "--cov-append" in runner.stage_commands("not docs", [])[1][0]
+    assert "--cov-append" in runner.stage_commands("not docs", [], "tests/")[1][0]
     # VECLIB is the only pin that reaches Accelerate BLAS on the macOS runners;
     # BLIS is the one a BLIS-backed NumPy reads.
     assert {
@@ -872,7 +927,7 @@ def test_the_suite_runner_pins_pools_in_parallel_and_frees_them_for_threads() ->
 )
 def test_the_suite_runner_writes_stage_two_junit_beside_stage_one(junit: list[str]) -> None:
     runner = _suite_runner()
-    (parallel, _), (threaded, _) = runner.stage_commands("not docs", junit)
+    (parallel, _), (threaded, _) = runner.stage_commands("not docs", junit, "tests/")
     assert "r.xml" in " ".join(parallel) and "r-threads.xml" not in " ".join(parallel)
     assert "r-threads.xml" in " ".join(threaded) and " r.xml" not in " " + " ".join(threaded)
     # pytest reads PYTEST_ADDOPTS as arguments, so a report named there moves too.
@@ -931,7 +986,7 @@ def test_a_marker_after_the_separator_still_selects_per_stage(monkeypatch, argv)
     commands = []
 
     def fake_call(command, cwd, env):
-        commands.append(command[command.index("tests/") :])
+        commands.append(command[3:])  # after `python -m pytest`
         return 0
 
     monkeypatch.setattr(runner.subprocess, "call", fake_call)
@@ -1059,7 +1114,7 @@ def test_the_durations_refresh_drops_the_runtime_ci_measures_under_coverage() ->
     covered = [step for step in job["steps"] if "--cov=" in step.get("run", "")]
     assert covered and all(
         f"'{COVERAGE_RUNTIME.strip('-py')}'" in step["if"]
-        and "github.event_name == 'push'" in step["if"]
+        and "github.event_name != 'pull_request'" in step["if"]
         for step in covered
     )
     upload = next(step for step in job["steps"] if step.get("name") == "Upload shard results")
@@ -1531,7 +1586,7 @@ _REFRESH_WORKFLOW = _ROOT / ".github/workflows/refresh-test-durations.yml"
 
 
 def test_refresh_durations_workflow_contract_and_safety() -> None:
-    """The auto-refresh workflow fires only after green master push CI (or manual dispatch),
+    """The auto-refresh workflow fires only after green master CI (or manual dispatch),
     uses minimal scoped permissions, checks out master, and never interpolates expressions
     into shell commands."""
     from scripts.update_test_durations import DEFAULT_MIN_COVERAGE
@@ -1543,7 +1598,6 @@ def test_refresh_durations_workflow_contract_and_safety() -> None:
     assert "workflow_dispatch" in triggers
     default_min = float(triggers["workflow_dispatch"]["inputs"]["min-coverage"]["default"])
     assert default_min == DEFAULT_MIN_COVERAGE
-    assert 0.99 < default_min < 1.0
 
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
@@ -1556,7 +1610,7 @@ def test_refresh_durations_workflow_contract_and_safety() -> None:
     }
     for guard in (
         "github.event_name == 'workflow_dispatch'",
-        "github.event.workflow_run.event == 'push'",
+        'contains(fromJSON(\'["schedule", "workflow_dispatch"]\'), github.event.workflow_run.event)',
         "github.event.workflow_run.head_branch == 'master'",
         "github.event.workflow_run.conclusion == 'success'",
         "github.event.workflow_run.head_repository.full_name == github.repository",

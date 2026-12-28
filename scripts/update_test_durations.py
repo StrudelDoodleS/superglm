@@ -1,16 +1,17 @@
 """Refresh ``.test_durations`` from the per-test times CI measured.
 
-CI splits the suite into four shards with pytest-split's ``least_duration``
-algorithm on ``.test_durations``. The file is only worth anything if its times are
-what the runners see, so rebuild it from the ``pytest-results*.xml`` files the
-shards upload (artifact ``pytest-<os>-<arch>-py<version>-<group>``, kept 7 days):
+``scripts/run_test_suite.py`` divides the test files across CI's jobs using the
+total seconds ``.test_durations`` records for each file's tests. Those times are
+only useful when they reflect what CI runners see, so rebuild the file from the
+``pytest-results*.xml`` reports the shards upload (artifact
+``pytest-<os>-<arch>-py<version>-<group>``, kept for 7 days):
 
     uv run python scripts/update_test_durations.py --run 39563911618 --run 39560218439
     uv run python scripts/update_test_durations.py path/to/junit-dir-or-file ...
 
-``--run`` downloads a CI run's artifacts with ``gh``. The Python 3.12 job of a
-push run is built under coverage, which slows the pure-Python tests far more than the
-numerical ones, so it is dropped from push runs rather than scaled.
+``--run`` downloads a CI run's artifacts with ``gh``. On master, the Python 3.12
+job runs under coverage, which slows pure-Python tests far more than numerical
+ones, so it is dropped from master runs rather than scaled.
 
 One duration per test: the mean over every runtime and run that executed it. The
 shared fixtures that tests build lazily (an ``lru_cache`` reference) are paid by
@@ -37,7 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COVERAGE_RUNTIME = "-py3.12-"  # the push run measures this one under coverage
+COVERAGE_RUNTIME = "-py3.12-"  # the master run measures this one under coverage
+MASTER_EVENTS = ("schedule", "workflow_dispatch")  # events that run ci.yml on master
 DEFAULT_MIN_COVERAGE = 0.995
 PR_BRANCH = "ci/refresh-test-durations"
 BOT_NAME = "github-actions[bot]"
@@ -96,7 +98,7 @@ def duration_coverage(collected: set[str], recorded: dict[str, float]) -> Covera
 
 
 def latest_master_ci_run(repo: str | None = None) -> str:
-    """Return the databaseId of the latest green CI push run on ``master``."""
+    """Return the databaseId of the latest green nightly CI run on ``master``."""
     scope = ["--repo", repo] if repo else []
     completed = subprocess.run(
         [
@@ -109,7 +111,7 @@ def latest_master_ci_run(repo: str | None = None) -> str:
             "--branch",
             "master",
             "--event",
-            "push",
+            "schedule",
             "--status",
             "success",
             "--limit",
@@ -126,7 +128,7 @@ def latest_master_ci_run(repo: str | None = None) -> str:
     )
     run_id = completed.stdout.strip()
     if not re.fullmatch(r"\d+", run_id):
-        raise RuntimeError("no successful CI push run found on master")
+        raise RuntimeError("no successful nightly CI run found on master")
     return run_id
 
 
@@ -142,8 +144,7 @@ def render_pr_body(
     lines = [
         "## Summary",
         "",
-        "Automated refresh of `.test_durations` before the 99% coverage check in",
-        "`tests/test_ci_contracts.py` fails open branches.",
+        "Automated refresh of `.test_durations`, which balances test files across CI's jobs.",
         "",
     ]
     if run_ids:
@@ -217,8 +218,10 @@ def validate_green_master_run(
     repo: str | None = None,
     base_branch: str = "master",
 ) -> None:
-    """Ensure ``run_id`` is a completed successful push run of ``ci.yml`` on ``base_branch``
-    in the target repository (never a failed, PR, fork, or other-workflow run)."""
+    """Verify ``run_id`` is a green nightly or manual ``ci.yml`` run on ``base_branch``.
+
+    Rejects failed, pull-request, fork, and other-workflow runs.
+    """
     target_repo = _resolve_repo(repo)
     data = json.loads(
         subprocess.run(
@@ -239,8 +242,9 @@ def validate_green_master_run(
         problems.append(f"head_repository is {head_repo!r}, expected {target_repo!r}")
     if data.get("head_branch") != base_branch:
         problems.append(f"head_branch is {data.get('head_branch')!r}, expected {base_branch!r}")
-    if data.get("event") != "push":
-        problems.append(f"event is {data.get('event')!r}, expected 'push'")
+    if data.get("event") not in MASTER_EVENTS:
+        expected = " or ".join(map(repr, MASTER_EVENTS))
+        problems.append(f"event is {data.get('event')!r}, expected {expected}")
     if data.get("status") != "completed" or data.get("conclusion") != "success":
         problems.append(
             f"status/conclusion is {data.get('status')!r}/{data.get('conclusion')!r}, "
@@ -248,7 +252,7 @@ def validate_green_master_run(
         )
     if problems:
         raise RuntimeError(
-            f"run {run_id} is not a green {base_branch} CI push run in {target_repo}: "
+            f"run {run_id} is not a green {base_branch} CI run in {target_repo}: "
             + "; ".join(problems)
         )
 
@@ -654,7 +658,7 @@ def node_id(classname: str, name: str) -> str | None:
 
 
 def download(run: str, repo: str | None, into: Path) -> list[Path]:
-    """The junit files of one CI run, minus the coverage-instrumented runtime of a push run."""
+    """Download one CI run's junit files, dropping the coverage runtime on master runs."""
     scope = ["--repo", repo] if repo else []
     subprocess.run(
         ["gh", "run", "download", run, *scope, "-p", "pytest-*", "-D", str(into / run)],
@@ -669,7 +673,7 @@ def download(run: str, repo: str | None, into: Path) -> list[Path]:
         cwd=ROOT,
     ).stdout.strip()
     files = sorted((into / run).rglob("pytest-results*.xml"))
-    return [f for f in files if event != "push" or COVERAGE_RUNTIME not in str(f)]
+    return [f for f in files if event == "pull_request" or COVERAGE_RUNTIME not in str(f)]
 
 
 def read_times(files: list[Path]) -> tuple[dict[str, list[float]], set[str]]:
@@ -696,7 +700,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--latest-master-run",
         action="store_true",
-        help="use the latest green CI push run on master when no paths or --run are given",
+        help="use the latest green nightly CI run on master when no paths or --run are given",
     )
     parser.add_argument(
         "--if-coverage-below",
@@ -718,7 +722,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--require-green-master-run",
         action="store_true",
-        help="validate each --run id is a green push run of ci.yml on --base-branch before downloading",
+        help="validate each --run id is a green nightly or manual ci.yml run on --base-branch",
     )
     parser.add_argument(
         "--pr-branch",
@@ -793,7 +797,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if any(COVERAGE_RUNTIME in str(f) for f in files):
         print(
-            f"warning: {COVERAGE_RUNTIME} files are timed as given; if they come from a push run, "
+            f"warning: {COVERAGE_RUNTIME} files are timed as given; if they come from a master run, "
             "they ran under coverage and should be left out (--run drops them itself)",
             file=sys.stderr,
         )

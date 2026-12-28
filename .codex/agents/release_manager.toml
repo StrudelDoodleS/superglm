@@ -223,7 +223,10 @@ PUBLICATION PROCEDURE
    agree.
 4. Verify the rebased bump commit belongs to master and its tree matches the
    approved preparation.
-5. Verify master CI succeeded on it.
+5. Verify master CI succeeded on it. A merge does not start that run; start it
+   with `gh workflow run ci.yml --ref master` while the bump commit is still
+   master's head. That command runs whichever commit is at master's head at the
+   time, so check that the green run's headSha is the bump commit.
 6. Verify the Claude and Codex reviews completed on the merged bump-only pull
    request's head commit (a Codex review with no findings counts when its
    summary comment records that commit), it has no unresolved review threads,
