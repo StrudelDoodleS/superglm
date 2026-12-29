@@ -27,6 +27,7 @@ from superglm.distributions import Binomial, Gamma, NegativeBinomial
 from superglm.inference import checks
 from superglm.stats import intervals
 from tests._beta_tail_oracle import lower_edge_z, mp
+from tests._one_system import one_system
 from tests.test_plot_diagnostics_master_pins import master_figure_arrays
 
 U = 2.0**-53
@@ -853,6 +854,7 @@ def test_estimated_dispersion_is_drawn_from_its_scaled_chi_square():
 
 
 @pytest.mark.slow
+@one_system
 def test_held_out_gaussian_checks_hold_their_level_with_estimated_dispersion():
     """Eight fitted rows, 400 held out, both standard normal: the replicates carry the
     dispersion's uncertainty, and the PIT check flags 2% to 9% of 200 such books at 5% (39

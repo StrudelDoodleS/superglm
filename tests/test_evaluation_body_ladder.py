@@ -25,6 +25,7 @@ from superglm.distributional.kernels.generalized_gamma import (
     GeneralizedGammaInitializationWarning,
 )
 from superglm.evaluation import ladder as ladder_module
+from tests._one_system import one_system
 
 U = 8_000.0
 WINDOW = (None, U)
@@ -388,6 +389,7 @@ def test_gg_map_refuses_another_family(body):
 
 
 @pytest.mark.slow
+@one_system
 def test_gg_map_q_interval_covers_the_weibull_shape():
     """Q's 95% Wald interval covers Q = 1 on at least 90% of 200 Weibull books."""
     covered = 0

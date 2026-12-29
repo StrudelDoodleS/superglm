@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import superglm
+from tests._one_system import one_system
 
 # ── Old paths (must keep working after moves) ──────────────────
 
@@ -1206,6 +1207,7 @@ _NB = "superglm.distributional.kernels._negative_binomial_numba."
 _DECLARED = "superglm.distributional.kernels._declared."
 
 
+@one_system
 def test_scalar_observation_warmup_covers_core_dispatchers_and_operands(tmp_path):
     """A bounded first fit must reuse the warm core, including readonly inputs.
 
@@ -1725,6 +1727,7 @@ print(json.dumps({
 
 
 @pytest.mark.slow
+@one_system
 def test_public_warmup_compiles_every_kernel_but_the_first_use_allowlist(tmp_path) -> None:
     """After ``superglm.warmup()`` a first fit compiles only the kernels in ``_FIRST_USE``.
 

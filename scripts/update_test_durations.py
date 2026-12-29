@@ -18,8 +18,9 @@ shared fixtures that tests build lazily (an ``lru_cache`` reference) are paid by
 whichever test reaches them first on a worker, so one test's time is not a property
 of the test; the mean keeps its share of that cost in the expected shard total, which
 the median discards and which leave-one-run-out replay of CI shows to balance
-shards better. A test CI skipped keeps its CI time (about zero), not a local one;
-an entry for a test CI never ran is kept as it stands.
+shards better. A test CI skipped keeps its CI time (about zero), not a local one.
+When a run times any test in a file, all earlier entries for that file are replaced,
+so removed or renamed tests drop out; a file no report names keeps its entries.
 """
 
 from __future__ import annotations
@@ -809,8 +810,10 @@ def main(argv: list[str] | None = None) -> int:
         times, unmapped = read_times(files)
 
     refreshed = {nid: round(statistics.fmean(v), 3) for nid, v in times.items()}
-    kept = len(recorded.keys() - refreshed.keys())
-    merged = {**recorded, **refreshed}
+    timed = {nid.split("::")[0] for nid in refreshed}
+    untimed = {nid: s for nid, s in recorded.items() if nid.split("::")[0] not in timed}
+    kept = len(untimed)
+    merged = {**untimed, **refreshed}
     after = duration_coverage(collected, merged) if collected is not None else None
     elsewhere = sorted(name for name in unmapped if not name.startswith("::"))
     if (

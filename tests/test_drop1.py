@@ -13,6 +13,7 @@ from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.piecewise import Piecewise
 from superglm.features.spline import Spline
+from tests._one_system import one_system
 
 
 @pytest.fixture
@@ -488,6 +489,7 @@ class TestDrop1DispersionScaling:
         (row,) = (r for r in model.summary()._coef_rows if r.is_spline)
         assert model.drop1(X, y)["p_value"].item() == row.wald_p
 
+    @one_system
     def test_an_idle_curve_has_near_nominal_false_alarms(self):
         """Across 40 Gamma datasets with an idle curve (half with select=True, half without), drop1() reports summary()'s Wood (2013) p-value and keeps false alarms near 5% (at most 6 of 40)."""
         called = 0

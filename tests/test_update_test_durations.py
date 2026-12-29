@@ -36,7 +36,7 @@ def test_a_junit_case_maps_to_its_pytest_node_id() -> None:
     assert node_id("tests.test_renamed_away", "test_gone") is None  # no such file here
 
 
-def test_the_refresh_averages_runs_and_keeps_tests_ci_never_ran(tmp_path, capsys) -> None:
+def test_the_refresh_averages_runs_and_replaces_the_files_ci_timed(tmp_path, capsys) -> None:
     for run in ("a", "b"):
         (tmp_path / run).mkdir()
         scale = 1.0 if run == "a" else 3.0
@@ -48,11 +48,18 @@ def test_the_refresh_averages_runs_and_keeps_tests_ci_never_ran(tmp_path, capsys
 
     output = tmp_path / "durations.json"
     output.write_text(
-        json.dumps({"tests/test_ci_contracts.py::test_module_level": 9.0, "tests/x.py::kept": 5.0})
+        json.dumps(
+            {
+                "tests/test_ci_contracts.py::test_module_level": 9.0,
+                "tests/test_ci_contracts.py::test_removed": 7.0,
+                "tests/x.py::kept": 5.0,
+            }
+        )
     )
     assert main([str(tmp_path / "a"), str(tmp_path / "b"), "--output", str(output)]) == 0
     merged = json.loads(output.read_text())
     assert merged["tests/test_ci_contracts.py::test_module_level"] == 2.0  # the mean of 1 and 3
+    assert "tests/test_ci_contracts.py::test_removed" not in merged
     assert merged["tests/x.py::kept"] == 5.0
     reported = capsys.readouterr().out
     assert "1 module-level skips unmapped" in reported

@@ -19,6 +19,7 @@ import pytest
 
 import superglm as sg
 from superglm.distributions import NegativeBinomial
+from tests._one_system import one_system
 
 pytestmark = pytest.mark.slow
 
@@ -50,6 +51,7 @@ def _rejects(check) -> bool:
     return abs(check.slope - 1.0) > _Z * check.slope_se
 
 
+@one_system
 def test_a_right_offset_is_calm_on_overdispersed_books():
     rng = np.random.default_rng(20261203)
     books = 440

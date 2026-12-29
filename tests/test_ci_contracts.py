@@ -76,10 +76,10 @@ def _compatibility_cases(
     )
     assert matrix["event"] == ["${{ github.event_name }}"]
     # GitHub does not document partial object matches, so each exclusion names a full runtime.
+    allowed = {"event": _CI_EVENTS, "group": matrix["group"], "runtime": matrix["runtime"]}
     assert all(
-        set(item) == {"event", "runtime"}
-        and item["event"] in _CI_EVENTS
-        and item["runtime"] in matrix["runtime"]
+        set(item) in ({"event", "runtime"}, {"group", "runtime"})
+        and all(value in allowed[key] for key, value in item.items())
         for item in matrix["exclude"]
     )
     labels = matrix["include"]
@@ -87,11 +87,19 @@ def _compatibility_cases(
     by_group = {item["group"]: item["label"] for item in labels}
     assert len(labels) == len(by_group) == len(matrix["group"])
     assert set(by_group) == set(matrix["group"])
+    for runtime in matrix["runtime"]:
+        left_out = [
+            item["group"]
+            for item in matrix["exclude"]
+            if runtime == item["runtime"] and "group" in item
+        ]
+        assert matrix["group"] == [*range(1, runtime["parts"] + 1), *left_out]
     return [
         (runtime["python-version"], runtime["os"], group, by_group[group], runtime["suffix"])
         for runtime in matrix["runtime"]
         for group in matrix["group"]
         if {"event": event, "runtime": runtime} not in matrix["exclude"]
+        and {"group": group, "runtime": runtime} not in matrix["exclude"]
     ]
 
 
@@ -1139,13 +1147,12 @@ def test_the_never_run_check_fails_unless_every_shard_sent_both_reports(
     tmp_path: Path, report, fault
 ) -> None:
     """Either report of a shard missing or truncated, or its parallel one empty, hides what that
-    stage skipped, and the check names the shard and the file; a shard that sent nothing is
-    named by the platform and the group the other shards show, and a whole runtime missing is
-    counted."""
+    stage skipped, and the check names the shard and the file; a missing lower group on a
+    platform is named, and a missing runtime or highest group is counted."""
     for platform in ("Linux-X64-py3.12", "Windows-X64-py3.13"):
         for group in (1, 2):
             _junit(tmp_path, platform, {("tests.test_ci_contracts", "test_a"): "passed"}, group)
-    shard = tmp_path / "pytest-Windows-X64-py3.13-2"
+    shard = tmp_path / "pytest-Windows-X64-py3.13-1"
     complete, runtime_missing = _check_never_run(tmp_path, 4), _check_never_run(tmp_path, 6)
     if fault == "no artifact":
         for name in _REPORTS:
@@ -1167,7 +1174,7 @@ def test_the_never_run_check_fails_unless_every_shard_sent_both_reports(
     assert re.search(r"\b3 of 4 shards\b", done.stdout), done.stdout  # the complete shards' count
     faults = [(name, "missing") for name in _REPORTS] if report is None else [(report, fault)]
     for name, why in faults:
-        assert f"pytest-Windows-X64-py3.13-2/{name} {why}" in done.stdout
+        assert f"pytest-Windows-X64-py3.13-1/{name} {why}" in done.stdout
 
 
 def test_the_never_run_check_accepts_a_threads_stage_that_selected_nothing(tmp_path: Path) -> None:
@@ -1346,7 +1353,7 @@ def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code(
     """Pin the starved-shard rerun workflow's trigger, permissions and strictness.
 
     The workflow runs only after a failed first CI attempt without checking out code,
-    and keeps the 20-shard completeness check and its two judge jobs unchanged.
+    and keeps the 14/18-shard completeness check and its two judge jobs unchanged.
     """
     workflow = yaml.safe_load(_RERUN_WORKFLOW.read_text(encoding="utf-8"))
     ci = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
@@ -1361,7 +1368,7 @@ def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code(
     # The check it unblocks stays strict: every shard must still report.
     runs = [step["run"] for step in ci["jobs"]["never-run"]["steps"] if "run" in step]
     (never_run,) = [run for run in runs if "check_never_run_tests.py" in run]
-    assert "--shards ${{ github.event_name == 'pull_request' && 16 || 20 }}" in never_run
+    assert "--shards ${{ github.event_name == 'pull_request' && 14 || 18 }}" in never_run
     # The only failures it reruns beside a starved shard are those of the jobs that judge every shard.
     judges = [
         ci_job["name"]

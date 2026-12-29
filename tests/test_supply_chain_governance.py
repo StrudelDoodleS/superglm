@@ -408,7 +408,7 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
         assert cases == [
             (version, os, group, label, suffix)
             for version, os, suffix in expected
-            for group, label in enumerate("ABCD", start=1)
+            for group, label in enumerate("AB" if os == "macos-26" else "ABCD", start=1)
         ], event
     assert set(_check_run_names(workflow)["test-compatibility"]) == {
         f"Python {version} · non-browser regression suite · balanced {label}{suffix}"
@@ -429,7 +429,7 @@ def test_master_ci_runs_complete_supported_python_matrix_efficiently():
     assert "        if: matrix.runtime.python-version == '3.12'\n" in coverage
     for step in pytest_steps:
         assert '-m "not browser and not docs"' in step
-        assert "--splits 4" in step
+        assert "--splits ${{ matrix.runtime.parts }}" in step
         assert "--group ${{ matrix.group }}" in step
     assert "--cov" not in regression
     assert "--cov=superglm" in coverage
