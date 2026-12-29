@@ -249,28 +249,21 @@ def null_flags(rate_model):
 
 
 @pytest.mark.slow
-def test_pit_and_qq_flag_a_correct_model_at_their_level(null_flags):
-    """Over 400 response sets from the model, each check flags 2% to 9% of them.
+def test_pit_qq_and_residual_mean_bands_hold_their_level(null_flags):
+    """Over 400 response sets from the model, PIT and Q-Q each flag 2% to 9% of them.
 
-    Mutation check: the PIT band at the pointwise level (``level_alpha / 2.0`` for
-    ``level_alpha / (2.0 * bins)`` in ``pit_check``) flags more than 30%.
-    """
-    pit, qq, _, _, _ = null_flags
-    assert 0.02 <= pit.mean() <= 0.09, pit.mean()
-    assert 0.02 <= qq.mean() <= 0.09, qq.mean()
-
-
-@pytest.mark.slow
-def test_residual_mean_bands_hold_their_level(null_flags):
-    """Each group's weighted mean residual is ``N(0, se^2)`` exactly, ``se = sqrt(sum w^2) /
+    Each group's weighted mean residual is ``N(0, se^2)`` exactly, ``se = sqrt(sum w^2) /
     sum w``: over 400 sets the 5,600 standardised means ``mean / se`` have variance 1 (to
     about 2%), at most ``alpha`` of the groups leave their band, and a set leaves somewhere 2% to
     9% of the time, by the predicted mean (10 bins) and by a categorical (4).
 
-    Mutation check: the unweighted ``1 / sqrt(n)`` for ``se``, 9% narrow at these weights,
-    gives a variance near 1.19 and fails.
+    Mutation checks: the PIT band at the pointwise level (``level_alpha / 2.0`` for
+    ``level_alpha / (2.0 * bins)`` in ``pit_check``) flags more than 30%; the unweighted
+    ``1 / sqrt(n)`` for ``se``, 9% narrow at these weights, gives a variance near 1.19.
     """
-    _, _, by_mean, by_level, z = null_flags
+    pit, qq, by_mean, by_level, z = null_flags
+    assert 0.02 <= pit.mean() <= 0.09, pit.mean()
+    assert 0.02 <= qq.mean() <= 0.09, qq.mean()
     assert 0.92 < np.var(z) < 1.08, np.var(z)
     for outside, groups in ((by_mean, 10), (by_level, 4)):
         assert outside.sum() / (len(outside) * groups) <= 0.05

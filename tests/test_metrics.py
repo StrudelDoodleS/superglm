@@ -1,5 +1,6 @@
 """Tests for ModelMetrics diagnostics module."""
 
+import copy
 import pickle
 import warnings
 from types import SimpleNamespace
@@ -32,9 +33,8 @@ def _publish_result_revision(model, **changes) -> None:
 # ── Fixtures ──────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def poisson_data():
-    """Small Poisson dataset with known structure."""
+@pytest.fixture(scope="module")
+def _poisson_data_shared():
     rng = np.random.default_rng(42)
     n = 500
     x1 = rng.standard_normal(n)
@@ -48,9 +48,15 @@ def poisson_data():
 
 
 @pytest.fixture
-def fitted_poisson(poisson_data):
-    """Fitted Poisson model on the test data."""
-    X, y, w = poisson_data
+def poisson_data(_poisson_data_shared):
+    """Small Poisson dataset with known structure."""
+    X, y, w = _poisson_data_shared
+    return X.copy(), y.copy(), w.copy()
+
+
+@pytest.fixture(scope="module")
+def _fitted_poisson_shared(_poisson_data_shared):
+    X, y, w = _poisson_data_shared
     model = SuperGLM(
         family="poisson",
         selection_penalty=0.001,
@@ -61,9 +67,14 @@ def fitted_poisson(poisson_data):
 
 
 @pytest.fixture
-def metrics_obj(fitted_poisson):
-    """ModelMetrics from the fitted Poisson model."""
-    model, X, y, w = fitted_poisson
+def fitted_poisson(_fitted_poisson_shared):
+    """Fitted Poisson model on the test data (copied so mutating tests stay isolated)."""
+    return copy.deepcopy(_fitted_poisson_shared)
+
+
+@pytest.fixture(scope="module")
+def metrics_obj(_fitted_poisson_shared):
+    model, X, y, w = _fitted_poisson_shared
     return model.metrics(X, y, sample_weight=w)
 
 
@@ -1539,32 +1550,28 @@ class TestNullModel:
         rng = np.random.default_rng(1)
         offset = np.repeat([-20.0, 20.0], 200)
         y = (rng.random(400) < np.where(offset > 0, 0.865, 0.0)).astype(float)
+        cells, counts = np.unique(np.column_stack([offset, y]), axis=0, return_counts=True)
+        u_offset, u_y, u_w = cells[:, 0], cells[:, 1], counts.astype(float)
 
         def clipped_deviance(b):
             # The package's clips: eta into [-20, its cap], the probability into 1e-7.
-            eta = np.clip(np.atleast_1d(b)[:, None] + offset, -20.0, _CLOGLOG_LINK_ETA_MAX)
+            eta = np.clip(np.atleast_1d(b)[:, None] + u_offset, -20.0, _CLOGLOG_LINK_ETA_MAX)
             mu = np.clip(-np.expm1(-np.exp(eta)), 1e-7, 1.0 - 1e-7)
-            return -2.0 * np.sum(y * np.log(mu) + (1.0 - y) * np.log1p(-mu), axis=1)
+            return -2.0 * np.sum(u_w * (u_y * np.log(mu) + (1.0 - u_y) * np.log1p(-mu)), axis=1)
 
         def likelihood_deviance(b):
             # The likelihood in the predictor, 1 - p = exp(-exp(eta)): the scored model
             # holds non-events past the cloglog cap, so its null is the likelihood's (#743).
-            t = np.exp(np.atleast_1d(b)[:, None] + offset)
+            t = np.exp(np.atleast_1d(b)[:, None] + u_offset)
             with np.errstate(divide="ignore"):
                 log_p = np.where(t > np.log(2.0), np.log1p(-np.exp(-t)), np.log(-np.expm1(-t)))
             # each term only where the response carries it: 0 * inf is not a row
-            return -2.0 * np.sum(np.where(y > 0.0, log_p, 0.0) - (1.0 - y) * t, axis=1)
+            return -2.0 * np.sum(u_w * (np.where(u_y > 0.0, log_p, 0.0) - (1.0 - u_y) * t), axis=1)
 
         deviance = clipped_deviance if clipped else likelihood_deviance
 
         grid = np.linspace(-80.0, 80.0, 160001)
-        start = grid[
-            np.argmin(
-                np.concatenate(
-                    [deviance(g) for g in np.split(grid[:-1], 100)] + [deviance(grid[-1])]
-                )
-            )
-        ]
+        start = grid[int(np.argmin(deviance(grid)))]
         best = minimize_scalar(
             lambda b: float(deviance(b)[0]),
             bounds=(start - 1e-3, start + 1e-3),
@@ -2044,8 +2051,14 @@ class TestResiduals:
         r = metrics_obj.residuals("working")
         np.testing.assert_allclose(r, (metrics_obj._y - metrics_obj._mu) / metrics_obj._mu)
 
-    def test_retained_sqrt_eta_and_working_residual_preserve_fitted_sign(self, metrics_obj):
+    def test_retained_sqrt_eta_and_working_residual_preserve_fitted_sign(
+        self, _fitted_poisson_shared
+    ):
         from superglm.links import SqrtLink
+
+        # Fresh instance: this test mutates private attributes on ModelMetrics.
+        model, X, y_fit, w = _fitted_poisson_shared
+        metrics_obj = ModelMetrics(model, X, y_fit, sample_weight=w)
 
         # Seed the retained solver coordinate explicitly. This represents a
         # fitted state with both inverse-link branches and isolates metrics

@@ -10,6 +10,7 @@ reading shows up as a disagreement with row replication or with scipy.
 from __future__ import annotations
 
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -350,6 +351,7 @@ class TestZeroWeights:
         assert np.isfinite(admitted.result.deviance)
 
 
+@cache
 def _gaussian_rows(n: int, seed: int = 369, slope: float = 0.12):
     rng = np.random.default_rng(seed)
     g = rng.integers(0, 4, n)
@@ -383,6 +385,29 @@ _FAR_ROWS = [
 ]
 
 
+@cache
+def _far_fit_reference(method: str):
+    frame, y = _gaussian_rows(300)
+    frame = frame[["g", "x"]]
+    rows, response, weights, offset = _with_zero_weight_row(frame, y)
+    model = SuperGLM(family="gaussian", features={"g": Categorical(), "x": Numeric()})
+    getattr(model, method)(rows, response, sample_weight=weights, offset=offset)
+    screen = model.screen_interactions(
+        rows, response, sample_weight=weights, offset=offset, candidates=[("x", "g")]
+    )
+    deviance = model.metrics(rows, response, sample_weight=weights, offset=offset).deviance
+    return model, screen, deviance
+
+
+@cache
+def _far_reml_control(discrete: bool):
+    frame, y = _gaussian_rows(400)
+    features = {"g": Categorical(), "x": Numeric(), "s": Spline(n_knots=10)}
+    rows, response, weights, offset = _with_zero_weight_row(frame, y)
+    model = SuperGLM(family="gaussian", features=features, discrete=discrete)
+    return model.fit_reml(rows, response, sample_weight=weights, offset=offset)
+
+
 class TestAFarZeroWeightRowIsNotInTheFit:
     """Issue #369: a row of weight exactly 0 adds exactly 0 to every weighted sum.
 
@@ -409,7 +434,7 @@ class TestAFarZeroWeightRowIsNotInTheFit:
         raised.  Mutation: the zero-weight mask in ``weighted_row_sum`` removed,
         so the deviance sums ``w * d`` over every row again.
         """
-        frame, y = _gaussian_rows(600)
+        frame, y = _gaussian_rows(300)
         frame = frame[["g", "x"]]
 
         def fitted(rows, response, weights, offset):
@@ -421,7 +446,7 @@ class TestAFarZeroWeightRowIsNotInTheFit:
             deviance = model.metrics(rows, response, sample_weight=weights, offset=offset).deviance
             return model, screen, deviance
 
-        reference, screen0, deviance0 = fitted(*_with_zero_weight_row(frame, y))
+        reference, screen0, deviance0 = _far_fit_reference(method)
         with warnings.catch_warnings():
             warnings.simplefilter("error", RuntimeWarning)
             model, screen, deviance = fitted(*_with_zero_weight_row(frame, y, **far))
@@ -446,14 +471,14 @@ class TestAFarZeroWeightRowIsNotInTheFit:
         or stopped with ``converged=False``.  Mutation: as above; the discrete
         arm also needs the trial-deviance sum in ``reml/discrete.py``.
         """
-        frame, y = _gaussian_rows(800)
+        frame, y = _gaussian_rows(400)
         features = {"g": Categorical(), "x": Numeric(), "s": Spline(n_knots=10)}
 
         def fitted(rows, response, weights, offset):
             model = SuperGLM(family="gaussian", features=features, discrete=discrete)
             return model.fit_reml(rows, response, sample_weight=weights, offset=offset)
 
-        control = fitted(*_with_zero_weight_row(frame, y))
+        control = _far_reml_control(discrete)
         model = fitted(*_with_zero_weight_row(frame, y, **far))
 
         assert model.result.converged
@@ -468,7 +493,7 @@ class TestAFarZeroWeightRowIsNotInTheFit:
         the zero weight cancels; a working objective summing ``W z**2`` would
         read it as NaN and stop the fit where it started.
         """
-        frame, y = _gaussian_rows(600, slope=0.5)
+        frame, y = _gaussian_rows(300, slope=0.5)
         frame = frame[["g", "x"]]
 
         def fitted(rows, response, weights, offset):
@@ -497,7 +522,7 @@ class TestAFarZeroWeightRowIsNotInTheFit:
         """
         from superglm.model_selection import cross_validate
 
-        frame, y = _gaussian_rows(600)
+        frame, y = _gaussian_rows(300)
         frame = frame[["g", "x"]]
 
         class _Folds:
@@ -532,8 +557,8 @@ class TestAFarZeroWeightRowIsNotInTheFit:
         (``model/shape_ops.py``, ``editor/apply.py``); each raises here.
         """
         rng = np.random.default_rng(7)
-        x = rng.uniform(0.0, 10.0, 800)
-        y = 0.25 * x + 0.35 * np.sin(x) + 0.2 * rng.standard_normal(800) + 3.0
+        x = rng.uniform(0.0, 10.0, 400)
+        y = 0.25 * x + 0.35 * np.sin(x) + 0.2 * rng.standard_normal(400) + 3.0
         frame = pd.DataFrame({"x": x})
 
         def repaired(response):
@@ -1908,6 +1933,7 @@ class TestTheFrequencyCheckReachesTheEvaluationBoundariesToo:
     """Each evaluation boundary must check fractional replication weights."""
 
     @staticmethod
+    @cache
     def _fitted_on_whole_counts():
         """Fitted with integral weights, so the FIT never warns.
 
@@ -2088,6 +2114,7 @@ class TestTheEvaluationWarningNeverPreemptsAValidationError:
     """
 
     @staticmethod
+    @cache
     def _fitted():
         rng = np.random.default_rng(22)
         n = 60
@@ -2541,6 +2568,7 @@ class TestEveryBoundaryValidatesBeforeItWarns:
     """
 
     @staticmethod
+    @cache
     def _fitted(n=80, seed=61):
         rng = np.random.default_rng(seed)
         frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})

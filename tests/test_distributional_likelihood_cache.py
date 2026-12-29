@@ -331,7 +331,8 @@ def test_clear_releases_children_and_does_not_keep_source_plan_alive():
     assert source_ref() is None
     assert child_ref() is not None
     cache.clear()
-    gc.collect()
+    if child_ref() is not None:
+        gc.collect()
     assert child_ref() is None
     assert cache.retained_bytes == 0 and cache.entry_count == 0
 

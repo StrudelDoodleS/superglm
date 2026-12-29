@@ -372,20 +372,22 @@ def _large_point_log_q(a: float, x: float, along: bool) -> np.ndarray:
                 k += 1
                 term *= (s - k) / (x0 * stretch)
                 total += term
-            return (s - 1) * (mp.log(x0) + mp.log(stretch)) - mp.loggamma(s) + mp.log(total)
+            return (s - 1) * mp.log(stretch) + mp.log(total)
+
+        def shape_only(s):
+            return (s - 1) * mp.log(x0) - mp.loggamma(s)
 
         point = {(0, 0): x0, (0, 1): x0}
         if along:
             point.update({(1, 0): x0 / a0, (1, 1): x0 / a0})
-        return np.array(
-            [
-                float(
-                    mp.diff(rest, (a0, 0), (i, j)) / (mp.factorial(i) * mp.factorial(j))
-                    - point.get((i, j), 0)
-                )
-                for i, j in _KEYS
-            ]
-        )
+        coefficients = []
+        for i, j in _KEYS:
+            derivative = mp.diff(rest, (a0, 0), (i, j))
+            if not j:
+                derivative += mp.diff(shape_only, a0, i)
+            coefficient = derivative / (mp.factorial(i) * mp.factorial(j))
+            coefficients.append(float(coefficient - point.get((i, j), 0)))
+        return np.array(coefficients)
 
 
 @pytest.mark.parametrize(

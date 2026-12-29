@@ -1,13 +1,14 @@
 """Size and power of the offset check on simulated books (rows O2 and O3; slow).
 
-Each book is drawn from a known law, fitted on half its rows and checked on
-the other half, the held-out reading the check is built for. Where the offset
+Each book is drawn from a known law, fitted on part of its rows and checked on
+the rest, the held-out reading the check is built for. Where the offset
 is right, the slope's 95% interval should exclude 1 about one time in twenty,
 and the bands, held for the whole graph by Bonferroni, should flag at most
 about that often. Counts here are overdispersed in the negative binomial
 books (theta = 1), which a Poisson GLM's model-based standard error ignores
 and the HC0 sandwich does not. Where the true slope is 0.7, the check should
 find it nearly always, and its interval should cover 0.7 about 95 times in 100.
+Well-specified Poisson books are checked directly against statsmodels and SciPy in ``test_offset_check``.
 """
 
 from __future__ import annotations
@@ -37,52 +38,42 @@ def _book(rng, n: int, slope: float, theta: float | None):
     return pd.DataFrame({"area": area}), y.astype(float), np.log(exposure)
 
 
-def _checked(family, X, y, o, half: int):
+def _checked(family, X, y, o):
+    """Share one fit across four held-out splits; band flags share its fitted level's error."""
+    fitted, *held_out = np.split(np.arange(len(y)), 5)
     model = sg.SuperGLM(family=family, selection_penalty=0, features={"area": sg.Categorical()})
-    model.fit(X.iloc[:half], y[:half], offset=o[:half])
-    return model.offset_check(X.iloc[half:], y[half:], offset=o[half:])
+    model.fit(X.iloc[fitted], y[fitted], offset=o[fitted])
+    return [model.offset_check(X.iloc[at], y[at], offset=o[at]) for at in held_out]
 
 
 def _rejects(check) -> bool:
     return abs(check.slope - 1.0) > _Z * check.slope_se
 
 
-def test_a_right_offset_is_calm_on_poisson_books():
-    rng = np.random.default_rng(20261202)
-    books = 400
-    slope_rejects = band_flags = 0
-    for _ in range(books):
-        X, y, o = _book(rng, 4_000, 1.0, None)
-        check = _checked("poisson", X, y, o, 2_000)
-        assert not check.rows_fitted
-        slope_rejects += _rejects(check)
-        band_flags += check.n_outside > 0
-    assert 0.02 <= slope_rejects / books <= 0.08, slope_rejects
-    assert 0.02 <= band_flags / books <= 0.09, band_flags
-
-
 def test_a_right_offset_is_calm_on_overdispersed_books():
     rng = np.random.default_rng(20261203)
-    books = 400
+    books = 440
     slope_rejects = band_flags = 0
-    for _ in range(books):
-        X, y, o = _book(rng, 4_000, 1.0, 1.0)
+    for _ in range(books // 4):
+        X, y, o = _book(rng, 10_000, 1.0, 1.0)
         # A Poisson GLM's slope stays valid on overdispersed counts through the sandwich.
-        slope_rejects += _rejects(_checked("poisson", X, y, o, 2_000))
+        slope_rejects += sum(map(_rejects, _checked("poisson", X, y, o)))
         # The bands read the fitted law, so they need the model whose law is right.
-        band_flags += _checked(NegativeBinomial(theta=1.0), X, y, o, 2_000).n_outside > 0
+        checks = _checked(NegativeBinomial(theta=1.0), X, y, o)
+        band_flags += sum(check.n_outside > 0 for check in checks)
     assert 0.02 <= slope_rejects / books <= 0.08, slope_rejects
     assert 0.02 <= band_flags / books <= 0.09, band_flags
 
 
 def test_a_slope_of_seven_tenths_is_found_and_covered():
     rng = np.random.default_rng(20261204)
-    books = 200
+    books = 220
     rejects = covered = 0
-    for _ in range(books):
-        X, y, o = _book(rng, 20_000, 0.7, None)
-        check = _checked("poisson", X, y, o, 10_000)
-        rejects += _rejects(check)
-        covered += abs(check.slope - 0.7) <= _Z * check.slope_se
+    for _ in range(books // 4):
+        # 10,000 rows per held-out split expose small slope biases through coverage.
+        for check in _checked("poisson", *_book(rng, 50_000, 0.7, None)):
+            assert not check.rows_fitted
+            rejects += _rejects(check)
+            covered += abs(check.slope - 0.7) <= _Z * check.slope_se
     assert rejects / books >= 0.95, rejects
     assert 0.90 <= covered / books <= 0.98, covered

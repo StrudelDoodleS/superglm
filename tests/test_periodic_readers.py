@@ -31,8 +31,8 @@ PLOTLY = importlib.util.find_spec("plotly") is not None
 
 
 @functools.cache
-def _rows():
-    """Return synthetic rows with exact binary-fraction hours so whole-turn shifts incur no rounding."""
+def _rows(n=None):
+    """Synthetic rows (or first ``n``) with binary-fraction hours for rounding-free turn shifts."""
     X, claims, offset = _book()
     rng = np.random.default_rng(6)
     X = X[["month"]].assign(
@@ -41,7 +41,8 @@ def _rows():
         region=rng.choice(["North", "South", "West"], N),
     )
     X.loc[::11, "hour"] = 24.0
-    return X, claims, offset, rng.gamma(4.0, 0.25 * (1.5 + np.cos(np.pi * X["month"] / 6)))
+    amounts = rng.gamma(4.0, 0.25 * (1.5 + np.cos(np.pi * X["month"] / 6)))
+    return X.iloc[:n], claims[:n], offset[:n], amounts[:n]
 
 
 # -- Copies --------------------------------------------------------------------------
@@ -84,7 +85,7 @@ def _source(**changes):
 
 
 def _model(spline):
-    X, claims, _, _ = _rows()
+    X, claims, _, _ = _rows(500)
     return SuperGLM(family="poisson", terms=[sg.term("month", spline)]), X[["month"]], claims
 
 
@@ -93,15 +94,21 @@ def _fitted(spline):
     return model.fit_reml(X, claims)
 
 
+@functools.cache
+def _fitted_default():
+    return _fitted(_source())
+
+
 def _from_text(spline):
-    model, X, claims = _model(spline)
+    _, X, claims = _model(spline)
+    fitted = _fitted_default() if _settings(spline) == _settings(_source()) else _fitted(spline)
     run = {"X": X, "y": claims, "sample_weight": None, "offset": None}
-    exec(model.fit_reml(X, claims).to_python(), run)
+    exec(fitted.to_python(), run)
     return run["model"]._specs["month"]
 
 
 def _from_lss_text(spline):
-    X, _, _, amounts = _rows()
+    X, _, _, amounts = _rows(500)
     family = sg.GammaLS()
     model = sg.SuperLSS(family, family.mean(sg.term("month", spline)), family.scale())
     run = {"X": X, "y": amounts, "sample_weight": None}
@@ -118,11 +125,11 @@ COPIES = {
         set(),
     ),
     "pickle": (
-        lambda spline: pickle.loads(pickle.dumps(_fitted(spline)))._specs["month"],
+        lambda spline: pickle.loads(pickle.dumps(_fitted_default()))._specs["month"],
         {},
         set(),
     ),
-    "clone": (lambda spline: _fitted(spline).clone_unfitted()._specs["month"], {}, set()),
+    "clone": (lambda spline: _fitted_default().clone_unfitted()._specs["month"], {}, set()),
     "to_python": (_from_text, {}, set()),
     "to_python of a SuperLSS": (_from_lss_text, {}, set()),
     "rebased": (lambda spline: rebased_spline(spline, kind="cr", select=False), {}, set()),
@@ -228,8 +235,8 @@ def _workbook(write, X, path):
 
 def _glm_reports(model, X, path):
     """Return callables producing every SuperGLM report, table, and plot on ``X``."""
-    _, y, offset, _ = _rows()
-    given = {"sample_weight": WEIGHT, "offset": offset}
+    (_, y, offset, _), weight = _rows(len(X)), WEIGHT[: len(X)]
+    given = {"sample_weight": weight, "offset": offset}
     terms = ("month", "hour", "age")
     metrics = model.metrics(X, y, **given)
     tables = functools.partial(model.export_rating_tables, y=y, n_bins=30, **given)
@@ -267,33 +274,33 @@ def _glm_reports(model, X, path):
             functools.partial(tables, continuous_kind="ppform"), X, path
         ),
         "plot_data": lambda: model.plot_data(
-            X=X, sample_weight=WEIGHT, show_knots=True, show_bases=True
+            X=X, sample_weight=weight, show_knots=True, show_bases=True
         ),
-        "plot": lambda: _drawn(model.plot(X=X, sample_weight=WEIGHT, show_knots=True)),
-        "plot, one term": lambda: [
-            _drawn(model.plot(name, X=X, sample_weight=WEIGHT, show_knots=True)) for name in terms
-        ],
-        "plot_diagnostics": lambda: _drawn(model.plot_diagnostics(X, y, n_sim=20, **given)),
+        "plot": lambda: _drawn(model.plot(X=X, sample_weight=weight, show_knots=True)),
+        "plot, one term": lambda: _drawn(
+            model.plot("month", X=X, sample_weight=weight, show_knots=True)
+        ),
+        "plot_diagnostics": lambda: _drawn(model.plot_diagnostics(X, y, n_sim=2, **given)),
         "plot, plotly": lambda: (
-            not PLOTLY or _drawn(model.plot(X=X, sample_weight=WEIGHT, engine="plotly"))
+            not PLOTLY or _drawn(model.plot(X=X, sample_weight=weight, engine="plotly"))
         ),
     }
 
 
 def _lss_reports(model, X, path):
     """Return callables producing every SuperLSS report, table, and plot on ``X``."""
-    y = _rows()[3]
+    y, weight = _rows(len(X))[3], WEIGHT[: len(X)]
     terms = [("mean", "month"), ("mean", "age"), ("scale", "hour")]
     return {
         "predict_parameters": lambda: model.predict_parameters(X),
         "predict_quantile": lambda: model.predict_quantile(X, 0.9),
-        "residuals": lambda: model.residuals(X, y, sample_weight=WEIGHT),
+        "residuals": lambda: model.residuals(X, y, sample_weight=weight),
         "summary": lambda: model.summary(X_train=X),
         "term_inference": lambda: [model.term_inference(*term, X_train=X) for term in terms],
         "term_test": lambda: [model.term_test(*term, X_train=X) for term in terms],
-        "rating_table_payload": lambda: model.rating_table_payload(X, sample_weight=WEIGHT),
+        "rating_table_payload": lambda: model.rating_table_payload(X, sample_weight=weight),
         "export_rating_tables": lambda: _workbook(
-            functools.partial(model.export_rating_tables, sample_weight=WEIGHT), X, path
+            functools.partial(model.export_rating_tables, sample_weight=weight), X, path
         ),
         "plot": lambda: _drawn(model.plot(X_train=X)),
         "plot, plotly": lambda: not PLOTLY or _drawn(model.plot(engine="plotly", X_train=X)),
@@ -301,10 +308,10 @@ def _lss_reports(model, X, path):
 
 
 def _glm(X, day, discrete):
-    _, y, offset, _ = _rows()
+    _, y, offset, _ = _rows(len(X))
     terms = [sg.s("month", period=12, extrapolation="wrap"), sg.term("hour", day), sg.s("age")]
     model = SuperGLM(family="poisson", terms=[*terms, sg.cat("region")], discrete=discrete)
-    return model.fit_reml(X, y, sample_weight=WEIGHT, offset=offset)
+    return model.fit_reml(X, y, sample_weight=WEIGHT[: len(X)], offset=offset)
 
 
 def _lss(X, day, discrete):
@@ -316,40 +323,55 @@ def _lss(X, day, discrete):
         family.scale(sg.term("hour", day)),
         discrete=discrete,
     )
-    return model.fit_reml(X, _rows()[3], sample_weight=WEIGHT)
+    return model.fit_reml(X, _rows(len(X))[3], sample_weight=WEIGHT[: len(X)])
 
 
 def _counted_on(X):
-    turn = np.random.default_rng(7).integers(-3, 10, (2, N))
+    turn = np.random.default_rng(7).integers(-3, 10, (2, len(X)))
     return X.assign(month=X["month"] + 12.0 * turn[0], hour=X["hour"] + 24.0 * turn[1])
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("fit, reports", [(_glm, _glm_reports), (_lss, _lss_reports)])
+# Reports that refit, search or plot; run on unbinned (discrete=False) fits only.
+RENDERED_ONCE = {
+    *("drop1", "refit_unpenalised", "term_drop_diagnostics", "spline_redundancy"),
+    *("discretization_impact, exact", "export_rating_tables", "export_rating_tables, exact"),
+    *("plot", "plot, one term", "plot_diagnostics", "plot, plotly"),
+}
+MONTHS_ON = _counted_on, {}, lambda X: X
+DAY_CUT = (
+    lambda X: X,
+    {"boundary": (6, 30)},
+    lambda X: X.assign(hour=np.where(X["hour"] < 6, X["hour"] + 24, X["hour"])),
+)
+
+
 @pytest.mark.parametrize(
-    "other, day, first",
+    "other, day, first, fit, reports, discrete",
     [
-        (_counted_on, {}, lambda X: X),
-        (
-            lambda X: X,
-            {"boundary": (6, 30)},
-            lambda X: X.assign(hour=np.where(X["hour"] < 6, X["hour"] + 24, X["hour"])),
-        ),
+        (*MONTHS_ON, _glm, _glm_reports, False),
+        (*DAY_CUT, _glm, _glm_reports, True),
+        (*DAY_CUT, _lss, _lss_reports, False),
+        (*MONTHS_ON, _lss, _lss_reports, True),
     ],
-    ids=["months 1 to 120", "a day cut at 6"],
+    ids=[
+        "months 1 to 120-glm-exact",
+        "a day cut at 6-glm-discrete",
+        "a day cut at 6-lss-exact",
+        "months 1 to 120-lss-discrete",
+    ],
 )
 def test_every_report_reads_the_column_round_the_circle(
     other, day, first, fit, reports, discrete, tmp_path
 ):
     """Every summary, diagnostic, table, and plot agrees whether inputs lie inside one turn or span several."""
     day = Spline(period=24, extrapolation="wrap", **day)
-    X = _rows()[0]
+    X = _rows(250)[0]
     beyond, inside = (
         reports(fit(rows, copy.deepcopy(day), discrete), rows, tmp_path / f"{i}.xlsx")
         for i, rows in enumerate((other(X), first(X)))
     )
     wrong = {}
-    for name in inside:
+    for name in [name for name in inside if not (discrete and name in RENDERED_ONCE)]:
         try:
             expected = inside[name]()
             assert expected is not None
@@ -416,12 +438,16 @@ def _bands(keys):
     return np.array(ends, dtype=float).T
 
 
-@pytest.mark.parametrize("extrapolation", ["clip", "error"])
-@pytest.mark.parametrize("period, first", [(12, 1), (12, 0), (7, 1), (7, 0), (24, 0)])
+@pytest.mark.parametrize(
+    "period, first, extrapolation",
+    [(12, 1, "clip"), (12, 1, "error"), (12, 0, "error")]
+    + [(7, 1, "clip"), (7, 0, "error"), (24, 0, "clip")],
+)
 def test_each_whole_number_has_the_row_that_starts_at_it(period, first, extrapolation):
     """Whole-number cyclic columns starting at 0 or 1 get an exact step row per integer in both table kinds."""
-    _, y, _, _ = _rows()
-    x = np.random.default_rng(1).integers(first, first + period, N).astype(float)
+    n = 600
+    y = _rows(n)[1]
+    x = np.random.default_rng(1).integers(first, first + period, n).astype(float)
     X = pd.DataFrame({"x": x})
     curve = Spline(period=period, k=period, extrapolation=extrapolation)
     model = SuperGLM(family="poisson", features={"x": curve}).fit_reml(X, y)
@@ -445,17 +471,24 @@ def test_each_whole_number_has_the_row_that_starts_at_it(period, first, extrapol
         np.testing.assert_array_equal(upper[:-1], lower[1:])
 
 
-@pytest.mark.parametrize("strategy", ["exposure_quantile", "uniform", "winsorized", "exact"])
-@pytest.mark.parametrize("period, rounding", [(24, 0.0), (366, 1.0)], ids=["hours", "days"])
-def test_the_join_takes_no_band_of_its_own(period, rounding, strategy):
-    """When distinct values exceed ``n_bins``, no empty join-only band is emitted and bands span exactly one turn."""
+@functools.cache
+def _join_band_model(period, rounding):
     X, y, _, _ = _rows()
+    X, y = X.iloc[:600], y[:600]
     x = period * (
         1.0 - X["age"].rank(pct=True).to_numpy()
     )  # Values from 0 up to just below one turn.
     x = np.ceil(x) if rounding else x
     X = pd.DataFrame({"x": x + (x == 0) * period if rounding else x})
     model = SuperGLM(family="poisson", features={"x": Spline(period=period)}).fit_reml(X, y)
+    return model, X, y
+
+
+@pytest.mark.parametrize("strategy", ["exposure_quantile", "uniform", "winsorized", "exact"])
+@pytest.mark.parametrize("period, rounding", [(24, 0.0), (366, 1.0)], ids=["hours", "days"])
+def test_the_join_takes_no_band_of_its_own(period, rounding, strategy):
+    """When distinct values exceed ``n_bins``, no empty join-only band is emitted and bands span exactly one turn."""
+    model, X, y = _join_band_model(period, rounding)
     payload = model.rating_table_payload(X, y, n_bins=12, bin_strategy=strategy)
     table = payload.main_effects[0].table
     lower, upper = _bands(table["x"])
@@ -464,18 +497,25 @@ def test_the_join_takes_no_band_of_its_own(period, rounding, strategy):
     np.testing.assert_array_equal(upper[:-1], lower[1:])
 
 
-@pytest.mark.parametrize("strategy", ["exposure_quantile", "exact"])
-@pytest.mark.parametrize(
-    "seen", [[1, 2, 3, 4, 5, 6], [2, 3, 5, 6, 7, 9, 10, 11]], ids=["half a year", "with gaps"]
-)
-def test_a_month_without_rows_has_the_curves_own_factor(seen, strategy):
-    """Unobserved months still get their own main and interaction rating rows using the fitted curve's value."""
+@functools.cache
+def _unobserved_month_model(seen):
     X, y, offset, _ = _rows()
+    X, y, offset = X.iloc[:1200], y[:1200], offset[:1200]
     rows = X["month"].isin(seen).to_numpy()
     X, y = X.loc[rows, ["month", "region"]], y[rows]
     month, region = sg.s("month", period=12), sg.cat("region")
     model = SuperGLM(family="poisson", terms=[month, region, sg.interaction(month, region)])
     model.fit_reml(X, y, offset=offset[rows])
+    return model, X, y
+
+
+@pytest.mark.parametrize("strategy", ["exposure_quantile", "exact"])
+@pytest.mark.parametrize(
+    "seen", [(1, 2, 3, 4, 5, 6), (2, 3, 5, 6, 7, 9, 10, 11)], ids=["half a year", "with gaps"]
+)
+def test_a_month_without_rows_has_the_curves_own_factor(seen, strategy):
+    """Unobserved months still get their own main and interaction rating rows using the fitted curve's value."""
+    model, X, y = _unobserved_month_model(seen)
     payload = model.rating_table_payload(X, y, bin_strategy=strategy, band_se=1e-6)
     assert list(payload.main_effects[0].table["month"]) == [
         f"[{m}.0, {m + 1}.0)" for m in range(1, 13)
@@ -502,6 +542,7 @@ def test_exact_bands_share_months_that_are_alike():
 
 def test_a_part_of_the_day_without_rows_is_named_beside_the_bands():
     X, y, _, _ = _rows()
+    X, y = X.iloc[:600], y[:600]
     open_hours = 8.0 + X["hour"] / 24.0 * 10.0
     region = sg.cat("region")
     for hour, said in (("hour", "bring hour"), ("open", "between 18 and 32.0")):

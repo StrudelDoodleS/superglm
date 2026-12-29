@@ -122,7 +122,7 @@ def _hole(case, regions="ABCD"):
     """Fit a Poisson model with the configured data gap and return ``(model, X, y, test_rows)``."""
     left_out, claimless, extra, _ = _HOLES[case]
     rng = np.random.default_rng(216)
-    n = 5000
+    n = 1000
     X = pd.DataFrame(
         {
             "region": rng.choice(REGIONS, n),
@@ -316,10 +316,11 @@ def test_a_saved_model_names_the_same_blanks(case) -> None:
 def test_a_number_only_a_region_without_claims_has_is_blank(kind) -> None:
     """A numeric covariate non-zero only in a separated level must have blank SEs wherever it moves, including after pickling."""
     rng = np.random.default_rng(42)
-    X = pd.DataFrame({"region": rng.choice(REGIONS, 1200), "age": rng.uniform(18.0, 75.0, 1200)})
+    n = 400
+    X = pd.DataFrame({"region": rng.choice(REGIONS, n), "age": rng.uniform(18.0, 75.0, n)})
     healthy = (X.region != "D").to_numpy()
-    X["extra"] = np.where(healthy, 0.0, rng.integers(0, 3, 1200))
-    y = np.where(healthy, rng.negative_binomial(1.0, 0.7, 1200), 0.0)
+    X["extra"] = np.where(healthy, 0.0, rng.integers(0, 3, n))
+    y = np.where(healthy, rng.negative_binomial(1.0, 0.7, n), 0.0)
     terms, family = [cat("region", base="A"), "age", "extra"], NegativeBinomialLS()
     if kind == "SuperLSS":
         model = SuperLSS(family, family.mean(*terms), family.theta())
@@ -440,9 +441,8 @@ def test_a_stretch_of_a_curve_no_row_reached_is_blank() -> None:
     interaction basis vanishes.
     """
     rng = np.random.default_rng(8)
-    X = pd.DataFrame(
-        {"region": rng.choice(list("ABC"), 4000), "age": rng.integers(18, 75, 4000) * 1.0}
-    )
+    n = 1000
+    X = pd.DataFrame({"region": rng.choice(list("ABC"), n), "age": rng.integers(18, 75, n) * 1.0})
     X = X[(X.region != "C") | (X.age >= 35) | (X.age == 25)].reset_index(drop=True)
     y = rng.poisson(np.exp(-0.5 + 0.01 * X.age)).astype(float)
     age = s("age", kind="ps", k=10, degree=1, m=3)
@@ -485,7 +485,7 @@ def test_a_stretch_of_a_curve_no_row_reached_is_blank() -> None:
 def _grouped(kind):
     """Fit a Poisson random-effect or ``fs`` factor-smooth model declaring an unobserved ``"empty"`` level."""
     rng = np.random.default_rng(21)
-    n, brokers = 4000, 14
+    n, brokers = 1000, 14
     X = pd.DataFrame({"broker": rng.integers(0, brokers, n), "age": rng.uniform(18.0, 75.0, n)})
     X["branch"] = X.broker * 10 + rng.integers(0, 3, n)
     X = X.assign(broker="b" + X.broker.astype(str), branch="s" + X.branch.astype(str))
@@ -575,9 +575,10 @@ def test_a_call_without_errors_says_nothing_of_errors() -> None:
 def test_a_new_level_in_a_gamma_fit_has_the_published_spread() -> None:
     """In a Gamma REML fit, an unseen random-effect level's SE must use REML's dispersion (``random_effects().tau_squared``) rather than Pearson's."""
     rng = np.random.default_rng(5)
-    X = pd.DataFrame({"broker": rng.choice(list("abcdefghij"), 1500), "x": rng.normal(size=1500)})
+    n = 500
+    X = pd.DataFrame({"broker": rng.choice(list("abcdefghij"), n), "x": rng.normal(size=n)})
     effect = dict(zip("abcdefghij", rng.normal(0.0, 0.4, 10), strict=True))
-    y = np.exp(X.broker.map(effect) + rng.normal(0.0, 1.0, 1500))
+    y = np.exp(X.broker.map(effect) + rng.normal(0.0, 1.0, n))
     model = SuperGLM(family="gamma", features={"x": Numeric(), "broker": RandomEffect()})
     model.fit_reml(X, y.to_numpy())
     new = X.iloc[:5].assign(broker="new")
@@ -665,8 +666,9 @@ def test_a_special_level_without_rows_has_no_error_as_in_its_table(kind) -> None
 def _curves_by_region(youngest_only=None, family="poisson"):
     """Fit an ``sz`` factor-smooth model with a thin region ``"T"`` (and optionally a boundary-separated region)."""
     rng = np.random.default_rng(12)
-    group = rng.choice(list("ABCD"), 3000)
-    X = pd.DataFrame({"region": group, "age": rng.uniform(18.0, 75.0, 3000)})
+    n = 800
+    group = rng.choice(list("ABCD"), n)
+    X = pd.DataFrame({"region": group, "age": rng.uniform(18.0, 75.0, n)})
     thin = pd.DataFrame({"region": "T", "age": [30.0, 30.0]})
     X = pd.concat([X, thin], ignore_index=True)
     y = rng.poisson(np.exp(-0.5 + 0.3 * np.sin(X.age / 9.0))).astype(float)
@@ -748,7 +750,8 @@ def test_beside_a_thin_region_the_parts_are_the_tables_and_have_exact_errors(
 ) -> None:
     """Beside a thin ``sz`` level, per-term contributions and SEs must match the aligned main-curve and intercept tables without rescoring per coefficient."""
     rng = np.random.default_rng(12)
-    X = pd.DataFrame({"region": rng.choice(list("ABCD"), 3000), "age": rng.uniform(18, 75, 3000)})
+    n = 800
+    X = pd.DataFrame({"region": rng.choice(list("ABCD"), n), "age": rng.uniform(18, 75, n)})
     X = pd.concat([X, pd.DataFrame({"region": "T", "age": [30.0, 30.0]})], ignore_index=True)
     mean = np.exp(-0.5 + 0.3 * np.sin(X.age / 9.0))
     levels = [*"ABCDT", *["no rows"] * select]
@@ -795,17 +798,24 @@ def test_beside_a_thin_region_the_parts_are_the_tables_and_have_exact_errors(
             return design_by_predict(model, frame)
         return designs_by_predict(model, frame)["location"]
 
+    read_exact = None if kind == "SuperLSS" else solved(penalised_rows(model, X, design(X)))
+
     def exact(T):
         if kind == "SuperLSS":
             return errors_of(T, blocks_of(model)["location"])
-        left_open, error = solved(penalised_rows(model, X, design(X)))(T)
+        left_open, error = read_exact(T)
         assert not left_open.any()
         return error
 
     # An unseen region evaluates at the common curve.
-    own, common = (
-        design(rows.assign(**to)) - design(typical.assign(**to)) for to in ({}, {"region": "Z"})
+    probed = design(
+        pd.concat(
+            [rows, typical, rows.assign(region="Z"), typical.assign(region="Z")], ignore_index=True
+        )
     )
+    nr, nt = len(rows), len(typical)
+    own = probed[:nr] - probed[nr : nr + nt]
+    common = probed[nr + nt : 2 * nr + nt] - probed[2 * nr + nt :]
     for name, T in (("age", common), ("age:region:sz", own - common)):
         np.testing.assert_allclose(errors[name], exact(T), rtol=1e-5, atol=1e-9)
 
@@ -822,12 +832,13 @@ def test_beside_a_thin_region_the_parts_are_the_tables_and_have_exact_errors(
 def test_a_town_in_its_county_beside_curves_by_region(curves, discrete) -> None:
     """Aliased categoricals beside ``fs`` or ``sz`` factor smooths must blank only undetermined rows without blanking ordinary rows beside thin regions."""
     rng = np.random.default_rng(3)
-    region, age = rng.integers(0, 12, 3000), rng.uniform(0.0, 1.0, 3000)
+    n = 800
+    region, age = rng.integers(0, 12, n), rng.uniform(0.0, 1.0, n)
     thin = 5 * ("thin" in curves)
     for one in range(thin):
         region[np.flatnonzero(region == one)[1 + one % 2 :]] = 11
     X = pd.DataFrame({"region": [f"r{one:02d}" for one in region], "age": age})
-    X = X.assign(town=rng.choice(list(TOWNS), 3000)).assign(county=lambda d: d.town.map(TOWNS))
+    X = X.assign(town=rng.choice(list(TOWNS), n)).assign(county=lambda d: d.town.map(TOWNS))
     eta = 0.8 * np.sin(4.0 * age) + 0.25 * np.sin(5.0 * age + region) + 0.2 * (X.town == "u")
     by_region = FactorSmooth("age", group="region", basis=curves[:2], k=6, name="curves")
     features = {
@@ -843,9 +854,9 @@ def test_a_town_in_its_county_beside_curves_by_region(curves, discrete) -> None:
     read = solved(penalised_rows(model, X, design_by_predict(model, X)))
     assert not said_by(lambda: model.predict(rows))[1]
 
+    T0 = design_by_predict(model, rows)
     for reference in (None, rows.iloc[[0]]):
-        T = design_by_predict(model, rows)
-        T -= 0.0 if reference is None else design_by_predict(model, reference)
+        T = T0 if reference is None else T0 - T0[:1]
         asked = {"reference": reference, "se_fit": True}
         row, said = said_by(lambda: model.predict_link(rows, **asked)[1])
         parts, more = said_by(lambda: model.term_contributions(rows, **asked)[1])

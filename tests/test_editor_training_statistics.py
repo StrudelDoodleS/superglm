@@ -14,6 +14,8 @@ from superglm.editor import edit
 from superglm.editor.persistence import joblib_load_bytes
 from tests._no_mean_fixture import CELLS, CELLS_Y, TRAIN, TRAIN_Y, editor_fit, negative_power_lss
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 
 @pytest.mark.parametrize(("split", "label"), [("validation", "Validation"), ("test", "Test")])
 def test_holdout_fallback_is_labelled_even_when_no_row_can_be_quoted(tmp_path, split, label):
@@ -82,7 +84,7 @@ def test_zero_weight_tweedie_row_has_no_effect_on_training_statistics():
 
 def test_default_edit_rescores_exact_offset_rows_after_an_explicit_score():
     rng = np.random.default_rng(697)
-    X = pd.DataFrame({"x": rng.uniform(size=300)})
+    X = pd.DataFrame({"x": rng.uniform(size=120)})
     offset = rng.uniform(-0.4, 0.5, len(X))
     weights = np.linspace(1.0, 3.0, len(X))
     y = np.sin(8.0 * X["x"].to_numpy()) + offset + rng.normal(0, 0.05, len(X))

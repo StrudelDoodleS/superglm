@@ -375,7 +375,8 @@ def test_the_optimizer_shares_one_entry_between_its_fits_and_releases_it_on_retu
         model.fit_reml(pd.DataFrame({"x": x}), y, max_reml_iter=3)
     assert len(created) == 1  # one owner for the run, however many fits it makes
     assert len(owners) >= 3 and set(owners) == {0}  # the candidates and the trials share it
-    gc.collect()
+    if any(reference() is not None for reference in created):
+        gc.collect()
     assert all(reference() is None for reference in created)
 
 

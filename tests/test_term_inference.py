@@ -1,6 +1,8 @@
 """Tests for term_inference API and enriched summary."""
 
 import warnings
+from copy import copy
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -18,8 +20,8 @@ from superglm import (
 )
 
 
-@pytest.fixture
-def sample_data():
+@cache
+def _sample_data():
     rng = np.random.default_rng(42)
     n = 500
     age = rng.uniform(18, 85, n)
@@ -32,8 +34,13 @@ def sample_data():
     return X, y, sample_weight
 
 
-@pytest.fixture
-def fitted_model(sample_data):
+@pytest.fixture(scope="module")
+def sample_data():
+    return _sample_data()
+
+
+@pytest.fixture(scope="module")
+def _shared_fit(sample_data):
     X, y, sample_weight = sample_data
     model = SuperGLM(
         penalty="group_lasso",
@@ -44,6 +51,37 @@ def fitted_model(sample_data):
             "density": Numeric(),
         },
     )
+    model.fit(X, y, sample_weight=sample_weight)
+    return model
+
+
+@pytest.fixture
+def fitted_model(_shared_fit):
+    # Shallow copy keeps lazy covariance caches cold per test while sharing the fit.
+    return copy(_shared_fit)
+
+
+@cache
+def _age_region_model():
+    X, y, sample_weight = _sample_data()
+    model = SuperGLM(
+        penalty="group_lasso",
+        selection_penalty=0.01,
+        features={"age": Spline(n_knots=10, penalty="ssp"), "region": Categorical(base="first")},
+    )
+    model.fit(X, y, sample_weight=sample_weight)
+    return model
+
+
+@cache
+def _age_only_model(kind: str | None = None):
+    X, y, sample_weight = _sample_data()
+    spec = (
+        Spline(n_knots=10, penalty="ssp")
+        if kind is None
+        else Spline(kind=kind, n_knots=10, penalty="ssp")
+    )
+    model = SuperGLM(penalty="group_lasso", selection_penalty=0.01, features={"age": spec})
     model.fit(X, y, sample_weight=sample_weight)
     return model
 
@@ -286,7 +324,7 @@ class TestTermInferencePolynomialResolution:
     session -- was unusable on a ``Polynomial`` at any resolution but 200.
     """
 
-    @pytest.fixture
+    @pytest.fixture(scope="module")
     def poly_model(self, sample_data):
         X, y, sample_weight = sample_data
         model = SuperGLM(
@@ -379,15 +417,7 @@ class TestToDataFrame:
 class TestEnrichedSummary:
     def test_spline_row_has_edf(self, sample_data):
         X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={
-                "age": Spline(n_knots=10, penalty="ssp"),
-                "region": Categorical(base="first"),
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_region_model()
         m = model.metrics(X, y, sample_weight=sample_weight)
         s = m.summary()
         text = str(s)
@@ -395,15 +425,7 @@ class TestEnrichedSummary:
 
     def test_spline_row_has_lambda(self, sample_data):
         X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={
-                "age": Spline(n_knots=10, penalty="ssp"),
-                "region": Categorical(base="first"),
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_region_model()
         m = model.metrics(X, y, sample_weight=sample_weight)
         s = m.summary()
         text = str(s)
@@ -411,31 +433,13 @@ class TestEnrichedSummary:
 
     def test_spline_row_has_rank(self, sample_data):
         X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={
-                "age": Spline(n_knots=10, penalty="ssp"),
-                "region": Categorical(base="first"),
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_region_model()
         text = str(model.metrics(X, y, sample_weight=sample_weight).summary())
         assert "rank=" in text
 
-    def test_non_spline_terms_unaffected(self, sample_data):
+    def test_non_spline_terms_unaffected(self, sample_data, fitted_model):
         X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={
-                "age": Spline(n_knots=10, penalty="ssp"),
-                "region": Categorical(base="first"),
-                "density": Numeric(),
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        m = model.metrics(X, y, sample_weight=sample_weight)
+        m = fitted_model.metrics(X, y, sample_weight=sample_weight)
         s = m.summary()
         # Check that non-spline rows still have normal coef/se/z/p format
         text = str(s)
@@ -444,12 +448,7 @@ class TestEnrichedSummary:
 
     def test_coef_rows_have_metadata(self, sample_data):
         X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(kind="ps", n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model("ps")
         m = model.metrics(X, y, sample_weight=sample_weight)
         s = m.summary()
         spline_rows = [r for r in s._coef_rows if r.is_spline]
@@ -509,12 +508,7 @@ class TestModelDiagnosticsSplineKeys:
     def test_diagnostics_and_metrics_summary_agree(self, sample_data):
         """Both report the same edf/lambda for the same spline group."""
         X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model()
 
         diag = model.diagnostics()
         rich = model.metrics(X, y, sample_weight=sample_weight).summary()
@@ -590,25 +584,13 @@ class TestSplineKinds:
         [("bs", "BSplineSmooth"), ("ns", "NaturalSpline"), ("cr", "CubicRegressionSpline")],
     )
     def test_term_inference_spline_kind(self, sample_data, kind, expected_class):
-        X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(kind=kind, n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model(kind)
         ti = model.term_inference("age")
         assert ti.spline.kind == expected_class
 
     @pytest.mark.parametrize("kind", ["bs", "ns", "cr"])
     def test_se_finite_all_kinds(self, sample_data, kind):
-        X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(kind=kind, n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model(kind)
         ti = model.term_inference("age")
         assert np.all(np.isfinite(ti.se_log_relativity))
 
@@ -644,13 +626,7 @@ class TestInteractionInference:
 class TestCenteringMetadata:
     def test_spline_default_native_centering(self, sample_data):
         """Default centering='native' returns the canonical fitted term."""
-        X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model()
         ti = model.term_inference("age")
         assert ti.centering_mode == "training_mean_zero_unweighted"
 
@@ -673,26 +649,14 @@ class TestCenteringMetadata:
 
     def test_spline_explicit_mean_centering(self, sample_data):
         """centering='mean' shifts so geometric mean of relativities = 1."""
-        X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model()
         ti = model.term_inference("age", centering="mean")
         assert ti.centering_mode == "mean"
         assert abs(np.mean(ti.log_relativity)) < 1e-10
 
     def test_reconstruct_matches_native_term_inference(self, sample_data):
         """reconstruct_feature() and term_inference(centering='native') agree."""
-        X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model()
         raw = model.reconstruct_feature("age")
         ti = model.term_inference("age", centering="native")
         np.testing.assert_allclose(raw["log_relativity"], ti.log_relativity, atol=1e-12)
@@ -706,13 +670,7 @@ class TestCenteringMetadata:
         relativity -- needs it recorded, and needs it to be the number that was
         subtracted, exactly, on every element.
         """
-        X, y, sample_weight = sample_data
-        model = SuperGLM(
-            penalty="group_lasso",
-            selection_penalty=0.01,
-            features={"age": Spline(n_knots=10, penalty="ssp")},
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model = _age_only_model()
 
         native = model.term_inference("age", centering="native")
         mean = model.term_inference("age", centering="mean")

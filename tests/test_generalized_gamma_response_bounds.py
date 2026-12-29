@@ -42,6 +42,7 @@ from __future__ import annotations
 import itertools
 import math
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -107,9 +108,9 @@ def _fit(form: str, y, **kwargs) -> np.ndarray:
     return np.array([first, sigma, q])
 
 
-def _law(mu, sigma, q):
+def _law_parameters(mu, sigma, q):
     shape = 1.0 / q**2
-    return stats.gengamma(shape, q / sigma, scale=np.exp(mu) * shape ** (-sigma / q))
+    return dict(a=shape, c=q / sigma, scale=np.exp(mu) * shape ** (-sigma / q))
 
 
 def _draw(rng, n, mu=1.0, sigma=0.6, q=0.5):
@@ -133,9 +134,9 @@ def _mle(negative_log_likelihood, start) -> np.ndarray:
 # -- fits against scipy -------------------------------------------------------
 
 
-@pytest.mark.parametrize("form", _FORMS)
-@pytest.mark.parametrize("kind", ["truncated", "censored"])
-def test_intercept_fits_match_direct_maximum_likelihood(form, kind):
+@cache
+def _intercept_problem(kind):
+    """Shared truncated/censored draw and SciPy optimum in location coordinates for both parametrisations."""
     rng = np.random.default_rng(560)
     y = _draw(rng, 3_000)
     if kind == "truncated":
@@ -148,15 +149,21 @@ def test_intercept_fits_match_direct_maximum_likelihood(form, kind):
         bounds = {"censored": hit}
 
     def nll(mu, sigma, q):
-        law = _law(mu, sigma, q)
-        rows = law.logpdf(paid)
+        params = _law_parameters(mu, sigma, q)
+        rows = stats.gengamma.logpdf(paid, **params)
         if kind == "censored":
-            rows = np.where(hit, law.logsf(limit), rows)
+            rows = np.where(hit, stats.gengamma.logsf(limit, **params), rows)
         else:
-            rows = rows - law.logsf(floor)
+            rows = rows - stats.gengamma.logsf(floor, **params)
         return -math.fsum(rows)
 
-    expected = _mle(nll, (1.2, 0.5, 0.3))
+    return paid, bounds, _mle(nll, (1.2, 0.5, 0.3))
+
+
+@pytest.mark.parametrize("form", _FORMS)
+@pytest.mark.parametrize("kind", ["truncated", "censored"])
+def test_intercept_fits_match_direct_maximum_likelihood(form, kind):
+    paid, bounds, expected = _intercept_problem(kind)
     np.testing.assert_allclose(_fit(form, paid, **bounds), expected, rtol=1e-6)
     # Reading the same rows as complete is the unfixed behaviour, and it is biased.
     complete = _fit(form, paid)
@@ -172,8 +179,11 @@ def test_left_censored_rows_and_frequency_weights_match_scipy():
     paid = np.maximum(y, floor)
 
     def nll(mu, sigma, q):
-        law = _law(mu, sigma, q)
-        return -math.fsum(weight * np.where(hit, law.logcdf(floor), law.logpdf(paid)))
+        params = _law_parameters(mu, sigma, q)
+        rows = np.where(
+            hit, stats.gengamma.logcdf(floor, **params), stats.gengamma.logpdf(paid, **params)
+        )
+        return -math.fsum(weight * rows)
 
     fitted = _fit(
         "location",

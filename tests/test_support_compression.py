@@ -439,11 +439,11 @@ def test_compression_does_not_change_fitted_results(monkeypatch):
     from superglm.features.spline import Spline
 
     rng = np.random.default_rng(7)
-    n = 4000
+    n = 2000
     frame = pd.DataFrame(
         {
-            "age": rng.integers(18, 90, n).astype(float),
-            "bm": rng.integers(50, 130, n).astype(float),
+            "age": rng.integers(18, 50, n).astype(float),
+            "bm": rng.integers(50, 80, n).astype(float),
         }
     )
     weights = rng.uniform(0.2, 1.0, n)
@@ -556,12 +556,12 @@ def test_hash_scan_chunks_honor_the_byte_ceiling(monkeypatch):
     """Review finding: fixed 65,536-row chunks densify gigabytes on wide
     tensor bases before any gate runs. Chunks must be sized in bytes."""
     rng = np.random.default_rng(21)
-    n, p_b = 5000, 256
+    n, p_b = 1500, 128
     basis = sp.csr_matrix(rng.normal(size=(n, p_b)))  # distinct rows a.s.
     calls = []
     _count_row_densifies(monkeypatch, calls)
 
-    budget = 1 << 20  # 1 MiB => 512 rows per chunk at p_b=256
+    budget = 1 << 18  # 256 KiB => 256 rows per chunk at p_b=128
     assert detect_row_support(basis, max_support_bytes=budget) is None
     assert calls == []  # the compiled scan of a canonical CSR basis densifies nothing
     basis.has_canonical_format = False
@@ -822,7 +822,7 @@ def test_spline_cat_declines_when_the_covariate_never_repeats():
     from superglm._group_matrix._group_matrix_core import SplineCategoricalGroupMatrix
 
     gen = np.random.default_rng(12)
-    n = 6000
+    n = 1500
     frame = pd.DataFrame(
         {"x": gen.gamma(2.0, 1.5, n), "f": pd.Categorical(gen.integers(0, 3, n).astype(str))}
     )
@@ -1132,27 +1132,27 @@ def test_expanded_cross_gram_is_chunked_by_bytes(monkeypatch):
     from tests._exact_reference import exact_weighted_gram
 
     gen = np.random.default_rng(43)
-    n_rows, p_i, p_j = 50_000, 20, 20
-    b_i = gen.normal(size=(400, p_i))
-    b_j = gen.normal(size=(350, p_j))
-    idx_i = gen.integers(0, 400, n_rows).astype(np.intp)
-    idx_j = gen.integers(0, 350, n_rows).astype(np.intp)
+    n_rows, p_i, p_j = 2_000, 20, 20
+    b_i = gen.normal(size=(100, p_i))
+    b_j = gen.normal(size=(80, p_j))
+    idx_i = gen.integers(0, 100, n_rows).astype(np.intp)
+    idx_j = gen.integers(0, 80, n_rows).astype(np.intp)
     weights = np.abs(gen.normal(1.0, 0.2, n_rows))
 
     aggregates = _spy_on_support_aggregates(monkeypatch)
     expanded = _spy_on_row_expansion(monkeypatch)
-    budget = 1 << 14  # 16 KiB: five of the twenty columns per pass
+    budget = 80 * 5 * 8  # five of the twenty columns per pass
     actual = algebra._support_support_raw_cross(b_i, idx_i, b_j, idx_j, weights, max_bytes=budget)
 
     assert not expanded
     assert len(aggregates) > 1, "expected the aggregate to be built in column passes"
     for rows, columns, _ in aggregates:
-        assert rows == 350 and rows * columns * 8 <= budget
+        assert rows == 80 and rows * columns * 8 <= budget
     assert sum(columns for _, columns, _ in aggregates) == p_i  # every column once
     x, y = b_i[idx_i], b_j[idx_j]
     magnitude = exact_weighted_gram(np.abs(x), np.abs(y), np.abs(weights))
     error = np.abs(actual - exact_weighted_gram(x, y, weights))
-    assert np.all(error <= _support_cross_bound(n_rows, 350) * magnitude)
+    assert np.all(error <= _support_cross_bound(n_rows, 80) * magnitude)
 
 
 def test_support_cross_peak_memory_is_its_byte_budget():
@@ -1192,7 +1192,7 @@ def test_support_cross_aggregates_the_narrow_side_within_its_rounding_bound(monk
     from tests._exact_reference import exact_weighted_gram
 
     gen = np.random.default_rng(45)
-    n_rows, n_i, n_j = 30_000, 2_400, 1_300
+    n_rows, n_i, n_j = 2_000, 300, 200
     b_i = gen.normal(size=(n_i, 9))
     b_j = gen.normal(size=(n_j, 40))
     idx_i = gen.integers(0, n_i, n_rows).astype(np.intp)
@@ -1656,10 +1656,12 @@ def _mixed_spline_cat_pair(n, rows, seed):
     gen = np.random.default_rng(seed)
     compressed = _spline_cat_support_block(n, 400, 5, 3, rows, seed=seed + 1)
 
+    col0 = gen.integers(0, 6, size=n)
+    col1 = (col0 + gen.integers(1, 6, size=n)) % 6
+    row_idx = np.arange(n)
     base = np.zeros((n, 6))
-    for row in range(n):
-        cols = gen.choice(6, size=2, replace=False)
-        base[row, cols] = gen.normal(size=2)
+    base[row_idx, col0] = gen.normal(size=n)
+    base[row_idx, col1] = gen.normal(size=n)
     csr = SplineCategoricalGroupMatrix(sp.csr_matrix(base), gen.normal(size=(6, 2)), rows)
     csr.spline_cat_feature = "f"
     csr.spline_cat_level = "1"
@@ -2536,7 +2538,7 @@ def test_decomposed_exact_tensor_detects_and_stores_one_support(monkeypatch):
 # distinct build must reproduce bit for bit.
 
 
-def _distinct_build_case(seed=31, n=6000):
+def _distinct_build_case(seed=31, n=2400):
     import pandas as pd
 
     from superglm import Categorical, Spline, SuperGLM
@@ -2544,8 +2546,8 @@ def _distinct_build_case(seed=31, n=6000):
     gen = np.random.default_rng(seed)
     frame = pd.DataFrame(
         {
-            "a": gen.integers(18, 90, n).astype(float),
-            "b": gen.integers(0, 30, n).astype(float),
+            "a": gen.choice(np.linspace(18.0, 90.0, 37), n),
+            "b": gen.integers(0, 20, n).astype(float),
             "c": np.round(gen.gamma(2.0, 3.0, n), 1),
             # "s" is a declared level no training row carries.
             "g": pd.Categorical(gen.choice(["p", "q", "r"], n), categories=["p", "q", "r", "s"]),

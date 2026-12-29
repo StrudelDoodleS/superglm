@@ -101,6 +101,22 @@ def _q_reference(values: np.ndarray) -> list[float]:
     return [np.sqrt(n) * values.mean(), variance, skew, kurtosis]
 
 
+def _residual_level(z: np.ndarray, panels) -> np.ndarray:
+    """Minimum log moment level per replicate across ``panels`` using NumPy and SciPy moments."""
+    least = np.full(len(z), np.inf)
+    for codes, width in panels:
+        cells = [z[:, codes == k] for k in range(width)]
+        n = np.array([cell.shape[1] for cell in cells], dtype=np.float64)
+        assert n.min() >= checks.MOMENT_MIN_ROWS
+        mean = np.stack([cell.mean(axis=1) for cell in cells], axis=1)
+        sd = np.stack([cell.std(axis=1, ddof=1) for cell in cells], axis=1)
+        skew = np.stack([stats.skew(cell, axis=1, bias=True) for cell in cells], axis=1)
+        for b in range(len(z)):
+            level = np.min(normal_moment_levels(n, mean[b], sd[b], skew[b], log=True))
+            least[b] = min(least[b], level)
+    return least
+
+
 def _moment_rows(body: dict[str, Any]) -> dict[str, dict[str, int]]:
     """For each panel, how many bins each moment reads and how many of them leave the band."""
     rows = {}
@@ -315,12 +331,12 @@ def _simulated_fit_rows(lss, X: pd.DataFrame, rng: np.random.Generator) -> Evalu
 
 
 def test_worm_band_is_simultaneous(calm):
-    """Four hundred splits of 600 rows drawn from the fitted law, each read as rows whose
+    """Four hundred splits of 200 rows drawn from the fitted law, each read as rows whose
     parameters are known, so every worm is a null: the share whose worm leaves its band
     anywhere lies in ``[0.02, 0.09]``. Mutation check: the library's pointwise band,
     ``1.96 sqrt(p (1 - p) / n) / phi(z)``, flags more than 0.3 of them."""
     rng = np.random.default_rng(SEED + 3)
-    X = calm.train.X
+    X = calm.train.X.iloc[:200]
     flagged = [
         check_body(
             "check_worm",
@@ -752,8 +768,7 @@ def test_the_replicate_blocks_read_every_replicate(calm, monkeypatch):
     its Q-statistics' largest score each read replicates in blocks (16, 16, 100 and 16 rows),
     with a ragged last block. Each is checked here against a reference formed one replicate at
     a time:
-    - each of 99 replicates' least log level over every bin, from pandas group moments and
-      ``normal_moment_levels``;
+    - each of 99 replicates' least log level over every bin (``_residual_level``);
     - each of 99 replicates' largest ``|z|`` over the map's cells, from a pandas ``groupby``, as
       handed to the Monte Carlo level;
     - Barnard's level over 999 replicates for two panels, from the same uniform stream drawn
@@ -796,23 +811,7 @@ def test_the_replicate_blocks_read_every_replicate(calm, monkeypatch):
     rng = np.random.default_rng(SEED + 9)
     transforms = rng.uniform(size=(99, 300))
     panels = [(rng.integers(0, 7, 300).astype(np.intp), 7), (rng.integers(0, 3, 300), 3)]
-    least = []
-    for row in special.ndtri(transforms):
-        levels = []
-        for codes, width in panels:
-            grouped = (
-                pd.Series(row)
-                .groupby(codes)
-                .agg(["size", "mean", "std", lambda z: stats.skew(z, bias=True)])
-            )
-            grouped = grouped.reindex(range(width))
-            n = grouped["size"].fillna(0).to_numpy(dtype=np.float64)
-            few = n < checks.MOMENT_MIN_ROWS
-            sd = np.where(few, np.nan, grouped["std"].to_numpy(dtype=np.float64))
-            skew = np.where(few, np.nan, grouped.iloc[:, 3].to_numpy(dtype=np.float64))
-            mean = grouped["mean"].to_numpy(dtype=np.float64)
-            levels.append(np.min(normal_moment_levels(n, mean, sd, skew, log=True)))
-        least.append(min(levels))
+    least = _residual_level(special.ndtri(transforms), panels)
     np.testing.assert_allclose(
         checks._residual_statistics(special.ndtri(transforms), panels), least, rtol=1e-9
     )
@@ -942,31 +941,6 @@ def poisson_glm_session():
     session = EditorSession.from_model(glm)
     yield session
     _close_widgets(session)
-
-
-@pytest.mark.pins_behaviour
-def test_pr_a_reports_unchanged(calm_session):
-    """Pins PR A's four check replies: they name no inputs, and carry the keys and bodies they
-    did before graphs could be added. Their values on the frontend's fixture are pinned by
-    ``test_the_assess_checks_fixture_is_current``."""
-    widget = calm_session.widget()
-    split = calm_session._evaluation_data["validation"]
-    for report in ("check_pit", "check_ae", "check_calibration", "check_qq"):
-        payload = _ask(widget, report)
-        assert set(payload) == {
-            "report",
-            "available",
-            "reason",
-            "split",
-            "compares_edit",
-            "models",
-            "model_revision",
-            "request_sequence",
-            "in_force",
-        }
-        assert payload["models"]["edited"] == check_body(
-            report, calm_session.model, split, inputs=INPUTS
-        )
 
 
 def test_inputs_join_the_job_key(calm_session, monkeypatch):

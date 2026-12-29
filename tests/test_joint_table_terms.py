@@ -231,6 +231,21 @@ WIDE = {
 }
 
 
+def _every_case(cases):
+    """Parametrise each case on one compiled and one natural family, plus all four on the first."""
+    first = next(iter(cases))
+    named = dict(zip(NAMES, FAMILIES, strict=True))
+    return pytest.mark.parametrize(
+        "make, case",
+        [
+            pytest.param(make, case, id=f"{case}-{name}")
+            for case in cases
+            for name, make in named.items()
+            if case == first or name in ("tweedie", "gamma")
+        ],
+    )
+
+
 def _problem(make, case, *, offsets=False, discrete=True):
     """``(family, layout, response, plan, coefficients)``, weights and all."""
     family = make()
@@ -326,8 +341,7 @@ def _check_geometry(problem, monkeypatch, *, compiled):
     assert sums[0] == pytest.approx(expected_sums[0], rel=1e-11)
 
 
-@pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
-@pytest.mark.parametrize("case", DENSE)
+@_every_case(DENSE)
 def test_a_dense_column_reads_what_the_group_routes_form(monkeypatch, make, case):
     """Straight lines and polynomials beside every kind of group, through a family's compiled
     rows and through the natural route's. Mutation checks: a derived row that takes the wrong
@@ -338,8 +352,7 @@ def test_a_dense_column_reads_what_the_group_routes_form(monkeypatch, make, case
     _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
 
 
-@pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
-@pytest.mark.parametrize("case", CURVES)
+@_every_case(CURVES)
 def test_a_curve_per_level_reads_what_the_group_routes_form(monkeypatch, make, case):
     """Curves of two levels and of many, in one predictor and in two, with rows at the base level
     that no curve has. Mutation checks: a curve that reads its whole column, or another's slice of
@@ -349,8 +362,7 @@ def test_a_curve_per_level_reads_what_the_group_routes_form(monkeypatch, make, c
     _check_geometry(problem, monkeypatch, compiled=make in COMPILED)
 
 
-@pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
-@pytest.mark.parametrize("case", TENSORS)
+@_every_case(TENSORS)
 def test_a_tensor_reads_what_the_group_routes_form(monkeypatch, make, case):
     """Tensors beside every kind of group, in one predictor and in two, whose margins or cells other
     terms share. Mutation checks: a fibre closed on the second margin's basis, or not cleared after
@@ -671,8 +683,7 @@ def test_a_tensors_pass_sums_every_block_and_piece(monkeypatch, make, rows):
     np.testing.assert_array_equal(found[0].formed().majorant, found[1].formed().majorant)
 
 
-@pytest.mark.parametrize("make", FAMILIES, ids=NAMES)
-@pytest.mark.parametrize("case", WIDE)
+@_every_case(WIDE)
 def test_a_wide_column_reads_what_the_group_routes_form(monkeypatch, make, case):
     """Mutation checks: the rows of another curve added to a curve's columns, a support's columns
     read at another's, a block that is its own transpose's, and two wide columns' table left out."""

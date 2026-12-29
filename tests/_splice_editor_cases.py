@@ -116,10 +116,11 @@ def book(n: int = N, seed: int = SEED) -> tuple[pd.DataFrame, np.ndarray, np.nda
     return X, y, counts
 
 
-def _fit(splice, X, y, counts, **kwargs):
+def _fit(splice, X, y, counts, *, lambdas=None, **kwargs):
+    fit = splice.fit_reml if lambdas is None else functools.partial(splice.fit, lambdas=lambdas)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return splice.fit_reml(X, y, counts, **kwargs)
+        return fit(X, y, counts, **kwargs)
 
 
 def _splice(method: str, body=None, **kwargs):
@@ -152,11 +153,26 @@ def _with_excluded_rows(X, y, counts, n: int = 1_500):
     return X, y, counts
 
 
-def build_case(kind: str) -> SpliceCase:
-    """A new fitted splice of ``kind``: split, layer, gg_body, censored, offset, tail_shape,
-    interaction, excluded_split, excluded_layer, offset_term, auto_columns, mixed_offsets or
-    code_compact."""
-    X, y, counts = book()
+# Fixed smoothing strengths for compact cases; 0.5 keeps the tail's U-shaped age curve.
+_FIXED_AGE = {"body.mean:age#wiggle": 10.0, "tail.scale:age#wiggle": 0.5}
+_FIXED = {
+    **dict.fromkeys(("mixed_offsets", "code_compact", "offset_term", "auto_columns"), {}),
+    "interaction": dict.fromkeys(
+        (
+            "body.mean:age#wiggle",
+            "body.mean:spread#wiggle",
+            "body.mean:age:spread#margin_age",
+            "body.mean:age:spread#margin_spread",
+        ),
+        10.0,
+    ),
+}
+
+
+def build_case(kind: str, n: int = N, *, fixed: bool = False) -> SpliceCase:
+    """Fit splice case ``kind`` on ``n`` rows, by REML or at fixed smoothing when ``fixed=True``."""
+    X, y, counts = book(n)
+    fit = functools.partial(_fit, lambdas=_FIXED.get(kind, _FIXED_AGE) if fixed else None)
     if kind == "mixed_offsets":
         # The chance above's offset from three sources, an array, a column and an array, whose
         # sum in that order (the fit's) and the column plus the arrays' sum (opening's, with
@@ -171,7 +187,7 @@ def build_case(kind: str) -> SpliceCase:
             exceedance_offset=[first, "shift", second],
         )
         offsets = {"exceedance": first + second}
-        return SpliceCase(_fit(splice, X, y, counts), X, y, counts, offsets=offsets)
+        return SpliceCase(fit(splice, X, y, counts), X, y, counts, offsets=offsets)
     if kind == "code_compact":
         # A chance above that reads an integer-coded category no other piece reads and keeps no
         # training rows (retain_fit_state=False). On the rows of positive count, an even number,
@@ -199,12 +215,12 @@ def build_case(kind: str) -> SpliceCase:
             ),
             threshold=U,
         )
-        return SpliceCase(_fit(splice, X, y, counts), X, y, counts)
+        return SpliceCase(fit(splice, X, y, counts), X, y, counts)
     if kind in ("excluded_split", "excluded_layer"):
-        X, y, counts = _with_excluded_rows(X, y, counts)
+        X, y, counts = _with_excluded_rows(X, y, counts, n // 2)
         method = kind.removeprefix("excluded_")
         extra = {"exceedance_offset": "shift"} if method == "split" else {}
-        return SpliceCase(_fit(_splice(method, **extra), X, y, counts), X, y, counts)
+        return SpliceCase(fit(_splice(method, **extra), X, y, counts), X, y, counts)
     if kind in ("offset_term", "auto_columns"):
         # A chance above built by hand: a term on its own offset, or the spline shorthand,
         # under which SuperGLM reads every other column of X as well.
@@ -233,17 +249,17 @@ def build_case(kind: str) -> SpliceCase:
             threshold=U,
         )
         offsets = {"exceedance": shift} if kind == "offset_term" else None
-        return SpliceCase(_fit(splice, X, y, counts), X, y, counts, offsets=offsets)
+        return SpliceCase(fit(splice, X, y, counts), X, y, counts, offsets=offsets)
     if kind in ("split", "layer"):
-        return SpliceCase(_fit(_splice(kind), X, y, counts), X, y, counts)
+        return SpliceCase(fit(_splice(kind), X, y, counts), X, y, counts)
     if kind == "gg_body":
         return SpliceCase(
-            _fit(_splice("split", body=sg.GeneralizedGammaLSS()), X, y, counts), X, y, counts
+            fit(_splice("split", body=sg.GeneralizedGammaLSS()), X, y, counts), X, y, counts
         )
     if kind == "censored":
         censored = np.zeros(len(y), dtype=bool)
         censored[np.flatnonzero((y > U) & (counts > 0))[:5]] = True
-        fitted = _fit(_splice("layer"), X, y, counts, censored=censored)
+        fitted = fit(_splice("layer"), X, y, counts, censored=censored)
         return SpliceCase(fitted, X, y, counts, censored=censored)
     if kind == "offset":
         shift = np.linspace(-0.3, 0.3, len(y))
@@ -256,7 +272,7 @@ def build_case(kind: str) -> SpliceCase:
             terms=[s("age", kind="cr", k=8), cat("group")],
             method="layer",
         )
-        return SpliceCase(_fit(splice, X, y, counts), X, y, counts, offsets={"body.mean": shift})
+        return SpliceCase(fit(splice, X, y, counts), X, y, counts, offsets={"body.mean": shift})
     if kind == "tail_shape":
         # A tail whose shape varies with a column: its shape terms are never opened.
         tail = sg.GeneralizedParetoLSS()
@@ -270,7 +286,7 @@ def build_case(kind: str) -> SpliceCase:
             terms=[s("age", kind="cr", k=8), cat("group")],
             method="layer",
         )
-        return SpliceCase(_fit(splice, X, y, counts), X, y, counts)
+        return SpliceCase(fit(splice, X, y, counts), X, y, counts)
     if kind == "interaction":
         # A body mean with a tensor interaction of two numeric columns.
         X = X.assign(spread=np.random.default_rng(5).uniform(0.0, 1.0, len(y)))
@@ -282,8 +298,17 @@ def build_case(kind: str) -> SpliceCase:
             terms=[cat("group")],
             method="layer",
         )
-        return SpliceCase(_fit(splice, X, y, counts), X, y, counts)
+        return SpliceCase(fit(splice, X, y, counts), X, y, counts)
     raise ValueError(f"no splice case {kind!r}")
+
+
+@functools.cache
+def compact_case(kind: str) -> SpliceCase:
+    return build_case(kind, 500, fixed=True)
+
+
+compact_split_case = functools.partial(compact_case, "split")
+compact_layer_case = functools.partial(compact_case, "layer")
 
 
 @functools.cache

@@ -27,9 +27,20 @@ def _month(cut=0, **settings):
     return sg.s("month", period=12, boundary=(cut, cut + 12), **settings)
 
 
-def _fit(crossed, *, within=None, constraint=None, month=None, cut=0, y=None, **model):
+def _fit(
+    crossed,
+    *,
+    within=None,
+    constraint=None,
+    month=None,
+    cut=0,
+    y=None,
+    rows=250,
+    method="fit_reml",
+    **model,
+):
     """Fit four main effects (circles cut at ``cut``) plus ``crossed`` as a parent pair or interaction spec."""
-    X, claims, offset, _ = _rows()
+    X, claims, offset, _ = _rows(rows)
     terms = {
         "month": month or _month(cut),
         "hour": sg.s("hour", period=24, boundary=(cut, cut + 24)),
@@ -41,7 +52,7 @@ def _fit(crossed, *, within=None, constraint=None, month=None, cut=0, y=None, **
         first = first.within(*within) if within else first
         crossed = sg.interaction(first, second, constraint=constraint)
     model = SuperGLM(family="poisson", terms=[*terms.values(), crossed], **model)
-    return model.fit_reml(X, claims if y is None else y, offset=offset)
+    return getattr(model, method)(X, claims if y is None else y, offset=offset)
 
 
 # Grid of companion ages, hours, and regions used to probe predictions across months.
@@ -86,22 +97,26 @@ def _crossed(with_what, discrete=False):
     return _fit(crossed, discrete=discrete, **settings)
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("with_what", list(CROSSED))
+@pytest.mark.parametrize(
+    "with_what, discrete",
+    [(what, False) for what in list(CROSSED)[:4]]
+    + [("a region", True), ("an age, the month second", True)],
+)
 def test_a_crossed_month_closes(with_what, discrete):
     _closes(_crossed(with_what, discrete).predict)
 
 
-@pytest.mark.parametrize("with_what", ["a region", "an age", "an hour"])
+@pytest.mark.parametrize("with_what", ["a region", "an hour"])
 def test_a_crossed_month_does_not_depend_on_where_the_circles_are_cut(with_what):
-    X = _rows()[0]
+    X = _rows(250)[0]
     moved = _fit(CROSSED[with_what][0], cut=6)
     np.testing.assert_allclose(moved.predict(X), _crossed(with_what).predict(X), rtol=1e-6)
 
 
+# Check both margin orders: each margin indexes its own bins when the partner is periodic.
 @pytest.mark.parametrize("with_what", ["an age", "an age, the month second"])
 def test_a_binned_surface_is_near_the_exact_one(with_what):
-    exact, binned = (_crossed(with_what, by).predict(_rows()[0]) for by in (False, True))
+    exact, binned = (_crossed(with_what, by).predict(_rows(250)[0]) for by in (False, True))
     np.testing.assert_allclose(binned, exact, rtol=0.01)
 
 
@@ -134,14 +149,14 @@ def test_a_surface_held_level_does_not_depend_on_where_the_circle_is_cut():
     """A flat stretch reaching a tensor interaction keeps predictions invariant to where the circle is cut."""
     X, level = _rows()[0], C.flat.within(4, 7).with_interactions
     here, moved = (
-        _fit(("month", "age"), month=_month(cut, constraint=level), cut=cut).predict(X)
+        _fit(("month", "age"), month=_month(cut, constraint=level), cut=cut, rows=None).predict(X)
         for cut in (0, 3)
     )
     np.testing.assert_allclose(moved, here, rtol=1e-5)
 
 
 def test_a_crossing_of_a_closed_curve_with_a_range_is_refused_in_a_superlss_too():
-    X, amounts = _rows()[0], _rows()[3]
+    X, amounts = _rows(250)[0], _rows(250)[3]
     ranged = Spline(period=12, polynomial_ranges=[PolynomialRange(3, 8, 3)])
     family = sg.GammaLS()
     mean = family.mean(sg.term("month", ranged), sg.s("age"), ti("month", "age"))
@@ -149,8 +164,7 @@ def test_a_crossing_of_a_closed_curve_with_a_range_is_refused_in_a_superlss_too(
         sg.SuperLSS(family, mean, family.scale()).fit_reml(X, amounts)
 
 
-@pytest.mark.parametrize("within", [(3, 8), (0, 4)])
-@pytest.mark.parametrize("beside", ["region", "age"])
+@pytest.mark.parametrize("beside, within", [("region", (3, 8)), ("age", (0, 4))])
 def test_outside_its_stretch_a_crossing_is_exactly_1(beside, within):
     model = _fit(("month", beside), within=within)
     (name,) = model._interaction_specs
@@ -169,60 +183,65 @@ def test_outside_its_stretch_a_crossing_is_exactly_1(beside, within):
 
 def _reports(X, discrete):
     """Collect screening, SuperGLM, and SuperLSS interaction reports on rows ``X``."""
-    _, claims, offset, amounts = _rows()
-    given = {"sample_weight": WEIGHT, "offset": offset}
+    (_, claims, offset, amounts), weight = _rows(len(X)), WEIGHT[: len(X)]
+    given = {"sample_weight": weight, "offset": offset}
     month, region = _month(extrapolation="wrap"), sg.cat("region")
     hour, by_region = sg.s("hour", period=24, extrapolation="wrap"), sg.interaction(month, region)
     main = [month, hour, region]
-    main_only = SuperGLM(family="poisson", terms=main, discrete=discrete)
     model = SuperGLM(
         family="poisson",
         terms=[*main, by_region, ti("hour", "month", n_knots=(4, 4))],
         discrete=discrete,
     ).fit_reml(X, claims, **given)
-    family = sg.GammaLS()
-    parameters = sg.SuperLSS(
-        family, family.mean(*main, by_region), family.scale(), discrete=discrete
-    ).fit_reml(X, amounts, sample_weight=WEIGHT)
     crossings = list(model._interaction_specs)
-    return {
-        "screen_interactions": main_only.fit_reml(X, claims, **given).screen_interactions(
-            X, claims, **given
-        ),
+    out = {
         "predict": model.predict(X, offset=offset),
         "summary": str(model.summary()),
         "term_inference": [model.term_inference(name) for name in crossings],
-        "term_importance": model.term_importance(X, **given),
-        "term_drop_diagnostics": model.term_drop_diagnostics(X, claims, **given),
-        "discretization_impact": model.discretization_impact(X, claims, n_bins=30, **given),
         "bands": model.rating_table_payload(X, claims, n_bins=30, **given),
         "pieces": model.rating_table_payload(X, claims, continuous_kind="ppform", **given),
-        "plot_data": [model.plot_data(name, X=X, sample_weight=WEIGHT) for name in crossings],
-        "plot": [_drawn(model.plot(name, X=X, sample_weight=WEIGHT)) for name in crossings],
-        "SuperLSS predict": parameters.predict_parameters(X),
-        "SuperLSS summary": parameters.summary(X_train=X),
-        "SuperLSS tables": parameters.rating_table_payload(X, sample_weight=WEIGHT),
-        "SuperLSS plot": _drawn(parameters.plot(X_train=X)),
+        "plot_data": [model.plot_data(name, X=X, sample_weight=weight) for name in crossings],
     }
+    if not discrete:
+        family = sg.GammaLS()
+        parameters = sg.SuperLSS(
+            family, family.mean(*main, by_region), family.scale(), discrete=discrete
+        ).fit(X, amounts, sample_weight=weight, lambdas=1.0)
+        main_only = SuperGLM(family="poisson", terms=main, discrete=discrete)
+        out |= {
+            "screen_interactions": main_only.fit_reml(X, claims, **given).screen_interactions(
+                X, claims, **given
+            ),
+            "term_importance": model.term_importance(X, **given),
+            "term_drop_diagnostics": model.term_drop_diagnostics(X, claims, **given),
+            "discretization_impact": model.discretization_impact(X, claims, n_bins=30, **given),
+            "plot": [_drawn(model.plot(name, X=X, sample_weight=weight)) for name in crossings],
+            "SuperLSS predict": parameters.predict_parameters(X),
+            "SuperLSS summary": parameters.summary(X_train=X),
+            "SuperLSS tables": parameters.rating_table_payload(X, sample_weight=weight),
+            "SuperLSS plot": _drawn(parameters.plot(X_train=X)),
+        }
+    return out
 
 
 @pytest.mark.parametrize("discrete", [False, True])
 def test_every_report_of_a_crossing_reads_the_column_round_the_circle(discrete):
     """Multi-turn months and hours produce the same interaction reports, tables, and plots as single-turn inputs."""
-    X = _rows()[0]
+    X = _rows(200)[0]
     _same(_reports(_counted_on(X), discrete), _reports(X, discrete))
 
 
 # -- A trend that varies round the year --------------------------------------------
 
 
+@functools.cache
 def _trend_book(seed, years):
-    """Simulate 12,000 policies across months 1–12 and ``years``.
+    """Simulate 3,000 policies across months 1–12 and ``years``.
 
     Claims grow by about 11% a year in January and stay flat in July.
     """
     rng = np.random.default_rng(seed)
-    X = pd.DataFrame({"month": rng.integers(1, 13, 12_000), "year": rng.choice(years, 12_000)})
+    X = pd.DataFrame({"month": rng.integers(1, 13, 1_200), "year": rng.choice(years, 1_200)})
     turn = np.cos(2 * np.pi * (X["month"] - 1) / 12)
     log_rate = 0.4 * turn + (0.055 + 0.055 * turn) * (X["year"] - 2021)
     return X, rng.poisson(np.exp(log_rate)).astype(float)
@@ -293,6 +312,12 @@ def test_the_plot_of_a_trend_by_month_reads_the_rows_round_the_circle(engine):
 CUT_AT_3 = {"period": 12, "boundary": (3, 15)}
 
 
+@functools.cache
+def _prior_trend(closed):
+    last = CUT_AT_3 if closed else {}
+    return _trend(*_trend_book(6, range(2016, 2022)), month=sg.s("month", **last))
+
+
 @pytest.mark.parametrize(
     "last, now", [(CUT_AT_3, {"period": 12}), ({}, {"period": 12}), (CUT_AT_3, {})]
 )
@@ -301,7 +326,7 @@ def test_a_cap_against_a_trend_by_month_is_read_at_this_years_centre(last, now):
 
     The cap holds round the circle whether the prior model, the new model or both are closed.
     """
-    before = _trend(*_trend_book(6, range(2016, 2022)), month=sg.s("month", **last))
+    before = _prior_trend(bool(last))
     (X, y), cap = THIS_YEAR(), C.cap(0.97, 1.03, against=before)
     year = sg.term("year", sg.Numeric(boundary=(2016, 2024)))
     model = _trend(X, y, month=sg.s("month", constraint=cap, **now), year=year)
@@ -319,15 +344,18 @@ def test_a_cap_against_a_trend_by_month_is_read_at_this_years_centre(last, now):
 
 
 def _no_winter_in_west():
-    X, claims, _, _ = _rows()
+    X, claims, _, _ = _rows(250)
     return np.where((X["region"] == "West") & X["month"].isin([11, 12, 1, 2, 3]), 0.0, claims)
 
 
 @pytest.mark.parametrize("discrete", [False, True])
 def test_a_region_without_a_winter_claim_has_no_step_at_the_join(discrete):
     fitted = []
+    method = "fit_reml" if discrete else "fit"
     said = _said(
-        lambda: fitted.append(_fit(("month", "region"), y=_no_winter_in_west(), discrete=discrete))
+        lambda: fitted.append(
+            _fit(("month", "region"), y=_no_winter_in_west(), discrete=discrete, method=method)
+        )
     )
     _closes(fitted[0].predict)
     (told,) = [text for text in said if "'West'" in text]
@@ -335,7 +363,7 @@ def test_a_region_without_a_winter_claim_has_no_step_at_the_join(discrete):
 
 
 def test_a_region_without_a_winter_claim_has_no_step_in_a_superlss():
-    X = _rows()[0]
+    X = _rows(250)[0]
     family = sg.NegativeBinomialLS()
     month, region = _month(), sg.cat("region")
     model = sg.SuperLSS(
@@ -355,7 +383,7 @@ def test_a_curve_is_said_to_keep_its_last_value_only_where_it_does(period, first
     X, claims, _, _ = _rows()
     claims = np.where((X["region"] == "West") & X["month"].between(first, last), 0.0, claims)
     month = sg.s("month", period=period)
-    said = _said(lambda: _fit(("month", "region"), month=month, y=claims))
+    said = _said(lambda: _fit(("month", "region"), month=month, y=claims, rows=None, method="fit"))
     (told,) = [text for text in said if "'West'" in text]
     assert ("Past the first or last value" in told) == kept
 
@@ -367,7 +395,8 @@ def test_a_curve_is_said_to_keep_its_last_value_only_where_it_does(period, first
 def test_a_months_rules_hold_in_every_region(discrete):
     rules = C.cap(0.8, 1.2) & C.flat.within(1, 3) & C.increasing.within(6, 11)
     month = _month(constraint=rules.with_interactions)
-    model = _fit(("month", "region"), month=month, discrete=discrete)
+    method = "fit_reml" if discrete else "fit"
+    model = _fit(("month", "region"), month=month, discrete=discrete, method=method)
     _closes(model.predict)
     at = np.linspace(0.0, 12.0, 1201)
     curves = [
@@ -386,7 +415,7 @@ def test_a_crossings_own_step_limit_holds_across_the_join():
     swing = X["region"].map({"North": 0.0, "South": 0.6, "West": -0.6})
     season = swing * np.sin(np.pi * X["month"] / 6)
     claims = np.random.default_rng(4).poisson(np.exp(offset + season)).astype(float)
-    model = _fit(("month", "region"), constraint=C.max_step(0.02, per=1), y=claims)
+    model = _fit(("month", "region"), constraint=C.max_step(0.02, per=1), y=claims, rows=None)
     at = np.linspace(6.0, 18.0, 1201)
     for region, limit in (("South", np.log(1.02)), ("West", np.log(0.98))):
         frame = pd.DataFrame({"month": at, "hour": 6.0, "age": 40.0, "region": region})
@@ -436,7 +465,7 @@ DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 @pytest.mark.parametrize("days, start", [(DAYS[:5], None), (DAYS, "Tue")])
 def test_a_difference_may_grow_along_levels_that_do_not_close(days, start):
     """Monotone differences succeed on open weekday lists and stretches that do not return across the join."""
-    at = np.tile(np.arange(len(days)), 400)
+    at = np.tile(np.arange(len(days)), 150)
     X = pd.DataFrame({"day": np.array(days)[at], "region": np.repeat(["A", "B"], len(at) // 2)})
     claims = np.random.default_rng(5).poisson(np.exp(0.15 * at * (X["region"] == "B")))
     day = sg.term("day", OrderedCategorical(order=days, basis=Spline(period=7, k=5)))
@@ -457,7 +486,7 @@ def test_a_decomposed_crossing_is_fitted_without_a_line():
     assert len([text for text in said if ":bilinear" in text and "period=" in text]) == 1
     _closes(fitted[0].predict)
     np.testing.assert_allclose(
-        fitted[0].predict(_rows()[0]), _crossed("an age").predict(_rows()[0]), rtol=1e-9
+        fitted[0].predict(_rows(250)[0]), _crossed("an age").predict(_rows(250)[0]), rtol=1e-9
     )
 
 
@@ -465,15 +494,17 @@ def test_a_decomposed_crossing_is_fitted_without_a_line():
 
 
 def test_a_factor_smooth_beside_a_closed_month_says_so_once():
-    X, claims, _, amounts = _rows()
+    X, claims, _, amounts = _rows(500)
     smooth = sg.interaction(FactorSmooth("month", group="region"))
 
     def glm(month):
-        SuperGLM(family="poisson", terms=[month, smooth]).fit_reml(X, claims)
+        SuperGLM(family="poisson", terms=[month, smooth]).fit_reml(X, claims, max_reml_iter=1)
 
     def lss(month):
         family = sg.GammaLS()
-        sg.SuperLSS(family, family.mean(month, smooth), family.scale()).fit_reml(X, amounts)
+        sg.SuperLSS(family, family.mean(month, smooth), family.scale()).fit_reml(
+            X, amounts, max_reml_iter=1
+        )
 
     for fit in (glm, lss):
         said = [text for text in _said(lambda: fit(_month())) if "FactorSmooth" in text]

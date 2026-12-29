@@ -47,11 +47,13 @@ from tests._lss_editor_fixtures import (
     lognormal_case,
     nb_case,
     no_distribution_case,
-    open_case,
     scalar_family_case,
     tweedie_case,
 )
+from tests._lss_editor_fixtures import open_compact_case as open_case
 from tests.test_editor import editor_frame, editor_model  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server")
 
 COUNTS_REASON = "Count distributions are not drawn in this panel."
 
@@ -87,7 +89,7 @@ def _tolerance(session, eta):
 @functools.cache
 def grades_case() -> FitCase:
     """Fifteen grades of unequal size; each row of the three smallest stands for twelve observations."""
-    counts = np.array([80, 70, 60, 50, 45, 40, 36, 32, 28, 24, 20, 16, 12, 10, 8])
+    counts = np.array([40, 35, 30, 25, 22, 20, 18, 16, 14, 12, 10, 8, 6, 5, 4])
     rng = np.random.default_rng(20261114)
     grade = np.repeat(np.arange(len(counts)), counts)
     X = pd.DataFrame({"grade": np.array([f"G{index:02d}" for index in grade])})
@@ -99,13 +101,13 @@ def grades_case() -> FitCase:
         family.mean(cat("grade")),
         family.scale(cat("grade")),
         weight_semantics="frequency",
-    ).fit_reml(X, y, sample_weight=weight, outer="efs+newton")
+    ).fit(X, y, sample_weight=weight)
     return FitCase(model, X, y, weight, None)
 
 
 def test_numeric_rows_are_eight_even_values_over_the_training_range():
     case = lognormal_case()
-    session = open_case(case)
+    session = open_case(lognormal_case())
     panel = _panel(session, "age")
     low, high = case.X["age"].min(), case.X["age"].max()
 
@@ -164,7 +166,8 @@ def test_parameters_carry_their_labels_roles_and_links():
 
 def test_a_tweedie_panel_names_three_parameters_and_draws_no_power_curve():
     case = tweedie_case()
-    panel = _panel(open_case(case), "age")
+    session = open_case(tweedie_case())
+    panel = _panel(session, "age")
     low, high = case.model.family.power_lower, case.model.family.power_upper
     assert panel["family"] == "tweedie"
     assert panel["parameters"] == [
@@ -203,7 +206,7 @@ def test_a_tweedie_panel_names_three_parameters_and_draws_no_power_curve():
     # The link the browser reads is the model's own: lower + (upper - lower) / (1 + exp(-eta)).
     eta = np.asarray(panel["eta"]["fitted"]["columns"])
     natural = case.model.predict_parameters(
-        _frame(open_case(case), "age", [c["x"] for c in panel["columns"]])
+        _frame(session, "age", [c["x"] for c in panel["columns"]])
     )
     np.testing.assert_allclose(
         low + (high - low) / (1.0 + np.exp(-eta[:, 2])), natural["power"], rtol=0, atol=8 * EPS
@@ -244,7 +247,7 @@ def test_the_fast_path_table_names_only_the_browser_s_families(family, drawn):
 
 def test_levels_are_capped_at_twelve_by_exposure():
     case = grades_case()
-    session = open_case(case)
+    session = open_case(grades_case())
     panel = _panel(session, "grade")
 
     exposure = pd.Series(case.sample_weight).groupby(case.X["grade"].to_numpy()).sum()
@@ -269,7 +272,7 @@ def test_levels_are_capped_at_twelve_by_exposure():
 
 def test_levels_within_the_cap_come_without_a_note():
     case = lognormal_case()
-    panel = _panel(open_case(case), "region")
+    panel = _panel(open_case(lognormal_case()), "region")
     assert panel["kind"] == "levels" and panel["cap_note"] is None
     assert [row["level"] for row in panel["rows"]] == sorted(case.X["region"].unique())
 
@@ -362,7 +365,7 @@ def _quantile_extremes(session, panel, models):
 
 def test_amount_axis_of_an_ordinary_gamma_is_not_clipped():
     case = gamma_case()
-    session = open_case(case)
+    session = open_case(gamma_case())
     panel = _panel(session, "age")
     q_low, q_high = _quantile_extremes(session, panel, [case.model])
     assert panel["amount_axis"] == {
@@ -464,7 +467,7 @@ def test_amount_unit_is_the_one_the_editor_was_opened_with():
 
 def test_counts_use_one_year_and_are_empty_until_pr3():
     case = nb_case()
-    session = open_case(case)
+    session = open_case(nb_case())
     panel = _panel(session, "age")
 
     assert panel["family"] == "negative_binomial"
@@ -583,7 +586,7 @@ def test_a_feature_read_as_numbers_and_as_levels_is_empty():
 def test_a_superglm_session_has_no_distribution_panel(editor_model):  # noqa: F811
     from superglm.editor import EditorSession
 
-    widget = EditorSession.from_model(editor_model).widget()
+    widget = EditorSession.from_model(editor_model, with_se=False).widget()
     try:
         with pytest.raises(EditorValueError, match="SuperLSS"):
             widget._distribution("x_spline")
@@ -657,14 +660,15 @@ def test_a_spread_curve_is_unmoved_by_an_edit_to_another_term_and_the_ridges_fol
 
 def test_a_declared_level_absent_from_the_rows_is_read_as_its_own_value():
     case = gamma_case()
-    X = case.X.assign(grade=np.resize([1, 2], len(case.y)))
+    X = case.X.iloc[:100].assign(grade=np.resize([1, 2], 100))
+    y = case.y[:100]
     family = GammaLS()
     model = SuperLSS(
         family,
         family.mean(term("grade", Categorical(levels=[1, 2, 3]))),
         family.scale(),
-    ).fit_reml(X, case.y)
-    session = edit(model, train_data=(X, case.y))
+    ).fit(X, y)
+    session = edit(model, train_data=(X, y), with_se=False)
     payload = _panel(session, "grade")
     row = [row["label"] for row in payload["rows"]].index("3")
     own_value = model.predict_link(X.iloc[:1].assign(grade=3)).to_numpy()[0]
@@ -676,13 +680,13 @@ def test_a_theta_on_a_floored_link_is_named_theta_not_overdispersion():
     from superglm import NegativeBinomialLS, s
     from superglm.distributional.families import LowerBoundedLogLink
 
-    X, y, offsets = _nb_rows(20261105, 400)
+    X, y, offsets = _nb_rows(20261105, 120)
     family = NegativeBinomialLS()
     model = SuperLSS(
         family,
         family.mean(s("age", k=6), offset=offsets["mean"]),
         family.theta(s("age", k=5), link=LowerBoundedLogLink(0.1)),
-    ).fit_reml(X, y)
+    ).fit(X, y, lambdas=1.0)
     session = edit(model, train_data=(X, y, None, offsets))
     theta = next(p for p in _parameters(session.model) if p["name"] == "theta")
     assert theta["display"]["kind"] == "relativity"
@@ -703,6 +707,7 @@ def test_every_family_s_panel_draws(name):
     scale = amount_scale(family)
 
     assert (panel["kind"], panel["family"], panel["empty_reason"]) == ("numeric", None, None)
+    assert [p["name"] for p in panel["parameters"]] == list(case.model.parameter_names_)
     assert panel["amount_axis"]["scale"] == scale
     laws = panel["laws"]
     assert laws["edited"] is None
@@ -775,7 +780,7 @@ def test_a_fast_path_payload_has_no_tables():
 
 def test_a_family_without_a_distribution_function_says_so():
     case = no_distribution_case()
-    session = open_case(case)
+    session = open_case(no_distribution_case())
     reason = NO_DISTRIBUTION.format(family=type(case.model.family).__name__)
     panel = _panel(session, "age")
 

@@ -1,9 +1,8 @@
 """``SuperGLM.fit_ncv`` end to end: what a user reads of a fit, its refusals and its disclosures.
 
-References.  The held-out results are compared with fits made without each neighbourhood's
-rows: library refits on the remaining rows for a Gaussian model, and for a Poisson model the
-Newton step assembled densely from the kept rows alone, taken from the published fit's own
-public predictions (``tests.test_ncv_engine.KeptRows``).  The published model is compared with
+References.  Held-out results are compared with kept-row fits: library and dense refits for
+Gaussian, and the dense one-step Newton update from the published fit's public predictions
+for Poisson (``tests.test_ncv_engine.KeptRows``).  The published model is compared with
 the public ``fit`` on a clone that declares the chosen smoothing.  Events a search cannot be
 relied on to reach (a stop at its step limit aside) are forced: a final fit short of its
 certificate, a smoothing parameter on a bound, a search with no criterion, and coefficient
@@ -179,8 +178,12 @@ def messages(caught, category=Warning) -> list[str]:
     return [str(w.message) for w in caught if issubclass(w.category, category)]
 
 
-@cache
 def fitted(family, form, exposure="offset", semantics="prior"):
+    return _fitted(family, form, exposure, semantics)
+
+
+@cache
+def _fitted(family, form, exposure, semantics):
     """The book's model fitted by ``fit_ncv`` over a form's neighbourhoods.
 
     A Gaussian search meets its first-order test: its inner fit is one exact solve.  A
@@ -258,10 +261,9 @@ def solves(monkeypatch):
 
 @pytest.mark.parametrize("form", FORMS)
 def test_gaussian_heldout_results_are_refits_without_each_neighbourhood(form):
-    """Each scored pair's prediction and deviance, and the criterion, against library refits."""
     b, model = book("gaussian"), fitted("gaussian", form)
     problem, nb = at_chosen(model, b), structure(form, b)
-    want = refit_pairs(problem, nb, NONE)
+    want = refit_pairs(problem, nb, NONE, dense=form in ("rows", "neighbours"))
     _, _, kappa = KeptRows(problem, NONE).one_step(nb)
     got = heldout_pairs(model)
     assert_pairs_equal(problem, got, want, predictor_slack(kappa, want.predictor.to_numpy()))

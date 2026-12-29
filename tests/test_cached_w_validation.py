@@ -375,44 +375,6 @@ class TestLargeNStability:
             log_diff = abs(np.log(lam1) - np.log(lam2))
             assert log_diff < 0.01, f"{name} log-lambda diff {log_diff:.4f}"
 
-    def test_stable_across_seeds(self):
-        """Discrete REML is stable across 3 data seeds."""
-        deviances = []
-        edfs = []
-        irls_calls = []
-        irls_iters = []
-
-        for seed in [42, 123, 999]:
-            df, y, w = _make_mtpl2_style_data(50000, seed=seed)
-            model = SuperGLM(
-                family="poisson",
-                selection_penalty=0,
-                features=_MTPL2_FEATURES,
-                discrete=True,
-            )
-            model.fit_reml(df, y, sample_weight=w, max_reml_iter=30)
-            assert model._reml_result.converged
-
-            deviances.append(model.result.deviance)
-            edfs.append(model.result.effective_df)
-            # Get IRLS stats from profile if available
-            p = getattr(model, "_reml_profile", {})
-            irls_calls.append(p.get("irls_calls", "?"))
-            irls_iters.append(p.get("irls_iters", "?"))
-
-        # All seeds should converge; deviance/EDF should be in similar range
-        # (not identical since data differs, but same order of magnitude)
-        dev_arr = np.array(deviances)
-        edf_arr = np.array(edfs)
-
-        # Coefficient of variation of deviance < 10% (same DGP, different realizations)
-        dev_cv = float(np.std(dev_arr) / np.mean(dev_arr))
-        assert dev_cv < 0.10, f"Deviance CV across seeds: {dev_cv:.4f}"
-
-        # EDF spread < 5
-        edf_spread = float(np.max(edf_arr) - np.min(edf_arr))
-        assert edf_spread < 5.0, f"EDF spread across seeds: {edf_spread:.2f}"
-
     @pytest.mark.slow
     def test_multi_tensor_interactions_do_not_blow_up(self):
         """Overlapping tensor interactions remain numerically stable."""

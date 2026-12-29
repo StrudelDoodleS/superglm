@@ -725,19 +725,20 @@ def _log_difference(f, below, above, step):
     return abs(np.log(f(above)) - np.log(f(below))) / step
 
 
-def _eta_condition(rebuild_at, eta: dict, value_of) -> float:
-    """sum_j (1 + |eta_j|) |d ln v / d eta_j| for v = value_of(rebuild at eta)."""
+def _moved_laws(rebuild_at, eta: dict) -> list[tuple]:
+    """Return ``(1 + |eta_j|, below, above)`` pairs stepped by ``DIFFERENCE_STEP`` per predictor."""
     vector = np.array(_eta_vector(eta))
-    total = 0.0
-    for j, eta_j in enumerate(vector):
-        step = np.zeros_like(vector)
-        step[j] = DIFFERENCE_STEP
+    steps = DIFFERENCE_STEP * np.eye(len(vector))
+    sides = [[rebuild_at(_eta_from_vector(vector + d, eta)) for d in (-s, s)] for s in steps]
+    return [(1.0 + abs(eta_j), *pair) for eta_j, pair in zip(vector, sides)]
 
-        def value(shift, j=j):
-            return value_of(rebuild_at(_eta_from_vector(vector + shift, eta)))
 
-        total += (1.0 + abs(eta_j)) * _log_difference(value, -step, step, 2.0 * DIFFERENCE_STEP)
-    return float(total)
+def _eta_condition(moved: list[tuple], value_of) -> float:
+    """sum_j (1 + |eta_j|) |d ln v / d eta_j| for v = value_of(law), from `_moved_laws`."""
+    differences = [
+        w * _log_difference(value_of, *pair, 2.0 * DIFFERENCE_STEP) for w, *pair in moved
+    ]
+    return float(sum(differences))
 
 
 def _amount_condition(f, y, u) -> float:
@@ -770,7 +771,7 @@ def _splice_row(splice, body_name: str, method: str, x: float, eta: dict) -> dic
     def rebuild_at(at: dict) -> _SplicedRebuild:
         return _SplicedRebuild(body_name, method, u, at, *specs)
 
-    reference = rebuild_at(eta)
+    reference, moved = rebuild_at(eta), _moved_laws(rebuild_at, eta)
     levels = list(SPLICE_LEVELS.values())
     with _library_at(splice, eta, len(levels)) as X:
         upper = splice.predict_quantile(X, np.array(levels))
@@ -812,9 +813,7 @@ def _splice_row(splice, body_name: str, method: str, x: float, eta: dict) -> dic
             kappa = (
                 abs(np.log(value))
                 + _amount_condition(f, y_i, u)
-                + _eta_condition(
-                    rebuild_at, eta, lambda r, y_i=y_i, name=name: getattr(r, name)(y_i)
-                )
+                + _eta_condition(moved, lambda r, y_i=y_i, name=name: getattr(r, name)(y_i))
             )
             _agrees((name, body_name, method, eta, y_i), float(value), f(y_i), kappa)
             row[name].append({"y": y_i, "value": float(value), "kappa": float(kappa)})
@@ -822,16 +821,16 @@ def _splice_row(splice, body_name: str, method: str, x: float, eta: dict) -> dic
     for p_i, value in zip(SPLICE_PROBABILITIES, quantiles):
         tail = min(p_i, 1.0 - p_i)
         kappa = tail / (value * reference.pdf(value)) + _eta_condition(
-            rebuild_at, eta, lambda r, p_i=p_i: r.quantile(p_i)
+            moved, lambda r, p_i=p_i: r.quantile(p_i)
         )
         _agrees(
             ("quantile", body_name, method, eta, p_i), float(value), reference.quantile(p_i), kappa
         )
         row["quantile"].append({"p": p_i, "value": float(value), "kappa": float(kappa)})
-    kappa = 1.0 + _eta_condition(rebuild_at, eta, lambda r: r.mean_value())
+    kappa = 1.0 + _eta_condition(moved, lambda r: r.mean_value())
     _agrees(("mean", body_name, method, eta), mean, reference.mean_value(), kappa)
     row["mean"] = {"value": mean, "kappa": kappa}
-    kappa = 1.0 + _eta_condition(rebuild_at, eta, lambda r: r.q)
+    kappa = 1.0 + _eta_condition(moved, lambda r: r.q)
     _agrees(("above", body_name, method, eta), above, reference.q, kappa)
     row["above"] = {"value": above, "kappa": kappa}
     row["layer"] = []
@@ -840,7 +839,7 @@ def _splice_row(splice, body_name: str, method: str, x: float, eta: dict) -> dic
         kappa = (
             1.0
             + ends / value
-            + _eta_condition(rebuild_at, eta, lambda r, a_i=a_i, b_i=b_i: r.layer(a_i, b_i))
+            + _eta_condition(moved, lambda r, a_i=a_i, b_i=b_i: r.layer(a_i, b_i))
         )
         _agrees(
             ("layer", body_name, method, eta, a_i, b_i),
@@ -1057,8 +1056,8 @@ def _exceedance_rows() -> list[dict]:
     from superglm.model import base as model_base
 
     rng = np.random.default_rng(SPLICE_SEED)
-    X = pd.DataFrame({"a": rng.uniform(0.0, 1.0, 200)})
-    y = (rng.uniform(size=200) < 0.3).astype(float)
+    X = pd.DataFrame({"a": rng.uniform(0.0, 1.0, 40)})
+    y = (rng.uniform(size=40) < 0.3).astype(float)
     rows = []
     for link in _exceedance_links():
         model = sg.SuperGLM(family="binomial", link=link, terms=["a"])
@@ -1342,7 +1341,7 @@ class _ExactSplice:
             out += self.q * self.tail_layer(x, x + rest)
         return out
 
-    def quantile(self, p):
+    def quantile(self, p, near=None):
         mp = self.mp
         p = mp.mpf(p)
         if p >= self.mass:
@@ -1355,18 +1354,24 @@ class _ExactSplice:
 
         # ln F(e^t) rises in t: from a bracket the body's spread in ln y wide below u, widened
         # until it holds the root, bisect to a thousandth of that spread, then Newton with the
-        # slope y f(y) / F(y), each step kept inside the bracket.
+        # slope y f(y) / F(y), each step kept inside the bracket. Passing ``near`` skips bisection
+        # and starts Newton at ``ln(near)``, bracketed one log-spread below it.
         hi = mp.log(self.u)
-        lo = hi - self.body.log_spread
-        while gap(lo) > 0:
-            lo = hi - 2 * (hi - lo)
-        while hi - lo > self.body.log_spread / 1000:
-            mid = (lo + hi) / 2
-            lo, hi = (mid, hi) if gap(mid) < 0 else (lo, mid)
-        t = (lo + hi) / 2
+        if near is None:
+            lo = hi - self.body.log_spread
+            while gap(lo) > 0:
+                lo = hi - 2 * (hi - lo)
+            while hi - lo > self.body.log_spread / 1000:
+                mid = (lo + hi) / 2
+                lo, hi = (mid, hi) if gap(mid) < 0 else (lo, mid)
+            t = (lo + hi) / 2
+        else:
+            t = mp.log(near)
+            lo = t - self.body.log_spread
         for _ in range(60):
             y = mp.exp(t)
-            step = gap(t) / (y * self.body.density(y) / self.body.window(0, y))
+            cdf = self.body.window(0, y)
+            step = (mp.log(cdf) - target) * cdf / (y * self.body.density(y))
             t = min(max(t - step, lo), hi)
             if abs(step) < mp.mpf(10) ** (-EXACT_DPS + 5):
                 break
@@ -1583,8 +1588,9 @@ def _exact_content(stored: dict | None) -> dict:
                     ends = group not in ("narrow", "deep")
                     value, kappa = _exact_check(mp, parts, law, call, args, ends=ends)
                 else:
-                    value = getattr(law, call)(*args)
-                    kappa = stored["cases"][i]["checks"][j]["kappa"]
+                    old = stored["cases"][i]["checks"][j]
+                    near = {"near": old["value"]} if call == "quantile" else {}
+                    value, kappa = getattr(law, call)(*args, **near), old["kappa"]
                 rows.append(
                     {"call": call, "args": args, "value": float(value), "kappa": float(kappa)}
                 )

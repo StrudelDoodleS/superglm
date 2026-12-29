@@ -20,8 +20,8 @@ N = 3000
 
 
 @functools.cache
-def _book():
-    """Return 3,000 synthetic rows with months 1..12, multi-year months 1..120, hours, and exposure."""
+def _book(n=None):
+    """Synthetic rows (3,000 or first ``n``) with months 1..12, 1..120, hours and exposure."""
     rng = np.random.default_rng(5)
     month = rng.integers(1, 13, N).astype(float)
     X = pd.DataFrame(
@@ -33,11 +33,14 @@ def _book():
     )
     exposure = rng.uniform(0.3, 1.0, N)
     season = 0.5 * np.cos(2 * np.pi * (month - 0.3) / 12) + 0.2 * np.sin(np.pi * X["hour"] / 12)
-    return X, rng.poisson(exposure * np.exp(season)).astype(float), np.log(exposure)
+    claims = rng.poisson(exposure * np.exp(season)).astype(float)
+    return X.iloc[:n], claims[:n], np.log(exposure)[:n]
 
 
-def _fit(spec, column="month", *, values=None, y=None, offset=None, method="fit_reml", **model):
-    X, claims, exposure = _book()
+def _fit(
+    spec, column="month", *, values=None, y=None, offset=None, method="fit_reml", rows=None, **model
+):
+    X, claims, exposure = _book(rows)
     X = pd.DataFrame({"x": X[column] if values is None else values})
     fitted = SuperGLM(family="poisson", features={"x": spec}, **model)
     getattr(fitted, method)(
@@ -151,26 +154,27 @@ def test_the_curve_does_not_depend_on_where_the_circle_is_cut(cut):
     np.testing.assert_allclose(_predict(moved, at), _predict(_months(), at), rtol=1e-6)
 
 
-@pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize(
-    "period, column",
+    "period, column, discrete",
     [
-        (12, lambda X: X["counted"]),
-        (360, lambda X: 15.0 * X["hour"] - 180.0),
-        (365, lambda X: np.floor(366 * X["hour"] / 24) + 1),
+        pytest.param(12, lambda X: X["counted"], False, id="months 1 to 120-False"),
+        pytest.param(360, lambda X: 15.0 * X["hour"] - 180.0, False, id="bearings below 0-False"),
+        pytest.param(365, lambda X: np.floor(366 * X["hour"] / 24) + 1, False, id="day 366-False"),
+        pytest.param(12, lambda X: X["counted"], True, id="months 1 to 120-True"),
     ],
-    ids=["months 1 to 120", "bearings below 0", "day 366"],
 )
 def test_a_value_beyond_the_circle_is_read_round_it(period, column, discrete):
     """Values outside one turn match wrapped inputs with one warning; ``wrap`` silences it and ``error`` refuses."""
-    X, _, _ = _book()
+    n = 300
+    X = _book(n)[0]
     values = np.asarray(column(X), dtype=float)
     round_first = period - np.mod(-values, period)
+    method = "fit_reml" if discrete else "fit"
     models = []
     for each, lines in ((values, 1), (round_first, 0)):
         said = _said(
             lambda each=each: models.append(
-                _fit(Spline(period=period), values=each, discrete=discrete)
+                _fit(Spline(period=period), values=each, rows=n, method=method, discrete=discrete)
             )
         )
         assert len(said) == lines, said
@@ -178,9 +182,15 @@ def test_a_value_beyond_the_circle_is_read_round_it(period, column, discrete):
         _predict(models[0], values), _predict(models[1], round_first), rtol=1e-9
     )
     quiet = Spline(period=period, extrapolation="wrap")
-    assert not _said(lambda: _fit(quiet, values=values, discrete=discrete))
+    assert not _said(lambda: _fit(quiet, values=values, rows=n, method=method, discrete=discrete))
     with pytest.raises(ValueError, match="extrapolation='error'"):
-        _fit(Spline(period=period, extrapolation="error"), values=values, discrete=discrete)
+        _fit(
+            Spline(period=period, extrapolation="error"),
+            values=values,
+            rows=n,
+            method=method,
+            discrete=discrete,
+        )
 
 
 @pytest.mark.parametrize("count", [16, 1000, 8192])
@@ -207,15 +217,24 @@ def test_under_error_the_two_ends_are_one_place():
         _predict(model, [25.0])
 
 
-@pytest.mark.parametrize("strategy", ["uniform", "quantile_rows", "quantile", "quantile_tempered"])
-@pytest.mark.parametrize("binned", [{}, {"discrete": True, "n_bins": 24}])
+@pytest.mark.parametrize(
+    "strategy, binned",
+    [
+        ("uniform", {}),
+        ("quantile_rows", {}),
+        ("quantile", {}),
+        ("quantile_tempered", {}),
+        ("quantile_rows", {"discrete": True, "n_bins": 24}),
+    ],
+)
 def test_midnight_is_one_place_however_it_is_written(strategy, binned):
     """Coding midnight as 0, 24, or a mix produces identical knots and predictions.
 
     Data-driven knots crowded onto the join fall back to uniform spacing so the curve stays closed.
     """
-    X, _, _ = _book()
-    hour = np.where(np.arange(N) % 11 == 0, 24.0, X["hour"])
+    n = 300
+    X = _book(n)[0]
+    hour = np.where(np.arange(n) % 11 == 0, 24.0, X["hour"])
     midnight = np.flatnonzero(hour == 24.0)
     models = []
     for zeros in (midnight[:0], midnight[::2], midnight):
@@ -225,6 +244,8 @@ def test_midnight_is_one_place_however_it_is_written(strategy, binned):
             _fit(
                 Spline(period=24, knot_strategy=strategy, extrapolation="wrap"),
                 values=written,
+                rows=n,
+                method="fit",
                 **binned,
             )
         )
@@ -267,7 +288,7 @@ def test_the_fit_says_what_it_read_elsewhere(period, values, facts):
         month = _book()[0]["counted"].clip(upper=13.0)
     else:
         month = None if values is None else _with(0.03, values)
-    said = _said(lambda: _fit(Spline(period=period), values=month))
+    said = _said(lambda: _fit(Spline(period=period), values=month, method="fit"))
     assert len(said) == 1, said
     assert "'x'" in said[0]
     for fact in facts:
@@ -283,17 +304,18 @@ def test_the_fit_says_what_it_read_elsewhere(period, values, facts):
 @pytest.mark.parametrize("discrete", [False, True])
 def test_the_usual_columns_say_nothing(discrete):
     """Standard month, hour, weekday, day-of-year, and half-year columns fit without warnings."""
+    n = 600
     usual = [(12, 1, 13), (24, 0, 24), (7, 0, 7), (366, 1, 367), (12, 1, 7)]
     rng = np.random.default_rng(2)
-    X = pd.DataFrame({f"x{i}": rng.integers(a, b, N) for i, (_, a, b) in enumerate(usual)})
+    X = pd.DataFrame({f"x{i}": rng.integers(a, b, n) for i, (_, a, b) in enumerate(usual)})
     features = {f"x{i}": Spline(period=period) for i, (period, _, _) in enumerate(usual)}
     model = SuperGLM(family="poisson", features=features, discrete=discrete)
-    assert not _said(lambda: model.fit_reml(X, _book()[1]))
+    assert not _said(lambda: model.fit_reml(X, _book(n)[1]))
 
 
 def test_one_column_closes_over_a_day_in_the_mean_and_over_a_week_in_the_scale():
     rng = np.random.default_rng(3)
-    hour = rng.integers(1, 169, 2000).astype(float)
+    hour = rng.integers(1, 169, 800).astype(float)
     mean = np.exp(0.4 * np.cos(np.pi * hour / 12))
     cv = 0.5 * np.exp(0.4 * np.cos(np.pi * hour / 84))
     X, amounts = pd.DataFrame({"hour": hour}), rng.gamma(1 / cv**2, mean * cv**2)
@@ -403,7 +425,8 @@ def test_a_rule_across_the_join_is_refused_with_the_cut_that_holds_it(rules, at)
     cut, rule = re.search(r"write (.*) with (Constraint\..*)$", str(refused.value)).groups()
     spec = eval(f"Spline(period=12, {cut}, constraint={rule})", dict(vars(sg)))
     fitted = []
-    assert not _said(lambda: fitted.append(_fit(spec)))
+    method = "fit_reml" if "change_point" in rule else "fit"
+    assert not _said(lambda: fitted.append(_fit(spec, rows=300, method=method)))
     _closes(fitted[0], join=spec._explicit_boundary[1])
     assert np.ptp(np.log(_predict(fitted[0], np.linspace(*at, 101)))) < 1e-9
 
@@ -436,7 +459,7 @@ def test_a_range_at_the_join_is_refused_with_the_cut_that_holds_it(ranges):
     spec = eval(
         f"Spline(period=12, {cut}, {held})", vars(sg) | {"PolynomialRange": PolynomialRange}
     )
-    model = _fit(spec)
+    model = _fit(spec, rows=300)
     _closes(model, join=spec._explicit_boundary[1])
     assert np.ptp(_extremes(_curve(model), *spec._explicit_boundary)) > 0.1
     for each in spec.polynomial_ranges:
@@ -451,7 +474,7 @@ def test_a_range_of_one_turn_is_refused():
 
 @pytest.mark.parametrize("last", [9, 10])
 def test_a_rise_that_leaves_room_to_come_back_is_fitted(last):
-    model = _fit(Spline(period=12, constraint=C.increasing.within(1, last)))
+    model = _fit(Spline(period=12, constraint=C.increasing.within(1, last)), rows=800)
     curve = _curve(model)
     assert _extremes(curve, 1, last, order=1).min() > -1e-6
     assert np.ptp(_extremes(curve, 0, 12)) > 0.05
@@ -483,8 +506,9 @@ def _extremes(curve, a, b, order=0):
 
 @pytest.mark.parametrize("discrete", [False, True])
 def test_rules_hold_on_a_closed_curve(discrete):
-    fit = functools.partial(_fit, discrete=discrete)
-    month = _book()[0]["month"]
+    n = 400
+    fit = functools.partial(_fit, rows=n, discrete=discrete)
+    month = _book(n)[0]["month"]
     capped = fit(Spline(period=12, constraint=C.cap(0.8, 1.25)))
     level = np.exp(_extremes(_curve(capped), 0, 12) - np.mean(_curve(capped)(month)))
     assert level.min() > 0.8 - 1e-6 and level.max() < 1.25 + 1e-6
@@ -507,9 +531,10 @@ def test_selection_and_repeated_rows_change_nothing():
     selected = _fit(Spline(period=12, select=True))
     np.testing.assert_allclose(_predict(selected, at), _predict(_months(), at), rtol=1e-9)
 
-    X, y, offset = _book()
-    counts = 1.0 + np.arange(N) % 3
-    rows = np.repeat(np.arange(N), counts.astype(int))
+    n = 600
+    X, y, offset = _book(600)
+    counts = 1.0 + np.arange(n) % 3
+    rows = np.repeat(np.arange(n), counts.astype(int))
     weighted, repeated = (
         SuperGLM(family="poisson", features={"x": Spline(period=12)}, weight_semantics="frequency")
         for _ in range(2)

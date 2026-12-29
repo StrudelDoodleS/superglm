@@ -138,7 +138,7 @@ def test_log_hazard_jets_across_the_bernoulli_switch(inner):
     for x in points:
         # In the far left both laws equal x plus an exponentially small correction.
         with mp.workdps(60 + int(max(0, -x) / math.log(10))):
-            exact = [mp.diff(reference, mp.mpf(x), j) for j in range(6)]
+            exact = list(mp.diffs(reference, mp.mpf(x), 5))
             for order in range(5):
                 got = function(x, order)
                 for j in range(order + 1):
@@ -185,42 +185,57 @@ def _relative_worst(name, function, inputs, reference) -> float:
     return worst
 
 
-def _gamma_scale(name, n, a):
+def _gamma_scale(name, n, a, *, _cache=None):
     """``E`` of ``gnorm`` (``n = None``) or ``psires(n, .)`` at ``a``, and the exact value."""
-    a = mp.mpf(a)
+    if _cache is None:
+        a = mp.mpf(a)
+        la, lg = mp.log(a), mp.loggamma(a)
+        pg = [mp.polygamma(k, a) for k in range(5)]
+        psires = [
+            pg[k] - (la if k == 0 else (-1) ** (k - 1) * mp.factorial(k - 1) / a**k)
+            for k in range(5)
+        ]
+    else:
+        a, la, lg, pg, psires = _cache
     if name == "gnorm":
-        value = a * mp.log(a) - a - mp.loggamma(a)
-        scale = abs(a * _mp_psires(0, a)) + abs(value)
+        value = a * la - a - lg
+        scale = abs(a * psires[0]) + abs(value)
         if a < 10:
-            scale += abs(a * mp.log(a)) + a + abs(mp.loggamma(a))
+            scale += abs(a * la) + a + abs(lg)
         return value, scale
     if name in ("psires", "sres"):
         power = a ** (n + 1) if name == "sres" else 1
-        value = power * _mp_psires(n, a)
+        value = power * psires[n]
         # a d/da of a^(n+1) psires(n, a) is (n + 1) sres(n) + sres(n + 1).
         derivative = (
-            (n + 1) * value + a ** (n + 2) * _mp_psires(n + 1, a)
-            if name == "sres"
-            else a * _mp_psires(n + 1, a)
+            (n + 1) * value + a ** (n + 2) * psires[n + 1] if name == "sres" else a * psires[n + 1]
         )
         scale = abs(derivative) + abs(value)
         if a < 10 and not (name == "sres" and a < 0.25):
-            scale += power * (abs(mp.polygamma(n, a)) + abs(_mp_psires(n, a) - mp.polygamma(n, a)))
+            scale += power * (abs(pg[n]) + abs(psires[n] - pg[n]))
         return value, scale
-    value = mp.polygamma(n, a)
-    return value, abs(a * mp.polygamma(n + 1, a)) + abs(value)
+    value = pg[n]
+    return value, abs(a * pg[n + 1]) + abs(value)
 
 
 def _gamma_worst(gnorm, psires_0123, sres_0123, *, below=None) -> dict[str, float]:
     """Worst ``err / (u E)`` of every gamma-function channel, over ``a`` in ``below`` or the grid."""
     worst: dict[str, float] = {}
     for a in _A if below is None else below:
+        a_mp = mp.mpf(a)
+        la, lg = mp.log(a_mp), mp.loggamma(a_mp)
+        pg = [mp.polygamma(k, a_mp) for k in range(5)]
+        psires = [
+            pg[k] - (la if k == 0 else (-1) ** (k - 1) * mp.factorial(k - 1) / a_mp**k)
+            for k in range(5)
+        ]
+        cache = (a_mp, la, lg, pg, psires)
         channels = [("gnorm", None, gnorm(a))]
         channels += [("psires", n, v) for n, v in enumerate(psires_0123(a))]
         channels += [("sres", n, v) for n, v in enumerate(sres_0123(a))]
         channels += [("polygamma", n, v) for n, v in enumerate(prims.polygamma_0123(a))]
         for name, n, got in channels:
-            exact, scale = _gamma_scale(name, n, a)
+            exact, scale = _gamma_scale(name, n, a, _cache=cache)
             key = name if n is None else f"{name}{n}"
             worst[key] = max(worst.get(key, 0.0), _ratio(got, exact, scale))
     return worst

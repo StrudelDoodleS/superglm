@@ -729,16 +729,17 @@ _HOOKS = (
 
 def _censored_smooth_case(case: str):
     """A smooth fit with its top decile censored, for each bounded family and form."""
+    n = 500
     if case == "pareto":
         rng = np.random.default_rng(565)
-        x = rng.uniform(0.0, 3.0, 4_000)
+        x = rng.uniform(0.0, 3.0, n)
         y = stats.genpareto(c=0.3, scale=1000.0 * np.exp(0.5 * np.sin(2.0 * x))).rvs(
             len(x), random_state=rng
         )
         family = GeneralizedParetoLSS()
         predictors = (family.scale(s("x")), family.shape())
     else:
-        X, y, _ = _smooth_problem(n=4_000, seed=565)
+        X, y, _ = _smooth_problem(n=n, seed=565)
         x = X["x"].to_numpy()
         if case == "gaussian":
             family = GaussianLS()
@@ -1194,6 +1195,7 @@ def test_diagnostics_warn_once_when_a_bounded_fit_gets_no_bounds():
 # -- review regressions -------------------------------------------------------
 
 
+@functools.cache
 def _intercept_gaussian(n=2_000, seed=560):
     rng = np.random.default_rng(seed)
     family = GaussianLS()
@@ -2324,11 +2326,19 @@ def test_refit_takes_the_bounds_of_the_rows_it_fits():
     assert dense.fit_state.truncated_row_count == 0
 
 
+@functools.cache
+def _comparison_fits(seed):
+    body, u = _truncated_body(800, seed=seed)
+    return (
+        _intercepts(len(body)),
+        body,
+        _bounded_model(body, truncation=(None, u)),
+        _bounded_model(body),
+    )
+
+
 def test_compare_warns_when_either_model_is_bounded():
-    body, u = _truncated_body(800, seed=565)
-    X = _intercepts(len(body))
-    bounded = _bounded_model(body, truncation=(None, u))
-    complete = _bounded_model(body)
+    X, body, bounded, complete = _comparison_fits(565)
     for other in (bounded, bounded._require_fitted()):
         with pytest.warns(UserWarning, match="model b was fitted with") as seen:
             complete.compare(other, X, body)
@@ -2341,10 +2351,7 @@ def test_top_level_compare_warns_for_each_bounded_candidate():
     candidate."""
     import superglm as sg
 
-    body, u = _truncated_body(800, seed=565)
-    X = _intercepts(len(body))
-    bounded = _bounded_model(body, truncation=(None, u))
-    complete = _bounded_model(body)
+    X, body, bounded, complete = _comparison_fits(565)
     cases = [
         (lambda: sg.compare(bounded, complete, X, body, which="log"), ["model a"]),
         (
@@ -2373,10 +2380,7 @@ def test_every_mean_check_warns_for_a_bounded_fit():
     import superglm as sg
     from superglm.evaluation import Forecast, as_forecast
 
-    body, u = _truncated_body(800, seed=566)
-    X = _intercepts(len(body))
-    bounded = _bounded_model(body, truncation=(None, u))
-    complete = _bounded_model(body)
+    X, body, bounded, complete = _comparison_fits(566)
     flags = np.zeros(len(body))
     cases = [
         (lambda: sg.mean_reliability(bounded, X, body, n_redraws=19), "mean_reliability"),
@@ -2464,10 +2468,7 @@ def test_the_law_routes_warn_for_a_bounded_fit():
     with a SuperGLM warns for its bounded candidate; a complete fit never warns."""
     import superglm as sg
 
-    body, u = _truncated_body(800, seed=566)
-    X = _intercepts(len(body))
-    bounded = _bounded_model(body, truncation=(None, u))
-    complete = _bounded_model(body)
+    X, body, bounded, complete = _comparison_fits(566)
     glm = sg.SuperGLM(family="gamma", features={}).fit(X, body)
     cases = [
         (lambda: sg.crps_by_threshold(bounded, X, body), "crps_by_threshold"),

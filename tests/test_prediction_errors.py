@@ -78,7 +78,7 @@ def _independent_factor(model, X, design):
 def _crossed(kind):
     """Fit a structured Poisson model crossing 32 brokers and 5 regions (case ``"nested"`` uses two crossed random effects; others use a factor smooth)."""
     rng = np.random.default_rng(77)
-    n, brokers, regions = 5000, 32, 5
+    n, brokers, regions = 1200, 32, 5
     X = pd.DataFrame(
         {
             "x": rng.uniform(size=n),
@@ -160,7 +160,7 @@ def test_signed_rows_give_what_their_matrix_gives() -> None:
 def _book():
     """Return a synthetic dataset covering all term types, offsets, counts, amounts, and weights."""
     rng = np.random.default_rng(11)
-    n = 1600
+    n = 600
     X = pd.DataFrame(
         {
             "age": rng.integers(18, 80, n).astype(float),
@@ -236,17 +236,22 @@ def test_rows_parts_and_differences_are_the_dense_contrasts(path) -> None:
     model = _fitted(path)
     rows, other = X.iloc[:40], X.iloc[40:80].set_index(X.index[:40])
     V, beta = dense_covariance(model), np.append(model.result.intercept, model.result.beta)
-    T, Z = design_by_predict(model, rows), design_by_predict(model, other)
     band = columns_of(model, "band")
+    pair = columns_of(model, "density:fuel")
+    base_row = rows.iloc[:1].assign(band=model._specs["band"]._base_level)
+    avg_rows = rows.assign(density=X["density"].mean())
+    stacked = design_by_predict(
+        model, pd.concat([rows, other, base_row, avg_rows], ignore_index=True)
+    )
+    n_rows = len(rows)
+    T = stacked[:n_rows]
+    Z = stacked[n_rows : 2 * n_rows]
     base = np.zeros(len(beta))
-    base[band] = design_by_predict(
-        model, rows.iloc[:1].assign(band=model._specs["band"]._base_level)
-    )[0, band]
+    base[band] = stacked[2 * n_rows, band]
     if path == "selection":
         assert np.any(np.diag(V) == 0.0)
     # With reference=None, fuel is evaluated at the training average of density, matching relativities().
-    pair = columns_of(model, "density:fuel")
-    at_average = design_by_predict(model, rows.assign(density=X["density"].mean()))[:, pair]
+    at_average = stacked[2 * n_rows + 1 :, pair]
 
     link, error = model.predict_link(rows, offset[:40], se_fit=True)
     np.testing.assert_allclose(link, T @ beta + offset[:40], atol=1e-10)
@@ -411,10 +416,10 @@ def test_five_regions_that_differ_have_a_spread() -> None:
 def test_an_interval_holds_its_mean_under_every_link() -> None:
     """``mean_interval`` must match ``predict`` bit for bit and map link intervals properly across increasing, decreasing, square-root, and domain-limited links."""
     rng = np.random.default_rng(4)
-    X = pd.DataFrame({"x": rng.uniform(size=600)})
+    X = pd.DataFrame({"x": rng.uniform(size=250)})
     counts = rng.poisson(1.0 + X.x).astype(float)
     amounts = rng.gamma(3.0, 1.0 / (1.0 + X.x))
-    claims = (rng.uniform(size=600) < 0.3 * np.exp(-X.x)).astype(float)
+    claims = (rng.uniform(size=250) < 0.3 * np.exp(-X.x)).astype(float)
     q = scipy.stats.norm.ppf(0.95)
 
     @cache
@@ -484,7 +489,10 @@ def test_a_difference_across_two_offsets() -> None:
     rows, half, year = X.iloc[:6], np.full(6, np.log(0.5)), np.zeros(6)
     other = X.iloc[6:12].set_index(rows.index)
     both = model.predict_link(rows, half) - model.predict_link(other, year)
-    contrast = design_by_predict(model, rows, half) - design_by_predict(model, other, year)
+    probed = design_by_predict(
+        model, pd.concat([rows, other], ignore_index=True), np.concatenate([half, year])
+    )
+    contrast = probed[: len(rows)] - probed[len(rows) :]
     V = dense_covariance(model)
     for its in (year, 0.0):
         change, moved = model.predict_link(
@@ -629,6 +637,7 @@ def test_errors_after_a_curve_was_changed_by_hand_or_repaired(how) -> None:
     X = _book()[0]
     rows, one = X.iloc[:5], dict(X.iloc[9])
     assert np.abs(changed.predict(rows) - model.predict(rows)).max() > 0.0
+    # Keep the reference row outside the batch to exercise single-row prediction.
     T, first = design_by_predict(model, rows), design_by_predict(model, pd.DataFrame([one]))
     V = dense_covariance(model if how == "edited" else changed)
     if how == "repaired":

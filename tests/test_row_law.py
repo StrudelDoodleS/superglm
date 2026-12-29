@@ -224,11 +224,29 @@ def test_a_frame_without_rows_is_answered_without_rows(name):
 def test_the_density_over_a_window_is_the_difference_of_the_cdf(name):
     model, X = _fitted(name)
     row = X.iloc[[0]]
+    law = _row_law(model, X, name)
     edges = model.predict_quantile(X.iloc[[0] * 4], np.array([0.05, 0.3, 0.7, 0.99]))
-    for a, b in zip(edges[:-1], edges[1:], strict=True):
-        area, _ = integrate.quad(
-            lambda t: model.predict_pdf(row, t)[0], a, b, epsabs=0, epsrel=1e-12, limit=200
+
+    def density(t):
+        batch = model.predict_pdf(X.iloc[[0] * len(t)], t)
+        middle = len(t) // 2
+        assert model.predict_pdf(row, t[middle])[0] == pytest.approx(
+            batch[middle], rel=1e-12, abs=0
         )
+        return batch
+
+    for a, b in zip(edges[:-1], edges[1:], strict=True):
+        # Split two-piece laws at their join where the second derivative jumps.
+        pieces = [(a, b)]
+        if isinstance(law, _TwoPieceLaw):
+            join = np.exp(law.location) if law.log else law.location
+            if a < join < b:
+                pieces = [(a, join), (join, b)]
+        coarse, area = (
+            sum(integrate.fixed_quad(density, lo, hi, n=n)[0] for lo, hi in pieces)
+            for n in (64, 128)
+        )
+        assert coarse == pytest.approx(area, rel=1e-12, abs=0)
         window = model.predict_cdf(row, b)[0] - model.predict_cdf(row, a)[0]
         assert area == pytest.approx(window, rel=1e-10)
 

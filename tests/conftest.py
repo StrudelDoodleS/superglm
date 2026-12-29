@@ -5,6 +5,12 @@ import sys
 
 import pytest
 
+from ._editor_server import (  # noqa: F401
+    compact_editor_sessions,
+    pooled_editor_server,
+    stub_editor_server,
+)
+
 # Git exports these to its hooks (``git rev-parse --local-env-vars``), naming
 # the repository being pushed. A test that builds a throwaway repository with
 # ``git init`` and ``git config`` would act on that repository instead, as a

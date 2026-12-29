@@ -30,13 +30,15 @@ from tests._splice_editor_cases import (
     U,
     _fit,
     book,
-    build_case,
+    compact_case,
     forget_levels_elsewhere,
-    gg_body_case,
-    layer_case,
-    split_case,
     tail_term,
 )
+from tests._splice_editor_cases import compact_layer_case as layer_case
+from tests._splice_editor_cases import compact_split_case as split_case
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server")
+
 
 CASES = {"split": split_case, "layer": layer_case}
 
@@ -161,7 +163,7 @@ def test_the_amount_axis_spans_whole_decades_around_the_splices_own_quantiles(ki
 def test_the_panel_reads_every_offset_at_zero():
     """A body Mean fitted with an offset is read at an offset of zero, as the SuperLSS panel
     reads its own. Mutation check: the training offsets passed to the body fail."""
-    case = build_case("offset")
+    case = compact_case("offset")
     session = _open(case)
     payload = panel_payload(session, "body.mean:group")
     frame = _frame(payload)
@@ -283,7 +285,7 @@ def test_a_level_only_the_body_fitted_is_drawn_unless_the_splice_was_saved_befor
     the level. Mutation check: on ``617a73092`` ``body-only`` is omitted in all three cases.
     """
     rng = np.random.default_rng(515)
-    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    group = np.repeat(["body-only", "both-1", "both-2"], [120, 60, 60])
     X = pd.DataFrame({"group": group})
     y = np.minimum(rng.gamma(3.0, 25.0, size=len(X)), 220.0)
     above = (group != "body-only") & (rng.random(len(X)) < 0.3)
@@ -320,7 +322,7 @@ def test_a_level_only_the_body_fitted_is_drawn_unless_the_splice_was_saved_befor
 def test_a_generalized_gamma_body_is_not_drawn_and_says_so():
     """The browser has no generalized-gamma maths: the panel says it does not draw that body,
     and still names the term's column and slot."""
-    session = _open(gg_body_case())
+    session = _open(compact_case("gg_body"))
     payload = panel_payload(session, "body.mean:group")
     assert payload["kind"] == "unavailable"
     assert payload["empty_reason"] == (
@@ -336,7 +338,7 @@ def test_a_body_on_a_link_the_browser_does_not_read_says_the_link_is_not_drawn()
     """A gamma body is drawn on its log links. Fitted with an inverse power mean link, the panel
     is unavailable with the link's own sentence, which does not say the family is undrawn.
     Mutation check: the link guard reading the family alone draws the panel."""
-    X, y, counts = book()
+    X, y, counts = book(250)
     family = sg.GammaLS()
     splice = _fit(
         sg.Splice(
@@ -345,6 +347,7 @@ def test_a_body_on_a_link_the_browser_does_not_read_says_the_link_is_not_drawn()
         X,
         y,
         counts,
+        lambdas={},
     )
     session = ed.edit(splice, train_data=(X, y, counts), with_se=False)
     payload = panel_payload(session, "body.mean:group")
@@ -389,7 +392,8 @@ def test_a_superlss_threshold_view_names_no_threshold():
     a mark read from any model's family fails."""
     case = split_case()
     keep = case.counts > 0
-    X, y = case.X[keep].reset_index(drop=True), case.y[keep]
+    X = case.X[keep].reset_index(drop=True)
+    y = case.y[keep]
     family = sg.GammaLS()
     model = sg.SuperLSS(family, family.mean(sg.cat("group")), family.scale()).fit(X, y)
     session = ed.edit(model, train_data=(X, y), with_se=False)

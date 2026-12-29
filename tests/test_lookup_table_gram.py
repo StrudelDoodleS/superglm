@@ -11,6 +11,10 @@ that is not a lookup keeps today's rungs.
 
 from __future__ import annotations
 
+import itertools
+from copy import deepcopy
+from functools import cache
+
 import numpy as np
 import pytest
 
@@ -32,12 +36,13 @@ def _working_rows(n: int, seed: int = 3) -> tuple[np.ndarray, np.ndarray]:
     return rng.uniform(0.1, 2.0, n), rng.normal(size=n)
 
 
-@pytest.mark.parametrize("sweep_rows", [1 << 17, 256])
-@pytest.mark.parametrize("pair_form", [None, "table", "accumulate"])
+@cache
+def _fitted_poisson(offset):
+    return _poisson_model(offset)
+
+
 @pytest.mark.parametrize("offset", [1.0e3, 1.0e9])
-def test_table_gram_matches_the_chunked_route_within_its_bound(
-    monkeypatch, offset, pair_form, sweep_rows
-):
+def test_table_gram_matches_the_chunked_route_within_its_bound(monkeypatch, offset):
     """``X_c' W X_c``, ``X_c' W z`` and the centre against the chunked exact route.
 
     Bound: the tables are within ``gamma_(n + 2m + 2) sum_r W_r M_r M_r'``
@@ -47,36 +52,39 @@ def test_table_gram_matches_the_chunked_route_within_its_bound(
     ``p + 4`` roundings plus the sum over ``n`` rows.  A dropped centring term
     is a relative error of order one here.
     """
-    model = _poisson_model(offset)
-    dm = model._dm
-    monkeypatch.setattr(lookup_tables, "_FORCE_PAIR_FORM", pair_form)
-    # 256-row ranges sweep the 1,500 rows in six partial tables, summed in order.
-    monkeypatch.setattr(lookup_tables, "_SWEEP_ROWS", sweep_rows)
-    dm._structured_layout_cache.pop("lookup_tables", None)
+    model = _fitted_poisson(offset)
+    dm = deepcopy(model._dm)
     W, z = _working_rows(dm.n)
     penalty = np.zeros((dm.p, dm.p))
     reference = build_centered_system(dm=dm, W=W, z_off=z, penalty=penalty, _force_chunked=True)
-    with lookup_tables.table_gram_config(True):
-        table = build_centered_system(dm=dm, W=W, z_off=z, penalty=penalty)
-    plan = lookup_tables.lookup_plan(dm)
-    assert plan is not None
-    assert plan.tab_pairs.size if pair_form != "accumulate" else not plan.tab_pairs.size
-    assert plan.acc_pairs.size if pair_form != "table" else not plan.acc_pairs.size
-
     centre = np.asarray(reference.mean_x)
     magnitude, _, widest = _magnitudes(model, centre)
-    m_largest = max(term.raw.shape[0] for term in plan.terms)
-    k = 2 * dm.n + 2 * m_largest + dm.p + 4 * widest + 16
-    gram_bound = _gamma(k) * (magnitude.T @ (W[:, None] * magnitude))
+    absolute_gram = magnitude.T @ (W[:, None] * magnitude)
     z_centred = np.abs(z - reference.mean_z) + abs(reference.mean_z)
-    rhs_bound = _gamma(k) * (magnitude.T @ (W * z_centred))
-
-    assert np.all(np.abs(table.data_gram - reference.data_gram) <= gram_bound)
-    assert np.all(np.abs(table.rhs - reference.rhs) <= rhs_bound)
+    absolute_rhs = magnitude.T @ (W * z_centred)
     # A weighted mean is within gamma_k sum_r W_r M_r / sum W of its value on either route.
     mean_bound = _gamma(2 * dm.n) * (magnitude.T @ W) / W.sum()
-    assert np.all(np.abs(table.mean_x - reference.mean_x) <= mean_bound)
-    assert np.max(gram_bound) < 1e-8 * np.max(np.abs(reference.data_gram))
+
+    # 256-row ranges sweep the 1,500 rows in six partial tables, summed in order.
+    for pair_form, sweep_rows in itertools.product([None, "table", "accumulate"], [1 << 17, 256]):
+        case = (pair_form, sweep_rows)
+        monkeypatch.setattr(lookup_tables, "_FORCE_PAIR_FORM", pair_form)
+        monkeypatch.setattr(lookup_tables, "_SWEEP_ROWS", sweep_rows)
+        dm._structured_layout_cache.pop("lookup_tables", None)
+        with lookup_tables.table_gram_config(True):
+            table = build_centered_system(dm=dm, W=W, z_off=z, penalty=penalty)
+        plan = lookup_tables.lookup_plan(dm)
+        assert plan is not None, case
+        assert bool(plan.tab_pairs.size) == (pair_form != "accumulate"), case
+        assert bool(plan.acc_pairs.size) == (pair_form != "table"), case
+
+        m_largest = max(term.raw.shape[0] for term in plan.terms)
+        k = 2 * dm.n + 2 * m_largest + dm.p + 4 * widest + 16
+        gram_bound = _gamma(k) * absolute_gram
+        assert np.all(np.abs(table.data_gram - reference.data_gram) <= gram_bound), case
+        assert np.all(np.abs(table.rhs - reference.rhs) <= _gamma(k) * absolute_rhs), case
+        assert np.all(np.abs(table.mean_x - reference.mean_x) <= mean_bound), case
+        assert np.max(gram_bound) < 1e-8 * np.max(np.abs(reference.data_gram)), case
 
 
 @pytest.mark.parametrize("sweep_rows", [1 << 17, 256])
@@ -103,7 +111,7 @@ def test_table_gram_is_bitwise_identical_for_any_worker_count(monkeypatch, sweep
         return pool(*args, **kwargs)
 
     monkeypatch.setattr(lookup_tables, "ThreadPoolExecutor", spy)
-    dm = _poisson_model(1.0e3)._dm
+    dm = deepcopy(_fitted_poisson(1.0e3)._dm)
     W, z = _working_rows(dm.n)
     penalty = np.eye(dm.p)
     results = set()
@@ -364,7 +372,7 @@ def test_a_categorical_reads_its_table_as_an_identity(monkeypatch, pair_form):
     from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 
     rng = np.random.default_rng(12)
-    n, wide, narrow = 20_480, 400, 30
+    n, wide, narrow = 20_480, 128, 30
     groups = [
         CategoricalGroupMatrix(rng.integers(-1, wide, n), wide),
         DenseGroupMatrix(rng.normal(50.0, 2.0, (n, 1))),

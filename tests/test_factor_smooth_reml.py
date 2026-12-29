@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -287,6 +289,34 @@ def test_high_order_null_axes_leave_out_the_penalized_contrast() -> None:
         np.testing.assert_allclose(model.predict(test), expected, rtol=0.0, atol=atol)
 
 
+@functools.cache
+def _high_order_moments(k: int, m: int, n: int):
+    """Return ``(x, R, R_mp, gram, null, difference)`` with 50-digit mpmath moments and penalties."""
+    import math
+
+    import mpmath as mp
+    from scipy.interpolate import BSpline
+
+    x = np.random.default_rng(316).uniform(-1.0, 1.0, n)
+    lo, hi = x.min(), x.max()
+    edge = 0.001 * (hi - lo)
+    knots = lo - edge + (hi - lo + 2.0 * edge) / (k - 3) * np.arange(-3, k + 1)
+    R = np.linalg.qr(BSpline.design_matrix(x, knots, 3).toarray(), mode="r")
+    with mp.workdps(50):
+        R_mp = mp.matrix(R.tolist())
+        gram = R_mp.T * R_mp
+        powers = mp.matrix(
+            [[(mp.mpf(2) * i / (k - 1) - 1) ** j for j in range(m)] for i in range(k)]
+        )
+        projected = gram * powers
+        null = projected * mp.inverse(powers.T * projected) * projected.T / n
+    stencil = np.array([(-1) ** (m - j) * math.comb(m, j) for j in range(m + 1)], dtype=object)
+    difference = np.zeros((k, k), dtype=object)
+    for row in range(k - m):
+        difference[row : row + m + 1, row : row + m + 1] += np.outer(stencil, stencil)
+    return x, R, R_mp, gram, null, mp.matrix(difference.tolist())
+
+
 @pytest.mark.parametrize("wiggle_lambda", [1.0e6, 1.0e10])
 def test_high_order_coordinates_give_the_raw_penalized_smoother(wiggle_lambda) -> None:
     """``k=60, m=30``: the natural coordinates' fixed-lambda smoother is the raw penalty's.
@@ -299,32 +329,14 @@ def test_high_order_coordinates_give_the_raw_penalized_smoother(wiggle_lambda) -
     the projection onto the polynomials of degree below m over the rows (equal null
     lambdas of 1, so any basis of them).
     """
-    import math
-
-    from scipy.interpolate import BSpline
-
     mp = pytest.importorskip("mpmath")
     k, m, n = 60, 30, 720
-    x = np.random.default_rng(316).uniform(-1.0, 1.0, n)
+    x, R, R_mp, gram, null, difference = _high_order_moments(k, m, n)
     spec = FactorSmooth("x", group="group", k=k, m=m)
     spec.build(x, np.resize(np.array(["a", "b"], dtype=object), n), {})
-    lo, hi = x.min(), x.max()
-    edge = 0.001 * (hi - lo)
-    knots = lo - edge + (hi - lo + 2.0 * edge) / (k - 3) * np.arange(-3, k + 1)
-    R = np.linalg.qr(BSpline.design_matrix(x, knots, 3).toarray(), mode="r")
-
-    mp.mp.dps = 50
-    R_mp = mp.matrix(R.tolist())
-    gram = R_mp.T * R_mp
-    powers = mp.matrix([[(mp.mpf(2) * i / (k - 1) - 1) ** j for j in range(m)] for i in range(k)])
-    projected = gram * powers
-    penalty = projected * mp.inverse(powers.T * projected) * projected.T / n
-    stencil = [(-1) ** (m - j) * math.comb(m, j) for j in range(m + 1)]
-    for row in range(k - m):
-        for a, left in enumerate(stencil):
-            for b, right in enumerate(stencil):
-                penalty[row + a, row + b] += mp.mpf(left * right) * wiggle_lambda
-    expected = np.array((R_mp * mp.inverse(gram + penalty) * R_mp.T).tolist(), dtype=float)
+    with mp.workdps(50):
+        penalized = gram + null + mp.mpf(wiggle_lambda) * difference
+        expected = np.array((R_mp * mp.inverse(penalized) * R_mp.T).tolist(), dtype=float)
 
     natural = R @ spec._natural_map
     (_, wiggle), *nulls = spec._base_penalty_components

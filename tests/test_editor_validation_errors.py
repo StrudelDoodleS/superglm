@@ -30,6 +30,8 @@ from tests._no_mean_fixture import (
     negative_power_lss,
 )
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 
 @pytest.fixture
 def session():

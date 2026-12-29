@@ -791,3 +791,39 @@ class OracleStore:
             self.path.write_text(dump(header, entries))
         finally:
             os.remove(lock)
+
+
+def read_or_run(name: str, oracle: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap ``oracle`` with stored answers from ``fixtures/reference_tables/<name>.json``.
+
+    Used where :class:`OracleStore` cannot key the oracle (e.g. platform-rounded inputs or source
+    reaching production code). Missing keys run live; the first hit re-verifies the file's fastest
+    entry; under ``REFRESH`` all calls run and entries taking over 10 ms are saved.
+    """
+    path = STORE_DIRECTORY.with_name("reference_tables") / f"{name}.json"
+    rows = {} if REFRESH else json.loads(path.read_text(encoding="utf-8"))
+    seconds: dict[str, float] = {}
+
+    def write() -> None:
+        kept = sorted((key for key in rows if seconds[key] > 0.01), key=seconds.__getitem__)
+        lines = ",\n".join(f"{json.dumps(key)}: {json.dumps(rows[key])}" for key in kept)
+        path.write_text(f"{{\n{lines}\n}}\n", encoding="utf-8")
+
+    @functools.cache
+    def check() -> None:
+        key, stored = next(iter(rows.items()))
+        assert _agree(stored, oracle(*ast.literal_eval(key))), f"{path} is stale at {key}"
+
+    def answer(*args: Any) -> Any:
+        key = repr(args)
+        if REFRESH:
+            start = time.perf_counter()
+            rows[key] = oracle(*args)
+            seconds[key] = time.perf_counter() - start
+        elif key in rows:
+            check()
+        return rows[key] if key in rows else oracle(*args)
+
+    if REFRESH:
+        atexit.register(write)
+    return answer

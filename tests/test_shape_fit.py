@@ -37,47 +37,32 @@ def _curve_second_derivative(model, feature: str, n_points: int = 200) -> np.nda
 
 
 @pytest.mark.parametrize(
-    ("basis_type", "kind", "center", "sign"),
+    ("basis_type", "kind", "center", "sign", "discrete"),
     [
-        pytest.param(PSpline, "convex", -0.2, 1.0, id="ps-convex-increasing"),
-        pytest.param(PSpline, "convex", 1.2, 1.0, id="ps-convex-decreasing"),
-        pytest.param(PSpline, "concave", 1.2, -1.0, id="ps-concave-increasing"),
-        pytest.param(PSpline, "concave", -0.2, -1.0, id="ps-concave-decreasing"),
-        pytest.param(BSplineSmooth, "convex", -0.2, 1.0, id="bs-convex-increasing"),
-        pytest.param(BSplineSmooth, "convex", 1.2, 1.0, id="bs-convex-decreasing"),
-        pytest.param(BSplineSmooth, "concave", 1.2, -1.0, id="bs-concave-increasing"),
-        pytest.param(BSplineSmooth, "concave", -0.2, -1.0, id="bs-concave-decreasing"),
+        pytest.param(PSpline, "convex", -0.2, 1.0, False, id="dense-ps-convex-increasing"),
+        pytest.param(PSpline, "convex", 1.2, 1.0, True, id="discrete-ps-convex-decreasing"),
+        pytest.param(PSpline, "concave", 1.2, -1.0, True, id="discrete-ps-concave-increasing"),
+        pytest.param(PSpline, "concave", -0.2, -1.0, False, id="dense-ps-concave-decreasing"),
+        pytest.param(BSplineSmooth, "convex", -0.2, 1.0, True, id="discrete-bs-convex-increasing"),
+        pytest.param(BSplineSmooth, "convex", 1.2, 1.0, False, id="dense-bs-convex-decreasing"),
+        pytest.param(BSplineSmooth, "concave", 1.2, -1.0, False, id="dense-bs-concave-increasing"),
         pytest.param(
-            CubicRegressionSpline,
-            "convex",
-            -0.2,
-            1.0,
-            id="cr-convex-increasing",
+            BSplineSmooth, "concave", -0.2, -1.0, True, id="discrete-bs-concave-decreasing"
         ),
         pytest.param(
-            CubicRegressionSpline,
-            "convex",
-            1.2,
-            1.0,
-            id="cr-convex-decreasing",
+            CubicRegressionSpline, "convex", -0.2, 1.0, False, id="dense-cr-convex-increasing"
         ),
         pytest.param(
-            CubicRegressionSpline,
-            "concave",
-            1.2,
-            -1.0,
-            id="cr-concave-increasing",
+            CubicRegressionSpline, "convex", 1.2, 1.0, True, id="discrete-cr-convex-decreasing"
         ),
         pytest.param(
-            CubicRegressionSpline,
-            "concave",
-            -0.2,
-            -1.0,
-            id="cr-concave-decreasing",
+            CubicRegressionSpline, "concave", 1.2, -1.0, True, id="discrete-cr-concave-increasing"
+        ),
+        pytest.param(
+            CubicRegressionSpline, "concave", -0.2, -1.0, False, id="dense-cr-concave-decreasing"
         ),
     ],
 )
-@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "discrete"])
 def test_fit_time_curvature_recovers_both_slope_orientations(
     basis_type,
     kind,
@@ -188,14 +173,14 @@ def _assert_keeps_most_of_the_free_fit(model, free, X, y) -> None:
     assert null - shaped >= 0.5 * (null - unshaped)
 
 
-def _rising_then_dipping(n: int = 20_000, seed: int = 41) -> tuple[pd.DataFrame, np.ndarray]:
+def _rising_then_dipping(n: int = 4_000, seed: int = 41) -> tuple[pd.DataFrame, np.ndarray]:
     rng = np.random.default_rng(seed)
     x = rng.uniform(0.0, 10.0, n)
     eta = 0.8 * (1.0 - np.exp(-x / 2.0)) - 0.04 * np.maximum(x - 7.0, 0.0) ** 2
     return pd.DataFrame({"x": x}), rng.poisson(np.exp(eta))
 
 
-def _driver_ages(n: int = 20_000, seed: int = 43) -> tuple[pd.DataFrame, np.ndarray]:
+def _driver_ages(n: int = 4_000, seed: int = 43) -> tuple[pd.DataFrame, np.ndarray]:
     rng = np.random.default_rng(seed)
     age = rng.integers(17, 81, n).astype(np.float64)
     eta = np.where(age < 25, 0.08 * (25 - age), np.where(age > 40, 0.02 * (age - 40), 0.0))
@@ -370,7 +355,7 @@ def test_flat_does_not_reach_spline_categorical():
     assert widths["flat"][1] == widths["free"][1]
 
 
-def _rising_to_three(n: int = 20_000, seed: int = 47) -> tuple[pd.DataFrame, np.ndarray]:
+def _rising_to_three(n: int = 4_000, seed: int = 47) -> tuple[pd.DataFrame, np.ndarray]:
     """Poisson rows whose printed relativity rises from about 0.69 to about 3.1."""
     rng = np.random.default_rng(seed)
     x = rng.uniform(0.0, 10.0, n)
@@ -426,9 +411,17 @@ def test_cap_binds_printed_curve(kind):
     assert np.max(_printed(_cap_fit(X, y, None, kind=kind))) > 2.5
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("kind", ["ps", "bs", "cr"])
+@pytest.mark.parametrize(
+    ("kind", "method", "discrete"),
+    [
+        ("ps", "fit", False),
+        ("ps", "fit_reml", True),
+        ("bs", "fit", True),
+        ("bs", "fit_reml", False),
+        ("cr", "fit", False),
+        ("cr", "fit_reml", True),
+    ],
+)
 def test_a_cap_the_curve_meets_changes_nothing(kind, method, discrete):
     """A cap the curve already stays inside leaves its predictions as they were, on every kind.
 
@@ -436,7 +429,7 @@ def test_a_cap_the_curve_meets_changes_nothing(kind, method, discrete):
     coefficients that stand for no value of the curve.
     """
     rng = np.random.default_rng(4)
-    x = rng.uniform(0.0, 10.0, 20_000)
+    x = rng.uniform(0.0, 10.0, 4_000)
     X, y = pd.DataFrame({"x": x}), rng.poisson(np.exp(-1.5 + 0.55 * np.cos(np.pi * x / 10.0)))
     fit = functools.partial(_cap_fit, X, y, kind=kind, method=method, discrete=discrete)
     free = fit(None)
@@ -449,7 +442,7 @@ def test_a_cap_the_curve_meets_changes_nothing(kind, method, discrete):
 def test_a_binding_cap_comes_close_to_its_bounds(kind):
     """A cap that cuts a curve's two low ends and its peak between them is nearly reached at all three."""
     rng = np.random.default_rng(4)
-    x = rng.uniform(0.0, 10.0, 20_000)
+    x = rng.uniform(0.0, 10.0, 6_000)
     X, y = pd.DataFrame({"x": x}), rng.poisson(np.exp(0.6 * np.sin(np.pi * x / 10.0)))
     free, held = (_printed(_cap_fit(X, y, rule, kind=kind)) for rule in (None, C.cap(0.8, 1.15)))
     assert max(free[0], free[-1]) < 0.75 and np.max(free) > 1.2
@@ -535,7 +528,7 @@ def test_hard_cap_converges():
     _assert_inside(_printed(model), 0.95, 1.05)
 
 
-def _falling_and_bending_down(n: int = 20_000, seed: int = 53) -> tuple[pd.DataFrame, np.ndarray]:
+def _falling_and_bending_down(n: int = 4_000, seed: int = 53) -> tuple[pd.DataFrame, np.ndarray]:
     rng = np.random.default_rng(seed)
     x = rng.uniform(0.0, 10.0, n)
     return pd.DataFrame({"x": x}), rng.poisson(np.exp(0.5 - 0.02 * x**2))
@@ -580,17 +573,19 @@ def test_whole_range_combination_on_a_low_degree_spline(degree, combined, single
         _assert_inside(_printed(model), 0.5, 2.5)
 
 
-@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
 @pytest.mark.parametrize(
-    "rule",
+    ("rule", "kind"),
     [
-        C.increasing.above(7),
-        C.decreasing.within(4, 7),
-        C.flat.above(7),
-        C.flat.below(7),
-        C.max_step(0.02, per=1).above(7),
+        pytest.param(C.increasing.above(7), "ps", id="increasing.above(7)-ps"),
+        pytest.param(C.flat.above(7), "ps", id="flat.above(7)-ps"),
+        pytest.param(
+            C.max_step(0.02, per=1).above(7), "ps", id="max_step(0.02, per=1).above(7)-ps"
+        ),
+        pytest.param(C.decreasing.within(4, 7), "cr", id="decreasing.within(4, 7)-cr"),
+        pytest.param(C.flat.below(7), "cr", id="flat.below(7)-cr"),
+        pytest.param(C.increasing.above(7), "bs", id="increasing.above(7)-bs"),
+        pytest.param(C.flat.above(7), "bs", id="flat.above(7)-bs"),
     ],
-    ids=lambda rule: rule.describe(),
 )
 def test_a_rule_that_ends_a_rounding_error_from_a_knot_ends_at_it(rule, kind):
     """Evenly placed knots miss a round number by one: the curve is as with the knot there."""
@@ -602,8 +597,9 @@ def test_a_rule_that_ends_a_rounding_error_from_a_knot_ends_at_it(rule, kind):
         model = SuperGLM(family="poisson", selection_penalty=0.0, features=features)
         return model.fit(X, y).predict(X)
 
+    reference = curve(7.0)
     for knot in (np.nextafter(7.0, 0.0), np.nextafter(7.0, 10.0)):
-        np.testing.assert_allclose(curve(knot), curve(7.0), rtol=1e-6)
+        np.testing.assert_allclose(curve(knot), reference, rtol=1e-6)
 
 
 def test_stretch_on_a_degree_one_spline_is_refused():

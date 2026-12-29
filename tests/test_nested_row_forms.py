@@ -445,7 +445,7 @@ def _pairwise_second_order(args, kwargs) -> np.ndarray:
     mean = [centred.T @ (first * e) / total for e in deta]
     value = np.empty((len(penalties),) * 2)
     for i in range(len(penalties)):
-        for j in range(len(penalties)):
+        for j in range(i, len(penalties)):
             rhs = centred.T @ (first * deta[i] * deta[j])
             rhs += smoothing[i] @ dbeta[j] + smoothing[j] @ dbeta[i]
             d2beta = (i == j) * dbeta[i] - inverse @ rhs
@@ -454,7 +454,7 @@ def _pairwise_second_order(args, kwargs) -> np.ndarray:
             gram = centred.T @ (d2w[:, None] * centred)
             gram -= total * (np.outer(mean[i], mean[j]) + np.outer(mean[j], mean[i]))
             mass = (first @ deta[i]) * (first @ deta[j]) / total**2
-            value[i, j] = 0.5 * (np.sum(inverse * gram) + d2w.sum() / total - mass)
+            value[i, j] = value[j, i] = 0.5 * (np.sum(inverse * gram) + d2w.sum() / total - mass)
     return value
 
 

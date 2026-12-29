@@ -2,6 +2,7 @@
 
 import copy
 import pickle
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -38,8 +39,8 @@ from superglm.terms import normalize_terms
 BANDS = [f"B{i}" for i in range(1, 7)]
 
 
-@pytest.fixture(scope="module")
-def data():
+@cache
+def _data():
     rng = np.random.default_rng(20261209)
     n = 600
     X = pd.DataFrame(
@@ -56,6 +57,11 @@ def data():
     eta = 0.3 * np.sin(3.0 * X["x"]) + 0.2 * X["z"] + 0.2 * (X["g"] == "a")
     eta += 0.3 * X["x"] * (X["h"] == "v")
     return X, rng.poisson(np.exp(eta)).astype(float)
+
+
+@pytest.fixture(scope="module")
+def data():
+    return _data()
 
 
 def _numeric(column):
@@ -94,6 +100,7 @@ PAIRS = {
 }
 
 
+@cache
 def _by_hand(pair: str, discrete: bool) -> SuperGLM:
     """The pair's model with its interaction class and parent order written out.
 
@@ -105,7 +112,7 @@ def _by_hand(pair: str, discrete: bool) -> SuperGLM:
     spec = cls(*parents)
     spec.name = ":".join(parents)
     features = {a.column: a.spec, b.column: b.spec}
-    return SuperGLM(features=features, interactions=[spec], discrete=discrete)
+    return SuperGLM(features=features, interactions=[spec], discrete=discrete).fit(*_data())
 
 
 def _assert_same_fit(left: SuperGLM, right: SuperGLM, X: pd.DataFrame) -> None:
@@ -122,7 +129,7 @@ def test_two_terms_build_the_class_their_kinds_pair_as(data, pair, discrete):
     X, y = data
     a, b = PAIRS[pair][0]()
     as_terms = SuperGLM(terms=[a, b, interaction(a, b)], discrete=discrete).fit(X, y)
-    _assert_same_fit(as_terms, _by_hand(pair, discrete).fit(X, y), X)
+    _assert_same_fit(as_terms, _by_hand(pair, discrete), X)
 
 
 @pytest.mark.pins_behaviour
@@ -138,7 +145,7 @@ def test_the_tuple_form_builds_what_it_always_has(data, pair, discrete):
     a, b = PAIRS[pair][0]()
     features = {a.column: a.spec, b.column: b.spec}
     as_tuple = SuperGLM(features=features, interactions=[(a.column, b.column)], discrete=discrete)
-    _assert_same_fit(as_tuple.fit(X, y), _by_hand(pair, discrete).fit(X, y), X)
+    _assert_same_fit(as_tuple.fit(X, y), _by_hand(pair, discrete), X)
 
 
 @pytest.mark.pins_behaviour
@@ -153,7 +160,7 @@ def test_a_declared_specification_builds_what_it_always_has(data, pair, discrete
     X, y = data
     make, cls, parents = PAIRS[pair]
     a, b = make()
-    by_hand = _by_hand(pair, discrete).fit(X, y)
+    by_hand = _by_hand(pair, discrete)
     for declared in (interaction(cls(*parents)), interaction(spec=cls(*parents))):
         _assert_same_fit(SuperGLM(terms=[a, b, declared], discrete=discrete).fit(X, y), by_hand, X)
 
@@ -170,11 +177,12 @@ def test_ti_builds_what_it_always_has(data):
     _assert_same_fit(as_terms.fit(X, y), by_hand.fit(X, y), X)
 
 
+@cache
 def _tuple_label_model() -> SuperGLM:
     spec = SplineCategorical(("veh", "age"), ("geo", 1))
     spec.name = "('veh', 'age'):('geo', 1)"
     features = {("veh", "age"): Spline(k=6), ("geo", 1): cat(("geo", 1), base="A").spec}
-    return SuperGLM(features=features, interactions=[spec])
+    return SuperGLM(features=features, interactions=[spec]).fit(*_data())
 
 
 def test_a_tuple_label_is_a_column_not_a_pair(data):
@@ -183,7 +191,7 @@ def test_a_tuple_label_is_a_column_not_a_pair(data):
     declared = interaction(b, a)
     assert declared.spec.parent_names == (("veh", "age"), ("geo", 1))
     as_terms = SuperGLM(terms=[a, b, declared]).fit(X, y)
-    _assert_same_fit(as_terms, _tuple_label_model().fit(X, y), X)
+    _assert_same_fit(as_terms, _tuple_label_model(), X)
 
 
 @pytest.mark.pins_behaviour
@@ -191,7 +199,7 @@ def test_tuple_labels_build_what_they_always_have(data):
     """Pins the tuple form and ``interaction(spec)`` on columns whose labels are tuples."""
     X, y = data
     age, area = ("veh", "age"), ("geo", 1)
-    by_hand = _tuple_label_model().fit(X, y)
+    by_hand = _tuple_label_model()
     features = {age: Spline(k=6), area: cat(area, base="A").spec}
     _assert_same_fit(SuperGLM(features=features, interactions=[(area, age)]).fit(X, y), by_hand, X)
     declared = interaction(SplineCategorical(age, area))
@@ -287,13 +295,17 @@ def _copies(terms: list) -> dict[str, list]:
     }
 
 
-@pytest.mark.parametrize("copied", ["deepcopy", "pickle", "one entry at a time"])
-def test_the_terms_stay_the_ones_in_the_list_through_a_copy(data, copied):
-    X, y = data
+@cache
+def _prediction(copied=None):
     a, b = s("x", k=6), cat("g")
     terms = [a, b, interaction(a, b)]
-    expected = SuperGLM(terms=terms).fit(X, y).predict(X)
-    assert np.array_equal(SuperGLM(terms=_copies(terms)[copied]).fit(X, y).predict(X), expected)
+    X, y = _data()
+    return SuperGLM(terms=_copies(terms)[copied] if copied else terms).fit(X, y).predict(X)
+
+
+@pytest.mark.parametrize("copied", ["deepcopy", "pickle", "one entry at a time"])
+def test_the_terms_stay_the_ones_in_the_list_through_a_copy(copied):
+    assert np.array_equal(_prediction(copied), _prediction())
 
 
 @pytest.mark.parametrize("wrapper", [SuperGLMRegressor, SuperGLMClassifier])

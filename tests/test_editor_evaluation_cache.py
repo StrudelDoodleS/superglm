@@ -21,6 +21,8 @@ from superglm.editor.evaluation_cache import (
 from superglm.editor.metrics import compute_dataset_metrics
 from superglm.model import base as base_module
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 
 def _key(role: str, revision: int, *, split: str = "validation") -> EvaluationKey:
     return EvaluationKey(
@@ -229,7 +231,7 @@ def test_a_changed_likelihood_scale_misses_the_cache():
     )
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def weighted_offset_fit():
     rng = np.random.default_rng(20260711)
     n = 120
@@ -419,7 +421,7 @@ def test_training_split_metrics_on_a_discrete_fit_match_metrics():
     from superglm import Spline
 
     rng = np.random.default_rng(441)
-    n = 4000
+    n = 800
     X = pd.DataFrame({"a": rng.uniform(size=n), "b": rng.uniform(size=n)})
     exposure = rng.uniform(0.2, 1.0, n)
     offset = np.log(exposure)
@@ -692,7 +694,7 @@ def test_dataset_metric_fallback_rejects_column_vector_weights(
 def test_the_original_is_scored_again_once_python_refits_it_in_place():
     """Validation keeps the old fit's score for the original model after Python refits it in place."""
     rng = np.random.default_rng(42)
-    X = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 400)})
+    X = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 120)})
     y = rng.poisson(np.exp(0.6 + 0.7 * X["x"])).astype(float)
     turned = rng.poisson(np.exp(0.6 - 0.7 * X["x"])).astype(float)
     model = SuperGLM(family="poisson", selection_penalty=0, features={"x": Numeric()}).fit(X, y)

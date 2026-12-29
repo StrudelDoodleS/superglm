@@ -296,7 +296,8 @@ def test_a_non_log_parameter_is_named_and_left_out_while_the_others_export():
     check(payload.parameters[0], X, None, model)
 
 
-def test_a_tweedie_model_tabulates_mean_and_dispersion_and_states_its_constant_power():
+@pytest.fixture(scope="module")
+def tweedie_case():
     X, rng = _book(seed=6), np.random.default_rng(6)
     mu = np.exp(3 + 0.3 * np.sin(X.age / 12) + 0.4 * (X.region == "B"))
     claims = rng.poisson(0.8, len(X))
@@ -307,6 +308,11 @@ def test_a_tweedie_model_tabulates_mean_and_dispersion_and_states_its_constant_p
         model = SuperLSS(
             fam, fam.mu(s("age", k=5), cat("region")), fam.phi(cat("seg")), fam.p()
         ).fit_reml(X, y)
+    return model, X
+
+
+def test_a_tweedie_model_tabulates_mean_and_dispersion_and_states_its_constant_power(tweedie_case):
+    model, X = tweedie_case
     payload = model.rating_table_payload(X)
 
     assert [(t.parameter, t.quantity, t.rule) for t in payload.parameters] == [
@@ -546,7 +552,7 @@ def test_the_summary_has_a_floor_column_only_when_a_parameter_has_a_floor(tmp_pa
     assert "Floor" not in header
 
 
-def test_the_notes_define_weight_and_a_tweedie_gives_the_chance_of_no_claim(tmp_path):
+def test_the_notes_define_weight_and_a_tweedie_gives_the_chance_of_no_claim(tmp_path, tweedie_case):
     model, X, offsets = lognormal()
     _, _, notes = _summary_sheet(
         model.export_rating_tables(tmp_path / "ln.xlsx", X, offsets=offsets)
@@ -557,16 +563,7 @@ def test_the_notes_define_weight_and_a_tweedie_gives_the_chance_of_no_claim(tmp_
     )
     assert not any("exp(-lambda)" in text for text in notes)
 
-    X, rng = _book(seed=6), np.random.default_rng(6)
-    mu = np.exp(3 + 0.3 * np.sin(X.age / 12) + 0.4 * (X.region == "B"))
-    claims = rng.poisson(0.8, len(X))
-    y = np.array([rng.gamma(2.0, m / 1.6, k).sum() for m, k in zip(mu, claims, strict=True)])
-    fam = TweedieLSS()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        tweedie = SuperLSS(
-            fam, fam.mu(s("age", k=5), cat("region")), fam.phi(cat("seg")), fam.p()
-        ).fit_reml(X, y)
+    tweedie, X = tweedie_case
     _, _, notes = _summary_sheet(tweedie.export_rating_tables(tmp_path / "tw.xlsx", X))
     sentence = next(text for text in notes if "exp(-lambda)" in text)
     assert "lambda = w * mean^(2 - p) / (dispersion * (2 - p))" in sentence

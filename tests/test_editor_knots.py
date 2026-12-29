@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import urllib.error
 import warnings
@@ -24,6 +25,8 @@ from superglm.editor.errors import EditorValueError
 from superglm.editor.knots import decade_step
 from superglm.editor.payloads import session_payload
 from tests.test_editor import _post_json, _post_refit_at_once
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
 
 BANDS = [f"B{i}" for i in range(8)]
 AGE_KNOTS = [20.0, 22.0, 24.0, 26.0, 35.0, 50.0, 70.0]
@@ -58,13 +61,13 @@ def _declared(age=None, band=None) -> SuperGLM:
 
 @pytest.fixture(scope="module")
 def book():
-    X, y, w = _book()
+    X, y, w = _book(n=650)
     return _declared().fit(X, y, sample_weight=w), X, y, w
 
 
 def _session(book) -> EditorSession:
     model, X, y, w = book
-    return EditorSession.from_model(model, train_data=(X, y, w))
+    return EditorSession.from_model(model, train_data=(X, y, w), with_se=False)
 
 
 def _knots(model, term: str) -> np.ndarray:
@@ -192,7 +195,7 @@ def test_a_range_drawn_while_a_knot_or_kind_change_waits_keeps_the_knots_it_plac
 
 def test_a_rule_that_would_fall_back_to_even_spacing_is_refused_with_a_count_that_works():
     """Most rows at one value put several quantile knots there; the fit would space them evenly."""
-    X, y, w = _book(n=4000)
+    X, y, w = _book(n=650)
     X = X.assign(age=np.where(np.arange(len(X)) % 10 < 6, 18.0, X["age"]))
     model = _declared().fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
@@ -221,7 +224,7 @@ def test_a_knot_the_rule_puts_on_an_end_still_counts():
     one on the end each time. The label, waiting change and refitted term must show 10 then 11,
     with 9 then 10 positions, all above the lowest age.
     """
-    X, y, w = _book(n=4000)
+    X, y, w = _book(n=650)
     X = X.assign(age=np.where(np.arange(len(X)) % 100 < 12, 18.0, X["age"]))
     session = EditorSession.from_model(_declared().fit(X, y), train_data=(X, y, np.ones(len(X))))
     for count in (10, 11):
@@ -332,7 +335,7 @@ def test_a_change_the_fit_would_refuse_is_refused_when_staged(book, monkeypatch)
 def test_a_knot_between_two_levels_sits_between_their_values_on_the_axis():
     """Chart positions run 0..L-1 over the smooth levels; the spline's own axis is their values."""
     values = {"B0": 0.0, "B1": 1.0, "B2": 4.0, "B3": 5.0, "B4": 9.0, "B5": 10.0}
-    X, y, w = _book(n=4000)
+    X, y, w = _book(n=650)
     X = X.assign(band=X["band"].map(lambda b: f"B{int(b[1:]) % 6}"))
     band = OrderedCategorical(values=values, basis=Spline(kind="cr", n_knots=2))
     model = _declared(band=band).fit(X, y, sample_weight=w)
@@ -495,7 +498,7 @@ def test_a_level_change_waiting_on_an_ordered_term_holds_its_knots(book):
     ],
 )
 def test_a_spline_whose_penalty_needs_even_knots_takes_only_a_count(age, sentence):
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     model = _declared(age=age).fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
     assert session_payload(session)["age"]["knots"]["even_only"] == sentence
@@ -510,7 +513,7 @@ def test_a_spline_whose_penalty_needs_even_knots_takes_only_a_count(age, sentenc
 
 
 def test_a_term_used_by_an_interaction_keeps_its_knots():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     model = SuperGLM(
         family="poisson",
         features={"age": Spline(kind="cr", n_knots=5), "area": Categorical()},
@@ -552,7 +555,7 @@ def test_a_waiting_reset_is_not_a_hand_placement(term, moved):
     The age term is declared with knots of its own, so its reset is listed in code. The band
     term is declared by a rule, so its reset only clears the flag.
     """
-    X, y, w = _book()
+    X, y, w = _book(n=650)
     declared = _declared(age=Spline(knots=AGE_KNOTS)) if term == "age" else _declared()
     model = declared.fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
@@ -637,6 +640,7 @@ KNOT_BASIS_FIXTURE = Path(__file__).parent / "editor_frontend" / "fixtures" / "k
 ORDERED_VALUES = {"B0": 0.0, "B1": 1.0, "B2": 4.0, "B3": 5.0, "B4": 9.0, "B5": 10.0}
 
 
+@functools.cache
 def _ordered_band_fit():
     """Six levels on uneven values, banded by a two-knot cubic regression spline on their axis."""
     X, y, w = _book(n=4000)
@@ -679,7 +683,7 @@ def _knot_basis_fixture() -> dict[str, dict]:
 
 @pytest.mark.parametrize("kind", ["ps", "bs", "cr", "ns"])
 def test_the_payload_describes_the_spline_it_was_built_from(kind):
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     model = _declared(age=Spline(kind=kind, n_knots=5)).fit(X, y, sample_weight=w)
     spec = model._specs["age"]
     knots = session_payload(EditorSession.from_model(model, train_data=(X, y, w)))["age"]["knots"]
@@ -739,7 +743,7 @@ def test_an_ordered_terms_basis_is_built_on_its_level_values():
 
 
 def test_a_cardinal_spline_has_no_basis_to_draw():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     model = _declared(age=Spline(kind="cr_cardinal", n_knots=5)).fit(X, y, sample_weight=w)
     knots = session_payload(EditorSession.from_model(model, train_data=(X, y, w)))["age"]["knots"]
     assert knots["available"] and knots["basis"] is None
@@ -788,7 +792,7 @@ def test_a_term_whose_column_holds_one_value_opens_with_its_data_kept():
 def test_quantile_knots_crowded_where_the_data_is_dense_still_move_by_hand():
     """A knot keeps the step of its own neighbourhood; the knots a change keeps are not checked."""
     rng = np.random.default_rng(3)
-    X = pd.DataFrame({"value": np.exp(rng.normal(9.5, 1.6, 4000))})
+    X = pd.DataFrame({"value": np.exp(rng.normal(9.5, 1.6, 1200))})
     y = rng.poisson(np.exp(0.1 * np.log(X["value"].to_numpy()) - 0.8)).astype(float)
     model = SuperGLM(
         family="poisson",
@@ -822,7 +826,7 @@ def test_quantile_knots_crowded_where_the_data_is_dense_still_move_by_hand():
 def test_a_knot_moves_where_a_quantile_knot_sits_on_the_end_of_the_range(kind):
     """Moving a knot on a ps or bs spline fails when a quantile knot already sits on an end."""
     rng = np.random.default_rng(0)
-    X = pd.DataFrame({"x": np.maximum(rng.normal(20.0, 20.0, 600), 0.0)})
+    X = pd.DataFrame({"x": np.maximum(rng.normal(20.0, 20.0, 240), 0.0)})
     y = rng.poisson(np.exp(0.02 * X["x"].to_numpy())).astype(float)
     spline = Spline(kind=kind, n_knots=6, knot_strategy="quantile_rows")
     model = SuperGLM(family="poisson", spline_penalty=1.0, features={"x": spline}).fit(X, y)
@@ -846,7 +850,7 @@ def test_a_structure_applies_the_knots_of_a_term_that_names_no_kind(term, count)
     structure file records the knot count the editor chose; applied to the declaration, the fit
     must place those knots rather than rebuild them from the declared ``k``."""
     rng = np.random.default_rng(20261021)
-    n = 600
+    n = 240
     x2 = rng.uniform(0, 1, n)
     X = pd.DataFrame(
         {"x1": rng.uniform(0, 1, n), "x2": x2, "band": np.array(BANDS)[(x2 * 8).astype(int)]}

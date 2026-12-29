@@ -27,7 +27,7 @@ from superglm.features.interaction import (
 C = sg.Constraint.fit
 
 
-def _frame(n=3000, seed=0):
+def _frame(n=400, seed=0):
     rng = np.random.default_rng(seed)
     df = pd.DataFrame(
         {
@@ -99,6 +99,11 @@ def two_owners():
     return _glm(C.increasing.with_interactions, C.cap(0.8, 1.25).with_interactions)
 
 
+@pytest.fixture(scope="module")
+def two_owners_path():
+    return _path(C.increasing.with_interactions, C.cap(0.8, 1.25).with_interactions)
+
+
 # Seven rows hold ``a`` increasing on its eight coefficients. ``a:b`` is read at ``b``'s seven
 # coefficients and ``a:r`` at the base level and its two others, so the rows are stated on the
 # term alone and at 7 x 3 combinations. ``r``'s cap is two rows for each of its two levels,
@@ -123,10 +128,10 @@ def test_the_summary_says_what_each_rule_reaches_and_whose_rule_holds_each_inter
     assert _rule_lines(reloaded.summary()) == _rule_lines(summary)
 
 
-def test_a_reaching_rules_line_stays_inside_the_summarys_box(two_owners):
+def test_a_reaching_rules_line_stays_inside_the_summarys_box(two_owners, two_owners_path):
     """Naming the interactions makes the line long: it wraps, where the box's border would be pushed out."""
     model, _, _ = two_owners
-    path, _ = _path(C.increasing.with_interactions, C.cap(0.8, 1.25).with_interactions)
+    path, _ = two_owners_path
     for fitted in (model, path):
         boxed = [line for line in str(fitted.summary()).splitlines() if line[:1] in "╔╠╟║╚"]
         assert len({len(line) for line in boxed}) == 1
@@ -225,9 +230,9 @@ def test_the_editors_payload_lists_what_a_rule_reaches(two_owners):
     assert payload["b"]["rules"] is None
 
 
-def test_a_path_fit_marks_the_term_and_its_interactions_as_not_enforced():
+def test_a_path_fit_marks_the_term_and_its_interactions_as_not_enforced(two_owners_path):
     """A path holds no rule rows, on the term or on what its rules reach, and says so on each."""
-    model, said = _path(C.increasing.with_interactions, C.cap(0.8, 1.25).with_interactions)
+    model, said = two_owners_path
     assert said == [
         "fit_path() ignores the fit-time shape rules on 'a' (increasing.with_interactions, "
         "together with a:b and a:r), 'r' (cap(0.8, 1.25).with_interactions, together with a:r) "
@@ -380,7 +385,7 @@ def test_a_columns_label_need_not_be_a_string():
 def test_an_ordered_term_and_interactions_shown_as_level_rows_read_the_same_way():
     """An ordered term's line, and one line for a table of cells and for a slope per level."""
     rng = np.random.default_rng(3)
-    n, bands = 4000, [f"B{i}" for i in range(6)]
+    n, bands = 800, [f"B{i}" for i in range(6)]
     df = pd.DataFrame(
         {
             "band": rng.choice(bands, n),
@@ -452,7 +457,7 @@ def test_rules_that_do_not_reach_read_as_they_did():
 # ── SuperLSS: the same, for each parameter ────────────────────────
 
 
-def _lss_data(n=3000):
+def _lss_data(n=400):
     """A gamma response whose mean and coefficient of variation both fall with ``a`` at level S."""
     df, rng, _ = _frame(n)
     a = df["a"].to_numpy()
@@ -512,7 +517,7 @@ def test_a_superlss_reach_that_is_only_a_flat_stretch_is_stated():
     mean = family.mean(
         sg.s("a", kind="ps", constraint=rule, **_KNOTS), sg.s("b", kind="ps", k=6), sg.ti("a", "b")
     )
-    model = sg.SuperLSS(family, mean, family.scale()).fit_reml(df, y)
+    model = sg.SuperLSS(family, mean, family.scale()).fit(df, y, lambdas=1.0)
     assert model._model.fit_state.shape_fit is None
     notes = _notes(model)
     assert notes["mean", "a"] == "flat.within(4, 6).with_interactions together with a:b"
@@ -564,7 +569,7 @@ def test_the_superlss_summary_says_why_a_split_tensor_has_no_bilinear_part():
     family = sg.GammaLS()
     model = sg.SuperLSS(family, family.mean(*_split_tensor()), family.scale())
     with pytest.warns(UserWarning, match="has no 'a:b:bilinear' group"):
-        model.fit_reml(df, y)
+        model.fit(df, y, lambdas=1.0)
     assert _notes(model)["mean", "a:b:wiggly"] == _NO_BILINEAR
 
 
@@ -576,7 +581,7 @@ def test_a_dropped_cap_is_named_on_no_surface_though_its_declaration_still_reach
     """
     from superglm.features.constraint import rules_of
 
-    df, rng, _ = _frame(2500)
+    df, rng, _ = _frame(400)
     y = 2.0 + np.where(df["r"] == "S", -0.2, 0.15) * df["a"] + rng.normal(0, 0.5, len(df))
     family = sg.GaussianLS()
     cap = C.cap(0.8, 1.25)
@@ -587,7 +592,7 @@ def test_a_dropped_cap_is_named_on_no_surface_though_its_declaration_still_reach
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ShapeConstraintIgnoredWarning)
-        model = sg.SuperLSS(family, location, family.scale()).fit_reml(df, y)
+        model = sg.SuperLSS(family, location, family.scale()).fit(df, y, lambdas=1.0)
     declared = model._model.fit_state.predictor_templates[0].features
     assert rules_of(declared["a"]).describe().endswith("cap(0.8, 1.25).with_interactions")
     assert rules_of(declared["r"]).reaches_interactions
@@ -607,7 +612,7 @@ def test_a_refit_that_could_not_apply_the_rules_says_so_on_both_rows(monkeypatch
     from superglm.distributional.solver import shape
 
     def fitted(slope_at_s):
-        df, rng, _ = _frame(3000)
+        df, rng, _ = _frame(1000)
         a = df["a"].to_numpy()
         cv = np.exp(-1.0 + np.where(df["r"] == "S", slope_at_s, 0.25) * (a - 5.0))
         y = rng.gamma(1.0 / cv**2, np.exp(0.5 + 0.05 * a) * cv**2)

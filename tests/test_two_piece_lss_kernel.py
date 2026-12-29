@@ -6,12 +6,11 @@ import math
 
 import numpy as np
 import pytest
-from scipy import special, stats
+from scipy import integrate, special, stats
 
 from superglm.distributional.kernels import two_piece as tp
 from tests._two_piece_lss_oracles import (
     PACKED,
-    expectation_by_quadrature,
     mp_loading_derivatives,
     mp_log_density,
     mp_log_mean_loading,
@@ -188,22 +187,25 @@ def test_location_expected_information_equals_both_quadrature_expectations(sigma
     mu = 0.35
     analytic = tp.location_expected_information(np.array([sigma]), np.array([eps]), np.ones(1))[0]
 
-    def channels(w):
+    def moments(z, side):
+        # Substitute y = mu + sigma * side * z and integrate -Hessian and score products together.
+        ones = np.ones_like(z)
         evaluated = tp.location_rows(
-            np.array([mu + sigma * w]),
-            np.array([mu]),
-            np.array([sigma]),
-            np.array([eps]),
-            np.ones(1),
+            mu + sigma * side * z,
+            mu * ones,
+            sigma * ones,
+            eps * ones,
+            ones,
             derivative_order=2,
         )
-        return evaluated.score[0], evaluated.hessian_packed[0]
+        score = evaluated.score.T
+        outer = np.array([score[i] * score[j] for i, j in PACKED])
+        return np.stack([-evaluated.hessian_packed.T, outer]) * side * stats.norm.pdf(z)
 
-    for index, (i, j) in enumerate(PACKED):
-        minus_hessian = expectation_by_quadrature(lambda w: -channels(w)[1][index], eps)
-        outer = expectation_by_quadrature(lambda w: channels(w)[0][i] * channels(w)[0][j], eps)
-        assert _rel(minus_hessian, float(analytic[index])) <= 1e-12
-        assert _rel(outer, float(analytic[index])) <= 1e-12
+    # Beyond 14 standard deviations the fourth-moment tail is below 1e-38.
+    left = integrate.fixed_quad(moments, -14.0, 0.0, args=(1 - eps,), n=64)[0]
+    right = integrate.fixed_quad(moments, 0.0, 14.0, args=(1 + eps,), n=64)[0]
+    assert np.all(_rel(left + right, analytic) <= 1e-12)
 
 
 @pytest.mark.parametrize(("sigma", "eps"), [(0.9, 0.0), (1.4, 0.6), (0.6, -0.55)])
@@ -568,8 +570,6 @@ def test_mean_rows_scale_with_the_multiplier_and_refuse_a_nonpositive_response()
 
 @pytest.mark.parametrize("eps", [-0.85, -0.3, 0.0, 0.55, 0.9])
 def test_cdf_matches_quadrature_and_quantile_inverts_it(eps):
-    from scipy import integrate
-
     mu, sigma = 0.4, 0.9
     for w in (-3.0, -0.7, 0.0, 0.4, 2.6):
         lower = integrate.quad(lambda x: piecewise_density(x, eps), -60.0, min(w, 0.0))[0]

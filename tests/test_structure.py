@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import re
 import subprocess
@@ -32,6 +33,7 @@ from superglm.editor import EditorSession
 from superglm.editor.errors import EditorValueError
 from superglm.features._spline_ranges import RangeError
 from superglm.structure import FORMAT, FeatureStructure, StructureError
+from tests._fitted_once import fitted_once
 
 U = 2.0**-53
 
@@ -39,7 +41,7 @@ BRANDS = ["B1", "B2", "B10", "B11", "B12", "B13", "B14"]
 BANDS = ["0", "1", "2", "3", "4", "5", "6", "7"]
 
 
-def _frame(seed: int = 20261003, n: int = 800, brands=BRANDS):
+def _frame(seed: int = 20261003, n: int = 300, brands=BRANDS):
     rng = np.random.default_rng(seed)
     brand = rng.choice(brands, n)
     area = rng.choice(["A", "B", "C", "D"], n)
@@ -61,6 +63,7 @@ def _declared(features) -> SuperGLM:
     return SuperGLM(family="gaussian", selection_penalty=0.0, spline_penalty=0.1, features=features)
 
 
+@fitted_once
 def _book():
     """A fitted book whose features carry a grouping, a reference, ranges and an unseen group."""
     X, y = _frame()
@@ -344,17 +347,25 @@ def test_a_number_a_file_cannot_hold_as_itself_is_refused():
         )
 
 
-def test_importing_superglm_loads_no_pydantic():
-    """The structure file is checked by plain Python, so importing superglm stays light."""
+@functools.cache
+def _fresh_process_import_checks() -> dict[str, list[str]]:
     script = (
-        "import sys, superglm, superglm.structure\n"
-        "loaded = sorted(m for m in sys.modules if m.split('.')[0] in ('pydantic', 'pydantic_core'))\n"
-        "assert not loaded, loaded\n"
+        "import json, sys, superglm, superglm.structure\n"
+        "pydantic = sorted(m for m in sys.modules if m.split('.')[0] in ('pydantic', 'pydantic_core'))\n"
+        + _WITHOUT_THE_EDITOR
+        + "print(json.dumps({'pydantic': pydantic, 'editor': editor}))\n"
     )
     completed = subprocess.run(
-        [sys.executable, "-c", script], check=False, capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", script], check=False, capture_output=True, text=True, timeout=300
     )
     assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def test_importing_superglm_loads_no_pydantic():
+    """The structure file is checked by plain Python, so importing superglm stays light."""
+    loaded = _fresh_process_import_checks()["pydantic"]
+    assert not loaded, loaded
 
 
 def test_a_structure_built_in_python_is_checked_like_a_file():
@@ -1471,14 +1482,8 @@ def test_reading_and_applying_a_structure_never_imports_the_editor():
     # script's model carries a grouping, a reference, an unseen group and ranges
     # on a spline and an ordered term, and applying its structure to the plain
     # declaration rebuilds every one of them.
-    completed = subprocess.run(
-        [sys.executable, "-c", _WITHOUT_THE_EDITOR],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    assert completed.returncode == 0, completed.stderr
+    editor = _fresh_process_import_checks()["editor"]
+    assert not editor, editor
 
 
 def _band_model(specials=None):
@@ -1596,7 +1601,7 @@ def test_only_an_ordered_entry_may_name_specials():
 KNOT_LEVELS = [str(i) for i in range(8)]
 
 
-def _knot_frame(seed: int = 20261009, n: int = 600):
+def _knot_frame(seed: int = 20261009, n: int = 250):
     rng = np.random.default_rng(seed)
     age = rng.uniform(18.0, 80.0, n)
     band = rng.choice(KNOT_LEVELS, n)

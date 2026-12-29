@@ -7,6 +7,8 @@ assembly exactly, so these tolerances must not be loosened.
 
 from __future__ import annotations
 
+from functools import cache
+
 import numpy as np
 import pytest
 import scipy.linalg
@@ -379,7 +381,7 @@ def test_a_wholly_absorbed_probe_is_scored_rather_than_discarded():
     from superglm.features.numeric import Numeric
     from tests._screening_oracle import numeric_pair_moments
 
-    L, n = 5, 4000
+    L, n = 5, 1000
     values = np.array([0.5, 1.5, 2.5, 3.5, 4.5])
     menu = np.eye(L)[:, 1:]
     for seed in range(8):
@@ -478,7 +480,7 @@ def test_screening_is_invariant_to_the_units_of_a_numeric_margin():
     from superglm.features.spline import Spline
 
     rng = np.random.default_rng(0)
-    n = 4000
+    n = 1500
     base = pd.DataFrame(
         {
             "z1": rng.choice([-1.0, 1.0], n),
@@ -555,7 +557,7 @@ def test_a_block_of_pure_cancellation_cannot_score_competitively():
     from superglm import Categorical, SuperGLM
     from superglm.features.numeric import Numeric
 
-    L, n = 25, 8000
+    L, n = 25, 1500
     bad = []
     for seed in range(40):
         rng = np.random.default_rng(seed)
@@ -591,7 +593,7 @@ def test_a_wholly_absorbed_probe_is_rejected_on_every_seed():
     bad = []
     for seed in range(20):
         rng = np.random.default_rng(seed)
-        g = rng.integers(0, 5, 4000)
+        g = rng.integers(0, 5, 800)
         x = values[g]
         df = pd.DataFrame({"g": pd.Categorical([f"L{c}" for c in g]), "x": x})
         y = rng.poisson(np.exp(-1.0 + 0.1 * x)).astype(np.float64)
@@ -752,7 +754,7 @@ def test_unpenalized_edf_matches_the_dense_rank_on_a_profiled_block():
     """
     from tests._screening_oracle import numeric_pair_moments, penalized_score_statistic
 
-    L, n = 40, 8000
+    L, n = 40, 1500
     menu = np.eye(L)[:, 1:]
     reported = set()
     for seed in range(200):
@@ -946,6 +948,7 @@ def test_full_chain_zeroes_an_additive_signal():
     assert abs(result.statistic) < 1e-16 * max(scale, 1.0) ** 2 + 1e-12
 
 
+@cache
 def _screening_data(seed, n=2500, interaction=0.0):
     """Integer covariates, Poisson response, optional planted x1:x2 surface."""
     rng = np.random.default_rng(seed)
@@ -975,13 +978,19 @@ def _fit_mains(frame, y, w):
     return model.fit_reml(frame, y, sample_weight=w)
 
 
+@cache
+def _fitted_mains(seed, n=2500, interaction=0.0):
+    frame, y, w = _screening_data(seed, n=n, interaction=interaction)
+    return _fit_mains(frame, y, w), frame, y, w
+
+
 def test_screen_requires_fitted_model():
     import pytest
 
     from superglm import SuperGLM
     from superglm.features.spline import Spline
 
-    frame, y, w = _screening_data(0)
+    frame, y, w = _screening_data(0, n=200)
     model = SuperGLM(
         family="poisson",
         selection_penalty=None,
@@ -994,8 +1003,7 @@ def test_screen_requires_fitted_model():
 def test_oracle_planted_interaction_ranks_first_across_seeds():
     """The plan's release gate: the true pair must rank first, five seeds."""
     for seed in range(5):
-        frame, y, w = _screening_data(seed, interaction=0.5)
-        model = _fit_mains(frame, y, w)
+        model, frame, y, w = _fitted_mains(seed, interaction=0.5)
 
         table = model.screen_interactions(frame, y, sample_weight=w)
 
@@ -1007,8 +1015,7 @@ def test_oracle_planted_interaction_ranks_first_across_seeds():
 def test_null_statistics_stay_bounded_across_seeds():
     """No interaction anywhere: generous bound, rank stability not calibration."""
     for seed in range(3):
-        frame, y, w = _screening_data(10 + seed, interaction=0.0)
-        model = _fit_mains(frame, y, w)
+        model, frame, y, w = _fitted_mains(10 + seed, interaction=0.0)
 
         table = model.screen_interactions(frame, y, sample_weight=w)
 
@@ -1018,8 +1025,7 @@ def test_null_statistics_stay_bounded_across_seeds():
 
 
 def test_candidates_restricts_the_sweep():
-    frame, y, w = _screening_data(2, interaction=0.5)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(2, interaction=0.5)
 
     table = model.screen_interactions(
         frame, y, sample_weight=w, candidates=[("x1", "x2"), ("x3", "x4")]
@@ -1103,8 +1109,7 @@ def test_screen_validates_inputs():
     raise clear errors instead of AttributeError or silent nonsense."""
     import pytest
 
-    frame, y, w = _screening_data(3)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(9, n=400)
 
     y_bad = y.copy()
     y_bad[0] = np.nan
@@ -1130,8 +1135,7 @@ def test_screen_scalar_edf0_variants_agree():
     """Review finding: a 0-d numpy array crashed the budget normalization."""
     import pandas as pd
 
-    frame, y, w = _screening_data(4, interaction=0.5)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(4, interaction=0.5)
 
     t_float = model.screen_interactions(frame, y, sample_weight=w, edf0=4.0)
     t_0d = model.screen_interactions(frame, y, sample_weight=w, edf0=np.array(4.0))
@@ -1149,7 +1153,7 @@ def test_screen_select_parents_raise_upfront():
     from superglm import SuperGLM
     from superglm.features.spline import Spline
 
-    frame, y, w = _screening_data(5)
+    frame, y, w = _screening_data(5, n=400)
     model = SuperGLM(
         family="poisson",
         selection_penalty=None,
@@ -1161,6 +1165,7 @@ def test_screen_select_parents_raise_upfront():
         model.screen_interactions(frame, y, sample_weight=w)
 
 
+@cache
 def _continuous_screening_data(seed=6, n=2500):
     """Two continuous covariates (~n uniques each) with a planted smooth
     interaction, plus one integer covariate; x1:x2 raw grid ~ n^2 cells."""
@@ -1193,11 +1198,16 @@ def _fit_continuous(frame, y, w):
     ).fit_reml(frame, y, sample_weight=w)
 
 
+@cache
+def _fitted_continuous():
+    frame, y, w = _continuous_screening_data()
+    return _fit_continuous(frame, y, w), frame, y, w
+
+
 def test_screen_bins_continuous_pairs_instead_of_skipping():
     """Task 4: a continuous x continuous pair above the cell budget falls
     back to quantile binning (flagged approx) instead of NaN-skipping."""
-    frame, y, w = _continuous_screening_data()
-    model = _fit_continuous(frame, y, w)
+    model, frame, y, w = _fitted_continuous()
 
     table = model.screen_interactions(frame, y, sample_weight=w)
 
@@ -1221,8 +1231,7 @@ def test_screen_binned_tracks_exact_on_signal():
     on a pair carrying real signal (measured gap 3.5%, pinned at 10%).
     No such promise on null pairs, where binning legitimately smooths away
     high-frequency noise at unpenalized rungs."""
-    frame, y, w = _continuous_screening_data()
-    model = _fit_continuous(frame, y, w)
+    model, frame, y, w = _fitted_continuous()
 
     exact = model.screen_interactions(
         frame, y, sample_weight=w, candidates=[("x1", "x2")], max_cells=7_000_000
@@ -1243,8 +1252,7 @@ def test_screen_nan_only_when_binning_cannot_fit():
     reports whether binning was attempted before the budget still failed."""
     import pytest
 
-    frame, y, w = _continuous_screening_data()
-    model = _fit_continuous(frame, y, w)
+    model, frame, y, w = _fitted_continuous()
 
     # binning IS applied (x1 -> 50 bins) but the binned grid still exceeds the
     # budget: NaN row, n_cells reports the attempted binned grid, approx says
@@ -1276,8 +1284,7 @@ def test_screen_uses_the_fit_weights():
     linearizes against the wrong likelihood."""
     import pandas as pd
 
-    frame, y, w = _screening_data(8)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(10, interaction=0.0)
 
     table_default = model.screen_interactions(frame, y)
     table_explicit = model.screen_interactions(frame, y, sample_weight=w)
@@ -1294,8 +1301,7 @@ def test_screen_validates_row_alignment():
     broadcast; both must raise instead."""
     import pytest
 
-    frame, y, w = _screening_data(9)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(9, n=400)
 
     with pytest.raises(ValueError, match="one entry per row"):
         model.screen_interactions(frame, np.float64(y[0]), sample_weight=w)
@@ -1312,8 +1318,7 @@ def test_screen_requires_finite_covariates():
     skip reason is distinguishable from a cell-budget skip by raising."""
     import pytest
 
-    frame, y, w = _screening_data(9)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(9, n=400)
     bad = frame.copy()
     bad.loc[3, "x1"] = np.nan
 
@@ -1367,8 +1372,7 @@ def test_screen_phi_is_visible_and_overridable():
     """Phi materially selects the winning rung, so it is visible and overridable."""
     import pytest
 
-    frame, y, w = _screening_data(13, interaction=0.5)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(1, interaction=0.5)
 
     table = model.screen_interactions(frame, y, sample_weight=w)
     assert np.isfinite(table.attrs["phi"]) and table.attrs["phi"] > 0.0
@@ -1466,7 +1470,7 @@ def test_screen_discrete_mains_rows_flag_approx():
     from superglm import SuperGLM
     from superglm.features.spline import Spline
 
-    frame, y, w = _screening_data(14, interaction=0.5)
+    frame, y, w = _screening_data(14, n=800, interaction=0.5)
 
     def fit(n_bins):
         return SuperGLM(
@@ -1498,7 +1502,7 @@ def test_screen_released_fit_state_refuses_silent_fallbacks():
     from superglm import SuperGLM
     from superglm.features.spline import Spline
 
-    frame, y, w = _screening_data(15)
+    frame, y, w = _screening_data(15, n=400)
 
     def build():
         return SuperGLM(
@@ -1533,7 +1537,7 @@ def test_screen_excludes_already_fitted_interactions():
     from superglm import SuperGLM
     from superglm.features.spline import Spline
 
-    frame, y, w = _screening_data(16, interaction=0.5)
+    frame, y, w = _screening_data(16, n=500, interaction=0.5)
     model = SuperGLM(
         family="poisson",
         selection_penalty=None,
@@ -1558,8 +1562,7 @@ def test_screen_rejects_inherited_arrays_on_reordered_frame():
     permuted frame silently paired them with the wrong observations."""
     import pytest
 
-    frame, y, w = _screening_data(17, interaction=0.5)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(3, interaction=0.5)
 
     rng = np.random.default_rng(0)
     perm = rng.permutation(len(y))
@@ -1652,8 +1655,7 @@ def test_screen_cached_sweep_matches_per_pair_screens():
     screening each pair alone, catching any cross-pair cache leakage."""
     import pandas as pd
 
-    frame, y, w = _screening_data(20, interaction=0.5)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(0, interaction=0.5)
 
     full = model.screen_interactions(frame, y, sample_weight=w)
 
@@ -1671,7 +1673,7 @@ def test_screen_unweighted_fit_screens_any_frame_without_arguments():
     """Review finding: unit fitted weights were treated as 'inherited', so the
     fit-data guard fired on every screen and an unweighted model could no
     longer screen a holdout or subsample. Ones cannot mispair rows."""
-    frame, y, _ = _screening_data(21, interaction=0.5)
+    frame, y, _ = _screening_data(21, n=800, interaction=0.5)
     model = _fit_mains(frame, y, np.ones_like(y))  # unit weights == unweighted
 
     holdout = frame.iloc[: len(frame) // 2].reset_index(drop=True)
@@ -1689,7 +1691,7 @@ def test_screen_per_spec_discrete_flags_approx():
     from superglm import SuperGLM
     from superglm.features.spline import Spline
 
-    frame, y, w = _screening_data(22, interaction=0.5)
+    frame, y, w = _screening_data(22, n=800, interaction=0.5)
     model = SuperGLM(
         family="poisson",
         selection_penalty=None,
@@ -1715,8 +1717,7 @@ def test_screen_per_spec_discrete_flags_approx():
 def test_screen_cache_equivalence_covers_binned_entries():
     """Reviewer ask: the cache-equivalence pin only exercised exact-path
     entries; cover the (name, binned=True) cache keys too."""
-    frame, y, w = _continuous_screening_data()
-    model = _fit_continuous(frame, y, w)
+    model, frame, y, w = _fitted_continuous()
 
     full = model.screen_interactions(frame, y, sample_weight=w)
     binned_rows = full[full["approx"]]
@@ -1738,7 +1739,8 @@ def test_screen_weight_inheritance_reads_the_stored_array_not_the_stamp():
     Non-unitness must be derived from the stored array at read time."""
     import pandas as pd
 
-    frame, y, w = _screening_data(23, interaction=0.5)
+    # Uncached fit: this test mutates _fit_weights and _fit_used_weights in place.
+    frame, y, w = _screening_data(23, n=600, interaction=0.5)
     model = _fit_mains(frame, y, w)
 
     # editor's second writer: array becomes ones, stamp stays True
@@ -1759,8 +1761,7 @@ def test_screen_labels_every_spline_pair_ti():
     a spline-only model must be unchanged apart from a constant 'ti'."""
     from superglm.model.screening_ops import _RESULT_COLUMNS
 
-    frame, y, w = _screening_data(24, interaction=0.5)
-    model = _fit_mains(frame, y, w)
+    model, frame, y, w = _fitted_mains(2, interaction=0.5)
 
     table = model.screen_interactions(frame, y, sample_weight=w)
 

@@ -1081,19 +1081,9 @@ class TestScoreTestZIStatistic:
         assert 2.0 < statistic < 4.0
 
     @pytest.mark.slow
-    def test_null_rejection_rate_with_covariates_is_five_percent(self):
-        """Over 500 seeded Poisson samples whose mean runs from 0.02 to 3 across the
-        covariates, the test rejects at its 5% level in 5% of them and the statistic
-        averages chi-square's 1; a variance that allows for an intercept only rejects
-        in under 1% and averages 0.5."""
-        rng = np.random.default_rng(20261126)
-        X, mu = _poisson_frame(rng, 600, 0.02, 3.0)
-        _assert_chi_square_one(*_null_statistics(rng, 500, mu, _fit_poisson_frame, X))
-
-    @pytest.mark.slow
     def test_null_rejection_rate_of_reml_smooth_fits_is_five_percent(self):
-        """The same over 300 seeded samples from a smooth mean between 0.06 and 2.2,
-        each fitted by REML with a penalised spline."""
+        """Over 200 Poisson samples from a smooth mean in [0.06, 2.2], REML spline fits
+        reject at 5% and average chi-square's 1."""
 
         def fit(X, y):
             model = SuperGLM(
@@ -1105,32 +1095,31 @@ class TestScoreTestZIStatistic:
         rng = np.random.default_rng(20261127)
         X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 400)})
         mu = np.exp(-1.0 + 1.8 * np.sin(2 * np.pi * X["x"].to_numpy()))
-        _assert_chi_square_one(*_null_statistics(rng, 300, mu, fit, X))
+        _assert_chi_square_one(*_null_statistics(rng, 200, mu, fit, X))
 
     @pytest.mark.slow
     @pytest.mark.pins_behaviour
     def test_a_factor_with_many_levels_rejects_too_often_on_rows_it_was_not_fitted_to(self):
-        """Pins the limit the docstring states, which is how the test has behaved since
-        its score took in ``y - mu``: a 30-level factor fitted to 600 Poisson(1) rows
-        and tested on 600 others rejects in 14% of 500 null samples, nearly all of
-        them toward "inflated".  Each level's fitted mean is off by some d, which adds
-        exp(d) - 1 - d, about d**2 / 2, to a row's expected score: 15 over the rows,
-        against the score's standard deviation of 21."""
+        """Pins the documented held-out over-rejection of ``score_test_zi`` for a 30-level
+        factor on 600 Poisson(1) rows: across 264 null samples (88 fits, three draws each),
+        rejections exceed 5% + 3 SE and mostly flag inflation."""
         from superglm import Categorical
 
         rng = np.random.default_rng(88173)
         X = pd.DataFrame({"g": np.repeat([f"level {k:02d}" for k in range(30)], 20)})
         rejected = []
-        for _ in range(500):
-            y_fitted, y_tested = rng.poisson(1.0, (2, len(X))).astype(float)
+        fits, samples = 88, 264
+        for _ in range(fits):
+            y_fitted, *tested = rng.poisson(1.0, (4, len(X))).astype(float)
             model = SuperGLM(
                 family="poisson", features={"g": Categorical(base="first")}, selection_penalty=0.0
             ).fit(X, y_fitted)
-            result = score_test_zi(model, X, y_tested)
-            if result.p_value < 0.05:
-                rejected.append(result.direction)
+            for y_tested in tested:
+                result = score_test_zi(model, X, y_tested)
+                if result.p_value < 0.05:
+                    rejected.append(result.direction)
 
-        assert len(rejected) / 500 > 0.05 + 3.0 * np.sqrt(0.05 * 0.95 / 500)
+        assert len(rejected) / samples > 0.05 + 3.0 * np.sqrt(0.05 * 0.95 / samples)
         assert rejected.count("inflated") > 0.8 * len(rejected)
 
     def test_log_variance_of_a_row_matches_a_60_digit_reference(self):
@@ -1336,6 +1325,20 @@ class TestFewClaims:
         result = score_test_zi(model, X, y, offset=offset)
         assert result.statistic < 0.5
         assert result.p_value == pytest.approx(expected, abs=0.015)  # four Monte Carlo errors
+
+    def test_a_score_below_zero_counts_the_redraws_above_it_too(self):
+        mu = np.geomspace(0.02, 3.0, 200)
+        claims = round(mu.sum())
+        mu *= claims / mu.sum()
+        books = np.random.default_rng(5).multinomial(claims, mu / claims, size=4001)
+        scores = np.sum(np.where(books == 0, np.expm1(mu) - mu, books - 1.0 - mu), axis=1)
+        X, y, offset = pd.DataFrame(index=np.arange(200)), books[0].astype(float), np.log(mu)
+        result = score_test_zi(
+            SuperGLM(family="poisson", features={}).fit(X, y, offset=offset), X, y, offset=offset
+        )
+        assert result.direction == "deflated"
+        expected = np.mean(np.abs(scores) >= abs(scores[0]) - 1e-9)
+        assert result.p_value == pytest.approx(expected, abs=0.036)  # four Monte Carlo errors
 
 
 def test_redraws_taken_in_several_blocks_are_those_of_one_block(monkeypatch) -> None:

@@ -268,24 +268,16 @@ def _probes(name: str) -> dict[str, np.ndarray]:
 
 
 @pytest.mark.parametrize("name", CASES)
-def test_tables_meet_the_printed_precision(name):
-    probes = _probes(name)
-    worst_q, worst_u = probes["q"].max(), probes["u"].max()
-    print(f"{name}: quantile {worst_q:.1e}, u {worst_u:.1e}, knots {len(_case(name)[3]['u'])}")
-    assert worst_q <= 2 * TOLERANCE
-    assert worst_u <= 2 * TOLERANCE
+def test_a_table_follows_its_family_and_stays_monotone(name):
+    """A law table that drifts past tolerance or breaks monotone slope bounds would plot
+    inaccurate or non-monotone quantiles, CDFs or densities in the editor."""
+    probes, table = _probes(name), _case(name)[3]
+    worst = {key: float(errors.max()) for key, errors in probes.items()}
+    print(f"{name}: {worst}, knots {len(table['u'])}")
+    assert worst["q"] <= 2 * TOLERANCE
+    assert worst["u"] <= 2 * TOLERANCE
+    assert worst["density"] <= 1e-2
 
-
-@pytest.mark.parametrize("name", CASES)
-def test_density_follows_the_family(name):
-    worst = _probes(name)["density"].max()
-    print(f"{name}: density {worst:.1e}")
-    assert worst <= 1e-2
-
-
-@pytest.mark.parametrize("name", CASES)
-def test_slopes_are_monotone(name):
-    table = _case(name)[3]
     u, t, d = (np.asarray(table[key]) for key in ("u", "t", "slope"))
     assert len(u) >= 2
     assert np.all(np.diff(u) > 0)

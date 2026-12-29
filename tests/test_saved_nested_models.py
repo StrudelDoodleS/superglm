@@ -71,6 +71,14 @@ def _observed(model, frame, y):
     return se, leverage, text
 
 
+@pytest.fixture(scope="module")
+def fitted():
+    model, frame, y = _model()
+    fresh = pickle.dumps(model)
+    se, leverage, _ = _observed(model, frame, y)
+    return model, frame, y, fresh, se, leverage
+
+
 def _se_bound(model) -> float:
     """``2 p eps kappa_s``: two backward-stable solves with the retained pivots (Higham 2002, §14.1)."""
     factor = model._linear_system_state.augmented_factor
@@ -97,7 +105,7 @@ def _loaded_from_an_earlier_build(model):
     return pickle.loads(pickle.dumps(foreign))
 
 
-def test_a_nested_factor_saved_by_an_earlier_build_is_rebuilt_on_first_use():
+def test_a_nested_factor_saved_by_an_earlier_build_is_rebuilt_on_first_use(fitted):
     """T8 row "retired-class shim removed": fails with the nested factors' ``__setstate__``
     and ``__getattr__`` removed (``AttributeError`` in SE, leverage and ``summary``).
 
@@ -110,9 +118,8 @@ def test_a_nested_factor_saved_by_an_earlier_build_is_rebuilt_on_first_use():
     so they agree to ``2 p eps kappa_s`` relative (Higham 2002, section 14.1),
     ``kappa_s`` the retained scaled border's condition.
     """
-    model, frame, y = _model()
+    model, frame, y, _, se, leverage = fitted
     assert type(model._linear_system_state.augmented_factor).__name__ == "NestedSchurFactor"
-    se, leverage, _ = _observed(model, frame, y)
     loaded = _loaded_from_an_earlier_build(model)
     np.testing.assert_array_equal(loaded.predict(frame), model.predict(frame))
     with warnings.catch_warnings(record=True) as caught:
@@ -132,7 +139,7 @@ def test_a_nested_factor_saved_by_an_earlier_build_is_rebuilt_on_first_use():
     np.testing.assert_allclose(loaded_leverage, leverage, rtol=bound, atol=0.0)
 
 
-def test_a_model_saved_by_an_earlier_build_saves_and_copies_again_before_first_use():
+def test_a_model_saved_by_an_earlier_build_saves_and_copies_again_before_first_use(fitted):
     """Re-saving or copying a loaded model before its first inference call keeps the foreign state.
 
     Fails without the nested factors' ``__getstate__``: the copy saves the
@@ -141,8 +148,7 @@ def test_a_model_saved_by_an_earlier_build_saves_and_copies_again_before_first_u
     rebuilt once, with the notice, to the standard errors and summary of the
     model it was copied from.
     """
-    model, frame, y = _model()
-    se, leverage, _ = _observed(model, frame, y)
+    model, frame, y, _, se, leverage = fitted
     rank = model._linear_system_state.profiled_factor.rank
     bound = _se_bound(model)
     loaded = _loaded_from_an_earlier_build(model)
@@ -166,21 +172,21 @@ def test_a_model_saved_by_an_earlier_build_saves_and_copies_again_before_first_u
         np.testing.assert_allclose(again_leverage, leverage, rtol=bound, atol=0.0, err_msg=label)
 
 
-def test_a_current_factor_round_trips_without_a_rebuild():
+def test_a_current_factor_round_trips_without_a_rebuild(fitted):
     """A state written by this format is restored as it is: no notice, the same object graph."""
-    model, frame, y = _model()
+    _, frame, y, fresh, *_ = fitted
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        loaded = pickle.loads(pickle.dumps(model))
+        loaded = pickle.loads(fresh)
         factor = loaded._linear_system_state.augmented_factor
         assert "_retired_state" not in factor.__dict__
         _observed(loaded, frame, y)
     assert not [w for w in caught if "saved by an earlier superglm build" in str(w.message)]
 
 
-def test_a_retired_raw_coordinate_factor_is_restored_inert():
+def test_a_retired_raw_coordinate_factor_is_restored_inert(fitted):
     """An earlier build's raw-coordinate factor (``intercept=False``), which nothing reads, loads inert."""
-    model, _, _ = _model()
+    model = fitted[0]
     factor = model._linear_system_state.augmented_factor
     old = {name: factor.__dict__[name] for name in _INPUTS} | {"intercept": False}
     restored = type(factor).__new__(type(factor))
@@ -191,8 +197,7 @@ def test_a_retired_raw_coordinate_factor_is_restored_inert():
 
 
 @pytest.mark.parametrize("retained", [True, False])
-@pytest.mark.parametrize("by", ["this release", "0.45"])
-def test_group_errors_survive_a_change_of_the_nested_format(monkeypatch, by, retained):
+def test_group_errors_survive_a_change_of_the_nested_format(monkeypatch, retained):
     """Group and prediction standard errors must survive a nested-factor state-format change on load.
 
     Checks both v0.45-style saves (which drop single-dispersion cached errors on load)
@@ -216,17 +221,23 @@ def test_group_errors_survive_a_change_of_the_nested_format(monkeypatch, by, ret
         model.summary()
         levels = model.random_effects("g").table["posterior_se"]
         quotes = model.predict_link(X.iloc[:50], se_fit=True)[1]
-        if by == "0.45":
-            model.__dict__.pop("_coef_covariance", None)
-            del model._fit_inference_info["unscaled_covariance"]
-            model.__dict__["_two_scale_errors"] = False
-        else:
-            factor = model._fit_inference_info["unscaled_covariance"].augmented_factor
-            factor.__dict__["_halves"] = None
-        saved = pickle.dumps(model)
-        monkeypatch.setattr(nested, "_NESTED_STATE_FORMAT", nested._NESTED_STATE_FORMAT + 1)
-        opened = pickle.loads(saved)
-        shown = opened.random_effects("g").table["posterior_se"]
-        np.testing.assert_allclose(shown, levels, rtol=1e-10)
-        shown = opened.predict_link(X.iloc[:50], se_fit=True)[1]
-        np.testing.assert_allclose(shown, quotes, rtol=1e-10)
+        bumped = nested._NESTED_STATE_FORMAT + 1
+        for by in ("0.45", "this release"):
+            # Shallow copy isolates the 0.45 save's deletions from the next iteration.
+            edited = object.__new__(SuperGLM)
+            edited.__dict__.update(model.__dict__)
+            info = edited._fit_inference_info = dict(model._fit_inference_info)
+            if by == "0.45":
+                edited.__dict__.pop("_coef_covariance", None)
+                del info["unscaled_covariance"]
+                edited.__dict__["_two_scale_errors"] = False
+            else:
+                info["unscaled_covariance"].augmented_factor.__dict__["_halves"] = None
+            saved = pickle.dumps(edited)
+            with monkeypatch.context() as later:
+                later.setattr(nested, "_NESTED_STATE_FORMAT", bumped)
+                opened = pickle.loads(saved)
+                shown = opened.random_effects("g").table["posterior_se"]
+                np.testing.assert_allclose(shown, levels, rtol=1e-10, err_msg=by)
+                shown = opened.predict_link(X.iloc[:50], se_fit=True)[1]
+                np.testing.assert_allclose(shown, quotes, rtol=1e-10, err_msg=by)

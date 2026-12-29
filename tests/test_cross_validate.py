@@ -107,9 +107,7 @@ class RecordingTwoFold:
 # ── Fixtures ──────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def poisson_data():
-    """Synthetic Poisson data with one spline feature."""
+def _poisson_data():
     rng = np.random.default_rng(42)
     n = 500
     x = rng.uniform(0, 10, n)
@@ -121,12 +119,36 @@ def poisson_data():
 
 
 @pytest.fixture
-def base_model():
-    """Unfitted SuperGLM with spline on 'x'."""
+def poisson_data():
+    """Synthetic Poisson data with one spline feature."""
+    return _poisson_data()
+
+
+def _spline_model():
     return SuperGLM(
         family="poisson",
         penalty=GroupLasso(lambda1=0.0),
         features={"x": Spline(n_knots=5)},
+    )
+
+
+@pytest.fixture
+def base_model():
+    """Unfitted SuperGLM with spline on 'x'."""
+    return _spline_model()
+
+
+@pytest.fixture(scope="module")
+def three_folds():
+    df, y, sw = _poisson_data()
+    return cross_validate(_spline_model(), df, y, cv=SimpleKFold(3), sample_weight=sw)
+
+
+@pytest.fixture(scope="module")
+def fitted_folds():
+    df, y, sw = _poisson_data()
+    return cross_validate(
+        _spline_model(), df, y, cv=SimpleKFold(3), sample_weight=sw, return_estimators=True
     )
 
 
@@ -158,34 +180,18 @@ def categorical_model():
 
 
 class TestCrossValidateBasic:
-    def test_smoke(self, poisson_data, base_model):
+    def test_smoke(self, three_folds):
         """cross_validate runs and returns correct structure."""
-        df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-        )
-        assert isinstance(result, CrossValidationResult)
-        assert isinstance(result.fold_scores, pd.DataFrame)
-        assert len(result.fold_scores) == 3
-        assert "deviance" in result.mean_scores
-        assert "deviance" in result.std_scores
-        assert result.oof_predictions is None
-        assert result.estimators is None
+        assert isinstance(three_folds, CrossValidationResult)
+        assert isinstance(three_folds.fold_scores, pd.DataFrame)
+        assert len(three_folds.fold_scores) == 3
+        assert "deviance" in three_folds.mean_scores
+        assert "deviance" in three_folds.std_scores
+        assert three_folds.oof_predictions is None
+        assert three_folds.estimators is None
 
-    def test_fold_scores_columns(self, poisson_data, base_model):
+    def test_fold_scores_columns(self, three_folds):
         """fold_scores DataFrame has all required columns."""
-        df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-        )
         required = {
             "fold",
             "n_train",
@@ -197,19 +203,11 @@ class TestCrossValidateBasic:
             "effective_df",
             "deviance",
         }
-        assert required.issubset(set(result.fold_scores.columns))
+        assert required.issubset(set(three_folds.fold_scores.columns))
 
-    def test_fold_metadata_values(self, poisson_data, base_model):
+    def test_fold_metadata_values(self, three_folds):
         """Fold metadata (n_train, n_test, converged) has sensible values."""
-        df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-        )
-        fs = result.fold_scores
+        fs = three_folds.fold_scores
         assert all(fs["n_train"] > 0)
         assert all(fs["n_test"] > 0)
         assert all(fs["converged"])
@@ -217,17 +215,9 @@ class TestCrossValidateBasic:
         assert all(fs["fit_time_s"] > 0)
         assert all(np.isfinite(fs["effective_df"]))
 
-    def test_deviance_finite_positive(self, poisson_data, base_model):
+    def test_deviance_finite_positive(self, three_folds):
         """All deviance scores are finite and positive."""
-        df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-        )
-        deviances = result.fold_scores["deviance"]
+        deviances = three_folds.fold_scores["deviance"]
         assert all(np.isfinite(deviances))
         assert all(deviances > 0)
 
@@ -1087,39 +1077,22 @@ class TestReturnOptions:
             # Each should be fitted
             assert est._result is not None
 
-    def test_return_estimators_stores_fold_indices(self, poisson_data, base_model):
+    def test_return_estimators_stores_fold_indices(self, fitted_folds):
         """Fold train/test indices are retained for fold-aware tooling."""
-        df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-            return_estimators=True,
-        )
-        assert result.fold_indices is not None
-        assert len(result.fold_indices) == 3
-        train_idx, test_idx = result.fold_indices[0]
+        assert fitted_folds.fold_indices is not None
+        assert len(fitted_folds.fold_indices) == 3
+        train_idx, test_idx = fitted_folds.fold_indices[0]
         assert len(train_idx) > 0
         assert len(test_idx) > 0
 
-    def test_plot_terms_by_fold_uses_labeled_fold_estimators(self, poisson_data, base_model):
+    def test_plot_terms_by_fold_uses_labeled_fold_estimators(self, poisson_data, fitted_folds):
         """The fold wrapper labels traces by fold index."""
         pytest.importorskip("plotly")
         import plotly.graph_objects as go
 
         df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-            return_estimators=True,
-        )
 
-        fig = result.plot_terms_by_fold(
+        fig = fitted_folds.plot_terms_by_fold(
             df,
             sample_weight=sw,
             terms=["x"],
@@ -1130,21 +1103,13 @@ class TestReturnOptions:
         names = {t.name for t in fig.data if t.name and t.name.startswith("fold_")}
         assert names == {"fold_0", "fold_1", "fold_2"}
 
-    def test_plot_terms_by_fold_shows_per_fold_continuous_support(self, poisson_data, base_model):
+    def test_plot_terms_by_fold_shows_per_fold_continuous_support(self, poisson_data, fitted_folds):
         """Continuous fold plots include one support trace per fold in the lower panel."""
         pytest.importorskip("plotly")
 
         df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-            return_estimators=True,
-        )
 
-        fig = result.plot_terms_by_fold(
+        fig = fitted_folds.plot_terms_by_fold(
             df, sample_weight=sw, terms=["x"], engine="plotly", n_points=31
         )
         support_traces = [
@@ -1185,35 +1150,17 @@ class TestReturnOptions:
         assert len(bar_traces) == 3
         assert fig.layout.barmode == "group"
 
-    def test_cross_validate_always_returns_curve_similarity(self, poisson_data, base_model):
+    def test_cross_validate_always_returns_curve_similarity(self, fitted_folds):
         """Curve similarity is computed automatically when fold estimators exist."""
-        df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-            return_estimators=True,
-        )
 
-        assert result.curve_similarity is not None
-        assert "x" in result.curve_similarity
-        assert set(result.curve_similarity["x"]["pairwise"]) == {"response", "link"}
+        assert fitted_folds.curve_similarity is not None
+        assert "x" in fitted_folds.curve_similarity
+        assert set(fitted_folds.curve_similarity["x"]["pairwise"]) == {"response", "link"}
 
-    def test_curve_similarity_contains_pairwise_metric_frames(self, poisson_data, base_model):
+    def test_curve_similarity_contains_pairwise_metric_frames(self, fitted_folds):
         """Stored similarity includes pairwise metric matrices on response scale."""
-        df, y, sw = poisson_data
-        result = cross_validate(
-            base_model,
-            df,
-            y,
-            cv=SimpleKFold(3),
-            sample_weight=sw,
-            return_estimators=True,
-        )
 
-        response = result.curve_similarity["x"]["pairwise"]["response"]
+        response = fitted_folds.curve_similarity["x"]["pairwise"]["response"]
         assert set(response) == {"rmse", "max_abs_diff", "correlation"}
         assert response["rmse"].shape == (3, 3)
         np.testing.assert_allclose(np.diag(response["rmse"]), 0.0)

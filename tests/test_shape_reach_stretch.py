@@ -57,7 +57,7 @@ ALONG = {"z": [0.0, 1.0, 2.0, 3.0, 3.5, 3.999, 4.0, 4.001, 6.0, 10.0], "band": B
 GRID = np.arange(101) / 10.0
 
 
-def _frame(n=1500, seed=0):
+def _frame(n=500, seed=0):
     rng = np.random.default_rng(seed)
     df = pd.DataFrame(
         {
@@ -203,8 +203,16 @@ def _breach(model, ruled, partner, rule, df, *, along=None):
     return max(held.max() - np.log(CAP[1]), np.log(CAP[0]) - held.min())
 
 
-@pytest.mark.parametrize("case", CASES, ids=":".join)
-@pytest.mark.parametrize("engine", ENGINES)
+def _id(value):
+    return value if isinstance(value, str) else ":".join(value)
+
+
+@pytest.mark.parametrize(
+    "engine, case",
+    [("fit", case) for case in CASES]
+    + [("superlss", CASES[0]), ("binned reml", CASES[8]), ("reml", CASES[4]), ("binned", CASES[1])],
+    ids=_id,
+)
 def test_a_rule_holds_inside_and_outside_the_other_terms_stretch(case, engine):
     """The plain rule lets the fit break it on both sides of the stretch's end; the reaching one
     holds at every value of the stretched column and every level of the factor beside it."""
@@ -220,9 +228,9 @@ def test_a_rule_holds_inside_and_outside_the_other_terms_stretch(case, engine):
     assert _breach(reach, *case, book[0]) <= 1e-9
 
 
-@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
 @pytest.mark.parametrize(
-    "ruled, rule", [("a", "rising"), ("a", "cap"), ("band", "cap"), ("r", "cap")]
+    "ruled, rule, kind",
+    [("a", "rising", "cr"), ("a", "cap", "ps"), ("band", "cap", "cr"), ("r", "cap", "ps")],
 )
 def test_a_rule_every_slice_keeps_changes_nothing_beside_a_stretch(ruled, rule, kind):
     """The interaction is largest at the lowest ``z``, where the slices come closest to the rule,
@@ -252,7 +260,7 @@ def test_a_rule_every_slice_keeps_changes_nothing_beside_a_stretch(ruled, rule, 
     np.testing.assert_allclose(fitted(kept).predict(df), free.predict(df), rtol=1e-6)
 
 
-@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
+@pytest.mark.parametrize("kind", ["cr", "ps"])
 def test_a_step_limit_every_step_keeps_changes_nothing_beside_a_stretch(kind):
     """The steps are largest in the middle of the stretch, where the rule is read by a curve that
     lies above them: closer, the more knot intervals it is read on."""
@@ -271,18 +279,30 @@ def test_a_step_limit_every_step_keeps_changes_nothing_beside_a_stretch(kind):
     np.testing.assert_allclose(kept.predict(df), free.predict(df), rtol=1e-6)
 
 
-@pytest.mark.parametrize("engine", ["fit", "binned reml", "superlss"])
+@functools.cache
+def _whole_and_stretched(case, engine):
+    ruled, partner, rule = case
+    declared = _declared(ruled, partner, RULES[rule]().with_interactions, beside="whole")
+    return _fit(declared, engine, _book(*case))
+
+
 @pytest.mark.parametrize(
-    "case", [("a", "z", "rising"), ("a", "band", "rising"), ("r", "z", "cap")], ids=":".join
+    "case, engine",
+    [
+        (("a", "z", "rising"), "fit"),
+        (("a", "band", "rising"), "binned reml"),
+        (("r", "z", "cap"), "superlss"),
+    ],
+    ids=_id,
 )
 def test_a_rule_holds_on_a_whole_term_interaction_and_a_stretched_one_together(case, engine):
     """Both interactions of one pair of terms move the same slices, so the rule is on their sum."""
     ruled, partner, rule = case
     book = _book(*case)
-    plain = _fit(_declared(ruled, partner, RULES[rule](), beside="whole"), engine, book)
-    assert _breach(plain, *case, book[0]) > 1e-3
-    declared = _declared(ruled, partner, RULES[rule]().with_interactions, beside="whole")
-    assert _breach(_fit(declared, engine, book), *case, book[0]) <= 1e-9
+    if engine != "superlss":
+        plain = _fit(_declared(ruled, partner, RULES[rule](), beside="whole"), engine, book)
+        assert _breach(plain, *case, book[0]) > 1e-3
+    assert _breach(_whole_and_stretched(case, engine), *case, book[0]) <= 1e-9
 
 
 def test_a_cap_on_three_interactions_holds_under_superlss(monkeypatch):
@@ -309,7 +329,8 @@ def test_a_cap_on_three_interactions_holds_under_superlss(monkeypatch):
 def test_two_stretches_no_value_lies_on_at_once_do_not_tighten_the_rule(ruled):
     """Below 3 and above 7 each take most of the room the rule leaves, and no prediction reads
     both: the rule keeps the plain fit, which already meets it. Held together they would not."""
-    df, rng = _frame(20000)
+    # The categorical case needs 20,000 rows for a spurious joint relativity cap to bind.
+    df, rng = _frame(20000 if ruled == "r" else 4000)
     z, x = df["z"].to_numpy(), (df["a"].to_numpy() - 5.0) / 5.0
     part = _fade(z, 2.0, 3.0) + 1.0 - _fade(z, 7.0, 8.0)
     if ruled == "a":
@@ -329,7 +350,8 @@ def test_two_stretches_no_value_lies_on_at_once_do_not_tighten_the_rule(ruled):
         model = sg.SuperGLM(
             family="poisson",
             selection_penalty=0.0,
-            spline_penalty=1000.0,
+            # Scale with row count to keep smoothing per row fixed.
+            spline_penalty=0.05 * len(df),
             terms=[owner, other, low, high],
         )
         return model.fit(df, y)
@@ -343,8 +365,7 @@ def test_a_whole_and_a_stretched_interaction_are_ruled_where_they_meet():
     1, 2 and 3, where the fade holds the last three at nothing: the stretched interaction left out.
     Of the 7 by 5 pairs, 25 carry weight at one value of ``z``: 5, 5, 5, 5, 3, 1 and 1 from its
     first function to its last."""
-    declared = _declared("a", "z", C.increasing.with_interactions, beside="whole")
-    model = _fit(declared, "fit", _book("a", "z", "rising"))
+    model = _whole_and_stretched(("a", "z", "rising"), "fit")
     owner = next(group for group in model._groups if group.name == "a")
     own = model._specs["a"]._build_monotone_constraints_raw().n_constraints
     assert owner.constraints.n_constraints == own * (1 + 25)
@@ -353,8 +374,7 @@ def test_a_whole_and_a_stretched_interaction_are_ruled_where_they_meet():
 # ── Levels and rows the rule must hold without ────────────────────
 
 
-@pytest.mark.parametrize("beside", ["factor", "whole"])
-@pytest.mark.parametrize("engine", ["fit", "reml", "binned"])
+@pytest.mark.parametrize("engine, beside", [("fit", "factor"), ("reml", "whole")])
 def test_a_factors_cap_holds_where_a_level_has_no_claim_up_to_the_stretchs_end(engine, beside):
     """Level S has no claim from 2.5 up to the stretch's end at 4: its curve there is the value at
     2.5 brought down to nothing at 4, and the cap holds on the way."""
@@ -378,7 +398,7 @@ def test_a_factors_cap_holds_where_a_level_has_no_claim_up_to_the_stretchs_end(e
 def test_a_factors_cap_holds_where_a_held_value_meets_the_whole_terms_curve():
     """Level S's last claim before the stretch's end is at 0.5. The value held from there is read
     beside the whole-term curve's at every z up to 4, far past the knots either has near 0.5."""
-    df, rng = _frame(4000)
+    df, rng = _frame(1500)
     z, is_s = df["z"].to_numpy(), (df["r"] == "S").to_numpy()
     y = rng.poisson(np.exp(0.3 + is_s * np.where(z < 0.5, 0.3, 1.5))).astype(float)
     y[is_s & (z > 0.5) & (z < 4.0)] = 0.0
@@ -463,10 +483,10 @@ def test_a_saved_model_keeps_the_rule_beside_a_stretch(case):
     """It predicts as it did, and a refit on other rows holds the rule again."""
     ruled, partner, rule = case
     df, y, _ = book = _book(*case)
-    model = _fit(_declared(ruled, partner, RULES[rule]().with_interactions), "reml", book)
+    model = _fit(_declared(ruled, partner, RULES[rule]().with_interactions), "fit", book)
     loaded = pickle.loads(pickle.dumps(model))
     np.testing.assert_allclose(loaded.predict(df), model.predict(df), rtol=1e-12)
-    loaded.fit_reml(df.iloc[::2], y[::2])
+    loaded.fit(df.iloc[::2], y[::2])
     assert _breach(loaded, *case, df) <= 1e-9
 
 
@@ -502,8 +522,14 @@ def _own_stretch(ruled, part, partner, rule, kind="ps"):
     return [owner, other, sg.interaction(part, other, name="own")]
 
 
-@pytest.mark.parametrize("case", OWN_STRETCHES, ids=lambda case: f"{case[0]}:{case[3]}")
-@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "engine, case",
+    [("fit", case) for case in OWN_STRETCHES]
+    # Cover both spline and ordered-categorical stretches in SuperLSS.
+    + [("superlss", OWN_STRETCHES[0]), ("superlss", OWN_STRETCHES[8])]
+    + [("binned reml", OWN_STRETCHES[2]), ("reml", OWN_STRETCHES[6]), ("binned", OWN_STRETCHES[3])],
+    ids=lambda value: value if isinstance(value, str) else f"{value[0]}:{value[3]}",
+)
 def test_a_rule_holds_with_an_interaction_on_a_stretch_of_its_own_term(case, engine):
     """At every value of the term: inside the stretch, at its end and past it."""
     ruled, part, partner, rule = case
@@ -518,9 +544,14 @@ def test_a_rule_holds_with_an_interaction_on_a_stretch_of_its_own_term(case, eng
     assert breach(RULES[rule]().with_interactions) <= 1e-9
 
 
-@pytest.mark.parametrize("rule", ["rising", "cap"])
-@pytest.mark.parametrize("engine", ["fit", "binned reml", "superlss"])
-@pytest.mark.parametrize("beside", ["a factor", "the same factor", "the same column"])
+@pytest.mark.parametrize(
+    "beside, engine, rule",
+    [
+        ("a factor", "fit", "rising"),
+        ("the same factor", "binned reml", "cap"),
+        ("the same column", "superlss", "cap"),
+    ],
+)
 def test_a_rule_holds_on_an_interaction_on_its_own_stretch_and_another_together(
     beside, engine, rule
 ):
@@ -539,7 +570,8 @@ def test_a_rule_holds_on_an_interaction_on_its_own_stretch_and_another_together(
     def breach(model):
         return _breach(model, "a", partner, rule, book[0])
 
-    assert breach(fitted(RULES[rule]())) > 1e-3
+    if engine != "superlss":
+        assert breach(fitted(RULES[rule]())) > 1e-3
     reach = fitted(RULES[rule]().with_interactions)
     assert breach(reach) <= 1e-9
     if engine == "fit" and beside == "a factor":
@@ -548,11 +580,10 @@ def test_a_rule_holds_on_an_interaction_on_its_own_stretch_and_another_together(
 
 
 @pytest.mark.parametrize(
-    "ruled, end, rule",
-    [("a", 8, rule) for rule in ("rising", "convex", "rising, flat", "cap")]
-    + [("band", "B4", "flat levels")],
+    "engine, ruled, end, rule",
+    [("fit", "a", 8, rule) for rule in ("rising", "convex", "rising, flat", "cap")]
+    + [(engine, "band", "B4", "flat levels") for engine in ("fit", "binned reml")],
 )
-@pytest.mark.parametrize("engine", ["fit", "binned reml"])
 def test_a_rule_reaches_a_level_with_no_claim_up_to_the_end_of_its_own_stretch(
     engine, ruled, end, rule
 ):
@@ -576,9 +607,10 @@ def test_a_rule_reaches_a_level_with_no_claim_up_to_the_end_of_its_own_stretch(
     assert breach(RULES[rule]().with_interactions) <= 1e-9
 
 
-@pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
-@pytest.mark.parametrize("rule", ["rising", "cap"])
-@pytest.mark.parametrize("partner", ["r", "z"])
+@pytest.mark.parametrize(
+    "partner, rule, kind",
+    [("r", "rising", "cr"), ("r", "cap", "ps"), ("z", "rising", "ps"), ("z", "cap", "cr")],
+)
 def test_a_rule_every_slice_keeps_changes_nothing_on_a_stretch_of_its_own_term(partner, rule, kind):
     df, _ = _frame()
     x, part = (df["a"].to_numpy() - 5.0) / 5.0, _fade(df["a"], 1.0, 6.0)

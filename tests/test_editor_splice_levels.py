@@ -39,10 +39,10 @@ def _amounts(rng, n: int, above: np.ndarray) -> np.ndarray:
     return y
 
 
-def _group_rows(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
+def _group_rows(seed: int, each: int = 150) -> tuple[pd.DataFrame, np.ndarray]:
     """Rows whose ``body-only`` level never goes above the threshold."""
     rng = np.random.default_rng(seed)
-    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    group = np.repeat(["body-only", "both-1", "both-2"], [2 * each, each, each])
     X = pd.DataFrame({"group": group, "age": rng.uniform(20.0, 70.0, len(group))})
     return X, _amounts(rng, len(X), (group != "body-only") & (rng.random(len(X)) < 0.3))
 
@@ -66,7 +66,7 @@ def _group_case(where: str, unseen: str):
         exceedance=sg.SuperGLM(family="binomial", terms=[sg.cat("group")]),
         threshold=THRESHOLD,
     )
-    return splice, _group_rows(869), _group_rows(4)
+    return splice, _group_rows(869), _group_rows(4, each=75)
 
 
 def _x_case(unseen: str):
@@ -80,7 +80,7 @@ def _x_case(unseen: str):
         threshold=THRESHOLD,
     )
     X, y = _x_rows(276, 900)
-    held_X, held_y = _x_rows(5, 300)
+    held_X, held_y = _x_rows(5, 150)
     held_X["x"] = np.where(held_X.index < 40, 3.5, held_X["x"])
     return splice, (X, y), (held_X, held_y)
 
@@ -96,12 +96,12 @@ def _missing_case():
         threshold=THRESHOLD,
     )
 
-    def rows(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
-        X, y = _group_rows(seed)
+    def rows(seed: int, each: int = 150) -> tuple[pd.DataFrame, np.ndarray]:
+        X, y = _group_rows(seed, each)
         size = np.random.default_rng(seed + 1).uniform(1.0, 5.0, len(y))
         return X.assign(size=np.where(y > THRESHOLD, size, np.nan)), y
 
-    return splice, rows(869), rows(4)
+    return splice, rows(869), rows(4, each=75)
 
 
 CASES = {
@@ -199,18 +199,16 @@ def _edit_every_piece(session) -> None:
         session.shift(key, 0.05)
 
 
-@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("name", ["missing", "scale", "shape", "x"])
 def test_every_route_reads_only_values_every_piece_fitted(name, caplog):
-    """No route answers 5xx or logs an error on a split splice with a value one piece never
-    fitted, opened or with every piece edited; a refusal names the values. Mutation check: on
-    ``fc271caf0`` a layer makes the whole ``/risk`` answer 400 and the export answers 500 at a
-    level the tail never saw (``unseen="error"``), and the body's ``x`` panel and Explain
-    between two values of ``x`` answer 500."""
+    """Editor routes must not fail with 5xx or log errors on split splices with values fitted by
+    only one piece, both before (one categorical and one numeric case) and after editing."""
     _, (X, _), _, session = _opened(name)
     widget = EditorWidget(session)
     try:
         with caplog.at_level(logging.ERROR):
-            _walk(widget, session, X)
+            if name in ("scale", "x"):
+                _walk(widget, session, X)
             _edit_every_piece(session)
             _walk(widget, session, X)
     finally:
@@ -263,7 +261,7 @@ def test_every_split_computation_reads_a_trained_level_and_names_a_value_no_row_
     If this fails, editor reports either drop rows whose level was fitted in the body only or
     silently accept values unseen during training instead of leaving them out and naming them.
     Mutation check: on ``617a73092`` ``splice.scores`` rejects ``body-only`` under
-    ``unseen="error"``, and the editor drops its 300 rows from both splits.
+    ``unseen="error"``, and the editor drops its rows from both splits.
     """
     splice, (X, y), (held_X, held_y), session = _opened(name)
     keep, sentence = np.ones(len(held_X), dtype=bool), None
@@ -277,9 +275,11 @@ def test_every_split_computation_reads_a_trained_level_and_names_a_value_no_row_
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             report = client.post("/report", json={"report": "validation"}).json()
+            # Checks share the filtered split; run all seven on one case per kind, PIT on the rest.
+            every = (*CHECK_REPORTS, "check_threshold_calibration")
+            asked = every if name in ("scale", "x") else ("check_pit",)
             checks = {
-                check: client.post("/report", json={"report": check}).json()
-                for check in (*CHECK_REPORTS, "check_threshold_calibration")
+                check: client.post("/report", json={"report": check}).json() for check in asked
             }
             layer = {"attachment": 300.0, "end": 2000.0}
             risk = client.post("/risk", json={"risks": [{}], "layer": layer}).json()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import warnings
 
 import numpy as np
@@ -92,6 +93,14 @@ SHAPES = {
 }
 
 
+@functools.cache
+def without_rules(kind, discrete):
+    X, y, exposure = turn_book(n=1500, truth="two")
+    offset = np.log(exposure)
+    spec = {"kind": kind, "discrete": discrete, "n_bins": 23}
+    return fitted(design(X, y, offset, spec=spec), y, offset)[0]
+
+
 @pytest.mark.parametrize("kind", ["ps", "bs", "cr"])
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("shape", SHAPES)
@@ -111,8 +120,7 @@ def test_rows_at_a_position_give_the_fit_the_same_position_typed_gives(kind, dis
     want, expected = fitted(typed, y, offset)
     np.testing.assert_allclose(got, want, atol=1e-8)
     assert placed.effective_df == pytest.approx(expected.effective_df, abs=1e-8)
-    free, _ = fitted(design(X, y, offset, spec=spec), y, offset)
-    assert np.max(np.abs(got - free)) > 0.01  # the rules bind
+    assert np.max(np.abs(got - without_rules(kind, discrete))) > 0.01  # the rules bind
 
 
 def broken(values, direction):

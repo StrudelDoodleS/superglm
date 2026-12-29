@@ -21,6 +21,9 @@ from tests.test_editor_rules import CAP, FALLS_THEN_RISES, _change, _fit, _lss, 
 C = sg.Constraint.fit
 
 
+_rows, _fit, _open, _lss = (functools.partial(f, n=450) for f in (_rows, _fit, _open, _lss))
+
+
 def _edited(session, *rounds):
     """``session`` with each round of ``(operation, term, params)`` changes staged and refitted."""
     for changes in rounds:
@@ -44,14 +47,20 @@ def _counts():
     return X, np.round(y)
 
 
-def _poisson_ncv():
+@functools.cache
+def _poisson_ncv_model():
     X, y = _counts()
     # A smoothing held at a value: its fitted key ("x:wiggle") is not the one a fit takes.
     held = sg.s("x", k=6, lambda_policy=sg.LambdaPolicy.fixed(3))
     basis = sg.Spline(k=5, lambda_policy=sg.LambdaPolicy.fixed(3))
     band = sg.term("band", sg.OrderedCategorical(order=list("ABCDE"), basis=basis))
     model = sg.SuperGLM(family="poisson", terms=[held, sg.s("z", k=6), sg.cat("area"), band])
-    return _opened(model.fit_ncv(X, y), X, y)
+    return model.fit_ncv(X, y)
+
+
+def _poisson_ncv():
+    X, y = _counts()
+    return _opened(_poisson_ncv_model(), X, y)
 
 
 def _on(*rounds, session=_open):
@@ -73,11 +82,18 @@ def _weighted():
     return _opened(_model().fit(X, y, sample_weight=w, offset=offset), X, y, w, offset)
 
 
-def _offset_smooth():
+@functools.cache
+def _offset_smooth_model():
     X, y = _rows()
     offset = np.log(np.linspace(0.8, 1.2, len(y)))
     model = sg.SuperGLM(family="gamma", terms=[sg.s("x", k=6), sg.offset_smooth(k=5)])
-    return _opened(model.fit(X, y, offset=offset), X, y, None, offset)
+    return model.fit(X, y, offset=offset), offset
+
+
+def _offset_smooth():
+    X, y = _rows()
+    model, offset = _offset_smooth_model()
+    return _opened(model, X, y, None, offset)
 
 
 def _profiled(family, y, parameter):
@@ -332,7 +348,7 @@ CALLS = {
 
 def _declared_for(kind):
     """The rows, and the unfitted model of ``kind`` with the names its fit call reads."""
-    X, y = _rows()
+    X, y = _rows(n=800)
     X = X.assign(grade=np.random.default_rng(5).choice(list("LMNOP"), len(X)))
     y = np.round(y)
     basis = sg.Spline(kind="ps", k=5)
@@ -434,6 +450,7 @@ class _Direct:
         return self.model.to_python()
 
 
+@functools.cache
 def _truncated():
     """A SuperLSS fitted on truncated rows, with the rows of one area weighted 0."""
     X, y = _rows()
@@ -577,7 +594,7 @@ def test_every_built_in_term_class_is_written_as_declared():
         [power, power2, sg.interaction(power, power2)],
         [sg.interaction(sg.FactorSmooth("x", group="area", k=5))],
     ]
-    X, y = _rows(400)
+    X, y = _rows(n=160)
     offset = np.log(np.linspace(0.8, 1.2, len(y)))
     for declared in [[term] for term in terms] + pairs:
         model = sg.SuperGLM(family="gamma", terms=declared)

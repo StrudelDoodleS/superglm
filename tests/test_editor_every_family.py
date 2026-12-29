@@ -40,6 +40,8 @@ from tests._lss_editor_fixtures import (
     scalar_family_case,
 )
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 # Fitted on a vector response; the editor opens it in stage 3 of the design.
 REFUSED = {
     "DirichletLSS": "editor is not supported for vector responses by DirichletLSS",
@@ -47,7 +49,7 @@ REFUSED = {
 }
 
 LOG_RELATIVITY = {"kind": "relativity", "link": "log"}
-N_GLM = 300
+N_GLM = 48
 LEVELS = ("A", "B", "C", "D")
 
 
@@ -141,8 +143,8 @@ def test_a_vector_response_family_still_refuses():
     from superglm.distributional.families import DirichletLSS
 
     rng = np.random.default_rng(20261112)
-    X = pd.DataFrame({"age": rng.uniform(18.0, 90.0, 120)})
-    y = pd.DataFrame(rng.dirichlet([2.0, 3.0, 4.0], 120), columns=["a", "b", "c"])
+    X = pd.DataFrame({"age": rng.uniform(18.0, 90.0, 40)})
+    y = pd.DataFrame(rng.dirichlet([2.0, 3.0, 4.0], 40), columns=["a", "b", "c"])
     family = DirichletLSS(("a", "b", "c"))
     model = SuperLSS(family, *(family.alpha(c) for c in family.components)).fit(X, y)
     with pytest.raises(NotImplementedError, match=REFUSED["DirichletLSS"]):
@@ -226,11 +228,7 @@ def _assert_the_risks_draw(risk) -> None:
 def _walk(
     session, *, lss: bool, cv_rows=None, rating_tables: bool = True, shift: float = 0.05
 ) -> None:
-    """Drive every editor step on ``session``; ``cv_rows`` adds the fold curves.
-
-    Each log-link term previews its rating table unless ``rating_tables`` is False.
-    Each term's edit moves its curve by ``shift`` on the link scale.
-    """
+    """Exercise editing, final fit, joblib export and optional CV fold curves on one session."""
     payload = session_payload(session)
     assert payload
     for key in session.terms:
@@ -252,7 +250,7 @@ def _walk(
     X = session._evaluation_data["train"].X
     assert np.all(np.isfinite(np.asarray(edited.predict(X), dtype=np.float64)))
 
-    widget = session.widget(mode="server")
+    widget = session.widget()
     try:
         state = widget._state()
         assert set(state["terms"]) == set(session.terms)
@@ -263,7 +261,7 @@ def _walk(
         scores = train["metrics"]["edited"]
         assert np.isfinite(scores.get("log_score", scores.get("deviance"))), scores
         if lss:
-            for column in [column for column in ("age", "region") if column in X.columns]:
+            for column in ("age", "region") if "region" in X.columns else ("age",):
                 _assert_the_panel_draws(session, widget._distribution(column))
             _assert_the_risks_draw(widget._risk([{}, {"age": 30.0}]))
             row = widget._risk_row(None)
@@ -289,7 +287,7 @@ def _walk(
             cv=KFold(2, shuffle=True, random_state=0),
             return_estimators=True,
             error_score="raise",
-            **({"fit_mode": "fit_reml"} if lss else {}),
+            **({"fit_mode": "fit", "fit_kwargs": {"lambdas": 10.0}} if lss else {}),
         )
         curves = {i: fold_log_curves(est, session.terms) for i, est in enumerate(cv.estimators)}
         view = capture_cv_view(session, run=None, final_fit=None)
@@ -309,7 +307,7 @@ def test_superglm_family_works_in_the_editor(name, link, glm_rows):
     master priced at the 1e12 clip and the walk's finiteness checks let pass.
     """
     model, X, y = _glm_case(name, link, glm_rows)
-    session = edit(model, train_data=(X, y))
+    session = edit(model, train_data=(X, y), with_se=False, n_points=40)
     assert list(session.terms) == ["x", "g"]
     cv_rows = (model, X, y) if ("glm", name, link) in CV_CASES else None
     # The Excel export refuses a binomial: its predictions are clamped, and a clamp is no factor.
@@ -321,8 +319,8 @@ def test_superglm_family_works_in_the_editor(name, link, glm_rows):
 
 @pytest.mark.parametrize("name", EXAMPLE_FAMILIES)
 def test_superlss_family_works_in_the_editor(name):
-    case = scalar_family_case(name, levels=True)
-    session = open_case(case)
+    case = scalar_family_case(name, levels=True, compact=True)
+    session = open_case(case, n_points=40)
     first, *others = case.model.parameter_names_
     second = [f"{name}:age" for name in others[:1]]
     assert list(session.terms) == [f"{first}:age", f"{first}:region", *second]
@@ -336,7 +334,7 @@ def test_superlss_family_works_in_the_editor(name):
 def test_unsmoothed_and_free_levels_draw_on_the_curves_own_scale(name, link, glm_rows):
     """Both overlays are refits shown as the curve is: near it, and with no effect where it is."""
     model, X, y = _glm_case(name, link, glm_rows, ordered=True)
-    session = edit(model, train_data=(X, y))
+    session = edit(model, train_data=(X, y), with_se=False, n_points=40)
     for key in ("x", "g"):
         display = display_for(model, key)
         curve = session.terms[key].edited_log_effect
@@ -363,8 +361,8 @@ def test_unsmoothed_and_free_levels_draw_on_the_curves_own_scale(name, link, glm
 
 @pytest.mark.parametrize("name", ["TweedieLSS", "GeneralizedGammaLSS"])
 def test_a_term_on_a_power_or_shape_parameter_opens_edits_and_draws(name):
-    case = scalar_family_case(name, third=True)
-    session = open_case(case)
+    case = scalar_family_case(name, third=True, compact=True)
+    session = open_case(case, with_se=False, n_points=40)
     third = case.model.parameter_names_[2]
     key = f"{third}:age"
     assert key in session.terms

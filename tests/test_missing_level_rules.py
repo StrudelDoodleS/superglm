@@ -244,7 +244,7 @@ def test_a_place_is_found_as_beside_a_yes_or_no_column(kind, engine, discrete):
             return sg.term("age", sg.Piecewise([at], base=float(X.age.min()), **options))
         return getattr(sg.s("age", k=8, **options), kind)(at=at)
 
-    turn, other = sg.change_point(), sg.change_point()
+    turn, other = (sg.change_point(within=(40.0, 62.0)) for _ in range(2))
     weight = rows["sample_weight"]
     fitted = fitted_with(engine, declared(turn, missing="level"), discrete=discrete)(
         X, y, sample_weight=weight

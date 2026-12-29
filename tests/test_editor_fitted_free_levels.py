@@ -19,6 +19,8 @@ from superglm.diagnostics.separation import SeparationWarning
 from superglm.editor import EditorSession
 from tests.test_fit_free_levels import _ordered, _rows
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 
 @pytest.mark.parametrize(
     ("declared", "column", "specials"),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import pickle
 
 import numpy as np
@@ -86,6 +87,12 @@ def _model(
     )
 
 
+@functools.cache
+def _shared(**options) -> SuperGLM:
+    """The fit of ``_model(**options)`` to ``_data()``, for the tests that only read it."""
+    return _model(**options).fit_reml(*_data(), max_reml_iter=2)
+
+
 @pytest.mark.parametrize("direct_solve", ["gram", "auto"])
 def test_released_fs_report_is_backend_neutral(direct_solve: str):
     X, y = _data()
@@ -162,11 +169,7 @@ def test_factor_smooth_evaluation_metrics_expand_structured_penalties(
 @pytest.mark.parametrize("discrete", [False, True])
 def test_factor_smooth_conditional_and_population_prediction(discrete: bool) -> None:
     X, y = _data()
-    model = _model(discrete=discrete).fit_reml(
-        X,
-        y,
-        max_reml_iter=2,
-    )
+    model = _shared(discrete=discrete)
     spec = model._interaction_specs["x:segment:fs"]
     group = next(group for group in model._groups if group.name == "x:segment:fs")
 
@@ -191,11 +194,7 @@ def test_factor_smooth_prediction_policies_validate_unseen_and_missing(
     random_effects: str,
 ) -> None:
     X, y = _data()
-    model = _model(discrete=False, unseen="error").fit_reml(
-        X,
-        y,
-        max_reml_iter=2,
-    )
+    model = _shared(discrete=False, unseen="error")
     unseen = X.iloc[:4].copy()
     unseen["segment"] = "never-seen"
     if random_effects == "conditional":
@@ -220,11 +219,7 @@ def test_factor_smooth_prediction_policies_validate_unseen_and_missing(
 
 def test_factor_smooth_population_prediction_ignores_unseen_policy() -> None:
     X, y = _data()
-    model = _model(discrete=True, unseen="error").fit_reml(
-        X,
-        y,
-        max_reml_iter=2,
-    )
+    model = _shared(discrete=True, unseen="error")
     known = X.iloc[:4].copy()
     unseen = known.copy()
     unseen["segment"] = "never-seen"
@@ -243,11 +238,7 @@ def test_factor_smooth_prediction_survives_released_state_and_pickle(
     discrete: bool,
 ) -> None:
     X, y = _data()
-    model = _model(discrete=discrete, retain_fit_state=False).fit_reml(
-        X,
-        y,
-        max_reml_iter=2,
-    )
+    model = _shared(discrete=discrete, retain_fit_state=False)
     rows = X.iloc[:12]
     expected = model.predict(rows)
 
@@ -266,16 +257,8 @@ def test_factor_smooth_prediction_survives_released_state_and_pickle(
 
 def test_factor_smooth_report_matches_dense_covariance_and_edf() -> None:
     X, y = _data()
-    dense = _model(discrete=False, direct_solve="gram").fit_reml(
-        X,
-        y,
-        max_reml_iter=2,
-    )
-    structured = _model(discrete=False).fit_reml(
-        X,
-        y,
-        max_reml_iter=2,
-    )
+    dense = _shared(discrete=False, direct_solve="gram")
+    structured = _shared(discrete=False)
     grid = np.linspace(-0.9, 0.9, 11)
     dense_report = dense.factor_smooth("x:segment:fs", grid=grid)
     report = structured.factor_smooth("x:segment:fs", grid=grid)

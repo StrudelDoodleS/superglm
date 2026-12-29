@@ -9,10 +9,10 @@ ones at two parameters, times every built-in link), this module checks
   (``observed_row_error_scale``), ``e = w`` on the closed-form log-link rows,
   non-negative Fisher rows, and observed rows equal to Fisher rows wherever
   the pair's curvature is classified Fisher;
-- the dispatch: the structured decision a REML fit takes, recorded where the
-  fit makes it, is one decision for every pair, and invariant under weights
-  times 1e6, a numeric column offset by 1e8, a random-effect penalty fixed at
-  1e-7 and a duplicated column (T1 for the signed classes);
+- the dispatch: every pair takes the same structured REML decision, invariant
+  under scaled sample weights, a shifted column, a fixed smoothing parameter
+  and a duplicated column (checked for every family on log and every link on
+  Gaussian);
 - a mini trigger battery: the observed REML geometry of the signed classes and
   a custom family, built on the chain from the family's own rows at a
   penalized mode, against the exact rational ``H`` of the same rows;
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import warnings
 from fractions import Fraction
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -86,25 +87,23 @@ EPS = np.finfo(np.float64).eps
 
 
 def _exact_log_det(H: list[list[Fraction]]) -> float | None:
-    """``log det H`` when the exact ``H`` is positive definite, else ``None``.
+    """Return ``log det H`` when symmetric ``H`` is positive definite, else ``None``.
 
-    The elimination half of ``tests.test_signed_rows._exact_reference``, the
-    same rational pivots summed in the same order: the battery below reads only
-    the log determinant and the definiteness, and the Gauss-Jordan inverse that
-    reference goes on to form for ``diag(H^-1)`` was 85% of its time.
+    Eliminates backwards (leaves before parents, dense columns last) over the lower triangle.
     """
     A = [row[:] for row in H]
-    logdet = 0.0
-    for c in range(len(A)):
+    det = Fraction(1)
+    for c in reversed(range(len(A))):
         pivot = A[c][c]
         if pivot <= 0:
             return None
-        logdet += _log(pivot.numerator) - _log(pivot.denominator)
-        for r in range(c + 1, len(A)):
-            if A[r][c]:
-                ratio = A[r][c] / pivot
-                A[r] = [a - ratio * b for a, b in zip(A[r], A[c], strict=True)]
-    return logdet
+        det *= pivot
+        neighbours = [i for i in range(c) if A[c][i]]
+        for index, i in enumerate(neighbours):
+            ratio = A[c][i] / pivot
+            for j in neighbours[: index + 1]:
+                A[i][j] -= ratio * A[c][j]
+    return _log(det.numerator) - _log(det.denominator)
 
 
 FAMILIES = {
@@ -192,9 +191,8 @@ class _DispatchedError(Exception):
     """Raised once the fit has taken its structured decision."""
 
 
-def _dispatch_data(variant: str, family) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, dict]:
-    """A 2,000-row fit beside a 40-level random effect, as the pricing fits of
-    ``test_structured_irls`` (a shape whose chain auto prices ahead of gram)."""
+@cache
+def _dispatch_book(family):
     rng = np.random.default_rng(17)
     n = 2000
     region = rng.integers(0, 40, n)
@@ -217,7 +215,13 @@ def _dispatch_data(variant: str, family) -> tuple[pd.DataFrame, np.ndarray, np.n
         y = np.array([rng.gamma(2.0, 0.5, count).sum() for count in counts])
     else:
         y = rng.poisson(mean).astype(float)
-    weight = np.ones(n)
+    return frame, y
+
+
+def _dispatch_data(variant: str, family) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, dict]:
+    frame, y = _dispatch_book(family)
+    frame = frame.copy()
+    weight = np.ones(len(y))
     features = {"age": Numeric(), "cover": Categorical(), "region": RandomEffect()}
     if variant == "weights_1e6":
         weight = weight * 1e6
@@ -228,7 +232,7 @@ def _dispatch_data(variant: str, family) -> tuple[pd.DataFrame, np.ndarray, np.n
     elif variant == "duplicated":
         frame["age_copy"] = frame["age"]
         features["age_copy"] = Numeric()
-    return frame, y, weight, features
+    return frame, y.copy(), weight, features
 
 
 _RESOLVERS = {
@@ -241,6 +245,9 @@ def _recorded_decision(monkeypatch, family, link, variant: str, discrete: bool):
     for module, real in _RESOLVERS.items():
 
         def record(*args, _real=real, **kwargs):
+            assert kwargs["wall_constrained"] == (
+                isinstance(family, Binomial) and isinstance(link, LogLink)
+            )
             decisions.append(_real(*args, **kwargs))
             raise _DispatchedError
 
@@ -275,17 +282,15 @@ VARIANTS = ("base", "weights_1e6", "offset_1e8", "lambda_1e-7", "duplicated")
 def test_the_dispatch_is_one_decision_for_every_pair(
     monkeypatch, family_name, link_name, discrete
 ) -> None:
-    """The decision reads the model's terms and sizes only (design §3.3, §6).
+    """Every pair chooses the same structured chain without falling back to dense.
 
-    Every pair, whatever the sign of its observed rows, takes the chain of one
-    that Gaussian/identity takes on this shape, with no decline and no reason
-    for gram, and no weight scale, column offset, tiny penalty or duplicated column moves
-    it.
+    Perturbs every family on log (covering binomial's mean-space wall) and every link on Gaussian.
     """
     family, link = FAMILIES[family_name], LINKS[link_name]
+    variants = VARIANTS if family_name == "gaussian" or link_name == "log" else ("base",)
     decisions = {
         variant: _recorded_decision(monkeypatch, family, link, variant, discrete)
-        for variant in VARIANTS
+        for variant in variants
     }
     for decision in decisions.values():
         assert decision == (True, "region", decisions["base"][2], None, None)

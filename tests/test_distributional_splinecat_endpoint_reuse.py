@@ -204,6 +204,7 @@ def test_reuse_record_retains_only_coefficient_aggregates_and_expires(kind):
     assert not session._dense
     source_ref = weakref.ref(source)
     del source
-    gc.collect()
+    if source_ref() is not None:
+        gc.collect()
     assert source_ref() is None
     assert not session._chunk_results

@@ -16,7 +16,11 @@ from superglm.editor.server import _guarded_export_download, _stage_params
 from superglm.features.constraint import ConstraintRules, rules_of
 from tests._lss_editor_fixtures import FitCase, open_case
 
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
+
 C = sg.Constraint.fit
+# Other test modules rely on the 1,500-row default; tests here mostly pass SMALL.
+ROWS, SMALL = 1500, 260
 TURN = {"find": [2, 8], "name": "turn"}
 FALLS_THEN_RISES = [{"kind": "decreasing", "hi": TURN}, {"kind": "increasing", "lo": TURN}]
 CAP = {"kind": "cap", "bounds": [0.8, 1.25]}
@@ -27,7 +31,7 @@ def _change(*rules, points=()):
 
 
 @functools.cache
-def _rows(n=1500):
+def _rows(n=ROWS):
     rng = np.random.default_rng(4)
     X = pd.DataFrame({"x": rng.uniform(0, 10, n), "z": rng.uniform(0, 10, n)})
     X["band"], X["area"] = rng.choice(list("ABCDE"), n), rng.choice(list("PQR"), n)
@@ -43,17 +47,17 @@ def _model(tol=1e-6, **declared):
 
 
 @functools.cache
-def _fit():
-    return _model().fit(*_rows())
+def _fit(n=ROWS):
+    return _model().fit(*_rows(n))
 
 
-def _open(model=None):
-    return EditorSession.from_model(model or _fit(), train_data=_rows())
+def _open(model=None, n=ROWS):
+    return EditorSession.from_model(model or _fit(n), train_data=_rows(n))
 
 
 @functools.cache
-def _lss():
-    X, y = _rows()
+def _lss(n=ROWS):
+    X, y = _rows(n)
     family, y = sg.NegativeBinomialLS(), np.round(y)
     model = sg.SuperLSS(
         family, family.mean(sg.s("x", k=6), sg.cat("area")), family.theta(sg.s("x", k=6))
@@ -96,8 +100,8 @@ def _waiting(session, term):
     ],
 )
 def test_a_change_waits_and_its_refit_is_the_model_its_python_declares(term, change, label, waits):
-    X, y = _rows()
-    session = _open()
+    X, y = _rows(SMALL)
+    session = _open(n=SMALL)
     session.select_indices(term, [0])
     session.shift(term, 0.1)
     posted = _stage_params({"params": json.loads(json.dumps(change))})
@@ -142,7 +146,7 @@ def test_a_rules_change_joins_another_whichever_comes_first(
 ):
     rules = {"x": FALLS_THEN_RISES, "band": [{"kind": "increasing"}], "area": [CAP]}[term]
     points = [{"kind": "jump", "at": 4}] if term == "x" else []
-    session = _open()
+    session = _open(n=SMALL)
     changes = [(operation, params), ("rules", _change(*rules, points=points))]
     for name, change in reversed(changes) if rules_first else changes:
         session.stage_structural(name, term, change)
@@ -161,19 +165,19 @@ def test_shaped_ranges_and_rules_refuse_each_other_and_say_what_to_do():
         (shape, rule, "'x' has shaped ranges, which take no rule, jump or kink; undo the ranges"),
         (rule, shape, "Remove the term's shape constraint to add shaped ranges."),
     ]:
-        session = _open()
+        session = _open(n=SMALL)
         session.stage_structural(*first)
         with pytest.raises(EditorValueError, match=sentence):
             session.stage_structural(*second)
 
 
 def test_a_rule_taken_off_leaves_the_others_as_they_are():
-    X, y = _rows()
+    X, y = _rows(SMALL)
     turn = sg.change_point()
     rules = C.decreasing.below(turn) & C.increasing.above(turn)
-    against = C.cap(0.5, 2.0, against=_fit()) & C.max_step(0.5, per=1)
+    against = C.cap(0.5, 2.0, against=_fit(SMALL)) & C.max_step(0.5, per=1)
     terms = {"x": sg.s("x", k=8, constraint=rules & against), "z": sg.s("z", k=8).jump(at=4)}
-    session = _open(_model(**terms).fit(X, y))
+    session = _open(_model(**terms).fit(X, y), n=SMALL)
     marks = session_payload(session)["x"]["marks"]
     change = json.loads(json.dumps(marks["declared"]))
     assert change["rules"].pop()["kind"] == "max_step"
@@ -200,9 +204,9 @@ def test_a_rule_taken_off_leaves_the_others_as_they_are():
 
 
 def test_a_structure_file_builds_the_rules_jumps_and_kinks_set_in_the_editor():
-    X, y = _rows()
+    X, y = _rows(SMALL)
     declared = _model(area=sg.cat("area", constraint=C.cap(0.8, 1.25)))
-    session = _open(declared.clone_unfitted().fit(X, y))
+    session = _open(declared.clone_unfitted().fit(X, y), n=SMALL)
     jump, kink = {"kind": "jump", "at": {"find": [3.5, 4.5]}}, {"kind": "kink", "at": 7}
     for term, change in {
         "x": _change(*FALLS_THEN_RISES),
@@ -226,10 +230,10 @@ def test_a_structure_file_builds_the_rules_jumps_and_kinks_set_in_the_editor():
 
 
 def test_a_structure_file_says_which_rule_it_leaves_out():
-    X, y = _rows()
-    against = C.cap(0.5, 2.0, against=_fit())
+    X, y = _rows(SMALL)
+    against = C.cap(0.5, 2.0, against=_fit(SMALL))
     terms = {"x": sg.s("x", k=8, constraint=against), "z": sg.s("z", k=8).jump(at=4)}
-    session = _open(_model(**terms).fit(X, y))
+    session = _open(_model(**terms).fit(X, y), n=SMALL)
     change = session_payload(session)["x"]["marks"]["declared"]
     change["rules"].append({"kind": "max_step", "bounds": [0.5, 0.5], "per": 1.0})
     session.stage_structural("rules", "x", change)
@@ -249,7 +253,7 @@ def test_a_structure_file_says_which_rule_it_leaves_out():
 
 
 def test_a_rule_holds_on_the_curve_a_theta_term_draws():
-    session = open_case(_lss())
+    session = open_case(_lss(450), with_se=False)
     floor = {"kind": "cap", "bounds": [0.8, None]}
     step = session.stage_structural("rules", "theta:x", _change({"kind": "increasing"}, floor))
     assert step.label == "set increasing & cap(0.8, None) in theta:x"
@@ -278,7 +282,7 @@ def test_a_rule_holds_on_the_curve_a_theta_term_draws():
     ],
 )
 def test_what_a_term_cannot_take_is_refused_at_once_in_the_librarys_words(term, change, sentence):
-    session = open_case(_lss()) if ":" in term else _open()
+    session = open_case(_lss(450), with_se=False) if ":" in term else _open(n=SMALL)
     with pytest.raises(EditorValueError, match=sentence):
         session.stage_structural("rules", term, change)
     assert session.pending == []
@@ -286,21 +290,21 @@ def test_what_a_term_cannot_take_is_refused_at_once_in_the_librarys_words(term, 
 
 @pytest.mark.parametrize("term", ["x", "area", "power:x"])
 def test_a_cap_is_refused_where_the_curve_is_not_a_relativity(term):
-    X, y = _rows()
+    X, y = _rows(SMALL)
     family = sg.TweedieLSS()
     if ":" in term:
         y = np.where(y < 1, 0, y)
         model = sg.SuperLSS(family, family.mu(), family.phi(), family.p(sg.s("x", k=4)))
-        session = open_case(FitCase(model.fit_reml(X, y), X, y, None, None))
+        session = open_case(FitCase(model.fit(X, y, lambdas=10.0), X, y, None, None))
     else:
         terms = [sg.s("x", k=6), sg.cat("area")]
-        session = _open(sg.SuperGLM(family="gaussian", terms=terms).fit(X, y))
+        session = _open(sg.SuperGLM(family="gaussian", terms=terms).fit(X, y), n=SMALL)
     with pytest.raises(EditorValueError, match="needs? a log link"):
         session.stage_structural("rules", term, _change(CAP))
 
 
 @functools.cache
-def _curves(n=2400):
+def _curves(n=350):
     """Uniform ``x`` and ``z``, skewed ``q`` and six levels ``b`` whose second and third rise together."""
     rng = np.random.default_rng(349)
     b = rng.choice(list("ABCDEF"), n)
@@ -319,7 +323,7 @@ def _defaults_case(case):
         model = sg.SuperLSS(
             family, family.mean(sg.s("x", k=6)), family.theta(sg.s("x", k=6).kink(at=5))
         ).fit(X, y, lambdas={"mean:x#wiggle": 1.0, "theta:x#wiggle": 10.0}, inner_tol=1e-10)
-        session = open_case(FitCase(model, X, y, None, None))
+        session = open_case(FitCase(model, X, y, None, None), with_se=False)
         return (
             session,
             ["mean:x", "theta:x"],
@@ -327,7 +331,7 @@ def _defaults_case(case):
             lambda: session.model._fitted.predict_parameters(X),
         )
     if case == "steep":
-        X, y = _rows(3000)
+        X, y = _rows(450)
         y = y * np.exp(1.2 / (1 + np.exp(-(X.x - 6) / 0.08)))
         model = _model(1e-12, x=sg.s("x", k=20)).fit(X, y)
         session = EditorSession.from_model(model, train_data=(X, y))
@@ -378,7 +382,7 @@ def _defaults_case(case):
         semantics = "frequency" if "counts" in case else "prior"
         model = sg.SuperLSS(family, family.mean(*terms), family.scale(), weight_semantics=semantics)
         model.fit(X, y, sample_weight=w, lambdas=lambdas, inner_tol=1e-10, retain_rows=kept)
-        session = open_case(FitCase(model, X, y, w, None))
+        session = open_case(FitCase(model, X, y, w, None), with_se=False)
         read = lambda: session.model._fitted.predict_parameters(X)  # noqa: E731
         return session, ["mean:x"], [(None, None)], read
     semantics = "frequency" if case in ("weighted", "tensor") else "prior"
@@ -470,7 +474,7 @@ def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):
     calls = []
     real = rules._defaults
     monkeypatch.setattr(rules, "_defaults", lambda *a: calls.append(a[0]) or real(*a))
-    session = _open(_model().fit(*_rows()))
+    session = _open(_model().fit(*_rows(SMALL)), n=SMALL)
     session_payload(session)
     first = len(calls)
     session_payload(session)
@@ -481,8 +485,8 @@ def test_the_palette_defaults_are_worked_out_once_per_fit_in_force(monkeypatch):
     assert len(calls) > first and calls[-1] is session.model
     # The same model object refitted in place and opened again gets its new fit's defaults.
     model, refitted = session.model, len(calls)
-    model.fit(*_rows())
-    session_payload(_open(model))
+    model.fit(*_rows(SMALL))
+    session_payload(_open(model, n=SMALL))
     assert len(calls) > refitted
 
 

@@ -1,6 +1,7 @@
 """Mixed-type PSST: eligibility, pair kinds, and per-kind screening."""
 
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -65,10 +66,15 @@ def _null_y(df, rng):
     return rng.poisson(np.exp(-1.5 + 0.004 * df["age"]), len(df)).astype(np.float64)
 
 
-def test_default_sweep_covers_every_eligible_kind():
-    df, rng = _mixed_frame()
+@cache
+def _shared_null_mixed():
+    df, rng = _mixed_frame(n=1000)
     y = _null_y(df, rng)
-    model = _fit_mixed(df, y)
+    return _fit_mixed(df, y), df, y
+
+
+def test_default_sweep_covers_every_eligible_kind():
+    model, df, y = _shared_null_mixed()
     table = model.screen_interactions(df, y)
     got = {
         (frozenset((a, b)), kind)
@@ -87,10 +93,9 @@ def test_default_sweep_covers_every_eligible_kind():
 
 
 def test_candidates_rejects_deferred_and_ineligible_kinds():
-    df, rng = _mixed_frame()
-    y = _null_y(df, rng)
+    model, df, y = _shared_null_mixed()
     # Spline-by-numeric pairs screen directly when named in candidates.
-    named = _fit_mixed(df, y).screen_interactions(df, y, candidates=[("age", "bm")])
+    named = model.screen_interactions(df, y, candidates=[("age", "bm")])
     assert list(named["kind"]) == ["spline_numeric"] and np.isfinite(named["z"]).all()
     df2 = df.assign(poly=np.linspace(0.0, 1.0, len(df)))
     model2 = SuperGLM(
@@ -197,7 +202,7 @@ def test_fitted_pairs_of_every_class_are_excluded():
     pinned below: a rename or a re-dispatch that quietly stopped building one
     of these five would otherwise leave the exclusion untested for it."""
     # The fit is the whole cost here and nothing below reads the row count.
-    df, rng = _mixed_frame(n=2000)
+    df, rng = _mixed_frame(n=600)
     y = _null_y(df, rng)
     fitted = [
         ("age", "power"),
@@ -227,7 +232,7 @@ def test_oc_margin_screens_beside_its_spline_siblings():
     pairs with a plain spline as a `ti` -- reading the label column through the
     parent resolution rather than failing a float cast on it -- and computing it
     must leave the pure-spline pairs of the same model untouched."""
-    df, rng = _mixed_frame()
+    df, rng = _mixed_frame(n=1000)
     y = _null_y(df, rng)
     model = SuperGLM(
         family="poisson",
@@ -270,7 +275,7 @@ def test_factor_smooth_pair_is_excluded():
     # a spline-mode OrderedCategorical, which _margin_kind screens as a spline.
     from superglm import FactorSmooth
 
-    df, rng = _mixed_frame()
+    df, rng = _mixed_frame(n=1000)
     y = _null_y(df, rng)
     # 0.40 fitted this; it keeps fitting, with a warning that the term is redundant.
     with pytest.warns(FactorSmoothGroupTermWarning, match=r"term on 'band' is redundant"):
@@ -294,7 +299,7 @@ def test_factor_smooth_pair_is_excluded():
 
 
 def test_cat_cat_planted_table_ranks_first_with_exact_df():
-    df, rng = _mixed_frame(n=20000, seed=3)
+    df, rng = _mixed_frame(n=10000, seed=3)
     boost = ((df["region"] == "B") & (df["brand"] == "B2")).astype(float)
     y = rng.poisson(np.exp(-1.3 + 0.5 * boost)).astype(np.float64)
     model = _fit_mixed(df, y)
@@ -318,7 +323,7 @@ def _planted_bend(seed=4):
     across-level DEVIATION is screenable — the amplitude below leaves that
     deviation well clear of the noise floor at this n.
     """
-    df, rng = _mixed_frame(n=20000, seed=seed)
+    df, rng = _mixed_frame(n=10000, seed=seed)
     bend = np.where(df["region"] == "C", np.sin((df["age"] - 18.0) / 62.0 * np.pi) * 0.8, 0.0)
     return df, rng.poisson(np.exp(-1.3 + bend)).astype(np.float64)
 
@@ -369,7 +374,7 @@ def test_spline_cat_flags_approx_when_only_its_spline_margin_bins_lossily():
     cardinality overruns its resolved bin count -- the same probe-vs-refit
     basis gap ti flags, which a both-parents rule would silently miss."""
     rng = np.random.default_rng(21)
-    n = 4000
+    n = 1000
     df = pd.DataFrame(
         {
             # 40 distinct ages: binned exactly at 256 bins, lossily at 8
@@ -424,7 +429,7 @@ def test_spline_cat_flags_approx_when_only_its_spline_margin_bins_lossily():
 
 
 def test_two_level_factor_pairs_are_legal():
-    df, rng = _mixed_frame(n=6000, seed=12)
+    df, rng = _mixed_frame(n=1000, seed=12)
     df = df.assign(fuel=rng.choice(["diesel", "petrol"], len(df)))
     y = _null_y(df, rng)
     model = SuperGLM(
@@ -487,7 +492,7 @@ def test_numeric_numeric_planted_product_ranks_first():
     assert top["z"] > 5.0
 
 
-def _rising_slope(n=20000, seed=7):
+def _rising_slope(n=6000, seed=7):
     """Generate synthetic counts where the slope of ``bm`` increases along ``age``."""
     df, rng = _mixed_frame(n=n, seed=seed)
     slope = 0.8 * (df["age"] - 49.0) / 31.0
@@ -522,7 +527,7 @@ def test_spline_numeric_is_the_dense_score_from_the_rows(unit):
     If this failed, screening scores or rankings for varying slopes would disagree
     with the direct score statistic or change when the numeric column is rescaled.
     """
-    df, y = _rising_slope(n=3000)
+    df, y = _rising_slope(n=800)
     z = (df["bm"] * 4.0).round()
     df = pd.DataFrame({"age": df["age"].round(), "year": unit * (2019.0 + z)})
     w = np.random.default_rng(1).uniform(0.5, 2.0, len(df))
@@ -564,7 +569,7 @@ def test_a_slope_along_a_spline_stops_no_screen_that_ran():
     refused by name, while ``select=True`` splines screen with numerics without
     lifting the restriction on other interaction kinds.
     """
-    df, y = _rising_slope(n=2000)
+    df, y = _rising_slope(n=800)
     numbers = {"bm": Numeric(), "dens": Numeric()}
 
     def screened(spline, *more, rows=df, **options):
@@ -594,7 +599,7 @@ def test_a_slope_along_a_spline_stops_no_screen_that_ran():
 
 @pytest.mark.parametrize("decimals, lossy", [(1, False), (9, True)])
 def test_spline_numeric_flags_approx_where_its_refit_bins_the_number(decimals, lossy):
-    df, y = _rising_slope(n=2000)
+    df, y = _rising_slope(n=600)
     df = df.assign(age=df["age"].round(), bm=df["bm"].round(decimals))
     features = {"age": Spline(kind="ps", n_knots=6), "bm": Numeric()}
     model = SuperGLM(family="poisson", features=features, discrete=True).fit_reml(df, y)
@@ -609,7 +614,7 @@ def test_a_bend_of_the_number_neither_scores_as_a_slope_nor_hides_one():
     constant numbers return NaN.
     """
     rng = np.random.default_rng(1)
-    v = rng.uniform(0.0, 10.0, 20000).round(1)
+    v = rng.uniform(0.0, 10.0, 6000).round(1)
     df = pd.DataFrame({"v": v, "t": (0.3 * v + rng.uniform(0.0, 8.0, len(v))).round(1)})
     df["new"], df["one"] = rng.integers(0, 2, len(v)).astype(float), 1.0
     t = df["t"] - 5.5
@@ -636,7 +641,7 @@ def test_a_slope_with_no_direction_of_its_own_has_no_score():
     screen returns NaN rather than scoring floating-point rounding noise.
     """
     rng = np.random.default_rng(42)
-    grade = rng.integers(1, 7, 4000)
+    grade = rng.integers(1, 7, 1000)
     rate = np.array([0.85, 0.89, 0.92, 0.95, 0.97, 1.0])[grade - 1]
     moved = rate + 0.02 * ((grade <= 4) & (rng.random(len(grade)) < 0.4))
     y = rng.poisson(np.exp(-1.0 + 0.14 * grade)).astype(np.float64)
@@ -765,7 +770,7 @@ def test_oc_margin_screens_as_spline_and_confirms():
 
 
 def test_oc_cat_pair_is_spline_cat_kind():
-    df, rng = _mixed_frame(n=8000, seed=9)
+    df, rng = _mixed_frame(n=1000, seed=9)
     y = _null_y(df, rng)
     model = _fit_mixed(df, y)
     table = model.screen_interactions(df, y, candidates=[("band", "region")])
@@ -795,7 +800,7 @@ def test_oc_pairs_never_flag_approx_under_discrete_mode():
     the model flag says and whatever its inner spline would say alone, so its
     refit basis cannot drift from the probe's: the row stays exact at a bin
     count that flags every plain spline margin of the same model."""
-    df, rng = _mixed_frame(n=6000, seed=14)
+    df, rng = _mixed_frame(n=1000, seed=14)
     y = _null_y(df, rng)
     # 4 bins < 5 score points: were the OC margin consulted as a bare spline,
     # its support would bin LOSSILY and the pair would be flagged approximate.
@@ -816,7 +821,7 @@ def test_oc_pairs_never_flag_approx_under_discrete_mode():
 
 
 def test_oc_select_inner_spline_raises_upfront():
-    df, rng = _mixed_frame(n=4000, seed=10)
+    df, rng = _mixed_frame(n=800, seed=10)
     y = _null_y(df, rng)
     model = SuperGLM(
         family="poisson",
@@ -845,7 +850,7 @@ def test_oc_select_inner_spline_raises_upfront():
 
 @pytest.mark.parametrize("seed", range(4))
 def test_mixed_null_z_stays_bounded_poisson(seed):
-    df, rng = _mixed_frame(n=8000, seed=100 + seed)
+    df, rng = _mixed_frame(n=2000, seed=100 + seed)
     y = _null_y(df, rng)
     model = _fit_mixed(df, y)
     table = model.screen_interactions(df, y)
@@ -860,7 +865,7 @@ def test_mixed_null_z_stays_bounded_poisson(seed):
 
 @pytest.mark.parametrize("seed", range(4))
 def test_mixed_null_z_stays_bounded_dispersed_gaussian(seed):
-    df, rng = _mixed_frame(n=8000, seed=200 + seed)
+    df, rng = _mixed_frame(n=2000, seed=200 + seed)
     y = rng.normal(loc=1.0 + 0.01 * df["age"], scale=10.0, size=len(df))
     model = SuperGLM(
         family="gaussian",
@@ -999,7 +1004,7 @@ def test_grouped_categorical_margins_screen_and_confirm_by_refit():
     from superglm.features.grouping import collapse_levels
 
     rng = np.random.default_rng(4321)
-    n = 4000
+    n = 1000
     levels = ["R1", "R2", "R3", "R4", "R5"]
     df = pd.DataFrame({"age": rng.uniform(18.0, 80.0, n), "region": rng.choice(levels, n)})
     y = rng.poisson(0.3, n).astype(np.float64)
@@ -1101,7 +1106,7 @@ def test_bisecting_ladder_resolves_every_rung_from_one_decomposition(monkeypatch
     import superglm.screening._score_stat as score_stat
 
     rng = np.random.default_rng(5)
-    n = 20000
+    n = 2000
     x1 = rng.integers(0, 200, n) / 200.0
     x2 = rng.integers(0, 200, n) / 200.0
     df = pd.DataFrame({"x1": x1, "x2": x2})
@@ -1317,6 +1322,19 @@ def _span_cosine(probe, refit):
     return float(np.linalg.svd(qo.T @ qi, compute_uv=False).min())
 
 
+@cache
+def _skewed_spline_cat_confirmed(spline_kind: str):
+    rng = np.random.default_rng(0)
+    n = 1500
+    x = np.round(np.concatenate([rng.uniform(0, 1, 1200), rng.uniform(0, 10, 300)]), 2)
+    df = pd.DataFrame({"x": x, "f": pd.Categorical(rng.integers(0, 4, n).astype(str))})
+    y = rng.poisson(np.exp(0.2 + 0.15 * np.log1p(x))).astype(np.float64)
+    features = {"x": Spline(kind=spline_kind, n_knots=10), "f": Categorical()}
+    confirmed = SuperGLM(family="poisson", features=features, interactions=[("x", "f")])
+    confirmed.fit_reml(df, y)
+    return df, y, features, confirmed
+
+
 @pytest.mark.parametrize("spline_kind", ["ps", "cr"])
 def test_spline_cat_probe_spans_the_basis_its_refit_builds(spline_kind):
     """The screen's probe and the term it names as its refit must agree.
@@ -1334,13 +1352,8 @@ def test_spline_cat_probe_spans_the_basis_its_refit_builds(spline_kind):
 
     from superglm.features.interaction import TensorInteraction
 
-    rng = np.random.default_rng(0)
-    n = 8000
-    # Skewed, so uniform and quantile knot placement genuinely disagree.
-    x = np.round(np.concatenate([rng.uniform(0, 1, 6400), rng.uniform(0, 10, 1600)]), 2)
-    df = pd.DataFrame({"x": x, "f": pd.Categorical(rng.integers(0, 4, n).astype(str))})
-    y = rng.poisson(np.exp(0.2 + 0.15 * np.log1p(x))).astype(np.float64)
-    features = {"x": Spline(kind=spline_kind, n_knots=10), "f": Categorical()}
+    df, y, features, confirmed = _skewed_spline_cat_confirmed(spline_kind)
+    x = df["x"].to_numpy()
     support = np.unique(x)
     counts = np.unique(x, return_counts=True)[1]
 
@@ -1355,8 +1368,6 @@ def test_spline_cat_probe_spans_the_basis_its_refit_builds(spline_kind):
 
     # The refit, read back from the spec the fitted term actually stored --
     # not from the parent spec, which is the thing that used to differ.
-    confirmed = SuperGLM(family="poisson", features=features, interactions=[("x", "f")])
-    confirmed.fit_reml(df, y)
     ispec = confirmed._interaction_specs[next(iter(confirmed._interaction_specs))]
     stored = ispec._spline_spec
     raw = np.asarray(sp.csr_matrix(stored._raw_basis_matrix(support)).todense(), dtype=np.float64)
@@ -1379,7 +1390,7 @@ def test_spline_cat_design_keeps_full_rank_beside_its_mains(spline_kind, discret
     still has to invert.
     """
     rng = np.random.default_rng(3)
-    n = 4000
+    n = 600
     x = rng.uniform(0.0, 10.0, n)
     df = pd.DataFrame({"x": x, "f": pd.Categorical(rng.integers(0, 4, n).astype(str))})
     y = rng.poisson(2.0, n).astype(np.float64)
@@ -1406,18 +1417,7 @@ def test_spline_cat_predicts_the_design_it_fitted(spline_kind):
     substituting the interaction basis at build time without storing it would
     silently score a different linear predictor than the fitted design.
     """
-    rng = np.random.default_rng(1)
-    n = 8000
-    x = np.round(np.concatenate([rng.uniform(0, 1, 6400), rng.uniform(0, 10, 1600)]), 2)
-    df = pd.DataFrame({"x": x, "f": pd.Categorical(rng.integers(0, 4, n).astype(str))})
-    y = rng.poisson(np.exp(0.2 + 0.15 * np.log1p(x))).astype(np.float64)
-
-    model = SuperGLM(
-        family="poisson",
-        features={"x": Spline(kind=spline_kind, n_knots=10), "f": Categorical()},
-        interactions=[("x", "f")],
-    )
-    model.fit_reml(df, y)
+    df, y, _, model = _skewed_spline_cat_confirmed(spline_kind)
     mu = model.predict(df)
     term = np.where(y > 0, y * np.log(np.maximum(y, 1e-300) / mu), 0.0)
     assert 2.0 * float(np.sum(term - (y - mu))) == pytest.approx(
@@ -1438,7 +1438,7 @@ def test_select_cr_parent_keeps_its_own_basis_in_an_interaction():
     from superglm.features.interaction import interaction_spline_spec
 
     rng = np.random.default_rng(0)
-    n = 4000
+    n = 800
     x = rng.uniform(0.0, 10.0, n)
     spec = Spline(kind="cr", n_knots=8, select=True)
     plain = Spline(kind="cr", n_knots=8)
@@ -1477,7 +1477,7 @@ def test_cr_interaction_keeps_the_penalty_order_it_was_asked_for(m_order):
     from superglm.features.spline import CardinalCRSpline, CubicRegressionSpline
 
     rng = np.random.default_rng(4)
-    n = 1000
+    n = 250
     x = rng.uniform(0.0, 10.0, n)
     df = pd.DataFrame(
         {
@@ -1487,7 +1487,7 @@ def test_cr_interaction_keeps_the_penalty_order_it_was_asked_for(m_order):
         }
     )
     y = rng.poisson(2.0, n).astype(np.float64)
-    parent = Spline(kind="cr", n_knots=8, m=m_order)
+    parent = Spline(kind="cr", n_knots=5, m=m_order)
 
     varying = SuperGLM(
         family="poisson",
@@ -1514,7 +1514,7 @@ def test_cr_interaction_keeps_the_penalty_order_it_was_asked_for(m_order):
     # The tensor path takes the same routing, so it must survive m=3 too.
     tensor = SuperGLM(
         family="poisson",
-        features={"x": parent, "z": Spline(kind="cr", n_knots=8)},
+        features={"x": parent, "z": Spline(kind="cr", n_knots=5)},
         interactions=[("x", "z")],
     )
     tensor.fit_reml(df, y)

@@ -24,7 +24,7 @@ def security_model():
     )
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def security_widget(security_model):
     widget = EditorSession.from_model(security_model, terms=["x"]).widget()
     try:

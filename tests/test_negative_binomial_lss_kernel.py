@@ -682,10 +682,14 @@ def test_a_single_large_count_is_no_longer_refused_below_the_budget() -> None:
 
 
 def test_public_warmup_compiles_the_expected_information_kernel() -> None:
-    """warmup() compiles the NB2 Fisher kernel with the signature a fit calls it with."""
+    """The negative binomial warmup unit compiles the NB2 Fisher kernel for the signature fits use.
+
+    Full warmup dispatch and kernel coverage are checked in ``test_warmup_workers.py`` and
+    ``test_import_compat.py``.
+    """
     script = r"""
 import numpy as np
-import superglm
+from superglm import _warmup
 from superglm.distributional.kernels import _negative_binomial_numba as compiled
 from superglm.distributional.kernels.negative_binomial import (
     negative_binomial_expected_information,
@@ -693,7 +697,7 @@ from superglm.distributional.kernels.negative_binomial import (
 
 kernel = compiled._size_information_rows
 assert not kernel.nopython_signatures
-superglm.warmup()
+_warmup._run(_warmup._units()["negative_binomial"])
 signatures = tuple(kernel.nopython_signatures)
 assert len(signatures) == 1, signatures
 negative_binomial_expected_information(

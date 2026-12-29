@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+from functools import cache
 
 import numpy as np
 import pytest
@@ -630,38 +631,40 @@ def test_quadratic_form_matches_its_row_then_outer_dot2_composition(seed):
         assert value == 0.0
 
 
+@cache
+def _recompiled(kernel_name):
+    """Compile ``kernel_name`` fresh and return ``(kernel, llvm_ir)`` (cached kernels omit IR)."""
+    import numba
+
+    import superglm.reml._compensated as compensated
+
+    kernel = getattr(compensated, kernel_name)
+    penalty, coefficients = _capped_difference_penalty()
+    if kernel_name == "_dot2_quadratic_form":
+        vector = np.ascontiguousarray(coefficients)
+        vector.flags.writeable = False
+        arguments = (*compensated._nonzero_entries(penalty), vector)
+    else:
+        arguments = (penalty, coefficients[:, None].copy(), np.array([[0, 0], [1, 0]]))
+    signature = tuple(map(numba.typeof, arguments))
+    fresh = numba.jit(**kernel.targetoptions)(kernel.py_func)
+    fresh.compile(signature)
+    return kernel, fresh.inspect_llvm(signature)
+
+
 def test_quadratic_form_allocates_no_scratch():
     """Nothing in the compiled kernel allocates, whatever the penalty's nonzero count.
 
     The kernel used to allocate two arrays the length of the nonzeros (``p**2``
     for a dense block) and gather each row's coefficients on every call.
     """
-    from superglm.reml._compensated import _dot2_quadratic_form, _nonzero_entries
-
-    penalty, coefficients = _capped_difference_penalty()
-    vector = np.ascontiguousarray(coefficients)
-    vector.flags.writeable = False
-    _dot2_quadratic_form(*_nonzero_entries(penalty), vector)
-    # Recompile once so IR inspection is meaningful even after a disk-cache hit.
-    _dot2_quadratic_form.recompile()
-    for signature in _dot2_quadratic_form.signatures:
-        assert "NRT_MemInfo_alloc" not in _dot2_quadratic_form.inspect_llvm(signature)
+    assert "NRT_MemInfo_alloc" not in _recompiled("_dot2_quadratic_form")[1]
 
 
 @pytest.mark.parametrize("kernel_name", ["_dot2_quadratic_form", "_dot2_selected"])
 def test_compiled_dot2_callers_keep_ieee_rounding(kernel_name):
-    import superglm.reml._compensated as compensated
-
-    kernel = getattr(compensated, kernel_name)
-    penalty, coefficients = _capped_difference_penalty()
-    if kernel_name == "_dot2_quadratic_form":
-        kernel(*_nonzero_entries(penalty), coefficients)
-    else:
-        kernel(penalty, coefficients[:, None].copy(), np.array([[0, 0], [1, 0]]))
+    kernel, llvm = _recompiled(kernel_name)
     assert kernel.targetoptions.get("fastmath", False) is False
-    # Recompile once so IR inspection is meaningful even after a disk-cache hit.
-    kernel.recompile()
-    llvm = kernel.inspect_llvm(kernel.signatures[0])
     arithmetic = [
         line
         for line in llvm.splitlines()

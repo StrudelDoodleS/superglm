@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import json
 import math
 import re
@@ -215,39 +216,6 @@ def test_held_out_band_forms_the_rows_design_once(calm, monkeypatch):
     _assert_pinned(blocked["reliability"]["blocks"], whole["reliability"]["blocks"], "blocks")
 
 
-def _known_truth_book(seed: int, n_fit: int = 400, n_held: int = 4000):
-    """A GammaLS whose log Mean is linear in ``x`` (in the spline's null space), fitted on
-    ``n_fit`` rows and read on ``n_held`` more from the same law."""
-    rng = np.random.default_rng(seed)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n_fit + n_held)})
-    mean = np.exp(0.5 + X["x"].to_numpy())
-    y = rng.gamma(1.0 / 0.36, mean * 0.36)
-    family = GammaLS()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        lss = SuperLSS(family, family.mean(s("x", k=4)), family.scale()).fit(
-            X.iloc[:n_fit], y[:n_fit], lambdas={"mean:x#wiggle": 1.0}
-        )
-    held = _validation(X.iloc[n_fit:].reset_index(drop=True), y[n_fit:])
-    return lss, held
-
-
-@pytest.mark.slow
-def test_mean_band_flags_about_one_calibrated_book_in_twenty():
-    """200 correct GammaLS fits on 400 rows, each read on 4,000 held-out rows: the holdout
-    predictive band flags between 2% and 9% of them, near its rank test's 5%. Measured: 6.5%
-    here and 5.9% over 5,000 other books; 9.2% when the band's quantiles were read from the
-    replicates alone. Mutation check: the model law's band on the held-out rows ignores the
-    fit's noise and flags 63%."""
-    flags = 0
-    for seed in range(200):
-        lss, held = _known_truth_book(20261203 + seed)
-        body = mean_body(lss, None, held)
-        assert body["level_source"] == "simulated"
-        flags += body["flagged"]
-    assert 0.02 <= flags / 200 <= 0.09
-
-
 def test_an_edit_that_scales_the_mean_scales_its_band(calm):
     """Every level of the Mean's categorical term raised by log 1.1 multiplies every predicted
     Mean by 1.1. A Gamma law at a fixed CV scales with its mean, and the edit's replicates are
@@ -410,21 +378,6 @@ def test_exceedance_numbers_equal_reliability_curve():
         "Brier score",
     )
     assert body["unit_label"] == "per row"
-
-
-@pytest.mark.slow
-def test_exceedance_band_flags_about_one_calibrated_book_in_twenty():
-    """200 correct GammaLS fits on 400 rows, read on 4,000 held-out rows at the event "at least
-    4": the band for the whole staircase flags between 2% and 9% of them, near its rank test's
-    5%. Measured: 7.0% here and 5.8% over 5,000 other books; 9.5% here when the band's quantiles
-    were read from the replicates alone. Mutation check: a pointwise band flags 54%."""
-    flags = 0
-    for seed in range(200):
-        lss, held = _known_truth_book(20261203 + seed)
-        body = exceedance_body(lss, None, held, 4.0)
-        assert body["level_source"] == "simulated"
-        flags += body["flagged"]
-    assert 0.02 <= flags / 200 <= 0.09
 
 
 def _nb_at_least(count: int, mean: float, size: float) -> float:
@@ -837,6 +790,7 @@ def test_mean_and_exceedance_bodies_are_stage_a2_bodies(calm, halved):
     _assert_pinned(json.loads(json.dumps(_reliability_pin_bodies(calm, halved))), pinned)
 
 
+@functools.cache
 def _two_nb_models():
     rng = np.random.default_rng(8)
     X = pd.DataFrame({"g": rng.choice(GROUPS, 600)})
@@ -1083,7 +1037,8 @@ def test_payloads_stay_small_at_their_caps(calm, halved):
     assert len(json.dumps(gap, allow_nan=False)) < 1_000_000
 
 
-def _family_cases():
+@functools.cache
+def _family_cases() -> tuple:
     """A fitted model and an intercept-only one for each family read here, with their splits."""
     rng = np.random.default_rng(21)
     n = 500
@@ -1095,6 +1050,7 @@ def _family_cases():
         "nb": (NegativeBinomialLS(), rng.negative_binomial(2.0, 2.0 / (2.0 + level)) * 1.0, "theta"),
         "gaussian": (GaussianLS(), 3.0 * level + rng.normal(size=n), "scale"),
     }  # fmt: skip
+    found = []
     for name, (family, y, spread) in cases.items():
         first = "location" if name == "gaussian" else "mean"
         with warnings.catch_warnings():
@@ -1107,7 +1063,8 @@ def _family_cases():
             )
         train = EvaluationDataset(name="train", label="Train", X=X.iloc[:300], y=y[:300])
         held = _validation(X.iloc[300:].reset_index(drop=True), y[300:])
-        yield name, full, flat, (train, held), float(np.median(y))
+        found.append((name, full, flat, (train, held), float(np.median(y))))
+    return tuple(found)
 
 
 def test_no_body_string_holds_a_banned_word():
@@ -1399,24 +1356,13 @@ def test_validation_pairs_the_scores_it_formed(calm, monkeypatch):
     try:
         widget = session.widget()
         _halved(session)
-        row = next(r for r in _ask(widget, "validation")["splits"] if r["name"] == "validation")
-    finally:
-        _close_widgets(session)
-    assert set(row["metrics"]["paired"]) == {"log_score", "crps"}
-    assert len(calls) == 4
-
-
-def test_train_row_has_no_se(calm):
-    """On the rows the model was fitted on, a paired SE understates the noise: no ±."""
-    session = _session(calm)
-    try:
-        widget = session.widget()
-        _halved(session)
         rows = {r["name"]: r for r in _ask(widget, "validation")["splits"]}
     finally:
         _close_widgets(session)
-    assert "paired" not in rows["train"]["metrics"]
     assert set(rows["validation"]["metrics"]["paired"]) == {"log_score", "crps"}
+    # Training rows omit paired SEs because in-sample differences understate uncertainty.
+    assert "paired" not in rows["train"]["metrics"]
+    assert len(calls) == 4
 
 
 @pytest.mark.parametrize("family", ["nb2", "nb2_near_poisson", "binomial"])

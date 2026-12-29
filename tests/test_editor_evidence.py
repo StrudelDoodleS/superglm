@@ -16,6 +16,8 @@ from superglm.editor import widget as widget_module
 from superglm.editor.evaluation import default_metrics_dataset
 from superglm.editor.evidence import EvidenceCoordinator, EvidenceKey, EvidenceOutcome
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 
 @pytest.fixture
 def evidence_widget():
@@ -346,22 +348,7 @@ def test_a_final_report_keeps_the_edit_state_of_the_model_it_describes(monkeypat
     """
     import superglm.editor.widget as widget_module
 
-    rng = np.random.default_rng(20260805)
-    X = pd.DataFrame({"x_spline": rng.uniform(0.0, 10.0, 240)})
-    y = 0.4 + 0.2 * np.sin(X["x_spline"].to_numpy()) + rng.normal(0.0, 0.03, 240)
-    model = SuperGLM(
-        family="gaussian",
-        selection_penalty=0.0,
-        spline_penalty=0.1,
-        features={"x_spline": Spline(n_knots=7)},
-    ).fit(X.iloc[:180], y[:180])
-    session = EditorSession.from_model(
-        model,
-        terms=["x_spline"],
-        train_data=(X.iloc[:180], y[:180], None, None),
-        validation_data=(X.iloc[180:], y[180:], None),
-    )
-    session.select_indices("x_spline", [10, 11, 12])
+    session = _split_session()
     session.shift("x_spline", 0.2)
     widget = session.widget()
     datasets = widget_module.evaluation_datasets

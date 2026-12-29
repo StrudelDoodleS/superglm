@@ -315,6 +315,7 @@ def test_an_sz_model_saved_before_0_36_is_rebuilt_with_the_orthogonal_projector(
         _fit,
         _model,
         _signed_aliased_frame,
+        _thin_warnings,
     )
 
     frame, y, weight = _signed_aliased_frame("one_row", response="fisher")
@@ -334,9 +335,10 @@ def test_an_sz_model_saved_before_0_36_is_rebuilt_with_the_orthogonal_projector(
     )
     _drop_the_0_41_state(spec, record=True)
     loaded = pickle.loads(pickle.dumps(model))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         for effects, saved in expected.items():
-            eta = base.predict_eta_exact(loaded, grid, random_effects=effects, warn=False)
+            eta = base.predict_eta_exact(loaded, grid, random_effects=effects)
             assert np.array_equal(eta, saved), effects
+    assert _thin_warnings(caught)
     assert loaded._interaction_specs["x:g:sz"]._free_complement == "orthogonal"

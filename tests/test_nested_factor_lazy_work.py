@@ -10,6 +10,7 @@ Each test fails under the mutation named in its docstring.
 
 from __future__ import annotations
 
+import functools
 import warnings
 
 import numpy as np
@@ -18,6 +19,8 @@ import pandas as pd
 from superglm import Categorical, Numeric, RandomEffect, SuperGLM
 from superglm.solvers._structured.nested import _frozen, _sealed, _weighted_scatter
 from tests.test_nested_schur_factor import _augmented_case, _certified_solve
+
+_shared_case = functools.cache(_augmented_case)
 
 
 def test_a_solve_only_factor_never_forms_the_explicit_border_inverse():
@@ -28,7 +31,7 @@ def test_a_solve_only_factor_never_forms_the_explicit_border_inverse():
     solve; the explicit ``Q^+`` appears only when a caller asks for it.
     Fails with the border inverse and ``_Q_inverse`` formed at construction.
     """
-    refs, factor, penalized, *_ = _augmented_case("F1")
+    refs, factor, penalized, *_ = _shared_case("F1")
     gamma = 4 * (refs["gamma_tree"] + refs["gamma_border"])
     rhs = np.random.default_rng(11).normal(size=(refs["p"], 2))
     solution = factor.solve_data(rhs)
@@ -103,7 +106,7 @@ def test_statistics_this_module_just_built_are_not_copied_again():
     assert _frozen(writable, np.float64) is not writable
     view = sealed[1:]
     assert _frozen(view, np.float64) is not view
-    _, _, penalized, *_ = _augmented_case("F1")
+    _, _, penalized, *_ = _shared_case("F1")
     data = penalized.data
     augmented = data.augmented()
     assert augmented.leaf.weight is data.leaf.weight

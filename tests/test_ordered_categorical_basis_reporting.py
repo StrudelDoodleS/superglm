@@ -14,6 +14,7 @@ inner basis, exact against the fitted model.
 
 from __future__ import annotations
 
+import functools
 import pickle
 import warnings
 
@@ -331,6 +332,7 @@ def test_metrics_on_other_rows_pickle_with_their_structural_decisions() -> None:
         assert row.se == fresh.se and row.p == fresh.p
 
 
+@functools.cache
 def _structured_fit(names, term, *, linear=False, direct_solve="auto"):
     """Ordered piecewise ``names`` on eight bands crossed with 40 levels, twice per cell,
     beside a structured ``term`` on the levels: a random effect, declared first so its
@@ -374,20 +376,20 @@ def test_structured_fits_decide_each_slope_change_on_their_own_data(term) -> Non
     it keeps the dense fit's error in both summaries, where dceef692b blanked it.  Twin
     terms determine neither slope change, and both stay blank, where fe8a6eb9b showed them.
     """
-    model, X, y = _structured_fit(["a"], term, linear=True)
+    model, X, y = _structured_fit("a", term, linear=True)
     assert model._fit_inference_info.get("structured_covariance")
     slope_change = _structural_contrasts(model, "a")[0][1]
     shown = model._fit_inference_info["coefficient_estimable"]
     assert not np.all(shown[slope_change[0] != 0.0])
     assert _rank_gain(model, slope_change) == 0
-    dense, _, _ = _structured_fit(["a"], term, linear=True, direct_solve="gram")
+    dense, _, _ = _structured_fit("a", term, linear=True, direct_solve="gram")
     expected = next(r for r in dense.summary()._coef_rows if r.name == "a[slope-change @ d]").se
     for summary in (model.summary(), model.metrics(X, y).summary()):
         row = next(r for r in summary._coef_rows if r.name == "a[slope-change @ d]")
         assert row.se is not None and row.p is not None
         np.testing.assert_allclose(row.se, expected, rtol=1e-9)
 
-    twin, X, y = _structured_fit(["a", "b"], term)
+    twin, X, y = _structured_fit("ab", term)
     assert twin._fit_inference_info.get("structured_covariance")
     for name in ("a", "b"):
         assert _rank_gain(twin, _structural_contrasts(twin, name)[0][1]) > 0
@@ -416,6 +418,11 @@ def test_a_summary_saved_beside_an_ordered_piecewise_term_is_formed_again() -> N
 _TWIN_BASES = {"piecewise": None, "spline": lambda: Spline(n_knots=4)}
 
 
+@functools.cache
+def _shared_twins(names, basis):
+    return _twin_fit(list(names), None, basis=_TWIN_BASES[basis])
+
+
 def _level_contrasts(model, name):
     """Each non-base level of ``name`` as a row over the fitted slopes, with its label."""
     spec = model._specs[name]
@@ -442,7 +449,7 @@ def test_levels_of_twin_ordered_terms_carry_no_error_on_any_summary(basis) -> No
     gives no error for a coefficient the fit does not determine.  At 71f10edce the default
     ones showed ``a[b]`` SE 0.1406 (piecewise) and 1.319 (spline), and every flag was True.
     """
-    model, X, y = _twin_fit(["a", "b"], None, basis=_TWIN_BASES[basis])
+    model, X, y = _shared_twins("ab", basis)
     for name in ("a", "b"):
         for _, contrast in _level_contrasts(model, name):
             assert _rank_gain(model, contrast) > 0
@@ -499,7 +506,7 @@ def test_an_intercept_at_two_bases_the_fit_does_not_determine_shows_no_error(bas
         assert row.name == "Intercept" and np.isfinite(row.coef)
         assert row.se is None and row.z is None and row.p is None and row.ci_low is None
         assert row.estimable is False
-    same, X, y = _twin_fit(["a", "b"], None, basis=_TWIN_BASES[basis])
+    same, X, y = _shared_twins("ab", basis)
     assert intercept_determined(same)
     for summary in (same.summary(), same.metrics(X, y).summary()):
         row = summary._coef_rows[0]
@@ -515,7 +522,7 @@ def test_a_single_ordered_term_keeps_its_level_errors(basis) -> None:
     Gaussian fit; the penalized spline's are those ``term_inference`` reads from the same
     covariance.  The intercept keeps its error and every row stays ``estimable``.
     """
-    model, X, y = _twin_fit(["a"], None, basis=_TWIN_BASES[basis])
+    model, X, y = _shared_twins("a", basis)
     if basis == "piecewise":
         design = _design(model)
         gram_inverse = np.linalg.inv(design.T @ design)
@@ -602,7 +609,7 @@ def test_structured_fits_decide_each_level_on_their_own_data(term) -> None:
     level of either term is determined, and both summaries give none an error, flagged
     ``estimable=False``.  One term keeps the dense fit's level errors.
     """
-    twin, X, y = _structured_fit(["a", "b"], term)
+    twin, X, y = _structured_fit("ab", term)
     assert twin._fit_inference_info.get("structured_covariance")
     for summary in (twin.summary(), twin.metrics(X, y).summary()):
         rows = {r.name: r for r in summary._coef_rows}
@@ -611,8 +618,8 @@ def test_structured_fits_decide_each_level_on_their_own_data(term) -> None:
                 assert rows[label].se is None and rows[label].estimable is False, label
     assert _rank_gain(twin, _level_contrasts(twin, "a")[0][1]) > 0
 
-    single, X, y = _structured_fit(["a"], term)
-    dense, _, _ = _structured_fit(["a"], term, direct_solve="gram")
+    single, X, y = _structured_fit("a", term)
+    dense, _, _ = _structured_fit("a", term, direct_solve="gram")
     expected = {r.name: r.se for r in dense.summary()._coef_rows if r.name.startswith("a[")}
     for summary in (single.summary(), single.metrics(X, y).summary()):
         rows = {r.name: r for r in summary._coef_rows}
@@ -635,7 +642,7 @@ def test_twin_ordered_terms_carry_no_whole_term_test(basis) -> None:
     appended.  At a80058a35 the default summary showed piecewise ``a`` chi2 17,782 (p = 0)
     and the spline twins Wood p 0.092 and 0.059.
     """
-    model, X, y = _twin_fit(["a", "b"], None, basis=_TWIN_BASES[basis])
+    model, X, y = _shared_twins("ab", basis)
     for name in ("a", "b"):
         group = next(g for g in model._groups if g.name == name)
         design = _design(model)[:, 1 + group.start : 1 + group.end]
@@ -665,7 +672,7 @@ def test_a_single_ordered_term_keeps_its_whole_term_test(basis) -> None:
     the Gaussian ``phi (X'X)^-1`` block; the spline row is Wood's test, at the figures
     a80058a35 gave (tolerances for the REML fit's convergence, not the test).
     """
-    model, X, y = _twin_fit(["a"], None, basis=_TWIN_BASES[basis])
+    model, X, y = _shared_twins("a", basis)
     if basis == "piecewise":
         design = _design(model)
         coef, *_ = np.linalg.lstsq(design, y, rcond=None)
@@ -694,6 +701,7 @@ _NUMERIC_TWIN_BASES = {
 }
 
 
+@functools.cache
 def _numeric_twin_fit(names, basis):
     """Numeric terms of one kind on one column, as in #740's numeric case."""
     x = np.tile(np.linspace(0.0, 1.0, 40), 4)
@@ -716,7 +724,7 @@ def test_twin_numeric_terms_carry_no_whole_term_test(basis) -> None:
     fit, so both raise the design's rank when appended.  At b7e5b3d98 the default summary
     showed the spline twins Wood p 0.99999 and 0.9997, and piecewise ``u`` chi2 25.2.
     """
-    model, X, y = _numeric_twin_fit(["u", "v"], basis)
+    model, X, y = _numeric_twin_fit("uv", basis)
     for name in ("u", "v"):
         group = next(g for g in model._groups if g.name == name)
         design = _design(model)[:, 1 + group.start : 1 + group.end]
@@ -746,7 +754,7 @@ def test_a_single_numeric_term_keeps_its_whole_term_test(basis) -> None:
     the Gaussian ``phi (X'X)^-1`` block; the spline row is Wood's test, at the figures
     b7e5b3d98 gave (tolerances for the REML fit's convergence, not the test).
     """
-    model, X, y = _numeric_twin_fit(["u"], basis)
+    model, X, y = _numeric_twin_fit("u", basis)
     if basis == "piecewise":
         design = _design(model)
         coef, *_ = np.linalg.lstsq(design, y, rcond=None)
@@ -880,9 +888,9 @@ def test_term_inference_gives_no_error_the_fit_does_not_determine(fit) -> None:
     ``a[b]`` 0.1406 (piecewise) and 1.319 (spline).
     """
     if fit == "random effect":
-        model, _, _ = _structured_fit(["a", "b"], fit)
+        model, _, _ = _structured_fit("ab", fit)
     else:
-        model, _, _ = _twin_fit(["a", "b"], None, basis=_TWIN_BASES[fit])
+        model, _, _ = _shared_twins("ab", fit)
     assert _rank_gain(model, _level_contrasts(model, "a")[0][1]) > 0
     for name in ("a", "b"):
         levels, curve, inference = _term_inference_errors(model, name)
@@ -902,7 +910,7 @@ def test_term_inference_of_a_single_ordered_term_keeps_its_errors(basis) -> None
     vertex is a level, and the spline's are the summary's level errors; every curve error
     is finite and positive away from the base.
     """
-    model, X, y = _twin_fit(["a"], None, basis=_TWIN_BASES[basis])
+    model, X, y = _shared_twins("a", basis)
     levels, curve, _ = _term_inference_errors(model, "a")
     if basis == "piecewise":
         design = _design(model)
@@ -936,9 +944,9 @@ def test_relativities_give_no_level_error_the_fit_does_not_determine(fit) -> Non
     ``a[b]`` 0.1406 (piecewise) and 1.319 (spline), and every centred error.
     """
     if fit == "random effect":
-        model, _, _ = _structured_fit(["a", "b"], fit)
+        model, _, _ = _structured_fit("ab", fit)
     else:
-        model, _, _ = _twin_fit(["a", "b"], None, basis=_TWIN_BASES[fit])
+        model, _, _ = _shared_twins("ab", fit)
     for name in ("a", "b"):
         native = _relativity_errors(model, name, "native")
         assert native["a"] == 0.0, name
@@ -958,7 +966,7 @@ def test_relativities_of_a_single_ordered_term_keep_their_errors(basis) -> None:
     """
     from superglm.inference._term_covariance import feature_se_from_cov
 
-    model, _, _ = _twin_fit(["a"], None, basis=_TWIN_BASES[basis])
+    model, _, _ = _shared_twins("a", basis)
     native = _relativity_errors(model, "a", "native")
     np.testing.assert_array_equal(native.to_numpy(), model.term_inference("a").se_log_relativity)
     covariance, active = model._coef_covariance
@@ -1106,7 +1114,7 @@ def test_curves_of_twin_splines_carry_no_error_on_any_reader() -> None:
     09fe0c01d the readers gave errors from 0.60 to 2.84, as the ordered twins did
     before #740.
     """
-    model, X, y = _numeric_twin_fit(["u", "v"], "spline")
+    model, X, y = _numeric_twin_fit("uv", "spline")
     for name in ("u", "v"):
         assert _rank_gain(model, _curve_contrasts(model, name, [0.25, 0.75])) > 0
         for centering in ("native", "mean"):
@@ -1164,7 +1172,7 @@ def test_a_single_spline_keeps_its_curve_errors() -> None:
     covariance block, to the rounding of that product; the summary prints their range,
     the one 09fe0c01d gave, and the simultaneous band is drawn.
     """
-    model, X, y = _numeric_twin_fit(["u"], "spline")
+    model, X, y = _numeric_twin_fit("u", "spline")
     covariance, active = model._coef_covariance
     block = covariance[np.ix_(*[np.arange(active[0].start, active[0].end)] * 2)]
     inference = model.term_inference("u")
@@ -1793,13 +1801,13 @@ def test_feature_errors_and_bands_give_no_spline_error_the_fit_does_not_determin
     is a statement about every point.  At ddebae041 both readers gave every error, the
     twins' curve errors from 0.60 to 2.84, and drew the band.
     """
-    model, X, y = _numeric_twin_fit(["u", "v"], "spline")
+    model, X, y = _numeric_twin_fit("uv", "spline")
     for name in ("u", "v"):
         assert np.all(np.isnan(_metrics_errors(model, X, y, name)))
         bands = model.simultaneous_bands(name, n_sim=200)
         assert bands["se"].isna().all() and bands["ci_upper_simultaneous"].isna().all()
         assert np.isfinite(bands["log_relativity"]).all()
-    ordered, X, y = _twin_fit(["a", "b"], None, basis=_TWIN_BASES["spline"])
+    ordered, X, y = _shared_twins("ab", "spline")
     for name in ("a", "b"):
         errors = _metrics_errors(ordered, X, y, name)
         np.testing.assert_array_equal(

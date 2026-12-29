@@ -14,6 +14,7 @@ sigma_max^2 < n eps``, where the Gram's own tolerance answers differently.
 
 import dataclasses
 import pickle
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -112,10 +113,12 @@ FIXTURES = {
 }
 
 
-def _fit(kind, full_factor):
+def _fit(kind, full_factor, discrete=False):
     """Fit ``kind``; ``full_factor`` fails the grey-subspace certificate, so the full factor decides."""
     frame, y, features, interactions = FIXTURES[kind]()
-    model = SuperGLM(family="poisson", features=features, interactions=interactions)
+    model = SuperGLM(
+        family="poisson", features=features, interactions=interactions, discrete=discrete
+    )
     if not full_factor:
         model.fit_reml(frame, y)
         return model
@@ -126,6 +129,10 @@ def _fit(kind, full_factor):
     finally:
         rank.decompose_gram_deflated = original
     return model
+
+
+# Cached read-only fit; tests that patch or inspect the fit call _fit directly.
+_fitted = cache(_fit)
 
 
 # The near-collinear pair is unpenalized, so its Hessian (the standard
@@ -144,14 +151,14 @@ def test_default_decides_the_data_rank_without_a_row_factor(kind, row_factor_pas
     assert data.grey_subspace is not None and data.grey_subspace["certified"] == 1.0
     assert 0 < data.grey_subspace["k"] < model._dm.p
     assert model._reml_profile["data_rank_route"] == "grey_subspace"
-    reference = _fit(kind, full_factor=True).result.rank_info.data
+    reference = _fitted(kind, full_factor=True).result.rank_info.data
     _assert_same_decisions(data, reference)
 
 
 @pytest.mark.parametrize("kind", sorted(FIXTURES))
 def test_the_route_moves_no_fitted_value(kind):
     """The data rank is decided after the solve: coefficients, EDF and Hessian are the same bits."""
-    grey, full = _fit(kind, full_factor=False), _fit(kind, full_factor=True)
+    grey, full = _fitted(kind, full_factor=False), _fitted(kind, full_factor=True)
     np.testing.assert_array_equal(grey.result.beta, full.result.beta)
     assert grey.result.intercept == full.result.intercept
     assert grey.result.effective_df == full.result.effective_df
@@ -186,7 +193,7 @@ def test_grey_subspace_and_gram_tolerance_side_by_side(monkeypatch):
     for kind in sorted(FIXTURES):
         grams.clear()
         deflated = _fit(kind, full_factor=False).result.rank_info.data
-        full = _fit(kind, full_factor=True).result.rank_info.data
+        full = _fitted(kind, full_factor=True).result.rank_info.data
         _assert_same_decisions(deflated, full)
         tolerance = rank.decompose_gram(grams[0])
         if kind == "near_collinear_pair":
@@ -239,7 +246,7 @@ def test_a_data_gram_with_a_diagonal_no_semidefinite_gram_has_is_decided_by_the_
     monkeypatch.setattr(irls_finalise, "decide_data_rank", rounded)
     forced = _fit("thin_level_curve", full_factor=False).result.rank_info.data
     monkeypatch.setattr(irls_finalise, "decide_data_rank", decide)
-    full = _fit("thin_level_curve", full_factor=True).result.rank_info.data
+    full = _fitted("thin_level_curve", full_factor=True).result.rank_info.data
     _assert_same_decisions(forced, full)
     assert forced.grey_subspace is None
     assert factor_calls
@@ -443,12 +450,7 @@ def test_grey_projection_is_the_rows_product(kind, discrete, blocks, monkeypatch
     run.  Mutation check: dropping ``- offset`` in ``_gather_table_rows_at``
     fails it.
     """
-    frame, y, features, interactions = FIXTURES[kind]()
-    model = SuperGLM(
-        family="poisson", features=features, interactions=interactions, discrete=discrete
-    )
-    model.fit_reml(frame, y)
-    dm = model._dm
+    dm = _fitted(kind, full_factor=False, discrete=discrete)._dm
     rng = np.random.default_rng(5)
     W = rng.uniform(0.1, 2.0, dm.n)
     X = dm.toarray()
@@ -531,12 +533,7 @@ def test_structural_nulls_are_nulls_of_the_rows(discrete):
     subspace's), and the dense design checks every bound.  Mutation check:
     reading all support rows, occupied or not, finds none here.
     """
-    frame, y, features, interactions = FIXTURES["thin_level_curve"]()
-    model = SuperGLM(
-        family="poisson", features=features, interactions=interactions, discrete=discrete
-    )
-    model.fit_reml(frame, y)
-    dm = model._dm
+    dm = _fitted("thin_level_curve", full_factor=False, discrete=discrete)._dm
     W = np.random.default_rng(3).uniform(0.1, 2.0, dm.n)
     X = dm.toarray()
     centre = (W @ X) / W.sum()

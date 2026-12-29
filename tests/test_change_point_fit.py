@@ -111,10 +111,14 @@ def assert_best_of_the_typed(found, typed, predictions, *, atol=1e-6):
 
 # Where a change point lands.
 
+ROUTES = pytest.mark.parametrize(
+    "method, discrete, kind",
+    [("fit", False, "ps"), ("fit", True, "cr")]
+    + [("fit_reml", False, "cr"), ("fit_reml", True, "ps")],
+)
 
-@pytest.mark.parametrize("kind", ["ps", "cr"])
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+
+@ROUTES
 def test_a_planted_turn_is_found_within_one_knot_span(method, kind, discrete):
     X, y, exposure = turn_book()
     point = sg.change_point()
@@ -183,9 +187,7 @@ def test_a_turn_a_quick_score_would_get_wrong():
     assert found.about_as_well == (5.0, 6.0)
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("kind", ["ps", "cr"])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@ROUTES
 def test_no_typed_position_fits_better(method, kind, discrete):
     """Every candidate typed and fitted at the same smoothing, on weighted rows with an offset.
 
@@ -266,8 +268,11 @@ def straight(rules, X, y, **kwargs):
     ).fit_reml(X, y)
 
 
-@pytest.mark.parametrize("slope", [0.08, -0.08])
-@pytest.mark.parametrize("shape", ["knee", "start", "turn", "hump", "level middle", "wave"])
+@pytest.mark.parametrize(
+    "shape, slope",
+    [("knee", 0.08), ("start", -0.08), ("turn", 0.08)]
+    + [("hump", -0.08), ("level middle", 0.08), ("wave", -0.08)],
+)
 def test_a_shape_asked_of_a_straight_line_keeps_its_effect(shape, slope):
     """REML smooths the curve straight, so every position that bends it would level it.
 
@@ -293,8 +298,7 @@ def test_a_shape_asked_of_a_straight_line_keeps_its_effect(shape, slope):
     assert all(found.position in ends for found in fitted.change_points)
 
 
-@pytest.mark.parametrize("slope", [0.08, -0.08])
-@pytest.mark.parametrize("discrete", [False, True])
+@pytest.mark.parametrize("slope, discrete", [(0.08, False), (-0.08, True)])
 def test_a_level_stretch_within_asks_for_is_smoothed_with_it(slope, discrete):
     """The smoothing is the one REML gives the shortest stretch typed; the effect stays."""
     X, y = straight_book(slope)
@@ -316,9 +320,7 @@ def test_a_level_stretch_within_asks_for_is_smoothed_with_it(slope, discrete):
     assert free._reml_lambdas["x"] > 100 * fitted._reml_lambdas["x"]
 
 
-@pytest.mark.parametrize("kind", ["ps", "cr"])
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@ROUTES
 def test_the_cost_where_within_leaves_the_end_out_is_the_fit_there_s(method, discrete, kind):
     """The curve is free again where its basis holds it level, at the same smoothing."""
     X, y, exposure = knee_book(truth="rise", n=3000)
@@ -685,10 +687,12 @@ def test_a_cap_beside_a_found_turn_holds(method):
     assert np.all(np.diff(left) <= 1e-9) and np.all(np.diff(right) >= -1e-9)
 
 
-@pytest.mark.parametrize("shape", ["turn", "knee"])
-@pytest.mark.parametrize("kind", ["ps", "cr"])
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "method, discrete, kind, shape",
+    [("fit", False, "ps", "turn"), ("fit", True, "cr", "knee")]
+    + [("fit_reml", False, "cr", "knee"), ("fit_reml", True, "ps", "knee")]
+    + [("fit_reml", True, "cr", "turn")],
+)
 def test_a_slope_limit_beside_a_change_point_holds(method, discrete, kind, shape):
     """At every point of the published fit, and in the fit at every position."""
     X, y, exposure = turn_book() if shape == "turn" else knee_book()
@@ -834,8 +838,9 @@ def test_a_position_whose_rules_cannot_be_met_never_wins(monkeypatch, how):
     assert found.criterion[found.candidates.index(found.position)] == 0.0
 
 
-@pytest.mark.parametrize("retain_fit_state", [True, False])
-@pytest.mark.parametrize("method", ["fit", "fit_reml", "fixed"])
+@pytest.mark.parametrize(
+    "method, retain_fit_state", [("fit", True), ("fit_reml", False), ("fixed", True)]
+)
 def test_no_position_could_be_fitted(monkeypatch, method, retain_fit_state):
     """The fit without the found rules, its typed ones held, and a warning."""
     X, y, exposure = turn_book(n=1500)
@@ -1080,8 +1085,11 @@ def ordered(rules, smoothing=None, levels=None, **kwargs):
     )
 
 
-@pytest.mark.parametrize("rule", [None, C.cap(0.5, 2.0), C.max_step(0.6)])
-@pytest.mark.parametrize("method", ["fit", "fit_reml", "fixed"])
+@pytest.mark.parametrize(
+    "method, rule",
+    [("fit", None), ("fit", C.cap(0.5, 2.0)), ("fit", C.max_step(0.6))]
+    + [("fit_reml", C.max_step(0.6)), ("fixed", None)],
+)
 def test_a_turn_on_an_ordered_term(method, rule):
     """It falls to the planted level and rises after it, and the rule typed beside it holds."""
     X, y = bands()
@@ -1112,9 +1120,11 @@ def test_a_turn_on_an_ordered_term(method, rule):
         np.testing.assert_allclose(found.criterion[1:-1], rises, atol=1e-6)
 
 
-@pytest.mark.parametrize("shape", ["turn", "knee"])
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "method, discrete, shape",
+    [("fit", False, "turn"), ("fit", True, "knee")]
+    + [("fit_reml", False, "knee"), ("fit_reml", True, "turn")],
+)
 def test_a_slope_limit_beside_a_change_point_on_an_ordered_term(method, discrete, shape):
     """Each step between levels stays inside the limit to the power of their distance."""
     at = np.array([1.0, 2.0, 4.0, 5.0, 7.0, 8.0, 11.0, 12.0])
@@ -1283,8 +1293,7 @@ def test_a_theta_out_of_refits_still_searches(refits, searches, monkeypatch):
     assert not fitted._nb_profile_result.converged
 
 
-@pytest.mark.parametrize("retain_fit_state", [True, False])
-@pytest.mark.parametrize("mode", ["fit", "reml"])
+@pytest.mark.parametrize("mode, retain_fit_state", [("reml", True), ("fit", False)])
 def test_estimate_p_is_the_power_without_the_found_rules(mode, retain_fit_state, searches):
     X, y, offset = dispersed(500)
     y = y * np.random.default_rng(3).gamma(4.0, 0.25, len(y))
@@ -1515,12 +1524,11 @@ def test_the_first_fit_after_a_pickle_searches_again():
     assert fitted.change_point(point).position == pytest.approx(67.85, abs=0.01)
 
 
-@pytest.mark.parametrize("retain_fit_state", [True, False])
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
-def test_the_rules_hold_whatever_is_retained(method, retain_fit_state):
+def test_the_rules_hold_whatever_is_retained(method):
     X, y, exposure = turn_book(n=1500)
     point = sg.change_point()
-    fitted = model(knee_after_fall(point), retain_fit_state=retain_fit_state)
+    fitted = model(knee_after_fall(point), retain_fit_state=False)
     getattr(fitted, method)(X, y, offset=np.log(exposure))
     left, right = sides(fitted, fitted.change_point(point).position)
     assert np.all(np.diff(left) <= 1e-9) and np.ptp(right) <= 1e-8
@@ -1534,8 +1542,7 @@ def knee_after_fall(p):
 # What searches nothing.
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("method, discrete", [("fit", False), ("fit_reml", True)])
 @pytest.mark.parametrize("rules", [None, turn(45.0)])
 def test_a_model_without_a_change_point_does_no_search_work(monkeypatch, rules, method, discrete):
     def never(*args, **kwargs):

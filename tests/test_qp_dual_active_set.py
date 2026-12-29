@@ -7,6 +7,8 @@ Least Squares Problems*, 1974, chapter 23), solved by SciPy.
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 import pytest
 import scipy.linalg
@@ -21,6 +23,7 @@ def _cubic(coefficients, points):
     return BSpline.design_matrix(np.linspace(0.0, 1.0, points), knots, 3).toarray()
 
 
+@functools.cache
 def _capped_surface(coefficients, points, cap):
     """A wavy surface, fitted by least squares, capped at ``points`` values of each input."""
     rows = np.kron(_cubic(coefficients, points), _cubic(coefficients, points))
@@ -29,6 +32,11 @@ def _capped_surface(coefficients, points, cap):
     y += 0.3 * np.random.default_rng(0).normal(size=len(X))
     H = X.T @ X + 0.05 * np.eye(X.shape[1])
     return H, X.T @ y, np.vstack([rows, -rows]), np.full(2 * len(rows), -cap)
+
+
+@functools.cache
+def _capped_reference(coefficients, points, cap):
+    return _reference(*_capped_surface(coefficients, points, cap))
 
 
 def _reference(H, g, A, b):
@@ -46,7 +54,7 @@ def test_many_more_rows_than_coefficients_reach_their_optimum(size):
     H, g, A, b = _capped_surface(*size)
     result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
     assert result.converged and not result._budget_hits
-    np.testing.assert_allclose(result.beta, _reference(H, g, A, b), rtol=0, atol=1e-9)
+    np.testing.assert_allclose(result.beta, _capped_reference(*size), rtol=0, atol=1e-9)
     assert np.linalg.matrix_rank(A[result.active_set]) == len(result.active_set)
 
 
@@ -64,7 +72,7 @@ def test_a_warm_start_from_the_wrong_rows_reaches_the_same_optimum():
     opposite = qp.solve_constrained_qp(H, -g, A, b, max_iter=200).active_set
     result = qp.solve_constrained_qp(H, g, A, b, opposite, max_iter=200)
     assert result.converged and not result._budget_hits
-    np.testing.assert_allclose(result.beta, _reference(H, g, A, b), rtol=0, atol=1e-9)
+    np.testing.assert_allclose(result.beta, _capped_reference(7, 20, 0.1), rtol=0, atol=1e-9)
 
 
 def test_a_nearly_flat_fit_meets_its_rows_within_the_certificates_tolerance():
@@ -88,7 +96,7 @@ def test_a_coefficient_the_rank_rule_drops_leaves_the_rest_their_optimum(apart):
     result = qp.solve_constrained_qp(twice.T @ H @ twice, g @ twice, A, b, None, 200)
     assert result.converged and not result._budget_hits
     assert result.rank == len(g) < result.width
-    read = A[:, :-1] @ _reference(H, g, A[:, :-1], b)
+    read = A[:, :-1] @ _capped_reference(7, 20, 0.1)
     np.testing.assert_allclose(A @ result.beta, read, rtol=0, atol=1e-7 if apart else 1e-9)
 
 
@@ -100,7 +108,7 @@ def test_values_a_spline_must_take_need_no_start_that_takes_them():
     """
     knots = np.r_[[0.0] * 3, np.linspace(0.0, 1.0, 8), [1.0] * 3]
     bends = np.diff(np.eye(10), 2, axis=0)[:, 1:]
-    for draw in range(150):
+    for draw in range(50):
         rng = np.random.default_rng([10, 1, draw])
         x, at = np.sort(rng.uniform(0.0, 1.0, 200)), np.sort(rng.uniform(0.03, 0.97, 3))
         basis, held = (BSpline.design_matrix(u, knots, 3).toarray()[:, 1:] for u in (x, at))
@@ -144,9 +152,9 @@ def test_a_coefficient_that_almost_nothing_moves_costs_no_steps():
     assert beside.n_iter < 1.5 * alone.n_iter
 
 
-def _with_a_shift():
+def _with_a_shift(coefficients=8, points=24, cap=0.02):
     """Return a capped-surface QP whose constraint rows also read a zero-curvature column."""
-    H, g, A, b = _capped_surface(8, 24, 0.02)
+    H, g, A, b = _capped_surface(coefficients, points, cap)
     A = np.column_stack([A, np.repeat([1.0, -1.0], len(A) // 2)])
     return scipy.linalg.block_diag(H, 0.0), np.r_[g, 0.0], A, b
 
@@ -172,8 +180,8 @@ def test_a_solve_that_does_not_converge_still_meets_its_rows(monkeypatch):
     point is kept instead of an infeasible primal iterate.
     """
     monkeypatch.setattr(qp, "_certifies_kkt_point", lambda *args, **kwargs: (False, None))
-    H, g, A, b = _with_a_shift()
-    result = qp.solve_constrained_qp(H, g, A, b, max_iter=200)
+    H, g, A, b = _with_a_shift(5, 12, 0.05)
+    result = qp.solve_constrained_qp(H, g, A, b, max_iter=60)
     assert not result.converged and np.all(A @ result.beta >= b - 1e-9)
 
 

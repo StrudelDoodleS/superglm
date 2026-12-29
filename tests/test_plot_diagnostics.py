@@ -175,7 +175,7 @@ class TestPlotDiagnosticsSmokeAllFamilies:
 class TestResidualTypeDeprecation:
     """residual_type is deprecated; non-default values emit FutureWarning."""
 
-    @pytest.fixture
+    @pytest.fixture(scope="class")
     def fitted(self):
         rng = np.random.default_rng(42)
         X, y = _make_poisson_data(rng, n=200)
@@ -202,7 +202,7 @@ class TestResidualTypeDeprecation:
 class TestPanelContent:
     """Verify panel contents are correct."""
 
-    @pytest.fixture
+    @pytest.fixture(scope="class")
     def fitted_fig(self):
         rng = np.random.default_rng(42)
         X, y = _make_poisson_data(rng, n=300)

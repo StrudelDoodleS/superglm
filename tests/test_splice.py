@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pickle
+from copy import deepcopy
+from functools import cache
 
 import mpmath
 import numpy as np
@@ -65,6 +67,14 @@ def _sample(n=4000):
 @pytest.fixture(scope="module")
 def fitted():
     return _fit(*_sample())
+
+
+@cache
+def _layer_fit(law):
+    X, y, u = _sample()
+    if law == "lognormal":
+        return _fit(X, y, u, _components(LogNormalLS(parametrisation="location")))
+    return Splice(GeneralizedGammaLSS(), threshold=u).fit(X, y)
 
 
 def _population(monkeypatch, splice, body, tail, q):
@@ -237,8 +247,7 @@ def test_lognormal_layers_against_partial_moments(monkeypatch):
 def test_narrow_deep_body_layers_and_deep_left_normalization(monkeypatch, fitted, lognormal):
     X = _frame(4)
     if lognormal:
-        X_train, y, u = _sample()
-        fitted = _fit(X_train, y, u, _components(LogNormalLS(parametrisation="location")))
+        fitted = deepcopy(_layer_fit("lognormal"))
         body = stats.lognorm(0.1, scale=1.0)
         theta = (0.0, 0.1)
     else:
@@ -322,12 +331,10 @@ def test_a_narrow_layer_ending_at_the_threshold_is_the_body_ramp_alone(
     if law == "gamma":
         body, theta = stats.gamma(3, scale=20), (60.0, 1 / np.sqrt(3))
     elif law == "lognormal":
-        X_train, y, u = _sample()
-        fitted = _fit(X_train, y, u, _components(LogNormalLS(parametrisation="location")))
+        fitted = deepcopy(_layer_fit(law))
         body, theta = stats.lognorm(0.3, scale=60.0), (np.log(60.0), 0.3)
     else:
-        X_train, y, u = _sample()
-        fitted = Splice(GeneralizedGammaLSS(), threshold=u).fit(X_train, y)
+        fitted = deepcopy(_layer_fit(law))
         # Prentice (mu, sigma, Q) = (log 60, 0.3, 0.5) is SciPy's gengamma(1/Q^2, Q/sigma,
         # scale=exp(mu + (sigma/Q) log Q^2)); the splice's body takes it in its mean form.
         mu, sigma, q = np.log(60.0), 0.3, 0.5
@@ -593,11 +600,13 @@ def test_seed_544_against_independent_fits():
     large = y > u
     q = large.mean()
     scaled_body = y[~large] / scale
+    # Gamma log-density is affine in y and log(y), so mean and geometric mean are sufficient.
+    average, geometric = scaled_body.mean(), np.exp(np.log(scaled_body).mean())
 
     def nll(log_parameters):
         shape, unit_scale = np.exp(log_parameters)
         law = stats.gamma(shape, scale=unit_scale)
-        return law.logcdf(u / scale) - law.logpdf(scaled_body).mean()
+        return law.logcdf(u / scale) - law.logpdf(geometric) + (average - geometric) / unit_scale
 
     result = optimize.minimize(nll, [np.log(a), 0], method="Nelder-Mead", options={"xatol": 1e-9})
     assert result.success

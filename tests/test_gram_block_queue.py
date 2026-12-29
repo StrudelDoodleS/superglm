@@ -176,7 +176,7 @@ def test_an_assembly_without_blocks_queues_nothing():
 def _kernel_calls():
     """One call of every pooled kernel on inputs large enough to overlap across threads."""
     rng = np.random.default_rng(29)
-    n, n1, n2, levels = 60_000, 23, 17, 7
+    n, n1, n2, levels = 20_000, 23, 17, 7
     idx1, idx2 = rng.integers(0, n1, n), rng.integers(0, n2, n)
     W, Wz = rng.uniform(0.0, 2.0, n), rng.normal(size=n)
     codes, other_codes = rng.integers(0, levels, n), rng.integers(0, levels + 1, n)

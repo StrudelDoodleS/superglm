@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from functools import partial
@@ -37,6 +38,8 @@ from tests.test_editor import (  # noqa: F401
     editor_model,
 )
 from tests.test_lss_terms import mixed_band_fit, scale_ratio_to_reference
+
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
 
 FIXTURE = Path(__file__).parent / "editor_frontend" / "fixtures" / "display_transforms.json"
 TOLERANCE = 64 * EPS
@@ -112,14 +115,15 @@ def test_tweedie_dispersion_is_shown_as_relativities():
     assert not any(key.startswith("power:") for key in payload if isinstance(key, str))
 
 
+@functools.cache
 def _far_from_origin_fit():
     """A CV slope on a covariate near 1000: ``beta x`` is about 710, past where ``exp`` overflows."""
     rng = np.random.default_rng(578)
-    t = np.linspace(0.0, 1.0, 360)
+    t = np.linspace(0.0, 1.0, 180)
     X = pd.DataFrame({"x": 1000.0 + t})
     y = rng.gamma(np.exp(2.0 - 2.0 * t), np.exp(1.0) * np.exp(-2.0 + 2.0 * t))
     family = GammaLS()
-    model = SuperLSS(family, family.mean(), family.scale(term("x", Numeric()))).fit_reml(X, y)
+    model = SuperLSS(family, family.mean(), family.scale(term("x", Numeric()))).fit(X, y)
     return model, X, y
 
 
@@ -194,9 +198,9 @@ def test_a_linear_term_reads_its_own_column_alone_for_its_anchor(monkeypatch):
     rng = np.random.default_rng(664)
     X = pd.DataFrame(
         {
-            "a": rng.uniform(18.0, 90.0, 300),
-            "b": rng.uniform(0.0, 1.0, 300),
-            "c": rng.choice(list("ABCD"), 300),
+            "a": rng.uniform(18.0, 90.0, 120),
+            "b": rng.uniform(0.0, 1.0, 120),
+            "c": rng.choice(list("ABCD"), 120),
         }
     )
     y = rng.gamma(10.0, np.exp(0.01 * X["a"] + 0.2 * X["b"]) / 10.0)
@@ -205,7 +209,7 @@ def test_a_linear_term_reads_its_own_column_alone_for_its_anchor(monkeypatch):
         family,
         family.mean(term("a", Numeric()), cat("c")),
         family.scale(term("b", Numeric())),
-    ).fit_reml(X, y)
+    ).fit(X, y)
 
     counts = dict.fromkeys(("_reference_value", "_term_rows", "_sweep"), 0)
     for name in counts:
@@ -290,10 +294,10 @@ def test_the_snapshot_names_each_spread_parameter_a_term_shows_or_not():
     from superglm.distributional.families import LogLogisticLSS
 
     rng = np.random.default_rng(20261129)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 400)})
+    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 150)})
     y = stats.fisk.rvs(3.0, scale=np.exp(0.5 + X["x"].to_numpy()), random_state=rng)
     family = LogLogisticLSS()
-    model = SuperLSS(family, family.scale(s("x", k=5)), family.shape()).fit_reml(X, y)
+    model = SuperLSS(family, family.scale(s("x", k=5)), family.shape()).fit(X, y, lambdas=1.0)
     widget = edit(model, train_data=(X, y)).widget()
     try:
         state = widget._state()
@@ -429,11 +433,11 @@ def _fixture_content() -> dict:
     return out
 
 
-def _ordered_gamma_session():
-    """A gamma model with an ordered spline term on both parameters, on the fit's rows."""
+@functools.cache
+def _ordered_gamma_fit():
     rng = np.random.default_rng(20261104)
     order = ["low", "mid", "high", "top", "peak"]
-    band = rng.choice(order, 1500, p=[0.35, 0.3, 0.2, 0.1, 0.05])
+    band = rng.choice(order, 350, p=[0.35, 0.3, 0.2, 0.1, 0.05])
     X = pd.DataFrame({"band": band})
     position = X["band"].map({level: index for index, level in enumerate(order)}).to_numpy()
     cv = np.exp(-0.5 + 0.1 * position)
@@ -445,6 +449,12 @@ def _ordered_gamma_session():
         family.mean(term("band", OrderedCategorical(order=order, basis=basis))),
         family.scale(term("band", OrderedCategorical(order=order, basis=basis))),
     ).fit_reml(X, y)
+    return model, X, y, order
+
+
+def _ordered_gamma_session():
+    """A gamma model with an ordered spline term on both parameters, on the fit's rows."""
+    model, X, y, order = _ordered_gamma_fit()
     return edit(model, train_data=(X, y)), order
 
 

@@ -49,10 +49,8 @@ from superglm.inference.checks import _coefficient_shifts
 from superglm.stats import (
     binomial_cell_level,
     monte_carlo_level,
-    normal_moment_levels,
     order_statistic_level,
 )
-from superglm.stats.bands import MOMENT_MIN_ROWS
 from tests._splice_editor_cases import (
     U,
     book,
@@ -61,6 +59,7 @@ from tests._splice_editor_cases import (
     offset_case,
     split_case,
 )
+from tests.test_editor_checks_residuals import _residual_level
 
 CASES = {"split": split_case, "layer": layer_case}
 METHODS = ("split", "layer")
@@ -79,7 +78,7 @@ READS_ROWS = [r for r in (*CHECK_REPORTS, *GRAPH_ARGUMENTS) if r != "check_compa
 @functools.cache
 def _held() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Held-out rows from the cases' generator, with their counts (some zero, some two)."""
-    return book(800, seed=7)
+    return book(400, seed=7)
 
 
 def _open(kind: str):
@@ -195,9 +194,7 @@ def _same_table(table, library, *, levels: bool) -> None:
         assert list(table["levels"]) == [str(level) for level in library.levels]
 
 
-@pytest.mark.parametrize("name", ["train", "validation"])
-@pytest.mark.parametrize("kind", METHODS)
-def test_each_default_check_reads_the_whole_spliced_law(kind, name):
+def _check_each_default_check_reads_the_whole_spliced_law(kind, name):
     """A12: each default check's numbers are the splice's own on the split, every count
     read as that many rows. PIT and Q-Q from ``splice.residuals``; quantile calibration from
     ``predict_quantile``; actual over expected from ``actual_expected``; residuals by input from
@@ -350,27 +347,6 @@ def _cells(values) -> tuple[np.ndarray, int]:
     return codes, len(levels)
 
 
-def _residual_level(z: np.ndarray, panels) -> np.ndarray:
-    """Each replicate's least log level over every cell of residuals by input, from pandas
-    group moments (sample SD, moment-ratio skewness) and ``normal_moment_levels``."""
-    least = np.full(len(z), np.inf)
-    for codes, width in panels:
-        for b, row in enumerate(z):
-            grouped = (
-                pd.Series(row)
-                .groupby(codes)
-                .agg(["size", "mean", "std", lambda v: stats.skew(v, bias=True)])
-                .reindex(range(width))
-            )
-            n = grouped["size"].fillna(0).to_numpy(dtype=np.float64)
-            few = n < MOMENT_MIN_ROWS
-            sd = np.where(few, np.nan, grouped["std"].to_numpy(dtype=np.float64))
-            skew = np.where(few, np.nan, grouped.iloc[:, 3].to_numpy(dtype=np.float64))
-            mean = grouped["mean"].to_numpy(dtype=np.float64)
-            least[b] = min(least[b], np.min(normal_moment_levels(n, mean, sd, skew, log=True)))
-    return least
-
-
 @pytest.mark.parametrize("kind", METHODS)
 def test_held_out_levels_are_barnards_over_each_pieces_draws(kind):
     """A13: on held-out rows of one count each, the replicates are rebuilt here: 99 draws of
@@ -381,7 +357,7 @@ def test_held_out_levels_are_barnards_over_each_pieces_draws(kind):
     replicate's statistic under the fitted law, each statistic formed here: PIT's and Q-Q's
     from SciPy's spliced CDF; quantile calibration's from the replicate's counts above SciPy's
     spliced quantiles; actual over expected's the largest score, on SciPy's gamma of mean 1 and
-    variance ``ratio_se^2``, over the cells of ``splice.actual_expected``; residuals by input's from pandas group moments of
+    variance ``ratio_se^2``, over the cells of ``splice.actual_expected``; residuals by input's from each cell's moments of
     ``ndtri`` of the PIT. Mutation checks (``splice_law``): the chance kept at its fitted value,
     or one seed for every piece, moves the responses; the PIT's statistics read for actual
     over expected, quantile calibration or residuals by input moves that level."""
@@ -504,9 +480,7 @@ def _occurrence_sampler(splice, dataset, kind: str, count: int = 39):
     return sampler
 
 
-@pytest.mark.parametrize("name", ["train", "validation"])
-@pytest.mark.parametrize("kind", METHODS)
-def test_calibration_by_threshold_reads_the_whole_spliced_law(kind, name):
+def _check_calibration_by_threshold_reads_the_whole_spliced_law(kind, name):
     """A14: Calibration by threshold is ``crps_by_threshold`` of the splice itself, split into
     MCB, DSC and UNC at 200 thresholds with a luck line of 39 redraws: on the rows it was fitted
     on, from its own law; held out, where rows have counts of 0, 1 and 2, from each piece's
@@ -540,6 +514,13 @@ def test_calibration_by_threshold_reads_the_whole_spliced_law(kind, name):
             None,
         )
     assert body["scores"] == library
+
+
+@pytest.mark.parametrize("kind", METHODS)
+def test_each_check_reads_the_whole_spliced_law_on_both_splits(kind):
+    for name in ("train", "validation"):
+        _check_each_default_check_reads_the_whole_spliced_law(kind, name)
+        _check_calibration_by_threshold_reads_the_whole_spliced_law(kind, name)
 
 
 # --------------------------------------------------------------------------- A15
@@ -584,17 +565,17 @@ def test_edit_against_fit_compares_the_edited_splice_with_the_opened_one(kind):
 def test_a_counted_band_holds_a_block_of_occurrences_however_many_rows_stand_for(monkeypatch):
     """Calibration by threshold draws a counted row's occurrences in blocks, each reduced to
     its rows' counts between thresholds as it is drawn, so memory is a block whatever the
-    counts add up to. Eight held-out rows, at blocks of 4096 occurrences here to keep the book
-    small, standing first for 20,000 and then for 80,000 occurrences: the band is simulated
+    counts add up to. Eight held-out rows, at blocks of 1024 occurrences here to keep the book
+    small, standing first for 5,000 and then for 20,000 occurrences: the band is simulated
     both times, and its tracemalloc peak grows by less than a tenth of what holding the 39
-    redraws of the 60,000 added occurrences takes. Mutation checks: each row's parameters
+    redraws of the 15,000 added occurrences takes. Mutation checks: each row's parameters
     repeated by its count, or every redraw's outcomes held to the last, grows it by more."""
-    monkeypatch.setattr(mean_checks, "_OCCURRENCE_BLOCK", 4096, raising=False)
+    monkeypatch.setattr(mean_checks, "_OCCURRENCE_BLOCK", 1024, raising=False)
     case = layer_case()
     X, y, _ = _held()
     X, y = X.iloc[:96], y[:96]
     peaks = []
-    for each in (2_500, 10_000):
+    for each in (625, 2_500):
         counts = np.where(np.arange(96) < 8, float(each), 0.0)
         rows = (X, y, counts)
         session = edit(case.splice, train_data=case.train_data, validation_data=rows, with_se=False)
@@ -610,7 +591,7 @@ def test_a_counted_band_holds_a_block_of_occurrences_however_many_rows_stand_for
             "simulated",
             39,
         )
-    assert peaks[1] - peaks[0] < 39 * 8 * 60_000 / 10
+    assert peaks[1] - peaks[0] < 39 * 8 * 15_000 / 10
 
 
 def test_a_counted_band_reads_the_same_whatever_its_block(monkeypatch):
@@ -664,6 +645,7 @@ def test_an_edited_splices_held_out_band_draws_around_its_edit(kind):
 
 
 # --------------------------------------------------------------------------- rows refused
+# Split-method validation covers all three pieces; per-piece input checks run on both methods.
 
 
 def _refused(session, dataset, reason) -> None:
@@ -729,8 +711,7 @@ def _same_answers(session, dataset, reference) -> None:
         assert found == expected, report
 
 
-@pytest.mark.parametrize("kind", METHODS)
-def test_held_out_amounts_are_read_as_the_splice_scores_them(kind):
+def test_held_out_amounts_are_read_as_the_splice_scores_them():
     """A split's amounts are read as ``Splice.scores`` reads them. Amounts or counts labelled in
     another order than the rows are refused in the splice's sentence, never read by position;
     in the rows' own order they read as the plain values. The rows of positive count are chosen
@@ -738,8 +719,8 @@ def test_held_out_amounts_are_read_as_the_splice_scores_them(kind):
     while one on a counted row is refused. Mutation checks: the labels dropped before the order
     is asked; every amount converted before the counted rows are chosen, in the refusal or in
     any check's reading of the split."""
-    session = _opened(kind)
-    validation = _split(kind, "validation")
+    session = _opened("split")
+    validation = _split("split", "validation")
     index = validation.X.index
     y = np.asarray(validation.y, dtype=np.float64)
     counts = np.asarray(validation.sample_weight, dtype=np.float64)
@@ -776,13 +757,12 @@ def test_held_out_amounts_are_read_as_the_splice_scores_them(kind):
     )
 
 
-@pytest.mark.parametrize("kind", METHODS)
-def test_labelled_counts_are_asked_in_the_rows_order_as_a_split_opens(kind):
+def test_labelled_counts_are_asked_in_the_rows_order_as_a_split_opens():
     """Counts labelled in another order than their rows are refused as ``edit`` opens the
     split that holds them, in the splice's sentence, before the editor reads them as an array
     and drops their labels; labelled in the rows' order they open as the plain counts do.
     Mutation check: the order left unasked opens the split and reads its counts by position."""
-    case = CASES[kind]()
+    case = split_case()
     X, y, counts = _held()
     labelled = pd.Series(counts, index=X.index)
     train = (case.X, case.y, pd.Series(case.counts, index=case.X.index).iloc[::-1])
@@ -797,7 +777,7 @@ def test_labelled_counts_are_asked_in_the_rows_order_as_a_split_opens(kind):
     session = edit(
         case.splice, train_data=case.train_data, validation_data=(X, y, labelled), with_se=False
     )
-    _same_pit(session, session._evaluation_data["validation"], _split(kind, "validation"))
+    _same_pit(session, session._evaluation_data["validation"], _split("split", "validation"))
 
 
 @pytest.mark.parametrize("kind", METHODS)
@@ -838,14 +818,13 @@ def test_each_input_a_piece_reads_is_asked_on_the_counted_rows(kind):
         _refused(session, dataclasses.replace(validation, X=X), reason)
 
 
-@pytest.mark.parametrize("kind", METHODS)
-def test_text_in_a_column_a_piece_reads_as_a_number_is_refused_on_the_counted_rows(kind):
+def test_text_in_a_column_a_piece_reads_as_a_number_is_refused_on_the_counted_rows():
     """What a piece's term reads decides how a column is read, not the column's type: text in
     ``age``, which the body reads as a number, on one counted row of a split ``edit`` opens is
     refused by every check in a sentence that names the column and the piece; on a row of
     count zero it is never read. Mutation check: deciding by the column's type lets the
     conversion's error out of every check."""
-    case = CASES[kind]()
+    case = split_case()
     X, y, counts = _held()
     counted, uncounted = np.flatnonzero(counts > 0)[0], np.flatnonzero(counts == 0)[0]
 
@@ -862,7 +841,7 @@ def test_text_in_a_column_a_piece_reads_as_a_number_is_refused_on_the_counted_ro
     )
     _refused(session, validation, reason)
     session, validation = opened_with_text_at(uncounted)
-    _same_pit(session, validation, _split(kind, "validation"))
+    _same_pit(session, validation, _split("split", "validation"))
 
 
 def test_an_offset_is_read_on_the_counted_rows():

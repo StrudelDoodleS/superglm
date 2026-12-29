@@ -791,34 +791,41 @@ LOADED = """
     import numpy as np
     import pandas as pd
     sys.stdout.reconfigure(encoding="utf-8")
-    loaded = joblib.load(sys.argv[1])
-    rows = pd.read_parquet(sys.argv[2])
-    found, = loaded.change_points
-    assert found == loaded.change_point(found.point)
-    loaded.predict(rows[["x", "z"]], offset=rows["offset"].to_numpy()).tofile(sys.argv[3])
-    print(json.dumps([str(loaded.summary()), found.to_dict()], allow_nan=False))
+    rows = pd.read_parquet(sys.argv[1])
+    read = []
+    for path in sys.argv[2:]:
+        loaded = joblib.load(path)
+        found, = loaded.change_points
+        assert found == loaded.change_point(found.point)
+        predicted = loaded.predict(rows[["x", "z"]], offset=rows["offset"].to_numpy())
+        predicted.tofile(path + ".predictions")
+        read.append([str(loaded.summary()), found.to_dict()])
+    print(json.dumps(read, allow_nan=False))
 """
 
 
-@pytest.mark.parametrize("retain_fit_state", [True, False])
-def test_a_model_loaded_in_a_fresh_process(tmp_path, retain_fit_state):
+def test_a_model_loaded_in_a_fresh_process(tmp_path):
     X, y, exposure = turn_book(n=1500)
-    point = sg.change_point()
-    fitted = model(turn(point), retain_fit_state=retain_fit_state)
-    fitted.fit_reml(X[:1000], y[:1000], offset=np.log(exposure[:1000]))
     held = X[1000:].assign(offset=np.log(exposure[1000:]))
     held.to_parquet(tmp_path / "rows.parquet")
-    joblib.dump(fitted, tmp_path / "model.joblib")
-    files = [str(tmp_path / name) for name in ("model.joblib", "rows.parquet", "predictions")]
-    ran = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(LOADED), *files], capture_output=True, text=True
-    )
+    point = sg.change_point()
+    models = {}
+    for retain_fit_state in (True, False):
+        fitted = model(turn(point), retain_fit_state=retain_fit_state)
+        fitted.fit_reml(X[:1000], y[:1000], offset=np.log(exposure[:1000]))
+        path = str(tmp_path / f"{retain_fit_state}.joblib")
+        joblib.dump(fitted, path)
+        models[path] = fitted
+    command = [sys.executable, "-c", textwrap.dedent(LOADED), str(tmp_path / "rows.parquet")]
+    ran = subprocess.run([*command, *models], capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr
-    summary, payload = json.loads(ran.stdout)
-    assert summary == str(fitted.summary())
-    assert payload == json.loads(json.dumps(fitted.change_point(point).to_dict()))
-    predicted = fitted.predict(held[["x", "z"]], offset=held["offset"].to_numpy())
-    np.testing.assert_allclose(np.fromfile(files[2]), predicted, rtol=1e-12)
+    for (path, fitted), (summary, payload) in zip(
+        models.items(), json.loads(ran.stdout), strict=True
+    ):
+        assert summary == str(fitted.summary())
+        assert payload == json.loads(json.dumps(fitted.change_point(point).to_dict()))
+        predicted = fitted.predict(held[["x", "z"]], offset=held["offset"].to_numpy())
+        np.testing.assert_allclose(np.fromfile(path + ".predictions"), predicted, rtol=1e-12)
 
 
 @pytest.mark.pins_behaviour

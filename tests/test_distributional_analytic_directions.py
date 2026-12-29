@@ -146,16 +146,16 @@ def test_generalized_pareto_direction_agrees_with_the_published_curvature() -> N
     assert np.median(relative) < 1.0e-10
 
 
-def _decimal_direction(log_likelihood, eta, direction):
-    """``-d/dt Hessian`` of ``log_likelihood`` along ``direction`` at 160 digits."""
+def _decimal_directions(log_likelihood, eta):
+    """Return 160-digit central-difference derivatives of the negative Hessian along each axis."""
     with localcontext() as context:
         context.prec = 160
         k_parameters = len(eta)
         point = [Decimal(float(value)) for value in eta]
-        out = []
+        out = [[] for _ in point]
+        values = {}
         for left in range(k_parameters):
             for right in range(left, k_parameters):
-                total = Decimal(0)
                 for axis in range(k_parameters):
                     stencil = Decimal(0)
                     for signs in np.ndindex(2, 2, 2):
@@ -165,9 +165,11 @@ def _decimal_direction(log_likelihood, eta, direction):
                             step = _STEP if bit == 0 else -_STEP
                             sign *= 1 if bit == 0 else -1
                             shifted[index] += step
-                        stencil += sign * log_likelihood(shifted)
-                    total += stencil / (8 * _STEP**3) * Decimal(float(direction[axis]))
-                out.append(-total)
+                        key = tuple(shifted)
+                        if key not in values:
+                            values[key] = log_likelihood(shifted)
+                        stencil += sign * values[key]
+                    out[axis].append(-stencil / (8 * _STEP**3))
         return out
 
 
@@ -191,15 +193,7 @@ def _assert_natural_oracle(
         natural[:, axis] = 1.0
         analytic.append(direction_fn(natural))
     for row in range(n_rows):
-        oracle = []
-        for axis in range(k_parameters):
-            natural = np.zeros(k_parameters)
-            natural[axis] = 1.0
-            oracle.append(
-                _decimal_direction(
-                    lambda point, row=row: log_likelihood(row, point), theta[row], natural
-                )
-            )
+        oracle = _decimal_directions(lambda point, row=row: log_likelihood(row, point), theta[row])
         scale = max(abs(value) for values in oracle for value in values)
         if term_scale is not None:
             scale = max(scale, Decimal(float(term_scale[row])))

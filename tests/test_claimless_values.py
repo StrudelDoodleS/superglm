@@ -9,6 +9,7 @@ from __future__ import annotations
 import pickle
 import re
 import warnings
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -781,15 +782,15 @@ def test_the_rating_table_names_the_slope_that_moves_a_factor(first):
     assert ("level S of 'year:region' beyond its non-boundary values is 0" in note) == (first > 0)
 
 
-def _separated_book(kind):
+def _separated_book(kind, n=3000):
     """Return ``(X, y, gone, terms, pairs)`` for a book with separated rows of ``kind``."""
     what, _, others = kind.partition(", ")
-    rng, X, link = _book(1, 3000)
-    X["bonus"], pairs = rng.integers(50, 151, 3000).astype(float), []
+    rng, X, link = _book(1, n)
+    X["bonus"], pairs = rng.integers(50, 151, n).astype(float), []
     terms = _terms("age", "region", "broker", "bonus")
     if what in ("flag", "without", "year"):
-        gone = rng.random(3000) < 0.03
-        years = np.where(gone, rng.integers(2019, 2024, 3000), 2024)
+        gone = rng.random(n) < 0.03
+        years = np.where(gone, rng.integers(2019, 2024, n), 2024)
         X[what] = {"flag": gone * 1, "without": ~gone * 1, "year": years}[what]
         terms, by = terms | {what: Numeric()}, what
     else:
@@ -797,7 +798,7 @@ def _separated_book(kind):
         if what == "base":
             terms["region"] = Categorical(base="S")
     if what == "cell":
-        X["channel"] = rng.choice(["agent", "phone", "web"], 3000, p=[0.5, 0.3, 0.2])
+        X["channel"] = rng.choice(["agent", "phone", "web"], n, p=[0.5, 0.3, 0.2])
         gone, terms["channel"] = (
             gone & (X["channel"] == "web").to_numpy(),
             Categorical(base="agent"),
@@ -808,12 +809,12 @@ def _separated_book(kind):
         X.loc[X["region"].eq("S") & ~gone, "bonus"] = 60.0
         pairs.append(("bonus", "region"))
     elif what == "bridge":  # two blocks of regions and channels only these policies join
-        X["channel"] = rng.choice([1, 2], 3000) + 2 * X["region"].isin(["S", "W"]).to_numpy()
-        gone = (X["region"] == "E").to_numpy() & (rng.random(3000) < 0.1)
+        X["channel"] = rng.choice([1, 2], n) + 2 * X["region"].isin(["S", "W"]).to_numpy()
+        gone = (X["region"] == "E").to_numpy() & (rng.random(n) < 0.1)
         X.loc[gone, "channel"], terms["channel"] = 3, Categorical(base=1)
     elif what == "columns":  # two yes/no columns for a class of three, the third without a claim
-        old = rng.random(3000) < 0.5
-        gone = rng.random(3000) < 0.03
+        old = rng.random(n) < 0.5
+        gone = rng.random(n) < 0.03
         X["old"], X["new"] = old & ~gone, ~old & ~gone
         X[["old", "new"]] = X[["old", "new"]].astype(int)
         terms |= {"old": Numeric(), "new": Numeric()}
@@ -916,7 +917,7 @@ def test_the_others_have_mgcvs_predictions_and_errors():
 def test_one_notice_at_the_fit_and_one_for_a_quote(what, others):
     """A separated value must emit one fit warning (with a working Python warning filter, never ``separation='ignore'``) and warn on ``predict`` only when reached."""
     kind = what + (", region" if (what, others) == ("flag", ", bonus") else others)
-    X, y, gone, terms, pairs = _separated_book(kind)
+    X, y, gone, terms, pairs = _separated_book(kind, n=500)
     model, said = _fit(X, y, terms, interactions=pairs)
     assert [type(message) for message in said] == [SeparationWarning]
     text = str(said[0])
@@ -1001,6 +1002,14 @@ _REMEDIES = [
 ]
 
 
+@cache
+def _before_remedy(kind, family):
+    X, y, gone, terms, pairs = _separated_book(kind)
+    y = np.minimum(y, 1.0) if family == "binomial" else y
+    model, (notice,) = _fit(X, y, terms, family=family, interactions=pairs)
+    return str(notice), said_by(lambda: model.predict(X[gone]))[0].sum()
+
+
 @pytest.mark.parametrize(
     "kind, words, instead, family",
     [
@@ -1012,13 +1021,12 @@ def test_each_remedy_gives_the_policies_an_estimate(kind, words, instead, family
     """Every remedy printed in a separation warning must produce a converged, warning-free fit with finite estimates, and caps must be offered only on log links."""
     X, y, gone, terms, pairs = _separated_book(kind)
     y = np.minimum(y, 1.0) if family == "binomial" else y
-    model, (notice,) = _fit(X, y, terms, family=family, interactions=pairs)
-    assert words in str(notice)
-    assert family == "poisson" or "Constraint" not in str(notice)
-    left = said_by(lambda: model.predict(X[gone]))[0].sum()
+    notice, left = _before_remedy(kind, family)
+    assert words in notice
+    assert family == "poisson" or "Constraint" not in notice
     if instead == "as printed":
         known = {"Categorical": Categorical, "collapse_levels": collapse_levels, "X": X}
-        instead = {"region": eval(re.search(_GROUPING, str(notice)).group(0), known)}
+        instead = {"region": eval(re.search(_GROUPING, notice).group(0), known)}
     elif instead == "E and S":
         both = collapse_levels(X["region"], groups={"E+S": ["E", "S"]})
         instead = {"region": Categorical(base="N", grouping=both)}

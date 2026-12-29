@@ -1,5 +1,6 @@
 """Rules on an interaction: ``constraint=`` on ``interaction(a, b)`` and on the interaction classes."""
 
+import functools
 import pickle
 
 import numpy as np
@@ -125,6 +126,15 @@ def _rule_lines(model):
     return lines
 
 
+@pytest.fixture(scope="module")
+def shared_fits(counts):
+    return functools.cache(
+        lambda terms, rule, kind, method, discrete: _fitted(
+            terms(rule, kind), counts, method, discrete=discrete
+        )
+    )
+
+
 # ── Declaring a rule ──────────────────────────────────────────────────────────
 
 
@@ -207,22 +217,26 @@ def test_a_cap_needs_a_log_link(counts, engine):
     "kind, discrete, method",
     [("cr", False, "fit_reml"), ("ps", True, "fit_reml"), ("bs", True, "fit")],
 )
-def test_the_gap_between_two_values_moves_one_way(counts, kind, discrete, method):
-    free, rising, falling = (
-        _mixed(_fitted(_tensor(rule, kind), counts, method, discrete=discrete).predict)
-        for rule in (None, UP, DOWN)
+def test_the_gap_between_two_values_moves_one_way(counts, shared_fits, kind, discrete, method):
+    free, rising = (
+        _mixed(shared_fits(_tensor, rule, kind, method, discrete).predict) for rule in (None, UP)
     )
+    falling = _mixed(_fitted(_tensor(DOWN, kind), counts, method, discrete=discrete).predict)
     assert free.min() < -1e-3 and free.max() > 1e-3
     assert rising.min() >= -TOL and rising.max() > 5e-4
     assert falling.max() <= TOL and falling.min() < -5e-4
 
 
 @pytest.mark.parametrize("kind, discrete", [("cr", False), ("ps", True)])
-def test_a_cap_holds_between_the_knots(counts, kind, discrete):
+def test_a_cap_holds_between_the_knots(counts, shared_fits, kind, discrete):
     fine = _grid(x=np.linspace(0, 10, 201), z=np.linspace(1, 5, 201))
     free, capped, floored = (
-        _relativities(_fitted(_tensor(rule, kind), counts, discrete=discrete), "x:z", fine)
-        for rule in (None, CAP, C.cap(0.9, None))
+        _relativities(model, "x:z", fine)
+        for model in (
+            shared_fits(_tensor, None, kind, "fit_reml", discrete),
+            _fitted(_tensor(CAP, kind), counts, discrete=discrete),
+            _fitted(_tensor(C.cap(0.9, None), kind), counts, discrete=discrete),
+        )
     )
     assert free.min() < 0.85 and free.max() > 1.15
     assert 0.9 - TOL <= capped.min() <= 0.91 and 1.089 <= capped.max() <= 1.1 + TOL
@@ -243,7 +257,7 @@ def test_a_differences_rule_gives_the_best_fit_that_keeps_it(counts):
 
     Through the dual, a non-negative least-squares problem (Lawson and Hanson 1974, chapter 23).
     """
-    data = counts[0][:2000]
+    data = counts[0][:600]
     x, z = sg.s("x", kind="ps", k=7), sg.s("z", kind="ps", k=6)
     y = 0.05 * data.x * data.z + np.sin(data.x) * np.cos(1.5 * data.z)
     y += np.random.default_rng(2).normal(0, 0.3, len(data))
@@ -281,11 +295,14 @@ def test_a_rule_is_fitted_at_the_default_number_of_knots(counts, rule):
 
 
 @pytest.mark.parametrize("kind, discrete", [("cr", True), ("bs", False)])
-def test_a_cap_on_a_curve_per_level(counts, kind, discrete):
+def test_a_cap_on_a_curve_per_level(counts, shared_fits, kind, discrete):
     fine = _grid(x=np.linspace(0, 10, 2001), g=np.array(["B", "C"], dtype=object))
     free, capped = (
-        _relativities(_fitted(_by_level(rule, kind), counts, discrete=discrete), "x:g", fine)
-        for rule in (None, CAP)
+        _relativities(model, "x:g", fine)
+        for model in (
+            shared_fits(_by_level, None, kind, "fit_reml", discrete),
+            _fitted(_by_level(CAP, kind), counts, discrete=discrete),
+        )
     )
     assert free.min() < 0.85 and free.max() > 1.15
     assert 0.9 - TOL <= capped.min() <= 0.91 and 1.089 <= capped.max() <= 1.1 + TOL
@@ -327,7 +344,7 @@ def test_a_rule_holds_on_a_held_levels_curve_as_it_is_scored(counts):
     "terms, columns",
     [(_tensor, "xz"), (_by_level, "xg"), (lambda rule: _by_band(rule, "x"), "ox")],
 )
-def test_a_limit_per_distance_holds_along_each_spline(counts, terms, columns):
+def test_a_limit_per_distance_holds_along_each_spline(counts, shared_fits, terms, columns):
     """Up 5% and down 3% each half unit; an ordered term steps by as much from level to level."""
     data = _zigzag(counts, lambda df: np.sin(df.x)) if "o" in columns else counts
     levels = {"g": np.array(["B", "C"], dtype=object), "o": np.array(BANDS, dtype=object)}
@@ -335,7 +352,10 @@ def test_a_limit_per_distance_holds_along_each_spline(counts, terms, columns):
     half_units = {"x": 2 * XS[1], "z": 2 * (ZS[1] - ZS[0]), "o": 1}
 
     def steps(rule):
-        model = _fitted(terms(rule), data, discrete=True)
+        if rule is None and columns == "xg":
+            model = shared_fits(_by_level, None, "cr", "fit_reml", True)
+        else:
+            model = _fitted(terms(rule), data, discrete=True)
         table = np.log(_relativities(model, ":".join(columns), _grid(**at)))
         table = table.reshape([*map(len, at.values())])
         return [
@@ -566,11 +586,17 @@ FOLLOWED = {
 }
 
 
+@pytest.fixture(scope="module")
+def old_years(years):
+    before = {case: terms() if callable(terms) else terms for case, (_, terms) in FOLLOWED.items()}
+    return functools.cache(lambda case: _fitted(before[case], years[0]))
+
+
 @pytest.mark.parametrize("method, discrete", [("fit_reml", False), ("fit_reml", True), ("fit", 0)])
 @pytest.mark.parametrize("case", FOLLOWED)
-def test_it_stays_within_ten_percent_of_last_years(years, case, method, discrete):
-    terms, before = FOLLOWED[case]
-    (X, y), old = years[1], _fitted(before() if callable(before) else before, years[0])
+def test_it_stays_within_ten_percent_of_last_years(years, old_years, case, method, discrete):
+    terms, _ = FOLLOWED[case]
+    (X, y), old = years[1], old_years(case)
     cap = C.cap(0.9, 1.1, against=old)
     free, held = (
         _over_last(_fitted(terms(rule), (X, y), method, discrete=bool(discrete)), old, X)
@@ -632,8 +658,8 @@ def test_what_it_cannot_follow_is_refused(years):
             _fitted(terms(C.cap(0.9, 1.1, against=against)), this)
 
 
-def test_a_reload_and_a_fold_stay_near_last_years(years):
-    this, old = years[1], _fitted(FOLLOWED["cells"][1], years[0])
+def test_a_reload_and_a_fold_stay_near_last_years(years, old_years):
+    this, old = years[1], old_years("cells")
     model = _fitted(_cells(C.cap(0.9, 1.1, against=old)), this, "fit")
     (line,) = _rule_lines(model)
     assert line.startswith("cap(0.9, 1.1, against=SuperGLM) (qp, held: ")
@@ -647,8 +673,8 @@ def test_a_reload_and_a_fold_stay_near_last_years(years):
 # ── Reloads, folds and other rules ────────────────────────────────────────────
 
 
-def test_a_rule_survives_a_reload_and_a_fold(counts):
-    model = _fitted(_tensor(UP), counts)
+def test_a_rule_survives_a_reload_and_a_fold(counts, shared_fits):
+    model = shared_fits(_tensor, UP, "cr", "fit_reml", False)
     loaded = pickle.loads(pickle.dumps(model))
     frame = _grid(x=XS, z=ZS)
     np.testing.assert_array_equal(loaded.predict(frame), model.predict(frame))

@@ -796,7 +796,8 @@ def test_closing_chunk_iterator_releases_current_temporary_arrays() -> None:
     del current
     iterator.close()
     del iterator
-    gc.collect()
+    if any(reference() is not None for reference in references):
+        gc.collect()
 
     assert all(reference() is None for reference in references)
 

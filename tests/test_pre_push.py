@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -25,11 +27,16 @@ def test_the_ty_backlog_is_the_type_check_jobs():
     assert limits and pre_push._ty_backlog() == int(limits[0])
 
 
-def _repo(tmp_path: Path) -> Path:
-    tmp_path.mkdir(parents=True, exist_ok=True)
+@functools.cache
+def _template() -> tempfile.TemporaryDirectory:
+    """Template git repository with one commit ahead of ``origin/master``, copied by ``_repo``."""
+    kept = tempfile.TemporaryDirectory()
+    tmp_path = Path(kept.name)
 
     def git(*args):
-        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+        # Background maintenance would add and remove lock files while the repository is copied.
+        quiet = ["git", "-c", "maintenance.auto=false"]
+        subprocess.run([*quiet, *args], cwd=tmp_path, check=True, capture_output=True)
 
     git("init", "-q", "-b", "master")
     git("config", "user.email", "test@example.invalid")
@@ -46,6 +53,13 @@ def _repo(tmp_path: Path) -> Path:
     (tmp_path / "tests" / "test_gone.py").unlink()
     git("add", "-A")
     git("commit", "-q", "-m", "change")
+    return kept
+
+
+def _repo(tmp_path: Path) -> Path:
+    shutil.copytree(_template().name, tmp_path, dirs_exist_ok=True)
+    # Copying changes file inodes and mtimes, so refresh git's stat cache.
+    subprocess.run(["git", "update-index", "-q", "--refresh"], cwd=tmp_path, check=True)
     return tmp_path
 
 

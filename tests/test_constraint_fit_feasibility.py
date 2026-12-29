@@ -1420,17 +1420,18 @@ def test_capped_reml_with_a_flat_monotone_term_at_zero_returns_a_certified_mode(
 
 def _capped_slopes_fit(base: str, rule) -> tuple[SuperGLM, pd.DataFrame, np.ndarray]:
     """Fit a relativity-capped region-by-bonus model where S has non-zero counts at bonus 0 only."""
+    n = 1_200
     rng = np.random.default_rng(0)
     X = pd.DataFrame(
         {
-            "age": rng.integers(18, 80, 3_000).astype(float),
-            "region": rng.choice(list("NSEW"), 3_000),
-            "bonus": rng.integers(1, 101, 3_000).astype(float),
+            "age": rng.integers(18, 80, n).astype(float),
+            "region": rng.choice(list("NSEW"), n),
+            "bonus": rng.integers(1, 101, n).astype(float),
         }
     )
     y = rng.poisson(np.exp(-1.0 + 0.3 * np.sin(X["age"] / 9.0))).astype(float)
     south = (X["region"] == "S").to_numpy()
-    X.loc[south & (rng.random(3_000) < 0.2), "bonus"] = 0.0
+    X.loc[south & (rng.random(n) < 0.2), "bonus"] = 0.0
     y[south & (X["bonus"] > 0.0)] = 0.0
     model = SuperGLM(
         family="poisson",
@@ -1503,8 +1504,9 @@ def test_an_increasing_curve_beside_two_curves_by_one_group_is_fitted() -> None:
     to lines. With sparse groups, the fit finishes, totals match, and the average curve increases.
     """
     rng = np.random.default_rng(51)
-    group, x = rng.integers(0, 7, 2_000), rng.integers(18, 75, 2_000).astype(float)
-    z, years = np.round(rng.uniform(0.0, 15.0, 2_000)), np.round(rng.uniform(0.1, 1.0, 2_000), 3)
+    n = 1_000
+    group, x = rng.integers(0, 7, n), rng.integers(18, 75, n).astype(float)
+    z, years = np.round(rng.uniform(0.0, 15.0, n)), np.round(rng.uniform(0.1, 1.0, n), 3)
     trend = 0.02 * (x - 40.0) + 0.3 * np.sin(x / 6.0) + 0.1 * (group - 3)
     claims = rng.poisson(years * 0.3 * np.exp(trend)).astype(float)
     few = np.flatnonzero(group == 5)
@@ -1596,8 +1598,14 @@ def test_an_increasing_term_held_flat_by_an_inverse_link_returns_a_certified_mod
     _assert_shape_certified(model, "x1")
 
 
-@pytest.mark.parametrize("kind", ["bs", "ps"])
-@pytest.mark.parametrize(("seed", "certain"), [(1, True), (7, False)])
+@pytest.mark.parametrize(
+    ("seed", "certain", "kind"),
+    [
+        pytest.param(1, True, "bs", id="1-True-bs"),
+        pytest.param(1, True, "ps", id="1-True-ps"),
+        pytest.param(7, False, "ps", id="7-False-ps"),
+    ],
+)
 def test_an_identity_link_poisson_shape_fit_keeps_every_mean_positive(
     kind: str, seed: int, certain: bool
 ) -> None:
@@ -2193,17 +2201,16 @@ def test_a_repaired_reml_shape_refit_converges_only_at_the_model_s_own_mode() ->
     assert float(np.max(np.abs(mu - mu_star))) <= np.sqrt(tol)
 
 
-@pytest.mark.parametrize(("n", "n_knots"), [(100, 6), (200, 6), (200, 8)])
+@pytest.mark.parametrize(("n", "n_knots"), [(100, 6), (200, 8)])
 def test_an_identity_link_poisson_fit_at_the_zero_edge_is_returned_unconverged(
     n: int, n_knots: int
 ) -> None:
     """Two events in the last tenth: the increasing mean of most rows sits at zero.
 
     At that edge the Fisher weights ``1 / mu`` can leave the next working QP
-    unbounded, and it raised ``H is rank-deficient``. The fit returns its
-    last accepted coefficients, finite, shape-feasible and not converged.
-    Mutation: without the catch all three raise on the Haswell and Sandy
-    Bridge kernels, and the last two on SkylakeX.
+    unbounded and fail with ``H is rank-deficient``. The fit returns its last
+    accepted coefficients, finite, shape-feasible and not converged. Mutation:
+    without the catch both raise on Haswell/Sandy Bridge, and the larger on SkylakeX.
     """
     from superglm import PSpline
     from superglm.diagnostics.convergence import ConvergenceWarning

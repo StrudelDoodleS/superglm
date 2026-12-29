@@ -65,17 +65,11 @@ def _hits(source: str, name: str = "<source>") -> list[str]:
     """Each text in ``source`` that uses a stem outside an allowed phrase."""
     if not STEMS.search(source):
         return []
-    tree = ast.parse(source, filename=name)
-    docstrings = {
-        id(node.value)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-    }
-    hits, stack = [], [tree]
+    hits, stack = [], [ast.parse(source, filename=name)]
     while stack:
         node = stack.pop()
-        if id(node) in docstrings:
-            continue
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue  # skip standalone literals (docstrings)
         text = _text(node)
         if text is None:
             stack.extend(ast.iter_child_nodes(node))

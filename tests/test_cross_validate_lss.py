@@ -72,9 +72,14 @@ def _fixed_cv(X, y, **kw):
     )
 
 
-def test_every_score_is_the_one_a_by_hand_fold_gets():
+@pytest.fixture(scope="module")
+def fixed_case():
     X, y = _rows()
-    result = _fixed_cv(X, y)
+    return X, y, _fixed_cv(X, y)
+
+
+def test_every_score_is_the_one_a_by_hand_fold_gets(fixed_case):
+    X, y, result = fixed_case
     assert result.builtin_scores == ("nll", "crps", "gini", "actual_expected")
     for fold, (train, test) in enumerate(result.fold_indices):
         model = _gamma().fit(X.iloc[train], y[train], lambdas=LAMBDAS)
@@ -407,9 +412,8 @@ def test_a_negative_binomial_is_scored_by_its_closed_form_crps():
     assert result.fold_scores.loc[0, "crps"] == pytest.approx(crps.mean(), rel=1e-9)
 
 
-def test_the_fingerprint_reads_the_model_columns_and_the_offsets():
-    X, y = _rows()
-    result = _fixed_cv(X, y)
+def test_the_fingerprint_reads_the_model_columns_and_the_offsets(fixed_case):
+    X, y, result = fixed_case
     assert result.fingerprint_columns == ("age", "region")
     columns = result.fingerprint_columns
     changed = X.assign(unread=0.0)

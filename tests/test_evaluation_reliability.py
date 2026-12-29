@@ -179,8 +179,8 @@ def test_a_step_with_no_events_is_marked_zero_with_its_weight_and_expectation() 
 
 @pytest.mark.slow
 def test_the_band_flags_about_one_calibrated_book_in_twenty() -> None:
-    """400 books drawn from a known Poisson model of claim rates under exposure. A whole-graph
-    band flags 2% to 9% of them, and the Monte Carlo p of MCB is uniform (KS at 1%)."""
+    """On 400 books from a known Poisson rate model with 99 redraws, the whole-graph
+    consistency band flags 2% to 9% and the Monte Carlo MCB p-value is uniform."""
     rng = np.random.default_rng(20261202)
     flagged, p_values = 0, []
     for book in range(400):
@@ -195,6 +195,7 @@ def test_the_band_flags_about_one_calibrated_book_in_twenty() -> None:
             sample_weight=exposure,
             score="poisson",
             sampler=lambda r, m=mean, e=exposure: r.poisson(m * e) / e,
+            n_redraws=99,
             seed=book,
         )
         flagged += chart.outside > 0
@@ -568,6 +569,8 @@ def test_tied_extrema_at_unit_scale_never_flag_curves_at_the_cutoff() -> None:
     ``0.03 - (0.03 - 0.01) > 0.01`` and ``0.05 + (0.21 - 0.05) < 0.21``), falsely flagging
     12/100 on the lower book and 6/100 on the upper book. Preserving the exact anchor at unit
     scale keeps every curve at the cutoff inside and pins the exact band edges."""
+    # Curves 3j..3j+2 are identical, as are rows 18..99; hold out one representative per group.
+    each = [*range(0, 18, 3), 99]
     lower_base = np.array([3, 12, 40, 91, 95, 99])
     lower_k = np.array([1, 4, 15, 41, 94, 98])
     lower_hits = np.tile(lower_base, (100, 1))
@@ -579,7 +582,7 @@ def test_tied_extrema_at_unit_scale_never_flag_curves_at_the_cutoff() -> None:
     np.testing.assert_array_equal(first.lower, lower_k / 100.0)
     outside = sum(
         sg.mean_reliability(x, None, ys[i], replicates=np.delete(ys, i, axis=0)).outside > 0
-        for i in range(100)
+        for i in each
     )
     assert outside == 0
     curves = lower_hits / 100.0
@@ -598,7 +601,7 @@ def test_tied_extrema_at_unit_scale_never_flag_curves_at_the_cutoff() -> None:
     np.testing.assert_array_equal(first_u.upper, upper_k / 100.0)
     outside_u = sum(
         sg.mean_reliability(x_u, None, ys_u[i], replicates=np.delete(ys_u, i, axis=0)).outside > 0
-        for i in range(100)
+        for i in each
     )
     assert outside_u == 0
     curves_u = upper_hits / 100.0

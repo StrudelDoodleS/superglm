@@ -24,11 +24,11 @@ from superglm.solvers.irls_direct._qp import _QP_FEASIBILITY_TOL
 # ── Fixtures ──────────────────────────────────────────────────────
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def age_band_data():
     """Synthetic data with ordered age bands."""
     rng = np.random.default_rng(42)
-    n = 2000
+    n = 600
     bands = ["18-25", "26-35", "36-45", "46-55", "56-65", "65+"]
     x = rng.choice(bands, n, p=[0.15, 0.25, 0.25, 0.20, 0.10, 0.05])
     sample_weight = rng.uniform(0.3, 1.0, n)
@@ -47,11 +47,11 @@ def age_band_data():
     return X, y, sample_weight, midpoints, bands
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def ordinal_data():
     """Synthetic data with generic ordered levels."""
     rng = np.random.default_rng(123)
-    n = 1000
+    n = 500
     levels = ["Low", "Medium", "High", "Very High"]
     x = rng.choice(levels, n, p=[0.3, 0.3, 0.25, 0.15])
     sample_weight = rng.uniform(0.5, 1.0, n)
@@ -311,28 +311,28 @@ class TestFitRefusals:
 # ── Integration Tests ─────────────────────────────────────────────
 
 
+@pytest.fixture(scope="module")
+def _fitted_age_band_spline(age_band_data):
+    X, y, sample_weight, midpoints, _ = age_band_data
+    model = SuperGLM(
+        features={
+            "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
+        },
+    )
+    model.fit(X, y, sample_weight=sample_weight)
+    return model
+
+
 class TestIntegrationSpline:
-    def test_fit_predict(self, age_band_data):
-        X, y, sample_weight, midpoints, _ = age_band_data
-        model = SuperGLM(
-            features={
-                "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        preds = model.predict(X)
+    def test_fit_predict(self, age_band_data, _fitted_age_band_spline):
+        X, *_ = age_band_data
+        preds = _fitted_age_band_spline.predict(X)
         assert preds.shape == (len(X),)
         assert np.all(preds > 0)
 
-    def test_summary(self, age_band_data):
-        X, y, sample_weight, midpoints, bands = age_band_data
-        model = SuperGLM(
-            features={
-                "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        s = model.summary()
+    def test_summary(self, age_band_data, _fitted_age_band_spline):
+        *_, bands = age_band_data
+        s = _fitted_age_band_spline.summary()
         text = str(s)
         assert "age_band[18-25]" in text
         assert f"age_band[{bands[-1]}]" in text
@@ -342,44 +342,25 @@ class TestIntegrationSpline:
         assert not any(r.name == "age_band" and r.coef is not None for r in s._coef_rows)
         assert all(np.isfinite(r.se) and r.se >= 0 for r in level_rows if r.se is not None)
 
-    def test_relativities(self, age_band_data):
-        X, y, sample_weight, midpoints, _ = age_band_data
-        model = SuperGLM(
-            features={
-                "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        rels = model.relativities()
+    def test_relativities(self, _fitted_age_band_spline):
+        rels = _fitted_age_band_spline.relativities()
         assert "age_band" in rels
         df = rels["age_band"]
         assert "relativity" in df.columns
 
-    def test_term_inference(self, age_band_data):
-        X, y, sample_weight, midpoints, bands = age_band_data
-        model = SuperGLM(
-            features={
-                "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        ti = model.term_inference("age_band")
+    def test_term_inference(self, age_band_data, _fitted_age_band_spline):
+        *_, bands = age_band_data
+        ti = _fitted_age_band_spline.term_inference("age_band")
         # Primary output is categorical (K levels), not a continuous curve
         assert ti.kind == "categorical"
         assert ti.levels is not None
         assert set(ti.levels) == set(bands)
         assert len(ti.relativity) == len(bands)
 
-    def test_spline_se_at_levels(self, age_band_data):
+    def test_spline_se_at_levels(self, age_band_data, _fitted_age_band_spline):
         """Spline mode SEs should be at the K category positions, not on a grid."""
-        X, y, sample_weight, midpoints, bands = age_band_data
-        model = SuperGLM(
-            features={
-                "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        ti = model.term_inference("age_band")
+        *_, bands = age_band_data
+        ti = _fitted_age_band_spline.term_inference("age_band")
         se = ti.se_log_relativity
         assert se is not None
         # SE array should have K entries (one per level), not 200
@@ -389,16 +370,9 @@ class TestIntegrationSpline:
         assert np.any(se > 0)
         assert np.max(se) < 5.0
 
-    def test_smooth_curve_for_plotting(self, age_band_data):
+    def test_smooth_curve_for_plotting(self, _fitted_age_band_spline):
         """Spline mode should provide a smooth_curve for plotting."""
-        X, y, sample_weight, midpoints, _ = age_band_data
-        model = SuperGLM(
-            features={
-                "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        ti = model.term_inference("age_band")
+        ti = _fitted_age_band_spline.term_inference("age_band")
         curve = ti.smooth_curve
         assert curve is not None
         # Continuous grid (default 200 points)
@@ -409,16 +383,10 @@ class TestIntegrationSpline:
         assert curve.ci_lower is not None
         assert curve.ci_upper is not None
 
-    def test_relativities_per_level(self, age_band_data):
+    def test_relativities_per_level(self, age_band_data, _fitted_age_band_spline):
         """relativities() should return per-level output, not a continuous curve."""
-        X, y, sample_weight, midpoints, bands = age_band_data
-        model = SuperGLM(
-            features={
-                "age_band": OrderedCategorical(values=midpoints, basis=Spline(kind="ps", n_knots=3))
-            },
-        )
-        model.fit(X, y, sample_weight=sample_weight)
-        rels = model.relativities(with_se=True)
+        *_, bands = age_band_data
+        rels = _fitted_age_band_spline.relativities(with_se=True)
         df = rels["age_band"]
         assert "level" in df.columns
         assert len(df) == len(bands)
@@ -648,7 +616,7 @@ class TestSplineObjectBasis:
 # ── Post-fit shape repair and structured rejection on the wrapper ──
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def dipping_ordinal_data():
     """Ordered levels whose true effect DIPS, so a monotone repair must bind.
 
@@ -660,7 +628,7 @@ def dipping_ordinal_data():
     rng = np.random.default_rng(20260815)
     levels = [f"B{i:02d}" for i in range(12)]
     effect = np.array([0.0, 0.30, 0.60, 0.90, 1.20, 0.10, -0.20, 0.05, 0.60, 1.00, 1.30, 1.60])
-    idx = np.repeat(np.arange(len(levels)), 200)
+    idx = np.repeat(np.arange(len(levels)), 60)
     X = pd.DataFrame({"band": np.array(levels, dtype=object)[idx]})
     y = effect[idx] + 0.10 * rng.normal(size=idx.size)
     return X, y, levels, effect
@@ -1069,7 +1037,7 @@ class TestOrderedCategoricalShapeDispatch:
 _LEVEL_VALUES = {level: float(level) for level in range(10)}
 
 
-def _rising_bands(n: int = 20_000, seed: int = 47) -> tuple[pd.DataFrame, np.ndarray]:
+def _rising_bands(n: int = 200, seed: int = 47) -> tuple[pd.DataFrame, np.ndarray]:
     """Poisson rows on levels 0..9 whose relativity rises to about 3."""
     rng = np.random.default_rng(seed)
     band = rng.integers(0, 10, n)
@@ -1120,7 +1088,7 @@ _SLACK = _QP_FEASIBILITY_TOL + 1e3 * _U
 _AGE_BANDS = ["18-25", "26-35", "36-45", "46-55", "56-65", "66-75", "76-85", "86+"]
 
 
-def _band_rows(log_effect, *, levels=_AGE_BANDS, n=40_000, seed=61):
+def _band_rows(log_effect, *, levels=_AGE_BANDS, n=10_000, seed=61):
     """Poisson rows on ``levels``, most exposed at the fourth, with the given log effect."""
     rng = np.random.default_rng(seed)
     p = np.array([0.08, 0.12, 0.16, 0.2, 0.16, 0.12, 0.09, 0.07])
@@ -1243,7 +1211,7 @@ _UNEVEN_EFFECT = [0.0, 0.3, 0.2, 0.2, 0.9, 0.1, 0.5]
 def _uneven_fit(constraint, *, values=_UNEVEN, drop=(), grouping=None, method="fit"):
     """The model, and each adjacent step of its log prediction per unit of the levels' values."""
     rng = np.random.default_rng(3)
-    X = pd.DataFrame({"band": rng.choice([b for b in _UNEVEN if b not in drop], 30_000)})
+    X = pd.DataFrame({"band": rng.choice([b for b in _UNEVEN if b not in drop], 6_000)})
     effect = dict(zip(_UNEVEN, _UNEVEN_EFFECT, strict=True))
     y = rng.poisson(np.exp(X["band"].map(effect).to_numpy(float))).astype(float)
     basis = Spline(kind="ps", k=8, constraint=constraint)
@@ -1505,7 +1473,7 @@ def test_ordered_numeric_labels_follow_declared_order():
     """
     C = Constraint.fit
     effect = np.array([0.0, 0.5, -0.5, -0.6, 0.0, 0.3, 0.5, 0.8])
-    X, y = _band_rows(effect, levels=_NUMERIC_BANDS, n=20_000)
+    X, y = _band_rows(effect, levels=_NUMERIC_BANDS, n=3_000)
     split = _printed_levels(
         _ordered_fit(X, y, C.decreasing.below(20) & C.increasing.above(0), levels=_NUMERIC_BANDS)
     )

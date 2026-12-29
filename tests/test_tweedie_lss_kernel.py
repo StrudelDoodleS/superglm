@@ -682,41 +682,39 @@ def test_raw_core_leaves_unrequested_derivative_channels_uncomputed() -> None:
     _assert_raw_derivative_suppression(order_two, 2)
 
 
-def test_compiled_order_zero_series_skips_all_special_function_channels() -> None:
+@pytest.fixture(scope="module")
+def poisoned_channels():
+    compiled_module = tweedie_kernel._compiled
+    production = {
+        name: value
+        for name, value in vars(compiled_module).items()
+        if isinstance(value, Dispatcher)
+    }
+    before = {name: dict(dispatcher.overloads) for name, dispatcher in production.items()}
+
     @njit
     def forbidden_channels(j, zeta_p, zeta_pp, inverse_r, derivative_order):
         if j > 0:
             raise RuntimeError("order-zero special-function poison")
         return zeta_p, zeta_pp, inverse_r, float(derivative_order)
 
-    coefficients = np.empty(10, dtype=np.float64)
     with _compiled_with(
-        ("_series_summary",), _term_derivative_channels=forbidden_channels
+        _POSITIVE_PATH[1:], _term_derivative_channels=forbidden_channels
     ) as stand_in:
-        summary = stand_in._series_summary(
-            math.log(2.0),
-            math.nan,
-            math.nan,
-            2.0,
-            1.0,
-            0,
-            100_000,
-            37.0,
-            coefficients,
+        yield stand_in, production, before
+
+
+def test_compiled_order_zero_series_skips_all_special_function_channels(poisoned_channels) -> None:
+    stand_in, _, _ = poisoned_channels
+    coefficients = np.empty(10, dtype=np.float64)
+    summary = stand_in._series_summary(
+        math.log(2.0), math.nan, math.nan, 2.0, 1.0, 0, 100_000, 37.0, coefficients
+    )
+    assert summary[0] == 0
+    with pytest.raises(RuntimeError, match="order-zero special-function poison"):
+        stand_in._series_summary(
+            math.log(2.0), 1.0, math.nan, 2.0, 1.0, 1, 100_000, 37.0, coefficients
         )
-        assert summary[0] == 0
-        with pytest.raises(RuntimeError, match="order-zero special-function poison"):
-            stand_in._series_summary(
-                math.log(2.0),
-                1.0,
-                math.nan,
-                2.0,
-                1.0,
-                1,
-                100_000,
-                37.0,
-                coefficients,
-            )
 
 
 _POSITIVE_PATH = (
@@ -784,42 +782,25 @@ def _compiled_with(recompiled: tuple[str, ...], **stand_ins):
     yield SimpleNamespace(**namespace)
 
 
-def test_stand_ins_compile_under_their_own_names_and_leave_production_alone() -> None:
+def test_stand_ins_compile_under_their_own_names_and_leave_production_alone(
+    poisoned_channels,
+) -> None:
     """No code linked against a stand-in carries a production function's name (#433).
 
     A production name compiled against a stand-in stays resident and can capture
     a production caller loaded later from the disk cache (``_compiled_with``).
     Fails on the helper that recompiled the production dispatchers in place.
     """
-    compiled_module = tweedie_kernel._compiled
-    production = {
-        name: value
-        for name, value in vars(compiled_module).items()
-        if isinstance(value, Dispatcher)
-    }
-    before = {name: dict(dispatcher.overloads) for name, dispatcher in production.items()}
+    stand_in, production, before = poisoned_channels
     production_names = {dispatcher.py_func.__qualname__ for dispatcher in production.values()}
-
-    @njit
-    def forbidden_channels(j, zeta_p, zeta_pp, inverse_r, derivative_order):
-        if j > 0:
-            raise RuntimeError("order-zero special-function poison")
-        return zeta_p, zeta_pp, inverse_r, float(derivative_order)
-
-    path = _POSITIVE_PATH[1:]
-    with _compiled_with(path, _term_derivative_channels=forbidden_channels) as stand_in:
-        arrays = _case_arrays(TWEEDIE_LSS_CASES[3])
-        with pytest.raises(RuntimeError, match="order-zero special-function poison"):
-            _raw_batch(
-                *arrays, 0, 1, 100_000, 37.0, rows_kernel=stand_in._evaluate_tweedie_batch_rows
-            )
-        for name in path:
-            copy = getattr(stand_in, name)
-            assert copy is not production[name]
-            assert copy.overloads
-            assert not {cres.fndesc.qualname for cres in copy.overloads.values()} & (
-                production_names
-            )
+    arrays = _case_arrays(TWEEDIE_LSS_CASES[3])
+    with pytest.raises(RuntimeError, match="order-zero special-function poison"):
+        _raw_batch(*arrays, 0, 1, 100_000, 37.0, rows_kernel=stand_in._evaluate_tweedie_batch_rows)
+    for name in _POSITIVE_PATH[1:]:
+        copy = getattr(stand_in, name)
+        assert copy is not production[name]
+        assert copy.overloads
+        assert not {cres.fndesc.qualname for cres in copy.overloads.values()} & production_names
     for name, dispatcher in production.items():
         assert all(dispatcher.overloads.get(key) is cres for key, cres in before[name].items())
 

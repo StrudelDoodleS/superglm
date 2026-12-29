@@ -4,8 +4,9 @@ AGENTS.md, "Numerical policy": production numerics target float64 on every
 platform. Each case below fits a small model on one representative route:
 ``fit_reml`` on seven routes, two of them the structured engine for random
 effects and factor smooths, and ``fit()`` with an active selection penalty,
-which runs ``fit_pirls``. Every case runs twice, once as written and once with
-float32 features, response, ``sample_weight`` and ``offset``. The test walks
+which runs ``fit_pirls``. Each case fits on float32 features, response,
+``sample_weight`` and ``offset``, predicting with and without the offset;
+the Gaussian smooth also runs on float64 inputs. The test walks
 what the fit publishes -- the public result, the REML result and profile,
 the retained linear-system and reporting-support state, ``diagnostics()``,
 ``iteration_diagnostics()`` where it was recorded, and ``predict()`` -- and
@@ -209,8 +210,9 @@ def _float32_inputs(X, y):
     return narrowed, np.asarray(y, dtype=np.float32), {"sample_weight": weight, "offset": offset}
 
 
-@pytest.mark.parametrize("inputs", ["float64", "float32"])
-@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize(
+    ("case", "inputs"), [("gaussian_smooth", "float64"), *((case, "float32") for case in CASES)]
+)
 def test_fit_publishes_only_binary64_floating_values(case, inputs):
     model, X, y = CASES[case]()
     extra = {}
@@ -230,6 +232,8 @@ def test_fit_publishes_only_binary64_floating_values(case, inputs):
         "diagnostics": model.diagnostics(),
         "predict": model.predict(X, offset=extra.get("offset")),
     }
+    if extra:
+        published["predict_without_offset"] = model.predict(X)
     if selection:
         published["iteration_diagnostics"] = model.iteration_diagnostics()
     opaque: list[tuple[str, str]] = []

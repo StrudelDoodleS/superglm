@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import queue
@@ -22,11 +23,23 @@ from superglm.editor.errors import EditorValueError
 from superglm.editor.notebook import MODULE_PREFIX, app_bundle, pack_modules, page_html
 from superglm.editor.server import create_editor_app
 
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
+
+_built_bundle = functools.cache(app_bundle)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _widgets_share_one_bundle():
+    """Cache ``notebook.app_bundle`` for widgets; direct ``app_bundle()`` calls still rebuild."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(notebook, "app_bundle", _built_bundle)
+        yield
+
 
 @pytest.fixture(scope="module")
 def session_model():
     rng = np.random.default_rng(20261007)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300), "c": rng.choice(list("abcd"), 300)})
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 120), "c": rng.choice(list("abcd"), 120)})
     y = rng.poisson(np.exp(0.2 + 0.1 * np.sin(X["x"].to_numpy()))).astype(np.float64)
     features = {"x": Spline(n_knots=6), "c": Categorical(base="first")}
     return SuperGLM(family="poisson", selection_penalty=0.0, features=features).fit(X, y)
@@ -117,7 +130,7 @@ def test_the_bundle_lists_every_module_after_the_modules_it_imports():
 
 
 def test_the_page_carries_its_styles_inline_and_runs_no_script_of_its_own():
-    html = app_bundle()["html"]
+    html = _built_bundle()["html"]
     assert "<script" not in html.lower()
     assert html.count(notebook.PAGE_POLICY) == 1
     assert "/assets/" not in html
@@ -126,12 +139,12 @@ def test_the_page_carries_its_styles_inline_and_runs_no_script_of_its_own():
         assert f'<style data-asset="{sheet}">' in html
     # The bundle travels in the widget's state, one message under Databricks'
     # 5 MB limit for a widget message.
-    assert len(json.dumps(app_bundle())) < 2 * 2**20
+    assert len(json.dumps(_built_bundle())) < 2 * 2**20
 
 
 def test_the_bundle_omits_leading_type_declarations_and_keeps_code_on_its_lines(monkeypatch):
     """Keep the editor contracts available to TypeScript without sending them in every widget."""
-    contracts = next(m for m in app_bundle()["modules"] if m["path"] == "api/contracts.js")
+    contracts = next(m for m in _built_bundle()["modules"] if m["path"] == "api/contracts.js")
     assert "@typedef" not in contracts["source"].split("export const", 1)[0]
     preamble = (
         "// @ts-check\n\n/** Module notes. */\n"
@@ -153,7 +166,7 @@ def test_the_bundle_omits_leading_type_declarations_and_keeps_code_on_its_lines(
 def test_the_bundle_is_the_same_whatever_line_endings_the_checkout_wrote(monkeypatch):
     """A Windows checkout writes CRLF; the bundle a notebook receives is the same bytes."""
     real = notebook.read_app_asset
-    lf = app_bundle()
+    lf = _built_bundle()
     monkeypatch.setattr(
         notebook,
         "read_app_asset",
@@ -163,7 +176,7 @@ def test_the_bundle_is_the_same_whatever_line_endings_the_checkout_wrote(monkeyp
 
 
 def test_the_module_marker_never_occurs_in_the_app_itself():
-    for module in app_bundle()["modules"]:
+    for module in _built_bundle()["modules"]:
         assert MODULE_PREFIX not in notebook.read_app_asset(module["path"]).decode()
 
 
@@ -353,7 +366,7 @@ def test_published_cv_and_final_fit_tell_every_view(monkeypatch):
     from superglm import cross_validate
 
     rng = np.random.default_rng(20261008)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 240), "c": rng.choice(list("abc"), 240)})
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 120), "c": rng.choice(list("abc"), 120)})
     y = rng.poisson(np.exp(0.1 * np.sin(X["x"].to_numpy()))).astype(np.float64)
 
     def model():
@@ -361,12 +374,12 @@ def test_published_cv_and_final_fit_tell_every_view(monkeypatch):
         return SuperGLM(family="poisson", selection_penalty=0.0, features=features)
 
     supplied = cross_validate(
-        model(), X.iloc[:180], y[:180], cv=KFold(2, shuffle=True, random_state=0)
+        model(), X.iloc[:90], y[:90], cv=KFold(2, shuffle=True, random_state=0)
     )
     session = EditorSession.from_model(
-        model().fit(X.iloc[:180], y[:180]),
-        train_data=(X.iloc[:180], y[:180]),
-        validation_data=(X.iloc[180:], y[180:]),
+        model().fit(X.iloc[:90], y[:90]),
+        train_data=(X.iloc[:90], y[:90]),
+        validation_data=(X.iloc[90:], y[90:]),
         cv=supplied,
     )
     view = _QueueView()

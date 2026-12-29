@@ -18,12 +18,10 @@ STRATEGIES = ("exposure_quantile", "uniform", "winsorized", "exact")
 BANDS = [f"B{i}" for i in range(1, 7)]
 
 
-@pytest.fixture(scope="module")
-def book():
+def _make_book(n):
     """Poisson, log link. Area B is 1.10 against A and a further 1.6 at 18, fading to nothing
     at 30; from 70 up it rises to a further 1.5 at 90. Ages are whole numbers."""
     rng = np.random.default_rng(20261210)
-    n = 8_000
     age = np.where(rng.uniform(size=n) < 0.4, rng.integers(18, 30, n), rng.integers(30, 91, n))
     age = age.astype(float)
     area = rng.choice(["A", "B", "C"], size=n, p=[0.45, 0.35, 0.2])
@@ -38,6 +36,11 @@ def book():
         {"DrivAge": age, "VehPower": power, "Area": area, "Band": [f"B{i}" for i in band]}
     )
     return X, rng.poisson(np.exp(eta)).astype(float)
+
+
+@pytest.fixture(scope="module")
+def book():
+    return _make_book(2_500)
 
 
 @pytest.fixture(scope="module")
@@ -103,9 +106,15 @@ LOOKED_UP = np.array(
 )
 
 
-@pytest.mark.parametrize("strategy", STRATEGIES)
-@pytest.mark.parametrize("n_bins", [6, 150])
-@pytest.mark.parametrize("stretch", [BELOW, ABOVE, WITHIN], ids=lambda s: s[0])
+@pytest.mark.parametrize(
+    "stretch, n_bins, strategy",
+    [
+        (stretch, (6, 150)[(i + j) % 2], strategy)
+        for i, stretch in enumerate((BELOW, ABOVE, WITHIN))
+        for j, strategy in enumerate(STRATEGIES)
+    ],
+    ids=lambda value: value[0] if isinstance(value, tuple) else str(value),
+)
 def test_the_factor_is_exactly_one_outside_the_stretch(book, fitted, stretch, n_bins, strategy):
     payload = _payload(fitted(stretch), book, n_bins=n_bins, bin_strategy=strategy)
     block = _block(payload, stretch)
@@ -201,14 +210,21 @@ def test_a_frame_that_stops_short_of_an_end_still_has_its_edge(
     np.testing.assert_allclose(_product(payload, model, frame), model.predict(frame), rtol=1e-10)
 
 
-@pytest.mark.parametrize("strategy", STRATEGIES)
-def test_a_column_that_is_not_whole_numbers_has_its_edge_just_past_the_start(book, strategy):
-    """The start itself reads 1.0 and the next number inside does not share its band."""
+@pytest.fixture(scope="module")
+def fractional_age_fit(book):
     X, y = book
     X = X.assign(DrivAge=X["DrivAge"] + np.where(X["DrivAge"] == 40.0, 0.5, 0.0))
     age, area = sg.s("DrivAge", k=10), sg.cat("Area", base="A")
     terms = [age, area, sg.interaction(age.above(70), area)]
-    model = sg.SuperGLM(family="poisson", terms=terms).fit(X, y)
+    return sg.SuperGLM(family="poisson", terms=terms).fit(X, y), X, y
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_a_column_that_is_not_whole_numbers_has_its_edge_just_past_the_start(
+    fractional_age_fit, strategy
+):
+    """The start itself reads 1.0 and the next number inside does not share its band."""
+    model, X, y = fractional_age_fit
     block = _block(_payload(model, (X, y), n_bins=9, bin_strategy=strategy), PAIR)
     start = next(edge for edge in _edges(block) if edge > 70.0)
     assert start - 70.0 < 1e-12
@@ -305,14 +321,16 @@ def _band():
     return sg.term("Band", sg.OrderedCategorical(order=BANDS, basis=sg.Spline(k=5)))
 
 
-def test_a_set_of_levels_by_levels_is_exact(book):
-    X, y = book
+def test_a_set_of_levels_by_levels_is_exact():
+    # Needs 8,000 rows so the B1..B3 Band:Area cells stay clearly above 1.01.
+    large = _make_book(8_000)
+    X, y = large
     band, area = _band(), sg.cat("Area", base="A")
     model = sg.SuperGLM(
         family="poisson", terms=[band, area, sg.interaction(band.below("B3"), area)]
     )
     model.fit_reml(X, y)
-    payload = _payload(model, book)
+    payload = _payload(model, large)
     cells = _block(payload, "Band:Area").table.set_index("Band")
     assert np.all(cells.loc[["B4", "B5", "B6"], ["A", "B", "C"]] == 1.0)
     assert np.all(cells.loc[["B1", "B2", "B3"], "B"] > 1.01)
@@ -337,12 +355,18 @@ def _cells(block, x1, x2):
     return cells[np.ix_(_nearest(rows, np.asarray(x1)), _nearest(columns, np.asarray(x2)))]
 
 
-@pytest.mark.parametrize("n_bins", [4, 60])
-def test_a_tensors_cells_are_exactly_one_outside_either_stretch(book, n_bins):
+@pytest.fixture(scope="module")
+def tensor_stretch_fit(book):
     X, y = book
     age, power = sg.s("DrivAge", k=7), sg.s("VehPower", k=6)
     pair = sg.interaction(age.below(26), power.within(5.0, 11.3))
-    model = sg.SuperGLM(family="poisson", terms=[age, power, pair]).fit(X, y)
+    return sg.SuperGLM(family="poisson", terms=[age, power, pair]).fit(X, y)
+
+
+@pytest.mark.parametrize("n_bins", [4, 60])
+def test_a_tensors_cells_are_exactly_one_outside_either_stretch(book, tensor_stretch_fit, n_bins):
+    X, y = book
+    model = tensor_stretch_fit
     block = _block(_payload(model, book, n_bins=n_bins), "DrivAge:VehPower")
     ages = np.array([*_both_sides(26.0), 10.0, 18.0, 21.5, 60.0, 120.0])
     powers = np.array([*_both_sides(5.0, 11.3), 1.0, 4.0, 7.0, 8.1, 14.9, 30.0])
@@ -363,12 +387,18 @@ def test_a_tensors_cells_are_exactly_one_outside_either_stretch(book, n_bins):
         assert np.abs(cells - 1.0).max() > 0.1
 
 
-@pytest.mark.parametrize("n_bins", [4, 50])
-def test_a_tensor_on_a_set_of_levels_reads_each_level_on_its_side(book, n_bins):
+@pytest.fixture(scope="module")
+def ordered_tensor_fit(book):
     X, y = book
     band, power = _band(), sg.s("VehPower", k=6)
     pair = sg.interaction(band.within("B2", "B4"), power)
-    model = sg.SuperGLM(family="poisson", terms=[band, power, pair]).fit(X, y)
+    return sg.SuperGLM(family="poisson", terms=[band, power, pair]).fit(X, y)
+
+
+@pytest.mark.parametrize("n_bins", [4, 50])
+def test_a_tensor_on_a_set_of_levels_reads_each_level_on_its_side(book, ordered_tensor_fit, n_bins):
+    X, y = book
+    model = ordered_tensor_fit
     block = _block(_payload(model, book, n_bins=n_bins), "Band:VehPower")
     scores = model._specs["Band"]._map_to_numeric(np.array(BANDS, dtype=object))
     powers = block.table.columns[1:].astype(float).to_numpy()

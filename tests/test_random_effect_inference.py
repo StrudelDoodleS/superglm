@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import pickle
 import warnings
 
@@ -68,11 +69,14 @@ def _fit_pair(
     return dense, structured, X, y, exposure
 
 
+_shared_pair = functools.cache(_fit_pair)
+
+
 def test_random_effect_generic_term_surfaces_are_consistent():
     import matplotlib
 
     matplotlib.use("Agg")
-    _, model, X, _, _ = _fit_pair(fit_dense=False, max_reml_iter=2)
+    _, model, X, _, _ = _shared_pair(fit_dense=False, max_reml_iter=2)
     group = next(group for group in model._groups if group.name == "broker")
 
     term = model.term_inference("broker")
@@ -108,7 +112,7 @@ def test_large_random_effect_generic_term_surfaces_use_covariance_diagonal(monke
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    _, model, _, _, exposure = _fit_pair(
+    _, model, _, _, exposure = _shared_pair(
         fit_dense=False,
         n_levels=270,
         max_reml_iter=2,
@@ -289,7 +293,7 @@ def test_structured_selected_covariance_matches_dense_augmented_inverse(monkeypa
 
 
 def test_structured_covariance_boolean_selector_requires_exact_dimension():
-    _, structured, _, _, _ = _fit_pair(
+    _, structured, _, _, _ = _shared_pair(
         fit_dense=False,
         max_reml_iter=2,
     )
@@ -520,7 +524,7 @@ def test_structured_estimability_uses_centered_data_geometry():
 
 
 def test_random_effect_summary_uses_one_structured_group_row():
-    _, structured, _, _, _ = _fit_pair(fit_dense=False, max_reml_iter=2)
+    _, structured, _, _, _ = _shared_pair(fit_dense=False, max_reml_iter=2)
 
     row = next(row for row in structured.summary()._coef_rows if row.name == "broker")
 
@@ -562,9 +566,9 @@ def test_released_structured_state_keeps_compact_factors_and_support():
 
 
 def test_structured_state_has_no_dominant_square_array():
-    _, structured, _, _, _ = _fit_pair(
-        n_levels=270,
+    _, structured, _, _, _ = _shared_pair(
         fit_dense=False,
+        n_levels=270,
         max_reml_iter=2,
     )
     state = structured._linear_system_state
@@ -586,7 +590,7 @@ def test_structured_state_has_no_dominant_square_array():
 
 
 def test_random_effect_report_matches_dense_and_poisson_actual_expected():
-    dense, structured, X, y, exposure = _fit_pair()
+    dense, structured, X, y, exposure = _shared_pair()
     assert dense is not None
 
     dense_report = dense.random_effects("broker", exposure=exposure)
@@ -661,7 +665,7 @@ def test_random_effect_report_matches_dense_and_poisson_actual_expected():
 
 
 def test_random_effect_report_never_infers_exposure_from_offset():
-    _, structured, X, y, exposure = _fit_pair(fit_dense=False)
+    _, structured, X, y, exposure = _shared_pair()
 
     without_exposure = structured.random_effects("broker")
     assert without_exposure.table["exposure"].isna().all()

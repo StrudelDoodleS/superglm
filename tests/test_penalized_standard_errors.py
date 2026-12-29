@@ -975,15 +975,20 @@ def test_metrics_on_other_rows_keeps_no_factor_for_the_saved_models_note():
     model.fit(frame, y)
     other, y_other = frame.iloc[::-1].reset_index(drop=True), y[::-1].copy()
 
+    limit = 3.5 * 8 * (levels - 1) ** 2
+
     def held_after_reading() -> tuple[int, int]:
         metrics = model.metrics(other, y_other)
         shown = int(np.isfinite(metrics.coefficient_se["g"]).sum())
-        gc.collect()
-        return tracemalloc.get_traced_memory()[0], shown
+        held = tracemalloc.get_traced_memory()[0]
+        if held >= limit:
+            gc.collect()
+            held = tracemalloc.get_traced_memory()[0]
+        return held, shown
 
     _, (held, shown) = own_traced_peak(held_after_reading)
     assert shown == levels - 1
-    assert held < 3.5 * 8 * (levels - 1) ** 2, f"{held / (8 * (levels - 1) ** 2):.2f} arrays held"
+    assert held < limit, f"{held / (8 * (levels - 1) ** 2):.2f} arrays held"
 
 
 # ------------------------------------------------------------ row F: models saved by master

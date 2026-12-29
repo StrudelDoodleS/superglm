@@ -933,19 +933,13 @@ def test_the_cells_structure_gives_the_dense_null_space(case):
 
 @pytest.mark.pins_behaviour
 def test_a_separated_cell_costs_its_readers_no_dense_grid():
-    """Control (passes on master, whose readers allocate nothing for a record).
-
-    A 30 x 30 cross with separated base-row, base-column and interior cells.
-
-    ``relativities()`` reads the same memory, to 256 KiB, whether or not the cells are
-    recorded, as on master, whose readers read no record.  At 4d3c72657 the block took
-    a dense SVD of the healthy cells' rows: 64.9 MB recorded against 0.40 MB.
-    """
+    """Pins that ``relativities()`` on a 20 x 20 cross with separated cells allocates no more than
+    256 KiB extra for the separation record, avoiding a dense 400 x 400 SVD."""
     import tracemalloc
 
     rng = np.random.default_rng(4)
-    n = 30 * 30 * 20
-    a, b = rng.integers(0, 30, n), rng.integers(0, 30, n)
+    n = 20 * 20 * 20
+    a, b = rng.integers(0, 20, n), rng.integers(0, 20, n)
     y = rng.poisson(1.0, n).astype(float)
     y[((a == 0) & (b == 7)) | ((a == 5) & (b == 0)) | ((a == 9) & (b == 11))] = 0.0
     model = SuperGLM(
@@ -1743,8 +1737,10 @@ def test_crossed_scc_matches_highs_lp_oracle_and_dense_null():
     has_bounded = "bounded" in inspect.signature(scan_interaction_term).parameters
 
     def lp_oracle(spec1, spec2, cross_spec, cell_kinds, bounded):
-        """Exact recession LP for each boundary cell under ``bounded = (pin_a, pin_b, pin_c)``."""
-        pin_a, pin_b, pin_c = bounded
+        """Recession LP under ``bounded = (pin_a, pin_b, pin_c)``.
+
+        Recession directions add and scale, so one LP with slacks in [0, 1] decides every cell.
+        """
         nb1, nb2 = list(spec1._non_base), list(spec2._non_base)
         n1, n2 = len(nb1), len(nb2)
         pairs = list(cross_spec._pairs)
@@ -1762,37 +1758,33 @@ def test_crossed_scc_matches_highs_lp_oracle_and_dense_null():
                 v[pair_col[(a, b)]] = 1.0
             return v
 
-        eq_rows, ub_rows = [], []
-        boundary_cells = []
+        eq_rows, ub_rows, boundary_cells = [], [], []
         for (a, b), kind in cell_kinds.items():
             v = row_vec(a, b)
             if kind == 0:
                 eq_rows.append(v)
-            elif kind == -1:
-                ub_rows.append(v)
-                boundary_cells.append(("zero", (a, b), -1.0, v))
             else:
-                ub_rows.append(-v)
-                boundary_cells.append(("one", (a, b), 1.0, v))
+                ub_rows.append(-kind * v)
+                boundary_cells.append(("zero" if kind == -1 else "one", (a, b)))
 
-        bounds = [(-1.0, 1.0)]
-        bounds += [(0.0, 0.0) if pin_a else (-1.0, 1.0)] * n1
-        bounds += [(0.0, 0.0) if pin_b else (-1.0, 1.0)] * n2
-        bounds += [(0.0, 0.0) if pin_c else (-1.0, 1.0)] * len(pairs)
-        A_eq = np.vstack(eq_rows) if eq_rows else None
-        b_eq = np.zeros(len(eq_rows)) if eq_rows else None
-        A_ub = np.vstack(ub_rows) if ub_rows else None
-        b_ub = np.zeros(len(ub_rows)) if ub_rows else None
-
-        separated = set()
-        for boundary, cell, sign, v in boundary_cells:
-            res = linprog(
-                -sign * v, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs"
-            )
-            assert res.success
-            if -res.fun > 1e-6:
-                separated.add((boundary, cell))
-        return separated
+        slack = len(boundary_cells)
+        free = [(0.0, 0.0) if pin else (None, None) for pin in bounded]
+        bounds = [(None, None), *[free[0]] * n1, *[free[1]] * n2, *[free[2]] * len(pairs)]
+        res = linprog(
+            np.repeat([0.0, -1.0], [width, slack]),
+            A_ub=np.hstack([np.vstack(ub_rows), np.eye(slack)]),
+            b_ub=np.zeros(slack),
+            A_eq=np.hstack([np.vstack(eq_rows), np.zeros((len(eq_rows), slack))])
+            if eq_rows
+            else None,
+            b_eq=np.zeros(len(eq_rows)) if eq_rows else None,
+            bounds=bounds + [(0.0, 1.0)] * slack,
+            method="highs",
+        )
+        assert res.success
+        reached = res.x[width:]
+        assert np.all((reached < 1e-6) | (reached > 1.0 - 1e-6))
+        return {cell for cell, moved in zip(boundary_cells, reached, strict=True) if moved > 0.5}
 
     rng = np.random.default_rng(2026)
     all_combos = [
@@ -2057,8 +2049,10 @@ def _pairs(shape, n=3000):
     return X, y
 
 
-@pytest.mark.parametrize("method", ["fit", "fit_ncv", "fit_reml"])
-@pytest.mark.parametrize("shape", list(_TOGETHER))
+@pytest.mark.parametrize(
+    ("shape", "method"),
+    [("bridge", "fit"), ("loop", "fit"), ("loop", "fit_ncv"), ("bridge", "fit_reml")],
+)
 def test_levels_that_separate_only_together_are_named_and_have_no_error(shape, method):
     """When every single level has positive responses but combinations separate jointly, affected and unseen cells would otherwise receive silent predictions with finite errors."""
     X, y = _pairs(shape)

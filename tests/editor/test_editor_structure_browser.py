@@ -777,10 +777,8 @@ def test_a_waiting_range_is_a_dashed_box_until_refit_pins_it(open_editor_page):
         )
         _reload_editor(page, "curve")
         waiting = page.locator("#chart .pending-range")
+        waiting.get_by_text(" · waiting for refit").wait_for()
         assert waiting.count() == 1
-        assert (
-            waiting.locator(".pending-range-label").text_content().endswith(" · waiting for refit")
-        )
         assert page.locator("#chart .shape-range").count() == 0
         [staged] = session_payload(session)["curve"]["pending"]["ranges"]
         extent = page.evaluate(

@@ -31,22 +31,17 @@ from superglm.editor.splice import open as splice_open
 from superglm.editor.splice.apply import splice_with_edits
 from superglm.editor.splice.open import open_splice_pieces
 from superglm.editor.splice.view import SpliceModelView, global_key, is_splice, piece_key
-from tests._splice_editor_cases import (
-    U,
-    book,
-    build_case,
-    censored_case,
-    gg_body_case,
-    layer_case,
-    offset_case,
-    split_case,
-)
+from tests._splice_editor_cases import U, book, compact_case
+from tests._splice_editor_cases import compact_layer_case as layer_case
+from tests._splice_editor_cases import compact_split_case as split_case
 
 CASES = {"split": split_case, "layer": layer_case}
 
 
 def _open(case, terms=None, **kwargs):
     kwargs.setdefault("train_data", case.train_data)
+    kwargs.setdefault("with_se", False)
+    kwargs.setdefault("n_points", 50)
     return open_splice_pieces(case.splice, terms, **kwargs)
 
 
@@ -122,7 +117,7 @@ def test_terms_asked_for_by_column_or_key():
 
 def test_the_tail_shape_opens_no_term():
     """A10: a tail shape that varies with a column is not opened, by column or by key."""
-    case = build_case("tail_shape")
+    case = compact_case("tail_shape")
     view, _, pieces = _open(case)
     assert "tail.shape:group" in view._specs
     assert not any(key.startswith("shape:") for key in pieces["tail"].terms)
@@ -207,12 +202,12 @@ def test_an_unfitted_splice_is_refused():
 
 
 def test_a_piece_refitted_outside_the_splice_is_refused_in_the_librarys_words():
-    case = build_case("layer")
+    case = copy.deepcopy(layer_case())
     body = case.splice.body_
     rows = _rows(case, "body")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        body.fit_reml(case.X.iloc[rows], np.minimum(case.y[rows], U))
+        body.fit(case.X.iloc[rows], np.minimum(case.y[rows], U), lambdas=1.0)
     with pytest.raises(ValueError) as library:
         case.splice.predict(case.X)
     with pytest.raises(EditorValueError) as opened:
@@ -222,13 +217,13 @@ def test_a_piece_refitted_outside_the_splice_is_refused_in_the_librarys_words():
 
 
 def test_censored_rows_are_refused():
-    _refused(censored_case(), splice_open.CENSORED.format(n=5))
+    _refused(compact_case("censored"), splice_open.CENSORED.format(n=5))
 
 
 def test_a_column_not_named_by_a_string_is_refused():
     import superglm as sg
 
-    X, y, counts = book()
+    X, y, counts = book(400)
     X = X.rename(columns={"group": 7})
     splice = sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat(7)], method="layer")
     with warnings.catch_warnings():
@@ -247,7 +242,7 @@ def test_opening_arguments_the_editor_does_not_take_are_refused():
 
 
 def test_offsets_the_splice_needs_are_refused_in_the_librarys_words():
-    case = offset_case()
+    case = compact_case("offset")
     _refused(case, "offsets needs body.mean", train_data=(case.X, case.y, case.counts))
 
 
@@ -294,7 +289,7 @@ def test_terms_that_do_not_open_are_refused_by_name():
     case = split_case()
     for name in ("bogus", "body.mean:bogus", "exceedance:bogus"):
         _refused(case, splice_open.NOT_FOUND.format(name=name), EditorKeyError, terms=[name])
-    interaction = build_case("interaction")
+    interaction = compact_case("interaction")
     for name in ("body.mean:age:spread", "age:spread"):
         _refused(interaction, splice_open.INTERACTION.format(name=name), terms=[name])
     _, _, pieces = _open(interaction)
@@ -400,7 +395,7 @@ def test_no_edit_answers_with_the_opened_splice(method):
 def test_an_array_offset_reaches_its_piece_and_the_edited_law():
     """The body mean's array offset is the body's own offset on its rows, and the edited law
     reads it as the splice reads it."""
-    case = offset_case()
+    case = compact_case("offset")
     splice, offsets = case.splice, case.offsets
     view, terms = _edit(case)
     rows = _rows(case, "body")
@@ -441,13 +436,13 @@ def test_a_splice_term_is_shown_as_its_piece_shows_it(method):
 
 
 def test_a_generalized_gamma_body_opens():
-    case = gg_body_case()
+    case = compact_case("gg_body")
     _, _, pieces = _open(case)
     assert list(pieces["body"].terms) == ["mean:age", "mean:group", "scale:group"]
 
 
 def test_the_fit_in_force_is_the_splices_core_until_it_is_refitted():
-    case = build_case("layer")
+    case = copy.deepcopy(layer_case())
     view, _, _ = _open(case)
     other, _, _ = _open(case)
     assert is_splice(view) and is_splice(case.splice) and not is_splice(case.splice.body_)
@@ -457,7 +452,7 @@ def test_the_fit_in_force_is_the_splices_core_until_it_is_refitted():
     assert not _same_fit(view, SpliceModelView(split_case().splice, splits=_open(split_case())[1]))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        case.splice.fit_reml(case.X, case.y, case.counts)
+        case.splice.fit(case.X, case.y, case.counts, lambdas=case.splice.lambdas_)
     assert _fit_in_force(view) is not core
     assert view.piece_model("body").lss is case.splice.body_
 
@@ -465,7 +460,7 @@ def test_the_fit_in_force_is_the_splices_core_until_it_is_refitted():
 def test_the_reference_row_holds_every_column_at_its_centre():
     """Read over the rows of positive count alone: the case's rows of zero count would move
     the median age, the most frequent group and region, and the offset column's median."""
-    case = build_case("excluded_split")
+    case = compact_case("excluded_split")
     view, _, _ = _open(case)
     row = view.reference_row()
     kept = case.counts > 0
@@ -507,7 +502,7 @@ def test_rows_of_zero_count_are_never_read(kind):
     """The fit drops the rows of zero count before it reads an amount or an offset, so opening
     does too: their amounts read "not recorded" and the chance above's offset column is
     missing there. Each piece's rows, response and offset are still the fit's."""
-    case = build_case(kind)
+    case = compact_case(kind)
     view, _, _ = _open(case)
     kept = case.counts > 0
     y = np.where(kept, case.y, 0.0).astype(np.float64)
@@ -559,7 +554,7 @@ def test_a_term_on_the_chance_aboves_own_offset_opens_and_edits():
     import superglm as sg
     from superglm.editor.terms import term_weights_from_data
 
-    case = build_case("offset_term")
+    case = compact_case("offset_term")
     shift, counts = case.offsets["exceedance"], case.counts
     view, _, pieces = _open(case)
     session = pieces["exceedance"]
@@ -590,7 +585,7 @@ def test_a_term_on_the_chance_aboves_own_offset_opens_and_edits():
 def test_the_columns_the_fitted_chance_above_reads_are_checked_and_held():
     """Under the spline shorthand SuperGLM reads every column of X: a changed column it found
     for itself is not the fit's, and the reference row holds it so the splice can predict."""
-    case = build_case("auto_columns")
+    case = compact_case("auto_columns")
     assert "region" in case.splice.exceedance_._feature_order
     view, _, _ = _open(case)
     row = view.reference_row()
@@ -629,7 +624,7 @@ def test_an_offset_summed_from_mixed_sources_opens_within_its_rounding():
     """The fit sums the chance above's sources in declared order, opening the column and then
     the arrays' replacement: the two differ in the last bit and the frame the splice was
     fitted on opens. An offset off by more than that rounding on one row is refused."""
-    case = build_case("mixed_offsets")
+    case = compact_case("mixed_offsets")
     replacement = case.offsets["exceedance"]
     kept = case.counts > 0
     supplied = case.X["shift"].to_numpy()[kept] + replacement[kept]
@@ -650,7 +645,7 @@ def test_a_chance_above_that_kept_no_rows_opens_and_says_so():
     """A chance above fitted with retain_fit_state=False kept nothing to compare the rows
     with: opening goes ahead and says so, as a warning and as the piece session's notice. A
     chance above that kept its rows opens without it."""
-    case = build_case("code_compact")
+    case = compact_case("code_compact")
     sentence = splice_open.UNCHECKED_EXCEEDANCE_ROWS
     with pytest.warns(UserWarning, match=re.escape(sentence)):
         _, _, pieces = _open(case)
@@ -666,7 +661,7 @@ def test_the_reference_row_holds_a_category_only_the_chance_above_reads_at_a_fit
     """An integer-coded category read by the chance above alone is held at its most common
     fitted level on the rows of positive count, never at a median between levels, and the
     splice predicts on the row."""
-    case = build_case("code_compact")
+    case = compact_case("code_compact")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         view, _, _ = _open(case)
@@ -684,7 +679,7 @@ def test_a_series_offset_opens_on_a_frame_with_its_index_reset():
     was read first, shaped the Series against the reset index and raised a raw ValueError."""
     import superglm as sg
 
-    X, y, counts = book(1000)
+    X, y, counts = book(300)
     X.index += 100
     fitted = pd.Series(np.linspace(-0.2, 0.2, len(X)), index=X.index)
     splice = sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat("group")], exceedance_offset=fitted)

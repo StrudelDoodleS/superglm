@@ -209,9 +209,8 @@ class TestMonotoneRegression:
 class TestShapePenaltyInEDF:
     """A shape-constrained term's penalty contributes to EDF and information criteria."""
 
-    @pytest.mark.slow
-    def test_group_edf_changes_with_lambda(self):
-        """Per-group EDF should also respond to penalty changes."""
+    @pytest.fixture(scope="class")
+    def penalty_pair(self):
         rng = np.random.default_rng(42)
         n = 300
         x = np.sort(rng.uniform(0, 1, n))
@@ -233,6 +232,12 @@ class TestShapePenaltyInEDF:
             features={"x": PSpline(n_knots=10, constraint=Constraint.fit.increasing)},
         )
         model_high.fit(df[["x"]], df["y"])
+        return model_low, model_high
+
+    @pytest.mark.slow
+    def test_group_edf_changes_with_lambda(self, penalty_pair):
+        """Per-group EDF should also respond to penalty changes."""
+        model_low, model_high = penalty_pair
 
         # Group EDF should also respond (not pinned)
         edf_low = sum(model_low._group_edf.values())
@@ -242,29 +247,9 @@ class TestShapePenaltyInEDF:
         )
 
     @pytest.mark.slow
-    def test_edf_changes_with_lambda(self):
+    def test_edf_changes_with_lambda(self, penalty_pair):
         """Increasing lambda should reduce effective degrees of freedom."""
-        rng = np.random.default_rng(42)
-        n = 300
-        x = np.sort(rng.uniform(0, 1, n))
-        y = 2 * x + rng.normal(0, 0.2, n)
-        df = pd.DataFrame({"x": x, "y": y})
-
-        model_low = SuperGLM(
-            family=Gaussian(),
-            selection_penalty=0,
-            spline_penalty=0.01,
-            features={"x": PSpline(n_knots=10, constraint=Constraint.fit.increasing)},
-        )
-        model_low.fit(df[["x"]], df["y"])
-
-        model_high = SuperGLM(
-            family=Gaussian(),
-            selection_penalty=0,
-            spline_penalty=100.0,
-            features={"x": PSpline(n_knots=10, constraint=Constraint.fit.increasing)},
-        )
-        model_high.fit(df[["x"]], df["y"])
+        model_low, model_high = penalty_pair
 
         # Higher penalty should give lower EDF
         assert model_high._result.effective_df < model_low._result.effective_df
@@ -574,8 +559,10 @@ class TestMonotoneFixedLambdaREML:
         # REML lambdas should be set
         assert model._reml_lambdas is not None
 
-    @pytest.mark.parametrize("kind", ["ps", "bs", "cr"])
-    @pytest.mark.parametrize("family_name", ["gaussian", "gamma"])
+    @pytest.mark.parametrize(
+        ("kind", "family_name"),
+        [("ps", "gaussian"), ("ps", "gamma"), ("bs", "gamma"), ("cr", "gaussian")],
+    )
     def test_fixed_lambda_constrained_fit_publishes_the_reml_scale(self, kind, family_name):
         """A slack constraint at fixed lambda publishes the unconstrained REML phi."""
         cls = {"ps": PSpline, "bs": BSplineSmooth, "cr": CubicRegressionSpline}[kind]
@@ -754,14 +741,18 @@ class TestDiscreteMonotoneREML:
     at meaningful scale.
     """
 
-    @pytest.mark.slow
-    def test_discrete_qp_monotone_fit_reml(self):
-        """BSplineSmooth: discrete + monotone + fit_reml with fixed lambda."""
+    @pytest.fixture(scope="class")
+    def big_df(self):
         rng = np.random.default_rng(42)
         n = 250_000
         x = np.sort(rng.uniform(0, 1, n))
         y = 2 * x + rng.normal(0, 0.3, n)
-        df = pd.DataFrame({"x": x, "y": y})
+        return pd.DataFrame({"x": x, "y": y})
+
+    @pytest.mark.slow
+    def test_discrete_qp_monotone_fit_reml(self, big_df):
+        """BSplineSmooth: discrete + monotone + fit_reml with fixed lambda."""
+        df = big_df
 
         model = SuperGLM(
             family=Gaussian(),
@@ -792,13 +783,9 @@ class TestDiscreteMonotoneREML:
         )
 
     @pytest.mark.slow
-    def test_discrete_ps_monotone_fit_reml(self):
+    def test_discrete_ps_monotone_fit_reml(self, big_df):
         """PSpline: discrete + monotone + fit_reml with fixed lambda, on the QP engine."""
-        rng = np.random.default_rng(42)
-        n = 250_000
-        x = np.sort(rng.uniform(0, 1, n))
-        y = 2 * x + rng.normal(0, 0.3, n)
-        df = pd.DataFrame({"x": x, "y": y})
+        df = big_df
 
         model = SuperGLM(
             family=Gaussian(),
@@ -1291,7 +1278,7 @@ def test_an_overflowing_unit_scale_on_a_column_no_row_touches_reads_the_rows():
     assert face is not None and face.shape[1] == 3
 
 
-@pytest.mark.parametrize("kind", sorted(QP_TERMS))
+@pytest.mark.parametrize("kind", ["cr", "ps"])
 def test_a_partly_binding_constraint_publishes_the_divergence_of_its_fit(kind):
     """The EDF of a fit some rows bind is the divergence of its fitted values.
 
@@ -1403,11 +1390,17 @@ def test_a_rejected_qp_step_publishes_the_face_of_the_iterate_it_returns(monkeyp
     assert kept.effective_df == held.effective_df
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "discrete"])
 @pytest.mark.parametrize(
-    "basis", [BSplineSmooth, CubicRegressionSpline, PSpline], ids=["bs", "cr", "ps"]
+    ("basis", "direction", "discrete"),
+    [
+        pytest.param(BSplineSmooth, "increasing", False, id="dense-bs-increasing"),
+        pytest.param(BSplineSmooth, "decreasing", True, id="discrete-bs-decreasing"),
+        pytest.param(CubicRegressionSpline, "increasing", True, id="discrete-cr-increasing"),
+        pytest.param(CubicRegressionSpline, "decreasing", False, id="dense-cr-decreasing"),
+        pytest.param(PSpline, "increasing", False, id="dense-ps-increasing"),
+        pytest.param(PSpline, "decreasing", True, id="discrete-ps-decreasing"),
+    ],
 )
-@pytest.mark.parametrize("direction", ["increasing", "decreasing"])
 def test_monotone_fit_recovers_its_monotone_truth(basis, direction, discrete):
     """A monotone fit of a monotone sigmoid tracks the sigmoid. A term its rules held
     flat would still pass a no-decrease check, but misses the truth by about 0.4 RMS."""

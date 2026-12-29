@@ -7,6 +7,7 @@ the work before it reads the numbers.
 
 from __future__ import annotations
 
+import functools
 import subprocess
 import sys
 import threading
@@ -213,7 +214,7 @@ def test_dense_columns_meet_the_other_groups_on_several_threads(monkeypatch):
 
 def test_a_rebuild_reads_its_groups_weights_on_several_threads(monkeypatch):
     """A design whitened again at new smoothing parameters is the serial one to the bit."""
-    model, frame = _fitted("tweedie", 1)
+    model, frame = _fitted_serial("tweedie")
     dm, weights = model._dm, np.random.default_rng(8).uniform(0.5, 2.0, len(frame))
     lambdas = {name: 3.0 * value + 0.1 for name, value in model._reml_lambdas.items()}
 
@@ -561,7 +562,7 @@ def test_the_anchor_centred_gram_is_the_serial_one_on_several_threads(monkeypatc
     assert np.max(np.abs(serial[1] - X.T @ (W[:, None] * X)) / scale) < 1e-12
 
 
-def _book(n: int = 900):
+def _book(n: int = 450):
     rng = np.random.default_rng(20261222)
     frame = pd.DataFrame(
         {
@@ -602,6 +603,11 @@ def _fitted(case: str, n_jobs: int):
     return model, frame
 
 
+@functools.cache
+def _fitted_serial(case: str):
+    return _fitted(case, 1)
+
+
 def _reads(model, frame) -> dict:
     result = model.result
     return {
@@ -619,7 +625,7 @@ def test_a_fit_reads_the_same_on_one_thread_and_on_three(monkeypatch, case):
     The binned fit reaches the pooled products, and gives the numbers of the same fit with no
     row passes shared at all.
     """
-    alone, frame = _fitted(case, 1)
+    alone, frame = _fitted_serial(case)
     # The caller can finish every short block before a helper wakes. Hold the first
     # thread at the kernel until another thread has claimed a block of its own.
     with monkeypatch.context() as patch:

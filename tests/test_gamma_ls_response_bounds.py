@@ -202,11 +202,17 @@ def _weighted_problem(seed=546, n=4_000):
 def test_truncated_and_censored_intercepts_match_scipy_under_weights(semantics):
     paid, hit, weight, limit = _weighted_problem()
     # Prior weights reweight the law (shape w/cv^2); frequency weights replicate rows.
-    law_weight, mass = (weight, 1.0) if semantics == "prior" else (1.0, weight)
+    law_weight, mass = (weight, 1.0) if semantics == "prior" else (np.ones_like(weight), weight)
+    levels, index = np.unique(law_weight, return_inverse=True)
 
     def nll(t):
-        law = _law(*np.exp(t), law_weight)
-        rows = np.where(hit, law.logsf(limit), law.logpdf(paid)) - law.logsf(150.0)
+        mean, cv = np.exp(t)
+        shape = levels / cv**2
+        scale = mean / shape
+        upper = stats.gamma.logsf(limit, shape, scale=scale)
+        lower = stats.gamma.logsf(150.0, shape, scale=scale)
+        body = stats.gamma.logpdf(paid, shape[index], scale=scale[index])
+        rows = np.where(hit, upper[index], body) - lower[index]
         return -np.sum(mass * rows)
 
     fitted = _fit(

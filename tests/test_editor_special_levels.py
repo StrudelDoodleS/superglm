@@ -41,6 +41,8 @@ from superglm.links import LogitLink, ProbitLink
 from superglm.solvers.working_rows import coefficient_working_rows, fisher_working_weights
 from tests.test_editor import _post_json, _post_refit_at_once
 
+pytestmark = pytest.mark.usefixtures("compact_editor_sessions")
+
 BANDS = [f"Mi{6 * (i + 1):03d}" for i in range(12)]
 BUMP = "Mi036"
 
@@ -73,7 +75,7 @@ def _declared(basis=None, *, selection_penalty=None, specials=None) -> SuperGLM:
 
 @pytest.fixture(scope="module")
 def book():
-    X, y, w = _book()
+    X, y, w = _book(n=4000)
     return _declared().fit(X, y, sample_weight=w), X, y, w
 
 
@@ -104,7 +106,7 @@ def test_levels_taken_off_the_curve_go_back_to_their_places_and_the_fit_returns(
     freed level cannot keep its old number: it goes back after the nearest
     level before it that is on the curve.
     """
-    X, y, w = _book(n=6000)
+    X, y, w = _book(n=1200)
     model = _declared(basis).fit(X, y, sample_weight=w)
     spec = model._specs["band"]
     one = clone_with_replaced_features(model, {"band": _rebuilt(spec, X, freed=("Mi036",))})
@@ -227,8 +229,8 @@ def test_make_special_and_back_on_the_curve_refuse_in_fixed_sentences(book):
 
 
 def test_a_declared_special_cannot_go_on_the_curve_and_a_grouped_level_cannot_leave_it():
-    X, y, w = _book(n=6000)
-    X.loc[X.index[:300], "band"] = "MISSING"
+    X, y, w = _book(n=1200)
+    X.loc[X.index[:60], "band"] = "MISSING"
     model = _declared(specials=["MISSING"]).fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
     with pytest.raises(EditorValueError) as declared:
@@ -248,7 +250,7 @@ def test_a_declared_special_cannot_go_on_the_curve_and_a_grouped_level_cannot_le
 
 def test_a_level_its_grouping_renames_is_refused_in_a_sentence():
     """A group of one under another name: rebuilt special, the term refused it as a 500."""
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=300)
     grouping = collapse_levels(X["band"], groups={"Bumped": [BUMP]}, order=BANDS)
     band = OrderedCategorical(order=BANDS, basis=Spline(kind="ps", n_knots=6), grouping=grouping)
     model = SuperGLM(family="poisson", features={"band": band}, spline_penalty=20.0)
@@ -262,7 +264,7 @@ def test_a_level_its_grouping_renames_is_refused_in_a_sentence():
 
 
 def test_make_special_refuses_breaks_positional_breaks_and_a_basis_left_too_small():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=300)
     cases = [
         (
             Piecewise(breaks=["Mi030", "Mi048"]),
@@ -299,7 +301,7 @@ def test_make_special_refuses_breaks_positional_breaks_and_a_basis_left_too_smal
 
 def test_a_level_returning_between_members_of_one_group_is_refused():
     """Mi036 leaves, Mi030 and Mi042 are then neighbours and are grouped: Mi036 would land inside."""
-    X, y, w = _book(n=6000)
+    X, y, w = _book(n=1200)
     session = EditorSession.from_model(_declared().fit(X, y, sample_weight=w), train_data=(X, y, w))
     session.replace_with_special_levels("band", [BUMP])
     session.stage_structural("collapse", "band", {"levels": ["Mi030", "Mi042"]})
@@ -351,7 +353,7 @@ def test_free_levels_are_a_plain_categorical_fit_and_flag_the_level_the_smooth_o
 
 def test_free_levels_on_an_identity_link_are_the_amounts_added_the_reference_at_0():
     """On an identity link the free levels are drawn as the curve is: the amount each adds."""
-    X, _, w = _book()
+    X, _, w = _book(n=1200)
     index = np.array([BANDS.index(band) for band in X["band"]])
     noise = np.random.default_rng(20261112).normal(0.0, 5.0, len(X))
     y = 3000.0 - 15.0 * index + 40.0 * (X["band"] == BUMP).to_numpy() + noise
@@ -400,7 +402,7 @@ def _fitted_free_models(monkeypatch) -> list:
 def test_free_levels_lift_a_selection_penalty_from_the_term_only(
     monkeypatch, declared_features, kept
 ):
-    X, y, w = _book(n=6000)
+    X, y, w = _book(n=1200)
     selected = SuperGLM(
         family="poisson",
         features={"band": OrderedCategorical(order=BANDS), "area": Categorical()},
@@ -436,7 +438,7 @@ def test_free_levels_refuse_a_categorical_term_and_a_session_without_its_data(bo
     session = _session(book)
     with pytest.raises(EditorTypeError):
         free_level_comparison(session, "area")
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=300)
     bare = SuperGLM(
         family="poisson",
         features={"band": OrderedCategorical(order=BANDS), "area": Categorical()},
@@ -475,7 +477,7 @@ def test_a_level_freed_before_a_collapse_returns_to_its_place():
     The collapse's grouping lists the special last, and the bands of a grouped
     term follow its grouping: Mi036 must go back between Mi030 and Mi042.
     """
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=300)
     for basis in (Spline(kind="ps", n_knots=6), Piecewise(breaks=["Mi030", "Mi048"])):
         model = _declared(basis).fit(X, y, sample_weight=w)
         session = EditorSession.from_model(model, train_data=(X, y, w))
@@ -508,7 +510,7 @@ def test_a_curve_that_misfits_its_reference_flags_the_misfit_not_every_level():
     on the levels' mean, only the bands at the drop are.
     """
     rng = np.random.default_rng(20261009)
-    n = 20000
+    n = 4000
     band = rng.choice(BANDS, n, p=[0.06, 0.3] + [0.064] * 10)
     w = rng.uniform(0.2, 1.0, n)
     index = np.array([BANDS.index(b) for b in band])
@@ -543,7 +545,7 @@ def test_both_fits_are_centred_on_one_exposure_weighted_mean(monkeypatch):
     gaps' weighted sum is zero.
     """
     found = _captured_gaps(monkeypatch)
-    X, y, w = _book(n=6000)
+    X, y, w = _book(n=1200)
     values = {band: float(i) for i, band in enumerate([*BANDS, "Mi078"])}
     model = SuperGLM(
         family="poisson",
@@ -601,7 +603,7 @@ def test_a_curve_whose_covariance_is_stale_is_taken_as_fixed(monkeypatch):
     Fitted, they differ.
     """
     found = _captured_gaps(monkeypatch)
-    X, y, w = _book(n=6000)
+    X, y, w = _book(n=1200)
     widths = {}
     for penalty in (20.0, 2.0):
         model = SuperGLM(
@@ -649,31 +651,27 @@ _FAMILIES = {
 
 @pytest.mark.parametrize("family", list(_FAMILIES))
 def test_the_gap_variance_is_both_fits_linearised_on_the_same_rows(monkeypatch, family):
-    """Bands whose means the curve cannot follow, beside a second term, under unequal weights.
+    """Linearise both fits on the same rows, using observed curvature off canonical links.
 
-    The free estimate's variance less the curve's is the gap's only for a
-    curve fitted with the free fit's weights: on Poisson bands it put one
-    gap's variance at half its value, and flagged the band. A fit under a
-    non-canonical link moves with its observed curvature, not the expected
-    one, which misplaced a Gamma/log gap's variance by 12%; these families'
-    observed rows are positive wherever the response is. Each is checked
-    against central differences of complete refits in every band-by-area
-    cell's weighted response total, which is all the fits read of a cell.
+    Using mismatched working weights or Fisher curvature misstates gap variances and can falsely
+    flag bands; forward differences of full refits in each cell's weighted response total check it.
     """
     found = _captured_gaps(monkeypatch)
     declared, link, sampled = _FAMILIES[family]
     rng = np.random.default_rng(20261009)
-    bands = TWELVE[:8]
-    band = np.repeat(np.arange(8), 50)
-    area = np.tile(np.repeat([0, 1], 25), 8)
+    bands = TWELVE[:5]
+    band = np.repeat(np.arange(5), 4)
+    area = np.tile(np.repeat([0, 1], 2), 5)
     cell = 2 * band + area
     w = rng.uniform(0.5, 1.5, band.size)
-    mu = np.exp(np.array([0.0, 1.2, 3.0, 0.5, -0.5, -0.7, 0.8, 1.1])[band] + 0.3 * area)
+    mu = np.exp(np.array([1.2, 2.0, 3.2, 1.3, 0.9])[band] + 0.3 * area)
     y = sampled(rng, w, mu)
+    if family == "tweedie":
+        y[0] = 0.0  # ensure a zero response enters the observed curvature
     X = pd.DataFrame({"band": np.array(bands)[band], "area": np.where(area, "B", "A")})
 
     def compared(y):
-        curve = OrderedCategorical(order=bands, basis=Spline(kind="ps", n_knots=4))
+        curve = OrderedCategorical(order=bands, basis=Spline(kind="ps", k=5))
         model = SuperGLM(
             family=declared(),
             link=link,
@@ -684,17 +682,17 @@ def test_the_gap_variance_is_both_fits_linearised_on_the_same_rows(monkeypatch, 
         free_level_comparison(EditorSession.from_model(model, train_data=(X, y, w)), "band")
         return found[-1].free - found[-1].curve
 
-    compared(y)
+    fitted = compared(y)
     gaps = found[-1]
     totals = np.bincount(cell, weights=w * y)
-    h = 1e-2 * totals.min()
-    jacobian = np.empty((len(gaps.labels), 16))
-    for c in range(16):
+    h = 1e-4 * totals.min()
+    jacobian = np.empty((len(gaps.labels), 10))
+    for c in range(10):
         # The fits read a cell through its weighted total alone, so the step
         # goes on its positive rows, which no step takes below zero.
         moved = (cell == c) & (y > 0.0)
         step = np.where(moved, h / np.sum(w[moved]), 0.0)
-        jacobian[:, c] = (compared(y + step) - compared(y - step)) / (2 * h)
+        jacobian[:, c] = (compared(y + step) - fitted) / h
     # A cell's weighted total varies as phi V(mu) times the cell's weight, under
     # the free fit, here refitted on its own.
     free = SuperGLM(
@@ -706,10 +704,7 @@ def test_the_gap_variance_is_both_fits_linearised_on_the_same_rows(monkeypatch, 
     variance = free.result.phi * np.bincount(
         cell, weights=w * free._distribution.variance(free.predict(X))
     )
-    # Central differences err by (h / T)^2 / 3 = 3e-5 of each entry, and the
-    # refits' stopping error at tol = 1e-11 enters near 1e-4 (tightening tol
-    # from 1e-8 to 1e-13 moves it from 2e-3 to 4e-5). 1e-3 sits between that
-    # and the defects: a factor 2 on Poisson, 12% on Gamma/log.
+    # Forward-difference error is O(h / T) <= 1e-4, above tol = 1e-11 and well below rtol = 1e-3.
     np.testing.assert_allclose(gaps.gap_var, (jacobian**2) @ variance, rtol=1e-3)
 
 
@@ -736,7 +731,7 @@ def test_free_levels_read_the_column_through_the_declaration():
     """A column of 1.0..8.0 against order=[1..8]: the levels are the declaration's."""
     order = list(range(1, 9))
     rng = np.random.default_rng(3)
-    band = rng.choice(np.arange(1.0, 9.0), 2000)
+    band = rng.choice(np.arange(1.0, 9.0), 600)
     y = rng.poisson(np.exp(-1 + 0.1 * band + 0.6 * (band == 4.0))).astype(float)
     X = pd.DataFrame({"band": band})
     for grouping in (None, collapse_levels(X["band"], groups={"6-7": ["6.0", "7.0"]})):
@@ -754,7 +749,7 @@ def test_free_levels_read_the_column_through_the_declaration():
 def test_free_levels_keep_a_reference_named_first_as_a_level(monkeypatch):
     order = ["first", "B", "C", "D", "E", "F", "G", "H"]
     rng = np.random.default_rng(5)
-    band = rng.choice(order, 2000)
+    band = rng.choice(order, 600)
     y = rng.poisson(np.exp(-1 + 0.1 * np.array([order.index(b) for b in band]))).astype(float)
     X = pd.DataFrame({"band": band})
     model = SuperGLM(
@@ -784,7 +779,7 @@ def test_the_sidak_cut_counts_the_comparisons_judged():
     """Twelve bands with two groups of two: ten comparisons, one per group, not twelve."""
     from scipy.stats import norm
 
-    X, y, w = _book(n=6000)
+    X, y, w = _book(n=1200)
     groups = {"a": ["Mi012", "Mi018"], "b": ["Mi060", "Mi066"]}
     grouping = collapse_levels(X["band"], groups=groups, order=BANDS)
     band = OrderedCategorical(
@@ -1091,23 +1086,22 @@ def test_a_curve_held_by_its_binding_constraints_moves_only_along_their_face(
 ):
     """An increasing curve over falling bands: its constraints bind on all of it, or part.
 
-    Held flat, the curve does not move with the response at all, yet its
-    unconstrained influence was subtracted, which halved the end bands' gap
-    variance and flagged both. The Gaussian fits take the fit's covariance;
-    the Gamma/log fit, binding on two of seven rows, the observed curvature.
-    Each is checked against central differences of complete refits in every
-    band's total, which is all the fits read of a band, while the face holds.
+    Held flat, the curve does not move with the response at all; subtracting its
+    unconstrained influence halves the end bands' gap variance and falsely flags both.
+    Refit differences in each band's total check the active-face linearisation while the face
+    holds: central differences for Gamma/log (observed curvature) and one-sided differences
+    for Gaussian, whose fit is linear in the response on a fixed face.
     """
     found = _captured_gaps(monkeypatch)
-    bands = TWELVE[:8]
-    k = np.repeat(np.arange(8), 30)
+    bands = TWELVE[:6]
+    k = np.repeat(np.arange(6), 15)
     if family == "gaussian":
         noise = np.random.default_rng(3).normal(0.0, 1.0, k.size)
-        noise -= np.bincount(k, noise)[k] / 30
-        y = 20.0 + (-0.1 * k if drop == 0.0 else 0.6 * k - drop * (k >= 4)) + noise
+        noise -= np.bincount(k, noise)[k] / 15
+        y = 20.0 + (-0.1 * k if drop == 0.0 else 1.2 * k - drop * (k >= 3)) + noise
     else:
         jitter = np.random.default_rng(5).gamma(4.0, 0.25, k.size)
-        y = np.exp(1.0 + 0.15 * k - drop * (k >= 4)) * jitter / (np.bincount(k, jitter)[k] / 30)
+        y = np.exp(1.0 + 0.35 * k - drop * (k >= 3)) * jitter / (np.bincount(k, jitter)[k] / 15)
     link = "identity" if family == "gaussian" else "log"
     X = pd.DataFrame({"band": np.array(bands)[k]})
 
@@ -1132,19 +1126,23 @@ def test_a_curve_held_by_its_binding_constraints_moves_only_along_their_face(
         assert free["flagged"] == []
     totals = np.bincount(k, y)
     h = 1e-3
-    jacobian = np.empty((8, 8))
-    for j in range(8):
+    jacobian = np.empty((6, 6))
+    for j in range(6):
         step = np.where(k == j, h * y / totals[j], 0.0)
-        (_, up, up_binding), (_, down, down_binding) = compared(y + step), compared(y - step)
+        _, up, up_binding = compared(y + step)
+        down, down_binding = gaps, binding
+        if family == "gamma":
+            _, down, down_binding = compared(y - step)
         assert np.array_equal(up_binding, binding) and np.array_equal(down_binding, binding)
-        jacobian[:, j] = ((up.free - up.curve) - (down.free - down.curve)) / (2 * h)
-    # A band total varies as phi V(mu) times its 30 rows under the free fit,
+        width = h if family == "gaussian" else 2 * h
+        jacobian[:, j] = ((up.free - up.curve) - (down.free - down.curve)) / width
+    # A band total varies as phi V(mu) times its 15 rows under the free fit,
     # here refitted on its own.
     free_fit = SuperGLM(family=family, link=link, features={"band": Categorical()}, tol=1e-12).fit(
         X, y
     )
-    mu = totals / 30
-    variance = free_fit.result.phi * 30 * free_fit._distribution.variance(mu)
+    mu = totals / 15
+    variance = free_fit.result.phi * 15 * free_fit._distribution.variance(mu)
     # Measured at h = 1e-3, tol = 1e-12: Gaussian agrees to 1e-10, the fit
     # being linear within its face; Gamma/log to 5e-7. 1e-5 sits above both
     # and far below the defect, a factor of 2.

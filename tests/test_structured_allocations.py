@@ -259,7 +259,7 @@ def test_large_dominant_builder_never_requests_full_p_by_p_storage(monkeypatch):
 # unfixed route kept the triangles and the level Grams (two such stacks) on its
 # system, its published factor and its pickle, and formed several more in the
 # pass and the signed assembly.  Byte counts, never wall time.
-_WIDE = dict(K=400, Q=60, n=2400, k=5)
+_WIDE = dict(K=200, Q=60, n=1200, k=5)
 
 
 @functools.cache
@@ -363,7 +363,7 @@ def test_a_fitted_fs_model_keeps_and_pickles_no_stack_of_level_triangles(_wide_b
 
 
 @pytest.mark.parametrize("signed", [False, True])
-def test_an_fs_leaf_pass_forms_no_stack_beyond_what_the_step_reads(_wide_border_fs_fit, signed):
+def test_an_fs_leaf_pass_forms_no_stack_beyond_what_the_step_reads(signed):
     """Opus review P1: fails on the unfixed pass, which peaked at 3.0 stacks of level
     triangles on Fisher rows and 7.0 on signed rows.
 
@@ -379,7 +379,7 @@ def test_an_fs_leaf_pass_forms_no_stack_beyond_what_the_step_reads(_wide_border_
         get_structured_layout,
     )
 
-    model, p = _wide_border_fs_fit
+    model, p = _wide_border_fs_model("poisson")
     K = _WIDE["K"]
     system = model._linear_system_state.system
     layout = get_structured_layout(
@@ -407,9 +407,7 @@ def test_an_fs_leaf_pass_forms_no_stack_beyond_what_the_step_reads(_wide_border_
     assert built.leaf.triangles is None
 
 
-def test_the_fs_build_after_a_compile_frees_the_stack_the_compile_pinned(
-    _wide_border_fs_fit, monkeypatch
-):
+def test_the_fs_build_after_a_compile_frees_the_stack_the_compile_pinned(monkeypatch):
     """#432 (cold numba cache): one collection at the next build frees a compile's stack.
 
     Numba's type inference keeps the overload failures it meets in reference
@@ -418,8 +416,8 @@ def test_the_fs_build_after_a_compile_frees_the_stack_the_compile_pinned(
     leaf data and the signed pseudo-rows (one stack, ``8 K p^2`` bytes) until
     a full collection, which a fit rarely reaches.  Numba keeps them only
     while its overload resolution is cold in the process, so the factor's
-    caller keeps such a failure itself; an uncached copy of the trial kernel
-    makes the factor compile it.  Automatic collection is held off (the
+    caller holds a reference cycle itself while a one-line kernel compiles
+    alongside the trial kernel.  Automatic collection is held off (the
     collector stays enabled), so only the build's own collection can free
     the cycle.  The next build after the compile frees the stack, and a build
     with no compile since collects nothing.  Fails without
@@ -437,7 +435,7 @@ def test_the_fs_build_after_a_compile_frees_the_stack_the_compile_pinned(
         get_structured_layout,
     )
 
-    model, _ = _wide_border_fs_fit
+    model, _ = _wide_border_fs_model("poisson")
     K, k = _WIDE["K"], _WIDE["k"]
     system = model._linear_system_state.system
     layout = get_structured_layout(
@@ -446,12 +444,15 @@ def test_the_fs_build_after_a_compile_frees_the_stack_the_compile_pinned(
     n = model._dm.n
     rng = np.random.default_rng(5)
     kernel = block_leaves._signed_trials
-    options = {
-        key: value
-        for key, value in kernel.targetoptions.items()
-        if key not in ("cache", "nopython")
-    }
-    monkeypatch.setattr(block_leaves, "_signed_trials", numba.njit(**options)(kernel.py_func))
+
+    def one_line(value):
+        return value + 1.0
+
+    # Match the trial kernel's module so the compile listener records it.
+    one_line.__module__ = kernel.py_func.__module__
+    one_line.__name__ = kernel.py_func.__name__
+    fresh = numba.njit(one_line)
+    monkeypatch.setattr(block_leaves, "_signed_trials", lambda *args: fresh(1.0) and kernel(*args))
     q = len(system.operator.small_indices)
     layout_cache = model._dm._structured_layout_cache
 
@@ -511,53 +512,55 @@ def test_the_first_build_after_warmup_does_not_collect(monkeypatch) -> None:
     A warmup that compiles marks a compile, and the process then paid one
     full collection on its first fit: 0.15 s on a 30,000-row ``sz`` sentinel.
     The frames warmup's compiles keep hold no fit's arrays, so it drops its
-    mark (``forget_compiles``).  Fails without it: one collection.  Each
-    family's build follows its own marked compile and warmup; one test runs
-    both, so the process compiles warmup's kernels once.
+    mark (``forget_compiles``).  Fails without it: one collection.  Warmup's
+    stage table is trimmed to one unit, since dropping the compile mark does
+    not depend on which kernels compile.
     """
     import gc
 
     import superglm
-    from superglm import _numba_compile
+    from superglm import _numba_compile, _warmup
     from superglm.solvers._structured import block_leaves
     from superglm.solvers._structured.layout import (
         get_structured_layout,
     )
 
-    collections = {}
-    for family_name in ("poisson", "tweedie"):
-        model, _ = _wide_border_fs_model(family_name)
-        system = model._linear_system_state.system
-        layout = get_structured_layout(
-            model._dm, model._groups, dominant_group_index=system.dominant_group_index
+    unit = "small_a"
+    stages = tuple(stage for stage in _warmup._STAGES if stage[0] == unit)
+    assert stages
+    monkeypatch.setattr(_warmup, "_STAGES", stages)
+    model, _ = _wide_border_fs_model("poisson")
+    system = model._linear_system_state.system
+    layout = get_structured_layout(
+        model._dm, model._groups, dominant_group_index=system.dominant_group_index
+    )
+    n = model._dm.n
+    rng = np.random.default_rng(9)
+    layout_cache = model._dm._structured_layout_cache
+    collected = []
+
+    def count(phase, info):
+        if phase == "start" and info["generation"] == 2:
+            collected.append(phase)
+
+    block_leaves.release_leaf_memo(layout_cache)
+    _numba_compile._compiled[0] = True  # a compile inside warmup
+    with monkeypatch.context() as scoped:
+        # Four compile workers, whatever the suite pinned; the build stays as pinned.
+        scoped.setenv("SUPERGLM_N_JOBS", "4")
+        superglm.warmup()
+    thresholds = gc.get_threshold()
+    gc.set_threshold(0)  # no automatic collection; the collector stays enabled
+    gc.callbacks.append(count)
+    try:
+        block_leaves.build_factor_smooth_leaf_system(
+            layout, rng.uniform(0.5, 1.5, n), rng.normal(size=n), signed=True
         )
-        n = model._dm.n
-        rng = np.random.default_rng(9)
-        layout_cache = model._dm._structured_layout_cache
-        collected = collections[family_name] = []
-
-        def count(phase, info, collected=collected):
-            if phase == "start" and info["generation"] == 2:
-                collected.append(phase)
-
+    finally:
+        gc.callbacks.remove(count)
+        gc.set_threshold(*thresholds)
         block_leaves.release_leaf_memo(layout_cache)
-        _numba_compile._compiled[0] = True  # a compile inside warmup
-        with monkeypatch.context() as scoped:
-            # Four compile workers, whatever the suite pinned; the build stays as pinned.
-            scoped.setenv("SUPERGLM_N_JOBS", "4")
-            superglm.warmup()
-        thresholds = gc.get_threshold()
-        gc.set_threshold(0)  # no automatic collection; the collector stays enabled
-        gc.callbacks.append(count)
-        try:
-            block_leaves.build_factor_smooth_leaf_system(
-                layout, rng.uniform(0.5, 1.5, n), rng.normal(size=n), signed=True
-            )
-        finally:
-            gc.callbacks.remove(count)
-            gc.set_threshold(*thresholds)
-            block_leaves.release_leaf_memo(layout_cache)
-    assert collections == {"poisson": [], "tweedie": []}
+    assert collected == []
 
 
 @pytest.fixture(scope="module")

@@ -141,33 +141,36 @@ def test_carrier_rounding_is_separate_from_exact_plan_identity(family, monkeypat
     assert rebound_plan_mismatch(other, original.plan_identifier, stored_sum) == "identifier"
 
 
-@pytest.mark.parametrize("bounded", [False, True])
-def test_public_families_fresh_process_serialization_without_development_imports(
-    tmp_path, family, bounded
-):
+def test_public_families_fresh_process_serialization_without_development_imports(tmp_path, family):
+    """Complete and bounded ``LogLogisticLSS`` and ``LomaxLSS`` saves must load and predict without dev dependencies."""
     import joblib
 
     from superglm import LomaxLSS
 
-    rng = np.random.default_rng(401)
     frame = pd.DataFrame({"unused": np.zeros(160)})
-    for f in (family, LomaxLSS()):
-        y = f.quantile(rng.uniform(0.01, 0.99, len(frame)), np.tile([2.0, 3.0], (len(frame), 1)))
-        options = {}
-        if bounded:
-            options = {"truncation": (0.0, 8.0), "censored": y > 3.0}
-            y = np.minimum(y, 3.0)
-        model = SuperLSS(f, f.scale(), f.shape()).fit(frame, y, **options)
-        artifact = tmp_path / (type(f).__name__ + ".pkl")
-        artifact.write_bytes(pickle.dumps(model))
-        jobfile = artifact.with_suffix(".joblib")
-        joblib.dump(model, jobfile)
-        plan = f.bind_likelihood(y, weights(np.ones(len(y))), COMPLETE_OBSERVATION)
-        restored = pickle.loads(pickle.dumps(plan))
-        assert restored.plan_identifier == plan.plan_identifier
-        f.validate_likelihood_plan(y, restored)
-        np.testing.assert_array_equal(joblib.load(jobfile).predict(frame), model.predict(frame))
-        script = """
+    artifacts = []
+    for bounded in (False, True):
+        rng = np.random.default_rng(401)
+        for f in (family, LomaxLSS()):
+            y = f.quantile(
+                rng.uniform(0.01, 0.99, len(frame)), np.tile([2.0, 3.0], (len(frame), 1))
+            )
+            options = {}
+            if bounded:
+                options = {"truncation": (0.0, 8.0), "censored": y > 3.0}
+                y = np.minimum(y, 3.0)
+            model = SuperLSS(f, f.scale(), f.shape()).fit(frame, y, **options)
+            artifact = tmp_path / f"{type(f).__name__}-{bounded}.pkl"
+            artifact.write_bytes(pickle.dumps(model))
+            jobfile = artifact.with_suffix(".joblib")
+            joblib.dump(model, jobfile)
+            artifacts += [str(artifact), str(jobfile)]
+            plan = f.bind_likelihood(y, weights(np.ones(len(y))), COMPLETE_OBSERVATION)
+            restored = pickle.loads(pickle.dumps(plan))
+            assert restored.plan_identifier == plan.plan_identifier
+            f.validate_likelihood_plan(y, restored)
+            np.testing.assert_array_equal(joblib.load(jobfile).predict(frame), model.predict(frame))
+    script = """
 import sys, importlib.abc
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
@@ -176,16 +179,15 @@ class Block(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Block())
 import pickle, joblib, numpy as np, pandas as pd
 from superglm import LomaxLSS, LogLogisticLSS
-m=pickle.load(open(sys.argv[1],'rb'))
-other=joblib.load(sys.argv[2])
 frame=pd.DataFrame({'unused':np.zeros(2)})
-np.testing.assert_array_equal(m.predict(frame),other.predict(frame))
-assert m.family.to_config()==other.family.to_config()
-assert np.isfinite(m.predict_quantile(frame,.9)).all()
+assert len(sys.argv) == 9
+for saved, dumped in zip(sys.argv[1::2], sys.argv[2::2]):
+    m=pickle.load(open(saved,'rb'))
+    other=joblib.load(dumped)
+    np.testing.assert_array_equal(m.predict(frame),other.predict(frame))
+    assert m.family.to_config()==other.family.to_config()
+    assert np.isfinite(m.predict_quantile(frame,.9)).all()
 """
-        subprocess.run(
-            [sys.executable, "-c", script, str(artifact), str(jobfile)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+    subprocess.run(
+        [sys.executable, "-c", script, *artifacts], check=True, capture_output=True, text=True
+    )

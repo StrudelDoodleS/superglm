@@ -1,6 +1,7 @@
 """Fit-time shape rules on a ``Piecewise`` line."""
 
 import re
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -46,6 +47,7 @@ def _fit_lss(rule, **options):
     return model.fit_reml(*_rows())
 
 
+@cache
 def _log_curve(rule, method, **options):
     """The fitted line over ``_GRID``, against its value at the base knot."""
     frame = pd.DataFrame({"x": np.append(_GRID, 4.0), "z": 0.5})

@@ -276,8 +276,14 @@ def _piece_laws(splice, rows):
     return survival, integral
 
 
-def test_the_splices_curve_integrates_each_rows_survival(book, splice):
+@pytest.fixture(scope="module")
+def quotes(book):
     X, y = book
+    return X.iloc[:600], y[:600]
+
+
+def test_the_splices_curve_integrates_each_rows_survival(quotes, splice):
+    X, y = quotes
     grid = np.array([500.0, 2500.0, 6000.0, 7990.0, THRESHOLD, 11000.0, 20000.0])
     result = sg.splice_mean_excess(splice, X, y, thresholds=grid, min_above=20, redraws=19)
     rows = pd.DataFrame({"g": pd.Categorical(LEVELS, categories=LEVELS)})
@@ -290,8 +296,8 @@ def test_the_splices_curve_integrates_each_rows_survival(book, splice):
     assert result.table["expected_above"].to_numpy() == pytest.approx(above, rel=1e-9, abs=0)
 
 
-def test_the_band_is_the_envelope_of_redraws_through_the_splices_quantile(book, splice):
-    X, y = book
+def test_the_band_is_the_envelope_of_redraws_through_the_splices_quantile(quotes, splice):
+    X, y = quotes
     result = sg.splice_mean_excess(splice, X, y, redraws=39, seed=11)
     grid = result.table["threshold"].to_numpy()
     rng = np.random.default_rng(11)
@@ -311,12 +317,12 @@ def test_the_band_is_the_envelope_of_redraws_through_the_splices_quantile(book, 
     _clean(result)
 
 
-def test_the_default_thresholds_are_drawn_from_the_splice_never_from_y(book, splice):
+def test_the_default_thresholds_are_drawn_from_the_splice_never_from_y(quotes, splice):
     """The default grid is mean_excess's default candidates of one draw of the rows from the
     splice, on the seed's second stream: other amounts on the same rows read the same grid, so
     the data's curve is exchangeable with its redraws. The data's columns are plain counts and
     means of y."""
-    X, y = book
+    X, y = quotes
     result = sg.splice_mean_excess(splice, X, y, redraws=19, seed=3)
     rng = np.random.default_rng(np.random.SeedSequence(3, spawn_key=(1,)))
     drawn = splice.predict_quantile(X, rng.uniform(MARGIN, 1.0 - MARGIN, len(X)))
@@ -331,11 +337,11 @@ def test_the_default_thresholds_are_drawn_from_the_splice_never_from_y(book, spl
     assert table["mean_excess"].to_numpy() == pytest.approx(plain, rel=1e-10, abs=0)
 
 
-def test_a_threshold_the_data_never_pass_stays_in_the_table_without_a_band(book, splice):
+def test_a_threshold_the_data_never_pass_stays_in_the_table_without_a_band(quotes, splice):
     """A threshold enters the band only where every curve, the data's and each redraw's, has a
     value above it: one rule for all of them. The band over the others is the envelope of the
     same redraws there."""
-    X, y = book
+    X, y = quotes
     below = np.minimum(y, THRESHOLD)
     grid = np.array([2000.0, 5000.0, 9000.0])
     result = sg.splice_mean_excess(splice, X, below, thresholds=grid, redraws=19, seed=5)
@@ -415,8 +421,8 @@ def test_values_above_far_beyond_the_splice_leave_the_band(book, splice):
     assert result.table.loc[first_above, "outside"].all()
 
 
-def test_counts_read_as_repeated_rows(book, splice):
-    X, y = book
+def test_counts_read_as_repeated_rows(quotes, splice):
+    X, y = quotes
     counts = np.where(np.arange(len(y)) % 5 == 0, 2, 1)
     weighted = sg.splice_mean_excess(splice, X, y, sample_weight=counts, redraws=19)
     index = np.repeat(np.arange(len(y)), counts)

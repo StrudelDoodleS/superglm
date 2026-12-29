@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -19,6 +20,7 @@ from superglm.validation import _normalized_gini
 from tests._splice_editor_cases import U, book
 
 FOLDS = KFold(3, shuffle=True, random_state=2)
+SCORE_FOLDS = KFold(2, shuffle=True, random_state=2)
 SCORES = ("nll", "crps", "gini", "actual_expected")
 
 
@@ -32,8 +34,7 @@ class _Stored:
 
 @pytest.fixture(scope="module")
 def rows():
-    """1,500 made claims, a few of zero count, with ``shift``, a column an offset can name."""
-    X, y, counts = book(1_500)
+    X, y, counts = book(600)
     return X.assign(shift=np.linspace(-0.2, 0.2, len(y))), y, counts
 
 
@@ -65,24 +66,35 @@ def _at(offsets, rows):
     return {k: v if isinstance(v, str) else v[rows] for k, v in (offsets or {}).items()} or None
 
 
+@pytest.fixture(scope="module")
+def scored_folds(rows):
+    X, y, counts = rows
+
+    @cache
+    def run(method, counted, offsets):
+        return sg.cross_validate(
+            _splice(method, _offsets(method, len(y)) if offsets else None),
+            X,
+            y,
+            cv=SCORE_FOLDS,
+            sample_weight=counts if counted else None,
+            return_oof=True,
+            error_score="raise",
+        )
+
+    return run
+
+
 @pytest.mark.parametrize("offsets", [False, True], ids=["no_offsets", "offsets"])
 @pytest.mark.parametrize("counted", [False, True], ids=["claims", "counts"])
 @pytest.mark.parametrize("method", ["split", "layer"])
-def test_every_score_is_the_one_a_by_hand_fold_gets(rows, method, counted, offsets):
+def test_every_score_is_the_one_a_by_hand_fold_gets(rows, scored_folds, method, counted, offsets):
     """Fold scores, pooled scores, EDF and out-of-fold means match fitting a fresh splice on
     each fold's training rows and scoring held-out rows directly."""
     X, y, counts = rows
     weights = counts if counted else None
     declared = _offsets(method, len(y)) if offsets else None
-    result = sg.cross_validate(
-        _splice(method, declared),
-        X,
-        y,
-        cv=FOLDS,
-        sample_weight=weights,
-        return_oof=True,
-        error_score="raise",
-    )
+    result = scored_folds(method, counted, offsets)
     assert result.builtin_scores == SCORES and result.fit_mode == "fit_reml"
     sums = np.zeros((3, 2))
     for fold, (train, test) in enumerate(result.fold_indices):
@@ -159,14 +171,12 @@ def test_a_warm_fold_starts_every_piece_from_the_first_folds_smoothing(rows, mon
 
 
 @pytest.mark.parametrize("source", ["from_models", "edited"])
-def test_the_declaration_is_cross_validated_not_the_fit_or_its_edits(rows, source):
+def test_the_declaration_is_cross_validated_not_the_fit_or_its_edits(rows, source, scored_folds):
     """A splice built via ``Splice.from_models`` or edited by hand cross-validates from its
     declared piece templates, without carrying edits or mutating the input splice."""
     X, y, counts = rows
-    declared = _splice()
-    expected = sg.cross_validate(declared, X, y, cv=FOLDS, sample_weight=counts)
     if source == "from_models":
-        config = declared._config
+        config = _splice()._config
         splice = sg.Splice.from_models(
             body=config.body, tail=config.tail, exceedance=config.exceedance, threshold=U
         )
@@ -178,7 +188,8 @@ def test_the_declaration_is_cross_validated_not_the_fit_or_its_edits(rows, sourc
         splice = session.to_model()
         assert not np.allclose(splice.predict(X), fitted.predict(X))
         before = splice.predict(X)
-    result = sg.cross_validate(splice, X, y, cv=FOLDS, sample_weight=counts)
+    result = sg.cross_validate(splice, X, y, cv=SCORE_FOLDS, sample_weight=counts)
+    expected = scored_folds("split", True, False)
     pd.testing.assert_frame_equal(
         result.fold_scores[list(SCORES)], expected.fold_scores[list(SCORES)]
     )
@@ -192,7 +203,8 @@ def test_a_fold_with_no_loss_above_the_threshold_fails_alone(rows):
     raised."""
     X, y, _ = rows
     below, everything = np.flatnonzero(y <= U), np.arange(len(y))
-    folds = [(below[:800], below[800:]), (everything[::2], everything[1::2])]
+    split = len(below) // 2
+    folds = [(below[:split], below[split:]), (everything[::2], everything[1::2])]
     result = sg.cross_validate(_splice(), X, y, cv=_Stored(folds))
     assert result.fold_scores.loc[0, list(SCORES)].isna().all()
     assert not result.fold_scores.loc[0, "converged"]
@@ -388,7 +400,7 @@ def test_a_splice_fitted_with_censored_rows_is_refused(rows, method):
 
 def test_a_fold_of_only_zero_counts_leaves_every_mean(rows):
     X, y, _ = rows
-    counts = np.where(np.arange(len(y)) < 500, 0.0, 1.0)
+    counts = np.where(np.arange(len(y)) < len(y) // 3, 0.0, 1.0)
     result = sg.cross_validate(_splice(), X, y, cv=KFold(3), sample_weight=counts)
     assert result.fold_scores.loc[0, list(SCORES)].isna().all()
     assert result.mean_scores["gini"] == pytest.approx(result.fold_scores["gini"][1:].mean())
@@ -398,7 +410,7 @@ def test_a_term_on_the_chances_own_offset_covers_a_band_a_fold_holds_out(rows):
     """A categorical term on the exceedance model's own offset resolves its levels across all
     positive-count rows, so holding out an entire level does not fail a fold."""
     X, y, _ = rows
-    X = X.assign(band=np.repeat([0.0, 0.1, 0.2], 500))
+    X = X.assign(band=np.repeat([0.0, 0.1, 0.2], len(y) // 3))
     result = sg.cross_validate(
         _splice(exceedance_offset="band", chance=[cat(sg.OFFSET)]),
         X,
@@ -430,14 +442,15 @@ def test_held_out_rows_without_a_law_are_named_by_their_place_in_the_frame(rows,
         return *kept, valid & ~np.isin(at, lawless)
 
     monkeypatch.setattr(sg.Splice, "_law", without)
-    folds = [(np.arange(500, 1_500), np.arange(500)), (np.arange(1_000), np.arange(1_000, 1_500))]
+    folds = list(KFold(3).split(X))[::2]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         result = sg.cross_validate(_splice(), X, y, cv=_Stored(folds), return_oof=True)
     assert "row positions 7, 40 in the frame" in result.fold_scores.loc[0, "score refused"]
     assert result.fold_scores.loc[0, "converged"] and np.isnan(result.fold_scores.loc[0, "nll"])
     assert np.isfinite(result.fold_scores.loc[1, "nll"])
-    np.testing.assert_array_equal(np.flatnonzero(np.isnan(result.oof_predictions[:500])), [7, 40])
+    first = result.oof_predictions[folds[0][1]]
+    np.testing.assert_array_equal(np.flatnonzero(np.isnan(first)), [7, 40])
     with pytest.raises(NoPredictedMeanError) as refused:
         sg.cross_validate(_splice(), X, y, cv=_Stored(folds), error_score="raise")
     np.testing.assert_array_equal(refused.value.positions, [7, 40])

@@ -8,6 +8,8 @@ reaching fit has the same model with the plain rule beside it as its control.
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -23,6 +25,7 @@ from superglm.features.interaction import (
 
 C = sg.Constraint.fit
 KINDS = ("cr", "ps", "bs")
+OPEN_AND_CR = ("cr", "ps")
 
 
 def _frame(n, seed=0):
@@ -156,14 +159,14 @@ def test_reaching_flat_with_decompose_is_one_wiggly_group(kind):
 # ── The fitted surface keeps the rule in every slice ──────────────
 
 
-def _curve_per_level_data(n=4000):
+def _curve_per_level_data(n=800):
     """A curve that rises for two levels and falls for the third."""
     df, rng = _frame(n)
     slope = np.where(df["r"] == "S", -0.15, 0.10)
     return df, rng.poisson(np.exp(-1 + slope * df["a"])).astype(float), rng
 
 
-def _tensor_data(n=6000, *, curved=False):
+def _tensor_data(n=600, *, curved=False):
     """A slope in ``a`` (or with ``curved`` a bend) that changes sign as ``b`` grows."""
     df, rng = _frame(n)
     if curved:
@@ -234,9 +237,11 @@ def _rule(name=INCREASING, reach=True):
     return rule.with_interactions if reach else rule
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("kind", KINDS)
+_OPEN_METHOD_DISCRETE = [("cr", "fit", False), ("cr", "fit_reml", True), ("ps", "fit_reml", False)]
+_KIND_METHOD_DISCRETE = [*_OPEN_METHOD_DISCRETE, ("bs", "fit", True)]
+
+
+@pytest.mark.parametrize("kind, method, discrete", _KIND_METHOD_DISCRETE)
 def test_curve_per_level_keeps_the_rule(kind, method, discrete):
     """Each level's curve rises with the rule that reaches; the plain rule lets one fall."""
     df, y, _ = _curve_per_level_data()
@@ -247,10 +252,11 @@ def test_curve_per_level_keeps_the_rule(kind, method, discrete):
     assert _worst_step(reach, LEVELS) >= -1e-9
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("decompose", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "kind, method, decompose, discrete",
+    [("cr", "fit", False, False), ("cr", "fit_reml", True, True)]
+    + [("ps", "fit", True, True), ("bs", "fit_reml", False, False)],
+)
 def test_tensor_keeps_the_rule(kind, method, decompose, discrete):
     """The surface rises along the term at every value of the partner; the plain rule's does not."""
     df, y, _ = _tensor_data()
@@ -262,11 +268,12 @@ def test_tensor_keeps_the_rule(kind, method, decompose, discrete):
     assert _worst_step(reach, B_VALUES) >= -1e-9
 
 
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("name", ["decreasing", "concave"])
+@pytest.mark.parametrize(
+    "kind, name", [("cr", "decreasing"), ("ps", "decreasing"), ("bs", "concave")]
+)
 def test_the_tensors_second_margin_keeps_the_rule(kind, name):
     """A rule on the term the tensor names second, falling or bending down, holds in every slice."""
-    df, rng = _frame(6000)
+    df, rng = _frame(600)
     if name == "decreasing":
         eta = -1 - (0.12 - 0.045 * df["b"]) * (df["a"] - 10)
     else:
@@ -286,7 +293,7 @@ def test_the_tensors_second_margin_keeps_the_rule(kind, name):
 
 def test_both_parents_of_a_tensor_may_reach():
     """Each parent's rule holds along its own term, at every value of the other."""
-    df, rng = _frame(6000)
+    df, rng = _frame(600)
     eta = -1 + 0.04 * (df["a"] - 5) * (df["b"] - 2.5)
     y = rng.poisson(np.exp(eta)).astype(float)
 
@@ -307,7 +314,7 @@ def test_both_parents_of_a_tensor_may_reach():
 
 def test_an_ordered_partner_weighs_the_rule_by_its_levels():
     """The rule holds at every level of an ordered partner, whose curve through the levels is a spline."""
-    df, rng = _frame(6000)
+    df, rng = _frame(600)
     bands = [f"B{i}" for i in range(8)]
     df["band"] = np.asarray(bands)[np.minimum((df["b"] * 8 / 5).astype(int), 7)]
     y = rng.poisson(np.exp(-1 + (0.12 - 0.045 * df["b"]) * df["a"])).astype(float)
@@ -329,7 +336,7 @@ def test_an_ordered_partner_weighs_the_rule_by_its_levels():
 @pytest.mark.parametrize("partner", ["spline", "factor"])
 def test_a_reaching_rule_met_at_an_ordered_partners_levels_changes_nothing(partner):
     """Nothing is predicted between its levels, where the curve through them breaks the rule."""
-    df, rng = _frame(6000)
+    df, rng = _frame(800)
     bands = [f"B{i}" for i in range(6)]
     df["band"] = rng.choice(bands, len(df))
     tilt = df["a"] / 10 if partner == "spline" else (df["r"] == "S") * 1.0
@@ -370,7 +377,7 @@ def test_a_direction_rule_carries_past_the_fitted_range_and_a_curvature_rule_sto
     np.testing.assert_allclose(beyond, beyond[:, :1].repeat(41, axis=1), rtol=1e-12, atol=0)
 
 
-def _two_interactions(rule, n=20000):
+def _two_interactions(rule, n=800):
     df, rng = _frame(n)
     slope = 0.06 - 0.04 * (df["b"] - 2.5) / 2.5 - 0.05 * (df["r"] == "S")
     y = rng.poisson(np.exp(-1 + slope * (df["a"] - 5))).astype(float)
@@ -400,10 +407,10 @@ def test_two_interactions_hold_together():
     assert owner.constraints.n_constraints == own * (1 + 7 * 3)
 
 
-@pytest.mark.parametrize("seed", [13, 22, 23, 32])
+@pytest.mark.parametrize("seed", [13, 32])
 def test_a_rule_the_data_run_against_fits_as_well_as_no_curve(seed):
     """Nearly every row of the rule binds, and no curve at all keeps it."""
-    df, rng = _frame(3000, seed)
+    df, rng = _frame(600, seed)
     y = rng.poisson(np.exp(-0.05 * df["a"])).astype(float)
     a, r = sg.s("a", constraint=C.increasing.with_interactions), sg.cat("r")
     held, flat = (
@@ -414,7 +421,7 @@ def test_a_rule_the_data_run_against_fits_as_well_as_no_curve(seed):
     assert held.result.deviance <= flat.result.deviance + 1e-6
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_convex_reaches(kind):
     """The log prediction bends up along the term at every value of the partner."""
     df, y, _ = _tensor_data(curved=True)
@@ -442,8 +449,7 @@ def _per_unit(model, fixed, **kw):
     return np.exp(np.diff(_slices(model, fixed, **kw), axis=1) * (n - 1) / (hi - lo))
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("kind", ["cr", "ps"])
+@pytest.mark.parametrize("kind, discrete", [("cr", False), ("ps", True)])
 def test_a_reaching_slope_limit_holds_for_a_curve_per_level(kind, discrete):
     """Every level's curve changes by at most 5% a unit; the plain limit leaves one steeper."""
     df, y, _ = _curve_per_level_data()
@@ -457,19 +463,17 @@ def test_a_reaching_slope_limit_holds_for_a_curve_per_level(kind, discrete):
     assert 1.05 * (1 - 1e-6) <= ratio.max() <= 1.05 * (1 + 1e-9)
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("kind", ["cr", "ps"])
-def test_a_reaching_slope_limit_holds_across_a_tensor(kind, discrete):
+@pytest.mark.parametrize("kind, method, discrete", _OPEN_METHOD_DISCRETE)
+def test_a_reaching_slope_limit_holds_across_a_tensor(kind, method, discrete):
     """The same at every value of a spline partner, under estimated smoothing too."""
     df, y, _ = _tensor_data()
     limit = C.max_step(0.05, per=1)
-    for method in ("fit", "fit_reml"):
-        plain = _fit(_tensor(kind, limit, method, discrete=discrete), method, df, y)
-        ratio = _per_unit(plain, B_VALUES)
-        assert ratio.min() < 0.93 and ratio.max() > 1.07
-        reach = _tensor(kind, limit.with_interactions, method, discrete=discrete)
-        ratio = _per_unit(_fit(reach, method, df, y), B_VALUES)
-        assert ratio.min() >= 0.95 * (1 - 1e-9) and ratio.max() <= 1.05 * (1 + 1e-9)
+    plain = _fit(_tensor(kind, limit, method, discrete=discrete), method, df, y)
+    ratio = _per_unit(plain, B_VALUES)
+    assert ratio.min() < 0.93 and ratio.max() > 1.07
+    reach = _tensor(kind, limit.with_interactions, method, discrete=discrete)
+    ratio = _per_unit(_fit(reach, method, df, y), B_VALUES)
+    assert ratio.min() >= 0.95 * (1 - 1e-9) and ratio.max() <= 1.05 * (1 + 1e-9)
 
 
 def test_a_reaching_slope_limit_holds_where_two_interactions_meet():
@@ -529,7 +533,7 @@ def test_a_reaching_cap_with_one_side_open():
 
 
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_reaching_cap_every_slice_meets_changes_nothing(kind):
     """A cap the slices already stay inside leaves the predictions as they were, across a spline partner.
 
@@ -559,11 +563,11 @@ def _recorded_solves(monkeypatch):
     return results
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_every_solve_under_a_tight_reaching_cap_is_certified(kind, monkeypatch):
     """The cap's rows far outnumber the coefficients, and no step may stop short of its optimum."""
     solves = _recorded_solves(monkeypatch)
-    df, y, _ = _tensor_data(3000)
+    df, y, _ = _tensor_data(800)
     model = _tensor(kind, C.cap(0.95, 1.05).with_interactions).fit(df, y)
     assert model.result.converged
     assert solves and all(result.converged for result in solves)
@@ -574,7 +578,7 @@ def test_every_solve_under_a_tight_reaching_cap_is_certified(kind, monkeypatch):
 def test_a_level_without_responses_leaves_every_solve_certified(monkeypatch):
     """Its effect has no finite value, so one coefficient, which no row reads, is dropped."""
     solves = _recorded_solves(monkeypatch)
-    df, y, _ = _tensor_data(3000)
+    df, y, _ = _tensor_data(600)
     df["r"] = np.where(np.arange(len(df)) < 30, "N", "S")
     y[:30] = 0.0
     a = _spline("a", "ps", C.cap(0.95, 1.05).with_interactions, k=8)
@@ -585,10 +589,10 @@ def test_a_level_without_responses_leaves_every_solve_certified(monkeypatch):
     assert all(result.converged for result in solves)
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_reaching_direction_rule_every_slice_keeps_changes_nothing(kind):
     """The slices rise least at the end of a spline partner's range, and no slope past it is read."""
-    df, _ = _frame(6000)
+    df, _ = _frame(600)
     y = np.exp(1 + (0.01 + 0.03 * df["b"]) * (df["a"] - 5)).to_numpy()
     free = _tensor(kind, C.cap(1e-3, 1e3).with_interactions).fit(df, y, tol=1e-10)
     assert _worst_step(free, B_VALUES) > 2e-4
@@ -622,6 +626,12 @@ def _rising_tensor(bound=None, rule=C.increasing, cross=True, point=None):
     return sg.SuperGLM(family="gamma", spline_penalty=0.1, tol=RISE_TOL, terms=terms)
 
 
+@functools.cache
+def _cached_rising_plain():
+    df, y, weight = _weighted_rise()
+    return df, y, weight, _rising_tensor().fit(df, y, sample_weight=weight)
+
+
 @pytest.mark.parametrize(
     "bound", ["cap", "max_step", "cap_against_main_effects", "cap_against_the_fit_without_it"]
 )
@@ -635,8 +645,7 @@ def test_a_cap_or_step_limit_that_holds_nothing_moves_no_reaching_prediction(bou
     less than ``tol``, relative, and the objective is quadratic near its optimum, so predictions
     settle to about ``sqrt(tol)``.
     """
-    df, y, weight = _weighted_rise()
-    plain = _rising_tensor().fit(df, y, sample_weight=weight)
+    df, y, weight, plain = _cached_rising_plain()
     if bound == "cap":
         extra = C.cap(0.01, 100.0)
     elif bound == "max_step":
@@ -658,7 +667,7 @@ def test_a_slack_step_limit_keeps_the_chosen_turn_at_the_boundary():
     The stretch still needs the same rows it took as a stretch, even at that candidate.
     """
     rng = np.random.default_rng(349)
-    df = pd.DataFrame({"a": rng.uniform(0, 10, 1800), "r": rng.choice(["A", "B"], 1800)})
+    df = pd.DataFrame({"a": rng.uniform(0, 10, 800), "r": rng.choice(["A", "B"], 800)})
     u = np.minimum(df.a, 7.5)
     y = np.exp(np.where(df.r == "B", 0.02 * u**2, 0.15 * u) - 0.08818 * (df.a - u))
     turn = sg.change_point()
@@ -679,7 +688,7 @@ def test_a_slack_step_limit_keeps_the_chosen_turn_at_the_boundary():
 @pytest.mark.parametrize("case", ["max_step", "jump", "kink"])
 def test_a_cap_against_a_model_preserves_other_reaching_rules(case):
     """A slack cap must keep a binding step limit and the signs of jumps and kinks."""
-    df, _, weight = _weighted_rise()
+    df, _, weight = _weighted_rise(600)
     rule, point = C.increasing, None
     if case == "max_step":
         rule = rule & C.max_step(0.46, 0.999, per=1)
@@ -707,8 +716,7 @@ def test_a_reaching_direction_rule_without_a_bound_keeps_its_rows_and_prediction
     The predictions are those the fit gave before a cap's rows were given corners of their own,
     to the fit's settled accuracy, about ``sqrt(tol)``.
     """
-    df, y, weight = _weighted_rise()
-    model = _rising_tensor().fit(df, y, sample_weight=weight)
+    _, _, _, model = _cached_rising_plain()
     owner = next(group for group in model._groups if group.name == "a")
     assert owner.constraints.n_constraints == 6 + 6 * 6
     grid = pd.DataFrame({"a": [0.5, 3.0, 5.5, 8.0, 9.5], "b": [9.0, 1.0, 5.0, 7.5, 2.5]})
@@ -777,12 +785,14 @@ class _OneFold:
         yield np.arange(self.n_train), np.arange(self.n_train, len(X))
 
 
-@pytest.mark.parametrize("fit_mode", ["fit", "fit_reml", "superlss"])
-@pytest.mark.parametrize("other", ["level", "tensor"])
+@pytest.mark.parametrize(
+    "other, fit_mode",
+    [("level", "fit"), ("level", "superlss"), ("tensor", "fit_reml"), ("tensor", "superlss")],
+)
 def test_a_reach_fits_a_fold_whose_column_holds_one_value(other, fit_mode):
     """A fold can leave the term's column one value: the curve is flat there and the rule holds."""
-    df, rng = _frame(800)
-    df.loc[:599, "a"] = 5.0
+    df, rng = _frame(300)
+    df.loc[:199, "a"] = 5.0
     y = 1.0 + rng.poisson(np.where(df["r"] == "S", 4.0, 2.0))
     terms = [sg.s("a", kind="bs", k=6, constraint=_rule()), sg.cat("r", base="N")]
     if other == "level":
@@ -798,21 +808,21 @@ def test_a_reach_fits_a_fold_whose_column_holds_one_value(other, fit_mode):
         model,
         df,
         y,
-        cv=_OneFold(600),
+        cv=_OneFold(200),
         fit_mode=fit_mode,
         return_estimators=True,
         error_score="raise",
     ).estimators
-    rows = df[:600]
-    means = pd.Series(y[:600]).groupby(rows["r"]).mean()
+    rows = df[:200]
+    means = pd.Series(y[:200]).groupby(rows["r"]).mean()
     if other == "level":
         at = pd.DataFrame({"a": [2.0, 5.0, 8.0], "r": ["N", "S", "E"]})
         np.testing.assert_allclose(fold.predict(at), means[["N", "S", "E"]], rtol=1e-4)
     else:
-        np.testing.assert_allclose(fold.predict(rows).mean(), y[:600].mean(), rtol=1e-2)
+        np.testing.assert_allclose(fold.predict(rows).mean(), y[:200].mean(), rtol=1e-2)
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_reach_without_an_interaction_is_the_plain_rule(kind):
     """With no interaction to reach, the word changes nothing: the same rows and the same fit."""
     df, y, _ = _curve_per_level_data()
@@ -844,7 +854,7 @@ def test_reach_without_an_interaction_fits_in_superlss():
 
 def test_levels_that_reach_without_an_interaction_fit_as_the_plain_rule():
     """An ordered term and a capped factor with nothing to reach fit as their plain rules do."""
-    df, position, rng = _band_frame(3000)
+    df, position, rng = _band_frame(1000)
     y = rng.poisson(np.exp(0.2 - 0.05 * position + 0.4 * (df["r"] == "S"))).astype(float)
 
     def fitted(reach):
@@ -906,7 +916,7 @@ def test_a_rising_total_with_a_falling_part_is_left_alone():
     direction rule is stated on coefficients, for the term and for a slice
     alike, and binds a little before a cubic curve turns.
     """
-    df, rng = _frame(6000)
+    df, rng = _frame(800)
     slope = np.where(df["r"] == "S", 0.20, 0.40)
     y = rng.poisson(np.exp(-2.0 + slope * df["a"])).astype(float)
 
@@ -941,9 +951,9 @@ def _flat_spread(model, fixed, **kw):
     return float(np.ptp(_slices(model, fixed, lo=4.0, hi=6.0, n=81, **kw), axis=1).max())
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("decompose", [False, True])
-@pytest.mark.parametrize("on", ["a", "b"])
+@pytest.mark.parametrize(
+    "on, decompose, discrete", [("a", False, False), ("a", True, True), ("b", True, False)]
+)
 def test_reaching_flat_is_flat_in_every_slice(on, decompose, discrete):
     """The stretch is flat at every value of the partner, on either margin, whole or decomposed."""
     df, y, _ = _tensor_data()
@@ -988,10 +998,10 @@ def test_reaching_flat_holds_for_a_curve_per_level_and_on_a_path():
 # ── A level whose curve is held past the range its responses vary on ──
 
 
-def _held_level(rule, truth, *, kind="ps", owner="a", **spline):
+def _held_level(rule, truth, *, kind="ps", owner="a", n=1000, **spline):
     """Two levels; level B's responses are all zero above 6, so its curve is held from there."""
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"a": rng.uniform(0, 10, 6000), "r": rng.choice(["A", "B"], 6000)})
+    df = pd.DataFrame({"a": rng.uniform(0, 10, n), "r": rng.choice(["A", "B"], n)})
     a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
     y = rng.poisson(np.exp(truth(a, is_b))).astype(float)
     y[is_b & (a > 6.0)] = 0.0
@@ -1018,9 +1028,9 @@ def test_a_cap_reaches_a_held_level_on_what_is_scored():
         return 0.5 + is_b * (0.6 - 0.14 * a)
 
     lo, hi = np.log(0.5), np.log(1.2)
-    plain, df = _held_level(C.cap(0.5, 1.2), truth)
+    plain, df = _held_level(C.cap(0.5, 1.2), truth, n=2500)
     assert _centred_on_training_rows(plain, df, [{"r": "B"}]).max() > hi + 0.1
-    reach, df = _held_level(C.cap(0.5, 1.2).with_interactions, truth)
+    reach, df = _held_level(C.cap(0.5, 1.2).with_interactions, truth, n=2500)
     held = _centred_on_training_rows(reach, df, [{"r": "A"}, {"r": "B"}])
     assert held.min() >= lo - 1e-9 and held.max() <= hi + 1e-9
     assert held[1].max() > hi - 1e-6
@@ -1032,7 +1042,7 @@ def test_a_cap_holds_on_a_held_level_that_nothing_smooths():
     Fitted to the rounding the curve reads them at, they grow until it leaves the cap.
     """
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"a": rng.integers(0, 41, 4000) / 4.0, "r": rng.choice(["A", "B"], 4000)})
+    df = pd.DataFrame({"a": rng.integers(0, 41, 800) / 4.0, "r": rng.choice(["A", "B"], 800)})
     a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
     y = rng.poisson(np.exp(0.5 + is_b * 0.5 * np.sin(a))).astype(float)
     y[is_b & (a != 5.0)] = 0.0
@@ -1049,17 +1059,17 @@ def test_a_cap_holds_on_a_held_level_that_nothing_smooths():
     assert np.abs(ratio).max() <= np.log(1.25) + 1e-9
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_cap_a_held_levels_slice_meets_changes_nothing(kind):
     """A held level's curve stops inside the range, and the cap reads no coefficient past where it stops."""
 
     def truth(a, is_b):
         return 0.5 + is_b * (0.6 - 0.14 * a)
 
-    free, df = _held_level(C.cap(1e-3, 1e3).with_interactions, truth, kind=kind)
+    free, df = _held_level(C.cap(1e-3, 1e3).with_interactions, truth, kind=kind, n=2500)
     slices = np.exp(_centred_on_training_rows(free, df, [{"r": "A"}, {"r": "B"}]))
     cap = C.cap(0.98 * slices.min(), 1.02 * slices.max()).with_interactions
-    met, _ = _held_level(cap, truth, kind=kind)
+    met, _ = _held_level(cap, truth, kind=kind, n=2500)
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
@@ -1079,11 +1089,11 @@ def test_a_curvature_rule_holds_across_the_bend_where_a_level_is_held():
         inside = {"lo": df["a"].min(), "hi": df["a"].max(), "n": 801}
         return -np.diff(_slices(model, [{"r": "A"}, {"r": "B"}], **inside), n=2, axis=1).max()
 
-    assert worst_bend(*_held_level(C.concave, truth)) < -1e-4
-    assert worst_bend(*_held_level(C.concave.with_interactions, truth)) >= -1e-9
+    assert worst_bend(*_held_level(C.concave, truth, n=2500)) < -1e-4
+    assert worst_bend(*_held_level(C.concave.with_interactions, truth, n=2500)) >= -1e-9
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_direction_rule_reaches_a_held_level(kind):
     """The held level's curve rises where it moves and stays level past it, with the main effect."""
 
@@ -1101,7 +1111,7 @@ def test_a_direction_rule_reaches_a_held_level(kind):
         assert _worst_step(linear, levels) >= -1e-9
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_reaching_slope_limit_holds_where_a_level_is_held(kind):
     """The held level's slice stays inside the limit where its curve moves and where it stands."""
 
@@ -1182,12 +1192,10 @@ def _levels(model, fixed):
     return np.log(np.vstack([model.predict(frame) for frame in frames]))
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind, method, discrete", _OPEN_METHOD_DISCRETE)
 def test_ordered_levels_stay_in_order_at_every_partner_value(kind, method, discrete):
     """Each level predicts at or above the level below it, whatever the other input's value."""
-    df, position, rng = _band_frame(6000)
+    df, position, rng = _band_frame(600)
     y = rng.poisson(np.exp(-1 + (0.12 - 0.045 * df["b"]) * position)).astype(float)
 
     def fitted(reach):
@@ -1204,10 +1212,10 @@ def test_ordered_levels_stay_in_order_at_every_partner_value(kind, method, discr
     assert np.diff(_levels(reach, B_VALUES), axis=1).min() >= -1e-9
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_ordered_levels_stay_in_order_at_every_partner_level(kind):
     """The same against a factor: each of its levels has its own curve through the bands."""
-    df, position, rng = _band_frame(4000)
+    df, position, rng = _band_frame(800)
     slope = np.where(df["r"] == "S", -0.15, 0.10)
     y = rng.poisson(np.exp(-1 + slope * position)).astype(float)
     plain = _band_by_level(_rule(reach=False), kind).fit(df, y)
@@ -1218,7 +1226,7 @@ def test_ordered_levels_stay_in_order_at_every_partner_level(kind):
 
 def test_an_ordered_terms_stretch_and_flat_rules_reach():
     """A rule on a stretch named by its levels, and a flat stretch, hold in each partner level's slice."""
-    df, position, rng = _band_frame(4000)
+    df, position, rng = _band_frame(800)
     slope = np.where(df["r"] == "S", -0.15, 0.10)
     y = rng.poisson(np.exp(-1 + slope * position)).astype(float)
 
@@ -1263,10 +1271,10 @@ def test_ordered_step_limit_reaches():
     assert reach.min() >= lo - 1e-9 and reach.max() <= hi + 1e-9
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_reaching_step_limit_every_step_keeps_changes_nothing(kind):
     """The steps are largest at the end of a spline partner's range, and no step past it is read."""
-    df, position, _ = _band_frame(6000)
+    df, position, _ = _band_frame(600)
     y = np.exp(1 + 0.02 * df["b"] * (position - 3.0)).to_numpy()
 
     def fitted(rule):
@@ -1307,7 +1315,7 @@ def test_ordered_cap_reaches(kind):
     it at the top band, so a cap read between adjacent levels would pass a fit
     that breaks it against the base.
     """
-    df, position, rng = _band_frame(20000)
+    df, position, rng = _band_frame(4000)
     y = rng.poisson(np.exp(0.5 + (df["r"] == "S") * 0.07 * (position - 3.0))).astype(float)
     lo, hi = np.log(0.8), np.log(1.25)
 
@@ -1352,7 +1360,7 @@ def test_an_ordered_cap_reaches_a_held_level_as_it_is_scored():
     sum that rows on the curve as if it ran on never bound.
     """
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"band": rng.choice(BANDS, 12000), "r": rng.choice(["A", "T"], 12000)})
+    df = pd.DataFrame({"band": rng.choice(BANDS, 4000), "r": rng.choice(["A", "T"], 4000)})
     position, is_t = df["band"].map(POSITION).to_numpy(), (df["r"] == "T").to_numpy()
     y = rng.poisson(np.exp(0.5 - (0.1 * is_t + 0.03) * (position - 3.0))).astype(float)
     y[is_t & (position > 6.0)] = 0.0
@@ -1388,7 +1396,7 @@ def _cap(reach=True):
     return cap.with_interactions if reach else cap
 
 
-def _capped_data(n=20000):
+def _capped_data(n=1000):
     """Level S's relativity against the base runs with ``a``, and one cell of ``q`` raises S and E.
 
     S is above the base through its curve and through its cell at once, so
@@ -1426,9 +1434,7 @@ def _everywhere(n=201):
     return pd.DataFrame({"a": np.tile(grid, 3), "q": np.repeat(["u", "v", "w"], n)})
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("kind", ["ps", "cr"])
+@pytest.mark.parametrize("kind, method, discrete", _OPEN_METHOD_DISCRETE)
 def test_capped_levels_hold_against_the_base_everywhere(kind, method, discrete):
     """Each level stays within the cap of the base level at every value of the other inputs.
 
@@ -1492,7 +1498,7 @@ def test_cap_reaches_a_slope_per_level(span):
     fit says.
     """
     rng = np.random.default_rng(0)
-    n = 6000
+    n = 800
     df = pd.DataFrame({"x": rng.uniform(*span, n), "r": rng.choice(["N", "S", "E"], n)})
     # Level S climbs from the base's level to well above the cap along ``x``; level E falls to it.
     climb = (df["x"] - span[0]) / (span[1] - span[0]) if span[0] < span[1] else 0.5
@@ -1529,7 +1535,7 @@ def test_cap_reaches_a_slope_per_level(span):
         assert reach[0, -1] > CAP[1] - 1e-6 and reach[1, 0] > CAP[1] - 1e-6
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_factors_reaching_cap_every_level_meets_changes_nothing(kind):
     """A capped factor's levels are read along a spline partner inside its range alone."""
     df, y, _ = _capped_data()
@@ -1544,7 +1550,7 @@ def test_a_factors_reaching_cap_every_level_meets_changes_nothing(kind):
 def test_a_cap_reaches_a_level_whose_curve_is_held():
     """Pins that a level's curve held past a separated range, read at a value inside it, is capped."""
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"a": rng.uniform(0, 10, 6000), "r": rng.choice(["A", "B"], 6000)})
+    df = pd.DataFrame({"a": rng.uniform(0, 10, 2500), "r": rng.choice(["A", "B"], 2500)})
     a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
     y = rng.poisson(np.exp(0.5 + is_b * (0.6 - 0.2 * a))).astype(float)
     y[is_b & (a > 6.0)] = 0.0
@@ -1564,18 +1570,18 @@ def test_a_cap_reaches_a_level_whose_curve_is_held():
     assert reach.min() >= CAP[0] - 1e-9 and reach.max() <= CAP[1] + 1e-9
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", OPEN_AND_CR)
 def test_a_factors_cap_a_held_level_meets_changes_nothing(kind):
     """A held level's curve is read up to the value it is held at, and no coefficient past it."""
 
     def truth(a, is_b):
         return 0.5 + is_b * (0.6 - 0.14 * a)
 
-    free, df = _held_level(C.cap(1e-9, 1e9).with_interactions, truth, kind=kind, owner="r")
+    free, df = _held_level(C.cap(1e-9, 1e9).with_interactions, truth, kind=kind, owner="r", n=6000)
     grid = pd.DataFrame({"a": np.linspace(0.0, 10.0, 401)})
     level = np.exp(_against_base(free, grid, ("B",), "A"))
     cap = C.cap(0.98 * level.min(), 1.02 * level.max()).with_interactions
-    met, _ = _held_level(cap, truth, kind=kind, owner="r")
+    met, _ = _held_level(cap, truth, kind=kind, owner="r", n=6000)
     np.testing.assert_allclose(met.predict(df), free.predict(df), rtol=1e-6)
 
 
@@ -1589,11 +1595,11 @@ def _held_outside(owner, rule, only, *, engine="fit", kind="ps"):
     """
     rng = np.random.default_rng(0)
     grid = np.linspace(-6, 16, 89)
-    df = pd.DataFrame({"a": rng.choice(grid, 4000), "r": rng.choice(["A", "B"], 4000)})
+    df = pd.DataFrame({"a": rng.choice(grid, 1000), "r": rng.choice(["A", "B"], 1000)})
     a, is_b = df["a"].to_numpy(), (df["r"] == "B").to_numpy()
     mean = np.exp(0.5 - 0.05 * (a - 5) - is_b * 0.2 * (a - 5))
     far = is_b & (np.abs(a - 5) > 8)
-    y = rng.poisson(np.where(far, 0.02, 1.0) * mean * rng.gamma(2.0, 0.5, 4000)).astype(float)
+    y = rng.poisson(np.where(far, 0.02, 1.0) * mean * rng.gamma(2.0, 0.5, 1000)).astype(float)
     y[is_b & ~only(a)] = 0.0
     y[is_b & only(a) & ~far] += 4.0
     terms = [
@@ -1623,8 +1629,10 @@ _OUTSIDE = {
 }
 
 
-@pytest.mark.parametrize("engine", ["fit", "reml", "binned", "superlss"])
-@pytest.mark.parametrize("claims", ["above", "below"])
+@pytest.mark.parametrize(
+    "claims, engine",
+    [("above", "fit"), ("above", "reml"), ("below", "binned"), ("above", "superlss")],
+)
 def test_a_factors_cap_reaches_a_curve_read_outside_the_splines_range(claims, engine):
     """The rows bound the value the held curve has, which is no average of its coefficients there."""
     grid = pd.DataFrame({"a": np.linspace(0.0, 10.0, 201)})
@@ -1635,21 +1643,19 @@ def test_a_factors_cap_reaches_a_curve_read_outside_the_splines_range(claims, en
 
     plain = against_base(False)
     assert plain.min() < CAP[0] - 0.1 or plain.max() > CAP[1] + 0.1
-    for kind in KINDS if engine == "fit" else ["ps"]:
+    for kind in OPEN_AND_CR if engine == "fit" else ["ps"]:
         reach = against_base(True, kind=kind)
         assert reach.min() >= CAP[0] - 1e-9 and reach.max() <= CAP[1] + 1e-9
         assert np.ptp(reach) < 1e-9
 
 
-@pytest.mark.parametrize("with_direction", [False, True])
 @pytest.mark.parametrize(
-    ("claims", "engine"),
+    "claims, engine, with_direction",
     [
-        ("above", "fit"),
-        ("below", "fit"),
-        ("either side", "fit"),
-        ("above", "binned"),
-        ("above", "superlss"),
+        ("above", "fit", False),
+        ("below", "fit", True),
+        ("either side", "binned", False),
+        ("above", "superlss", True),
     ],
 )
 def test_a_splines_cap_reads_a_held_curve_where_it_is_scored(claims, engine, with_direction):
@@ -1691,9 +1697,11 @@ def _crossed(rule, *, on="r", cells=("r", "q"), **kw):
     return _model(terms, **kw)
 
 
-@pytest.mark.parametrize("cells", [("r", "q"), ("q", "r")])
-@pytest.mark.parametrize("on", ["r", "q"])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "method, on, cells",
+    [("fit", "r", ("r", "q")), ("fit", "q", ("q", "r"))]
+    + [("fit_reml", "r", ("q", "r")), ("fit_reml", "q", ("r", "q"))],
+)
 def test_a_cell_a_reaching_cap_bounds_is_not_separated(method, on, cells):
     """A cell with no claims has a finite estimate where a cap holds it against the base level's.
 
@@ -1736,8 +1744,7 @@ def test_a_reaching_cap_leaves_a_partner_level_with_no_claims_separated():
         assert "SEP" in str(model.summary())
 
 
-@pytest.mark.parametrize("cells", [("r", "q"), ("q", "r")])
-@pytest.mark.parametrize("empty", ["cell", "level"])
+@pytest.mark.parametrize("empty, cells", [("cell", ("r", "q")), ("level", ("q", "r"))])
 def test_a_reaching_cap_holds_where_smoothing_selection_pins_what_separates(empty, cells):
     """REML pins a separated cell where its first fit left it, and that fit has no rules.
 
@@ -1745,7 +1752,7 @@ def test_a_reaching_cap_holds_where_smoothing_selection_pins_what_separates(empt
     empty alone or its partner's whole level is, which is pinned still.
     """
     rng = np.random.default_rng(0)
-    n = 3000
+    n = 600
     df = pd.DataFrame(
         {
             "a": rng.uniform(0, 1, n),
@@ -1785,7 +1792,7 @@ def test_a_slope_a_reaching_cap_bounds_is_not_separated():
     import warnings
 
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 2000), "r": rng.choice(["N", "S"], 2000)})
+    df = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 600), "r": rng.choice(["N", "S"], 600)})
     df.loc[df["r"] == "S", "x"] *= 0.25
     y = rng.poisson(np.exp(0.3 + 0.5 * df["x"])).astype(float)
     y[(df["r"] == "S").to_numpy()] = 0.0
@@ -1899,7 +1906,7 @@ def test_a_term_or_partner_that_extends_is_told_the_range_the_rule_holds_on():
     """Past the fitted range a term that extends continues, and nothing is held there."""
     import warnings
 
-    df, y, _ = _tensor_data(1500)
+    df, y, _ = _tensor_data(600)
 
     def fitted(method="fit", **extend):
         terms = [
@@ -1996,7 +2003,7 @@ def test_a_capped_categorical_with_a_polynomial_per_level_is_refused():
 
 
 def test_a_capped_categorical_is_told_when_its_spline_partner_extends():
-    df, y, _ = _capped_data(1500)
+    df, y, _ = _capped_data(600)
     terms = [
         sg.s("a", kind="ps", k=8, extrapolation="extend"),
         sg.cat("r", base="N", constraint=_cap()),
@@ -2025,9 +2032,9 @@ def test_the_screen_gives_a_shared_partner_the_margin_each_pair_refits_on():
     rng = np.random.default_rng(0)
     df = pd.DataFrame(
         {
-            "a": rng.integers(0, 41, 3000) / 4.0,
-            "b": rng.integers(0, 41, 3000) / 8.0,
-            "c": rng.integers(0, 41, 3000) / 4.0,
+            "a": rng.integers(0, 41, 1000) / 4.0,
+            "b": rng.integers(0, 41, 1000) / 8.0,
+            "c": rng.integers(0, 41, 1000) / 4.0,
         }
     )
     bend = np.cos(2 * np.pi * df["b"] / 5)

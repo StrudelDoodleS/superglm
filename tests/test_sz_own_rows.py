@@ -6,6 +6,7 @@ deviation curve outside the covariate range where that group has training rows.
 
 from __future__ import annotations
 
+import functools
 import warnings
 
 import numpy as np
@@ -47,6 +48,9 @@ def _fit(kind="SuperGLM", *, one=False, book=None, sample_weight=None, discrete=
         return model.fit_reml(X, y, sample_weight=sample_weight)
 
 
+_shared = functools.cache(_fit)
+
+
 def _against_average(model, x, level):
     """Return the log prediction ratio of ``level`` to an unseen group at ``x``."""
     with warnings.catch_warnings():
@@ -66,7 +70,7 @@ GRID = np.linspace(0.0, 1.0, 51)
 @pytest.mark.parametrize("kind", KINDS)
 def test_beyond_its_own_rows_a_group_keeps_its_last_ratio_to_the_average(kind, discrete, one):
     """Predictions for a group outside its training range would extrapolate its own curve instead of holding its endpoint ratio to the average curve."""
-    model, X = _fit(kind, one=one, discrete=discrete), _book(one)[0]
+    model, X = _shared(kind, one=one, discrete=discrete), _book(one)[0]
     for level in ("short", *["one"] * one):
         own = X.x[X.g == level]
         ratio = _against_average(model, GRID, level)
@@ -79,7 +83,7 @@ def test_beyond_its_own_rows_a_group_keeps_its_last_ratio_to_the_average(kind, d
 @pytest.mark.parametrize("one", [False, True], ids=["", "beside a one-row group"])
 def test_the_errors_and_the_curves_shown_are_those_of_what_is_predicted(one):
     """Reported curves, ``own_range`` flags, or ``predict_link`` standard errors would disagree with clamped predictions."""
-    model, X = _fit(one=one), _book(one)[0]
+    model, X = _shared("SuperGLM", one=one, discrete=False), _book(one)[0]
     curves = model.factor_smooth(NAME, grid=GRID).curves
     covariance = dense_covariance(model)
     for level, shown in curves.groupby("level"):
@@ -134,7 +138,7 @@ def test_penalised_lines_run_on_as_fitted(kind, curve):
 @pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
 def test_a_groups_line_is_solid_and_has_its_band_only_where_it_has_rows(engine):
     """Group-curve plots would draw confidence bands outside a group's data range or let extreme bands flatten the curves."""
-    model = _fit(one=True)
+    model = _shared("SuperGLM", one=True, discrete=False)
     curves = model.factor_smooth(NAME, grid=200).curves
     lines = np.exp(curves.effect)
     short = curves[(curves.level == "short") & curves.own_range.astype(bool)].x
@@ -178,7 +182,7 @@ def test_the_average_curves_axis_follows_its_line():
 
     from superglm.plotting import plot_relativities, plot_term
 
-    beside, (X, y) = _fit(), _book()
+    beside, (X, y) = _shared("SuperGLM", one=False, discrete=False), _book()
     alone = SuperGLM(family="gamma", terms=[s("x", kind="ps", k=8)]).fit(X, y)
     ends = []
     for model, widened in ((beside, 1.0), (beside, 1000.0), (alone, 1000.0)):

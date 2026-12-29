@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterator
+from functools import cache
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 import pytest
@@ -20,7 +22,12 @@ def _modules() -> dict[str, Path]:
     return result
 
 
-def _distributional_imports(path: Path) -> Iterator[str]:
+@cache
+def _distributional_imports(path: Path) -> frozenset[str]:
+    return frozenset(_imports(path))
+
+
+def _imports(path: Path) -> Iterator[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     current = ".".join(path.relative_to(ROOT).with_suffix("").parts)
     package = current.rsplit(".", 1)[0] if "." in current else ""
@@ -45,31 +52,6 @@ def _distributional_imports(path: Path) -> Iterator[str]:
                 yield node.module.removeprefix("superglm.distributional.")
 
 
-def _reachable(graph: dict[str, set[str]], start: str) -> set[str]:
-    reached: set[str] = set()
-    pending = [start]
-    while pending:
-        node = pending.pop()
-        if node in reached:
-            continue
-        reached.add(node)
-        pending.extend(graph.get(node, set()) - reached)
-    return reached
-
-
-def _strong_components(graph: dict[str, set[str]]) -> tuple[tuple[str, ...], ...]:
-    remaining = set(graph)
-    components: list[tuple[str, ...]] = []
-    while remaining:
-        root = min(remaining)
-        reachable_from_root = _reachable(graph, root)
-        reaches_root = {node for node in remaining if root in _reachable(graph, node)}
-        component = remaining & reachable_from_root & reaches_root
-        components.append(tuple(sorted(component)))
-        remaining -= component
-    return tuple(sorted(components))
-
-
 def test_distributional_internal_imports_are_acyclic_and_never_use_aggregates() -> None:
     modules = _modules()
     graph = {
@@ -80,14 +62,13 @@ def test_distributional_internal_imports_are_acyclic_and_never_use_aggregates() 
         }
         for module, path in modules.items()
     }
-    cycles = [component for component in _strong_components(graph) if len(component) > 1]
-    assert cycles == []
+    TopologicalSorter(graph).prepare()
 
     forbidden = {"", "families", "kernels"}
     offenders = {
-        str(path.relative_to(ROOT)): sorted(forbidden & set(_distributional_imports(path)))
+        str(path.relative_to(ROOT)): sorted(hits)
         for path in ROOT.rglob("*.py")
-        if path.name != "__init__.py" and forbidden & set(_distributional_imports(path))
+        if path.name != "__init__.py" and (hits := forbidden & _distributional_imports(path))
     }
     assert offenders == {}
 
@@ -203,11 +184,9 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         "tweedie.py": {"kernels._tweedie_numba", "kernels._common"},
     }
     offenders = {
-        str(path.relative_to(ROOT)): sorted(
-            set(_distributional_imports(path)) - allowed.get(path.name, set())
-        )
+        str(path.relative_to(ROOT)): sorted(hits)
         for path in KERNELS.glob("*.py")
-        if set(_distributional_imports(path)) - allowed.get(path.name, set())
+        if (hits := _distributional_imports(path) - allowed.get(path.name, set()))
     }
     assert offenders == {}
 
@@ -442,9 +421,9 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
         },
     }
     offenders = {
-        str(path.relative_to(ROOT)): sorted(set(_distributional_imports(path)) - admitted)
+        str(path.relative_to(ROOT)): sorted(hits)
         for path, admitted in allowed.items()
-        if set(_distributional_imports(path)) - admitted
+        if (hits := _distributional_imports(path) - admitted)
     }
     assert offenders == {}
 

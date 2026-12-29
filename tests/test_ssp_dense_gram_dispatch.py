@@ -1,5 +1,6 @@
 """Saturated SSP blocks retain their raw weighted-Gram target under BLAS."""
 
+import functools
 import pickle
 import weakref
 from fractions import Fraction
@@ -244,17 +245,23 @@ def test_pickle_and_row_subset_preserve_raw_design_and_dispatch(monkeypatch):
         np.testing.assert_array_equal(current.toarray(), raw @ transform)
 
 
-def _wide_sparse_group(saturated, transform, n=2000, seed=3):
-    """A k >= 100 basis like the exact-path Density x DrivAge tensor (k = 144)."""
+@functools.cache
+def _wide_sparse_basis(saturated: bool, k: int, n: int = 2000, seed: int = 3):
     gen = np.random.default_rng(seed)
-    k = transform.shape[0]
     basis = gen.uniform(0.1, 1.0, size=(n, k))
     if not saturated:
         # Sixteen adjacent columns per row, as a tensor of two cubic B-splines.
         start = gen.integers(0, k - 16, n)
         basis[np.arange(k) < start[:, None]] = 0
         basis[np.arange(k) >= start[:, None] + 16] = 0
-    return core.SparseSSPGroupMatrix(sp.csr_matrix(basis), transform)
+    return sp.csr_matrix(basis)
+
+
+def _wide_sparse_group(saturated, transform, n=2000, seed=3):
+    """A k >= 100 basis like the exact-path Density x DrivAge tensor (k = 144)."""
+    return core.SparseSSPGroupMatrix(
+        _wide_sparse_basis(saturated, transform.shape[0], n, seed), transform
+    )
 
 
 @pytest.mark.parametrize("saturated", [True, False])
@@ -329,12 +336,14 @@ def test_projection_error_is_bounded_by_the_transform_column_terms():
         rows = gen.choice(k, size=count, replace=False)
         transform[rows, column] = gen.choice([1 / 3, -0.1, 0.7], size=count)
     computed = np.diag(transform.T @ raw @ transform)
-    exact_raw, exact_transform = _fraction_matrix(raw), _fraction_matrix(transform)
+    exact_raw = _fraction_matrix(raw)
     unit = Fraction(1, 2**53)
     for column, count in enumerate(terms):
-        r = exact_transform[:, column]
-        exact = r @ exact_raw @ r
-        scale = abs(r) @ abs(exact_raw) @ abs(r)
+        nz = np.flatnonzero(transform[:, column])
+        r = _fraction_matrix(transform[nz, column])
+        within = exact_raw[np.ix_(nz, nz)]
+        exact = r @ within @ r
+        scale = abs(r) @ abs(within) @ abs(r)
         gamma = 2 * count * unit / (1 - 2 * count * unit)
         error = abs(Fraction(float(computed[column])) - exact)
         assert error <= gamma * scale

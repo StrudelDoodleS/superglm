@@ -38,6 +38,11 @@ def _fit(book, column, *, main=True, family="poisson", **options):
     return sg.SuperGLM(family=family, terms=terms).fit_reml(X[seen], y[seen])
 
 
+@pytest.fixture(scope="module")
+def by_age(book):
+    return _fit(book, "age")
+
+
 def _rate(payload, X, column):
     """Rate ``X`` from payload blocks, sending any unlisted region to ``ANY_OTHER``."""
     rated = np.full(len(X), payload.base_relativity)
@@ -57,10 +62,10 @@ def _rate(payload, X, column):
     [{}, {"main": False}, {"basis": "sz"}],
     ids=["beside a main curve", "alone", "sum to zero"],
 )
-def test_every_whole_age_of_every_region_reads_its_own_prediction(book, options):
+def test_every_whole_age_of_every_region_reads_its_own_prediction(book, by_age, options):
     """A whole-number factor-smooth grid would disagree with predict() on fitted or unseen regions."""
     X, y = book
-    model = _fit(book, "age", **options)
+    model = _fit(book, "age", **options) if options else by_age
     payload = model.rating_table_payload(X, y, impact_bins=())
 
     grid = payload.interactions[0]
@@ -169,10 +174,9 @@ def test_a_factor_smooth_that_refuses_a_new_level_has_no_column_for_one(book):
     assert "unseen='error'" in grid.note
 
 
-def test_bands_placed_by_the_errors_of_the_curves_are_refused_for_a_factor_smooth(book):
+def test_bands_placed_by_the_errors_of_the_curves_are_refused_for_a_factor_smooth(book, by_age):
     """Requesting bin_strategy='exact' with a factor smooth would fail unclearly instead of naming the term."""
-    X, y = book
-    model = _fit(book, "age")
+    (X, y), model = book, by_age
     with pytest.raises(ValueError, match="age:region:fs"):
         model.rating_table_payload(X, y, bin_strategy="exact")
     with pytest.raises(ValueError, match="age:region:fs"):

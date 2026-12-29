@@ -34,15 +34,8 @@ from superglm.editor.lss.apply import lss_model_with_edits
 from superglm.editor.payloads import session_payload
 from superglm.features._spline_runtime import fit_support
 from superglm.features.interaction import SplineCategorical
-from tests._lss_editor_fixtures import (
-    _SEEDS,
-    N_ROWS,
-    FitCase,
-    _gamma_rows,
-    _nb_rows,
-    open_case,
-    ruled_case,
-)
+from tests._lss_editor_fixtures import _SEEDS, N_ROWS, FitCase, _gamma_rows, _nb_rows, ruled_case
+from tests._lss_editor_fixtures import open_compact_case as open_case
 
 # A grid curve meets its rule to the rounding of the projection's solve on unit-scale effects.
 _TOL = 1e-9
@@ -88,7 +81,7 @@ def test_each_term_names_its_rules_and_that_edits_keep_to_them():
 
 def test_a_superglm_term_names_its_rules_without_keeping_edits_to_them():
     rng = np.random.default_rng(3)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 400), "z": rng.uniform(0.0, 10.0, 400)})
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 160), "z": rng.uniform(0.0, 10.0, 160)})
     y = rng.poisson(np.exp(0.1 * X["x"])).astype(float)
     model = SuperGLM(
         family=Poisson(),
@@ -171,7 +164,7 @@ def test_an_edit_of_a_spread_curve_keeps_its_convex_rule():
 def test_the_editor_draws_a_capped_curve_inside_its_cap_under_counts():
     """The curve it opens with is centred on the counts, and so is the cap the fit held it to."""
     rng = np.random.default_rng(1)
-    X = pd.DataFrame({"x": np.round(rng.uniform(0.0, 10.0, 600), 2)})
+    X = pd.DataFrame({"x": np.round(rng.uniform(0.0, 10.0, 250), 2)})
     y = rng.gamma(4.0, np.exp(1.0 + np.sin(X["x"])) / 4.0)
     counts = np.where(X["x"] > 5.0, 9.0, 1.0)
     family = GammaLS()
@@ -331,7 +324,7 @@ def test_an_edit_the_rules_take_back_entirely_records_nothing_and_says_why():
 def _many_levels_case() -> FitCase:
     """A gamma mean over 250 equally weighted levels, capped at 0.8-1.25 against the first."""
     levels = [f"L{i:03d}" for i in range(250)]
-    X = pd.DataFrame({"g": pd.Categorical(np.repeat(levels, 8), categories=levels)})
+    X = pd.DataFrame({"g": pd.Categorical(np.repeat(levels, 2), categories=levels)})
     y = np.random.default_rng(0).gamma(5.0, 0.2, len(X))
     family = GammaLS()
     model = SuperLSS(
@@ -427,7 +420,7 @@ def test_opening_reads_no_reference_and_a_shown_term_edits_without_reading_rows(
 
 def test_opening_a_model_with_a_linear_term_reads_no_reference(monkeypatch):
     # A Numeric term's anchor is read at opening; it reads its own column, not the row.
-    X, y, _ = _gamma_rows(_SEEDS[GammaLS], N_ROWS)
+    X, y, _ = _gamma_rows(_SEEDS[GammaLS], 200)
     family = GammaLS()
     model = SuperLSS(
         family,
@@ -462,7 +455,7 @@ def test_a_reference_design_from_the_reference_row_is_the_sweep_s(case, key):
 
 @functools.cache
 def _ruled_theta_session_case() -> FitCase:
-    X, y, offsets = _nb_rows(_SEEDS[NegativeBinomialLS], N_ROWS)
+    X, y, offsets = _nb_rows(_SEEDS[NegativeBinomialLS], 300)
     family = NegativeBinomialLS()
     model = SuperLSS(
         family,
@@ -472,7 +465,7 @@ def _ruled_theta_session_case() -> FitCase:
             cat("region", constraint=Constraint.fit.cap(0.7, 1.5)),
             s("power", kind="cr", k=6, constraint=Constraint.fit.convex),
         ),
-    ).fit_reml(X, y, outer="efs+newton")
+    ).fit_reml(X, y)
     return FitCase(model, X, y, None, offsets)
 
 
@@ -527,7 +520,7 @@ def _slope_limited_theta_case() -> FitCase:
         family,
         family.mean(s("age", k=6), offset=offsets["mean"]),
         family.theta(s("age", kind="cr", k=6, constraint=rule)),
-    ).fit_reml(X, y, outer="efs+newton")
+    ).fit_reml(X, y)
     return FitCase(model, X, y, None, offsets)
 
 
@@ -637,11 +630,11 @@ def test_an_edit_of_the_base_moves_the_levels_its_cap_ties_to_it_and_no_others()
 
 @functools.cache
 def _ordered_case() -> FitCase:
-    """A gamma mean over ten ordered bands, 100 rows each, increasing through a cr k=5 basis."""
+    """A gamma mean over ten ordered bands, 40 rows each, increasing through a cr k=5 basis."""
     bands = [f"B{i}" for i in range(10)]
     rng = np.random.default_rng(621)
-    X = pd.DataFrame({"band": np.repeat(bands, 100), "age": rng.uniform(18.0, 90.0, 1000)})
-    mean = np.exp(1.0 + 0.08 * np.repeat(np.arange(10), 100))
+    X = pd.DataFrame({"band": np.repeat(bands, 40), "age": rng.uniform(18.0, 90.0, 400)})
+    mean = np.exp(1.0 + 0.08 * np.repeat(np.arange(10), 40))
     y = rng.gamma(4.0, mean / 4.0)
     family = GammaLS()
     basis = Spline(kind="cr", k=5, constraint=Constraint.fit.increasing)
@@ -649,7 +642,7 @@ def _ordered_case() -> FitCase:
         family,
         family.mean(term("band", OrderedCategorical(order=bands, basis=basis))),
         family.scale(),
-    ).fit_reml(X, y, outer="efs+newton")
+    ).fit_reml(X, y)
     return FitCase(model, X, y, None, None)
 
 
@@ -724,8 +717,8 @@ def test_a_bulk_edit_of_many_capped_levels_takes_a_few_qp_steps(monkeypatch):
 
 @functools.cache
 def _convex_nb_case() -> FitCase:
-    """An NB mean held convex in ``age`` (cr k=12) on 3,000 rows drawn with a concave hump."""
-    X, y, offsets = _nb_rows(_SEEDS[NegativeBinomialLS], 3000)
+    """An NB mean held convex in ``age`` (cr k=12) drawn with a concave hump."""
+    X, y, offsets = _nb_rows(_SEEDS[NegativeBinomialLS], 400)
     family = NegativeBinomialLS()
     model = SuperLSS(
         family,
@@ -733,7 +726,7 @@ def _convex_nb_case() -> FitCase:
             s("age", kind="cr", k=12, constraint=Constraint.fit.convex), offset=offsets["mean"]
         ),
         family.theta(),
-    ).fit_reml(X, y)
+    ).fit(X, y, lambdas=1.0)
     return FitCase(model, X, y, None, offsets)
 
 
@@ -791,17 +784,17 @@ _BAND_RULES = {
 
 @functools.cache
 def _banded_case(rules: str) -> FitCase:
-    """A gamma mean over ten ordered bands, 100 rows each, through a cr k=5 basis under ``rules``."""
+    """A gamma mean over ten ordered bands, 40 rows each, through a cr k=5 basis under ``rules``."""
     rng = np.random.default_rng(621)
-    X = pd.DataFrame({"band": np.repeat(_BANDS, 100)})
-    y = rng.gamma(4.0, np.exp(1.0 + 0.05 * np.repeat(np.arange(10), 100)) / 4.0)
+    X = pd.DataFrame({"band": np.repeat(_BANDS, 40)})
+    y = rng.gamma(4.0, np.exp(1.0 + 0.05 * np.repeat(np.arange(10), 40)) / 4.0)
     family = GammaLS()
     basis = Spline(kind="cr", k=5, constraint=_BAND_RULES[rules])
     model = SuperLSS(
         family,
         family.mean(term("band", OrderedCategorical(order=_BANDS, basis=basis))),
         family.scale(),
-    ).fit_reml(X, y, outer="efs+newton")
+    ).fit_reml(X, y)
     return FitCase(model, X, y, None, None)
 
 
@@ -850,8 +843,8 @@ def test_an_edit_the_rules_absorb_says_so_whatever_order_they_are_written_in(rul
 
 def test_a_rule_the_basis_holds_keeps_the_base_where_it_is():
     # ``flat.above`` is drawn by the basis and gives no rows ``A b >= c``; the base is held anyway.
-    X = pd.DataFrame({"band": np.repeat(_BANDS, 50)})
-    y = np.random.default_rng(5).gamma(4.0, np.exp(np.repeat(np.arange(10), 50) * 0.04) / 4.0)
+    X = pd.DataFrame({"band": np.repeat(_BANDS, 15)})
+    y = np.random.default_rng(5).gamma(4.0, np.exp(np.repeat(np.arange(10), 15) * 0.04) / 4.0)
     family = GammaLS()
     basis = Spline(kind="cr", k=6, constraint=Constraint.fit.flat.above("B7"))
     with pytest.warns(UserWarning, match="put a knot at 'B7'"):
@@ -859,8 +852,8 @@ def test_a_rule_the_basis_holds_keeps_the_base_where_it_is():
             family,
             family.mean(term("band", OrderedCategorical(order=_BANDS, basis=basis))),
             family.scale(),
-        ).fit_reml(X, y)
-    session = edit(model, train_data=(X, y, None, None))
+        ).fit(X, y, lambdas=1.0)
+    session = edit(model, train_data=(X, y, None, None), with_se=False)
     before = session.terms["mean:band"].edited_log_effect.copy()
 
     session.set_values("mean:band", [1], [before[1] + 0.5])
@@ -873,15 +866,15 @@ def test_a_rule_the_basis_holds_keeps_the_base_where_it_is():
 
 
 def test_an_empty_string_base_level_is_held_like_any_other():
-    X = pd.DataFrame({"g": np.repeat(["", "A", "B"], 100)})
-    y = np.random.default_rng(621).gamma(5.0, 0.2, 300)
+    X = pd.DataFrame({"g": np.repeat(["", "A", "B"], 20)})
+    y = np.random.default_rng(621).gamma(5.0, 0.2, 60)
     family = GammaLS()
     model = SuperLSS(
         family,
         family.mean(cat("g", base="", constraint=Constraint.fit.cap(0.8, 1.25))),
         family.scale(),
-    ).fit_reml(X, y)
-    session = edit(model, train_data=(X, y, None, None))
+    ).fit(X, y)
+    session = edit(model, train_data=(X, y, None, None), with_se=False)
     term = session.terms["mean:g"]
     a = term.levels.index("A")
 
@@ -900,15 +893,15 @@ def test_make_increasing_on_a_curve_its_rule_holds_flat_in_places_changes_nothin
     # Where the rule binds the curve is flat, and its grid values dip by rounding: isotonic
     # asks for a change of that size, which is no change at all.
     rng = np.random.default_rng(3)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 3000)})
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300)})
     y = rng.gamma(4.0, np.exp(0.5 - 0.05 * np.abs(X["x"].to_numpy() - 5.0)) / 4.0)
     family = GammaLS()
     model = SuperLSS(
         family,
         family.mean(s("x", kind="cr", k=10, constraint=Constraint.fit.increasing)),
         family.scale(),
-    ).fit_reml(X, y)
-    session = edit(model, train_data=(X, y, None, None))
+    ).fit(X, y, lambdas=1.0)
+    session = edit(model, train_data=(X, y, None, None), with_se=False)
     curve = session.terms["mean:x"].edited_log_effect.copy()
     assert np.min(np.diff(curve)) < 0.0
     revision = session.model_revision
@@ -922,15 +915,15 @@ def test_make_increasing_on_a_curve_its_rule_holds_flat_in_places_changes_nothin
 
 def test_an_edit_at_values_without_training_rows_says_so_rather_than_blame_the_rule():
     rng = np.random.default_rng(8)
-    X = pd.DataFrame({"age": rng.integers(18, 91, 4000)})
+    X = pd.DataFrame({"age": rng.integers(18, 91, 250)})
     y = rng.gamma(4.0, np.exp(0.3 + 0.0004 * (X["age"].to_numpy() - 50.0) ** 2) / 4.0)
     family = GammaLS()
     model = SuperLSS(
         family,
         family.mean(s("age", kind="cr", k=8, constraint=Constraint.fit.convex)),
         family.scale(),
-    ).fit_reml(X, y)
-    session = edit(model, train_data=(X, y, None, None))
+    ).fit(X, y, lambdas=1.0)
+    session = edit(model, train_data=(X, y, None, None), with_se=False)
     term = session.terms["mean:age"]
     weights = np.asarray(term.weights)
     empty = int(np.flatnonzero(weights == 0.0)[3])
@@ -954,7 +947,7 @@ def test_an_edit_of_a_whole_stretch_without_training_rows_is_refused_not_recorde
     # P-spline such an edit moved the kept curve by a few billionths of the change asked:
     # past the no-move bar, so it was recorded as an edit that changed nothing a chart shows.
     rng = np.random.default_rng(5)
-    x = np.concatenate([rng.uniform(0.0, 4.5, 1500), rng.uniform(9.5, 14.0, 1500)])
+    x = np.concatenate([rng.uniform(0.0, 4.5, 150), rng.uniform(9.5, 14.0, 150)])
     X = pd.DataFrame({"x": x})
     y = rng.gamma(4.0, np.exp(0.2 + 0.05 * x) / 4.0)
     family = GammaLS()
@@ -962,8 +955,8 @@ def test_an_edit_of_a_whole_stretch_without_training_rows_is_refused_not_recorde
         family,
         family.mean(s("x", kind="ps", k=14, constraint=Constraint.fit.increasing)),
         family.scale(),
-    ).fit_reml(X, y)
-    session = edit(model, train_data=(X, y, None, None))
+    ).fit(X, y, lambdas=1.0)
+    session = edit(model, train_data=(X, y, None, None), with_se=False)
     term = session.terms["mean:x"]
     empty = np.flatnonzero(np.asarray(term.weights) == 0.0)
     assert empty.size > 20
@@ -1010,7 +1003,7 @@ _REACH_LEVELS = ("N", "S", "E")
 _REACH_BANDS = tuple(f"B{i}" for i in range(6))
 
 
-def _reach_rows(n=2500):
+def _reach_rows(n=500):
     """Rows whose mean and CV rise, but fall at level S from ``a`` = 6 and ``band`` = B3 up."""
     rng = np.random.default_rng(11)
     X = pd.DataFrame(
@@ -1054,7 +1047,7 @@ def _reaching_case() -> FitCase:
             cat("r", base="N", constraint=C.cap(0.8, 1.25)),
             interaction(SplineCategorical("a", "r")),
         ),
-    ).fit_reml(X, y)
+    ).fit(X, y, lambdas=10.0)
     return FitCase(model, X, y, None, None)
 
 
@@ -1158,15 +1151,15 @@ def test_the_payload_names_what_a_rule_reaches_and_whose_rule_holds_each_interac
 
 def test_a_theta_terms_reaching_rule_is_named_on_the_overdispersion_on_its_interaction_too():
     rng = np.random.default_rng(5)
-    X = pd.DataFrame({"a": rng.uniform(0.0, 10.0, 800), "r": rng.choice(["N", "S"], 800)})
-    y = rng.negative_binomial(3.0, 0.5, 800).astype(float)
+    X = pd.DataFrame({"a": rng.uniform(0.0, 10.0, 150), "r": rng.choice(["N", "S"], 150)})
+    y = rng.negative_binomial(3.0, 0.5, 150).astype(float)
     family = NegativeBinomialLS()
     theta = family.theta(
         s("a", kind="ps", k=6, constraint=Constraint.fit.decreasing.with_interactions),
         cat("r", base="N"),
         interaction(SplineCategorical("a", "r")),
     )
-    model = SuperLSS(family, family.mean(), theta).fit_reml(X, y)
+    model = SuperLSS(family, family.mean(), theta).fit(X, y, lambdas=1.0)
     rules = session_payload(open_case(FitCase(model, X, y, None, None)))["theta:a"]["rules"]
     assert rules["text"] == "increasing.with_interactions"
     assert rules["reaches"]["a:r"]["text"] == "held with a: increasing"

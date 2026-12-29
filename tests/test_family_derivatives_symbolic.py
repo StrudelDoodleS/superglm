@@ -783,13 +783,21 @@ def test_the_stored_oracle_answers_are_current() -> None:
 # ---------------------------------------------------------------- certified NB2 bound
 
 
-def test_nb2_theta_third_derivative_is_inside_its_certified_bound() -> None:
+@pytest.fixture(scope="module")
+def nb2_predictor():
+    density, (mean, theta) = _densities()["nb"]
+    a, b = sp.symbols("eta_mu eta_theta", real=True)
+    return _SymbolicRow(
+        density.subs({mean: sp.exp(a), theta: sp.exp(b)}), (a, b), (_Y,), fourth=True
+    )
+
+
+def test_nb2_theta_third_derivative_is_inside_its_certified_bound(nb2_predictor) -> None:
     """``l_bbb`` cancels by theta^2 near Poisson; its error stays inside the bound it returns."""
     from superglm.distributional.kernels.negative_binomial import (
         negative_binomial_log_third_derivatives,
     )
 
-    a, b = sp.symbols("a b", real=True)
     for y_value, mean, theta in [
         (0.0, 0.3, 1e12),
         (3.0, 0.5, 1e9),
@@ -798,15 +806,7 @@ def test_nb2_theta_third_derivative_is_inside_its_certified_bound() -> None:
         (7.0, 4.0, 0.3),
         (40.0, 35.0, 1e4),
     ]:
-        mu, size = sp.exp(a), sp.exp(b)
-        density = (
-            sp.loggamma(y_value + size)
-            - sp.loggamma(size)
-            + size * sp.log(size)
-            + y_value * sp.log(mu)
-            - (y_value + size) * sp.log(mu + size)
-        )
-        third = _SymbolicRow(density, (a, b)).evaluate((np.log(mean), np.log(theta)))[2]
+        third = nb2_predictor.evaluate((np.log(mean), np.log(theta)), (y_value,))[2]
         computed, bound = negative_binomial_log_third_derivatives(
             np.array([y_value]),
             np.exp(np.array([np.log(mean)])),
@@ -817,7 +817,7 @@ def test_nb2_theta_third_derivative_is_inside_its_certified_bound() -> None:
         assert abs(_mpf(computed[0, 3]) - third[1, 1, 1]) <= _mpf(bound[0])
 
 
-def test_nb2_theta_fourth_derivative_is_inside_its_certified_bound() -> None:
+def test_nb2_theta_fourth_derivative_is_inside_its_certified_bound(nb2_predictor) -> None:
     """``l_bbbb`` cancels like ``l_bbb`` near Poisson; its error stays inside the bound it returns.
 
     The row-scale oracle above cannot see this channel near Poisson, where
@@ -833,7 +833,6 @@ def test_nb2_theta_fourth_derivative_is_inside_its_certified_bound() -> None:
         negative_binomial_log_fourth_derivatives,
     )
 
-    a, b = sp.symbols("a b", real=True)
     for y_value, mean, theta in [
         (0.0, 0.3, 1e12),
         (3.0, 0.5, 1e9),
@@ -845,17 +844,7 @@ def test_nb2_theta_fourth_derivative_is_inside_its_certified_bound() -> None:
         (5.0, 6.0, 100.0),
         (8.0, 97.2, 3039.0),
     ]:
-        mu, size = sp.exp(a), sp.exp(b)
-        density = (
-            sp.loggamma(y_value + size)
-            - sp.loggamma(size)
-            + size * sp.log(size)
-            + y_value * sp.log(mu)
-            - (y_value + size) * sp.log(mu + size)
-        )
-        fourth = _SymbolicRow(density, (a, b), fourth=True).evaluate_fourth(
-            (np.log(mean), np.log(theta))
-        )
+        fourth = nb2_predictor.evaluate_fourth((np.log(mean), np.log(theta)), (y_value,))
         computed, bound = negative_binomial_log_fourth_derivatives(
             np.array([y_value]),
             np.exp(np.array([np.log(mean)])),
@@ -1103,14 +1092,14 @@ def test_two_piece_location_direction_is_within_its_stated_bound() -> None:
 
     a, b, c = sp.symbols("a b c", real=True)
     t_symbol = sp.Symbol("t", real=True)
+    side_symbol = sp.Symbol("side", real=True)
+    density = -sp.log(b) - ((t_symbol - a) / (b * (1 + side_symbol * c))) ** 2 / 2
+    oracle = _SymbolicRow(density, (a, b, c), (t_symbol, side_symbol))
     direction = np.array([[0.7, -1.3, 0.4]])
     pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]
     for t_value, theta in _TWO_PIECE_DIRECTION_ROWS:
         side = -1 if t_value - theta[0] < 0 else 1
-        s = 1 - c if side < 0 else 1 + c
-        density = -sp.log(b) - ((t_symbol - a) / (b * s)) ** 2 / 2
-        third = _SymbolicRow(density.subs(t_symbol, sp.Float(t_value, _DIGITS)), (a, b, c))
-        third = third.evaluate(theta)[2]
+        third = oracle.evaluate(theta, (t_value, side))[2]
         computed = location_hessian_direction(
             np.array([t_value]), *(np.array([v]) for v in theta), direction, np.ones(1)
         )[0]
@@ -1162,13 +1151,15 @@ def test_log_normal_mean_direction_is_within_its_stated_bound() -> None:
     family = LogNormalLS()
     floor = family.scale_floor
     links = tuple(spec.default_link for spec in family.parameters)
-    symbols = _densities()["lognormal_mean"][1]
+    density, symbols = _densities()["lognormal_mean"]
     eta_symbols = sp.symbols("e0:2", real=True)
+    inverse = [_link_expression(link, e) for link, e in zip(links, eta_symbols, strict=True)]
+    predictor = _SymbolicRow(
+        density.subs(dict(zip(symbols, inverse, strict=True))), eta_symbols, (_Y,)
+    )
     direction = np.array([[0.9, -1.7]])
     for y_value, eta in _LOG_NORMAL_DIRECTION_ROWS:
-        theta = tuple(float(link.inverse(np.array([e]))[0]) for link, e in zip(links, eta))
-        _, predictor = _row_oracles("lognormal_mean", y_value, theta, symbols, eta_symbols, links)
-        third = predictor.evaluate(eta)[2]
+        third = predictor.evaluate(eta, (y_value,))[2]
         computed = mean_curvature_directional(
             np.array([y_value]), np.array([eta]), direction, np.ones(1), scale_floor=floor
         )[0]
@@ -1197,7 +1188,7 @@ def test_log_normal_mean_direction_is_within_its_stated_bound() -> None:
                 )
 
 
-def test_nb2_direction_is_within_its_closed_form_and_certified_bounds() -> None:
+def test_nb2_direction_is_within_its_closed_form_and_certified_bounds(nb2_predictor) -> None:
     """``l_aaa``, ``l_aab``, ``l_abb`` within ``gamma_11`` of their scales, ``l_bbb`` certified.
 
     In the log coordinates the direction is ``-sum_k l_ijk d_k``: the closed forms'
@@ -1210,19 +1201,10 @@ def test_nb2_direction_is_within_its_closed_form_and_certified_bounds() -> None:
         negative_binomial_certified_predictor_curvature_directional,
     )
 
-    a, b = sp.symbols("a b", real=True)
     direction = np.array([[1.1, -0.6]])
     for y_value, (mean, theta) in _LSS_CASES["nb"][1]:
-        mu, size = sp.exp(a), sp.exp(b)
-        density = (
-            sp.loggamma(y_value + size)
-            - sp.loggamma(size)
-            + size * sp.log(size)
-            + y_value * sp.log(mu)
-            - (y_value + size) * sp.log(mu + size)
-        )
         eta = (float(np.log(mean)), float(np.log(theta)))
-        third = _SymbolicRow(density, (a, b)).evaluate(eta)[2]
+        third = nb2_predictor.evaluate(eta, (y_value,))[2]
         computed, certificate = negative_binomial_certified_predictor_curvature_directional(
             np.array([y_value]), np.array([eta]), direction, np.ones(1), "prior"
         )

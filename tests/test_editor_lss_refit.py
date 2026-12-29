@@ -40,7 +40,6 @@ from superglm.editor.payloads import session_payload
 from tests._lss_editor_fixtures import (
     _SEEDS,
     EPS,
-    N_ROWS,
     REGIONS,
     FitCase,
     _covariates,
@@ -49,12 +48,25 @@ from tests._lss_editor_fixtures import (
     lognormal_case,
     nb_case,
     open_case,
+    small_case,
     tweedie_case,
 )
 from tests.test_editor import editor_frame, editor_model  # noqa: F401
 from tests.test_editor_lss_apply import ordered_case
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server", "compact_editor_sessions")
+
 KNOTS = {"count": 5, "strategy": "uniform"}
+
+
+@pytest.fixture(scope="module")
+def lognormal_widget():
+    session = open_case(lognormal_case())
+    widget = session.widget()
+    try:
+        yield session, widget
+    finally:
+        widget.close()
 
 
 @pytest.fixture
@@ -74,13 +86,13 @@ def replays(monkeypatch):
 @functools.cache
 def interaction_case() -> FitCase:
     """The log-normal case with an age by power tensor in the mean only."""
-    base = lognormal_case()
+    base = lognormal_case().first(250)
     family = LogNormalLS()
     model = SuperLSS(
         family,
         family.mean(s("age", k=6), s("power", k=5), ti("age", "power", n_knots=(3, 3))),
         family.scale(s("age", k=5)),
-    ).fit_reml(base.X, base.y, outer="efs+newton")
+    ).fit(base.X, base.y, lambdas=10.0)
     return FitCase(model, base.X, base.y, None, None)
 
 
@@ -89,7 +101,7 @@ def _knot_count(view: LSSModelView, key: str) -> int:
 
 
 def test_refit_applies_steps_in_both_parameters_in_one_fit(replays):
-    case = lognormal_case()
+    case = small_case(lognormal_case, 160)
     session = open_case(case)
     before = session.model
     power_knots = before._specs["mean:power"].fitted_base_knots.copy()
@@ -139,7 +151,7 @@ def test_a_tweedie_refit_replays_the_fit_and_keeps_the_power_constant(replays):
 
 
 def test_hand_edits_carry_as_absolute_curves():
-    session = open_case(lognormal_case())
+    session = open_case(small_case(lognormal_case, 160))
     edited = {}
     for key, delta in (("scale:age", 0.3), ("mean:age", -0.2)):
         session.select_indices(key, [20, 21, 22, 23])
@@ -164,13 +176,13 @@ def test_hand_edits_carry_as_absolute_curves():
 @functools.cache
 def linear_scale_case() -> FitCase:
     """The log-normal case with a linear scale term on ``age`` (18-90, median near 54)."""
-    X, y, _ = _lognormal_rows(_SEEDS[LogNormalLS], N_ROWS)
+    X, y, _ = _lognormal_rows(_SEEDS[LogNormalLS], 250)
     family = LogNormalLS()
     model = SuperLSS(
         family,
         family.mean(s("age", k=6), cat("region")),
         family.scale(term("age", Numeric()), cat("region")),
-    ).fit_reml(X, y, outer="efs+newton")
+    ).fit(X, y, lambdas=10.0)
     return FitCase(model, X, y, None, None)
 
 
@@ -266,7 +278,7 @@ def test_glm_staging_is_unchanged(editor_model):  # noqa: F811
     ],
 )
 def test_supported_operations_stage_and_refit(key, operation, params):
-    session = open_case(lognormal_case())
+    session = open_case(small_case(lognormal_case, 160, reml=True))
     before = session.model
 
     step = session.stage_structural(operation, key, params)
@@ -298,7 +310,7 @@ def test_a_term_in_an_interaction_is_restructured_only_in_its_own_predictor():
 
 
 def test_collapse_then_ungroup_restores_the_levels():
-    session = open_case(lognormal_case())
+    session = open_case(small_case(lognormal_case, 160))
     session.stage_structural("collapse", "mean:region", {"levels": ["R5", "R6"]})
     session.refit_pending()
     assert session.model._specs["mean:region"]._grouping is not None
@@ -312,7 +324,7 @@ def test_collapse_then_ungroup_restores_the_levels():
 
 
 def test_a_change_refitted_at_once_is_one_step_that_undo_takes_back(replays):
-    session = open_case(lognormal_case())
+    session = open_case(small_case(lognormal_case, 160))
     before = session.model
 
     session.replace_with_knots("mean:age", dict(KNOTS))
@@ -326,7 +338,7 @@ def test_a_change_refitted_at_once_is_one_step_that_undo_takes_back(replays):
 
 
 def test_undo_and_redo_of_a_refit_fit_nothing(replays):
-    session = open_case(lognormal_case())
+    session = open_case(small_case(lognormal_case, 160))
     before = session.model
     session.stage_structural("knots", "mean:age", KNOTS)
     session.refit_pending()
@@ -410,7 +422,7 @@ def test_a_refit_takes_no_options_a_replay_cannot_give():
 
 
 def test_lss_refit_with_drafts_leaves_its_source_alone():
-    case = lognormal_case()
+    case = small_case(lognormal_case, 160)
     session = open_case(case)
     view = session.model
     coefficients = np.array(view._fitted.coefficients)
@@ -431,7 +443,7 @@ def test_lss_refit_with_drafts_leaves_its_source_alone():
 
 @pytest.mark.parametrize("refit", [False, True])
 def test_a_structural_change_answers_with_the_calm_summary(refit):
-    session = open_case(gamma_case())
+    session = open_case(small_case(lognormal_case, 160))
     widget = session.widget()
     try:
         response = widget._stage("collapse", "scale:region", {"levels": ["R5", "R6"]}, refit=refit)
@@ -471,31 +483,23 @@ def _flag(tool, payload, state):
 
 
 @pytest.mark.parametrize("tool", ["special", "unsmoothed", "unseen", "refit_offset"])
-def test_unavailable_tools_refuse_with_their_reason(tool):
-    session = open_case(lognormal_case())
-    widget = session.widget()
-    try:
-        state = widget._state()
-        assert _flag(tool, state["terms"], state) == LSS_UNAVAILABLE[tool]
-        assert _refused(tool, session, widget) == LSS_UNAVAILABLE[tool]
-        assert session.pending == [] and session.history == []
-        # The free-level comparison is offered, so no term gives a reason against it.
-        assert not any("free_levels" in item["unavailable"] for item in state["terms"].values())
-    finally:
-        widget.close()
+def test_unavailable_tools_refuse_with_their_reason(tool, lognormal_widget):
+    session, widget = lognormal_widget
+    state = widget._state()
+    assert _flag(tool, state["terms"], state) == LSS_UNAVAILABLE[tool]
+    assert _refused(tool, session, widget) == LSS_UNAVAILABLE[tool]
+    assert session.pending == [] and session.history == []
+    # The free-level comparison is offered, so no term gives a reason against it.
+    assert not any("free_levels" in item["unavailable"] for item in state["terms"].values())
 
 
 @pytest.mark.parametrize("tool", ["profile_distribution", "export_structure"])
-def test_the_other_session_tools_refuse_with_their_reason(tool):
-    session = open_case(lognormal_case())
-    widget = session.widget()
-    try:
-        state = widget._state()
-        assert tool in SESSION_TOOLS
-        assert _flag(tool, state["terms"], state) == LSS_UNAVAILABLE[tool]
-        assert _refused(tool, session, widget) == LSS_UNAVAILABLE[tool]
-    finally:
-        widget.close()
+def test_the_other_session_tools_refuse_with_their_reason(tool, lognormal_widget):
+    session, widget = lognormal_widget
+    state = widget._state()
+    assert tool in SESSION_TOOLS
+    assert _flag(tool, state["terms"], state) == LSS_UNAVAILABLE[tool]
+    assert _refused(tool, session, widget) == LSS_UNAVAILABLE[tool]
 
 
 def test_the_session_refuses_what_the_widget_refuses():
@@ -552,7 +556,7 @@ def test_glm_state_has_no_unavailable_keys(editor_model):  # noqa: F811
 
 
 def test_collapse_then_edit_a_categorical():
-    case = lognormal_case()
+    case = small_case(lognormal_case, 160)
     session = open_case(case)
     step = session.stage_structural("collapse", "mean:region", {"levels": ["R5", "R6"]})
     session.refit_pending()
@@ -673,7 +677,7 @@ def test_a_model_fitted_with_offsets_cannot_refit_without_them(replays):
 @functools.cache
 def weighted_case() -> FitCase:
     """The gamma case refitted with row weights and the case's smoothing strengths."""
-    base = gamma_case()
+    base = gamma_case().first(200)
     weights = np.random.default_rng(20261106).uniform(0.5, 2.0, base.y.size)
     model = base.model._clone_with_replaced_terms({}).fit(
         base.X, base.y, sample_weight=weights, lambdas=dict(base.model.smoothing_parameters_)
@@ -694,7 +698,7 @@ def test_a_model_fitted_with_weights_cannot_refit_without_them(replays):
 
 
 def test_the_opened_spread_curve_keeps_the_opened_models_curve_after_a_refit():
-    session = open_case(lognormal_case())
+    session = open_case(small_case(lognormal_case, 160))
     before = session_payload(session)["scale:age"]["original_y"]
     session.stage_structural("collapse", "scale:region", {"levels": ["R5", "R6"]})
     session.refit_pending()
@@ -712,7 +716,7 @@ def test_the_opened_spread_curve_keeps_the_opened_models_curve_after_a_refit():
 
 
 def test_the_opened_model_is_swept_once_after_a_refit(monkeypatch):
-    session = open_case(lognormal_case())
+    session = open_case(small_case(lognormal_case, 160))
     session.stage_structural("collapse", "scale:region", {"levels": ["R5", "R6"]})
     session.refit_pending()
     session_payload(session)
@@ -742,7 +746,7 @@ def test_a_change_of_penalties_is_refused_when_the_fit_fixed_every_strength(repl
 
 
 def test_switching_shrinkage_off_is_refused_when_the_fit_fixed_every_strength():
-    base = gamma_case()
+    base = gamma_case().first(200)
     lambdas = {**base.model.smoothing_parameters_, "mean:age#null": 2.0}
     shrunk = base.model._clone_with_replaced_terms({"mean:age": s("age", k=8, select=True)})
     session = open_case(
@@ -796,9 +800,9 @@ def test_a_freshly_opened_model_is_the_model_in_force(monkeypatch):
 
 @pytest.mark.parametrize("retain_rows", [True, False])
 def test_a_model_opened_on_the_rows_its_fit_kept_can_refit(retain_rows):
-    base = gamma_case()
+    base = gamma_case().first(200)
     weights = np.random.default_rng(20261103).uniform(0.5, 2.0, base.y.size)
-    weights[::30] = 0.0
+    weights[::15] = 0.0
     model = base.model._clone_with_replaced_terms({}).fit(
         base.X,
         base.y,
@@ -828,35 +832,31 @@ def test_a_model_opened_with_other_weights_cannot_refit(replays):
     assert replays == []
 
 
-def test_evidence_routes_answer_calmly_for_tools_a_superlss_does_not_offer():
-    session = open_case(lognormal_case())
-    widget = session.widget()
-    try:
-        state = widget._state()
-        revision = session.model_revision
-        summary = widget._summary("in_force", request_sequence=7)
-        assert summary == {
-            "available": False,
-            "model_revision": revision,
-            "request_sequence": 7,
-            "source": "in_force",
-            "level_display": "expanded",
-            "error": LSS_UNAVAILABLE["summary"],
-        }
-        metrics = widget._metrics("deviance", request_sequence=8)
-        assert metrics == {
-            "available": False,
-            "model_revision": revision,
-            "request_sequence": 8,
-            "metric": "deviance",
-            "source": "in_force",
-            "error": LSS_UNAVAILABLE["metrics"],
-        }
-        assert state["unavailable"]["summary"] == summary["error"]
-        assert state["unavailable"]["metrics"] == metrics["error"]
-        assert metrics_payload(session, "deviance")["error"] == LSS_UNAVAILABLE["metrics"]
-    finally:
-        widget.close()
+def test_evidence_routes_answer_calmly_for_tools_a_superlss_does_not_offer(lognormal_widget):
+    session, widget = lognormal_widget
+    state = widget._state()
+    revision = session.model_revision
+    summary = widget._summary("in_force", request_sequence=7)
+    assert summary == {
+        "available": False,
+        "model_revision": revision,
+        "request_sequence": 7,
+        "source": "in_force",
+        "level_display": "expanded",
+        "error": LSS_UNAVAILABLE["summary"],
+    }
+    metrics = widget._metrics("deviance", request_sequence=8)
+    assert metrics == {
+        "available": False,
+        "model_revision": revision,
+        "request_sequence": 8,
+        "metric": "deviance",
+        "source": "in_force",
+        "error": LSS_UNAVAILABLE["metrics"],
+    }
+    assert state["unavailable"]["summary"] == summary["error"]
+    assert state["unavailable"]["metrics"] == metrics["error"]
+    assert metrics_payload(session, "deviance")["error"] == LSS_UNAVAILABLE["metrics"]
 
 
 @pytest.mark.parametrize("call", ["edited_offset", "edited_offset_factor"])

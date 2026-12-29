@@ -25,6 +25,7 @@ in ``log lambda``.
 
 from __future__ import annotations
 
+import functools
 import warnings
 
 import numpy as np
@@ -100,8 +101,11 @@ def _natural_smoother(knots, x, dps):
     return C, Q * G
 
 
-def _exact_fit(knots, x, y, lam, dps=40) -> np.ndarray:
+@functools.cache
+def _exact_fit(knots, amplitude, lam, dps=40) -> np.ndarray:
     mp = pytest.importorskip("mpmath")
+    frame, y = _fixture(amplitude)
+    x = frame["x"]
     C, S = _natural_smoother(knots, x, dps)
     response = mp.matrix([mp.mpf(v) for v in y])
     values = mp.lu_solve(C.T * C + mp.mpf(lam) * S, C.T * response)
@@ -109,17 +113,34 @@ def _exact_fit(knots, x, y, lam, dps=40) -> np.ndarray:
     return np.array([float(fitted[i]) for i in range(len(x))])
 
 
-@pytest.mark.parametrize("kind", ["cr_cardinal", "cr"], ids=["cardinal-geometric", "cr-lognormal"])
-@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
-def test_graded_penalty_range_matches_the_natural_smoother(kind, fit):
-    """A genuine weak range direction still smooths at fixed lambda, in predictions and EDF."""
-    mp = pytest.importorskip("mpmath")
+def _graded_book(kind):
     if kind == "cr_cardinal":
         x = np.geomspace(1, 1e5, 200)
     else:
         x = np.sort(np.random.default_rng(42).lognormal(0, 3, 200))
     t = x / x[-1]
-    y = 1 + t + np.sin(4 * t)
+    return x, 1 + t + np.sin(4 * t)
+
+
+@functools.cache
+def _graded_reference(kind: str, knots: tuple[float, ...], lam: float):
+    mp = pytest.importorskip("mpmath")
+    x, y = _graded_book(kind)
+    with mp.workdps(100):
+        basis, penalty = _natural_smoother(knots, x, 100)
+        gram = basis.T * basis
+        inverse = (gram + lam * penalty) ** -1
+        fitted = basis * (inverse * (basis.T * mp.matrix(y)))
+        influence = inverse * gram
+        edf = sum(influence[i, i] for i in range(influence.rows))
+        return np.array([float(v) for v in fitted]), float(edf)
+
+
+@pytest.mark.parametrize("kind", ["cr_cardinal", "cr"], ids=["cardinal-geometric", "cr-lognormal"])
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+def test_graded_penalty_range_matches_the_natural_smoother(kind, fit):
+    """A genuine weak range direction still smooths at fixed lambda, in predictions and EDF."""
+    x, y = _graded_book(kind)
     frame = pd.DataFrame({"x": x})
     lam = 1e14
     # A fixed REML weight also exercises the component's rank and log-determinant.
@@ -146,17 +167,11 @@ def test_graded_penalty_range_matches_the_natural_smoother(kind, fit):
         },
     )
     getattr(model, fit)(frame, y)
-    with mp.workdps(100):
-        basis, penalty = _natural_smoother(_knots(model), x, 100)
-        gram = basis.T * basis
-        inverse = (gram + lam * penalty) ** -1
-        fitted = basis * (inverse * (basis.T * mp.matrix(y)))
-        influence = inverse * gram
-        edf = sum(influence[i, i] for i in range(influence.rows))
+    fitted, edf = _graded_reference(kind, _knots(model), lam)
     # The fitted values and hat trace are both order one. Losing a range
     # direction changes them by order one even at this smoothing weight.
-    np.testing.assert_allclose(model.predict(frame), [float(v) for v in fitted], atol=1e-8, rtol=0)
-    assert model.result.effective_df == pytest.approx(float(edf), abs=1e-8)
+    np.testing.assert_allclose(model.predict(frame), fitted, atol=1e-8, rtol=0)
+    assert model.result.effective_df == pytest.approx(edf, abs=1e-8)
     if fit == "fit_reml":
         from superglm.reml import build_penalty_caches, cached_logdet_s_plus
         from superglm.reml.penalty_algebra import compute_penalty_nullity
@@ -180,10 +195,12 @@ def test_graded_penalty_range_matches_the_natural_smoother(kind, fit):
         assert change == pytest.approx(rank * np.log(2.0), abs=1e-10)
 
 
-def _exact_reml_optimum(knots, x, y, dps=40) -> float:
+@functools.cache
+def _exact_reml_optimum(knots, amplitude, dps=40) -> float:
     """The root in ``rho = log lambda`` of ``V = (n - 2)/2 log(RSS + pen) + log|C'C + lambda S|/2 - (K - 2) rho / 2``."""
     mp = pytest.importorskip("mpmath")
-    C, S = _natural_smoother(knots, x, dps)
+    frame, y = _fixture(amplitude)
+    C, S = _natural_smoother(knots, frame["x"], dps)
     n, K = C.rows, C.cols
     response = mp.matrix([mp.mpf(v) for v in y])
     gram, rhs, total = C.T * C, C.T * response, (response.T * response)[0]
@@ -194,7 +211,7 @@ def _exact_reml_optimum(knots, x, y, dps=40) -> float:
         values = inverse * rhs
         residual = total - (rhs.T * values)[0]
         quadratic = (values.T * S * values)[0]
-        trace = sum((inverse * S)[j, j] for j in range(K))
+        trace = sum(inverse[j, i] * S[i, j] for j in range(K) for i in range(K))
         return (n - 2) * lam * quadratic / (2 * residual) + lam * trace / 2 - mp.mpf(K - 2) / 2
 
     root = mp.findroot(
@@ -261,7 +278,7 @@ def test_a_fixed_lambda_fits_the_exact_smoother(kind, m, tolerance):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model.fit_reml(frame, y)
-    exact = _exact_fit(_knots(model), frame["x"], y, FIXED_LAMBDA)
+    exact = _exact_fit(_knots(model), 0.08, FIXED_LAMBDA)
     assert np.max(np.abs(model.predict(frame) - exact) / np.abs(exact)) <= tolerance
 
 
@@ -371,7 +388,7 @@ def test_the_stored_reml_optima_are_the_oracles(kind, amplitude):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model.fit_reml(frame, y)
-    optimum = _exact_reml_optimum(_knots(model), frame["x"], y)
+    optimum = _exact_reml_optimum(_knots(model), amplitude)
     assert optimum == pytest.approx(LAMBDA_STAR[amplitude], rel=1e-12)
 
 

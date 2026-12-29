@@ -612,13 +612,36 @@ def _assert_no_grid_point_below(rows, deviance, nullity, solved, points=2001):
     the solution may sit below it, never above by more than round-off.
     """
     grid = math.log(solved.phi) + np.linspace(-8.0, 8.0, points)
-    values = [_reml_scale_criterion(rows, deviance, nullity, u) for u in grid]
+    values = np.concatenate(
+        [
+            _grid_criterion(rows, deviance, nullity, block)
+            for block in np.array_split(grid, math.ceil(points * len(rows.log_y) / 50_000))
+        ]
+    )
     lowest = math.exp(grid[int(np.argmin(values))])
     tol = density_module._NEWTON_STEP_TOL
     slack = (solved.curvature + 0.5 * deviance / solved.phi) * tol**2
     slack += 2.0 * _criterion_round_off(rows, deviance, nullity, solved.phi)
     slack += _criterion_round_off(rows, deviance, nullity, lowest)
-    assert solved.criterion <= min(values) + slack
+    assert solved.criterion <= values.min() + slack
+
+
+def _grid_criterion(rows, deviance, nullity, grid):
+    """Evaluate the criterion across ``grid`` in one pass by folding ``1/phi`` into the rows."""
+    phi = np.array([math.exp(u) for u in grid])
+    log_phi = np.array([math.log(v) for v in phi])
+    batch = TweedieRows(
+        rows.p,
+        rows.a,
+        (rows.log_t_unit_phi - (rows.a + 1) * log_phi[:, None]).ravel(),
+        np.tile(rows.log_y, len(grid)),
+        (rows.saturated_canonical / phi[:, None]).ravel(),
+        None,
+    )
+    values = batch.row_saturated(1.0)[0].reshape(len(grid), -1)
+    saturated = values.sum(axis=1) if rows.count is None else values @ rows.count
+    inverse = np.array([math.exp(-u) for u in grid])
+    return 0.5 * deviance * inverse - saturated - 0.5 * nullity * (math.log(2 * math.pi) + grid)
 
 
 def test_a_minimum_on_the_one_jump_edge_is_found():

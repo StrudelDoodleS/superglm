@@ -736,7 +736,8 @@ def test_derivative_reuse_releases_support_after_error(monkeypatch):
     monkeypatch.setattr(algebra._BlockWeightCache, "solver_support", interrupted)
     with pytest.raises(RuntimeError, match="interrupted derivative"):
         w_derivatives.reml_w_correction(**kwargs)
-    gc.collect()
+    if any(ref() is not None for ref in projected):
+        gc.collect()
     assert projected and all(ref() is None for ref in projected)
 
 
@@ -1146,8 +1147,8 @@ def test_batched_directions_stay_within_their_memory_budget(monkeypatch, kind):
             finally:
                 tracemalloc.stop()
 
-    traced_peak(None)  # load every kernel the batch reaches before measuring
-    requests.clear()
+    # Warm the kernels outside tracemalloc.
+    w_derivatives.reml_w_correction(**kwargs)
     serial, expected = traced_peak(1)  # every direction on its own
     assert requests == []
     batched, actual = traced_peak(None)

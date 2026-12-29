@@ -23,6 +23,7 @@ over the criterion's curvature, and from eps; none is tuned.
 
 from __future__ import annotations
 
+import functools
 import warnings
 
 import numpy as np
@@ -103,6 +104,20 @@ def test_a_constant_dense_column_centres_to_exact_zeros_on_gram():
     assert system.rhs[1] == 0.0
 
 
+_GAMMA_REML_N = 15_000
+
+
+@functools.cache
+def _plain_gamma_fit(n: int = _GAMMA_REML_N):
+    frame, eta, features, rng = _no_re_frame(n, "plain")
+    y = rng.gamma(2.0, np.exp(eta) / 2.0)
+    model = SuperGLM(family="gamma", features=dict(features), selection_penalty=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(frame, y)
+    return frame, y, features, model
+
+
 @pytest.mark.slow
 def test_a_constant_column_leaves_the_gram_smoothing_parameters_alone():
     """Stage-1 verifier HIGH finding: Gamma/log without a random effect, auto (gram).
@@ -113,21 +128,18 @@ def test_a_constant_column_leaves_the_gram_smoothing_parameters_alone():
     objective jumped by ``~log(eps^2)/2`` between iterates, the line search
     failed and the fit ended 3.2% off, unconverged.
     """
-    fits = {}
-    for variant in ("plain", "const"):
-        frame, eta, features, rng = _no_re_frame(67_000, variant)
-        y = rng.gamma(2.0, np.exp(eta) / 2.0)
-        model = SuperGLM(family="gamma", features=features, selection_penalty=0)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            model.fit_reml(frame, y)
-        assert model._reml_result.converged, variant
-        fits[variant] = model
-    bound = _reml_stop_bound(fits["plain"])
+    _, _, _, plain = _plain_gamma_fit()
+    assert plain._reml_result.converged, "plain"
+    frame, eta, features, rng = _no_re_frame(_GAMMA_REML_N, "const")
+    y = rng.gamma(2.0, np.exp(eta) / 2.0)
+    const = SuperGLM(family="gamma", features=features, selection_penalty=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        const.fit_reml(frame, y)
+    assert const._reml_result.converged, "const"
+    bound = _reml_stop_bound(plain)
     for name, limit in bound.items():
-        gap = abs(
-            np.log(fits["const"]._reml_lambdas[name]) - np.log(fits["plain"]._reml_lambdas[name])
-        )
+        gap = abs(np.log(const._reml_lambdas[name]) - np.log(plain._reml_lambdas[name]))
         assert gap <= limit, (name, gap, limit)
 
 
@@ -201,7 +213,7 @@ def test_the_score_stop_is_reachable_on_gram_at_a_raw_offset(monkeypatch):
     relative score of 1e-6.  About the prior-weighted centre, at the derived
     bar, every call certifies its mode.
     """
-    frame, eta, features, rng = _no_re_frame(5_000, "raw8")
+    frame, eta, features, rng = _no_re_frame(1_000, "raw8")
     y = rng.poisson(np.exp(eta)).astype(float)
     calls = _recorded_calls(monkeypatch)
     model = SuperGLM(family="poisson", features=features, selection_penalty=0)
@@ -229,7 +241,7 @@ def test_a_score_that_stops_contracting_ends_the_solve(monkeypatch):
     real = mode_score.ModeResidual.ratio
     monkeypatch.setattr(mode_score.ModeResidual, "ratio", lambda self: max(3.0, real(self)))
     calls = _recorded_calls(monkeypatch)
-    frame, eta, features, rng = _no_re_frame(3_000, "plain")
+    frame, eta, features, rng = _no_re_frame(500, "plain")
     model = SuperGLM(family="poisson", features=features, selection_penalty=0)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -272,7 +284,7 @@ def test_a_mode_short_of_the_bar_is_published_as_not_converged():
     Mutation: the terminal certificate's ``ObservedModeNotCertifiedError``
     restored.  One PIRLS iteration per solve cannot certify a Gamma/log mode.
     """
-    frame, eta, features, rng = _no_re_frame(3_000, "plain")
+    frame, eta, features, rng = _no_re_frame(500, "plain")
     y = rng.gamma(2.0, np.exp(eta) / 2.0)
     model = SuperGLM(family="gamma", features=features, selection_penalty=0)
     with warnings.catch_warnings():
@@ -293,21 +305,18 @@ def test_the_bar_resolves_the_reml_criterion(monkeypatch):
     the criterion's evaluations are too noisy for its line search: the
     lambdas land 27x outside the bound (measured).
     """
-    frame, eta, features, rng = _no_re_frame(67_000, "plain")
-    y = rng.gamma(2.0, np.exp(eta) / 2.0)
-    fits = []
-    for ratio in (mode_score.REML_TOL_BAR_RATIO, 0.1):
-        # the bar is REML_TOL_BAR_RATIO * reml_tol: production, then 1e-10
-        monkeypatch.setattr(mode_score, "REML_TOL_BAR_RATIO", ratio)
-        model = SuperGLM(family="gamma", features=dict(features), selection_penalty=0)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            model.fit_reml(frame, y)
-        assert model._reml_result.converged
-        fits.append(model)
-    bound = _reml_stop_bound(fits[1])
+    frame, y, features, prod = _plain_gamma_fit()
+    assert prod._reml_result.converged
+    # the bar is REML_TOL_BAR_RATIO * reml_tol: compare cached production bar against 1e-10
+    monkeypatch.setattr(mode_score, "REML_TOL_BAR_RATIO", 0.1)
+    tight = SuperGLM(family="gamma", features=dict(features), selection_penalty=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tight.fit_reml(frame, y)
+    assert tight._reml_result.converged
+    bound = _reml_stop_bound(tight)
     for name, limit in bound.items():
-        gap = abs(np.log(fits[0]._reml_lambdas[name]) - np.log(fits[1]._reml_lambdas[name]))
+        gap = abs(np.log(prod._reml_lambdas[name]) - np.log(tight._reml_lambdas[name]))
         assert gap <= limit, (name, gap, limit)
 
 
@@ -318,7 +327,7 @@ def test_the_discrete_terminal_refit_stops_on_the_certificate():
     certifies its mode with the same residual, and the fit says whether it
     did.
     """
-    frame, eta, features, rng = _no_re_frame(3_000, "plain")
+    frame, eta, features, rng = _no_re_frame(500, "plain")
     y = rng.poisson(np.exp(eta)).astype(float)
     model = SuperGLM(family="poisson", features=features, selection_penalty=0, discrete=True)
     with warnings.catch_warnings():

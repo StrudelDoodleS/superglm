@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import pickle
 import re
@@ -28,6 +29,7 @@ from tests._lss_editor_fixtures import assert_cv_tab_draws_the_editor_curves
 from tests._splice_editor_cases import U, book, build_case
 
 FOLDS = KFold(3, shuffle=True, random_state=4)
+TWO_FOLDS = KFold(2, shuffle=True, random_state=4)
 SCORES = ("nll", "crps", "gini", "actual_expected")
 
 
@@ -50,7 +52,7 @@ def _case(kind):
         case.splice,
         case.X,
         case.y,
-        cv=FOLDS,
+        cv=FOLDS if kind == "split" else TWO_FOLDS,
         sample_weight=case.counts,
         return_estimators=True,
         error_score="raise",
@@ -74,6 +76,27 @@ def _report(session):
 def _shift(session, key, at, by):
     session.select_indices(key, at)
     session.shift(key, by)
+
+
+EDITED = (
+    "body.mean:group",
+    "body.scale:group",
+    "exceedance:region",
+    "tail.scale:group",
+    "body.mean:age",
+    "exceedance:age",
+)
+
+
+@functools.cache
+def _edited_run():
+    session = _open("split")
+    for key in EDITED[:4]:
+        _shift(session, key, [1], 0.6)
+    for key in EDITED[4:]:
+        _shift(session, key, list(range(60, 120)), 0.4)
+    plan = capture_cv_run(session)
+    return session, plan, run_cv(plan, _Context())
 
 
 def test_the_tab_shows_a_supplied_result_part_by_part():
@@ -135,7 +158,7 @@ def test_run_cv_on_the_unchanged_splice_repeats_the_supplied_scores(kind):
         assert run.result.mean_scores[name] == pytest.approx(result.mean_scores[name], rel=1e-9)
     for name in result.pooled_scores:
         assert run.result.pooled_scores[name] == pytest.approx(result.pooled_scores[name], rel=1e-9)
-    assert context.phases == ["fold", "fold_done"] * 3 + ["curves"]
+    assert context.phases == ["fold", "fold_done"] * len(result.estimators) + ["curves"]
     assert not run.carried and {item["name"] for item in run.terms} == set(session.terms)
 
 
@@ -143,18 +166,12 @@ def test_run_cv_on_the_unchanged_splice_repeats_the_supplied_scores(kind):
 def test_folds_of_another_threshold_or_method_are_refused(other):
     """Opening a splice with ``cv=`` from another threshold or method is refused, so another
     model's fold curves are not drawn under this splice's threshold and parts."""
-    case, _ = _case("split")
-    given = {"threshold": U, "terms": [sg.cat("group", base="A")], **other}
-    result = sg.cross_validate(
-        sg.Splice(sg.LogNormalLS(), **given),
-        case.X,
-        case.y,
-        cv=FOLDS,
-        sample_weight=case.counts,
-        return_estimators=True,
-    )
+    case, result = _case("split")
+    fold = sg.Splice(sg.GammaLS(), **{"threshold": U, "terms": [sg.cat("group")], **other})
+    # The mismatch check inspects each fold's specification, so the folds stay unfitted.
+    folds = dataclasses.replace(result, estimators=[fold] * 3)
     with pytest.raises(EditorValueError, match="folds of another model"):
-        edit(case.splice, train_data=case.train_data, cv=result)
+        edit(case.splice, train_data=case.train_data, cv=folds)
 
 
 def test_run_cv_fits_with_the_offsets_of_the_rows_the_folds_index():
@@ -177,7 +194,7 @@ def test_run_cv_fits_with_the_offsets_of_the_rows_the_folds_index():
         )
 
     result = sg.cross_validate(
-        splice(3_000), X, y, cv=FOLDS, sample_weight=counts, error_score="raise"
+        splice(3_000), X, y, cv=TWO_FOLDS, sample_weight=counts, error_score="raise"
     )
     fitted = splice(2_000).fit_reml(*rows(2_000)[:3])
     session = edit(fitted, train_data=rows(2_000), cv=result, cv_data=rows(3_000))
@@ -191,21 +208,15 @@ def test_run_cv_puts_an_edit_of_every_part_back_on_each_fold():
     """Pins that hand edits in the body, exceedance and tail are carried onto every fold as held curves,
     producing the same fold scores as fitting, editing and scoring each fold manually."""
     case, result = _case("split")
-    session = _open("split")
-    edited = ("body.scale:group", "exceedance:region", "tail.scale:group", "exceedance:age")
-    for key in edited[:3]:
-        _shift(session, key, [1], 0.6)
-    _shift(session, "exceedance:age", list(range(60, 120)), 0.4)
+    session, plan, run = _edited_run()
     assert _report(session)["results"][0]["stale"]
-    plan = capture_cv_run(session)
-    run = run_cv(plan, _Context())
-    assert run.carried == tuple(sorted(edited))
+    assert run.carried == tuple(sorted(EDITED))
     items = {item["name"]: item for item in run.terms}
-    for key in edited:
+    for key in EDITED:
         assert items[key]["held"] and items[key]["fold_gap"] is None
         for fold in items[key]["folds"]:
             np.testing.assert_allclose(fold["values"], items[key]["edited"], rtol=1e-6)
-    assert not items["body.mean:age"]["held"]
+    assert not items["tail.scale:age"]["held"]
     train, test = result.fold_indices[1]
     X, y, counts = case.X, case.y, case.counts
     fold = model_with_edited_curves(
@@ -228,12 +239,10 @@ def test_run_cv_puts_an_edit_of_every_part_back_on_each_fold():
 def test_run_cv_scores_a_reopened_splice_with_the_edits_it_was_saved_with():
     """Reopening a saved edited splice drops its saved hand edits in Run CV."""
     case, result = _case("split")
-    session = _open("split")
-    _shift(session, "exceedance:region", [1], 0.6)
-    _shift(session, "body.mean:age", list(range(60, 120)), 0.4)
+    session, _, run = _edited_run()
     saved = pickle.loads(pickle.dumps(session.to_model()))
     reopened = edit(saved, train_data=case.train_data, cv=result)
-    before, after = (run_cv(capture_cv_run(s), _Context()).result for s in (session, reopened))
+    before, after = run.result, run_cv(capture_cv_run(reopened), _Context()).result
     assert after.mean_scores["nll"] == pytest.approx(before.mean_scores["nll"], rel=1e-9)
     assert abs(after.mean_scores["nll"] - result.mean_scores["nll"]) > 1e-3
 

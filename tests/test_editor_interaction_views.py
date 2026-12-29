@@ -20,10 +20,13 @@ from superglm.editor.interaction_view import interaction_views
 from superglm.editor.payloads import session_payload
 from superglm.features.factor_smooth import FactorSmooth
 
+pytestmark = pytest.mark.usefixtures("compact_editor_sessions")
+
 C = sg.Constraint.fit
 
 
-def _rows(n=1600, seed=4):
+@functools.cache
+def _rows(n=300, seed=4):
     rng = np.random.default_rng(seed)
     X = pd.DataFrame({"x": rng.uniform(0, 10, n), "z": rng.uniform(0, 10, n)})
     for column, levels in [("band", "ABCDE"), ("two", "FM"), ("ord", "abcde"), ("c2", "pqr")]:
@@ -44,6 +47,7 @@ def _model(name):
     x, z, band, two = sg.s("x", k=6), sg.s("z", k=5), sg.cat("band"), sg.cat("two", base="M")
     family, fit, terms = "gamma", "fit", [x, band, sg.interaction(x, band)]
     if name == "gamma":
+        x, z = sg.s("x", k=5), sg.s("z", k=4)
         order = sg.OrderedCategorical(order=list("abcde"), basis=sg.Spline(kind="cr", k=4))
         ord_, c2, c3 = sg.term("ord", order), sg.cat("c2"), sg.cat("c3")
         pairs = map(sg.interaction, (x, x, ord_, c2), (band, z, two, c3))
@@ -56,7 +60,7 @@ def _model(name):
             c2,
             c3,
             *pairs,
-            sg.interaction(FactorSmooth("w", group="g")),
+            sg.interaction(FactorSmooth("w", group="g", k=5)),
         ]
         fit = "fit_reml"
     elif name == "poly":
@@ -101,8 +105,8 @@ def _model(name):
         family, fit, y = "gaussian", "fit_reml", eta + X.w * (X.g == "v")
     elif name == "sparse":
         # One row of level A: an sz term predicts it from the population (``_score_identified``).
-        X = pd.DataFrame({"x": rng.uniform(-1, 1, 601), "g": ["A", *"BCD" * 200]})
-        family, fit, y = "gaussian", "fit_reml", 1.5 * (X.g == "B") * X.x + rng.normal(0, 0.1, 601)
+        X = pd.DataFrame({"x": rng.uniform(-1, 1, 241), "g": ["A", *"BCD" * 80]})
+        family, fit, y = "gaussian", "fit_reml", 1.5 * (X.g == "B") * X.x + rng.normal(0, 0.1, 241)
         terms = [sg.s("x", k=7), sg.interaction(FactorSmooth("x", group="g", basis="sz", k=6))]
     elif name in ("lss", "lss_tensor"):
         nb = NegativeBinomialLS()
@@ -111,7 +115,7 @@ def _model(name):
         counts = rng.negative_binomial(2, 2 / (2 + np.exp(0.5 + eta / 4)))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            lss.fit_reml(X, counts)
+            lss.fit(X, counts, lambdas=10.0)
         return lss, X, (X, counts)
     model = sg.SuperGLM(family=family, terms=terms, retain_fit_state=name != "released")
     getattr(model, fit)(X, y)
@@ -218,7 +222,7 @@ def test_a_tensor_on_one_column_draws_its_two_margins_independently():
 
 def test_numeric_interaction_follows_both_inputs_when_the_model_is_refitted_in_place():
     """A refit with different rows updates the horizontal range and the partner percentiles."""
-    X, y = _rows(600)
+    X, y = _rows(240)
     x, z = sg.term("x", sg.Numeric()), sg.term("z", sg.Numeric())
     model = sg.SuperGLM(family="gaussian", terms=[x, z, sg.cat("band"), sg.interaction(x, z)])
     session = EditorSession.from_model(model.fit(X, y))

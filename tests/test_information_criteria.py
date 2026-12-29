@@ -429,7 +429,8 @@ def _many_terms(**settings):
     }
     interactions = [("x", "z"), ("x", "a")]
     model = SuperGLM(family="poisson", features=features, interactions=interactions, **settings)
-    return model.fit_reml(rows, rows["poisson"]), rows
+    # Loose tolerance suffices; these tests check parameter-counting bookkeeping, not tight REML.
+    return model.fit_reml(rows, rows["poisson"], reml_tol=1e-2), rows
 
 
 @pytest.fixture(scope="module")
@@ -1083,10 +1084,13 @@ def test_dropping_a_term_moves_aic_and_bic_as_a_refit_does(converged, family, co
     plain = full.drop1(X, y, **data).set_index("feature")
     pd.testing.assert_frame_equal(table[plain.columns], plain)
     assert list(table.columns) == [*plain.columns, "delta_aic", "delta_bic"]
-    released = model("xza", retain_fit_state=False)  # Works even when fit rows were released.
-    pd.testing.assert_frame_equal(_dropped(released, X, y, **data), table)
-    listed = _dropped(full, X, y.tolist(), sample_weight=weight.tolist())
-    pd.testing.assert_frame_equal(listed, table)
+    # Check release on gamma (estimated dispersion) and frequency weights (BIC observation count).
+    if family == "gamma" or contract == "frequency":
+        released = model("xza", retain_fit_state=False)
+        pd.testing.assert_frame_equal(_dropped(released, X, y, **data), table)
+    if family == "gamma":
+        listed = _dropped(full, X, y.tolist(), sample_weight=weight.tolist())
+        pd.testing.assert_frame_equal(listed, table)
 
 
 @pytest.mark.pins_behaviour

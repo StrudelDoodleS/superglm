@@ -5,6 +5,7 @@ term, which goes through none of the code a point adds.
 """
 
 import copy
+import functools
 import pickle
 
 import numpy as np
@@ -19,7 +20,7 @@ C = sg.Constraint
 JUMP, KINK = 25.3, 50.7
 
 
-def book(n=1500, seed=1):
+def book(n=600, seed=1):
     """Ages 18 to 80 with a jump and a kink, an area, counts, weights (some zero) and an offset."""
     rng = np.random.default_rng(seed)
     age, area = rng.uniform(18, 80, n), rng.choice(list("ABC"), n)
@@ -99,6 +100,17 @@ def test_a_point_is_on_the_new_term_alone():
     assert [group.name for group in plain._groups] == ["age", "jump", "kink"]
 
 
+@functools.cache
+def _copy_refit_fixtures():
+    X, y, rows = book()
+    fitted = model(sg.s("age").jump(at=JUMP).kink(at=KINK), sg.cat("area")).fit_reml(X, y, **rows)
+    mid = len(y) // 2
+    half = {name: values[:mid] for name, values in rows.items()}
+    twin = model(sg.s("age"), sg.cat("area"), "jump", "kink")
+    twin.fit_reml(by_hand(X)[:mid], y[:mid], **half)
+    return X, y, mid, half, fitted, twin
+
+
 @pytest.mark.parametrize(
     "again",
     [
@@ -109,16 +121,12 @@ def test_a_point_is_on_the_new_term_alone():
     ids=["copy", "pickle", "clone"],
 )
 def test_a_copy_and_a_refit_keep_the_point(again):
-    X, y, rows = book()
-    fitted = model(sg.s("age").jump(at=JUMP).kink(at=KINK), sg.cat("area")).fit_reml(X, y, **rows)
-    half = {name: values[:750] for name, values in rows.items()}
-    twin = model(sg.s("age"), sg.cat("area"), "jump", "kink")
-    twin.fit_reml(by_hand(X)[:750], y[:750], **half)
+    X, y, mid, half, fitted, twin = _copy_refit_fixtures()
     other = again(fitted)
     if other._result is not None:
         np.testing.assert_array_equal(other.predict(PROBE), fitted.predict(PROBE))
-    refitted = other.fit_reml(X[:750], y[:750], **half)
-    seen = X[:750]
+    refitted = other.fit_reml(X[:mid], y[:mid], **half)
+    seen = X[:mid]
     np.testing.assert_allclose(refitted.predict(seen), twin.predict(by_hand(seen)), rtol=1e-8)
 
 

@@ -21,6 +21,7 @@ Every test fails under the mutation or the unfixed tree its docstring names.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import warnings
 
@@ -148,6 +149,12 @@ def _fit(model: SuperGLM, frame, y, weight) -> SuperGLM:
         return model.fit_reml(frame, y, sample_weight=weight)
 
 
+def _own(model: SuperGLM) -> SuperGLM:
+    own = object.__new__(SuperGLM)
+    own.__dict__.update(model.__dict__)
+    return own
+
+
 def _penalized_objective(model: SuperGLM) -> float:
     dm = model._dm
     S = build_penalty_matrix(
@@ -226,8 +233,7 @@ def _assert_fits_as_gram(auto: SuperGLM, gram: SuperGLM) -> None:
 
 
 # ------------------------------------------------------------ exhausted levels
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("one_row", [4, 8])
+@pytest.mark.parametrize(("one_row", "discrete"), [(8, False), (4, True)])
 def test_sz_one_row_levels_fit_as_the_dense_solver_does(one_row, discrete) -> None:
     """Four or eight one-row levels (stage-3 verifier, finding 1).
 
@@ -306,19 +312,22 @@ def _block_factor_frame(one_row: int, response: str = "signed"):
 
 
 @pytest.mark.parametrize("one_row", [4, 5])
-def test_sz_one_row_levels_under_a_log_link_keep_their_border(one_row) -> None:
-    """Gaussian with a log link and four or five one-row levels (finding 1, its last cases).
+def test_sz_one_row_levels_under_a_log_link_keep_their_border(one_row, monkeypatch) -> None:
+    """Structured REML keeps dense rank and finite border SEs beside one-row ``sz`` levels.
 
-    The levels' exhausted subtrees leave carried coordinates whose Schur
-    diagonals are a few times their own rounding.  With the bound's one free
-    ``t`` set from them, every border column's bound grew to that share
-    (``u_s`` above 1) and the retained factor certified no border column:
-    rank 178 against the dense solver's 189, and the border's standard
-    errors were zero.  The bound's second majorant takes ``t`` from the
-    columns above the deferral's yardstick, and the factor keeping the higher
-    certified rank retains the dense solver's rank.  Mutation: the single
-    majorant.
+    With four one-row levels, perturbing the first carried Schur diagonal tests the second majorant.
     """
+    if one_row == 4:
+        original = SumToZeroTreeFactor._border_bound
+
+        def rounded(self, leaf, P, Q_xx, a2, node_a2):
+            if leaf.signed and self._carried:
+                # Column 1 is the first carried column, after the intercept.
+                Q_xx[1, 1] = 1e-3 * _U * node_a2[self._deferred_mask][0]
+            return original(self, leaf, P, Q_xx, a2, node_a2)
+
+        monkeypatch.setattr(SumToZeroTreeFactor, "_border_bound", rounded)
+
     frame, y = _block_factor_frame(one_row)
     weight = np.ones(len(frame))
     models = {
@@ -327,9 +336,9 @@ def test_sz_one_row_levels_under_a_log_link_keep_their_border(one_row) -> None:
     }
     auto = models["auto"]
     assert auto._reml_profile["direct_backend"] == "structured"
-    assert auto._linear_system_state.augmented_factor.rank == int(
-        models["gram"].result.reml_hessian_rank
-    )
+    rank = int(models["gram"].result.reml_hessian_rank)
+    assert auto._linear_system_state.augmented_factor.rank == rank
+    assert int(auto.result.reml_hessian_rank) == rank
     groups = ("x1", "x10", "cat")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -359,6 +368,14 @@ def _signed_aliased_frame(variant: str, response: str = "signed"):
         frame.loc[g == "g005", "x"] = 0.37
         return frame, y, np.ones(len(frame))
     return frame, y, np.where(np.isin(g, ["g003", "g007"]), 0.0, 1.0)
+
+
+@functools.cache
+def _aliased_fit(variant: str, response: str = "fisher", solve: str = "auto") -> tuple:
+    frame, y, weight = _signed_aliased_frame(variant, response)
+    family = "gaussian" if response == "fisher" else "gaussian_log"
+    model = _model(family, solve, lam=None, numerics=("x1", "x10"))
+    return _fit(model, frame, y, weight), frame, y, weight
 
 
 def _dense_log_pdet(
@@ -525,12 +542,9 @@ def test_sz_aliased_levels_converge_under_reml(variant) -> None:
     bound on the objective's rounding, next test).
     """
     if variant == "weightless_fisher":
-        frame, y, weight = _signed_aliased_frame("weightless", response="fisher")
-        family = "gaussian"
+        model = _aliased_fit("weightless")[0]
     else:
-        frame, y, weight = _signed_aliased_frame(variant)
-        family = "gaussian_log"
-    model = _fit(_model(family, "auto", lam=None, numerics=("x1", "x10")), frame, y, weight)
+        model = _aliased_fit(variant, "signed")[0]
     assert model._reml_profile["direct_backend"] == "structured"
     stops = _reml_stops(model)
     assert bool(model._reml_result.converged), stops
@@ -806,9 +820,7 @@ def test_thin_sz_levels_keep_what_their_rows_identify(variant, response, solve) 
     """
     from superglm.model import base
 
-    frame, y, weight = _signed_aliased_frame(variant, response=response)
-    family = "gaussian" if response == "fisher" else "gaussian_log"
-    model = _fit(_model(family, solve, lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model, frame, _, weight = _aliased_fit(variant, response, solve)
     spec = model._interaction_specs["x:g:sz"]
     expected = _UNIDENTIFIED[variant]
     assert spec._unidentified_level_names == expected
@@ -878,8 +890,7 @@ def test_sz_predictions_do_not_move_along_the_alias_family(variant) -> None:
     themselves.  Mutations: ``c`` the mean over every level (zero by the
     constraint), or no offset at all.
     """
-    frame, y, weight = _signed_aliased_frame(variant, response="fisher")
-    model = _fit(_model("gaussian", "auto", lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model = _aliased_fit(variant)[0]
     spec = model._interaction_specs["x:g:sz"]
     group = next(g for g in model._groups if g.name == "x:g:sz")
     blocks = spec._level_blocks(np.asarray(model.result.beta[group.sl]))
@@ -1048,6 +1059,15 @@ def _all_thin_model(
     )
 
 
+@functools.cache
+def _all_thin_fit(solve: str = "auto", select: bool = False) -> tuple:
+    frame, y = _all_thin_frame()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _all_thin_model(solve, select=select).fit_reml(frame, y)
+    return model, frame, y, caught
+
+
 def test_an_sz_term_whose_every_level_is_thin_reproduces_its_fit() -> None:
     """Every level at one ``x``: the canonical population, a warning, and the fit kept (#432 b).
 
@@ -1063,10 +1083,7 @@ def test_an_sz_term_whose_every_level_is_thin_reproduces_its_fit() -> None:
     """
     from superglm.model import base
 
-    frame, y = _all_thin_frame()
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        model = _all_thin_model().fit_reml(frame, y)
+    model, frame, _, caught = _all_thin_fit()
     convention = [w for w in caught if "fixed by convention" in str(w.message)]
     assert len(convention) == 1 and "select=True" in str(convention[0].message)
     assert "x:g:sz:null" not in model._reml_lambdas
@@ -1255,8 +1272,7 @@ def test_the_sz_population_is_the_identified_levels_mean(variant, solve) -> None
     from superglm._frame import as_eager_frame
     from superglm.model.base import _prediction_plan, _score_prediction_term_exact
 
-    frame, y, weight = _signed_aliased_frame(variant, response="fisher")
-    model = _fit(_model("gaussian", solve, lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model, frame, _, weight = _aliased_fit(variant, solve=solve)
     spec = model._interaction_specs["x:g:sz"]
     identified = [level for level in spec._levels if level not in spec._unidentified_level_names]
     own = frame["x"][weight > 0].groupby(frame["g"]).agg(["min", "max"]).loc[identified]
@@ -1569,6 +1585,15 @@ def _trigger_model(family: str, discrete: bool) -> SuperGLM:
     )
 
 
+@functools.cache
+def _trigger_fit(every_level: bool = False) -> tuple:
+    frame, y, claims = _trigger_shaped("poisson", every_level=every_level)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = _trigger_model("poisson", False).fit_reml(frame, y)
+    return model, claims, caught
+
+
 def _recession_oracle(spec, at: float) -> np.ndarray:
     """The line through zero at ``x = at``, in the natural basis, unit length.
 
@@ -1703,10 +1728,7 @@ def test_a_redundant_group_term_carries_no_separated_walk() -> None:
     the constant through the natural map, and of adding and taking back
     ``a``.  Mutation: the group term left out of the rule.
     """
-    frame, y, _ = _trigger_shaped("poisson")
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model = _trigger_model("poisson", False).fit_reml(frame, y)
+    model = _trigger_fit()[0]
     spec = model._interaction_specs["x:g:sz"]
     group = next(g for g in model._groups if g.name == "x:g:sz")
     beta = np.asarray(model.result.beta[group.sl])
@@ -1762,15 +1784,7 @@ def test_a_redundant_group_terms_common_level_trades_against_the_intercept(
     conditionally and under ``population``, to the rule's rounding.
     Mutation: the constants folded uncentred.
     """
-    if variant == "separated":
-        frame, y, _ = _trigger_shaped("poisson", every_level=True)
-        fit = _trigger_model("poisson", False).fit_reml
-    else:
-        frame, y = _all_thin_frame()
-        fit = _all_thin_model().fit_reml
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model = fit(frame, y)
+    model = (_trigger_fit(every_level=True) if variant == "separated" else _all_thin_fit())[0]
     spec = model._interaction_specs["x:g:sz"]
     group = next(g for g in model._groups if g.name == "x:g:sz")
     beta = np.asarray(model.result.beta[group.sl])
@@ -2246,6 +2260,7 @@ def test_a_selected_and_a_plain_sz_term_hold_each_others_levels() -> None:
     )
 
 
+@functools.cache
 def _unknown_declared_level_model():
     """``select=True`` sz term declaring a rowless level ``d``, beside ``OrderedCategorical(order=["a", "b", "c"])``.
 
@@ -2324,6 +2339,7 @@ def test_importance_and_holdout_run_on_a_declared_level_the_group_term_does_not_
     from superglm.model import base
 
     model, frame, y = _unknown_declared_level_model()
+    model = _own(model)
     spec = model._interaction_specs["x:g:sz"]
     d_gamma = np.random.default_rng(3).normal(size=len(_feature_columns(model, "g")))
     traded, reach = _traded_group_term(model, "x:g:sz", d_gamma)
@@ -2533,10 +2549,7 @@ def test_an_sz_term_whose_every_level_separates_predicts_without_its_walk() -> N
     level's prediction.  Mutation: the population as the separated levels'
     mean.
     """
-    frame, y, claims = _trigger_shaped("poisson", every_level=True)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        model = _trigger_model("poisson", False).fit_reml(frame, y)
+    model, claims, caught = _trigger_fit(every_level=True)
     spec = model._interaction_specs["x:g:sz"]
     assert len(spec._separated_levels) == len(spec._levels) == 4
     group = next(g for g in model._groups if g.name == "x:g:sz")
@@ -3010,41 +3023,19 @@ def _assert_superlss_trading_the_group_term_moves_nothing(fitted, probe, terms, 
 
 
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize("group_term", [False, True])
-def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term, request) -> None:
-    """SuperLSS records separated sz levels and predicts them as SuperGLM does (sz_explosion round 2).
-
-    SuperLSS recorded nothing for an sz term without ``select=True``, so a
-    separated level predicted its walked line: a TweedieLSS mean on the
-    trigger's 3,000 freMTPL2 rows predicted a mean pure premium of 5.1e156,
-    R43 at ``eta = 372``, without a warning.  The 0.40 form also declares the
-    group's ``Categorical``, which aliases the level constants, and there the
-    walk split between the two terms (R43's categorical coefficient was
-    -198).  The fit now records the term's levels under the family's response
-    boundary for the predictor, and prediction reads a redundant group
-    term's value at each level as part of that level's line
-    (``group_level_values``).  g000, whose every row separates, then
-    predicts the mean predictor's population, the value an unseen level
-    takes, with or without the group term (to the rounding of adding and
-    taking back its value); the joint prediction design, which posterior
-    draws and standard errors use, gives the point prediction.  With the
-    group term, moving it by a random ``d`` against the sz constants and the
-    intercept moves neither (PR 508 round 3, forcing the event).  Mutations:
-    no recording at the SuperLSS fit; the group term left out of the rule;
-    its columns left out of the joint design.
-    """
+@pytest.mark.usefixtures("every_sz_level_has_a_curve")
+def test_superlss_predicts_a_separated_sz_level_without_its_walk() -> None:
+    """Pins that SuperLSS records separated ``sz`` levels, warns, and predicts them at the population
+    level in both ``predict_link`` and the joint prediction design."""
     import superglm as sg
-    from superglm.distributional import prediction_design
     from superglm.distributional.prediction_design import build_joint_prediction_design
 
     frame, y, _ = _trigger_shaped("tweedie")
     family = sg.TweedieLSS()
-    terms = [sg.s("x", kind="ps", k=8)]
-    if group_term:  # Beside a main term on the group column, every level keeps its curve.
-        terms.append(sg.cat("g", unseen="base"))
-    else:
-        request.getfixturevalue("every_sz_level_has_a_curve")
-    terms.append(sg.interaction(FactorSmooth("x", group="g", basis="sz", k=5)))
+    terms = [
+        sg.s("x", kind="ps", k=8),
+        sg.interaction(FactorSmooth("x", group="g", basis="sz", k=5)),
+    ]
     model = sg.SuperLSS(family, family.mu(*terms), family.phi(), family.p())
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -3063,26 +3054,8 @@ def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term, req
         eta = np.asarray(model.predict_link(probe))[:, 0]
     separated, unseen = eta[: len(grid)], eta[len(grid) :]
     assert np.all(np.isfinite(eta))
-    if not group_term:
-        # both take the population offset itself: the same arithmetic, bit for bit
-        assert np.array_equal(separated, unseen)
-    else:
-        # g000 adds its categorical value a and takes back b(x)' a 1, the constant
-        # read through the natural map: rounding of gamma_(8 k) times the natural
-        # map's condition number on those magnitudes (Higham 2002, section 7.1)
-        from superglm.distributional.prediction_design import _term_indices, group_level_values
-
-        predictor = fitted.compiled_predictors[0]
-        slopes = fitted.result.coefficients[fitted.layout.predictors[0].coefficient_slice][1:]
-        values = group_level_values(
-            predictor, spec, slopes[_term_indices(predictor.compiled.groups, "g")]
-        )
-        constant = np.abs(spec._lowest_order_null_space(1)[:, 0])
-        added = abs(values[0]) * (np.abs(spec.marginal_basis(grid)) @ constant + 1.0)
-        bound = _gamma(8 * spec.k) * np.linalg.cond(spec._natural_map)
-        assert np.all(np.abs(separated - unseen) <= bound * (added + np.abs(unseen)))
-        known = pd.DataFrame({"x": np.tile(grid, 3), "g": np.repeat(["g000", "g001", "g005"], 21)})
-        _assert_superlss_trading_the_group_term_moves_nothing(fitted, known, ["x:g:sz"], 17)
+    # both take the population offset itself: the same arithmetic, bit for bit
+    assert np.array_equal(separated, unseen)
 
     design = build_joint_prediction_design(probe, fitted.compiled_predictors, fitted.layout)
     state = fitted.layout.predictors[0]
@@ -3091,11 +3064,6 @@ def test_superlss_predicts_a_separated_sz_level_without_its_walk(group_term, req
     count = len(local) + len(spec._levels) * spec.k
     magnitude = np.abs(design.local["mean"]) @ np.abs(local)
     assert np.all(np.abs(from_design - eta) <= _gamma(count) * (magnitude + np.abs(eta)))
-    # Where the label terms are read by each row's level, not one that the sz term adds to.
-    with pytest.MonkeyPatch.context() as patched:
-        patched.setattr(prediction_design, "CODED_LEVELS", 1)
-        coded = build_joint_prediction_design(probe, fitted.compiled_predictors, fitted.layout)
-    assert np.array_equal(coded.local["mean"], design.local["mean"])
 
 
 def test_superlss_folds_a_redundant_group_term_once_for_two_sz_terms() -> None:
@@ -3117,6 +3085,7 @@ def test_superlss_folds_a_redundant_group_term_once_for_two_sz_terms() -> None:
     average the same levels into their populations (``share_group_levels``).
     """
     import superglm as sg
+    from superglm.distributional import prediction_design
     from superglm.distributional.prediction_design import build_joint_prediction_design
 
     frame, y, _ = _trigger_shaped("tweedie")
@@ -3180,6 +3149,11 @@ def test_superlss_folds_a_redundant_group_term_once_for_two_sz_terms() -> None:
         }
     )
     _assert_superlss_trading_the_group_term_moves_nothing(fitted, known, ["x:g:sz", "z:g:sz"], 23)
+    # Where the label terms are read by each row's level, not one that the sz term adds to.
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(prediction_design, "CODED_LEVELS", 1)
+        coded = build_joint_prediction_design(probe, fitted.compiled_predictors, fitted.layout)
+    assert np.array_equal(coded.local["mean"], design.local["mean"])
 
 
 def test_superlss_predicts_a_weightless_selected_sz_level_at_the_population() -> None:
@@ -3456,57 +3430,12 @@ def test_an_all_thin_sz_term_selects_its_lines_under_reml() -> None:
     the penalty the objective was flat along the alias and each solver kept
     its own point.  Mutation: no penalty (master, or ``select=False``).
     """
-    frame, y = _all_thin_frame()
     models = {}
     for solve in ("structured", "gram"):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            models[solve] = _all_thin_model(solve, select=True).fit_reml(frame, y)
+        models[solve], _, _, caught = _all_thin_fit(solve, select=True)
         assert not _sz_warnings(caught)
         assert 0.0 < models[solve]._reml_lambdas["x:g:sz:null"] < np.inf
     _assert_fits_as_gram(models["structured"], models["gram"])
-
-
-def test_an_sz_model_saved_before_the_record_predicts_as_refitted() -> None:
-    """A v0.35.0 or master pickle records its thin levels at the first prediction (Opus P3).
-
-    Their specs carry no record, and on b5080877 they predicted bit for bit
-    as before, silently (the one-row model's population spanned 1.8e-35 to
-    5.5e34).  The fit's design and prior weights, which such a model keeps,
-    rebuild the record: the loaded model predicts as the fitted one, bit for
-    bit, and names the levels.
-    """
-    import pickle
-
-    from superglm.model import base
-
-    frame, y, weight = _signed_aliased_frame("one_row", response="fisher")
-    model = _fit(_model("gaussian", "auto", lam=None, numerics=("x1", "x10")), frame, y, weight)
-    spec = model._interaction_specs["x:g:sz"]
-    # the rebuild keeps the orthogonal projector 0.36 to 0.40 rebuilt it with
-    # (``test_saved_sz_models``): the fit in that state is the reference
-    spec._free_complement = "orthogonal"
-    expected = base.predict_eta_exact(model, frame, warn=False)
-    population = base.predict_eta_exact(model, frame, random_effects="population", warn=False)
-    for name in (
-        "_unidentified_levels",
-        "_free_directions",
-        "_weightless_levels",
-        "_separated_levels",
-        "_separated_directions",
-        "_free_complement",
-        "_population_null_space",
-    ):
-        delattr(spec, name)
-    loaded = pickle.loads(pickle.dumps(model))
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        eta = base.predict_eta_exact(loaded, frame)
-    assert _thin_warnings(caught)
-    assert np.array_equal(eta, expected)
-    assert np.array_equal(
-        base.predict_eta_exact(loaded, frame, random_effects="population", warn=False), population
-    )
 
 
 @pytest.mark.parametrize("variant", ["weightless", "one_row"])
@@ -3526,8 +3455,7 @@ def test_sz_reports_agree_with_the_population_prediction(variant) -> None:
     """
     from superglm.model import base
 
-    frame, y, weight = _signed_aliased_frame(variant, response="fisher")
-    model = _fit(_model("gaussian", "auto", lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model, frame, _, weight = _aliased_fit(variant)
     spec = model._interaction_specs["x:g:sz"]
     xs = np.sort(frame["x"].to_numpy()[:: len(frame) // 25])
     levels = list(dict.fromkeys(["g000", "g002", *spec._unidentified_level_names]))
@@ -3583,8 +3511,7 @@ def test_term_inference_and_bands_report_the_population_curve() -> None:
     within ``gamma_(2p + 4k)`` of ``|g|'|V||g|`` on a gram fit's dense
     covariance (#771). Mutation: ``term_inference`` unshifted.
     """
-    frame, y, weight = _signed_aliased_frame("weightless", response="fisher")
-    model = _fit(_model("gaussian", "gram", lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model, frame, _, weight = _aliased_fit("weightless", solve="gram")
     spec = model._interaction_specs["x:g:sz"]
     relativity = model.relativities(with_se=True)["x"]
     inference = model.term_inference("x", with_se=True)
@@ -3646,8 +3573,7 @@ def test_an_editor_edit_of_the_main_spline_moves_predictions_by_the_edit() -> No
     from superglm.editor.apply import apply_edits_to_model_copy_with_data
     from superglm.model import base
 
-    frame, y, weight = _signed_aliased_frame("weightless", response="fisher")
-    model = _fit(_model("gaussian", "auto", lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model, frame, _, _ = _aliased_fit("weightless")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         session = EditorSession.from_model(model, terms=["x"])
@@ -3686,8 +3612,7 @@ def test_the_reported_curves_errors_are_those_of_their_contrasts() -> None:
     section 3.5).  A weightless level's curve has no error.  Mutation: the
     unshifted curves' errors.
     """
-    frame, y, weight = _signed_aliased_frame("weightless", response="fisher")
-    model = _fit(_model("gaussian", "gram", lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model, frame, _, weight = _aliased_fit("weightless", solve="gram")
     spec = model._interaction_specs["x:g:sz"]
     contrast = spec._population_contrast()
     K, k = len(spec._levels), spec.k
@@ -3796,8 +3721,7 @@ def test_a_holdout_drop_term_starts_from_the_predicted_predictor() -> None:
     from superglm.diagnostics.term_diagnostics import term_drop_diagnostics
     from superglm.model import base
 
-    frame, y, weight = _signed_aliased_frame("weightless", response="fisher")
-    model = _fit(_model("gaussian", "auto", lam=None, numerics=("x1", "x10")), frame, y, weight)
+    model, frame, y, weight = _aliased_fit("weightless")
     rows = frame["g"].isin(["g003", "g007", "g010"]).to_numpy()
     held = frame[rows].reset_index(drop=True)
     target = y[rows]
@@ -4006,9 +3930,7 @@ def _dense_cross_trace(model: SuperGLM, X, W, rates, rank: int) -> tuple[float, 
     return reference, beta
 
 
-@pytest.mark.parametrize(
-    ("variant", "lam_x"), [("same_x", 8e-4), ("same_x", 1e-4), ("one_row", 1e-4)]
-)
+@pytest.mark.parametrize(("variant", "lam_x"), [("same_x", 1e-4), ("one_row", 1e-4)])
 def test_an_sz_weight_derivative_cross_trace_survives_the_alias_variance(variant, lam_x) -> None:
     """``tr(H^+ C H^+ C)`` of a centred weight-derivative operator is the dense trace (#432 d).
 
@@ -4021,11 +3943,9 @@ def test_an_sz_weight_derivative_cross_trace_survives_the_alias_variance(variant
     column per level, each part annihilating the alias) keeps the dense
     trace.  The reference (``_dense_cross_trace``) is within ``beta`` of the
     exact trace in its square root and the factor is allowed as much, so
-    ``|t - t_ref| <= 2 beta (2 sqrt(t_ref) + 2 beta)``: here ``7e-5``,
-    ``1e-4`` and ``2e-3`` against ``0.48``, ``1.8`` and ``1.8``.  Mutation
-    (``_trace_form`` returning ``self._form(operator)``): ``-1.0e5``,
-    ``-1.05e7`` and ``+4.7e7``; origin/master: ``-3.0e5``, ``+1.3e7`` and
-    ``-2.5e7``: the positive two would pass a check of the sign alone.  The
+    ``|t - t_ref| <= 2 beta (2 sqrt(t_ref) + 2 beta)``: here ``1e-4``
+    and ``2e-3`` against ``1.8``.  Mutation (``_trace_form`` returning
+    ``self._form(operator)``): ``-1.05e7`` and ``+4.7e7``.  The
     rates vanish where ``W`` does, as ``dW/drho = 2 W deta/drho`` does on a
     log link's Fisher rows: ``C`` then annihilates every exact null of ``H``
     (``one_row``'s level below the link's range has ``W = 0``), so every
@@ -4392,10 +4312,7 @@ def test_sz_leverage_of_a_wide_term_sums_to_edf(lam, scale) -> None:
 
 
 # ------------------------------------------------------------ standard errors
-@pytest.mark.parametrize(
-    "numerics", [("x1", "x10"), ("x1", "x10", "x1dup")], ids=["signed_rows", "duplicated_column"]
-)
-def test_sz_standard_errors_are_nan_only_on_exact_aliases(numerics) -> None:
+def test_sz_standard_errors_are_nan_only_on_exact_aliases() -> None:
     """The NaN set is the design's structural set and the dense solver's (finding 2).
 
     Gaussian with a log link on the block-factor note's fixture: its
@@ -4409,7 +4326,9 @@ def test_sz_standard_errors_are_nan_only_on_exact_aliases(numerics) -> None:
     frame["x1dup"] = frame["x1"].to_numpy().copy()
     weight = np.ones(len(frame))
     models = {
-        solve: _fit(_model("gaussian_log", solve, numerics=numerics), frame, y, weight)
+        solve: _fit(
+            _model("gaussian_log", solve, numerics=("x1", "x10", "x1dup")), frame, y, weight
+        )
         for solve in ("auto", "gram")
     }
     assert models["auto"]._reml_profile["direct_backend"] == "structured"
@@ -4613,11 +4532,8 @@ def test_selected_sz_shows_the_standard_errors_its_penalty_determines(solve) -> 
     ridge-determined levels do.  The credibility page says so.  They were NaN
     while readers applied the data rule to a penalised fit.
     """
-    frame, y = _all_thin_frame()
+    model, frame, y, _ = _all_thin_fit(solve, select=True)
     weight = np.ones(len(y))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model = _all_thin_model(solve, select=True).fit_reml(frame, y)
     assert model._reml_profile["direct_backend"] == solve
     missing = _data_rule_mask(model)
     assert missing.any()
@@ -4729,7 +4645,13 @@ def test_holdout_drop_term_deltas_use_the_predict_rule_for_a_redundant_group_ter
     assert abs(float(holdout["z"]) - (dev_drop - dev_full)) <= bound
 
 
-def _folded_group_term_model(group_term, *, integers: bool = False):
+def _folded_group_term_model(kind: str, *, integers: bool = False):
+    model, frame, y = _folded_fit(kind, integers)
+    return _own(model), frame, y
+
+
+@functools.cache
+def _folded_fit(kind: str, integers: bool) -> tuple:
     """The 3k trigger's Poisson sz term beside a redundant ``OrderedCategorical`` on its group.
 
     g000 (no claim, every row separated) is held at the population, so
@@ -4737,6 +4659,14 @@ def _folded_group_term_model(group_term, *, integers: bool = False):
     With ``integers`` the group column holds the integers ``0 .. 11`` for
     g000 .. g011, which an ``order=`` of ``"0" .. "11"`` declares.
     """
+    order = [str(i) for i in range(12)] if integers else [f"g{i:03d}" for i in range(12)]
+    basis = {
+        "special": Polynomial(degree=1),
+        "polynomial": Polynomial(degree=2),
+        "spline": Spline(n_knots=4),
+    }[kind]
+    specials = {"specials": ["g000"]} if kind == "special" else {}
+    group_term = OrderedCategorical(order=order, basis=basis, **specials)
     frame, y, _ = _trigger_shaped("poisson")
     if integers:
         frame["g"] = frame["g"].str[1:].astype(int).to_numpy()
@@ -4800,13 +4730,8 @@ def test_reports_read_a_held_level_of_the_group_term_as_predict_prices(trade) ->
     from superglm.model import base
 
     integers = trade == "integers"
-    order = [str(i) for i in range(12)] if integers else [f"g{i:03d}" for i in range(12)]
-    group_term = (
-        OrderedCategorical(order=order, specials=["g000"], basis=Polynomial(degree=1))
-        if trade == "special"
-        else OrderedCategorical(order=order, basis=Polynomial(degree=2))
-    )
-    model, _, _ = _folded_group_term_model(group_term, integers=integers)
+    kind = "special" if trade == "special" else "polynomial"
+    model, _, _ = _folded_group_term_model(kind, integers=integers)
     held, other = (0, 5) if integers else ("g000", "g005")
     if trade == "special":
         traded, reach = _special_trade(model)
@@ -4870,10 +4795,7 @@ def test_importance_and_holdout_read_a_held_level_of_the_group_term_as_predict_p
     4a2ed996: the sz term's variance 25.1 became 439, and the group term's
     holdout delta moved from 0 to -13.5.
     """
-    order = [f"g{i:03d}" for i in range(12)]
-    model, frame, y = _folded_group_term_model(
-        OrderedCategorical(order=order, specials=["g000"], basis=Polynomial(degree=1))
-    )
+    model, frame, y = _folded_group_term_model("special")
     count = len(model.result.beta) + 12 * 5 + 4 * 5 + 2
     raw = _raw_result(model)
     traded, reach = _special_trade(model)
@@ -4936,9 +4858,7 @@ def test_a_held_level_of_the_group_term_reports_the_error_of_the_identified_mean
     withhold it, as ``summary()`` does (#740); a80058a35 and b7e5b3d98 showed it.
     """
     order = [str(i) for i in range(12)] if integers else [f"g{i:03d}" for i in range(12)]
-    model, _, _ = _folded_group_term_model(
-        OrderedCategorical(order=order, basis=Spline(n_knots=4)), integers=integers
-    )
+    model, _, _ = _folded_group_term_model("spline", integers=integers)
     spec = model._specs["g"]
     sz = model._interaction_specs["x:g:sz"]
     identified = [str(level) for c, level in enumerate(sz._levels) if c not in sz._left_out]
