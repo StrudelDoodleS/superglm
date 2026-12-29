@@ -20,6 +20,7 @@ from superglm.stats.model_tests import (
     vuong_test,
     zero_inflation_index,
 )
+from tests._one_system import one_system
 
 # ── Helpers ──────────────────────────────────────────────────────
 
@@ -1081,6 +1082,7 @@ class TestScoreTestZIStatistic:
         assert 2.0 < statistic < 4.0
 
     @pytest.mark.slow
+    @one_system
     def test_null_rejection_rate_of_reml_smooth_fits_is_five_percent(self):
         """Over 200 Poisson samples from a smooth mean in [0.06, 2.2], REML spline fits
         reject at 5% and average chi-square's 1."""

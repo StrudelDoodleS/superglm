@@ -12,9 +12,9 @@ stage's and the serial ``threads`` stage's), each readable, and the parallel one
 holding a test, so a report that is missing or truncated, or a parallel stage that ran
 nothing, cannot hide a skip. A readable ``threads`` report may hold none: a shard's
 ``threads`` stage selects nothing when its group has no ``threads`` test. A shard that
-sent nothing is named when its platform and its group each appear in another shard.
+sent nothing is named when a higher group for the same platform did.
 
-    python scripts/check_never_run_tests.py junit-dir --shards 20
+    python scripts/check_never_run_tests.py junit-dir --shards 18
 
 An expected failure (``xfail``) ran and failed as declared; it is not a skip, but
 one marked ``run=False`` (``[NOTRUN]``) never ran. A module skipped at collection
@@ -67,12 +67,10 @@ def cases(report: Path) -> tuple[list[ET.Element], str]:
 
 
 def expected_shards(junit: Path) -> list[str]:
-    """The shards that sent an artifact, and each platform's every group that another shard
-    shows (``pytest-<platform>-<group>``)."""
-    sent = {shard.name for shard in junit.glob("pytest-*") if shard.is_dir()}
-    platforms = {name.rsplit("-", 1)[0] for name in sent}
-    groups = {name.rsplit("-", 1)[1] for name in sent}
-    return sorted(sent | {f"{platform}-{group}" for platform in platforms for group in groups})
+    """Return each ``pytest-<platform>-<group>`` shard that sent an artifact and every lower
+    missing group on that platform, since platforms do not all use the same group count."""
+    sent = [shard.name.rsplit("-", 1) for shard in junit.glob("pytest-*") if shard.is_dir()]
+    return sorted({f"{name}-{n}" for name, last in sent for n in range(1, int(last) + 1)})
 
 
 def outcomes(reports: list[list[ET.Element]]) -> tuple[set[str], dict[str, set[str]]]:

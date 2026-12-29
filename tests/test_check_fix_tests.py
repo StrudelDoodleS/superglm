@@ -21,6 +21,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._one_system import one_system
+
+pytestmark = one_system
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_fix_tests.py"
 _spec = importlib.util.spec_from_file_location("check_fix_tests", SCRIPT)

@@ -14,6 +14,7 @@ import pytest
 from scipy.stats import norm
 
 from superglm import Numeric, SuperGLM
+from tests._one_system import one_system
 
 _TRUE_BETA = np.array([0.2, 0.3], dtype=np.float64)
 _TRUE_PHI = 0.16
@@ -265,6 +266,7 @@ def test_known_dispersion_frequency_rows_match_statsmodels_and_replication(
         ),
     ],
 )
+@one_system
 def test_literal_frequency_weight_wald_coverage_is_calibrated(
     family: str,
     seed: int,

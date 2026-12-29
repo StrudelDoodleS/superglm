@@ -31,6 +31,7 @@ from superglm import (
 from superglm.distributional.checks.calibration import reliability_curve
 from superglm.evaluation import Forecast
 from superglm.evaluation.reliability import directional_envelope
+from tests._one_system import one_system
 
 U = 2.0**-53
 
@@ -178,6 +179,7 @@ def test_a_step_with_no_events_is_marked_zero_with_its_weight_and_expectation() 
 
 
 @pytest.mark.slow
+@one_system
 def test_the_band_flags_about_one_calibrated_book_in_twenty() -> None:
     """On 400 books from a known Poisson rate model with 99 redraws, the whole-graph
     consistency band flags 2% to 9% and the Monte Carlo MCB p-value is uniform."""

@@ -16,6 +16,7 @@ from superglm import GammaLS, SuperLSS, s
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.mean_checks import exceedance_body, mean_body
 from superglm.editor.threshold_checks import calibration_body
+from tests._one_system import one_system
 
 BOOKS = 200
 
@@ -40,6 +41,7 @@ def _known_truth_book(seed: int, n_fit: int = 200, n_held: int = 2000):
 
 
 @pytest.mark.slow
+@one_system
 def test_each_check_flags_about_one_calibrated_book_in_twenty():
     """Well-specified GammaLS fits must be flagged near the nominal 5% rate, not over-flagged by
     pointwise bands or missing fit uncertainty; ``n_held = 10 * n_fit`` exposes estimation noise."""
