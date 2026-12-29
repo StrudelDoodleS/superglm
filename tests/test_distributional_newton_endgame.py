@@ -274,7 +274,9 @@ def _scipy_optimum(kind: str, start) -> dict[str, float]:
     res = minimize(
         f, x0, jac=g, method="L-BFGS-B", options={"maxiter": 200, "ftol": 1e-16, "gtol": 1e-5}
     )
-    assert res.success, res.message
+    # Objective rounding can stop L-BFGS-B's line search before gtol; checking the gradient
+    # directly keeps the reference within 5e-5 (half the 1e-4 bar) however the search ends.
+    assert np.max(np.abs(res.jac)) < 4.0e-5, res.message
     return unpack(res.x)
 
 
@@ -601,7 +603,7 @@ def test_the_strict_schedule_publishes_the_exact_hessian_of_its_stop(monkeypatch
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("outer", "passes"),
-    [("efs+finish", [False] * 5), ("efs+newton", [False, False, False, True, False, False])],
+    [("efs+finish", [False] * 4), ("efs+newton", [False, False, True, False, False])],
 )
 def test_the_other_schedules_form_no_hessian_to_stop(monkeypatch, outer, passes) -> None:
     """Pins the derivative passes of the default schedule and of ``"efs+newton"`` on the same

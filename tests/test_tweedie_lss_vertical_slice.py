@@ -988,10 +988,11 @@ def _assert_complete_efs_history(
     assert smoothing.iterations == len(smoothing.history)
     assert 0 < smoothing.iterations <= smoothing.config.max_iterations
     attempted_indices: list[int] = []
-    accepted_indices = [0]
+    begun = smoothing.history[0].source_fit_index
+    accepted_indices = [begun]
     accepted_attempts = 0
     total_backtracks = 0
-    current_fit_index = 0
+    current_fit_index = begun
     for iteration_number, iteration in enumerate(smoothing.history, start=1):
         assert iteration.iteration == iteration_number
         assert iteration.source_fit_index == current_fit_index
@@ -1015,8 +1016,7 @@ def _assert_complete_efs_history(
             assert iteration.objective_after == iteration.objective_before
             assert dict(iteration.lambdas_after) == dict(iteration.lambdas_before)
 
-    assert tuple(attempted_indices) == tuple(range(1, len(smoothing.coefficient_fits)))
-    assert len(smoothing.coefficient_fits) == len(attempted_indices) + 1
+    assert tuple(attempted_indices) == tuple(range(begun + 1, len(smoothing.coefficient_fits)))
     assert smoothing.terminal_fit_index == current_fit_index == accepted_indices[-1]
     assert smoothing.terminal_fit is smoothing.coefficient_fits[accepted_indices[-1]]
     return len(attempted_indices), accepted_attempts, total_backtracks
@@ -1109,28 +1109,29 @@ def _iteration_cap_status(
 def _inject_first_outer_nonconverged_backtrack(
     smoothing: DistributionalEFSResult,
 ) -> DistributionalEFSResult:
-    first_accepted_fit = smoothing.coefficient_fits[1]
+    first = smoothing.history[0].source_fit_index + 1
+    first_accepted_fit = smoothing.coefficient_fits[first]
     failed_trial = replace(
         first_accepted_fit,
         converged=False,
         convergence_reason="max_iterations",
     )
     coefficient_fits = (
-        smoothing.coefficient_fits[0],
+        *smoothing.coefficient_fits[:first],
         failed_trial,
-        *smoothing.coefficient_fits[1:],
+        *smoothing.coefficient_fits[first:],
     )
     history = []
     for iteration in smoothing.history:
         if iteration.iteration == 1:
-            assert iteration.coefficient_fit_indices == (1,)
+            assert iteration.coefficient_fit_indices == (first,)
             history.append(
                 replace(
                     iteration,
                     backtracks=1,
                     raw_backtracks=1,
-                    coefficient_fit_indices=(1, 2),
-                    accepted_fit_index=2,
+                    coefficient_fit_indices=(first, first + 1),
+                    accepted_fit_index=first + 1,
                     coefficient_tolerances=(
                         iteration.coefficient_tolerances[0],
                         iteration.coefficient_tolerances[0],
@@ -1374,7 +1375,7 @@ def test_automatic_smoothing_tweedie_lss_fit(
     assert attempted == accepted == smoothing.iterations
     assert backtracks == 0
     nonconverged_backtrack = _inject_first_outer_nonconverged_backtrack(smoothing)
-    with pytest.raises(AssertionError, match="coefficient fit 1 did not converge"):
+    with pytest.raises(AssertionError, match="coefficient fit 2 did not converge"):
         _assert_complete_efs_history(nonconverged_backtrack)
     assert smoothing.terminal_fit is result
     assert result is model.fit_state.solver_result
@@ -1556,6 +1557,7 @@ def _tweedie_laml_receipt(
     )
 
 
+@pytest.mark.pins_behaviour
 def test_tweedie_multisecant_cross_family_correctness_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1572,11 +1574,7 @@ def test_tweedie_multisecant_cross_family_correctness_receipt(
 
     _assert_genuine_multisecant_trials(multisecant, decisions)
     _assert_default_none_identity(default, raw, fixture.frame)
-    _assert_cross_route_fit_provenance(
-        raw,
-        multisecant,
-        require_rejected_candidate=False,
-    )
+    _assert_cross_route_fit_provenance(raw, multisecant)
     unit_weights = np.ones(len(fixture.response), dtype=np.float64)
     diagnostics = tuple(
         _independent_fit_diagnostics(

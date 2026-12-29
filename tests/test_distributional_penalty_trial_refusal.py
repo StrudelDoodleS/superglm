@@ -90,9 +90,9 @@ def test_unresolved_first_trial_backtracks_to_a_valid_fit(monkeypatch):
     iteration = result.history[0]
     assert iteration.accepted
     assert iteration.raw_backtracks >= 1
-    assert iteration.accepted_fit_index != 1
+    assert iteration.accepted_fit_index != 2
     assert model.result is not rejected[0]
-    recorded = result.coefficient_fits[1]
+    recorded = result.coefficient_fits[2]
     assert recorded.eta is None and recorded.theta is None
     assert recorded.row_shape == rejected[0].eta.shape
     for name in ("coefficients", "terminal_score"):
@@ -133,10 +133,10 @@ def test_unresolved_acceleration_falls_back_to_the_raw_proposal(monkeypatch):
     assert decisions == ["warming", "proposal"]
     iteration = result.history[1]
     assert iteration.acceleration_outcome == "rejected"
-    assert iteration.accelerated_fit_index == 2
+    assert iteration.accelerated_fit_index == 3
     assert iteration.accepted
-    assert iteration.accepted_fit_index == 3
-    assert result.terminal_fit_index == 3
+    assert iteration.accepted_fit_index == 4
+    assert result.terminal_fit_index == 4
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

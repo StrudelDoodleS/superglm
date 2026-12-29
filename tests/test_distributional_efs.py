@@ -2859,9 +2859,9 @@ def test_admissible_acceleration_is_the_only_trial_when_objective_accepts(
     assert smoothing is not None
     second = smoothing.history[1]
     assert decisions == ["warming", "proposal"]
-    assert second.coefficient_fit_indices == (2,)
+    assert second.coefficient_fit_indices == (3,)
     assert second.acceleration_outcome == "accepted"
-    assert second.accelerated_fit_index == second.accepted_fit_index == 2
+    assert second.accelerated_fit_index == second.accepted_fit_index == 3
     assert second.raw_backtracks == 0
     assert smoothing.accelerated_trial_count == 1
     assert smoothing.accelerated_accept_count == 1
@@ -2884,7 +2884,7 @@ def test_acceleration_with_changed_fit_provenance_falls_back_to_raw(
         nonlocal solver_calls
         solver_calls += 1
         result = original_solver(*args, **kwargs)
-        if solver_calls != 3:
+        if solver_calls != 4:
             return result
         observed = result.terminal_curvature
         return replace(
@@ -2923,10 +2923,10 @@ def test_acceleration_with_changed_fit_provenance_falls_back_to_raw(
     assert smoothing is not None
     second = smoothing.history[1]
     assert second.acceleration_outcome == "rejected"
-    assert second.accelerated_fit_index == 2
-    assert second.accepted_fit_index == 3
+    assert second.accelerated_fit_index == 3
+    assert second.accepted_fit_index == 4
     assert second.raw_backtracks == 0
-    assert smoothing.terminal_fit_index == 3
+    assert smoothing.terminal_fit_index == 4
 
 
 def test_warming_and_current_duplicate_refusal_add_no_coefficient_fit(
@@ -2964,11 +2964,11 @@ def test_warming_and_current_duplicate_refusal_add_no_coefficient_fit(
     first, second = smoothing.history
     assert first.acceleration_outcome == "warming"
     assert first.acceleration_refusal_reason is None
-    assert first.coefficient_fit_indices == (1,)
+    assert first.coefficient_fit_indices == (2,)
     assert second.acceleration_outcome == "refused"
     assert second.acceleration_refusal_reason == "current_duplicate"
-    assert second.coefficient_fit_indices == (2,)
-    assert len(smoothing.coefficient_fits) == 3
+    assert second.coefficient_fit_indices == (3,)
+    assert len(smoothing.coefficient_fits) == 4
     assert smoothing.accelerated_trial_count == 0
 
 
@@ -2994,8 +2994,8 @@ def test_real_multisecant_controller_warms_without_an_extra_coefficient_fit(
 
     smoothing = model.smoothing
     assert smoothing is not None
-    assert len(smoothing.coefficient_fits) == 2
-    assert smoothing.history[0].coefficient_fit_indices == (1,)
+    assert len(smoothing.coefficient_fits) == 3
+    assert smoothing.history[0].coefficient_fit_indices == (2,)
     assert smoothing.history[0].acceleration_outcome == "warming"
     assert smoothing.history[0].acceleration_refusal_reason is None
     assert smoothing.history[0].accelerated_fit_index is None
@@ -3046,12 +3046,12 @@ def test_rejected_acceleration_is_not_backtracked_before_raw_trials_all_fail(
     assert decisions == ["warming", "proposal"]
     assert raw_scales == [1.0, 1.0, 0.5, 0.25]
     assert second.acceleration_outcome == "rejected"
-    assert second.coefficient_fit_indices == (2, 3, 4, 5)
-    assert second.accelerated_fit_index == 2
+    assert second.coefficient_fit_indices == (3, 4, 5, 6)
+    assert second.accelerated_fit_index == 3
     assert second.accepted is False
     assert second.raw_backtracks == max_backtracks
     assert second.backtracks == max_backtracks + 1
-    assert smoothing.terminal_fit_index == 1
+    assert smoothing.terminal_fit_index == 2
     assert smoothing.raw_fallback_count == 1
 
 
@@ -3186,7 +3186,7 @@ def test_last_iteration_publishes_recomputed_raw_terminal_evidence(
     smoothing = model.smoothing
     assert smoothing is not None
     assert len(raw_updates) == 2
-    assert len(smoothing.coefficient_fits) == 2
+    assert len(smoothing.coefficient_fits) == 3
     assert smoothing.terminal_raw_max_log_step == 0.125
     assert smoothing.unresolved_upper_bound == ()
     assert smoothing.converged is False
@@ -3896,14 +3896,14 @@ def test_rejected_outer_step_rolls_back_lambda_and_coefficient_state_together(
     assert smoothing.convergence_reason == "objective_rejected"
     assert smoothing.lambdas == smoothing.initial_lambdas
     assert model.lambdas == smoothing.initial_lambdas
-    assert smoothing.terminal_fit_index == 0
-    assert model.result is smoothing.coefficient_fits[0]
-    assert len(smoothing.coefficient_fits) == 4
+    assert smoothing.terminal_fit_index == 1
+    assert model.result is smoothing.coefficient_fits[1]
+    assert len(smoothing.coefficient_fits) == 5
     assert len(smoothing.history) == 1
     rejected = smoothing.history[0]
     assert rejected.accepted is False
     assert rejected.accepted_fit_index is None
-    assert rejected.coefficient_fit_indices == (1, 2, 3)
+    assert rejected.coefficient_fit_indices == (2, 3, 4)
     assert rejected.objective_before == rejected.objective_after == 0.0
 
 
