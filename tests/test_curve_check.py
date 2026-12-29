@@ -129,16 +129,19 @@ def _by_formula(n, *parameters, law=poisson):
 
 
 def test_where_reml_has_two_minima_the_one_a_refit_stops_in_is_read():
-    """A user refitting a wavy Poisson curve with two REML minima would get a saving for the wrong optimum if the check did not follow the flexible-side minimum.
+    """Read the stiff minimum's saving for a wavy Poisson curve where a second search wins.
 
-    Reference: mgcv 1.9-5 REML drops AIC by 34.3755 from k=10 to k=28 while the stiff minimum sits lower.
+    A refit at k=28 runs a second search and ends in the stiff minimum (0.29 lower in REML
+    criterion), so curve_check() reports its saving rather than the wavy minimum's 36.
+
+    Reference: mgcv 1.9-5 REML started from the stiff side drops AIC by 0.3284 from k=10 to k=28.
     """
     x = (np.arange(2_000) + 0.5) / 2_000
     y = _by_formula(2_000, np.exp(0.4 + 0.5 * np.sin(3 * x) + 0.18 * np.sin(14 * np.pi * x)))
     model = SuperGLM(family="poisson", features={"x": Spline(k=10)})
     row = model.fit_reml(pd.DataFrame({"x": x}), y).curve_check(k=28).iloc[0]
     assert y.sum() == 4_235
-    assert row["saves"] == pytest.approx(34.3755, abs=row["saves_se"] / 4) and row["saves_se"] < 13
+    assert row["saves"] == pytest.approx(0.3284, abs=row["saves_se"] / 4) and row["saves_se"] < 1
 
 
 @pytest.mark.filterwarnings("ignore::superglm.ExperimentalWarning")
@@ -181,7 +184,7 @@ def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in():
     def held_out_strong(k):
         return held_out(k, strong)
 
-    ways = ((glm, True), (lss, False), (counts, True), (held_out, False), (held_out_strong, True))
+    ways = ((glm, False), (lss, False), (counts, True), (held_out, False), (held_out_strong, True))
     for fit, wavy in ways:
         (model, before, small), (_, after, big) = fit(10), fit(28)
         row = model.curve_check(k=28).iloc[0]

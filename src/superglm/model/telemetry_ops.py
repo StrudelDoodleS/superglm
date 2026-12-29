@@ -159,6 +159,10 @@ def reml_diagnostics(model) -> dict[str, Any]:
             # (``REMLResult.scop_newton_fallback`` lists the reasons).
             "scop_outer_steps": getattr(reml, "scop_outer_steps", None),
             "scop_newton_fallback": getattr(reml, "scop_newton_fallback", None),
+            # Whether a second search ran from a lower basin of the working model, and whether its
+            # answer was kept over the first search's.
+            "second_search": profile.get("reml_second_search") is not None,
+            "second_search_kept": profile.get("reml_second_search") == "kept",
             "profile": profile,
         }
     )

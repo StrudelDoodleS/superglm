@@ -155,5 +155,7 @@ def said_by(call):
     """Run ``call()`` and return ``(result, warning_messages)``."""
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
+        # Python's GC closing handles left open by an earlier test emits this, not ``call``.
+        warnings.simplefilter("ignore", ResourceWarning)
         value = call()
     return value, [warning.message for warning in seen]

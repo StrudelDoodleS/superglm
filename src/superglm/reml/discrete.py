@@ -94,6 +94,7 @@ from superglm.reml.result import (
     _map_centred_state_between_bases,
 )
 from superglm.reml.scale import prepare_reml_scale_data, tweedie_rows
+from superglm.reml.second_start import SearchEnd
 from superglm.solvers._structured.assembly import (
     solve_cached_structured,
 )
@@ -712,6 +713,7 @@ def optimize_discrete_reml_cached_w(
     start_objective_tol: float | None = None,
     lambda_box: LambdaBox | None = None,
     separation: str = "warn",
+    end_out: dict | None = None,
 ) -> REMLResult:
     """POI fREML optimizer for the discrete path.
 
@@ -742,6 +744,8 @@ def optimize_discrete_reml_cached_w(
     A search (not a ``start_out`` run) on a fit that can reach the REML plateau
     starts its cold components from ``plateau_start_lambdas``, read on the
     design and penalties passed in (``plateau_reachable_components``).
+
+    ``end_out`` has the same meaning as in ``optimize_direct_reml``.
     """
     validate_solver_separation_mode(separation)
 
@@ -2469,6 +2473,16 @@ def optimize_discrete_reml_cached_w(
             cache=penalty_context_cache,
         )
         _t_tensor_summary += _time.perf_counter() - _t0
+
+    if end_out is not None and converged and not all_lambdas_fixed and S_cand is not None:
+        end_out["end"] = SearchEnd(
+            objective=float(obj),
+            curvatures=[c_centered_XtWX],
+            coefficients=pirls_result.beta,
+            components=penalties,
+            phi=phi_hat,
+            excluded=identified.excluded,
+        )
 
     # === Final full IRLS refit at converged lambdas ===
     rho_clipped = np.clip(rho, log_lo, log_hi)

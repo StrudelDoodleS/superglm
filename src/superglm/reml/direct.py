@@ -113,6 +113,7 @@ from superglm.reml.penalty_algebra import (
 from superglm.reml.penalty_support import PenaltyNumericalError
 from superglm.reml.result import REMLResult
 from superglm.reml.scale import prepare_reml_scale_data, tweedie_rows
+from superglm.reml.second_start import SearchEnd
 from superglm.reml.w_derivatives import reml_w_correction, validate_w_correction_order
 from superglm.solvers._structured.selection import (
     record_auto_backend_decision,
@@ -318,6 +319,7 @@ def optimize_direct_reml(
     level_hold=None,
     lambda_box: LambdaBox | None = None,
     separation: str = "warn",
+    end_out: dict | None = None,
 ) -> REMLResult:
     """Optimize the direct REML objective via damped Newton (Wood 2011).
 
@@ -347,6 +349,9 @@ def optimize_direct_reml(
     state as ``fit_irls_direct``'s keyword does: ``"warn"`` (default) warns
     at the caller, ``"error"`` refuses, ``"ignore"`` and ``"record"`` say
     nothing.  Its trial and candidate solves only record.
+
+    ``end_out`` receives the converged search's dense working model under
+    ``"end"`` (``second_start.SearchEnd``).
     """
     validate_solver_separation_mode(separation)
 
@@ -404,6 +409,7 @@ def optimize_direct_reml(
             lambda_box=box,
             level_hold=level_hold,
             separation=separation,
+            end_out=end_out,
         )
 
     scale_known = scale_is_known(distribution)
@@ -2551,6 +2557,17 @@ def optimize_direct_reml(
         # the current candidate's stationarity verdict.
         best_pirls, best_obj, best_lambdas = pirls_result, obj, cand_lambdas.copy()
         best_bound_pressure = candidate_bound_pressure()
+        moments = pirls_result.reml_geometry
+        if end_out is not None and S_cand is not None and moments is not None:
+            observed = [] if geometry is None else [geometry.centered_data_gram]
+            end_out["end"] = SearchEnd(
+                objective=float(obj),
+                curvatures=[*observed, moments.data_gram],
+                coefficients=pirls_result.beta,
+                components=penalties,
+                phi=phi_hat,
+                excluded=identified.excluded,
+            )
     if best_pirls is None:
         raise RuntimeError("Direct REML Newton did not evaluate any candidates")
 

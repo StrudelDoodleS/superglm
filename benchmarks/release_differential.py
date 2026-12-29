@@ -88,13 +88,21 @@ CRITERION_CHANGES = {
 # release, compared as CRITERION_CHANGES are. From v0.42 a P-spline's fit-time
 # constraint fits on the QP, SCOP being retired: a different model, whose
 # criterion is not SCOP's. It is the ``scop`` term's, and history rows 1 and 2's.
+# From v0.46 sparse factor-smooth groups share the common curve, a B-spline's
+# smoothing penalty is integrated over the data's range, and a held level's
+# average is reported on its main effect.
 ENGINE_CHANGES = {
     (0, 42, 0): {
         "scop": "P-spline shape constraints on the QP",
         "convex-beside-cr": "P-spline shape constraints on the QP",
         "kindless-mono-beside-ps": "P-spline shape constraints on the QP",
         "kindless-mono-beside-ordcat-ps": "P-spline shape constraints on the QP",
-    }
+    },
+    (0, 46, 0): {
+        "sz": "#1063 thin groups share the common curve",
+        "qp": "#1109 the B-spline penalty covers the data's range",
+        "splcat": "#881, #931, #1110 a held level's average, and rows no curve can use",
+    },
 }
 
 
