@@ -232,7 +232,17 @@ def test_the_engine_change_exempts_only_bases_that_predate_it() -> None:
     )
     assert release_differential.flags(name, _record(), worse, "v0.42.0")
     assert release_differential.flags(name, _record(), _record(test_deviance=900.0), "v0.41.0")
-    assert release_differential.flags(name.replace("/scop/", "/qp/"), _record(), worse, "v0.41.0")
+    assert release_differential.flags(
+        name.replace("/scop/", "/mains/"), _record(), worse, "v0.41.0"
+    )
+    # From v0.46 three more term kinds fit a different model.
+    for term in ("sz", "qp", "splcat"):
+        changed = name.replace("/scop/", f"/{term}/")
+        assert release_differential.flags(changed, _record(), worse, "v0.45.0") == []
+        assert release_differential.flags(changed, _record(), worse, "v0.46.0")
+        assert release_differential.flags(
+            changed, _record(), _record(test_deviance=900.0), "v0.45.0"
+        )
 
 
 @pytest.mark.parametrize("ref", ["master", "3681b0c1", "v0.41.0rc1"])

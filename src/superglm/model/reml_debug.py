@@ -2,10 +2,11 @@
 
 A cached-weights pre-solve runs untraced and appears as one ``step_decision``
 event (channel ``reml``, purpose ``reml_presolve``); the REML evaluations, with
-no bootstrap state, start after it.  A discarded accepted trial is recorded as
-a ``step_decision`` event of purpose ``reml_rounding_stall`` (decrease within
-rounding) or ``reml_inconsistent_decrease`` (decrease no quadratic criterion
-allows).
+no bootstrap state, start after it.  A second search likewise runs untraced and
+appears as one ``step_decision`` event of purpose ``reml_second_search``.  A
+discarded accepted trial is recorded as a ``step_decision`` event of purpose
+``reml_rounding_stall`` (decrease within rounding) or
+``reml_inconsistent_decrease`` (decrease no quadratic criterion allows).
 """
 
 from __future__ import annotations

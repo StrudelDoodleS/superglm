@@ -30,6 +30,7 @@ def model_optimize_direct_reml(
     warm_lambdas=None,
     level_hold=None,
     cold_start=False,
+    end_out=None,
 ):
     """Optimize the direct REML objective via damped Newton (Wood 2011)."""
     from superglm.model.reml_execute import resolve_reml_tol
@@ -75,6 +76,7 @@ def model_optimize_direct_reml(
         else None,
         # The fit that publishes the result discloses it (``capture_fit_state``).
         separation="record",
+        end_out=end_out,
     )
     if model._discrete:
         from superglm.model.base import rebuild_dm_with_lambdas

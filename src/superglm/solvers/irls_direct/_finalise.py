@@ -527,6 +527,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
             column_scale=np.sqrt(np.maximum(np.diag(centered_final.data_gram), 0.0)),
             mean_hi=centered_final.mean_hi,
             mean_lo=centered_final.mean_lo,
+            data_gram=None if fit._published else centered_final.data_gram,
         )
     else:
         reml_slope_rank = None

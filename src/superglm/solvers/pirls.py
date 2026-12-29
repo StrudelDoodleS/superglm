@@ -197,12 +197,15 @@ class _FrozenResultMapping(Mapping[object, object]):
 
 @dataclass(frozen=True)
 class REMLGeometrySummary:
-    """Cheap centered-system moments retained for in-loop REML consumers.
+    """Cheap centred-system moments retained for in-loop REML consumers.
 
-    Exactly what the exact-REML gradient and objective would otherwise read
-    from ``rank_info``, in O(p), so the optimizer loop can skip per-fit rank
+    Carries what the unbinned REML gradient and objective would otherwise read
+    from ``rank_info`` in O(p), so the optimiser loop can skip per-fit rank
     certification.  ``mean_hi`` and ``mean_lo`` are the system's dense centre
-    pair (``None`` without one).
+    pair (``None`` without one).  ``data_gram`` is the solver's own centred
+    data Gram (not a copy), which raw moments cannot give for columns far from
+    zero for their spread or nearly equal to each other; it is ``None`` on the
+    solve a model publishes.
     """
 
     mean_x: NDArray
@@ -210,6 +213,7 @@ class REMLGeometrySummary:
     column_scale: NDArray
     mean_hi: NDArray | None = None
     mean_lo: NDArray | None = None
+    data_gram: NDArray | None = None
 
 
 # Every reason a solver loop may record, so a reason invented inside a loop is

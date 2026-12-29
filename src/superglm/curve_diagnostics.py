@@ -285,8 +285,9 @@ class _Predictor:
     # Scale parameter used in the smoothing objective.
     scale: float
     link: Any
-    # Starting smoothing parameter for REML searches (0.0 starts from the flexible end).
-    start: float = 0.0
+    # Starting smoothing parameter (0.0 at the flexible end), or None when the fit ends in the
+    # lowest minimum.
+    start: float | None = 0.0
 
 
 @dataclass
@@ -739,14 +740,13 @@ class _Basis:
 
         grid = m * np.logspace(-6, 9, 61)
         values = criterion(grid)
-        # Walk downhill from the fit's starting point (or previous pass) to match the minimum a refit reaches.
+        # Walk downhill from the previous pass, the fit's starting point, or the grid's lowest
+        # point (when start is None) to match the minimum a refit reaches.
         if self.smoothing is not None:
             start = weights[i]
-        elif self.curve.part.rule == "reml":
-            start = self.curve.part.start
         else:
-            # fit_ncv searches from both sides and keeps the lower-scoring minimum.
-            start = grid[int(np.argmin(values))]
+            start = self.curve.part.start
+            start = grid[int(np.argmin(values))] if start is None else start
         start = int(np.searchsorted(grid[1:], start))
         step, flat = np.diff(values), 1e-12 * np.abs(values).max()
         up = int(np.argmin([*(step[start:] <= flat), False]))
@@ -1271,6 +1271,7 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     from superglm.distributions import scale_is_known
     from superglm.model import fit_method
     from superglm.model.fit_state import fitted_lambda2
+    from superglm.model.reml_execute import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.model.reml_finalize import variance_component_scale
     from superglm.model.report_ops import shape_repaired_feature_names
     from superglm.reml.penalty_algebra import resolve_component_lambda, resolve_group_lambda
@@ -1311,7 +1312,7 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
             return resolve_group_lambda(smoothing, group.name)
         return resolve_component_lambda(smoothing, group.name, penalty)
 
-    rules = {"reml": "reml", "ncv": "heldout", None: "fixed"}
+    rule = {"reml": "reml", "ncv": "heldout", None: "fixed"}[fit_method.search_criterion(model)]
     part = _Predictor(
         name="",
         index=0,
@@ -1320,10 +1321,13 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
         groups=model._groups,
         matrices=model._dm.group_matrices,
         beta=np.asarray(model._solver_pirls_result().beta, dtype=np.float64),
-        rule=rules[fit_method.search_criterion(model)],
+        rule=rule,
         smoothing=fitted,
         scale=1.0 if known else float(variance_component_scale(model).phi),
         link=rows.link,
+        # fit_ncv searches from both sides, and fit_reml runs a second search up to the
+        # coefficient limit; wider REML fits keep the flexible-end start.
+        start=0.0 if rule == "reml" and model._dm.p > _SECOND_SEARCH_MAX_COEFFICIENTS else None,
     )
     return _Book(
         rows=rows,

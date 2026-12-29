@@ -926,7 +926,18 @@ class SuperGLM:
             usual. Partially named terms start cold and unknown keys are
             ignored, each with a ``UserWarning``. Coefficients are not carried
             over, and in a flat objective region a different start can stop at
-            a different point. A float or ``None`` uses the default start.
+            a different point. A float or ``None`` uses the default start. When
+            no mapping warm-starts the search, the fit checks at the end
+            whether the criterion has a lower minimum in another basin and, if
+            so, runs a second search and keeps the lower-criterion answer; a
+            mapping that warm-starts a term turns this check off, and
+            ``reml_diagnostics()["second_search"]`` and
+            ``["second_search_kept"]`` record what happened. The kept answer is
+            the one with the lower criterion, which is not always closer to the
+            truth when the two minima are nearly tied. Models with more than
+            300 slope coefficients, a random effect or factor smooth kept in
+            compact structured form, or fit-time rules with a change point to
+            find are not checked.
         interaction_mode : {"full", "fast_candidate"}, default "full"
             ``"full"`` runs standard REML. ``"fast_candidate"`` caps outer
             updates at 5 (and defaults ``reml_tol`` to ``1e-6`` when

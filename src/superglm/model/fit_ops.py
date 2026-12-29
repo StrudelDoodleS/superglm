@@ -3305,9 +3305,13 @@ def close_nb_size_search(model, inputs, references, **alternation):
     deferred rank metadata, discloses held weak identification, removes search-only
     attributes from ``model``, and returns the last REML debug recorder.
     """
+    # Only the first fit in the NB2 alternation starts cold, so keep its second-search record.
+    second = (model._reml_profile or {}).get("reml_second_search")
     debug_recorder = _refine_nb_theta_to_reml_fixed_point(
         model, *inputs, **references, **alternation
     )
+    if second is not None:
+        model._reml_profile["reml_second_search"] = second
     _install_deferred_rank_info(model)
     disclose_held_weak_identification(model)
     # These belong to the alternation, not the public model.
@@ -4422,6 +4426,31 @@ def _fit_reml_in_workspace(
             offset_arr = hold.offset
         if estimated_names and not model._discrete:
             _warn_slow_exact_reml(model, lambdas)
+
+        def finish(model, best, profile, trace_run=None):
+            penalties = best.reml_penalties if best.reml_penalties is not None else reml_penalties
+            return finalize_reml_fit(
+                model,
+                level_hold=hold,
+                best=best,
+                reml_groups=reml_groups,
+                reml_penalties=penalties,
+                y=y,
+                sample_weight=sample_weight,
+                offset=offset,
+                offset_arr=offset_arr,
+                max_pirls_iter=max_pirls_iter,
+                pirls_tol=pirls_tol,
+                qp_passthrough=_qp_passthrough,
+                qp_saved_state=_qp_saved_state,
+                profile=profile,
+                total_start=_t_total_start,
+                compute_fit_stats=_compute_fit_stats,
+                trace_run=trace_run,
+                durable_retain_fit_state=durable_retain_fit_state,
+                estimated_names=estimated_names,
+            )
+
         best = optimize_reml_best(
             model,
             y=y,
@@ -4445,29 +4474,13 @@ def _fit_reml_in_workspace(
             warm_lambdas=warm_lambdas,
             level_hold=hold,
             cold_start=_profile["interaction_candidate_active"],
+            # With a change point to find, finishing also chooses its placement.
+            own_start=not warm_lambdas
+            and not (_qp_passthrough and model._change_points is not None),
+            finish=finish if _qp_passthrough else None,
         )
-        lambdas, n_reml_iter, converged = finalize_reml_fit(
-            model,
-            level_hold=hold,
-            best=best,
-            reml_groups=reml_groups,
-            reml_penalties=(
-                best.reml_penalties if best.reml_penalties is not None else reml_penalties
-            ),
-            y=y,
-            sample_weight=sample_weight,
-            offset=offset,
-            offset_arr=offset_arr,
-            max_pirls_iter=max_pirls_iter,
-            pirls_tol=pirls_tol,
-            qp_passthrough=_qp_passthrough,
-            qp_saved_state=_qp_saved_state,
-            profile=_profile,
-            total_start=_t_total_start,
-            compute_fit_stats=_compute_fit_stats,
-            trace_run=getattr(debug_recorder, "trace_run", None),
-            durable_retain_fit_state=durable_retain_fit_state,
-            estimated_names=estimated_names,
+        lambdas, n_reml_iter, converged = finish(
+            model, best, _profile, getattr(debug_recorder, "trace_run", None)
         )
         _t0 = _time.perf_counter()
         _prime_fit_caches(
