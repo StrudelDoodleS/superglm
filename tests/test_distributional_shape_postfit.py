@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 from scipy import optimize, special, stats
 
+import superglm as sg
 from superglm import (
     Constraint,
     GammaLS,
@@ -98,8 +99,8 @@ def _profiled_precision(model: SuperLSS, parameter: str) -> np.ndarray:
     """The metric the repair of ``parameter``'s term projects in, formed independently.
 
     The fit's penalty block plus the Gamma log-likelihood's observed information on the
-    parameter's linear predictor, in closed form from ``scipy.special``, over the term's columns
-    centred at their information-weighted means: the Schur complement of the parameter's
+    parameter's linear predictor, in closed form from ``scipy.special``, over the term's
+    columns: the Schur complement of the parameter's
     intercept, which the repair re-estimates, with every other coefficient held. With
     ``a = 1/CV**2`` the information is ``a y / mu`` on the mean and ``4a (a psi'(a) - 1 - l_a)``
     on the log CV, ``l_a`` the score in ``a``. Read before the repair, at the fit.
@@ -113,11 +114,17 @@ def _profiled_precision(model: SuperLSS, parameter: str) -> np.ndarray:
         score = np.log(a) + 1.0 - np.log(mu) + np.log(y) - y / mu - special.digamma(a)
         information = 4.0 * a * (a * special.polygamma(1, a) - 1.0 - score)
     spec, columns = _term(model, parameter)
-    basis = spec.transform(X["x"].to_numpy())
-    if model._model.layout.predictor(parameter).intercept_index is not None:
-        basis = basis - (information @ basis) / np.sum(information)
-    penalty = np.asarray(model._model.result.penalty)[columns, columns]
-    return basis.T @ (basis * information[:, None]) + penalty
+    basis, layout = spec.transform(X["x"].to_numpy()), model._model.layout
+    own, at = list(range(columns.start, columns.stop)), layout.predictor(parameter).intercept_index
+    if at is not None:
+        own, basis = [at, *own], np.column_stack([np.ones(len(basis)), basis])
+    added = np.array(model._model.result.penalty)
+    if layout.held_bend is not None:  # Include REML criterion curvature added to held scales.
+        added[np.ix_(layout.held, layout.held)] += layout.held_bend[0]
+    metric = basis.T @ (basis * information[:, None]) + added[np.ix_(own, own)]
+    if at is None:
+        return metric
+    return metric[1:, 1:] - np.outer(metric[1:, 0], metric[0, 1:]) / metric[0, 0]
 
 
 #: The oracle's relative KKT residual for an exact projection: a touch inside a span is a
@@ -839,8 +846,8 @@ def test_a_projection_with_no_metric_is_published_flat(monkeypatch):
 def _profile_optimum(
     model: SuperLSS, parameter: str, X, y, bounds=(-0.5, 0.5), xatol: float = 1e-9
 ) -> float:
-    """The further shift of ``parameter``'s intercept that minimizes the model's own log score,
-    found by SciPy's bounded Brent within ``bounds`` on the public scoring path."""
+    """Return the further shift of ``parameter``'s intercept that minimises the model's log score
+    plus any terminal held-column tilt, via SciPy's bounded Brent search within ``bounds``."""
     fitted = model._model
     index = fitted.layout.predictor(parameter).intercept_index
     beta = np.array(fitted.coefficients, dtype=np.float64)
@@ -853,7 +860,7 @@ def _profile_optimum(
             warnings.simplefilter("ignore")
             there = model._with_revised_coefficients(moved, edited_terms=edited)
             value = float(there.scores(X, y, which=("log",))["log"].sum())
-        return value if np.isfinite(value) else 1e300
+        return value + fitted.layout.tilt(moved) if np.isfinite(value) else 1e300
 
     search = optimize.minimize_scalar(
         log_score, bounds=bounds, method="bounded", options={"xatol": xatol}
@@ -862,10 +869,12 @@ def _profile_optimum(
 
 
 def _profiled_log_score(model: SuperLSS, beta, parameter: str, X, y, edited, shifts) -> float:
-    """The model's own log score plus half the fit's penalty quadratic at ``beta``, least over
-    a shift of ``parameter``'s intercept: on the grid ``shifts``, then by SciPy's bounded Brent
-    between the best point's neighbours. A shift leaving a row without a density scores 1e300.
-    ``[0.0]`` reads ``beta`` as it is."""
+    """Return the minimum over shifts of ``parameter``'s intercept of the model's log score plus
+    half the fitted penalty quadratic and any terminal held-column tilt at ``beta``.
+
+    Evaluates the grid ``shifts``, then refines between the best point's neighbours with SciPy's
+    bounded Brent search. A shift leaving any row without a density scores ``1e300``;
+    ``[0.0]`` evaluates ``beta`` unchanged."""
     fitted = model._model
     index = fitted.layout.predictor(parameter).intercept_index
     penalty = 0.5 * float(beta @ np.asarray(fitted.result.penalty) @ beta)
@@ -880,7 +889,7 @@ def _profiled_log_score(model: SuperLSS, beta, parameter: str, X, y, edited, shi
                 value = float(there.scores(X, y, which=("log",))["log"].sum())
             except ValueError:  # a row without a density
                 return 1e300
-        return value + penalty if np.isfinite(value) else 1e300
+        return value + penalty + fitted.layout.tilt(moved) if np.isfinite(value) else 1e300
 
     values = [objective(shift) for shift in shifts]
     best = int(np.argmin(values))
@@ -940,7 +949,7 @@ def test_a_repair_that_needs_its_intercept_to_keep_every_row_valid_is_published(
     assert record.term == "shape:x"
     # The re-estimate is the profile's optimum. At f6346704d the search started from its
     # farthest valid probe and published +419,428.8, where predict_cdf(X, 1) was 0 on every row.
-    assert record.intercept_shift == pytest.approx(1.18320, abs=1e-4)
+    assert record.intercept_shift == pytest.approx(1.18458, abs=1e-4)
     assert _profile_optimum(revised, "shape", X, y) == pytest.approx(0.0, abs=1e-5)
     assert revised.predict_cdf(X, np.ones(len(x))).min() > 0.5
     theta = revised.predict_parameters(X)
@@ -955,6 +964,31 @@ def test_a_repair_that_needs_its_intercept_to_keep_every_row_valid_is_published(
         theta = revised._with_revised_coefficients(held, edited_terms=["shape:x"])
         theta = theta.predict_parameters(X)
     assert not mean_exists(theta["scale"].to_numpy(), theta["shape"].to_numpy()).all()
+
+
+@pytest.mark.filterwarnings("ignore:The post-fit repair:RuntimeWarning")
+@pytest.mark.parametrize("law", ["normal", "negative binomial"])
+def test_a_repaired_curve_leaves_a_sigma_or_a_size_where_the_criterion_has_it(law):
+    """A user applying a post-fit shape repair to a scale or size curve would lose the REML estimate if re-estimating its intercept used the likelihood alone.
+
+    With two rows per group and a rule that flattens the curve, the repaired intercept matches a constant-scale or constant-size ``fit_reml`` fit.
+    """
+    rng = np.random.default_rng(4)
+    group = np.repeat(np.arange(150), 2)
+    frame = pd.DataFrame({"g": [f"k{g:03d}" for g in group], "z": rng.uniform(size=300)})
+    wave, effect = np.exp(0.3 * np.sin(6 * frame["z"])), 0.8 * rng.normal(size=150)[group]
+    curve = s("z", k=6, constraint=Constraint.postfit.increasing)
+    if law == "normal":
+        family, level, own = GaussianLS, "location", "scale"
+        y = effect + 0.5 * wave * rng.normal(size=300)
+    else:
+        family, level, own = sg.NegativeBinomialLS, "mean", "theta"
+        y = rng.poisson(np.exp(1.2 + effect) * rng.gamma(1.2 * wave) / (1.2 * wave)).astype(float)
+    ruled = SuperLSS(family(), **{level: [sg.re("g")], own: [curve]}).fit_reml(frame, y)
+    repaired = ruled.apply_shape_postfit().predict_parameters(frame)[own]
+    flat = SuperLSS(family(), **{level: [sg.re("g")]}).fit_reml(frame, y)
+    one = flat.predict_parameters(frame[:1])[own].iloc[0]
+    np.testing.assert_allclose(np.exp(np.log(repaired).mean()), one, rtol=0.05)
 
 
 def test_newtons_search_beside_a_wall_of_invalid_rows_reaches_the_profiles_optimum():
@@ -1315,7 +1349,9 @@ def _shift_taken(log_likelihoods, derivatives=None) -> float:
     predictor = SimpleNamespace(name="mean", link=link, intercept_index=0)
     fitted = SimpleNamespace(
         family=SimpleNamespace(bind_likelihood=lambda *_: None, evaluate_natural=evaluate_natural),
-        layout=SimpleNamespace(predictor=lambda name: predictor, predictors=[predictor]),
+        layout=SimpleNamespace(
+            predictor=lambda name: predictor, predictors=[predictor], tilt=lambda beta: 0.0
+        ),
         result=SimpleNamespace(penalty=np.zeros((1, 1))),
         parameter_from_eta=lambda eta, index: eta[:, index],
     )

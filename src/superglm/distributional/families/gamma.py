@@ -302,6 +302,8 @@ class GammaLS(CompiledThirdRows, MeanPredictor, ScalePredictor):
 
     # Its curvature directions take stacked (m, n, K) directions on one state evaluation.
     stacked_curvature_directions: ClassVar[bool] = True
+    # On complete rows the expected cross-information between mean and scale is zero.
+    orthogonal_scale: ClassVar[bool] = True
     # Bounded observations pool their declared window blocks directly on the fit pool.
     pools_bounded_rows: ClassVar[bool] = True
     # The response is strictly positive.

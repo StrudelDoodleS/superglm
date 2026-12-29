@@ -66,6 +66,7 @@ def _spy(monkeypatch, owner, name, calls, *, when=lambda *args, **kwargs: True):
     monkeypatch.setattr(owner, name, counted)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_a_fit_factors_its_curvature_once_a_step_and_twice_a_decision(monkeypatch):
     """Pins one Cholesky per Newton step, and per terminal decision its factor and its certificate.
@@ -116,6 +117,7 @@ def test_a_fit_factors_its_curvature_once_a_step_and_twice_a_decision(monkeypatc
     assert others == []
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_a_search_validates_each_penalty_once(monkeypatch):
     """Pins that rounds do not re-validate a component's penalty for symmetry and definiteness.

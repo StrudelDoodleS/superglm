@@ -19,6 +19,7 @@ from superglm.diagnostics.convergence import (
     lss_dropped_direction_message,
     lss_fisher_curvature_message,
     lss_no_ascent_direction_message,
+    lss_no_scatter_message,
     lss_null_model_nonconvergence_message,
     lss_semidefinite_curvature_message,
 )
@@ -1222,6 +1223,11 @@ def _disclosures(
         if ended:  # Emit the family limit warning instead of generic dropped-direction advice.
             messages.append(disclose([layout.coefficient_names[at] for at in ended]))
             excluded[ended] = True
+    if layout is not None and excluded is not None:
+        names, columns = layout.without_estimate()
+        if names:
+            messages.append(lss_no_scatter_message(family_label(family), names))
+            excluded[columns] = True
     if layout is not None:
         try:
             message = _dropped_direction_disclosure(

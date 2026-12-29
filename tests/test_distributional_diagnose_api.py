@@ -721,20 +721,27 @@ def test_the_default_search_measures_no_plain_efs_slope() -> None:
     assert model._require_fitted().smoothing.efs_stop_gradient is None
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "error", [ValueError, FloatingPointError, OverflowError, LamlDerivativeError]
 )
 def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_nothing(
     monkeypatch, error
 ) -> None:
-    """The pass is disclosure only: whatever failure its derivatives raise (Sol's case was
-    lambda 1e158, whose penalty Hessian overflows), the plain search's stop is returned as
-    it was, with no slope, no reason and no warning."""
+    """The pass is disclosure only: whatever failure its derivatives raise (for example a
+    lambda of 1e158 whose penalty Hessian overflows), the plain search's stop is returned as
+    it was, with no slope, no reason and no warning.
+
+    Pins that a failed derivative pass neither aborts the fit nor emits a warning; the scale
+    remains at the penalised-likelihood mode because stepping it needs the same pass."""
+    from superglm.distributional.smoothing import loop as loop_module
     from superglm.distributional.smoothing import newton as newton_module
     from tests.test_distributional_newton_practical_handoff import _two_smooth_gaussian
 
     reference, frame, response = _two_smooth_gaussian()
-    reference.fit_reml(frame, response, outer="efs")
+    with monkeypatch.context() as patch:
+        patch.setattr(loop_module, "entry_gradient", lambda *args, **kwargs: None)
+        reference.fit_reml(frame, response, outer="efs")
     raised = []
 
     def fail(*args, **kwargs):
@@ -746,7 +753,7 @@ def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_noth
     model.fit_reml(frame, response, outer="efs")
 
     smoothing, unpatched = model._require_fitted().smoothing, reference._require_fitted().smoothing
-    assert raised == [error]
+    assert set(raised) == {error}
     assert (smoothing.converged, smoothing.convergence_reason, smoothing.objective) == (
         unpatched.converged,
         unpatched.convergence_reason,
@@ -757,6 +764,7 @@ def test_a_stop_slope_the_pass_cannot_evaluate_leaves_the_fit_and_publishes_noth
     assert "fit.stop_not_stationary" not in {f.code for f in model.diagnose().findings}
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("source", ["fisher", "nearest_semidefinite"])
 def test_a_stop_slope_over_a_substituted_curvature_is_withheld_with_its_reason(
     monkeypatch, source

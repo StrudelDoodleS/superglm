@@ -11,6 +11,8 @@ difference by about that over ``2h`` while the finest pair still agrees.
 A probe whose rank method, rank or curvature source differs from the base
 fit is refused: the objective is not a smooth function of lambda across such
 a seam and the difference would be noise.
+
+``held_tilt`` returns the slope and curvature subtracted from the log-likelihood on held columns.
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+
+import numpy as np
 
 from superglm.distributional.smoothing.objective import joint_laplace_objective
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
@@ -51,6 +55,22 @@ def probe_fit(family, layout, y, plan, lambdas, base_fit, config):
     if not same:
         raise RuntimeError("oracle probe changed provenance; the objective is not smooth here")
     return fit
+
+
+def held_tilt(layout, coefficients):
+    """Return the held-column slope and curvature subtracted from the log-likelihood at ``coefficients``.
+
+    Expands ``StackedLayout.held_slopes`` and ``held_bend`` to all coefficients, returning zeros after ``fit``.
+    """
+    slope, curvature = np.zeros(layout.n_coefficients), np.zeros((layout.n_coefficients,) * 2)
+    held = list(layout.held)
+    if layout.held_slopes is not None:
+        slope[held] = layout.held_slopes
+    if layout.held_bend is not None:
+        bend, centre = layout.held_bend
+        slope[held] += bend @ (coefficients[held] - centre)
+        curvature[np.ix_(held, held)] = bend
+    return slope, curvature
 
 
 def _objective_at(family, layout, y, plan, lambdas, base_fit, config) -> float:

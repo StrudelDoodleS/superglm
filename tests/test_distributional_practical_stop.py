@@ -386,6 +386,7 @@ def _backtracked_gaussian(monkeypatch, *, score_longer_trials):
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_refused_longer_trials_do_not_make_a_practical_plateau(monkeypatch, recwarn):
     """Only the 1/256 trials have a score. The outer search must disclose its residual."""
     model = _backtracked_gaussian(monkeypatch, score_longer_trials=False)
@@ -400,6 +401,7 @@ def test_refused_longer_trials_do_not_make_a_practical_plateau(monkeypatch, recw
     assert "max_iterations" in str(recwarn.pop(ConvergenceWarning).message)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_scored_backtracking_can_still_support_a_practical_plateau(monkeypatch):
     """Pin the practical plateau after longer trials are scored and have worse objectives."""
@@ -783,7 +785,7 @@ def _outward_random_effect_fit(*, practical=True, max_log_step=0.5, span=1.5, fi
     return model, model._require_fitted().smoothing
 
 
-@pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish")
+@pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish", "scale_at_the_fitted_means")
 @pytest.mark.parametrize("fixed_value", [0.0, 1.0e6 * math.exp(1.5)])
 def test_practical_outward_result_records_fixed_coordinate_pressure(fixed_value):
     model, smoothing = _outward_random_effect_fit(fixed_lambda=fixed_value)
@@ -797,7 +799,7 @@ def test_practical_outward_result_records_fixed_coordinate_pressure(fixed_value)
     assert restored.terminal_raw_log_steps == smoothing.terminal_raw_log_steps
 
 
-@pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish")
+@pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish", "scale_at_the_fitted_means")
 def test_practical_outward_cap_stop_keeps_pressure_and_replays_finite_fit() -> None:
     _model, smoothing = _outward_random_effect_fit()
     assert smoothing.convergence_reason == "practical_plateau"
@@ -828,7 +830,7 @@ def test_practical_outward_cap_stop_keeps_pressure_and_replays_finite_fit() -> N
     )
 
 
-@pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish")
+@pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish", "scale_at_the_fitted_means")
 def test_practical_outward_pressure_survives_a_pickle_round_trip() -> None:
     model, smoothing = _outward_random_effect_fit()
     restored = pickle.loads(pickle_state(model._require_fitted())).smoothing
@@ -901,6 +903,7 @@ def _refuse_every_promotion(monkeypatch) -> list[dict[str, float]]:
     return judged
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("stop", ["tolerance", "plateau", "budget"])
 def test_a_refused_cap_does_not_stop_the_free_terms(monkeypatch, stop: str) -> None:
     """A cap the search cannot promote is held while the other terms finish, then judged again.
@@ -948,6 +951,7 @@ def test_a_refused_cap_does_not_stop_the_free_terms(monkeypatch, stop: str) -> N
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("accepted_rounds", [0, 2])
 def test_a_search_that_cannot_step_still_reports_its_refused_cap(
     monkeypatch, accepted_rounds: int
@@ -1012,6 +1016,7 @@ def test_a_held_cap_is_promoted_where_the_free_terms_stop(monkeypatch) -> None:
     assert smoothing.lambdas[_FREE] == pytest.approx(unforced.lambdas[_FREE], rel=1.0e-6)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_result_names_every_cap_still_pressed(monkeypatch) -> None:
     """A fit that runs out of rounds as a second term reaches its cap reports both caps.
 
@@ -1222,6 +1227,7 @@ def test_a_face_the_other_term_makes_wrong_is_released_and_the_fit_converges() -
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_a_fit_with_no_capped_term_never_holds_a_cap(monkeypatch) -> None:
     """Pin the search of a fit whose smoothing parameters stay inside their bounds.

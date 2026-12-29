@@ -592,7 +592,8 @@ def _gate_fit(family, helpers, response, frame, gate):
 
             patch.setattr(module, name, counted)
         model = SuperLSS(family, *(getattr(family, name)("x") for name in helpers))
-        model.fit_reml(frame, response)
+        # ``fit_reml`` also reads third derivatives, which lose accuracy past the forced-open range gate.
+        model.fit(frame, response)
     return model, served
 
 

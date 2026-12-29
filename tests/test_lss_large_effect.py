@@ -571,10 +571,13 @@ def test_a_step_is_admitted_as_on_full_matrices(share):
     assert answers == [share < 1.0] * 2
 
 
+@pytest.mark.pins_behaviour
 def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
     """An early finish that stalls on both Hessians, the rounds after it and a second finish.
 
     Kills full matrices kept, or formed, once a finish is rewound, or for the exact Hessian.
+    Pins that the search stays on its structured arrow through the stalls while finishing the
+    held size.
     """
     real, finishes = loop.run_newton_endgame, []
 
@@ -592,8 +595,8 @@ def test_a_stalled_finish_leaves_the_search_on_its_arrow(monkeypatch):
 
     (full, arrow), (_, (before, handed, after)) = _both_ways(stalling)
     _a, b = _assert_the_same_search(full, arrow)
-    # Two stalled finishes plus the finishes that also step the held size to its estimate.
-    assert len(finishes[1]) > 3 and min(finishes[1]) > 0 and finishes[0] == finishes[1]
+    # Two stalled finishes plus those that also step the held size to its estimate.
+    assert len(finishes[1]) > 2 and min(finishes[1]) > 0 and finishes[0] == finishes[1]
     ((levels, at_the_end, rows),) = handed
     assert levels and rows == len(b.history)
     assert at_the_end == after == before

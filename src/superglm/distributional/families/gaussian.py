@@ -455,6 +455,8 @@ class GaussianLS(CompiledThirdRows, LocationPredictor, ScalePredictor):
 
     # Its curvature directions take stacked (m, n, K) directions on one state evaluation.
     stacked_curvature_directions: ClassVar[bool] = True
+    # On complete rows the expected cross-information between location and scale is zero.
+    orthogonal_scale: ClassVar[bool] = True
     # The response is any finite number.
     response_support: ClassVar[ParameterSupport] = ParameterSupport()
 

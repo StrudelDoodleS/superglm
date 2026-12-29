@@ -154,6 +154,7 @@ def _bowl(linear):
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "barred"])
 def test_a_fit_that_bars_b_takes_the_exact_pass_where_an_admitted_one_steps_on_b(
     monkeypatch, admitted
@@ -182,6 +183,7 @@ def test_a_fit_that_bars_b_takes_the_exact_pass_where_an_admitted_one_steps_on_b
     np.testing.assert_allclose(list(step.proposed_log_steps.values()), [-0.02, -0.02], rtol=1e-12)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("admitted", ["start only", "within 0.75e-4"])
 def test_a_trial_of_a_step_on_b_that_bars_it_is_not_accepted(monkeypatch, admitted):
     """On ``1e-4 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)`` the step on ``B = I`` reaches the
@@ -225,6 +227,7 @@ def test_a_trial_of_a_step_on_b_that_bars_it_is_not_accepted(monkeypatch, admitt
         assert not exact_passes
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "barred"])
 def test_the_stop_is_not_judged_on_b_at_a_fit_that_bars_it(monkeypatch, admitted):
     """A hand-off record makes the start a point Wood's criterion can stop at: on

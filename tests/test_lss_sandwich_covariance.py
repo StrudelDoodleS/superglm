@@ -154,6 +154,55 @@ def test_a_frequency_row_is_its_copies_and_chunks_change_nothing(clustered):
     assert refused.unavailable_reason == "workspace_budget_exceeded"
 
 
+@pytest.mark.pins_behaviour
+def test_a_scale_s_robust_error_is_that_of_the_contrasts_the_means_leave():
+    """Pins that row- and cluster-robust standard errors of a REML scale match the closed-form pair-contrast errors (0.0399 here, rather than 0.0812 from uncorrected likelihood scores at the REML sigma).
+
+    Fifty pairs with one mean each leave one contrast per pair with log-sigma score ``q - 1``, and frequency weights match replicated rows.
+    """
+    rng, pair = np.random.default_rng(555), np.repeat(np.arange(50), 2)
+    gap, blocks = rng.uniform(0.5, 1.5, 50), np.repeat(np.arange(20), [1, 4] * 10)
+    y = (rng.normal(size=50)[:, None] + gap[:, None] * [-1.0, 1.0]).ravel()
+    X, score = pd.DataFrame({"g": pair.astype(str)}), gap**2 / np.mean(gap**2) - 1.0
+
+    def errors(rows, weight=None):
+        family, terms = sg.GaussianLS(scale_floor=0.0), {"location": [sg.cat("g")]}
+        model = sg.SuperLSS(family, **terms, weight_semantics="frequency")
+        model.fit_reml(X.iloc[rows], y[rows], sample_weight=weight)
+        clusters = pair[rows], blocks[pair[rows]], None
+        return [model.sandwich_covariance(cluster).se[-1] for cluster in clusters]
+
+    # Each row of a pair carries half of its contrast's score.
+    units = score, np.bincount(blocks, score), np.repeat(score / 2.0, 2)
+    wanted = [np.linalg.norm(own) / 100.0 for own in units]
+    np.testing.assert_allclose(errors(np.arange(100)), wanted, rtol=1e-4)
+    copies = np.tile([1, 3, 2, 1], 25)
+    spread = errors(np.repeat(np.arange(100), copies))
+    np.testing.assert_allclose(errors(np.arange(100), copies.astype(float)), spread, rtol=1e-4)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("law", ["gamma", "log-normal", "tweedie", "size", "tail shape"])
+def test_a_held_parameter_s_scores_add_up_to_zero_where_fit_reml_ends(law):
+    """Pins that criterion-adjusted row scores for held scales, sizes and tail shapes sum to zero at the ``fit_reml()`` optimum.
+
+    Because the scores are already centred, ``sandwich_covariance(center="none")`` matches ``center="mean"`` beside forty group means.
+    """
+    X, level, clinic, rng = _patients(600)
+    family, y = {
+        "gamma": lambda: (sg.GammaLS(), rng.gamma(2.0, level / 2.0)),
+        "log-normal": lambda: (sg.LogNormalLS(), level * np.exp(0.6 * rng.normal(size=600))),
+        "tweedie": lambda: (sg.TweedieLSS(), rng.poisson(level) * rng.gamma(2.0, 0.5, 600)),
+        "size": lambda: (sg.NegativeBinomialLS(), 1.0 * rng.poisson(rng.gamma(2.0, level / 2.0))),
+        "tail shape": lambda: (sg.GeneralizedParetoLSS(), level * rng.pareto(3.0, 600)),
+    }[law]()
+    first, second = (parameter.name for parameter in family.parameters[:2])
+    model = sg.SuperLSS(family, **{first: [sg.cat("clinic")], second: [sg.cat("ward")]})
+    model.fit_reml(X.assign(clinic=clinic.astype(str)), y)
+    raw, centred = (model.sandwich_covariance(center=center).se for center in ("none", "mean"))
+    np.testing.assert_allclose(raw[40:43], centred[40:43], rtol=1e-5)
+
+
 def test_every_reader_reads_the_robust_errors():
     model, X, y, clinic = _modelled("gaussian")
     robust = model.sandwich_covariance(clinic)
@@ -241,10 +290,11 @@ def test_what_the_fit_does_not_determine_stays_blank():
         model.sandwich_covariance(clinic, correction=True)
 
 
+@pytest.mark.pins_behaviour
 def test_a_level_at_a_limit_has_no_robust_error_whatever_the_tolerance():
-    """A zero-free ZIP level at its parameter limit has blank robust SEs regardless of solver tolerance.
+    """Pins that a zero-free ZIP level at its parameter limit keeps blank robust standard errors across solver tolerances (1e-7 and 1e-9).
 
-    At a looser tolerance the level retains small curvature; at a tighter tolerance it is dropped.
+    The level stays blank in ``sandwich_covariance()``, ``term_inference()`` and ``predict_link()`` whether the tighter tolerance drops its curvature or the looser one leaves a trace.
     """
     rng = np.random.default_rng(3)
     X = pd.DataFrame({"area": rng.choice([*"ABC"], 3000)})
@@ -254,7 +304,7 @@ def test_a_level_at_a_limit_has_no_robust_error_whatever_the_tolerance():
     ranks, statistics, rows = set(), [], pd.DataFrame({"area": [*"ABC"]})
     for tol in (1e-7, 1e-9):
         model = sg.SuperLSS(sg.ZIP(), extra_zero=[sg.cat("area", base="A")])
-        said_by(partial(model.fit_reml, X, y, inner_tol=tol))
+        said_by(partial(model.fit, X, y, inner_tol=tol))
         ranks.add(model.result_.rank)
         robust = model.sandwich_covariance()
         assert np.isnan(robust.se).tolist() == [False, False, False, True]

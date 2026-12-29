@@ -31,6 +31,7 @@ from superglm.distributional.results.solver import (
 from superglm.distributional.weights import WeightContract
 from superglm.features import Numeric, RandomEffect, Spline
 
+from .conftest import scales_at_the_fitted_means
 from .test_distributional_endpoint_laml import _UnitGaussian
 
 
@@ -352,6 +353,7 @@ def unresolved_cap_model():
 
 
 @pytest.fixture(scope="module")
+@scales_at_the_fitted_means()
 def rejected_step_model():
     rng = np.random.default_rng(0)
     z = np.linspace(0.0, 1.0, 36)
@@ -390,6 +392,7 @@ def rejected_step_model():
 
 
 @pytest.fixture(scope="module")
+@scales_at_the_fitted_means()
 def two_component_model():
     rng = np.random.default_rng(11)
     z = np.linspace(0.0, 1.0, 60)
@@ -1413,6 +1416,7 @@ def _stationary_model():
     return model
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_stationary_stop_is_described_as_the_reml_optimum() -> None:
     report = diagnose_distributional_fit(_stationary_model())
     text = report.render(detail="full")

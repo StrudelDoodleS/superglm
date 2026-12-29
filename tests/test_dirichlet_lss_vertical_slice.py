@@ -409,6 +409,28 @@ def test_permuted_distinct_spline_specs_and_penalties():
     )
 
 
+def test_the_name_of_a_share_does_not_change_the_fit():
+    """A user fitting a Dirichlet model with a share named ``"power"`` would get a different fit (4% lower on this dataset) because the share would be held like a Tweedie power."""
+    from superglm import cat, s
+
+    rng = np.random.default_rng(0)
+    x, group = rng.uniform(size=60), rng.integers(0, 6, 60)
+    X = pd.DataFrame({"x": x, "group": [f"g{level}" for level in group]})
+    level = np.column_stack([1 + np.sin(4 * x) + 0.3 * (group % 3), 1 + x, np.ones(60)])
+    y = np.vstack([rng.dirichlet(alpha) for alpha in np.exp(level)])
+    found = [
+        SuperLSS(
+            DirichletLSS((name, "sun", "gas")),
+            alpha_0=[s("x", k=8), cat("group")],
+            alpha_1=[s("x")],
+        )
+        .fit_reml(X, y)
+        .predict_parameters(X)
+        for name in ("wind", "power")
+    ]
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-12)
+
+
 def test_response_covariance_and_numerical_range(fitted):
     model, X, _ = fitted
     alpha = model.predict_parameters(X).to_numpy()

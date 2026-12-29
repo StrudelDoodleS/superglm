@@ -322,9 +322,9 @@ def test_mean_murphy_blocks_that_never_split_a_cluster_give_the_one_block_answer
 
 @pytest.mark.pins_behaviour
 def test_superlss_quantile_murphy_comparison_keeps_its_old_json() -> None:
-    """Pins ``SuperLSS.compare(..., by=, murphy_quantile=)``'s JSON fields and numbers as
-    master computed them before the mean tools: every old key keeps its value; new keys
-    only add."""
+    """Pins the JSON fields and numbers of ``SuperLSS.compare(..., by=, murphy_quantile=)``
+    on REML fits whose coefficient of variation is estimated by REML: every existing key
+    keeps its value and new keys only add."""
     rng = np.random.default_rng(20261202)
     n = 400
     x = rng.uniform(0.0, 1.0, n)
@@ -346,20 +346,20 @@ def test_superlss_quantile_murphy_comparison_keeps_its_old_json() -> None:
         "schema_version": 1,
         "score": "log",
         "overall": {
-            "mean_diff": -0.020326216646221255,
-            "se": 0.009559973017177707,
-            "t": -2.126179290432972,
+            "mean_diff": -0.020319487422687212,
+            "se": 0.009503796257951133,
+            "t": -2.1380390394719773,
             "n": 400,
         },
     }
     for key, value in pinned.items():
         assert result[key] == (pytest.approx(value, rel=1e-6) if key == "overall" else value)
     assert [row["segment"] for row in result["by_segment"]] == ["a", "b"]
-    assert result["by_segment"][0]["mean_diff"] == pytest.approx(-0.024705159703608055, rel=1e-6)
+    assert result["by_segment"][0]["mean_diff"] == pytest.approx(-0.024654442825623776, rel=1e-6)
     murphy = result["murphy"]
-    assert murphy["a"] == [0.09625, 0.2225, 0.16, 0.08875, 0.055]
-    assert murphy["difference"] == [0.0, -0.01, 0.0, 0.0, 0.0]
-    assert murphy["difference_se"][1] == pytest.approx(0.015823272096808037, rel=1e-12)
+    assert murphy["a"] == [0.09625, 0.22375, 0.16, 0.08875, 0.055]
+    assert murphy["difference"] == [0.0, -0.00875, 0.0, 0.0, 0.0]
+    assert murphy["difference_se"][1] == pytest.approx(0.015874542402577407, rel=1e-12)
     assert set(murphy) >= {
         "kind",
         "schema_version",

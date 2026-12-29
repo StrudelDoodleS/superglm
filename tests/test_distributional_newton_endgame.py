@@ -18,6 +18,7 @@ from scipy.optimize import minimize
 
 from superglm import SuperLSS, s
 from superglm.distributional import GaussianLS, NegativeBinomialLS, Predictor, TweedieLSS
+from superglm.distributional.layout import with_held
 from superglm.distributional.model import fit_dense_distributional
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
@@ -230,18 +231,26 @@ def _face_components(result) -> tuple[str, ...]:
 
 
 def _scipy_optimum(kind: str, start) -> dict[str, float]:
-    """L-BFGS-B on the LAML objective with tight warm refits (the optimum_cost method)."""
+    """Minimise the LAML objective with L-BFGS-B and tight warm refits (the ``optimum_cost`` oracle).
+
+    Optimises over log smoothing parameters and held unpenalised scale coefficients, scaled in
+    standard-error units and held fixed in each inner refit.
+    """
     family, layout, y, plan, lambdas, fit, config, _session = _interior_case(kind, "fisher")
-    names = list(lambdas)
-    x0 = np.array([math.log(start[name]) for name in names])
+    layout = with_held(layout, family, plan.weights.values, scales=True)
+    names, held = list(lambdas), list(layout.held)
+    units = np.linalg.cholesky(np.asarray(fit.terminal_pseudo_inverse())[np.ix_(held, held)])
+    x0 = np.array([*(math.log(start[name]) for name in names), *np.zeros(len(held))])
 
     def unpack(x):
-        return {name: float(math.exp(value)) for name, value in zip(names, x, strict=True)}
+        return {name: float(math.exp(x[k])) for k, name in enumerate(names)}
 
     def f(x):
-        values = unpack(x)
+        values, begun = unpack(x), fit.coefficients.copy()
+        begun[held] += units @ x[len(names) :]
+        moved = dataclasses.replace(fit, coefficients=begun)
         try:
-            probe = probe_fit(family, layout, y, plan, values, fit, config)
+            probe = probe_fit(family, layout, y, plan, values, moved, config)
         except RuntimeError:
             return 1.0e30
         return joint_laplace_objective(probe, layout=layout, lambdas=values)
@@ -563,6 +572,7 @@ def test_a_modified_hessian_seeds_no_reusable_memory(monkeypatch) -> None:
     assert steps[1].newton_ridge == 0.0
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_stationary_handoff_never_forms_a_hessian(monkeypatch) -> None:
     """A hand-off point that already satisfies Wood's criterion ends stationary after one
     gradient pass: no Hessian, no step, no Newton record (a record needs a trial fit)."""
@@ -574,6 +584,7 @@ def test_stationary_handoff_never_forms_a_hessian(monkeypatch) -> None:
     assert all(it.stage == "efs" for it in handed.history)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_the_strict_schedule_publishes_the_exact_hessian_of_its_stop(monkeypatch) -> None:
     """An ordinary fit under ``"efs+stationary"`` takes its stop on the quasi-Newton memory and
     then forms one exact Hessian there, positive definite, which it publishes. The unfixed
@@ -590,11 +601,12 @@ def test_the_strict_schedule_publishes_the_exact_hessian_of_its_stop(monkeypatch
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     ("outer", "passes"),
-    [("efs+finish", [False] * 4), ("efs+newton", [False, True, False])],
+    [("efs+finish", [False] * 5), ("efs+newton", [False, False, False, True, False, False])],
 )
 def test_the_other_schedules_form_no_hessian_to_stop(monkeypatch, outer, passes) -> None:
     """Pins the derivative passes of the default schedule and of ``"efs+newton"`` on the same
-    ordinary fit: gradient passes, with one exact Hessian for ``"efs+newton"``'s first step."""
+    ordinary fit: gradient passes, with one exact Hessian for ``"efs+newton"``'s first step.
+    Earlier EFS rounds also take a gradient pass once near hand-off to step the scale."""
     calls = _derivative_pass_spy(monkeypatch)
     practical = outer == "efs+finish"
     result = _fit_smoothing("gaussian", outer=outer, practical_convergence=practical)
@@ -602,6 +614,7 @@ def test_the_other_schedules_form_no_hessian_to_stop(monkeypatch, outer, passes)
     assert calls == passes
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("failed_gradient_pass", [1, 2])
 @pytest.mark.parametrize("efs_budget", [3, 250])
 @pytest.mark.parametrize("newton_budget", [1, 4])
@@ -707,6 +720,7 @@ def test_unavailable_hessian_keeps_gradient_based_bfgs_fallback(monkeypatch) -> 
     assert result.smoothing_hessian is None
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_unavailable_gradient_after_cap_release_retains_uncertified_fit(monkeypatch) -> None:
     """A real bracket release must survive failure of its fresh derivative pass.
 
@@ -782,6 +796,10 @@ def test_unavailable_gradient_after_cap_release_retains_uncertified_fit(monkeypa
     assert restored.terminal_gradient is None and not restored.matched_certified
 
 
+# Criterion change from the scale stopping tolerance of 1e-3 standard errors: 0.5 * (1e-3)^2.
+_SCALE_AT_A_STOP = 0.5e-6
+
+
 def _stop_under_a_cap_of_ten(outer):
     """Two location terms started at a cap of 10: one optimum beyond it, one two decades below."""
     rng = np.random.default_rng(7)
@@ -796,6 +814,7 @@ def _stop_under_a_cap_of_ten(outer):
     return model._require_fitted().smoothing
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("outer", [None, "efs+newton"], ids=["default", "efs+newton"])
 def test_endgame_steps_a_free_term_beside_one_its_cap_holds(outer) -> None:
     """A smoothing parameter held at its cap leaves the other's Newton step alone (#735).
@@ -805,18 +824,21 @@ def test_endgame_steps_a_free_term_beside_one_its_cap_holds(outer) -> None:
     and clipped afterwards moved the first term uphill: the default search
     returned it at the cap, 116 nats above the Fellner-Schall search's stop, and
     ``efs+newton`` ended on a rejected line search.
+
+    Pins that the free term still steps cleanly beside a capped term, to within the scale stopping tolerance.
     """
     fellner_schall, fitted = _stop_under_a_cap_of_ten("efs"), _stop_under_a_cap_of_ten(outer)
     assert fitted.convergence_reason == "lambda_cap_unresolved"
     assert fitted.unresolved_upper_bound == ("location:x2#wiggle",)
     assert fitted.lambdas["location:x2#wiggle"] == 10.0
-    assert fitted.objective <= fellner_schall.objective
+    assert fitted.objective <= fellner_schall.objective + _SCALE_AT_A_STOP
     free = "location:x1#wiggle"
     assert math.log(fitted.lambdas[free] / fellner_schall.lambdas[free]) == pytest.approx(
         0.0, abs=1e-2
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "outer", [None, "efs+newton", "efs+stationary"], ids=["default", "efs+newton", "efs+stationary"]
 )
@@ -830,6 +852,8 @@ def test_endgame_keeps_the_fellner_schall_step_of_a_score_it_cannot_sign(
     certificate does not settle its sign. Held on that sign, the term lost the
     Fellner-Schall step such a score takes, and the search returned its start,
     116 nats above the Fellner-Schall search's stop.
+
+    Pins that the uncertified-sign term keeps its Fellner-Schall step, to within the scale stopping tolerance.
     """
     from superglm.distributional.smoothing import newton as newton_module
 
@@ -855,7 +879,7 @@ def test_endgame_keeps_the_fellner_schall_step_of_a_score_it_cannot_sign(
 
     assert true_scores and min(true_scores) > 1.0
     assert fitted.lambdas["location:x2#wiggle"] == 10.0
-    assert fitted.objective <= fellner_schall.objective
+    assert fitted.objective <= fellner_schall.objective + _SCALE_AT_A_STOP
     assert math.log(fitted.lambdas[free] / fellner_schall.lambdas[free]) == pytest.approx(
         0.0, abs=1e-2
     )

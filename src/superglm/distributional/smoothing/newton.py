@@ -813,25 +813,29 @@ def _exact_pass(
 
     Every pass of one fit reads the bins through the session's one reader; ``inputs``
     is the penalty geometry and inverse at ``state``'s fit where its evidence formed them.
+    Non-finite values or unformable held axes raise ``LamlDerivativeError``.
     """
     with measure_phase(phase_recorder, _ENDGAME_PHASE):
-        return laml_derivatives(
-            family,
-            layout,
-            y,
-            likelihood_plan,
-            lambdas=state.lambdas,
-            fit=state.fit,
-            dense_matrices=dense,
-            step=config.derivative_step,
-            want_hessian=want_hessian,
-            reuse=workspace,
-            # A fit whose final curvature fell back is differentiated with
-            # the curvature it accepted, the one its Laplace objective uses.
-            curvature="terminal",
-            tables=reuse_session.binned_reader(layout),
-            inputs=inputs,
-        )
+        try:
+            return laml_derivatives(
+                family,
+                layout,
+                y,
+                likelihood_plan,
+                lambdas=state.lambdas,
+                fit=state.fit,
+                dense_matrices=dense,
+                step=config.derivative_step,
+                want_hessian=want_hessian,
+                reuse=workspace,
+                # A fit whose final curvature fell back is differentiated with
+                # the curvature it accepted, the one its Laplace objective uses.
+                curvature="terminal",
+                tables=reuse_session.binned_reader(layout),
+                inputs=inputs,
+            )
+        except (ValueError, FloatingPointError, OverflowError) as error:
+            raise LamlDerivativeError(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -858,6 +862,7 @@ def entry_gradient(
     config: DistributionalEFSConfig,
     phase_recorder: FitPhaseRecorder | None,
     reuse_session: _DenseObservedReuseSession,
+    want_hessian: bool = False,
 ) -> EntryGradient | None:
     """The exact gradient an endgame from ``state`` starts with; ``None`` where it cannot."""
     dense = _derivative_matrices(layout, state.fit, reuse_session, phase_recorder)
@@ -871,7 +876,7 @@ def entry_gradient(
             state=state,
             dense=dense,
             config=config,
-            want_hessian=False,
+            want_hessian=want_hessian,
             workspace=workspace,
             phase_recorder=phase_recorder,
             reuse_session=reuse_session,
@@ -973,9 +978,6 @@ class _EndgameLoopState:
     newton_count: int = 0
     bfgs_count: int = 0
     landed: list[str] = field(default_factory=list)
-    # Whether held coefficients couple strongly to smoothing (None until a Hessian pass); if so,
-    # only exact Hessians step.
-    coupled: bool | None = None
     pace: HeldPace = field(default_factory=HeldPace)
 
     @classmethod
@@ -1462,8 +1464,12 @@ class _NewtonEndgame:
         # A trusted exact Hessian becomes the memory once its step is accepted: the
         # quasi-Newton retry of a refused modified step would repeat it from |Lambda|.
         seed: NDArray[np.float64] | None = None
+        # When held coefficients couple strongly to smoothing, step only with full LAML Hessians.
+        coupled = held is not None and np.any(
+            np.diag(held.reduction) > _COUPLED * np.abs(np.diag(derivatives.penalty_hessian))
+        )
         reused = loop.inverse_memory is not None and loop.memory_reusable and not force_exact
-        reused = reused and not loop.coupled
+        reused = reused and not coupled
         # The pass's derivative-free Hessian steps when it passes the test an exact
         # Hessian's step must pass to be unmodified Newton (a Cholesky factor of its
         # scaled active block) at a fit that admits it. An exact Hessian already formed
@@ -1475,12 +1481,12 @@ class _NewtonEndgame:
             and overshoot is None
             and checked_curvature is None
             and not (refresh or force_exact or loop.penalty_refuted or penalty_barred)
-            and not loop.coupled
+            and not coupled
         ):
             try:
                 direction, raised = newton_direction(
                     gradient,
-                    derivatives.penalty_hessian,
+                    derivatives.penalty_hessian - (0.0 if held is None else held.reduction),
                     active,
                     max_log_step=self.config.max_log_step,
                 )
@@ -1519,10 +1525,7 @@ class _NewtonEndgame:
                 assert hessian is not None and hessian_pass.hessian_certificate is not None
                 held = hessian_pass.held
                 if held is not None:
-                    gradient = gradient + held.response.T @ held.gradient
-                    loop.coupled = bool(
-                        np.any(np.diag(held.reduction) > _COUPLED * np.abs(np.diag(hessian)))
-                    )
+                    gradient = derivatives.gradient + held.response.T @ held.gradient
                 if active_index.size:
                     active_block = hessian[active_pairs]
                     active_certificate = float(
@@ -1629,9 +1632,8 @@ class _NewtonEndgame:
         coefficients = current.fit.coefficients
         coefficient_step = np.zeros(len(coefficients))
         if held is not None:
-            moves = held.moves(step)
             descent += float(held.gradient @ held.step)
-            coefficient_step = held.directions @ moves
+            coefficient_step = held.start(step)
         proposed_lambdas = dict(current.lambdas)
         for k, name in enumerate(names):
             value = float(np.clip(rho[k] + step[k], lower_logs[k], upper_logs[k]))
@@ -1650,6 +1652,7 @@ class _NewtonEndgame:
         accepted_fall: float | None = None
         ceiling_slack = self.config.objective_tolerance * score_scale
         landing: _FreshRawEvidence | None = None
+        at, readable = list(self.layout.held), 1.0
         if trial_names:
             # The first candidate: the full step with the flat tails on their bounds.
             trial_lambdas = dict(proposed_lambdas)
@@ -1683,14 +1686,16 @@ class _NewtonEndgame:
                 )
             if all(trial_lambdas[name] == current.lambdas[name] for name in names):
                 break
+            start = coefficients + scale * coefficient_step
             trial_fit, trial_objective = self.fitter.fit(
-                trial_lambdas,
-                initial=coefficients + scale * coefficient_step,
-                reuse_source=current.fit,
+                trial_lambdas, initial=start, reuse_source=current.fit
             )
             self.coefficient_fits.append(trial_fit)
             fit_indices.append(len(self.coefficient_fits) - 1)
             tolerances.append(self.fitter.tolerance)
+            if not np.array_equal(trial_fit.coefficients[at], start[at]):
+                # The solver fell back to the accepted fit when ``start`` was invalid; shrink the trust region.
+                readable = scale * self.config.backtrack_factor
             if trial_objective is None:
                 continue
             reference, candidate_objective = rank_matched_objectives(
@@ -1706,6 +1711,8 @@ class _NewtonEndgame:
                 accepted_objective = trial_objective
                 accepted_fall = candidate_objective - reference
                 break
+        if held is not None:
+            self.loop.pace.learn(readable)
         return _TrialOutcome(
             proposed_lambdas=proposed_lambdas,
             fit_indices=fit_indices,
@@ -1751,6 +1758,8 @@ class _NewtonEndgame:
             if loop.record_provenance(derivatives):
                 return self._finish("gradient_unresolved", derivatives, None, workspace)
             gradient = derivatives.gradient
+            if derivatives.held is not None:  # Profiled gradient with held columns following.
+                gradient = gradient + derivatives.held.response.T @ derivatives.held.gradient
             certificate = derivatives.gradient_certificate
             contracted = loop.update_secant(rho, gradient)
             # The curvature the gradient-only pass freezes and judges with: the
@@ -1961,7 +1970,7 @@ class _NewtonEndgame:
                 if loop.previous_rho is None
                 or loop.previous_gradient is None
                 or loop.previous_certificate is None
-                or (derivatives.held is not None and loop.coupled is not False)
+                or derivatives.held is not None
                 else overshoot_minimiser(
                     rho - loop.previous_rho,
                     loop.previous_fall,

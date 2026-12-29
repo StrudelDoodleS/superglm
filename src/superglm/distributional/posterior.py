@@ -19,7 +19,7 @@ import warnings
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -462,7 +462,8 @@ def _replayed_smoothing_hessian(
         )
         derivatives = laml_derivatives(
             fitted.family,
-            fitted.layout,
+            # Replay full LAML second derivatives for held scales; the search uses averaged curvature.
+            replace(fitted.layout, held_scales=()),
             rows.response,
             likelihood_plan,
             lambdas=state.lambdas,

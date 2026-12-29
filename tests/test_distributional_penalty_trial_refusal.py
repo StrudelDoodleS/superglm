@@ -40,6 +40,7 @@ def _refuse(wrapped):
         raise
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_unresolved_trials_keep_initial_coefficient_and_lambda_state(monkeypatch, wrapped):
     original = smoothing_loop._laplace_objective

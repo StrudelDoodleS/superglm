@@ -898,14 +898,30 @@ def lss_no_ascent_direction_message(family_name: str) -> str:
     )
 
 
+def _shown_names(names: Sequence[str]) -> str:
+    """Return up to the first six quoted entries of ``names``, noting any remainder."""
+    more = f" and {len(names) - 6} more" if len(names) > 6 else ""
+    return ", ".join(repr(name) for name in names[:6]) + more
+
+
+def lss_no_scatter_message(family_name: str, names: Sequence[str]) -> str:
+    """Return the disclosure for scale coefficients whose rows show no spread about their mean."""
+    return (
+        f"SuperLSS {family_name} fit: no estimate for {_shown_names(names)}. The mean matches those "
+        "rows with little or no spread around it (for example, a group with one observation or "
+        "identical values), so the data cannot determine their scale. The reported value is where "
+        "the search stopped, its standard error is blank, and the mean's standard error on those "
+        "rows rests on that value. Give such groups a shared scale, or model the scale with a "
+        "random effect."
+    )
+
+
 def lss_dropped_direction_message(
     family_name: str, dropped_names: Sequence[str], *, zero_se: bool = True
 ) -> str:
     """The disclosure when the terminal rank drops nonzero coefficients without a kept refit."""
     names = tuple(dropped_names)
-    shown = ", ".join(repr(name) for name in names[:6])
-    if len(names) > 6:
-        shown += f" and {len(names) - 6} more"
+    shown = _shown_names(names)
     singular = len(names) == 1
     noun = "coefficient" if singular else "coefficients"
     pronoun = "it" if singular else "them"

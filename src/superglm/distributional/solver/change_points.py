@@ -173,7 +173,7 @@ class _Refits:
         ):
             return Refit("failed")
         ended = Ended(result, shape, _bend(fits.layout, fits.lambdas, result))
-        rise = 2.0 * (result.objective - self.base.result.objective) + ended.bend - self.base.bend
+        rise = self.criterion(positions, ended) - self.criterion(positions, self.base)
         return Refit("converged" if result.converged else "not_converged", rise, ended)
 
     def with_points(self, positions: Positions) -> _Refits:
@@ -270,6 +270,7 @@ class _Refits:
         return -2.0 * ended.result.log_likelihood
 
     def criterion(self, positions: Positions, ended: Ended) -> float:
+        # Use the penalised log-likelihood directly, excluding any REML tilt in ``result.objective``.
         return -2.0 * ended.result.penalized_log_likelihood + ended.bend
 
     def changes_nothing(self) -> bool:

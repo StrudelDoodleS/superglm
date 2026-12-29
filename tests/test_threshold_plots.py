@@ -339,7 +339,9 @@ class _FallingLogit(BoundedLogitLink):
         return super().deriv4_inverse(-np.asarray(eta, dtype=np.float64))
 
 
+@pytest.mark.pins_behaviour
 def test_the_bands_do_not_depend_on_the_links_that_carry_the_parameters():
+    """Pins that confidence bands of a classical tail fitted by ``fit`` do not depend on the parameter links."""
     rng = np.random.default_rng(140)
     y = 1.5 + _gpd(rng, 2_500, 0.2, scale=2.0)
     frame = pd.DataFrame(index=np.arange(2_500))
@@ -351,6 +353,8 @@ def test_the_bands_do_not_depend_on_the_links_that_carry_the_parameters():
         SuperLSS(family, family.scale(link=LowerBoundedLogLink(0.5)), family.shape()),
         SuperLSS(family, family.scale(), family.shape(link=_FallingLogit())),
     ):
+        # Match the classical maximum-likelihood tail; ``fit_reml`` estimates shape on LAML.
+        tail.fit(frame, y)
         line = threshold_stability(frame, y, [2.5], tail=tail).table.iloc[0]
         assert line["shape_lower"] < line["shape"] < line["shape_upper"]
         np.testing.assert_allclose(
@@ -499,7 +503,9 @@ def _book(n=3_000, seed=52):
     return frame, 1.0 + _gpd(rng, n, 0.25) * scale.to_numpy()
 
 
+@pytest.mark.pins_behaviour
 def test_the_supplied_tail_is_refitted_and_never_touched():
+    """Pins that ``threshold_stability`` fits an unfitted tail by ``fit_reml`` at each candidate threshold without mutating the supplied model."""
     frame, y = _book()
     family = GeneralizedParetoLSS()
 
@@ -512,7 +518,7 @@ def test_the_supplied_tail_is_refitted_and_never_touched():
     assert "scale ~ 1 + group; shape ~ 1" in result.tail and result.shape_label == "tail shape"
     for u in (1.5, 2.5):
         keep = y > u
-        by_hand = build().fit(frame[keep], y[keep] - u)
+        by_hand = build().fit_reml(frame[keep], y[keep] - u)
         line = _row(result, u)
         np.testing.assert_allclose(
             line["shape"], by_hand.predict_parameters(frame[:1])["shape"].iloc[0], rtol=1e-10
@@ -523,7 +529,7 @@ def test_the_supplied_tail_is_refitted_and_never_touched():
         ).all()
         assert np.isfinite(line[["shape_lower", "shape_upper"]].astype(float)).all()
 
-    fitted = build().fit(frame[y > 1.5], y[y > 1.5] - 1.5)
+    fitted = build().fit_reml(frame[y > 1.5], y[y > 1.5] - 1.5)
     before = (fitted.result_.fit_id, fitted.result_.coefficients.copy(), fitted.predict(frame[:5]))
     again = threshold_stability(frame, y, [1.5, 2.5], tail=fitted)
     assert fitted.result_.fit_id == before[0]
@@ -629,7 +635,9 @@ def test_a_splice_stands_for_its_tail():
     assert abs(_shape_of(by_fit, frame) - _shape_of(by_reml, frame)) > 1e-6  # the two differ
 
 
+@pytest.mark.pins_behaviour
 def test_an_array_offset_is_cut_to_the_rows_of_each_candidate():
+    """Pins that an array offset is sliced to the retained rows at each threshold, matching a direct ``fit_reml`` call."""
     frame, y = _book(1_500)
     rng = np.random.default_rng(9)
     offset = 0.4 * np.sin(np.arange(1_500.0))
@@ -645,7 +653,7 @@ def test_an_array_offset_is_cut_to_the_rows_of_each_candidate():
     result = threshold_stability(frame, y, [1.6], tail=build(offset), sample_weight=counts)
     keep = (counts > 0) & (y > 1.6)
     assert np.any(np.diff(np.flatnonzero(keep)) > 1)  # the kept rows are not consecutive
-    by_hand = build(offset[keep]).fit(frame[keep], y[keep] - 1.6, counts[keep])
+    by_hand = build(offset[keep]).fit_reml(frame[keep], y[keep] - 1.6, counts[keep])
     line = result.table.iloc[0]
     by_hand_shape = by_hand.predict_parameters(frame[:1], offsets={"scale": offset[:1]})["shape"]
     np.testing.assert_allclose(line["shape"], by_hand_shape.iloc[0], rtol=1e-10)
@@ -655,15 +663,20 @@ def test_an_array_offset_is_cut_to_the_rows_of_each_candidate():
     assert "scale ~ 1 + offset" in result.tail
 
 
+@pytest.mark.pins_behaviour
 def test_a_factor_with_one_level_left_above_a_candidate_leaves_its_tail():
-    """At a candidate threshold where a factor leaves only one level, threshold_stability omits the factor, records a note, and still reports scale and modified scale."""
+    """At a candidate threshold where a factor leaves only one level, threshold_stability omits the factor, records a note, and still reports scale and modified scale.
+
+    Pins that a tail fitted by ``fit`` with the dropped factor matches the classical tail.
+    """
     # one shape, a scale by group: the small-scale group has no claim above 2
     rng = np.random.default_rng(122)
     y = 0.2 + np.r_[_gpd(rng, 100, 0.3, scale=0.1), _gpd(rng, 300, 0.3, scale=3.0)]
     frame = pd.DataFrame({"group": ["A"] * 100 + ["B"] * 300})
     assert y[:100].max() < 2.0 and np.sum(y > 2.0) > 100
     family = GeneralizedParetoLSS()
-    tail = SuperLSS(family, family.scale(cat("group")), family.shape())
+    # Fit by ``fit`` to match the classical maximum-likelihood tail.
+    tail = SuperLSS(family, family.scale(cat("group")), family.shape()).fit(frame, y)
     result = threshold_stability(frame, y, [0.2, 2.0, 500.0], tail=tail)
     assert result.table["threshold"].tolist() == [0.2, 2.0] and result.table["wall"].isna().all()
     assert result.dropped["threshold"].tolist() == [500.0]
@@ -676,8 +689,12 @@ def test_a_factor_with_one_level_left_above_a_candidate_leaves_its_tail():
     pd.testing.assert_series_equal(lowest, line, check_names=False)
 
 
+@pytest.mark.pins_behaviour
 def test_a_shape_level_lost_above_a_candidate_reads_the_reference_level():
-    """At a candidate threshold where a shape factor loses a level, threshold_stability evaluates that level at the reference level and notes it instead of dropping the candidate."""
+    """At a candidate threshold where a shape factor loses a level, threshold_stability evaluates that level at the reference level and notes it instead of dropping the candidate.
+
+    Pins that the reference-level substitution matches a direct ``fit_reml`` call on the retained rows.
+    """
     # a shape by group over three groups: C has no claim above 2, A and B still do
     rng = np.random.default_rng(123)
     y = (
@@ -696,7 +713,7 @@ def test_a_shape_level_lost_above_a_candidate_reads_the_reference_level():
     assert result.table["threshold"].tolist() == [0.2, 2.0] and result.dropped.empty
     keep, line = y > 2.0, _row(result, 2.0)
     by_hand = SuperLSS(family, family.scale(), family.shape(cat("group", base="A")))
-    by_hand.fit(frame[keep], y[keep] - 2.0)
+    by_hand.fit_reml(frame[keep], y[keep] - 2.0)
     shape = by_hand.predict_parameters(frame.replace({"group": {"C": "A"}}))["shape"]
     assert "['C']" in line["notes"] and "reference level 'A'" in line["notes"]
     np.testing.assert_allclose(line["shape"], shape.mean(), rtol=1e-6)
@@ -798,7 +815,9 @@ def test_an_unfitted_tail_with_a_curve_is_fitted_by_reml_by_default():
     assert default.table["threshold"].tolist() == [3_000.0, 6_000.0]
 
 
+@pytest.mark.pins_behaviour
 def test_the_band_of_a_shape_with_terms_follows_the_mean_shape_over_the_whole_book():
+    """Pins that the confidence band of a covariate-varying tail shape follows the book-mean shape from a direct ``fit_reml`` call on the retained rows."""
     frame, y = _book(2_500, seed=64)
     rng = np.random.default_rng(64)
     counts = rng.integers(1, 4, 2_500)
@@ -818,7 +837,7 @@ def test_the_band_of_a_shape_with_terms_follows_the_mean_shape_over_the_whole_bo
     line = result.table.iloc[0]
     assert result.shape_label == "mean fitted shape over the book"
     keep = y > u
-    by_hand = build(lift[keep]).fit(frame[keep], y[keep] - u, counts[keep])
+    by_hand = build(lift[keep]).fit_reml(frame[keep], y[keep] - u, counts[keep])
     fitted = by_hand._require_fitted()
 
     def mean_shape(coefficients):

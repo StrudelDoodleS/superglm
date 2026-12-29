@@ -27,6 +27,8 @@ from tests.test_distributional_endpoint_direction import (
 )
 from tests.test_distributional_practical_stop import _preempt_fixture
 
+pytestmark = pytest.mark.usefixtures("scale_at_the_fitted_means")
+
 
 @pytest.mark.usefixtures("no_endpoint_trial", "no_aitken_finish")
 @pytest.mark.parametrize("outer", ["efs", "efs+newton", "efs+finish"])
@@ -487,7 +489,12 @@ def _forced_face_plateau_fit(monkeypatch, outcome, outer="efs+finish"):
             max_iterations=150, tolerance=1.0e-9, coefficient_curvature="observed"
         ),
         efs_config=DistributionalEFSConfig(
-            max_iterations=40, tolerance=1.0e-12, practical_convergence=True, outer=outer
+            max_iterations=40,
+            tolerance=1.0e-12,
+            practical_convergence=True,
+            outer=outer,
+            # With held coefficients, a finish uses max_iterations rather than its own limit.
+            max_newton_iterations=16,
         ),
         retain_rows=True,
     ).smoothing
@@ -676,32 +683,38 @@ def test_aitken_s_estimate_of_the_fall_left_hands_a_linear_tail_to_the_finish(mo
     assert started == ["running"]
 
 
-@pytest.mark.parametrize("shift", [0.0, 0.1])
-def test_a_held_step_that_gives_the_accepted_fit_back_is_no_step(monkeypatch, shift):
-    """Reject a held-parameter trial that restarts at and returns the accepted fit unchanged.
+@pytest.mark.parametrize(("shift", "fall"), [(0.0, 1.0), (0.1, 1.0), (0.1, 0.001)])
+def test_a_held_step_that_gives_the_accepted_fit_back_is_no_step(monkeypatch, shift, fall):
+    """A smoothing search with held parameters would loop indefinitely if it accepted an unmoved trial or one whose criterion drop is only rounding noise.
 
-    Accepting an unmoved trial as a step would repeat the same held step indefinitely, while a
-    trial whose coefficients move must still be accepted.
+    A moved trial is accepted only when the criterion falls by at least 0.01 of its directional slope along the step.
     """
     accepted = np.array([1.0, 2.0])
     search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
-    search.state = SimpleNamespace(fit=SimpleNamespace(coefficients=accepted), lambdas={})
+    search.state = SimpleNamespace(
+        fit=SimpleNamespace(coefficients=accepted), lambdas={}, objective=1.0
+    )
     search.outer_config, search.mode = SimpleNamespace(max_backtracks=2), loop._OUTER_MODES["efs"]
     search.coefficient_fits, search.estimated_names, taken = [], (), []
-    held = SimpleNamespace(length=1.0, step=np.ones(1), directions=np.eye(2)[:, :1])
-    search.held_pace = SimpleNamespace(least=0.0, last=None, step=lambda here, _: here)
+    held = SimpleNamespace(
+        length=1.0, step=np.ones(1), directions=np.eye(2)[:, :1], gradient=-np.ones(1)
+    )
+    search.held_pace = SimpleNamespace(
+        least=0.0, last=None, step=lambda here, _: here, learn=lambda share: None
+    )
     fit = SimpleNamespace(coefficients=accepted + shift)
     for name, value in (
         ("_held_here", held),
         ("_trial_fit", (fit, None, True)),
-        ("_objective_of", 1.0),
-        ("_no_worse", True),
+        ("_objective_of", 1.0 - fall),
         ("_active_set_changed", None),
     ):
         monkeypatch.setattr(search, name, lambda *_, value=value: value, raising=False)
+    monkeypatch.setattr(loop, "rank_matched_objectives", lambda *pairs: pairs[1::2])
     monkeypatch.setattr(search, "_take", taken.append)
-    assert search._move_held() is (shift > 0.0)
-    assert [trial.fit for trial in taken] == ([fit] if shift else [])
+    gains = shift > 0.0 and fall > 0.01
+    assert search._move_held() is gains
+    assert [trial.fit for trial in taken] == ([fit] if gains else [])
 
 
 @pytest.mark.usefixtures("no_uphill_handoff")

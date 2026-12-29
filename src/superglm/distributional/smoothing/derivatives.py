@@ -57,8 +57,9 @@ from superglm.distributional.family import (
     FamilyLikelihoodPlan,
     PredictorCurvatureDirectionalFamily,
     PredictorCurvatureSecondDirectionalFamily,
+    plan_observation,
 )
-from superglm.distributional.layout import StackedLayout
+from superglm.distributional.layout import SCALE_POWERS, StackedLayout, predictor_values
 from superglm.distributional.results.endpoint_evidence import ANALYTIC_DIRECTION_AUTHORITY
 from superglm.distributional.results.solver import DenseSolverResult
 from superglm.distributional.smoothing.endpoint_direction import (
@@ -83,6 +84,7 @@ from superglm.distributional.smoothing.endpoint_laml import (
 from superglm.distributional.smoothing.face_efs import projected_component_states
 from superglm.distributional.smoothing.held import (
     HeldStep,
+    bent_link,
     determinant_inverse,
     held_response,
     held_step,
@@ -100,6 +102,7 @@ from superglm.distributional.solver.binned_rows import (
 from superglm.distributional.solver.chunks import joint_curvature
 from superglm.distributional.solver.derivatives import (
     nearest_semidefinite_curvature,
+    transform_natural_derivatives,
     transform_natural_information,
 )
 from superglm.distributional.solver.packing import packed_pairs
@@ -1460,7 +1463,7 @@ class _GradientPass(_RowPass):
     coefficient_directions: NDArray[np.float64]
     third_vector: NDArray[np.float64]
     held_curvature: NDArray[np.float64]
-    held_gradient: NDArray[np.float64]
+    held_coupling: NDArray[np.float64]
     result: LamlDerivatives
 
     def matches(
@@ -1721,6 +1724,29 @@ def _row_pass(reading: _RowReading, step: float) -> _RowPass:
     )
 
 
+def _fit_rows(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    fit: DenseSolverResult,
+    tables: BinnedRows | None = None,
+) -> _RowReading:
+    """Read row derivatives of ``fit`` outside a search using its determinant inverse in bounded chunks."""
+    chunk = min(_ROW_CHUNK, fit.resolved_chunk_size or _ROW_CHUNK)
+    return _read_rows(
+        family,
+        layout,
+        y,
+        likelihood_plan,
+        fit=fit,
+        inverse=determinant_inverse(layout, fit),
+        dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
+        tables=tables,
+        differenced=(UnsupportedLikelihoodContractError,),
+    )
+
+
 def _endpoint_rows(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -1736,19 +1762,8 @@ def _endpoint_rows(
     takes each component's direction instead: that direction may leave alone the predictor
     of a row the family refuses to move. Any error refuses the endpoint.
     """
-    chunk = min(_ROW_CHUNK, fit.resolved_chunk_size or _ROW_CHUNK)
     try:
-        reading = _read_rows(
-            family,
-            layout,
-            y,
-            likelihood_plan,
-            fit=fit,
-            inverse=determinant_inverse(layout, fit),
-            dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
-            tables=tables,
-            differenced=(UnsupportedLikelihoodContractError,),
-        )
+        reading = _fit_rows(family, layout, y, likelihood_plan, fit, tables)
         if reading.analytic is not None:
             return _row_pass(reading, DEFAULT_STEP).endpoint_rows()
         weighted = reading.leverages * _packed_weights(reading.eta.shape[1])
@@ -1757,6 +1772,68 @@ def _endpoint_rows(
         raise EndpointLaplaceError(
             "family could not evaluate the endpoint curvature direction"
         ) from exc
+
+
+def determinant_shares(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    fit: DenseSolverResult,
+) -> NDArray[np.float64]:
+    """Return each row's contribution to the link-scale gradient of ``0.5 * log|H_bb|``.
+
+    Subtracting this share from a row's raw log-likelihood score on a held
+    parameter yields its LAML criterion score (for a single Gaussian ``scale``,
+    the share is minus the row's leverage in the mean). The second term adds
+    each row's observed curvature times the shift that the determinant induces
+    in the integrated coefficients, which vanishes for a Gaussian model.
+    """
+    rows_pass = _row_pass(_fit_rows(family, layout, y, likelihood_plan, fit), DEFAULT_STEP)
+    shares, curvature = 0.5 * rows_pass.first_leverage, rows_pass.rows(rows_pass.eta)
+    pull = [plan.score(shares[:, q]) for q, plan in enumerate(_grouped_predictor_plans(layout))]
+    follows = -(rows_pass.inverse @ np.concatenate(pull))
+    moved = [
+        predictor_values(state, follows[state.coefficient_slice]) for state in layout.predictors
+    ]
+    for at, pair in enumerate(packed_pairs(len(moved))):
+        for q, other in {pair, pair[::-1]}:
+            shares[:, q] += curvature[:, at] * moved[other]
+    return shares
+
+
+def _noise_in_level(
+    family: DistributionalFamily,
+    y: NDArray,
+    likelihood_plan: FamilyLikelihoodPlan,
+    rows_pass: _RowPass,
+    directions: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Return the mean-zero score-noise part of ``directions`` in the level predictor.
+
+    Because a power of the scale divides the level's information, cross-curvature
+    with a scale carries that power times the level's score (zero in expectation).
+    The remainder is the deterministic coupling: zero when level and scale are
+    orthogonal (Cox and Reid 1987) on complete rows, nonzero when the mean depends
+    on the scale or rows are truncated or censored.
+    """
+    layout, first = rows_pass.layout, rows_pass.slices[0]
+    moves = directions * layout.of_scale
+    noise = np.zeros_like(moves)
+    if getattr(family, "orthogonal_scale", False) and plan_observation(likelihood_plan).is_complete:
+        noise[first] = moves[first]
+        return noise
+    eta, links = rows_pass.eta, rows_pass.links
+    theta = _theta_from_eta(eta, links)
+    natural = family.evaluate_natural(y, theta, likelihood_plan, derivative_order=2)
+    score = transform_natural_derivatives(natural, eta, links, theta=theta).score_eta[:, 0]
+    plans = _grouped_predictor_plans(layout)
+    for q, parameter in enumerate(family.parameters[1:], start=1):
+        if power := SCALE_POWERS.get(parameter.role):
+            weights = power * score * links[q].deriv_inverse(eta[:, q]) / theta[:, q]
+            noise[first] += plans[0].cross_moment(plans[q], weights) @ moves[rows_pass.slices[q]]
+    noise[first] = -(rows_pass.inverse @ noise)[first]
+    return noise
 
 
 def _gradient_pass(
@@ -1807,12 +1884,14 @@ def _gradient_pass(
         raise LamlDerivativeError("no estimated smoothing component to differentiate")
     free = len(names)
     estimated = tuple(component for component in components if component.name in set(names))
-    # Append held coefficients as unpenalised directions alongside estimated smoothing components.
+    # Append non-scale held coefficients as unpenalised directions alongside estimated smoothing
+    # components; held scales use averaged second derivatives (see ``smoothing.held``).
     estimated += tuple(
         EFSComponentState(
             f"held:{at}", slice(at, at + 1), np.zeros((1, 1)), 0.0, 0.0, LambdaPolicy.fixed(0.0)
         )
         for at in layout.held
+        if at not in layout.held_scales
     )
     rank_hessian = _rank_hessian(layout, lambdas, face, evaluation=penalty_evaluation)
     penalty_hessian_error = np.array(
@@ -1859,8 +1938,8 @@ def _gradient_pass(
     trace = np.array([lambda_values[k] * inverse_traces[k] for k in range(count)])
     beta_k = [-(inverse @ (lambda_values[k] * penalty_beta[k])) for k in range(free)]
     held_directions, held_score, held_curvature = held_response(layout, fit, inverse)
-    beta_k += list(held_directions.T)
-    coefficient_directions = np.column_stack(beta_k)
+    beta_k += list(held_directions.T[~layout.of_scale])
+    coefficient_directions = np.column_stack([np.zeros((width, 0)), *beta_k])
     # The third-derivative term of g_k is beta_k . v with v = sum_q X_q' P_q, P_q the
     # first leverage; its certificate is sum_q sum_i |eta_k[i, q]| N_q[i], N_q the
     # certificate leverage <C1_q, |G|>_w.
@@ -1900,8 +1979,8 @@ def _gradient_pass(
     # other closed-form terms it adds nothing to the certificate, which bounds the
     # finite-difference and penalty-geometry errors.
     score_term = -(fit.terminal_score @ coefficient_directions)
-    score_term[free:] = -held_score
     gradient = fs_gradient + 0.5 * (third_vector @ coefficient_directions) + score_term
+    held_gradient = 0.5 * (third_vector @ held_directions) - held_score
     gradient_certificate *= 0.5
     gradient_certificate += 0.5 * np.asarray(
         [penalty_evaluation.gradient_error.get(component.name, 0.0) for component in estimated]
@@ -1921,6 +2000,22 @@ def _gradient_pass(
                 - 0.5 * rank_hessian.get((component_k.name, component_l.name), 0.0)
             )
     penalty_hessian = 0.5 * (penalty_hessian + penalty_hessian.T)
+    held, held_coupling = None, np.zeros((free, len(layout.held)))
+    # Non-scale held columns: half the penalty pull (matching average information under score noise).
+    held_coupling[:, ~layout.of_scale] = penalty_hessian[:free, free:]
+    if layout.held_scales:
+        noise = _noise_in_level(family, y, likelihood_plan, rows_pass, held_directions)
+        taken = noise.T @ (fit.terminal_data_curvature @ noise + fit.penalty @ noise)
+        held_curvature = held_curvature + 0.25 * (taken + taken.T)
+        held_curvature += bent_link(layout, held_directions, 0.5 * first_leverage, rows_pass.eta)
+        pulled = held_directions - 0.5 * noise
+        for k in range(free):
+            held_coupling[k] += layout.of_scale * (lambda_values[k] * penalty_beta[k] @ pulled)
+    if layout.held:
+        follows = coefficient_directions[:, :free]
+        held = held_step(
+            layout, held_directions, held_gradient, held_curvature, held_coupling, follows
+        )
 
     rank = kept(fit, "terminal_rank")
     provenance: tuple[object, ...] = (
@@ -1940,11 +2035,7 @@ def _gradient_pass(
         third_derivative_authority=rows_pass.authority,
         evaluations=rows_pass.evaluations,
         provenance=provenance,
-        held=held_step(
-            layout, held_directions, gradient[free:], held_curvature, np.zeros((free, count - free))
-        )
-        if layout.held
-        else None,
+        held=held,
     )
     return _GradientPass(
         **vars(rows_pass),
@@ -1968,7 +2059,7 @@ def _gradient_pass(
         coefficient_directions=coefficient_directions,
         third_vector=third_vector,
         held_curvature=held_curvature,
-        held_gradient=gradient[free:],
+        held_coupling=held_coupling,
         result=result,
     )
 
@@ -2279,14 +2370,12 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
     base = p.result
     held, free, response = base.held, len(base.names), None
     if held is not None:
-        coupling = hessian[:free, free:]
-        held = held_step(
-            p.layout,
-            p.coefficient_directions[:, free:],
-            p.held_gradient,
-            p.held_curvature + hessian[free:, free:],
-            coupling,
-        )
+        exact = np.flatnonzero(~p.layout.of_scale)
+        curvature, coupling = p.held_curvature.copy(), p.held_coupling.copy()
+        curvature[np.ix_(exact, exact)] += hessian[free:, free:]
+        coupling[:, exact] = hessian[:free, free:]
+        direct = held.directions, held.gradient
+        held = held_step(p.layout, *direct, curvature, coupling, held.follows)
         response = p.coefficient_directions[:, :free] + held.directions @ held.response
         profiled = hessian[:free, :free] - held.reduction
         hessian = 0.5 * (profiled + profiled.T)

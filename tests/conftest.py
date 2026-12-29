@@ -2,6 +2,7 @@
 
 import os
 import sys
+from contextlib import contextmanager
 
 import pytest
 
@@ -239,6 +240,24 @@ def no_uphill_handoff(monkeypatch):
     from superglm.distributional.smoothing import loop
 
     monkeypatch.setattr(loop._SmoothingSearch, "_uphill", lambda self, log_steps: False)
+
+
+@contextmanager
+def scales_at_the_fitted_means():
+    """Keep unpenalised scale columns inside coefficient fits at the penalised-likelihood mode, as in ``fit``.
+
+    For tests whose subject is a smoothing-search step that they count or replace.
+    """
+    with pytest.MonkeyPatch.context() as patch:  # Isolate from any patches the test undoes.
+        patch.setattr("superglm.distributional.layout.SCALE_POWERS", {})
+        yield
+
+
+@pytest.fixture
+def scale_at_the_fitted_means():
+    """Apply ``scales_at_the_fitted_means`` for the whole test."""
+    with scales_at_the_fitted_means():
+        yield
 
 
 @pytest.fixture

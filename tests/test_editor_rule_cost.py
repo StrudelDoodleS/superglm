@@ -278,9 +278,11 @@ def test_a_model_that_smooths_its_own_offset_is_compared_on_the_offset_given_bes
     assert moved == pytest.approx(np.max(np.abs(apart)), rel=1e-6)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("weighted", [False, True])
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_lss_cost_replays_fit_and_reports_likelihood_deviance_and_total_edf(weighted, method):
+    """Pins the editor's rule-cost replay for ``SuperLSS`` against two direct fits, one with the fit-time rule and one without."""
     X, y, w, offset = _rows()
     family = GammaLS()
     w, offsets = (w, {"mean": offset}) if weighted else (None, None)
@@ -293,6 +295,8 @@ def test_lss_cost_replays_fit_and_reports_likelihood_deviance_and_total_edf(weig
         )
 
     options = {"lambdas": {"mean:x#wiggle": 0.1}, "max_inner_iter": 100, "inner_tol": 1e-9}
+    if method == "fit_reml":  # Replay starts from other smoothing strengths and refits the CV.
+        options["reml_tol"] = 1e-10
     with_rule = getattr(declared(Constraint.fit.increasing), method)(
         X, y, sample_weight=w, **options
     )

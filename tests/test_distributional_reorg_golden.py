@@ -11,7 +11,7 @@ relative 1e-8, the covariance trace and Frobenius norm to 1e-8, the smoothing
 objective to the outer loop's acceptance band (``objective_tolerance``, 1e-9,
 times 1 + |V|), and the convergence reason exactly.  Lambdas are compared on
 the log scale, because a smoothing parameter is a positive quantity and the
-record spans 0.079 to 7.9e7: |log(new/old)| <= 1e-6 below the saturation floor,
+record spans 0.079 to 5.6e7: |log(new/old)| <= 1e-6 below the saturation floor,
 and such a lambda may not cross that floor. A lambda the loop was still moving
 when it stopped, saturated or not (``gaussian:reml`` and ``lognormal:reml``
 ``scale:z#wiggle`` are both), is held only to drifting the same way as in the
@@ -104,6 +104,13 @@ on 2026-12-28, when unpenalised columns of a size, tail shape or Tweedie power m
 the LAML criterion alongside smoothing parameters. In standard errors of the prior fits,
 shape moved by 0.10 (``gengamma``) and 0.18 (``gpd``), power by 0.12, size by 0.22, and
 no mean or scale by more than 0.07.
+
+Re-recorded ``gaussian``, ``lognormal``, ``gamma`` and ``tweedie`` (``:reml`` and ``:reml+newton``)
+on 2026-12-29, when unpenalised scale columns moved onto the LAML criterion (#1100). In standard
+errors of the prior fits, scales rose by at most 0.13 (``tweedie``) to 0.23 (``gamma``), and no
+mean or power moved by more than 0.04; the objective excludes those columns from the Laplace
+determinant. ``gengamma``, ``gpd`` and ``nb2`` (``:reml+newton``) stay within 8e-6 in scaled link
+error under the updated held-column steps.
 """
 
 from __future__ import annotations
@@ -259,10 +266,10 @@ def _record(model: SuperLSS, frame: pd.DataFrame) -> dict[str, object]:
 
 # A lambda at or above this floor has saturated: the REML objective is flat in
 # it, so its recorded value is a property of where the outer loop stopped on
-# that ridge rather than of the data.  The record's largest unsaturated lambda
-# is 4.25e5 and its four saturated ones are gaussian's 7.96e7 and lognormal's
-# 1.09e7 (``scale:z#wiggle``, each twice), a gap of 25.7: the floor sits 2.35
-# times above the first and 10.9 times below the second.
+# that ridge rather than of the data.  The record's largest unsaturated lambda is
+# 2.9e5 (``nb2:reml``) and its four saturated ones, ``scale:z#wiggle`` of gaussian
+# and lognormal, span 1.2e7 to 5.6e7: this saturation floor sits 3.5 times above
+# the first and 12 times below the others.
 #
 # A saturated lambda that is not drifting (below) is held only to staying
 # saturated. Fellner-Schall advances

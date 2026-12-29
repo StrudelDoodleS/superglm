@@ -1,7 +1,7 @@
 """Pin superglm outputs against reference numbers from outside libraries.
 
-Seven tests cover one kind of output each: linear predictors and standard errors
-(with effective degrees of freedom or log-likelihood), term p-values, negative
+Eight tests cover one kind of output each: linear predictors and standard errors
+(with effective degrees of freedom or log-likelihood), a constant REML sigma, term p-values, negative
 binomial size and Tweedie power with 95% intervals, NB2 size beside curves and a
 random effect, spreads of two random
 effects, portfolio totals and quantile intervals, and policies rated from
@@ -30,6 +30,8 @@ import superglm as sg
 from superglm import Constraint, LambdaPolicy, cat, s, ti
 from superglm import interaction as pair
 from superglm import re as effect
+
+from .conftest import scales_at_the_fitted_means
 
 # Linear-predictor differences are scaled by the outside standard error; standard errors,
 # EDF and random-effect spreads use relative tolerances. SOLVED applies when no smoothing
@@ -193,7 +195,9 @@ def _every_parameter(case):
         return model.fit(_losses(), _losses()[y], inner_tol=1e-9)
     if case[0] == "R":
         return build().fit(_policies(), _policies()[y], inner_tol=1e-9)
-    return build().fit_reml(_policies(), _policies()[y], reml_tol=1e-9, max_reml_iter=300)
+    # mgcv's gaulss and gammals estimate the scale at the joint mode, given the fitted means.
+    with scales_at_the_fitted_means():
+        return build().fit_reml(_policies(), _policies()[y], reml_tol=1e-9, max_reml_iter=300)
 
 
 def _agree(link, error, kept_link, kept_error, part):
@@ -230,6 +234,19 @@ def test_predictors_and_their_errors(case):
         _agree(link[name], error[name], kept["link"][name], kept["error"][name], part)
     if "loglik" in kept:
         assert m.result_.log_likelihood == pytest.approx(kept["loglik"], rel=1e-8)
+
+
+def test_one_sigma_is_the_one_mgcv_has_by_reml():
+    """A ``SuperLSS`` Gaussian model with a constant sigma would disagree with mgcv's ``gaussian()`` under ``method = "REML"``.
+
+    Verifies the fitted curves, their standard errors and ``sigma^2 = RSS / (n - edf)`` against mgcv.
+    """
+    kept, d = KEPT["mgcv"]["curves_gaussian"], _policies()
+    model = sg.SuperLSS(GAUSS, location=[AGE, VALUE, IDLE, REGION])
+    model.fit_reml(d, d.lamount, reml_tol=1e-9, max_reml_iter=300)
+    link, error = model.predict_link(AT, se_fit=True)
+    _agree(link["location"], error["location"], kept["link"], kept["error"], SEARCHED)
+    assert model.predict_parameters(AT)["scale"].iloc[0] ** 2 == pytest.approx(kept["scale"], 1e-5)
 
 
 # (model key, superglm term name, mgcv table row). Smooth terms with mgcv p-values below
@@ -461,7 +478,8 @@ def _all_terms():
 def _two_curves():
     family = sg.GammaLS()
     model = sg.SuperLSS(family, mean=[AGE, REGION, effect("dealer")], scale=[VALUE])
-    return model.fit_reml(_policies(), _policies().amount, reml_tol=1e-8)
+    with scales_at_the_fitted_means():  # Match mgcv's gammals joint-mode scale.
+        return model.fit_reml(_policies(), _policies().amount, reml_tol=1e-8)
 
 
 def _counts():

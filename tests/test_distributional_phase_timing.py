@@ -284,6 +284,7 @@ def test_complete_disabled_fit_never_reads_phase_clock(
     assert model.result.converged is True
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_efs_fit_threads_one_recorder_through_every_coefficient_refit() -> None:
     frame, response, predictors = _efs_fixture()
     recorder = FitPhaseRecorder()

@@ -21,6 +21,7 @@ from superglm.solvers._structured.arrow import (
     is_finite,
     kept,
     reads_in_full,
+    turned,
 )
 
 
@@ -311,6 +312,9 @@ def compute_joint_inference(
         covariance = np.array(covariance, dtype=np.float64)
         covariance = 0.5 * (covariance + covariance.T)
         before = kept(rule_free, "terminal_data_curvature"), _influence(rule_free)
+    if layout.held_informed is not None:
+        # Zero variance along unestimated scale directions so draws keep them fixed, in any coding.
+        covariance = turned(covariance, np.array(layout.held), layout.held_informed.T)
     influence = _counting(_influence(result), result, separated)
     diagonal = influence.diagonal().copy()
     if not is_finite(covariance) or not is_finite(influence):

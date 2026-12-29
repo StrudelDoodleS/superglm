@@ -128,6 +128,7 @@ def test_an_edited_plain_fit_does_not_claim_the_solver_failed():
     assert "convergence_note" not in edited.summary()._info
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("inner_cap", [False, True], ids=["smoothing", "coefficient"])
 def test_lss_budget_disclosure_names_the_budget_that_was_exhausted(inner_cap):
     frame, y = _lss_data()

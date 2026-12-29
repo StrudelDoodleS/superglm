@@ -66,7 +66,7 @@ def uncapped_claims():
 
 
 @pytest.mark.parametrize("case", ["all_train", "all_full", "selected_full"])
-def test_uncapped_gamma_mean_and_scale_converge(uncapped_claims, case):
+def test_uncapped_gamma_mean_and_scale_converge(uncapped_claims, case, request):
     """Kills weak automatic starts and bitwise-only exact-face revalidation."""
     train, full = uncapped_claims
     data = train if case == "all_train" else full
@@ -83,6 +83,9 @@ def test_uncapped_gamma_mean_and_scale_converge(uncapped_claims, case):
     named = [("mean", features(all_features)), ("scale", features(scale_features))]
     options = {}
     if case == "selected_full":
+        # Keep the scale at the fitted-mean mode so the search reaches the exact face rather than
+        # stopping flat beforehand.
+        request.getfixturevalue("scale_at_the_fitted_means")
         starts = _weak_starts(data, named)
         # VehAge's lambda reached the default cap of 1e10 over the covariate,
         # an exact face; in its knot intervals that cap is 1e10 times the same

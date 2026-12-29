@@ -948,8 +948,12 @@ def test_the_parameter_whose_curve_moves_faster_is_named():
     assert abs(row["saves"] - saved) < 3 * row["saves_se"] < saved
 
 
+@pytest.mark.pins_behaviour
 def test_every_smooth_term_of_every_parameter_is_a_row(prices):
-    """A SuperLSS user with ``select=True``, ``OrderedCategorical`` and numeric terms would see missing rows or a misaligned baseline curve."""
+    """Pins the curve-check rows and baseline-solve tolerances for a ``SuperLSS`` model with ``select=True``, ``OrderedCategorical`` and numeric terms.
+
+    A user with those terms would see missing rows or a misaligned baseline curve if this check failed.
+    """
     X, y, _ = _amounts(2, 8_000)
     X["band"] = np.random.default_rng(2).choice(BANDS, len(X))
     band = sg.term("band", OrderedCategorical(order=BANDS, basis=Spline(k=6)))
@@ -961,11 +965,13 @@ def test_every_smooth_term_of_every_parameter_is_a_row(prices):
     assert sorted(found) == ["mean:band", "mean:x", "scale:x"]
     assert (table["saves"].notna() | (table["note"] != "")).all()
     assert table["saves"][found == "mean:x"].notna().all()  # select=True retains its estimate.
-    # Every term's internal baseline solve must reproduce the fitted curve.
+    # Every term's internal baseline solve must reproduce the fitted curve; a scale curve agrees
+    # less closely because its level comes from the smoothing criterion, whereas the solve uses
+    # the likelihood.
     for made in prices:
-        w = made.first.weight
+        w, near = made.first.weight, 5e-4 if made.curve.part.index else 1e-4
         again, own = (f - np.average(f, weights=w) for f in (made.start.cells, made.curve.height))
-        assert np.sqrt(w @ (again - own) ** 2) < 1e-4 * np.sqrt(w @ own**2 + 1.0)
+        assert np.sqrt(w @ (again - own) ** 2) < near * np.sqrt(w @ own**2 + 1.0)
 
 
 def test_a_superlss_check_reads_the_rows_that_were_fitted():

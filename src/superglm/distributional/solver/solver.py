@@ -116,6 +116,7 @@ from superglm.solvers._structured.arrow import (
     raised,
     row_maxima,
     scaled,
+    turned,
 )
 from superglm.solvers.rank import (
     RankDecomposition,
@@ -138,6 +139,8 @@ _THETA_BLOCK_ROWS = 2**15
 # a coefficient whose parameter reached a boundary leaves the step: a unit move changes the
 # log-likelihood by less.
 _UNSEEN = 2.0**-20
+# Maximum data-curvature entry accepted; squaring larger entries risks float64 overflow (~1.8e308).
+_LARGEST_CURVATURE = 1e150
 
 
 def _readonly(values: NDArray) -> NDArray[np.float64]:
@@ -661,7 +664,7 @@ def _evaluate_state_unmeasured(
                 context.penalty, coefficient_values, context.penalty_entries
             )
             penalized_optimizing = likelihood.optimizing_log_likelihood - penalty_value
-            penalized_optimizing -= _tilt(context.layout, coefficient_values)
+            penalized_optimizing -= context.layout.tilt(coefficient_values)
             penalized_reported = likelihood.log_likelihood - penalty_value
             if not np.isfinite(penalized_optimizing) or not np.isfinite(penalized_reported):
                 return None
@@ -727,7 +730,7 @@ def _evaluate_state_unmeasured(
             context.penalty, coefficient_values, context.penalty_entries
         )
         penalized_optimizing = optimizing_log_likelihood - penalty_value
-        penalized_optimizing -= _tilt(context.layout, coefficient_values)
+        penalized_optimizing -= context.layout.tilt(coefficient_values)
         penalized_reported = log_likelihood - penalty_value
         if not np.isfinite(penalized_optimizing) or not np.isfinite(penalized_reported):
             return None
@@ -817,7 +820,7 @@ def _evaluate_fused_trial(
     ):
         return None
     penalty_value = _half_penalty_quadratic(context.penalty, values, context.penalty_entries)
-    optimizing = likelihood.optimizing_log_likelihood - penalty_value
+    optimizing = likelihood.optimizing_log_likelihood - penalty_value - context.layout.tilt(values)
     reported = likelihood.log_likelihood - penalty_value
     if not np.isfinite(optimizing) or not np.isfinite(reported):
         return None
@@ -1051,7 +1054,7 @@ def _seen(
     the step at ``slope_limit`` while the joint step still pushes it outward.
     """
     if context.layout.held:
-        geometry = _holding(context, geometry)
+        geometry = _holding(context, geometry, coefficients)
     if not (vanishing := getattr(context.family, "vanishes_at_walls", ())):
         return geometry
     out = np.zeros(context.layout.n_coefficients, dtype=bool)
@@ -1087,22 +1090,34 @@ def _seen(
     )
 
 
-def _holding(context: _SolverContext, geometry: DenseJointGeometry) -> DenseJointGeometry:
+def _holding(
+    context: _SolverContext, geometry: DenseJointGeometry, coefficients: NDArray
+) -> DenseJointGeometry:
     """Return ``geometry`` with ``StackedLayout.held`` fixed or tilted by ``held_slopes``.
 
-    When ``held_slopes`` is ``None``, zeroes the held scores and off-diagonal
-    curvature and sets unit diagonals so inner Newton leaves held coefficients
-    fixed while ``log|H|`` reflects only integrated coefficients. With
-    ``held_slopes``, subtracts finite slopes from the held scores and zeroes any
-    ``nan`` limit columns. The raw held score and curvature columns stay in ``held``.
+    With ``held_slopes is None``, zeroes held scores and off-diagonal curvature
+    and sets unit diagonals so inner Newton leaves held columns fixed while
+    ``log|H|`` covers integrated columns only. Otherwise subtracts finite slopes
+    (and any ``held_bend`` quadratic slope and curvature at ``coefficients``),
+    zeroes ``nan`` limit columns, and projects out directions dropped by
+    ``held_informed`` so the rank check treats them as aliased. Raw held score
+    and curvature columns stay in ``held``.
     """
     layout, held = context.layout, list(context.layout.held)
     score, penalized = geometry.score_data.copy(), geometry.score_penalized.copy()
     curvature, units = geometry.data_curvature, np.ones(layout.n_coefficients)
+    formation = geometry.formation
     if layout.held_slopes is not None:
-        slopes = np.array(layout.held_slopes)
+        slopes, turn = np.array(layout.held_slopes), np.eye(len(held))
+        if layout.held_bend is not None:
+            bend, centre = layout.held_bend
+            slopes = slopes + bend @ (coefficients[held] - centre)
+            if layout.held_informed is not None:
+                # Drop formation bounds: row sums still carry curvature along projected-out directions.
+                turn, formation = layout.held_informed, None
+            curvature = turned(curvature, np.array(held), turn, bend)
         for values in (score, penalized):
-            values[held] = np.where(np.isnan(slopes), 0.0, values[held] - slopes)
+            values[held] = turn.T @ np.where(np.isnan(slopes), 0.0, values[held] - slopes)
         if np.any(np.isnan(slopes)):
             units[held] = np.where(np.isnan(slopes), np.inf, 1.0)
             curvature = scaled(curvature, units)
@@ -1121,7 +1136,7 @@ def _holding(context: _SolverContext, geometry: DenseJointGeometry) -> DenseJoin
         score_penalized=penalized,
         data_curvature=curvature,
         penalty=geometry.penalty,
-        formation=geometry.formation and partial(_set_exactly, geometry.formation, np.isinf(units)),
+        formation=formation and partial(_set_exactly, formation, np.isinf(units)),
         held=(geometry.score_data[held], geometry.data_curvature[:, np.asarray(held)]),
     )
 
@@ -1136,13 +1151,6 @@ def _set_exactly(
     """
     formed = formation if isinstance(formation, CurvatureFormation) else formation()
     return replace(formed, majorant=np.where(columns, 0.0, formed.majorant))
-
-
-def _tilt(layout: StackedLayout, coefficients: NDArray) -> float:
-    """Return the linear tilt ``held_slopes . coefficients[held]`` subtracted from the objective."""
-    if layout.held_slopes is None:
-        return 0.0
-    return float(np.dot(np.nan_to_num(layout.held_slopes), coefficients[list(layout.held)]))
 
 
 def _geometry(
@@ -1893,6 +1901,9 @@ def _run_iterations(
                 config.coefficient_curvature,
                 phase_recorder,
             )
+        if not np.max(row_maxima(accepted_geometry.data_curvature)) < _LARGEST_CURVATURE:
+            # Keep the last state below the curvature cap so a collapsing scale cannot overflow.
+            return finish(False, "line_search_failed", score_relative)
         objective_relative_change = abs(
             accepted.penalized_optimizing_log_likelihood - state.penalized_optimizing_log_likelihood
         ) / context.score_units.scale(state.penalized_optimizing_log_likelihood)
@@ -2029,7 +2040,7 @@ def _reuse_observed_initial_result(
         return None
 
     penalty_value = _half_penalty_quadratic(context.penalty, coefficients, context.penalty_entries)
-    penalized_optimizing = float(optimizing - penalty_value) - _tilt(context.layout, coefficients)
+    penalized_optimizing = float(optimizing - penalty_value) - context.layout.tilt(coefficients)
     penalized_reported = float(source.log_likelihood - penalty_value)
     geometry = DenseJointGeometry.taking(
         score_data=score_data,
