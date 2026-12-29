@@ -492,8 +492,13 @@ def test_the_finish_too_asks_for_no_start_that_could_not_be_read(monkeypatch):
     assert len(asked) <= 40
 
 
+@pytest.mark.pins_behaviour
 def test_a_smoothing_step_that_was_too_long_does_not_shorten_the_scales(monkeypatch):
-    """A user whose smoothing step backtracks to lower the criterion would see slow scale convergence (14 outer steps instead of 8 here, with every second smoothing step stretched 40 times) if smoothing backtracking also shrank the held scale's step limit."""
+    """Pins that smoothing backtracking does not shrink a held scale's step limit and slow fitting.
+
+    Every second finish smoothing step is stretched 40 times so it is refused and halved; every
+    share ``HeldPace.learn`` records stays 1 because the scale's own start stays readable.
+    """
     propose, proposed = newton._NewtonEndgame._propose_step, []
 
     def far(search, **facts):
@@ -503,16 +508,62 @@ def test_a_smoothing_step_that_was_too_long_does_not_shorten_the_scales(monkeypa
         return replace(proposal, step=40 * proposal.step) if long else proposal
 
     monkeypatch.setattr(newton._NewtonEndgame, "_propose_step", far)
+    learn, shares = HeldPace.learn, []
+    monkeypatch.setattr(HeldPace, "learn", lambda pace, x: shares.append(x) or learn(pace, x))
     fitted, ratio = _one_curve_fitted(3)
     assert ratio == pytest.approx(1.0, abs=1e-3)
-    assert len(fitted._require_fitted().smoothing.history) <= 10
+    search = fitted._require_fitted().smoothing
+    assert len(search.coefficient_fits) > len(search.history) + 5  # Steps were refused and halved.
+    assert set(shares) == {1.0}
 
 
-def test_a_strict_fit_leaves_the_last_steps_of_a_scale_to_the_finish_too():
-    """A user running ``fit_reml(..., practical_reml=False)`` with a held scale would take 17 outer steps instead of 5 if early hand-off to the Newton finish ran only under practical stopping."""
-    fitted, ratio = _one_curve_fitted(3, practical_reml=False)
-    assert ratio == pytest.approx(1.0, abs=1e-3)
-    assert len(fitted._require_fitted().smoothing.history) <= 10
+@pytest.mark.parametrize(
+    ("family", "first", "strict", "seed"),
+    [
+        (sg.GammaLS(), "mean", False, 36),
+        (sg.GammaLS(), "mean", True, 36),
+        (sg.GeneralizedGammaLSS(parametrisation="location"), "location", False, 22),
+    ],
+    ids=["gamma", "gamma-strict", "shape-beside-scales"],
+)
+def test_smoothing_far_from_settled_is_not_left_to_the_finish(family, first, strict, seed):
+    """A fit with held scales could end at a worse optimum with a curve flattened to a line.
+
+    Checks 300 gamma rows with a curve per group and per-group scales: gamma (default and strict,
+    seed 36) and generalised gamma with one common shape beside the scales (seed 22). All three
+    must match ``outer="efs"`` within 0.01 (early hand-off left them 1.34, 1.34 and 3.36 higher).
+    """
+    rng, n = np.random.default_rng(seed), 300
+    g, x, z = rng.integers(0, 4, n), rng.uniform(size=n), rng.uniform(size=n)
+    mean = np.exp(1 + np.sin(5 * x) * (g == 1) + 0.5 * x * (g == 2) + 0.4 * np.cos(4 * z))
+    cv = np.exp(-0.3 + 0.5 * (g == 3))
+    y, frame = rng.gamma(1 / cv**2, mean * cv**2), pd.DataFrame({"g": _named(g), "x": x, "z": z})
+    curve, groups = sg.s("x", k=8), sg.cat("g")
+    terms = [curve, groups, sg.s("z", k=8), sg.interaction(curve, groups)]
+
+    def least(**options):
+        model = sg.SuperLSS(family, **{first: terms}, scale=[sg.cat("g")])
+        return model.fit_reml(frame, y, **options)._require_fitted().smoothing.objective
+
+    assert least(practical_reml=not strict) == pytest.approx(least(outer="efs"), abs=0.01)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_scales_far_from_their_starting_values_add_no_smoothing_rounds(seed):
+    """A fit whose group scales lie far from the family's rough start would waste smoothing rounds.
+
+    On 600 log-normal rows fitted with ``GammaLS`` (one curve, four groups with log-scale SDs from
+    0.010 to 0.020 while the response spans several log units), the fit converges in at most 6
+    rounds (4 or 5 with a warmed scale level, vs 7 or 8 without).
+    """
+    rng, n = np.random.default_rng(seed), 600
+    group, x = rng.integers(0, 4, n), rng.uniform(size=n)
+    sigma = np.array([0.010, 0.012, 0.015, 0.020])[group]
+    y = np.exp(5 + 3 * np.sin(5 * x) + sigma * rng.normal(size=n))
+    model = sg.SuperLSS(sg.GammaLS(), mean=[sg.s("x", k=8)], scale=[sg.cat("g")])
+    fitted = model.fit_reml(pd.DataFrame({"g": _named(group), "x": x}), y)
+    assert fitted.result_.converged
+    assert len(fitted._require_fitted().smoothing.history) <= 6
 
 
 @pytest.mark.parametrize(

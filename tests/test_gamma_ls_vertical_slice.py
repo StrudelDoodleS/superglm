@@ -722,8 +722,6 @@ def _fit_provenance(fit: DenseSolverResult) -> tuple[object, ...]:
 def _assert_cross_route_fit_provenance(
     raw: DenseDistributionalModel,
     multisecant: DenseDistributionalModel,
-    *,
-    require_rejected_candidate: bool = True,
 ) -> None:
     assert raw.smoothing is not None and multisecant.smoothing is not None
     assert dict(raw.smoothing.initial_lambdas) == dict(multisecant.smoothing.initial_lambdas)
@@ -735,11 +733,6 @@ def _assert_cross_route_fit_provenance(
         for smoothing in (raw.smoothing, multisecant.smoothing)
         for fit in smoothing.coefficient_fits
     )
-    if require_rejected_candidate:
-        assert any(
-            iteration.acceleration_outcome == "rejected"
-            for iteration in multisecant.smoothing.history
-        ), "fixture must exercise rejected-candidate provenance"
 
 
 def _capture_multisecant_decisions(

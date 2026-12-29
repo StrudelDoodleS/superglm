@@ -117,8 +117,8 @@ class _Inverse:
 def _smallest_eigenvalue(matrix: Matrix, decomposition: RankDecomposition | None) -> float:
     """``lambda_min`` of a symmetric ``matrix``, read off its Cholesky factor where it has one.
 
-    The largest eigenvalue of the inverse, by Lanczos on the factor's solves to machine
-    precision: about twenty solves instead of a tridiagonal reduction.
+    Finds the inverse's largest eigenvalue to 5e-4 relative tolerance by Lanczos on the
+    factor's solves: typically tens of solves instead of a tridiagonal reduction.
     """
     width = len(matrix)
     if (
@@ -132,7 +132,11 @@ def _smallest_eigenvalue(matrix: Matrix, decomposition: RankDecomposition | None
         inverse = aslinearoperator(_Inverse(decomposition, (width, width)))
         start = np.random.default_rng(0).standard_normal(width)
         try:
-            largest = eigsh(inverse, k=1, which="LA", v0=start, return_eigenvectors=False)
+            # Diagnostics and the polishing-step screen need only a few digits. With crowded
+            # smallest eigenvalues, tol and maxiter avoid SciPy's default of 10 restarts a column.
+            largest = eigsh(
+                inverse, k=1, which="LA", v0=start, tol=5e-4, maxiter=30, return_eigenvectors=False
+            )
             return 1.0 / float(largest[0])
         except ArpackError:
             pass

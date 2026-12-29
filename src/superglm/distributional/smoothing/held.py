@@ -296,6 +296,42 @@ def _scales(
             yield q, state, at, held[at] - own[0]
 
 
+def at_one_level(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    fit: DenseSolverResult,
+    start: NDArray[np.float64] | None,
+    weights: NDArray[np.float64],
+) -> NDArray[np.float64] | None:
+    """Return starting coefficients placing each held scale at one overall level from ``fit``.
+
+    Keeps non-scale coefficients from the free-scale ``fit``, resets each scale
+    predictor with an intercept to ``start`` (zeros when ``start`` is ``None``),
+    and shifts its intercept by the ``weights``-weighted median gap to the free
+    fit's link values. Taking only the overall level leaves group differences to
+    the search, because free-fit scales on thin groups are too small and can pull
+    the search to a worse optimum. Returns ``start`` unchanged (which may be
+    ``None``, for the family's rough start) if any held scale's weighted median
+    sits within ``_AT_FLOOR`` of its lower support bound.
+    """
+    moved, eta = fit.coefficients.copy(), fit.eta
+    assert eta is not None
+
+    def median(rows: NDArray[np.float64]) -> np.float64:
+        return np.quantile(rows, 0.5, weights=weights, method="inverted_cdf")
+
+    for q, state, _, _ in _scales(layout):
+        scale, lower = median(state.link.inverse(eta[:, q])), family.parameters[q].support.lower
+        if scale - (lower or 0.0) < _AT_FLOOR * scale:
+            return start
+        if state.intercept_index is not None:
+            own = state.coefficient_slice
+            moved[own] = 0.0 if start is None else start[own]
+            rough = state.offset + predictor_values(state, moved[own])
+            moved[state.intercept_index] += median(eta[:, q] - rough)
+    return moved
+
+
 def slopes_left(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -437,9 +473,11 @@ def largest_change(layout: StackedLayout, held: NDArray[np.float64]) -> float:
     move = np.zeros(layout.n_coefficients)
     move[list(layout.held)] = held
     changes = (
-        predictor_values(state, move[state.coefficient_slice]) for state in layout.predictors
+        np.max(np.abs(predictor_values(state, move[state.coefficient_slice])))
+        for state in layout.predictors
+        if np.any(move[state.coefficient_slice])
     )
-    return max(float(np.max(np.abs(change))) for change in changes) or 1.0
+    return max(map(float, changes), default=0.0) or 1.0
 
 
 def held_step(

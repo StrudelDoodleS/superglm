@@ -51,6 +51,11 @@ QP = (
     "weights the last search fit ended at: it runs outside the optimizer, whose initial-data "
     "owner (``_InitialDataReuse``) is gone"
 )
+FLAT = (
+    "once a curve beside a stepped scale has been smoothed flat, the predictor response direction "
+    "for a scale step is the same column at every later fit, so its design product repeats: one "
+    "pass over the rows per held scale column and round"
+)
 RANK = "a rank decision on a Gram matrix or factor an earlier decision already saw"
 BLAS = "equal to an earlier input only under some BLAS kernels' rounding"
 
@@ -65,6 +70,8 @@ ROW_PASS_REPEATS = {
     ("centred_matvec", "solvers.mode_score:linear_predictor"): ITERATE,
     ("DesignMatrix.rmatvec", "solvers.mode_score:"): ITERATE,
     ("DesignMatrix.rmatvec", "reml.identified:"): ITERATE,
+    ("DesignMatrix.rmatvec", "distributional.predictor:score"): ITERATE,
+    ("DesignMatrix.matvec", "distributional.layout:predictor_values"): FLAT,
 }
 
 #: What only the shape-constrained fit repeats: its first system, once per run.  No other fit may

@@ -346,16 +346,38 @@ def test_a_penalty_is_refused_by_its_blocks_exactly_where_the_whole_is(monkeypat
     rank.require_semidefinite_gram(wide)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("width", [1, 200, 201, 260])
 def test_the_recorded_smallest_eigenvalue_is_the_eigensolvers(width, monkeypatch):
+    """Pins that the diagnostic smallest eigenvalue matches the eigensolver within 5e-4 relative.
+
+    Also pins that the dense eigensolver is called only up to width 200 (Lanczos above that).
+    """
     for matrix in (0.25 * _positive_definite(width), 3.0 * np.eye(width)):
         decomposition = rank.decompose_gram(matrix)
         expected = np.linalg.eigvalsh(matrix)[0]
         with monkeypatch.context() as patched:
             _spy(patched, np.linalg, "eigvalsh", reduced := [])
             actual = curvature_module._smallest_eigenvalue(matrix, decomposition)
-        assert actual == pytest.approx(expected, rel=1e-9)
+        assert actual == pytest.approx(expected, rel=5e-4)
         assert len(reduced) == (width <= curvature_module._LANCZOS_WIDTH)
+
+
+def test_eigenvalues_crowding_the_smallest_cost_few_solves(monkeypatch):
+    """If this fails, a fit with a random effect of thin levels takes many times longer.
+
+    Checks that a crowded smallest eigenvalue is found within 5e-4 relative in at most 200 solves.
+    """
+    width = 260
+    axes = np.linalg.qr(np.random.default_rng(3).normal(size=(width, width)))[0]
+    values = np.append(1.0, 1.0 + np.geomspace(5e-10, 50.0, width - 1))
+    matrix = (axes * values) @ axes.T
+    matrix = 0.5 * (matrix + matrix.T)
+    decomposition = rank.decompose_gram(matrix)
+    _spy(monkeypatch, curvature_module._Inverse, "matvec", solves := [])
+    actual = curvature_module._smallest_eigenvalue(matrix, decomposition)
+    assert actual == pytest.approx(1.0, rel=5e-4)
+    assert len(solves) <= 200
 
 
 @pytest.mark.parametrize("case", ["certified", "uncertified", "deficient"])

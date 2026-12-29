@@ -1192,10 +1192,11 @@ def test_a_held_cap_is_released_when_the_free_term_makes_its_optimum_interior(
     assert released.cap_held == () and released.maximum >= -inward
 
 
+@pytest.mark.pins_behaviour
 def test_a_face_the_other_term_makes_wrong_is_released_and_the_fit_converges() -> None:
     """A penalty on its exact face is released once the other term's move gives it a finite optimum.
 
-    The group penalty starts on the cap beside a scale penalty of 300. There
+    The group penalty starts on the cap beside a scale penalty of 800. There
     its endpoint derivative is positive, and the search puts it on the exact
     face. The scale penalty then moves in, and where it stops the group
     penalty's endpoint derivative is negative: infinity is no longer its
@@ -1207,7 +1208,7 @@ def test_a_face_the_other_term_makes_wrong_is_released_and_the_fit_converges() -
     """
     reference_model, reference = _coupled_fit(initial_lambda=1.0)
     assert reference.converged and reference_model.exact_face_components_ == ()
-    model, smoothing = _coupled_fit(lambdas={_GROUP: 1.0e3, _SPREAD: 300.0})
+    model, smoothing = _coupled_fit(lambdas={_GROUP: 1.0e3, _SPREAD: 800.0})
 
     promotions = [item for item in smoothing.history if item.activated_face_components]
     releases = [item for item in smoothing.history if item.deactivated_face_components]

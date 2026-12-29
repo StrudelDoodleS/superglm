@@ -153,13 +153,11 @@ def _restarted(fade: list) -> list:
     return [row for row in fade if row[2] is None or row[2] != first]
 
 
-def _slow_motion(page, rate: float) -> None:
+def _slow_motion(cdp, rate: float) -> None:
     """Run the page's animations at ``rate`` times their speed, so a loaded
     machine still reads the fade while it runs."""
-    cdp = page.context.new_cdp_session(page)
     cdp.send("Animation.enable")
     cdp.send("Animation.setPlaybackRate", {"playbackRate": rate})
-    cdp.detach()
 
 
 def test_a_flip_is_one_cross_fade(open_editor_page):
@@ -169,7 +167,8 @@ def test_a_flip_is_one_cross_fade(open_editor_page):
         _await_theme(page, "light")
         switch = page.get_by_role("switch", name="Dark theme")
 
-        _slow_motion(page, 0.1)
+        cdp = page.context.new_cdp_session(page)
+        _slow_motion(cdp, 0.01)
         switch.click()
         page.evaluate(STARTED)
         fade = page.evaluate(FADE_TRANSITIONS)
@@ -178,21 +177,21 @@ def test_a_flip_is_one_cross_fade(open_editor_page):
         assert {ms for _node, _prop, _start, ms in fade} == {600}
         # The page keeps its scheme until the knob lands.
         assert page.evaluate(SCHEME) == "light"
-        _slow_motion(page, 1)
+        _slow_motion(cdp, 1)
         _await_landing(page)
         assert page.evaluate(FADE_TRANSITIONS) == []
         assert page.evaluate(TEXT) == DARK_TEXT
         assert page.evaluate(SCHEME) == "dark"
 
         # Flipped back mid-flip, each colour turns round from where it is.
-        _slow_motion(page, 0.1)
+        _slow_motion(cdp, 0.01)
         switch.click()
         page.evaluate(STARTED)
         switch.click()
         page.evaluate(STARTED)
         assert _restarted(page.evaluate(FADE_TRANSITIONS)) == []
         assert page.evaluate(SCHEME) == "dark"
-        _slow_motion(page, 1)
+        _slow_motion(cdp, 1)
         _await_landing(page)
         assert page.evaluate(FADE_TRANSITIONS) == []
         assert page.evaluate(TEXT) == DARK_TEXT

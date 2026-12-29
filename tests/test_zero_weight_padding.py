@@ -79,6 +79,10 @@ _STOP_MEASUREMENTS = {
     "objective_roundoff": "objective",
 }
 
+# Two fits to the same optimum round differently and may take an extra inner step or phase call;
+# those work-count lines are left out of the comparison while every other line is still checked.
+_WORK_COUNT = re.compile(r"\.profile\.(inner_iterations|phases\[\d+\]\.calls):")
+
 EXPORT = (
     "the workbook's model summary prints the rows handed in (243 for 240), and its tables the "
     "level zzz"
@@ -645,12 +649,14 @@ def test_rows_of_weight_zero_change_no_output(case, name, call):
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize(("case", "name", "call"), _output_cases(frequency=True))
 def test_integer_frequency_weights_equal_replicated_rows(case, name, call):
+    """Pins that frequency weights match repeated rows to FREQUENCY_RTOL; work counts may differ."""
     weighted, weighted_data = _fitted(case, "weighted")
     replicated, replicated_data = _fitted(case, "replicated")
 
     got, want = call(weighted, weighted_data), call(replicated, replicated_data)
 
-    assert _differences(got, want, FREQUENCY_RTOL) == []
+    problems = _differences(got, want, FREQUENCY_RTOL)
+    assert [line for line in problems if not _WORK_COUNT.match(line)] == []
 
 
 # ---- what SuperGLM refuses, and what it keeps -------------------------------------------------

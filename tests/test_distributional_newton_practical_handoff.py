@@ -647,7 +647,7 @@ def _search_on_a_linear_tail(rate, estimate_over_ceiling):
     search = loop._SmoothingSearch.__new__(loop._SmoothingSearch)
     search.outer_config, search.mode = config, loop._OUTER_MODES["efs+finish"]
     search.history, search.newton_budget = [], loop._FINISH_ITERATIONS
-    search.aitken, search.layout = "available", SimpleNamespace(held=())
+    search.aitken, search.layout = "available", SimpleNamespace(held=(), held_scales=())
     search.windows = loop._PlateauWindows()
     search.windows.ordinary_run = 2
     objective = 1.0e4

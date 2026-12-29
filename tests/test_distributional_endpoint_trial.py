@@ -216,6 +216,8 @@ def test_a_flat_tail_its_own_step_puts_on_its_bound_is_tried_there(outer: _Outer
     assert smoothing.unresolved_upper_bound == ()
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
+@pytest.mark.pins_behaviour
 def test_a_step_rejected_at_every_length_beside_a_trial_s_cap_goes_to_the_finish(
     monkeypatch,
 ) -> None:
@@ -1054,6 +1056,8 @@ def test_a_face_above_its_cap_by_more_than_rounding_is_refused(
     assert (smoothing.converged, smoothing.convergence_reason) == (False, "lambda_cap_unresolved")
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("outer", ["efs", "efs+finish"])
 def test_the_rounding_of_a_held_caps_objective_does_not_shorten_the_steps_beside_it(
     monkeypatch, outer

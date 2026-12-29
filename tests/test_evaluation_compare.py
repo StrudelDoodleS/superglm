@@ -346,16 +346,16 @@ def test_superlss_quantile_murphy_comparison_keeps_its_old_json() -> None:
         "schema_version": 1,
         "score": "log",
         "overall": {
-            "mean_diff": -0.020319487422687212,
-            "se": 0.009503796257951133,
-            "t": -2.1380390394719773,
+            "mean_diff": -0.0203195643782985,
+            "se": 0.009503940219476531,
+            "t": -2.1380147506249445,
             "n": 400,
         },
     }
     for key, value in pinned.items():
         assert result[key] == (pytest.approx(value, rel=1e-6) if key == "overall" else value)
     assert [row["segment"] for row in result["by_segment"]] == ["a", "b"]
-    assert result["by_segment"][0]["mean_diff"] == pytest.approx(-0.024654442825623776, rel=1e-6)
+    assert result["by_segment"][0]["mean_diff"] == pytest.approx(-0.02465476044592662, rel=1e-6)
     murphy = result["murphy"]
     assert murphy["a"] == [0.09625, 0.22375, 0.16, 0.08875, 0.055]
     assert murphy["difference"] == [0.0, -0.00875, 0.0, 0.0, 0.0]
