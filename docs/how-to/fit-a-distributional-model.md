@@ -1172,8 +1172,8 @@ than simultaneous across the whole curve. Neither plot shows that the
 generalized Pareto tail actually fits the excesses above `u`. Once you choose a
 threshold, check the fitted tail with `plot_diagnostics` (for the `u = 20,000`
 tail fitted below on the 215 excesses, the PIT Kolmogorov–Smirnov statistic is
-0.0314, $p = 0.980$, with quantile residual mean $-0.012$ and standard
-deviation 1.026). Pair the plots with a held-out log score of the claims above
+0.0310, $p = 0.982$, with quantile residual mean $-0.012$ and standard
+deviation 1.021). Pair the plots with a held-out log score of the claims above
 a high fixed point — scoring every claim below it as censored there, since a
 whole-model log score is dominated by the body and favours low thresholds — and
 check that the predictions or layers you care about are stable around `u`.
@@ -1245,8 +1245,8 @@ book_mean_excess = np.sum(w * splice.predict_mean_excess(X, v) * sv) / np.sum(w 
 ```
 
 For the `Splice` fitted at `u = 20,000` below, that book curve tracks the
-empirical mean excess closely across the tail: 42,349 against 43,295 at 10,000;
-87,029 against 81,647 at 20,000; 113,341 against 105,238 at 30,000; and 165,380
+empirical mean excess closely across the tail: 43,932 against 43,295 at 10,000;
+90,861 against 81,647 at 20,000; 119,090 against 105,238 at 30,000; and 174,903
 against 153,606 at 50,000.
 
 ### Seeing the fitted law of one row
@@ -1300,21 +1300,21 @@ already draws on log-log axes).
 
 Fitted density for a 45-year-old driver from `Splice(LogNormalLS,
 GeneralizedParetoLSS, split)` at threshold 20,000 (log density scale). The row's
-exceedance probability is 0.692%, its body mean is 1,642.73 (scale 1.081), and
-its tail has scale 20,603.81 and shape 0.720. At the threshold, the density
-steps from $3.14 \times 10^{-7}$ (body left limit) to $3.36 \times 10^{-7}$
-(tail right limit, ratio 1.070).
+exceedance probability is 0.692%, its body mean is 1,643.01 (scale 1.081), and
+its tail has scale 20,348.86 and shape 0.733. At the threshold, the density
+steps from $3.14 \times 10^{-7}$ (body left limit) to $3.40 \times 10^{-7}$
+(tail right limit, ratio 1.082).
 ```
 
 ```{figure} ../images/row-law/row_mean_excess.png
 :name: fig-row-law-row-mean-excess
-:alt: Fitted mean excess curve of a 45-year-old driver from a Splice at threshold 20,000, rising smoothly in blue across the body to 73,471 at 20,000 and continuing as a straight orange line above 20,000 to 176,105 at 60,000.
+:alt: Fitted mean excess curve of a 45-year-old driver from a Splice at threshold 20,000, rising smoothly in blue across the body to 76,350 at 20,000 and continuing as a straight orange line above 20,000 to 186,432 at 60,000.
 
 Fitted mean excess for the same 45-year-old driver. Starting from the row's
-unconditional mean (2,219.05 at 0), the expected excess rises continuously
-across the threshold (73,470.57 at 20,000) into the generalized Pareto tail's
-straight line with slope $\xi / (1 - \xi) = 2.566$ (reaching 124,788.02 at
-40,000 and 176,105.46 at 60,000).
+unconditional mean (2,239.16 at 0), the expected excess rises continuously
+across the threshold (76,349.87 at 20,000) into the generalized Pareto tail's
+straight line with slope $\xi / (1 - \xi) = 2.752$ (reaching 131,390.80 at
+40,000 and 186,431.74 at 60,000).
 ```
 
 Families without a continuous scalar density — `TweedieLSS` (point mass at

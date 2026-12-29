@@ -867,6 +867,7 @@ def build_stage1_posterior_curves(model: SuperLSS, n_train: int, out_dir: Path) 
     i90 = len(ages) - 1
 
     c_28_47 = summarize_contrast(draws, i28, i47)
+    c_47_61 = summarize_contrast(draws, i47, i61)
     c_61_78 = summarize_contrast(draws, i61, i78)
     c_78_90 = summarize_contrast(draws, i78, i90)
 
@@ -887,11 +888,11 @@ def build_stage1_posterior_curves(model: SuperLSS, n_train: int, out_dir: Path) 
 
         w, h = save_exact(fig, out_dir / "posterior_curves.png")
 
-        cx1, cy1, rx1, ry1 = box_to_ring(ax, 27.0, 44.0, 4_700.0, 5_650.0, h, pad_x=12, pad_y=12)
-        cx2, cy2, rx2, ry2 = box_to_ring(ax, 46.5, 62.0, 5_000.0, 5_800.0, h, pad_x=12, pad_y=12)
-        cx3, cy3, rx3, ry3 = box_to_ring(ax, 83.0, 90.0, 3_750.0, 7_350.0, h, pad_x=12, pad_y=8)
-        cx4, cy4, rx4, ry4 = box_to_ring(ax, 18.0, 24.0, 4_650.0, 6_500.0, h, pad_x=14, pad_y=10)
-        cx5, cy5, rx5, ry5 = box_to_ring(ax, 67.5, 79.5, 5_150.0, 6_350.0, h, pad_x=12, pad_y=12)
+        cx1, cy1, rx1, ry1 = box_to_ring(ax, 47.5, 61.0, 5_150.0, 5_800.0, h, pad_x=12, pad_y=12)
+        cx2, cy2, rx2, ry2 = box_to_ring(ax, 29.0, 45.0, 5_000.0, 5_550.0, h, pad_x=12, pad_y=12)
+        cx3, cy3, rx3, ry3 = box_to_ring(ax, 84.5, 90.0, 4_450.0, 7_350.0, h, pad_x=12, pad_y=8)
+        cx4, cy4, rx4, ry4 = box_to_ring(ax, 18.0, 24.0, 4_500.0, 5_850.0, h, pad_x=14, pad_y=10)
+        cx5, cy5, rx5, ry5 = box_to_ring(ax, 65.0, 78.5, 5_050.0, 6_000.0, h, pad_x=12, pad_y=12)
 
         rings = [
             {
@@ -971,6 +972,10 @@ def build_stage1_posterior_curves(model: SuperLSS, n_train: int, out_dir: Path) 
     print(
         f"contrast(47 - 28): P(rise)={c_28_47['share_rise']:.1%} "
         f"ci90=[{c_28_47['q05']:+,.0f}, {c_28_47['q95']:+,.0f}]"
+    )
+    print(
+        f"contrast(61 - 47): P(rise)={c_47_61['share_rise']:.1%} "
+        f"ci90=[{c_47_61['q05']:+,.0f}, {c_47_61['q95']:+,.0f}]"
     )
     print(
         f"contrast(78 - 61): P(rise)={c_61_78['share_rise']:.1%} "

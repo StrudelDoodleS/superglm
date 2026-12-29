@@ -27,10 +27,10 @@ click any note to highlight its ring.
       <svg class="sg-marked__overlay" viewBox="0 0 1440 990" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div></div>
     <ol class="sg-marked__notes">
-      <li class="sg-marked__item" data-kind="fine" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Whole-graph sup-t band clears zero around the threshold</strong><span class="sg-marked__tag">fine</span></div><p>The splice&#x27;s gain peaks at threshold 24,310 (z times gain 3.03). Across 17,620 to 27,064 and 30,129 to 33,541, the shaded 95% simultaneous sup-t band (critical value 3.279 across 200 thresholds) stays cleanly above zero. Overall paired CRPS drops by -2.9985 (SE 0.7349, t = -4.080).</p></div></li>
-      <li class="sg-marked__item" data-kind="note" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Each curve&#x27;s area equals that model&#x27;s mean CRPS</strong><span class="sg-marked__tag">note</span></div><p>Top panel: integrating z times Brier score over log z gives the curve area — 1750.0000 for the splice (exact mean CRPS 1750.0019, gap 1.91e-03) and 1753.0102 for the log-normal (exact 1753.0004, gap -9.86e-03). Because both curves sit almost on top of each other at full scale, read the bottom difference panel to see where they separate.</p></div></li>
-      <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Pointwise dots peek above zero while sup-t still covers it</strong><span class="sg-marked__tag">note</span></div><p>In the body near 2,844, the inner dotted 95% pointwise band (1.96 SE) briefly clears zero while the outer shaded 95% sup-t band (3.279 SE) still straddles zero. Scanning 200 thresholds makes pointwise bands cross zero by luck; use the sup-t band for local claims, and read the overall paired CRPS t alongside it.</p></div></li>
-      <li class="sg-marked__item" data-kind="note" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The 25,000 splice threshold and tail CRPS above it</strong><span class="sg-marked__tag">note</span></div><p>The vertical dashed line marks 25,000, where the truncated log-normal body meets the generalised Pareto tail. Integrating only above 25,000 gives threshold-weighted tail CRPS: 280.0590 for the splice against 280.9443 for one log-normal (difference -0.8853, t = -3.019 across all 8,846 claims, 133 above 25,000).</p></div></li>
+      <li class="sg-marked__item" data-kind="fine" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Whole-graph sup-t band clears zero around the threshold</strong><span class="sg-marked__tag">fine</span></div><p>The splice&#x27;s gain peaks at threshold 24,310 (z times gain 3.02). Across 17,620 to 27,064 and 30,129 to 33,541, the shaded 95% simultaneous sup-t band (critical value 3.278 across 200 thresholds) stays cleanly above zero. Overall paired CRPS drops by -3.0081 (SE 0.7340, t = -4.098).</p></div></li>
+      <li class="sg-marked__item" data-kind="note" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Each curve&#x27;s area equals that model&#x27;s mean CRPS</strong><span class="sg-marked__tag">note</span></div><p>Top panel: integrating z times Brier score over log z gives the curve area — 1749.9974 for the splice (exact mean CRPS 1749.9991, gap 1.71e-03) and 1753.0172 for the log-normal (exact 1753.0072, gap -1.00e-02). Because both curves sit almost on top of each other at full scale, read the bottom difference panel to see where they separate.</p></div></li>
+      <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Pointwise dots peek above zero while sup-t still covers it</strong><span class="sg-marked__tag">note</span></div><p>In the body near 2,844, the inner dotted 95% pointwise band (1.96 SE) briefly clears zero while the outer shaded 95% sup-t band (3.278 SE) still straddles zero. Scanning 200 thresholds makes pointwise bands cross zero by luck; use the sup-t band for local claims, and read the overall paired CRPS t alongside it.</p></div></li>
+      <li class="sg-marked__item" data-kind="note" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The 25,000 splice threshold and tail CRPS above it</strong><span class="sg-marked__tag">note</span></div><p>The vertical dashed line marks 25,000, where the truncated log-normal body meets the generalised Pareto tail. Integrating only above 25,000 gives threshold-weighted tail CRPS: 280.0596 for the splice against 280.9428 for one log-normal (difference -0.8832, t = -3.019 across all 8,846 claims, 133 above 25,000).</p></div></li>
       <li class="sg-marked__item" data-kind="ignore" data-ring-id="5"><span class="sg-marked__dot" aria-hidden="true">5</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Ignore: far tail flattens to zero because large claims are rare</strong><span class="sg-marked__tag">ignore</span></div><p>Near the largest claim (178,444), both curves and their difference collapse toward zero because very few claims sit past 100k. Do not read a flat right edge as proof that the far tail is right: check threshold stability, exceedance reliability and return levels instead.</p></div></li>
     </ol>
   </div>
@@ -39,11 +39,11 @@ click any note to highlight its ring.
   "width": 1440,
   "height": 990,
   "rings": [
-    {"id": 1, "kind": "fine", "cx": 1057, "cy": 640, "rx": 72, "ry": 175, "r": 0, "bx": 1157, "by": 608},
+    {"id": 1, "kind": "fine", "cx": 1057, "cy": 641, "rx": 72, "ry": 176, "r": 0, "bx": 1157, "by": 609},
     {"id": 2, "kind": "note", "cx": 722, "cy": 138, "rx": 134, "ry": 69, "r": 0, "bx": 884, "by": 128},
-    {"id": 3, "kind": "note", "cx": 691, "cy": 755, "rx": 91, "ry": 129, "r": 0, "bx": 572, "by": 735},
+    {"id": 3, "kind": "note", "cx": 691, "cy": 756, "rx": 91, "ry": 129, "r": 0, "bx": 572, "by": 736},
     {"id": 4, "kind": "note", "cx": 1061, "cy": 221, "rx": 52, "ry": 60, "r": 0, "bx": 1141, "by": 205},
-    {"id": 5, "kind": "ignore", "cx": 1326, "cy": 797, "rx": 75, "ry": 40, "r": 0, "bx": 1326, "by": 729}
+    {"id": 5, "kind": "ignore", "cx": 1326, "cy": 798, "rx": 75, "ry": 40, "r": 0, "bx": 1326, "by": 730}
   ]
 }
   </script>
@@ -73,8 +73,8 @@ click any note to highlight its ring.
       <svg class="sg-marked__overlay" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div></div>
     <ol class="sg-marked__notes">
-      <li class="sg-marked__item" data-kind="problem" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Constant spread punches above its luck line</strong><span class="sg-marked__tag">problem</span></div><p>For one spread across every age (blue), MCB(z) leaves its dashed blue luck line at 110 of the 900 thresholds (from 15,618 to 111,776). Total MCB is 12.071 against a luck total of 4.954 (p = 0.025, CRPS 1756.2199, DSC 16.654, UNC 1760.803): forcing one CV across ages miscalibrates large-claim probabilities.</p></div></li>
-      <li class="sg-marked__item" data-kind="fine" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Age-varying spread sits at its luck line with 0 thresholds outside</strong><span class="sg-marked__tag">fine</span></div><p>Letting spread vary with driver age (orange) cuts total MCB to 8.572 (CRPS 1753.0004, DSC 16.374, UNC 1760.803) with 0 of the 900 thresholds leaving its dashed orange luck line. Its total MCB sits right at its luck total of 7.856 (p = 0.050, the second-smallest rank 39 redraws can produce): treat it as sitting at its luck line, not cleanly below it.</p></div></li>
+      <li class="sg-marked__item" data-kind="problem" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Constant spread punches above its luck line</strong><span class="sg-marked__tag">problem</span></div><p>For one spread across every age (blue), MCB(z) leaves its dashed blue luck line at 110 of the 900 thresholds (from 15,618 to 111,776). Total MCB is 12.057 against a luck total of 4.970 (p = 0.025, CRPS 1756.2209, DSC 16.639, UNC 1760.803): forcing one CV across ages miscalibrates large-claim probabilities.</p></div></li>
+      <li class="sg-marked__item" data-kind="fine" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Age-varying spread sits at its luck line with 0 thresholds outside</strong><span class="sg-marked__tag">fine</span></div><p>Letting spread vary with driver age (orange) cuts total MCB to 8.584 (CRPS 1753.0072, DSC 16.379, UNC 1760.803) with 0 of the 900 thresholds leaving its dashed orange luck line. Its total MCB sits right at its luck total of 7.869 (p = 0.050, the second-smallest rank 39 redraws can produce): treat it as sitting at its luck line, not cleanly below it.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Each model has its own whole-curve luck line</strong><span class="sg-marked__tag">note</span></div><p>Each dashed line redraws outcomes from that model&#x27;s own fitted law (39 redraws, each read at all 900 thresholds) and scales them to hold 95% simultaneously across every threshold. Two models with different spreads have different luck lines, so always compare a solid curve against its own dashed line.</p></div></li>
       <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Ignore: MCB(z) tapers off in the sparse far tail</strong><span class="sg-marked__tag">ignore</span></div><p>Past 100k, only a few claims remain, so z times MCB(z) shrinks toward zero even when the tail family is a single log-normal. Calibration by threshold cannot clear an extreme tail on its own.</p></div></li>
     </ol>
@@ -84,10 +84,10 @@ click any note to highlight its ring.
   "width": 1440,
   "height": 900,
   "rings": [
-    {"id": 1, "kind": "problem", "cx": 1030, "cy": 682, "rx": 76, "ry": 58, "r": 0, "bx": 926, "by": 656},
-    {"id": 2, "kind": "fine", "cx": 730, "cy": 709, "rx": 123, "ry": 57, "r": 0, "bx": 579, "by": 689},
-    {"id": 3, "kind": "note", "cx": 1014, "cy": 382, "rx": 93, "ry": 105, "r": 0, "bx": 893, "by": 362},
-    {"id": 4, "kind": "ignore", "cx": 1319, "cy": 769, "rx": 82, "ry": 53, "r": 0, "bx": 1319, "by": 688}
+    {"id": 1, "kind": "problem", "cx": 1030, "cy": 680, "rx": 76, "ry": 58, "r": 0, "bx": 926, "by": 654},
+    {"id": 2, "kind": "fine", "cx": 730, "cy": 708, "rx": 123, "ry": 57, "r": 0, "bx": 579, "by": 688},
+    {"id": 3, "kind": "note", "cx": 1014, "cy": 374, "rx": 93, "ry": 107, "r": 0, "bx": 893, "by": 354},
+    {"id": 4, "kind": "ignore", "cx": 1319, "cy": 768, "rx": 82, "ry": 54, "r": 0, "bx": 1319, "by": 686}
   ]
 }
   </script>
@@ -109,14 +109,14 @@ tail above it, and works directly with `superglm.crps_by_threshold`,
   per-row `log`, `crps`, and one `twcrps_<t>` column per requested threshold.
   Passing `thresholds=(u,)` at the splice's own threshold scores the tail alone:
   on the 8,846 simulated held-out claims above, tail CRPS above `25,000` falls
-  from `280.9443` (one log-normal) to `280.0590` (splice), a paired difference
-  of `-0.8853` ($t = -3.019$). Right-censored claims carry only a lower bound,
+  from `280.9428` (one log-normal) to `280.0596` (splice), a paired difference
+  of `-0.8832` ($t = -3.019$). Right-censored claims carry only a lower bound,
   so `scores` scores them under `which=("log",)` (`-log P(Y > y)`) and refuses
   CRPS in words when any row is censored.
 - **`sg.compare(splice, lognormal, X, y, which="crps")`** (or
   `splice.compare(lognormal, X, y, which="crps")`) pairs any `Splice`,
-  `SuperLSS`, or `SuperGLM` row by row on exact CRPS (`-2.9985`, SE `0.7349`,
-  $t = -4.080$ above) or log score (`which="log"`), with optional `by=` and
+  `SuperLSS`, or `SuperGLM` row by row on exact CRPS (`-3.0081`, SE `0.7340`,
+  $t = -4.098$ above) or log score (`which="log"`), with optional `by=` and
   `clusters=`.
 - **`splice.residuals(X, y)` and `splice.actual_expected(X, y, covariate)`**
   check calibration by input. Quantile residuals are $\Phi^{-1}(F(y))$ (with
@@ -322,9 +322,9 @@ be drawn, the editor keeps the model's own law, and the split line above the cha
 
 ```{raw} html
 <div class="sg-say">
-  <p>&ldquo;Each point along the bottom is a claim-amount threshold z, and the area under each curve is that model&#x27;s exact mean CRPS — 1750.0019 for the splice against 1753.0004 for one log-normal.&rdquo;</p>
-  <p>&ldquo;The splice wins cleanly around the 25,000 threshold: the 95% simultaneous sup-t band clears zero from 17,620 to 27,064 and 30,129 to 33,541, lowering overall CRPS by -2.9985 (t = -4.080) and tail CRPS above 25,000 by -0.8853 (t = -3.019).&rdquo;</p>
-  <p>&ldquo;On calibration by threshold, forcing one spread for every age puts MCB at 12.071 against a luck total of 4.954 (p = 0.025, 110 of 900 thresholds outside); letting spread vary with age brings 0 of 900 thresholds outside and places MCB at 8.572, right at its luck line of 7.856 (p = 0.050).&rdquo;</p>
+  <p>&ldquo;Each point along the bottom is a claim-amount threshold z, and the area under each curve is that model&#x27;s exact mean CRPS — 1749.9991 for the splice against 1753.0072 for one log-normal.&rdquo;</p>
+  <p>&ldquo;The splice wins cleanly around the 25,000 threshold: the 95% simultaneous sup-t band clears zero from 17,620 to 27,064 and 30,129 to 33,541, lowering overall CRPS by -3.0081 (t = -4.098) and tail CRPS above 25,000 by -0.8832 (t = -3.019).&rdquo;</p>
+  <p>&ldquo;On calibration by threshold, forcing one spread for every age puts MCB at 12.057 against a luck total of 4.970 (p = 0.025, 110 of 900 thresholds outside); letting spread vary with age brings 0 of 900 thresholds outside and places MCB at 8.584, right at its luck line of 7.869 (p = 0.050).&rdquo;</p>
   <p>&ldquo;Past 100k the curves flatten toward zero because large claims are rare — CRPS by threshold cannot clear the far tail, so we check threshold stability, exceedance reliability and return levels beside it.&rdquo;</p>
 </div>
 ```

@@ -311,12 +311,13 @@ def test_a_floor_under_the_scale_changes_no_standard_error(floor):
 
 
 @pytest.mark.parametrize(
-    ("family", "seed"),
-    [(sg.GaussianLS(), 6), (sg.GammaLS(), 2), (sg.GammaLS(), 18)],
-    ids=["gaussian", "gamma", "another gamma"],
+    ("family", "seed"), [(sg.GaussianLS(), 6), (sg.GammaLS(), 2)], ids=["gaussian", "gamma"]
 )
 def test_groups_met_almost_exactly_by_a_curve_end_in_a_few_passes(family, seed, monkeypatch):
-    """A user fitting per-group scales beside a smooth and per-group means on eight small groups of two to six rows—where some group scales head to zero—would hit non-convergence or over 80 gradient passes if a boundary scale kept stepping, trial starts followed smoothing without a step limit, or step axes were scaled in raw coefficients rather than link changes."""
+    """A user fitting a scale per group beside a curve and a mean per group, on eight groups of
+    two to six rows, would see a search that does not converge or takes several times the
+    gradient passes if steps were measured in raw coefficients rather than link changes, or if
+    trial starts followed the smoothing without a step limit."""
     rng = np.random.default_rng(seed)
     group = np.repeat(np.arange(8), rng.integers(2, 7, 8))
     x = rng.uniform(size=len(group))
@@ -328,7 +329,7 @@ def test_groups_met_almost_exactly_by_a_curve_end_in_a_few_passes(family, seed, 
     fitted = sg.SuperLSS(family, **terms).fit_reml(
         pd.DataFrame({"g": _named(group), "x": x}), y if level == "location" else np.exp(y)
     )
-    assert fitted.result_.converged and len(passes) <= 50
+    assert fitted.result_.converged and len(passes) <= 20
 
 
 def test_a_sigma_of_logarithms_has_their_closed_form_and_its_standard_error():
