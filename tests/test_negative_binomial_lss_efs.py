@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 import warnings
+from dataclasses import replace
 from fractions import Fraction
 
 import numpy as np
@@ -18,6 +20,7 @@ from superglm import SuperLSS, cat, s
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.distributional import NegativeBinomialLS, PoissonLS, Predictor
 from superglm.distributional.posterior import posterior_covariance
+from superglm.distributional.smoothing import counter_curvature, derivatives
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from superglm.features import Spline
 from superglm.types import LambdaPolicy
@@ -481,7 +484,9 @@ def test_a_size_that_no_longer_matters_is_said_to_be_the_poisson_limit(seed, sai
         _, error = model.predict_link(frame[:1], se_fit=True)
         bound = model.posterior_bounds(frame[:1], ("quantile", 0.9)).iloc[0, -1]
     assert np.isfinite(error["mean"].iloc[0])
-    assert np.isnan(error["theta"].iloc[0]) == np.isnan(bound) == said
+    assert np.isnan(error["theta"].iloc[0]) == said
+    # At the Poisson limit, predictive draws follow the Poisson count law and keep a finite quantile interval.
+    assert np.isfinite(bound)
 
 
 def test_the_corrected_errors_of_a_size_at_its_limit_are_the_poisson_fits() -> None:
@@ -612,6 +617,165 @@ def test_a_size_beside_many_thin_groups_is_the_reml_estimate() -> None:
     link, error = model.predict_link(frame[:1], se_fit=True)
     assert np.exp(link["theta"].iloc[0]) == pytest.approx(1.17547, rel=2e-4)
     assert 0.2 < error["theta"].iloc[0] < 1.0  # Published covariance retains the size row.
+
+
+def _one_spread_group_of_twelve() -> tuple[pd.DataFrame, np.ndarray]:
+    """Return 600 counts across twelve groups with a smooth in ``x``: group ``a`` has size 2 and the other eleven are Poisson."""
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({"x": rng.random(600), "g": rng.choice(list("abcdefghijkl"), 600)})
+    mean = np.exp(1.0 + np.sin(5.0 * frame["x"]))
+    spread = rng.negative_binomial(2.0, 2.0 / (2.0 + mean))
+    return frame, np.where(frame["g"] == "a", spread, rng.poisson(mean)).astype(np.float64)
+
+
+@pytest.mark.parametrize(
+    "book", [lambda: _counts_without_extra_spread(5), _one_spread_group_of_twelve]
+)
+def test_groups_of_the_size_without_extra_spread_go_to_the_poisson_limit(book) -> None:
+    """A user fitting a negative binomial size random effect where some or all groups are Poisson would see the smoothing search run towards the edge where the penalised mode ceases to exist (270 coefficient fits without converging and -4.1 size EDF on the all-Poisson sample) or pull Poisson-group means away from ``PoissonLS``.
+
+    Checks convergence, non-negative ``theta:g`` EDF and mean agreement with ``PoissonLS`` on the
+    Poisson groups.
+    """
+    frame, y = book()
+    size, poisson_fit = (
+        _fitted_quietly(family, frame, y, [s("x"), cat("g")], **parts)
+        for family, parts in ((NegativeBinomialLS(), {"theta": [sg.re("g")]}), (PoissonLS(), {}))
+    )
+    assert size.result_.converged, size.smoothing_convergence_reason_
+    assert size.result_.term_edf["theta:g"] >= 0.0
+    rows = frame["g"] != "a"
+    ratio = np.asarray(size.predict(frame[rows])) / np.asarray(poisson_fit.predict(frame[rows]))
+    assert np.mean(np.abs(ratio - 1.0)) < 0.02
+
+
+def _twelve_groups(spread_out: bool) -> tuple[pd.DataFrame, np.ndarray]:
+    """Return 288 counts in twelve groups of 24: negative binomial with group sizes from 0.6 to 8.0 when ``spread_out``, or Poisson otherwise."""
+    rng = np.random.default_rng(105)
+    group = np.repeat(np.arange(12), 24)
+    rng.integers(0, 6, 288)
+    frame = pd.DataFrame({"x": rng.random(288), "g": group.astype(str)})
+    mean = np.exp(0.6 + 0.8 * np.sin(6.0 * frame["x"]))
+    spread = np.geomspace(0.6, 8.0, 12)[group]
+    drawn = rng.negative_binomial(spread, spread / (mean + spread))
+    return frame, (drawn if spread_out else rng.poisson(mean)).astype(np.float64)
+
+
+def test_a_size_s_groups_at_the_poisson_limit_have_no_p_value() -> None:
+    """A user testing a size random effect whose data curve against its smoothing penalty would see p-values that are far too small (rejecting 13 to 28 % of null samples at the 5 % level) because the test has no reference distribution there.
+
+    Leaves the p-value blank with an explanatory note in both ``term_test()`` and ``summary()``
+    at the Poisson limit, while keeping the test when every group has overdispersion.
+    """
+    tests = {}
+    for spread_out in (False, True):
+        frame, y = _twelve_groups(spread_out)
+        fitted = _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x", k=7)], theta=[sg.re("g")])
+        tests[spread_out] = fitted.term_test("theta", "g")
+        row = fitted.summary().query("parameter == 'theta' and term == 'g'").iloc[0]
+        np.testing.assert_equal(row["p_value"], tests[spread_out].p_value)
+    limit, spread = tests.values()
+    assert limit.edf > 0.0 and np.isnan(limit.p_value) and "near its limit" in limit.note
+    assert spread.p_value < 0.05 and not spread.note
+
+
+def _twelve_even_groups() -> tuple[pd.DataFrame, np.ndarray]:
+    """Return 420 counts in twelve groups of 35: the first group has size 1.5 and the other eleven are Poisson."""
+    rng = np.random.default_rng(1)
+    mean, size = (
+        np.linspace(2.5, 3.5, 12)[:, None],
+        np.where(np.arange(12) == 0, 1.5, 30.0)[:, None],
+    )
+    spread = rng.negative_binomial(size, size / (mean + size), size=(12, 35))
+    y = np.where(size < 20.0, spread, rng.poisson(mean, size=(12, 35)))
+    return pd.DataFrame({"g": np.repeat(np.arange(12).astype(str), 35)}), y.ravel().astype(float)
+
+
+def test_a_group_with_spread_of_its_own_is_not_called_poisson() -> None:
+    """A user with one overdispersed group (fitted size around 2.9) beside eleven Poisson groups (sizes around 8,000) would see a warning reporting "420 of 420" rows at the Poisson limit and advising the Poisson family if limit rows were not judged by each row's fitted law.
+
+    Checks that the warning counts only the 385 of 420 Poisson-limit rows and omits the
+    Poisson-family recommendation while one group retains finite overdispersion.
+    """
+    frame, y = _twelve_even_groups()
+    fitted = _fitted_quietly(NegativeBinomialLS(), frame, y, [cat("g")], theta=[sg.re("g")])
+    sizes = fitted.predict_parameters(frame)["theta"]
+    assert sizes[:35].max() < 5.0 and sizes[35:].min() > 1000.0
+    (said,) = [text for text in fitted.result_.warnings if "Poisson limit" in text]
+    assert " 385 of 420 rows" in said and "Poisson family" not in said
+
+
+def _spread_in_every_group() -> tuple[pd.DataFrame, np.ndarray]:
+    """Return 1,200 negative binomial counts across four groups with distinct sizes (0.7, 1.5, 3 and 6) and a smooth in ``x``."""
+    rng = np.random.default_rng(2)
+    frame = pd.DataFrame({"x": rng.random(1200), "g": rng.choice(list("abcd"), 1200)})
+    mean, own = np.exp(1.0 + np.sin(5.0 * frame["x"])), frame["g"].map(dict(a=0.7, b=1.5, c=3, d=6))
+    return frame, rng.negative_binomial(own, own / (own + mean)).astype(np.float64)
+
+
+def test_a_fit_whose_data_curve_with_every_penalty_forms_no_directions(monkeypatch) -> None:
+    """A user fitting an ordinary size random effect whose data curve with every smoothing penalty would pay roughly a third more runtime on a 450-level effect if every coefficient fit ran two eigendecompositions and an inverse.
+
+    Checks that each coefficient fit is tested at most once during the search and that a single
+    Cholesky factor rules out counter-curvature without any eigendecomposition.
+    """
+    ask, eigh, asked, formed = counter_curvature.counter_curvature, np.linalg.eigh, [], []
+
+    def counted(matrix, *args, **kwargs):
+        if sys._getframe(1).f_code.co_filename == counter_curvature.__file__:
+            formed.append(matrix.shape)
+        return eigh(matrix, *args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "eigh", counted)
+    monkeypatch.setattr(
+        counter_curvature,
+        "counter_curvature",
+        lambda layout, fit, inverse=None: asked.append(fit) or ask(layout, fit, inverse),
+    )
+    frame, y = _spread_in_every_group()
+    model = _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x", k=8)], theta=[sg.re("g")])
+    assert model.result_.converged
+    assert not formed
+    assert len(asked) == len({id(fit) for fit in asked}) >= 3
+
+
+@pytest.mark.pins_behaviour
+def test_a_size_random_effect_with_spread_in_every_group_is_as_it_was() -> None:
+    """Pins the fitted group sizes and ``theta:g`` effective degrees of freedom when every group is overdispersed and the data curve with the smoothing penalty."""
+    frame, y = _spread_in_every_group()
+    model = _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x", k=8)], theta=[sg.re("g")])
+    assert model.result_.converged
+    new = pd.DataFrame({"x": 0.5, "g": list("abcd")})
+    np.testing.assert_allclose(
+        model.predict_parameters(new)["theta"], [0.683591, 1.325762, 2.917944, 7.671035], rtol=1e-5
+    )
+    assert model.result_.term_edf["theta:g"] == pytest.approx(2.900036, rel=1e-5)
+
+
+def test_a_search_stops_where_the_exact_hessian_leaves_nothing_to_move(monkeypatch) -> None:
+    """A smoothing search whose gradient pass estimates a non-zero held-size step near the Poisson limit would take vanishing steps until the iteration limit and report non-convergence if the Newton endgame ignored that the exact LAML Hessian leaves nothing to move.
+
+    Forces the gradient pass to request a held-size move on every iteration and checks that the
+    endgame still terminates as stationary once the exact Hessian confirms convergence.
+    """
+    one = derivatives._gradient_pass
+
+    def asking(*args, **kwargs):
+        made = one(*args, **kwargs)
+        held, count = made.result.held, len(made.result.names)
+        slope = held.gradient[:, None] / max(held.gradient @ held.gradient, 1e-30)
+        held = replace(
+            held,
+            length=max(held.length, 0.005),
+            response=held.response + slope @ np.ones((1, count)),
+            reduction=held.reduction + 1e3 * np.eye(count),
+        )
+        return replace(made, result=replace(made.result, held=held))
+
+    monkeypatch.setattr(derivatives, "_gradient_pass", asking)
+    frame, y = _overdispersed_fixture()
+    model = _fitted_quietly(NegativeBinomialLS(), frame, y, [s("x_mean", k=8)])
+    assert model.smoothing_convergence_reason_ == "stationary"
 
 
 def test_size_reaching_its_poisson_limit_during_selection_still_converges() -> None:
@@ -791,10 +955,12 @@ def test_forced_poisson_limit_rows_are_counted_under_prior_weights() -> None:
 def test_limit_row_message_names_the_remedy_the_size_can_take() -> None:
     """A constant size is offered only when one is identified, with what it must drop."""
     say = NegativeBinomialLS().limit_row_disclosure
-    both = say(3, 9, True, True)
-    terms = say(3, 9, True, False)
-    none = say(3, 9, False, True)
-    assert "3 of 9 rows have a size at the Poisson limit" in both
+    both = say(9, 9, True, True)
+    terms = say(9, 9, True, False)
+    none = say(9, 9, False, True)
+    # When only some rows sit at the Poisson limit, the warning must not recommend the Poisson family.
+    assert not any("Poisson family" in say(3, 9, offered, False) for offered in (True, False))
+    assert "9 of 9 rows have a size at the Poisson limit" in both
     assert "singular in a size direction" in both and "not identified" in both
     assert "(family.theta() with no terms and no size offset) or the Poisson family" in both
     assert "(family.theta() with no terms) or the Poisson family" in terms
@@ -1069,7 +1235,7 @@ def test_a_size_coefficient_the_terminal_rank_cannot_estimate_is_disclosed(
     (entry,) = _forced_entries(fit_state, at_limit, null=(indicator,))
     assert f"{int(at_limit.sum())} of 240 rows have a size at the Poisson limit" in entry
     assert "singular in a size direction" in entry
-    assert f"Fit a constant size (family.theta() with {dropped}) or the Poisson family" in entry
+    assert f"Fit a constant size (family.theta() with {dropped}) instead." in entry
 
 
 def test_a_singular_direction_outside_the_size_block_is_not_disclosed() -> None:
@@ -1102,7 +1268,7 @@ def test_a_size_coefficient_collinear_with_another_is_disclosed() -> None:
     at_limit = (frame["g"] == "a").to_numpy()
     (entry,) = _forced_entries(fit_state, at_limit, rank=rank)
     assert f"{int(at_limit.sum())} of 240 rows have a size at the Poisson limit" in entry
-    assert "Fit a constant size (family.theta() with no terms) or the Poisson family" in entry
+    assert "Fit a constant size (family.theta() with no terms) instead." in entry
 
 
 def test_tiny_nonzero_curvature_is_judged_by_the_fits_rank_decision() -> None:
@@ -1153,7 +1319,7 @@ def test_a_size_coefficient_unestimable_within_a_face_is_disclosed() -> None:
     at_limit = (frame["g"] == "a").to_numpy()
     (entry,) = _forced_entries(fit_state, at_limit, face=face, reduced=singular)
     assert f"{int(at_limit.sum())} of 240 rows have a size at the Poisson limit" in entry
-    assert "Fit a constant size (family.theta() with no terms) or the Poisson family" in entry
+    assert "Fit a constant size (family.theta() with no terms) instead." in entry
 
 
 def test_a_singular_direction_outside_the_size_block_on_a_face_is_not_disclosed() -> None:
@@ -1257,7 +1423,7 @@ def test_size_at_the_poisson_limit_is_disclosed_with_its_row_count() -> None:
     for messages in ([str(w.message) for w in caught], list(model.result_.warnings)):
         (entry,) = [m for m in messages if "rows have a size at the" in m]
         assert f"{expected} of {len(response)} rows have a size at the Poisson limit" in entry
-        assert "constant size" in entry and "Poisson family" in entry
+        assert "constant size" in entry and "Poisson family" not in entry
 
     frame, response = _overdispersed_fixture()
     with warnings.catch_warnings():

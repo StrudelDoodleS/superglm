@@ -27,7 +27,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -62,6 +62,11 @@ from superglm.distributional.family import (
 from superglm.distributional.layout import SCALE_POWERS, StackedLayout, predictor_values
 from superglm.distributional.results.endpoint_evidence import ANALYTIC_DIRECTION_AUTHORITY
 from superglm.distributional.results.solver import DenseSolverResult
+from superglm.distributional.smoothing.counter_curvature import (
+    CounterCurvature,
+    counter_curvature,
+    of_a_search,
+)
 from superglm.distributional.smoothing.endpoint_direction import (
     DEFAULT_STEP,
     FINITE_DIFFERENCE_AUTHORITY,
@@ -181,6 +186,8 @@ class LamlDerivatives:
     When the layout holds coefficients (``smoothing.held``), ``held`` carries their
     Newton step, ``hessian`` is profiled over them via Schur complement, and
     ``response`` gives the total coefficient derivative ``dbeta/drho`` by column.
+    ``counter`` is the largest fraction of a limited parameter's penalty curvature offset by
+    counter-curved data (``0.0`` when none; see ``smoothing.counter_curvature``).
     """
 
     names: tuple[str, ...]
@@ -195,6 +202,7 @@ class LamlDerivatives:
     provenance: tuple[object, ...]
     held: HeldStep | None = None
     response: NDArray[np.float64] | None = None
+    counter: float = 0.0
 
     def __post_init__(self) -> None:
         names = tuple(self.names)
@@ -797,7 +805,8 @@ def _second_contractions(
             _row_dots(weighted, second[pair][rows], second_rows[at, rows])
         if error_rows is None and norm_rows is None:
             return
-        trace = np.sum(weighted[:, diagonal], axis=1)
+        # Adjusted row leverage traces can be negative after subtracting counter-curved directions.
+        trace = np.abs(np.sum(weighted[:, diagonal], axis=1))
         absolute = np.abs(weighted, out=weighted)
         if error_rows is not None:
             for at, pair in enumerate(pairs):
@@ -835,6 +844,23 @@ def _leverage_blocks(
             product = local[left] @ inverse[slices[left], slices[right]]
             blocks[rows, channel] = np.einsum("ij,ij->i", product, local[right])
     return blocks
+
+
+def _take_curved(
+    blocks: NDArray[np.float64],
+    matrices: tuple[Any, ...],
+    slices: tuple[slice, ...],
+    curved: CounterCurvature,
+) -> None:
+    """Subtract ``curved.taken``-weighted ``X_i w w' X_i^T`` from packed row leverages in place."""
+    chunk = matrix_row_chunk(matrices, _ROW_CHUNK)
+    for start in range(0, len(blocks), chunk):
+        rows = slice(start, min(start + chunk, len(blocks)))
+        along = [
+            matrix[rows] @ curved.bent[own] for matrix, own in zip(matrices, slices, strict=True)
+        ]
+        for channel, (left, right) in enumerate(packed_pairs(len(matrices))):
+            blocks[rows, channel] -= (along[left] * along[right]) @ curved.taken
 
 
 def _packed_weights(k_parameters: int) -> NDArray[np.float64]:
@@ -1464,6 +1490,7 @@ class _GradientPass(_RowPass):
     third_vector: NDArray[np.float64]
     held_curvature: NDArray[np.float64]
     held_coupling: NDArray[np.float64]
+    curved: CounterCurvature | None
     result: LamlDerivatives
 
     def matches(
@@ -1601,13 +1628,14 @@ def _read_rows(
     *,
     fit: DenseSolverResult,
     inverse: Matrix,
+    curved: CounterCurvature | None,
     dense_matrices: Sequence[PredictorMatrix],
     tables: BinnedRows | None,
     differenced: tuple[type[Exception], ...] = _REFUSALS,
 ) -> _RowReading:
-    """``fit``'s rows with the leverages of ``inverse``.
+    """Return row derivatives of ``fit`` and packed leverages of ``inverse``, less ``curved`` adjustments.
 
-    ``differenced``: the errors of the family's own directions that leave it without any.
+    ``differenced`` lists family directional-derivative exceptions that trigger finite-difference fallback.
     """
     source = fit.terminal_curvature.actual_source
     substitute = source != "observed"
@@ -1661,6 +1689,8 @@ def _read_rows(
     )
     if leverages is None:
         leverages = _leverage_blocks(matrices, slices, np.asarray(inverse))
+    if curved is not None:
+        _take_curved(leverages, matrices, slices, curved)
     return _RowReading(
         layout=layout,
         tables=tables,
@@ -1734,13 +1764,15 @@ def _fit_rows(
 ) -> _RowReading:
     """Read row derivatives of ``fit`` outside a search using its determinant inverse in bounded chunks."""
     chunk = min(_ROW_CHUNK, fit.resolved_chunk_size or _ROW_CHUNK)
+    inverse = determinant_inverse(layout, fit)
     return _read_rows(
         family,
         layout,
         y,
         likelihood_plan,
         fit=fit,
-        inverse=determinant_inverse(layout, fit),
+        inverse=inverse,
+        curved=counter_curvature(layout, fit, inverse),
         dense_matrices=bounded_predictor_matrices(layout, chunk_size=chunk),
         tables=tables,
         differenced=(UnsupportedLikelihoodContractError,),
@@ -1909,6 +1941,7 @@ def _gradient_pass(
     if beta.shape != (width,):
         raise ValueError("fit coefficients do not match the layout width")
     inverse: Matrix = inputs.inverse if inputs is not None else determinant_inverse(layout, fit)
+    curved = of_a_search(layout, fit, inverse)
     reading = _read_rows(
         family,
         layout,
@@ -1916,6 +1949,7 @@ def _gradient_pass(
         likelihood_plan,
         fit=fit,
         inverse=inverse,
+        curved=curved,
         dense_matrices=dense_matrices,
         tables=tables,
     )
@@ -1935,6 +1969,11 @@ def _gradient_pass(
         ]
     )
     inverse_traces, product_traces = _penalty_traces(inverse, estimated)
+    if curved is not None:
+        inverse_traces = [
+            own + curved.trace_gain(component)
+            for own, component in zip(inverse_traces, estimated, strict=True)
+        ]
     trace = np.array([lambda_values[k] * inverse_traces[k] for k in range(count)])
     beta_k = [-(inverse @ (lambda_values[k] * penalty_beta[k])) for k in range(free)]
     held_directions, held_score, held_curvature = held_response(layout, fit, inverse)
@@ -2036,6 +2075,7 @@ def _gradient_pass(
         evaluations=rows_pass.evaluations,
         provenance=provenance,
         held=held,
+        counter=0.0 if curved is None else 1.0 - 1.0 / float(curved.shares[-1]),
     )
     return _GradientPass(
         **vars(rows_pass),
@@ -2060,6 +2100,7 @@ def _gradient_pass(
         third_vector=third_vector,
         held_curvature=held_curvature,
         held_coupling=held_coupling,
+        curved=curved,
         result=result,
     )
 
@@ -2255,6 +2296,8 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
 
     # Store H_k @ beta_j (j <= k) and each direction's H-metric norm when H_k is first formed.
     images: dict[int, NDArray[np.float64]] = {}
+    turned = np.zeros((width, 0)) if p.curved is None else p.curved.bent
+    turns: dict[int, NDArray[np.float64]] = {}
     relative_norm = np.zeros(count, dtype=np.float64)
 
     def solved(block: NDArray[np.float64], low: int) -> NDArray[np.float64]:
@@ -2269,6 +2312,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
             hessian[own, own] += lambda_values[k] * estimated[k].penalty
             if k not in images:
                 images[k] = np.column_stack([np.dot(hessian, v) for v in beta_k[: k + 1]])
+                turns[k] = np.dot(hessian, turned)
                 if measured:
                     spectrum = np.linalg.eigvalsh(np.dot(np.dot(root, hessian), root))
                     relative_norm[k] = np.max(np.abs(spectrum), initial=0.0)
@@ -2286,6 +2330,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         product_trace = inverse.product_traces(hessians)
         for k, hessian in enumerate(hessians):
             images[k] = np.column_stack([hessian @ vector for vector in beta_k[: k + 1]])
+            turns[k] = hessian @ turned
             relative_norm[k] = inverse.relative_norm(hessian) if measured else 0.0
     else:
         product_trace = np.zeros((count, count), dtype=np.float64)
@@ -2300,6 +2345,10 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
                 beside = _product_traces(solved(formed(low, high), low), held)
                 product_trace[low:high, start:stop] = beside
             del held
+    if p.curved is not None:
+        product_trace -= 2.0 * p.curved.hessian_gain(
+            p.inverse, [turns[k] for k in range(count)], estimated
+        )
     # eta_kl drift through H_l's error: ||X_i delta beta_kl|| <= sqrt(tr G_i) e_l
     # ||H^1/2 beta_k||, with ||H^1/2 beta_k||^2 = -lambda_k (S_k beta) . beta_k; the rows'
     # share of it, sum_i sqrt(tr G_i) <|G_i w|, ||D1[i]||>, is ``drift_base``.
@@ -2393,6 +2442,7 @@ def _hessian_pass(gradient_pass: _GradientPass, *, reused: bool) -> LamlDerivati
         provenance=base.provenance,
         held=held,
         response=response,
+        counter=base.counter,
     )
 
 

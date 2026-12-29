@@ -1,7 +1,7 @@
 """Warm-started Richardson difference of the negative LAML in one log lambda.
 
 Refit at ``rho_k +- h`` from the base fit's coefficients with a tight inner
-tolerance, take the central difference of ``joint_laplace_objective`` on a step
+tolerance, take the central difference of the search's ``_laplace_objective`` on a step
 ladder, and report the order-4 Richardson estimate of the finest pair. Its
 resolution is Ridders' error estimate (Ridders 1982; Press et al., *Numerical
 Recipes*, 3rd ed., sec. 5.7): the larger of the finest pair's difference and
@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from superglm.distributional.smoothing.objective import joint_laplace_objective
+from superglm.distributional.smoothing.objective import _laplace_objective
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
 
 
@@ -75,7 +75,9 @@ def held_tilt(layout, coefficients):
 
 def _objective_at(family, layout, y, plan, lambdas, base_fit, config) -> float:
     fit = probe_fit(family, layout, y, plan, lambdas, base_fit, config)
-    return joint_laplace_objective(fit, layout=layout, lambdas=lambdas)
+    return _laplace_objective(
+        fit, layout=layout, lambdas=lambdas, face=None, objective_tolerance=1e-7
+    )
 
 
 def oracle_gradient(

@@ -12,9 +12,12 @@ import pytest
 from scipy.stats import chi2
 
 from superglm import (
+    ZIP,
     Categorical,
     CategoricalInteraction,
     Constraint,
+    GammaLS,
+    Hurdle,
     LambdaPolicy,
     Numeric,
     NumericCategorical,
@@ -981,12 +984,100 @@ def test_a_zero_only_level_of_an_unshrunk_effect_is_disclosed(intercept):
     np.testing.assert_allclose(fitted, seen, rtol=1e-5)
 
 
+@pytest.mark.parametrize("family", [PoissonLS, NegativeBinomialLS, ZIP])
+def test_a_level_without_an_event_leaves_the_smoothing_alone(family):
+    """A user fitting ``PoissonLS``, ``NegativeBinomialLS`` or ``ZIP`` with an all-zero factor level would get a distorted smooth curve, a drifting LAML criterion (falling by 1/2 as the log mean drops by about 1 per coefficient fit) or wrong factor degrees of freedom (including 0 on ``ZIP``) if zero-count rows disturbed the search or miscounted rank.
+
+    With two factors sharing the same all-zero rows, the criterion and smooth EDF match the fit
+    without those rows, and the shared level adds 1 degree of freedom once.
+    """
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(
+        {name: rng.choice(list("abc"), 2000) for name in "gh"} | {"x": rng.random(2000)}
+    )
+    y = rng.poisson(np.exp(-0.5 + np.sin(5.0 * X["x"]))).astype(float)
+    none = (rng.random(2000) < 0.04) & X["x"].between(0.01, 0.99)
+    X.loc[none, ["g", "h"]] = "missing"
+    y[none] = 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        whole, rest = (
+            SuperLSS(family(), mean=[s("x", k=8), cat("g"), cat("h")]).fit_reml(X[rows], y[rows])
+            for rows in (none | True, ~none)
+        )
+    ends = [model._require_fitted().smoothing.objective for model in (whole, rest)]
+    assert ends[0] == pytest.approx(ends[1], abs=2e-3)
+    edf = [model.result_.term_edf for model in (whole, rest)]
+    assert edf[0]["mean:x"] == pytest.approx(edf[1]["mean:x"], abs=1e-3)
+    levels = [own["mean:g"] + own["mean:h"] for own in edf]
+    np.testing.assert_allclose(levels, [5.0, 4.0], rtol=1e-6)
+
+
+def _towns(book):
+    """Return 1,600 counts with three populated levels in ``g`` and ``h`` and 100 trailing all-zero rows in ``none``, split across two nested or crossed levels."""
+    rng = np.random.default_rng(744)
+    g, h = rng.choice(list("abc"), (2, 1600)).astype(object)
+    empty, last = np.arange(1600) >= 1500, np.arange(1600) >= 1550
+    y = np.where(empty, 0, rng.poisson(np.exp(0.3 + 0.3 * (g == "a") - 0.2 * (h == "b"))))
+    g[empty] = "none"
+    h[empty] = np.where(last[empty], "north", "south") if book != "crossed" else "none"
+    frame = pd.DataFrame({"g": g, "h": h})
+    if book == "crossed":
+        frame["t"] = np.where(last, "late", np.where(empty, "early", "before"))
+    return frame, y.astype(float)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("family", [PoissonLS, NegativeBinomialLS])
+@pytest.mark.parametrize("book", ["nested", "reference", "crossed"])
+def test_levels_without_an_event_cost_what_they_add_to_the_rank(book, family):
+    """Pins effective degrees of freedom for shared all-zero factor levels.
+
+    With nested or crossed factors that share all-zero levels, the terms' effective degrees of
+    freedom stay whole numbers and, with the intercept, add up to the rank of the design. This
+    holds for ``PoissonLS`` and ``NegativeBinomialLS`` in any reference coding: two all-zero
+    sub-levels inside an all-zero group add two, not three.
+    """
+    X, y = _towns(book)
+    terms = [cat(name) for name in X]
+    if book == "reference":
+        terms[0] = cat("g", base="none")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        edf = SuperLSS(family(), mean=terms).fit(X, y).result_.term_edf
+    own = np.array([edf[f"mean:{name}"] for name in X])
+    rank = np.linalg.matrix_rank(pd.get_dummies(X, dtype=float).to_numpy())
+    assert 1.0 + own.sum() == pytest.approx(rank, abs=1e-6)
+    np.testing.assert_allclose(own, np.round(own), atol=1e-6)
+
+
+@pytest.mark.parametrize("base", [PoissonLS, GammaLS])
+def test_a_level_without_a_positive_costs_a_hurdle_s_zero_part_alone(base):
+    """A user fitting a ``Hurdle`` model with an all-zero factor level would pay 1 spurious degree of freedom in the positive-value predictor (and 2 in AIC) if zero-only rows were counted outside the zero part.
+
+    Checks that the all-zero level contributes 0 EDF to the positive-value mean predictor and 1 EDF
+    to the zero predictor for both ``PoissonLS`` and ``GammaLS`` bases.
+    """
+    rng = np.random.default_rng(433)
+    g = np.repeat(["a", "b", "none"], [700, 600, 80])
+    y = rng.poisson(np.exp(0.6 + 0.25 * (g == "a"))).astype(float)
+    y[(g == "none") | (rng.random(len(g)) < 0.3)] = 0.0
+    y = y if base is PoissonLS else y * rng.uniform(0.5, 1.5, len(y))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        model = SuperLSS(Hurdle(base()), mean=[cat("g")], zero=[cat("g")])
+        edf = model.fit(pd.DataFrame({"g": g}), y).result_.term_edf
+    assert (edf["mean:g"], edf["zero:g"]) == pytest.approx((1.0, 2.0), abs=1e-6)
+
+
 @pytest.mark.parametrize("by_size", [False, True])
 def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
     """An all-zero level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would produce exploding mean intervals (around 1e159) and make ``portfolio()`` fail instead of being held like ``cat()``.
 
-    ``by_size=True`` places the unshrunk effect in the negative binomial size predictor, where the
-    all-zero level has no finite estimate.
+    With ``by_size=True``, the unshrunk effect sits in the negative binomial size predictor where
+    the all-zero level has no finite estimate; in that unshrunk coding a converged fit with any
+    group at the size limit blanks the size standard error in every group rather than only in the
+    all-zero one, so standard-error parity is checked on the mean predictor.
     """
     rng = np.random.default_rng(5)
     X = pd.DataFrame({"lev": np.repeat(list("ABCDE"), 200)})
@@ -1003,15 +1094,16 @@ def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
             ends = model.mean_interval(new).to_numpy()
             error = model.predict_link(new, se_fit=True)[1].to_numpy()
             book = model.portfolio(new, n_draws=20_000, seed=5)
+        assert model.result_.converged
         assert book.total_mean == pytest.approx(model.predict(new).sum(), rel=0.03)
         read.append((ends, error, book.held_rows))
     factor, effect = read
     assert effect[2] == factor[2] == ({"mean": 1, "theta": 1} if by_size else {"mean": 1})
-    np.testing.assert_array_equal(np.isnan(effect[1]), np.isnan(factor[1]))
+    known = slice(1) if by_size else slice(None)
+    np.testing.assert_array_equal(np.isnan(effect[1][:, known]), np.isnan(factor[1][:, known]))
     assert np.isnan(effect[0][2, 1:]).all() and np.isfinite(effect[0][[0, 1, 3, 4]]).all()
-    if not by_size:  # With size tending to 0, neither coding converges so raw values stop apart.
-        np.testing.assert_allclose(effect[0], factor[0], rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(effect[1], factor[1], rtol=1e-3)
+    np.testing.assert_allclose(effect[0], factor[0], rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(effect[1][:, known], factor[1][:, known], rtol=1e-3)
 
 
 def test_a_level_of_an_unshrunk_effect_with_only_censored_rows_is_disclosed():

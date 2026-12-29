@@ -313,6 +313,8 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
     default_prediction_name = "conditional_mean"
     default_prediction_parameters: ClassVar[tuple[str, ...]] = ("mean",)
     mean_parameter: ClassVar[str] = "mean"
+    # All-zero levels leave the coefficient step once their mean approaches zero (``solver._seen``).
+    vanishes_at_walls: ClassVar[tuple[int, ...]] = (0,)
     capabilities = _CAPABILITIES
     # The expected information is only the terminal curvature fallback; starting
     # penalties stay at the 0.1 start, which converges where a scaled start may not.
@@ -535,31 +537,34 @@ class NegativeBinomialLS(MeanPredictor, ThetaPredictor):
         constant_offered: bool,
         offset_varies: bool = False,
     ) -> str:
-        """Say that the size is not identified, with ``n_limit`` rows at the Poisson limit.
+        """Return the Poisson-limit warning when ``n_limit`` of ``n_rows`` rows sit at the limit.
 
-        ``constant_offered`` (see ``LimitRowDisclosingFamily``) is true when a
-        constant size can be offered and the size has terms to drop; otherwise
-        only the Poisson family is suggested. A derived family gets no text.
+        ``constant_offered`` (see ``LimitRowDisclosingFamily``) is true when a constant size can
+        be offered and the size predictor has terms to drop. The Poisson family is suggested only
+        when every row is at the limit. A derived family returns an empty string.
         """
         if type(self) is not NegativeBinomialLS:
             return ""
+        there = f"SuperLSS NegativeBinomialLS fit: {n_limit} of {n_rows} rows have a size at the "
+        every = n_limit == n_rows
+        if not constant_offered:
+            return (
+                f"{there}Poisson limit. The counts there show no more spread than a Poisson model, so "
+                "the size has no finite estimate and its standard error is blank; "
+                + (
+                    "use the Poisson family instead."
+                    if every
+                    else "the other rows keep their size."
+                )
+            )
         head = (
-            f"SuperLSS NegativeBinomialLS fit: {n_limit} of {n_rows} rows have a size at the "
-            "Poisson limit (no overdispersion left there; rows close to it are not counted), "
+            f"{there}Poisson limit (no overdispersion left there), "
             "and the fit's final curvature is singular in a size direction, so the size "
             "coefficients are not identified and the fit may stop short of convergence."
         )
-        if not constant_offered:
-            return (
-                f"SuperLSS NegativeBinomialLS fit: {n_limit} of {n_rows} rows have a size at the "
-                "Poisson limit. The counts there show no more spread than a Poisson model, so the "
-                "size has no finite estimate and its standard error is blank; use the Poisson "
-                "family instead."
-            )
         dropped = "no terms and no size offset" if offset_varies else "no terms"
-        remedy = (
-            f"Fit a constant size (family.theta() with {dropped}) or the Poisson family instead."
-        )
+        remedy = f"Fit a constant size (family.theta() with {dropped})"
+        remedy += " or the Poisson family instead." if every else " instead."
         return f"{head} {remedy}"
 
     def cdf(self, y: NDArray, theta: NDArray) -> NDArray[np.float64]:

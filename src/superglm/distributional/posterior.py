@@ -1003,7 +1003,9 @@ def posterior_parameters(
     1 (``link_predictors.held_in_draws``). A ``size`` predictor with terms stays at its
     fitted value on rows where training data leave it without an estimate
     (``link_predictors.open_sizes``); :func:`posterior_predictive` draws counts from the
-    Poisson limit on such rows when the size runs to 0.
+    Poisson limit on such rows when the size runs to 0. Elsewhere, when a size predictor with
+    terms has log-scale SE above 1 or sits at the Poisson limit, ``1 / size`` is drawn along its
+    tangent and floored at 0 (``link_predictors.RowDraws``).
 
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that

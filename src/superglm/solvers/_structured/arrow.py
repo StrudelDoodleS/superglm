@@ -1098,9 +1098,22 @@ class _Factor:
 
 
 class ArrowRank(RankDecomposition, _Kept):
-    """An arrow's full-rank decomposition, ``cholesky_factor`` its :class:`_Factor`."""
+    """An arrow's decomposition, full-rank except for zero border columns; ``cholesky_factor`` is its :class:`_Factor`.
+
+    Zero columns carry a ``1`` on the factor's diagonal and ``0`` in ``column_scale``.
+    """
 
     cholesky_factor: Any
+
+    @property
+    def _units(self) -> NDArray:
+        """Return ``column_scale``, with ``inf`` on zero columns so solves map them to zero."""
+        return np.where(self.column_scale > 0.0, self.column_scale, np.inf)
+
+    def equilibrated(self, matrix: Arrow) -> Arrow:
+        """Return ``matrix`` in the decomposition's equilibrated units, with ``1`` on zero-column diagonals."""
+        out = np.asarray(self.structural_aliases)
+        return matrix.raised(1.0 * out).scaled(np.where(out, 1.0, self.column_scale))
 
     def solve(self, rhs: Matrix) -> Any:
         """``M^-1 rhs``, an :class:`ArrowProduct` for an arrow."""
@@ -1109,19 +1122,19 @@ class ArrowRank(RankDecomposition, _Kept):
         rhs = np.asarray(rhs, dtype=np.float64)
         if rhs.ndim not in (1, 2) or rhs.shape[0] != self.width:
             raise ValueError("rhs width does not match decomposition")
-        scale = self.column_scale.reshape((-1,) + (1,) * (rhs.ndim - 1))
+        scale = self._units.reshape((-1,) + (1,) * (rhs.ndim - 1))
         return self.cholesky_factor.solve(rhs / scale) / scale
 
     def pseudo_inverse(self) -> Any:
         """The inverse, an :class:`ArrowInverse`."""
-        inverse = self.cholesky_factor.inverse
-        small = self.column_scale[inverse.small_indices]
-        large = self.column_scale[inverse.structured_indices][..., None]
+        inverse, units = self.cholesky_factor.inverse, self._units
+        small = units[inverse.small_indices]
+        large = units[inverse.structured_indices][..., None]
         return replace(
             inverse,
             A=inverse.A / np.outer(small, small),
             C=inverse.C / (large * small),
-            W=inverse.W / self.column_scale[:, None],
+            W=inverse.W / units[:, None],
             P=inverse.P / large,
         )
 
@@ -1176,7 +1189,9 @@ class ArrowRank(RankDecomposition, _Kept):
 
     def _form(self) -> RankDecomposition:
         """The decomposition of the same matrix as a full array, with this one's certificate."""
-        matrix = self.cholesky_factor.matrix.scaled(1.0 / self.column_scale)
+        out = np.asarray(self.structural_aliases)
+        matrix = self.cholesky_factor.matrix.raised(-1.0 * out)
+        matrix = matrix.scaled(1.0 / np.where(out, 1.0, self.column_scale))
         rank = decompose_gram(matrix.toarray(), validated=True)
         return replace(rank, grey_subspace=self.grey_subspace)
 
@@ -1227,9 +1242,15 @@ def decompose_arrow(matrix: Arrow, *, residual_tol: float = 1e-6) -> ArrowRank |
 
     ``rank.decompose_gram``'s Cholesky shortcut: equilibrated, the matrix must factor, its
     smallest eigenvalue, at least ``1 / inverse_bound()``, must clear the full-rank floor, and a
-    probe must solve to ``residual_tol``.
+    probe must solve to ``residual_tol``. Zero border columns (such as a separated level) are
+    excluded as structural aliases via a unit diagonal placeholder.
     """
     policy = SHARED_RANK_POLICY
+    out = matrix.diagonal() == 0.0
+    if np.any(out):
+        if np.any(out[matrix.structured_indices]) or np.any(matrix.row_maxima()[out]):
+            return None
+        matrix = matrix.raised(1.0 * out)
     if not np.all(matrix.diagonal() > 0.0):
         return None
     scale, equilibrated, norm = _equilibrated(matrix)
@@ -1245,21 +1266,24 @@ def decompose_arrow(matrix: Arrow, *, residual_tol: float = 1e-6) -> ArrowRank |
     residual = np.linalg.norm(equilibrated @ factor.solve(probe) - probe)
     if not residual <= residual_tol * np.linalg.norm(probe):
         return None
+    dropped = np.flatnonzero(out)
+    null = np.zeros((width, len(dropped)))
+    null[dropped, np.arange(len(dropped))] = 1.0
     return ArrowRank(
         policy_version=policy.version,
         method="cholesky",
-        column_scale=_freeze(scale),
-        active_columns=_freeze(np.arange(width), dtype=int),
-        rank=width,
+        column_scale=_freeze(np.where(out, 0.0, scale)),
+        active_columns=_freeze(np.flatnonzero(~out), dtype=int),
+        rank=width - len(dropped),
         pre_truncation_condition=float(np.sqrt(norm / smallest)),
         cutoff=max(policy.gram_rcond, bar) * norm,
-        rank_truncated=False,
+        rank_truncated=len(dropped) > 0,
         used_svd_fallback=False,
         resolution_limited=False,
         log_pdet=factor.log_determinant + 2.0 * float(np.sum(np.log(scale))),
         cholesky_factor=factor,
-        parameter_null_basis=_freeze(np.zeros((width, 0))),
-        structural_aliases=_freeze(np.zeros(width, dtype=bool), dtype=bool),
+        parameter_null_basis=_freeze(null),
+        structural_aliases=_freeze(out, dtype=bool),
     )
 
 
@@ -1352,6 +1376,23 @@ def raised(matrix: Matrix, diagonal: NDArray) -> Matrix:
 def scaled(matrix: Matrix, units: NDArray) -> Matrix:
     """Entry ``(i, j)`` over ``units[i] units[j]``."""
     return matrix.scaled(units) if isinstance(matrix, Arrow) else matrix / np.outer(units, units)
+
+
+def block_at(columns: NDArray) -> tuple[Any, ...]:
+    """Return a 2D index for the principal block on ``columns``: slices when contiguous, else ``np.ix_``."""
+    if len(columns) and np.all(np.diff(columns) == 1):
+        run = slice(int(columns[0]), int(columns[-1]) + 1)
+        return run, run
+    return np.ix_(columns, columns)
+
+
+def with_block(matrix: Matrix, columns: NDArray, block: NDArray) -> Matrix:
+    """Return ``matrix`` with ``block`` added on ``columns`` (none in an arrow's structured levels)."""
+    arrow = isinstance(matrix, Arrow)
+    at = np.searchsorted(matrix.small_indices, columns) if arrow else columns
+    raised = np.array(matrix.A if arrow else matrix)
+    raised[block_at(at)] += block
+    return matrix._with(raised, matrix.C, matrix.d) if arrow else raised
 
 
 def turned(matrix: Matrix, columns: NDArray, turn: NDArray, added: NDArray | float = 0.0) -> Matrix:

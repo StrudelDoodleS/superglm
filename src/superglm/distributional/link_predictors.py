@@ -45,18 +45,20 @@ from superglm.inference.undetermined import (
     Directions,
     LevelPrior,
     claimless_rows,
+    claimless_training_rows,
     recorded_directions,
     repeated_terms,
     unclaimed_directions,
     warn_of,
 )
 from superglm.links import LogLink
-from superglm.solvers._structured.arrow import Matrix, kept, principal_block
+from superglm.solvers._structured.arrow import Matrix, kept, principal_block, row_forms
 from superglm.types import stack_group_constraints
 
 #: Log-scale SE threshold above which posterior draws keep a scalar negative-binomial size
 #: fixed at its fitted value: beyond 1, the overdispersion ``1 / theta`` is less than one SE
 #: from zero and normal log-scale draws push ``theta`` near zero, producing extreme totals.
+#: For a size predictor with terms, rows above this threshold draw ``1 / theta`` instead (``RowDraws``).
 _LOOSE_SIZE = 1.0
 #: Link-scale SE threshold above which posterior draws hold a boundary-adjacent parameter at its
 #: fitted value (within ``LINK_TAIL`` of a range end in ``open_at_an_end``): a level with one zero
@@ -235,10 +237,11 @@ def _open_in(
 
 
 def _as_designed(fitted: Any, predictor: LinkPredictor) -> LinkPredictor:
-    """Replace fit-level aliases on a zero-part ``predictor`` with design-level null directions.
+    """Replace fit-level aliases on a zero-part or size ``predictor`` with design-level null directions.
 
     Wall-bound coefficients dropped by the solver leave no row blank; posterior draws hold them
-    at their fitted value instead, while genuine design aliases remain blanked.
+    at their fitted value instead, while genuine design aliases remain blanked. A size at the
+    Poisson limit is handled the same way so counts on those rows are drawn as Poisson.
     """
     ways = []
     for way in predictor.directions:
@@ -294,7 +297,7 @@ def _figures(
         predictors = predictors[index : index + 1]
     elif covariance is None and beside is None:
         predictors = [
-            _as_designed(fitted, predictor) if parameter.role == "zero" else predictor
+            _as_designed(fitted, predictor) if parameter.role in ("zero", "size") else predictor
             for predictor, parameter in zip(predictors, fitted.family.parameters, strict=True)
         ]
     shape = len(frame), len(predictors)
@@ -402,11 +405,7 @@ def open_sizes(fitted: Any, frame: EagerFrame) -> tuple[NDArray[np.bool_], NDArr
             continue
         predictor = link_predictors(fitted)[at]
         state, compiled = predictor.state, predictor.predictor.compiled
-        claimless, first = claimless_rows(compiled), int(predictor.predictor.intercept)
-        ways = recorded_directions(predictor, specials=True)
-        for way in () if ways is None else ways.T:
-            moved = np.abs(compiled.design.matvec(way[first:]) + way[:first].sum())
-            claimless |= moved > PREDICTION_TOLERANCE * np.max(moved)
+        claimless, first = claimless_training_rows(predictor), int(predictor.predictor.intercept)
         null = _open_in(fitted, predictor, ~claimless, True) if claimless.any() else None
         if null is None:
             continue
@@ -441,6 +440,34 @@ def poisson_notes(fitted: Any, at_zero: NDArray[np.bool_]) -> list[str]:
     ]
 
 
+def _by_the_inverse(drawn: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return the log-scale shift matching linear steps ``drawn`` in ``1 / parameter``, floored at ``u``."""
+    # Floor 1 - drawn at 2**-53 (unit roundoff u): the limit to float64 rounding.
+    return -np.log(np.maximum(1.0 - drawn, 2.0**-53))
+
+
+def _loose_sizes(fitted: Any, frame: EagerFrame) -> NDArray[np.bool_]:
+    """Return a ``(rows, parameters)`` mask of sizes with terms where log-scale draws are invalid.
+
+    Marks rows whose fitted log-size SE exceeds ``_LOOSE_SIZE`` or is unavailable (for example
+    at the Poisson limit); excludes any unseen-level between-level prior.
+    """
+    loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
+    parts = zip(fitted.family.parameters, fitted.compiled_predictors, fitted.layout.predictors)
+    for at, (parameter, predictor, state) in enumerate(parts):
+        if parameter.role == "size" and predictor.compiled.groups and type(state.link) is LogLink:
+            block = principal_block(kept(fitted.inference, "covariance"), state.coefficient_slice)
+            blocks = prediction_design.map_design_blocks(
+                frame,
+                fitted.compiled_predictors,
+                fitted.layout,
+                lambda _, local, forms=row_forms(block), name=state.name: forms(local[name]),
+            )
+            variance = np.concatenate([np.zeros(0), *blocks])
+            loose[:, at] = ~((0.0 < variance) & (variance <= _LOOSE_SIZE**2))
+    return loose
+
+
 def draw_the_tail_index(
     fitted: Any, etas: Mapping[int, NDArray[np.float64]], at_fit: Callable[[int], NDArray]
 ) -> None:
@@ -464,8 +491,7 @@ def draw_the_tail_index(
     if not pair or any(type(fitted.layout.predictors[at].link) is not LogLink for at in pair):
         return
     drawn = etas[pair[1]] - at_fit(pair[1])
-    # Floor 1 - drawn at 2**-53 (unit roundoff u), exponential to float64 rounding.
-    moved = -np.log(np.maximum(1.0 - drawn, 2.0**-53)) - drawn
+    moved = _by_the_inverse(drawn) - drawn
     for at in pair:
         etas[at][...] += moved
 
@@ -701,12 +727,16 @@ class RowDraws:
     receive identical draws regardless of frame order, chunking, or refit. Entries marked in
     ``held`` (shape ``(rows, parameters)``) stay pinned at the fitted predictor so
     undetermined rows cannot fail evaluation.
+
+    On rows where a size predictor with terms has no valid log-scale normal approximation
+    (``_loose_sizes``), draws step ``1 / theta`` along its tangent at the fit and floor it at
+    ``0`` (the Poisson limit, where the likelihood is regular), matching ``draw_the_tail_index``.
     """
 
     def __init__(
         self, fitted: Any, frame: EagerFrame, seed: int, held: NDArray[np.bool_] | None = None
     ) -> None:
-        self._seed, self._held = seed, held
+        self._seed, self._held, self._loose = seed, held, _loose_sizes(fitted, frame)
         self._links = [state.link for state in fitted.layout.predictors]
         self._new: Sequence[tuple[_NewLevels, ...]] = [
             tuple(_new_levels(predictor, frame)) for predictor in link_predictors(fitted)
@@ -729,6 +759,9 @@ class RowDraws:
             eta[its] = link.link(between(eta[its], at_fit()[its]))
         for one in new:
             one.add(eta, rows, self._seed)
+        if (loose := self._loose[rows, index]).any():
+            fit = at_fit()[loose]
+            eta[loose] = fit + _by_the_inverse(eta[loose] - fit)
         held = None if self._held is None else self._held[rows, index]
         if held is not None and held.any():
             eta[held] = at_fit()[held]

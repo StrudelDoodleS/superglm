@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 import numpy as np
@@ -13,15 +13,19 @@ from numpy.typing import NDArray
 from superglm.distributional._common import frozen_float_mapping, readonly_finite
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.solver import DenseSolverResult
+from superglm.distributional.smoothing.counter_curvature import counter_curvature
 from superglm.distributional.telemetry import AcceptedCurvatureKind, CurvatureTelemetry
 from superglm.solvers._structured.arrow import (
     ArrowInverse,
     ArrowProduct,
     Matrix,
+    by_blocks,
+    in_full,
     is_finite,
     kept,
     reads_in_full,
     turned,
+    with_block,
 )
 
 
@@ -255,8 +259,10 @@ def _influence(result: DenseSolverResult) -> Matrix:
     return null @ projector @ null.T + result.solve_terminal(outside) + influence
 
 
-def _counting(influence: Matrix, result: DenseSolverResult, separated: NDArray | None) -> Matrix:
-    """Adjust ``influence`` so each rank-dropped direction in ``separated`` contributes 1 EDF.
+def _counting(
+    influence: Matrix, result: DenseSolverResult, counted: tuple[NDArray, NDArray] | None
+) -> Matrix:
+    """Adjust ``influence`` so each rank-dropped direction in ``counted`` contributes 1 EDF.
 
     An unpenalised direction of recession contributes 1 EDF at any finite point along it,
     matching ``SuperGLM``'s ``held_level_edf``, whereas vanishing curvature can drop it below
@@ -265,14 +271,27 @@ def _counting(influence: Matrix, result: DenseSolverResult, separated: NDArray |
     """
     face = result.coefficient_face
     rank = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")
-    if separated is None or rank.rank == rank.width:
+    if counted is None or rank.rank == rank.width:
         return influence
+    ways, parts = counted
+    if by_blocks(influence):
+        # An arrow drops only zero columns N, where H^+ and D vanish; adding N diag(share) N'
+        # to H^+ and N N' to D adds N diag(share) N' to F without leaving the arrow form.
+        null = rank.null_basis() if face is None else kept(face, "null_basis") @ rank.null_basis()
+        added = ways @ (parts @ null)
+        share = np.sum(null * added, axis=0)
+        if np.allclose(added, null * share):
+            at = np.flatnonzero(np.any(null != 0.0, axis=1))
+            matrix = with_block(influence.matrix, at, null[at] @ null[at].T)
+            return replace(
+                influence, inverse=influence.inverse.plus(null * np.sqrt(share)), matrix=matrix
+            )
     # G^+ G = F + G^+ S, so I - F - G^+ S projects onto the subspace dropped by the rank cutoff.
-    influence, penalty = np.asarray(influence), np.asarray(result.penalty)
-    dropped = np.eye(len(separated)) - influence - result.solve_terminal(penalty)
+    influence, penalty = np.asarray(in_full(influence)), np.asarray(result.penalty)
+    dropped = np.eye(len(influence)) - influence - result.solve_terminal(penalty)
     if face is not None:
         dropped = dropped @ face.null_basis @ face.null_basis.T
-    return influence + separated @ (np.linalg.pinv(separated) @ dropped)
+    return influence + ways @ (parts @ dropped)
 
 
 def compute_joint_inference(
@@ -280,7 +299,7 @@ def compute_joint_inference(
     result: DenseSolverResult,
     *,
     rule_free: DenseSolverResult | None = None,
-    separated: NDArray | None = None,
+    counted: tuple[NDArray, NDArray] | None = None,
 ) -> JointInference:
     """Compute stabilised covariance and EDF from one accepted terminal geometry.
 
@@ -291,9 +310,10 @@ def compute_joint_inference(
     whereas the unconstrained covariance covers at least as often as the unconstrained fit — and
     keeps its data curvature and influence in ``rule_free`` so term tests read all three matrices
     from one fit. Reported degrees of freedom remain those on the active constraint face (Meyer
-    and Woodroofe 2000). ``separated``, when supplied with shape ``(n_coefficients, K)``,
-    gives one direction per joint separated effect so rank-dropped directions still count
-    1 EDF (``_counting``).
+    and Woodroofe 2000). ``counted`` supplies separated directions that still contribute 1 EDF
+    each when rank truncation drops them (``undetermined.counted_directions``, ``_counting``).
+    Penalised directions of a limited parameter where data curve against the penalty contribute
+    0 EDF rather than negative EDF (``smoothing.counter_curvature``).
     """
     if not isinstance(layout, StackedLayout):
         raise TypeError("layout must be a StackedLayout")
@@ -306,16 +326,18 @@ def compute_joint_inference(
     if terminal_rank.width != width:
         raise ValueError("terminal rank decomposition does not match the global layout")
 
-    covariance = (rule_free or result).terminal_pseudo_inverse()
+    inverse = covariance = result.terminal_pseudo_inverse()
     before = None
     if rule_free is not None:
-        covariance = np.array(covariance, dtype=np.float64)
+        covariance = np.array(rule_free.terminal_pseudo_inverse(), dtype=np.float64)
         covariance = 0.5 * (covariance + covariance.T)
         before = kept(rule_free, "terminal_data_curvature"), _influence(rule_free)
     if layout.held_informed is not None:
         # Zero variance along unestimated scale directions so draws keep them fixed, in any coding.
         covariance = turned(covariance, np.array(layout.held), layout.held_informed.T)
-    influence = _counting(_influence(result), result, separated)
+    influence = _counting(_influence(result), result, counted)
+    if (curved := counter_curvature(layout, result, inverse)) is not None:
+        influence = curved.flattened(influence, inverse, kept(result, "penalty"))
     diagonal = influence.diagonal().copy()
     if not is_finite(covariance) or not is_finite(influence):
         raise ValueError("terminal rank solve produced non-finite inference state")

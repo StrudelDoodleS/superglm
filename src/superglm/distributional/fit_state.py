@@ -597,6 +597,10 @@ def _block_coefficients_estimable(solver_result: DenseSolverResult, block: slice
     )
 
 
+#: Maximum excess variance share (``mean / theta``) for a row moved by other size terms to count as Poisson.
+_NO_SPREAD = 0.05
+
+
 def _limit_row_disclosure(
     family: LimitRowDisclosingFamily,
     solver_result: DenseSolverResult,
@@ -627,24 +631,25 @@ def _limit_row_disclosure(
     holds no curvature for a constant it never estimated, so the offer is
     unchecked: made when some row is off the limit, though rows the offset pins
     (a factor's base level) never reach it, and withheld only when every row
-    is at the limit. The alternative family is always named.
+    is at the limit. The alternative family is suggested only when every row is there.
     """
     theta = solver_result.theta
     index, n_limit = family.limit_row_count(theta, likelihood_plan)
     state = next(state for state in layout.predictors if state.parameter_index == index)
     block = state.coefficient_slice
-    # Held coefficients left at an unbounded limit carry nan in held_slopes before the kernel
-    # saturates; count only affected rows where size exceeds mean (the Poisson limit, not size -> 0).
-    known, lost = np.zeros((2, layout.n_coefficients))
-    for at, slope in zip(layout.held, layout.held_slopes or (), strict=False):
-        (lost if np.isnan(slope) else known)[at] = 1.0
+    # Held coefficients left at an unbounded limit carry nan in held_slopes before the kernel saturates.
+    lost = np.zeros(layout.n_coefficients)
+    lost[list(layout.held)] = np.isnan(layout.held_slopes or np.zeros(len(layout.held)))
     ended = bool(np.any(lost[block]))
     if ended:
-        rows = predictor_values(state, lost[block]) != 0.0
-        if state.intercept_index is not None and lost[state.intercept_index]:
-            # Intercept at the limit covers the reference level's rows, or all rows for a constant size.
-            rows = predictor_values(state, known[block]) == 0.0
-        n_limit = int(np.count_nonzero(rows & (theta[:, 0] < theta[:, index])))
+        # Judge row by row: other size coefficients can keep a row well away from the limit.
+        others, everywhere = 1.0 - lost, False
+        if state.intercept_index is not None:
+            everywhere, others[state.intercept_index] = lost[state.intercept_index] > 0.0, 0.0
+        rows = everywhere | (predictor_values(state, lost[block]) != 0.0)
+        spread = np.where(predictor_values(state, others[block]) == 0.0, 1.0, _NO_SPREAD)
+        # A size below its mean is on the way to 0, not at the Poisson limit.
+        n_limit = int(np.count_nonzero(rows & (theta[:, 0] < spread * theta[:, index])))
     if n_limit == 0 or not ended and _block_coefficients_estimable(solver_result, block):
         return None
     if state.intercept_index is None:
@@ -1055,19 +1060,11 @@ def _dropped_direction_disclosure(
     return lss_dropped_direction_message(family_label(family), names, zero_se=zero_se)
 
 
-def _separated(
-    layout: StackedLayout, predictors: Sequence[CompiledPredictor]
-) -> tuple[NDArray[np.bool_], NDArray[np.float64] | None]:
-    """Return ``(mask, directions)`` for coefficients and joint sets flagged by the separation scan.
-
-    ``mask`` marks coefficients with no finite estimate; ``directions`` has shape
-    ``(n_coefficients, K)`` with one linearly independent direction per joint separated effect
-    (deduplicated by row movement), or ``None`` if there are none.
-    """
-    from superglm.diagnostics.separation import dense_directions, separated_sets_of
+def _separated(layout: StackedLayout, predictors: Sequence[CompiledPredictor]) -> NDArray[np.bool_]:
+    """Return a boolean mask of coefficients without a finite estimate from the separation scan."""
     from superglm.model.separated_levels import separated_coefficients
 
-    named, sets = np.zeros(layout.n_coefficients, dtype=bool), []
+    named = np.zeros(layout.n_coefficients, dtype=bool)
     for state, predictor in zip(layout.predictors, predictors, strict=True):
         terms: Any = predictor.compiled
         flags = separated_coefficients(terms.groups, terms.specs, terms.interaction_specs)
@@ -1076,15 +1073,36 @@ def _separated(
             named[end - len(flags) + 1 : end] = flags[:-1]
             if state.intercept_index is not None:
                 named[state.intercept_index] = flags[-1]
-            places = [its.places for its in separated_sets_of(terms.specs, terms.interaction_specs)]
-            if (own := dense_directions(places, len(flags))) is not None:
-                # Deduplicate directions that move the same rows (e.g. a factor nested in another).
-                moves = np.column_stack([terms.design.matvec(way[1:]) + way[0] for way in own.T])
-                sizes, turn = np.linalg.eigh(moves.T @ moves)
-                own = own @ turn[:, sizes > 1e-9 * sizes[-1]]
-                sets.append(np.zeros((layout.n_coefficients, own.shape[1])))
-                sets[-1][state.coefficient_slice] = own[int(state.intercept_index is None) :]
-    return named, np.hstack(sets) if sets else None
+    return named
+
+
+def _counted(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    predictors: Sequence[CompiledPredictor],
+    lambdas: Mapping[str, float],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    """Return ``undetermined.counted_directions`` across predictors in full layout coordinates.
+
+    In a :class:`Hurdle` model, zero responses inform only the final zero-probability predictor,
+    so a level with no positive responses adds no EDF to the positive-outcome predictors.
+    """
+    from superglm.distributional.families.zeros import Hurdle
+    from superglm.inference.prediction_errors import LinkPredictor
+    from superglm.inference.undetermined import counted_directions
+
+    ways, parts = [], []
+    told = -1 if isinstance(family, Hurdle) else 0
+    for state, predictor in list(zip(layout.predictors, predictors, strict=True))[told:]:
+        own = state.coefficient_slice
+        named = zip(predictor.penalties, state.penalties, strict=True)
+        smoothing = {its.name: lambdas[full.name] for its, full in named}
+        reader = LinkPredictor(predictor, state, np.zeros(own.stop - own.start))
+        if found := counted_directions(reader, smoothing, predictor.penalties):
+            for its, blocks in zip((found[0], found[1].T), (ways, parts), strict=True):
+                blocks.append(np.zeros((layout.n_coefficients, its.shape[1])))
+                blocks[-1][own] = its
+    return (np.hstack(ways), np.hstack(parts).T) if ways else None
 
 
 def _curvature_disclosures(
@@ -1317,8 +1335,9 @@ def prepare_distributional_fit_state(
         raise TypeError("retain_rows must be bool")
     if solver_result.family_likelihood_plan_identifier != likelihood_plan.plan_identifier:
         raise ValueError("solver result must identify the supplied root likelihood plan")
-    separated, sets = _separated(layout, compiled_predictors)
-    inference = compute_joint_inference(layout, solver_result, rule_free=rule_free, separated=sets)
+    separated = _separated(layout, compiled_predictors)
+    counted = _counted(family, layout, compiled_predictors, lambdas) if separated.any() else None
+    inference = compute_joint_inference(layout, solver_result, rule_free=rule_free, counted=counted)
     requested_solver_config = (
         solver_result.config if smoothing is None else smoothing.coefficient_fits[0].config
     )

@@ -370,17 +370,17 @@ Wood, Pya and Säfken (2016) drop unidentifiable coefficients, so the drop is
 not mistaken for a worse fit.
 
 When rows are at that limit and the fit's final curvature is singular in a size
-direction, the size coefficients are not identified, and the fit says so with a
-`ConvergenceWarning` kept in `result_.warnings`: it reports how many rows are at
-the limit and suggests a constant size (leaving `theta` out, with no size offset
-when that offset varies across rows) or the Poisson family; only the
-Poisson family is suggested when the size is already constant or no row
-identifies a constant size. Rows at the limit alone do not trigger it: when the
-other rows identify every size coefficient the fit is silent. The check does not
-ask whether the limit rows caused the singular direction, so a size whose terms
-are aliased by construction (nested factors, or a level term beside its own
-factor smooth) is reported whenever any row is at the limit; remove the alias
-before acting on the suggested remedy.
+direction (or a held size coefficient reaches the limit), the size coefficients
+are not identified, and the fit says so with a `ConvergenceWarning` kept in
+`result_.warnings`: it counts the rows at the limit and suggests a constant size
+(leaving `theta` out, with no size offset when that offset varies across rows)
+when the data identify one. The Poisson family is suggested only when every row
+is at the limit; otherwise the other rows keep their size. Rows at the limit
+alone do not trigger it: when the other rows identify every size coefficient the
+fit is silent. The check does not ask whether the limit rows caused the singular
+direction, so a size whose terms are aliased by construction (nested factors, or
+a level term beside its own factor smooth) is reported whenever any row is at
+the limit; remove the alias before acting on the suggested remedy.
 
 Fixed-smoothing and EFS fits support dense or grouped discrete execution with
 observed curvature. For complete observations, `NegativeBinomialLS` supplies Fisher information (Lawless,

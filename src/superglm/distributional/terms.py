@@ -78,6 +78,9 @@ Bayesian covariance block ``V``.  With no effect ``b`` has covariance ``F V``, f
 influence block ``F = I - lambda V``, so the statistic is a sum of ``chi^2_1`` variables
 weighted by the eigenvalues of ``F``.  It averages the EDF, which shrinkage holds well below
 the number of levels.  The smoothing parameters are taken as known.
+Where the data curve against the penalty on a limited parameter, ``F V`` is not a covariance
+and the statistic has no reference distribution (even with the adjusted influence reported by
+the fit), so the p-value is left blank.
 
 **Closed curves.**  A curve with a ``period``, and an interaction with the whole of one,
 leaves no direction unpenalised and uses the same Wald test against its own block of ``F``.
@@ -219,6 +222,11 @@ CASE_WEIGHTS_NOTE = "no test: null distribution is unknown for case weights othe
 NO_RANK_NOTE = (
     "no test: this term's effective degrees of freedom are below 0; "
     "simplify the term or compare the fit without it"
+)
+#: Note reported in place of a random-effect test when data curve against a limited parameter's penalty.
+LIMIT_NOTE = (
+    "no test: on part of this term the parameter sits near its limit, "
+    "where the test has no valid null distribution; compare the fit without the term"
 )
 #: What the intercept of a parameter with a repaired term reports in place of its inference.
 REPAIRED_INTERCEPT_NOTE = (
@@ -1189,6 +1197,22 @@ def _term_lambdas(fitted: Any, qualified: str) -> dict[str, float]:
     }
 
 
+def _curves_against_its_penalty(fitted: Any, state: Any, term_slice: slice, edf: float) -> bool:
+    """Return whether data curve against the penalty on part of a random effect (``counter_curvature``).
+
+    Wood's random-effect test treats data curvature as score variance, which fails when data
+    curve against the penalty; ``counter_curvature.flattened`` then lifts the reported EDF above
+    ``tr(I - V S)`` on the term's block.
+    """
+    own = range(len(fitted.coefficients))[state.coefficient_slice]
+    if not any(at in own for at in fitted.layout.held_limits):
+        return False
+    result, count = fitted.result, term_slice.stop - term_slice.start
+    parts = result.terminal_pseudo_inverse(), kept(result, "penalty")
+    spread, penalty = (part.diagonal()[term_slice] for part in parts)
+    return edf - (count - float(spread @ penalty)) > _NO_EFFECT_EDF * count
+
+
 def _alternative_edf(influence: Matrix, term_slice: slice) -> float:
     """Return Wood's (2013, sec. 2.4) alternative EDF ``2 tr F_jj - tr(F_j. F_.j)``, floored at ``tr F_jj``.
 
@@ -1740,6 +1764,12 @@ def _prepare_term_test(
         _feature_label(fitted, parameter, term), compiled.interaction_specs
     ):
         withheld = POPULATION_NOTE
+    elif (
+        isinstance(spec, RandomEffect)
+        and edf > _NO_EFFECT_EDF * len(beta)
+        and _curves_against_its_penalty(fitted, state, term_slice, edf)
+    ):
+        withheld = LIMIT_NOTE
     elif not separation_note and lost.any():
         # A penalised smooth keeps its Wood test; an unpenalised aliased curve is withheld as a whole.
         if lost.all() or not level_term and not any(_term_lambdas(fitted, qualified).values()):

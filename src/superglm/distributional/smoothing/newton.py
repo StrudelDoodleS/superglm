@@ -42,6 +42,7 @@ from superglm.distributional.smoothing.authority import (
     _fit_endpoint_authority_stationary,
     _fit_fixed_state,
 )
+from superglm.distributional.smoothing.counter_curvature import curves_everywhere
 from superglm.distributional.smoothing.derivatives import (
     LamlDerivativeError,
     LamlDerivatives,
@@ -71,7 +72,6 @@ from superglm.reml.convergence import (
     freeze_flat_directions,
     project_reml_gradient,
 )
-from superglm.solvers._structured.arrow import Arrow, Matrix, is_positive_definite
 
 #: EFS stop reasons after which the endgame takes over under ``outer="efs+newton"``.
 HANDOFF_REASONS = frozenset(
@@ -456,7 +456,8 @@ WOLFE_CURVATURE = 0.9
 #: ``PHASE_NAMES`` is the closed telemetry vocabulary for these timings.
 _ENDGAME_PHASE = "newton_endgame"
 
-# Share of smoothing curvature removed by held coupling above which exact Hessians are required.
+# Minimum share of smoothing curvature removed by held coupling, or of a limited parameter's
+# penalty curvature offset by counter-curved data, above which exact LAML Hessians are required.
 _COUPLED = 0.1
 
 
@@ -490,44 +491,13 @@ class NewtonEndgameOutcome:
 
 
 def _admits_penalty_hessian(fit: DenseSolverResult) -> bool:
-    """Whether ``fit`` keeps more than half its penalty's curvature in every retained direction.
+    """Return whether ``fit`` keeps more than half its penalty curvature in every retained direction.
 
-    ``v'Hv > v'Pv / 2``, ``H = D + P`` and ``D`` the data's part, is ``v'(H + D)v > 0``: one
-    Cholesky factor of ``H + D`` on the subspace the Laplace objective takes its log-determinant
-    on, the retained span of the terminal rank (of the face's reduced curvature on a face), in
-    its equilibrated coordinates. Discarded and aliased directions lie outside that span, and
-    rescaling a column rescales its equilibration with it. A matrix that does not scale to
-    finite values is not admitted.
+    ``v' H v > v' P v / 2`` (with ``H = D + P``) is equivalent to ``v' (H + D) v > 0``, checked
+    with one Cholesky factor on the Laplace log-determinant subspace via
+    ``counter_curvature.curves_everywhere``.
     """
-    face = fit.coefficient_face
-    rank = fit.terminal_rank if face is None else fit.terminal_reduced_rank
-    if rank is None or rank.rank == 0:
-        return rank is not None
-    curvature: Matrix = fit.terminal_penalized_curvature + fit.terminal_data_curvature
-    if face is not None:
-        curvature = face.reduce_matrix(curvature)
-    if isinstance(curvature, Arrow):  # every direction is retained
-        with np.errstate(over="ignore", invalid="ignore"):
-            return is_positive_definite(curvature.scaled(rank.column_scale))
-    scale = np.asarray(rank.column_scale, dtype=np.float64)
-    kept = scale > 0.0
-    scale = scale[kept]
-    with np.errstate(over="ignore", invalid="ignore"):
-        matrix = (curvature[np.ix_(kept, kept)] / scale[:, None]) / scale[None, :]
-    discarded = int(scale.size) - int(rank.rank)
-    if discarded > 0:
-        # The discarded directions in equilibrated coordinates; the aliased columns'
-        # structural directions are zero on the kept rows.
-        null = rank.null_basis()[kept] * scale[:, None]
-        retained = np.linalg.svd(null, full_matrices=True)[0][:, discarded:]
-        matrix = retained.T @ matrix @ retained
-    if not np.all(np.isfinite(matrix)):
-        return False
-    try:
-        np.linalg.cholesky(0.5 * (matrix + matrix.T))
-    except np.linalg.LinAlgError:
-        return False
-    return True
+    return curves_everywhere(fit, fit.terminal_penalized_curvature + fit.terminal_data_curvature)
 
 
 class _TrialFitter:
@@ -1464,9 +1434,12 @@ class _NewtonEndgame:
         # A trusted exact Hessian becomes the memory once its step is accepted: the
         # quasi-Newton retry of a refused modified step would repeat it from |Lambda|.
         seed: NDArray[np.float64] | None = None
-        # When held coefficients couple strongly to smoothing, step only with full LAML Hessians.
-        coupled = held is not None and np.any(
-            np.diag(held.reduction) > _COUPLED * np.abs(np.diag(derivatives.penalty_hessian))
+        # Require exact LAML Hessians when held coupling or counter-curvature exceeds _COUPLED.
+        coupled = derivatives.counter > _COUPLED or (
+            held is not None
+            and np.any(
+                np.diag(held.reduction) > _COUPLED * np.abs(np.diag(derivatives.penalty_hessian))
+            )
         )
         reused = loop.inverse_memory is not None and loop.memory_reusable and not force_exact
         reused = reused and not coupled
@@ -2032,6 +2005,28 @@ class _NewtonEndgame:
                     return self._finish("objective_rejected", recorded, norm, workspace)
 
                 held = proposal.held
+                slope = np.where(active, proposal.gradient, 0.0)
+                if (
+                    held is not None
+                    and proposal.hessian_trusted
+                    and proposal.ridge == 0.0
+                    and not (trial_names or np.any(freeze.shoulder))
+                    and held.length <= loop.pace.least
+                    and float(np.max(np.abs(slope), initial=0.0)) < score_bar
+                    and -0.5 * float(slope @ step) <= self.tolerance * score_scale
+                ):
+                    # The exact Hessian leaves no held or smoothing step above tolerance, whereas
+                    # the earlier stop check used the gradient pass's approximate held curvature.
+                    return self._converged_outcome(
+                        recorded,
+                        workspace,
+                        names=names,
+                        gradient=proposal.gradient,
+                        norm=norm,
+                        score_bar=score_bar,
+                        score_scale=score_scale,
+                        blocking=blocking,
+                    )
                 if held is not None:
                     assert derivatives.held is not None
                     held = loop.pace.step(held, derivatives.held)

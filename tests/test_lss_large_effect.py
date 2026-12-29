@@ -28,7 +28,17 @@ import superglm.distributional.solver.chunks as chunks
 import superglm.distributional.solver.curvature as curvature
 import superglm.distributional.solver.solver as solver
 import superglm.solvers.rank as rank
-from superglm import Constraint, GammaLS, NegativeBinomialLS, SuperLSS, TweedieLSS, re, s, ti
+from superglm import (
+    Constraint,
+    GammaLS,
+    NegativeBinomialLS,
+    SuperLSS,
+    TweedieLSS,
+    cat,
+    re,
+    s,
+    ti,
+)
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._group_matrix_core import RandomEffectGroupMatrix
@@ -47,6 +57,7 @@ from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.smoothing import (
     authority,
+    counter_curvature,
     endpoint_laml,
     faces,
     initialization,
@@ -94,6 +105,14 @@ from .test_distributional_endpoint_laml import _UnitGaussian
 
 LEVELS = 60
 ROWS = 5000
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_large_effect_has_sixty_levels():
+    """Set the large-effect threshold of the size-limit criterion to ``LEVELS`` so a large size random effect uses the same criterion on dense and arrow matrices."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(counter_curvature, "_MOST_LEVELS", LEVELS)
+        yield
 
 
 def _book():
@@ -273,8 +292,32 @@ class _Amounts(SuperLSS):
         return super().fit_reml(frame, y * (0.5 + frame["noise"]), **options)
 
 
+class _OneSpread(SuperLSS):
+    """Count model whose size varies across twelve groups, with overdispersion in the first group only."""
+
+    def fit_reml(self, frame, y, **options):
+        rng = np.random.default_rng(2)
+        group = rng.integers(12, size=ROWS)
+        plain = rng.poisson(np.exp(0.4 * np.sin(5 * frame["x"].to_numpy())))
+        frame = frame.assign(region=[f"r{level}" for level in group])
+        return super().fit_reml(frame, np.where(group == 0, y, plain), **options)
+
+
+class _NoClaims(SuperLSS):
+    """Count model with a 40-row region of zero counts whose column drops out of the mean curvature."""
+
+    def fit_reml(self, frame, y, **options):
+        region = np.where(frame["region"] == "r0", "r0", "r1").astype(object)
+        region[np.flatnonzero(y == 0.0)[:40]] = "r2"
+        return super().fit_reml(frame.assign(region=region), y, **options)
+
+
 def _placed(case):
     curve, effect = s("x", k=8), re("g")
+    if case == "no claims":
+        family = NegativeBinomialLS()
+        mean = family.mean(curve, effect, cat("region", base="r0"))
+        return _NoClaims(family, mean, family.theta(s("x", k=5)), discrete=True)
     if case == "one parameter":
         return _OneParameter()
     if case == "three parameters":
@@ -284,6 +327,11 @@ def _placed(case):
         family = TweedieLSS()
         return _Amounts(
             family, family.mu(curve, effect), family.phi(effect), family.p(), discrete=True
+        )
+    if case == "one spread":
+        family = NegativeBinomialLS()
+        return _OneSpread(
+            family, family.mean(curve, effect), family.theta(re("region")), discrete=True
         )
     if case == "surface":
         return _model(mean=[curve, s("noise", k=5), effect, ti("x", "noise", n_knots=(2, 2))])
@@ -297,14 +345,14 @@ def _placed(case):
 @pytest.mark.parametrize(
     "case",
     ["one parameter", "first", "last", "second parameter", "three parameters",
-     "two of three", "surface", "two"],
+     "two of three", "surface", "two", "one spread", "no claims"],
 )  # fmt: skip
 def test_a_fit_is_read_as_full_matrices_are(case):
-    """Its EDF, standard errors and tests from the arrow, and the array that is read in full.
+    """A user fitting a model with a large random effect would get wrong or negative EDF, mismatched standard errors or term tests, or a fallback to dense matrices if the arrow route diverged from full arrays.
 
-    Kills a block of the inverse left out of a row's standard error, the strip's share out of an
-    EDF, a predictor's block taken at another's coefficients, a second effect's levels taken for
-    the first's, and a reader that forms an array.
+    Covers one- to three-parameter layouts, tensor interactions, two large random effects, a
+    grouped size with Poisson groups alongside a large mean effect, and an all-zero factor level on
+    the border.
     """
     models, (_, (before, _handed, after)) = _both_ways(lambda: _placed(case), max_reml_iter=4)
     _assert_the_same_search(*models)
@@ -313,6 +361,7 @@ def test_a_fit_is_read_as_full_matrices_are(case):
     assert isinstance(vars(right)["covariance"], ArrowInverse)
     np.testing.assert_allclose(right.coefficient_edf, left.coefficient_edf, atol=1e-9)
     assert dict(right.term_edf) == pytest.approx(dict(left.term_edf), abs=1e-9)
+    assert min(right.term_edf.values()) > -1e-9
     frame, _y = _book()
     one, other = (link_standard_errors(fitted, frame[:300]) for fitted in (full, arrow))
     np.testing.assert_allclose(other, one, rtol=1e-9)
@@ -329,7 +378,7 @@ def test_a_fit_is_read_as_full_matrices_are(case):
     drawn = posterior_draws(arrow, 3).coefficients
     assert Arrow.conversions == before + 2
     assert np.all(
-        np.abs(drawn - arrow.prediction_coefficients) < 6.0 * np.sqrt(np.diag(left.covariance))
+        np.abs(drawn - arrow.prediction_coefficients) <= 6.0 * np.sqrt(np.diag(left.covariance))
     )
 
 
@@ -1437,6 +1486,41 @@ def test_a_subspace_of_an_arrow_answers_as_its_array(build, effects):
         assert largest <= lifted.relative_norm(other) * (1.0 + 1e-12) <= 1.002 * largest
     levels = principal_block(lifted, matrix.levels[0])
     assert 0 in effects or retained_form(levels, np.ones(COUNT), 1e-9) == (0.0, 0)
+
+
+@pytest.mark.parametrize("on_a_face", [False, True])
+def test_a_column_of_zeros_leaves_the_border(on_a_face):
+    """A fit with a large random effect and an all-zero factor level would fall back to dense matrices or produce wrong rank, solves, log-determinants or covariances if a zero column on the arrow border broke arrow decomposition.
+
+    Checks rank, null basis, solves, pseudo-inverse and full-array expansion against dense
+    decomposition without converting the arrow, both freely and lifted from an exact penalty face.
+    """
+    units = np.where(np.arange(BORDER + COUNT) == 0, np.inf, 1.0)
+    matrix = _arrow().scaled(units)
+    blocks, arrays = _face(_arrow, (0,))
+    if on_a_face:
+        matrix = blocks.reduce_matrix(matrix)
+    full = matrix.toarray()
+    before = Arrow.conversions
+    found, reference = decompose_arrow(matrix), rank.decompose_gram(full)
+    assert (found.rank, found.rank_truncated) == (len(full) - 1, True)
+    assert found.log_pdet == pytest.approx(reference.log_pdet, rel=1e-13)
+    rhs = np.random.default_rng(0).normal(size=len(full))
+    np.testing.assert_allclose(found.solve(rhs), reference.solve(rhs), rtol=1e-11)
+    assert found.certified(1e-12).rank_truncated
+    pairs = [(found, reference)]
+    if on_a_face:
+        both = ((blocks, found), (arrays, reference))
+        pairs.append([face.lift_rank_decomposition(own) for face, own in both])
+    for one, other in pairs:
+        for name in ("rank", "method", "rank_truncated"):
+            assert getattr(one, name) == getattr(other, name)
+        np.testing.assert_array_equal(one.structural_aliases, other.structural_aliases)
+        np.testing.assert_allclose(one.null_basis(), other.null_basis(), atol=1e-14)
+    assert Arrow.conversions == before
+    for one, other in pairs:
+        np.testing.assert_allclose(one.full.pseudo_inverse(), other.pseudo_inverse(), atol=1e-13)
+    np.testing.assert_allclose(found.pseudo_inverse().full, reference.pseudo_inverse(), atol=1e-13)
 
 
 def test_a_draw_on_a_face_keeps_a_small_variance():

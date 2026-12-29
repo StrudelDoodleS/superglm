@@ -69,6 +69,9 @@ class StackedLayout:
     # Subset of ``held`` belonging to a scale parameter; stepped with averaged second derivatives
     # (``smoothing.held``), whereas other held columns take full LAML second derivatives on Hessian passes.
     held_scales: tuple[int, ...] = ()
+    # Subset of ``held`` on boundary-limited parameters (size, tail shape, power); a property
+    # of the family regardless of which derivatives ``held_scales`` requests (``counter_curvature``).
+    held_limits: tuple[int, ...] = ()
     # Quadratic tilt ``(B, centre)`` subtracting ``0.5 * (t - centre)' B (t - centre)`` alongside
     # ``held_slopes`` so the final covariance refit carries the criterion's curvature on held columns.
     held_bend: tuple[NDArray[np.float64], NDArray[np.float64]] | None = field(
@@ -377,6 +380,7 @@ def with_held(
         held_moves=block_diag(*blocks),
         held_metric=block_diag(*metrics),
         held_scales=tuple(held_scales),
+        held_limits=tuple(at for at in held if at not in held_scales),
     )
 
 
