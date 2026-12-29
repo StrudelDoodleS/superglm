@@ -28,9 +28,9 @@ the same rows, and a band from 99 redraws of the rows from the splice. The split
     </div></div>
     <ol class="sg-marked__notes">
       <li class="sg-marked__item" data-kind="fine" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Split: the data follow the splice's curve</strong><span class="sg-marked__tag">fine</span></div><p>Above 10,000 the data's mean excess runs along the split fit's own curve and inside its band: 0 of 60 thresholds are outside on the 24,000 training rows.</p></div></li>
-      <li class="sg-marked__item" data-kind="problem" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Layer: below the threshold the data sit above the band</strong><span class="sg-marked__tag">problem</span></div><p>With the chance above taken from the body, 32 of 60 thresholds are outside, every one from the lowest up to 8,344. The body puts too little mass above 10,000, so the splice's mean excess is too low there.</p></div></li>
+      <li class="sg-marked__item" data-kind="problem" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Layer: below the threshold the data sit above the band</strong><span class="sg-marked__tag">problem</span></div><p>With the chance above taken from the body, 32 of 60 thresholds are outside, every one from the lowest up to 8,345. The body puts too little mass above 10,000, so the splice's mean excess is too low there.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The splice's curve is not one straight line</strong><span class="sg-marked__tag">note</span></div><p>The dashed line is one scale and one shape fitted above 10,000 (shape 0.289, slope 0.41). The splice's own curve bends away from it because each row's tail has its own scale. The band compares the data with the splice, not with the line, so it holds for a tail with inputs.</p></div></li>
-      <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Few values above the top thresholds</strong><span class="sg-marked__tag">ignore</span></div><p>From 56,085 fewer than 50 values lie above each threshold. The band opens wide there; the points in the shaded stretch say little either way.</p></div></li>
+      <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Few values above the top thresholds</strong><span class="sg-marked__tag">ignore</span></div><p>From 56,306 fewer than 50 values lie above each threshold. The band opens wide there; the points in the shaded stretch say little either way.</p></div></li>
     </ol>
   </div>
   <script type="application/json" class="sg-marked__data">
@@ -38,10 +38,10 @@ the same rows, and a band from 99 redraws of the rows from the splice. The split
   "width": 1440,
   "height": 690,
   "rings": [
-    {"id": 1, "kind": "fine", "cx": 338, "cy": 438, "rx": 114, "ry": 45, "r": 0, "bx": 338, "by": 505},
-    {"id": 2, "kind": "problem", "cx": 850, "cy": 528, "rx": 63, "ry": 63, "r": 0, "bx": 937, "by": 528},
-    {"id": 3, "kind": "note", "cx": 600, "cy": 332, "rx": 102, "ry": 54, "r": 0, "bx": 600, "by": 256},
-    {"id": 4, "kind": "ignore", "cx": 729, "cy": 364, "rx": 28, "ry": 28, "r": 0, "bx": 729, "by": 414}
+    {"id": 1, "kind": "fine", "cx": 337, "cy": 442, "rx": 113, "ry": 44, "r": 0, "bx": 337, "by": 508},
+    {"id": 2, "kind": "problem", "cx": 849, "cy": 529, "rx": 63, "ry": 62, "r": 0, "bx": 936, "by": 529},
+    {"id": 3, "kind": "note", "cx": 599, "cy": 335, "rx": 101, "ry": 51, "r": 0, "bx": 599, "by": 262},
+    {"id": 4, "kind": "ignore", "cx": 728, "cy": 373, "rx": 28, "ry": 28, "r": 0, "bx": 728, "by": 423}
   ]
 }
   </script>
@@ -53,7 +53,7 @@ the same rows, and a band from 99 redraws of the rows from the splice. The split
 Each value above `u` goes on its own row's tail scale, `-log(S(y) / S(u))`, which is standard
 exponential when the tail is right whatever the row's inputs. The points are drawn against exponential
 quantiles. These are the 6,000 held-out rows, so the band's level comes from 99 redraws of the tail's
-coefficients from its posterior: 0.00116 per point, against 0.00161 for known parameters.
+coefficients from its posterior: 0.00119 per point, against 0.00161 for known parameters.
 
 ```{raw} html
 <div class="sg-marked" data-marked-chart>
@@ -66,7 +66,7 @@ coefficients from its posterior: 0.00116 per point, against 0.00161 for known pa
       <li class="sg-marked__item" data-kind="fine" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>On the line, inside the band</strong><span class="sg-marked__tag">fine</span></div><p>The 238 values above 10,000 in the 6,000 held-out rows follow the exponential quantiles: 0 of 238 lie outside the band.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The band is tight at the bottom</strong><span class="sg-marked__tag">note</span></div><p>Many values share the bottom of the line, so the band is narrow there and a bend at this end is the first sign of a wrong shape.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>A run above the line can be luck</strong><span class="sg-marked__tag">note</span></div><p>From about the third exponential quantile the points sit above the dashed line but inside the band: with this few values that far out, a run like this is what a right tail draws now and then.</p></div></li>
-      <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The last few points</strong><span class="sg-marked__tag">ignore</span></div><p>The largest value, 6.37 at the exponential quantile 5.84, has a band from 3.48 to 12.93. One or two points this far out cannot settle the tail.</p></div></li>
+      <li class="sg-marked__item" data-kind="ignore" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The last few points</strong><span class="sg-marked__tag">ignore</span></div><p>The largest value, 6.28 at the exponential quantile 5.84, has a band from 3.48 to 12.90. One or two points this far out cannot settle the tail.</p></div></li>
     </ol>
   </div>
   <script type="application/json" class="sg-marked__data">
@@ -74,10 +74,10 @@ coefficients from its posterior: 0.00116 per point, against 0.00161 for known pa
   "width": 1080,
   "height": 780,
   "rings": [
-    {"id": 1, "kind": "fine", "cx": 379, "cy": 521, "rx": 117, "ry": 90, "r": 0, "bx": 379, "by": 633},
+    {"id": 1, "kind": "fine", "cx": 379, "cy": 519, "rx": 117, "ry": 90, "r": 0, "bx": 379, "by": 631},
     {"id": 2, "kind": "note", "cx": 127, "cy": 685, "rx": 28, "ry": 28, "r": 0, "bx": 127, "by": 635},
-    {"id": 3, "kind": "note", "cx": 584, "cy": 359, "rx": 91, "ry": 164, "r": 0, "bx": 469, "by": 359},
-    {"id": 4, "kind": "ignore", "cx": 853, "cy": 172, "rx": 171, "ry": 99, "r": 0, "bx": 853, "by": 293}
+    {"id": 3, "kind": "note", "cx": 584, "cy": 354, "rx": 91, "ry": 166, "r": 0, "bx": 469, "by": 354},
+    {"id": 4, "kind": "ignore", "cx": 853, "cy": 171, "rx": 171, "ry": 97, "r": 0, "bx": 853, "by": 290}
   ]
 }
   </script>
@@ -111,7 +111,7 @@ observed share is set against its mean chance, on log scales, with a band for al
     {"id": 1, "kind": "fine", "cx": 581, "cy": 207, "rx": 87, "ry": 71, "r": 0, "bx": 581, "by": 114},
     {"id": 2, "kind": "problem", "cx": 1030, "cy": 226, "rx": 185, "ry": 43, "r": 0, "bx": 1030, "by": 161},
     {"id": 3, "kind": "note", "cx": 1276, "cy": 200, "rx": 41, "ry": 74, "r": 0, "bx": 1276, "by": 296},
-    {"id": 4, "kind": "note", "cx": 983, "cy": 601, "rx": 136, "ry": 39, "r": 0, "bx": 1143, "by": 601}
+    {"id": 4, "kind": "note", "cx": 984, "cy": 601, "rx": 136, "ry": 39, "r": 0, "bx": 1144, "by": 601}
   ]
 }
   </script>
@@ -135,7 +135,7 @@ never flagged.
       <li class="sg-marked__item" data-kind="note" data-ring-id="1"><span class="sg-marked__dot" aria-hidden="true">1</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>Shape and scale trade off</strong><span class="sg-marked__tag">note</span></div><p>The 68%, 95% and 99% regions lean: a larger shape goes with a smaller scale. The orange line is the best scale at each shape, the path the profile follows.</p></div></li>
       <li class="sg-marked__item" data-kind="fine" data-ring-id="2"><span class="sg-marked__dot" aria-hidden="true">2</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The profile interval</strong><span class="sg-marked__tag">fine</span></div><p>Fitted to the 970 training values above 10,000, the shape is 0.289, and the profile deviance stays under its 95% cut of 3.84 from 0.210 to 0.379.</p></div></li>
       <li class="sg-marked__item" data-kind="note" data-ring-id="3"><span class="sg-marked__dot" aria-hidden="true">3</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The Wald band agrees</strong><span class="sg-marked__tag">note</span></div><p>The library's own fit on its bounded link gives 0.212 to 0.380. With 970 values the two readings agree.</p></div></li>
-      <li class="sg-marked__item" data-kind="note" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The splice's own tail reads lower</strong><span class="sg-marked__tag">note</span></div><p>Refitted as the splice fits it, with a scale that moves by row, the shape is 0.223 (0.153 to 0.314): the scale's inputs take up part of what one scale reads as shape. Both stay below one half, where the variance would be infinite.</p></div></li>
+      <li class="sg-marked__item" data-kind="note" data-ring-id="4"><span class="sg-marked__dot" aria-hidden="true">4</span><div class="sg-marked__copy"><div class="sg-marked__head"><strong>The splice's own tail reads lower</strong><span class="sg-marked__tag">note</span></div><p>Refitted as the splice fits it, with a scale that moves by row, the shape is 0.232 (0.160 to 0.322): the scale's inputs take up part of what one scale reads as shape. Both stay below one half, where the variance would be infinite.</p></div></li>
     </ol>
   </div>
   <script type="application/json" class="sg-marked__data">
@@ -146,7 +146,7 @@ never flagged.
     {"id": 1, "kind": "note", "cx": 409, "cy": 342, "rx": 195, "ry": 185, "r": 0, "bx": 409, "by": 549},
     {"id": 2, "kind": "fine", "cx": 1124, "cy": 465, "rx": 165, "ry": 81, "r": 0, "bx": 1124, "by": 362},
     {"id": 3, "kind": "note", "cx": 1128, "cy": 562, "rx": 161, "ry": 16, "r": 0, "bx": 943, "by": 562},
-    {"id": 4, "kind": "note", "cx": 1013, "cy": 588, "rx": 155, "ry": 16, "r": 0, "bx": 834, "by": 588}
+    {"id": 4, "kind": "note", "cx": 1027, "cy": 588, "rx": 156, "ry": 16, "r": 0, "bx": 847, "by": 588}
   ]
 }
   </script>

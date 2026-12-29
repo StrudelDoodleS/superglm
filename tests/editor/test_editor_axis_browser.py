@@ -107,17 +107,21 @@ def test_identical_categorical_redraw_reuses_text_measurements(open_editor_page,
 
         assert page.evaluate("window.__axisMeasurementCalls") > 0
 
-        # The CI band moves the y-axis labels and so the plot's width, which can
-        # change which levels have room for a label: labels new to the chart are
-        # measured. Back to the first layout, every label was measured before,
-        # so the redraw measures nothing.
+        # A web font that finishes loading clears the page's stored text widths.
+        # Showing the confidence band moves the y-axis labels, so other levels may have room
+        # for a label and be measured for the first time. Once the fonts have loaded and both
+        # layouts have been drawn, neither layout measures any text again.
         ci = page.get_by_role("button", name="Reference CI")
-        ci.click()
-        page.locator("#chart .ci-whisker").first.wait_for(state="attached")
-        with_band = page.evaluate("window.__axisMeasurementCalls")
-        ci.click()
-        page.locator("#chart .ci-whisker").first.wait_for(state="detached")
-        assert page.evaluate("window.__axisMeasurementCalls") == with_band
+        whisker = page.locator("#chart .ci-whisker").first
+        calls = []
+        for _ in range(3):
+            page.evaluate("() => document.fonts.ready.then(() => true)")
+            ci.click()
+            whisker.wait_for(state="attached")
+            ci.click()
+            whisker.wait_for(state="detached")
+            calls.append(page.evaluate("window.__axisMeasurementCalls"))
+        assert calls[2] == calls[1]
 
 
 def test_a_narrow_chart_labels_and_measures_levels_one_whole_step_apart(open_editor_page):
