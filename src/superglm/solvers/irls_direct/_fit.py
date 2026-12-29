@@ -2342,6 +2342,13 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
                 mean_space is not None and mean_space.boundary_unresolved
             ),
             mean_space_wall_verdict=mean_space is not None and mean_space.wall is not None,
+            mean_space_wall_point=(
+                mean_space.wall.point
+                if self._wall_state_discarded
+                and mean_space is not None
+                and mean_space.wall is not None
+                else None
+            ),
             weight_exponent=exponent,
             solver_phi=solver_phi,
             pearson_divisor_ratio=divisor_ratio,

@@ -405,6 +405,38 @@ def _crossed_blocks(
 
 
 @njit(cache=True, nogil=True)
+def _add_chunk(total, compensation, dense, scatter):  # pragma: no cover - compiled
+    """Accumulate ``[[dense, scatter[:, :width]'], [scatter]]`` into ``total``.
+
+    Matches ``_group_matrix_centered._compensated_add`` bit-for-bit without joining
+    the ``(width, width)`` dense block and ``(q - width, q)`` indicator rows first.
+    """
+    width = len(dense)
+    for i in range(len(total)):
+        for j in range(len(total)):
+            if i >= width:
+                value = scatter[i - width, j]
+            else:
+                value = dense[i, j] if j < width else scatter[j - width, i]
+            corrected = value - compensation[i, j]
+            updated = total[i, j] + corrected
+            compensation[i, j] = (updated - total[i, j]) - corrected
+            total[i, j] = updated
+
+
+@njit(cache=True, nogil=True)
+def _one_hot_products(starts, columns, left, right, width):  # pragma: no cover - compiled
+    """Return ``X' Y`` ``(width, width)`` for two CSR tables sharing one pattern, summed in row order."""
+    out = np.zeros((width, width))
+    for row in range(len(starts) - 1):
+        for s in range(starts[row], starts[row + 1]):
+            i, value = np.uintp(columns[s]), left[s]
+            for t in range(starts[row], starts[row + 1]):
+                out[i, np.uintp(columns[t])] += value * right[t]
+    return out
+
+
+@njit(cache=True, nogil=True)
 def _absent_levels(absent, shift, piece, width, out):  # pragma: no cover - compiled
     """Add to ``out`` a piece's scatter on the indicator columns none of its rows takes.
 
@@ -592,4 +624,6 @@ def _warmup_leaf_kernels() -> None:
     _pair_block(one, i64, i64, f1, np.zeros(1), 0, f2)
     _crossed_blocks(one, f1, i64, one, i64, f1, i64, one, i64, f1, 0, f2)
     _absent_levels(i64, f1, f1, 0, f2)
+    _add_chunk(f2, f2, f2, f2)
+    _one_hot_products(np.zeros(1, np.int64), np.zeros(0, np.int64), f1, f1, 0)
     _level_rows(f2, 0, codes, 0, 0, f2, center)

@@ -2762,10 +2762,10 @@ def _robust_block_fit(direct_solve):
 def test_a_truncated_structured_bread_keeps_the_test_of_a_block_its_mask_shows(clustered) -> None:
     """A robust summary tests a block whose every coefficient its mask shows (issue #752).
 
-    A structured fit's truncated bread keeps the fit's coefficient mask and no null
-    direction, so it decides no contrast by itself.  ``k`` is aliased with nothing and
-    its two coefficients are shown: its chi-square is ``b' V^-1 b`` on its robust block,
-    the dense fit's figure, under HC0 and CR0.  The twins ``u`` and ``v`` are not shown
+    A structured fit's truncated bread blanks the coefficients its default summary
+    blanks, while a dense fit's bread decides from its null directions.  ``k`` is
+    aliased with nothing and its two coefficients are shown: its chi-square is
+    ``b' V^-1 b`` on its robust block, the dense fit's figure, under HC0 and CR0.  The twins ``u`` and ``v`` are not shown
     and stay withheld, flagged ``estimable=False``, on both fits.  At 07ceaec50 the
     structured summary withheld ``k`` too.
     """
@@ -2774,8 +2774,7 @@ def test_a_truncated_structured_bread_keeps_the_test_of_a_block_its_mask_shows(c
         model = _robust_block_fit(solve)
         cluster = np.arange(720) % 15 if clustered else None
         covariance = model.sandwich_covariance(cluster)
-        truncated = covariance.undetermined is not None and covariance.undetermined.basis is None
-        assert truncated == (solve == "structured")
+        assert covariance.undetermined.basis is not None
         group = next(g for g in model._groups if g.name == "k")
         assert np.all(covariance.coefficient_estimable[group.sl])
         rows = _numeric_test_rows(model.summary(covariance=covariance), ("k", "u", "v"))

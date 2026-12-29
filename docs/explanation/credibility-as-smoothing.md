@@ -401,11 +401,16 @@ model.fit_reml(train, y, offset=offset)
 `direct_solve="auto"` keeps the Gram solver for small terms and uses the
 structured solver above a size crossover. The crossover is reached only when
 the structured term spans most of the coefficient columns: a wide random
-effect beside an equally wide dense border fits faster on Gram. The choice
-reads only the model's terms, their sizes, which grouping levels sit inside
-which others, and whether the family and link bound the predicted mean — plus, for
-an unpenalised-line `sz` term, which levels qualify for a curve (fitted values do
-not depend on the solver).
+effect beside an equally wide dense border fits faster on Gram. Crossed
+random effects of similar size are the exception when every effect is shrunk,
+the family and link do not bound the predicted mean, and nothing else sits
+beside them except at most one categorical factor with rows at every level:
+when each level has few rows (up to about 100 rows per level for two
+400-level effects), the structured solver takes them too. The choice reads
+only the model's terms, their sizes, how many rows fall in each level, which
+grouping levels sit inside which others, and whether the family and link
+bound the predicted mean — plus, for an unpenalised-line `sz` term, which
+levels qualify for a curve (fitted values do not depend on the solver).
 
 - **A fit never switches solver.** If the structured solver cannot finish a
   fit, the fit stops with an error that names the cause.

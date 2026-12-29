@@ -49,6 +49,7 @@ from superglm.inference._sandwich_prior import (
     add_penalties,
     covariance_beside_groups,
 )
+from superglm.inference._term_covariance import intercept_determined
 from superglm.inference.covariance import _active_penalty_components, _active_penalty_matrix
 from superglm.links import (
     IdentityLink,
@@ -73,6 +74,8 @@ from superglm.model.state_ops import (
     _public_intercept_shift,
     _rank_active_state,
     _solver_space_working_weights,
+    fit_contrast_estimable,
+    fit_intercept_centre,
 )
 from superglm.penalties.base import (
     penalty_can_zero_groups,
@@ -508,18 +511,16 @@ def _observed_score_and_curvature(
 
 
 def _undetermined_directions(
-    bread_solver: Any, shift: NDArray, p_active: int, full_rank: bool
+    bread_solver: Any, shift: NDArray, p_active: int
 ) -> UndeterminedDirections | None:
     """The bread's null directions as ``RankDecomposition.is_estimable`` reads them, or ``None``.
 
-    ``None`` where the bread determines every direction.  A column of scale zero
-    (constant on the scored rows) keeps scale zero, which ``UndeterminedDirections``
-    tests on its own.
+    ``None`` where ``bread_solver`` is not a ``RankDecomposition`` or determines every
+    direction.  A column of scale zero (constant on the scored rows) keeps scale zero,
+    which ``UndeterminedDirections`` tests on its own.
     """
-    if p_active == 0:
+    if p_active == 0 or not isinstance(bread_solver, RankDecomposition):
         return None
-    if not isinstance(bread_solver, RankDecomposition):
-        return None if full_rank else UndeterminedDirections(shift, np.ones(p_active), None)
     scale = np.asarray(bread_solver.column_scale, dtype=np.float64)
     scaled = scale > 0.0
     if bread_solver.equilibrated_null_basis is not None:
@@ -1061,8 +1062,29 @@ def compute_superglm_sandwich_covariance(
 
     if backend == "structured":
         assert isinstance(linear_state, StructuredLinearSystemState)
-        if fits_own:
-            profiled_factor = linear_state.profiled_factor
+        profiled_factor = linear_state.profiled_factor
+        built = None
+        if not fits_own:
+            built = _build_structured_observed_bread(
+                model, linear_state, h_solver, w_solver, y, mu, eta, lam2_solver
+            )
+            if built is None:
+                return build_unavailable_covariance(
+                    unavailable_reason="indefinite_bread",
+                    message=(
+                        "Structured observed coefficient Hessian is indefinite or cannot be "
+                        "factored at the fitted mode."
+                    ),
+                    binding=binding,
+                    n_obs=n_rows,
+                    weight_semantics=weight_semantics,
+                )
+            n_factorizations = 1
+            if built[4] < profiled_factor.augmented_factor.rank:
+                # Observed curvature dropped a direction the fit kept; fall back to the
+                # fit's expected information so that direction keeps its variance.
+                built, curvature_label = None, "fisher"
+        if built is None:
             bread_solver = profiled_factor
             bread_sum_h = float(profiled_factor.sum_w)
             if not math.isfinite(bread_sum_h) or bread_sum_h <= 0.0:
@@ -1079,22 +1101,7 @@ def compute_superglm_sandwich_covariance(
             bread_full_rank = not bool(profiled_factor.rank_truncated)
             bread_reused = True
         else:
-            built = _build_structured_observed_bread(
-                model, linear_state, h_solver, w_solver, y, mu, eta, lam2_solver
-            )
-            if built is None:
-                return build_unavailable_covariance(
-                    unavailable_reason="indefinite_bread",
-                    message=(
-                        "Structured observed coefficient Hessian is indefinite or cannot be "
-                        "factored at the fitted mode."
-                    ),
-                    binding=binding,
-                    n_obs=n_rows,
-                    weight_semantics=weight_semantics,
-                )
             bread_solver, bread_sum_h, centre, centre_lo, bread_rank, bread_full_rank = built
-            n_factorizations = 1
     elif p_active == 0:
         bread_solver = None
         bread_sum_h = sum_h
@@ -1259,23 +1266,27 @@ def compute_superglm_sandwich_covariance(
     p_full = len(solver.beta)
     coef_estimable = np.zeros(p_full, dtype=bool)
     orig_by_name = {g.name: g for g in model._groups}
+    moved, intercept_stays = np.zeros(p_full, dtype=bool), True
     if p_active > 0:
         if isinstance(bread_solver, RankDecomposition):
             active_est = bread_solver.coefficient_estimable()
             for ag in active_groups:
                 coef_estimable[orig_by_name[ag.name].sl] = active_est[ag.sl]
         else:
-            # Structured bread: full rank when not truncated, otherwise read fit's mask.
-            if bread_full_rank and (penalized or not _names_an_unpriced_level(model)):
-                for ag in active_groups:
-                    coef_estimable[orig_by_name[ag.name].sl] = True
-            else:
-                fit_mask = model._fit_inference_info.get("coefficient_estimable")
-                if fit_mask is not None:
-                    coef_estimable = np.asarray(fit_mask, dtype=bool).copy()
-                else:
-                    for ag in active_groups:
-                        coef_estimable[orig_by_name[ag.name].sl] = True
+            # Structured bread: every coefficient when neither it nor the fit truncated
+            # a direction (and no unpriced level applies), else the default summary's mask.
+            whole = bread_full_rank and not linear_state.profiled_factor.rank_truncated
+            whole = whole and (penalized or not _names_an_unpriced_level(model))
+            for g, gm in zip(model._groups, model._dm.group_matrices, strict=True):
+                # Readers report grouped-term levels directly even when data-only rank blanks them.
+                coef_estimable[g.sl] = whole or isinstance(gm, GROUPED)
+            if not whole:
+                info, crossed = model._fit_inference_info, model._interaction_specs
+                mask, decide = info["coefficient_estimable"], fit_contrast_estimable(model, info)
+                coef_estimable |= mask
+                moved, at = ~coef_estimable, fit_intercept_centre(model, info)
+                terms = model._specs, model._groups, {ag.name for ag in active_groups}
+                intercept_stays = intercept_determined(*terms, at, mask, decide, crossed)
 
     # ── Solver-to-public intercept shift & chunked score replay ────
     m_shift = _public_intercept_shift(model, active_groups, p_active)
@@ -1284,19 +1295,18 @@ def compute_superglm_sandwich_covariance(
     else:
         delta_shift = np.empty(0, dtype=np.float64)
     # The public intercept is the centred one plus ``delta_shift' beta``: determined
-    # where that contrast is orthogonal to the aliased directions (``is_estimable``).
-    # A truncated structured bread carries no such test, so its intercept is not certified.
-    intercept_estimable = (
-        bool(bread_solver.is_estimable(delta_shift))
-        if isinstance(bread_solver, RankDecomposition)
-        else bread_full_rank
+    # where that contrast is orthogonal to the aliased directions (``is_estimable``);
+    # a structured bread matches the default summary (``intercept_determined``).
+    intercept_estimable = not isinstance(bread_solver, RankDecomposition) or bool(
+        bread_solver.is_estimable(delta_shift)
     )
-    undetermined = _undetermined_directions(bread_solver, delta_shift, p_active, bread_full_rank)
+    undetermined = _undetermined_directions(bread_solver, delta_shift, p_active)
     if (opened := open_directions(model)) is not None:  # Held REML directions retain their columns.
-        moved = np.asarray(held_direction_support(opened))
+        moved = moved | np.asarray(held_direction_support(opened))
+        intercept_stays &= not held_direction_moves(opened, np.zeros(p_full), 1.0)
+    intercept_estimable &= intercept_stays
+    if np.any(moved):
         coef_estimable &= ~moved
-        intercept_stays = not held_direction_moves(opened, np.zeros(p_full), 1.0)
-        intercept_estimable &= intercept_stays
         found = undetermined or UndeterminedDirections(
             delta_shift, np.ones(p_full), np.zeros((p_full, 0))
         )

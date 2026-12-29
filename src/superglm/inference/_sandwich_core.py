@@ -160,8 +160,8 @@ class UndeterminedDirections:
     the bread's null directions read in its column scale, with ``U`` (``basis``,
     zero on the scale-zero rows) those directions divided by their scaled norms.  A
     scale-zero column is tested apart: inside one norm, a column of small scale
-    would hide it.  ``basis`` is ``None`` for a bread that kept no null record (a
-    truncated structured factor), which determines only ``c = 0``.
+    would hide it.  ``basis`` is ``None`` only for a truncated structured fit's
+    covariance saved without a null basis, which determines only ``c = 0``.
     """
 
     shift: NDArray

@@ -156,6 +156,8 @@ FIXTURES = {
     "F5": dict(seed=5, sizes=[3, 7, 16], n=600, lam=[1e-7, 1e8, 1e-3], wscale=1e-3),
     "F6": dict(seed=6, sizes=[2, 4, 8, 14], n=500, lam=[1e-4, 2.0, 1e-6, 5.0], extra=(1, 0, 1, 1)),
     "F7": dict(seed=1, sizes=[3, 7, 16], n=600, lam=[0.7, 0.05, 3.0], crossed=3),
+    # Single-level tree without ancestors beside a crossed random effect.
+    "F10": dict(seed=1, sizes=[16], n=600, lam=[0.7], crossed=3),
     # F4's penalties with the mean-10 column offset by 1e7: kappa_s of the raw Q
     # is ~1e12 larger than the centred one the factor works on
     "F9": dict(seed=4, sizes=[3, 7, 16], n=600, lam=[1e8, 1e-7, 1.0], wscale=1e4, offset=1e7),
@@ -517,7 +519,11 @@ def _bounds(fx, q, kappa_s):
     that of the centred ``Q`` the factor decides rank on.
     """
     rows_per_leaf = np.bincount(fx["leaf"], minlength=fx["K"][-1]).max()
-    fan = max(np.bincount(fx["parents"][j]).max() for j in range(1, fx["depth"]))
+    fan = (
+        max(np.bincount(fx["parents"][j]).max() for j in range(1, fx["depth"]))
+        if fx["depth"] > 1
+        else 0
+    )
     n_tree = int(rows_per_leaf + fx["depth"] * (fan + 4))
     gamma_tree = n_tree * EPS
     gamma_Q = (len(fx["leaf"]) + sum(fx["K"]) + q + 10) * EPS
@@ -1002,6 +1008,19 @@ def test_derivative_cross_traces_batched_and_pairwise(name):
             assert (
                 abs(batched[i, j] - pairwise) <= (8 * gamma_tree + 4 * gamma_border) * scale[i, j]
             )
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(
+    "check",
+    [
+        test_operator_traces_and_diagonals,
+        test_derivative_cross_traces_batched_and_pairwise,
+    ],
+)
+def test_one_level_beside_a_crossed_effect_has_the_exact_traces(check):
+    """Pin operator and derivative traces for a single-level tree beside a crossed effect."""
+    check("F10")
 
 
 @pytest.mark.parametrize("name", PROFILED, scope="module")

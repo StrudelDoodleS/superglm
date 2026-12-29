@@ -130,11 +130,12 @@ nitpick_ignore_regex = [
     # ``TermPoint``), ``Link`` (link-function base), ``Penalty`` (penalty base),
     # ``PIRLSResult`` (solver return record), ``FeatureSpec`` (typing alias),
     # ``DiagnosticFinding`` / ``FitWorkProfile`` / ``JsonValue``
-    # (fit-report records and their JSON alias), and ``ResponseBounds``
-    # (the bounded-row record a family's ``censored_recession`` reads), and
-    # ``ShapeConstraintCertificate`` (the span-wise certificate a shape repair
-    # takes and returns), ``RuledTerm`` (base of ``Categorical`` and ``Piecewise``), and
-    # ``CovarianceChoice`` (the type alias of ``SuperLSS``'s ``covariance=`` arguments).
+    # (fit-report records and their JSON alias), ``ResponseBounds`` (the
+    # bounded-row record read by a family's ``censored_recession``),
+    # ``ShapeConstraintCertificate`` (the span-wise certificate taken and
+    # returned by a shape repair), ``RuledTerm`` (base of ``Categorical`` and
+    # ``Piecewise``), and ``CovarianceChoice`` (the type alias for
+    # ``SuperLSS`` covariance choices).
     (
         "py:class",
         r"superglm\.(diagnostics\.fit_report\.(DiagnosticFinding|FitWorkProfile"

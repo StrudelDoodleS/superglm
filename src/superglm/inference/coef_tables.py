@@ -1008,7 +1008,13 @@ class _CoefTable:
         # Blank where the fit does not determine the base-level contrast, not only the
         # unadjusted intercept.
         sandwich = self.sandwich_covariance
-        if sandwich is not None and not sandwich.determines(augmented_contrast)[0]:
+        # Structured sandwiches carry no null basis; intercept_estimable already encodes
+        # the default base-level decision.
+        flagged = getattr(getattr(sandwich, "telemetry", None), "backend", None) == "structured"
+        if sandwich is not None and not (
+            sandwich.determines(augmented_contrast)[0]
+            and (sandwich.intercept_estimable or not flagged)
+        ):
             icpt_se = float("nan")
         if self.information_underflowed:
             icpt_se = float("nan")

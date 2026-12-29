@@ -1642,6 +1642,11 @@ counts = rng.poisson(mu).astype(np.float64)
 amounts = rng.gamma(1.5, mu / 1.5) * (rng.uniform(size=n) < 0.6)
 terms = (s("x", kind="cr", k=8), cat("g"), re("u"))
 superglm.SuperGLM(family="poisson", discrete=True, terms=list(terms)).fit_reml(frame, counts)
+# Two crossed random effects exercise the border's one-hot product kernels.
+crossed = frame.assign(v=(np.arange(n) % 37).astype(str))
+superglm.SuperGLM(
+    family="poisson", terms=[re("u"), re("v")], direct_solve="structured"
+).fit_reml(crossed, counts)
 tweedie = superglm.TweedieLSS()
 model = superglm.SuperLSS(tweedie, tweedie.mu(*terms), tweedie.phi(), tweedie.p(), discrete=True)
 model.fit_reml(frame, amounts)
@@ -1734,7 +1739,7 @@ def test_public_warmup_compiles_every_kernel_but_the_first_use_allowlist(tmp_pat
     signatures, a second warmup compiles nothing here or in its workers (the
     cache files stay as they were), and first fits (SuperGLM, and Tweedie and
     negative binomial SuperLSS, binned, with a spline, a categorical and a
-    structured RandomEffect; an exact ordinary spline; binned ``fs`` and
+    structured RandomEffect; two crossed RandomEffects; an exact ordinary spline; binned ``fs`` and
     ``sz`` factor smooths; and an exact gamma ``fs`` fit, which takes the
     signed rows) compile nothing outside ``_FIRST_USE``.  ``warmup()`` stays a
     bare call: import compiles nothing.

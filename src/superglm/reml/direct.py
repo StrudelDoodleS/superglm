@@ -54,6 +54,7 @@ from superglm.reml.convergence import (
     flat_tail_trial,
     freeze_flat_directions,
     freeze_record,
+    hold_score_bar,
     mask_frozen_stop_gradient,
     newton_predicted_decrease,
     newton_step_evidence,
@@ -77,9 +78,12 @@ from superglm.reml.discrete import (
 from superglm.reml.gradient import isolated_penalties, reml_direct_gradient, reml_direct_hessian
 from superglm.reml.identified import IdentifiedLaplace, dense_hessian
 from superglm.reml.mean_space_wall import (
+    MeanSpaceWall,
     linearize_wall,
+    wall_at_trial,
     wall_crossed,
     wall_kkt,
+    wall_secant,
     wall_step,
     wall_step_length,
 )
@@ -956,6 +960,8 @@ def optimize_direct_reml(
     # within a step of the cap, its Newton step stays inside the
     # linearisation, and its stop reads the KKT residual.
     wall_constrained = pair.mean_space_violation is not None
+    # Previous candidate ``(rho, gradient, wall)`` when the wall shaped the accepted step.
+    wall_before: tuple[NDArray, NDArray, MeanSpaceWall] | None = None
     for outer in range(max_reml_iter):
         n_iter = outer + 1
         rho_clipped = np.clip(rho, log_lo, log_hi)
@@ -981,15 +987,23 @@ def optimize_direct_reml(
         # log-steps (Nocedal & Wright 2006, sec. 3.5) until a cold refit is
         # interior; a boundary state is no start. Trials are simply rejected.
         # A binomial/identity boundary state is feasible, and is disclosed instead.
-        restoration_step = 1.0
+        restoration_step: float | NDArray = 1.0
+        curve_step = 0
         rho_at_boundary = rho_clipped
         while (
             pirls_result.termination_reason == "mean_space_boundary"
             and pair.mean_space_violation is not None
         ):
-            if not bool(np.any(estimated_mask & (rho_clipped < log_hi))):
-                termination_reason = "mean_space_boundary"
-                break
+            if curve_step or not np.any(estimated_mask & (rho_clipped < log_hi)):
+                # Some fits need a curved term to bend to stay interior: hold identity
+                # penalties 8 log units above the boundary start while raising non-identity
+                # penalties by 1..7 log units, then restore all estimated penalties to log_hi.
+                curves = np.array([pc.penalty_kind != "identity" for pc in penalties])
+                if curve_step == 8 or np.unique(curves[estimated_mask]).size < 2:
+                    termination_reason = "mean_space_boundary"
+                    break
+                curve_step += 1
+                restoration_step = np.where(curves, curve_step, 8.0) if curve_step < 8 else np.inf
             rho_clipped = np.where(
                 estimated_mask,
                 np.clip(rho_at_boundary + restoration_step, log_lo, log_hi),
@@ -1377,14 +1391,13 @@ def optimize_direct_reml(
         )
         # The wall's KKT test (``mean_space_wall.wall_kkt``) at a candidate
         # whose step bound reaches it: Wood's compound criterion with the
-        # Lagrangian's gradient for the gradient, and the decrease left in
-        # moving onto the wall under the objective's bar. It judges every
-        # direction the search moves, one-sided on a bound; not the fixed
-        # ones, nor the still-flat frozen ones ``stop_grad`` zeroes.
+        # Lagrangian gradient and the complementarity under the objective bar.
+        # Judges every estimated direction (one-sided on a box bound), testing
+        # still-flat frozen directions against ``hold_score_bar``.
         wall = None
         wall_sides: tuple[NDArray, NDArray, NDArray] | None = None
-        wall_kkt_point: tuple[NDArray, float, float] | None = None
-        wall_stop = False
+        wall_kkt_point: tuple[NDArray, float, float, NDArray] | None = None
+        wall_stop, wall_held = False, np.zeros(m, dtype=bool)
         # the centre the candidate's intercept is profiled on, for the linearisation
         wall_centre = (
             geometry.mean_x
@@ -1405,22 +1418,20 @@ def optimize_direct_reml(
                 reml_inverse,
                 np.asarray(wall_centre, dtype=np.float64),
                 max_newton_step,
+                _tol,
             )
         if wall is not None:
-            frozen_flat = (
-                np.zeros(m, dtype=bool)
-                if stop_criterion_frozen is None
-                else stop_criterion_frozen & (stop_grad == 0.0)
-            )
+            if stop_criterion_frozen is not None:
+                wall_held = stop_criterion_frozen & (stop_grad == 0.0)
             wall_sides = (
-                estimated_mask & ~frozen_flat,
+                estimated_mask,
                 *bound_sides(rho_clipped, log_lower=log_lo, log_upper=log_hi),
             )
             wall_kkt_point = wall_kkt(
                 grad,
                 wall,
                 *wall_sides,
-                candidate_convergence.gradient_bar,
+                np.where(wall_held, hold_score_bar(obj, _tol), candidate_convergence.gradient_bar),
                 _tol * candidate_convergence.score_scale,
             )
             if (
@@ -1432,7 +1443,7 @@ def optimize_direct_reml(
                     iteration=outer,
                     objective=obj,
                     previous_objective=prev_obj,
-                    projected_gradient=wall_kkt_point[0],
+                    projected_gradient=np.where(wall_held, 0.0, wall_kkt_point[0]),
                     tolerance=_tol,
                 )
                 if wall_convergence.converged:
@@ -1531,7 +1542,9 @@ def optimize_direct_reml(
             if stop_cross is not None:
                 revalidated_hess = revalidated_hess + stop_cross
             stop, refused = revalidate_stop(
-                wall_kkt_point[0] if wall_kkt_point is not None and wall_stop else proj_grad,
+                np.where(wall_held, 0.0, wall_kkt_point[0])
+                if wall_kkt_point is not None and wall_stop
+                else proj_grad,
                 revalidated_hess,
                 stop_criterion_frozen,
                 estimated_mask,
@@ -1639,14 +1652,22 @@ def optimize_direct_reml(
         # The gradient/curvature bars live with the classifier's calibration
         # in reml/convergence.py.
         direction_ranks = direction_penalty_ranks(penalties, penalty_ranks)
+        flat_grad, shoulder_bound = proj_grad, max_newton_step
+        if wall_before is not None and wall is not None and wall_kkt_point is not None:
+            # Along the wall, a direction flat in the criterion can still shift
+            # the wall: require flatness in both ``proj_grad`` and the Lagrangian
+            # gradient, and suppress unconstrained shoulder steps.
+            along = wall_kkt_point[0]
+            flat_grad = np.where(np.abs(along) > np.abs(proj_grad), along, proj_grad)
+            shoulder_bound = None
         freeze_decision = freeze_flat_directions(
-            proj_grad,
+            flat_grad,
             hess,
             direction_ranks,
             estimated_mask,
             objective=obj,
             tolerance=_tol,
-            step_bound=max_newton_step,
+            step_bound=shoulder_bound,
             guard_stopped=coefficient_walk_guard_stopped(pirls_result),
         )
         frozen = freeze_decision.frozen
@@ -1763,12 +1784,23 @@ def optimize_direct_reml(
         # the step as the box clips a trial, held part too: each trial is then
         # rho plus a fraction of it, inside the box, which the clip leaves as
         # it is, so the wall the step keeps is the one it meets
+        pressing = np.zeros(m)
         if wall is not None and wall_crossed(
             wall, boxed := np.clip(rho_clipped + delta, log_lo, log_hi) - rho_clipped
         ):
             delta = boxed
             projected = None
             if newton_idx.size:
+                if wall_before is not None and wall_kkt_point is not None:
+                    hess_pd = wall_secant(
+                        hess_pd,
+                        newton_idx,
+                        rho_clipped - wall_before[0],
+                        grad - wall_before[1],
+                        wall_before[2],
+                        wall,
+                        wall_kkt_point[3],
+                    )
                 held_part = delta.copy()
                 held_part[newton_idx] = 0.0
                 projected = wall_step(
@@ -1786,6 +1818,9 @@ def optimize_direct_reml(
                 max_delta = float(np.max(np.abs(delta)))
                 if max_delta > max_newton_step:
                     delta *= max_newton_step / max_delta
+                else:
+                    # Quadratic-model gradient at the projected step: holds active wall rows in corrections.
+                    pressing[newton_idx] = grad[newton_idx] + hess_pd @ projected
             else:
                 delta *= wall_step_length(wall, delta)
             off_newton = wall_projected = True
@@ -1896,6 +1931,7 @@ def optimize_direct_reml(
         if tail_delta is not None:
             allow_tail_trial = False
         ls_iteration = 0
+        bent, past = None, np.inf
         correcting = False
         while not correcting:
             step = 0.5**ls_iteration
@@ -1903,6 +1939,10 @@ def optimize_direct_reml(
             direction = tail_delta if tail_delta is not None else delta
             tail_delta = None
             rho_trial = np.clip(rho_clipped + step * direction, log_lo, log_hi)
+            if bent is None:
+                past = np.inf
+            else:
+                rho_trial, bent, off_newton, wall_projected = bent, None, True, True
             correcting = ls_iteration == max_ls or np.all(np.abs(rho_trial - rho_clipped) <= 1e-12)
             beta_start, intercept_start, centred_start = warm_beta, warm_intercept, warm_centred
             if correcting:
@@ -1999,6 +2039,35 @@ def optimize_direct_reml(
                 # shorter step. No other solver; a refused candidate still raises.
                 _n_refused_structured_trials += 1
                 continue
+            point = trial_result.mean_space_wall_point
+            if point is not None and wall is not None and newton_idx.size and not taking_tail:
+                # Try a second-order correction while wall-row excess keeps halving,
+                # retaining ``pressing`` on full steps so active rows stay at their
+                # target slack; otherwise fall back to step halving.
+                at_trial = wall_at_trial(wall, dm.matvec(point[0]) + point[1] + offset_arr)
+                before, past = past, -float(np.min(at_trial.slack))
+                back = None
+                if 0.0 < past < 0.5 * before:
+                    back = wall_step(
+                        hess_pd,
+                        pressing if step == 1.0 else np.zeros(m),
+                        at_trial,
+                        newton_idx,
+                        np.zeros(m),
+                        lower=log_lo - rho_trial[newton_idx],
+                        upper=log_hi - rho_trial[newton_idx],
+                    )
+                # Keep the combined step and correction within ``max_newton_step``,
+                # matching the reach used to linearise ``wall`` so flat directions cannot jump.
+                if (
+                    back is not None
+                    and np.max(np.abs((rho_trial - rho_clipped)[newton_idx] + back))
+                    <= max_newton_step
+                ):
+                    bent = rho_trial.copy()
+                    bent[newton_idx] += back
+                    ls_iteration -= 1
+                    continue
             trial_mode_residual: float | None = None
             # Same standard as the candidate above: the certificate, where one
             # runs, is what establishes stationarity.
@@ -2310,6 +2379,9 @@ def optimize_direct_reml(
                     else 0.0
                 )
                 last_accepted_idx = newton_idx.copy() if newton_predecessor else None
+                wall_before = (
+                    (rho_clipped, grad, wall) if wall is not None and wall_projected else None
+                )
                 rho = rho_trial
                 warm_beta = trial_result.beta.copy()
                 warm_intercept = float(trial_result.intercept)
@@ -2385,7 +2457,13 @@ def optimize_direct_reml(
                 # active gradient's: a candidate that passes it ends the search
                 # at that optimum, the trials past it only confirming the wall.
                 dead_bars = dead_search_bars(obj, _tol)
-                dead_kkt = wall_kkt(grad, wall, *wall_sides, *dead_bars)
+                dead_kkt = wall_kkt(
+                    grad,
+                    wall,
+                    *wall_sides,
+                    np.where(wall_held, hold_score_bar(obj, _tol), dead_bars[0]),
+                    dead_bars[1],
+                )
                 if dead_kkt is not None and dead_kkt[2] < 1.0:
                     wall_kkt_point = dead_kkt
                     termination_reason = "mean_space_wall_optimum"
@@ -2444,7 +2522,9 @@ def optimize_direct_reml(
                 stop_evidence = {
                     **stop_evidence,
                     "test": "wall_kkt",
-                    "gradient_norm": float(np.max(np.abs(wall_kkt_point[0]))),
+                    "gradient_norm": float(
+                        np.max(np.abs(wall_kkt_point[0][~wall_held]), initial=0.0)
+                    ),
                     "gradient_bar": dead_bars[0],
                     "objective_change_bar": dead_bars[1],
                     "gradient_norm_unconstrained": float(np.max(np.abs(stop_grad))),

@@ -81,7 +81,6 @@ OTHER_REPEATS = {
     ("numpy.linalg.eigvalsh", "reml.efs_update:"): PENALTY,
     ("numpy.linalg.eigvalsh", "features._spline_penalties:_interval_nodes"): PENALTY,
     ("build_centered_system", "solvers.irls_direct._fit:get_centered_system"): QP,
-    ("numpy.linalg.cholesky", "solvers.centered_system:_attach_centered_penalty"): QP,
     ("*", "solvers.rank:_decompose_gram"): RANK,
     ("decompose_gram", "distributional.solver.solver:_initial_coefficients"): RANK,
     ("numpy.linalg.svd", "solvers.rank:_selection_amplification"): BLAS,
