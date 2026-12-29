@@ -1582,6 +1582,27 @@ def test_tiny_positive_direction_uses_a_scale_relative_ascent_check() -> None:
     assert direction.residual <= DenseSolverConfig().residual_tolerance
 
 
+def test_a_column_of_zeros_does_not_damp_the_step_of_the_others() -> None:
+    """A fit with an all-zero level beside a strongly penalised smooth would needlessly damp Newton steps and take around 100 inner iterations instead of 12 if a zero curvature column with zero score counted as rank-truncated.
+
+    With a smoothing penalty of 1e10 on the smooth block, adding a zero column and zero score
+    leaves the Levenberg shift at zero and the remaining Newton step unchanged.
+    """
+    rows = np.vander(np.linspace(0.0, 1.0, 40), 8, increasing=True)
+    bend = np.diff(np.eye(8), 2, axis=0)
+    score = np.append(rows.T @ np.cos(np.arange(40.0)), 0.0)
+    curvature = np.zeros((9, 9))
+    curvature[:8, :8] = rows.T @ rows + 1e10 * bend.T @ bend
+
+    alone, beside = (
+        solver_module._solve_direction(curvature[at, at], score[at], DenseSolverConfig())
+        for at in (slice(8), slice(9))
+    )
+
+    assert beside.levenberg_shift == alone.levenberg_shift == 0.0
+    np.testing.assert_allclose(beside.step, np.append(alone.step, 0.0), rtol=1e-6)
+
+
 def test_well_conditioned_fisher_direction_uses_verified_spd_solve(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

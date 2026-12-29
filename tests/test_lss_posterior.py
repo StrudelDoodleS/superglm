@@ -505,6 +505,34 @@ def test_a_count_models_one_size_is_held_where_its_error_is_above_one(
         assert book.held_rows == {"theta": len(y)}
 
 
+@pytest.mark.parametrize("spread", [False, True], ids=["none", "in one group"])
+def test_draws_of_a_size_by_group_are_poisson_where_the_counts_are(spread) -> None:
+    """A user simulating totals with ``portfolio()`` on a grouped negative binomial size at the Poisson limit would see draws fail or inflate the total standard deviation (173 instead of 52) if draws used the log-scale standard error of 7 to 12,000 directly and pushed half of the drawn sizes near 0.
+
+    Drawing on the inverse-size scale (stopped at 0, the Poisson limit) preserves the mean's
+    uncertainty, retains an overdispersed group's size uncertainty, and keeps Poisson groups near
+    zero inverse size.
+    """
+    rng = np.random.default_rng(1 if spread else 7)
+    mean, size = np.linspace(2.5, 3.5, 12)[:, None], np.full((12, 1), 30.0)
+    size[0] = 1.5 if spread else 30.0
+    y = rng.negative_binomial(size, size / (mean + size), size=(12, 35))
+    y = np.where(size < 20.0, y, rng.poisson(mean, size=(12, 35))).ravel().astype(float)
+    X = pd.DataFrame({"g": np.repeat(np.arange(12).astype(str), 35)})
+    model, _ = said_by(
+        lambda: SuperLSS(NegativeBinomialLS(), mean=[cat("g")], theta=[re("g")]).fit_reml(X, y)
+    )
+    book, _ = said_by(lambda: model.portfolio(X, n_draws=2000))
+    # Count sampling and saturated group-mean estimation each contribute the Poisson
+    # variance (sum y) plus the first group's overdispersion (35 * mean ** 2 / size).
+    own = model.predict_parameters(X.head(1)).iloc[0]
+    extra = 35.0 * own["mean"] ** 2 / own["theta"]
+    assert book.total_sd == pytest.approx(np.sqrt(2.0 * (y.sum() + extra)), rel=0.06)
+    assert not book.held_rows
+    bounds, _ = said_by(lambda: model.posterior_bounds(X[::35], lambda theta: 1.0 / theta[:, 1]))
+    assert (bounds["sd"].iloc[0] > 0.1) == spread and bounds["sd"].iloc[1:].max() < 0.01
+
+
 def test_a_simulated_total_over_many_thin_levels_averages_the_claims() -> None:
     """A user simulating portfolio totals over many thin random-effect levels would see Poisson totals inflated above the observed sum if log-link normal draws were left uncentred.
 

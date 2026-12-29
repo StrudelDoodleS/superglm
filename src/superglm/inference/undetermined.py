@@ -56,6 +56,7 @@ from superglm.features.missing import (
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.random_effect import RandomEffect, is_free_factor
+from superglm.solvers.rank import _earliest_representatives
 
 #: Sentinel key for whole-row figures; per-term figures are keyed by term name.
 ROW = object()
@@ -406,6 +407,18 @@ def recorded_directions(
     return None if null is None else null[1 - first :]
 
 
+def claimless_training_rows(predictor: Any) -> NDArray[np.bool_]:
+    """Return a boolean mask of training rows on any recorded separated level, value, slope or joint set."""
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    compiled, first = predictor.predictor.compiled, int(predictor.predictor.intercept)
+    found, ways = claimless_rows(compiled), recorded_directions(predictor, specials=True)
+    for way in () if ways is None else ways.T:
+        moved = np.abs(compiled.design.matvec(way[first:]) + way[:first].sum())
+        found |= moved > PREDICTION_TOLERANCE * np.max(moved)
+    return found
+
+
 def unclaimed_directions(
     predictor: Any, rows: NDArray[np.bool_], lambdas: Any, penalties: Any, levels: bool = False
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
@@ -466,6 +479,34 @@ def unclaimed_directions(
     null, size = np.zeros((len(shrunk), dual.shape[1])), np.zeros(len(shrunk))
     null[at], size[at] = dual / scale[:, None], scale**-2.0
     return null, size
+
+
+def counted_directions(
+    predictor: Any, lambdas: Any, penalties: Any
+) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    """Return ``(ways, parts)`` for directions determined solely by separated training rows, or ``None``.
+
+    ``ways`` has shape ``(k, m)``, one column per unit of design rank added by those rows;
+    ``parts`` has shape ``(m, k)`` and projects onto ``ways`` while giving zero to columns that
+    are collinear across all training rows. Redundant trailing columns are zeroed in ``ways`` so
+    each term receives whole-number EDF, attributed to the earliest term first.
+    """
+    rows = claimless_training_rows(predictor)
+    if not rows.any():
+        return None
+    found = unclaimed_directions(predictor, ~rows, lambdas, penalties, levels=True)
+    if found is None:
+        return None
+    ways, repeats = found[0], unclaimed_directions(predictor, rows | True, lambdas, penalties)
+    if repeats is None:
+        return ways, np.linalg.pinv(ways)
+    same, size = repeats
+    first = _earliest_representatives(
+        same / np.sqrt(np.where(size > 0.0, size, 1.0))[:, None], len(same) - same.shape[1]
+    )
+    last = np.setdiff1d(np.arange(len(same)), cast(NDArray, first))
+    ways = ways - same @ np.linalg.solve(same[last], ways[last])
+    return ways, np.linalg.pinv(np.hstack((ways, same)))[: ways.shape[1]]
 
 
 def repeated_terms(columns: Mapping[Any, NDArray], dual: NDArray) -> list[tuple[Any, ...]]:

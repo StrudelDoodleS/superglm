@@ -658,6 +658,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/smoothing/derivatives.py::_leverage_blocks": (
         "test_distributional_bounded_derivatives.py::test_bounded_derivatives_match_identical_compiled_design"
     ),
+    "distributional/smoothing/derivatives.py::_take_curved": (
+        "test_distributional_laml_derivatives.py::test_the_derivatives_follow_the_criterion_where_the_data_curve_against_a_penalty"
+    ),
     "distributional/smoothing/endpoint_direction.py::_curvature_packed": (
         "test_distributional_gaussian_preparation.py::test_derived_curvature_dispatch_owns_bounded_children_and_refreshes"
     ),

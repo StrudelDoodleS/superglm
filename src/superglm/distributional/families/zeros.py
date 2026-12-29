@@ -523,12 +523,18 @@ class _ZeroFamily(
     def limit_row_disclosure(
         self, n_limit: int, n_rows: int, constant_offered: bool, offset_varies: bool = False
     ) -> str:
+        """Return the Poisson-limit warning for ``LimitRowDisclosingFamily``."""
         del constant_offered, offset_varies
-        plain = "Hurdle(PoissonLS())" if self._cut else replace(self, base=PoissonLS())
+        remedy = (
+            "The other rows keep their size; remove terms from theta to fit one size for all rows."
+        )
+        if n_limit == n_rows:
+            plain = "Hurdle(PoissonLS())" if self._cut else replace(self, base=PoissonLS())
+            remedy = f"Use {plain} instead, or remove terms from theta."
         return (
             f"SuperLSS {family_label(self)} fit: outside the zero part, counts in "
             f"{n_limit} of {n_rows} rows show no overdispersion beyond Poisson, so theta has no finite estimate and the fit matches "
-            f"the Poisson limit there. Use {plain} instead, or remove terms from theta."
+            f"the Poisson limit there. {remedy}"
         )
 
     @property

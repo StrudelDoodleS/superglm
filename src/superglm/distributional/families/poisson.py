@@ -93,6 +93,8 @@ class PoissonLS(
     count_response: ClassVar[bool] = True
     default_prediction_parameters: ClassVar[tuple[str, ...]] = ("mean",)
     mean_parameter: ClassVar[str] = "mean"
+    # All-zero levels leave the coefficient step once their mean approaches zero (``solver._seen``).
+    vanishes_at_walls: ClassVar[tuple[int, ...]] = (0,)
 
     def _response(self, y, observation=None, weights=None):
         response = super()._response(y, observation, weights)

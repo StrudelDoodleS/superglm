@@ -496,7 +496,8 @@ def test_counts_of_a_poisson_law_have_no_size():
     np.testing.assert_allclose(*(fit.predict(frame) for fit in fits), rtol=1e-3)
     family = fits[0].family
     assert family.limit_row_count(np.array([[1.0, 2.0**41, 0.5], [1.0, 9.0, 0.5]]), None) == (1, 1)
-    notice = family.limit_row_disclosure(1, 2, True)
+    assert "PoissonLS" not in family.limit_row_disclosure(1, 2, True)
+    notice = family.limit_row_disclosure(2, 2, True)
     assert "Hurdle(PoissonLS())" in notice and set(fits[0].result_.warnings) <= {
         family.limit_row_disclosure(len(y), len(y), True)
     }

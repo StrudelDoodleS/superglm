@@ -385,6 +385,32 @@ def test_a_generalised_gamma_counts_the_groups_means_in_its_location_form_only()
     assert scale == pytest.approx(peak.x, rel=1e-4)
 
 
+@pytest.mark.pins_behaviour
+def test_a_scale_has_no_limit_whatever_a_replay_of_its_fit_asks_for():
+    """Pins corrected covariance for a random effect on a Gaussian ``SuperLSS`` scale.
+
+    Requesting ``covariance="corrected"`` returns corrected draws and link standard errors on
+    the scale predictor wider than the fixed-smoothing ones. The treatment of parameters that
+    can run to a limit, such as negative binomial sizes, must not reach a Gaussian scale, which
+    has no such limit.
+    """
+    rng = np.random.default_rng(0)
+    group, x = np.repeat(np.arange(24), 3), rng.random(72)
+    y = np.sin(5 * x) + 0.7 * rng.normal(size=24)[group]
+    y += rng.normal(size=72) * np.exp(0.5 * rng.normal(size=24)[group])
+    frame = pd.DataFrame({"g": _named(group), "x": x})
+    model = sg.SuperLSS(sg.GaussianLS(), location=[sg.re("g"), "x"], scale=[sg.re("g")])
+    fitted = model.fit_reml(frame, y)
+    draws = fitted.posterior_draws(n_draws=20, covariance="corrected")
+    assert draws.covariance_kind == "corrected"
+    fixed, corrected = (
+        fitted.predict_link(frame, covariance=kind, se_fit=True)[1]["scale"].to_numpy()
+        for kind in ("fixed", "corrected")
+    )
+    # Accounting for smoothing-parameter uncertainty strictly widens the fixed-lambda SEs.
+    assert np.all(corrected > 1.001 * fixed)
+
+
 @pytest.mark.parametrize(("curve", "anchored"), [(1.0, True), (0.0, True), (-1.0, False)])
 def test_the_last_refit_is_anchored_only_where_the_criterion_curves_upwards(curve, anchored):
     """A user calling ``fit_reml()`` on sparse data would see an error rather than a fit

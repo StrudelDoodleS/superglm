@@ -204,7 +204,7 @@ def compute_superlss_sandwich_covariance(
     note = _thin_levels(fitted, clusters[0], information) if clusters else None
     se = np.sqrt(np.maximum(np.diag(covariance), 0.0))
     held = np.diag(bread) <= 0.0
-    separated, _ = _separated(layout, state.compiled_predictors)
+    separated = _separated(layout, state.compiled_predictors)
     se[~estimable | held | separated] = np.nan
     if note:
         warn_caller(note)

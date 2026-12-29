@@ -353,7 +353,8 @@ How to read the report:
   non-spline ordered factors, cells and slopes). `no test` appears for `"fs"` curves
   under case weights other than 1, a searched change point, a separated base or
   all non-base levels separated, collinear terms, a common curve beside an `sz` smooth,
-  or a post-fit repair. Where some levels or cells are dropped on their own alongside
+  a random effect on a parameter with a limit (such as `theta`) where part of the term
+  sits near its limit, or a post-fit repair. Where some levels or cells are dropped on their own alongside
   others with standard errors, the test covers the others and notes how many it leaves
   out. Under a smooth, `edf` and `λ` appear, plus `error a to b`
   (smallest to largest standard error along the curve) on an ordinary curve or
@@ -389,7 +390,11 @@ shrunk, so the statistic is read against what shrinkage leaves rather than
 against one degree of freedom per level: `rank` is the effective degrees of
 freedom, which is what the statistic would average if there were no effect
 (Wood 2013, *Biometrika* 100(4)). With no effect the p-value is below 0.05 in
-about 5% of fits, and it is large where the fit puts the variance at zero.
+about 5% of fits, and it is large where the fit puts the variance at zero. On a
+parameter with a limit such as negative binomial `theta`, when part of the term sits
+near the Poisson limit the test has no valid null distribution, so the p-value
+is left blank with a note to compare the fit without the term (even if another
+group has real extra spread).
 
 ````{admonition} The training frame
 :class: note
@@ -631,6 +636,11 @@ A few rules apply across these draw-based checks:
   simulated small overdispersed books). To test sensitivity to another fixed
   `theta` (here `1.0`), pass a link-scale offset:
   `model.portfolio(frame, offsets={"theta": np.log(1.0) - model.predict_link(frame)["theta"]})`.
+  When `theta` has terms under the default log link, rows whose log-scale
+  standard error is missing or above 1 instead draw `1 / theta` along its tangent
+  and floor it at `0` (the Poisson limit), so Poisson-like groups produce
+  Poisson predictive draws while groups with real extra spread keep their
+  uncertainty.
 - **Combining two models**: if you multiply draws from two separate models draw by draw, pass two different `seed` values so their draws stay independent.
 
 `quantity` may be `("parameter", name)`, `("quantile", p)`,

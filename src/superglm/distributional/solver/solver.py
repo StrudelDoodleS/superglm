@@ -1477,22 +1477,22 @@ def _solve_residual(
     decomposition: RankDecomposition,
     tolerance: float,
 ) -> float:
-    """The solve's relative residual ``||H s - g|| / max(1, ||g||)``, or its backward error.
+    """Return the solve's relative residual ``||H s - g|| / max(1, ||g||)``, or its backward error.
 
-    A backward-stable solve leaves a residual of about ``u ||H|| ||s||``,
-    which exceeds any fixed fraction of ``||g||`` once ``||H|| ||s|| >> ||g||``,
-    as for a column far from zero beside an intercept. An untruncated solve that misses
-    ``tolerance`` on the relative test is read by its normwise backward error
-    ``||r|| / (||H|| ||s|| + ||g||)`` instead (Rigal and Gaches, *J. ACM* 14,
-    1967; Higham 2002, Thm 7.1): the relative perturbation of ``H`` and ``g``
-    it solves exactly, with ``||H||_2`` taken at its largest column norm, a
-    lower bound. A truncated solve keeps the relative test, since its
-    residual also holds the score outside the retained range.
+    A backward-stable solve leaves a residual of about ``u ||H|| ||s||``, which exceeds any fixed
+    fraction of ``||g||`` once ``||H|| ||s|| >> ||g||``. An untruncated solve missing ``tolerance``
+    on the relative test is checked by its normwise backward error ``||r|| / (||H|| ||s|| + ||g||)``
+    (Rigal and Gaches 1967, *J. ACM* 14; Higham 2002, Thm 7.1), taking ``||H||_2`` at its largest
+    column norm (a lower bound). A truncated solve keeps the relative test since its residual
+    includes score outside the retained range; a zero-scale column with zero score (such as a
+    separated level) does not count as truncation.
     """
     residual = float(np.linalg.norm(system @ step - score))
     score_norm = float(np.linalg.norm(score))
     relative = residual / max(1.0, score_norm)
-    if relative <= tolerance or decomposition.rank_truncated or not np.isfinite(relative):
+    zero = np.asarray(decomposition.column_scale) == 0.0
+    truncated = decomposition.rank < np.count_nonzero(~zero) or np.any(score[zero])
+    if relative <= tolerance or truncated or not np.isfinite(relative):
         return relative
     scale = largest_column_norm(system) * float(np.linalg.norm(step)) + score_norm
     return residual / scale if scale > 0.0 else relative

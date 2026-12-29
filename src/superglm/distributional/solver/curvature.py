@@ -150,7 +150,7 @@ def _analyze_curvature(
             matrix=matrix,
             decomposition=rank,
             materially_indefinite=False,
-            minimum_eigenvalue=_smallest_eigenvalue(matrix, rank),
+            minimum_eigenvalue=0.0 if rank.rank_truncated else _smallest_eigenvalue(matrix, rank),
             condition_estimate=float(rank.pre_truncation_condition),
         )
     try:

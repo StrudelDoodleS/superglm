@@ -32,6 +32,7 @@ import functools
 import math
 import warnings
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -46,6 +47,7 @@ from superglm.distributional.model import fit_dense_distributional
 from superglm.distributional.posterior import posterior_covariance
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverConfig
+from superglm.distributional.smoothing.counter_curvature import CounterCurvature
 from superglm.distributional.smoothing.derivatives import (
     LamlDerivativeError,
     _cross_all,
@@ -476,6 +478,81 @@ def test_a_size_without_a_penalty_is_not_in_the_determinant(levels: int) -> None
         for h in (1e-3, -1e-3)
     )
     assert derivatives.held.gradient[0] == pytest.approx((up - down) / 2e-3, rel=1e-4)
+
+
+def test_the_derivatives_follow_the_criterion_where_the_data_curve_against_a_penalty(
+    monkeypatch,
+) -> None:
+    """A smoothing search on a negative binomial size approaching the Poisson limit would take wrong steps or fail to converge if the LAML gradient or Hessian disagreed with the search's Laplace criterion.
+
+    With 600 Poisson counts and a grouped size whose data remove roughly a third of the smoothing
+    penalty's curvature along one direction, the gradient and Hessian match finite differences of
+    the criterion in chunks of 97 rows.
+    """
+    from superglm.distributional.smoothing import derivatives as derivatives_module
+
+    monkeypatch.setattr(derivatives_module, "_ROW_CHUNK", 97)
+    rng = np.random.default_rng(1)
+    frame = pd.DataFrame({"x": rng.uniform(size=600), "g": rng.choice(list("abcd"), 600)})
+    y = rng.poisson(np.exp(1.0 + np.sin(5.0 * frame["x"]))).astype(np.float64)
+    family = NegativeBinomialLS()
+    model = fit_dense_distributional(
+        frame,
+        y,
+        family=family,
+        predictors=(
+            Predictor("mean", {"x": Spline(kind="cr", k=8)}),
+            Predictor("theta", {"g": RandomEffect()}),
+        ),
+        weight_contract=WeightContract("prior"),
+        config=DenseSolverConfig(max_iterations=500, tolerance=1.0e-11),
+        efs_config=DistributionalEFSConfig(max_iterations=2, outer="efs"),
+    )
+    layout, rows = replace(model.layout, held_slopes=None), model.fit_state.retained_rows
+    plan = family.bind_likelihood(rows.response, rows.likelihood_weights, COMPLETE_OBSERVATION)
+    case, config = (family, layout, rows.response, plan), model.smoothing.terminal_fit.config
+    lambdas = {"mean:x#wiggle": 1.0, "theta:g#wiggle": 0.2}
+    start = np.array(model.smoothing.terminal_fit.coefficients)
+    start[layout.predictors[1].coefficient_slice] = [6.0, 0.0, 0.0, 0.0, 0.0]
+    fit = fit_dense_fixed_lambda(
+        *case, layout.penalty_matrix(lambdas), initial=start, config=config
+    )
+    session = _DenseObservedReuseSession()
+    derivatives = laml_derivatives(
+        *case, lambdas=lambdas, fit=fit, dense_matrices=session.dense_matrices(layout)
+    )
+    assert 0.25 < derivatives.counter < 0.5
+    joint = derivatives.hessian + derivatives.held.reduction  # Unprofiled at fixed size.
+    for k, name in enumerate(derivatives.names):
+        oracle = oracle_gradient(*case, lambdas, fit, fit.config, name)
+        assert derivatives.gradient[k] == pytest.approx(oracle.value, rel=1e-4), name
+        up, down = (
+            _gradient_at(
+                *case, {**lambdas, name: lambdas[name] * math.exp(h)}, fit, fit.config, session
+            )
+            for h in (1e-2, -1e-2)
+        )
+        error = np.abs(joint[:, k] - (up - down) / 2e-2)
+        assert np.max(error) <= 3e-3 * np.max(np.abs(joint)), name
+
+
+def test_the_criterions_hessian_does_not_jump_as_two_directions_reach_the_join() -> None:
+    """A smoothing search would see a discontinuous jump in the LAML Hessian when one direction curving with its smoothing penalty and one curving against it couple near the ``s = 1`` join.
+
+    Checks that the Hessian correction stays continuous when the two directions move within 1e-5 of
+    each other rather than dropping their coupled contribution.
+    """
+    still = SimpleNamespace(
+        lambda_value=0.0, coefficient_slice=slice(0, 2), apply=lambda columns: 0.0 * columns
+    )
+    move = np.array([[0.4, 0.3], [0.3, -0.5]])
+    near, far = (
+        CounterCurvature(np.array([1.0 - gap, 1.0 + gap]), np.eye(2), np.arange(2)).hessian_gain(
+            np.eye(2), [move[:, 1:]], [still]
+        )[0, 0]
+        for gap in (4e-6, 6e-6)
+    )
+    assert near == pytest.approx(far, rel=1e-4)
 
 
 def test_the_corrected_covariance_has_the_size_follow_the_smoothing() -> None:
@@ -1614,7 +1691,6 @@ def test_a_section_without_jobs_leaves_the_row_blocks_to_the_lanes() -> None:
     so the blocks complete only where two lanes run at once.
     Mutation check: declare the section's kernels whether or not it has jobs."""
     import threading
-    from types import SimpleNamespace
 
     from superglm._parallel import parallel_config
     from superglm.distributional.smoothing import derivatives as derivatives_module

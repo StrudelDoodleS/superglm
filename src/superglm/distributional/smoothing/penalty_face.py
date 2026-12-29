@@ -204,7 +204,7 @@ def _certified_bounds(
 
 
 class _FaceRank(RankDecomposition, _Kept):
-    """A full rank on a face, in the whole layout's coordinates: its bases are lifted when read."""
+    """A rank decomposition on a face in full layout coordinates, lifting its bases lazily."""
 
     face: PenaltyFace
     reduced: RankDecomposition
@@ -217,7 +217,8 @@ class _FaceRank(RankDecomposition, _Kept):
         return rank
 
     def null_basis(self) -> NDArray:
-        return self.face.constraint_basis.copy()
+        dropped = kept(self.face, "null_basis") @ self.reduced.null_basis()
+        return np.column_stack((self.face.constraint_basis, dropped))
 
     def estimability_only(self) -> _FaceRank:
         return _FaceRank.of(self.face, self.reduced.estimability_only())
@@ -375,7 +376,7 @@ class PenaltyFace:
     ) -> RankDecomposition:
         """Lift a reduced curvature decomposition without re-decomposing Q H Qᵀ.
 
-        A full rank that the blocks of an arrow decided is lifted when it is read in full.
+        A rank decomposition decided from arrow blocks is lifted lazily when read in full.
         """
         if not isinstance(reduced, RankDecomposition):
             raise TypeError("reduced must be a RankDecomposition")
@@ -384,7 +385,7 @@ class PenaltyFace:
         basis = kept(self, "null_basis")
         if (
             isinstance(basis, ArrowBasis)
-            and reduced.rank == reduced.width
+            and (reduced.rank == reduced.width or isinstance(reduced, ArrowRank))
             and isinstance(reduced, ArrowRank) == bool(basis.effects)
             and not reduced.row_decided
         ):

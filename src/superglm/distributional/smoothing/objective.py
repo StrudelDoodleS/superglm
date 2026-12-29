@@ -14,6 +14,7 @@ from superglm._roundoff import UNIT_ROUNDOFF, gamma, gamma_up
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverResult, RetainedCoordinates
+from superglm.distributional.smoothing.counter_curvature import of_a_search
 from superglm.distributional.smoothing.endpoint_laml import evaluate_endpoint_laplace
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.smoothing.penalty_geometry import (
@@ -271,22 +272,25 @@ def _laplace_objective(
     objective_tolerance: float,
     penalty_memo: _PenaltyEvaluationMemo | None = None,
 ) -> float:
+    curved = of_a_search(layout, result)
+    gain = 0.0 if curved is None else curved.value
     if face is None:
-        return joint_laplace_objective(
+        return gain + joint_laplace_objective(
             result,
             layout=layout,
             lambdas=lambdas,
             objective_tolerance=objective_tolerance,
             penalty_memo=penalty_memo,
         )
-    return evaluate_endpoint_laplace(
+    evaluation = evaluate_endpoint_laplace(
         result,
         layout=layout,
         lambdas=lambdas,
         face=face,
         penalty_memo=penalty_memo,
         objective_tolerance=objective_tolerance,
-    ).objective
+    )
+    return gain + evaluation.objective
 
 
 def laplace_objective_rounding(result: DenseSolverResult) -> float:
