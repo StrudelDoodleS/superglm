@@ -1,6 +1,6 @@
 [project]
 name = "superglm"
-version = "0.45.0"
+version = "0.46.0"
 description = "Generalised additive and distributional models in Python: REML smoothing, shape constraints, random effects and factor smooths"
 readme = "README.md"
 requires-python = ">=3.12"
