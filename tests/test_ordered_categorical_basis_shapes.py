@@ -302,9 +302,11 @@ def test_a_convex_curve_stays_convex_at_an_end_level_with_no_rows(empty) -> None
     assert np.diff(log_rate, 2).min() > -1e-9
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("kind", ["cr", "ps", "bs"])
 def test_an_explicit_boundary_keeps_the_fit_and_the_shape_past_it(kind) -> None:
-    """A convex spline with an explicit ``boundary=`` would flatten at an empty declared level past the boundary and break convexity, or change predictions on the interior levels."""
+    """Pin interior predictions and convex extrapolation past an explicit ``boundary=``; without
+    this, an empty level past the boundary flattens the curve or shifts interior predictions."""
     X = pd.DataFrame({"band": np.repeat(LEVELS[:-1], 100)})
     y = np.concatenate([np.arange(100) < n for n in (6, 7, 9, 12, 16, 25, 45)]).astype(float)
 
@@ -318,7 +320,8 @@ def test_an_explicit_boundary_keeps_the_fit_and_the_shape_past_it(kind) -> None:
     clipped = rates(LEVELS, "clip")
     assert np.diff(np.log(clipped), 2).min() > -1e-9
     # "error" reads nothing past the boundary, so it is the fit on the boundary's own range.
-    np.testing.assert_array_equal(clipped[:-1], rates(LEVELS[:-1], "error"))
+    # Predicting eight levels versus seven sums the few log-rate terms in a different order.
+    np.testing.assert_allclose(clipped[:-1], rates(LEVELS[:-1], "error"), rtol=64 * 2.0**-53)
 
 
 def test_unseen_level_contract_is_untouched() -> None:

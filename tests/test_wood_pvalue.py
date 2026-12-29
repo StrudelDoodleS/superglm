@@ -7,8 +7,9 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.integrate import quad
 from scipy.stats import chi2 as chi2_dist
-from scipy.stats import exponnorm
+from scipy.stats import exponnorm, norm
 from scipy.stats import f as f_dist
 
 from superglm.stats import davies as davies_module
@@ -1177,6 +1178,65 @@ def test_davies_fourier_passes_share_their_abscissae(monkeypatch):
     assert 0.0 < p < 1.0
     # distinct weights: a repeated argument is a repeated evaluation
     assert len(arguments) == len(set(arguments))
+
+
+@pytest.mark.parametrize("rank", [12.5, 11.0], ids=["fractional", "a whole rank inside a tie"])
+def test_a_tied_eigenspace_gives_one_statistic_whatever_the_last_digits(rank, monkeypatch):
+    """Four levels on one grid repeat eigenvalues; 16 u of covariance rounding must leave the
+    statistic and p-value unchanged rather than shifting them by up to a third."""
+    x = np.linspace(0.0, 1.0, 40)
+    curve = np.exp(-0.5 * ((x[:, None] - np.linspace(0, 1, 6)) / 0.2) ** 2)
+    rows, bend = np.kron(np.eye(4), curve), np.diff(np.eye(6), 2, axis=0)
+    whole = np.column_stack([np.ones(160), rows])
+    penalty = np.kron(np.eye(4), 3.0 * bend.T @ bend + 0.3 * np.eye(6))
+    inverse = np.linalg.inv(whole.T @ whole + np.pad(penalty, ((1, 0), (1, 0))))
+    rng = np.random.default_rng(0)
+    beta = rng.normal(0, 0.3, 24)
+    eigensystem, printed = wood_pvalue_module._ordered_eigensystem, []
+
+    def rounded(covariance):
+        noise = rng.normal(size=covariance.shape)
+        noise *= 16 * 2.0**-53 * np.linalg.norm(covariance, 2) / np.linalg.norm(noise, 2)
+        return eigensystem(covariance + noise)
+
+    monkeypatch.setattr(wood_pvalue_module, "_ordered_eigensystem", rounded)
+    for _ in range(8):
+        printed.append(wood_test_smooth(beta, rows, inverse[1:, 1:], rank)[:2])
+    np.testing.assert_allclose(printed, np.tile(printed[0], (8, 1)), rtol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "rank", [0.6, 1.6, 2.0, 2.4], ids=["below one", "above", "whole", "across"]
+)
+def test_a_repeated_eigenvalue_at_the_cut_gives_the_average_of_woods_statistic(rank):
+    """A double eigenvalue at the rank cut (the largest below rank 1, else the middle pair)
+    matches the mean of Wood (2013) section 2.3's statistic over pair rotations, and its p-value
+    matches ``chi2_1 + b chi2_2`` (``b chi2_2`` below rank 1) by numerical integration."""
+    evals = np.array([0.5, 0.5, 0.2] if rank < 1 else [1.0, 0.5, 0.5, 0.2])
+    scores = np.array([1.1, 0.4, 1.9, 0.7])[-evals.size :]
+    stat, p_value, _ = wood_test_smooth(
+        np.sqrt(evals) * scores, np.eye(evals.size), np.diag(evals), rank
+    )
+
+    whole, part = int(max(rank, 1)), max(rank, 1) % 1
+    pair, read = slice(int(rank > 1), int(rank > 1) + 2), []
+    for angle in np.arange(8) * np.pi / 4:
+        z, (c, d) = scores.copy(), (np.cos(angle), np.sin(angle))
+        z[pair] = np.array([[c, -d], [d, c]]) @ scores[pair]
+        cross = np.sqrt(2 * part * (1 - part)) * z[whole - 1] * z[whole]
+        read.append(z[:whole] @ z[:whole] + part * z[whole] ** 2 + cross)
+    assert stat == pytest.approx(np.mean(read), rel=1e-12)
+
+    b = (max(rank, 1) - float(rank > 1)) / 2
+    tail = np.exp(-stat / (2 * b))
+    if rank > 1:
+        tail = (
+            chi2_dist.sf(stat, 1)
+            + quad(lambda z: 2 * norm.pdf(z) * np.exp((z * z - stat) / (2 * b)), 0, np.sqrt(stat))[
+                0
+            ]
+        )
+    assert p_value == pytest.approx(tail, rel=1e-8)
 
 
 @pytest.mark.parametrize("linked", [False, True], ids=["levels apart", "an intercept beside them"])

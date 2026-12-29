@@ -1300,10 +1300,14 @@ def _exact_direct_sum_logdet(roots, weights) -> Decimal:
         )
 
 
+@pytest.mark.pins_behaviour
 def test_stored_factor_check_charges_the_rounded_inverse_root(monkeypatch):
-    """The stored factors are the actions of J_old U^-1, the fresh actions those of the
-    rounded J: H (J - J_old U^-1) is O(u |H| |J|), which the old allowance omitted, so
-    it refused this geometry, whose determinant meets its own certificate."""
+    """Pin that ``_evaluate_penalty_support`` accepts this graded geometry with a certified
+    log-determinant and refuses it if the stored-factor allowance is zeroed.
+
+    Stored actions use ``J_old U^-1`` and fresh actions rounded ``J``, leaving an ``O(u |H| |J|)``
+    gap near the ``gamma_k`` goal; BLAS rounding decides whether the inner check reports the goal
+    met or missed, and the evaluator returns the certified result either way."""
     from superglm.reml import multi_penalty as module
 
     rng = np.random.default_rng(45)
@@ -1315,7 +1319,7 @@ def test_stored_factor_check_charges_the_rounded_inverse_root(monkeypatch):
     weights = np.array([1e8, 1e-3])
     support = _graded_roots_support(roots)
 
-    result = module._evaluate_penalty_geometry(support, weights, None, summary_only=False)
+    result = module._evaluate_penalty_support(support, weights)
     exact = _exact_direct_sum_logdet(support.component_roots, weights)
     assert abs(Decimal.from_float(result.logdet_s_plus) - exact) <= Decimal.from_float(
         result._certificate.logdet_error
@@ -1323,7 +1327,7 @@ def test_stored_factor_check_charges_the_rounded_inverse_root(monkeypatch):
 
     monkeypatch.setattr(module, "_stored_factor_bound", lambda *args, **kwargs: 0.0)
     with pytest.raises(module.PenaltyNumericalError, match="stored derivative factor"):
-        module._evaluate_penalty_geometry(support, weights, None, summary_only=False)
+        module._evaluate_penalty_support(support, weights)
 
 
 def test_direct_sum_summary_takes_the_affine_identity_where_the_geometry_refuses(monkeypatch):

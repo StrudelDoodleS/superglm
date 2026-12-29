@@ -1272,7 +1272,10 @@ def _drawn_curves_test(
     read = size > 1e-12 * max(size[-1], np.finfo(np.float64).tiny)
     size, axes = np.sqrt(size[read]), axes[:, read]
     draws = int(np.clip(2e7 / width**2, 999, 9_999))
-    normals = np.random.default_rng(0).standard_normal((draws, len(size)))
+    # Draw in coefficient coordinates oriented by each estimate's sign so eigensolver
+    # and basis-column sign choices leave the simulated p-value unchanged.
+    signed = np.copysign(1.0, beta)[:, None] * axes
+    normals = np.random.default_rng(0).standard_normal((draws, width)) @ signed
     scores = np.vstack([axes.T @ (inverse @ beta) / size, normals])
     # Each penalty acts on a diagonal subset of coefficients; penalties from the third onward share one variance.
     on = [penalty.diagonal() > 0.0 for penalty in penalties]

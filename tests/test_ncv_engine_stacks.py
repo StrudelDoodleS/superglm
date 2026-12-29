@@ -188,14 +188,17 @@ def test_stacks_under_both_weight_semantics_with_a_select_term(family, semantics
     assert stacked.work.stacked > 0 < past == stacked.work.factorisations
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("family", ["gaussian", "poisson"])
 def test_stacks_in_the_coordinates_an_aliased_fit_identified(family):
-    """A duplicated column: stacks of the rows in the fit's representative columns, and in a retained basis."""
+    """Pin that stacked, single and formed NCV routes agree at a usable rank-deficient fit in
+    representative columns and a retained basis. BLAS rounding can cross ``solve_mode``'s
+    ``100 eps`` certification bar, and every compared route starts from the same fit."""
     aliased, clean = twin(family, True), twin(family, False)
     n = aliased.problem.n
     nb = from_groups(mixed_sizes(n, common=3, largest=4), n)
     fit = solve_mode(aliased.problem, ZERO)
-    assert fit.certified and fit.result.reml_hessian_rank == aliased.problem.width - 1
+    assert fit.usable and fit.result.reml_hessian_rank == aliased.problem.width - 1
     kappa = KeptRows(clean.problem, ZERO).one_step(nb)[2]
     for coordinates in (fit, spectral_basis(fit)):
         stacked, alone, formed = three_ways(aliased.problem, nb, ZERO, fit=coordinates)

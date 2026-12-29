@@ -44,75 +44,28 @@ def _ordered_eigensystem(matrix: NDArray) -> tuple[NDArray, NDArray]:
     """Symmetric eigendecomposition with descending eigenvalues."""
     evals, evecs = np.linalg.eigh((matrix + matrix.T) / 2.0)
     order = np.argsort(evals)[::-1]
-    evals = evals[order]
-    evecs = evecs[:, order]
-
-    if evals.size:
-        # Historical orientation retained by saved fits without a term basis.
-        signs = np.sign(evecs[0])
-        signs[signs == 0.0] = 1.0
-        evecs = evecs * signs
-
-    return evals, evecs
+    return evals[order], evecs[:, order]
 
 
-def _orient_boundary(vectors: NDArray, r_factor: NDArray, piv: NDArray, basis: NDArray) -> None:
-    """Orient Wood's two boundary eigenvectors in the constrained term basis."""
-    # The first axis of an unpivoted QR is the first column, up to a common
-    # sign. If it is orthogonal to an eigenvector at the Wood test's
-    # numerical resolution, use the next resolved column for that vector.
-    pending = np.ones(2, dtype=bool)
-    for direction in basis.T:
-        column = r_factor @ direction[piv]
-        scale = np.max(np.abs(column))
-        if scale:
-            column /= scale
-            overlaps = column @ vectors
-            resolved = pending & (np.abs(overlaps) > _RANK_RTOL * np.linalg.norm(column))
-            vectors[:, resolved] *= np.sign(overlaps[resolved])
-            pending[resolved] = False
-            if not np.any(pending):
-                break
+def _shared_weights(evals: NDArray, rank: float) -> NDArray | None:
+    """Return squared-score weights when near-equal eigenvalues meet the rank cut, else ``None``.
 
-
-def _frame_tied_boundary(
-    evals: NDArray,
-    evecs: NDArray,
-    first: int,
-    stop: int,
-    r_factor: NDArray,
-    piv: NDArray,
-    basis: NDArray,
-) -> None:
-    """Resolve a repeated eigenvalue touched by the cutoff in the declared column order."""
-    # Allow a few ulps of the spectral radius for the symmetric eigensolve.
-    # The rank cutoff decides which axes to retain, not which ones can rotate.
-    tolerance = 16 * UNIT_ROUNDOFF * evals[0]
-    retained = evals > _RANK_RTOL * evals[0]
-    i = first
-    while i < stop:
-        # Include the whole resolved eigenspace, also across the truncation.
-        tied = np.flatnonzero((np.abs(evals - evals[i]) <= tolerance) & retained)
-        i = int(tied[-1]) + 1
-        if tied.size == 1:
-            continue
-        space = evecs[:, tied]
-        frame: list[NDArray] = []
-        for direction in basis.T:
-            column = r_factor @ direction[piv]
-            candidate = space.T @ column
-            # Reorthogonalized Gram-Schmidt on the projected term columns.
-            # A rotation in 'space' counter-rotates all their coordinates.
-            if frame:
-                axes = np.column_stack(frame)
-                for _ in range(2):
-                    candidate -= axes @ (axes.T @ candidate)
-            size = np.linalg.norm(candidate)
-            if size > _RANK_RTOL * np.linalg.norm(column):
-                frame.append(candidate / size)
-                if len(frame) == tied.size:
-                    evecs[:, tied] = space @ np.column_stack(frame)
-                    break
+    Near-equal eigenvalues fix only their subspace, so their directions share the cut's weight
+    equally (the mean of Wood's statistic over rotations). Dividing each score by its own
+    eigenvalue keeps the ``sum(w chi2_1)`` null law valid for unequal neighbours too.
+    """
+    kept = evals[evals > _RANK_RTOL * evals[0]] / evals[0]
+    # Covariance rounding is O(p u), rotating eigenvectors g apart by O(p u / g)
+    # (Davis and Kahan 1970); a lone axis keeps half the digits of its eigenvalue.
+    close = -np.diff(kept) <= np.sqrt(evals.size * UNIT_ROUNDOFF * kept[:-1])
+    whole = math.floor(rank)
+    read = close[max(whole - 2, 0) : whole + 1] if rank > whole else close[whole - 1 : whole]
+    if not read.any():
+        return None
+    start = np.flatnonzero(np.r_[True, ~close])
+    count = np.diff(np.r_[start, kept.size])
+    # Below rank 1, Wood's statistic reads one full direction.
+    return np.repeat(np.clip(max(rank, 1.0) - start, 0.0, count) / count, count)
 
 
 def _pivoted_test_space(X_j: NDArray, V_b_j: NDArray) -> tuple[NDArray, NDArray, NDArray]:
@@ -299,7 +252,8 @@ def wood_test_smooth(
     """Wood (2013) Wald-like significance test for a smooth term.
 
     Tests ``H0: X_j @ beta_j = 0`` using the fractional-rank approximation of
-    Wood (2013, *Biometrika* 100(1):221–228).
+    Wood (2013, *Biometrika* 100(1):221–228). Where near-equal eigenvalues meet
+    the rank cut (for example, levels sharing one grid), they share its weight equally.
 
     Parameters
     ----------
@@ -350,18 +304,27 @@ def wood_test_smooth(
     if working_dim == 0:
         return 0.0, 1.0, 0.0
 
+    projected_coef = r_factor @ beta_j[piv]
+    shared = _shared_weights(evals, target_rank)
+    if shared is not None:
+        scores = evecs[:, : shared.size].T @ projected_coef
+        stat = float(shared @ (scores**2 / evals[: shared.size]))
+        return stat, float(min(1.0, shrunk_tail(stat, shared, res_df))), target_rank
+
     if frac > 0.0:
-        if term_basis is None:
-            # Order columns by descending norm (matching pivoted QR on the first
-            # column) and break rounding-level ties by declared order, so row order
-            # does not flip a boundary eigenvector and shift the statistic.
-            length = np.linalg.norm(r_factor[:, np.argsort(piv)], axis=0)
-            order = np.argsort(-np.round(length / length.max(), 10), kind="stable")
-            term_basis = np.eye(p_g)[:, order]
-        first = max(rank_floor - 1, 0)
-        _frame_tied_boundary(evals, evecs, first, working_dim, r_factor, piv, term_basis)
-        if working_dim >= 2:
-            _orient_boundary(evecs[:, first:working_dim], r_factor, piv, term_basis)
+        if working_dim > 1:
+            columns = r_factor @ (np.eye(p_g) if term_basis is None else term_basis)[piv]
+            length = np.linalg.norm(columns, axis=0)
+            edge = evecs[:, rank_floor - 1 : working_dim]
+            seen = (columns / np.where(length > 0.0, length, np.inf)).T @ edge
+            if term_basis is None:
+                # Order columns by descending norm (matching pivoted QR on the first
+                # column) and break rounding-level ties by declared order, so row order
+                # does not flip a boundary eigenvector and shift the statistic.
+                seen = seen[np.argsort(-np.round(length / length.max(), 10), kind="stable")]
+            # Orient each boundary eigenvector by its first column overlap above rounding.
+            clear = np.abs(seen) > math.sqrt(p_g * UNIT_ROUNDOFF) * np.abs(seen).max(axis=0)
+            edge *= np.copysign(1.0, seen[np.argmax(clear, axis=0), [0, 1]])
         pos_map, neg_map, weights, ref_df = _fractional_rank_maps(
             evecs, evals, rank_floor, frac, working_dim, target_rank
         )
@@ -370,8 +333,6 @@ def wood_test_smooth(
             evecs, evals, max(rank_floor, 0) if frac == 0.0 else 0
         )
         weights = None
-
-    projected_coef = r_factor @ beta_j[piv]
 
     stat = _quadratic_stat(pos_map, projected_coef)
     stat_alt = _quadratic_stat(neg_map, projected_coef)
