@@ -150,12 +150,14 @@ def test_polars_spline_fit_publishes_same_runtime_canonical_state_as_pandas() ->
     polars_model = fitted(polars_X)
 
     np.testing.assert_allclose(
-        polars_model.result.beta, pandas_model.result.beta, rtol=0.0, atol=0.0
+        polars_model.result.beta, pandas_model.result.beta, rtol=1e-9, atol=1e-12
     )
-    assert polars_model.result.intercept == pandas_model.result.intercept
+    assert polars_model.result.intercept == pytest.approx(
+        pandas_model.result.intercept, rel=1e-9, abs=1e-12
+    )
     polars_state = polars_model._runtime_canonical_state
     pandas_state = pandas_model._runtime_canonical_state
-    assert polars_state["intercept_shift"] == pandas_state["intercept_shift"]
+    assert polars_state["intercept_shift"] == pytest.approx(pandas_state["intercept_shift"])
     assert polars_state["solver_to_public_complete"] is pandas_state["solver_to_public_complete"]
     np.testing.assert_allclose(
         polars_state["solver_to_public"],

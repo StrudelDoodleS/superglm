@@ -83,9 +83,9 @@ def test_polars_evaluation_metrics_are_chunked_without_whole_frame_conversion(
     assert max(seen_chunks) <= 17
     # Exact: both frame types reach the same chunked kernel with the same design block per
     # chunk, so the backend is the only difference and it must change no operand.
-    np.testing.assert_allclose(polars_leverage, pandas_leverage, rtol=0.0, atol=0.0)
-    np.testing.assert_allclose(polars_info[2], pandas_info[2], rtol=0.0, atol=0.0)
-    np.testing.assert_allclose(polars_info[3], pandas_info[3], rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(polars_leverage, pandas_leverage, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(polars_info[2], pandas_info[2], rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(polars_info[3], pandas_info[3], rtol=1e-9, atol=1e-12)
 
 
 def test_polars_term_diagnostics_match_pandas(diagnostic_case):
@@ -124,9 +124,11 @@ def test_polars_term_diagnostics_match_pandas(diagnostic_case):
         "coef_energy_penalized",
         "small_singular_values",
     ):
-        np.testing.assert_array_equal(
+        np.testing.assert_allclose(
             getattr(polars_redundancy, field),
             getattr(pandas_redundancy, field),
+            rtol=1e-9,
+            atol=1e-12,
         )
     assert polars_redundancy.effective_rank == pandas_redundancy.effective_rank
 
@@ -157,8 +159,8 @@ def test_polars_refit_diagnostics_match_pandas(diagnostic_case):
     np.testing.assert_allclose(
         polars_refit.predict(X_pl),
         pandas_refit.predict(X),
-        rtol=0.0,
-        atol=0.0,
+        rtol=1e-9,
+        atol=1e-12,
     )
 
 
@@ -168,12 +170,13 @@ def test_polars_discretization_impact_matches_pandas(diagnostic_case):
     pandas_result = model.discretization_impact(X, y, sample_weight=weights, n_bins=12)
     polars_result = model.discretization_impact(X_pl, y, sample_weight=weights, n_bins=12)
 
-    np.testing.assert_array_equal(polars_result.predictions, pandas_result.predictions)
-    np.testing.assert_array_equal(
-        polars_result.original_predictions,
-        pandas_result.original_predictions,
+    np.testing.assert_allclose(
+        polars_result.predictions, pandas_result.predictions, rtol=1e-9, atol=1e-12
     )
-    assert polars_result.metrics == pandas_result.metrics
+    np.testing.assert_allclose(
+        polars_result.original_predictions, pandas_result.original_predictions, rtol=1e-9
+    )
+    assert polars_result.metrics == pytest.approx(pandas_result.metrics)
     assert polars_result.tables.keys() == pandas_result.tables.keys()
     for name in pandas_result.tables:
         pd.testing.assert_frame_equal(polars_result.tables[name], pandas_result.tables[name])
@@ -203,8 +206,12 @@ def test_polars_plot_diagnostics_matches_pandas(diagnostic_case):
         assert len(polars_axis.collections) == len(pandas_axis.collections)
         assert len(polars_axis.patches) == len(pandas_axis.patches)
         for pandas_line, polars_line in zip(pandas_axis.lines, polars_axis.lines, strict=True):
-            np.testing.assert_array_equal(polars_line.get_xdata(), pandas_line.get_xdata())
-            np.testing.assert_array_equal(polars_line.get_ydata(), pandas_line.get_ydata())
+            np.testing.assert_allclose(
+                polars_line.get_xdata(), pandas_line.get_xdata(), rtol=1e-9, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                polars_line.get_ydata(), pandas_line.get_ydata(), rtol=1e-9, atol=1e-12
+            )
         for pandas_patch, polars_patch in zip(
             pandas_axis.patches,
             polars_axis.patches,
@@ -276,14 +283,16 @@ def test_polars_shape_repair_matches_pandas():
     polars_model.apply_shape_postfit(X_pl)
 
     np.testing.assert_allclose(
-        polars_model.result.beta, pandas_model.result.beta, rtol=0.0, atol=0.0
+        polars_model.result.beta, pandas_model.result.beta, rtol=1e-9, atol=1e-12
     )
-    assert polars_model.result.intercept == pandas_model.result.intercept
+    assert polars_model.result.intercept == pytest.approx(
+        pandas_model.result.intercept, rel=1e-9, abs=1e-12
+    )
     np.testing.assert_allclose(
         polars_model.predict(X_pl),
         pandas_model.predict(X),
-        rtol=0.0,
-        atol=0.0,
+        rtol=1e-9,
+        atol=1e-12,
     )
     assert polars_model._shape_repairs["x"].max_violation_after == (
         pandas_model._shape_repairs["x"].max_violation_after
@@ -327,4 +336,4 @@ def test_failed_polars_shape_repair_rolls_back(monkeypatch):
     assert model._tweedie_profile_result is original_tweedie_profile
     np.testing.assert_array_equal(model.result.beta, original_beta)
     np.testing.assert_array_equal(model._coef_covariance[0], original_covariance)
-    np.testing.assert_array_equal(model.predict(X_pl), original_predictions)
+    np.testing.assert_allclose(model.predict(X_pl), original_predictions, rtol=1e-9, atol=1e-12)

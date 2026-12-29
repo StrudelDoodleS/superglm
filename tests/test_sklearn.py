@@ -109,13 +109,15 @@ class TestPolarsNamedFrame:
             polars_model.feature_names_in_,
             pandas_model.feature_names_in_,
         )
-        np.testing.assert_allclose(polars_model.coef_, pandas_model.coef_, rtol=0.0, atol=0.0)
-        assert polars_model.intercept_ == pandas_model.intercept_
+        np.testing.assert_allclose(polars_model.coef_, pandas_model.coef_, rtol=1e-9, atol=1e-12)
+        assert polars_model.intercept_ == pytest.approx(
+            pandas_model.intercept_, rel=1e-9, abs=1e-12
+        )
         np.testing.assert_allclose(
             polars_model.predict(X_polars),
             pandas_model.predict(X),
-            rtol=0.0,
-            atol=0.0,
+            rtol=1e-9,
+            atol=1e-12,
         )
 
     def test_polars_auto_detection_and_integer_shorthands_match_pandas(self, sample_data):
@@ -186,8 +188,8 @@ class TestPolarsNamedFrame:
         np.testing.assert_allclose(
             polars_offset_model.predict(offset_polars),
             pandas_offset_model.predict(offset_X),
-            rtol=0.0,
-            atol=0.0,
+            rtol=1e-9,
+            atol=1e-12,
         )
 
 

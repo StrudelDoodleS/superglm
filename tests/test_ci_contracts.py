@@ -273,12 +273,13 @@ def _compatibility_job() -> dict:
 # measured snapshots: the headroom test fails when a limit is lowered below a
 # runtime's measured worst case, or when a runtime has no figure, but it cannot
 # notice a shard growing slower. Python 3.12's figure is the slowest completed
-# coverage shard (run 42690868368). The macOS figures are from macos-15.
+# coverage shard (run 42690868368). The macOS figure is the slower of the two
+# parts of run 52445323508 (macos-26, 2026-12-29).
 _SLOWEST_SHARD_SECONDS = {
     ("3.12", ""): 897,
     ("3.14", ""): 781,
     ("3.13", " · Windows"): 1137,
-    ("3.13", " · macOS ARM64"): 882,
+    ("3.13", " · macOS ARM64"): 992,
     ("3.13", " · Linux ARM64"): 465,
 }
 # Lower bounds from shards cancelled at their limit, whose real time is unknown:

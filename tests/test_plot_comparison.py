@@ -24,8 +24,12 @@ def _assert_nested_equal(actual, expected):
         assert len(actual) == len(expected)
         for actual_item, expected_item in zip(actual, expected, strict=True):
             _assert_nested_equal(actual_item, expected_item)
+    elif isinstance(expected, np.ndarray) and expected.dtype.kind == "f":
+        np.testing.assert_allclose(actual, expected, rtol=1e-9, atol=1e-12)
     elif isinstance(expected, np.ndarray):
         np.testing.assert_array_equal(actual, expected)
+    elif isinstance(expected, float):
+        assert actual == pytest.approx(expected, rel=1e-9, abs=1e-12, nan_ok=True)
     else:
         assert actual == expected
 

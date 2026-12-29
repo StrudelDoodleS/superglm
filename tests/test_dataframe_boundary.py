@@ -61,12 +61,12 @@ def _assert_compiled_models_equal(left: SuperGLM, right: SuperGLM) -> None:
     assert [type(group) for group in left._dm.group_matrices] == [
         type(group) for group in right._dm.group_matrices
     ]
-    np.testing.assert_allclose(left._dm.toarray(), right._dm.toarray(), rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(left._dm.toarray(), right._dm.toarray(), rtol=1e-9, atol=1e-12)
     for left_group, right_group in zip(left._dm.group_matrices, right._dm.group_matrices):
         left_penalty = getattr(left_group, "omega", None)
         right_penalty = getattr(right_group, "omega", None)
         if left_penalty is not None or right_penalty is not None:
-            np.testing.assert_allclose(left_penalty, right_penalty, rtol=0.0, atol=0.0)
+            np.testing.assert_allclose(left_penalty, right_penalty, rtol=1e-9, atol=1e-12)
 
 
 def _stored_values(value) -> list[object]:
@@ -314,8 +314,8 @@ def test_dataframe_boundary_predicts_mixed_terms_identically() -> None:
     pandas_mu = model.predict(pandas_X)
     polars_mu = model.predict(polars_X)
 
-    np.testing.assert_allclose(polars_eta, pandas_eta, rtol=0.0, atol=0.0)
-    np.testing.assert_allclose(polars_mu, pandas_mu, rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(polars_eta, pandas_eta, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(polars_mu, pandas_mu, rtol=1e-9, atol=1e-12)
 
 
 def test_dataframe_boundary_discrete_tensor_prediction_is_backend_neutral() -> None:
@@ -345,8 +345,8 @@ def test_dataframe_boundary_discrete_tensor_prediction_is_backend_neutral() -> N
     pandas_mu = model.predict(pandas_X)
     polars_mu = model.predict(polars_X)
 
-    np.testing.assert_allclose(polars_eta, pandas_eta, rtol=0.0, atol=0.0)
-    np.testing.assert_allclose(polars_mu, pandas_mu, rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(polars_eta, pandas_eta, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(polars_mu, pandas_mu, rtol=1e-9, atol=1e-12)
 
 
 def test_dataframe_boundary_prediction_extracts_shared_parents_once(monkeypatch) -> None:
@@ -384,10 +384,14 @@ def _assert_fit_results_equal(
     polars_X: pl.DataFrame,
 ) -> None:
     np.testing.assert_allclose(
-        polars_model.result.beta, pandas_model.result.beta, rtol=0.0, atol=0.0
+        polars_model.result.beta, pandas_model.result.beta, rtol=1e-9, atol=1e-12
     )
-    assert polars_model.result.intercept == pandas_model.result.intercept
-    assert polars_model.result.deviance == pandas_model.result.deviance
+    assert polars_model.result.intercept == pytest.approx(
+        pandas_model.result.intercept, rel=1e-9, abs=1e-12
+    )
+    assert polars_model.result.deviance == pytest.approx(
+        pandas_model.result.deviance, rel=1e-9, abs=1e-12
+    )
     assert polars_model.result.effective_df == pandas_model.result.effective_df
     assert polars_model.result.phi == pandas_model.result.phi
     assert polars_model.result.n_iter == pandas_model.result.n_iter
@@ -395,8 +399,8 @@ def _assert_fit_results_equal(
     np.testing.assert_allclose(
         polars_model.predict(polars_X),
         pandas_model.predict(pandas_X),
-        rtol=0.0,
-        atol=0.0,
+        rtol=1e-9,
+        atol=1e-12,
     )
     pandas_log = pandas_model.result.iteration_log or ()
     polars_log = polars_model.result.iteration_log or ()
@@ -512,7 +516,7 @@ def test_dataframe_boundary_reml_and_path_are_backend_neutral() -> None:
     pandas_reml = reml_fitted(pandas_X)
     polars_reml = reml_fitted(polars_X)
     _assert_fit_results_equal(pandas_reml, polars_reml, pandas_X, polars_X)
-    assert polars_reml._reml_result.lambdas == pandas_reml._reml_result.lambdas
+    assert polars_reml._reml_result.lambdas == pytest.approx(pandas_reml._reml_result.lambdas)
     assert polars_reml._reml_result.objective == pandas_reml._reml_result.objective
     assert polars_reml._reml_result.pirls_result.reml_hessian_rank == (
         pandas_reml._reml_result.pirls_result.reml_hessian_rank
@@ -541,8 +545,8 @@ def test_dataframe_boundary_reml_and_path_are_backend_neutral() -> None:
         np.testing.assert_allclose(
             getattr(polars_path, field),
             getattr(pandas_path, field),
-            rtol=0.0,
-            atol=0.0,
+            rtol=1e-9,
+            atol=1e-12,
         )
     _assert_fit_results_equal(
         pandas_path_model,

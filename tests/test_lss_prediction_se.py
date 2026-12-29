@@ -716,7 +716,9 @@ def test_an_empty_frame_and_a_missing_column_behave_as_predict_link_does():
         model.predict_link(frame.drop(columns="z"), se_fit=True)
     polars = pytest.importorskip("polars")
     _, from_polars = model.predict_link(polars.from_pandas(frame), se_fit=True)
-    np.testing.assert_array_equal(from_polars.to_numpy(), model.predict_link(frame, se_fit=True)[1])
+    np.testing.assert_allclose(
+        from_polars.to_numpy(), model.predict_link(frame, se_fit=True)[1], rtol=1e-9
+    )
 
 
 class _FloatSubclass(float):

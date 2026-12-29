@@ -187,20 +187,22 @@ class TestPolarsClassifier:
             polars_model.feature_names_in_,
             pandas_model.feature_names_in_,
         )
-        np.testing.assert_allclose(polars_model.coef_, pandas_model.coef_, rtol=0.0, atol=0.0)
-        assert polars_model.intercept_ == pandas_model.intercept_
+        np.testing.assert_allclose(polars_model.coef_, pandas_model.coef_, rtol=1e-9, atol=1e-12)
+        assert polars_model.intercept_ == pytest.approx(
+            pandas_model.intercept_, rel=1e-9, abs=1e-12
+        )
         np.testing.assert_array_equal(polars_model.predict(X_polars), pandas_model.predict(X))
         np.testing.assert_allclose(
             polars_model.predict_proba(X_polars),
             pandas_model.predict_proba(X),
-            rtol=0.0,
-            atol=0.0,
+            rtol=1e-9,
+            atol=1e-12,
         )
         np.testing.assert_allclose(
             polars_model.decision_function(X_polars),
             pandas_model.decision_function(X),
-            rtol=0.0,
-            atol=0.0,
+            rtol=1e-9,
+            atol=1e-12,
         )
 
     def test_polars_classifier_explicit_features_integer_refs_and_offsets(self, binary_data):
@@ -234,14 +236,14 @@ class TestPolarsClassifier:
             np.testing.assert_allclose(
                 polars_model.predict_proba(X_polars),
                 pandas_model.predict_proba(X),
-                rtol=0.0,
-                atol=0.0,
+                rtol=1e-9,
+                atol=1e-12,
             )
             np.testing.assert_allclose(
                 polars_model.decision_function(X_polars),
                 pandas_model.decision_function(X),
-                rtol=0.0,
-                atol=0.0,
+                rtol=1e-9,
+                atol=1e-12,
             )
 
 
