@@ -765,6 +765,44 @@ def test_the_simulated_test_is_run_once_on_few_choices_of_variance(monkeypatch) 
     pd.testing.assert_frame_equal(first, second)
 
 
+def test_the_simulated_test_does_not_read_signs(monkeypatch) -> None:
+    """Simulated ``"fs"`` p-values must not follow eigensolver or basis-column signs,
+    which moved one unchanged fit between 0.0177 and 0.0207 across builds and row orders."""
+    rng = np.random.default_rng(0)
+    rows, on = rng.normal(size=(60, 8)), np.repeat([[1.0, 0.0], [0.0, 1.0]], 4, axis=1)
+    penalties = [np.diag(at) for at in on]
+    block = np.linalg.inv(rows.T @ rows + 20.0 * sum(penalties))
+    beta, own = block @ rows.T @ rng.normal(size=60), block @ rows.T @ rows
+    eigh, tests = np.linalg.eigh, [terms_module._drawn_curves_test(beta, block, own, penalties)]
+    for sign, column in rng.choice([-1.0, 1.0], (5, 2, 8)):
+        turn = np.outer(column, column)
+        with monkeypatch.context() as patch:
+            patch.setattr(np.linalg, "eigh", lambda a: (eigh(a)[0], eigh(a)[1] * sign))
+            tests.append(
+                terms_module._drawn_curves_test(beta * column, block * turn, own * turn, penalties)
+            )
+    assert 0.01 < tests[0][2] < 0.99
+    assert {p_value for _, _, p_value in tests} == {tests[0][2]}
+
+
+def test_row_order_and_level_names_leave_the_test_of_a_balanced_sz_term() -> None:
+    """Balanced ``"sz"`` smooths repeat every eigenvalue; shuffling rows or renaming levels must
+    leave the statistic and p-value unchanged rather than moving them across 0.05."""
+    rng = np.random.default_rng(40)
+    x, level = np.tile(np.linspace(-1.0, 1.0, 40), 4), np.repeat(np.arange(4), 40)
+    y, tests = rng.normal(size=160), []
+    for names in ("ABCD", "ABCD", "ABCD", "CADB"):
+        rows = rng.permutation(160) if tests else np.arange(160)
+        frame = pd.DataFrame({"x": x, "g": np.array(list(names))[level]}).iloc[rows]
+        family = GaussianLS()
+        curves = interaction(FactorSmooth("x", group="g", k=6, basis="sz"))
+        model = SuperLSS(family, family.location(s("x", kind="ps", k=6), curves), family.scale())
+        model.fit(frame.reset_index(drop=True), y[rows], lambdas=15.0, inner_tol=1e-9)
+        test = model.term_test("location", "x:g:sz")
+        tests.append((test.statistic, test.p_value))
+    np.testing.assert_allclose(tests, np.tile(tests[0], (4, 1)), rtol=1e-8)
+
+
 def test_test_rank_is_woods_alternative_edf(fit_case) -> None:
     """Wood (2013) section 2.4: the rank is ``sum diag(2F - FF)``, not ``tr F``."""
     fitted, frame = fit_case

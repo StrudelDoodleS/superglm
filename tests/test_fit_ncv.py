@@ -341,18 +341,21 @@ def test_an_intercept_only_model_holds_out_in_closed_form(family, form):
         assert np.all(gap <= slack), f"gap {gap.max():.3e} against {slack.min():.3e}"
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("family", ["gaussian", "poisson"])
 @pytest.mark.parametrize("form", FORMS)
 def test_heldout_table_names_each_pair_and_carries_the_published_fit(family, form):
-    """The table's keys, labels, weights and responses are the caller's, its fitted mean ``predict``'s."""
+    """Pin the held-out table's keys, labels, weights and responses to the input rows, and its
+    fitted means to ``predict``."""
     b, model = book(family), fitted(family, form)
     table, nb = model.ncv_heldout(), structure(form, b)
     rows = table.row.to_numpy()
     assert len(table) == len(nb.scored_rows())
     assert np.array_equal(table.weight, b.weights[rows]) and np.array_equal(table.actual, b.y[rows])
-    # One rounding a coefficient on either path, and the public path's own centring.
-    public = model.predict(b.frame, offset=b.offset)[rows]
-    np.testing.assert_allclose(table.fitted, public, rtol=64 * model._dm.p * U)
+    # Rounding sits on the linear predictor's scale and does not shrink where terms cancel near 0.
+    public, fit = predictor(model, b)[rows], table.fitted.to_numpy()
+    fit = np.log(fit) if family == "poisson" else fit
+    assert np.all(np.abs(fit - public) <= predictor_slack(model._dm.p, public))
     assert np.all(table.heldout_deviance[table.weight == 0.0] == 0.0)
     assert np.all(np.isfinite(table.heldout))
     if form == "groups":

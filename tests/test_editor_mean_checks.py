@@ -694,10 +694,10 @@ def _compare_pin_bodies(calm, halved) -> dict:
 
 
 def _assert_pinned(new, old, path: str = "", rows: int | None = None) -> None:
-    """``new`` equals ``old``: numbers within ``64 u`` times the largest magnitude of the list
-    they sit in (their own for a scalar, the mean score's for MCB, its luck line, DSC and R*,
-    the per-row differences' for a paired summary), sup-t within ``SUP_T_PIN_RTOL``, the rest
-    exactly. ``rows`` is the body's row count, for summaries that do not carry their own."""
+    """``new`` equals ``old``: numbers within ``64 u`` times the list maximum (their own for a
+    scalar, the mean score's for MCB, its luck line, DSC and R*, the per-row differences' for a
+    paired summary, and ``sqrt(rows)`` times the list maximum for curve SEs), sup-t within
+    ``SUP_T_PIN_RTOL``, the rest identical. ``rows`` is the body's row count when absent."""
     if isinstance(old, dict):
         assert isinstance(new, dict) and new.keys() == old.keys(), path
         overall = old.get("overall")
@@ -712,6 +712,8 @@ def _assert_pinned(new, old, path: str = "", rows: int | None = None) -> None:
     elif isinstance(old, list) and old and all(isinstance(v, float) for v in old):
         assert isinstance(new, list) and len(new) == len(old), path
         size = max(abs(v) for v in old)
+        if path.endswith(".difference_se"):  # Same sqrt(rows) scale as _assert_paired_summary.
+            size *= math.sqrt(rows or 1)
         assert all(abs(a - b) <= 64 * U * size for a, b in zip(new, old, strict=True)), path
     elif isinstance(old, list):
         assert isinstance(new, list) and len(new) == len(old), path

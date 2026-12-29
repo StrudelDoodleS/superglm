@@ -444,17 +444,14 @@ def test_continuation_basis_holds_the_free_directions_at_minimum_penalty():
     np.testing.assert_allclose(projected_null.T @ basis, 0.0, atol=64 * k_raw * U)
 
 
+@pytest.mark.pins_behaviour
 def test_a_range_the_free_directions_see_faintly_is_found_as_one_program_per_value_finds_it():
-    """The freMTPL2 guide's VehAge x Region level R73 at 256 bins, rebuilt from its knots.
+    """Pin the separated values found by the scan (36 to 42) to one bounded linear program per
+    value (Geyer 2009, section 3.12), rebuilt from the freMTPL2 VehAge x Region R73 knots.
 
-    Its responses are 0 at 16, 21 to 29, 31 and 36 to 42, nonzero elsewhere up
-    to 30.  The curve directions the nonzero values leave free see x = 23 at
-    1.8e-7 of its row's length, and a linear program with unbounded
-    coefficients failed there (HiGHS status 4) and found nothing.  The scan
-    must agree with one program per value (Geyer 2009, section 3.12), each
-    with bounded coefficients: 36 to 42 separate, and the values the nonzero
-    responses pin do not.
-    """
+    Responses are zero at 16, 21 to 29, 31 and 36 to 42, and non-zero elsewhere up to 30. Free
+    directions see x = 23 at 1.8e-7 of its row norm, where unbounded coefficients fail (HiGHS
+    status 4); with bounded coefficients only 36 to 42 separate."""
     from scipy.optimize import linprog
 
     from superglm.diagnostics.separation import _unseen_directions, separated_curve_support
@@ -476,14 +473,21 @@ def test_a_range_the_free_directions_see_faintly_is_found_as_one_program_per_val
 
     free = _unseen_directions(raw[inside])
     edge = -(raw[~inside] @ free)
+    # Drop rows invisible to free directions (16, 21, 22 are rounding) and normalise rows:
+    # HiGHS allows 1e-7 slack, so 1e-5 clears solver noise 100-fold (smallest real move: 0.02).
+    length = np.linalg.norm(edge, axis=1)
+    seen = length > np.sqrt(2 * U) * np.linalg.norm(raw[~inside], axis=1)
+    edge, at = edge[seen] / length[seen, None], values[~inside][seen]
+    assert at[0] == 23.0
     alone = []
     for j in range(len(edge)):
         others = np.delete(edge, j, axis=0)
         program = linprog(
             -edge[j], A_ub=-others, b_ub=np.zeros(len(others)), bounds=[(-1, 1)] * free.shape[1]
         )
-        if program.status == 0 and -program.fun > 1e-9 * np.linalg.norm(raw[~inside][j]):
-            alone.append(values[~inside][j])
+        assert program.status == 0
+        if -program.fun > 1e-5:
+            alone.append(at[j])
     assert alone == list(np.arange(36.0, 43.0))
 
 
