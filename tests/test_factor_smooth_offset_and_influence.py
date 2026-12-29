@@ -290,7 +290,7 @@ def test_signed_fs_publishes_the_observed_hessian_log_determinant() -> None:
 # ------------------------------------------------------------- dispatch (T1)
 def _t1_data(variant: str):
     rng = np.random.default_rng(1701)
-    n = 1500
+    n = 500
     frame = pd.DataFrame(
         {
             "x1": rng.uniform(size=n),
@@ -298,7 +298,7 @@ def _t1_data(variant: str):
             "z": rng.normal(size=n),
             "g1": np.array([f"a{c}" for c in rng.integers(0, 12, n)], dtype=object),
             "g2": np.array([f"b{c}" for c in rng.integers(0, 8, n)], dtype=object),
-            "re": np.array([f"r{c:03d}" for c in rng.integers(0, 250, n)], dtype=object),
+            "re": np.array([f"r{c:03d}" for c in rng.integers(0, 80, n)], dtype=object),
         }
     )
     y = np.sin(3 * frame["x1"].to_numpy()) + 0.3 * frame["z"].to_numpy() + rng.normal(0, 0.4, n)

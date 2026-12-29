@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import pickle
 import warnings
 
@@ -108,6 +109,11 @@ def _fit(model: SuperGLM, X: pd.DataFrame, y: np.ndarray) -> SuperGLM:
     )
 
 
+@functools.cache
+def _shared(**options) -> SuperGLM:
+    return _fit(_model(**options), *_data())
+
+
 @pytest.mark.parametrize("direct_solve", ["gram", "auto"])
 def test_released_sz_report_is_backend_neutral(direct_solve: str):
     X, y = _data()
@@ -135,8 +141,7 @@ def test_released_sz_report_is_backend_neutral(direct_solve: str):
 
 @pytest.mark.parametrize("discrete", [False, True])
 def test_sz_report_has_deviation_semantics_and_exact_zero_sum(discrete: bool) -> None:
-    X, y = _data()
-    model = _fit(_model(discrete=discrete), X, y)
+    model = _shared(discrete=True) if discrete else _shared()
     grid = np.linspace(-1.0, 1.0, 13)
 
     report = model.factor_smooth("x:segment:sz", grid=grid)
@@ -158,10 +163,8 @@ def test_sz_report_has_deviation_semantics_and_exact_zero_sum(discrete: bool) ->
 
 
 def test_sz_report_dense_and_structured_covariance_match_including_final_level() -> None:
-    X, y = _data()
     grid = np.linspace(-0.8, 0.8, 9)
-    dense = _fit(_model(direct_solve="gram"), X, y)
-    structured = _fit(_model(direct_solve="structured"), X, y)
+    dense, structured = _shared(direct_solve="gram"), _shared()
 
     dense_report = dense.factor_smooth("x:segment:sz", grid=grid)
     report = structured.factor_smooth("x:segment:sz", grid=grid)
@@ -184,7 +187,7 @@ def test_sz_report_dense_and_structured_covariance_match_including_final_level()
 
 def test_sz_prediction_population_and_unseen_policies() -> None:
     X, y = _data()
-    model = _fit(_model(), X, y)
+    model = _shared()
     term = model._interaction_specs["x:segment:sz"]
     group = next(group for group in model._groups if group.name == "x:segment:sz")
 
@@ -262,12 +265,12 @@ def test_sz_large_wiggle_lambda_does_not_claim_collapse_and_reports_without_desi
 def test_sz_level_edf_is_invariant_to_level_relabeling() -> None:
     labels = ("alpha", "beta", "delta", "gamma", "omega")
     relabeled = ("zeta", "upsilon", "tau", "sigma", "rho")
-    X, y = _data(labels=labels)
+    X, y = _data()
     renamed = X.copy()
     mapping = dict(zip(labels, relabeled, strict=True))
     renamed["segment"] = renamed["segment"].map(mapping)
 
-    original = _fit(_model(), X, y).factor_smooth("x:segment:sz", grid=5)
+    original = _shared().factor_smooth("x:segment:sz", grid=5)
     changed = _fit(_model(), renamed, y).factor_smooth("x:segment:sz", grid=5)
     original_edf = original.table.set_index("level")["effective_df"]
     changed_edf = changed.table.set_index("level")["effective_df"]
@@ -277,8 +280,7 @@ def test_sz_level_edf_is_invariant_to_level_relabeling() -> None:
 
 
 def test_sz_sparse_levels_keep_other_global_smooth_in_summary_and_reconstruction() -> None:
-    X, y = _data()
-    model = _fit(_model(), X, y)
+    model = _shared()
 
     summary_text = str(model.summary())
     reconstructed = model.reconstruct_feature("z")
@@ -353,8 +355,7 @@ def test_sz_structured_estimability_is_the_data_s():
 
 
 def test_sz_summary_uses_one_structured_group_row():
-    X, y = _data()
-    model = _fit(_model(), X, y)
+    model = _shared()
 
     row = next(row for row in model.summary()._coef_rows if row.name == "x:segment:sz")
 

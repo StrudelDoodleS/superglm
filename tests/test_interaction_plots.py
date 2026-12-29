@@ -20,7 +20,7 @@ from superglm.plotting import plot_interaction
 # ── Shared fixture ────────────────────────────────────────────────
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def interaction_data():
     """Synthetic dataset with all feature types needed for interaction tests."""
     rng = np.random.default_rng(42)
@@ -47,6 +47,18 @@ def interaction_data():
 # ── Helper to fit a model with a given interaction ────────────────
 
 
+def _once(fit):
+    fits = []
+
+    def fitted(data):
+        if not fits:
+            fits.append(fit(data))
+        return fits[0]
+
+    return fitted
+
+
+@_once
 def _fit_spline_cat(data):
     X, y = data
     m = SuperGLM(
@@ -58,6 +70,7 @@ def _fit_spline_cat(data):
     return m
 
 
+@_once
 def _fit_poly_cat(data):
     X, y = data
     m = SuperGLM(
@@ -69,6 +82,7 @@ def _fit_poly_cat(data):
     return m
 
 
+@_once
 def _fit_cat_cat(data):
     X, y = data
     m = SuperGLM(
@@ -80,6 +94,7 @@ def _fit_cat_cat(data):
     return m
 
 
+@_once
 def _fit_num_cat(data):
     X, y = data
     m = SuperGLM(
@@ -91,6 +106,7 @@ def _fit_num_cat(data):
     return m
 
 
+@_once
 def _fit_num_num(data):
     X, y = data
     m = SuperGLM(
@@ -102,6 +118,7 @@ def _fit_num_num(data):
     return m
 
 
+@_once
 def _fit_poly_poly(data):
     X, y = data
     m = SuperGLM(
@@ -113,6 +130,7 @@ def _fit_poly_poly(data):
     return m
 
 
+@_once
 def _fit_spline_spline(data):
     X, y = data
     m = SuperGLM(
@@ -558,10 +576,11 @@ class TestInteractionPlotAPI:
     def test_tweedie_density_requires_strictly_positive_prior_weights(
         self,
         interaction_data,
+        monkeypatch,
     ):
         X, _ = interaction_data
         model = _fit_poly_poly(interaction_data)
-        model._distribution = Tweedie(p=1.5)
+        monkeypatch.setattr(model, "_distribution", Tweedie(p=1.5))
         weights = np.ones(len(X))
         weights[0] = 0.0
 

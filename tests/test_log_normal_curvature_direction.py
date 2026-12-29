@@ -10,6 +10,9 @@ of the row's largest channel.
 
 from __future__ import annotations
 
+import functools
+import itertools
+import math
 from decimal import Decimal, localcontext
 
 import numpy as np
@@ -34,43 +37,34 @@ _U = 2.0**-53
 _STEP = Decimal("1e-30")
 
 
-def _row_log_likelihood(first: Decimal, second: Decimal, z: Decimal, floor: Decimal, mean_form):
-    sigma = floor + second.exp()
-    location = first - sigma * sigma / 2 if mean_form else first
-    residual = z - location
-    return -sigma.ln() - residual * residual / (2 * sigma * sigma)
-
-
 def _oracle_direction(eta, direction, z, floor, mean_form):
     with localcontext() as context:
         context.prec = 160
-        point = [Decimal(float(eta[0])), Decimal(float(eta[1]))]
-        zd, fd = Decimal(float(z)), Decimal(float(floor))
-        tensor = {}
-        for i in range(2):
-            for j in range(i, 2):
-                for k in range(2):
-                    total = Decimal(0)
-                    for si in (1, -1):
-                        for sj in (1, -1):
-                            for sk in (1, -1):
-                                shifted = list(point)
-                                shifted[i] += si * _STEP
-                                shifted[j] += sj * _STEP
-                                shifted[k] += sk * _STEP
-                                total += (
-                                    si
-                                    * sj
-                                    * sk
-                                    * _row_log_likelihood(shifted[0], shifted[1], zd, fd, mean_form)
-                                )
-                    tensor[i, j, k] = total / (8 * _STEP**3)
-        d = [Decimal(float(direction[0])), Decimal(float(direction[1]))]
-        return [
-            -(tensor[0, 0, 0] * d[0] + tensor[0, 0, 1] * d[1]),
-            -(tensor[0, 1, 0] * d[0] + tensor[0, 1, 1] * d[1]),
-            -(tensor[1, 1, 0] * d[0] + tensor[1, 1, 1] * d[1]),
-        ]
+        location, log_scale = Decimal(float(eta[0])), Decimal(float(eta[1]))
+        z, floor = Decimal(float(z)), Decimal(float(floor))
+
+        @functools.cache
+        def scale(steps):
+            sigma = floor + (log_scale + steps * _STEP).exp()
+            return sigma, sigma.ln()
+
+        @functools.cache
+        def log_likelihood(first, second):
+            """The row log-likelihood ``first`` and ``second`` steps from ``eta``."""
+            sigma, log_sigma = scale(second)
+            centre = location + first * _STEP
+            residual = z - (centre - sigma * sigma / 2 if mean_form else centre)
+            return -log_sigma - residual * residual / (2 * sigma * sigma)
+
+        tensor = []  # Third derivatives indexed by scale-derivative count (0..3).
+        for in_scale in range(4):
+            total = Decimal(0)
+            for signs in itertools.product((1, -1), repeat=3):
+                steps = sum(signs[in_scale:]), sum(signs[:in_scale])
+                total += math.prod(signs) * log_likelihood(*steps)
+            tensor.append(total / (8 * _STEP**3))
+        d = [Decimal(float(value)) for value in direction]
+        return [-(tensor[k] * d[0] + tensor[k + 1] * d[1]) for k in range(3)]
 
 
 def _rows(seed: int, n_rows: int):

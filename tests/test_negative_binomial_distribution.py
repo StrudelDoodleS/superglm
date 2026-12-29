@@ -291,7 +291,9 @@ def test_claims_a_year_under_exposure_weights_score_by_threshold(count_book):
     _, X, y = count_book
     e = X["e"].to_numpy()
     model = SuperLSS(FAMILY, FAMILY.mean("x"), FAMILY.theta()).fit(X, y / e, sample_weight=e)
-    grid = np.concatenate([np.arange(0.0, 20.0, 0.01), np.arange(20.0, 200.0, 0.1)])
+    # Weights {0.1, 1/3, 0.5, 1} put rate jumps at integers; bracket each step for the linear rule.
+    jumps = np.arange(1.0, 201.0)
+    grid = np.r_[0.0, np.nextafter(jumps, 0.0), jumps]
     curve = sg.crps_by_threshold(model, X, y / e, sample_weight=e, thresholds=grid)
     assert curve.totals["a"]["area"] == pytest.approx(curve.totals["a"]["crps"], rel=1e-3)
     mean, size = model.predict_parameters(X).to_numpy().T

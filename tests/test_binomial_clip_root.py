@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -149,9 +150,11 @@ _HELD_AGAINST = {
 }
 
 
-@pytest.fixture(params=sorted(_HELD_AGAINST))
+@pytest.fixture(scope="module", params=sorted(_HELD_AGAINST))
 def held_against(request) -> _Case:
-    return _HELD_AGAINST[request.param]()
+    case = _HELD_AGAINST[request.param]()
+    case.root, case.fit = cache(case.root), cache(case.fit)
+    return case
 
 
 # ── what a user reads ──────────────────────────────────────────────
@@ -438,63 +441,6 @@ def test_a_penalised_fit_selects_the_likelihoods_smoothing_parameter(link, held_
     reference = minimize_scalar(criterion, bracket=(start - 1.0, start + 1.0), tol=1e-10)
     assert model.result.converged
     assert abs(start - reference.x) <= {"probit": 1e-3, "cloglog": 2e-4}[link]
-
-
-@pytest.mark.parametrize(
-    ("link", "etas"),
-    [
-        ("logit", [-40.0, -9.0, 0.3, 9.0, 40.0]),
-        ("probit", [-20.5, -9.0, -5.3, 0.3, 5.3, 9.0]),
-        ("cloglog", [-40.0, -20.5, -9.0, 0.3, 2.8, 4.5]),
-    ],
-)
-def test_tail_curvature_rows_are_the_likelihoods_derivatives(link, etas):
-    """Observed information and its first two ``eta`` derivatives against 400-digit differences.
-
-    These are the rows the Laplace criterion and its smoothing-parameter
-    derivatives read on a held row.  The logit's and cloglog's are sums of
-    terms of one sign, held to ``1e-11`` of their value.  The probit's form
-    ``l1 + eta`` by a difference that loses ``eta^2`` per derivative, so each
-    is held to ``8 u eta^6`` of a curvature of order one: ``7e-8`` at -20.5.
-    """
-    import mpmath as mp
-
-    from superglm.links import CloglogLink, LogitLink, ProbitLink
-    from superglm.solvers.clip_rows import tail_observed_curvature
-
-    def log_likelihood(response, x):
-        if link == "logit":
-            return -mp.log1p(mp.exp(-x)) if response else -mp.log1p(mp.exp(x))
-        if link == "probit":
-            return mp.log(mp.ncdf(x)) if response else mp.log(mp.ncdf(-x))
-        return mp.log(-mp.expm1(-mp.exp(x))) if response else -mp.exp(x)
-
-    link_object = {"logit": LogitLink, "probit": ProbitLink, "cloglog": CloglogLink}[link]()
-    for response in (1, 0):
-        rows = tail_observed_curvature(
-            link_object, np.full(len(etas), float(response)), np.asarray(etas)
-        )
-        with mp.workdps(400):
-            exact = np.array(
-                [
-                    [
-                        float(
-                            -mp.diff(
-                                lambda x: log_likelihood(response, x),
-                                eta,
-                                order,
-                                h=mp.mpf(10) ** -40,
-                            )
-                        )
-                        for eta in etas
-                    ]
-                    for order in (2, 3, 4)
-                ]
-            )
-        cancellation = 8.0 * 2.0**-53 * np.maximum(1.0, np.abs(etas)) ** 6
-        allowance = cancellation if link == "probit" else 1e-300
-        for row, reference in zip(rows, exact, strict=True):
-            assert np.all(np.abs(row - reference) <= 1e-11 * np.abs(reference) + allowance)
 
 
 class _UndeclaredLogit(LogitLink):

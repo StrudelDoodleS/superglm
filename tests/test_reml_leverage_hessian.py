@@ -16,6 +16,7 @@ derivative operators.
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any
 
 import numpy as np
@@ -198,9 +199,22 @@ def _rounding_bounds(
     return gradient, reference_cross, gradient_bound, cross_bound
 
 
+@pytest.fixture(scope="module")
+def solved_row_fit():
+    @cache
+    def fit(offset):
+        with pytest.MonkeyPatch.context() as patch:
+            _solved_rows_only(patch)
+            return _poisson_model(offset)
+
+    return fit
+
+
 @pytest.mark.parametrize("offset", [1.0e3, 1.0e9])
 @pytest.mark.parametrize("producer", ["support", "chunked"])
-def test_leverage_terms_match_derivative_grams_within_rounding(monkeypatch, producer, offset):
+def test_leverage_terms_match_derivative_grams_within_rounding(
+    monkeypatch, producer, offset, solved_row_fit
+):
     """Both row producers reproduce the Gram route's gradient and cross terms.
 
     The bound is in ``u`` (``_rounding_bounds``) and sharp: it is below a
@@ -213,7 +227,7 @@ def test_leverage_terms_match_derivative_grams_within_rounding(monkeypatch, prod
     import superglm.solvers.centered_system as centered_system
 
     _solved_rows_only(monkeypatch)
-    model = _poisson_model(offset)
+    model = solved_row_fit(offset)
     monkeypatch.setattr(centered_system, "_FACTOR_CHUNK_ROWS", 97)
     gradient, reference_cross, gradient_bound, cross_bound = _rounding_bounds(model)
     planned = []
@@ -236,7 +250,7 @@ def test_leverage_terms_match_derivative_grams_within_rounding(monkeypatch, prod
     assert np.max(cross_bound) < 1e-6 * np.max(np.abs(reference_cross))
 
 
-def test_solved_row_pass_is_bitwise_at_every_worker_count(monkeypatch):
+def test_solved_row_pass_is_bitwise_at_every_worker_count(monkeypatch, solved_row_fit):
     """The support route's blocks run on a pool and sum in row order: the same bits at any count.
 
     Small blocks make several independent jobs; the test records which
@@ -248,7 +262,7 @@ def test_solved_row_pass_is_bitwise_at_every_worker_count(monkeypatch):
     from superglm._parallel import parallel_config
 
     _solved_rows_only(monkeypatch)
-    model = _poisson_model(1.0e3)
+    model = solved_row_fit(1.0e3)
     monkeypatch.setattr(leverage_rows, "_BLOCK_BYTES", 1)  # 256-row blocks
     threads: set[str] = set()
     original_block = leverage_rows._support_block

@@ -118,8 +118,8 @@ print(json.dumps({
 def saved_model(tmp_path_factory):
     """A fitted model, its file, and the predictions of a quote and of a batch big enough to reach the kernels."""
     rng = np.random.default_rng(1)
-    frame = pd.DataFrame({"x": rng.uniform(-1, 1, 500), "g": rng.choice(["a", "b", "c"], 500)})
-    y = 0.5 * np.sin(2 * frame.x) + 0.2 * (frame.g == "a") + 0.3 * rng.standard_normal(500)
+    frame = pd.DataFrame({"x": rng.uniform(-1, 1, 150), "g": rng.choice(["a", "b", "c"], 150)})
+    y = 0.5 * np.sin(2 * frame.x) + 0.2 * (frame.g == "a") + 0.3 * rng.standard_normal(150)
     model = model_from_templates(
         family=GaussianLS(),
         predictors=(
@@ -338,7 +338,8 @@ def test_a_numba_another_thread_is_still_importing_is_waited_for(
     importing = threading.Thread(target=importlib.import_module, args=("numba",))
     importing.start()
     assert gate.started.wait(120)
-    opening = threading.Timer(1.0, gate.release.set)
+    # 0.05 s gives ensure_cache_location() ample time to reach Python's import lock.
+    opening = threading.Timer(0.05, gate.release.set)
     opening.start()
     try:
         directory = _numba_cache.ensure_cache_location()
@@ -529,10 +530,10 @@ def test_a_child_that_outlives_the_process_recreates_the_path_only_inside_a_priv
     cache = Path(done.stdout.strip().splitlines()[-1])
     assert not cache.exists()  # the process that made it has gone and removed it
     go.write_text("go")
-    for _ in range(600):
+    for _ in range(3000):
         if report.exists():
             break
-        time.sleep(0.1)
+        time.sleep(0.02)
     result = json.loads(report.read_text())
     assert result["cache"] == str(cache)
     assert result["parent"] & 0o077 == 0, result

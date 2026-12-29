@@ -8,6 +8,7 @@ it beside it as its control.
 
 from __future__ import annotations
 
+import functools
 import pickle
 import warnings
 
@@ -23,7 +24,7 @@ LO, HI = 17.0, 90.0
 GRID = np.linspace(LO, HI, 4001)
 
 
-def _steep(n=6000, seed=5):
+def _steep(n=1500, seed=5):
     """Counts on an age that fall by 6% a unit near 35 and rise by 4% a unit near 70."""
     rng = np.random.default_rng(seed)
     age = np.r_[LO, HI, rng.uniform(LO, HI, n - 2)]
@@ -33,6 +34,7 @@ def _steep(n=6000, seed=5):
     return pd.DataFrame({"age": age}), y
 
 
+@functools.cache
 def _fit(rule, *, kind="cr", method="fit", discrete=False, k=12, **spline):
     X, y = _steep()
     model = sg.SuperGLM(
@@ -251,20 +253,20 @@ def test_a_curve_that_extends_is_told_where_its_slope_limit_stops():
     limit = C.max_step(0.02, per=1)
     for kind in ("ps", "bs"):
         with pytest.warns(UserWarning, match=told):
-            _fit(limit, kind=kind, extrapolation="extend")
+            _fit.__wrapped__(limit, kind=kind, extrapolation="extend")
     beyond = np.linspace(LO - 20, HI + 20, 4001)
     for kind, extrapolation in (("cr", "extend"), ("ps", "clip")):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            model = _fit(limit, kind=kind, extrapolation=extrapolation)
-            _fit(limit.within(30, 60), kind="ps", extrapolation="extend")
+            model = _fit.__wrapped__(limit, kind=kind, extrapolation=extrapolation)
+            _fit.__wrapped__(limit.within(30, 60), kind="ps", extrapolation="extend")
         ratio = _per_unit(model, beyond)
         assert ratio.min() >= 0.98 * (1 - 1e-9) and ratio.max() <= 1.02 * (1 + 1e-9)
 
 
 def test_a_stretch_past_the_range_is_clipped_and_one_outside_it_refused():
     with pytest.warns(UserWarning, match=r"max_step\(0\.02, per=1\)\.below\(95\) reaches past"):
-        ratio = _per_unit(_fit(C.max_step(0.02, per=1).below(95)))
+        ratio = _per_unit(_fit.__wrapped__(C.max_step(0.02, per=1).below(95)))
     assert ratio.max() <= 1.02 * (1 + 1e-9)
     with pytest.raises(ValueError, match=r"max_step\(0\.02, per=1\)\.above\(95\) lies outside"):
         _fit(C.max_step(0.02, per=1).above(95))

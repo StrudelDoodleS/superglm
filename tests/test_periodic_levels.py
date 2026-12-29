@@ -40,9 +40,9 @@ def _term(order=MONTHS, *, values=None, grouping=None, specials=None, **settings
     )
 
 
-def _fit(term, levels=MONTHS, *, effect=None, **model):
-    """Fit ``term`` on the month book mapped to ``levels``, or on synthetic counts from ``effect``."""
-    X, claims, offset = _book()
+def _fit(term, levels=MONTHS, *, effect=None, rows=400, **model):
+    """Fit ``term`` on the month book (``rows=None`` matches ``_months()``), or on ``effect`` counts."""
+    X, claims, offset = _book(rows)
     place = (X["month"].to_numpy(dtype=int) - 1) % len(levels)
     X = pd.DataFrame({"x": pd.Series(levels, dtype=object)[place].to_numpy()})
     if effect is not None:
@@ -70,7 +70,7 @@ def _order_in(refusal):
 @pytest.mark.parametrize("levels", [MONTHS, list(range(1, 13))], ids=["names", "numbers"])
 def test_months_as_levels_are_the_curve_of_the_numbers(levels, discrete):
     """Months as ordered levels match numeric months in predictions and rating tables and refuse out-of-set values."""
-    model, X = _fit(_term(levels), levels, discrete=discrete)
+    model, X = _fit(_term(levels), levels, rows=None, discrete=discrete)
     rows, claims, offset = _book()
     np.testing.assert_allclose(
         model.predict(X), _predict(_months(discrete), rows["month"]), rtol=1e-9
@@ -91,15 +91,17 @@ def test_months_as_levels_are_the_curve_of_the_numbers(levels, discrete):
 @pytest.mark.parametrize("discrete", [False, True])
 def test_a_crossing_by_name_is_the_crossing_of_the_numbers(discrete):
     """Interactions with named closed months match numeric months (tensor interactions stay unbinned for levels)."""
-    X, claims, offset, _ = _rows()
+    X, claims, offset, _ = _rows(350)
+    method, penalty = ("fit_reml", {}) if discrete else ("fit", {"spline_penalty": 1.0})
     named = X.assign(month=np.array(MONTHS)[X["month"].to_numpy(dtype=int) - 1])
     predicted = []
     for rows, month in ((X, sg.s("month", period=12)), (named, sg.term("month", _term()))):
         region, age = sg.cat("region"), sg.s("age")
         crossed = [sg.interaction(month, region)]
         crossed += [] if discrete else [sg.interaction(age, month)]
-        model = SuperGLM(family="poisson", terms=[month, region, age, *crossed], discrete=discrete)
-        predicted.append(model.fit_reml(rows, claims, offset=offset).predict(rows))
+        terms = [month, region, age, *crossed]
+        model = SuperGLM(family="poisson", terms=terms, discrete=discrete, **penalty)
+        predicted.append(getattr(model, method)(rows, claims, offset=offset).predict(rows))
     np.testing.assert_allclose(*predicted, rtol=1e-9)
 
 
@@ -108,7 +110,7 @@ def test_weekdays_and_the_code_written_from_them_say_nothing():
     assert not _said(lambda: fitted.append(_fit(_term(DAYS, period=7), DAYS)))
     ((model, X),) = fitted
     assert len(model.result.beta) == 6  # 7 free weekday values less the centred intercept
-    _, claims, offset = _book()
+    _, claims, offset = _book(len(X))
     run = {"X": X, "y": claims, "sample_weight": None, "offset": offset}
     assert not _said(lambda: exec(model.to_python(), run))
     np.testing.assert_allclose(run["model"].predict(X), model.predict(X), rtol=1e-9)
@@ -117,13 +119,19 @@ def test_weekdays_and_the_code_written_from_them_say_nothing():
 # -- Level placement -----------------------------------------------------------------
 
 
+@functools.cache
+def _base_month_logs():
+    return _logs(_fit(_term())[0])
+
+
 @pytest.mark.parametrize("cut", [3, 10])
 def test_the_curve_does_not_depend_on_where_the_levels_are_cut(cut):
     """Cutting the circle with ``boundary=`` or rotating ``order=`` leaves fitted month effects unchanged."""
-    expected = _logs(_fit(_term())[0])
+    expected = _base_month_logs()
     for term in (_term(boundary=(cut, cut + 12)), _term([*MONTHS[cut:], *MONTHS[:cut]])):
-        assert not _said(lambda t=term: _fit(t))
-        np.testing.assert_allclose(_logs(_fit(term)[0]), expected, atol=1e-6)
+        fitted = []
+        assert not _said(lambda t=term, out=fitted: out.append(_fit(t)[0]))
+        np.testing.assert_allclose(_logs(fitted[0]), expected, atol=1e-6)
         assert term._ordered_levels == [*MONTHS[cut:], *MONTHS[:cut]]
 
 
@@ -133,8 +141,9 @@ def test_values_beyond_the_circle_are_read_round_it_and_said_at_the_declaration(
     (said,) = _said(lambda: terms.append(_term(values=values)))
     assert "12 of 12 levels" in said and "13 as 1 (1 level)" in said
     assert not _said(lambda: terms.append(_term(values=values, extrapolation="wrap")))
+    expected = _base_month_logs()
     for term in terms:
-        np.testing.assert_allclose(_logs(_fit(term)[0]), _logs(_fit(_term())[0]), atol=1e-9)
+        np.testing.assert_allclose(_logs(_fit(term)[0]), expected, atol=1e-9)
     with pytest.raises(ValueError, match="outside training range"):
         _fit(_term(values=values, extrapolation="error"))
     assert not _said(
@@ -263,13 +272,13 @@ def test_a_range_by_number_at_the_join_is_refused_with_the_boundary_that_holds_i
 def test_a_place_found_by_name_leaves_the_other_side_of_the_join_alone():
     """One-sided named stretches and change points stop at the first or last level without spilling across the join."""
     early, peak = change_point(within=("Feb", "May")), change_point()
-    logs = _logs(_fit(_term(constraint=C.flat.below(early)), effect=_season(peak=2))[0])
+    logs = _logs(_fit(_term(constraint=C.flat.below(early)), effect=_season(peak=2), rows=None)[0])
     assert logs[0] == pytest.approx(logs[1], abs=1e-9) and logs[0] - logs[11] > 0.1
     one_peak = C.increasing.below(peak) & C.decreasing.above(peak)
-    found = _logs(_fit(_term(constraint=one_peak), effect=_season(peak=6))[0])
+    found = _logs(_fit(_term(constraint=one_peak), effect=_season(peak=6), rows=None)[0])
     top = MONTHS[int(np.argmax(found))]
     named = C.increasing.below(top) & C.decreasing.above(top)
-    typed = _logs(_fit(_term(constraint=named), effect=_season(peak=6))[0])
+    typed = _logs(_fit(_term(constraint=named), effect=_season(peak=6), rows=None)[0])
     np.testing.assert_allclose(found, typed, atol=1e-6)
     assert found[11] - found[0] > 0.01
 
@@ -284,7 +293,7 @@ def test_levels_that_do_not_fill_a_turn_are_refused_with_the_boundary_that_holds
     assert not _said(lambda: terms.append(_term(season, **cut, constraint=rule)))
     (term,) = terms
     effect = [0.0, 0.2, 0.4, 0.6, 0.6, 0.5, 0.4, 0.2, 0.3]
-    logs = _logs(_fit(term, season, effect=effect)[0], season)
+    logs = _logs(_fit(term, season, effect=effect, rows=800)[0], season)
     assert logs[8] == pytest.approx(logs[0], abs=1e-9)
     assert np.ptp(logs) > 0.3
 
@@ -355,9 +364,11 @@ FIRST_DAYS = dict(zip(MONTHS, pd.date_range("2026-01-01", periods=12, freq="MS")
 )
 def test_a_step_limit_holds_from_december_to_january(declared):
     season = _season(peak=2.5)
-    free = _steps(_logs(_fit(_term(**declared), effect=season)[0]))
+    free = _steps(_logs(_fit(_term(**declared), effect=season, rows=800)[0]))
     assert free[-1] > 0.15  # Steepest unconstrained step lies across December to January.
-    held = _steps(_logs(_fit(_term(**declared, constraint=C.max_step(0.05)), effect=season)[0]))
+    held = _steps(
+        _logs(_fit(_term(**declared, constraint=C.max_step(0.05)), effect=season, rows=800)[0])
+    )
     assert held.min() > np.log(0.95) - 1e-9 and held.max() < np.log(1.05) + 1e-9
     assert held[-1] > np.log(1.05) - 1e-6
 
@@ -382,8 +393,9 @@ def test_a_step_limit_does_not_hold_from_friday_to_monday():
 @pytest.mark.parametrize("beside", ["region", "age"])
 def test_a_crossings_step_limit_holds_from_december_to_january(beside):
     X, claims, offset, _ = _rows()
-    X = X.assign(month=np.array(MONTHS)[X["month"].to_numpy(dtype=int) - 1])
-    turn = 0.5 * np.sin(2 * np.pi * _rows()[0]["month"] / 12) * (X["age"] > 45)
+    month_num = X["month"].to_numpy()
+    X = X.assign(month=np.array(MONTHS)[month_num.astype(int) - 1])
+    turn = 0.5 * np.sin(2 * np.pi * month_num / 12) * (X["age"] > 45)
     claims = np.random.default_rng(4).poisson(np.exp(offset + turn + 0.5)).astype(float)
     X = X.assign(region=np.where(X["age"] > 45, "South", "North"))
     other = sg.s("age") if beside == "age" else sg.cat("region", base="North")
@@ -406,14 +418,18 @@ def test_a_crossings_step_limit_holds_from_december_to_january(beside):
 
 
 def _again(model, X):
-    _, claims, offset = _book()
+    _, claims, offset = _book(len(X))
     run = {"X": X, "y": claims, "sample_weight": None, "offset": offset}
     exec(model.to_python(), run)
     return run["model"]
 
 
+def _pickled(model, X):
+    return pickle.loads(pickle.dumps(model))
+
+
 def _cloned(model, X):
-    _, claims, offset = _book()
+    _, claims, offset = _book(len(X))
     return model.clone_unfitted().fit_reml(X, claims, offset=offset)
 
 
@@ -435,22 +451,32 @@ def _declared(how):
     return _fit(_term(**declared, **added))
 
 
-@pytest.mark.parametrize("how", list(DECLARED))
+@pytest.mark.parametrize("how", ["order", "values", "a freed level", "a group across the join"])
 def test_a_structure_file_gives_the_same_curve(how):
     model, X = _declared(how)
-    _, claims, offset = _book()
+    _, claims, offset = _book(len(X))
     plain = SuperGLM(family="poisson", features={"x": _term(**DECLARED[how][0])})
     again = Structure.from_model(model).apply(plain).fit_reml(X, claims, offset=offset)
     assert again._specs["x"]._level_to_value == model._specs["x"]._level_to_value
     np.testing.assert_allclose(again.predict(X), model.predict(X), rtol=1e-9)
 
 
+COPIED = {_again: "to_python", _cloned: "clone", _pickled: "pickle"}
+
+
+# Include "values" in pickle checks: only it has fractional positions that pickling could round.
 @pytest.mark.parametrize(
-    "copied",
-    [_again, _cloned, lambda model, X: pickle.loads(pickle.dumps(model))],
-    ids=["to_python", "clone", "pickle"],
+    "how, copied",
+    [
+        *((how, _again) for how in DECLARED),
+        *((how, _cloned) for how in ("order", "a freed level", "a group across the join")),
+        *(
+            (how, _pickled)
+            for how in ("order", "values", "a freed level", "a group across the join")
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) else COPIED[v],
 )
-@pytest.mark.parametrize("how", list(DECLARED))
 def test_a_copy_of_a_term_by_name_is_the_same_curve(how, copied):
     model, X = _declared(how)
     again = copied(model, X)

@@ -3,6 +3,8 @@
 The reference is the same model with the place typed.
 """
 
+import functools
+
 import matplotlib
 import numpy as np
 import pandas as pd
@@ -26,6 +28,12 @@ def book(jump=25, kink=99, seed=1, n=3000):
     X = pd.DataFrame({"age": rng.choice(AGES, n), "other": rng.uniform(0, 1, n)})
     eta = -0.3 - 0.5 * (X.age >= jump) - 0.2 * np.maximum(X.age - kink, 0) + 0.4 * X.other
     return X, rng.poisson(np.exp(eta)).astype(float)
+
+
+@functools.cache
+def _baseline_reml_fit(n=500):
+    X, y = book(n=n)
+    return model(age()).fit_reml(X, y)
 
 
 def model(*terms, family="poisson", **options):
@@ -99,7 +107,7 @@ def test_the_fit_is_the_one_with_the_place_typed(case, method, options):
 )
 def test_each_place_is_compared_on_its_own_fit(declare, places):
     """``fit`` takes its smoothing as given, so a place's fit is the one with it typed."""
-    X, y = book(n=600)
+    X, y = book(n=240)
     y[X.age >= 40] = 0.0
     point = sg.change_point()
     found = model(declare(point), spline_penalty=50.0).fit(X, y).change_point(point)
@@ -131,10 +139,10 @@ def test_more_places_need_no_more_weighted_systems(monkeypatch):
 
 
 def test_places_are_compared_at_the_smoothing_of_the_fit_without_the_point():
-    X, y = book()
+    X, y = book(n=500)
     point = sg.change_point()
     found = model(age().jump(at=point)).fit_reml(X, y).change_point(point)
-    (smoothing,) = model(age()).fit_reml(X, y)._reml_lambdas.values()
+    (smoothing,) = _baseline_reml_fit(n=500)._reml_lambdas.values()
     values = [
         criterion(model(age().jump(at=x), spline_penalty=smoothing).fit(X, y))
         for x in found.candidates
@@ -187,7 +195,7 @@ def test_a_found_place_has_a_size_and_an_error_and_no_test():
 
 
 def test_where_no_place_fits_the_model_is_the_fit_without_the_point(monkeypatch):
-    X, y = book()
+    X, y = book(n=500)
     point = sg.change_point()
     failed = change_point_ops.Refit("failed")
     monkeypatch.setattr(change_point_ops._Refits, "at", lambda *_: failed)
@@ -195,7 +203,7 @@ def test_where_no_place_fits_the_model_is_the_fit_without_the_point(monkeypatch)
         fitted = model(age().jump(at=point)).fit_reml(X, y)
     assert fitted.change_point(point).position is None
     assert "leaves out a jump" in " ".join(str(fitted.summary()).split())
-    np.testing.assert_allclose(fitted.predict(X), model(age()).fit_reml(X, y).predict(X))
+    np.testing.assert_allclose(fitted.predict(X), _baseline_reml_fit(n=500).predict(X))
 
 
 def test_every_refit_looks_again():
@@ -208,7 +216,7 @@ def test_every_refit_looks_again():
 
 
 def test_the_warnings_are_the_last_fit_s(recwarn):
-    X, y = book()
+    X, y = book(n=500)
     for at in (25, sg.change_point()):
         model(age(constraint=C.flat.above(36)).jump(at=at)).fit(X, y, max_iter=1)
     said = [str(w.message) for w in recwarn.list]
@@ -216,7 +224,7 @@ def test_the_warnings_are_the_last_fit_s(recwarn):
 
 
 def test_where_no_place_is_looked_for():
-    X, y = book()
+    X, y = book(n=500)
     point = sg.change_point()
     pointed = age(kind="ps").jump(at=point)
     path = model(pointed, "other")

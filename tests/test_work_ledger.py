@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import importlib
 import inspect
-import subprocess
 import sys
 import threading
 import types
@@ -130,40 +130,21 @@ def test_a_repeat_is_equal_arrays_and_the_same_objects_whatever_address_they_hav
     assert _repeats_of_calls_with_objects(monkeypatch, collide) == (6, 1)
 
 
-def _repeats_of_calls(
-    monkeypatch, make_calls, module="superglm.solvers.rank", name="decompose_gram"
-):
-    """``(count, repeated, uncounted)`` of ``make_calls(function)`` on a target replaced by a stub."""
-    holder = importlib.import_module(module)
-    monkeypatch.setattr(holder, name, lambda matrix, setting: None)
-    with work_ledger() as ledger:
-        make_calls(getattr(holder, name))
-    (row,) = ledger.find(name)
-    return row.count, row.repeated, row.uncounted
+SCALARS = {
+    "int64": (np.int64(0), np.int64(1), np.int64(0)),
+    "uint8": (np.uint8(1), np.uint8(2), np.uint8(1)),
+    "bool": (np.bool_(True), np.bool_(False), np.bool_(True)),
+    "float32": (np.float32(0.5), np.float32(0.25), np.float32(0.5)),
+    "complex": (1j, 2j, complex(0, 1)),
+    "bytes": (b"a", b"b", bytes([97])),
+    "slice": (slice(0, 3), slice(0, 4), slice(0, 3)),
+}
 
 
-@pytest.mark.parametrize(
-    "first, second, equal",
-    [
-        (np.int64(0), np.int64(1), np.int64(0)),
-        (np.uint8(1), np.uint8(2), np.uint8(1)),
-        (np.bool_(True), np.bool_(False), np.bool_(True)),
-        (np.float32(0.5), np.float32(0.25), np.float32(0.5)),
-        (1j, 2j, complex(0, 1)),
-        (b"a", b"b", bytes([97])),
-        (slice(0, 3), slice(0, 4), slice(0, 3)),
-    ],
-    ids=["int64", "uint8", "bool", "float32", "complex", "bytes", "slice"],
-)
-def test_a_scalar_is_compared_by_value_whatever_its_type(monkeypatch, first, second, equal):
-    matrix = _spd(5, 31)
-
-    def calls(function):
-        for setting in (first, second, first, equal):
-            function(matrix, setting)
-
+@pytest.mark.parametrize("case", SCALARS)
+def test_a_scalar_is_compared_by_value_whatever_its_type(case):
     # first, second, first (a repeat), a new instance equal to first (a repeat)
-    assert _repeats_of_calls(monkeypatch, calls) == (4, 2, 0)
+    assert _repeats_of_calls()[case] == (4, 2, 0)
 
 
 def test_two_tolerances_that_decide_a_rank_differently_are_two_inputs():
@@ -188,36 +169,57 @@ class _Slotted:
     __slots__ = ("value",)
 
 
-@pytest.mark.parametrize(
-    "setting",
-    [{"order": 1}, bytearray(b"x"), _Slotted(), [[[[1, 2]]]]],
-    ids=["dict", "bytearray", "slotted object", "nesting beyond the depth read"],
-)
-def test_a_call_with_an_argument_that_cannot_be_identified_is_never_counted_as_a_repeat(
-    monkeypatch, setting
-):
-    matrix = _spd(5, 32)
-
-    def calls(function):
-        function(matrix, setting)
-        function(matrix, setting)  # the very same argument: still no way to tell it from another
-        function(matrix, 1)  # an argument that can be identified, once
-        function(matrix, 1)  # and its repeat
-
-    assert _repeats_of_calls(monkeypatch, calls) == (4, 1, 2)
+UNIDENTIFIABLE = {
+    "dict": {"order": 1},
+    "bytearray": bytearray(b"x"),
+    "slotted object": _Slotted(),
+    "nesting beyond the depth read": [[[[1, 2]]]],
+}
 
 
-def test_nested_lists_and_tuples_are_read_to_the_arrays_inside_them(monkeypatch):
-    matrix = _spd(5, 33)
-    other = _spd(5, 34)
+@functools.cache
+def _repeats_of_calls():
+    """Return ``(count, repeated, uncounted)`` per call-signature case from one ledger."""
+    import superglm.solvers.rank as rank
 
-    def calls(function):
-        function(matrix, [(slice(0, 2), matrix, 1.0)])
-        function(matrix, [(slice(0, 2), matrix.copy(), 1.0)])  # equal: a repeat
-        function(matrix, [(slice(0, 2), other, 1.0)])  # another array inside
-        function(matrix, [(slice(0, 3), matrix, 1.0)])  # another slice inside
+    calls = {}
+    for seed, (case, (first, second, equal)) in enumerate(SCALARS.items(), 100):
+        calls[case] = [(_spd(5, seed), setting) for setting in (first, second, first, equal)]
+    for seed, (case, setting) in enumerate(UNIDENTIFIABLE.items(), 200):
+        # The very same argument twice, with no way to tell it from another; then one that can
+        # be identified, and its repeat.
+        calls[case] = [(_spd(5, seed), given) for given in (setting, setting, 1, 1)]
+    matrix, other = _spd(5, 33), _spd(5, 34)
+    calls["nested"] = [
+        (matrix, [(slice(0, 2), matrix, 1.0)]),
+        (matrix, [(slice(0, 2), matrix.copy(), 1.0)]),  # equal: a repeat
+        (matrix, [(slice(0, 2), other, 1.0)]),  # another array inside
+        (matrix, [(slice(0, 3), matrix, 1.0)]),  # another slice inside
+    ]
 
-    assert _repeats_of_calls(monkeypatch, calls) == (4, 1, 0)
+    def totals():
+        rows = ledger.find("decompose_gram")
+        return np.sum([(0, 0, 0)] + [(r.count, r.repeated, r.uncounted) for r in rows], axis=0)
+
+    found = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rank, "decompose_gram", lambda matrix, setting: None)
+        with work_ledger() as ledger:
+            for case, arguments in calls.items():
+                before = totals()
+                for each in arguments:
+                    rank.decompose_gram(*each)
+                found[case] = tuple(totals() - before)
+    return found
+
+
+@pytest.mark.parametrize("case", UNIDENTIFIABLE)
+def test_a_call_with_an_argument_that_cannot_be_identified_is_never_counted_as_a_repeat(case):
+    assert _repeats_of_calls()[case] == (4, 1, 2)
+
+
+def test_nested_lists_and_tuples_are_read_to_the_arrays_inside_them():
+    assert _repeats_of_calls()["nested"] == (4, 1, 0)
 
 
 def test_a_carrier_that_is_new_at_every_call_does_not_hide_a_repeat(monkeypatch):
@@ -316,52 +318,57 @@ def test_the_ledger_does_not_keep_the_objects_it_numbers_alive(monkeypatch):
         assert watcher() is None
 
 
+def _flagged_update(ledger, first, second):
+    """Update-candidate increment when ``second`` is factored after ``first``; callers pass fresh
+    matrices per pair so the shared ledger does not count them as repeats."""
+
+    def flagged():
+        rows = ledger.find("numpy.linalg.eigvalsh")
+        return sum(row.update_candidates for row in rows)
+
+    for matrix in (first, second):
+        before = flagged()
+        np.linalg.eigvalsh(matrix)
+    return flagged() - before
+
+
 def test_a_one_row_or_one_border_change_is_an_update_candidate_and_a_rebuild_is_not():
     base = _spd(12, 4)
     row_changed = base.copy()
     row_changed[3, :] += 1.0
     row_changed[:, 3] = row_changed[3, :]
-    bordered = np.block([[base, np.ones((12, 1))], [np.ones((1, 12)), np.full((1, 1), 50.0)]])
-    unrelated = _spd(12, 5)
 
-    def flagged(*matrices):
-        with work_ledger() as ledger:
-            for matrix in matrices:
-                np.linalg.eigvalsh(matrix)
-        return ledger.find("numpy.linalg.eigvalsh")[0].update_candidates
+    def bordered(matrix):
+        return np.block([[matrix, np.ones((12, 1))], [np.ones((1, 12)), np.full((1, 1), 50.0)]])
 
-    assert flagged(base, row_changed) == 1
-    assert flagged(base, bordered) == 1
-    assert flagged(bordered, base) == 1
-    assert flagged(base, unrelated) == 0
-    assert flagged(base, base * 1.0001) == 0
-
-
-def _flagged_updates(*matrices):
     with work_ledger() as ledger:
-        for matrix in matrices:
-            np.linalg.eigvalsh(matrix)
-    return ledger.find("numpy.linalg.eigvalsh")[0].update_candidates
+        assert _flagged_update(ledger, base, row_changed) == 1
+        assert _flagged_update(ledger, _spd(12, 14), bordered(_spd(12, 14))) == 1
+        assert _flagged_update(ledger, bordered(_spd(12, 24)), _spd(12, 24)) == 1
+        assert _flagged_update(ledger, _spd(12, 34), _spd(12, 5)) == 0
+        assert _flagged_update(ledger, _spd(12, 44), _spd(12, 44) * 1.0001) == 0
 
 
 def test_dropping_or_inserting_an_interior_row_and_column_is_an_update_candidate():
     """The saddle system ``[[H, -A'], [A, 0]]`` loses a constraint that is not the last one."""
     p = 8
     H = np.eye(p) + 0.5 * np.ones((p, p)) / p  # constant diagonal
-    A = np.random.default_rng(30).normal(size=(3, p))
 
     def saddle(rows):
         return np.block([[H, -rows.T], [rows, np.zeros((len(rows), len(rows)))]])
 
-    kkt3, kkt2 = saddle(A), saddle(A[[0, 2]])
-    assert _flagged_updates(kkt3, kkt2) == 1
-    assert _flagged_updates(kkt2, kkt3) == 1
+    def flat(level):  # every diagonal entry equal, without and with a third row
+        matrix = np.full((6, 6), level) + (2.0 - level) * np.eye(6)
+        inserted = np.insert(np.insert(matrix, 2, 0.0, axis=0), 2, 0.0, axis=1)
+        inserted[2, 2] = 2.0
+        return matrix, inserted
 
-    flat = np.full((6, 6), 0.1) + 1.9 * np.eye(6)  # every diagonal entry equal
-    inserted = np.insert(np.insert(flat, 2, 0.0, axis=0), 2, 0.0, axis=1)
-    inserted[2, 2] = 2.0
-    assert _flagged_updates(flat, inserted) == 1
-    assert _flagged_updates(inserted, flat) == 1
+    dropped, added = (np.random.default_rng(seed).normal(size=(3, p)) for seed in (30, 31))
+    with work_ledger() as ledger:
+        assert _flagged_update(ledger, saddle(dropped), saddle(dropped[[0, 2]])) == 1
+        assert _flagged_update(ledger, saddle(added[[0, 2]]), saddle(added)) == 1
+        assert _flagged_update(ledger, *flat(0.1)) == 1
+        assert _flagged_update(ledger, *flat(0.2)[::-1]) == 1
 
 
 def test_calls_inside_a_library_routine_are_not_counted_again():
@@ -436,14 +443,17 @@ def test_an_r_only_qr_costs_half_of_one_that_forms_q_and_syrk_reads_trans_by_pos
     matrix = np.random.default_rng(23).normal(size=(60, 6))
 
     def flops(call):
-        with work_ledger() as ledger:
-            call()
-        return ledger.rows()[0].flops
+        before = ledger.total_flops()
+        call()
+        return ledger.total_flops() - before
 
-    assert flops(lambda: np.linalg.qr(matrix)) == 2 * flops(lambda: np.linalg.qr(matrix, mode="r"))
-    assert flops(lambda: scipy.linalg.blas.dsyrk(1.0, matrix, 0.0, np.zeros((6, 6)), 1)) == (
-        60 * 6 * 7
-    )
+    with work_ledger() as ledger:
+        assert flops(lambda: np.linalg.qr(matrix)) == 2 * flops(
+            lambda: np.linalg.qr(matrix, mode="r")
+        )
+        assert flops(lambda: scipy.linalg.blas.dsyrk(1.0, matrix, 0.0, np.zeros((6, 6)), 1)) == (
+            60 * 6 * 7
+        )
 
 
 def test_every_declared_entry_point_resolves_and_is_put_back_after_an_exception():
@@ -471,7 +481,7 @@ def test_one_ledger_records_at_a_time():
 
 def _glm_frame():
     rng = np.random.default_rng(7)
-    n = 400
+    n = 150
     frame = pd.DataFrame({"x": rng.uniform(size=n), "g": rng.choice(list("abcd"), n)})
     y = rng.poisson(np.exp(0.3 + np.sin(3 * frame["x"]))).astype(float)
     return frame, y
@@ -500,8 +510,8 @@ def test_a_superlss_fit_is_recorded_and_unchanged_by_the_ledger():
     from superglm.features import Spline
 
     rng = np.random.default_rng(8)
-    x = rng.uniform(size=300)
-    response = np.sin(3 * x) + np.exp(-1.0 + 0.5 * x) * rng.normal(size=300)
+    x = rng.uniform(size=120)
+    response = np.sin(3 * x) + np.exp(-1.0 + 0.5 * x) * rng.normal(size=120)
     frame = pd.DataFrame({"x": x})
 
     def fit():
@@ -550,17 +560,20 @@ def test_a_routine_reached_through_the_warm_get_funcs_cache_is_recorded():
 
 def test_no_wrapper_stays_in_the_get_funcs_cache_after_the_block():
     """A first lookup inside the block must not leave the wrapper in SciPy's memo for the process."""
-    code = (
-        "import numpy as np, scipy.linalg\n"
-        "from superglm.diagnostics.work_ledger import work_ledger\n"
-        "a = np.eye(3) * 2.0\n"
-        "with work_ledger():\n"
-        "    scipy.linalg.cholesky(a)\n"
-        "    scipy.linalg.get_blas_funcs('syrk', (a,))\n"
-        "memos = [scipy.linalg.get_lapack_funcs.memo, scipy.linalg.get_blas_funcs.memo]\n"
-        "assert not [v for memo in memos for v in memo.values() if hasattr(v, '__wrapped__')]\n"
-    )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=300)
+    memos = (scipy.linalg.get_lapack_funcs.memo, scipy.linalg.get_blas_funcs.memo)
+    saved = [dict(memo) for memo in memos]
+    a = np.eye(3) * 2.0
+    try:
+        for memo in memos:
+            memo.clear()
+        with work_ledger():
+            scipy.linalg.cholesky(a)
+            scipy.linalg.get_blas_funcs("syrk", (a,))
+        assert not [v for memo in memos for v in memo.values() if hasattr(v, "__wrapped__")]
+    finally:
+        for memo, original in zip(memos, saved, strict=True):
+            memo.clear()
+            memo.update(original)
 
 
 def test_a_warm_get_funcs_cache_is_back_after_the_block():

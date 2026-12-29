@@ -64,6 +64,7 @@ def _frame(seed: int = 7) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     return X, eta, exposure
 
 
+@cache
 def _response(family: str) -> tuple[np.ndarray, np.ndarray | None]:
     X, eta, exposure = _frame()
     rng = np.random.default_rng(11)
@@ -264,9 +265,11 @@ def _profile_reference(
 PROFILE_RTOL = {"gaussian": 1e-10, "gamma": 1e-9, "tweedie": 1e-6}
 
 
-def _likelihood_reference(family: str, route: str, model: SuperGLM) -> float:
+@cache
+def _likelihood_reference(family: str, route: str) -> float:
     """The exact likelihood's profile at the fitting mean: ML on ``fit()``, ``fit_path()``
     and a REML fit with nothing to smooth, the REML profile elsewhere."""
+    model = _fitted(family, route)
     y, w = _response(family)
     mu = np.asarray(model._fit_mu, dtype=np.float64)
     p = float(getattr(model._distribution, "p", 1.5))
@@ -297,11 +300,17 @@ SE_UNCHANGED = {
 }
 
 
-def _assert_standard_errors_read_pearson(family, route):
-    model = _fitted(family, route)
+@cache
+def _metrics_cached(family: str, route: str):
+    # Copy y so evaluation does not reuse the fit's cached response path.
     X, _, _ = _frame()
     y, w = _response(family)
-    metrics = model.metrics(X, y, sample_weight=w)
+    return _fitted(family, route).metrics(X, y.copy(), sample_weight=w)
+
+
+def _assert_standard_errors_read_pearson(family, route):
+    model = _fitted(family, route)
+    metrics = _metrics_cached(family, route)
     root = np.sqrt(_pearson(family, model))
     expected = metrics.coefficient_se_raw["z"] * root
     np.testing.assert_allclose(metrics.coefficient_se["z"], expected, rtol=RTOL)
@@ -330,7 +339,7 @@ def test_standard_errors_read_pearson_where_they_already_did(family, route):
 def test_likelihood_scale_is_the_exact_likelihoods_profile(family, route):
     """ML at the fitted mean, or the REML profile, against scipy's root or maximiser."""
     model = _fitted(family, route)
-    reference = _likelihood_reference(family, route, model)
+    reference = _likelihood_reference(family, route)
     assert model.result.phi_likelihood == pytest.approx(reference, rel=PROFILE_RTOL[family])
     ml = route in ML_ROUTES or route == "estimate_p"
     assert model.result.phi_likelihood_method == ("ml" if ml else "reml_profile")
@@ -348,14 +357,14 @@ def test_densities_read_the_likelihood_scale(family, route):
     X, _, _ = _frame()
     y, w = _response(family)
     assert model.result.phi == pytest.approx(_pearson(family, model), rel=RTOL)
-    reference = _likelihood_reference(family, route, model)
+    reference = _likelihood_reference(family, route)
     phi_likelihood = model.result.phi_likelihood
     assert phi_likelihood == pytest.approx(reference, rel=PROFILE_RTOL[family])
     if family != "gaussian":
         # The two scales are far apart, so a density on the SE scale cannot pass.
         assert model.result.phi > 1.2 * reference
     mu = np.asarray(model.predict(X), dtype=np.float64)
-    metrics = model.metrics(X, y, sample_weight=w)
+    metrics = _metrics_cached(family, route)
     p = float(getattr(model._distribution, "p", 1.5))
     expected = float(np.sum(_log_density(family, y, mu, phi_likelihood, w, p)))
     assert metrics.log_likelihood == pytest.approx(expected, rel=RTOL)
@@ -385,15 +394,20 @@ def test_vuong_per_row_log_likelihoods_read_the_likelihood_scale():
     rows = []
     for route, model in (("fit", a), ("fit_reml", b)):
         mu = np.asarray(model.predict(X), dtype=np.float64)
-        rows.append(_log_density("gamma", y, mu, _likelihood_reference("gamma", route, model)))
+        rows.append(_log_density("gamma", y, mu, _likelihood_reference("gamma", route)))
     result = vuong_test(a, b, X, y, correction="none")
     assert result.mean_diff == pytest.approx(float(np.mean(rows[0] - rows[1])), rel=1e-9)
 
 
 def _simulated_median(model, X, y, *, n_sim, seed, w=None) -> np.ndarray:
+    import matplotlib.pyplot as plt
+
     figure = model.plot_diagnostics(X, y, sample_weight=w, n_sim=n_sim, seed=seed)
-    line = next(ln for ln in figure.axes[0].lines if ln.get_label() == "Simulated median")
-    return np.asarray(line.get_ydata(), dtype=np.float64)
+    try:
+        line = next(ln for ln in figure.axes[0].lines if ln.get_label() == "Simulated median")
+        return np.asarray(line.get_ydata(), dtype=np.float64)
+    finally:
+        plt.close(figure)
 
 
 def test_qq_envelope_simulates_the_likelihood_scale():
@@ -402,7 +416,7 @@ def test_qq_envelope_simulates_the_likelihood_scale():
     model = _fitted("gamma", "fit_reml")
     X, _, _ = _frame()
     y, _ = _response("gamma")
-    phi = _likelihood_reference("gamma", "fit_reml", model)
+    phi = _likelihood_reference("gamma", "fit_reml")
     assert model.result.phi > 1.5 * phi
     mu = np.asarray(model.predict(X), dtype=np.float64)
     n_sim, seed = 5, 3
@@ -425,7 +439,7 @@ def test_variance_components_pair_lambda_with_the_reml_profile(family):
     component = model.random_effects("c")
     se_scale = _pearson(family, model)
     assert model.result.phi == pytest.approx(se_scale, rel=RTOL)
-    reference = _likelihood_reference(family, "fit_reml_random_effect", model)
+    reference = _likelihood_reference(family, "fit_reml_random_effect")
     assert se_scale > 1.2 * reference
     assert component.phi == pytest.approx(reference, rel=PROFILE_RTOL[family])
     assert component.tau_squared == pytest.approx(

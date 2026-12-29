@@ -494,8 +494,12 @@ def test_no_production_module_imports_a_retired_gram_producer():
     """
     root = pathlib.Path(__file__).resolve().parents[1] / "src" / "superglm"
     offenders = []
+    watched = ("tests", *_RETIRED_GRAM_PRODUCERS)
     for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if not any(name in text for name in watched):
+            continue
+        tree = ast.parse(text)
         offenders += [f"{path.name}:{use}" for use in _retired_producer_uses(tree)]
     assert offenders == [], (
         "the dense screening path reads design factors since issue #257; these "

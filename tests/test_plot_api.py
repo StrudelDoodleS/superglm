@@ -34,7 +34,7 @@ def _assert_plot_payload_equal(actual, expected):
         assert actual == expected
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def sample_data():
     rng = np.random.default_rng(42)
     n = 500
@@ -48,7 +48,7 @@ def sample_data():
     return X, y, sample_weight
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def fitted_model(sample_data):
     X, y, sample_weight = sample_data
     model = SuperGLM(
@@ -64,7 +64,7 @@ def fitted_model(sample_data):
     return model
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def interaction_model(sample_data):
     X, y, sample_weight = sample_data
     model = SuperGLM(
@@ -1156,7 +1156,7 @@ _AGE_KNOTS = (30.0, 45.0, 60.0, 75.0)
 _FIT_TOL = 1e-12
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def unpenalised_model(sample_data):
     X, y, sample_weight = sample_data
     model = SuperGLM(
@@ -1173,7 +1173,7 @@ def unpenalised_model(sample_data):
     return model
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def reference(sample_data):
     """eta and se of each term of ``unpenalised_model`` from statsmodels' Poisson GLM."""
     sm = pytest.importorskip("statsmodels.api")

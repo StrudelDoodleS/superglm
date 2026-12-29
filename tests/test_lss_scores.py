@@ -53,9 +53,9 @@ from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     resolve_likelihood_weights,
 )
-from tests._generalized_gamma_lss_oracles import mp_log_mean_loading, mp_size_biased_tails
+from tests._generalized_gamma_lss_oracles import mp_log_mean_loading, mp_tail
 from tests._negative_binomial_crps_oracle import nb2_crps, nb2_crps_by_quadrature
-from tests._oracle_store import OracleStore
+from tests._oracle_store import OracleStore, read_or_run
 from tests.bound_predictor_fixtures import model_from_templates
 
 _GRID = 96
@@ -744,6 +744,23 @@ def test_numeric_crps_matches_the_log_normal_closed_form(parametrisation: str) -
     assert abs(closed[row] - brute) / brute < 1e-9
 
 
+def _gg_integral(y, mean, sigma, q):
+    with mp.workdps(30):
+        mu = mp.log(mean) - mp_log_mean_loading(sigma, q)
+        w = (mp.log(y) - mu) / sigma
+
+        def law(side, at):
+            x = mp.exp(mu + sigma * at)
+            return mp_tail(side, x, mu, sigma, q, dps=30) ** 2 * sigma * x
+
+        steps = [0, 1, 3, 6, 12, 25, 60, 200]
+        left = mp.quad(lambda at: law(0, at), [w - s for s in steps[::-1]])
+        return float(left + mp.quad(lambda at: law(1, at), [w + s for s in steps]))
+
+
+_stored_gg_integral = read_or_run("lss_scores_gg_crps", _gg_integral)
+
+
 def test_generalized_gamma_closed_form_crps_is_the_integral_it_states() -> None:
     """``integral F^2`` below ``y`` plus ``integral S^2`` above, by mpmath, over a book's range,
     toward the log-normal and the infinite-mean wall, and far out in either tail."""
@@ -756,21 +773,9 @@ def test_generalized_gamma_closed_form_crps_is_the_integral_it_states() -> None:
         (5.0, 4.4, 0.1, 1.5),
         (5.0, 4.4, 1.2, -0.8),
     ]
-    with mp.workdps(30):
-        for y, mean, sigma, q in rows:
-            mu = mp.log(mean) - mp_log_mean_loading(sigma, q)
-            w = (mp.log(y) - mu) / sigma
-
-            def law(side, at, mu=mu, sigma=sigma, q=q):
-                tails = mp_size_biased_tails(mp.exp(mu + sigma * at), mu, sigma, q, dps=30)
-                return tails[side] ** 2 * sigma * mp.exp(mu + sigma * at)
-
-            steps = [0, 1, 3, 6, 12, 25, 60, 200]
-            expected = mp.quad(lambda at: law(0, at), [w - s for s in steps[::-1]])
-            expected += mp.quad(lambda at: law(1, at), [w + s for s in steps])
-            theta = np.array([[mean, sigma, q]])
-            closed = crps_closed_form(GeneralizedGammaLSS(scale_floor=1e-6), y, theta)
-            np.testing.assert_allclose(closed, float(expected), rtol=1e-12, atol=0)
+    for y, *theta in rows:
+        closed = crps_closed_form(GeneralizedGammaLSS(scale_floor=1e-6), y, np.array([theta]))
+        np.testing.assert_allclose(closed, _stored_gg_integral(y, *theta), rtol=1e-12, atol=0)
 
 
 @pytest.mark.parametrize("shape", [0.0, 1e-9, -1e-5, 1.9e-3, 2.1e-3])
@@ -1392,7 +1397,9 @@ def test_murphy_scores_are_non_negative_and_integrate_to_the_pinball_loss() -> N
     a_quantiles = y + rng.normal(0.0, 0.3, n)
     b_quantiles = rng.normal(0.0, 1.0, n)
     level = 0.75
-    thresholds = np.linspace(-6.0, 6.0, 4001)
+    # Put step jumps on 1/16 multiples so midpoint thresholds integrate each step without grid error.
+    y, a_quantiles, b_quantiles = (np.rint(x * 16) / 16 for x in (y, a_quantiles, b_quantiles))
+    thresholds = (np.arange(-96, 96) + 0.5) / 16
 
     payload = murphy_diagram(a_quantiles, b_quantiles, y, level=level, thresholds=thresholds)
     assert isinstance(payload, MurphyPayload)
@@ -1405,7 +1412,7 @@ def test_murphy_scores_are_non_negative_and_integrate_to_the_pinball_loss() -> N
 
     for curve, forecast in ((payload.a, a_quantiles), (payload.b, b_quantiles)):
         pinball = ((y <= forecast).astype(float) - level) * (forecast - y)
-        assert abs(integrate.trapezoid(curve, thresholds) - pinball.mean()) / pinball.mean() < 5e-3
+        assert integrate.trapezoid(curve, thresholds) == pytest.approx(pinball.mean(), rel=1e-13)
 
 
 def test_murphy_payload_rides_along_with_a_comparison(fit_case, misfit_case) -> None:
@@ -1635,11 +1642,17 @@ def _tweedie_law(power: float, rate: float) -> tuple[np.ndarray, float]:
 
 
 def _tweedie_cdf_integral(cdf, y: float, top: float) -> float:
-    """``int_0^inf (F(z) - 1{y <= z})^2 dz`` with the tail cut where ``F`` is within 1e-11 of one."""
-    settings = {"limit": 400, "epsabs": 0.0, "epsrel": 1.0e-10}
-    left = integrate.quad(lambda z: cdf(z) ** 2, 0.0, y, **settings)[0] if y > 0.0 else 0.0
-    right = integrate.quad(lambda z: (1.0 - cdf(z)) ** 2, y, top, **settings)[0] if top > y else 0.0
-    return left + right
+    def part(a, b, step):
+        if a >= b:
+            return 0.0
+
+        def square(z):
+            return (cdf(z.ravel()).reshape(z.shape) - step) ** 2
+
+        # Near power 1 the discrete Poisson components create narrow jumps, so start at minlevel=5.
+        return integrate.tanhsinh(square, a, b, minlevel=5, maxlevel=8, rtol=1e-10).integral
+
+    return part(0.0, y, 0.0) + part(y, top, 1.0)
 
 
 @pytest.mark.parametrize(
@@ -1650,14 +1663,12 @@ def test_tweedie_closed_form_crps_matches_the_cdf_integral(power, rate) -> None:
     family = TweedieLSS()
     theta, claim = _tweedie_law(power, rate)
 
-    def cdf(z: float) -> float:
-        return float(family.cdf(np.array([z]), theta)[0])
+    def cdf(z):
+        return family.cdf(z, np.broadcast_to(theta, (len(z), 3)))
 
     top = float(family.quantile(np.array([1.0 - 1.0e-11]), theta)[0])
     for response in (0.0, 0.1 * claim, claim, 5.0 * claim):
         closed = float(crps_closed_form(family, np.array([response]), theta)[0])
-        # The oracle is quad to 1e-10 on a tail cut at 1e-11; it is the kernel
-        # form's independent check, and agrees with it to about 4e-11.
         assert closed == pytest.approx(_tweedie_cdf_integral(cdf, response, top), rel=1.0e-9)
 
 
@@ -1734,10 +1745,9 @@ def test_tweedie_crps_prior_weights_select_the_prior_weighted_law(tweedie_weight
     top = fitted.family.quantile_prior_weighted(np.full(3, 1.0 - 1.0e-11), theta[:3], prior[:3])
     for row in range(3):
 
-        def cdf(z: float, row: int = row) -> float:
-            return float(
-                fitted.family.cdf_prior_weighted(np.array([z]), theta[[row]], prior[[row]])[0]
-            )
+        def cdf(z, row=row):
+            laws = np.broadcast_to(theta[row], (len(z), 3))
+            return fitted.family.cdf_prior_weighted(z, laws, prior[[row]])
 
         assert closed[row] == pytest.approx(
             _tweedie_cdf_integral(cdf, float(response[row]), float(top[row])), rel=1.0e-9

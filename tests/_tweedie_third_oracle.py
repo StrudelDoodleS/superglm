@@ -20,6 +20,7 @@ Algorithms*, 2nd ed., 2002, sections 1.7 and 3.1: a computed sum or product errs
 
 from __future__ import annotations
 
+import functools
 import itertools
 import math
 
@@ -91,6 +92,9 @@ def _law(y, weight, prior, window, eta_p):
 
     The power is the link's float64 value at ``eta_p``, the kernel's input, moved by the
     link's exact increments: the reference differentiates at the kernel's own power.
+
+    Caches ``log_gammas(alpha)`` and ``log_series(rho, p)`` within this closure so repeated
+    stencil evaluations reuse values that depend only on ``p`` or ``(rho, p)``.
     """
     y_mp, w = mp.mpf(y), mp.mpf(weight)
     span = mp.mpf(LINK.upper - LINK.lower)
@@ -98,6 +102,23 @@ def _law(y, weight, prior, window, eta_p):
     base_share = 1 / (1 + mp.exp(-mp.mpf(eta_p)))
     mass = mp.mpf(1) if prior else w
     terms = None if window is None else range(window[0], window[1] + 1)
+    log_factorials = None if terms is None else [mp.loggamma(j + 1) for j in terms]
+
+    @functools.cache
+    def log_gammas(alpha):
+        return [mp.loggamma(alpha * j) for j in terms]
+
+    @functools.cache
+    def log_series(rho, p):
+        r, s = p - 1, 2 - p
+        alpha = s / r
+        zeta = alpha * (mp.log(y_mp) - mp.log(r)) - mp.log(s) - rho / r
+        logs = [
+            j * zeta - factorial - gamma
+            for j, factorial, gamma in zip(terms, log_factorials, log_gammas(alpha), strict=True)
+        ]
+        peak = max(logs)
+        return peak + mp.log(mp.fsum(mp.exp(value - peak) for value in logs))
 
     def at(eta_mu, eta_phi, eta_p):
         rho = eta_phi - mp.log(w) if prior else eta_phi
@@ -107,12 +128,8 @@ def _law(y, weight, prior, window, eta_p):
         if terms is None:
             return -mass * mp.exp(-rho) * c_term / s
         a_term = y_mp * mp.exp(-r * eta_mu)
-        alpha = s / r
-        zeta = alpha * (mp.log(y_mp) - mp.log(r)) - mp.log(s) - rho / r
-        logs = [j * zeta - mp.loggamma(j + 1) - mp.loggamma(alpha * j) for j in terms]
-        peak = max(logs)
-        log_sum = peak + mp.log(mp.fsum(mp.exp(value - peak) for value in logs))
-        return mass * (mp.exp(-rho) * (-a_term / r - c_term / s) - mp.log(y_mp) + log_sum)
+        series = log_series(rho, p)
+        return mass * (mp.exp(-rho) * (-a_term / r - c_term / s) - mp.log(y_mp) + series)
 
     return at
 

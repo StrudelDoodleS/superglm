@@ -11,6 +11,7 @@ refused for.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from typing import NamedTuple
 
 import numpy as np
@@ -96,6 +97,8 @@ def _capture(df, y, features, cand, sample_weight=None, **kw):
     and are kept as this file's arbiter.  Consumers below grade the factor
     route against those moments, so the rebuild has to go through the
     producers rather than through anything the factor route computes.
+
+    Cached pairs are shared read-only; callers must not mutate the returned dict.
     """
     model = SuperGLM(family="gaussian", features=features)
     model.fit_reml(df, y, sample_weight=sample_weight)
@@ -1791,7 +1794,7 @@ def test_a_factor_above_the_dense_cap_is_scored_rather_than_refused(monkeypatch)
     than preferred.  What IS shown, and is the load-bearing half: the spies as
     keyed here fire when this pair really does go dense.  At the default
     ``max_cells`` the calls list is empty and ``z`` is finite; raising
-    ``max_cells`` to 5e8 sends the same 400-level pair down the dense track and
+    ``max_cells`` to 5e8 sends a 400-level pair down the dense track and
     all three fire -- ``['menu', 'factor', 'dense_ladder']`` -- with ``z``
     coming back NaN because the spies return stubs.
     """
@@ -1810,7 +1813,7 @@ def test_a_factor_above_the_dense_cap_is_scored_rather_than_refused(monkeypatch)
         lambda *a, **k: calls.append("dense_ladder") or [],
     )
 
-    L = 400
+    L = 160
     df, y = _wide_frame(L)
     model = SuperGLM(
         family="gaussian", features={"g": Categorical(), "x": Spline(kind="ps", n_knots=8)}
@@ -1825,6 +1828,7 @@ def test_a_factor_above_the_dense_cap_is_scored_rather_than_refused(monkeypatch)
     assert row["z"] > 0.0  # the data really does have a level-varying slope
 
 
+@functools.cache
 def _thin_level_pair(low_weight):
     """A 20-level pair the DENSE path can also score, one level down-weighted.
 
@@ -3322,6 +3326,7 @@ def test_a_thin_level_does_not_cost_the_pair_a_degree_of_freedom(low_weight):
     assert saw_high_edge, "a rung must clamp at the HIGH edge or this proves nothing"
 
 
+@functools.cache
 def _vanishing_mass_pair(low_weight, n_vanishing=3):
     """``_thin_level_pair``'s geometry, carried PAST the crossover it stops at.
 
@@ -3751,6 +3756,7 @@ def test_a_level_with_no_mass_cannot_carry_a_free_degree_of_freedom(low_weight):
         assert s.statistic == pytest.approx(d.statistic, rel=1e-4), ("statistic", budget)
 
 
+@functools.cache
 def _rank_one_penalty_pair(seed, L, reps, width, n_narrow):
     """A TWO-column spline margin, where the tensor penalty is rank ONE.
 
@@ -3864,6 +3870,7 @@ def test_a_round_off_penalty_residue_moves_edf_the_way_the_pencil_says(L, narrow
     assert values[0] - values[-1] > L / 2
 
 
+@functools.cache
 def _multi_null_pair(seed, width=1e-3, L=6, reps=12, n_narrow=2, m=3):
     """A margin whose penalty is rank deficient by TWO, not by one.
 
@@ -4089,6 +4096,7 @@ def test_an_unpenalized_spline_margin_is_scored_at_one_rung_not_refused():
             assert s.statistic == pytest.approx(d.statistic, rel=1e-6)
 
 
+@functools.cache
 def _starved_bs_pair():
     """7 levels x 3 rows against a thirteen-column ``bs(10)`` margin.
 
@@ -4902,6 +4910,19 @@ class _UnpenalizedPSpline(PSpline):
         return np.zeros_like(super()._build_penalty())
 
 
+@functools.cache
+def _all_distinct_fit(unpenalized):
+    rng = np.random.default_rng(389)
+    n = 5094
+    groups = np.arange(n) % 200
+    rng.shuffle(groups)
+    df = pd.DataFrame({"x": np.linspace(0, 1, n), "g": groups.astype(str)})
+    y = np.sin(3 * df["x"].to_numpy()) + rng.normal(size=n)
+    spline = _UnpenalizedPSpline(n_knots=8) if unpenalized else Spline(kind="ps", n_knots=8)
+    model = SuperGLM(family="gaussian", features={"g": Categorical(), "x": spline}).fit_reml(df, y)
+    return model, df, y
+
+
 @pytest.mark.parametrize(
     "max_cells, unpenalized, approximate, budgets",
     [
@@ -4923,15 +4944,8 @@ def test_variance_pass_budget_reaches_the_spline_binning_fallback(
     penalty needs only two passes and must also keep the exact support. Two
     different clamped edges need four passes, so an allowance of three bins.
     """
-    rng = np.random.default_rng(389)
-    n = 5094
-    groups = np.arange(n) % 200
-    rng.shuffle(groups)
-    df = pd.DataFrame({"x": np.linspace(0, 1, n), "g": groups.astype(str)})
-    y = np.sin(3 * df["x"].to_numpy()) + rng.normal(size=n)
-    spline = _UnpenalizedPSpline(n_knots=8) if unpenalized else Spline(kind="ps", n_knots=8)
-    model = SuperGLM(family="gaussian", features={"g": Categorical(), "x": spline}).fit_reml(df, y)
-
+    model, df, y = _all_distinct_fit(unpenalized)
+    n = len(df)
     row, seen = _routed_shapes(model, df, y, monkeypatch, max_cells=max_cells, edf0=budgets)
 
     assert np.isfinite(row["z"]), row.to_dict()
@@ -5320,6 +5334,7 @@ def test_the_dense_path_s_ceiling_is_its_gram_and_not_its_arithmetic(low_weight,
     )
 
 
+@functools.cache
 def _issue_280_starved_pair():
     """#280's fixture: ``ps(5)`` x 8 levels x 3 rows, four inside a 1e-3 band.
 

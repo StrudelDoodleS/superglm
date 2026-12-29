@@ -27,6 +27,7 @@ from __future__ import annotations
 import pickle
 import threading
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -136,10 +137,12 @@ def _fit(X, y, features, interactions=(), *, method="fit", family=None, **kwargs
 X_SPECS = {"numeric": Numeric, "spline": lambda: Spline(n_knots=6)}
 
 
+@cache
 def _row_j(x_name, method):
     return _fit(ROW_J, Y, {"x": X_SPECS[x_name](), "f": Categorical()}, [("x", "f")], method=method)
 
 
+@cache
 def _spline_beside_its_line(method):
     """Fit a spline beside a linear term of ``x`` and by-level curves, returning ``(model, X)``.
 
@@ -174,6 +177,7 @@ def _assert_gap(model, on_span, off_span):
     assert np.min(_shares(model, off_span)) > TOL * MARGIN
 
 
+@cache
 def _aliased():
     """``x2 = 2 x1 + 3`` on every training row: one null direction across two terms."""
     local = np.random.default_rng(17)
@@ -182,6 +186,12 @@ def _aliased():
     y = local.poisson(np.exp(0.2 * x1 - 0.5)).astype(float)
     features = {"x1": Numeric(), "x2": Numeric(), "f": Categorical()}
     return X, y, features
+
+
+@cache
+def _aliased_fit(method):
+    X, y, features = _aliased()
+    return _fit(X, y, features, method=method, family=superglm.families.poisson())
 
 
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
@@ -223,8 +233,8 @@ def test_row_j_training_rows_and_their_copy_are_never_warned(x_name):
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_an_aliased_column_quoted_off_its_span_is_warned(method):
     """Rows with ``x2 != 2 x1 + 3`` are named at master's price; the training rows are not."""
-    X, y, features = _aliased()
-    model = _fit(X, y, features, method=method, family=superglm.families.poisson())
+    X, _, _ = _aliased()
+    model = _aliased_fit(method)
     mu, found = _disclosures(lambda: model.predict(ALIASED_NEW))
     assert [w.rows.tolist() for w in found] == [[1, 3]]
     np.testing.assert_allclose(mu, _master(("aliased", method)), rtol=1e-9)
@@ -254,9 +264,10 @@ def test_predicts_readers_do_not_repeat_the_warning():
     np.testing.assert_allclose(mu, _master(("numeric", "fit")), rtol=1e-9)
 
 
+@cache
 def _random_effect_fit():
     local = np.random.default_rng(3)
-    n = 4000
+    n = 1200
     X = pd.DataFrame(
         {"x": local.uniform(0, 10, n), "g": local.choice([f"g{i}" for i in range(20)], n)}
     )
@@ -370,10 +381,11 @@ def test_a_translated_aliased_column_never_warns_its_training_rows(shift):
     assert not found
 
 
+@cache
 def _nested_geography():
     """The Poisson tariff from #692, with regions nested within areas."""
     rng = np.random.default_rng(1)
-    n = 4000
+    n = 1200
     region = rng.choice(["r1", "r2", "r3", "r4"], n)
     area = np.where(np.isin(region, ["r1", "r2"]), "N", "S")
     x = rng.uniform(0, 1, n)
@@ -387,7 +399,9 @@ def _nested_geography():
     return X, y, new
 
 
-def _binned_geography(X, y, *, per_term=False, method="fit_reml", **kwargs):
+@cache
+def _binned_geography(*, per_term=False, method="fit_reml", **kwargs):
+    X, y, _ = _nested_geography()
     return _fit(
         X,
         y,
@@ -417,7 +431,7 @@ def test_binned_nested_geography_warns_once(per_term, method):
 
     np.testing.assert_array_equal(alias(X), 0)
     np.testing.assert_array_equal(alias(new), [0, 1, 0])
-    model = _binned_geography(X, y, per_term=per_term, method=method)
+    model = _binned_geography(per_term=per_term, method=method)
     assert model.result.direct_backend == "gram"
     block = model._dm.group_matrices[-1]
     assert type(block) is DiscretizedSSPGroupMatrix
@@ -462,7 +476,7 @@ def test_a_binned_fit_without_a_spline_warns_as_the_exact_fit(method):
 def test_default_binned_spline_is_silent_on_a_training_copy():
     """Pin silence on training quotes with default bins and a second-order penalty."""
     X, y, _ = _nested_geography()
-    model = _binned_geography(X, y)
+    model = _binned_geography()
     _, found = _disclosures(lambda: model.predict(X.copy()))
     assert not found
 
@@ -515,7 +529,7 @@ def test_coarse_binned_fit_checks_exact_rows_against_fitted_span():
 
 def test_new_compact_binned_fit_keeps_warning_on_pickle_round_trip():
     X, y, new = _nested_geography()
-    model = _binned_geography(X, y, retain_fit_state=False)
+    model = _binned_geography(retain_fit_state=False)
     saved = pickle.loads(pickle.dumps(model))
     assert saved._dm is None
     mu, found = _disclosures(lambda: saved.predict(new))
@@ -527,11 +541,13 @@ def test_new_compact_binned_fit_keeps_warning_on_pickle_round_trip():
 def test_legacy_binned_pickle_stays_silent():
     """Pin silence for a binned save with rank records and no binned warning record."""
     X, y, new = _nested_geography()
-    model = _binned_geography(X, y, retain_fit_state=False)
+    model = _binned_geography(retain_fit_state=False)
     assert model.result.rank_info.data is not None
     assert model.result.rank_info.augmented is not None
-    model.__dict__.pop("_binned_estimability", None)
-    saved = pickle.loads(pickle.dumps(model))
+    # Copy before stripping _binned_estimability so the cached model stays intact.
+    legacy = pickle.loads(pickle.dumps(model))
+    legacy.__dict__.pop("_binned_estimability", None)
+    saved = pickle.loads(pickle.dumps(legacy))
     mu, found = _disclosures(lambda: saved.predict(new))
     np.testing.assert_array_equal(mu, model._predict_exact(new))
     assert not found
@@ -587,12 +603,12 @@ def test_the_shares_are_the_same_across_row_blocks(monkeypatch):
     """
     from superglm.model import estimability_ops
 
-    X, y, features = _aliased()
+    X, _, _ = _aliased()
     beside, its_rows = _spline_beside_its_line("fit")
     fixtures = [
         (beside, pd.concat([its_rows, ROW_J_NEW.assign(line=13.0)], ignore_index=True)),
         (
-            _fit(X, y, features, family=superglm.families.poisson()),
+            _aliased_fit("fit"),
             pd.concat([X, ALIASED_NEW], ignore_index=True),
         ),
     ]
@@ -613,6 +629,18 @@ def test_the_shares_are_the_same_across_row_blocks(monkeypatch):
 def _duplicated(scale=1.0):
     x = np.arange(-2.0, 3.0).repeat(50) * scale
     return pd.DataFrame({"x": x, "dup": x})
+
+
+@cache
+def _duplicated_fit(scale=1.0):
+    X = _duplicated(scale)
+    return _fit(
+        X,
+        np.full(len(X), 2.0),
+        {"x": Numeric(), "dup": Numeric()},
+        family=superglm.families.poisson(),
+        selection_penalty=0.0,
+    )
 
 
 @pytest.mark.pins_behaviour
@@ -644,14 +672,7 @@ def test_a_row_at_the_float64_limit_is_warned_without_overflow():
     Each row is scaled by a power of two before its division by the column
     scale, so neither the default nor ``over="raise"`` sees an overflow.
     """
-    X = _duplicated(1e-4)
-    model = _fit(
-        X,
-        np.full(len(X), 2.0),
-        {"x": Numeric(), "dup": Numeric()},
-        family=superglm.families.poisson(),
-        selection_penalty=0.0,
-    )
+    model = _duplicated_fit(1e-4)
     new = pd.DataFrame({"x": [0.0], "dup": [1e307]})
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -665,14 +686,7 @@ def test_a_row_at_the_float64_limit_is_warned_without_overflow():
 
 def test_the_warning_pickles_with_its_rows():
     """A warning raised in a worker process reaches its parent whole (``__reduce__``)."""
-    X = _duplicated()
-    model = _fit(
-        X,
-        np.full(len(X), 2.0),
-        {"x": Numeric(), "dup": Numeric()},
-        family=superglm.families.poisson(),
-        selection_penalty=0.0,
-    )
+    model = _duplicated_fit()
     _, (warning,) = _disclosures(lambda: model.predict(pd.DataFrame({"x": [0.0], "dup": [1.0]})))
     restored = pickle.loads(pickle.dumps(warning))
     assert type(restored) is type(warning)
@@ -681,14 +695,7 @@ def test_the_warning_pickles_with_its_rows():
 
 def test_two_concurrent_predictions_each_warn(monkeypatch):
     """No warning filter moves, so two threads predicting at once each get their warning."""
-    X = _duplicated()
-    model = _fit(
-        X,
-        np.full(len(X), 2.0),
-        {"x": Numeric(), "dup": Numeric()},
-        family=superglm.families.poisson(),
-        selection_penalty=0.0,
-    )
+    model = _duplicated_fit()
     new = pd.DataFrame({"x": [0.0], "dup": [1.0]})
     entered, leave = threading.Event(), threading.Event()
     original = Numeric.transform
@@ -758,7 +765,7 @@ def test_a_structured_fit_warns_off_a_copy_its_factor_dropped():
     ``dup = x`` does not.
     """
     local = np.random.default_rng(952)
-    n = 10000
+    n = 2500
     x = local.integers(-4, 5, n).astype(float)
     g = local.integers(0, 80, n)
     X = pd.DataFrame({"x": x, "dup": x, "g": g})
@@ -843,14 +850,7 @@ def test_a_huge_row_over_tiny_columns_is_warned_without_overflow():
     The row is scaled by a power of two before it is divided by the column
     norms, so the warning is given and ``over="raise"`` finds nothing.
     """
-    X = _duplicated(1e-150)
-    model = _fit(
-        X,
-        np.full(len(X), 2.0),
-        {"x": Numeric(), "dup": Numeric()},
-        family=superglm.families.poisson(),
-        selection_penalty=0.0,
-    )
+    model = _duplicated_fit(1e-150)
     new = pd.DataFrame({"x": [0.0], "dup": [1e170]})
     with np.errstate(over="raise", invalid="raise", divide="raise"):
         mu, found = _disclosures(lambda: model.predict(new))
@@ -869,14 +869,7 @@ def test_a_subnormal_entry_is_priced_without_overflow():
     power-of-two scaling is applied to the entries themselves, so no
     multiplier overflows where the scaled entry is finite.
     """
-    X = _duplicated()
-    model = _fit(
-        X,
-        np.full(len(X), 2.0),
-        {"x": Numeric(), "dup": Numeric()},
-        family=superglm.families.poisson(),
-        selection_penalty=0.0,
-    )
+    model = _duplicated_fit()
     new = pd.DataFrame({"x": [0.0], "dup": [1e-309]})
     with np.errstate(over="raise", invalid="raise", divide="raise"):
         mu, found = _disclosures(lambda: model.predict(new))

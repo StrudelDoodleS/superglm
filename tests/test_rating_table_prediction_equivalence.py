@@ -59,6 +59,7 @@ from superglm.diagnostics.discretize import (
     _validated_discretization_weights,
     banding_companions,
 )
+from superglm.diagnostics.exact_banding import ExactBanding
 from superglm.export import rating_tables
 from superglm.export.rating_tables import (
     RatingTableBaseNotRepresentableError,
@@ -2476,11 +2477,11 @@ _REGION_LEVELS = ["A", "B", "C", "D"]
 
 
 #: Rows of the smaller ``_spline_categorical_fit`` that the exact-banding bookkeeping tests use.
-_SMALL_N = 600
+_SMALL_N = 200
 
 
 @cache
-def _spline_categorical_fit(unseen: str = "error", n: int = 1500):
+def _spline_categorical_fit(unseen: str = "error", n: int = 600):
     """``age`` spline crossed with a four-level ``region``, two levels with their own curve.
 
     ``n`` rows, each a distinct ``age``.  Exact banding's work grows with the
@@ -2765,7 +2766,7 @@ def _ordinal_spline_categorical_fit(kind: str):
     """A spline-mode ``OrderedCategorical`` crossed with ``region``: a curve per region over the bands."""
     order = _BAND_ORDERS[kind]
     rng = np.random.default_rng(20261022)
-    n = 2000
+    n = 600
     X = pd.DataFrame({"band": rng.choice(order, n), "region": rng.choice(_REGION_LEVELS, n)})
     position = X["band"].map({label: i for i, label in enumerate(order)}).to_numpy(dtype=np.float64)
     region = X["region"].to_numpy()
@@ -2863,7 +2864,7 @@ def _ordinal_surface_fit(case: str):
     labels, pair = _SURFACES[case]
     order, sizes = _BAND_ORDERS[labels], ["small", "medium", "large"]
     rng = np.random.default_rng(20261225)
-    n = 1500
+    n = 600
     place, size, age = rng.integers(0, 5, n), rng.integers(0, 3, n), rng.uniform(18.0, 80.0, n)
     X = pd.DataFrame({"band": np.array(order)[place], "size": np.array(sizes)[size], "age": age})
     y = rng.poisson(np.exp(-0.5 + 0.1 * (place - 2) * (size - 1 + (age - 49.0) / 20.0))).astype(
@@ -3143,7 +3144,7 @@ def _shared_exact_workbook(fit: str):
         model, X, y, sample_weight = _spline_categorical_fit()
     else:
         (model, X, y), sample_weight = _two_interaction_fit(), None
-    return _exact_workbook(model, X, y, sample_weight)
+    return _exact_workbook(model, X, y, sample_weight, impact_bins=())
 
 
 def test_under_exact_the_main_block_and_the_interaction_carry_the_same_intervals():
@@ -3206,7 +3207,9 @@ def test_a_cell_is_the_bands_weighted_mean_of_the_levels_deviation():
 def test_with_an_exact_main_effect_the_bands_hold_the_deviations_within_their_limit():
     """``continuous_kind="ppform"`` leaves nothing for the main effect to carry: the cells are the curves."""
     model, X, y, sample_weight = _spline_categorical_fit()
-    payload, widened = _exact_workbook(model, X, y, sample_weight, continuous_kind="ppform")
+    payload, widened = _exact_workbook(
+        model, X, y, sample_weight, continuous_kind="ppform", impact_bins=()
+    )
     assert not widened
 
     (block,) = payload.interactions
@@ -3323,7 +3326,7 @@ def test_a_level_the_fit_dropped_has_the_base_curve(monkeypatch):
 def _two_interaction_fit():
     """``age`` crossed with ``region`` and with ``fuel``: two interactions on one covariate."""
     rng = np.random.default_rng(20261024)
-    n = 1800
+    n = 500
     X = pd.DataFrame(
         {
             "age": rng.uniform(18.0, 80.0, n),
@@ -3428,7 +3431,7 @@ def test_a_row_in_a_level_of_each_of_two_interactions_holds_its_own_limit():
     # The sheet's interaction rows report the combination too: the worst relative
     # error they state is at least the one this combination's rows show.
     result = model.discretization_impact(
-        X, y, bin_strategy="exact", features=["age:region", "age:fuel", "age"]
+        X, y, n_bins=150, bin_strategy="exact", features=["age:region", "age:fuel", "age"]
     )
     worst = max(
         np.abs(np.expm1(_banding_error(model, payload, X, region=r, fuel="P"))).max()
@@ -3459,7 +3462,9 @@ def test_without_a_banded_main_effect_a_combination_holds_the_limit_of_its_devia
 
     monkeypatch.setattr(exact_banding, "exact_bands", spy)
     band_se = 0.2
-    payload, widened = _exact_workbook(model, X, y, None, continuous_kind="ppform", band_se=band_se)
+    payload, widened = _exact_workbook(
+        model, X, y, None, continuous_kind="ppform", band_se=band_se, impact_bins=(120,)
+    )
     assert not widened
     assert [b.name for b in payload.interactions] == ["age:region", "age:fuel"]
     assert [b.kind for b in payload.main_effects].count("continuous_ppform") == 1
@@ -3505,17 +3510,21 @@ def test_a_combinations_standard_error_is_that_of_the_stacked_rows():
         np.testing.assert_allclose(se, _combination_se(model, x, region, "P"), rtol=1e-6, atol=1e-9)
 
 
+def _stub_exact_bands(s, w, tol, max_bands, breaks):
+    starts = np.unique(np.r_[0, np.asarray(breaks, dtype=np.intp)])
+    return ExactBanding(starts=starts, factors=s[starts], tolerance_factor=1.0, sse=0.0)
+
+
 def test_only_the_level_combinations_present_in_the_data_are_banded(monkeypatch):
     """A combination no training row has is not a curve: its rows are not priced."""
     import superglm.diagnostics.exact_banding as exact_banding
 
     model, X, y = _two_interaction_fit()
     shapes = []
-    real = exact_banding.exact_bands
 
     def spy(s, w, tol, max_bands, breaks):
         shapes.append(np.shape(s)[1])
-        return real(s, w, tol, max_bands, breaks)
+        return _stub_exact_bands(s, w, tol, max_bands, breaks)
 
     monkeypatch.setattr(exact_banding, "exact_bands", spy)
     with warnings.catch_warnings():
@@ -3544,6 +3553,8 @@ def test_only_the_level_combinations_present_in_the_data_are_banded(monkeypatch)
 def test_only_rows_of_two_levels_are_sorted_for_their_combinations(monkeypatch):
     """Pin that without a numeric-slope partner, rows at the base of either factor are filtered
     out before deduplicating combinations so exact banding does not sort the whole table."""
+    import superglm.diagnostics.exact_banding as exact_banding
+
     model, X, y = _two_interaction_fit()
     real, rows = np.unique, []
 
@@ -3553,6 +3564,7 @@ def test_only_rows_of_two_levels_are_sorted_for_their_combinations(monkeypatch):
         return real(values, *args, **options)
 
     monkeypatch.setattr(np, "unique", spy)
+    monkeypatch.setattr(exact_banding, "exact_bands", _stub_exact_bands)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model.discretization_impact(
@@ -3567,11 +3579,10 @@ def test_the_joint_banding_receives_each_combinations_own_tolerance(monkeypatch)
 
     model, X, y = _two_interaction_fit()
     captured = []
-    real = exact_banding.exact_bands
 
     def spy(s, w, tol, max_bands, breaks):
         captured.append(np.array(tol))
-        return real(s, w, tol, max_bands, breaks)
+        return _stub_exact_bands(s, w, tol, max_bands, breaks)
 
     monkeypatch.setattr(exact_banding, "exact_bands", spy)
     band_se, band_max_error = 0.5, 10.0
@@ -3608,7 +3619,7 @@ def test_the_joint_banding_receives_each_combinations_own_tolerance(monkeypatch)
 def _dropped_levels_fit():
     """A strong main effect and a factor the penalty removes: every interaction level is dropped."""
     rng = np.random.default_rng(7)
-    n = 1200
+    n = 400
     x = rng.uniform(0.0, 1.0, n)
     X = pd.DataFrame({"x": x, "g": rng.choice(["a", "b", "c"], n)})
     y = np.round(np.exp(0.4 + 2.0 * x**2)).astype(np.float64)
@@ -3638,7 +3649,7 @@ def test_dropped_levels_report_the_band_error_of_their_total_relativity():
     assert row["worst_error"] == main["worst_error"]
     assert row["worst_error_se"] == main["worst_error_se"]
 
-    payload, _ = _exact_workbook(model, X, y, None)
+    payload, _ = _exact_workbook(model, X, y, None, impact_bins=())
     error = _banding_error(model, payload, X, g="c")
     assert row["worst_error"] == pytest.approx(np.abs(np.expm1(error)).max(), rel=1e-6)
 

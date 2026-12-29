@@ -344,11 +344,10 @@ def test_v045_built_split_fixture_migrates_without_tabmat_via_documented_unpickl
     assert completed.returncode == 0, completed.stderr + completed.stdout
 
 
-def test_v045_built_split_fixture_loads_and_cleans_when_tabmat_installed() -> None:
+def test_v045_built_split_fixture_loads_and_cleans_when_tabmat_installed(monkeypatch) -> None:
     """When tabmat is installed, plain pickle.load strips the retired split so re-saving needs no tabmat."""
     import importlib.util
     import lzma
-    import subprocess
     import sys
     from pathlib import Path
 
@@ -367,34 +366,23 @@ def test_v045_built_split_fixture_loads_and_cleans_when_tabmat_installed() -> No
         model.predict(record["quotes"]), record["prediction"], rtol=1e-12, atol=1e-12
     )
 
-    payload = pickle.dumps(
-        (model, record["quotes"], record["prediction"]),
-        protocol=pickle.HIGHEST_PROTOCOL,
+    payload = pickle.dumps(model, protocol=pickle.HIGHEST_PROTOCOL)
+    # The test above covers cold import without tabmat; here only unpickling payload is blocked.
+    for name in [name for name in sys.modules if name.split(".")[0] == "tabmat"]:
+        monkeypatch.delitem(sys.modules, name)
+
+    class _BlockTabmat:
+        def find_spec(self, fullname, path, target=None):
+            if fullname.split(".")[0] == "tabmat":
+                raise ModuleNotFoundError("No module named 'tabmat'")
+
+    monkeypatch.setattr(sys, "meta_path", [_BlockTabmat(), *sys.meta_path])
+    reloaded = pickle.loads(payload)
+    assert "_tabmat_holder" not in reloaded._dm.__dict__
+    np.testing.assert_allclose(
+        reloaded.predict(record["quotes"]), record["prediction"], rtol=1e-12, atol=1e-12
     )
-    script = (
-        "import pickle, sys\n"
-        "class _BlockTabmat:\n"
-        "    def find_spec(self, fullname, path, target=None):\n"
-        "        if fullname == 'tabmat' or fullname.startswith('tabmat.'):\n"
-        "            raise ModuleNotFoundError(\"No module named 'tabmat'\")\n"
-        "        return None\n"
-        "sys.meta_path.insert(0, _BlockTabmat())\n"
-        "import numpy as np\n"
-        "model, quotes, expected = pickle.loads(sys.stdin.buffer.read())\n"
-        "assert '_tabmat_holder' not in model._dm.__dict__\n"
-        "np.testing.assert_allclose(model.predict(quotes), expected, rtol=1e-12, atol=1e-12)\n"
-        "assert 'tabmat' not in sys.modules\n"
-    )
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        input=payload,
-        cwd=repo_root,
-        capture_output=True,
-        check=False,
-    )
-    assert completed.returncode == 0, (completed.stderr + completed.stdout).decode(
-        "utf-8", "replace"
-    )
+    assert "tabmat" not in sys.modules
 
 
 @pytest.mark.pins_behaviour

@@ -293,8 +293,13 @@ def _scam_case(scam_fixture, shape):
     return case, x, y, model
 
 
+@pytest.fixture(scope="module")
+def scam_cases(scam_fixture) -> dict:
+    return {shape: _scam_case(scam_fixture, shape) for shape in sorted(SCAM_SHAPES)}
+
+
 @pytest.mark.parametrize("shape", sorted(SCAM_SHAPES))
-def test_scam_shapes_hold(scam_fixture, shape):
+def test_scam_shapes_hold(scam_cases, shape):
     """Our unpenalised fit has scam's shape on a dense grid, and fits no worse than scam's.
 
     scam holds the shape through signed differences of reparameterised
@@ -303,7 +308,7 @@ def test_scam_shapes_hold(scam_fixture, shape):
     the slope at the ends, on a basis padded beyond the data; the feasible
     sets differ, and on these data our fit is never the worse of the two.
     """
-    case, x, y, model = _scam_case(scam_fixture, shape)
+    case, x, y, model = scam_cases[shape]
     _, slope_sign, curvature_sign = SCAM_SHAPES[shape]
     spec = model._specs["x"]
     grid = np.linspace(spec._lo, spec._hi, 2000)
@@ -410,7 +415,7 @@ def exact_solves(scam_fixture) -> dict[str, np.ndarray]:
 
 
 @pytest.mark.parametrize("shape", sorted(SCAM_SHAPES))
-def test_matches_scams_stated_problem_solved_exactly(scam_fixture, exact_solves, shape):
+def test_matches_scams_stated_problem_solved_exactly(scam_cases, exact_solves, shape):
     """Our fit is the optimum of scam's stated problem, or a better one where ours admits more.
 
     On micv, mdcv and mdcx our fit meets the paper's conditions and its
@@ -422,7 +427,7 @@ def test_matches_scams_stated_problem_solved_exactly(scam_fixture, exact_solves,
     negative while the curve still increases on the data range (ours: -0.04),
     so our feasible set is larger and our deviance is at most the solve's.
     """
-    case, x, y, model = _scam_case(scam_fixture, shape)
+    case, x, y, model = scam_cases[shape]
     ours = model.predict(pd.DataFrame({"x": x}))
     exact = exact_solves[shape]
     if shape == "micx":
@@ -438,7 +443,7 @@ _SCAM_OPTIMUM_RTOL = 1e-7
 
 
 @pytest.mark.parametrize("shape", sorted(SCAM_SHAPES))
-def test_scam_shapes_agree(scam_fixture, exact_solves, shape):
+def test_scam_shapes_agree(scam_cases, exact_solves, shape):
     """Our fitted means are scam's to 2e-2 relative wherever scam reached its stated optimum.
 
     Loose by design: the two hold the shape through different sufficient
@@ -452,7 +457,7 @@ def test_scam_shapes_agree(scam_fixture, exact_solves, shape):
     deviance unchanged when devtol.fit and steptol.fit are tightened to
     1e-13; mdcx reaches its optimum (gap 2e-7) and is compared.
     """
-    case, x, y, model = _scam_case(scam_fixture, shape)
+    case, x, y, model = scam_cases[shape]
     fitted = np.asarray(case["fitted_values"], dtype=np.float64)
     # the reported deviance is the fitted means' (checks the fixture's pairing)
     assert _poisson_deviance(y, fitted) == pytest.approx(case["deviance"], rel=1e3 * U)

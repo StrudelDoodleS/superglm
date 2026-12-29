@@ -12,7 +12,9 @@ Hessian), and that a design of no lookups keeps the solved-row route.
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import replace
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -103,9 +105,16 @@ def _magnitudes(model: SuperGLM, centre: np.ndarray) -> tuple[np.ndarray, np.nda
     return magnitude, raw, widest
 
 
+@pytest.fixture(scope="module")
+def table_fit():
+    return cache(_poisson_model)
+
+
 @pytest.mark.parametrize("pair_form", [None, "table", "accumulate"])
 @pytest.mark.parametrize("offset", [1.0e3, 1.0e9])
-def test_table_leverages_match_the_dense_design_within_their_bound(monkeypatch, offset, pair_form):
+def test_table_leverages_match_the_dense_design_within_their_bound(
+    monkeypatch, offset, pair_form, table_fit
+):
     """``h`` from the tables against ``x_r' V x_r`` on the materialised centred rows.
 
     Bound: the table route is within ``gamma_K eta_r`` (``K =
@@ -115,11 +124,12 @@ def test_table_leverages_match_the_dense_design_within_their_bound(monkeypatch, 
     adding ``4 gamma_w`` (covered by ``4 w + 4``).  A
     dropped centre term was 3% off on this fixture, a million times the bound.
     """
-    model = _poisson_model(offset)
-    dm, inverse = model._dm, np.asarray(model._fit_inference_info["XtWX_inv"], dtype=np.float64)
+    model = table_fit(offset)
+    dm = copy(model._dm)
+    dm._structured_layout_cache = {}
+    inverse = np.asarray(model._fit_inference_info["XtWX_inv"], dtype=np.float64)
     centre_hi, centre_lo = _centre(model)
     monkeypatch.setattr(leverage_tables, "_FORCE_PAIR_FORM", pair_form)
-    dm._structured_layout_cache.pop("lookup_tables", None)
     plan = leverage_tables.lookup_plan(dm)
     assert plan is not None and plan.n_pairs > 0 and plan.dense_columns.size == 1
     assert plan.tab_pairs.size if pair_form != "accumulate" else not plan.tab_pairs.size
@@ -139,9 +149,9 @@ def test_table_leverages_match_the_dense_design_within_their_bound(monkeypatch, 
     assert np.max(bound / np.abs(reference)) < 1e-9
 
 
-def test_table_gradient_matches_the_derivative_grams_within_rounding(monkeypatch):
+def test_table_gradient_matches_the_derivative_grams_within_rounding(table_fit):
     """The table route's gradient is the exact one; it forms no cross terms."""
-    model = _poisson_model(1.0e3)
+    model = table_fit(1.0e3)
     centre_hi, centre_lo = _centre(model)
     plan = leverage_tables.lookup_plan(model._dm)
     assert plan is not None
@@ -157,14 +167,14 @@ def test_table_gradient_matches_the_derivative_grams_within_rounding(monkeypatch
     assert np.max(gradient_bound) < 1e-6 * np.max(np.abs(gradient))
 
 
-def test_table_row_bound_reads_the_dense_rows_of_every_block(monkeypatch):
+def test_table_row_bound_reads_the_dense_rows_of_every_block(monkeypatch, table_fit):
     """The bound's largest dense row, row 966 of 1,500, counts whichever block holds it.
 
     At 61-row blocks it lies in the sixteenth; the bound equals the one read in a single
     block and the reference formed here from the materialised centred rows, to the rounding
     of a sum of nonnegative terms (BLAS may order a product's sums differently by shape).
     """
-    model = _poisson_model(1.0e3)
+    model = table_fit(1.0e3)
     centre_hi, centre_lo = _centre(model)
     dm = model._dm
     plan = leverage_tables.lookup_plan(dm)
@@ -188,7 +198,7 @@ def test_table_row_bound_reads_the_dense_rows_of_every_block(monkeypatch):
     assert whole == pytest.approx(terms + float(np.max(row_sums)), rel=within)
 
 
-def test_table_leverages_are_bitwise_identical_for_any_worker_count(monkeypatch):
+def test_table_leverages_are_bitwise_identical_for_any_worker_count(monkeypatch, table_fit):
     """Fixed row blocks, one fixed order per row: the pooled result is the serial one, bit for bit."""
     monkeypatch.setattr(leverage_tables, "_BLOCK_ROWS", 64)
     started = []
@@ -199,7 +209,7 @@ def test_table_leverages_are_bitwise_identical_for_any_worker_count(monkeypatch)
         return pool(*args, **kwargs)
 
     monkeypatch.setattr(leverage_tables, "ThreadPoolExecutor", spy)
-    model = _poisson_model(1.0e3)
+    model = table_fit(1.0e3)
     args, kwargs = _correction_inputs(model)
     centre_hi, centre_lo = _centre(model)
     plan = leverage_tables.lookup_plan(model._dm)
@@ -757,13 +767,13 @@ def test_an_empty_categorical_adds_nothing_to_the_tables():
     assert results[0] == results[1]
 
 
-def test_the_plan_is_cached_for_a_spline_by_category_design():
+def test_the_plan_is_cached_for_a_spline_by_category_design(table_fit):
     """Every level's rows and codes are owners in their own right: the cached plan is reused.
 
     On the PR head the level entered the owners as a tuple built per call,
     never ``is`` the cached one, so every call rebuilt the plan.
     """
-    dm = _poisson_model(1.0e3)._dm
+    dm = table_fit(1.0e3)._dm
     assert any(isinstance(gm, DiscretizedSplineCategoricalGroupMatrix) for gm in dm.group_matrices)
     assert leverage_tables.lookup_plan(dm) is leverage_tables.lookup_plan(dm)
 

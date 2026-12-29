@@ -16,11 +16,11 @@ from superglm import (
 )
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def poisson_data():
     """Synthetic Poisson dataset with 3 features."""
     rng = np.random.default_rng(42)
-    n = 2000
+    n = 600
     x1 = rng.uniform(0, 10, n)
     x2 = rng.choice(["A", "B", "C"], n)
     x3 = rng.normal(0, 1, n)
@@ -43,6 +43,12 @@ def _make_model(lambda1=None):
     )
 
 
+@pytest.fixture(scope="module")
+def path_20_1e3(poisson_data):
+    df, y, w = poisson_data
+    return _make_model().fit_path(df, y, sample_weight=w, n_lambda=20, lambda_ratio=1e-3)
+
+
 class TestPathResult:
     def test_path_returns_correct_shape(self, poisson_data):
         df, y, w = poisson_data
@@ -60,10 +66,8 @@ class TestPathResult:
         # Lambda sequence should be decreasing
         assert np.all(np.diff(result.lambda_seq) < 0)
 
-    def test_increasing_activity_along_path(self, poisson_data):
-        df, y, w = poisson_data
-        m = _make_model()
-        result = m.fit_path(df, y, sample_weight=w, n_lambda=20, lambda_ratio=1e-3)
+    def test_increasing_activity_along_path(self, path_20_1e3):
+        result = path_20_1e3
 
         # Coefficient norms should generally increase as lambda decreases
         norms = np.array([np.linalg.norm(c) for c in result.coef_path])
@@ -71,18 +75,14 @@ class TestPathResult:
             f"Norm at lambda_min ({norms[-1]:.4f}) should be >= norm at lambda_max ({norms[0]:.4f})"
         )
 
-    def test_lambda_min_nonzero(self, poisson_data):
-        df, y, w = poisson_data
-        m = _make_model()
-        result = m.fit_path(df, y, sample_weight=w, n_lambda=20, lambda_ratio=1e-3)
+    def test_lambda_min_nonzero(self, path_20_1e3):
+        result = path_20_1e3
 
         # Last lambda is small — some coefficients should be nonzero
         assert np.any(np.abs(result.coef_path[-1]) > 1e-6)
 
-    def test_warm_start_fewer_iters(self, poisson_data):
-        df, y, w = poisson_data
-        m = _make_model()
-        result = m.fit_path(df, y, sample_weight=w, n_lambda=20, lambda_ratio=1e-3)
+    def test_warm_start_fewer_iters(self, path_20_1e3):
+        result = path_20_1e3
 
         # The path starts at lambda_max, so the first point IS the null model and
         # is the cheapest fit on the path -- not the most expensive one.  (This

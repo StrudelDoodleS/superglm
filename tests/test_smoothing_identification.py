@@ -1,8 +1,8 @@
 """A REML fit with about as many coefficients as observations says its smoothing may not be
 identified (``SmoothingIdentificationWarning``).
 
-The ``SuperGLM`` fixtures are ``test_reml_plateau_start``'s: nine selected P-splines, 81 slopes
-and an intercept, so 82 coefficients; ``fit_ncv`` reads the same fixtures. The ``SuperLSS``
+The ``SuperGLM`` fixtures are ``test_reml_plateau_start``'s (nine selected P-splines, 82
+coefficients) and a smaller two-spline NCV model (19 coefficients). The ``SuperLSS``
 fixture is a Gaussian location with two P-splines of ``k=10`` and a scale with one of ``k=8``:
 27 coefficients over both parameters.
 
@@ -150,36 +150,42 @@ def test_an_nb2_theta_alternation_warns_once(monkeypatch):
     assert len(finalized) >= 2  # the alternation replaced a fit
 
 
+_NCV_NOTE = _NOTE.replace("82 coefficients", "19 coefficients")
+
+
+def _ncv_model(**kwargs):
+    return SuperGLM(
+        "gaussian",
+        terms=[
+            s(x, kind="ps", k=10, knot_strategy="quantile_tempered", select=True)
+            for x in ("x0", "x1")
+        ],
+        **kwargs,
+    )
+
+
 def test_an_ncv_fit_warns_from_as_many_coefficients_as_observations():
-    """``fit_ncv`` searches the smoothing too: 82 coefficients on 82 rows warn once and
-    record the counts in ``diagnostics()``; on 83 rows the fit is silent and records
-    nothing. Mutations: no NCV warning; no NCV diagnostics entry.
-    """
-    X, y = _rows(1008, 82)
-    model = _model()
-    assert _notes(lambda: model.fit_ncv(X, y)) == [_NOTE.format(n=82)]
-    recorded = {"coefficients": 82, "observations": 82.0, "note": _NOTE.format(n=82)}
+    X, y = _rows(1008, 19)
+    model = _ncv_model()
+    assert _notes(lambda: model.fit_ncv(X, y)) == [_NCV_NOTE.format(n=19)]
+    recorded = {"coefficients": 19, "observations": 19.0, "note": _NCV_NOTE.format(n=19)}
     assert model.diagnostics()["_model"]["smoothing_identification"] == recorded
 
-    X, y = _rows(1008, 83)
-    model = _model()
+    X, y = _rows(1008, 20)
+    model = _ncv_model()
     assert _notes(lambda: model.fit_ncv(X, y)) == []
     assert "smoothing_identification" not in model.diagnostics()["_model"]
 
 
 def test_ncv_cross_validation_warns_for_the_folds_it_returns_alone():
-    """Each of three ``fit_ncv`` folds of 33 or 34 rows warns when ``cross_validate``
-    returns its estimator, and is silent when it is scored and dropped (``_scored_only``).
-    Mutation: warning on scored-only NCV folds.
-    """
-    X, y = _rows(1008, 50)
+    X, y = _rows(1008, 25)
     kept = _notes(
         lambda: cross_validate(
-            _model(), X, y, cv=KFold(3), fit_mode="fit_ncv", return_estimators=True
+            _ncv_model(), X, y, cv=KFold(3), fit_mode="fit_ncv", return_estimators=True
         )
     )
-    assert kept == [_NOTE.format(n=33), _NOTE.format(n=33), _NOTE.format(n=34)]
-    assert _notes(lambda: cross_validate(_model(), X, y, cv=KFold(3), fit_mode="fit_ncv")) == []
+    assert kept == [_NCV_NOTE.format(n=16), _NCV_NOTE.format(n=17), _NCV_NOTE.format(n=17)]
+    assert _notes(lambda: cross_validate(_ncv_model(), X, y, cv=KFold(3), fit_mode="fit_ncv")) == []
 
 
 _LSS_NOTE = _NOTE.replace("82 coefficients", "27 coefficients")
@@ -263,30 +269,23 @@ _ROUTES = [("fit_reml", False), ("fit_reml", True), ("fit_ncv", False)]
 
 @pytest.mark.parametrize(("mode", "discrete"), _ROUTES, ids=["exact", "binned", "ncv"])
 def test_a_fractional_frequency_total_is_compared_unrounded(mode, discrete):
-    """Frequency weights need not be whole: 82 coefficients on 83 rows whose weights sum to
-    82.5 are fewer than the observations, and silent; on 82 rows summing to 81.5 they are
-    more, and warn with that total. Mutations: the ``N - 1`` slope test (warns at 82.5);
-    rounding the total, or counting rows (silent or wrong count at 81.5).
-    """
-    for n, warned in [(83, []), (82, [_NOTE.format(n=81.5)])]:
+    make, count, note = (_ncv_model, 19, _NCV_NOTE) if mode == "fit_ncv" else (_model, 82, _NOTE)
+    for n, warned in [(count + 1, []), (count, [note.format(n=count - 0.5)])]:
         X, y = _rows(1008, n)
         weight = np.ones(n)
         weight[-1] = 0.5
-        model = _model(discrete=discrete, weight_semantics="frequency")
+        model = make(discrete=discrete, weight_semantics="frequency")
         assert _notes(lambda: getattr(model, mode)(X, y, sample_weight=weight)) == warned
         assert ("smoothing_identification" in model.diagnostics()["_model"]) == bool(warned)
 
 
 def test_an_ncv_fit_counts_likelihood_units_not_rows():
-    """``fit_ncv`` on 100 rows of which 40 carry prior weight sees 40 observations, and
-    warns with that count. Mutation: NCV counting the design's rows (100, silent).
-    """
-    X, y = _rows(1008, 100)
-    weight = np.ones(100)
-    weight[:60] = 0.0
-    model = _model()
-    assert _notes(lambda: model.fit_ncv(X, y, sample_weight=weight)) == [_NOTE.format(n=40)]
-    assert model.diagnostics()["_model"]["smoothing_identification"]["observations"] == 40.0
+    X, y = _rows(1008, 25)
+    weight = np.ones(25)
+    weight[:15] = 0.0
+    model = _ncv_model()
+    assert _notes(lambda: model.fit_ncv(X, y, sample_weight=weight)) == [_NCV_NOTE.format(n=10)]
+    assert model.diagnostics()["_model"]["smoothing_identification"]["observations"] == 10.0
 
 
 def test_an_ncv_fit_that_chose_no_smoothing_is_silent():

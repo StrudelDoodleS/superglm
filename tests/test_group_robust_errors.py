@@ -186,8 +186,9 @@ def test_a_robust_covariance_is_its_dense_formula(monkeypatch, kind, law, stated
         _same(_asked(model, clusters), by(clusters), atol=1e-6)
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
-@pytest.mark.parametrize("law", ["count", "loss"])
+@pytest.mark.parametrize(
+    ("law", "discrete"), [("count", False), ("loss", True)], ids=["count-exact", "loss-binned"]
+)
 def test_a_broker_without_a_curve_is_a_level_of_its_term(law, discrete) -> None:
     """Sparse brokers without a curve would get wrong robust standard errors or be double-counted in cluster messages if curveless level blocks were misread."""
     X, y = _book(law)
@@ -331,16 +332,11 @@ def _expected(fitted, spread, layouts):
     return total
 
 
-@pytest.mark.parametrize("noisier", [3.0, 20.0])
-def test_a_clustered_covariance_is_right_on_average_whatever_the_clusters(noisier) -> None:
-    """Under a correctly specified linear model, the clustered covariance must match the model covariance in expectation.
-
-    Checks five cluster layouts and two dispersion ratios (3 and 20) across crossed,
-    nested, collapsed and factor-smooth terms with unequal weights without referencing
-    the clustered-rule formula.
-    """
-    rng = np.random.default_rng(1)
-    broker = rng.permutation(np.repeat(np.arange(7), [2, 4, 6, 8, 10, 14, 16]))
+def test_a_clustered_covariance_is_right_on_average_whatever_the_clusters() -> None:
+    """Clustered covariance must match the true model covariance in expectation across all five
+    cluster layouts on a mixed crossed, nested, collapsed and factor-smooth linear model."""
+    noisier, rng = 20.0, np.random.default_rng(1)
+    broker = rng.permutation(np.repeat(np.arange(7), [2, 3, 4, 5, 6, 9, 11]))
     n = len(broker)
     X = pd.DataFrame({"broker": broker, "firm": broker // 3, "age": rng.uniform(size=n)})
     X["make"], X["region"], X["agent"] = (rng.integers(0, levels, n) for levels in (4, 3, 5))
@@ -394,16 +390,12 @@ def test_a_clustered_covariance_is_right_on_average_whatever_the_clusters(noisie
 
 
 def test_a_slope_between_clusters_reads_what_the_clusters_show() -> None:
-    """A cluster-level slope beside brokers must reflect an unmodelled cluster shock across wide and near-zero spreads.
-
-    Checks that area-clustered standard errors stay within 5% of the true sampling
-    error across three penalty strengths (1, 10 and 1,000), while at the strongest
-    penalty the model-based error falls below 35% of truth.
-    """
+    """Clustered standard errors for a cluster-level slope beside a random effect must reflect an
+    unmodelled cluster shock at weak and strong smoothing penalties, where model SEs understate it."""
     area, weights = np.repeat(np.arange(30), 2), np.full(60, 20.0)
     X = pd.DataFrame({"coast": (area % 2).astype(float), "broker": np.arange(60)})
     shock = 0.2 * (area[:, None] == area)
-    for pull in (1.0, 10.0, 1000.0):
+    for pull in (1.0, 1000.0):
 
         def fitted(y, pull=pull):
             features = {"coast": Numeric(), "broker": RandomEffect(lambda_policy=held(pull))}

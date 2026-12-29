@@ -363,7 +363,9 @@ def test_levels_read_by_code_give_the_dense_answers(case, discrete, monkeypatch)
     Unseen random-effect levels add between-level variance ``1 / lambda`` to standard errors
     and sample prior draws; categorical interactions are coded by cell (``-1`` at base levels).
     """
-    model = _fit(case, discrete=discrete, spread=0.2)
+    # Add between-level signal only for cases that include the random effect r.
+    options = {"spread": 0.2} if "r" in _terms()[case][0] else {}
+    model = _fit(case, discrete=discrete, **options)
     fitted = model._require_fitted()
     frame, _ = _frame(120, 2, wide=True)
     frame.loc[:9, "r"] = "unseen"
@@ -588,6 +590,7 @@ def test_terms_read_only_by_score_still_give_the_dense_se():
     assert np.all(se.to_numpy() > 0.0)
 
 
+@cache
 def _unseen_model() -> tuple[SuperLSS, pd.DataFrame]:
     frame, y = _frame(400, 7)
     model = model_from_templates(
@@ -1512,7 +1515,9 @@ def test_the_cardinal_kernel_is_the_numpy_evaluation_to_rounding():
     )
 
 
-def _one_spline_model(spec) -> SuperLSS:
+@cache
+def _one_spline_model(factory, *args, **kwargs) -> SuperLSS:
+    spec = factory(*args, **kwargs)
     rng = np.random.default_rng(3)
     frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 400)})
     y = np.sin(3 * frame["x"].to_numpy()) + 0.2 * rng.standard_normal(400)
@@ -1545,7 +1550,7 @@ def test_a_non_finite_covariate_is_refused_by_every_route_as_scipy_refuses_it(
     ``predict_link`` rejects non-finite numeric columns up front by column name at
     every call size; the two spline-evaluation routes are checked directly below.
     """
-    model = _one_spline_model(PSpline(n_knots=4, degree=0, m=1, extrapolation=extrapolation))
+    model = _one_spline_model(PSpline, n_knots=4, degree=0, m=1, extrapolation=extrapolation)
     frame = pd.DataFrame({"x": np.linspace(0.05, 0.95, rows)})
     frame.loc[frame.index[-1], "x"] = bad
     with pytest.raises(ValueError, match="X column 'x' must contain only finite values"):
@@ -1590,7 +1595,7 @@ def test_a_spline_value_that_is_only_rounding_is_zero_on_every_route(rows, extra
 @pytest.mark.parametrize("rows", [1, 5, 17, 100, 8192, 9000])
 def test_error_extrapolation_gives_one_answer_at_every_call_size(rows):
     """A point admitted by the error policy prices at its endpoint on every prediction route."""
-    regression = _one_spline_model(CubicRegressionSpline(n_knots=6, extrapolation="error"))
+    regression = _one_spline_model(CubicRegressionSpline, n_knots=6, extrapolation="error")
     spec = regression._require_fitted().compiled_predictors[0].compiled.specs["x"]
     inside = np.linspace(spec._lo, spec._hi, rows)
     for index, value in ((0, spec._hi + 5e-13), (-1, spec._lo - 5e-13)):
@@ -1601,11 +1606,10 @@ def test_error_extrapolation_gives_one_answer_at_every_call_size(rows):
             pd.DataFrame({"x": np.clip(points, spec._lo, spec._hi)})
         ).to_numpy()
         np.testing.assert_array_equal(priced, reference)
-    for spec_kind in (
-        PSpline(n_knots=6, extrapolation="error"),
-        Spline("cr_cardinal", k=6, extrapolation="error"),
+    for model in (
+        _one_spline_model(PSpline, n_knots=6, extrapolation="error"),
+        _one_spline_model(Spline, "cr_cardinal", k=6, extrapolation="error"),
     ):
-        model = _one_spline_model(spec_kind)
         built = model._require_fitted().compiled_predictors[0].compiled.specs["x"]
         points = np.linspace(built._lo, built._hi, rows)
         points[-1] = built._hi + 5e-13

@@ -61,7 +61,7 @@ def _named(X):
 
 
 @functools.cache
-def _held(family="poisson", regions=100.0, rows=N, within=None):
+def _held(family="poisson", regions=100.0, rows=1000, within=None):
     """Fit month, age, region, and month-by-region with fixed smoothing (``regions`` on regional curves)."""
     X, y = (each[:rows] for each in _book(family))
     month, region = _month(), sg.cat("region")
@@ -81,12 +81,14 @@ def _held(family="poisson", regions=100.0, rows=N, within=None):
 
 
 @functools.cache
-def _by_reml(**settings):
+def _by_reml(*, retain_fit_state=True, direct_solve="auto"):
     """Fit REML with a month-by-region interaction and a broker random effect."""
     X, y = _book(regional=0.35)
     month, region = _month(), sg.cat("region")
     terms = [month, sg.s("age"), region, sg.interaction(month, region), sg.re("broker")]
-    return SuperGLM(family="poisson", terms=terms, **settings).fit_reml(X, y)
+    return SuperGLM(
+        family="poisson", terms=terms, retain_fit_state=retain_fit_state, direct_solve=direct_solve
+    ).fit_reml(X, y)
 
 
 def _rows(model):
@@ -157,7 +159,7 @@ def test_the_tail_of_a_clear_season_is_a_sum_of_exponentials(statistic, residual
         assert np.log(got) == pytest.approx(np.log(exact), rel=0.25)
 
 
-@pytest.mark.parametrize("family, count", [("poisson", N), ("gaussian", 60)])
+@pytest.mark.parametrize("family, count", [("poisson", 1000), ("gaussian", 60)])
 def test_the_season_and_each_regions_row_are_tested_as_a_shrunk_curve(family, count):
     """Closed main and regional rows report ``b' V^-1 b``, ``tr(F_tt)``, and the exact mixture p-value.
 
@@ -324,7 +326,7 @@ def test_a_season_beside_a_large_random_effect_is_tested_as_on_full_matrices(mon
 )
 def test_dropping_a_season_takes_the_test_in_summary(test, family, held):
     """drop1() reports summary()'s Wood (2013) statistic and p-value for closed and open curves alike instead of over-rejecting via a fixed-smoothing deviance drop."""
-    X, y = _book(family)
+    X, y = (each[:1000] for each in _book(family))
     month = _month(lambda_policy=LambdaPolicy.fixed(held))
     model = SuperGLM(family=family, terms=[month, sg.s("age"), sg.cat("region")]).fit_reml(X, y)
     table = model.drop1(X, y, test=test).set_index("feature")
@@ -336,7 +338,7 @@ def test_dropping_a_season_takes_the_test_in_summary(test, family, held):
 
 def test_months_by_name_have_the_tests_of_the_numbers():
     """Named ordered months and numeric months produce identical tests in ``summary()`` and ``drop1()``."""
-    X, y = _book()
+    X, y = (each[:1000] for each in _book())
     tests = []
     for spelled, rows in ((_month, X), (_month_by_name, _named(X))):
         month = spelled(lambda_policy=LambdaPolicy.fixed(100.0))

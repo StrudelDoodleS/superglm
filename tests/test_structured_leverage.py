@@ -15,6 +15,7 @@ gamma_{p+1})``, and two evaluations of ``x' H^-1 x`` agree within twice that
 times ``||H_s^-1|| x' H^-1 x``.
 """
 
+import functools
 import pickle
 import tracemalloc
 
@@ -63,6 +64,7 @@ def _data(sizes: tuple[int, ...], n: int, seed: int = 20260927):
     return X, y, weights, offset
 
 
+@functools.cache
 def _fit(kind: str, *, n: int = 3000, discrete: bool = False, retain: bool = True):
     sizes = SIZES[kind] if kind in SIZES else (int(kind),)
     X, y, weights, offset = _data(sizes, n)
@@ -143,7 +145,7 @@ def test_leverage_is_the_hat_diagonal_on_live_copied_and_pickled_models(kind, di
     """More tree nodes than the inverse-block cap: leverage returns, zero-weight rows
     have zero leverage, and the live, equal-copy and pickled routes all give the
     dense influence diagonal ``w_i a_i' H_aug^-1 a_i`` of the fit design."""
-    model, X, y, weights, offset = _fit(kind, discrete=discrete)
+    model, X, y, weights, offset = _fit(kind, **({"discrete": True} if discrete else {}))
     live = model.metrics(X, y, sample_weight=weights, offset=offset)
     W = live._active_info[1]
     design, H = _dense_hessian(model, W)
@@ -207,10 +209,11 @@ def test_a_released_model_evaluates_the_fit_rows(kind):
 
 
 def test_leverage_at_scale_forms_no_coefficient_block(monkeypatch):
-    """The review's refusal (60k rows, 3440 levels) returns without a selected
+    """The review's refusal (more levels than the cap, far fewer than rows) returns without a selected
     inverse block or a dense covariance, and its traced peak stays below one
     ``K x K`` float64 block; the small fixtures above check the values."""
-    model, X, y, weights, offset = _fit("3440", n=60_000)
+    # Exceed signed 16-bit max (32,767) so row indices cannot fit in int16.
+    model, X, y, weights, offset = _fit("1500", n=33_000)
     factor = model._linear_system_state.augmented_factor
     metrics = model.metrics(X, y, sample_weight=weights, offset=offset)
     covariance = metrics._active_info[2]
@@ -225,7 +228,7 @@ def test_leverage_at_scale_forms_no_coefficient_block(monkeypatch):
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     K = len(factor.structured_indices)
-    assert K == 3440
+    assert K == 1500
     assert peak < K * K * 8
     assert np.all(leverage[weights == 0.0] == 0.0)
     assert np.all((leverage > 0.0) == (weights > 0.0))

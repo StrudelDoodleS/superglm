@@ -13,6 +13,7 @@ from __future__ import annotations
 import itertools
 import math
 import threading
+from functools import cache
 
 import numpy as np
 import pytest
@@ -30,22 +31,24 @@ PERTURBATION = 256.0 * U
 SPREADS = 32.0
 
 
+@cache
+def _refuses(sigma, q):
+    pair = np.array([sigma]), np.array([q])
+    if not gg.mean_exists(*pair)[0]:
+        return False
+    try:
+        gg.log_mean_loading(*pair)
+    except gg.GeneralizedGammaDomainError:
+        return True
+    return False
+
+
 def _refused_by_the_array(sigma, q):
     """Rows whose mean exists but whose loading the array code refuses, per ``(sigma, Q)``."""
 
-    def refuses(s, shape):
-        pair = np.array([s]), np.array([shape])
-        if not gg.mean_exists(*pair)[0]:
-            return False
-        try:
-            gg.log_mean_loading(*pair)
-        except gg.GeneralizedGammaDomainError:
-            return True
-        return False
-
     pairs, inverse = np.unique(np.column_stack([sigma, q]), axis=0, return_inverse=True)
     with np.errstate(all="ignore"):
-        refused = np.array([refuses(*pair) for pair in pairs])
+        refused = np.array([_refuses(*pair) for pair in pairs])
     return refused[inverse.ravel()]
 
 

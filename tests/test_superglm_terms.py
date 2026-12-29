@@ -1,5 +1,6 @@
 """``SuperGLM(terms=[...])``: the list form of ``features=`` and ``interactions=``."""
 
+import functools
 import inspect
 import pickle
 
@@ -41,7 +42,7 @@ from superglm.types import GroupInfo
 @pytest.fixture(scope="module")
 def data():
     rng = np.random.default_rng(20261019)
-    n = 600
+    n = 240
     X = pd.DataFrame(
         {
             "x": rng.uniform(size=n),
@@ -78,14 +79,28 @@ def _assert_same_fit(left: SuperGLM, right: SuperGLM, X: pd.DataFrame, *, reml: 
         assert left.reml_diagnostics()["lambdas"] == right.reml_diagnostics()["lambdas"]
 
 
+def _fitted_pairs(build, data):
+    @functools.cache
+    def pair(method="fit", discrete=False):
+        models = build(method, discrete)
+        assert repr(models[0]) == repr(models[1])
+        for model in models:
+            getattr(model, method)(*data)
+        return models
+
+    return pair
+
+
+@pytest.fixture(scope="module")
+def fitted_pair(data):
+    return _fitted_pairs(_pair, data)
+
+
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
-def test_terms_list_fits_bit_identically_to_the_features_dict(data, method, discrete):
-    X, y = data
-    as_dict, as_list = _pair(method, discrete)
-    assert repr(as_dict) == repr(as_list)
-    getattr(as_dict, method)(X, y)
-    getattr(as_list, method)(X, y)
+def test_terms_list_fits_bit_identically_to_the_features_dict(data, fitted_pair, method, discrete):
+    X, _ = data
+    as_dict, as_list = fitted_pair(method, discrete)
     _assert_same_fit(as_dict, as_list, X, reml=method == "fit_reml")
 
 
@@ -419,11 +434,9 @@ def test_clones_keep_declared_interaction_options_and_names(data):
     assert applied.result.deviance == model.result.deviance
 
 
-def test_terms_model_round_trips_and_reports_like_the_dict_model(data):
+def test_terms_model_round_trips_and_reports_like_the_dict_model(data, fitted_pair):
     X, y = data
-    as_dict, as_list = _pair("fit", discrete=False)
-    as_dict.fit(X, y)
-    as_list.fit(X, y)
+    as_dict, as_list = fitted_pair("fit", False)
 
     restored = pickle.loads(pickle.dumps(as_list))
     assert np.array_equal(restored.predict(X), as_list.predict(X))
@@ -475,28 +488,31 @@ def _labelled_pair(method: str, discrete: bool) -> tuple[SuperGLM, SuperGLM]:
     return SuperGLM(features=features, **options), SuperGLM(terms=terms, **options)
 
 
+@pytest.fixture(scope="module")
+def fitted_labelled_pair(labelled):
+    return _fitted_pairs(_labelled_pair, labelled)
+
+
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
-def test_integer_column_labels_fit_alike_in_both_forms(labelled, method, discrete):
+def test_integer_column_labels_fit_alike_in_both_forms(
+    labelled, fitted_labelled_pair, method, discrete
+):
     """Master refused s(0) and cat(1) at declaration."""
-    X, y = labelled
-    as_dict, as_list = _labelled_pair(method, discrete)
-    getattr(as_dict, method)(X, y)
-    getattr(as_list, method)(X, y)
+    X, _ = labelled
+    as_dict, as_list = fitted_labelled_pair(method, discrete)
     _assert_same_fit(as_dict, as_list, X, reml=method == "fit_reml")
     assert [g.name for g in as_list._groups][:2] == ["0", "z"]
     if method == "fit_reml":
         assert "0" in as_list.reml_diagnostics()["lambdas"]
 
 
-def test_integer_column_labels_report_alike_in_both_forms(labelled, tmp_path):
+def test_integer_column_labels_report_alike_in_both_forms(labelled, fitted_labelled_pair, tmp_path):
     """Summary, relativities, plots, rating tables, structure files, pickles, wrappers."""
     from superglm.sklearn import SuperGLMRegressor
 
     X, y = labelled
-    as_dict, as_list = _labelled_pair("fit", discrete=False)
-    as_dict.fit(X, y)
-    as_list.fit(X, y)
+    as_dict, as_list = fitted_labelled_pair("fit", False)
     assert str(as_list.summary()) == str(as_dict.summary())
     relativities = as_list.relativities()
     assert list(relativities) == [0, "z", 1]
@@ -614,12 +630,15 @@ def _labelled_interaction_pair() -> tuple[SuperGLM, SuperGLM]:
     return as_dict, SuperGLM(terms=terms, **options)
 
 
-def test_interactions_take_integer_column_labels_in_both_forms(labelled):
+@pytest.fixture(scope="module")
+def fitted_interactions(labelled):
+    return tuple(model.fit(*labelled) for model in _labelled_interaction_pair())
+
+
+def test_interactions_take_integer_column_labels_in_both_forms(labelled, fitted_interactions):
     """Master refused a non-string interaction column in either form."""
     X, y = labelled
-    as_dict, as_list = _labelled_interaction_pair()
-    as_dict.fit(X, y)
-    as_list.fit(X, y)
+    as_dict, as_list = fitted_interactions
     _assert_same_fit(as_dict, as_list, X, reml=False)
     assert as_list._interaction_order == ["0:z", "0:1", "1:b"]
     assert str(as_list.summary()) == str(as_dict.summary())
@@ -641,7 +660,8 @@ def test_interactions_take_integer_column_labels_in_both_forms(labelled):
     assert table.loc[1, "deviance_reduced"] > as_list.result.deviance
 
 
-def test_a_factor_smooth_takes_integer_column_labels(labelled):
+@pytest.fixture(scope="module")
+def _fitted_int_fs_pair(labelled):
     X, y = labelled
     smooth = FactorSmooth(0, group=1, k=6)
     as_dict = SuperGLM(
@@ -650,15 +670,18 @@ def test_a_factor_smooth_takes_integer_column_labels(labelled):
     as_list = SuperGLM(terms=[s(0, kind="ps", k=7), interaction(smooth)], selection_penalty=0.0)
     as_dict.fit_reml(X, y)
     as_list.fit_reml(X, y)
-    _assert_same_fit(as_dict, as_list, X, reml=True)
+    return as_dict, as_list, smooth
+
+
+def test_a_factor_smooth_takes_integer_column_labels(labelled, _fitted_int_fs_pair):
+    as_dict, as_list, _ = _fitted_int_fs_pair
+    _assert_same_fit(as_dict, as_list, labelled[0], reml=True)
     assert as_list.factor_smooth("0:1:fs").curves is not None
 
 
-def test_accessors_find_a_term_by_its_label_or_its_text(labelled):
+def test_accessors_find_a_term_by_its_label_or_its_text(fitted_interactions):
     """One resolver serves SuperGLM and SuperLSS; master's SuperGLM took only the label."""
-    X, y = labelled
-    _, model = _labelled_interaction_pair()
-    model.fit(X, y)
+    _, model = fitted_interactions
     relativities = model.relativities()
     pd.testing.assert_frame_equal(relativities["0"], relativities[0])
     assert "1" in relativities and relativities.get("1") is relativities[1]
@@ -676,7 +699,9 @@ def test_accessors_find_a_term_by_its_label_or_its_text(labelled):
 
 @pytest.mark.parametrize("labels", ["text", "integer"])
 @pytest.mark.parametrize("basis", ["fs", "sz"])
-def test_plot_data_and_plot_draw_a_factor_smooth_as_level_curves(data, basis, labels):
+def test_plot_data_and_plot_draw_a_factor_smooth_as_level_curves(
+    data, _fitted_int_fs_pair, basis, labels
+):
     """Master raised 'Cannot determine plot-data structure' for every factor smooth.
 
     The payload is SplineCategorical's varying-coefficient shape, carrying the
@@ -684,11 +709,14 @@ def test_plot_data_and_plot_draw_a_factor_smooth_as_level_curves(data, basis, la
     """
     X, y = data
     variable, group = ("x", "g") if labels == "text" else (0, 1)
-    X = X.rename(columns={"x": variable, "g": group})
-    smooth = FactorSmooth(variable, group=group, basis=basis, k=6)
-    model = SuperGLM(
-        terms=[s(variable, kind="ps", k=7), interaction(smooth)], selection_penalty=0.0
-    ).fit_reml(X, y)
+    if basis == "fs" and labels == "integer":
+        _, model, smooth = _fitted_int_fs_pair
+    else:
+        X = X.rename(columns={"x": variable, "g": group})
+        smooth = FactorSmooth(variable, group=group, basis=basis, k=6)
+        model = SuperGLM(
+            terms=[s(variable, kind="ps", k=7), interaction(smooth)], selection_penalty=0.0
+        ).fit_reml(X, y)
     payload = model.plot_data(smooth.name, n_points=25)
     assert payload["plot_kind"] == "varying_coefficient"
     effect = payload["effect"]

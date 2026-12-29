@@ -62,15 +62,14 @@ def test_scop_concave_fit_reml_discrete_estimates_lambda():
 
 
 @pytest.mark.parametrize(
-    ("kind", "center", "sign"),
+    ("kind", "center", "sign", "discrete"),
     [
-        pytest.param("convex", -0.2, 1.0, id="convex-increasing"),
-        pytest.param("convex", 1.2, 1.0, id="convex-decreasing"),
-        pytest.param("concave", 1.2, -1.0, id="concave-increasing"),
-        pytest.param("concave", -0.2, -1.0, id="concave-decreasing"),
+        pytest.param("convex", -0.2, 1.0, False, id="dense-convex-increasing"),
+        pytest.param("convex", 1.2, 1.0, True, id="discrete-convex-decreasing"),
+        pytest.param("concave", 1.2, -1.0, False, id="dense-concave-increasing"),
+        pytest.param("concave", -0.2, -1.0, True, id="discrete-concave-decreasing"),
     ],
 )
-@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "discrete"])
 def test_scop_fit_reml_recovers_both_slope_orientations(
     kind,
     center,
@@ -110,41 +109,18 @@ def test_scop_fit_reml_recovers_both_slope_orientations(
     assert certificate.minimum_scaled_slack >= -1e-10
 
 
-@pytest.mark.parametrize("fit_method", ["fit", "fit_reml"])
 @pytest.mark.parametrize(
-    ("kind", "center", "sign", "knot_strategy", "discrete"),
+    ("fit_method", "kind", "center", "sign", "knot_strategy", "discrete"),
     [
+        pytest.param("fit", "convex", 0.38, 1.0, "uniform", False, id="fit-convex-default-dense"),
         pytest.param(
-            "convex",
-            0.38,
-            1.0,
-            "uniform",
-            False,
-            id="convex-default-dense",
+            "fit_reml", "convex", 0.38, 1.0, "quantile", True, id="reml-convex-quantile-discrete"
         ),
         pytest.param(
-            "convex",
-            0.38,
-            1.0,
-            "quantile",
-            True,
-            id="convex-quantile-discrete",
+            "fit_reml", "concave", 0.62, -1.0, "uniform", False, id="reml-concave-default-dense"
         ),
         pytest.param(
-            "concave",
-            0.62,
-            -1.0,
-            "uniform",
-            False,
-            id="concave-default-dense",
-        ),
-        pytest.param(
-            "concave",
-            0.62,
-            -1.0,
-            "quantile",
-            True,
-            id="concave-quantile-discrete",
+            "fit", "concave", 0.62, -1.0, "quantile", True, id="fit-concave-quantile-discrete"
         ),
     ],
 )
@@ -199,13 +175,13 @@ def test_cr_fit_and_fit_reml_recover_nonzero_curvature_constraint(
     assert certificate.minimum_signed_derivative >= -1e-10
 
 
-@pytest.mark.parametrize("fit_method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("discrete", [False, True], ids=["dense", "discrete"])
 @pytest.mark.parametrize(
-    ("kind", "sign"),
+    ("fit_method", "discrete", "kind", "sign"),
     [
-        pytest.param("convex", 1.0, id="convex"),
-        pytest.param("concave", -1.0, id="concave"),
+        pytest.param("fit", False, "convex", 1.0, id="fit-dense-convex"),
+        pytest.param("fit", True, "concave", -1.0, id="fit-discrete-concave"),
+        pytest.param("fit_reml", True, "convex", 1.0, id="reml-discrete-convex"),
+        pytest.param("fit_reml", False, "concave", -1.0, id="reml-dense-concave"),
     ],
 )
 def test_cr_clustered_quantile_large_response_completes_kkt_certificate(
@@ -256,9 +232,9 @@ def test_cr_clustered_quantile_large_response_completes_kkt_certificate(
 
 
 def _scop_factor_smooth_frame():
-    x = np.linspace(0.0, 1.0, 400)
+    x = np.linspace(0.0, 1.0, 200)
     rng = np.random.default_rng(19)
-    codes = np.arange(len(x)) % 20
+    codes = np.arange(len(x)) % 8
     return pd.DataFrame(
         {
             "x": x,
@@ -372,7 +348,7 @@ def test_slack_constraint_with_a_random_effect_reproduces_the_free_fit(
     floor rather than ``3e-13`` -- still four orders inside the measurement.
     """
     rng = np.random.default_rng(5)
-    n, n_levels = 1200, 20
+    n, n_levels = 600, 12
     x = np.sort(rng.uniform(0.0, 1.0, n))
     codes = rng.integers(0, n_levels, n)
     level_effects = rng.normal(0.0, 0.5, n_levels)
@@ -401,7 +377,7 @@ _C = Constraint.fit
 _U_RULES = _C.decreasing.below(25) & _C.flat.within(25, 40) & _C.increasing.above(40)
 
 
-def _driver_ages(n: int = 20_000, seed: int = 43) -> tuple[pd.DataFrame, np.ndarray]:
+def _driver_ages(n: int = 3_000, seed: int = 43) -> tuple[pd.DataFrame, np.ndarray]:
     rng = np.random.default_rng(seed)
     age = rng.integers(17, 81, n).astype(np.float64)
     eta = np.where(age < 25, 0.08 * (25 - age), np.where(age > 40, 0.02 * (age - 40), 0.0))

@@ -24,7 +24,7 @@ from tests._generalized_gamma_lss_oracles import (
     mp_log_density,
     mp_log_mean_loading,
     mp_negative_shape_quantile,
-    mp_size_biased_tails,
+    mp_tail,
     near_boundary_shapes,
 )
 from tests.bound_predictor_fixtures import model_from_templates
@@ -362,7 +362,7 @@ def test_the_mean_excess_toward_the_finite_mean_boundary(parametrisation, sigma)
             amounts = [float(mpmath.exp(value)) for value in logs]
             expected = []
             for v in amounts:
-                _, survival, _, tilted_survival = mp_size_biased_tails(v, mu, sigma, q)
+                survival, tilted_survival = (mp_tail(side, v, mu, sigma, q) for side in (1, 3))
                 expected.append(float(mean * tilted_survival / survival - v))
         got = family.mean_excess(np.array(amounts), np.tile([first, sigma, q], (2, 1)))
         tolerance = _boundary_tolerance(q, max(abs(float(value)) for value in logs))

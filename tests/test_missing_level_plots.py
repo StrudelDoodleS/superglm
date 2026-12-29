@@ -292,20 +292,20 @@ def test_a_superlss_curve_keeps_half_the_height_beside_a_far_level():
     assert label == trace.name == f"age[{LEVEL}]: {value_of_blank:.4g}, off the axis"
 
 
-@pytest.mark.parametrize("above", [None, 1.5])
-def test_actual_over_expected_has_the_blank_rows_as_its_last_bar(above):
+def test_actual_over_expected_has_the_blank_rows_as_its_last_bar():
     """Actual-versus-expected charts place the ``(missing)`` bar last in matplotlib and Plotly.
 
     Applies both to total responses and to threshold exceedance counts under ``above=``.
     """
     X, _, _ = book()
     fitted = amounts(X, severity(X), NUMBER["cr"](missing="level"))
-    table = fitted.actual_expected(X, severity(X), "age", above=above)
-    ax, bars = plot_actual_expected(table).axes
-    drawn = plotly_actual_expected(table)
-    assert ax.get_xticklabels()[-1].get_text() == drawn.layout.xaxis3.ticktext[-1] == LEVEL
-    for heights in ([bar.get_height() for bar in bars.patches], drawn.data[4].y):
-        assert heights[-1] == X.age.isna().sum() and sum(heights) == len(X)
+    for above in (None, 1.5):
+        table = fitted.actual_expected(X, severity(X), "age", above=above)
+        ax, bars = plot_actual_expected(table).axes
+        drawn = plotly_actual_expected(table)
+        assert ax.get_xticklabels()[-1].get_text() == drawn.layout.xaxis3.ticktext[-1] == LEVEL
+        for heights in ([bar.get_height() for bar in bars.patches], drawn.data[4].y):
+            assert heights[-1] == X.age.isna().sum() and sum(heights) == len(X)
 
 
 @pytest.mark.parametrize("declare", [NUMBER["cr"], FACTOR["factor"]])

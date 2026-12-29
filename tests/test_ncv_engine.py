@@ -1,10 +1,8 @@
 """The neighbourhood cross-validation engine at fixed smoothing.
 
-Every held-out prediction and the criterion against library refits with the neighbourhood's rows
-removed (the same design object, so the same knots and levels); the Poisson step against a Newton
-step assembled from the kept rows alone; the gradient against finite differences of independently
-re-solved modes; and the engine's rules for zero weights, offsets, clipped predictors and
-uncertified modes.
+Checks held-out predictions and the criterion against kept-row refits on the same design,
+the Poisson step against a kept-row Newton step, gradients against re-solved finite
+differences, and edge rules for zero sample weights, offsets, clipped predictors and uncertified modes.
 
 Tolerances.  ``U`` is the unit roundoff.  Where two exact computations are compared the bar is
 ``64 kappa U`` times the size of the predictor, ``kappa`` the largest 2-norm condition number of a
@@ -203,37 +201,53 @@ def mean_and_deviance(problem, rows, eta):
     return eta, w * (y - eta) ** 2
 
 
-def refit_pairs(problem, nb, rho, every=1):
-    """Held-out results from refits without each neighbourhood's rows, one row per scored pair."""
+def refit_pairs(problem, nb, rho, every=1, *, dense=False):
+    """Refit on each neighbourhood's kept rows, returning one row per scored pair.
+
+    With ``dense=True``, interior neighbourhoods solve the dense kept-row equations from the full fit.
+    """
     lambdas = problem.lambdas(rho)
     full = library_fit(problem, lambdas)
-    parts = []
-    for k in range(0, nb.m, every):
+    system = (
+        KeptRows(problem, rho, at=(linear_predictor(problem.dm, full, problem.offset), full.beta))
+        if dense
+        else None
+    )
+    neighbourhoods, rows, predictions = [], [], []
+    indices = range(0, nb.m, every)
+    for k in indices:
         removed = nb.drop(k)
         pos = nb.scored_positions(k)
         scored = removed if pos is None else removed[pos]
         kept = np.setdiff1d(np.arange(problem.n), removed)
-        sub = library_fit(problem, lambdas, kept, start=full)
-        eta = linear_predictor(problem.dm.row_subset(scored), sub, problem.offset[scored])
-        mean, deviance = mean_and_deviance(problem, scored, eta)
-        parts.append(
-            pd.DataFrame(
-                {
-                    "neighbourhood": k,
-                    "row": scored,
-                    "predictor": eta,
-                    "mean": mean,
-                    "deviance": deviance,
-                }
-            )
-        )
-    return pd.concat(parts).set_index(["neighbourhood", "row"])
+        if system is None or k in (indices[0], indices[len(indices) // 2], indices[-1]):
+            sub = library_fit(problem, lambdas, kept, start=full)
+            eta = linear_predictor(problem.dm.row_subset(scored), sub, problem.offset[scored])
+        else:
+            eta = system.refit(problem, kept, scored)
+        neighbourhoods.append(np.full(len(scored), k))
+        rows.append(scored)
+        predictions.append(eta)
+    scored = np.concatenate(rows)
+    eta = np.concatenate(predictions)
+    mean, deviance = mean_and_deviance(problem, scored, eta)
+    return pd.DataFrame(
+        {
+            "neighbourhood": np.concatenate(neighbourhoods),
+            "row": scored,
+            "predictor": eta,
+            "mean": mean,
+            "deviance": deviance,
+        }
+    ).set_index(["neighbourhood", "row"])
 
 
 @cache
 def refits(family, n, form, exposure="offset", every=1):
     c = case(family, n, exposure)
-    return refit_pairs(c.problem, neighbourhoods(form, c), RHO, every)
+    return refit_pairs(
+        c.problem, neighbourhoods(form, c), RHO, every, dense=form in ("rows", "neighbours")
+    )
 
 
 def pairs_of(evaluation):
@@ -279,6 +293,21 @@ class KeptRows:
         )
         self.penalty_score = self.S @ np.concatenate(([0.0], slopes))
         self.full_score = self.Z.T @ self.pull - self.penalty_score
+
+    def refit(self, problem, kept, scored):
+        """Solve the penalised kept-row score in full-fit coordinates for ``scored`` predictors."""
+        Z, y, w = self.Z[kept], problem.y[kept], problem.weights[kept]
+        delta = np.zeros(Z.shape[1])
+        for _ in range(20):
+            eta = self.eta[kept] + Z @ delta
+            mean = np.exp(eta) if problem.loss.log_mean else eta
+            curvature = w * mean if problem.loss.log_mean else w
+            score = Z.T @ (w * (y - mean)) - self.penalty_score - self.S @ delta
+            step = np.linalg.solve(Z.T @ (curvature[:, None] * Z) + self.S, score)
+            delta += step
+            if not problem.loss.log_mean or np.max(np.abs(Z @ step)) <= MODE_BAR:
+                return self.eta[scored] + self.Z[scored] @ delta
+        pytest.fail("The dense Poisson refit did not converge")
 
     def solver(self, removed):
         """``(solve, score, condition)`` of the fit without ``removed``, Jacobi-scaled."""
@@ -922,7 +951,7 @@ def test_zero_weight_rows_with_extreme_responses_contribute_nothing(form):
     nb_reduced = single_rows(len(kept)) if form == "rows" else from_groups(labels[kept], len(kept))
     assert form == "rows" or nb.m == nb_reduced.m
     _, _, kappa = KeptRows(reduced, RHO).one_step(nb_reduced)
-    refitted = refit_pairs(whole, nb, RHO)
+    refitted = refit_pairs(whole, nb, RHO, dense=form == "rows")
     for route in ROUTES:
         got = evaluate(whole, nb, RHO, route=route)
         want = evaluate(reduced, nb_reduced, RHO, route=route)

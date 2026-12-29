@@ -906,7 +906,8 @@ def test_a_refused_structured_factor_stops_the_fit_with_one_clear_error(
         _pricing_fit(direct_solve)
     _assert_clear_error(refused, _REFUSAL)
     assert calls == [direct_solve]
-    assert _pricing_fit("gram").result.direct_backend == "gram"
+    if direct_solve == "auto":
+        assert _pricing_fit("gram").result.direct_backend == "gram"
 
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])

@@ -22,6 +22,7 @@ lambda_min``), twice that for the second order.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from fractions import Fraction
 
@@ -37,6 +38,8 @@ from superglm.solvers._structured.moments import (
     build_nested_structured_system,
 )
 from superglm.solvers.irls_direct import _build_iterate_factor
+from tests._exact_reference import rational_gram
+from tests._oracle_store import read_or_run
 from tests.test_nested_structured_plumbing import (
     CHAIN,
     VARIANT,
@@ -74,16 +77,11 @@ def _exact_hessian(X: np.ndarray, w: np.ndarray, S: np.ndarray) -> list[list[Fra
         _dyadic(w),
         _dyadic(S),
     )
-    size = design.shape[1]
-    H = [[Fraction(0)] * size for _ in range(size)]
+    totals = rational_gram(rows, weights)
     scale = Fraction(1, 1 << (2 * row_exp + weight_exp))
-    live = [r for r in range(len(w)) if weights[r]]
-    for i in range(size):
-        for j in range(i, size):
-            total = sum(weights[r] * rows[r, i] * rows[r, j] for r in live)
-            H[i][j] = H[j][i] = Fraction(total) * scale
-    for i in range(size - 1):
-        for j in range(size - 1):
+    H = [[Fraction(total) * scale for total in row] for row in totals]
+    for i in range(X.shape[1]):
+        for j in range(X.shape[1]):
             if penalty[i, j]:
                 H[i + 1][j + 1] += Fraction(int(penalty[i, j]), 1 << penalty_exp)
     return H
@@ -222,6 +220,25 @@ CASES = [
 ]
 
 
+def _signed_inputs(kind, seed, lam_scale, weight_scale, offset):
+    case, w, lambdas = _signed_case(kind, seed, lam_scale, weight_scale, offset)
+    X = np.hstack([matrix.toarray() for matrix in case.matrices])
+    return case, w, lambdas, (X, w, _dense_penalty(case, lambdas))
+
+
+def _case_reference(case, digest):
+    """Rational-arithmetic reference for ``case``; ``digest`` keys the cache to the drawn rows."""
+    exact = _exact_reference(_exact_hessian(*_signed_inputs(*case)[-1]))
+    return exact and [exact[0], exact[1].tolist()]
+
+
+_stored_reference = read_or_run("signed_rows", _case_reference)
+
+
+def _digest(arrays):
+    return hashlib.sha256(b"".join(a.tobytes() for a in arrays)).hexdigest()[:16]
+
+
 @pytest.mark.parametrize(("kind", "seed", "lam_scale", "weight_scale", "offset"), CASES)
 def test_signed_rows_give_the_exact_logdet_and_inverse_diagonal(
     kind, seed, lam_scale, weight_scale, offset
@@ -235,11 +252,10 @@ def test_signed_rows_give_the_exact_logdet_and_inverse_diagonal(
     cross moment (``log|H|`` off by up to 14 on the note's fixtures); dropping
     the carried deviation fails these fixtures by 1e-2 and more.
     """
-    case, w, lambdas = _signed_case(kind, seed, lam_scale, weight_scale, offset)
+    inputs = kind, seed, lam_scale, weight_scale, offset
+    case, w, lambdas, (X, _, S) = _signed_inputs(*inputs)
     system, penalized = _chain_factor(case, w, lambdas, error=np.abs(w), chain=_chain(kind))
-    X = np.hstack([matrix.toarray() for matrix in case.matrices])
-    S = _dense_penalty(case, lambdas)
-    reference = _exact_reference(_exact_hessian(X, w, S))
+    reference = _stored_reference(inputs, _digest((X, w, S)))
     if reference is None:
         with pytest.raises(np.linalg.LinAlgError):
             build_augmented_nested_factor(system, penalized)
@@ -258,9 +274,8 @@ def test_signed_rows_give_the_exact_logdet_and_inverse_diagonal(
 def test_the_cancelling_fixture_at_a_tiny_penalty_is_indefinite() -> None:
     """The refusal branch above is reached: the cancelling leaf at lambda 1e-7
     under weights 1e4 makes the exact ``H`` indefinite, and the factor refuses."""
-    case, w, lambdas = _signed_case("cancel", 2, 1e-7, 1e4, 0.0)
-    X = np.hstack([matrix.toarray() for matrix in case.matrices])
-    assert _exact_reference(_exact_hessian(X, w, _dense_penalty(case, lambdas))) is None
+    inputs = "cancel", 2, 1e-7, 1e4, 0.0
+    assert _stored_reference(inputs, _digest(_signed_inputs(*inputs)[-1])) is None
 
 
 def test_a_tree_pivot_inside_its_uncertainty_refuses_the_iterate() -> None:

@@ -6,6 +6,7 @@ editor views disagree with what ``predict()`` produces for an unseen level.
 
 from __future__ import annotations
 
+import functools
 import json
 import warnings
 
@@ -71,6 +72,14 @@ def _fit(kind, main=None, *also, rows=None, weighted=False, intercept=True, **op
         return model.fit_reml(X, y, sample_weight=weights if weighted else None)
 
 
+@functools.cache
+def _shared(kind, every=False, main=None, **options):
+    """Shared read-only fit; ``every`` separates the cache key when ``every_sz_level_has_a_curve`` is active."""
+    if main is not None:
+        return _tenths(LEVELLED[LEVELLED_IDS.index(main)])
+    return _fit(kind, **options)
+
+
 def _shown(model):
     """Return ``(grid, effect, se, upper_simultaneous)`` for the reported ``x`` curve."""
     if isinstance(model, SuperLSS):
@@ -123,7 +132,7 @@ def test_the_curve_and_the_intercept_shown_are_what_is_predicted(kind, case) -> 
     and simultaneous bands; otherwise ``SuperLSS`` curves drift wildly (up to 274
     log units here) and ``SuperGLM`` intercepts absorb an arbitrary shift with blank errors.
     """
-    model = _fit(kind, **case)
+    model = _fit(kind, **case) if case else _shared(kind)
     x, curve, se, upper = _shown(model)
     intercept, intercept_se = _intercept(model)
     train = _book()[0]["x"]
@@ -177,10 +186,10 @@ def _tenths(main):
 
 
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize("main", LEVELLED, ids=LEVELLED_IDS)
+@pytest.mark.parametrize("main", LEVELLED_IDS)
 def test_superlss_keeps_the_report_of_a_main_term_with_levels(main) -> None:
     """Pin that discrete main terms keep their own coefficient tables and tests beside thin ``sz`` levels."""
-    model = _tenths(main)
+    model = _shared("SuperLSS", main=main)
     fitted, table = model._require_fitted(), model.term_inference("mean", "x")
     own = fitted.coefficients[fitted.layout.term_slices["mean:x"]]
     spec = fitted.compiled_predictors[0].compiled.specs["x"]
@@ -189,10 +198,10 @@ def test_superlss_keeps_the_report_of_a_main_term_with_levels(main) -> None:
     assert model.term_test("mean", "x").p_value < 1e-6
 
 
-@pytest.mark.parametrize("main", LEVELLED, ids=LEVELLED_IDS)
+@pytest.mark.parametrize("main", LEVELLED_IDS)
 def test_the_intercept_beside_a_main_term_with_levels_is_the_one_of_its_parts(main) -> None:
     """Calling ``term_contributions(reference=None)`` beside an ``sz`` smooth on a discrete main term would raise or disagree with the summary intercept."""
-    model, rows = _tenths(main), _book()[0].round({"x": 1}).iloc[:5]
+    model, rows = _shared("SuperLSS", main=main), _book()[0].round({"x": 1}).iloc[:5]
     parts = model.term_contributions(rows, reference=None)["mean"]
     np.testing.assert_allclose(parts["Intercept"], _intercept(model)[0], rtol=1e-12)
     np.testing.assert_allclose(parts.sum(axis=1), model.predict_link(rows)["mean"])
@@ -218,7 +227,7 @@ def _covariance(model):
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_errors_are_those_of_the_curve_and_the_intercept_shown(kind) -> None:
     """Pin that reported curve and intercept standard errors match ``sqrt(g' V g)`` for their reported contrasts."""
-    model = _fit(kind, **({"direct_solve": "gram"} if kind == "SuperGLM" else {}))
+    model = _shared(kind, every=True, **({"direct_solve": "gram"} if kind == "SuperGLM" else {}))
     covariance, (place, own, smooth), specs, interactions = _covariance(model)
 
     def rows(x):
@@ -251,7 +260,7 @@ def test_superlss_leaves_blank_what_nothing_determines() -> None:
 def test_a_robust_covariance_shows_the_errors_of_the_curve() -> None:
     """Pin that a main curve keeps finite standard errors under a robust covariance
     whose estimability mask hides coefficients of the two one-row levels' own curves."""
-    model = _fit("SuperGLM")
+    model = _shared("SuperGLM")
     robust = model.sandwich_covariance()
     assert not robust.coefficient_estimable.all()
     frame = model.relativities(with_se=True, covariance=robust)["x"]
@@ -264,7 +273,7 @@ def test_a_report_beside_thin_levels_decomposes_no_null_space(monkeypatch) -> No
 
     At 1,000 levels, avoiding those decompositions cut report memory from 217 MB to 39 MB.
     """
-    model = _fit("SuperGLM")
+    model = _shared("SuperGLM")
     monkeypatch.setattr(rank, "_null_directions_decompose", None)
     assert np.all(_shown(model)[2] > 0.0)
 
@@ -297,7 +306,7 @@ def test_what_the_curve_and_the_levels_trade_does_not_blur_the_errors(kind, monk
     from superglm.distributional import terms
     from superglm.inference._term_covariance import feature_se_from_cov
 
-    model = _fit(kind, **({"direct_solve": "gram"} if kind == "SuperGLM" else {}))
+    model = _shared(kind, every=True, **({"direct_solve": "gram"} if kind == "SuperGLM" else {}))
     covariance, (place, own, smooth), specs, interactions = _covariance(model)
     covariance, train, term = np.asarray(covariance), _book()[0]["x"], interactions["x:g:sz"]
     x = np.linspace(train.min(), train.max(), 100)
@@ -329,7 +338,7 @@ def test_the_curve_shown_has_no_test_and_its_row_says_why() -> None:
     """Pin that SuperLSS withholds the whole-term test on a population-shifted main curve and prints ``POPULATION_NOTE``."""
     from superglm.distributional import terms
 
-    model = _fit("SuperLSS")
+    model = _shared("SuperLSS", every=True)
     test = model.term_test("mean", "x")
     assert np.isnan([test.statistic, test.rank, test.p_value]).all() and test.edf > 1.0
     row = model.summary().set_index(["parameter", "term"]).loc[("mean", "x")]
@@ -361,7 +370,7 @@ def test_a_mean_without_an_intercept_shows_the_prediction_itself() -> None:
 )
 def test_an_edit_starts_from_the_curve_shown_and_moves_predictions_by_itself(kind, main) -> None:
     """Shifting the reported main curve by 0.1 in the editor raises predictions and summary intercept by 0.1."""
-    model = _fit(kind, main)
+    model = _shared(kind) if main is None else _fit(kind, main)
     X, y, _ = _book()
     session = edit(model, train_data=(X, y, None, None))
     shown = session.terms["x" if kind == "SuperGLM" else "mean:x"]
@@ -382,7 +391,7 @@ def test_an_edit_starts_from_the_curve_shown_and_moves_predictions_by_itself(kin
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_other_readers_of_the_curve_agree_with_it(kind) -> None:
     """Fold curves, editor interaction views, ``term_importance`` and term comparisons match the reported curve."""
-    model, (X, y, _) = _fit(kind), _book()
+    model, (X, y, _) = _shared(kind), _book()
     session = edit(model, train_data=(X, y, None, None))
     name = "x" if kind == "SuperGLM" else "mean:x"
     shown, intercept = session.terms[name], _intercept(model)[0]
@@ -404,7 +413,7 @@ def test_the_other_readers_of_the_curve_agree_with_it(kind) -> None:
 
 def test_a_session_saved_by_an_older_release_loads_with_its_edits(tmp_path) -> None:
     """Editor sessions saved with an older constant shift (35.3 here) load and undo cleanly, while shape mismatches fail."""
-    model, path = _fit("SuperGLM"), tmp_path / "session.json"
+    model, path = _shared("SuperGLM"), tmp_path / "session.json"
     session = edit(model, train_data=(*_book()[:2], None, None))
     session.select_indices("x", [3, 4])
     session.shift("x", 0.2)

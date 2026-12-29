@@ -371,11 +371,13 @@ def test_a_pull_request_with_nothing_to_check_passes(tmp_path):
         {"src/tiny/__init__.py": _FIXED_SRC, "tests/test_old.py": _OLD_TEST + "\n# a comment\n"},
     )
 
-    assert "no test added or changed" in _run(no_tests, base).stdout
-    assert "no src/ change" in _run(no_src, base_two).stdout
-    assert "no test added or changed" in _run(unchanged, base_three).stdout
-    assert all(_run(r, b).returncode == 0 for r, b in [(no_tests, base), (no_src, base_two)])
-    assert _run(unchanged, base_three).returncode == 0
+    for repo, its_base, said in (
+        (no_tests, base, "no test added or changed"),
+        (no_src, base_two, "no src/ change"),
+        (unchanged, base_three, "no test added or changed"),
+    ):
+        done = _run(repo, its_base)
+        assert done.returncode == 0 and said in done.stdout
 
 
 @pytest.mark.pins_behaviour
@@ -398,28 +400,14 @@ def test_the_base_run_imports_the_merge_bases_src_and_refuses_any_other(tmp_path
 
 
 @pytest.mark.pins_behaviour
-def test_the_repositorys_own_pytest_options_do_not_change_what_the_check_reads(tmp_path):
-    """``addopts = -v`` turns ``--collect-only -q`` into a tree of modules, not one id per line."""
+def test_a_module_that_skips_itself_at_collection_is_reported_and_never_counted(tmp_path):
+    """Pins that a module skipped at collection on base is reported and not counted even when
+    ``addopts = -v`` turns ``--collect-only -q`` into a module tree rather than one id per line."""
     repo, base = _repo(
         tmp_path,
         {
             "src/tiny/__init__.py": _FIXED_SRC,
             "pytest.ini": "[pytest]\naddopts = -v --tb=short\n",
-            "tests/test_fresh.py": "from tiny import double\n\n\ndef test_x():\n    assert double(2) == 4\n",
-        },
-    )
-    done = _run(repo, base, "--json", str(tmp_path / "out.json"))
-
-    assert json.loads((tmp_path / "out.json").read_text())["tests"][0]["status"] == "fails"
-    assert done.returncode == 0
-
-
-@pytest.mark.pins_behaviour
-def test_a_module_that_skips_itself_at_collection_is_reported_and_never_counted(tmp_path):
-    repo, base = _repo(
-        tmp_path,
-        {
-            "src/tiny/__init__.py": _FIXED_SRC,
             "tests/test_optional.py": (
                 'import pytest\n\npytest.importorskip("a_package_nobody_installs")\n\n\n'
                 "def test_needs_it():\n    assert True\n"
@@ -427,9 +415,14 @@ def test_a_module_that_skips_itself_at_collection_is_reported_and_never_counted(
             "tests/test_fresh.py": "from tiny import double\n\n\ndef test_x():\n    assert double(2) == 4\n",
         },
     )
-    done = _run(repo, base)
+    done = _run(repo, base, "--json", str(tmp_path / "out.json"))
+    status = {
+        row["test"]: row["status"]
+        for row in json.loads((tmp_path / "out.json").read_text())["tests"]
+    }
 
     assert done.returncode == 0, done.stdout + done.stderr
+    assert status["tests/test_fresh.py::test_x"] == "fails"
     assert "tests/test_optional.py: skipped at collection on base" in done.stdout
     assert "tests/test_optional.py::test_needs_it (added)" in done.stdout
 
@@ -445,7 +438,7 @@ def test_a_test_the_base_cannot_judge_fails_the_check(tmp_path):
     """A module that fails to collect on base for a reason other than a missing name leaves its
     tests undecided, and an undecided test fails the check, listed. A test the run does not
     judge by design (``threads``, a skip for want of data) is listed as not run, and a pull
-    request whose only new test is one of those passes."""
+    request whose only new tests are of those kinds passes."""
     undecided, base = _repo(
         tmp_path / "a",
         {
@@ -454,31 +447,22 @@ def test_a_test_the_base_cannot_judge_fails_the_check(tmp_path):
             "tests/test_keyed.py": _KEYED_MODULE,
         },
     )
-    by_design = {
-        "skipped": "import pytest\n\n\ndef test_needs_data():\n    pytest.skip('[dataset] no data')\n",
-        "not_run": (
-            "import pytest\nfrom tiny import double\n\n\n@pytest.mark.threads\n"
-            "def test_needs_the_pools():\n    assert double(2) == 4\n"
-        ),
-    }
-    not_judged = {
-        status: _repo(
-            tmp_path / status,
-            {
-                "src/tiny/__init__.py": _FIXED_SRC,
-                "pytest.ini": "[pytest]\nmarkers = threads: needs the default pools\n",
-                "tests/test_later.py": test,
-            },
-        )
-        for status, test in by_design.items()
-    }
+    not_judged = _repo(
+        tmp_path / "b",
+        {
+            "src/tiny/__init__.py": _FIXED_SRC,
+            "pytest.ini": "[pytest]\nmarkers = threads: needs the default pools\n",
+            "tests/test_later.py": (
+                "import pytest\nfrom tiny import double\n\n\n@pytest.mark.threads\n"
+                "def test_needs_the_pools():\n    assert double(2) == 4\n\n\n"
+                "def test_needs_data():\n    pytest.skip('[dataset] no data')\n"
+            ),
+        },
+    )
     report = tmp_path / "out.json"
     done = _run(undecided, base, "--json", str(report))
     status = {row["test"]: row["status"] for row in json.loads(report.read_text())["tests"]}
-    judged_nothing = {
-        status: _run(*repo, "--json", str(tmp_path / f"{status}.json"))
-        for status, repo in not_judged.items()
-    }
+    judged_nothing = _run(*not_judged, "--json", str(tmp_path / "nothing.json"))
 
     assert done.returncode == 1, done.stdout + done.stderr
     assert status == {
@@ -488,11 +472,11 @@ def test_a_test_the_base_cannot_judge_fails_the_check(tmp_path):
     assert "UNDECIDED: 1 test(s)" in done.stdout and "FLAGGED" not in done.stdout
     assert "tests/test_keyed.py::test_reads_its_case (added): KeyError" in done.stdout
     assert _run(undecided, base, "--report-only").returncode == 0
-    for status, run in judged_nothing.items():
-        rows = json.loads((tmp_path / f"{status}.json").read_text())["tests"]
-        assert run.returncode == 0, run.stdout + run.stderr
-        assert [row["status"] for row in rows] == [status]
-        assert "no test was judged on base" in run.stdout and "UNDECIDED" not in run.stdout
+    rows = json.loads((tmp_path / "nothing.json").read_text())["tests"]
+    assert judged_nothing.returncode == 0, judged_nothing.stdout + judged_nothing.stderr
+    assert sorted(row["status"] for row in rows) == ["not_run", "skipped"]
+    assert "no test was judged on base" in judged_nothing.stdout
+    assert "UNDECIDED" not in judged_nothing.stdout
 
 
 def test_the_base_run_reads_the_bases_project_metadata_and_the_heads_pytest_options(tmp_path):

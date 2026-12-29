@@ -15,10 +15,12 @@ from superglm.editor.payloads import session_payload
 from superglm.editor.rules import rule_tools
 from tests._lss_editor_fixtures import FitCase, open_case
 
+pytestmark = pytest.mark.usefixtures("compact_editor_sessions")
+
 C = sg.Constraint.fit
 
 
-def _rows(n=1500):
+def _rows(n=250):
     rng = np.random.default_rng(4)
     X = pd.DataFrame({"x": rng.uniform(0, 10, n), "z": rng.uniform(0, 10, n)})
     X["band"] = rng.choice(list("ABCDE"), n)
@@ -33,14 +35,14 @@ def _brackets(payload):
 
 
 def test_each_rule_is_drawn_on_its_stretch_and_each_point_at_its_place():
-    X, y = _rows()
+    X, y = _rows(100)
     turn, step = sg.change_point(), sg.change_point(within=(3, 5))
     band = sg.OrderedCategorical(
         order=list("ABCDE"),
         basis=sg.Spline(kind="cr", k=4, constraint=C.increasing.within("B", "D")),
     )
-    x = sg.s("x", k=8, constraint=C.decreasing.below(turn) & C.increasing.above(turn))
-    z = sg.s("z", k=6).jump(at=step).kink(at=7)
+    x = sg.s("x", k=5, constraint=C.decreasing.below(turn) & C.increasing.above(turn))
+    z = sg.s("z", k=4).jump(at=step).kink(at=7)
     model = sg.SuperGLM(family="gamma", terms=[x, z, sg.term("band", band)]).fit(X, y)
     payload = session_payload(EditorSession.from_model(model))
 
@@ -101,12 +103,12 @@ def test_a_term_says_whether_the_fit_holds_its_curve_to_its_rules(lss):
     if lss:
         y, family = np.round(y), sg.NegativeBinomialLS()
         theta = family.theta(sg.s("z", k=6, constraint=C.increasing.below(5)))
-        model = sg.SuperLSS(family, family.mean(*terms), theta).fit_reml(X, y)
-        payload = session_payload(open_case(FitCase(model, X, y, None, None)))
+        model = sg.SuperLSS(family, family.mean(*terms), theta).fit(X, y, lambdas=10.0)
+        payload = session_payload(open_case(FitCase(model, X, y, None, None), with_se=False))
         # The chart draws 1/theta, which falls where theta rises.
         assert _brackets(payload.pop("theta:z")) == [("decreasing", None, 5.0)]
     else:
-        model = sg.SuperGLM(family="gamma", terms=list(terms)).fit_reml(X, y)
+        model = sg.SuperGLM(family="gamma", spline_penalty=1.0, terms=list(terms)).fit(X, y)
         payload = session_payload(EditorSession.from_model(model))
     # y falls and then rises in x, and rises throughout in z.
     held = {name.removeprefix("mean:"): term["marks"]["held"] for name, term in payload.items()}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import re
@@ -34,14 +35,16 @@ from superglm.editor.terms import native_log_effect_values
 from superglm.model_code import term_block
 from tests.test_editor import _post_json
 
+pytestmark = pytest.mark.usefixtures("pooled_editor_server")
+
 BRANDS = ["B1", "B2", "B10", "B11", "B12"]
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def book():
     """A small motor book: a brand factor, an area factor and a driver-age spline."""
     rng = np.random.default_rng(20261003)
-    n = 900
+    n = 360
     brand = rng.choice(BRANDS, n, p=[0.3, 0.25, 0.15, 0.15, 0.15])
     area = rng.choice(["A", "B", "C", "D"], n)
     age = rng.uniform(18.0, 80.0, n)
@@ -69,7 +72,7 @@ def book():
 
 
 def _term(model, name):
-    return EditorSession.from_model(model, terms=[name]).terms[name]
+    return EditorSession.from_model(model, terms=[name], with_se=False).terms[name]
 
 
 def _at(term, *labels):
@@ -77,7 +80,9 @@ def _at(term, *labels):
 
 
 def _session(model, centering="native"):
-    return EditorSession.from_model(model, terms=["brand", "area", "age"], centering=centering)
+    return EditorSession.from_model(
+        model, terms=["brand", "area", "age"], centering=centering, with_se=False
+    )
 
 
 def _count_fits(monkeypatch) -> list[object]:
@@ -165,7 +170,7 @@ def test_a_reference_the_policy_chooses_again_is_not_called_kept(operation):
     from superglm.editor.payloads import _reference_payload
 
     rng = np.random.default_rng(5)
-    n = 4000
+    n = 600
     brand = rng.choice(BRANDS, n, p=[0.30, 0.05, 0.25, 0.25, 0.15])
     y = 0.5 + 0.1 * (brand == "B2") + rng.normal(0.0, 0.05, n)
     X = pd.DataFrame({"brand": brand, "age": rng.uniform(18.0, 80.0, n)})
@@ -230,8 +235,8 @@ def test_keep_reference_finds_its_level_again_when_a_waiting_group_breaks_up(boo
 @pytest.mark.parametrize("staged", [True, False], ids=["waiting", "refitted-at-once"])
 def test_keep_reference_keeps_the_reference_through_its_own_group_and_back(staged):
     rng = np.random.default_rng(20261005)
-    code = rng.choice([1, 2, 3, 10], 400)
-    y = 0.5 + 0.1 * (code == 2) - 0.1 * (code == 10) + rng.normal(0.0, 0.05, 400)
+    code = rng.choice([1, 2, 3, 10], 150)
+    y = 0.5 + 0.1 * (code == 2) - 0.1 * (code == 10) + rng.normal(0.0, 0.05, 150)
     X = pd.DataFrame({"code": code})
     model = SuperGLM(
         family="gaussian", selection_penalty=0.0, features={"code": Categorical(base=3)}
@@ -256,8 +261,8 @@ def test_keep_reference_keeps_the_reference_through_its_own_group_and_back(stage
 
 def test_collapse_and_ungroup_keep_the_level_universe_and_the_unseen_policy():
     rng = np.random.default_rng(20261004)
-    area = rng.choice(["A", "B", "C", "D"], 400)
-    y = 0.5 + 0.1 * (area == "B") + rng.normal(0.0, 0.05, 400)
+    area = rng.choice(["A", "B", "C", "D"], 150)
+    y = 0.5 + 0.1 * (area == "B") + rng.normal(0.0, 0.05, 150)
     X = pd.DataFrame({"area": area})
     declared = ["A", "B", "C", "D", "E"]
     model = SuperGLM(
@@ -282,8 +287,8 @@ def test_a_collapse_on_a_frame_bound_universe_declares_the_labels_its_grouping_m
     # The rebuilt term declares its universe, and a declaration names every
     # label its grouping maps, so D is declared too and still scores as CD.
     rng = np.random.default_rng(20261006)
-    brand = rng.choice(["A", "B", "C"], 400)
-    y = 0.5 + 0.1 * (brand == "C") + rng.normal(0.0, 0.05, 400)
+    brand = rng.choice(["A", "B", "C"], 150)
+    y = 0.5 + 0.1 * (brand == "C") + rng.normal(0.0, 0.05, 150)
     X = pd.DataFrame({"brand": brand})
     grouping = collapse_levels(brand, groups={"CD": ["C", "D"]}, order=["A", "B", "C", "D"])
     model = SuperGLM(
@@ -399,6 +404,7 @@ def test_load_does_not_name_what_a_revert_to_the_original_model_undid(book, tmp_
     assert np.array_equal(restored.edited_log_effect, session.terms["area"].edited_log_effect)
 
 
+@functools.cache
 def _legacy_declared_grouping_model():
     """A model as superglm 0.36.1 left it: levels=A, B, C while its grouping also maps D.
 
@@ -407,7 +413,7 @@ def _legacy_declared_grouping_model():
     the term is built as that older constructor left it.
     """
     rng = np.random.default_rng(2)
-    n = 1500
+    n = 300
     X = pd.DataFrame({"t": rng.choice(list("ABC"), n), "age": rng.uniform(18.0, 80.0, n)})
     y = rng.poisson(np.exp(-1.0 + 0.2 * (X["t"] == "B"))).astype(np.float64)
     legacy = Categorical(base="A", levels=list("ABC"))
@@ -446,8 +452,8 @@ def test_a_term_declared_before_the_grouping_check_can_still_be_restructured(
 
 def test_ungrouping_to_no_groups_gives_an_integer_reference_its_native_type():
     rng = np.random.default_rng(20261005)
-    code = rng.choice([1, 2, 3, 10], 400)
-    y = 0.5 + 0.1 * (code == 2) - 0.1 * (code == 10) + rng.normal(0.0, 0.05, 400)
+    code = rng.choice([1, 2, 3, 10], 150)
+    y = 0.5 + 0.1 * (code == 2) - 0.1 * (code == 10) + rng.normal(0.0, 0.05, 150)
     X = pd.DataFrame({"code": code})
     model = SuperGLM(
         family="gaussian", selection_penalty=0.0, features={"code": Categorical(base=3)}
@@ -1103,7 +1109,7 @@ def test_the_ungroup_shortcut_refits_on_the_rows_and_with_the_method_the_call_gi
     session.select_levels("brand", ["B10", "B11"])
     session.replace_with_collapsed_levels("brand", method="fit")
     fits = _count_fits(monkeypatch)
-    refit = {"method": "fit", "X": X.iloc[:600], "y": y[:600]}
+    refit = {"method": "fit", "X": X.iloc[:240], "y": y[:240]}
     if given == "method":
         refit = {"method": "fit_reml"}
 
@@ -1113,7 +1119,7 @@ def test_the_ungroup_shortcut_refits_on_the_rows_and_with_the_method_the_call_gi
     assert len(fits) == 1 and session.model is not model
     assert session.model._specs["brand"]._grouping is None
     if given == "rows":
-        np.testing.assert_array_equal(session.model._fit_y_ref, y[:600])
+        np.testing.assert_array_equal(session.model._fit_y_ref, y[:240])
     else:
         assert session.model._last_fit_meta["method"] == "fit_reml"
 

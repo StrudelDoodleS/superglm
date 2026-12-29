@@ -25,15 +25,11 @@ from superglm.editor.errors import EditorValueError
 from superglm.editor.splice import risk as splice_risk
 from superglm.editor.splice.panel import LEVELS_NOT_DRAWN
 from superglm.editor.widget import EditorWidget
-from tests._splice_editor_cases import (
-    book,
-    build_case,
-    forget_levels_elsewhere,
-    gg_body_case,
-    layer_case,
-    split_case,
-    tail_term,
-)
+from tests._splice_editor_cases import book, compact_case, forget_levels_elsewhere, tail_term
+from tests._splice_editor_cases import compact_layer_case as layer_case
+from tests._splice_editor_cases import compact_split_case as split_case
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server")
 
 U = 10_000.0
 
@@ -53,6 +49,7 @@ def widget_of():
 
 
 def _session(case, **kwargs):
+    kwargs.setdefault("with_se", False)
     return ed.edit(case.splice, train_data=case.train_data, **kwargs)
 
 
@@ -103,7 +100,7 @@ def test_each_risk_carries_each_pieces_own_predictors_with_every_offset_at_zero(
     """The pieces' predictors at the completed risks, every offset at zero: a column offset of
     the chance above (``excluded_split``, whose reference row holds a non-zero ``shift``) and an
     array offset of the body mean (``offset``) included."""
-    case = build_case(kind)
+    case = compact_case(kind)
     widget = widget_of(_session(case))
     payload = widget._risk(RISKS)
     assert payload["kind"] == "splice" and payload["reason"] is None
@@ -171,7 +168,7 @@ def _layer_reference(splice, X, y, counts, a, b) -> dict[str, float]:
 @pytest.mark.parametrize("case", [split_case, layer_case], ids=["split", "layer"])
 def test_the_layer_line_reads_the_validation_split_under_the_splice_in_force(case, widget_of):
     case = case()
-    held = book(n=1_200, seed=7)
+    held = book(n=300, seed=7)
     session = _session(case, validation_data=held)
     widget = widget_of(session)
     layer = {"attachment": 15_000.0, "end": 40_000.0}
@@ -279,7 +276,7 @@ def test_explain_offers_every_trained_level_unless_the_splice_was_saved_before(
     on ``617a73092`` ``body-only`` is refused in all three cases.
     """
     rng = np.random.default_rng(515)
-    group = np.repeat(["body-only", "both-1", "both-2"], [300, 150, 150])
+    group = np.repeat(["body-only", "both-1", "both-2"], [120, 60, 60])
     X = pd.DataFrame({"group": group})
     y = np.minimum(rng.gamma(3.0, 25.0, size=len(X)), 220.0)
     above = (group != "body-only") & (rng.random(len(X)) < 0.3)
@@ -324,7 +321,7 @@ def test_explain_offers_every_trained_level_unless_the_splice_was_saved_before(
 
 
 def test_a_generalized_gamma_body_is_not_drawn_and_says_so(widget_of):
-    widget = widget_of(_session(gg_body_case()))
+    widget = widget_of(_session(compact_case("gg_body")))
     payload = widget._risk(RISKS, layer={"attachment": 20_000.0, "end": 50_000.0})
     assert payload["kind"] == "unavailable"
     assert payload["reason"] == splice_risk.NOT_DRAWN.format(family="GeneralizedGammaLSS")
@@ -343,7 +340,7 @@ def test_a_generalized_gamma_body_is_not_drawn_and_says_so(widget_of):
 def test_a_row_from_the_book_names_the_terms_columns_alone_and_is_taken_back_as_a_risk(widget_of):
     """The chance above's offset column (``shift``) is no term's column: a book row leaves it
     out, so the row asks for a risk the payload completes."""
-    case = build_case("excluded_split")
+    case = compact_case("excluded_split")
     widget = widget_of(_session(case))
     row = widget._risk_row(int(np.flatnonzero(case.counts > 0)[0]))
     assert set(row["values"]) == {"age", "group", "region"}

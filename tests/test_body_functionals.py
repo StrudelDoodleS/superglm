@@ -18,7 +18,7 @@ from superglm.distributional.kernels.generalized_gamma import (
 )
 from tests._generalized_gamma_lss_oracles import (
     mp_log_mean_loading,
-    mp_size_biased_tails,
+    mp_tail,
     near_boundary_shapes,
 )
 
@@ -86,19 +86,18 @@ def test_gamma_and_log_normal_functionals_keep_the_splice_routines_pinned_values
     )
 
 
-def _log_pdf(y, mu, sigma, q):
-    """Prentice generalized gamma log density in location coordinates (``q = 0`` log-normal)."""
-    w = (mpmath.log(y) - mu) / sigma
+def _log_density(mu, sigma, q):
     if q == 0:
-        return -w * w / 2 - mpmath.log(sigma * y) - mpmath.log(2 * mpmath.pi) / 2
+        constant = -mpmath.log(sigma) - mpmath.log(2 * mpmath.pi) / 2
+        return lambda s: constant - ((s - mu) / sigma) ** 2 / 2
     k = 1 / q**2
-    return (
-        mpmath.log(abs(q))
-        + k * mpmath.log(k)
-        - mpmath.loggamma(k)
-        + k * (q * w - mpmath.exp(q * w))
-        - mpmath.log(sigma * y)
-    )
+    constant = mpmath.log(abs(q)) - mpmath.log(sigma) + k * mpmath.log(k) - mpmath.loggamma(k)
+
+    def density(s):
+        z = q * ((s - mu) / sigma)
+        return constant + k * (z - mpmath.exp(z))
+
+    return density
 
 
 def _log_mean(mu, sigma, q):
@@ -140,9 +139,13 @@ def _quad_log_moment(a, b, mu, sigma, q):
     mpmath stops on an absolute error, so the integrand is scaled to 1 at its largest panel end.
     """
     panels = _panels(a, b, mu, sigma, q)
-    log_integrand = lambda s: 2 * s + _log_pdf(mpmath.exp(s), mu, sigma, q)  # noqa: E731
+    log_density = _log_density(mu, sigma, q)
+
+    def log_integrand(s):
+        return s + log_density(s)
+
     shift = max(log_integrand(s) for s in panels)
-    scaled = mpmath.quad(lambda s: mpmath.exp(log_integrand(s) - shift), panels)
+    scaled = mpmath.quadgl(lambda s: mpmath.exp(log_integrand(s) - shift), panels)
     return shift + mpmath.log(scaled)
 
 
@@ -153,7 +156,11 @@ def _tolerance(log_value, relative, a, b, mu, sigma, q):
     ``g`` the integrand in ``log y``; far in a tail that factor is large.  The location carries
     a rounding of about ``u (1 + |mu|)``.
     """
-    log_g = lambda s: 2 * s + _log_pdf(mpmath.exp(s), mu, sigma, q) - log_value  # noqa: E731
+    log_density = _log_density(mu, sigma, q)
+
+    def log_g(s):
+        return s + log_density(s) - log_value
+
     reach = mpmath.fsum(
         sign * mpmath.exp(log_g(mpmath.log(end)))
         for sign, end in ((1, a), (-1, b))
@@ -321,7 +328,7 @@ def test_generalized_gamma_partial_moment_toward_the_finite_mean_boundary(sigma)
         with mpmath.workdps(50):
             mu = mpmath.log(mean) - mp_log_mean_loading(sigma, q)
             ends = [float(mpmath.exp(mu + sigma * t / mpmath.mpf(q))) for t in (0, -1)]
-            tilted = [mp_size_biased_tails(end, mu, sigma, q)[2] for end in ends]
+            tilted = [mp_tail(2, end, mu, sigma, q) for end in ends]
             expected = [
                 float(mpmath.log(mean * moment)) for moment in (tilted[0], tilted[1] - tilted[0])
             ]
@@ -508,10 +515,14 @@ def test_gamma_cdf_where_the_point_lies_below_the_smallest_normal(mean, cv, y, w
 def _window_mean_excess(a, w, mu, sigma, q):
     """``log E[Y - a | a < Y <= a + w]`` by mpmath quadrature, the density scaled to 1 at ``a``."""
     lo, hi = mpmath.mpf(a), mpmath.mpf(a) + mpmath.mpf(w)
-    shift = _log_pdf(lo, mu, sigma, q)
-    density = lambda y: mpmath.exp(_log_pdf(y, mu, sigma, q) - shift)  # noqa: E731
-    ramp = mpmath.quad(lambda y: (y - lo) * density(y), [lo, hi])
-    return mpmath.log(ramp / mpmath.quad(density, [lo, hi]))
+    log_density = _log_density(mu, sigma, q)
+    shift = log_density(mpmath.log(lo))
+
+    def density(y):
+        return mpmath.exp(log_density(mpmath.log(y)) - shift) * (lo / y)
+
+    ramp = mpmath.quadgl(lambda y: (y - lo) * density(y), [lo, hi])
+    return mpmath.log(ramp / mpmath.quadgl(density, [lo, hi]))
 
 
 @pytest.mark.parametrize("case", list(_LAWS))

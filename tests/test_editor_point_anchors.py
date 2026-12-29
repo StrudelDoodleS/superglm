@@ -16,11 +16,13 @@ from superglm.features.constraint import rules_of
 from superglm.structure import read_structure
 from tests._lss_editor_fixtures import open_case
 from tests.test_editor_cv import _Context
-from tests.test_editor_rules import _change, _fit, _lss, _model, _open, _rows
+from tests.test_editor_rules import SMALL, _change, _fit, _lss, _model, _open, _rows
+
+pytestmark = pytest.mark.usefixtures("compact_editor_sessions")
 
 
 def test_anchor_palette_and_staging_keep_the_exact_point_and_export_python():
-    session = _open()
+    session = _open(n=SMALL)
     tools = session_payload(session)["x"]["rule_tools"]
     assert "anchor" in tools["kinds"]
     assert "anchor" not in tools["refused"]
@@ -39,7 +41,7 @@ def test_anchor_palette_and_staging_keep_the_exact_point_and_export_python():
 
 def _multiplier(model, at, parameter=None, rows=None):
     """The curve at ``at`` over its geometric mean on the training rows, from predictions alone."""
-    X = _rows()[0] if rows is None else rows
+    X = _rows(SMALL)[0] if rows is None else rows
     alike = X.assign(**{c: X[c].iloc[0] for c in X if c != "x"})
     read = (alike, alike.iloc[:1].assign(x=float(at)))
     if parameter is None:
@@ -51,7 +53,7 @@ def _multiplier(model, at, parameter=None, rows=None):
 
 def test_a_refitted_anchor_holds_through_every_later_change_undo_and_copy():
     """The value is read off the predictions of each model the editor puts in force."""
-    session = _open()
+    session = _open(n=SMALL)
     anchor = {"kind": "anchor", "at": 8.0, "value": 1.3}
     session.stage_structural("rules", "x", _change(anchor))
     session.refit_pending()
@@ -84,7 +86,7 @@ def test_a_refitted_anchor_holds_through_every_later_change_undo_and_copy():
     reopened = EditorSession.from_model(pickle.loads(pickle.dumps(session.model)))
     assert reopened.export_structure() == session.export_structure()
     built = read_structure(json.loads(session.export_structure())).apply(_model())
-    assert _multiplier(built.fit(*_rows()), 8) == pytest.approx(1.3, rel=1e-8)
+    assert _multiplier(built.fit(*_rows(SMALL)), 8) == pytest.approx(1.3, rel=1e-8)
     while session.model is not session.reference_model:
         session.undo()
     assert _multiplier(session.model, 8) == pytest.approx(free, rel=1e-12)
@@ -94,20 +96,20 @@ def test_a_refitted_anchor_holds_through_every_later_change_undo_and_copy():
 
 def test_a_superlss_hand_edit_and_a_refit_keep_the_anchored_mean():
     """A SuperLSS keeps a hand edit inside its rules, the anchor's among them."""
-    session = open_case(_lss())
+    X, _ = _rows(450)
+    session = open_case(_lss(450), with_se=False)
     session.stage_structural(
         "rules", "mean:x", _change({"kind": "anchor", "at": 8.0, "value": 1.3})
     )
     session.refit_pending()
     fitted = session.model.lss
-    assert _multiplier(fitted, 8, "mean") == pytest.approx(1.3, rel=1e-8)
+    assert _multiplier(fitted, 8, "mean", X) == pytest.approx(1.3, rel=1e-8)
     session.select_x("mean:x", 6, 9).shift("mean:x", 0.2)
     assert session.edited_terms() == ["mean:x"]
     edited = session.to_model()
-    X, _ = _rows()
     moved = edited.predict_link(X)["mean"] - fitted.predict_link(X)["mean"]
     assert np.max(np.abs(moved)) > 0.01  # the edit moved the curve, and not at its point
-    assert _multiplier(edited, 8, "mean") == pytest.approx(1.3, rel=1e-8)
+    assert _multiplier(edited, 8, "mean", X) == pytest.approx(1.3, rel=1e-8)
 
 
 @pytest.mark.parametrize(
@@ -120,7 +122,7 @@ def test_a_superlss_hand_edit_and_a_refit_keep_the_anchored_mean():
     ],
 )
 def test_an_anchor_no_fit_can_hold_is_refused_as_it_is_staged_and_waits_for_nothing(anchors, said):
-    for session, term in ((_open(), "x"), (open_case(_lss()), "mean:x")):
+    for session, term in ((_open(n=SMALL), "x"), (open_case(_lss(450), with_se=False), "mean:x")):
         change = _change({"kind": "increasing"}, *({"kind": "anchor"} | each for each in anchors))
         with pytest.raises(EditorValueError, match=said):
             session.stage_structural("rules", term, change)
@@ -129,7 +131,7 @@ def test_an_anchor_no_fit_can_hold_is_refused_as_it_is_staged_and_waits_for_noth
 
 def test_an_anchor_taken_off_leaves_the_next_rules_their_own_reasons():
     """With its anchor off, a term may reach. What stops a cap then is not the fitted anchor."""
-    X, y = _rows()
+    X, y = _rows(SMALL)
     C = sg.Constraint.fit
     x, area = sg.s("x", k=8, constraint=C.increasing & C.anchor(at=8, value=1.3)), sg.cat("area")
     terms = [x, area, sg.interaction(x, area)]
@@ -141,9 +143,9 @@ def test_an_anchor_taken_off_leaves_the_next_rules_their_own_reasons():
 
 
 def test_every_fold_and_the_final_fit_hold_an_anchor_set_in_the_editor(monkeypatch):
-    X, y = _rows()
-    folds = sg.cross_validate(_model(), X, y, cv=KFold(3), return_estimators=True)
-    session = EditorSession.from_model(_fit(), train_data=(X, y), cv=folds)
+    X, y = _rows(SMALL)
+    folds = sg.cross_validate(_model(), X, y, cv=KFold(2), return_estimators=True)
+    session = EditorSession.from_model(_fit(SMALL), train_data=(X, y), cv=folds)
     session.stage_structural("rules", "x", _change({"kind": "anchor", "at": 8, "value": 1.3}))
     session.refit_pending()
     fits, fit = [], sg.SuperGLM.fit
@@ -155,13 +157,13 @@ def test_every_fold_and_the_final_fit_hold_an_anchor_set_in_the_editor(monkeypat
     monkeypatch.setattr(sg.SuperGLM, "fit", kept)
     run_cv(capture_cv_run(session), _Context())
     fits.append((run_final_fit(capture_final_fit(session), _Context()).model, X))
-    assert [len(rows) for _, rows in fits[:3]] == [1000] * 3 and len(fits) >= 4
+    assert [len(rows) for _, rows in fits[:2]] == [SMALL // 2] * 2 and len(fits) >= 3
     for model, rows in fits:
         assert _multiplier(model, 8, rows=rows) == pytest.approx(1.3, rel=1e-8)
 
 
 def test_inverse_theta_anchor_keeps_the_relativity_the_editor_names():
-    session = open_case(_lss())
+    session = open_case(_lss(450), with_se=False)
     step = session.stage_structural(
         "rules", "theta:x", _change({"kind": "anchor", "at": 8, "value": 1.25})
     )
@@ -173,7 +175,7 @@ def test_inverse_theta_anchor_keeps_the_relativity_the_editor_names():
 
 @pytest.mark.parametrize("case", ["jump", "reach", "identity"])
 def test_anchor_palette_explains_unsupported_combinations(case):
-    X, y = _rows()
+    X, y = _rows(SMALL)
     if case == "identity":
         model = sg.SuperGLM(family="gaussian", terms=[sg.s("x", k=8)]).fit(X, np.log(y))
     elif case == "jump":
@@ -182,7 +184,7 @@ def test_anchor_palette_explains_unsupported_combinations(case):
         model = _model(
             x=sg.s("x", k=8, constraint=sg.Constraint.fit.increasing.with_interactions)
         ).fit(X, y)
-    tools = session_payload(_open(model))["x"]["rule_tools"]
+    tools = session_payload(_open(model, n=SMALL))["x"]["rule_tools"]
     assert "anchor" in tools["kinds"]
     said = {"jump": "jump or a kink", "reach": "With interactions off", "identity": "point anchor"}
     assert said[case] in tools["refused"]["anchor"]

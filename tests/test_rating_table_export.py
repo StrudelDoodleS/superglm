@@ -53,6 +53,7 @@ from superglm.export.summary import (
     build_summary_export_payload,
 )
 from superglm.profiling._scalar import Interval
+from tests._fitted_once import fitted_once
 
 EXPECTED_SUMMARY_TERM_HEADERS = [
     "Term",
@@ -73,6 +74,7 @@ EXPECTED_SUMMARY_TERM_HEADERS = [
 ]
 
 
+@fitted_once
 def _fit_export_model():
     rng = np.random.default_rng(123)
     n = 300
@@ -100,6 +102,7 @@ def _fit_export_model():
     return model, X, y, w
 
 
+@fitted_once
 def _fit_offset_export_model(distinct_terms: int = 2):
     rng = np.random.default_rng(987)
     n = 240
@@ -121,6 +124,7 @@ def _fit_offset_export_model(distinct_terms: int = 2):
     return model, X, y, exposure
 
 
+@fitted_once
 def _fit_term_offset_export_model(distinct_terms: int = 2, *, retain_fit_state: bool = True):
     rng = np.random.default_rng(988)
     n = 240
@@ -220,6 +224,7 @@ def _workbook_values(path) -> dict[str, list[tuple[object, ...]]]:
     }
 
 
+@fitted_once
 def _fit_ordered_export_model():
     rng = np.random.default_rng(20260712)
     levels = [f"L{i}" for i in range(7)]
@@ -245,6 +250,7 @@ def _fit_ordered_export_model():
     return model, levels
 
 
+@fitted_once
 def _fit_selected_away_export_model():
     n = 160
     X = pd.DataFrame(
@@ -263,6 +269,7 @@ def _fit_selected_away_export_model():
     return model
 
 
+@fitted_once
 def _fit_polynomial_categorical_export_model():
     rng = np.random.default_rng(20260713)
     n = 240
@@ -280,6 +287,7 @@ def _fit_polynomial_categorical_export_model():
     return model
 
 
+@fitted_once
 def _fit_large_polynomial_interaction_export_model():
     rng = np.random.default_rng(20260714)
     n = 240
@@ -1001,6 +1009,7 @@ def test_the_ppform_block_records_the_shift_its_own_curve_carries():
     assert np.abs(restored - np.asarray(native.log_relativity, dtype=np.float64)).max() < 1e-12
 
 
+@fitted_once
 def _fit_ppform_refusal_model(seed: int, **spline_kwargs):
     """One monotone-ish age fit, varied only by the spline option under test.
 
@@ -1211,6 +1220,7 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+@fitted_once
 def _fit_ppform_doc_model(age_step=1.0):
     """A spline beside a polynomial, on a covariate with few distinct values.
 
@@ -2371,6 +2381,7 @@ def test_ordered_spline_workbook_keeps_only_global_inference(tmp_path):
         assert row["Significance"] in (None, "")
 
 
+@fitted_once
 def _fit_ordered_specials_export_model():
     rng = np.random.default_rng(20260805)
     ordered = [f"L{i}" for i in range(7)]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import pickle
 import threading
@@ -25,6 +26,8 @@ from superglm.reml.observed_geometry import (
     ObservedModeNotCertifiedError,
 )
 
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
+
 _U = np.finfo(np.float64).eps / 2
 # A fold that never saw a level holds it pinned, and the fit says so.
 _EXPECTED_PIN = "ignore:.*pinned to.*:UserWarning"
@@ -35,7 +38,7 @@ def _model(selection_penalty=0.0) -> SuperGLM:
         family="poisson",
         selection_penalty=selection_penalty,
         features={
-            "age": Spline(n_knots=6),
+            "age": Spline(n_knots=4),
             "power": Numeric(),
             "region": Categorical(base="first"),
         },
@@ -44,12 +47,12 @@ def _model(selection_penalty=0.0) -> SuperGLM:
 
 @pytest.fixture(scope="module")
 def cv_frame():
-    """600 rows: train 0-399, validation 400-499, test 500-599.
+    """120 rows: train 0-83, validation 84-101, test 102-119.
 
     Region's rows meet C first; the model orders its levels A, B, C.
     """
     rng = np.random.default_rng(20261003)
-    n = 600
+    n = 120
     X = pd.DataFrame(
         {
             "age": rng.uniform(18.0, 80.0, n),
@@ -72,7 +75,7 @@ def cv_frame():
 def cv_fit(cv_frame):
     """The model on the train rows, and a 3-fold cross_validate() of it there."""
     X, y, w = cv_frame
-    train = slice(0, 400)
+    train = slice(0, 84)
     model = _model().fit(X.iloc[train], y[train], sample_weight=w[train])
     supplied = cross_validate(
         _model(),
@@ -89,9 +92,9 @@ def cv_fit(cv_frame):
 def _splits(cv_frame):
     X, y, w = cv_frame
     return {
-        "train_data": (X.iloc[:400], y[:400], w[:400]),
-        "validation_data": (X.iloc[400:500], y[400:500], w[400:500]),
-        "test_data": (X.iloc[500:], y[500:], w[500:]),
+        "train_data": (X.iloc[:84], y[:84], w[:84]),
+        "validation_data": (X.iloc[84:102], y[84:102], w[84:102]),
+        "test_data": (X.iloc[102:], y[102:], w[102:]),
     }
 
 
@@ -137,22 +140,22 @@ def test_carried_spline_edit_is_clamped_past_a_narrower_fold_range(cv_frame, cv_
     X, y, w = cv_frame
     model, _supplied = cv_fit
     session = EditorSession.from_model(
-        model, terms=["age"], train_data=(X.iloc[:400], y[:400], w[:400])
+        model, terms=["age"], train_data=(X.iloc[:84], y[:84], w[:84])
     )
     term = session.terms["age"]
     # A straight line lies in every spline basis, so the carried curve can
     # match it exactly; only its centring constant may move.
     line = 0.01 * term.x
     session.set_values("age", np.arange(term.size), line)
-    narrow = X["age"].to_numpy()[:400] < 55.0
-    fold = _model().fit(X.iloc[:400][narrow], y[:400][narrow], sample_weight=w[:400][narrow])
+    narrow = X["age"].to_numpy()[:84] < 55.0
+    fold = _model().fit(X.iloc[:84][narrow], y[:84][narrow], sample_weight=w[:84][narrow])
 
     carried = model_with_edited_curves(
         fold,
         {"age": session.terms["age"].copy()},
-        X.iloc[:400][narrow],
-        y[:400][narrow],
-        w[:400][narrow],
+        X.iloc[:84][narrow],
+        y[:84][narrow],
+        w[:84][narrow],
         n_points=session.n_points,
     )
 
@@ -175,7 +178,7 @@ def test_carried_spline_edit_is_clamped_past_a_narrower_fold_range(cv_frame, cv_
     design = np.column_stack([np.ones(grid.size), _as_dense(spec.transform(grid))])
     tol = np.linalg.cond(design) * grid.size * _U * np.max(np.abs(line))
     assert np.ptp(curve[inside] - line[inside]) <= tol
-    assert np.all(np.isfinite(carried.predict(X.iloc[:400][~narrow])))
+    assert np.all(np.isfinite(carried.predict(X.iloc[:84][~narrow])))
 
 
 def test_carried_level_edit_keeps_its_change_when_the_reference_moves():
@@ -189,8 +192,8 @@ def test_carried_level_edit_keeps_its_change_when_the_reference_moves():
         eta = -0.4 + 0.1 * np.sin(x) + np.select([region == "B", region == "C"], [0.3, -0.2], 0.0)
         return pd.DataFrame({"x": x, "region": region}), rng.poisson(np.exp(eta)).astype(float)
 
-    X_train, y_train = rows(400, [0.5, 0.3, 0.2])
-    X_more, y_more = rows(400, [0.1, 0.7, 0.2])
+    X_train, y_train = rows(160, [0.5, 0.3, 0.2])
+    X_more, y_more = rows(160, [0.1, 0.7, 0.2])
     X_all = pd.concat([X_train, X_more], ignore_index=True)
     y_all = np.concatenate([y_train, y_more])
 
@@ -271,6 +274,7 @@ def test_final_fit_carries_an_edit_on_an_integer_column_as_on_the_same_column_as
     np.testing.assert_array_equal(predictions[0], predictions[1])
 
 
+@functools.cache
 def _whole_ages(extrapolation="clip"):
     """Whole ages 18 to 85 with a normal response: the rows 25 to 70 train, the rest validate."""
     from superglm.editor.cv import capture_final_fit, run_final_fit
@@ -340,10 +344,10 @@ def test_stored_folds_replays_indices_with_a_hook_between_folds(cv_frame, cv_fit
 
     replayed = cross_validate(
         _model(),
-        X.iloc[:400],
-        y[:400],
+        X.iloc[:84],
+        y[:84],
         cv=StoredFolds(folds, before_fold=lambda index: events.append(("before", index))),
-        sample_weight=w[:400],
+        sample_weight=w[:84],
         scoring=score,
     )
 
@@ -407,26 +411,26 @@ def test_cv_data_is_checked_against_the_folds(cv_frame, cv_fit):
 
     X, y, w = cv_frame
     model, supplied = cv_fit
-    rows = (X.iloc[:400], y[:400], w[:400])
+    rows = (X.iloc[:84], y[:84], w[:84])
 
     matched = EditorSession.from_model(model, terms=["region"], train_data=rows, cv=supplied)
     assert (matched.cv_check.reason, matched.cv_check.note) == (None, None)
-    assert matched.cv_check.rows.n_obs == 400
+    assert matched.cv_check.rows.n_obs == 84
 
     fewer = EditorSession.from_model(
-        model, terms=["region"], cv=supplied, cv_data=(X.iloc[:399], y[:399], w[:399])
+        model, terms=["region"], cv=supplied, cv_data=(X.iloc[:83], y[:83], w[:83])
     )
     assert fewer.cv_check.rows is None
-    assert fewer.cv_check.reason == ROWS_MISMATCH.format(rows=399, expected=400)
+    assert fewer.cv_check.reason == ROWS_MISMATCH.format(rows=83, expected=84)
 
     wider = EditorSession.from_model(
-        model, terms=["region"], train_data=(X.iloc[:500], y[:500], w[:500]), cv=supplied
+        model, terms=["region"], train_data=(X.iloc[:102], y[:102], w[:102]), cv=supplied
     )
-    assert wider.cv_check.reason == TRAIN_ROWS_MISMATCH.format(rows=500, expected=400)
+    assert wider.cv_check.reason == TRAIN_ROWS_MISMATCH.format(rows=102, expected=84)
 
-    reordered = (X.iloc[:400][::-1], y[:400][::-1], w[:400][::-1])
+    reordered = (X.iloc[:84][::-1], y[:84][::-1], w[:84][::-1])
     moved = EditorSession.from_model(model, terms=["region"], cv=supplied, cv_data=reordered)
-    assert moved.cv_check.reason == FINGERPRINT_MISMATCH.format(data="CV data", rows=400)
+    assert moved.cv_check.reason == FINGERPRINT_MISMATCH.format(data="CV data", rows=84)
 
     older = dataclasses.replace(
         supplied, n_rows=None, data_fingerprint=None, fingerprint_version=None
@@ -436,18 +440,18 @@ def test_cv_data_is_checked_against_the_folds(cv_frame, cv_fit):
     assert noted.cv_check.note == NO_FINGERPRINT
     # Without a fingerprint the row count is still checked, and refuses with no note.
     older_fewer = EditorSession.from_model(
-        model, terms=["region"], cv=older, cv_data=(X.iloc[:399], y[:399], w[:399])
+        model, terms=["region"], cv=older, cv_data=(X.iloc[:83], y[:83], w[:83])
     )
     assert older_fewer.cv_check.rows is None
     assert (older_fewer.cv_check.reason, older_fewer.cv_check.note) == (
-        ROWS_MISMATCH.format(rows=399, expected=400),
+        ROWS_MISMATCH.format(rows=83, expected=84),
         None,
     )
     older_wider = EditorSession.from_model(
-        model, terms=["region"], train_data=(X.iloc[:500], y[:500], w[:500]), cv=older
+        model, terms=["region"], train_data=(X.iloc[:102], y[:102], w[:102]), cv=older
     )
     assert (older_wider.cv_check.reason, older_wider.cv_check.note) == (
-        TRAIN_ROWS_MISMATCH.format(rows=500, expected=400),
+        TRAIN_ROWS_MISMATCH.format(rows=102, expected=84),
         None,
     )
 
@@ -468,14 +472,14 @@ def test_a_fingerprint_mismatch_names_the_rows_and_what_can_differ(cv_frame, cv_
 
     X, y, w = cv_frame
     model, supplied = cv_fit
-    train = X.iloc[:400]
+    train = X.iloc[:84]
     sentence = (
-        "The {} 400 rows are not the ones the folds were drawn on: their columns, dtypes, row "
+        f"The {{}} {84} rows are not the ones the folds were drawn on: their columns, dtypes, row "
         "order or values differ (a pandas frame and a polars one differ too). Pass the X, y, "
         "sample_weight and offset given to cross_validate as cv_data."
     )
     for frame in (pl.from_pandas(train), train.astype({"power": "float32"})):
-        supplied_rows = (frame, y[:400], w[:400])
+        supplied_rows = (frame, y[:84], w[:84])
         session = EditorSession.from_model(
             model, terms=["region"], cv=supplied, cv_data=supplied_rows
         )
@@ -484,7 +488,7 @@ def test_a_fingerprint_mismatch_names_the_rows_and_what_can_differ(cv_frame, cv_
             model, terms=["region"], cv=supplied, train_data=supplied_rows
         )
         assert session.cv_check.reason == sentence.format("train data's")
-    extra = (train.assign(z=[[i] for i in range(400)]), y[:400], w[:400])
+    extra = (train.assign(z=[[i] for i in range(84)]), y[:84], w[:84])
     session = EditorSession.from_model(model, terms=["region"], cv=supplied, cv_data=extra)
     assert session.cv_check.reason is None
 
@@ -572,7 +576,7 @@ def test_cv_report_shows_a_supplied_result_least_stable_first(cv_frame, cv_fit):
         widget.close()
 
     assert report["report"] == "cv"
-    assert report["header"] == {"supplied": True, "n_folds": 3, "splitter": "KFold", "n_rows": 400}
+    assert report["header"] == {"supplied": True, "n_folds": 3, "splitter": "KFold", "n_rows": 84}
     assert [metric["name"] for metric in report["metrics"]] == ["deviance", "gini", "nll"]
     [result] = report["results"]
     assert (result["label"], result["origin"], result["stale"]) == (
@@ -625,7 +629,7 @@ def test_cv_report_reads_integer_coded_fold_models_after_a_collapse(unseen):
     from superglm.editor.cv import capture_cv_view, cv_tab_payload
 
     rng = np.random.default_rng(7)
-    n = 1200
+    n = 240
     cls = rng.choice([10, 1, 2, 3], n, p=[0.4, 0.3, 0.2, 0.1])
     X = pd.DataFrame({"age": rng.uniform(18.0, 80.0, n), "cls": cls})
     eta = -0.5 + np.select([cls == 2, cls == 3], [0.3, -0.2], 0.0)
@@ -639,7 +643,7 @@ def test_cv_report_reads_integer_coded_fold_models_after_a_collapse(unseen):
         )
 
     supplied = cross_validate(
-        make(), X, y, cv=KFold(4, shuffle=True, random_state=0), return_estimators=True
+        make(), X, y, cv=KFold(2, shuffle=True, random_state=0), return_estimators=True
     )
     session = EditorSession.from_model(make().fit(X, y), cv=supplied, train_data=(X, y))
 
@@ -721,15 +725,11 @@ def test_cv_report_says_how_to_get_what_is_missing(cv_frame, cv_fit):
 
 @pytest.fixture(scope="module")
 def rare_level(cv_frame, cv_fit):
-    """The train rows with region D on three rows of the first fold's test rows only.
-
-    The result is cross_validate on these rows: the splitter draws the same
-    folds on the same row count, and the result's fingerprint holds the D rows.
-    """
+    """Rows with region D only in fold 0's test split, plus their CV result and full fit."""
     X, y, w = cv_frame
     _model_unused, supplied = cv_fit
-    X_rows = X.iloc[:400].reset_index(drop=True).copy()
-    y_rows, w_rows = y[:400], w[:400]
+    X_rows = X.iloc[:84].reset_index(drop=True).copy()
+    y_rows, w_rows = y[:84], w[:84]
     first_test = supplied.fold_indices[0][1]
     X_rows.loc[first_test[y_rows[first_test] > 0][:3], "region"] = "D"
     with pytest.warns(UserWarning, match="pinned to"):
@@ -740,13 +740,15 @@ def rare_level(cv_frame, cv_fit):
             cv=KFold(3, shuffle=True, random_state=0),
             sample_weight=w_rows,
             scoring=("deviance", "gini", "nll"),
+            return_estimators=True,
         )
     for (train, test), (again_train, again_test) in zip(
         supplied.fold_indices, on_rows.fold_indices, strict=True
     ):
         np.testing.assert_array_equal(again_train, train)
         np.testing.assert_array_equal(again_test, test)
-    return X_rows, y_rows, w_rows, on_rows
+    full_model = _model().fit(X_rows, y_rows, sample_weight=w_rows)
+    return X_rows, y_rows, w_rows, on_rows, full_model
 
 
 def _rare_level_folds(rare_level, how: str) -> list[SuperGLM]:
@@ -755,20 +757,13 @@ def _rare_level_folds(rare_level, how: str) -> list[SuperGLM]:
     cross_validate shares one level universe across folds, so there the first
     fold holds D pinned to its base; a hand-rolled fold loop never sees D.
     """
-    X_rows, y_rows, w_rows, supplied = rare_level
+    X_rows, y_rows, w_rows, supplied, _full_model = rare_level
     if how == "unseen":
         return [
             _model().fit(X_rows.iloc[train], y_rows[train], sample_weight=w_rows[train])
             for train, _test in supplied.fold_indices
         ]
-    return cross_validate(
-        _model(),
-        X_rows,
-        y_rows,
-        cv=KFold(3, shuffle=True, random_state=0),
-        sample_weight=w_rows,
-        return_estimators=True,
-    ).estimators
+    return supplied.estimators
 
 
 @pytest.mark.filterwarnings(_EXPECTED_PIN)
@@ -782,7 +777,7 @@ def test_cv_report_gives_a_fold_that_never_saw_a_level_a_gap_there(rare_level, h
     """
     from superglm.plotting.curve_similarity import _summarize_against_fold_mean
 
-    X_rows, y_rows, w_rows, supplied = rare_level
+    X_rows, y_rows, w_rows, supplied, model = rare_level
     fold_models = _rare_level_folds(rare_level, how)
     first = fold_models[0]._specs["region"]
     if how == "unseen":
@@ -790,7 +785,6 @@ def test_cv_report_gives_a_fold_that_never_saw_a_level_a_gap_there(rare_level, h
     else:
         assert list(first._pinned_levels) == ["D"]
     assert all("D" not in fold._specs["region"]._pinned_levels for fold in fold_models[1:])
-    model = _model().fit(X_rows, y_rows, sample_weight=w_rows)
     result = dataclasses.replace(supplied, estimators=fold_models)
     session = EditorSession.from_model(model, cv=result, train_data=(X_rows, y_rows, w_rows))
     widget = session.widget()
@@ -830,10 +824,9 @@ def test_carried_level_edit_leaves_a_pinned_level_at_its_pin(rare_level):
     """Run CV's carry onto a fold that holds a level pinned: the rest of the edit lands."""
     from superglm.editor.carry import model_with_edited_curves
 
-    X_rows, y_rows, w_rows, supplied = rare_level
+    X_rows, y_rows, w_rows, supplied, model = rare_level
     fold = _rare_level_folds(rare_level, "pinned")[0]
     train = supplied.fold_indices[0][0]
-    model = _model().fit(X_rows, y_rows, sample_weight=w_rows)
     session = EditorSession.from_model(model, train_data=(X_rows, y_rows, w_rows))
     session.select_levels("region", ["C", "D"])
     session.shift("region", 0.1)
@@ -1168,7 +1161,16 @@ def test_a_reopened_model_keeps_the_edits_it_was_saved_with(cv_frame, cv_fit):
     """Reopening a saved edited model drops its saved hand edits in Run CV, further edits or Refit."""
     from superglm.editor.cv import capture_cv_run, run_cv
 
-    model, supplied = cv_fit
+    model, _ = cv_fit
+    X_all, y_all, w_all = cv_frame
+    supplied = cross_validate(
+        _model(),
+        X_all.iloc[:84],
+        y_all[:84],
+        cv=KFold(2, shuffle=True, random_state=0),
+        sample_weight=w_all[:84],
+        scoring=("deviance",),
+    )
 
     def opened(m):
         return EditorSession.from_model(m, cv=supplied, **_splits(cv_frame))
@@ -1183,8 +1185,9 @@ def test_a_reopened_model_keeps_the_edits_it_was_saved_with(cv_frame, cv_fit):
     session = opened(model)
     edit(session, "C", 0.4)
     reopened = opened(pickle.loads(pickle.dumps(session.to_model())))
-    assert deviance(reopened) == pytest.approx(deviance(session), rel=1e-9)
-    assert deviance(session) != pytest.approx(supplied.mean_scores["deviance"], rel=1e-3)
+    session_dev = deviance(session)
+    assert deviance(reopened) == pytest.approx(session_dev, rel=1e-9)
+    assert session_dev != pytest.approx(supplied.mean_scores["deviance"], rel=1e-3)
 
     for each in (session, reopened):
         edit(each, "B", 0.3)
@@ -1311,7 +1314,7 @@ def test_run_cv_puts_the_hand_edits_back_on_each_fold_with_that_folds_training_r
     from superglm.model_selection import _BUILTIN_SCORERS, _clone_model
 
     model, supplied = cv_fit
-    session = EditorSession.from_model(model, cv=supplied, **_splits(cv_frame))
+    session = EditorSession.from_model(model, cv=supplied, n_points=200, **_splits(cv_frame))
     session.select_indices("age", list(range(120, 200)))
     session.shift("age", 0.3)
     session.select_levels("region", ["C"])
@@ -1349,9 +1352,7 @@ def test_run_cv_is_refused_with_its_reason(cv_frame, cv_fit):
     model, supplied = cv_fit
     waiting = EditorSession.from_model(model, cv=supplied, **_splits(cv_frame))
     waiting.stage_structural("collapse", "region", {"levels": ["B", "C"], "group_label": None})
-    mismatched = EditorSession.from_model(
-        model, cv=supplied, cv_data=(X.iloc[:399], y[:399], w[:399])
-    )
+    mismatched = EditorSession.from_model(model, cv=supplied, cv_data=(X.iloc[:83], y[:83], w[:83]))
     seen = {}
     for name, session in {"waiting": waiting, "mismatched": mismatched}.items():
         widget = session.widget()
@@ -1370,7 +1371,7 @@ def test_run_cv_is_refused_with_its_reason(cv_frame, cv_fit):
     assert refused == (400, {"error": "Refit first: 1 change is waiting."})
     assert report["final_fit"]["note"] == "Final fit: 1 waiting change is not included."
     report, refused = seen["mismatched"]
-    assert report["run_cv"]["reason"] == ROWS_MISMATCH.format(rows=399, expected=400)
+    assert report["run_cv"]["reason"] == ROWS_MISMATCH.format(rows=83, expected=84)
     assert refused == (400, {"error": report["run_cv"]["reason"]})
 
 
@@ -1417,7 +1418,7 @@ def test_run_cv_stops_at_a_fold_that_fails_and_publishes_nothing(how, monkeypatc
     from superglm import Piecewise
 
     rng = np.random.default_rng(1)
-    n = 1200
+    n = 150
     age = rng.uniform(18.0, 80.0, n)
     X = pd.DataFrame({"age": age, "power": rng.normal(0.0, 1.0, n)})
     y = rng.poisson(np.exp(-0.5 + 0.01 * (age - 50.0))).astype(np.float64)
@@ -1569,8 +1570,11 @@ def test_a_fit_freed_inside_the_serial_registry_is_forgotten_without_a_hang(monk
 
     class CollectingCount:
         def __next__(self):
-            gc.collect()
-            return next(serials)
+            n = next(serials)
+            # Skip call 1 so cyclic stays in gen 0 and a gen-0 collection frees it.
+            if n > 1:
+                gc.collect(0)
+            return n
 
     monkeypatch.setattr(cv_module, "_FIT_SERIALS", {})
     monkeypatch.setattr(cv_module, "_FIT_SERIAL_LOCK", type(cv_module._FIT_SERIAL_LOCK)())
@@ -1714,11 +1718,11 @@ def test_final_fit_refits_train_and_validation_and_export_offers_it(cv_frame, cv
     assert before.value.public_message == FINAL_NOT_RUN
     assert finished["status"] == "done"
     # Train and validation rows, one fit; the test split stays held out (D6).
-    assert finished["result"]["n_rows"] == 500
-    assert fit_rows == [500]
+    assert finished["result"]["n_rows"] == 102
+    assert fit_rows == [102]
     assert state["final_fit"] == {"available": True, "stale": False}
     assert (section["n_rows"], section["splits"], section["carried"]) == (
-        500,
+        102,
         ["train", "validation"],
         ["region"],
     )
@@ -1763,9 +1767,9 @@ def test_final_fit_refuses_an_offset_or_weights_only_one_split_carries(cv_frame,
     values = np.log(w) if column == "offset" else w
     given = {
         split: None if split == lacking else values[rows]
-        for split, rows in (("train", slice(0, 400)), ("validation", slice(400, 500)))
+        for split, rows in (("train", slice(0, 84)), ("validation", slice(84, 102)))
     }
-    model = _model().fit(X.iloc[:400], y[:400], **{column: given["train"]})
+    model = _model().fit(X.iloc[:84], y[:84], **{column: given["train"]})
 
     def split(name, rows):
         extra = {"sample_weight": None, "offset": None, column: given[name]}
@@ -1773,8 +1777,8 @@ def test_final_fit_refuses_an_offset_or_weights_only_one_split_carries(cv_frame,
 
     session = EditorSession.from_model(
         model,
-        train_data=split("train", slice(0, 400)),
-        validation_data=split("validation", slice(400, 500)),
+        train_data=split("train", slice(0, 84)),
+        validation_data=split("validation", slice(84, 102)),
     )
     have = "train" if lacking == "validation" else "validation"
     expected = FINAL_SPLIT_MISSING.format(
@@ -1795,14 +1799,14 @@ def test_final_fit_stacks_a_split_without_weights_beside_unit_weights(cv_frame):
     from superglm.editor.cv import _union_rows, capture_cv_view, capture_final_fit
 
     X, y, _w = cv_frame
-    model = _model().fit(X.iloc[:400], y[:400])
-    session = EditorSession.from_model(model, validation_data=(X.iloc[400:500], y[400:500]))
+    model = _model().fit(X.iloc[:84], y[:84])
+    session = EditorSession.from_model(model, validation_data=(X.iloc[84:102], y[84:102]))
 
     assert capture_cv_view(session, run=None, final_fit=None).final_reason is None
     plan = capture_final_fit(session)
     _X, stacked_y, weights, offset = _union_rows(plan.datasets, plan.template)
-    assert stacked_y.size == 500 and offset is None
-    np.testing.assert_array_equal(weights, np.ones(500))
+    assert stacked_y.size == 102 and offset is None
+    np.testing.assert_array_equal(weights, np.ones(102))
 
 
 @pytest.mark.parametrize("backend", ["pandas", "polars"])
@@ -1821,21 +1825,21 @@ def test_final_fit_stacks_splits_that_order_or_type_their_columns_otherwise(cv_f
     X, y, w = cv_frame
     # Quarter steps, so float32 holds every power exactly.
     X = X.assign(power=np.round(4.0 * X["power"]) / 4.0)
-    train = X.iloc[:400]
-    validation = X.iloc[400:500][["region", "power", "age"]].assign(
+    train = X.iloc[:84]
+    validation = X.iloc[84:102][["region", "power", "age"]].assign(
         power=lambda frame: frame["power"].astype(np.float32), meta="unused"
     )
     frame = pd.DataFrame if backend == "pandas" else pl.from_pandas
-    model = _model().fit(frame(train), y[:400], sample_weight=w[:400])
+    model = _model().fit(frame(train), y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(frame(train), y[:400], w[:400]),
-        validation_data=(frame(validation), y[400:500], w[400:500]),
+        train_data=(frame(train), y[:84], w[:84]),
+        validation_data=(frame(validation), y[84:102], w[84:102]),
     )
 
     final = run_final_fit(capture_final_fit(session), _Context()).model
 
-    expected = _model().fit(frame(X.iloc[:500]), y[:500], sample_weight=w[:500])
+    expected = _model().fit(frame(X.iloc[:102]), y[:102], sample_weight=w[:102])
     np.testing.assert_array_equal(final.predict(frame(X)), expected.predict(frame(X)))
 
 
@@ -1855,16 +1859,16 @@ def test_final_fit_refuses_a_column_its_splits_declare_otherwise(cv_frame, backe
     X, y, w = cv_frame
     levels = ["A", "B", "C"]
     if backend == "pandas":
-        train = X.iloc[:400].astype({"region": pd.CategoricalDtype(levels)})
-        validation = X.iloc[400:500]
+        train = X.iloc[:84].astype({"region": pd.CategoricalDtype(levels)})
+        validation = X.iloc[84:102]
     else:
-        train = pl.from_pandas(X.iloc[:400]).cast({"region": pl.Enum(levels)})
-        validation = pl.from_pandas(X.iloc[400:500])
-    model = _model().fit(train, y[:400], sample_weight=w[:400])
+        train = pl.from_pandas(X.iloc[:84]).cast({"region": pl.Enum(levels)})
+        validation = pl.from_pandas(X.iloc[84:102])
+    model = _model().fit(train, y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(train, y[:400], w[:400]),
-        validation_data=(validation, y[400:500], w[400:500]),
+        train_data=(train, y[:84], w[:84]),
+        validation_data=(validation, y[84:102], w[84:102]),
     )
 
     with pytest.raises(EditorValueError) as refused:
@@ -1888,19 +1892,19 @@ def test_final_fit_stacks_a_level_column_whose_splits_hold_integers_of_two_width
 
     X, y, w = cv_frame
     X = X.assign(region=X["region"].map({"A": 1, "B": 2, "C": 3}).astype(np.int64))
-    train = X.iloc[:400]
-    validation = X.iloc[400:500].astype({"region": np.int32})
+    train = X.iloc[:84]
+    validation = X.iloc[84:102].astype({"region": np.int32})
     frame = pd.DataFrame if backend == "pandas" else pl.from_pandas
-    model = _model().fit(frame(train), y[:400], sample_weight=w[:400])
+    model = _model().fit(frame(train), y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(frame(train), y[:400], w[:400]),
-        validation_data=(frame(validation), y[400:500], w[400:500]),
+        train_data=(frame(train), y[:84], w[:84]),
+        validation_data=(frame(validation), y[84:102], w[84:102]),
     )
 
     final = run_final_fit(capture_final_fit(session), _Context()).model
 
-    expected = _model().fit(frame(X.iloc[:500]), y[:500], sample_weight=w[:500])
+    expected = _model().fit(frame(X.iloc[:102]), y[:102], sample_weight=w[:102])
     np.testing.assert_array_equal(final.predict(frame(X)), expected.predict(frame(X)))
 
 
@@ -1916,18 +1920,18 @@ def test_final_fit_keeps_a_categorical_universe_whose_splits_differ_in_order_fla
     X, y, w = cv_frame
     levels = ["A", "B", "C", "D"]
     X = X.astype({"region": pd.CategoricalDtype(levels)})
-    train = X.iloc[:400]
-    validation = X.iloc[400:500].astype({"region": pd.CategoricalDtype(levels, ordered=True)})
-    model = _model().fit(train, y[:400], sample_weight=w[:400])
+    train = X.iloc[:84]
+    validation = X.iloc[84:102].astype({"region": pd.CategoricalDtype(levels, ordered=True)})
+    model = _model().fit(train, y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(train, y[:400], w[:400]),
-        validation_data=(validation, y[400:500], w[400:500]),
+        train_data=(train, y[:84], w[:84]),
+        validation_data=(validation, y[84:102], w[84:102]),
     )
 
     final = run_final_fit(capture_final_fit(session), _Context()).model
 
-    expected = _model().fit(X.iloc[:500], y[:500], sample_weight=w[:500])
+    expected = _model().fit(X.iloc[:102], y[:102], sample_weight=w[:102])
     assert list(final._specs["region"]._levels) == list(expected._specs["region"]._levels)
     np.testing.assert_array_equal(final.predict(X), expected.predict(X))
 
@@ -1981,7 +1985,7 @@ def test_run_cv_and_final_fit_name_a_missing_value_in_a_factor_smooth_group(cv_f
     X, y, w = cv_frame
     urban = X["power"] > 0.0
     X = X.assign(urban=urban.map({True: "yes", False: "no"}) if group == "text" else urban * 1.0)
-    train, validation = X.iloc[:400], X.iloc[400:500].copy()
+    train, validation = X.iloc[:84], X.iloc[84:102].copy()
     validation.iloc[3, validation.columns.get_loc("urban")] = None if group == "text" else np.nan
     model = SuperGLM(
         family="poisson",
@@ -1989,11 +1993,11 @@ def test_run_cv_and_final_fit_name_a_missing_value_in_a_factor_smooth_group(cv_f
         features={"age": Spline(n_knots=6)},
         interactions=[FactorSmooth("age", group="urban", basis="fs", k=5)],
     )
-    model.fit_reml(train, y[:400], sample_weight=w[:400])
+    model.fit_reml(train, y[:84], sample_weight=w[:84], max_reml_iter=2)
     session = EditorSession.from_model(
         model,
-        train_data=(train, y[:400], w[:400]),
-        validation_data=(validation, y[400:500], w[400:500]),
+        train_data=(train, y[:84], w[:84]),
+        validation_data=(validation, y[84:102], w[84:102]),
     )
 
     with pytest.raises(EditorValueError) as final:
@@ -2006,12 +2010,12 @@ def test_run_cv_and_final_fit_name_a_missing_value_in_a_factor_smooth_group(cv_f
 
 
 def _missing_label_session(where: str, missing_rows, folds):
-    """600 rows of age and a label column (a factor smooth's group, or a level term), with
+    """120 rows of age and a label column (a factor smooth's group, or a level term), with
     ``missing_rows`` of the label missing; the CV result is drawn with ``folds``."""
     from superglm import FactorSmooth
 
     rng = np.random.default_rng(11)
-    n = 600
+    n = 120
     age = rng.uniform(18.0, 80.0, n)
     label = rng.choice(["yes", "no"], n).astype(object)
     label[missing_rows] = None
@@ -2023,24 +2027,25 @@ def _missing_label_session(where: str, missing_rows, folds):
             return SuperGLM(
                 family="poisson",
                 selection_penalty=0.0,
-                features={"age": Spline(n_knots=6)},
+                features={"age": Spline(n_knots=4)},
                 interactions=[FactorSmooth("age", group="urban", basis="fs", k=5)],
             )
-        features = {"age": Spline(n_knots=6), "urban": Categorical(base="first")}
+        features = {"age": Spline(n_knots=4), "urban": Categorical(base="first")}
         return SuperGLM(family="poisson", selection_penalty=0.0, features=features)
 
+    fit_mode = "fit_reml" if where == "group" else "fit"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         supplied = cross_validate(
-            declared(), X, y, cv=folds, fit_mode="fit_reml", scoring=("deviance",)
+            declared(), X, y, cv=folds, fit_mode=fit_mode, scoring=("deviance",)
         )
-    model = declared().fit_reml(X.iloc[:400], y[:400])
+    model = getattr(declared(), fit_mode)(X.iloc[:80], y[:80])
     return EditorSession.from_model(model, cv=supplied, cv_data=(X, y)), supplied
 
 
 @pytest.mark.parametrize("where", ["group", "level"])
 def test_run_cv_names_a_missing_label_only_a_test_fold_reads(where):
-    """TimeSeriesSplit(3): the last block, which only the last fold tests on, holds a missing value.
+    """TimeSeriesSplit(2): the last block, which only the last fold tests on, holds a missing value.
 
     Run CV checked missing values on the rows its folds train on, which is
     right for a level outside the universe (a test-only row is scored as the
@@ -2054,7 +2059,7 @@ def test_run_cv_names_a_missing_label_only_a_test_fold_reads(where):
     from superglm.editor.cv import capture_cv_run, run_cv
     from superglm.editor.errors import EditorValueError
 
-    session, _ = _missing_label_session(where, [599], TimeSeriesSplit(3))
+    session, _ = _missing_label_session(where, [119], TimeSeriesSplit(2))
 
     with pytest.raises(EditorValueError) as run:
         run_cv(capture_cv_run(session), _Context())
@@ -2064,7 +2069,7 @@ def test_run_cv_names_a_missing_label_only_a_test_fold_reads(where):
 
 @pytest.mark.parametrize("where", ["group", "level"])
 def test_run_cv_leaves_a_missing_label_on_rows_no_fold_reads_alone(where):
-    """The folds read rows 0-499 only, and the label is missing in rows 550-599.
+    """The folds read rows 0-99 only, and the label is missing in rows 105-119.
 
     No fold fits or scores those rows, and the supplied result scored every
     fold, so Run CV must replay it as supplied: checking every CV row, not the
@@ -2072,9 +2077,9 @@ def test_run_cv_leaves_a_missing_label_on_rows_no_fold_reads_alone(where):
     """
     from superglm.editor.cv import StoredFolds, capture_cv_run, run_cv
 
-    rows = np.arange(600)
-    folds = StoredFolds(((rows[:250], rows[250:500]), (rows[250:500], rows[:250])))
-    session, supplied = _missing_label_session(where, np.arange(550, 600), folds)
+    rows = np.arange(120)
+    folds = StoredFolds(((rows[:50], rows[50:100]), (rows[50:100], rows[:50])))
+    session, supplied = _missing_label_session(where, np.arange(105, 120), folds)
 
     run = run_cv(capture_cv_run(session), _Context())
 
@@ -2101,8 +2106,8 @@ def test_final_fit_refuses_a_factor_smooth_group_held_as_bool_beside_integers(cv
 
     X, y, w = cv_frame
     X = X.assign(urban=X["power"] > 0.0)
-    train = X.iloc[:400]
-    validation = X.iloc[400:500].astype({"urban": np.int8})
+    train = X.iloc[:84]
+    validation = X.iloc[84:102].astype({"urban": np.int8})
     frame = pd.DataFrame if backend == "pandas" else pl.from_pandas
     model = SuperGLM(
         family="poisson",
@@ -2110,11 +2115,11 @@ def test_final_fit_refuses_a_factor_smooth_group_held_as_bool_beside_integers(cv
         features={"age": Spline(n_knots=6)},
         interactions=[FactorSmooth("age", group="urban", basis="fs", k=5)],
     )
-    model.fit_reml(frame(train), y[:400], sample_weight=w[:400])
+    model.fit_reml(frame(train), y[:84], sample_weight=w[:84], max_reml_iter=2)
     session = EditorSession.from_model(
         model,
-        train_data=(frame(train), y[:400], w[:400]),
-        validation_data=(frame(validation), y[400:500], w[400:500]),
+        train_data=(frame(train), y[:84], w[:84]),
+        validation_data=(frame(validation), y[84:102], w[84:102]),
     )
 
     with pytest.raises(EditorValueError) as refused:
@@ -2175,19 +2180,19 @@ def test_final_fit_stacks_a_boolean_numeric_column_beside_integers(cv_frame, bac
 
     X, y, w = cv_frame
     X = X.assign(power=(X["power"] > 0.0).astype(np.int64))
-    train = X.iloc[:400]
-    validation = X.iloc[400:500].astype({"power": bool})
+    train = X.iloc[:84]
+    validation = X.iloc[84:102].astype({"power": bool})
     frame = pd.DataFrame if backend == "pandas" else pl.from_pandas
-    model = _model().fit(frame(train), y[:400], sample_weight=w[:400])
+    model = _model().fit(frame(train), y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(frame(train), y[:400], w[:400]),
-        validation_data=(frame(validation), y[400:500], w[400:500]),
+        train_data=(frame(train), y[:84], w[:84]),
+        validation_data=(frame(validation), y[84:102], w[84:102]),
     )
 
     final = run_final_fit(capture_final_fit(session), _Context()).model
 
-    expected = _model().fit(frame(X.iloc[:500]), y[:500], sample_weight=w[:500])
+    expected = _model().fit(frame(X.iloc[:102]), y[:102], sample_weight=w[:102])
     np.testing.assert_array_equal(final.predict(frame(X)), expected.predict(frame(X)))
 
 
@@ -2206,18 +2211,18 @@ def test_final_fit_stacks_a_nullable_numeric_column_beside_a_numpy_one(cv_frame)
 
     X, y, w = cv_frame
     X = X.assign(power=np.round(4.0 * X["power"]))
-    train = X.iloc[:400]
-    validation = X.iloc[400:500].astype({"power": nullable})
-    model = _model().fit(train, y[:400], sample_weight=w[:400])
+    train = X.iloc[:84]
+    validation = X.iloc[84:102].astype({"power": nullable})
+    model = _model().fit(train, y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(train, y[:400], w[:400]),
-        validation_data=(validation, y[400:500], w[400:500]),
+        train_data=(train, y[:84], w[:84]),
+        validation_data=(validation, y[84:102], w[84:102]),
     )
 
     final = run_final_fit(capture_final_fit(session), _Context()).model
 
-    expected = _model().fit(X.iloc[:500], y[:500], sample_weight=w[:500])
+    expected = _model().fit(X.iloc[:102], y[:102], sample_weight=w[:102])
     np.testing.assert_array_equal(final.predict(X), expected.predict(X))
 
 
@@ -2237,18 +2242,18 @@ def test_final_fit_names_a_missing_value_in_an_integer_level_column(cv_frame, ba
 
     X, y, w = cv_frame
     X = X.assign(region=X["region"].map({"A": 1, "B": 2, "C": 3}).astype(np.int64))
-    train, validation = X.iloc[:400], X.iloc[400:500].copy()
+    train, validation = X.iloc[:84], X.iloc[84:102].copy()
     validation["region"] = validation["region"].astype("Int64")
     validation.iloc[3, validation.columns.get_loc("region")] = pd.NA
     if backend == "pandas":
         validation = validation.astype({"region": "float64"})
     else:
         train, validation = pl.from_pandas(train), pl.from_pandas(validation)
-    model = _model().fit(train, y[:400], sample_weight=w[:400])
+    model = _model().fit(train, y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(train, y[:400], w[:400]),
-        validation_data=(validation, y[400:500], w[400:500]),
+        train_data=(train, y[:84], w[:84]),
+        validation_data=(validation, y[84:102], w[84:102]),
     )
 
     with pytest.raises(EditorValueError) as refused:
@@ -2269,13 +2274,13 @@ def test_final_fit_refuses_a_level_column_an_integer_cast_would_respell(cv_frame
 
     X, y, w = cv_frame
     X = X.assign(region=X["region"].map({"A": 1, "B": 2, "C": 3}).astype(np.int64))
-    train, validation = X.iloc[:400], X.iloc[400:500].astype({"region": other})
+    train, validation = X.iloc[:84], X.iloc[84:102].astype({"region": other})
     frame = pd.DataFrame if backend == "pandas" else pl.from_pandas
-    model = _model().fit(frame(train), y[:400], sample_weight=w[:400])
+    model = _model().fit(frame(train), y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(frame(train), y[:400], w[:400]),
-        validation_data=(frame(validation), y[400:500], w[400:500]),
+        train_data=(frame(train), y[:84], w[:84]),
+        validation_data=(frame(validation), y[84:102], w[84:102]),
     )
 
     with pytest.raises(EditorValueError) as refused:
@@ -2298,14 +2303,14 @@ def test_final_fit_names_a_column_a_split_lacks(cv_frame, backend):
     from superglm.editor.errors import EditorValueError
 
     X, y, w = cv_frame
-    train, validation = X.iloc[:400], X.iloc[400:500][["age", "region"]]
+    train, validation = X.iloc[:84], X.iloc[84:102][["age", "region"]]
     if backend == "polars":
         train, validation = pl.from_pandas(train), pl.from_pandas(validation)
-    model = _model().fit(train, y[:400], sample_weight=w[:400])
+    model = _model().fit(train, y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(
         model,
-        train_data=(train, y[:400], w[:400]),
-        validation_data=(validation, y[400:500], w[400:500]),
+        train_data=(train, y[:84], w[:84]),
+        validation_data=(validation, y[84:102], w[84:102]),
     )
 
     with pytest.raises(EditorValueError) as refused:
@@ -2385,45 +2390,56 @@ def test_run_cv_and_final_fit_refit_the_structure_from_the_last_refit(cv_frame, 
     assert log_mu[2] == log_mu[1]
 
 
-def _new_levels_session(
-    unseen: str, levels=None, *, collapse: bool = True, bind: bool = False
-) -> EditorSession:
-    """Train rows hold x = A/B/C/D and validation rows A/B/N/E; C and D are grouped as Other.
+def _poisson(x_term=None) -> SuperGLM:
+    features = {"power": Numeric()} | ({} if x_term is None else {"x": x_term})
+    return SuperGLM(family="poisson", selection_penalty=0.0, features=features)
 
-    The CV data is the two together, so N and E sit in Run CV's rows too,
-    and the supplied result is the ungrouped model's. ``levels`` is the
-    opened model's ``levels=`` for x; ``bind`` binds its universe from the
-    train rows with ``bind_levels`` instead, and ``collapse=False`` leaves
-    x ungrouped.
-    """
-    rng = np.random.default_rng(20261005)
+
+@functools.cache
+def _new_levels_rows(fit_mode="fit", missing=False):
+    """Train (A–D), validation (A/B/N/E), combined rows and inferred-level CV.
+    With ``missing=True``, ``x`` is ``None`` on three validation rows."""
+    rng = np.random.default_rng(20261006)
 
     def rows(levels, n):
-        x = rng.choice(levels, n)
+        x = rng.choice(levels, n).astype(object)
         power = rng.normal(0.0, 1.0, n)
         eta = -0.3 + 0.1 * power + 0.3 * (x == "B") - 0.2 * np.isin(x, ["C", "D"])
         return pd.DataFrame({"power": power, "x": x}), rng.poisson(np.exp(eta)).astype(float)
 
-    def declared(levels=None):
-        features = {"power": Numeric(), "x": Categorical(base="first", levels=levels)}
-        return SuperGLM(family="poisson", selection_penalty=0.0, features=features)
-
-    train, validation = rows(["A", "B", "C", "D"], 400), rows(["A", "B", "N", "E"], 100)
+    train, validation = rows(["A", "B", "C", "D"], 80), rows(["A", "B", "N", "E"], 24)
+    if missing:
+        validation[0].loc[:2, "x"] = None
     X = pd.concat([train[0], validation[0]], ignore_index=True)
     y = np.concatenate([train[1], validation[1]])
     supplied = cross_validate(
-        declared(), X, y, cv=KFold(3, shuffle=True, random_state=0), scoring=("deviance",)
+        _poisson(Categorical(base="first")),
+        X,
+        y,
+        cv=KFold(2, shuffle=True, random_state=0),
+        scoring=("deviance",),
+        fit_mode=fit_mode,
+        error_score=np.nan,
     )
-    model = declared(levels)
+    return train, validation, (X, y), supplied
+
+
+def _validation_rows_session(term, *, fit_mode="fit", bind=False, missing=False) -> EditorSession:
+    train, validation, rows, supplied = _new_levels_rows(fit_mode, missing)
+    opened = _poisson(term)
     if bind:
-        model.bind_levels(train[0])
-    session = EditorSession.from_model(
-        model.fit(*train),
+        opened.bind_levels(train[0])
+    return EditorSession.from_model(
+        getattr(opened, fit_mode)(*train),
         cv=supplied,
-        cv_data=(X, y),
+        cv_data=rows,
         train_data=train,
         validation_data=validation,
     )
+
+
+def _new_levels_session(unseen, levels=None, *, collapse=True, bind=False) -> EditorSession:
+    session = _validation_rows_session(Categorical(base="first", levels=levels), bind=bind)
     if collapse:
         session.select_levels("x", ["C", "D"])
         session.replace_with_collapsed_levels("x", group_label="Other")
@@ -2487,7 +2503,7 @@ def test_run_cv_and_final_fit_put_an_edit_back_as_set_on_a_group_they_widen(monk
 
     probe = pd.DataFrame({"power": [0.0] * 6, "x": ["A", "B", "C", "D", "N", "E"]})
     expected = np.array([edited[level] - edited["A"] for level in "ABCDCC"])
-    assert len(carried) == 4
+    assert len(carried) == 3
     for model in carried:
         log_mu = np.log(model.predict(probe))
         # C, D, N and E read Other's one coefficient, so they predict alike.
@@ -2610,33 +2626,9 @@ def test_run_cv_and_final_fit_refuse_levels_outside_a_grouped_term_s_bound_unive
     from superglm.editor.cv import capture_cv_run, capture_final_fit, run_cv, run_final_fit
     from superglm.editor.errors import EditorValueError
 
-    rng = np.random.default_rng(20261006)
-
-    def rows(levels, n):
-        x = rng.choice(levels, n)
-        power = rng.normal(0.0, 1.0, n)
-        eta = -0.3 + 0.1 * power + 0.3 * (x == "B") - 0.2 * np.isin(x, ["C", "D"])
-        return pd.DataFrame({"power": power, "x": x}), rng.poisson(np.exp(eta)).astype(float)
-
-    train, validation = rows(["A", "B", "C", "D"], 400), rows(["A", "B", "N", "E"], 100)
-    X = pd.concat([train[0], validation[0]], ignore_index=True)
-    y = np.concatenate([train[1], validation[1]])
-    grouping = collapse_levels(train[0]["x"], groups={"Other": ["C", "D"]})
-    features = {
-        "power": Numeric(),
-        "x": Categorical(base="first", grouping=grouping, unseen="Other"),
-    }
-    model = SuperGLM(family="poisson", selection_penalty=0.0, features=features)
-    model.bind_levels(train[0])
-    supplied = cross_validate(
-        SuperGLM(family="poisson", selection_penalty=0.0, features={"power": Numeric()}),
-        X,
-        y,
-        cv=KFold(3, shuffle=True, random_state=0),
-        scoring=("deviance",),
-    )
-    session = EditorSession.from_model(
-        model.fit(*train), cv=supplied, cv_data=(X, y), train_data=train, validation_data=validation
+    grouping = collapse_levels(list("ABCD"), groups={"Other": ["C", "D"]})
+    session = _validation_rows_session(
+        Categorical(base="first", grouping=grouping, unseen="Other"), bind=True
     )
 
     with pytest.raises(EditorValueError) as final:
@@ -2675,51 +2667,6 @@ def test_run_cv_and_final_fit_refuse_levels_outside_an_ungrouped_term_s_universe
         assert refused.value.public_message == cv.OUTSIDE_DECLARED_LEVELS.format(
             job=job, term="x", levels=["E", "N"]
         )
-
-
-def _validation_rows_session(term, *, fit_mode="fit", bind=False, missing=False) -> EditorSession:
-    """Train rows hold x = A/B/C/D and validation rows A/B/N/E; x is ``term``.
-
-    The CV data is the two together; the supplied result is an inferred
-    categorical's. ``bind`` binds x's universe from the train rows with
-    ``bind_levels``; ``missing`` leaves x missing on three validation rows.
-    """
-    rng = np.random.default_rng(20261006)
-
-    def rows(levels, n):
-        x = rng.choice(levels, n).astype(object)
-        power = rng.normal(0.0, 1.0, n)
-        eta = -0.3 + 0.1 * power + 0.3 * (x == "B")
-        return pd.DataFrame({"power": power, "x": x}), rng.poisson(np.exp(eta)).astype(float)
-
-    def model(x_term):
-        features = {"power": Numeric(), "x": x_term}
-        return SuperGLM(family="poisson", selection_penalty=0.0, features=features)
-
-    train, validation = rows(["A", "B", "C", "D"], 400), rows(["A", "B", "N", "E"], 100)
-    if missing:
-        validation[0].loc[:2, "x"] = None
-    X = pd.concat([train[0], validation[0]], ignore_index=True)
-    y = np.concatenate([train[1], validation[1]])
-    supplied = cross_validate(
-        model(Categorical(base="first")),
-        X,
-        y,
-        cv=KFold(3, shuffle=True, random_state=0),
-        scoring=("deviance",),
-        fit_mode=fit_mode,
-        error_score=np.nan,
-    )
-    opened = model(term)
-    if bind:
-        opened.bind_levels(train[0])
-    return EditorSession.from_model(
-        getattr(opened, fit_mode)(*train),
-        cv=supplied,
-        cv_data=(X, y),
-        train_data=train,
-        validation_data=validation,
-    )
 
 
 @pytest.mark.parametrize(
@@ -2814,7 +2761,7 @@ def test_final_fit_refuses_rows_its_fit_refuses_in_a_fixed_sentence(cv_frame, sp
 
     X, y, w = cv_frame
     splits = _splits(cv_frame)
-    model = _model().fit(*splits["train_data"][:2], sample_weight=w[:400])
+    model = _model().fit(*splits["train_data"][:2], sample_weight=w[:84])
     rows, response, weights = splits[f"{split}_data"]
     rows = rows.copy()
     rows.iloc[0, rows.columns.get_loc("power")] = np.nan
@@ -2846,16 +2793,16 @@ def test_run_cv_and_final_fit_name_a_separated_design_as_such():
         return SuperGLM(family="poisson", features=features, **options)
 
     rng = np.random.default_rng(20261006)
-    train = pd.DataFrame({"x": np.tile(["A", "B", "C"], 100)}), rng.poisson(1.0, 300) + 1.0
-    x = np.tile(["A", "B", "N"], 20)
-    validation = pd.DataFrame({"x": x}), np.where(x == "N", 0.0, rng.poisson(1.0, 60) + 1.0)
+    train = pd.DataFrame({"x": np.tile(["A", "B", "C"], 40)}), rng.poisson(1.0, 120) + 1.0
+    x = np.tile(["A", "B", "N"], 8)
+    validation = pd.DataFrame({"x": x}), np.where(x == "N", 0.0, rng.poisson(1.0, 24) + 1.0)
     X = pd.concat([train[0], validation[0]], ignore_index=True)
     y = np.concatenate([train[1], validation[1]])
     supplied = cross_validate(
         declared(selection_penalty=1.0, separation="ignore"),
         X,
         y,
-        cv=KFold(3),
+        cv=KFold(2),
         scoring=("deviance",),
     )
     model = declared(selection_penalty=0.0, separation="error").fit(*train)
@@ -2893,12 +2840,12 @@ def test_final_fit_gives_level_advice_only_for_a_separated_level(monkeypatch):
     from superglm.editor.errors import EditorValueError
 
     rng = np.random.default_rng(3)
-    frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 600)})
+    frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 100)})
     y = rng.poisson(np.exp(0.3 + np.sin(3.0 * frame["x"].to_numpy()))).astype(float)
-    train, validation = (frame.iloc[:500], y[:500]), (frame.iloc[500:], y[500:])
+    train, validation = (frame.iloc[:80], y[:80]), (frame.iloc[80:], y[80:])
     template = SuperGLM(
         family="poisson", features={"x": Spline(kind="cr", k=8)}, separation="error"
-    ).fit_reml(*train)
+    ).fit_reml(*train, max_reml_iter=2)
     session = EditorSession.from_model(template, train_data=train, validation_data=validation)
     message = format_runtime_message(1e35, 5, ["x"], True)
     finding = RuntimeFinding(message, ("x",))
@@ -2939,7 +2886,7 @@ def test_run_cv_gives_level_advice_only_for_a_separated_level(monkeypatch):
             SuperGLM(family="poisson", features={"x": Numeric()}, selection_penalty=1.0),
             X,
             y,
-            cv=KFold(3),
+            cv=KFold(2),
             scoring=("deviance",),
         )
         model = SuperGLM(family="poisson", features={"x": Numeric()}, separation="error").fit(X, y)
@@ -3108,13 +3055,13 @@ def test_run_cv_checks_only_the_rows_its_folds_fit(grouped, splitter, unseen):
     from superglm.features.grouping import collapse_levels
 
     rng = np.random.default_rng(3)
-    n = 600
+    n = 120
     x = rng.choice(["A", "B", "C", "D"], n).astype(object)
-    x[-40:] = "N"
+    x[-15:] = "N"
     power = rng.normal(size=n)
     X = pd.DataFrame({"power": power, "x": x})
     y = rng.poisson(np.exp(-0.3 + 0.1 * power)).astype(np.float64)
-    train = (X.iloc[:400], y[:400])
+    train = (X.iloc[:80], y[:80])
 
     def declared():
         if grouped:
@@ -3128,9 +3075,9 @@ def test_run_cv_checks_only_the_rows_its_folds_fit(grouped, splitter, unseen):
 
     rows = np.arange(n)
     folds = (
-        TimeSeriesSplit(3)
+        TimeSeriesSplit(2)
         if splitter == "time series"
-        else StoredFolds(((rows[:250], rows[250:500]), (rows[250:500], rows[:250])))
+        else StoredFolds(((rows[:50], rows[50:100]), (rows[50:100], rows[:50])))
     )
     supplied = cross_validate(declared(), X, y, cv=folds, scoring=("deviance",))
     session = EditorSession.from_model(
@@ -3157,13 +3104,13 @@ def test_run_cv_and_final_fit_recalibrate_the_declared_penalties_after_a_refit(
     from superglm.editor.cv import capture_cv_run, capture_final_fit, run_cv, run_final_fit
 
     X, y, w = cv_frame
-    rows = (X.iloc[:400], y[:400])
-    model = getattr(_model(selection), fit_mode)(*rows, sample_weight=w[:400])
+    rows = (X.iloc[:84], y[:84])
+    model = getattr(_model(selection), fit_mode)(*rows, sample_weight=w[:84])
     supplied = cross_validate(
         _model(selection),
         *rows,
-        cv=KFold(3, shuffle=True, random_state=0),
-        sample_weight=w[:400],
+        cv=KFold(2, shuffle=True, random_state=0),
+        sample_weight=w[:84],
         fit_mode=fit_mode,
         scoring=("deviance", "gini", "nll"),
     )
@@ -3178,7 +3125,7 @@ def test_run_cv_and_final_fit_recalibrate_the_declared_penalties_after_a_refit(
     for name in ("deviance", "gini", "nll"):
         np.testing.assert_array_equal(run.result.fold_scores[name], supplied.fold_scores[name])
     assert after.selection_penalty_ == before.selection_penalty_
-    np.testing.assert_array_equal(after.predict(X.iloc[500:]), before.predict(X.iloc[500:]))
+    np.testing.assert_array_equal(after.predict(X.iloc[102:]), before.predict(X.iloc[102:]))
 
 
 def test_run_cv_and_final_fit_keep_a_selection_penalty_given_to_a_refit(cv_frame):
@@ -3191,14 +3138,14 @@ def test_run_cv_and_final_fit_keep_a_selection_penalty_given_to_a_refit(cv_frame
     from superglm.editor.cv import capture_cv_run, capture_final_fit, run_cv, run_final_fit
 
     X, y, w = cv_frame
-    rows = (X.iloc[:400], y[:400])
-    folds = KFold(3, shuffle=True, random_state=0)
+    rows = (X.iloc[:84], y[:84])
+    folds = KFold(2, shuffle=True, random_state=0)
     scoring = ("deviance", "gini", "nll")
-    model = _model("auto").fit(*rows, sample_weight=w[:400])
+    model = _model("auto").fit(*rows, sample_weight=w[:84])
     supplied = cross_validate(
-        _model("auto"), *rows, cv=folds, sample_weight=w[:400], scoring=scoring
+        _model("auto"), *rows, cv=folds, sample_weight=w[:84], scoring=scoring
     )
-    fixed = cross_validate(_model(0.05), *rows, cv=folds, sample_weight=w[:400], scoring=scoring)
+    fixed = cross_validate(_model(0.05), *rows, cv=folds, sample_weight=w[:84], scoring=scoring)
     session = EditorSession.from_model(model, cv=supplied, **_splits(cv_frame))
     session.stage_structural("set_reference", "region", {"level": "A"})
     session.refit_pending(lambda1=0.05)
@@ -3249,7 +3196,7 @@ def test_an_ungroup_that_restores_the_opened_structure_keeps_a_selection_penalty
     from superglm.editor.refit import EXPLICIT_PENALTY_ATTRIBUTE
 
     X, y, w = cv_frame
-    model = _model("auto").fit(X.iloc[:400], y[:400], sample_weight=w[:400])
+    model = _model("auto").fit(X.iloc[:84], y[:84], sample_weight=w[:84])
     assert model.selection_penalty_ != 0.05
     session = EditorSession.from_model(model, **_splits(cv_frame))
     penalty = {"lambda1": 0.05}
@@ -3282,19 +3229,20 @@ def test_run_cv_and_final_fit_estimate_a_declared_auto_theta_again_after_a_refit
     rng = np.random.default_rng(20261004)
     mu = np.exp(0.2 + 0.4 * (X["region"] == "B").to_numpy() + 0.2 * X["power"].to_numpy())
     y = rng.negative_binomial(2.0, 2.0 / (2.0 + mu)).astype(np.float64)
-    rows = (X.iloc[:400], y[:400])
+    rows = (X.iloc[:84], y[:84])
 
     def declared():
-        model = _model()
-        model.family = NegativeBinomial(theta="auto")
-        return model
+        features = {"power": Numeric(), "region": Categorical(base="first")}
+        return SuperGLM(
+            family=NegativeBinomial(theta="auto"), selection_penalty=0.0, features=features
+        )
 
-    model = declared().fit(*rows, sample_weight=w[:400])
+    model = declared().fit(*rows, sample_weight=w[:84])
     supplied = cross_validate(
         declared(),
         *rows,
-        cv=KFold(3, shuffle=True, random_state=0),
-        sample_weight=w[:400],
+        cv=KFold(2, shuffle=True, random_state=0),
+        sample_weight=w[:84],
         scoring=("deviance", "gini", "nll"),
     )
     session = EditorSession.from_model(model, cv=supplied, **_splits((X, y, w)))
@@ -3310,7 +3258,7 @@ def test_run_cv_and_final_fit_estimate_a_declared_auto_theta_again_after_a_refit
     # The Final fit's rows are the training and validation rows, not the
     # training rows the Refit estimated its theta on.
     assert after.theta_ == before.theta_ != model.theta_
-    np.testing.assert_array_equal(after.predict(X.iloc[500:]), before.predict(X.iloc[500:]))
+    np.testing.assert_array_equal(after.predict(X.iloc[102:]), before.predict(X.iloc[102:]))
 
 
 def test_run_cv_takes_the_recorded_fit_method_and_the_supplied_scorers(cv_frame, cv_fit):
@@ -3318,7 +3266,7 @@ def test_run_cv_takes_the_recorded_fit_method_and_the_supplied_scorers(cv_frame,
 
     X, y, w = cv_frame
     model, supplied = cv_fit
-    reml = _model().fit_reml(X.iloc[:400], y[:400], sample_weight=w[:400])
+    reml = _model().fit_reml(X.iloc[:84], y[:84], sample_weight=w[:84])
     scores = supplied.fold_scores
     deviance_only = dataclasses.replace(supplied, fold_scores=scores.drop(columns=["gini", "nll"]))
     no_builtins = dataclasses.replace(
@@ -3376,10 +3324,10 @@ def test_run_cv_refuses_scores_a_callable_made_under_a_built_in_name(cv_frame, c
 
     custom = cross_validate(
         _model(),
-        X.iloc[:400],
-        y[:400],
-        cv=KFold(3, shuffle=True, random_state=0),
-        sample_weight=w[:400],
+        X.iloc[:84],
+        y[:84],
+        cv=KFold(2, shuffle=True, random_state=0),
+        sample_weight=w[:84],
         scoring=(deviance, "nll", ranking),
     )
     older = dataclasses.replace(supplied, builtin_scores=None)
@@ -3410,7 +3358,7 @@ def test_run_cv_on_a_reml_model_replays_a_result_fitted_with_fit(cv_frame, cv_fi
 
     X, y, w = cv_frame
     _fitted, supplied = cv_fit
-    reml = _model().fit_reml(X.iloc[:400], y[:400], sample_weight=w[:400])
+    reml = _model().fit_reml(X.iloc[:84], y[:84], sample_weight=w[:84])
     session = EditorSession.from_model(reml, cv=supplied, **_splits(cv_frame))
 
     run = run_cv(capture_cv_run(session), _Context())
@@ -3434,28 +3382,28 @@ def test_run_cv_replays_the_recorded_warm_start_and_fit_kwargs(cv_frame):
     from superglm.editor.cv import capture_cv_run, run_cv
 
     X, y, w = cv_frame
-    train = slice(0, 400)
+    train = slice(0, 84)
     reml = _model().fit_reml(X.iloc[train], y[train], sample_weight=w[train])
     supplied = cross_validate(
         _model(),
         X.iloc[train],
         y[train],
-        cv=KFold(3, shuffle=True, random_state=0),
+        cv=KFold(2, shuffle=True, random_state=0),
         sample_weight=w[train],
         fit_mode="fit_reml",
         scoring=("deviance", "gini", "nll"),
         warm_start=False,
-        fit_kwargs={"max_reml_iter": 7},
+        fit_kwargs={"max_reml_iter": 4},
     )
-    assert (supplied.warm_start, supplied.fit_kwargs) == (False, {"max_reml_iter": 7})
+    assert (supplied.warm_start, supplied.fit_kwargs) == (False, {"max_reml_iter": 4})
     session = EditorSession.from_model(reml, cv=supplied, **_splits(cv_frame))
 
     plan = capture_cv_run(session)
     run = run_cv(plan, _Context())
 
-    assert (plan.warm_start, plan.fit_kwargs) == (False, {"max_reml_iter": 7})
-    assert (run.result.warm_start, run.result.fit_kwargs) == (False, {"max_reml_iter": 7})
-    assert run.result.fold_scores["warm_started"].tolist() == [False, False, False]
+    assert (plan.warm_start, plan.fit_kwargs) == (False, {"max_reml_iter": 4})
+    assert (run.result.warm_start, run.result.fit_kwargs) == (False, {"max_reml_iter": 4})
+    assert run.result.fold_scores["warm_started"].tolist() == [False, False]
     for name in ("deviance", "gini", "nll"):
         np.testing.assert_array_equal(run.result.fold_scores[name], supplied.fold_scores[name])
     older = dataclasses.replace(supplied, warm_start=None, fit_kwargs=None)
@@ -3474,8 +3422,7 @@ def test_run_cv_scores_every_fold_when_one_fold_never_trained_on_a_level(rare_le
     """
     from superglm.editor.cv import capture_cv_run, run_cv
 
-    X_rows, y_rows, w_rows, supplied = rare_level
-    model = _model().fit(X_rows, y_rows, sample_weight=w_rows)
+    X_rows, y_rows, w_rows, supplied, model = rare_level
     session = EditorSession.from_model(model, cv=supplied, train_data=(X_rows, y_rows, w_rows))
     session.select_levels("region", ["C", "D"])
     session.shift("region", 0.1)

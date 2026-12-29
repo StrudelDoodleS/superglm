@@ -55,7 +55,10 @@ def _has_nogil_true(call: ast.Call) -> bool:
 
 
 def _njit_without_nogil(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    text = path.read_text(encoding="utf-8")
+    if "njit" not in text:  # the parse is what costs
+        return []
+    tree = ast.parse(text, filename=str(path))
     rel = path.relative_to(SOURCE)
     hits: list[str] = []
     for node in ast.walk(tree):

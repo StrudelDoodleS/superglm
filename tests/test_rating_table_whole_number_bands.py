@@ -4,6 +4,8 @@ If these tests fail, sparse whole-number values such as late months or high ages
 are merged into a neighbour's band and mis-rated.
 """
 
+from functools import cache
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -17,8 +19,15 @@ EACH_MONTH = [f"[{m}.0, {m + 1}.0)" for m in range(1, 12)] + ["[12.0, 12.0]"]
 STRATEGIES = ("exposure_quantile", "winsorized")
 
 
-@pytest.fixture(scope="module")
-def book():
+PARTS = {
+    "whole": lambda month: month,
+    "below 12": lambda month: month.below(12),
+    "above 11": lambda month: month.above(11),
+}
+
+
+@cache
+def _book():
     """Build a Poisson dataset with sparse observations in months 11 and 12."""
     rng = np.random.default_rng(1112)
     month = rng.choice(MONTHS, size=N, p=[0.096] * 10 + [0.02] * 2)
@@ -37,6 +46,16 @@ def _model(book, part):
     return model.fit_reml(X, y, sample_weight=weight)
 
 
+@pytest.fixture(scope="module")
+def book():
+    return _book()
+
+
+@cache
+def _shared_model(part):
+    return _model(_book(), PARTS[part])
+
+
 def _tables(model, book, **options):
     X, y, weight = book
     payload = model.rating_table_payload(X, y, weight, impact_bins=(), **options)
@@ -48,15 +67,11 @@ def _tables(model, book, **options):
 
 @pytest.mark.parametrize("strategy", STRATEGIES)
 @pytest.mark.parametrize("n_bins", [12, 150])
-@pytest.mark.parametrize(
-    "part",
-    [lambda month: month, lambda month: month.below(12), lambda month: month.above(11)],
-    ids=["whole", "below 12", "above 11"],
-)
+@pytest.mark.parametrize("part", PARTS)
 def test_every_month_reads_its_own_prediction(book, part, n_bins, strategy):
     """Every month gets its own band matching the model's prediction across main effects and stretched interactions."""
     X, y, weight = book
-    model = _model(book, part)
+    model = _shared_model(part)
     payload, tables = _tables(model, book, n_bins=n_bins, bin_strategy=strategy)
     curve, pair = tables["month"], tables["pair"]
     assert list(curve.index) == list(pair.index) == EACH_MONTH
@@ -86,7 +101,7 @@ def test_a_stretch_that_starts_at_the_last_month_starts_a_band(book, strategy):
     """Even with fewer bins than months, an interaction stretch starting at the last month gets its own band."""
     options = {} if strategy != "exact" else {"band_max_error": 0.5, "band_se": 1e3}
     _, tables = _tables(
-        _model(book, lambda month: month.above(11)),
+        _shared_model("above 11"),
         book,
         n_bins=5,
         bin_strategy=strategy,

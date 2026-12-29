@@ -16,7 +16,7 @@ from superglm.editor import EditorSession
 from superglm.plotting import plot_relativities, plot_term
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def sample_data():
     rng = np.random.default_rng(42)
     n = 500
@@ -30,7 +30,7 @@ def sample_data():
     return X, y, sample_weight
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def fitted_model(sample_data):
     X, y, sample_weight = sample_data
     model = SuperGLM(
@@ -46,7 +46,7 @@ def fitted_model(sample_data):
     return model
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def polynomial_model():
     rng = np.random.default_rng(123)
     n = 400
@@ -62,7 +62,7 @@ def polynomial_model():
     return X, sample_weight, model
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def collapsed_ordered_model():
     rng = np.random.default_rng(20260708)
     levels = ["18-24", "25-34", "35-49", "50-64", "65-80"]
@@ -644,7 +644,7 @@ class TestPlotRelativity:
             "50-64": 57.0,
             "65-80": 72.0,
         }
-        age_band = rng.choice(levels, 700, p=[0.12, 0.23, 0.30, 0.22, 0.13])
+        age_band = rng.choice(levels, 240, p=[0.12, 0.23, 0.30, 0.22, 0.13])
         mileage = rng.normal(0.0, 1.0, len(age_band))
         X = pd.DataFrame({"age_band": age_band, "mileage": mileage})
         y = (

@@ -31,8 +31,11 @@ from superglm import (
 from superglm.editor.carry import model_with_edited_curves
 from superglm.editor.session import EditorSession
 
+from ._splice_editor_cases import compact_case
 from .test_lss_rating_tables import consume
 from .test_rating_table_prediction_equivalence import _payload, _predict_from_payload
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server")
 
 UP = np.log(1.10)
 #: Link-scale tolerance (1e-6, about 0.0001% under a log link): ten times the basis-match cutoff.
@@ -46,7 +49,7 @@ TWENTIES = sg.collapse_levels(BANDS, groups={"20s": ["21-24", "25-29"]})
 def book():
     """Return synthetic Poisson claim counts by age, month, region and age band."""
     rng = np.random.default_rng(11)
-    n = 4_000
+    n = 1000
     age = np.clip(np.round(18 + rng.gamma(3.2, 9.5, n)), 18, 90)
     month = rng.integers(1, 13, n)
     region = rng.choice(["a", "b", "c"], n, p=[0.6, 0.3, 0.1])
@@ -95,7 +98,7 @@ CURVES = {
 @functools.cache
 def glm(name="cubic"):
     X, y = book()
-    return SuperGLM(family="poisson", terms=[*CURVES[name](), REGION]).fit_reml(X, y)
+    return SuperGLM(family="poisson", spline_penalty=1.0, terms=[*CURVES[name](), REGION]).fit(X, y)
 
 
 @functools.cache
@@ -105,10 +108,9 @@ def amounts():
 
 
 def gamma(*terms, seen=None, scale=(), rows=slice(None)):
-    """Fit a ``GammaLS`` ``SuperLSS`` to synthetic amounts with ``terms`` in the mean."""
     family = GammaLS()
     model = SuperLSS(family, family.mean(*terms, REGION), family.scale(*scale))
-    return model.fit_reml(book()[0][rows], (amounts() if seen is None else seen)[rows])
+    return model.fit(book()[0][rows], (amounts() if seen is None else seen)[rows], lambdas=1.0)
 
 
 @functools.cache
@@ -119,6 +121,7 @@ def lss(name="cubic"):
 def opened(model, **options):
     X, y = book()
     seen = amounts() if isinstance(model, SuperLSS) else y
+    options = {"with_se": False, "n_points": 73, **options}
     return EditorSession.from_model(model, train_data=(X, seen), **options)
 
 
@@ -270,10 +273,11 @@ def test_two_parameters_at_once():
 def test_every_curve_of_a_splice(method):
     """If this fails, saving a ``Splice`` after raising ages 18 to 24 by 10% across its pieces gives predictions that differ from the chart."""
     from superglm.editor.splice.view import piece_key
-    from tests import _splice_editor_cases as cases
 
-    case = getattr(cases, f"{method}_case")()
-    session = EditorSession.from_model(case.splice, train_data=case.train_data)
+    case = compact_case(method)
+    session = EditorSession.from_model(
+        case.splice, train_data=case.train_data, with_se=False, n_points=73
+    )
     keys = [key for key in session.terms if key.endswith(":age")]
     assert {piece_key(key)[0] for key in keys} >= {"body", "tail"}
     for key in keys:
@@ -397,7 +401,9 @@ def test_table_of_one_over_a_parameter():
     claims = np.random.default_rng(3).negative_binomial(1.0, 0.5, len(X)).astype(float)
     family = NegativeBinomialLS()
     fitted = SuperLSS(family, family.mean(REGION), family.theta(s("age", k=6)))
-    session = EditorSession.from_model(fitted.fit_reml(X, claims), train_data=(X, claims))
+    session = EditorSession.from_model(
+        fitted.fit(X, claims, lambdas=1.0), train_data=(X, claims), with_se=False
+    )
     raise_low_half(session, "theta:age")
     change = drawn_change(session, fitted, "theta:age", X["age"])
     asked = fitted.predict_parameters(X)["theta"] * np.exp(change)
@@ -554,7 +560,9 @@ def test_folds_keep_the_drawing(engine):
     own = ((X["age"] >= 19) & (X["age"] <= 80)).to_numpy() & (np.arange(len(X)) % 3 > 0)
     if engine == "SuperGLM":
         fitted, seen, key = glm(), y[own], "age"
-        fold = SuperGLM(family="poisson", terms=[s("age", k=10), REGION]).fit_reml(X[own], seen)
+        fold = SuperGLM(family="poisson", spline_penalty=1.0, terms=[s("age", k=10), REGION]).fit(
+            X[own], seen
+        )
     else:
         fitted, seen, key = lss(), amounts()[own], "mean:age"
         fold = gamma(s("age", k=10), rows=own)
@@ -575,7 +583,7 @@ def test_folds_keep_a_line():
     def carried(term):
         terms = [sg.term("age", term), REGION]
         full, fold = (
-            SuperGLM(family="poisson", terms=terms).fit_reml(X[rows], y[rows])
+            SuperGLM(family="poisson", terms=terms).fit(X[rows], y[rows])
             for rows in (slice(None), young)
         )
         drawn = opened(full).select_indices("age", [0]).shift("age", UP).terms["age"]
@@ -594,7 +602,7 @@ def test_refit_keeps_the_drawing():
     """If this fails, refitting another term in the editor drops an untouched term's hand edit or inflates its ``ppform`` table."""
     X, y = book()
     terms = [s("age", k=10), s("month", k=6), cat("region")]
-    session = opened(SuperGLM(family="poisson", terms=terms).fit_reml(X, y))
+    session = opened(SuperGLM(family="poisson", spline_penalty=1.0, terms=terms).fit(X, y))
     session.select_x("age", 18, 24.99).shift("age", UP)
     session.stage_structural("knots", "month", {"count": 3, "strategy": "uniform"})
     session.refit_pending()
@@ -608,7 +616,8 @@ def test_refit_keeps_the_drawing():
 def test_refit_drops_the_edit(name):
     """Pins that refitting an edited model in Python (cloned, unpenalised or in place) drops hand edits and matches the original fit."""
     X, y = book()
-    fitted, session = glm(name), opened(glm(name))
+    fitted = SuperGLM(family="poisson", terms=[*CURVES[name](), REGION]).fit_reml(X, y)
+    session = opened(fitted)
     raise_low_half(session, CURVES[name]()[0].column)
     saved, price = session.to_model(), fitted.predict(X)
     np.testing.assert_array_equal(saved.clone_unfitted().fit_reml(X, y).predict(X), price)
@@ -623,10 +632,12 @@ def test_cap_follows_the_drawn_curve():
     X, _ = book()
     fitted, _, saved = raised()
     young = X["age"] < 30
-    claims = np.random.default_rng(5).poisson(fitted.predict(X) * np.exp(0.5 * young)).astype(float)
+    exposure = np.full(len(X), 6.0)
+    price = exposure * fitted.predict(X) * np.exp(0.5 * young)
+    claims = np.random.default_rng(5).poisson(price).astype(float)
     cap = sg.Constraint.fit.cap(0.9, 1.1, against=saved)
     terms = [s("age", k=14, constraint=cap), REGION]
-    new = SuperGLM(family="poisson", terms=terms).fit_reml(X, claims)
+    new = SuperGLM(family="poisson", terms=terms).fit_reml(X, claims, offset=np.log(exposure))
     ages = np.unique(X["age"])
     moved = log_price(new, "age", ages) - log_price(saved, "age", ages)
     moved = np.exp(moved - np.mean(np.interp(X["age"], ages, moved)))
@@ -641,7 +652,10 @@ def ruled_after_the_fit(engine, kind, rate=None):
     terms = [s("age", k=10, constraint=getattr(sg.Constraint.postfit, kind)), s("month", k=6)]
     if engine == "SuperLSS":
         seen = amounts() if rate is None else rng.gamma(3.0, rate / 3.0)
-        return gamma(*terms, seen=seen), seen, "mean:age", "mean:month"
+        model = gamma(*terms, seen=seen)
+        if rate is not None:
+            model.fit_reml(X, seen)
+        return model, seen, "mean:age", "mean:month"
     seen = claims if rate is None else rng.poisson(rate).astype(float)
     model = SuperGLM(family="poisson", discrete=True, terms=[*terms, REGION])
     return model.fit_reml(X, seen), seen, "age", "month"
@@ -677,7 +691,7 @@ def test_rule_repairs_an_edit_that_breaks_it(engine):
     ages, months = np.linspace(X["age"].min(), X["age"].max(), 721), np.arange(1.0, 13.0)
     before = log_price(fitted, age, ages)
 
-    session = EditorSession.from_model(fitted, train_data=(X, seen))
+    session = EditorSession.from_model(fitted, train_data=(X, seen), with_se=False)
     session.select_x(age, 30, 39.99).shift(age, np.log(1.5))
     session.select_x(month, 1, 3.5).shift(month, UP)
     saved = session.to_model().apply_shape_postfit(X)
@@ -697,7 +711,7 @@ def test_rule_repairs_an_edit_that_breaks_it(engine):
         assert saved.result.deviance == pytest.approx(deviance, rel=1e-10)
 
     # A 2% step breaks decreasingness as drawn, while its smooth basis projection already obeys it.
-    session = EditorSession.from_model(fitted, train_data=(X, seen))
+    session = EditorSession.from_model(fitted, train_data=(X, seen), with_se=False)
     session.select_x(age, 40, 90).shift(age, 0.02)
     curve = log_price(session.to_model().apply_shape_postfit(X), age, ages)
     assert np.max(np.diff(curve)) < 1e-9
@@ -715,7 +729,7 @@ def test_rule_repairs_an_edit_of_a_curve_it_made_flat():
     fitted.apply_shape_postfit(X)
     ages = np.linspace(X["age"].min(), X["age"].max(), 721)
     assert np.ptp(log_price(fitted, age, ages)) == 0.0
-    session = EditorSession.from_model(fitted, train_data=(X, seen))
+    session = EditorSession.from_model(fitted, train_data=(X, seen), with_se=False)
     session.select_x(age, 60, 90).shift(age, UP)
     curve = log_price(session.to_model().apply_shape_postfit(X), age, ages)
     assert np.max(np.diff(curve)) < 1e-9
@@ -767,7 +781,7 @@ def test_line_of_ordered_segments_meets_its_points():
     """If this fails, the curve drawn over segmented ordered levels misses a level raised by hand."""
     X, y = book()
     term = ordered(sg.Piecewise(breaks=["30-39"], degrees=[2, 1]))
-    fitted = sg.SuperGLM(family="poisson", terms=[term, REGION]).fit_reml(X, y)
+    fitted = sg.SuperGLM(family="poisson", terms=[term, REGION]).fit(X, y)
     saved = opened(fitted).select_indices("band", [5]).shift("band", UP).to_model()
     shown = saved.term_inference("band", with_se=False)
     line = shown.smooth_curve

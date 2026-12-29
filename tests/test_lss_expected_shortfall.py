@@ -487,7 +487,7 @@ def test_location_form_expected_shortfall_toward_the_finite_mean_boundary(sigma)
             expected = []
             for level in p:
                 quantile = oracles.mp_negative_shape_quantile(level, 0.3, sigma, q)
-                tilted_survival = oracles.mp_size_biased_tails(quantile, 0.3, sigma, q)[3]
+                tilted_survival = oracles.mp_tail(3, quantile, 0.3, sigma, q)
                 expected.append(float(mean * tilted_survival / (1 - mp.mpf(level))))
         got = family.expected_shortfall(p, np.tile([0.3, sigma, q], (2, 1)))
         # 256 u times k = Q^-2 and log E[Y], the magnitudes of the mean loading's terms.

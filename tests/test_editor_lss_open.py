@@ -59,12 +59,14 @@ CASES = [lognormal_case, gamma_case, nb_case, tweedie_case]
 @functools.cache
 def _interaction_model():
     case = lognormal_case()
+    X, y = case.X.iloc[:200], case.y[:200]
     family = LogNormalLS()
-    return SuperLSS(
+    model = SuperLSS(
         family,
         family.mean(s("age", k=6), s("power", k=5), ti("age", "power")),
         family.scale(s("age", k=5)),
-    ).fit_reml(case.X, case.y, outer="efs+newton")
+    ).fit(X, y, lambdas=1.0)
+    return model, X, y
 
 
 @functools.cache
@@ -82,9 +84,8 @@ def _truncated_model():
 
 @functools.cache
 def _linked_model(scale_link: str | None, mean_link: str | None = None):
-    """A small gamma fit with the scale (and optionally the mean) on a stated link."""
     rng = np.random.default_rng(20261103)
-    X = pd.DataFrame({"age": rng.uniform(18.0, 90.0, 400)})
+    X = pd.DataFrame({"age": rng.uniform(18.0, 90.0, 150)})
     y = rng.gamma(4.0, 100.0 * (1.0 + X["age"].to_numpy() / 90.0))
     family = GammaLS()
     model = SuperLSS(
@@ -92,17 +93,17 @@ def _linked_model(scale_link: str | None, mean_link: str | None = None):
         family.mean(s("age", k=5), link=mean_link),
         family.scale(link=scale_link),
     )
-    return model.fit_reml(X, y), X, y
+    return model.fit(X, y, lambdas=1.0), X, y
 
 
 @functools.cache
 def _unnamed_column_model(label):
     rng = np.random.default_rng(20261103)
-    X = pd.DataFrame({label: rng.uniform(18.0, 90.0, 300)})
-    y = rng.gamma(4.0, 100.0, 300)
+    X = pd.DataFrame({label: rng.uniform(18.0, 90.0, 100)})
+    y = rng.gamma(4.0, 100.0, 100)
     family = GammaLS()
     model = SuperLSS(family, family.mean(superglm.term(label, Numeric())), family.scale())
-    return model.fit_reml(X, y), X, y
+    return model.fit(X, y), X, y
 
 
 def _unfitted_mean_form():
@@ -113,7 +114,12 @@ def _unfitted_mean_form():
 @pytest.mark.parametrize("make", CASES)
 def test_opens_each_supported_family(make):
     case = make()
-    session = edit(case.model, train_data=(case.X, case.y, case.sample_weight, case.offsets))
+    session = edit(
+        case.model,
+        train_data=(case.X, case.y, case.sample_weight, case.offsets),
+        with_se=True,
+        n_points=200,
+    )
     second = case.model.parameter_names_[1]
     assert list(session.terms) == [
         "mean:age",
@@ -148,22 +154,22 @@ def test_opens_each_supported_family(make):
 
 def test_a_row_the_fit_left_out_sets_no_grid_or_reference_value():
     rng = np.random.default_rng(20261103)
-    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 180)})
-    X.loc[179, "x"] = np.inf
-    y = rng.gamma(4.0, 100.0, 180)
-    weights = np.ones(180)
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 90)})
+    X.loc[89, "x"] = np.inf
+    y = rng.gamma(4.0, 100.0, 90)
+    weights = np.ones(90)
     weights[-1] = 0.0
     family = GammaLS()
-    model = SuperLSS(family, family.mean(s("x", k=5)), family.scale()).fit_reml(
-        X, y, sample_weight=weights
+    model = SuperLSS(family, family.mean(s("x", k=5)), family.scale()).fit(
+        X, y, sample_weight=weights, lambdas=1.0
     )
 
     session = edit(model, train_data=(X, y, weights))
 
     grid = np.asarray(session.terms["mean:x"].x)
     assert grid.min() == 0.0
-    assert grid.max() == X["x"].iloc[178]
-    assert session.model.reference_row()["x"].iloc[0] == np.median(X["x"].iloc[:179])
+    assert grid.max() == X["x"].iloc[88]
+    assert session.model.reference_row()["x"].iloc[0] == np.median(X["x"].iloc[:89])
 
 
 def test_term_types_and_spline_metadata_come_from_the_fitted_spec():
@@ -206,13 +212,12 @@ def test_unknown_terms_are_refused_by_name():
 
 @pytest.mark.parametrize("terms", [["mean:age:power"], ["age:power"]])
 def test_interactions_are_not_editable(terms):
-    model = _interaction_model()
-    case = lognormal_case()
+    model, X, y = _interaction_model()
     message = "Interactions are not editable in v1: " + repr(terms[0])
     with pytest.raises(EditorValueError, match=re.escape(message)):
-        edit(model, terms=terms, train_data=(case.X, case.y))
+        edit(model, terms=terms, train_data=(X, y))
     # Opening everything else is unaffected by the interaction.
-    session = edit(model, train_data=(case.X, case.y))
+    session = edit(model, train_data=(X, y))
     assert list(session.terms) == ["mean:age", "mean:power", "scale:age"]
 
 
@@ -304,10 +309,7 @@ def test_every_scalar_family_opens(name):
     for key in session.terms:
         assert payload[key]["y_label"] == term_y_label(session.model, key)
         assert np.all(np.isfinite(payload[key]["y"]))
-    # The panel and Explain tab draw it from tables of its own law.
-    panel = distribution_panel_payload(session, "age", edited=session.model)
-    assert (panel["kind"], panel["family"], panel["empty_reason"]) == ("numeric", None, None)
-    assert [p["name"] for p in panel["parameters"]] == list(case.model.parameter_names_)
+    # Panel tabulation is checked in test_editor_lss_panel.py; check Explain and validation here.
     risk = risk_payload(session, [{"age": 30.0}], edited=session.model)
     assert (risk["kind"], risk["reason"]) == ("risk", None) and risk["amount_axis"] is not None
     assert risk["risks"][0]["law"]["fitted"]["u"]
@@ -339,12 +341,7 @@ def test_overridden_link_draws_by_the_fitted_link():
 
 
 def test_tweedie_power_terms_open_and_draw():
-    case = tweedie_case()
-    family = TweedieLSS()
-    model = SuperLSS(
-        family, family.mu(s("age", k=5)), family.phi(s("age", k=4)), family.p(s("age", k=4))
-    ).fit_reml(case.X, case.y, outer="efs+newton")
-    session = edit(model, train_data=(case.X, case.y))
+    session = open_case(scalar_family_case("TweedieLSS", third=True))
     assert list(session.terms) == ["mean:age", "dispersion:age", "power:age"]
     power = display_for(session.model, "power:age")
     assert power.to_payload() == {"kind": "additive", "link": "bounded_power"}
@@ -486,7 +483,8 @@ def test_view_answers_the_reads_the_editor_makes():
     assert predictor_of(view, None) is None
     twin = view.with_model(case.model)
     assert twin is not view and twin.X_train is view.X_train
-    with_interaction = LSSModelView(_interaction_model(), case.X)
+    interaction_model, interaction_X, _ = _interaction_model()
+    with_interaction = LSSModelView(interaction_model, interaction_X)
     assert list(with_interaction._interaction_specs) == ["mean:age:power"]
     assert with_interaction._feature_order == ["mean:age", "mean:power", "scale:age"]
 

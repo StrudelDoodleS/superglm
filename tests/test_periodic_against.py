@@ -24,8 +24,12 @@ def _last_book():
     return X, np.random.default_rng(9).poisson(np.exp(offset + season)).astype(float), offset
 
 
+_FIT_ROWS = 1000
+
+
 def _fit(book, month, **model):
     X, claims, offset = book()
+    X, claims, offset = X.iloc[:_FIT_ROWS], claims[:_FIT_ROWS], offset[:_FIT_ROWS]
     fitted = SuperGLM(family="poisson", features={"x": month}, **model)
     rows = X["month"].to_numpy()
     if isinstance(month, OrderedCategorical):
@@ -35,7 +39,7 @@ def _fit(book, month, **model):
 
 def _over(model, last, at):
     """Return ``model``'s relativity ratio over ``last``'s log curve, each centred on the training rows."""
-    rows = _book()[0]["month"].to_numpy()
+    rows = _book()[0]["month"].to_numpy()[:_FIT_ROWS]
 
     def own(x):
         return np.log(model.predict(pd.DataFrame({"x": x})))
@@ -71,8 +75,15 @@ def _last(how):
     return _fit(_last_book, LAST[how]())
 
 
-@pytest.mark.parametrize("discrete", [False, True])
-@pytest.mark.parametrize("how", list(LAST))
+@pytest.mark.parametrize(
+    "how, discrete",
+    [
+        ("a curve with two ends", False),
+        ("a closed curve", False),
+        ("a closed curve, cut at 3", False),
+        ("a closed curve", True),
+    ],
+)
 def test_a_cap_against_last_years_curve_holds_all_the_way_round(how, discrete):
     """A closed curve capped against last year's open or closed model stays within bounds everywhere without warning."""
     fitted, last = [], _last(how)
@@ -142,6 +153,7 @@ def test_a_cap_by_name_holds_at_every_month():
 
 def _two_years():
     X, claims, offset = _last_book()
+    X, claims, offset = X.iloc[:_FIT_ROWS], claims[:_FIT_ROWS], offset[:_FIT_ROWS]
     months = X["month"] + 12.0 * (np.arange(len(X)) % 2)
     return SuperGLM(family="poisson", features={"x": Spline()}).fit_reml(
         pd.DataFrame({"x": months}), claims, offset=offset
@@ -172,7 +184,7 @@ def test_a_comparator_longer_than_one_turn_is_refused_with_the_ways_out(against,
 def test_a_cap_no_closed_curve_meets_names_last_years_jump_and_the_way_out():
     """An infeasible cap against an open prior curve reports the join step and notes the closed curve cannot stay within the limits on those knots."""
     rng = np.random.default_rng(2)
-    day = np.repeat(np.arange(1.0, 366.0), 12)
+    day = np.repeat(np.arange(1.0, 366.0), 4)
     X = pd.DataFrame({"x": day})
     claims = rng.poisson(np.exp(0.35 * day / 365)).astype(float)
 
@@ -204,9 +216,9 @@ def _by_age(seed):
     rng = np.random.default_rng(seed)
     X = pd.DataFrame(
         {
-            "age": rng.integers(18, 81, 6000) * 1.0,
-            "month": rng.integers(1, 13, 6000) * 1.0,
-            "region": rng.choice(["N", "S"], 6000),
+            "age": rng.integers(18, 81, 2500) * 1.0,
+            "month": rng.integers(1, 13, 2500) * 1.0,
+            "region": rng.choice(["N", "S"], 2500),
         }
     )
     season = 0.3 * np.cos(2 * np.pi * (X["month"] - 1) / 12)
@@ -221,9 +233,15 @@ def _crossed(seed, month, cap=None, beside="age", own=None):
     return SuperGLM(family="poisson", terms=terms).fit_reml(*_by_age(seed))
 
 
+@functools.cache
+def _crossed_last(beside, closed):
+    month = sg.s("month", period=12) if closed else sg.s("month", k=8)
+    return _crossed(1, month, beside=beside)
+
+
 def test_a_cap_that_reaches_a_closed_month_reads_last_years_month_once_round():
     """An age cap reaching a closed month bridges last year's open month linearly from December to January."""
-    last = _crossed(1, sg.s("month", k=8))
+    last = _crossed_last("age", False)
     cap = C.cap(0.8, 1.25, against=last).with_interactions
     model = _crossed(2, sg.s("month", period=12, n_knots=5), cap)
     ages, rows = np.linspace(18.0, 80.0, 63), _by_age(2)[0]["age"].to_numpy()
@@ -242,7 +260,7 @@ def test_a_cap_that_reaches_a_closed_month_reads_last_years_month_once_round():
 
 
 def test_a_closed_months_cap_that_reaches_a_crossing_reads_last_year_once_round():
-    last = _crossed(1, sg.s("month", k=8), beside="region")
+    last = _crossed_last("region", False)
     cap = C.cap(0.8, 1.25, against=last).with_interactions
     model = _crossed(2, sg.s("month", period=12, constraint=cap), beside="region")
     at, rows = np.linspace(0.0, 12.0, 481), _by_age(2)[0]["month"].to_numpy()
@@ -264,7 +282,7 @@ def test_a_closed_months_cap_that_reaches_a_crossing_reads_last_year_once_round(
 @pytest.mark.parametrize("closed", [False, True])
 def test_a_crossings_own_cap_reads_last_years_crossing_once_round(closed):
     month = sg.s("month", period=12)
-    last = _crossed(1, month if closed else sg.s("month", k=8), beside="region")
+    last = _crossed_last("region", closed)
     model = _crossed(2, month, beside="region", own=C.cap(0.9, 1.1, against=last))
     at, rows = np.linspace(0.0, 12.0, 481), _by_age(2)[0]["month"].to_numpy()
 

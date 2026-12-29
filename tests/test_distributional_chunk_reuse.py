@@ -218,7 +218,8 @@ def test_chunked_reuse_does_not_keep_terminal_row_buffers_alive():
     assert not record.data_curvature.flags.writeable
     references = (weakref.ref(source), weakref.ref(source.eta), weakref.ref(source.theta))
     del source
-    gc.collect()
+    if any(reference() is not None for reference in references):
+        gc.collect()
     assert all(reference() is None for reference in references)
     assert not session._chunk_results
 

@@ -1,5 +1,6 @@
 """Tests for the low-credibility advisory, its renderers, and IRLS stability."""
 
+import functools
 import logging
 import re
 
@@ -47,17 +48,21 @@ def _make_sparse_tweedie_data(n=10_000, n_rare=10, seed=42, separated=True):
     return df, y, exposure
 
 
+@functools.cache
+def _fitted_sparse_tweedie(separated: bool = True):
+    df, y, exposure = _make_sparse_tweedie_data(separated=separated)
+    m = SuperGLM(
+        family=Tweedie(p=1.5), selection_penalty=0.0, features={"cat": Categorical(base="first")}
+    )
+    m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+    return m
+
+
 class TestSEFiniteForRareLevel:
     """A separated level keeps its estimate, flagged, with its Wald statistics blank."""
 
     def test_se_finite_for_rare_level(self):
-        df, y, exposure = _make_sparse_tweedie_data()
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=True)
         s = m.summary()
 
         rare_row = next(r for r in s._coef_rows if "rare" in r.name)
@@ -257,26 +262,14 @@ class TestQuasiSeparatedMarker:
     @pytest.mark.pins_behaviour
     def test_marker_on_rare_level(self):
         """Control: a thin level with one claim keeps the low-credibility marker, as on master."""
-        df, y, exposure = _make_sparse_tweedie_data(separated=False)
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=False)
         s = m.summary()
 
         rare_row = next(r for r in s._coef_rows if "rare" in r.name)
         assert rare_row.quasi_separated is True and not rare_row.separated
 
     def test_a_separated_rare_level_reads_sep(self):
-        df, y, exposure = _make_sparse_tweedie_data()
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=True)
         rare_row = next(r for r in m.summary()._coef_rows if "rare" in r.name)
         assert rare_row.separated and not rare_row.quasi_separated
 
@@ -285,13 +278,7 @@ class TestPerLevelDiagnostics:
     """Per-level observation count and exposure share must be populated."""
 
     def test_diagnostics_populated(self):
-        df, y, exposure = _make_sparse_tweedie_data()
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=True)
         s = m.summary()
 
         for r in s._coef_rows:
@@ -309,13 +296,7 @@ class TestWellDeterminedUnaffected:
     """Well-identified levels must have unchanged SEs after regularization."""
 
     def test_well_determined_se_reasonable(self):
-        df, y, exposure = _make_sparse_tweedie_data()
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=True)
         s = m.summary()
 
         # Well-identified levels should have moderate SEs
@@ -331,13 +312,7 @@ class TestEDFNotRegressed:
     """Total EDF from summary should be close to fit's effective_df."""
 
     def test_edf_consistency(self):
-        df, y, exposure = _make_sparse_tweedie_data()
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=True)
 
         fit_edf = m.result.effective_df
         s = m.summary()
@@ -355,13 +330,7 @@ class TestFootnoteInSummary:
     @pytest.mark.pins_behaviour
     def test_footnote_present(self):
         """Control: the footnote names a thin level with one claim, as on master."""
-        df, y, exposure = _make_sparse_tweedie_data(separated=False)
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=False)
         s = m.summary()
         text = str(s)
 
@@ -370,6 +339,7 @@ class TestFootnoteInSummary:
         assert "obs" in text
 
 
+@functools.cache
 def _thin_but_cleanly_estimated():
     """A level with 15 rows, a large effect, and a tight interval.
 
@@ -544,6 +514,7 @@ class TestTheNoteIsTrueOfTheSecondTriggerToo:
     """
 
     @staticmethod
+    @functools.cache
     def _rescaled_predictor(scale):
         rng = np.random.default_rng(4)
         n = 5000
@@ -765,13 +736,7 @@ class TestColumnAlignment:
     """Sig and LC columns must not break border alignment."""
 
     def test_all_data_rows_same_width(self):
-        df, y, exposure = _make_sparse_tweedie_data()
-        m = SuperGLM(
-            family=Tweedie(p=1.5),
-            selection_penalty=0.0,
-            features={"cat": Categorical(base="first")},
-        )
-        m.fit(df, y, sample_weight=exposure, offset=np.log(exposure))
+        m = _fitted_sparse_tweedie(separated=True)
         s = m.summary()
         text = str(s)
 

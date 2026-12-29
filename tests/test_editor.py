@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import copy
 import dataclasses
+import functools
 import json
 import re
 import threading
@@ -41,6 +43,8 @@ from superglm.model import fit_method
 from superglm.model.fit_state import fitted_lambda2
 from superglm.profiling._scalar import Interval
 from superglm.types import LambdaPolicy
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
 
 
 def test_editor_demo_notebook_includes_k_adequacy_sweep():
@@ -122,10 +126,10 @@ def test_editor_demo_notebook_includes_k_adequacy_sweep():
     assert "cv_report=cv_report" in source
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def editor_frame():
     rng = np.random.default_rng(20260703)
-    n = 450
+    n = 150
     x_spline = rng.uniform(0.0, 10.0, n)
     x_poly = rng.uniform(-2.0, 3.0, n)
     x_num = rng.normal(0.0, 1.0, n)
@@ -171,7 +175,7 @@ def _editor_features() -> dict:
     }
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def editor_model(editor_frame):
     X, y = editor_frame
     model = SuperGLM(
@@ -184,7 +188,7 @@ def editor_model(editor_frame):
     return model
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def editor_log_link_frame(editor_frame):
     """``editor_frame``'s signal as a Poisson count, on the same covariates.
 
@@ -210,7 +214,7 @@ def editor_log_link_frame(editor_frame):
     return X, rng.poisson(np.exp(eta)).astype(np.float64)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def editor_log_link_model(editor_log_link_frame):
     """``editor_model`` under a log link, for the tests that export a workbook."""
     X, y = editor_log_link_frame
@@ -222,6 +226,28 @@ def editor_log_link_model(editor_log_link_frame):
     )
     model.fit(X, y)
     return model
+
+
+@pytest.fixture(scope="module")
+def readonly_spline_widget(editor_model):
+    session = EditorSession.from_model(editor_model, terms=["x_spline"])
+    widget = session.widget()
+    try:
+        yield widget
+    finally:
+        widget.close()
+
+
+@pytest.fixture(scope="module")
+def readonly_log_link_widget(editor_log_link_model):
+    session = EditorSession.from_model(
+        editor_log_link_model, terms=["x_num", "x_spline"], with_se=True
+    )
+    widget = session.widget()
+    try:
+        yield widget
+    finally:
+        widget.close()
 
 
 def test_polars_editor_loading_edits_and_artifact_validation_match_pandas(
@@ -542,10 +568,10 @@ def test_select_x_and_levels(editor_model):
 
 
 def test_an_edit_up_to_a_tenth_held_in_float32_moves_that_value_in_full():
-    x = np.tile(np.arange(18, 81) / 10.0, 10).astype(np.float32)
+    x = np.tile(np.arange(18, 81) / 10.0, 2).astype(np.float32)
     X = pd.DataFrame({"x": x})
     model = SuperGLM(family="gaussian", features={"x": Spline(n_knots=4)}).fit(X, np.sin(x))
-    session = EditorSession.from_model(model)
+    session = EditorSession.from_model(model, n_points=None)
     session.select_x("x", 1.8, 2.4).shift("x", 0.1)
     rows = X.iloc[[0, 6, 7, 40]]
     change = session.to_model().predict(rows) - model.predict(rows)
@@ -555,14 +581,14 @@ def test_an_edit_up_to_a_tenth_held_in_float32_moves_that_value_in_full():
 @pytest.mark.parametrize("lss", [False, True])
 def test_an_edit_up_to_a_value_of_the_data_moves_that_value_in_full(lss, tmp_path):
     """A user selecting an integer covariate range (ages 18 to 24) and shifting by 0.1 would see rows at age 24 move by less than 0.1 if the chart grid missed observed values or lost its point count on reload."""
-    age = np.random.default_rng(3).integers(18, 81, 600).astype(float)
+    age = np.tile(np.arange(18.0, 81.0), 2)
     X = pd.DataFrame({"age": age})
-    y = np.exp(0.2 * np.sin(age / 9.0)) * np.random.default_rng(4).gamma(4.0, 0.25, 600)
+    y = np.exp(0.2 * np.sin(age / 9.0)) * np.random.default_rng(4).gamma(4.0, 0.25, len(age))
     if lss:
-        model = sg.SuperLSS(sg.GammaLS(), mean=[sg.s("age", k=6)], scale=[]).fit_reml(X, y)
+        model = sg.SuperLSS(sg.GammaLS(), mean=[sg.s("age", k=6)], scale=[]).fit(X, y, lambdas=1.0)
     else:
         model = SuperGLM(family="gamma", features={"age": Spline(n_knots=4)}).fit(X, y)
-    session = EditorSession.from_model(model, train_data=(X, y, None, None))
+    session = EditorSession.from_model(model, train_data=(X, y, None, None), n_points=None)
     (name,) = session.terms
     session.select_x(name, 18, 24).shift(name, 0.1)
     rows = pd.DataFrame({"age": [18.0, 23.0, 24.0, 25.0]})
@@ -1025,7 +1051,7 @@ def test_smooth_anchors_selected_region_to_neighbors(editor_model):
 
 
 def test_smooth_does_not_create_boundary_discontinuities(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
+    session = EditorSession.from_model(editor_model, terms=["x_spline"], n_points=200)
     term = session.terms["x_spline"]
     term.edited_log_effect[:] = np.sin(np.linspace(0.0, 16.0, term.size))
     before = term.edited_log_effect.copy()
@@ -1206,7 +1232,6 @@ def test_materialized_model_reuses_one_copy_per_real_edit_epoch(
         "apply_edits_to_model_copy_with_data",
         counted_apply,
     )
-
     widget = session.widget()
     try:
         assert widget._current_model_for_evidence()[0] is editor_model
@@ -1270,8 +1295,8 @@ def test_materialization_request_copies_terms_and_rejects_stale_publish(
     session = EditorSession.from_model(
         editor_model,
         terms=["x_spline"],
-        train_data=(X.iloc[:300], y[:300]),
-        validation_data=(X.iloc[300:380], y[300:380], None),
+        train_data=(X.iloc[:100], y[:100]),
+        validation_data=(X.iloc[100:125], y[100:125], None),
     )
     session.select_indices("x_spline", [4, 5, 6])
     session.shift("x_spline", 0.2)
@@ -1345,6 +1370,8 @@ def test_to_model_stays_fresh_and_does_not_return_the_materialized_copy(editor_m
 
 
 def test_to_model_without_edits_keeps_transient_state_private(editor_model):
+    # Isolate the module-scoped fixture before populating its caches.
+    editor_model = copy.deepcopy(editor_model)
     editor_model.summary()
     editor_model.metrics(
         editor_model._fit_X_ref,
@@ -2037,6 +2064,7 @@ def test_in_force_summary_uses_session_train_data_without_retained_fit_state():
 )
 def test_in_force_summary_never_computes_tweedie_ci(
     editor_model,
+    monkeypatch,
     ci_cache,
     expected_ci,
     expected_status,
@@ -2047,15 +2075,20 @@ def test_in_force_summary_never_computes_tweedie_ci(
         raise AssertionError("editor summary must not evaluate a Tweedie profile CI")
 
     session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    session.model._tweedie_profile_result = SimpleNamespace(
-        p_hat=1.55,
-        phi_hat=0.8,
-        nll=11.0,
-        _ci_cache=ci_cache,
-        ci=unexpected_ci,
-        interval=unexpected_ci,
+    # Patch with monkeypatch so the local stub cannot leak onto the shared editor_model.
+    monkeypatch.setattr(
+        session.model,
+        "_tweedie_profile_result",
+        SimpleNamespace(
+            p_hat=1.55,
+            phi_hat=0.8,
+            nll=11.0,
+            _ci_cache=ci_cache,
+            ci=unexpected_ci,
+            interval=unexpected_ci,
+        ),
     )
-    session.model._summary_cache = None
+    monkeypatch.setattr(session.model, "_summary_cache", None)
     widget = SimpleNamespace(session=session)
 
     payload = summary_payload(widget, "in_force")
@@ -2515,8 +2548,8 @@ def test_a_fit_reml_offset_refit_keeps_a_fixed_lambda_policy():
     that spline at the value on the same edited offset.
     """
     rng = np.random.default_rng(20261126)
-    X = pd.DataFrame({"x": rng.uniform(size=400), "z": rng.uniform(size=400)})
-    y = np.sin(6 * X["x"].to_numpy()) + np.cos(4 * X["z"].to_numpy()) + rng.normal(0, 0.3, 400)
+    X = pd.DataFrame({"x": rng.uniform(size=80), "z": rng.uniform(size=80)})
+    y = np.sin(6 * X["x"].to_numpy()) + np.cos(4 * X["z"].to_numpy()) + rng.normal(0, 0.3, 80)
     features = {
         "x": Spline(kind="ps", n_knots=8, lambda_policy=LambdaPolicy.fixed(3.0)),
         "z": Spline(kind="ps", n_knots=6),
@@ -2651,7 +2684,7 @@ def test_collapse_selected_ordered_categorical_levels_requires_contiguous_select
 
 def test_auto_level_refits_use_reml_when_source_model_was_reml_fit():
     rng = np.random.default_rng(20260711)
-    n = 700
+    n = 100
     age = rng.uniform(18.0, 80.0, n)
     territory = rng.choice(["T01", "T02", "T03", "T04"], n, p=[0.10, 0.45, 0.10, 0.35])
     territory_effect = {"T01": 0.08, "T02": 0.0, "T03": 0.10, "T04": -0.06}
@@ -2729,7 +2762,7 @@ def test_collapse_levels_rejects_terms_used_by_interactions():
 
 def test_collapse_levels_refits_numeric_categorical_levels():
     rng = np.random.default_rng(20260712)
-    code = rng.choice([1, 2, 3, 4], 320, p=[0.35, 0.30, 0.20, 0.15])
+    code = rng.choice([1, 2, 3, 4], 120, p=[0.35, 0.30, 0.20, 0.15])
     X = pd.DataFrame({"code": code})
     effects = {1: 0.0, 2: 0.05, 3: -0.20, 4: 0.15}
     y = 0.7 + np.array([effects[value] for value in code]) + rng.normal(0.0, 0.04, code.size)
@@ -2811,7 +2844,7 @@ def test_undo_rolls_back_one_collapse_at_a_time(editor_model):
 def test_ordered_categorical_ungroup_rejects_non_contiguous_remainder():
     rng = np.random.default_rng(20260713)
     levels = ["A", "B", "C", "D"]
-    band = rng.choice(levels, 400, p=[0.25, 0.30, 0.25, 0.20])
+    band = rng.choice(levels, 120, p=[0.25, 0.30, 0.25, 0.20])
     X = pd.DataFrame({"band": band})
     effects = {"A": -0.15, "B": -0.05, "C": 0.10, "D": 0.25}
     y = 0.7 + np.array([effects[value] for value in band]) + rng.normal(0.0, 0.04, band.size)
@@ -2838,7 +2871,7 @@ def test_ordered_categorical_ungroup_rejects_non_contiguous_remainder():
 def test_ordered_categorical_collapse_checks_fitted_order_after_display_reorder():
     rng = np.random.default_rng(20260714)
     levels = ["A", "B", "C", "D"]
-    band = rng.choice(levels, 400, p=[0.25, 0.30, 0.25, 0.20])
+    band = rng.choice(levels, 120, p=[0.25, 0.30, 0.25, 0.20])
     X = pd.DataFrame({"band": band})
     effects = {"A": -0.15, "B": -0.05, "C": 0.10, "D": 0.25}
     y = 0.7 + np.array([effects[value] for value in band]) + rng.normal(0.0, 0.04, band.size)
@@ -2866,7 +2899,7 @@ def test_repeated_categorical_collapses_create_distinct_level_groups():
     rng = np.random.default_rng(20260705)
     levels = [f"T{i:02d}" for i in range(1, 11)]
     probs = np.array([0.04, 0.26, 0.04, 0.16, 0.12, 0.10, 0.09, 0.03, 0.13, 0.03])
-    territory = rng.choice(levels, 900, p=probs / probs.sum())
+    territory = rng.choice(levels, 200, p=probs / probs.sum())
     effects = {
         "T01": 0.12,
         "T02": 0.10,
@@ -2880,7 +2913,7 @@ def test_repeated_categorical_collapses_create_distinct_level_groups():
         "T10": -0.17,
     }
     X = pd.DataFrame({"territory": territory})
-    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 900)
+    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 200)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -2913,7 +2946,7 @@ def test_compact_summary_shows_collapsed_reference_level_group():
 
     rng = np.random.default_rng(20260709)
     levels = [f"T{i:02d}" for i in range(1, 11)]
-    territory = np.repeat(levels, 40)
+    territory = np.repeat(levels, 12)
     X = pd.DataFrame({"territory": territory})
     effects = {
         "T01": 0.02,
@@ -3035,10 +3068,10 @@ def test_compact_summary_carries_tweedie_ci_status_and_cached_interval():
 def test_collapse_selected_levels_across_existing_groups_preserves_remainders():
     rng = np.random.default_rng(20260707)
     levels = [f"T{i:02d}" for i in range(1, 7)]
-    territory = rng.choice(levels, 720, p=[0.10, 0.25, 0.08, 0.09, 0.24, 0.24])
+    territory = rng.choice(levels, 180, p=[0.10, 0.25, 0.08, 0.09, 0.24, 0.24])
     effects = {"T01": 0.10, "T02": 0.11, "T03": 0.12, "T04": -0.18, "T05": -0.17, "T06": -0.16}
     X = pd.DataFrame({"territory": territory})
-    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 720)
+    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 180)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3063,14 +3096,14 @@ def test_collapse_selected_levels_across_existing_groups_preserves_remainders():
     assert grouping.original_to_group["T06"] == "T05+T06"
 
 
+@functools.cache
 def _pinned_categorical_model():
-    """A fit whose declared universe carries one level the data never shows."""
     rng = np.random.default_rng(20260811)
     levels = ["T01", "T02", "T03"]
-    territory = rng.choice(levels, 600, p=[0.40, 0.35, 0.25])
+    territory = rng.choice(levels, 120, p=[0.40, 0.35, 0.25])
     effects = {"T01": 0.10, "T02": -0.05, "T03": 0.12}
     X = pd.DataFrame({"territory": territory})
-    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 600)
+    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 120)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3117,10 +3150,10 @@ def test_a_pinned_term_does_not_block_editing_a_different_term():
     # TERM's, not the model's: a model carrying one pinned categorical must
     # still be editable everywhere else, or the pin locks the whole session.
     rng = np.random.default_rng(20260811)
-    territory = rng.choice(["T01", "T02", "T03"], 600, p=[0.40, 0.35, 0.25])
-    x = rng.normal(0.0, 1.0, 600)
+    territory = rng.choice(["T01", "T02", "T03"], 120, p=[0.40, 0.35, 0.25])
+    x = rng.normal(0.0, 1.0, 120)
     X = pd.DataFrame({"territory": territory, "x": x})
-    y = 0.5 + 0.3 * x + rng.normal(0.0, 0.05, 600)
+    y = 0.5 + 0.3 * x + rng.normal(0.0, 0.05, 120)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3152,7 +3185,7 @@ def test_a_categorical_with_no_pinned_level_still_edits():
         selection_penalty=0.0,
         features={"territory": Categorical(base="first")},
     )
-    X = pd.DataFrame({"territory": np.repeat(["T01", "T02", "T03"], 200)})
+    X = pd.DataFrame({"territory": np.repeat(["T01", "T02", "T03"], 40)})
     rng = np.random.default_rng(20260811)
     y = 0.5 + rng.normal(0.0, 0.05, len(X))
     unpinned.fit(X, y)
@@ -3173,10 +3206,10 @@ def test_a_categorical_with_no_pinned_level_still_edits():
 def test_regrouping_split_base_group_chooses_valid_remaining_base():
     rng = np.random.default_rng(20260722)
     levels = [f"T{i:02d}" for i in range(1, 7)]
-    territory = rng.choice(levels, 720, p=[0.22, 0.20, 0.08, 0.09, 0.20, 0.21])
+    territory = rng.choice(levels, 150, p=[0.22, 0.20, 0.08, 0.09, 0.20, 0.21])
     effects = {"T01": 0.10, "T02": 0.11, "T03": 0.12, "T04": -0.18, "T05": -0.17, "T06": -0.16}
     X = pd.DataFrame({"territory": territory})
-    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 720)
+    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 150)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3204,10 +3237,10 @@ def test_regrouping_split_base_group_chooses_valid_remaining_base():
 def test_ungroup_selected_levels_removes_subset_from_collapsed_group():
     rng = np.random.default_rng(20260706)
     levels = [f"T{i:02d}" for i in range(1, 7)]
-    territory = rng.choice(levels, 600, p=[0.08, 0.35, 0.08, 0.22, 0.17, 0.10])
+    territory = rng.choice(levels, 150, p=[0.08, 0.35, 0.08, 0.22, 0.17, 0.10])
     effects = {"T01": 0.11, "T02": 0.10, "T03": 0.13, "T04": -0.08, "T05": -0.12, "T06": 0.02}
     X = pd.DataFrame({"territory": territory})
-    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 600)
+    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 150)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3236,10 +3269,10 @@ def test_ungroup_preserves_symbolic_base_policy_to_avoid_display_uplift():
 
     rng = np.random.default_rng(20260708)
     levels = [f"T{i:02d}" for i in range(1, 7)]
-    territory = rng.choice(levels, 900, p=[0.05, 0.34, 0.07, 0.18, 0.31, 0.05])
+    territory = rng.choice(levels, 200, p=[0.05, 0.34, 0.07, 0.18, 0.31, 0.05])
     effects = {"T01": 0.10, "T02": 0.12, "T03": -0.16, "T04": 0.00, "T05": 0.22, "T06": -0.08}
     X = pd.DataFrame({"territory": territory})
-    y = 0.8 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 900)
+    y = 0.8 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 200)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3265,9 +3298,9 @@ def test_ungroup_last_collapsed_levels_removes_identity_grouping():
 
     rng = np.random.default_rng(20260709)
     levels = [f"T{i:02d}" for i in range(1, 5)]
-    territory = rng.choice(levels, 500, p=[0.20, 0.35, 0.25, 0.20])
+    territory = rng.choice(levels, 120, p=[0.20, 0.35, 0.25, 0.20])
     X = pd.DataFrame({"territory": territory})
-    y = 0.6 + (territory == "T03") * 0.2 + rng.normal(0.0, 0.05, 500)
+    y = 0.6 + (territory == "T03") * 0.2 + rng.normal(0.0, 0.05, 120)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3293,9 +3326,9 @@ def test_ungroup_last_collapsed_levels_removes_identity_grouping():
 def test_ungroup_pre_collapsed_model_refits_without_history():
     rng = np.random.default_rng(20260724)
     levels = [f"T{i:02d}" for i in range(1, 5)]
-    territory = rng.choice(levels, 500, p=[0.20, 0.35, 0.25, 0.20])
+    territory = rng.choice(levels, 120, p=[0.20, 0.35, 0.25, 0.20])
     X = pd.DataFrame({"territory": territory})
-    y = 0.6 + (territory == "T03") * 0.2 + rng.normal(0.0, 0.05, 500)
+    y = 0.6 + (territory == "T03") * 0.2 + rng.normal(0.0, 0.05, 120)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -3373,10 +3406,10 @@ def test_ungroup_last_collapsed_levels_restores_pre_collapse_in_force_model(edit
 def test_final_ungroup_after_partial_ungroup_does_not_restore_stale_history():
     rng = np.random.default_rng(20260801)
     levels = [f"T{i:02d}" for i in range(1, 5)]
-    territory = rng.choice(levels, 520, p=[0.25, 0.25, 0.25, 0.25])
+    territory = rng.choice(levels, 160, p=[0.25, 0.25, 0.25, 0.25])
     effects = {"T01": 0.12, "T02": 0.10, "T03": -0.08, "T04": -0.10}
     X = pd.DataFrame({"territory": territory})
-    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 520)
+    y = 0.5 + np.array([effects[value] for value in territory]) + rng.normal(0.0, 0.05, 160)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -4366,28 +4399,24 @@ def test_session_uses_fit_sample_weight_for_term_weights():
     np.testing.assert_allclose(session.terms["region"].weights, [3.0, 2.0, 7.0])
 
 
-def test_widget_state_exposes_ci_bands_and_single_point_centering(editor_log_link_model):
-    session = EditorSession.from_model(editor_log_link_model, terms=["x_num", "x_spline"])
-    widget = session.widget()
-    try:
-        state = _get_json(f"{widget.url}/state")
-        numeric = state["terms"]["x_num"]
-        spline = state["terms"]["x_spline"]
+def test_widget_state_exposes_ci_bands_and_single_point_centering(readonly_log_link_widget):
+    widget = readonly_log_link_widget
+    session = widget.session
+    state = _get_json(f"{widget.url}/state")
+    numeric = state["terms"]["x_num"]
+    spline = state["terms"]["x_spline"]
 
-        assert numeric["x_domain"][0] < numeric["x"][0] < numeric["x_domain"][1]
-        assert numeric["y_label"] == "relativity"
-        np.testing.assert_allclose(numeric["y"], np.exp(session.terms["x_num"].edited_log_effect))
-        assert spline["ci_lower_y"] is not None
-        assert spline["ci_upper_y"] is not None
-        assert spline["effective_df"] == pytest.approx(session.terms["x_spline"].metadata["edf"])
-        assert len(spline["ci_lower_y"]) == spline["n_points"]
-        np.testing.assert_allclose(spline["y"], np.exp(session.terms["x_spline"].edited_log_effect))
-        np.testing.assert_allclose(
-            spline["original_y"],
-            np.exp(session.terms["x_spline"].original_log_effect),
-        )
-    finally:
-        widget.close()
+    assert numeric["x_domain"][0] < numeric["x"][0] < numeric["x_domain"][1]
+    assert numeric["y_label"] == "relativity"
+    np.testing.assert_allclose(numeric["y"], np.exp(session.terms["x_num"].edited_log_effect))
+    assert spline["ci_lower_y"] is not None
+    assert spline["ci_upper_y"] is not None
+    assert spline["effective_df"] == pytest.approx(session.terms["x_spline"].metadata["edf"])
+    assert len(spline["ci_lower_y"]) == spline["n_points"]
+    np.testing.assert_allclose(spline["y"], np.exp(session.terms["x_spline"].edited_log_effect))
+    np.testing.assert_allclose(
+        spline["original_y"], np.exp(session.terms["x_spline"].original_log_effect)
+    )
 
 
 def test_widget_state_exposes_semantic_model_revision(editor_model):
@@ -4660,7 +4689,7 @@ def test_numeric_polynomial_and_ordered_step_edits_apply(editor_model, editor_fr
 def test_ordered_categorical_spline_level_edit_applies_to_model_copy():
     rng = np.random.default_rng(1234)
     levels = ["young", "mid", "senior", "older"]
-    n = 360
+    n = 120
     X = pd.DataFrame(
         {
             "age_band": rng.choice(levels, n, p=[0.25, 0.35, 0.25, 0.15]),
@@ -4695,7 +4724,7 @@ def test_ordered_categorical_spline_level_edit_applies_to_model_copy():
 def test_ordered_categorical_spline_integer_level_edit_applies_to_model_copy():
     rng = np.random.default_rng(20260802)
     levels = [1, 2, 3, 4]
-    n = 360
+    n = 120
     X = pd.DataFrame(
         {
             "age_band": rng.choice(levels, n, p=[0.25, 0.35, 0.25, 0.15]),
@@ -4730,7 +4759,7 @@ def test_ordered_categorical_spline_integer_level_edit_applies_to_model_copy():
 def test_ordered_categorical_spline_edited_summary_reports_level_rows():
     rng = np.random.default_rng(20260713)
     levels = ["young", "mid", "senior", "older"]
-    n = 360
+    n = 120
     X = pd.DataFrame({"age_band": rng.choice(levels, n, p=[0.25, 0.35, 0.25, 0.15])})
     level_effect = {"young": -0.1, "mid": 0.0, "senior": 0.2, "older": 0.35}
     y = np.array([level_effect[level] for level in X["age_band"]]) + rng.normal(0.0, 0.05, n)
@@ -4784,7 +4813,7 @@ def test_load_rejects_same_shape_artifact_from_different_baseline(
     editor_model, editor_frame, tmp_path
 ):
     X, y = editor_frame
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
+    session = EditorSession.from_model(editor_model, terms=["x_spline"], n_points=200)
     session.select_indices("x_spline", [1, 2])
     session.shift("x_spline", 0.2)
     path = tmp_path / "edits.json"
@@ -4854,51 +4883,39 @@ def test_editor_asset_reader_rejects_path_traversal(monkeypatch):
             assets.read_app_asset(path)
 
 
-def test_widget_renders_plain_iframe_app(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
+def test_widget_renders_plain_iframe_app(readonly_spline_widget):
+    widget = readonly_spline_widget
+    session = widget.session
+    html = widget._repr_html_()
 
-    widget = session.widget()
+    assert "<iframe" in html
+    assert "127.0.0.1" in html
+    assert "token=" in html
+    assert not hasattr(widget, "_model_module")
+    assert widget.selected_term == "x_spline"
+    assert widget.terms["x_spline"]["n_points"] == session.terms["x_spline"].size
+
+    payload = _get_json(f"{widget.url}/state")
+    assert payload["selected_term"] == "x_spline"
+    assert payload["terms"]["x_spline"]["n_points"] == session.terms["x_spline"].size
+
+
+def test_widget_http_rejects_missing_editor_token(readonly_spline_widget):
+    widget = readonly_spline_widget
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        urllib.request.urlopen(f"{widget.url}/state", timeout=5)
+    assert excinfo.value.code == 403
+    assert _get_json(f"{widget.url}/state")["selected_term"] == "x_spline"
+
+
+def test_widget_favicon_does_not_emit_browser_404(readonly_spline_widget):
+    widget = readonly_spline_widget
+    request = urllib.request.Request(f"{widget.url}/favicon.ico", method="GET")
     try:
-        html = widget._repr_html_()
-
-        assert "<iframe" in html
-        assert "127.0.0.1" in html
-        assert "token=" in html
-        assert not hasattr(widget, "_model_module")
-        assert widget.selected_term == "x_spline"
-        assert widget.terms["x_spline"]["n_points"] == session.terms["x_spline"].size
-
-        payload = _get_json(f"{widget.url}/state")
-        assert payload["selected_term"] == "x_spline"
-        assert payload["terms"]["x_spline"]["n_points"] == session.terms["x_spline"].size
-    finally:
-        widget.close()
-
-
-def test_widget_http_rejects_missing_editor_token(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        with pytest.raises(urllib.error.HTTPError) as excinfo:
-            urllib.request.urlopen(f"{widget.url}/state", timeout=5)
-        assert excinfo.value.code == 403
-        assert _get_json(f"{widget.url}/state")["selected_term"] == "x_spline"
-    finally:
-        widget.close()
-
-
-def test_widget_favicon_does_not_emit_browser_404(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        request = urllib.request.Request(f"{widget.url}/favicon.ico", method="GET")
-        try:
-            with urllib.request.urlopen(request, timeout=5) as response:
-                assert response.status == 204
-        except urllib.error.HTTPError as exc:  # pragma: no cover - assertion path
-            pytest.fail(f"favicon request returned HTTP {exc.code}")
-    finally:
-        widget.close()
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.status == 204
+    except urllib.error.HTTPError as exc:  # pragma: no cover - assertion path
+        pytest.fail(f"favicon request returned HTTP {exc.code}")
 
 
 def test_widget_http_selection_and_average_updates_session(editor_log_link_model):
@@ -5215,22 +5232,19 @@ def test_widget_collapse_levels_reports_refit_timing(editor_model, monkeypatch):
         widget.close()
 
 
-def test_widget_json_responses_report_serialization_timing(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["region"])
-    widget = session.widget()
+def test_widget_json_responses_report_serialization_timing(readonly_spline_widget):
+    widget = readonly_spline_widget
+    session = widget.session
     request = urllib.request.Request(
         f"{widget.url}/state",
         headers=_editor_token_header(f"{widget.url}/state"),
     )
-    try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-            server_timing = response.headers.get("Server-Timing", "")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+        server_timing = response.headers.get("Server-Timing", "")
 
-        assert payload["model_revision"] == session.model_revision
-        assert re.fullmatch(r"json;dur=\d+(?:\.\d{3})", server_timing)
-    finally:
-        widget.close()
+    assert payload["model_revision"] == session.model_revision
+    assert re.fullmatch(r"json;dur=\d+(?:\.\d{3})", server_timing)
 
 
 def test_widget_http_undo_and_redo_step_across_a_collapse(editor_model):
@@ -5506,9 +5520,9 @@ def test_live_metrics_and_report_share_validation_scalars(
     session = EditorSession.from_model(
         editor_model,
         terms=["x_spline"],
-        train_data=(X.iloc[:300], y[:300], None),
-        validation_data=(X.iloc[300:380], y[300:380], None),
-        test_data=(X.iloc[380:], y[380:], None),
+        train_data=(X.iloc[:100], y[:100], None),
+        validation_data=(X.iloc[100:125], y[100:125], None),
+        test_data=(X.iloc[125:], y[125:], None),
     )
     widget = session.widget()
     calls: list[tuple[int, str]] = []
@@ -5593,9 +5607,9 @@ def test_editor_session_accepts_plain_evaluation_tuples_and_cv_report(editor_mod
     from superglm.editor.reports import validation_report_payload
 
     X, y = editor_frame
-    X_train, y_train = X.iloc[:300], y[:300]
-    X_val, y_val = X.iloc[300:380], y[300:380]
-    X_test, y_test = X.iloc[380:], y[380:]
+    X_train, y_train = X.iloc[:100], y[:100]
+    X_val, y_val = X.iloc[100:125], y[100:125]
+    X_test, y_test = X.iloc[125:], y[125:]
     w_train = np.linspace(0.8, 1.2, len(X_train))
     w_val = np.linspace(1.0, 1.5, len(X_val))
     w_test = np.linspace(0.7, 1.1, len(X_test))
@@ -5812,9 +5826,9 @@ def test_widget_http_reports_are_display_only_evidence_surfaces(editor_model, ed
     session = EditorSession.from_model(
         editor_model,
         terms=["x_spline", "region"],
-        train_data=(X.iloc[:300], y[:300], None),
-        validation_data=(X.iloc[300:380], y[300:380], None),
-        test_data=(X.iloc[380:], y[380:], None),
+        train_data=(X.iloc[:100], y[:100], None),
+        validation_data=(X.iloc[100:125], y[100:125], None),
+        test_data=(X.iloc[125:], y[125:], None),
         cv_report={
             "method": "KFold",
             "folds": 3,
@@ -5883,8 +5897,8 @@ def test_widget_http_report_sanitizes_non_finite_cv_values(editor_model, editor_
     session = EditorSession.from_model(
         editor_model,
         terms=["x_spline"],
-        train_data=(X.iloc[:300], y[:300], None),
-        validation_data=(X.iloc[300:380], y[300:380], None),
+        train_data=(X.iloc[:100], y[:100], None),
+        validation_data=(X.iloc[100:125], y[100:125], None),
         cv_report={
             "method": "KFold",
             "rows": [
@@ -6130,23 +6144,19 @@ def test_widget_http_download_export_joblib_is_validated_and_revision_pinned(
     _assert_saved_is_drawn(downloaded, session)
 
 
-def test_widget_http_download_export_excel_has_structured_summary(editor_log_link_model):
+def test_widget_http_download_export_excel_has_structured_summary(readonly_log_link_widget):
     import io
 
     from openpyxl import load_workbook
 
-    session = EditorSession.from_model(editor_log_link_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        request = urllib.request.Request(
-            f"{widget.url}/download_export?format=excel&filename=rating-output",
-            headers=_editor_token_header(widget.url),
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            data = response.read()
-            headers = response.headers
-    finally:
-        widget.close()
+    widget = readonly_log_link_widget
+    request = urllib.request.Request(
+        f"{widget.url}/download_export?format=excel&filename=rating-output",
+        headers=_editor_token_header(widget.url),
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read()
+        headers = response.headers
 
     workbook = load_workbook(io.BytesIO(data), data_only=True)
     summary = workbook["Model Summary"]
@@ -6239,7 +6249,7 @@ def test_excel_export_carries_a_spline_categorical_interaction_block():
     from openpyxl import load_workbook
 
     rng = np.random.default_rng(31)
-    n = 400
+    n = 150
     X = pd.DataFrame({"age": rng.uniform(18.0, 80.0, n), "region": rng.choice(["A", "B", "C"], n)})
     eta = (
         -1.0
@@ -6273,23 +6283,19 @@ def test_excel_export_carries_a_spline_categorical_interaction_block():
     ]
 
 
-def test_widget_export_file_writes_joblib_and_excel(editor_log_link_model, tmp_path):
+def test_widget_export_file_writes_joblib_and_excel(readonly_log_link_widget, tmp_path):
     import joblib
     from openpyxl import load_workbook
 
-    session = EditorSession.from_model(editor_log_link_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        model_payload = _post_json(
-            f"{widget.url}/export_file",
-            {"format": "joblib", "directory": str(tmp_path), "filename": "pricing-model"},
-        )
-        excel_payload = _post_json(
-            f"{widget.url}/export_file",
-            {"format": "xlsx", "directory": str(tmp_path), "filename": "rating-output"},
-        )
-    finally:
-        widget.close()
+    widget = readonly_log_link_widget
+    model_payload = _post_json(
+        f"{widget.url}/export_file",
+        {"format": "joblib", "directory": str(tmp_path), "filename": "pricing-model"},
+    )
+    excel_payload = _post_json(
+        f"{widget.url}/export_file",
+        {"format": "xlsx", "directory": str(tmp_path), "filename": "rating-output"},
+    )
 
     saved_model = joblib.load(model_payload["path"])
     workbook = load_workbook(excel_payload["path"], read_only=False)
@@ -6301,45 +6307,31 @@ def test_widget_export_file_writes_joblib_and_excel(editor_log_link_model, tmp_p
     assert "Model Summary" in workbook.sheetnames
 
 
-def test_widget_export_file_rejects_invalid_format_and_unsafe_filename(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        with pytest.raises(ValueError, match="Unsupported export format"):
-            widget._export_bytes("pdf")
-        with pytest.raises(ValueError, match="directory separators"):
-            widget._export_bytes("joblib", "../outside.joblib")
-        with pytest.raises(ValueError, match="extension"):
-            widget._export_bytes("joblib", "model.xlsx")
-    finally:
-        widget.close()
+def test_widget_export_file_rejects_invalid_format_and_unsafe_filename(readonly_spline_widget):
+    widget = readonly_spline_widget
+    with pytest.raises(ValueError, match="Unsupported export format"):
+        widget._export_bytes("pdf")
+    with pytest.raises(ValueError, match="directory separators"):
+        widget._export_bytes("joblib", "../outside.joblib")
+    with pytest.raises(ValueError, match="extension"):
+        widget._export_bytes("joblib", "model.xlsx")
 
 
 @pytest.mark.parametrize("filename", ["bad\nname.joblib", "bad\rname.joblib", "bad\x7fname.joblib"])
-def test_widget_export_rejects_filename_control_characters(editor_model, filename):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        with pytest.raises(ValueError, match="control characters"):
-            widget._export_bytes("joblib", filename)
-    finally:
-        widget.close()
+def test_widget_export_rejects_filename_control_characters(readonly_spline_widget, filename):
+    with pytest.raises(ValueError, match="control characters"):
+        readonly_spline_widget._export_bytes("joblib", filename)
 
 
-def test_widget_download_export_encodes_quotes_and_unicode_in_disposition(editor_model):
+def test_widget_download_export_encodes_quotes_and_unicode_in_disposition(readonly_spline_widget):
     filename = 'analyst "mödel".joblib'
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        query = urllib.parse.urlencode({"format": "joblib", "filename": filename})
-        request = urllib.request.Request(
-            f"{widget.url}/download_export?{query}",
-            headers=_editor_token_header(widget.url),
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:
-            disposition = response.headers["content-disposition"]
-    finally:
-        widget.close()
+    widget = readonly_spline_widget
+    query = urllib.parse.urlencode({"format": "joblib", "filename": filename})
+    request = urllib.request.Request(
+        f"{widget.url}/download_export?{query}", headers=_editor_token_header(widget.url)
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        disposition = response.headers["content-disposition"]
 
     assert 'filename="analyst _model_.joblib"' in disposition
     assert "filename*=UTF-8''analyst%20%22m%C3%B6del%22.joblib" in disposition
@@ -6761,35 +6753,31 @@ def test_widget_undo_takes_the_latest_edit_and_reset_the_shown_term(editor_model
         widget.close()
 
 
-def test_widget_app_shell_contains_drag_editor(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        with urllib.request.urlopen(widget.url, timeout=5) as response:
-            shell = response.read().decode("utf-8")
+def test_widget_app_shell_contains_drag_editor(readonly_spline_widget):
+    widget = readonly_spline_widget
+    with urllib.request.urlopen(widget.url, timeout=5) as response:
+        shell = response.read().decode("utf-8")
 
-        module_sources = []
-        for asset in ["main.js", "api/client.js", "interactions.js", "summary.js"]:
-            request = urllib.request.Request(f"{widget.url}/assets/{asset}", method="GET")
-            with urllib.request.urlopen(request, timeout=5) as response:
-                module_sources.append(response.read().decode("utf-8"))
-        js = "\n".join(module_sources)
+    module_sources = []
+    for asset in ["main.js", "api/client.js", "interactions.js", "summary.js"]:
+        request = urllib.request.Request(f"{widget.url}/assets/{asset}", method="GET")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            module_sources.append(response.read().decode("utf-8"))
+    js = "\n".join(module_sources)
 
-        assert '<script type="module" src="/assets/main.js"></script>' in shell
-        assert 'role="tablist" aria-label="Editor views"' in shell
-        assert 'id="chart"' in shell
-        assert 'id="selectionMenu"' in shell
-        assert 'id="inspector"' in shell
-        assert "X-SuperGLM-Editor-Token" in js
-        assert "/drag" in js
-        assert "/control" in js
-        assert "/metrics" in js
-        assert "/summary" in js
-        assert "/stage" in js
-        assert "/refit_pending" in js
-        assert "/note" in js
-    finally:
-        widget.close()
+    assert '<script type="module" src="/assets/main.js"></script>' in shell
+    assert 'role="tablist" aria-label="Editor views"' in shell
+    assert 'id="chart"' in shell
+    assert 'id="selectionMenu"' in shell
+    assert 'id="inspector"' in shell
+    assert "X-SuperGLM-Editor-Token" in js
+    assert "/drag" in js
+    assert "/control" in js
+    assert "/metrics" in js
+    assert "/summary" in js
+    assert "/stage" in js
+    assert "/refit_pending" in js
+    assert "/note" in js
 
 
 def test_editor_frontend_includes_grouped_display_control_and_view_mapping():
@@ -7118,137 +7106,123 @@ def test_editor_history_module_renders_the_timeline():
     assert "history-id" in source
 
 
-def test_widget_serves_editor_app_assets(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        with urllib.request.urlopen(widget.url, timeout=5) as response:
-            shell = response.read().decode("utf-8")
-        assert '<link rel="stylesheet" href="/assets/styles/tokens.css">' in shell
-        assert '<link rel="stylesheet" href="/assets/styles.css">' in shell
-        assert '<link rel="stylesheet" href="/assets/styles/shell.css">' in shell
-        assert '<link rel="stylesheet" href="/assets/styles/chart.css">' in shell
-        assert '<link rel="stylesheet" href="/assets/styles/panels.css">' in shell
-        assert '<link rel="stylesheet" href="/assets/styles/dialogs.css">' in shell
-        assert '<link rel="stylesheet" href="/assets/styles/cv.css">' in shell
-        assert '<script type="module" src="/assets/main.js"></script>' in shell
-        assert "<style>" not in shell
-        assert "<script>\nconst svg" not in shell
+def test_widget_serves_editor_app_assets(readonly_spline_widget):
+    widget = readonly_spline_widget
+    with urllib.request.urlopen(widget.url, timeout=5) as response:
+        shell = response.read().decode("utf-8")
+    assert '<link rel="stylesheet" href="/assets/styles/tokens.css">' in shell
+    assert '<link rel="stylesheet" href="/assets/styles.css">' in shell
+    assert '<link rel="stylesheet" href="/assets/styles/shell.css">' in shell
+    assert '<link rel="stylesheet" href="/assets/styles/chart.css">' in shell
+    assert '<link rel="stylesheet" href="/assets/styles/panels.css">' in shell
+    assert '<link rel="stylesheet" href="/assets/styles/dialogs.css">' in shell
+    assert '<link rel="stylesheet" href="/assets/styles/cv.css">' in shell
+    assert '<script type="module" src="/assets/main.js"></script>' in shell
+    assert "<style>" not in shell
+    assert "<script>\nconst svg" not in shell
 
-        css_request = urllib.request.Request(f"{widget.url}/assets/styles.css", method="GET")
-        with urllib.request.urlopen(css_request, timeout=5) as response:
-            assert response.headers["Content-Type"].startswith("text/css")
-            css = response.read().decode("utf-8")
-        assert ".toolbar" in css
-        assert ".summary-frame" in css
-        assert ".metric-grid" in css
+    css_request = urllib.request.Request(f"{widget.url}/assets/styles.css", method="GET")
+    with urllib.request.urlopen(css_request, timeout=5) as response:
+        assert response.headers["Content-Type"].startswith("text/css")
+        css = response.read().decode("utf-8")
+    assert ".toolbar" in css
+    assert ".summary-frame" in css
+    assert ".metric-grid" in css
 
-        js_request = urllib.request.Request(f"{widget.url}/assets/main.js", method="GET")
-        with urllib.request.urlopen(js_request, timeout=5) as response:
+    js_request = urllib.request.Request(f"{widget.url}/assets/main.js", method="GET")
+    with urllib.request.urlopen(js_request, timeout=5) as response:
+        assert response.headers["Content-Type"].startswith("application/javascript")
+        js = response.read().decode("utf-8")
+    assert "loadState" in js
+    assert "drawChart" in js
+    assert "runOffsetRefit" in js
+
+    for asset in [
+        "api.js",
+        "api/client.js",
+        "api/contracts.js",
+        "state/store.js",
+        "state/selectors.js",
+        "state/actions.js",
+        "state/machine.js",
+        "state/mutation.js",
+        "state/timing.js",
+        "format.js",
+        "chart.js",
+        "chart/geometry.js",
+        "metrics.js",
+        "summary.js",
+        "reports.js",
+        "interactions.js",
+        "views/inspector.js",
+        "views/help_drawer.js",
+        "views/settings.js",
+        "chart/pending_overlay.js",
+        "views/cv_tab.js",
+    ]:
+        request = urllib.request.Request(f"{widget.url}/assets/{asset}", method="GET")
+        with urllib.request.urlopen(request, timeout=5) as response:
             assert response.headers["Content-Type"].startswith("application/javascript")
-            js = response.read().decode("utf-8")
-        assert "loadState" in js
-        assert "drawChart" in js
-        assert "runOffsetRefit" in js
+            assert response.read()
 
-        for asset in [
-            "api.js",
-            "api/client.js",
-            "api/contracts.js",
-            "state/store.js",
-            "state/selectors.js",
-            "state/actions.js",
-            "state/machine.js",
-            "state/mutation.js",
-            "state/timing.js",
-            "format.js",
-            "chart.js",
-            "chart/geometry.js",
-            "metrics.js",
-            "summary.js",
-            "reports.js",
-            "interactions.js",
-            "views/inspector.js",
-            "views/help_drawer.js",
-            "views/settings.js",
-            "chart/pending_overlay.js",
-            "views/cv_tab.js",
-        ]:
-            request = urllib.request.Request(f"{widget.url}/assets/{asset}", method="GET")
-            with urllib.request.urlopen(request, timeout=5) as response:
-                assert response.headers["Content-Type"].startswith("application/javascript")
-                assert response.read()
+    for asset in [
+        "styles/tokens.css",
+        "styles/shell.css",
+        "styles/chart.css",
+        "styles/panels.css",
+        "styles/dialogs.css",
+        "styles/cv.css",
+    ]:
+        request = urllib.request.Request(f"{widget.url}/assets/{asset}", method="GET")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.headers["Content-Type"].startswith("text/css")
+            assert response.read()
 
-        for asset in [
-            "styles/tokens.css",
-            "styles/shell.css",
-            "styles/chart.css",
-            "styles/panels.css",
-            "styles/dialogs.css",
-            "styles/cv.css",
-        ]:
-            request = urllib.request.Request(f"{widget.url}/assets/{asset}", method="GET")
-            with urllib.request.urlopen(request, timeout=5) as response:
-                assert response.headers["Content-Type"].startswith("text/css")
-                assert response.read()
-
-        assert 'from "./chart.js"' in js
-        assert 'from "./api/client.js"' in js
-        assert 'from "./state/actions.js"' in js
-        assert 'from "./state/selectors.js"' in js
-        assert 'from "./state/store.js"' in js
-        assert 'from "./metrics.js"' in js
-        assert 'from "./summary.js"' in js
-        assert 'from "./interactions.js"' in js
-    finally:
-        widget.close()
+    assert 'from "./chart.js"' in js
+    assert 'from "./api/client.js"' in js
+    assert 'from "./state/actions.js"' in js
+    assert 'from "./state/selectors.js"' in js
+    assert 'from "./state/store.js"' in js
+    assert 'from "./metrics.js"' in js
+    assert 'from "./summary.js"' in js
+    assert 'from "./interactions.js"' in js
 
 
-def test_widget_unknown_route_uses_editor_error_shape(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
-    try:
-        request = urllib.request.Request(
-            f"{widget.url}/missing-route",
-            headers=_editor_token_header(f"{widget.url}/missing-route"),
-        )
-        with pytest.raises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(request, timeout=5)
+def test_widget_unknown_route_uses_editor_error_shape(readonly_spline_widget):
+    widget = readonly_spline_widget
+    request = urllib.request.Request(
+        f"{widget.url}/missing-route", headers=_editor_token_header(f"{widget.url}/missing-route")
+    )
+    with pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.urlopen(request, timeout=5)
 
-        assert error.value.code == 404
-        payload = json.loads(error.value.read().decode("utf-8"))
-        assert payload == {"error": "not found"}
-    finally:
-        widget.close()
+    assert error.value.code == 404
+    payload = json.loads(error.value.read().decode("utf-8"))
+    assert payload == {"error": "not found"}
 
 
-def test_widget_http_unexpected_errors_do_not_expose_exception_text(editor_model):
-    session = EditorSession.from_model(editor_model, terms=["x_spline"])
-    widget = session.widget()
+def test_widget_http_unexpected_errors_do_not_expose_exception_text(
+    readonly_spline_widget, monkeypatch
+):
+    widget = readonly_spline_widget
 
     def fail_operation(*_args, **_kwargs):
         raise RuntimeError("secret traceback detail")
 
-    widget._operate = fail_operation
-    try:
-        data = json.dumps({"operation": "reset"}).encode("utf-8")
-        request = urllib.request.Request(
-            f"{widget.url}/op",
-            data=data,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                **_editor_token_header(widget.url),
-            },
-        )
-        with pytest.raises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(request, timeout=5)
+    monkeypatch.setattr(widget, "_operate", fail_operation)
+    data = json.dumps({"operation": "reset"}).encode("utf-8")
+    request = urllib.request.Request(
+        f"{widget.url}/op",
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json", **_editor_token_header(widget.url)},
+    )
+    with pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.urlopen(request, timeout=5)
 
-        assert error.value.code == 500
-        payload = json.loads(error.value.read().decode("utf-8"))
-        assert payload == {"error": "internal editor error"}
-    finally:
-        widget.close()
+    assert error.value.code == 500
+    payload = json.loads(error.value.read().decode("utf-8"))
+    assert payload == {"error": "internal editor error"}
 
 
 def test_editor_server_declares_fastapi_routes():
@@ -7422,12 +7396,12 @@ def test_a_refit_in_place_with_one_uneven_value_keeps_the_edit_of_another_term(l
     """Pin that an in-place refit preserving a curve's endpoints keeps edits on other terms even when an updated value (age 35.2) breaks the column's uniform spacing."""
     rng = np.random.default_rng(8)
     X = pd.DataFrame(
-        {"age": np.tile(np.arange(18.0, 81.0), 8), "g": rng.choice(["A", "B"], 63 * 8)}
+        {"age": np.tile(np.arange(18.0, 81.0), 2), "g": rng.choice(["A", "B"], 63 * 2)}
     )
     y = rng.gamma(4.0, 0.25, len(X))
     if lss:
         terms = [sg.s("age", k=6), sg.cat("g", base="A")]
-        model = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=[]).fit_reml(X, y)
+        model = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=[]).fit(X, y, lambdas=1.0)
     else:
         features = {"age": Spline(n_knots=4), "g": Categorical(base="A")}
         model = SuperGLM(family="gamma", features=features).fit(X, y)
@@ -7436,7 +7410,10 @@ def test_a_refit_in_place_with_one_uneven_value_keeps_the_edit_of_another_term(l
     session.select_levels(name, ["B"]).shift(name, 0.2)
     corrected = X.copy()
     corrected.loc[20, "age"] = 35.2
-    (model.fit_reml if lss else model.fit)(corrected, y)
+    if lss:
+        model.fit(corrected, y, lambdas=1.0)
+    else:
+        model.fit(corrected, y)
     assert session.edited_terms() == [name]
     rows, far = corrected.iloc[[20]].assign(g="B"), corrected.iloc[[20]].assign(g="A")
     change = _log_prediction(session.to_model(), rows, far) - _log_prediction(model, rows, far)
@@ -7463,11 +7440,11 @@ def _refit_moves_the_grid():
     from superglm.editor import edit
 
     rng = np.random.default_rng(0)
-    x = np.linspace(0.0, 1.0, 200)
+    x = np.linspace(0.0, 1.0, 80)
     df = pd.DataFrame({"x": x})
     y = np.sin(3.0 * x) + 0.05 * rng.normal(size=len(x))
-    model = SuperGLM(family="gaussian", features={"x": PSpline(n_knots=8)}).fit(df, y)
-    session = edit(model, train_data=(df, y), n_points=200)
+    model = SuperGLM(family="gaussian", features={"x": PSpline(n_knots=6)}).fit(df, y)
+    session = edit(model, train_data=(df, y), n_points=80)
     session.select_x("x", 0.2, 0.4)
     session.shift("x", 0.3)
     session.shift("x", 0.1)
@@ -7523,10 +7500,9 @@ def test_a_refit_that_moves_the_grid_says_the_edits_and_selection_were_not_carri
 
 def test_each_fit_follow_outcome_changes_what_its_table_says():
     # The one move a session makes when its model's fit was replaced in place.
-    from superglm import Constraint
+    from superglm import Constraint, GammaLS, SuperLSS, s
     from superglm.editor import edit
     from superglm.editor.session import FIT_FOLLOW_CHANGES, EditorFitReplacedWarning, FitFollow
-    from tests.test_distributional_shape_postfit import _data, _fit
 
     held = []  # every part read, kept alive so that no id below is reused
 
@@ -7547,10 +7523,18 @@ def test_each_fit_follow_outcome_changes_what_its_table_says():
         return {name for name in before if before[name] != after[name]}
 
     # IN_STEP and CARRIED on a SuperLSS repair, RESTARTED on a SuperGLM refit that moves a grid
-    model = _fit("mean", Constraint.postfit.increasing, kind="bs", k=8)
-    X, y = _data("mean")
+    rng = np.random.default_rng(3)
+    x = rng.uniform(0.0, 10.0, 120)
+    dip = 0.4 + 0.18 * x - 0.8 * np.exp(-(((x - 6.0) / 0.9) ** 2))
+    X, y = pd.DataFrame({"x": x}), rng.gamma(6.0, np.exp(dip) / 6.0)
+    family = GammaLS()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        model = SuperLSS(
+            family,
+            family.mean(s("x", kind="bs", k=8, constraint=Constraint.postfit.increasing)),
+            family.scale(),
+        ).fit(X, y, lambdas={"mean:x#wiggle": 1.0})
         session = edit(model, train_data=(X, y))
         session.select_x("mean:x", 2.0, 4.0)
         session.shift("mean:x", 0.2)

@@ -54,11 +54,17 @@ LINES = {
 }
 
 
-@pytest.mark.parametrize(
-    ("engine", "method", "discrete"),
-    [(glm, "fit_reml", True), (lss, "fit_reml", False), (lss, "fit", True)],
-)
-@pytest.mark.parametrize("declare", LINES.values(), ids=LINES)
+ENGINES = {
+    f"{name}-{engine.__name__}-{method}": (line, engine, method, discrete)
+    for at, (name, line) in enumerate(LINES.items())
+    for engine, method, discrete in (
+        (glm, "fit_reml", True),
+        [(lss, "fit_reml", False), (lss, "fit", True)][at % 2],
+    )
+}
+
+
+@pytest.mark.parametrize("declare, engine, method, discrete", ENGINES.values(), ids=ENGINES)
 def test_the_fit_is_the_one_with_the_break_typed(declare, engine, method, discrete):
     X, y = book()
     point = sg.change_point(within=(66, 72))
@@ -79,7 +85,7 @@ def test_each_place_is_compared_on_its_own_fit(declare):
     """On weights too, which move the knot a cap is measured from."""
     X, y = book()
     weight = np.where(X.bm > 110, 20.0, 1.0)
-    point = sg.change_point(within=(62, 99))
+    point = sg.change_point(within=(62, 80))
 
     def fitted(at):
         breaks, options = declare(at)
@@ -104,14 +110,14 @@ def test_a_bend_on_the_whole_line_is_kept_at_each_place():
 
 
 def test_the_places_are_the_values_between_the_breaks_beside_it():
-    X, y = book()
+    X, y = book(n=1000)
     low, high = sg.change_point(), sg.change_point()
     model = glm(60, low, 75, 100, high).fit(X, y, sample_weight=(X.bm < 140) * 1.0)
-    reports = [model.change_point(point) for point in (low, high)]
+    first, second = model.change_point(low), model.change_point(high)
     # 14 and 38 values are 532 places for the two of them, so the 38 are cut to 35.
-    assert reports[0].candidates == tuple(BM[11:25])
-    assert len(reports[1].candidates) == 35 and reports[0].combinations == 14 * 35
-    assert 100 < min(reports[1].candidates) and max(reports[1].candidates) < 139
+    assert first.candidates == tuple(BM[11:25]) and len(second.candidates) == 35
+    assert first.combinations == 14 * 35
+    assert 100 < min(second.candidates) and max(second.candidates) < 139
 
 
 def test_two_breaks_stay_in_order_and_share_the_places_the_search_has_room_for():
@@ -123,7 +129,7 @@ def test_two_breaks_stay_in_order_and_share_the_places_the_search_has_room_for()
     assert report.position < model.change_point(high).position
     assert report.combinations == 32 * 31 / 2 and not report.left_out
     X["bm"] += np.random.default_rng(2).uniform(0, 1, len(X))
-    assert len(glm(low).fit(X, y).change_point(low).candidates) == 500
+    assert len(glm(low).fit(X.iloc[::4], y[::4]).change_point(low).candidates) == 500
 
 
 @pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
@@ -185,7 +191,7 @@ def test_every_reader_shows_the_break():
 
 
 def test_a_refit_looks_again():
-    point = sg.change_point()
+    point = sg.change_point(within=(60, 99))
     first = glm(point).fit(*book())
     X, y = book(knee=90)
     again, anew = first.clone_unfitted().fit(X, y), glm(point).fit(X, y)

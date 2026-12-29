@@ -50,6 +50,7 @@ import math
 import re
 import subprocess
 import sys
+from functools import cache
 
 import numpy as np
 import pytest
@@ -60,6 +61,7 @@ mp = pytest.importorskip("mpmath")
 from superglm.distributional.kernels import gamma as gamma_kernel  # noqa: E402
 from superglm.distributional.kernels._declared import gamma as declared_gamma  # noqa: E402
 from superglm.distributional.kernels._declared import law_jets  # noqa: E402
+from superglm.distributional.kernels._declared import lomax as declared_lomax  # noqa: E402
 from superglm.distributional.kernels.gamma import evaluate_gamma_rows  # noqa: E402
 from tests import _severity_fixtures as sf  # noqa: E402
 
@@ -74,12 +76,16 @@ _DECLARATIONS = {
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     directory = tmp_path_factory.mktemp("declared")
-    cache = {}
 
+    @cache
     def get(name):
-        if name not in cache:
-            cache[name] = sf.build(_DECLARATIONS[name], directory)
-        return cache[name]
+        declaration = _DECLARATIONS[name]
+        # Reuse committed modules; test_generated_modules_are_current checks them verbatim.
+        if declaration is sf.G.GAMMA:
+            return declared_gamma, sf.G.derive(declaration)
+        if declaration is sf.G.LOMAX:
+            return declared_lomax, sf.G.derive(declaration)
+        return sf.build(declaration, directory)
 
     return get
 
@@ -164,8 +170,7 @@ def _gate(entries, name):
     return failures
 
 
-@pytest.mark.parametrize("name", [d.name for d in (*sf.FAMILIES, sf.G.GAMMA)])
-def test_declared_jets_are_within_the_composed_error_bound(name: str, built) -> None:
+def _jets_are_within_the_composed_error_bound(name: str, built) -> None:
     mp.mp.dps = 60
     entries = _grid(name, built)
     assert _gate(entries, name) == []
@@ -234,14 +239,13 @@ def test_log_hazard_kernels_share_one_ordered_call_per_argument(name, built):
         assert len(calls) == 1 and calls[0].endswith(", order)")
 
 
-@pytest.mark.parametrize("name", [d.name for d in (*sf.FAMILIES, sf.G.GAMMA)])
-def test_declarations_are_scipys_laws(name: str, built) -> None:
+def _declaration_is_scipys_law(name: str, built) -> None:
     """Generated log density (with its carrier), log survival and log CDF against scipy in the body."""
     module, derived = built(name)
     weights = (1.0, 0.4, 2.5) if derived.data else (1.0,)
     for cell, weight in itertools.product(sf.CELLS[name], weights):
         law = sf.SCIPY[name](*cell, *(weight,) * len(derived.data))
-        y = np.array([law.ppf(p) for p in sf.BODY])
+        y = law.ppf(sf.BODY)
         theta = np.tile(cell, (len(y), 1))
         data = tuple(np.full(len(y), weight) for _ in derived.data)
         (density,), _ = law_jets(module, "density", 0, y, theta, data)
@@ -255,14 +259,13 @@ def test_declarations_are_scipys_laws(name: str, built) -> None:
             np.testing.assert_allclose(got, reference, rtol=1e-9, atol=1e-9)
 
 
-def _richardson(logpdf, theta, y, step=1e-3):
-    """Richardson central differences of ``logpdf(*theta)`` in each natural parameter."""
-
+def _richardson(law, theta, y, step=1e-3):
     def f(shift):
-        return float(logpdf(*(t * (1.0 + s) for t, s in zip(theta, shift, strict=True))))
+        return law(*(t * (1.0 + s) for t, s in zip(theta, shift, strict=True))).logpdf(y)
 
     k = len(theta)
     unit = np.eye(k)
+    centre = f(np.zeros(k))
     grad = []
     for i in range(k):
         d = [(f(h * unit[i]) - f(-h * unit[i])) / (2 * h * theta[i]) for h in (step, step / 2)]
@@ -272,29 +275,35 @@ def _richardson(logpdf, theta, y, step=1e-3):
 
         def second(h):
             if i == j:
-                return (f(h * unit[i]) - 2 * f(0 * unit[i]) + f(-h * unit[i])) / (h * theta[i]) ** 2
+                return (f(h * unit[i]) - 2 * centre + f(-h * unit[i])) / (h * theta[i]) ** 2
             corners = [f(h * (a * unit[i] + b * unit[j])) * a * b for a in (1, -1) for b in (1, -1)]
             return sum(corners) / (4 * h * h * theta[i] * theta[j])
 
         hess.append((4 * second(5 * step) - second(10 * step)) / 3)
-    return np.array(grad), np.array(hess)
+    return np.column_stack(grad), np.column_stack(hess)
 
 
-@pytest.mark.parametrize("name", [d.name for d in (*sf.FAMILIES, sf.G.GAMMA)])
-def test_differences_of_scipys_log_density_agree(name: str, built) -> None:
+def _differences_of_scipys_log_density_agree(name: str, built) -> None:
     """The score to 1e-6 and the Hessian to 1e-5 of the row's scale: scipy's own logpdf
     error (up to 1.3e-12 relative at CV 0.02) over the steps' ``h`` and ``h^2``."""
     module, derived = built(name)
     for cell in sf.CELLS[name]:
         law = sf.SCIPY[name]
-        y = np.array([law(*cell).ppf(p) for p in sf.BODY])
+        y = law(*cell).ppf(sf.BODY)
         theta = np.tile(cell, (len(y), 1))
         data = tuple(np.ones(len(y)) for _ in derived.data)
         jets, _ = law_jets(module, "density", 2, y, theta, data)
-        for i, value in enumerate(y):
-            grad, hess = _richardson(lambda *t: law(*t).logpdf(value), list(cell), value)
+        for i, (grad, hess) in enumerate(zip(*_richardson(law, cell, y), strict=True)):
             assert np.max(np.abs(jets[1][i] - grad)) <= 1e-6 * np.max(np.abs(grad)), (cell, i)
             assert np.max(np.abs(jets[2][i] - hess)) <= 1e-5 * np.max(np.abs(hess)), (cell, i)
+
+
+@pytest.mark.parametrize("name", [d.name for d in (*sf.FAMILIES, sf.G.GAMMA)])
+def test_a_declared_law_is_within_its_error_bound_and_is_scipys(name: str, built) -> None:
+    """Check each family's compiled jets against mpmath and SciPy together so it compiles once."""
+    _jets_are_within_the_composed_error_bound(name, built)
+    _declaration_is_scipys_law(name, built)
+    _differences_of_scipys_log_density_agree(name, built)
 
 
 # ---------------------------------------------------------------- the gamma against GammaLS
@@ -310,7 +319,7 @@ def _gamma_rows():
 
 
 @pytest.mark.parametrize("semantics", ["prior", "frequency"])
-def test_gamma_declaration_reproduces_gamma_ls_rows(monkeypatch, semantics: str) -> None:
+def test_gamma_declaration_reproduces_gamma_ls_rows(built, monkeypatch, semantics: str) -> None:
     """Orders 0-2 of the generated gamma against ``GammaLS``'s hand-written kernel, row by row.
 
     Both are measured against the declaration at 60 digits, in ``u`` of the
@@ -325,7 +334,7 @@ def test_gamma_declaration_reproduces_gamma_ls_rows(monkeypatch, semantics: str)
     59u (value), 149u (score) and 274u (Hessian).
     """
     mp.mp.dps = 60
-    derived = sf.G.derive(sf.G.GAMMA)
+    _, derived = built("gamma")
     y, mean, cv, w = _gamma_rows()
     if semantics == "frequency":
         w = np.ceil(w)

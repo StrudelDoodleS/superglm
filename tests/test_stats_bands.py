@@ -22,6 +22,7 @@ from superglm.stats.bands import (
     order_statistic_level,
 )
 from tests._beta_tail_oracle import log_beta_tail, mp
+from tests._oracle_store import read_or_run
 
 
 def _escape_rate(lower, upper, n, sims, seed):
@@ -512,10 +513,20 @@ def test_each_tail_reads_its_log_below_float64s_range_as_an_oracle_does(a, b):
     n = a + b - 1
     i = np.array([float(a)])
     for log_tail in _LOG_TAILS:
-        log_lower = bands._log_band_lower(n, log_tail + math.log(2.0))
+        # Build all ranks once per size to catch index overflow; other large-n tails need only two.
+        log_level = log_tail + math.log(2.0)
+        if n <= 100 or log_tail == _LOG_TAILS[0]:
+            log_lower = bands._log_band_lower(n, log_level)
+            t_low, t_high = log_lower[a - 1], log_lower[n - a]
+        else:
+            t_low, t_high = bands._log_beta_quantile(
+                np.array([float(a), float(b)]),
+                np.array([float(b), float(a)]),
+                log_level - math.log(2.0),
+            )
         for (p, q), t, upper in (
-            ((a, b), log_lower[a - 1], False),
-            ((b, a), log_lower[n - a], True),
+            ((a, b), t_low, False),
+            ((b, a), t_high, True),
         ):
             bound = _log_tail_bound(p, q, t, math.log(-math.expm1(t)), log_tail)
             with mp.workdps(60):
@@ -810,17 +821,24 @@ def test_mean_and_sd_bands_are_exact(cut):
     assert normal_moment_bands(n, alpha=0.05, cells=40).cut == pytest.approx(0.05 / 240)
 
 
+def _skew_edge(n, cut):
+    rng = np.random.default_rng(n)
+    skews = np.concatenate(
+        [stats.skew(rng.standard_normal((20_000, n)), axis=1) for _ in range(10)]
+    )
+    return float(np.quantile(np.abs(skews), 1.0 - 2.0 * cut))
+
+
+_simulated_skew_edge = read_or_run("stats_bands_skew_edge", _skew_edge)
+
+
 @pytest.mark.parametrize("n", [20, 96, 400])
 def test_skew_band_against_direct_simulation(n):
     """The skewness edge at a 120-cell view's cut, ``2.1e-4`` in each tail, is within 3% of the
     edge read from 200,000 simulated samples of ``n`` normals. D'Agostino's ``Z`` is an
     approximation, close to normal from 8 rows; at ``n = 96`` it was 1.4% narrow (measured)."""
     cut = 0.05 / 240
-    rng = np.random.default_rng(n)
-    skews = np.concatenate(
-        [stats.skew(rng.standard_normal((20_000, n)), axis=1) for _ in range(10)]
-    )
-    simulated = np.quantile(np.abs(skews), 1.0 - 2.0 * cut)
+    simulated = _simulated_skew_edge(n, cut)
     (edge,) = normal_moment_bands([n], cut=cut).skew_half
     assert edge == pytest.approx(simulated, rel=0.03)
 
@@ -909,13 +927,13 @@ def test_moment_levels_and_sd_edges_below_float64s_range_are_read_in_logs():
     assert mean_level == pytest.approx(-3000.0, rel=1e-12)
 
 
-def _log_gamma_tail_oracle(a: float, t: float, upper: bool) -> float:
+def _log_gamma_tail_oracle(a: float, t: float, upper: bool, *, dps: int = 40) -> float:
     """``log Q(a, t)`` if ``upper``, else ``log P(a, t)``, at 40 digits by tanh-sinh quadrature,
     apart from the series, fraction and uniform expansion it checks. ``Gamma(a, t) = t^a e^-t
     int_1^inf v^(a-1) e^(-t (v - 1)) dv``, and ``gamma(a, t)`` is the same over ``[0, 1]`` with
     ``e^(t (1 - v))``. On a deep tail's own side of the mean the integrand falls away from ``v =
     1`` at rate ``|a - 1 - t|`` with curvature ``a``; the breakpoints follow both scales."""
-    with mp.workdps(40):
+    with mp.workdps(dps):
         a, t = mp.mpf(a), mp.mpf(t)
         scales = (1 / max(abs(a - 1 - t), mp.sqrt(a)), 1 / mp.sqrt(a))
         offsets = sorted({c * s for s in scales for c in (1, 4, 16, 64, 256, 1024)})
@@ -927,6 +945,9 @@ def _log_gamma_tail_oracle(a: float, t: float, upper: bool) -> float:
             exponent = lambda v: (a - 1) * mp.log(v) + t * (1 - v)  # noqa: E731
         integral = mp.quad(lambda v: mp.exp(exponent(v)), points)
         return float(a * mp.log(t) - t - mp.loggamma(a) + mp.log(integral))
+
+
+_stored_gamma_tail = read_or_run("stats_bands_gamma_tail", _log_gamma_tail_oracle)
 
 
 @pytest.mark.parametrize("upper", [False, True], ids=["lower", "upper"])
@@ -949,7 +970,7 @@ def test_deep_gamma_tails_hold_their_log_from_shape_ten_to_a_hundred_million(upp
             t = a * math.exp(optimize.brentq(gap, *bracket, xtol=1e-300, rtol=1e-15))
             tails = bands._log_chi2_tails(2.0 * t, 2.0 * a)
             assert (special.gammaincc if upper else special.gammainc)(a, t) < bands._LOG_BELOW
-            exact = _log_gamma_tail_oracle(a, t, upper)
+            exact = _stored_gamma_tail(a, t, upper)
             assert tails[int(upper)] == pytest.approx(exact, rel=32 * 2.0**-53, abs=0)
             checked += 1
     assert checked >= 30
@@ -993,6 +1014,9 @@ def _log_sd_tail_oracle(n: int, sd: float) -> tuple[float, float]:
         return float(mp.log(min(lower, upper))), float(mp.log(t))
 
 
+_stored_sd_tail = read_or_run("stats_bands_sd_tail", _log_sd_tail_oracle)
+
+
 def test_an_sd_whose_square_leaves_float64s_range_keeps_its_tail():
     """At 8 rows an SD of ``1e160`` has a square float64 cannot hold, and an upper tail whose log,
     about ``-3.5e320``, lies below float64's range: its level is ``-inf``, 0 as a probability. At
@@ -1028,7 +1052,7 @@ def test_every_finite_sd_has_its_tail_from_1e_minus_300_to_1e300(n):
     nothing = np.full(sds.shape, np.nan)
     levels = normal_moment_levels(np.full(sds.shape, n), nothing, sds, nothing, log=True)
     for sd, level in zip(sds, levels, strict=True):
-        exact, log_t = _log_sd_tail_oracle(n, float(sd))
+        exact, log_t = _stored_sd_tail(n, float(sd))
         if math.isinf(exact):
             assert level == -math.inf, sd
         else:
@@ -1110,7 +1134,8 @@ def test_an_sd_keeps_its_side_of_an_ordinary_cut_up_to_a_hundred_million_rows():
                 levels = normal_moment_levels(np.full(4, n), nothing, near, nothing, log=log)
                 np.testing.assert_array_equal(levels < given, outside)
             for edge, side in ((lower, False), (upper, True)):
-                exact = _log_gamma_tail_oracle(k / 2.0, k * edge * edge / 2.0, side)
+                # 25-digit quadrature is well past the 1e-8 tolerance below.
+                exact = _log_gamma_tail_oracle(k / 2.0, k * edge * edge / 2.0, side, dps=25)
                 assert exact == pytest.approx(math.log(cut), rel=0, abs=1e-8), (n, cut, side)
                 (level,) = normal_moment_levels([n], [np.nan], [edge], [np.nan], log=True)
                 assert level == pytest.approx(exact, rel=0, abs=1e-8), (n, cut, side)

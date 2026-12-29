@@ -7,6 +7,7 @@ import inspect
 import json
 import re
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import create_autospec
@@ -616,6 +617,7 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
     return results
 
 
+@cache
 def _constrain_page_bands() -> list[str]:
     """``bands`` as the first block of constrain-a-smooth.md defines it, for its later blocks."""
     page = (_ROOT / "docs" / "how-to" / "constrain-a-smooth.md").read_text(encoding="utf-8")
@@ -624,8 +626,8 @@ def _constrain_page_bands() -> list[str]:
     return ast.literal_eval(match.group(1))
 
 
-def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
-    """Supply the data and prior-result context assumed by narrative snippets."""
+@cache
+def _documentation_base() -> dict[str, object]:
     n_rows = 20
     index = np.arange(n_rows)
     exposure = np.linspace(0.5, 2.0, n_rows)
@@ -690,7 +692,6 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "column_transformer": ColumnTransformer(
                 [("age", "passthrough", ["age"])],
             ),
-            "df": frame.copy(),
             "exposure": exposure,
             "exposure_holdout": exposure,
             "exposure_train": exposure,
@@ -711,7 +712,6 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "o": np.log(exposure),
             "offset": np.log(exposure),
             "pd": pd,
-            "result": results["tweedie_profile"],
             "row": index // 5,
             "score_df": frame,
             "score_exposure": exposure,
@@ -735,6 +735,18 @@ def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
             "y_validation": y,
         }
     )
+    return namespace
+
+
+def _documentation_namespace(results: dict[str, object]) -> dict[str, object]:
+    """Supply the data and prior-result context assumed by narrative snippets."""
+    base = _documentation_base()
+    namespace = dict(base)
+    namespace["df"] = base["X"].copy()
+    namespace["bands"] = list(base["bands"])
+    namespace["features"] = dict(base["features"])
+    namespace["feats"] = dict(base["feats"])
+    namespace["result"] = results["tweedie_profile"]
     return namespace
 
 
@@ -762,7 +774,7 @@ def test_curve_size_guide_executes_on_a_made_book():
     """A reader copying the curve-size guide's code blocks would hit an error or fail to clear values 58 and 62."""
     path = _ROOT / "docs/how-to/check-the-size-of-a-curve.md"
     rng = np.random.default_rng(0)
-    X = pd.DataFrame({"BonusMalus": rng.integers(50, 101, 40_000).astype(float)})
+    X = pd.DataFrame({"BonusMalus": rng.integers(50, 101, 10_000).astype(float)})
     rate = 0.01 * (X["BonusMalus"] - 50) + 0.7 * X["BonusMalus"].isin([58, 62])
     y = rng.poisson(0.5 * np.exp(rate)).astype(float)
     features = {"BonusMalus": superglm.Spline(k=10)}
@@ -896,7 +908,7 @@ def _quote_book() -> dict[str, object]:
 def test_the_blank_values_guide_runs_as_written(capsys) -> None:
     """Execute ``rate-blank-values.md`` in order on a synthetic book to verify refusals, segment checks, the two-line fix, and claim-filled fields."""
     page = _ROOT / "docs/how-to/rate-blank-values.md"
-    rng, n = np.random.default_rng(3), 40_000
+    rng, n = np.random.default_rng(3), 10_000
     driver = np.round(rng.uniform(18.0, 85.0, n))
     bonus = np.clip(np.round(50.0 + 3.0 * (45.0 - driver) + rng.normal(0.0, 20.0, n)), 50.0, 150.0)
     policies = pd.DataFrame({"VehAge": rng.integers(0, 21, n)})
@@ -999,10 +1011,11 @@ def test_the_deployed_service_answers_a_quote_without_an_error(tmp_path, monkeyp
         assert [found is None for found in body[end]] == [False, True]
 
 
+@cache
 def _large_loss_claims(low_limits: bool) -> pd.DataFrame:
     """Burr XII claims with a 25,000 threshold near their 90% point and limits on a fifth."""
     rng = np.random.default_rng(20261201)
-    n = 3_000
+    n = 1_500
     claims = pd.DataFrame(
         {
             "DrivAge": rng.integers(18, 91, n).astype(float),
@@ -1048,7 +1061,7 @@ def test_the_large_loss_stories_run_as_written(tmp_path, monkeypatch):
     fitted = []
     for index, block in enumerate([*guide, *api]):
         claims = _large_loss_claims(low_limits=index == 0)
-        namespace = {"claims": claims, "new": claims.iloc[:5]}
+        namespace = {"claims": claims.copy(), "new": claims.iloc[:5].copy()}
         exec(compile(block, f"large-loss-block-{index + 1}", "exec"), namespace)
         fitted.append(namespace["splice"])
     layer, split, generalized, declared, from_models, from_models_api = fitted

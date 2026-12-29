@@ -150,8 +150,12 @@ def test_a_successful_fit_moves_to_its_method(fitted, prior, method):
     assert model._last_fit_meta["discrete"] is model._discrete
 
 
-@pytest.mark.parametrize("method", FITTED_METHODS)
-@pytest.mark.parametrize("prior", FITTED_METHODS, ids=lambda s: f"from-{s}")
+# Test both same-method and cross-method failed refits.
+@pytest.mark.parametrize(
+    "prior, method",
+    [(method, method) for method in FITTED_METHODS]
+    + list(zip(FITTED_METHODS, FITTED_METHODS[1:] + FITTED_METHODS[:1], strict=True)),
+)
 def test_a_failed_fit_leaves_the_state_and_the_earlier_fit(fitted, prior, method, monkeypatch):
     fit_method = _owner()
     model = copy.deepcopy(fitted[prior])
@@ -457,7 +461,10 @@ def _scan(check) -> dict[str, list[int]]:
         path = file.relative_to(SOURCE).as_posix()
         if path == OWNER:
             continue
-        tree = ast.parse(file.read_text(encoding="utf-8"))
+        text = file.read_text(encoding="utf-8")
+        if "_last_fit_meta" not in text and "method_of" not in text:
+            continue
+        tree = ast.parse(text)
         lines = check(tree, path) if check is _writes else check(tree)
         if lines:
             found[path] = sorted(set(lines))

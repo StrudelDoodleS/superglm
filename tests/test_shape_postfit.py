@@ -1,4 +1,5 @@
 import copy
+import functools
 import sys
 from types import SimpleNamespace
 
@@ -32,6 +33,7 @@ from superglm.distributions import Gamma, Gaussian, Poisson
 from superglm.links import IdentityLink, LogLink
 from superglm.model import shape_ops
 from superglm.model.fit_state import fitted_lambda2
+from tests._fitted_once import fitted_once
 from tests._shape_violation import curvature_violation, monotonicity_violation
 
 
@@ -906,6 +908,7 @@ def _x_groups(model):
     return [group for group in model._groups if group.feature_name == "x"]
 
 
+@fitted_once
 def _sweep_fit(shape, direction, family, kind, size):
     """One fixture of the post-fit monotone sweep: a REML fit whose repair binds."""
     import zlib
@@ -972,6 +975,7 @@ def test_monotone_repair_is_the_closest_monotone_curve(shape, direction, family,
     assert grid_certificate.kkt_residual <= CLOSEST_REPAIR_KKT
 
 
+@fitted_once
 def _quartic_noise_fit():
     """A quartic P-spline on 200 Gaussian rows of noise, whose bracket's inner solves stall.
 
@@ -1674,8 +1678,9 @@ def _near_zero_weight_repair(data, direction, knots, monkeypatch):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("direction", ["increasing", "decreasing"])
-@pytest.mark.parametrize("data", ["gapped", "skewed"])
+@pytest.mark.parametrize(
+    ("data", "direction"), [("gapped", "increasing"), ("skewed", "decreasing")]
+)
 def test_grid_repair_with_near_zero_weights_on_a_large_basis_is_the_closest_curve(
     data, direction, monkeypatch
 ):
@@ -1766,6 +1771,22 @@ def _cpu_lacks(kernel):
     return needed is not None and __cpu_features__.get(needed) is False
 
 
+@functools.cache
+def _kernel_run(kernel, *scripts):
+    import os
+    import subprocess
+
+    each = "exec({!r}, {{}})\nwarnings.resetwarnings()\nprint('\\f', end='')\n"
+    return subprocess.run(
+        [sys.executable, "-c", "import warnings\n" + "".join(map(each.format, scripts))],
+        env={**os.environ, "OPENBLAS_CORETYPE": kernel, "OPENBLAS_NUM_THREADS": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+
+
 def _kernel_outcomes(script, kernels):
     """Each OpenBLAS kernel's output lines of ``script``, split into words.
 
@@ -1773,8 +1794,6 @@ def _kernel_outcomes(script, kernels):
     runner) dies of an illegal instruction: it cannot run here, so it is reported
     and left out. Any other failure fails the test.
     """
-    import os
-    import subprocess
     import warnings
 
     outcomes, not_run = {}, {}
@@ -1782,20 +1801,16 @@ def _kernel_outcomes(script, kernels):
         if _cpu_lacks(kernel):
             not_run[kernel] = f"the CPU lacks {_KERNEL_INSTRUCTIONS[kernel]}"
             continue
-        environment = {**os.environ, "OPENBLAS_CORETYPE": kernel, "OPENBLAS_NUM_THREADS": "1"}
-        run = subprocess.run(
-            [sys.executable, "-c", script],
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=300,
-        )
+        shared = (_KERNEL_FIXTURE, _BRACKET_KERNEL_FIXTURE)
+        both = script in shared and kernel in ("Sandybridge", "Haswell", "SkylakeX")
+        scripts = shared if both else (script,)
+        run = _kernel_run(kernel, *scripts)
         if run.returncode in _ILLEGAL_INSTRUCTION_EXITS:
             not_run[kernel] = f"illegal instruction (exit {run.returncode}): the CPU lacks it"
             continue
         assert run.returncode == 0, (kernel, run.returncode, run.stderr[-4000:])
-        outcomes[kernel] = [line.split() for line in run.stdout.splitlines()]
+        output = run.stdout.split("\f")[scripts.index(script)]
+        outcomes[kernel] = [line.split() for line in output.splitlines()]
 
     if not_run:
         warnings.warn(f"OpenBLAS kernels this CPU cannot run, left out: {not_run}", stacklevel=2)
@@ -2141,6 +2156,7 @@ def _off_rule_by(monkeypatch, model, allowance):
     return spec, group, stub
 
 
+@fitted_once
 def _u_shape_on_a_skewed_axis():
     x = np.random.default_rng(1).exponential(1.0, 3000)
     X = pd.DataFrame({"x": x})
@@ -2299,6 +2315,7 @@ def _importers(owner, name):
     )
 
 
+@fitted_once
 def _structured_shape_model(structured_kind: str):
     """A REML fit with a post-fit increasing spline beside a structured (re, fs or sz) term."""
     rng = np.random.default_rng(20260727)
@@ -2477,6 +2494,7 @@ def test_expanding_a_structured_penalty_inside_the_repair_reaches_the_guard(
         model.apply_shape_postfit(X, n_grid=120)
 
 
+@fitted_once
 def _wide_postfit_model(spline_penalty):
     rng = np.random.default_rng(20260725)
     n = 130
@@ -3129,6 +3147,7 @@ def test_the_repaired_frame_is_found_under_a_non_string_feature_label():
 # -- publication refusals: fault injection at the producer, nothing published --------------
 
 
+@fitted_once
 def _fitted_for_publication_refusal(family="gaussian", scale=1.0, **options):
     """A fitted model whose convex post-fit repair binds (the data are concave).
 

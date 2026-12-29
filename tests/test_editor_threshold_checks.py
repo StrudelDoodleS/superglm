@@ -2,7 +2,7 @@
 against the library, independent references and the check lane's rules.
 
 Acceptance row 29 of the model-checking scope: the bodies equal ``crps_by_threshold``'s and
-``compare``'s payloads, and Calibration by threshold flags about one calibrated model in twenty.
+``compare``'s payloads. How often it flags a calibrated model is ``test_editor_band_rates.py``'s.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 
 import superglm as sg
-from superglm import GammaLS, SuperLSS, s
+from superglm import GammaLS, SuperLSS
 from superglm.distributional.families.tweedie import TweedieLSS
 from superglm.distributional.kernels._common import UnrepresentableLawError
 from superglm.distributional.posterior import posterior_draws, posterior_parameters
@@ -187,40 +187,6 @@ def test_an_edit_reads_its_luck_line_from_the_fits_posterior_shifted_by_the_edit
     shifted = np.asarray(source.theta(0))
     unshifted = np.asarray(_source(fit, fit, rows, split, count=39).theta(0))
     assert not np.array_equal(shifted, unshifted)
-
-
-@pytest.mark.slow
-def test_calibration_flags_about_one_calibrated_book_in_twenty():
-    """200 correct GammaLS fits on 400 rows, each read on its own rows (the model law's luck
-    line) and on 4,000 held-out rows (the holdout predictive one): each flags between 2% and
-    12% of them, near its rank test's ``floor(0.05 * 40) / 40``. Measured: 3.5% on the fitted
-    rows and 6.0% held out. Mutation checks: the model law's line on the held-out rows ignores
-    the fit's noise and flags 15%; a pointwise line flags 54.5% on the fitted rows and 70%
-    held out."""
-    flags = {"train": 0, "validation": 0}
-    for seed in range(200):
-        lss, splits = _known_truth_splits(20261203 + seed)
-        for rows in splits:
-            body = calibration_body(lss, None, rows)
-            assert body["level_source"] == ("known" if rows.name == "train" else "simulated")
-            flags[rows.name] += body["flagged"]
-    assert all(0.02 <= count / 200 <= 0.12 for count in flags.values()), flags
-
-
-def _known_truth_splits(seed: int):
-    """A GammaLS whose log Mean is linear in ``x`` (in the spline's null space), fitted on 400
-    rows (the Train split) and read on 4,000 more from the same law."""
-    rng = np.random.default_rng(seed)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 4400)})
-    y = rng.gamma(1.0 / 0.36, np.exp(0.5 + X["x"].to_numpy()) * 0.36)
-    family = GammaLS()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        lss = SuperLSS(family, family.mean(s("x", k=4)), family.scale()).fit(
-            X.iloc[:400], y[:400], lambdas={"mean:x#wiggle": 1.0}
-        )
-    train = EvaluationDataset(name="train", label="Train", X=X.iloc[:400], y=y[:400])
-    return lss, (train, _validation(X.iloc[400:].reset_index(drop=True), y[400:]))
 
 
 def test_count_bodies_read_whole_numbers():
@@ -742,7 +708,8 @@ def test_payloads_stay_small_at_their_caps(calm, halved):
     family = sg.NegativeBinomialLS()
     wide = SuperLSS(family, family.mean(sg.cat("g")), family.theta()).fit(X.iloc[:300], y[:300])
     flat = SuperLSS(family, family.mean(), family.theta()).fit(X.iloc[:300], y[:300])
-    held = _validation(X.iloc[300:].reset_index(drop=True), y[300:])
+    # Payload size follows the maximum count (864, inside 550:), not the row count.
+    held = _validation(X.iloc[550:].reset_index(drop=True), y[550:])
     bodies = [calibration_body(wide, None, held), compare_threshold_body(wide, flat, held, None)]
     for body in bodies:
         assert body["scores"]["lattice"] and 1500 < body["cells"] <= 2048

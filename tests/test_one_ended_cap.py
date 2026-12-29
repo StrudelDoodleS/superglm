@@ -22,8 +22,9 @@ EFFECT = dict(zip("ABCDE", [0.0, 0.5, -0.5, -0.3, 0.4], strict=True))
 @functools.cache
 def _rows():
     rng = np.random.default_rng(3)
-    X = pd.DataFrame({"x": rng.uniform(0, 10, 4000), "area": rng.choice(list("ABCDE"), 4000)})
-    X["band"] = rng.choice(list("ABCDE"), 4000)
+    n = 1200
+    X = pd.DataFrame({"x": rng.uniform(0, 10, n), "area": rng.choice(list("ABCDE"), n)})
+    X["band"] = rng.choice(list("ABCDE"), n)
     eta = 0.5 * np.sin(X["x"]) + X["area"].map(EFFECT) + X["band"].map(EFFECT)
     return X, rng.poisson(np.exp(0.5 + eta)).astype(float), rng.gamma(4.0, np.exp(eta) / 4.0)
 
@@ -130,10 +131,11 @@ def test_a_capped_level_seen_with_one_partner_costs_little(family, method, monke
     the free score equation while its main-effect relativity sits at the cap ceiling of 1.2.
     """
     rng = np.random.default_rng(4)
+    n = 1200
     X = pd.DataFrame(
-        {name: rng.choice(list(s), 4000) for name, s in {"a": "ABCDE", "b": "PQRS"}.items()}
+        {name: rng.choice(list(s), n) for name, s in {"a": "ABCDE", "b": "PQRS"}.items()}
     )
-    X = X.assign(b=X["b"].where(X["a"] != "E", "S"), x=rng.uniform(18, 85, 4000))
+    X = X.assign(b=X["b"].where(X["a"] != "E", "S"), x=rng.uniform(18, 85, n))
     y = rng.poisson(
         np.exp(X["a"].map(dict(zip("ABCDE", [0, 0.3, -0.4, 0.1, 0.6]))) + np.sin(X["x"] / 11))
     )
@@ -189,11 +191,12 @@ def test_a_copied_level_leaves_another_its_robust_standard_error(ruled):
     relativity cap.
     """
     rng = np.random.default_rng(1)
-    X = pd.DataFrame({"a": rng.choice(list("ABCDE"), 5000), "b": rng.choice(list("PQR"), 5000)})
+    n = 1200
+    X = pd.DataFrame({"a": rng.choice(list("ABCDE"), n), "b": rng.choice(list("PQR"), n)})
     X.loc[X["a"].isin(["D", "E"]), "b"] = "R"
     X.iloc[-1] = ["D", "P"]
-    weight = np.r_[np.ones(4999), 1e-6]
-    y = np.r_[rng.poisson(2.0, 4999), 2].astype(float)
+    weight = np.r_[np.ones(n - 1), 1e-6]
+    y = np.r_[rng.poisson(2.0, n - 1), 2].astype(float)
     a, b = (
         sg.cat(n, base=base, constraint=C.cap(0.3, 3.0) if n == ruled else None)
         for n, base in ("aA", "bP")

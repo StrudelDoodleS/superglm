@@ -484,9 +484,39 @@ class TestFreezeDiagnostics:
             assert not sh or (signed > 0.0 and hess_ii < 0.0)
 
 
+@pytest.fixture(scope="module", params=[False, True], ids=["exact", "discrete"])
+def revalidated_fit(request):
+    import superglm.reml.direct as direct_module
+    import superglm.reml.discrete as discrete_module
+
+    discrete = request.param
+    engine = discrete_module if discrete else direct_module
+    captured = []
+    real = engine.freeze_flat_directions
+
+    def spy(*args, **kwargs):
+        decision = real(*args, **kwargs)
+        captured.append(decision)
+        return decision
+
+    rng = np.random.default_rng(5)
+    n = 3_000
+    frame = pd.DataFrame({"x1": rng.uniform(0, 1, n), "x2": rng.uniform(0, 1, n)})
+    eta = 0.4 * np.sin(5.0 * frame["x1"].to_numpy()) + 0.2 * frame["x2"].to_numpy()
+    y = rng.poisson(np.exp(eta)).astype(float)
+    model = SuperGLM(
+        family="poisson",
+        discrete=discrete,
+        features={"x1": Spline(kind="cr", n_knots=8), "x2": Spline(kind="cr", n_knots=8)},
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine, "freeze_flat_directions", spy)
+        model.fit_reml(frame, y, max_reml_iter=200)
+    return model, captured[-1]
+
+
 class TestFreezeRevalidation:
-    @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-    def test_the_tolerance_exit_revalidates_a_live_masked_gradient(self, discrete):
+    def test_the_tolerance_exit_revalidates_a_live_masked_gradient(self, revalidated_fit):
         """benign_3k's frozen x2 keeps a raw gradient far above the default
         reml_tol*scale, so the accepting iteration cannot trust the stale
         mask blindly: a coupled partner's update can re-activate a masked
@@ -497,21 +527,7 @@ class TestFreezeRevalidation:
         unchanged.  Both engines pass their stop mask to ``revalidate_stop``;
         mutation check: passing ``None`` from either engine accepts the stop
         unrevalidated, and the record below is never written."""
-        rng = np.random.default_rng(5)
-        n = 3_000
-        frame = pd.DataFrame({"x1": rng.uniform(0, 1, n), "x2": rng.uniform(0, 1, n)})
-        eta = 0.4 * np.sin(5.0 * frame["x1"].to_numpy()) + 0.2 * frame["x2"].to_numpy()
-        y = rng.poisson(np.exp(eta)).astype(float)
-        model = SuperGLM(
-            family="poisson",
-            discrete=discrete,
-            features={
-                "x1": Spline(kind="cr", n_knots=8),
-                "x2": Spline(kind="cr", n_knots=8),
-            },
-        )
-        model.fit_reml(frame, y, max_reml_iter=200)
-
+        model, _ = revalidated_fit
         r = model._reml_result
         assert r.converged
         assert model._reml_profile.get("reml_freeze_revalidated") is True
@@ -519,42 +535,13 @@ class TestFreezeRevalidation:
         # 0.0809 over x; the penalty is measured in knot intervals of about 1/9.
         assert float(r.lambdas["x1"]) == pytest.approx(58.9, rel=0.05)
 
-    @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-    def test_the_published_record_is_the_revalidation_itself(self, monkeypatch, discrete):
+    def test_the_published_record_is_the_revalidation_itself(self, revalidated_fit):
         """The revalidation is the last freeze decision made -- the one
         that authorized score_objective_tolerance -- so the published
         record must carry ITS quantities, not iteration k-1's."""
-        import superglm.reml.direct as direct_module
-        import superglm.reml.discrete as discrete_module
-
-        engine = discrete_module if discrete else direct_module
-        captured = []
-        real = engine.freeze_flat_directions
-
-        def spy(*args, **kwargs):
-            decision = real(*args, **kwargs)
-            captured.append(decision)
-            return decision
-
-        monkeypatch.setattr(engine, "freeze_flat_directions", spy)
-        rng = np.random.default_rng(5)
-        n = 3_000
-        frame = pd.DataFrame({"x1": rng.uniform(0, 1, n), "x2": rng.uniform(0, 1, n)})
-        eta = 0.4 * np.sin(5.0 * frame["x1"].to_numpy()) + 0.2 * frame["x2"].to_numpy()
-        y = rng.poisson(np.exp(eta)).astype(float)
-        model = SuperGLM(
-            family="poisson",
-            discrete=discrete,
-            features={
-                "x1": Spline(kind="cr", n_knots=8),
-                "x2": Spline(kind="cr", n_knots=8),
-            },
-        )
-        model.fit_reml(frame, y, max_reml_iter=200)
-
+        model, last = revalidated_fit
         assert model._reml_profile.get("reml_freeze_revalidated") is True
         freeze = model._reml_profile["reml_freeze_decision"]
-        last = captured[-1]
         np.testing.assert_array_equal(freeze["frozen"], [bool(v) for v in last.frozen])
         np.testing.assert_array_equal(
             freeze["normalized_curvature"], [float(v) for v in last.normalized_curvature]
@@ -1700,6 +1687,19 @@ def _fit_informative_fixture(*, discrete: bool, **fit_kwargs) -> SuperGLM:
     return model
 
 
+@pytest.fixture(scope="module")
+def newton_only():
+    from functools import cache
+
+    @cache
+    def fit(discrete):
+        with pytest.MonkeyPatch.context() as patch:
+            _compound_test_never_accepts(patch)
+            return _fit_informative_fixture(discrete=discrete)
+
+    return fit
+
+
 class TestNewtonStepStop:
     """A fit stops once the Newton step left on its free terms is negligible.
 
@@ -1752,10 +1752,9 @@ class TestNewtonStepStop:
         assert newton_step_resolved(np.diag([np.inf, 4.0]), np.zeros(2), bar=1e-3) is False
 
     @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
-    def test_the_stop_alone_publishes_determined_standard_errors(self, monkeypatch, discrete):
+    def test_the_stop_alone_publishes_determined_standard_errors(self, newton_only, discrete):
         tight = _fit_informative_fixture(discrete=discrete, reml_tol=1e-11)
-        _compound_test_never_accepts(monkeypatch)
-        model = _fit_informative_fixture(discrete=discrete)
+        model = newton_only(discrete)
 
         diagnostics = model.reml_diagnostics()
         assert diagnostics["converged"] is True
@@ -1768,9 +1767,8 @@ class TestNewtonStepStop:
         worst = np.max(np.abs(se - reference) / np.maximum(reference, 1e-300))
         assert worst < model._reml_profile["reml_newton_step_stop"]["bar"]
 
-    def test_the_stop_takes_the_step_it_has_already_paid_for(self, monkeypatch):
-        _compound_test_never_accepts(monkeypatch)
-        model = _fit_informative_fixture(discrete=False)
+    def test_the_stop_takes_the_step_it_has_already_paid_for(self, newton_only):
+        model = newton_only(False)
 
         record = model._reml_profile["reml_newton_step_stop"]
         assert record["step_taken"] is True
@@ -1780,12 +1778,12 @@ class TestNewtonStepStop:
         assert record["step_left"] < record["taken_step"]
 
     @pytest.mark.pins_behaviour
-    def test_a_gradient_that_did_not_settle_keeps_searching(self, monkeypatch):
+    def test_a_gradient_that_did_not_settle_keeps_searching(self, monkeypatch, newton_only):
         """Pin continuation past the refused Newton stop, whichever certificate ends the fit."""
         from superglm.reml import direct
 
+        plain = newton_only(False)._reml_profile["reml_newton_step_stop"]
         _compound_test_never_accepts(monkeypatch)
-        plain = _fit_informative_fixture(discrete=False)._reml_profile["reml_newton_step_stop"]
         real = direct.newton_step_left
         calls = []
 
@@ -2116,10 +2114,9 @@ class TestNewtonStepStop:
         assert record["bar"] == pytest.approx(1e-4)
         assert record["step_left"] <= 1e-4
 
-    def test_a_cached_weight_fit_waits_for_two_small_steps_running(self, monkeypatch):
+    def test_a_cached_weight_fit_waits_for_two_small_steps_running(self, newton_only):
         """One working-weight update per step, so one small step can precede a weight move."""
-        _compound_test_never_accepts(monkeypatch)
-        model = _fit_informative_fixture(discrete=True)
+        model = newton_only(True)
 
         record = model._reml_profile["reml_newton_step_stop"]
         assert record["previous_step"] <= record["bar"]

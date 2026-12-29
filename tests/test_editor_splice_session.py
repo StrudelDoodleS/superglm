@@ -8,6 +8,7 @@ sentences. Every event is forced: a refit in place, a piece refitted outside, ot
 
 from __future__ import annotations
 
+import functools
 import inspect
 import re
 import warnings
@@ -40,14 +41,9 @@ from superglm.editor.splice.session import (
     _Entry,
 )
 from superglm.editor.splice.view import SpliceModelView
-from tests._splice_editor_cases import (
-    U,
-    book,
-    build_case,
-    censored_case,
-    layer_case,
-    split_case,
-)
+from tests._splice_editor_cases import U, _fit, book, build_case, compact_case
+from tests._splice_editor_cases import compact_layer_case as layer_case
+from tests._splice_editor_cases import compact_split_case as split_case
 
 CASES = {"split": split_case, "layer": layer_case}
 SPLIT_KEYS = [
@@ -65,17 +61,12 @@ SPLIT_KEYS = [
 def _open(case, **kwargs):
     kwargs.setdefault("train_data", case.train_data)
     kwargs.setdefault("with_se", False)
+    kwargs.setdefault("n_points", 50)
     return edit(case.splice, **kwargs)
 
 
 def _curves(session) -> dict[str, np.ndarray]:
     return {key: term.edited_log_effect.copy() for key, term in session.terms.items()}
-
-
-def _fit(splice, X, y, counts):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        return splice.fit_reml(X, y, counts)
 
 
 # --------------------------------------------------------------------------- opening (A1, A3)
@@ -141,23 +132,22 @@ def test_opening_through_edit_refuses_in_each_sentence():
     with pytest.raises(EditorValueError) as refused:
         edit(case.splice, train_data=(X, swapped, counts))
     assert str(refused.value) == splice_open.OTHER_ABOVE.format(threshold=U)
-    censored = censored_case()
+    censored = compact_case("censored")
     with pytest.raises(EditorValueError, match=re.escape(splice_open.CENSORED.format(n=5))):
         edit(censored.splice, train_data=censored.train_data)
 
 
 def test_interactions_and_columns_not_named_by_strings_are_refused_through_edit():
-    interaction = build_case("interaction")
+    interaction = compact_case("interaction")
     for name in ("body.mean:age:spread", "age:spread"):
         with pytest.raises(
             EditorValueError, match=re.escape(splice_open.INTERACTION.format(name=name))
         ):
             edit(interaction.splice, terms=[name], train_data=interaction.train_data)
-    X, y, counts = book()
+    X, y, counts = book(300)
     X = X.rename(columns={"group": 7})
-    splice = _fit(
-        sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat(7)], method="layer"), X, y, counts
-    )
+    splice = sg.Splice(sg.GammaLS(), threshold=U, terms=[sg.cat(7)], method="layer")
+    _fit(splice, X, y, counts, lambdas={})
     with pytest.raises(EditorValueError, match=re.escape(splice_open.UNNAMED.format(column=7))):
         edit(splice, train_data=(X, y, counts))
 
@@ -432,8 +422,8 @@ def test_rebuilds_keep_the_sessions_with_se(monkeypatch):
         ] == []
 
     rng = np.random.default_rng(20261205)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300), "g": rng.choice(["a", "b", "c"], 300)})
-    y = np.sin(X["x"].to_numpy()) + 0.3 * (X["g"] == "b").to_numpy() + rng.normal(0.0, 0.1, 300)
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 120), "g": rng.choice(["a", "b", "c"], 120)})
+    y = np.sin(X["x"].to_numpy()) + 0.3 * (X["g"] == "b").to_numpy() + rng.normal(0.0, 0.1, 120)
     model = sg.SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -676,8 +666,9 @@ def test_the_session_follows_its_splice_through_every_outcome():
     every public method in the library's words; a refit on other rows refuses; a refit on the
     session's rows restarts again. Mutation checks: a follow that keeps the pieces' edits
     across a refit, and one that warns only when there was history, fail here."""
-    case = build_case("split")
+    case = build_case("split", 500, fixed=True)
     splice, X, y, counts = case.splice, case.X, case.y, case.counts
+    refit = functools.partial(_fit, splice, lambdas=splice.lambdas_)
     session = _open(case)
     _edit_each_piece(session)
     session.select_levels("tail.scale:group", ["A"])
@@ -685,7 +676,7 @@ def test_the_session_follows_its_splice_through_every_outcome():
     assert session._follow_fit_in_place() is SpliceFollow.IN_STEP
     assert _changed(before, _parts(session)) == set(SPLICE_FOLLOW_CHANGES[SpliceFollow.IN_STEP])
 
-    _fit(splice, X, y, counts)
+    refit(X, y, counts)
     with pytest.warns(EditorFitReplacedWarning, match=re.escape(_EDITS_NOT_CARRIED)):
         assert session._follow_fit_in_place() is SpliceFollow.RESTARTED
     after = _parts(session)
@@ -697,7 +688,7 @@ def test_the_session_follows_its_splice_through_every_outcome():
     assert list(session.terms) == SPLIT_KEYS
     assert session.to_model() is splice
 
-    _fit(splice, X, y, counts)
+    refit(X, y, counts)
     with warnings.catch_warnings():
         warnings.simplefilter("error", EditorFitReplacedWarning)
         session.timeline_items()
@@ -706,7 +697,7 @@ def test_the_session_follows_its_splice_through_every_outcome():
     # A selection alone, with no history, is dropped by a restart too, and says so.
     session.select_levels("body.mean:group", ["B"])
     assert session.timeline_items() == ([], [])
-    _fit(splice, X, y, counts)
+    refit(X, y, counts)
     with pytest.warns(EditorFitReplacedWarning, match=re.escape(_EDITS_NOT_CARRIED)):
         assert session._follow_fit_in_place() is SpliceFollow.RESTARTED
     assert session._take_notice() == _EDITS_NOT_CARRIED
@@ -717,7 +708,7 @@ def test_the_session_follows_its_splice_through_every_outcome():
     rows = np.flatnonzero((counts > 0) & (y <= U))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        splice.body_.fit_reml(X.iloc[rows], y[rows], counts[rows])
+        splice.body_.fit(X.iloc[rows], y[rows], counts[rows], lambdas=1.0)
     with pytest.raises(ValueError) as library:
         splice.predict(X)
     sentence = str(library.value)
@@ -734,13 +725,13 @@ def test_the_session_follows_its_splice_through_every_outcome():
         edit(splice, train_data=case.train_data)
     assert str(opened.value) == sentence
 
-    _fit(splice, X.iloc[:-1], y[:-1], counts[:-1])
+    refit(X.iloc[:-1], y[:-1], counts[:-1])
     reason = splice_open.OTHER_ROW_COUNT.format(given=len(y), fitted=len(y) - 1)
     with pytest.raises(EditorValueError) as refused:
         session.timeline_items()
     assert str(refused.value) == _NOT_FOLLOWED.format(reason=reason)
 
-    _fit(splice, X, y, counts)
+    refit(X, y, counts)
     assert session._follow_fit_in_place() is SpliceFollow.RESTARTED
     session.select_levels("body.mean:group", ["B"]).shift("body.mean:group", 0.1)
     assert session.to_model() is not splice

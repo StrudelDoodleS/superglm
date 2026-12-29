@@ -120,7 +120,9 @@ def _fitted_case(y_of, *, n_validation: int = 200, spec=_gamma_spec) -> Case:
     return Case(lss, _validation(X.iloc[600:].reset_index(drop=True), y[600:]), train)
 
 
+@functools.cache
 def _calm_case() -> Case:
+    """Shared across editor-check test modules; copy before refitting in place."""
     return _fitted_case(lambda rng, mean, cv: rng.gamma(1.0 / cv**2, mean * cv**2))
 
 
@@ -1187,9 +1189,10 @@ def test_a_capped_split_holds_the_transforms_of_its_sample_alone(calm, monkeypat
     )
     rng = np.random.default_rng(SEED + 1)
     X, mean, cv = _rows(40_000, rng)
-    split = _validation(X, rng.gamma(1.0 / cv**2, mean * cv**2))
+    y = rng.gamma(1.0 / cv**2, mean * cv**2)
+    split = _validation(X, y)
     # The first replicates compile their kernels, and the trace would count the compiler.
-    null_replicates(calm.lss, split, inputs=["x", "g"])
+    null_replicates(calm.lss, _validation(X.iloc[:1_100], y[:1_100]), inputs=["x", "g"])
     tracemalloc.start()
     try:
         replicates = null_replicates(calm.lss, split, inputs=["x", "g"])
@@ -1203,19 +1206,18 @@ def test_a_capped_split_holds_the_transforms_of_its_sample_alone(calm, monkeypat
 def test_a_split_beyond_the_cap_whose_total_overflows_still_simulates_qq_and_pit(
     calm_frequency, monkeypatch
 ):
-    """The review's probe: among 104 million occurrences one response of 1e305 on 750,000 of
-    them overflows actual over expected's weighted total.
-
-    Beyond the cap actual over expected keeps the known level, so the replicates build none of
-    its tables, and the Q-Q plot and the PIT histogram are simulated. Mutation check: building
-    the tables before the cap is tested builds them for the replicates to discard.
+    """Beyond a 1,000-occurrence replication cap, an overflowing actual-over-expected total
+    (1e306 on 3,000 of 416,000) still simulates Q-Q and PIT without building replicate tables.
     """
+    monkeypatch.setattr(
+        checks, "replication_sample", functools.partial(replication_sample, max_rows=1000)
+    )
     weighted, _ = calm_frequency
-    counts = weighted.validation.sample_weight * 250_000
+    counts = weighted.validation.sample_weight * 1_000
     y = np.array(weighted.validation.y, dtype=np.float64)
-    y[np.flatnonzero(counts == 750_000)[0]] = 1e305
+    y[np.flatnonzero(counts == 3_000)[0]] = 1e306
     split = dataclasses.replace(weighted.validation, y=y, sample_weight=counts)
-    assert np.sum(counts) == 104_000_000
+    assert np.sum(counts) == 416_000
     built = []
     library = checks._actual_expected
 
@@ -1948,6 +1950,16 @@ def test_each_check_report_answers_with_the_model_as_edited(calm_session):
     for report in CHECK_REPORTS:
         payload = _ask(widget, report)
         assert payload["report"] == report and payload["request_sequence"] == 5
+        # Checks that take no inputs omit an inputs field from the reply.
+        assert set(payload) == {
+            "report",
+            "available",
+            "reason",
+            "split",
+            "compares_edit",
+            "models",
+            *_WIDGET_FIELDS,
+        }
         rows_id = calm_session._evaluation_data["validation"].rows_id
         split = {"name": "validation", "label": "Validation", "n_obs": 200, "rows_id": rows_id}
         assert payload["split"] == split

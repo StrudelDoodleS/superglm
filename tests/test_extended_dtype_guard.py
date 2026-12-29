@@ -7,6 +7,8 @@ still use extended types as inputs.
 """
 
 import ast
+import re
+import unicodedata
 from itertools import chain
 from pathlib import Path
 
@@ -32,6 +34,21 @@ EXTENDED = frozenset(
 # positional arguments of NumPy calls and .astype(). A code-like argument
 # that is not a dtype, as in np.where(mask, "g", "r"), fails loudly.
 CODES = frozenset({"g", "G", "f12", "f16", "c24", "c32"})
+
+# Non-empty prefixes catch implicit string concatenation such as "long" "double".
+_PREFIXES = {s[:i] for s in EXTENDED | CODES for i in range(1, len(s))}
+_EXT_RE = re.compile(
+    r"\b(?:"
+    + "|".join(sorted(EXTENDED))
+    + r")\b"
+    + r"|['\"][<>=|]*(?:"
+    + "|".join(sorted(CODES))
+    + r")['\"]"
+    + r"|\\[xuUN0-7\n]"
+    + r"|['\"][<>=|]*(?:"
+    + "|".join(sorted(_PREFIXES))
+    + r")['\"](?:\s|#[^\n]*\n)*[rRuU]?['\"]"
+)
 
 
 def _dtype_codes(node: ast.Call) -> list[str]:
@@ -70,7 +87,11 @@ def _names(node: ast.AST) -> list[str]:
 
 
 def _extended_references(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    text = path.read_text(encoding="utf-8")
+    # Python normalises identifiers to NFKC before parsing.
+    if not _EXT_RE.search(unicodedata.normalize("NFKC", text)):
+        return []
+    tree = ast.parse(text, filename=str(path))
     relative = path.relative_to(SOURCE)
     hits = ((node, _names(node)) for node in ast.walk(tree))
     return [f"{relative}:{node.lineno} {sorted(names)}" for node, names in hits if names]
@@ -97,4 +118,6 @@ def test_source_references_no_extended_dtype() -> None:
     ],
 )
 def test_dtype_codes_are_read_where_numpy_expects_a_dtype(source, codes) -> None:
+    if codes:
+        assert _EXT_RE.search(source)
     assert _names(ast.parse(source, mode="eval").body) == codes

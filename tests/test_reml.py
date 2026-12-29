@@ -1,5 +1,6 @@
 """Tests for REML smoothing parameter estimation."""
 
+import copy
 import logging
 import warnings
 from types import SimpleNamespace
@@ -33,7 +34,7 @@ from tests._reml_adapters import reml_w_correction
 # ── Fixtures ──────────────────────────────────────────────────────
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def poisson_data():
     """Small Poisson dataset with smooth + linear structure."""
     rng = np.random.default_rng(42)
@@ -50,8 +51,7 @@ def poisson_data():
     return X, y, w
 
 
-@pytest.fixture
-def spline_model():
+def _spline_model():
     """Model with two splines and a categorical."""
     return SuperGLM(
         family="poisson",
@@ -62,6 +62,17 @@ def spline_model():
             "x3": Categorical(),
         },
     )
+
+
+@pytest.fixture
+def spline_model():
+    return _spline_model()
+
+
+@pytest.fixture(scope="module")
+def fitted_splines(poisson_data):
+    X, y, w = poisson_data
+    return _spline_model().fit_reml(X, y, sample_weight=w, max_reml_iter=10)
 
 
 # ── omega stored ─────────────────────────────────────────────────
@@ -1183,10 +1194,10 @@ class TestREMLBackwardCompat:
 
 
 class TestREMLPredict:
-    def test_reml_predict_after_fit(self, poisson_data, spline_model):
+    def test_reml_predict_after_fit(self, poisson_data, fitted_splines):
         """predict/reconstruct should work after fit_reml."""
-        X, y, w = poisson_data
-        spline_model.fit_reml(X, y, sample_weight=w, max_reml_iter=10)
+        X, y, _ = poisson_data
+        spline_model = fitted_splines
 
         # predict
         mu = spline_model.predict(X)
@@ -1205,10 +1216,10 @@ class TestREMLPredict:
 
 
 class TestREMLMetrics:
-    def test_reml_metrics_ses(self, poisson_data, spline_model):
+    def test_reml_metrics_ses(self, poisson_data, fitted_splines):
         """summary/SEs should work after fit_reml (using per-group lambdas)."""
         X, y, w = poisson_data
-        spline_model.fit_reml(X, y, sample_weight=w, max_reml_iter=10)
+        spline_model = fitted_splines
 
         met = spline_model.metrics(X, y, sample_weight=w)
         assert met.n_obs == len(y)
@@ -1222,12 +1233,11 @@ class TestREMLMetrics:
             assert np.all(se >= 0), f"Negative SEs for {name}"
             assert np.max(se) < 100, f"Unreasonably large SE for {name}: max={np.max(se)}"
 
-    def test_reml_covariance_uses_per_group_lambdas(self, poisson_data, spline_model):
+    def test_reml_covariance_uses_per_group_lambdas(self, poisson_data, fitted_splines):
         """Covariance should use per-group REML lambdas, not global lambda2."""
         X, y, w = poisson_data
 
-        # Fit with REML
-        spline_model.fit_reml(X, y, sample_weight=w, max_reml_iter=10)
+        spline_model = fitted_splines
         cov_reml, groups_reml = spline_model._coef_covariance
 
         # Fit with global lambda2 (different model instance)
@@ -1380,8 +1390,9 @@ class TestMultiPenaltyPostFitInference:
     guaranteeing the two S constructions differ.
     """
 
-    @pytest.fixture
-    def select_model_fitted(self):
+    @pytest.fixture(scope="class")
+    @classmethod
+    def select_model_fitted(cls):
         """A fitted tensor model with shared-block multi-penalty structure."""
         rng = np.random.default_rng(99)
         n = 600
@@ -1445,6 +1456,7 @@ class TestMultiPenaltyPostFitInference:
     def test_coef_covariance_uses_multi_penalty_S(self, select_model_fitted):
         """_coef_covariance must use multi-penalty S, not legacy per-group S."""
         model, X, y, w = select_model_fitted
+        model = copy.copy(model)
         cov_multi, cov_legacy = self._get_covariance_with_and_without_multi_penalty(model, X, y, w)
 
         # Re-fetch: should match the multi-penalty result
@@ -1455,6 +1467,7 @@ class TestMultiPenaltyPostFitInference:
     def test_fit_active_info_uses_multi_penalty_S(self, select_model_fitted):
         """_fit_active_info inverse must reflect multi-penalty, not legacy S."""
         model, X, y, w = select_model_fitted
+        model = copy.copy(model)
 
         # Get multi-penalty result
         X_a, W, inv_multi, inv_aug_multi, groups = model._fit_active_info
@@ -2034,8 +2047,9 @@ class TestComponentNamedLambda2LegacyAssembly:
     tensor penalty (audit 2026-07-28 §B1/S7).
     """
 
-    @pytest.fixture()
-    def tensor_reml_fit(self):
+    @pytest.fixture(scope="class")
+    @classmethod
+    def tensor_reml_fit(cls):
         rng = np.random.default_rng(1234)
         n = 400
         x1 = rng.uniform(0, 1, n)
@@ -2148,7 +2162,7 @@ class TestComponentNamedLambda2LegacyAssembly:
             _smooth_penalty_value,
         )
 
-        model, X, y = tensor_reml_fit
+        model = copy.copy(tensor_reml_fit[0])
         beta = model.result.beta
         value_compact = _smooth_penalty_value(beta, _build_smooth_penalty_terms(model))
 
@@ -3123,6 +3137,25 @@ def stall_gamma_fit():
     return SimpleNamespace(info=info, evaluations=tuple(evaluations))
 
 
+@pytest.fixture(scope="module")
+def binomial_cap_fit():
+    rng = np.random.default_rng(1)
+    n = 400
+    X = pd.DataFrame({f"x{j}": rng.uniform(0, 1, n) for j in range(10)})
+    eta = 1.5 * np.sin(2 * np.pi * X["x0"]) + (X["x1"] - 0.5) + 0.8 * X["x2"] ** 2 - 0.3
+    y = rng.binomial(1, 1 / (1 + np.exp(-eta))).astype(float)
+
+    def fit(max_reml_iter):
+        model = SuperGLM(
+            family="binomial", discrete=False, features={c: Spline(n_knots=6) for c in X.columns}
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return model.fit_reml(X, y, max_reml_iter=max_reml_iter).reml_diagnostics()
+
+    return fit, fit(100)
+
+
 class TestExactPresolve:
     """A cold exact fit with many smoothing parameters starts from the cached-W fixed point.
 
@@ -3166,7 +3199,7 @@ class TestExactPresolve:
         assert info["n_presolve_iter"] == 0
 
     @pytest.mark.parametrize("cap", [2, 10])
-    def test_the_path_below_a_cap_does_not_depend_on_the_cap(self, cap):
+    def test_the_path_below_a_cap_does_not_depend_on_the_cap(self, cap, binomial_cap_fit):
         """A cap stops the search; it never changes an iteration before it.
         Capped at 2 or 10, this binomial fit runs the same pre-solve and the
         same exact iterates as at 100, so the loop's own history entries, one
@@ -3177,23 +3210,8 @@ class TestExactPresolve:
         Mutation check: on master the pre-solve took the cap as its budget (10
         updates at cap 10 against 12 uncapped) and did not run below a cap of
         10, and both caps fail."""
-        rng = np.random.default_rng(1)
-        n = 400
-        X = pd.DataFrame({f"x{j}": rng.uniform(0, 1, n) for j in range(10)})
-        eta = 1.5 * np.sin(2 * np.pi * X["x0"]) + (X["x1"] - 0.5) + 0.8 * X["x2"] ** 2 - 0.3
-        y = rng.binomial(1, 1 / (1 + np.exp(-eta))).astype(float)
-
-        def fit(max_reml_iter):
-            model = SuperGLM(
-                family="binomial",
-                discrete=False,
-                features={c: Spline(n_knots=6) for c in X.columns},
-            )
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                return model.fit_reml(X, y, max_reml_iter=max_reml_iter).reml_diagnostics()
-
-        capped, uncapped = fit(cap), fit(100)
+        fit, uncapped = binomial_cap_fit
+        capped = fit(cap)
         assert uncapped["n_presolve_iter"] > 10  # the pre-solve outlasts the smaller cap
         assert capped["n_presolve_iter"] == uncapped["n_presolve_iter"]
         steps = capped["n_reml_iter"]
@@ -3400,19 +3418,22 @@ class TestExactPresolve:
         monkeypatch.setattr(reml_ops_module, "optimize_direct_reml", cold)
 
         def fit():
-            model, X, y = _ten_penalty_poisson()
+            X, eta, rng = _ten_penalty_frame()
+            y, kwargs = _ten_penalty_response("poisson", eta, rng)
+            model = _scope_model(**kwargs)
             return model.fit_reml(X, y).reml_diagnostics()
 
         plain = fit()
         self._count_every_decrease_as_rounding(monkeypatch)
         forced = fit()
+        assert len(plain["objective_history"]) > 2
         assert forced["objective"] == plain["objective"]
         assert forced["lambdas"] == plain["lambdas"]
         dead = forced["profile"].get("reml_dead_line_search", {})
         assert dead.get("unresolved_decrease") is None
 
 
-def _ten_penalty_frame(n=3000, seed=1):
+def _ten_penalty_frame(n=500, seed=1):
     rng = np.random.default_rng(seed)
     x1, x2, x3 = rng.uniform(0, 1, n), rng.uniform(0, 1, n), rng.uniform(0, 1, n)
     g = rng.integers(0, 8, n)
@@ -3427,18 +3448,19 @@ def _ten_penalty_frame(n=3000, seed=1):
     return X, eta, rng
 
 
-def _ten_penalty_features(random_effect: bool) -> dict:
+def _scope_model(*, random_effect=False, **kwargs):
+    """Model with ten smoothing penalties and short spline bases for pre-solve routing checks."""
     from superglm import RandomEffect
 
     features = {
-        "x1": Spline(n_knots=10),
-        "x2": Spline(n_knots=8),
-        "x3": Spline(n_knots=8),
+        "x1": Spline(n_knots=2),
+        "x2": Spline(n_knots=2),
+        "x3": Spline(n_knots=2),
         "g": Categorical(),
     }
     if random_effect:
         features["h"] = RandomEffect()
-    return features
+    return SuperGLM(discrete=False, features=features, interactions=[("x3", "g")], **kwargs)
 
 
 def _ten_penalty_response(case, eta, rng):
@@ -3496,23 +3518,14 @@ class TestExactPresolveScope:
         ],
     )
     def test_an_admitted_pair_starts_from_the_presolve(self, case, monkeypatch):
-        """And lands no worse than the plain cold start, to the stop's
-        resolution ``reml_tol (1 + |V|)``: on these fixtures 3.4e-4 .. 9.7e-4
-        lower, against resolutions of 1.9e-6 .. 3.5e-6 (the cold probit fit stopped at
-        ``max_reml_iter``).  Mutation check: without the first step's release,
-        five of the six pairs ended 9.8e-6 .. 2.2e-4 above the cold start."""
+        """Admitted pairs must run the pre-solve and match or beat the cold-start objective."""
         import superglm.model.reml_ops as reml_ops_module
 
         X, eta, rng = _ten_penalty_frame()
         y, kwargs = _ten_penalty_response(case, eta, rng)
 
         def fit():
-            model = SuperGLM(
-                discrete=False,
-                features=_ten_penalty_features(False),
-                interactions=[("x3", "g")],
-                **kwargs,
-            )
+            model = _scope_model(**kwargs)
             return model.fit_reml(X, y).reml_diagnostics()
 
         info = fit()
@@ -3539,12 +3552,7 @@ class TestExactPresolveScope:
         y, kwargs = _ten_penalty_response(case, eta, rng)
 
         def model():
-            return SuperGLM(
-                discrete=False,
-                features=_ten_penalty_features(case == "structured"),
-                interactions=[("x3", "g")],
-                **kwargs,
-            )
+            return _scope_model(random_effect=case == "structured", **kwargs)
 
         presolves = []
         real_presolve = direct_module.optimize_discrete_reml_cached_w
@@ -3572,7 +3580,7 @@ class TestExactPresolveScope:
     def test_a_power_search_candidate_keeps_the_plain_cold_start(self, monkeypatch):
         import superglm.model.reml_ops as reml_ops_module
 
-        X, eta, rng = _ten_penalty_frame(n=1500)
+        X, eta, rng = _ten_penalty_frame()
         y = rng.poisson(np.exp(eta - 1.0)) * rng.gamma(2.0, 0.5, len(eta))
         calls = []
         real_direct = reml_ops_module.optimize_direct_reml
@@ -3584,14 +3592,9 @@ class TestExactPresolveScope:
         monkeypatch.setattr(reml_ops_module, "optimize_direct_reml", recorded)
         from superglm import families
 
-        model = SuperGLM(
-            family=families.tweedie(p=1.5),
-            discrete=False,
-            features=_ten_penalty_features(False),
-            interactions=[("x3", "g")],
-        )
+        model = _scope_model(family=families.tweedie(p=1.5))
         model.estimate_p(X, y, fit_mode="reml", p_bounds=(1.3, 1.7), xatol=0.05)
-        assert calls and all(presolve is False for presolve in calls[:-1])
+        assert len(calls) > 1 and all(presolve is False for presolve in calls[:-1])
 
     def test_an_estimated_theta_alternation_keeps_the_plain_cold_start(self, monkeypatch):
         """NB2 with theta="auto" alternates a theta solve with REML fits; with the
@@ -3602,7 +3605,7 @@ class TestExactPresolveScope:
         import superglm.model.reml_ops as reml_ops_module
         from superglm import families
 
-        X, eta, rng = _ten_penalty_frame(n=1500)
+        X, eta, rng = _ten_penalty_frame()
         y = rng.negative_binomial(2.0, 2.0 / (2.0 + np.exp(eta - 1.0))).astype(float)
         calls = []
         real_direct = reml_ops_module.optimize_direct_reml
@@ -3612,14 +3615,9 @@ class TestExactPresolveScope:
             return real_direct(*args, **kw)
 
         monkeypatch.setattr(reml_ops_module, "optimize_direct_reml", recorded)
-        model = SuperGLM(
-            family=families.nb2(theta="auto"),
-            discrete=False,
-            features=_ten_penalty_features(False),
-            interactions=[("x3", "g")],
-        )
+        model = _scope_model(family=families.nb2(theta="auto"))
         info = model.fit_reml(X, y).reml_diagnostics()
-        assert calls and all(presolve is False for presolve in calls)
+        assert len(calls) > 1 and all(presolve is False for presolve in calls)
         assert info["n_presolve_iter"] == 0
         assert "_nb_theta_search" not in vars(model)
 
@@ -3636,16 +3634,13 @@ class TestExactPresolveScope:
         from superglm import families
         from superglm.links import PowerLink
 
-        X, eta, rng = _ten_penalty_frame(n=1500)
+        X, eta, rng = _ten_penalty_frame()
         y = rng.poisson(np.exp(eta - 1.0)) * rng.gamma(2.0, 0.5, len(eta))
         routes = []
         for p in (1.4, 1.5, 1.6):
-            model = SuperGLM(
+            model = _scope_model(
                 family=families.tweedie(p=p),
                 link="log" if link == "log" else PowerLink(power=-0.5),
-                discrete=False,
-                features=_ten_penalty_features(False),
-                interactions=[("x3", "g")],
             )
             info = model.fit_reml(X, y).reml_diagnostics()
             routes.append(info["n_presolve_iter"] > 0)

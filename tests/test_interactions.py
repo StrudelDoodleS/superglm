@@ -4,6 +4,7 @@ import itertools
 import lzma
 import pickle
 import warnings
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -37,8 +38,8 @@ SAVED_HELD_MARGINS = Path(__file__).parent / "fixtures" / "saved_master_5f28e8e8
 
 
 # ── Fixture data ───────────────────────────────────────────────
-@pytest.fixture
-def interaction_data():
+@cache
+def _interaction_data():
     """Synthetic dataset with multiple feature types."""
     rng = np.random.default_rng(42)
     n = 1000
@@ -72,8 +73,13 @@ def interaction_data():
     return X, y, sample_weight
 
 
-@pytest.fixture
-def simple_model_data():
+@pytest.fixture(scope="module")
+def interaction_data():
+    return _interaction_data()
+
+
+@cache
+def _simple_model_data():
     """Minimal dataset for API tests."""
     rng = np.random.default_rng(123)
     n = 500
@@ -84,6 +90,11 @@ def simple_model_data():
 
     X = pd.DataFrame({"x": x_cont, "cat": x_cat})
     return X, y
+
+
+@pytest.fixture(scope="module")
+def simple_model_data():
+    return _simple_model_data()
 
 
 def _banded_severity(right: bool):
@@ -694,32 +705,33 @@ _ALL_CASE_IDS = [
 _MODEL_CASES = [pytest.param(k, id=k) for k in _ALL_CASE_IDS]
 
 
+@cache
+def _fitted_case(case_id: str) -> tuple[SuperGLM, str]:
+    features, interactions, iname = _make_case(case_id)
+    X, y, sample_weight = _interaction_data()
+    model = SuperGLM(features=features, interactions=interactions, selection_penalty=0.01)
+    model.fit(X, y, sample_weight=sample_weight)
+    return model, iname
+
+
 class TestInteractionModelFitPredict:
     @pytest.mark.parametrize("case_id", _MODEL_CASES)
     def test_fit_predict_roundtrip(self, interaction_data, case_id):
-        features, interactions, iname = _make_case(case_id)
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(features=features, interactions=interactions, selection_penalty=0.01)
-        model.fit(X, y, sample_weight=sample_weight)
+        X, y, _ = interaction_data
+        model, _ = _fitted_case(case_id)
         pred = model.predict(X)
         assert pred.shape == (len(y),)
         assert np.all(pred > 0)
 
     @pytest.mark.parametrize("case_id", _MODEL_CASES)
     def test_groups_created(self, interaction_data, case_id):
-        features, interactions, iname = _make_case(case_id)
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(features=features, interactions=interactions, selection_penalty=0.01)
-        model.fit(X, y, sample_weight=sample_weight)
+        model, iname = _fitted_case(case_id)
         igroups = [g for g in model._groups if g.feature_name == iname]
         assert len(igroups) >= 1
 
     @pytest.mark.parametrize("case_id", _MODEL_CASES)
     def test_reconstruct_interaction(self, interaction_data, case_id):
-        features, interactions, iname = _make_case(case_id)
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(features=features, interactions=interactions, selection_penalty=0.01)
-        model.fit(X, y, sample_weight=sample_weight)
+        model, iname = _fitted_case(case_id)
         raw = model.reconstruct_feature(iname)
         assert raw["interaction"] is True
 
@@ -750,20 +762,14 @@ _RELATIVITIES_SKIP = [pytest.param(k, id=k) for k in ("poly_poly", "tensor")]
 class TestInteractionRelativities:
     @pytest.mark.parametrize("case_id", _RELATIVITIES_INCLUDE)
     def test_relativities_include_interaction(self, interaction_data, case_id):
-        features, interactions, iname = _make_case(case_id)
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(features=features, interactions=interactions, selection_penalty=0.01)
-        model.fit(X, y, sample_weight=sample_weight)
+        model, iname = _fitted_case(case_id)
         rels = model.relativities()
         interaction_keys = [k for k in rels if k.startswith(iname)]
         assert len(interaction_keys) >= 1
 
     @pytest.mark.parametrize("case_id", _RELATIVITIES_SKIP)
     def test_relativities_skip_2d(self, interaction_data, case_id):
-        features, interactions, iname = _make_case(case_id)
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(features=features, interactions=interactions, selection_penalty=0.01)
-        model.fit(X, y, sample_weight=sample_weight)
+        model, iname = _fitted_case(case_id)
         rels = model.relativities()
         assert iname not in rels
 
@@ -775,13 +781,7 @@ class TestInteractionRelativities:
 
 class TestSplineCategoricalPerLevel:
     def test_reconstruct_per_level(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"age": Spline(n_knots=10), "region": Categorical()},
-            interactions=[("age", "region")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model, _ = _fitted_case("spline_cat")
         raw = model.reconstruct_feature("age:region")
         assert "per_level" in raw
         assert "x" in raw
@@ -954,6 +954,20 @@ class TestSplineCategoricalPerLevel:
         assert all(isinstance(gm, SplineCategoricalGroupMatrix) for gm, _ in interaction_groups)
         assert len(interaction_penalties) == len(interaction_groups)
 
+    @staticmethod
+    @cache
+    def _banded_reml_fit(right: bool, discrete: bool, kind: str) -> SuperGLM:
+        intervals, plain, y, weight = _banded_severity(right)
+        X = intervals if kind == "intervals" else plain
+        return SuperGLM(
+            family="gaussian",
+            features={"risk": Spline(n_knots=4), "band": Categorical(base="first")},
+            interactions=[("risk", "band")],
+            selection_penalty=0.0,
+            discrete=discrete,
+            n_bins=32,
+        ).fit_reml(X, y, sample_weight=weight)
+
     @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
     @pytest.mark.parametrize("right", [False, True], ids=["left_closed", "right_closed"])
     def test_fit_reml_predicts_interval_levels_as_plain_labels(self, right, discrete):
@@ -965,18 +979,8 @@ class TestSplineCategoricalPerLevel:
         and predict() reproduces the fitted deviance, before and after a save.
         """
         intervals, plain, y, weight = _banded_severity(right)
-
-        def fit(X):
-            return SuperGLM(
-                family="gaussian",
-                features={"risk": Spline(n_knots=4), "band": Categorical(base="first")},
-                interactions=[("risk", "band")],
-                selection_penalty=0.0,
-                discrete=discrete,
-                n_bins=32,
-            ).fit_reml(X, y, sample_weight=weight)
-
-        banded, reference = fit(intervals), fit(plain)
+        banded = self._banded_reml_fit(right, discrete, "intervals")
+        reference = self._banded_reml_fit(right, discrete, "plain")
         predicted = banded.predict(intervals)
 
         np.testing.assert_allclose(predicted, reference.predict(plain), rtol=1e-10)
@@ -997,13 +1001,7 @@ class TestSplineCategoricalPerLevel:
         Before the maps were keyed by level, a REML fit parsed each key from
         its group name: ``risk:band[[25, 40)]`` gave ``""`` for both bands.
         """
-        intervals, _, y, weight = _banded_severity(right=False)
-        model = SuperGLM(
-            family="gaussian",
-            features={"risk": Spline(n_knots=4), "band": Categorical(base="first")},
-            interactions=[("risk", "band")],
-            selection_penalty=0.0,
-        ).fit_reml(intervals, y, sample_weight=weight)
+        model = self._banded_reml_fit(right=False, discrete=False, kind="intervals")
         spec = model._interaction_specs["risk:band"]
         state = dict(spec.__dict__, _R_inv_dict={"": spec._R_inv_dict[spec._non_base[-1]]})
 
@@ -1067,36 +1065,19 @@ class TestNaturalSplineModelSpecifics:
         assert np.all(raw["relativity"] > 0)
 
     def test_spline_cat_natural_fit_predict(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"age": NaturalSpline(n_knots=10), "region": Categorical()},
-            interactions=[("age", "region")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        X, y, _ = interaction_data
+        model, _ = _fitted_case("natural_spline_cat")
         pred = model.predict(X)
         assert pred.shape == (len(y),) and np.all(pred > 0)
 
     def test_spline_cat_natural_reconstruct(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"age": NaturalSpline(n_knots=10), "region": Categorical()},
-            interactions=[("age", "region")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model, _ = _fitted_case("natural_spline_cat")
         raw = model.reconstruct_feature("age:region")
         assert raw["interaction"] is True
         assert "per_level" in raw
 
     def test_spline_cat_natural_spline_class(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"age": NaturalSpline(n_knots=10), "region": Categorical()},
-            interactions=[("age", "region")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model, _ = _fitted_case("natural_spline_cat")
         assert isinstance(model._interaction_specs["age:region"], SplineCategorical)
         assert isinstance(model._specs["age"], NaturalSpline)
 
@@ -1117,13 +1098,7 @@ class TestCubicRegressionSplineModelSpecifics:
 
 class TestNumericCategoricalModelSpecifics:
     def test_reconstruct_per_level_slopes(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"bm": Numeric(), "region": Categorical()},
-            interactions=[("bm", "region")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model, _ = _fitted_case("num_cat")
         raw = model.reconstruct_feature("bm:region")
         assert "relativities_per_unit" in raw
 
@@ -1141,39 +1116,21 @@ class TestNumericCategoricalModelSpecifics:
 
 class TestCategoricalInteractionModelSpecifics:
     def test_reconstruct_pairs(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"region": Categorical(), "type": Categorical()},
-            interactions=[("region", "type")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model, _ = _fitted_case("cat_cat")
         raw = model.reconstruct_feature("region:type")
         assert "pairs" in raw
 
 
 class TestNumericInteractionModelSpecifics:
     def test_reconstruct(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"bm": Numeric(), "density": Numeric()},
-            interactions=[("bm", "density")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model, _ = _fitted_case("num_num")
         raw = model.reconstruct_feature("bm:density")
         assert "coef" in raw
 
 
 class TestPolynomialInteractionModelSpecifics:
     def test_reconstruct_2d(self, interaction_data):
-        X, y, sample_weight = interaction_data
-        model = SuperGLM(
-            features={"age": Polynomial(degree=2), "bm": Polynomial(degree=2)},
-            interactions=[("age", "bm")],
-            selection_penalty=0.01,
-        )
-        model.fit(X, y, sample_weight=sample_weight)
+        model, _ = _fitted_case("poly_poly")
         raw = model.reconstruct_feature("age:bm")
         assert raw["log_relativity"].ndim == 2
 
@@ -1264,6 +1221,7 @@ class TestInteractionAPI:
 
     def test_auto_detect_cat_cat(self, simple_model_data):
         X, y = simple_model_data
+        X = X.copy()
         X["a"] = X["cat"]
         X["b"] = np.where(X["cat"] == "A", "X", "Y")
         model = SuperGLM(
@@ -1275,6 +1233,7 @@ class TestInteractionAPI:
 
     def test_auto_detect_num_num(self, simple_model_data):
         X, y = simple_model_data
+        X = X.copy()
         X["a"] = X["x"]
         X["b"] = X["x"] * 2.0
         model = SuperGLM(
@@ -1286,6 +1245,7 @@ class TestInteractionAPI:
 
     def test_auto_detect_poly_poly(self, simple_model_data):
         X, y = simple_model_data
+        X = X.copy()
         X["a"] = X["x"]
         X["b"] = X["x"] * 2.0
         model = SuperGLM(
@@ -1307,6 +1267,7 @@ class TestInteractionAPI:
 
     def test_auto_detect_spline_spline(self, simple_model_data):
         X, y = simple_model_data
+        X = X.copy()
         X["a"] = X["x"]
         X["b"] = X["x"] * 2.0
         model = SuperGLM(
@@ -1318,6 +1279,7 @@ class TestInteractionAPI:
 
     def test_auto_detect_spline_numeric(self, simple_model_data):
         X, y = simple_model_data
+        X = X.copy()
         X["a"] = X["x"]
         X["b"] = X["x"] * 2.0
         model = SuperGLM(
@@ -1347,10 +1309,8 @@ _SUMMARY_CASES = [
 class TestInteractionSummary:
     @pytest.mark.parametrize("case_id", _SUMMARY_CASES)
     def test_interaction_in_summary(self, interaction_data, case_id):
-        features, interactions, iname = _make_case(case_id)
         X, y, sample_weight = interaction_data
-        model = SuperGLM(features=features, interactions=interactions, selection_penalty=0.01)
-        model.fit(X, y, sample_weight=sample_weight)
+        model, iname = _fitted_case(case_id)
         m = model.metrics(X, y, sample_weight=sample_weight)
         assert iname in str(m.summary())
 
@@ -1918,7 +1878,15 @@ class TestDirectInteractionPrediction:
 # ── Interaction margins outside the training range ─────────────
 
 
-_rating_cells = custom_margins.rating_cells
+@cache
+def _rating_cells():
+    return custom_margins.rating_cells()
+
+
+@cache
+def _fitted_custom_margin(case: str) -> SuperGLM:
+    X, y = _rating_cells()
+    return custom_margins.custom_margin_model(case).fit(X, y)
 
 
 def _rating_model(kind, n_knots, extrapolation, *, boundary=None, discrete=False, m=2):
@@ -2184,8 +2152,8 @@ class TestInteractionMarginExtrapolation:
         91add5b6f, which read some of these margins at their policy, they moved by 5% to
         50%, or were refused.
         """
-        X, y = _rating_cells()
-        model = custom_margins.custom_margin_model(case).fit(X, y)
+        X, _ = _rating_cells()
+        model = _fitted_custom_margin(case)
         with np.load(SAVED_HELD_MARGINS / "custom_margins.npz") as master:
             for key, frame in (("rows", X), ("quotes", custom_margins.quotes())):
                 expected = master[f"{case}/{key}"]
@@ -2202,7 +2170,7 @@ class TestInteractionMarginExtrapolation:
         against 1.194.
         """
         X, y = _rating_cells()
-        model = custom_margins.custom_margin_model("tensor_wrapped").fit(X, y)
+        model = _fitted_custom_margin("tensor_wrapped")
         np.testing.assert_allclose(
             model.metrics(X, y).deviance, model.result.deviance, rtol=1e-6, atol=0
         )

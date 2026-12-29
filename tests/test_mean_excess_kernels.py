@@ -89,7 +89,8 @@ def _normal_reference(z: float):
 
 def _log_normal_reference(v: float, mu: float, sigma: float):
     """``E[Y] Q(z - sigma)/Q(z) - v``, the textbook form."""
-    with mp.workdps(400):
+    # 80 digits suffice: erfc evaluates the tail directly and excess stays above 1e-5 * v.
+    with mp.workdps(80):
         v, mu, sigma = mp.mpf(v), mp.mpf(mu), mp.mpf(sigma)
         z = (mp.log(v) - mu) / sigma
         return mp.exp(mu + sigma**2 / 2) * _upper(z - sigma) / _upper(z) - v
@@ -97,7 +98,8 @@ def _log_normal_reference(v: float, mu: float, sigma: float):
 
 def _two_piece_reference(v: float, mu: float, sigma: float, eps: float, *, log: bool):
     """``E[Y; Y > v]/S(v) - v`` of the epsilon-skew law, each side from its own closed form."""
-    with mp.workdps(900):
+    # 100 digits suffice: worst left-interval cancellation (z = -1e-8, left = 9.4) loses under 30.
+    with mp.workdps(100):
         v, mu, eps = mp.mpf(v), mp.mpf(mu), mp.mpf(eps)
         left, right = mp.mpf(sigma) * (1 - eps), mp.mpf(sigma) * (1 + eps)
         t = (mp.log(v) if log else v) - mu

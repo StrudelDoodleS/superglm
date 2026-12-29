@@ -59,7 +59,7 @@ def _book(law):
     Includes schemes nested within the 40 brokers and broker-specific slopes in ``x``.
     """
     rng = np.random.default_rng(5)
-    n = 5000
+    n = 2000
     broker = rng.integers(0, BROKERS, n)
     scheme = broker * 4 + rng.integers(0, 4, n)
     X = pd.DataFrame(
@@ -283,7 +283,8 @@ def test_every_reader_shows_one_error(kind, law, stated) -> None:
         np.testing.assert_allclose(error, expected, **near)
         if kind in ("fs", "sz"):
             curve = next(name for name in at if name not in ("x", "region"))
-            grid = np.linspace(0.05, 0.95, 7)
+            # Stay inside every level's observed range, outside which an sz curve is held flat.
+            grid = np.linspace(0.15, 0.85, 7)
             report = model.factor_smooth(curve, grid=grid)
             asked = pd.DataFrame(
                 {"x": report.curves.x, "broker": report.curves.level.astype(int), "region": 0}

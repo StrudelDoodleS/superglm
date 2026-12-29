@@ -22,7 +22,7 @@ NAMES = ["age[jump at 25.3]", "age[kink at 50.7]"]
 
 @pytest.fixture(scope="module")
 def data():
-    X, y, rows = book()
+    X, y, rows = book(1500)
     return X, y, {"sample_weight": rows["sample_weight"]}
 
 

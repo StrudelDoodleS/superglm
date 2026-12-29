@@ -1129,35 +1129,40 @@ def _report_inputs(report: str) -> list[str] | None:
     return [] if kind == "split" else None
 
 
-@pytest.mark.parametrize("report", _report_names())
-def test_every_report_answers_on_a_splice(report):
+def _assert_report_answers(report: str, response) -> None:
+    """One ``/report`` answer on a splice without an edit."""
+    assert response.status_code == 200, (report, response.json())
+    body = response.json()
+    assert body["report"] == report
+    # Only the Final fit page answers in its sentence; every other report has a body.
+    error = SPLICE_UNAVAILABLE["final_fit"] if report == "final" else None
+    assert body.get("error") == error, body
+    if report == "validation":
+        assert [split["name"] for split in body["splits"]] == ["train", "validation"]
+        for split in body["splits"]:
+            assert np.isfinite(split["metrics"]["original"]["log_score"]), split["name"]
+    elif report == "cv":
+        assert body["run_cv"]["reason"] == NO_CV
+    elif report == "diagnose":
+        assert len(body["fits"]) == 2 and body["terms"]
+    elif report in CHECK_REPORTS or report in GRAPH_ARGUMENTS or report in GRAPH_FACETS:
+        check = body["models"]["edited"]
+        # With no edit there is nothing to compare; every other check draws its cells.
+        if report in {"check_compare", "check_compare_threshold"}:
+            assert check["available"] is False and check["reason"], check
+        else:
+            assert check["available"] is True and check["cells"], report
+
+
+def test_every_report_answers_on_a_splice():
     session = _session(layer_case(), validation_data=_validation_split())
     widget = _quiet_widget(session)
     try:
-        response = _client(widget).post(
-            "/report", json={"report": report, "inputs": _report_inputs(report)}
-        )
-        assert response.status_code == 200, response.json()
-        body = response.json()
-        assert body["report"] == report
-        # Only the Final fit page answers in its sentence; every other report has a body.
-        error = SPLICE_UNAVAILABLE["final_fit"] if report == "final" else None
-        assert body.get("error") == error, body
-        if report == "validation":
-            assert [split["name"] for split in body["splits"]] == ["train", "validation"]
-            for split in body["splits"]:
-                assert np.isfinite(split["metrics"]["original"]["log_score"]), split["name"]
-        elif report == "cv":
-            assert body["run_cv"]["reason"] == NO_CV
-        elif report == "diagnose":
-            assert len(body["fits"]) == 2 and body["terms"]
-        elif report in CHECK_REPORTS or report in GRAPH_ARGUMENTS or report in GRAPH_FACETS:
-            check = body["models"]["edited"]
-            # With no edit there is nothing to compare; every other check draws its cells.
-            if report in {"check_compare", "check_compare_threshold"}:
-                assert check["available"] is False and check["reason"], check
-            else:
-                assert check["available"] is True and check["cells"], report
+        client = _client(widget)
+        for report in _report_names():
+            inputs = _report_inputs(report)
+            response = client.post("/report", json={"report": report, "inputs": inputs})
+            _assert_report_answers(report, response)
     finally:
         widget.close()
 

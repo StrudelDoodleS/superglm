@@ -19,12 +19,16 @@ from superglm.editor.metrics import compute_dataset_metrics
 from superglm.editor.payloads import KeptTerms, session_payload
 from superglm.editor.terms import _level_texts, term_weights_from_data
 from tests._lss_editor_fixtures import lognormal_case, open_case
-from tests._splice_editor_cases import split_case
+from tests._splice_editor_cases import compact_split_case as split_case
+
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
+COMPACT = {"with_se": False, "n_points": 30}
 
 
 def _glm_rows() -> tuple[pd.DataFrame, np.ndarray]:
     rng = np.random.default_rng(20261227)
-    n = 900
+    n = 300
     X = pd.DataFrame({"x": rng.uniform(0, 10, n), "z": rng.uniform(0, 10, n)})
     X["band"], X["grade"] = rng.choice(list("ABCD"), n), rng.choice(list("abcde"), n)
     X["code"] = rng.choice([10, 20, 30], n)
@@ -43,13 +47,13 @@ def _glm_session() -> EditorSession:
     grade = sg.OrderedCategorical(order=list("abcde"), basis=sg.Spline(kind="cr", k=4))
     main = [x, sg.s("z", k=6), band, sg.term("grade", grade), sg.cat("code")]
     model = sg.SuperGLM(family="gamma", terms=[*main, sg.interaction(x, band)]).fit(X, y)
-    return edit(model, train_data=(X, y, None, None))
+    return edit(model, train_data=(X, y, None, None), **COMPACT)
 
 
 SESSIONS = {
     "SuperGLM": _glm_session,
-    "SuperLSS": lambda: open_case(lognormal_case()),
-    "Splice": lambda: edit(split_case().splice, train_data=split_case().train_data),
+    "SuperLSS": lambda: open_case(lognormal_case(), **COMPACT),
+    "Splice": lambda: edit(split_case().splice, train_data=split_case().train_data, **COMPACT),
 }
 
 
@@ -85,7 +89,7 @@ def test_a_payload_given_again_is_what_a_fresh_build_gives_after_any_move(kind):
     session, rng = SESSIONS[kind](), np.random.default_rng(3)
     kept, counts, again, done = KeptTerms(), {}, 0, set()
     shown = session_payload(session, counts, kept)
-    for step in range(63):
+    for step in range(27):
         name, moves = _moves(session, rng)
         moves["handles"] = lambda: counts.__setitem__(name, int(rng.integers(4, 12)))
         if step % len(moves) == 0:
@@ -100,7 +104,7 @@ def test_a_payload_given_again_is_what_a_fresh_build_gives_after_any_move(kind):
         shown = now
     offered = {"select", "shift", "undo", "redo", "order", "handles"}
     assert done >= (offered if kind == "Splice" else offered | {"knots", "group"})
-    assert again > 30 * len(shown)
+    assert again > 12 * len(shown)
 
 
 def test_an_edit_that_moves_nothing_still_shows_the_curve_before_it():

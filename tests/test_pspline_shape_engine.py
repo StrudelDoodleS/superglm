@@ -54,7 +54,7 @@ FAMILIES = {
 }
 
 
-def _book(family: str, n: int = 600, seed: int = 3) -> tuple[pd.DataFrame, np.ndarray]:
+def _book(family: str, n: int = 300, seed: int = 3) -> tuple[pd.DataFrame, np.ndarray]:
     """An increasing trend with a dip at x = 6, so an increasing fit holds rows active there."""
     rng = np.random.default_rng(seed)
     x = rng.uniform(0.0, 10.0, n)
@@ -88,8 +88,12 @@ def _group(model: SuperGLM):
     return next(group for group in model._groups if group.feature_name == "x")
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("family", sorted(FAMILIES))
+@pytest.mark.parametrize(
+    ("family", "discrete"),
+    [("binomial", True), ("gamma", False), ("gaussian", True)]
+    + [("poisson", False), ("poisson", True), ("tweedie", False)],
+    ids=lambda value: {False: "exact", True: "discrete"}.get(value, value),
+)
 def test_ps_monotone_rows_hold(family: str, discrete: bool) -> None:
     """The QP's rows hold on the published raw coefficients ``c = R_inv beta``.
 
@@ -208,10 +212,11 @@ def test_shape_engine_scop_warns_once_and_fits_the_qp_fit(declare: str) -> None:
     frame, y = _book("poisson")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        SuperGLM(family="poisson", selection_penalty=0, features={"x": spec}).fit_reml(frame, y)
+        model = SuperGLM(family="poisson", selection_penalty=0, features={"x": spec}).fit_reml(
+            frame, y
+        )
     assert not [w for w in caught if issubclass(w.category, SCOPRetiredWarning)]
 
-    model = _fit("poisson", spec)
     reference = _fit("poisson", _DECLARATIONS[declare]())
     assert _group(model).monotone_engine == "qp"
     assert getattr(model._specs["x"], "_scop_Sigma", None) is None

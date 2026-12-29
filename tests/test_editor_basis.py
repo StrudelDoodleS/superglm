@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import urllib.error
 
@@ -26,16 +27,18 @@ from superglm.model_code import term_block
 from tests.test_editor import _post_json, _post_refit_at_once
 from tests.test_editor_knots import _book, _declared, _knots
 
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
+
 
 @pytest.fixture(scope="module")
 def book():
-    X, y, w = _book()
+    X, y, w = _book(n=650)
     return _declared().fit(X, y, sample_weight=w), X, y, w
 
 
 def _session(book) -> EditorSession:
     model, X, y, w = book
-    return EditorSession.from_model(model, train_data=(X, y, w))
+    return EditorSession.from_model(model, train_data=(X, y, w), with_se=False)
 
 
 def _fitted(model, term: str):
@@ -206,7 +209,7 @@ def test_shrinkage_waiting_holds_a_new_range_as_shrinkage_in_force_does(book, te
 )
 def test_a_waiting_basis_change_that_allows_ranges_takes_a_range_before_the_refit(declared, change):
     """The fitted spline refuses ranges; the waiting one takes them, and both refit as one."""
-    X, y, w = _book(n=4000)
+    X, y, w = _book(n=650)
     model = _declared(age=declared).fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
     assert session_payload(session)["age"]["shape"]["available"] is False
@@ -221,7 +224,7 @@ def test_a_waiting_basis_change_that_allows_ranges_takes_a_range_before_the_refi
 
 def test_shrink_off_is_refused_where_the_lambda_policy_sets_the_shrinkage_penalty():
     """Without shrinkage the term has no "null" penalty for its policy to set."""
-    X, y, w = _book(n=4000)
+    X, y, w = _book(n=650)
     age = Spline(kind="ps", n_knots=6, select=True, lambda_policy={"null": LambdaPolicy.fixed(1.0)})
     model = _declared(age=age).fit_reml(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
@@ -271,7 +274,7 @@ def test_a_p_spline_switched_from_uneven_knots_takes_the_general_difference_pena
 
 
 def test_a_penalty_order_above_the_degree_holds_its_kind_and_refuses_shrinkage():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     model = _declared(age=Spline(kind="ps", n_knots=5, m=4)).fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
     for kind, name in (("bs", "B-spline"), ("cr", "cubic regression spline")):
@@ -290,7 +293,7 @@ def test_a_penalty_order_above_the_degree_holds_its_kind_and_refuses_shrinkage()
 
 
 def test_a_shape_constraint_holds_the_natural_spline_and_shrinkage_off():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     age = Spline(kind="cr", n_knots=5, constraint=Constraint.fit.decreasing)
     model = _declared(age=age).fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
@@ -323,7 +326,7 @@ def test_a_level_change_waiting_on_an_ordered_term_holds_its_basis(book):
 
 
 def test_a_term_used_by_an_interaction_keeps_its_basis():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     model = SuperGLM(
         family="poisson",
         features={"age": Spline(kind="cr", n_knots=5), "area": Categorical()},
@@ -339,7 +342,7 @@ def test_a_term_used_by_an_interaction_keeps_its_basis():
 
 
 def test_a_cardinal_spline_is_named_not_offered_and_still_takes_shrinkage():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
     model = _declared(age=Spline(kind="cr_cardinal", n_knots=5)).fit(X, y, sample_weight=w)
     session = EditorSession.from_model(model, train_data=(X, y, w))
     knots = session_payload(session)["age"]["knots"]
@@ -388,7 +391,7 @@ def test_a_p_spline_shaped_after_its_kind_changed_keeps_the_record_of_its_basis(
 
 
 def test_a_cardinal_spline_made_cubic_regression_takes_ranges_through_a_structure_file():
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
 
     def declared():
         return _declared(age=Spline(kind="cr_cardinal", n_knots=5))
@@ -405,7 +408,7 @@ def test_a_cardinal_spline_made_cubic_regression_takes_ranges_through_a_structur
 
 def test_a_p_spline_or_b_spline_takes_the_degree_declared_in_code():
     """bs(degree=2) made cr is cubic; made ps again it is quadratic, as the file applies it."""
-    X, y, w = _book(n=3000)
+    X, y, w = _book(n=650)
 
     def declared():
         return _declared(age=Spline(kind="bs", degree=2, n_knots=5))
@@ -469,7 +472,8 @@ def test_rebased_spline_keeps_every_rule():
     )
 
 
-def _offset_book(n: int = 800):
+@functools.cache
+def _offset_book_cached(n: int = 240):
     import pandas as pd
 
     rng = np.random.default_rng(42)
@@ -481,13 +485,17 @@ def _offset_book(n: int = 800):
     return X, y, offset
 
 
-def test_offset_smooth_refit_after_turning_off_shrink_computes_shape_support_and_weights():
-    """Turning Shrink off on ``offset_smooth`` and refitting builds ``shape_support`` from offset."""
+def _offset_book(n: int = 240):
+    X, y, offset = _offset_book_cached(n)
+    return X.copy(), y.copy(), offset.copy()
+
+
+@functools.cache
+def _offset_smooth_models(n: int = 240):
     import superglm as sg
 
-    X, y, offset = _offset_book()
+    X, y, offset = _offset_book_cached(n)
     X_copy = X.assign(o=offset)
-
     model = sg.SuperGLM(
         family="gamma",
         terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
@@ -496,6 +504,26 @@ def test_offset_smooth_refit_after_turning_off_shrink_computes_shape_support_and
         family="gamma",
         terms=[sg.s("x", k=5), sg.s("o", k=7, select=True)],
     ).fit(X_copy, y, offset=offset)
+    return model, ref, X, X_copy, y, offset
+
+
+@functools.cache
+def _area_offset_smooth_model(n: int = 200):
+    import superglm as sg
+
+    X, y, offset = _offset_book_cached(n)
+    model = sg.SuperGLM(
+        family="gamma",
+        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
+    ).fit(X, y, offset=offset)
+    return model, X, y, offset
+
+
+def test_offset_smooth_refit_after_turning_off_shrink_computes_shape_support_and_weights():
+    """Turning Shrink off on ``offset_smooth`` and refitting builds ``shape_support`` from offset."""
+    import superglm as sg
+
+    model, ref, X, X_copy, y, offset = _offset_smooth_models()
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     ref_session = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
@@ -537,12 +565,7 @@ def test_offset_smooth_accepts_shaped_range_and_rules_after_turning_off_shrink()
     """After turning Shrink off on ``offset_smooth``, shaped ranges and rules refit and export."""
     import superglm as sg
 
-    X, y, offset = _offset_book()
-    X_copy = X.assign(o=offset)
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
+    model, ref, X, X_copy, y, offset = _offset_smooth_models()
 
     # Shaped range on OFFSET after turning off Shrink.
     s_shape = EditorSession.from_model(model, train_data=(X, y, None, offset))
@@ -560,10 +583,6 @@ def test_offset_smooth_accepts_shaped_range_and_rules_after_turning_off_shrink()
     )
 
     # Monotonicity rule on OFFSET staged together with turning off Shrink.
-    ref = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.s("x", k=5), sg.s("o", k=7, select=True)],
-    ).fit(X_copy, y, offset=offset)
     s_rules = EditorSession.from_model(model, train_data=(X, y, None, offset))
     ref_rules = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
     rule_params = {"rules": [{"kind": "increasing", "lo": None, "hi": None}], "points": []}
@@ -616,7 +635,7 @@ def test_free_level_comparison_reads_offset_column_from_train_data_offset():
     from superglm.editor.free_levels import free_level_comparison
 
     rng = np.random.default_rng(7)
-    n = 600
+    n = 240
     x = rng.uniform(0, 1, n)
     levels = [0.0, 0.3, 0.7, 1.1, 1.5]
     offset = rng.choice(levels, size=n)
@@ -678,12 +697,8 @@ def test_refit_pending_with_override_offset_updates_exposure_shape_support_and_u
     """Refitting with an override ``offset=`` updates weights, ``shape_support``, and undo/redo."""
     import superglm as sg
 
-    X, y, offset = _offset_book()
+    model, _, X, _, y, offset = _offset_smooth_models()
     shifted = offset + 3.0
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     orig_weights = session.terms[sg.OFFSET].weights.copy()
@@ -725,16 +740,7 @@ def test_widget_refit_share_passes_base_offset_for_edited_offset_smooth():
     import superglm as sg
     from superglm.editor.widget import _refit_share
 
-    X, y, offset = _offset_book()
-    X_copy = X.assign(o=offset)
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
-    ref = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.s("x", k=5), sg.s("o", k=7, select=True)],
-    ).fit(X_copy, y, offset=offset)
+    model, ref, X, X_copy, y, offset = _offset_smooth_models()
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     ref_session = EditorSession.from_model(ref, train_data=(X_copy, y, None, offset))
@@ -755,7 +761,7 @@ def test_open_refuses_explicit_train_data_missing_fitted_spline_column():
     """Explicit ``train_data`` missing a fitted term's column is refused with EditorValueError."""
     import superglm as sg
 
-    X, y, _ = _offset_book(n=400)
+    X, y, _ = _offset_book(n=200)
     model = sg.SuperGLM(family="gamma", terms=[sg.s("x", k=5), sg.cat("area")]).fit(X, y)
     renamed = X.rename(columns={"x": "z"})
     with pytest.raises(EditorValueError, match=r"missing column\(s\).*'x'"):
@@ -766,11 +772,7 @@ def test_open_refuses_caller_supplied_reserved_offset_column_in_train_data():
     """A caller frame carrying the reserved ``'(offset)'`` column is refused on open."""
     import superglm as sg
 
-    X, y, offset = _offset_book(n=400)
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
+    model, _, X, _, y, offset = _offset_smooth_models()
     with_reserved = X.assign(**{sg.OFFSET: offset})
     with pytest.raises(EditorValueError, match=r"already has a column named '\(offset\)'"):
         EditorSession.from_model(model, train_data=(with_reserved, y))
@@ -782,12 +784,8 @@ def test_ungroup_after_refit_with_override_offset_refits_on_override_offset():
     """Ungrouping does not reuse a pre-collapse model fitted on a different training offset."""
     import superglm as sg
 
-    X, y, offset = _offset_book(n=400)
+    model, X, y, offset = _area_offset_smooth_model()
     shifted = offset + 3.0
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     session.select_levels("area", ["b", "c"])
@@ -812,7 +810,7 @@ def test_open_validates_all_model_columns_even_when_terms_is_subset():
     """Opening with a subset of ``terms`` still refuses ``train_data`` missing other fitted columns."""
     import superglm as sg
 
-    X, y, _ = _offset_book(n=400)
+    X, y, _ = _offset_book(n=200)
     model = sg.SuperGLM(family="gamma", terms=[sg.cat("area"), sg.s("x", k=5)]).fit(X, y)
     with pytest.raises(EditorValueError, match=r"missing column\(s\).*'x'"):
         EditorSession.from_model(model, terms=["area"], train_data=(X[["area"]], y))
@@ -823,12 +821,8 @@ def test_pre_collapse_reuse_refuses_in_place_mutated_training_offset(when):
     """In-place mutation of ``train_data.offset`` disables pre-collapse model reuse."""
     import superglm as sg
 
-    X, y, base_offset = _offset_book(n=400)
+    model, X, y, base_offset = _area_offset_smooth_model()
     offset = base_offset.copy()
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     if when == "before_collapse":
@@ -856,12 +850,8 @@ def test_revert_to_reference_model_restores_initial_training_dataset():
     """``revert_to_reference_model`` restores the opened training dataset (explicit and retained)."""
     import superglm as sg
 
-    X, y, offset = _offset_book(n=400)
+    model, X, y, offset = _area_offset_smooth_model()
     shifted = offset + 3.0
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
 
     # Explicit train_data: collapse -> refit(o+3) -> revert restores o and exposure.
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
@@ -898,12 +888,8 @@ def test_warm_widget_metrics_recompute_original_after_override_offset_and_undo()
     """Warm widget metrics invalidate cached ``original`` train scores when train data changes."""
     import superglm as sg
 
-    X, y, offset = _offset_book(n=400)
+    model, _, X, _, y, offset = _offset_smooth_models()
     shifted = offset + 3.0
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.s("x", k=5), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     warm = session.widget()
@@ -944,7 +930,7 @@ def test_reprofile_distribution_carries_override_offset_into_session_state():
     import superglm as sg
 
     rng = np.random.default_rng(11)
-    n = 400
+    n = 180
     x = rng.uniform(0, 1, n)
     offset = x**2 - 0.5
     shifted = offset + 3.0
@@ -978,14 +964,8 @@ def test_reprofile_distribution_carries_override_offset_into_session_state():
 
 def test_warm_widget_metrics_recompute_after_in_place_offset_mutation():
     """Mutating ``train_data.offset`` in place invalidates warm widget ``original`` train metrics."""
-    import superglm as sg
-
-    X, y, base_offset = _offset_book(n=400)
+    model, X, y, base_offset = _area_offset_smooth_model()
     offset = base_offset.copy()
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     warm = session.widget()
@@ -1015,12 +995,8 @@ def test_revert_and_redo_preserve_snapshotted_offset_after_in_place_mutation():
     """``revert_to_reference_model`` and ``redo`` restore snapshotted offsets, not mutated arrays."""
     import superglm as sg
 
-    X, y, base_offset = _offset_book(n=400)
+    model, X, y, base_offset = _area_offset_smooth_model()
     offset = base_offset.copy()
-    model = sg.SuperGLM(
-        family="gamma",
-        terms=[sg.cat("area", base="a"), sg.offset_smooth(k=7)],
-    ).fit(X, y, offset=offset)
 
     session = EditorSession.from_model(model, train_data=(X, y, None, offset))
     offset += 3.0

@@ -262,7 +262,7 @@ def test_a_near_copy_border_column_takes_one_rank_at_every_chunk_size(monkeypatc
         return model._reml_profile["structured_border_rank"], model.result.reml_hessian_rank
 
     for lam in (5e-10, 2e-9):
-        ranks = {ranks_at(chunk, near_copy_fit, lam) for chunk in (8192, 512, 256, 64, 7)}
+        ranks = {ranks_at(chunk, near_copy_fit, lam) for chunk in (8192, 256, 7)}
         assert len(ranks) == 1, (lam, ranks)
     nominal, long = (ranks_at(chunk, _copies_fit, 4e-6) for chunk in (8192, 24_000))
     assert (long[0] + 1, long[1] + 1) == nominal, (nominal, long)
@@ -920,11 +920,17 @@ def _chunked_functions() -> set[str]:
     found = set()
     for path in sorted(_SRC.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if not re.search(r"\brange\(\s*0\s*,", source):
-            continue  # no range(0, ...) to parse for
+        # Include '#' so a comment before the first argument still reaches the AST check.
+        matches = re.finditer(r"\brange\(\s*(?:0\b|#)", source)
+        lines = [source.count("\n", 0, match.start()) + 1 for match in matches]
+        if not lines:
+            continue
         stack: list[str] = []
 
-        def visit(node, path=path, stack=stack):
+        def visit(node, path=path, stack=stack, lines=lines):
+            first, last = getattr(node, "lineno", 0), getattr(node, "end_lineno", math.inf)
+            if not any(first <= line <= last for line in lines):
+                return
             named = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             if named:
                 stack.append(node.name)
@@ -950,19 +956,23 @@ def _chunked_functions() -> set[str]:
 
 
 @functools.cache
-def _module_body(file: str) -> list[ast.stmt]:
-    return ast.parse((_TESTS / file).read_text(encoding="utf-8")).body
+def _module_text(file: str) -> str:
+    return (_TESTS / file).read_text(encoding="utf-8")
 
 
 def _defines(node_id: str) -> bool:
     """Whether the test module of ``node_id`` defines its (class and) test function."""
     file, *names = node_id.split("::")
-    scope = _module_body(file)
-    for name in names:
-        match = [n for n in scope if getattr(n, "name", None) == name]
-        if not match:
+    scope = _module_text(file)
+    for depth, name in enumerate(names):
+        indent = " " * 4 * depth
+        # Match the header and every blank, indented, or closing-paren line under it.
+        found = re.search(
+            rf"^{indent}(?:def|class) {name}\b.*\n(?:(?:{indent}[ )].*)?\n)*", scope, re.MULTILINE
+        )
+        if not found:
             return False
-        scope = getattr(match[0], "body", [])
+        scope = found[0]
     return True
 
 

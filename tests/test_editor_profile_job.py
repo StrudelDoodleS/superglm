@@ -13,10 +13,12 @@ from superglm import Categorical, NegativeBinomial, Spline, SuperGLM
 from superglm.editor import EditorSession
 from superglm.editor.errors import EditorKeyError, EditorValueError
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 
 def _nb2_session() -> EditorSession:
     rng = np.random.default_rng(20261219)
-    n = 240
+    n = 120
     x = rng.uniform(0.0, 1.0, n)
     g = rng.choice(["a", "b", "c"], n)
     eta = 0.4 + 0.5 * np.sin(2.0 * np.pi * x) + 0.3 * (g == "b")

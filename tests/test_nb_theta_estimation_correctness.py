@@ -516,18 +516,27 @@ class TestThetaBesideARandomEffect:
         allows for the quadratic interpolation step.
         """
         X, y = self._brokers(rows, brokers)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            model = self._fit(X, y, "auto")
+        if rows == 2:
+            with pytest.warns(
+                UserWarning, match=r"barely separate the negative binomial size.*from 'broker'"
+            ) as caught:
+                model = self._fit(X, y, "auto")
+            assert [str(w.message) for w in caught] == model._nb_profile_result.warnings
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                model = self._fit(X, y, "auto")
+            assert model._nb_profile_result.warnings == []
         assert model._nb_profile_result.converged
-        below, at, above = (
+        given = self._fit(X, y, model.theta_)
+        at = given._reml_result.objective
+        below, above = (
             self._fit(X, y, model.theta_ * math.exp(step))._reml_result.objective
-            for step in (-0.1, 0.0, 0.1)
+            for step in (-0.1, 0.1)
         )
         least = 0.05 * (below - above) / (below - 2.0 * at + above)
         assert abs(least) < 0.02
         # Published predictions match a fixed-theta fit_reml at the estimated size.
-        given = self._fit(X, y, model.theta_)
         np.testing.assert_allclose(given.predict(X), model.predict(X), rtol=1e-4)
 
     def test_the_reported_objective_compares_two_sizes_under_prior_weights(self):
@@ -548,22 +557,6 @@ class TestThetaBesideARandomEffect:
             fit(size * math.exp(step)).reml_diagnostics()["objective"] for step in (-0.1, 0.0, 0.1)
         )
         assert abs(0.05 * (below - above) / (below - 2.0 * at + above)) < 0.02
-
-    def test_a_size_the_rows_cannot_tell_from_the_random_effect_is_said(self):
-        """Thin random-effect count models emit one warning kept on the result; dense ones stay quiet.
-
-        If this fails, users either miss the disclosure when rows barely separate the NB2 size
-        from a random effect (2 rows per level) or receive a spurious warning with 20 rows per level.
-        """
-        with pytest.warns(
-            UserWarning, match=r"barely separate the negative binomial size.*from 'broker'"
-        ) as caught:
-            thin = self._fit(*self._brokers(2, 200), "auto")
-        assert [str(w.message) for w in caught] == thin._nb_profile_result.warnings
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", UserWarning)
-            ordinary = self._fit(*self._brokers(20, 60), "auto")
-        assert ordinary._nb_profile_result.warnings == []
 
     @pytest.mark.parametrize("seed, scatter", [(1, 0.5), (6, 0.15)], ids=["varied", "flat"])
     def test_the_interval_chooses_the_smoothing_anew(self, seed, scatter):

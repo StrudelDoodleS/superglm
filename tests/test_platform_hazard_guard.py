@@ -16,6 +16,8 @@ supported (2.3.0 and 1.15.0), several corrupt memory with one.
 from __future__ import annotations
 
 import ast
+import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -90,6 +92,29 @@ def _hazard(node: ast.AST) -> str | None:
 
 
 _ALL_ATTRIBUTES = frozenset().union(*ATTRIBUTES.values())
+
+_PLAT_RE = re.compile(
+    r"\b(?:"
+    + "|".join(sorted(MODULES | _ALL_ATTRIBUTES))
+    + r"|set_start_method|get_context)\b"
+    + r"|\b(?:read_text|write_text|open)(?:\s|\\\r?\n|#[^\n]*\n|\))*\("
+)
+_SPECIAL_RE = re.compile(r"\bspecial\b")
+_WHERE_RE = re.compile(r"\bwhere(?:\s|\\\r?\n|#[^\n]*\n)*=")
+
+
+def _might_have_hazard(text: str) -> bool:
+    # Python normalises identifiers to NFKC before parsing.
+    text = unicodedata.normalize("NFKC", text)
+    return bool(_PLAT_RE.search(text)) or (
+        bool(_SPECIAL_RE.search(text)) and bool(_WHERE_RE.search(text))
+    )
+
+
+def _offenders_in_source(source: str, relative: str, filename: str = "<unknown>") -> list[str]:
+    if not _might_have_hazard(source):
+        return []
+    return _offenders(ast.parse(source, filename=filename), relative)
 
 
 def _fork_start(node: ast.AST) -> bool:
@@ -184,7 +209,7 @@ def _function_of(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str | None:
 
 
 def _offenders(tree: ast.AST, relative: str) -> list[str]:
-    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    parents: dict[ast.AST, ast.AST] = {}
     found = []
     for node in ast.walk(tree):
         if _fork_start(node):
@@ -197,7 +222,13 @@ def _offenders(tree: ast.AST, relative: str) -> list[str]:
             found.append(f"{relative}:{node.lineno} a scipy.special function's where")
             continue
         hazard = _hazard(node)
-        if hazard is None or _guarded(node, parents):
+        if hazard is None:
+            continue
+        if not parents:
+            parents = {
+                child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
+            }
+        if _guarded(node, parents):
             continue
         if f"{relative}::{_function_of(node, parents)}" in CALLED_GUARDED:
             continue
@@ -211,9 +242,10 @@ def test_platform_specific_calls_are_guarded() -> None:
     offenders = [
         hit
         for path in paths
-        for hit in _offenders(
-            ast.parse(path.read_text(encoding="utf-8"), filename=str(path)),
+        for hit in _offenders_in_source(
+            path.read_text(encoding="utf-8"),
             path.relative_to(SOURCE).as_posix(),
+            str(path),
         )
     ]
     assert not offenders, f"unguarded platform-specific code: {offenders}"
@@ -262,4 +294,4 @@ def test_every_listed_guarded_function_exists() -> None:
     ],
 )
 def test_the_guard_reads_each_form(source, expected) -> None:
-    assert _offenders(ast.parse(source), "m.py") == expected
+    assert _offenders_in_source(source, "m.py") == expected

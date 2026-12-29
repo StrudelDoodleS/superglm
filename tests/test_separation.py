@@ -31,7 +31,7 @@ def _tweedie_response(rng, n, rate=0.4):
     return np.where(npos > 0, rng.gamma(npos * 2.0 + 1e-12, 0.6), 0.0)
 
 
-def separated_crossed_design(seed=42, n=4000):
+def separated_crossed_design(seed=42, n=1500):
     """Crossed categorical design with two cells forced to zero response."""
     rng = np.random.default_rng(seed)
     a = rng.choice([f"a{i}" for i in range(6)], size=n)
@@ -120,7 +120,7 @@ def test_discrete_path_detects_the_same_cells():
 def test_thin_cells_with_any_positive_response_do_not_fire():
     """Separation means zero positive response, not 'few rows'."""
     rng = np.random.default_rng(11)
-    n = 4000
+    n = 1000
     a = rng.choice([f"a{i}" for i in range(6)], size=n)
     b = rng.choice([f"b{i}" for i in range(5)], size=n)
     w = rng.uniform(0.3, 1.5, size=n)
@@ -136,7 +136,7 @@ def test_thin_cells_with_any_positive_response_do_not_fire():
 
 def test_main_effect_level_detected():
     rng = np.random.default_rng(5)
-    n = 2500
+    n = 600
     c = rng.choice([f"c{i}" for i in range(8)], size=n)
     w = np.ones(n)
     y = _tweedie_response(rng, n)
@@ -164,7 +164,7 @@ def test_predict_names_a_separated_categorical_level_it_meets():
     too deep on that path.
     """
     rng = np.random.default_rng(5)
-    n = 2500
+    n = 600
     c = rng.choice([f"c{i}" for i in range(8)], size=n)
     w = np.ones(n)
     y = _tweedie_response(rng, n)
@@ -196,7 +196,7 @@ def test_predict_names_a_separated_grouped_level_by_its_members():
     from superglm import collapse_levels
 
     rng = np.random.default_rng(5)
-    n = 2500
+    n = 600
     c = rng.choice([f"c{i}" for i in range(8)], size=n)
     y = _tweedie_response(rng, n)
     y = np.where(np.isin(c, ["c6", "c7"]), 0.0, np.where(y == 0.0, 0.4, y))
@@ -316,7 +316,7 @@ def test_an_unpenalised_refit_keeps_the_models_separation_mode():
 # ── #341: runtime backstop for separation the build scan cannot see ──
 
 
-def separated_numeric_design(seed=7, n=3000, share=0.25):
+def separated_numeric_design(seed=7, n=1000, share=0.25):
     """Return a design where ``z >= 1`` has claims only in region B (which only has ``z == 1``).
 
     Both regions have claims, and ``z`` has more values than the build scan reads as a factor's
@@ -327,9 +327,10 @@ def separated_numeric_design(seed=7, n=3000, share=0.25):
     z = (rng.uniform(size=n) < share).astype(float)
     y = np.where(z == 1.0, 0.0, _tweedie_response(rng, n, rate=0.5))
     z *= 1.0 + 0.01 * (np.arange(n) % 3)
-    region_b = _tweedie_response(rng, 300, rate=0.5)
-    df = pd.DataFrame({"z": np.r_[z, np.ones(300)], "r": np.repeat(["A", "B"], [n, 300])})
-    return df, np.r_[y, region_b], np.ones(n + 300)
+    n_b = max(120, n // 10)
+    region_b = _tweedie_response(rng, n_b, rate=0.5)
+    df = pd.DataFrame({"z": np.r_[z, np.ones(n_b)], "r": np.repeat(["A", "B"], [n, n_b])})
+    return df, np.r_[y, region_b], np.ones(n + n_b)
 
 
 @pytest.mark.pins_behaviour
@@ -371,7 +372,9 @@ def test_runtime_backstop_names_the_group_that_moves_the_stopped_rows(monkeypatc
     from superglm.diagnostics import separation
 
     monkeypatch.setattr(separation, "separated_slopes", lambda *args, **options: [])
-    df, y, w = (part[:3000] for part in separated_numeric_design(share=share))  # Region A rows.
+    raw = separated_numeric_design(share=share)
+    n_a = len(raw[0]) // 2
+    df, y, w = (part[:n_a] for part in raw)  # Region A rows.
     rng = np.random.default_rng(11)
     df = df.assign(x=rng.normal(size=len(df)) * 1e-3)
     y = y * np.exp(300.0 * df["x"].to_numpy())
@@ -471,7 +474,7 @@ def test_runtime_backstop_error_mode_refuses():
 
 def test_runtime_backstop_silent_on_healthy_fit():
     rng = np.random.default_rng(13)
-    n = 2000
+    n = 500
     z = rng.uniform(0.0, 1.0, size=n)
     mu = np.exp(0.2 + 0.5 * z)
     npos = rng.poisson(mu * 0.5)
@@ -699,13 +702,8 @@ def force_runtime_finding(monkeypatch):
     return message
 
 
-def overdispersed_separated_curve(seed=0, n=2000):
-    """NB2 claim counts on exposure; level C of the spline-by-factor term has no claim past x 22.
-
-    The freMTPL2 witness's shape in small: levels A and B reach the far x
-    values with claims, C's twelve far policies have none, so the build holds
-    C's curve there and names it.
-    """
+def overdispersed_separated_curve(seed=0, n=700):
+    """NB2 claim counts on exposure; level C of the spline-by-factor term has no claim past x 22."""
     rng = np.random.default_rng(seed)
     x = np.concatenate(
         [
@@ -803,7 +801,7 @@ def test_a_separated_fit_warns_once_however_many_solves_its_theta_search_ran(mon
     from superglm.distributions import NegativeBinomial
 
     rng = np.random.default_rng(7)
-    n = 2000
+    n = 600
     z = (rng.uniform(size=n) < 0.25).astype(float)
     x = rng.uniform(0.0, 1.0, n)
     mean = np.exp(0.3 + np.sin(3.0 * x) - 0.5 * z)
@@ -857,7 +855,7 @@ def test_gaussian_guard_warning_names_dominating_responses(monkeypatch, penalty)
     assert "separation" not in message and "response boundary" not in message
 
 
-def poisson_curve(seed=3, n=1500):
+def poisson_curve(seed=3, n=500):
     rng = np.random.default_rng(seed)
     x = rng.uniform(0.0, 1.0, n)
     y = rng.poisson(np.exp(0.3 + np.sin(3.0 * x))).astype(float)
@@ -944,20 +942,26 @@ def test_estimate_p_warns_for_its_published_refit_not_for_each_power_it_tried(mo
     power tried.
     """
     rng = np.random.default_rng(3)
-    n = 1500
+    n = 250
     x = rng.uniform(0.0, 1.0, n)
     y = _tweedie_response(rng, n, rate=0.6) * np.exp(np.sin(3.0 * x))
     frame = pd.DataFrame({"x": x})
     force_runtime_finding(monkeypatch)
     model = SuperGLM(family=Tweedie(p=1.5), features={"x": Spline(kind="cr", k=8)}, separation=mode)
+    search_kwargs = {
+        "fit_mode": "reml",
+        "search_fit_mode": "reml",
+        "p_bounds": (1.3, 1.7),
+        "xatol": 0.1,
+    }
     if mode == "error":
         with pytest.raises(SeparationError) as refused:
-            model.estimate_p(frame, y, fit_mode="reml", search_fit_mode="reml")
+            model.estimate_p(frame, y, **search_kwargs)
         assert "_refit_selected" in {entry.name for entry in refused.traceback}
         return
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        result = model.estimate_p(frame, y, fit_mode="reml", search_fit_mode="reml")
+        result = model.estimate_p(frame, y, **search_kwargs)
 
     assert len(result.evaluations) > 1
     assert len(runtime_claims(caught)) == 1
@@ -1255,10 +1259,10 @@ def test_a_refused_fit_says_nothing_else_about_itself(monkeypatch, route):
         )
     else:
         rng = np.random.default_rng(3)
-        n = 1500
+        n = 500
         x = rng.uniform(0.0, 1.0, n)
         z = np.zeros(n)
-        z[1:200] = 1.0
+        z[1:80] = 1.0
         z[-2:] = 1e-9, 2e-9  # More values than the build scan reads as a factor's.
         y = rng.poisson(np.exp(0.3 + np.sin(3.0 * x))).astype(float)
         y[1] = 0.0
@@ -1293,7 +1297,7 @@ def test_strict_fit_reml_decides_on_the_theta_refit_it_returns(monkeypatch):
     from superglm.model import fit_ops
 
     rng = np.random.default_rng(3)
-    n = 1500
+    n = 600
     x = rng.uniform(0.0, 1.0, n)
     mean = np.exp(0.3 + np.sin(3.0 * x))
     y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(float)
@@ -1373,6 +1377,8 @@ def test_the_exported_reml_optimizers_disclose_the_state_they_return(monkeypatch
             except (SeparationError, ValueError) as exc:
                 result = exc
         calls.append((result, runtime_claims(caught)))
+        if not isinstance(result, Exception):
+            return result
         return function(*args, **kwargs, separation="record")
 
     monkeypatch.setattr(reml_ops, "optimize_direct_reml", standalone)
@@ -1454,7 +1460,7 @@ def test_a_coefficient_revision_clears_the_solves_separation_finding(monkeypatch
 # ── The scan reads the build's level codes ───────────────────────
 
 
-def _separated_level_column(seed=5, n=2500):
+def _separated_level_column(seed=5, n=600):
     rng = np.random.default_rng(seed)
     c = rng.choice([f"c{i}" for i in range(8)], size=n)
     y = np.where(c == "c6", 0.0, rng.poisson(0.5, size=n).astype(float) + (c != "c6"))

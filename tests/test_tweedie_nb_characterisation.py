@@ -7,6 +7,7 @@ master commit named in its provenance.
 import json
 import math
 import warnings
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -63,11 +64,19 @@ def _logpdf_float64_bound(row: dict) -> float:
 
 
 @pytest.mark.parametrize(
-    "row",
-    FIXTURE["logpdf"],
-    ids=lambda r: f"p{r['p']}-phi{r['phi']}-y{r['y']}-mu{r['mu']}-w{r['w']}",
+    "rows",
+    [
+        pytest.param(list(group), id=f"p{p}-phi{phi}")
+        for (p, phi), group in groupby(FIXTURE["logpdf"], key=lambda r: (r["p"], r["phi"]))
+    ],
 )
-def test_logpdf_matches_the_exact_density_or_master(row):
+def test_logpdf_matches_the_exact_density_or_master(rows):
+    # Check one row at a time to match the single-row dispatch used for the recorded references.
+    for row in rows:
+        _check_logpdf(row)
+
+
+def _check_logpdf(row):
     value = tweedie_logpdf(
         np.array([row["y"]]),
         np.array([row["mu"]]),
@@ -78,13 +87,13 @@ def test_logpdf_matches_the_exact_density_or_master(row):
     bound = _logpdf_float64_bound(row)
     if row["logpdf_exact"] is not None:
         # The fixture's 50-digit log density of the same float64 inputs.
-        assert abs(value - row["logpdf_exact"]) <= bound
+        assert abs(value - row["logpdf_exact"]) <= bound, row
         return
     # Past the reference's mode cap only master's value exists. Its series shares
     # this evaluator's float64 conditioning, and its measured error on the route
     # is the fixture's old_route_max_rel_error_by_route.
     old_route_error = FIXTURE["old_route_max_rel_error_by_route"][row["route"]]
-    assert abs(value - row["logpdf"]) <= bound + old_route_error * max(1.0, abs(row["logpdf"]))
+    assert abs(value - row["logpdf"]) <= bound + old_route_error * max(1.0, abs(row["logpdf"])), row
 
 
 @pytest.mark.parametrize(
@@ -252,8 +261,17 @@ def test_a_reml_power_matches_mgcv(case, power, score, characterisation_case):
     assert result.p_hat == pytest.approx(power, abs=XATOL)
 
 
-def test_boundary_optimum_is_reported_not_raised(characterisation_case):
-    model, X, y = characterisation_case("zeros90")
+@pytest.fixture
+def search_case(characterisation_case):
+    def build(name="zeros90"):
+        model, X, y = characterisation_case(name)
+        return model, X.iloc[:1000], y[:1000]
+
+    return build
+
+
+def test_boundary_optimum_is_reported_not_raised(search_case):
+    model, X, y = search_case()
     result = model.estimate_p(X, y, p_bounds=(1.6, 1.9))  # true p = 1.5 lies below the window
     assert result.p_hat == 1.6
     assert any("search bound" in w for w in result.warnings)
@@ -263,8 +281,8 @@ def test_boundary_optimum_is_reported_not_raised(characterisation_case):
     assert any("95% interval for p is censored at its lower end" in w for w in result.warnings)
 
 
-def test_optimum_at_the_upper_bound_is_reported(characterisation_case):
-    model, X, y = characterisation_case("zeros90")
+def test_optimum_at_the_upper_bound_is_reported(search_case):
+    model, X, y = search_case()
     result = model.estimate_p(X, y, p_bounds=(1.2, 1.4))  # true p = 1.5 lies above the window
     assert result.p_hat == 1.4
     assert any("search bound" in w for w in result.warnings)
@@ -275,10 +293,8 @@ def test_optimum_at_the_upper_bound_is_reported(characterisation_case):
     assert any("censored at its upper end" in w for w in result.warnings)
 
 
-def test_an_interval_computed_on_the_returned_result_does_not_reach_the_model(
-    characterisation_case,
-):
-    model, X, y = characterisation_case("zeros90")
+def test_an_interval_computed_on_the_returned_result_does_not_reach_the_model(search_case):
+    model, X, y = search_case()
     result = model.estimate_p(X, y, p_bounds=(1.6, 1.9), ci_alpha=0.05)
     installed_warnings = list(model._tweedie_profile_result.warnings)
     result.interval(0.1)
@@ -326,8 +342,8 @@ def test_estimate_p_profiles_the_prior_weighted_likelihood():
     assert abs(u - brute.x) <= resolution
 
 
-def test_censored_interval_is_reported_in_the_summary(characterisation_case):
-    model, X, y = characterisation_case("zeros90")
+def test_censored_interval_is_reported_in_the_summary(search_case):
+    model, X, y = search_case()
     result = model.estimate_p(X, y, p_bounds=(1.6, 1.9), ci_alpha=0.05)
     summary = model.summary(alpha=0.05)
     assert summary._info["tweedie_p_ci"] == result.ci(0.05)
@@ -350,8 +366,8 @@ def test_estimate_p_refuses_nonunit_frequency_weights(characterisation_case):
         model.estimate_p(X, y, sample_weight=np.full(len(y), 2.0))
 
 
-def test_progress_reports_each_candidate_while_the_search_runs(characterisation_case):
-    model, X, y = characterisation_case("zeros90")
+def test_progress_reports_each_candidate_while_the_search_runs(search_case):
+    model, X, y = search_case()
     events = []
     result = model.estimate_p(
         X, y, p_bounds=(1.4, 1.6), progress_callback=lambda *event: events.append(event)
@@ -374,9 +390,9 @@ def test_estimate_p_signature_is_the_slim_one():
 
 
 @pytest.mark.pins_behaviour
-def test_uncertifiable_power_is_skipped(characterisation_case, monkeypatch):
+def test_uncertifiable_power_is_skipped(search_case, monkeypatch):
     """Pins that a candidate power whose REML fit cannot be certified is recorded as infeasible, warned about and skipped rather than aborting the search."""
-    model, X, y = characterisation_case("positive96")
+    model, X, y = search_case("positive96")
     model.family = Tweedie(p=1.95)  # the search starts from the model's own power
     original = type(model).fit_reml
 
@@ -391,9 +407,7 @@ def test_uncertifiable_power_is_skipped(characterisation_case, monkeypatch):
     assert any("skipped" in w for w in result.warnings)
 
 
-def test_an_unconverged_candidate_fit_leaves_the_estimate_unconverged(
-    characterisation_case, monkeypatch
-):
+def test_an_unconverged_candidate_fit_leaves_the_estimate_unconverged(search_case, monkeypatch):
     # The publication refit converges; only the search's candidate fits do not.
     import dataclasses
 
@@ -405,19 +419,17 @@ def test_an_unconverged_candidate_fit_leaves_the_estimate_unconverged(
         return dataclasses.replace(solve(*args, **kwargs), converged=False)
 
     monkeypatch.setattr(tweedie_module, "_solve_coefficients", unconverged)
-    model, X, y = characterisation_case("zeros90")
+    model, X, y = search_case()
     result = model.estimate_p(X, y, p_bounds=(1.4, 1.6))
     assert model.result.converged
     assert not result.evaluations["fit_converged"].any()
     assert not result.converged
 
 
-def test_an_unconverged_reml_candidate_leaves_the_estimate_unconverged(
-    characterisation_case, monkeypatch
-):
+def test_an_unconverged_reml_candidate_leaves_the_estimate_unconverged(search_case, monkeypatch):
     import dataclasses
 
-    model, X, y = characterisation_case("zeros90")
+    model, X, y = search_case()
     original = type(model).fit_reml
 
     def unconverged(self, *args, **kwargs):

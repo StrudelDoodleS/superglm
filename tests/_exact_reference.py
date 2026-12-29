@@ -104,6 +104,22 @@ def exact_weighted_gram(left, right, weights):
     return exact_matmul((left.T, head), (left.T, tail))
 
 
+def rational_gram(rows, weights):
+    """Exact rational ``sum_r w_r x_r x_r'`` over integer or rational rows."""
+    size = len(rows[0])
+    gram = [[0] * size for _ in range(size)]
+    for row, weight in zip(rows, weights, strict=True):
+        live = [(j, value) for j, value in enumerate(row) if value] if weight else []
+        for k, (i, left) in enumerate(live):
+            scaled, total = weight * left, gram[i]
+            for j, right in live[k:]:
+                total[j] += scaled * right
+    for i in range(size):
+        for j in range(i):
+            gram[i][j] = gram[j][i]
+    return gram
+
+
 def exact_sum(values, axis=0):
     """Correctly rounded sum of float64 ``values`` along ``axis``."""
     return np.apply_along_axis(math.fsum, axis, np.asarray(values, dtype=np.float64))

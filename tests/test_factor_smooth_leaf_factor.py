@@ -462,17 +462,23 @@ def _window_level(rng, *, n=40, k=6, lam=1e-9, weight=1e4, signed=False):
     return Z, w, P
 
 
+def _integers(values) -> tuple[np.ndarray, int]:
+    """Return Python-integer array ``N`` and shift ``e`` with ``N * 2**e == values``."""
+    mantissa, exponent = np.frexp(np.asarray(values, dtype=np.float64))
+    lowest = int(exponent.min())
+    whole = np.ldexp(mantissa, 53).astype(np.int64).astype(object)
+    return whole * 2 ** (exponent - lowest).astype(object), lowest - 53
+
+
+def _exact_gram(A, w, B) -> np.ndarray:
+    (a, i), (weight, j), (b, k) = _integers(A), _integers(w), _integers(B)
+    return a.T @ (weight[:, None] * b) * Fraction(2) ** (i + j + k)
+
+
 def _exact_logdet(Z, w, P) -> float:
     """``log det(Z' W Z + P)`` over the float64 rows as exact rationals; ``nan`` unless positive."""
     k = Z.shape[1]
-    D = [[Fraction(P[i, j]) for j in range(k)] for i in range(k)]
-    for row, weight in zip(Z, w, strict=True):
-        f = Fraction(weight)
-        values = [Fraction(v) for v in row]
-        for i in range(k):
-            if values[i]:
-                for j in range(k):
-                    D[i][j] += f * values[i] * values[j]
+    D = _exact_gram(Z, w, Z) + np.array(_exact_matrix(P))
     total = 0.0
     for c in range(k):
         pivot = D[c][c]
@@ -891,23 +897,11 @@ def _exact_matrix(values) -> list[list[Fraction]]:
     return [[Fraction(float(v)) for v in row] for row in np.atleast_2d(values)]
 
 
-def _exact_centred_gram(X, a, weights) -> list[list[Fraction]]:
+def _exact_centred_gram(X, a, weights) -> np.ndarray:
     """``sum_r a_r (x_r - m)(x_r - m)'`` over exact rationals, ``m`` the ``weights``-weighted mean."""
-    rows = _exact_matrix(X)
-    fa = [Fraction(float(v)) for v in a]
-    fw = [Fraction(float(v)) for v in weights]
-    p = len(rows[0])
-    total = sum(fw)
-    mean = [sum(w * row[j] for w, row in zip(fw, rows, strict=True)) / total for j in range(p)]
-    gram = [[Fraction(0)] * p for _ in range(p)]
-    for weight, row in zip(fa, rows, strict=True):
-        centred = [row[j] - mean[j] for j in range(p)]
-        for i in range(p):
-            if centred[i]:
-                scaled = weight * centred[i]
-                for j in range(p):
-                    gram[i][j] += scaled * centred[j]
-    return gram
+    (x, i), (a, j), (w, _) = _integers(X), _integers(a), _integers(weights)
+    centred = w.sum() * x - w @ x
+    return centred.T @ (a[:, None] * centred) * (Fraction(2) ** (2 * i + j) / w.sum() ** 2)
 
 
 def _offset_design(discrete: bool):
@@ -992,26 +986,14 @@ def _exact_border_logdet(levels, Z, X, w, local, small) -> float:
     P_l`` and ``C_l = Z_l' W_l [1 X_l]`` (the level blocks eliminated), then the
     super-root: ``Q_rest = Q_x[1:, 1:] - q q' / Q_x[0, 0]``.
     """
-    A = _exact_matrix(np.column_stack([np.ones(len(w)), X]))
-    Zf, wf = _exact_matrix(Z), [Fraction(float(v)) for v in w]
-    m, k = len(A[0]), Z.shape[1]
-    Q = [[Fraction(0)] * m for _ in range(m)]
-    for weight, a in zip(wf, A, strict=True):
-        for i in range(m):
-            for j in range(m):
-                Q[i][j] += weight * a[i] * a[j]
+    A = np.column_stack([np.ones(len(w)), X])
+    m, k = A.shape[1], Z.shape[1]
+    Q = _exact_gram(A, w, A)
     for level in range(local.shape[0]):
-        rows = np.flatnonzero(levels == level)
-        D = _exact_matrix(local[level])
-        C = [[Fraction(0)] * m for _ in range(k)]
-        for r in rows:
-            for i in range(k):
-                if Zf[r][i]:
-                    for j in range(k):
-                        D[i][j] += wf[r] * Zf[r][i] * Zf[r][j]
-                    for j in range(m):
-                        C[i][j] += wf[r] * Zf[r][i] * A[r][j]
-        Y = [row[:] for row in C]  # D^-1 C by elimination
+        rows = levels == level
+        D = _exact_gram(Z[rows], w[rows], Z[rows]) + np.array(_exact_matrix(local[level]))
+        C = _exact_gram(Z[rows], w[rows], A[rows])
+        Y = C.copy()  # D^-1 C by elimination
         for c in range(k):
             for r in range(c + 1, k):
                 factor = D[r][c] / D[c][c]

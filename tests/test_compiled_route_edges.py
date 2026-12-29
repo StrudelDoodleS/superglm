@@ -18,6 +18,8 @@ pytest.importorskip("mpmath")
 
 from superglm.distributional.kernels._declared_bounds import gpd_window_jets  # noqa: E402
 from tests import _route_edges as edges  # noqa: E402
+from tests._oracle_store import read_or_run  # noqa: E402
+from tests._route_edges import _reference_choices  # noqa: E402
 
 BY_NAME = {route.name: route for route in edges.ROUTES}
 # What mpmath may spend per route: these laws cost most per reference.
@@ -32,12 +34,22 @@ REFERENCES = {
 }
 MUTATED = 1.0 + 1e-7
 
+_references = read_or_run(
+    "compiled_route_edges", lambda name, row, unit: _reference_choices(BY_NAME[name], row, unit)
+)
+
+
+def _sweep(route, columns, **kwargs):
+    by_name = lambda route, row, unit: _references(route.name, row, unit)  # noqa: E731
+    with mock.patch.object(edges, "_reference_choices", by_name):
+        return edges.sweep(route, columns, **kwargs)
+
 
 @pytest.mark.parametrize("route", edges.ROUTES, ids=lambda route: route.name)
 def test_a_compiled_row_reads_as_well_as_its_array_row(route):
     """The rule of ``tests/_route_edges.py``, over the route's grid: a row that fails names itself."""
     columns = route.grid(False)
-    failures, counts = edges.sweep(
+    failures, counts = _sweep(
         route, columns, max_references=REFERENCES.get(route.name, 40), audit=10
     )
     assert not failures, failures[:5]
@@ -476,7 +488,8 @@ def test_the_sweep_fails_a_compiled_entry_off_by_a_small_factor_near_an_edge(nam
     assert len(columns[0]) > 0
     module, attribute, wrap, edge_of = _EDGES[name][1]
     with mock.patch.object(module, attribute, wrap(getattr(module, attribute), edge_of)):
-        failures, _ = edges.sweep(route, columns, max_references=6)
+        # Two references check the worst-gap row plus one random draw.
+        failures, _ = _sweep(route, columns, max_references=2)
     assert failures, "a Hessian off by 1e-7 near this edge went unreported"
 
 

@@ -36,6 +36,8 @@ from tests.bound_predictor_fixtures import model_from_templates
 
 CASES = [("identity", "location"), ("log", "location"), ("log", "mean")]
 U = 2.0**-53
+# Adjacent endpoints can cancel up to 16 decimal digits before rounding to float64.
+JET_DIGITS = 45
 
 
 def family_for(transform, parametrisation):
@@ -90,6 +92,7 @@ def test_bounded_natural_channels_match_normalized_oracle(transform, parametrisa
                 y[row], lo[row], hi[row], side[row], (a, b, c), transform, parametrisation
             ),
             theta,
+            dps=JET_DIGITS,
         )
         assert_jet(
             (
@@ -179,6 +182,7 @@ def test_windows_join_crossing_remote_and_adjacent(transform, parametrisation, s
                 mp_window(lo[row], hi[row], (a, b, c), transform, parametrisation)
             ),
             theta,
+            dps=JET_DIGITS,
         )
         # For a far same-side interval the differenced tail score carries
         # normal-tail rounding amplified by inverse log-tail separation.
@@ -383,6 +387,7 @@ def check_fit_reference(model, frame, y, lo, hi, side, transform, parametrisatio
     matrices = dense_predictor_matrices(layout)
     penalty = layout.penalty_matrix(internal.smoothing_parameters)
     counts = np.ones(len(y)) if mass is None else mass
+    total = counts.sum()
 
     def predictors(beta):
         return np.column_stack(
@@ -396,7 +401,7 @@ def check_fit_reference(model, frame, y, lo, hi, side, transform, parametrisatio
         ll = linked_loglik(
             predictors(beta), y, lo, hi, side, transform=transform, parametrisation=parametrisation
         )
-        return (-np.dot(counts, ll) + 0.5 * beta @ penalty @ beta) / sum(counts)
+        return (-np.dot(counts, ll) + 0.5 * beta @ penalty @ beta) / total
 
     start = np.zeros(layout.n_coefficients)
     start[layout.predictors[1].coefficient_slice] = np.log(0.8 - 0.01)
@@ -454,7 +459,7 @@ def check_fit_reference(model, frame, y, lo, hi, side, transform, parametrisatio
     np.testing.assert_allclose(
         model.predict(frame), prediction, atol=10 * tolerance, rtol=5 * tolerance
     )
-    covariance = np.linalg.inv(h * sum(counts))
+    covariance = np.linalg.inv(h * total)
     projection = np.sin(np.arange(len(beta)) + 0.4)
     np.testing.assert_allclose(
         projection @ model.covariance_ @ projection,
@@ -655,8 +660,6 @@ def test_zero_length_moving_half_keeps_its_boundary_flux(skew, lo, hi):
 
 @pytest.mark.parametrize(("transform", "parametrisation"), CASES)
 def test_smoothing_newton_fallback_matches_independent_local_profile(transform, parametrisation):
-    from superglm.distributional.solver.assembly import dense_predictor_matrices
-
     model, frame, y, lo, hi, side = small_fit(transform, parametrisation, "smoothing")
     model.fit_reml(
         frame,
@@ -670,9 +673,10 @@ def test_smoothing_newton_fallback_matches_independent_local_profile(transform, 
         practical_reml=False,
         max_reml_iter=30,
     )
-    check_fit_reference(model, frame, y, lo, hi, side, transform, parametrisation)
+    _, start, curvature, predictors = check_fit_reference(
+        model, frame, y, lo, hi, side, transform, parametrisation
+    )
     layout = model._model.layout
-    matrices = dense_predictor_matrices(layout)
     name = layout.penalty_names[0]
     unit_penalty = layout.penalty_matrix({name: 1.0})
     eigenvalues = np.linalg.eigvalsh(unit_penalty)
@@ -682,40 +686,24 @@ def test_smoothing_newton_fallback_matches_independent_local_profile(transform, 
         penalty = np.exp(rho) * unit_penalty
 
         def objective(beta):
-            eta = np.column_stack(
-                [
-                    a @ beta[s.coefficient_slice]
-                    for a, s in zip(matrices, layout.predictors, strict=True)
-                ]
+            ll = linked_loglik(
+                predictors(beta),
+                y,
+                lo,
+                hi,
+                side,
+                transform=transform,
+                parametrisation=parametrisation,
             )
-            return (
-                -sum(
-                    linked_loglik(
-                        eta, y, lo, hi, side, transform=transform, parametrisation=parametrisation
-                    )
-                )
-                + 0.5 * beta @ penalty @ beta
-            ) / len(y)
+            return (-ll.sum() + 0.5 * beta @ penalty @ beta) / len(y)
 
-        start = np.zeros(layout.n_coefficients)
-        start[layout.predictors[1].coefficient_slice] = np.log(0.7)
-        fit = optimize.minimize(
-            objective,
-            start,
-            jac=lambda b: complex_gradient(objective, b),
-            method="BFGS",
-            options={"gtol": 1e-10, "maxiter": 300},
-        )
-        # A profile derivative amplifies coefficient and Hessian noise again.
-        # Refine the independent score to stationarity and use a wider, still
-        # within-piece Richardson stencil instead of differencing its noise.
-        beta = fit.x
-        for _ in range(4):
+        # Chord steps from the BFGS optimum stay in this basin; evaluate fresh Hessian at the root.
+        beta = start
+        for _ in range(16):
             gradient = complex_gradient(objective, beta)
-            hessian = reference_hessian(objective, beta, step=0.001)
             if np.linalg.norm(gradient, np.inf) < 1e-12:
                 break
-            beta = beta - np.linalg.solve(hessian, gradient)
+            beta = beta - np.linalg.solve(curvature, gradient)
         assert np.linalg.norm(complex_gradient(objective, beta), np.inf) < 1e-12
         information = reference_hessian(objective, beta, step=0.001) * len(y)
         sign, logdet = np.linalg.slogdet(information)

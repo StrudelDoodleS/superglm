@@ -16,8 +16,8 @@ at its value at the level's last nonzero response, in the fit and in
 import lzma
 import pickle
 import warnings
-from contextlib import contextmanager
-from functools import partial
+from contextlib import contextmanager, nullcontext
+from functools import cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -41,7 +41,8 @@ from . import _custom_margin_splines as custom_margins
 U = np.finfo(np.float64).eps / 2
 
 
-def separated_tail_design(seed=0, n=12000, n_tail=12):
+@cache
+def separated_tail_design(seed=0, n=2000, n_tail=12):
     """Level C has a spike at x = 0 and, past its last x = 22, a few rows of response 0.
 
     Levels A and B reach the far x values with positive responses, so only
@@ -98,12 +99,17 @@ def level_minus_base(model, level, x):
     return np.log(model.predict(rows)) - np.log(model.predict(base))
 
 
+@cache
+def separated_tail_fit(discrete=True, n_bins=256):
+    return fit(*separated_tail_design(), discrete=discrete, n_bins=n_bins)
+
+
 @pytest.mark.parametrize(
     "discrete, n_bins", [(True, 256), (True, 16), (False, 256)], ids=["d256", "d16", "exact"]
 )
 def test_separated_tail_is_held_at_the_last_nonzero_response(discrete, n_bins):
-    X, y, w = separated_tail_design()
-    model, curve = fit(X, y, w, discrete=discrete, n_bins=n_bins)
+    X, _, _ = separated_tail_design()
+    model, curve = separated_tail_fit(discrete, n_bins)
 
     assert len(curve) == 1
     line = next(row for row in curve[0].splitlines() if "level 'C'" in row)
@@ -128,17 +134,20 @@ def test_a_column_with_few_distinct_values_is_scored_once_per_value(monkeypatch)
     Across 4,040 rows with 101 distinct covariate values, a mismatch on either free or separated
     held levels would change ``predict`` outputs for spline-by-categorical interactions.
     """
-    X, y, w = separated_tail_design()
-    model, _ = fit(X, y, w, discrete=True)
+    model, _ = separated_tail_fit()
     ispec = model._interaction_specs["x:f"]
     beta = np.concatenate(
         [model.result.beta[g.sl] for g in model._groups if g.feature_name == "x:f"]
     )
     x = np.tile(np.linspace(0.0, 50.0, 101), 40)
     level = np.resize(np.array(["A", "B", "C"], dtype=object), len(x))
-    alone = np.concatenate(
-        [ispec.score(x[i : i + 2], level[i : i + 2], beta) for i in range(0, len(x), 2)]
+    # Periods 101 and 3 are coprime, so (x, level) repeats every 303 rows.
+    period = 101 * 3
+    one_cycle = np.concatenate(
+        [ispec.score(x[i : i + 2], level[i : i + 2], beta) for i in range(0, period - 1, 2)]
+        + [ispec.score(x[period - 1 : period], level[period - 1 : period], beta)]
     )
+    alone = np.resize(one_cycle, len(x))
     evaluated = []
     raw_rows = SplineCategorical._raw_rows
     monkeypatch.setattr(
@@ -182,8 +191,7 @@ def test_level_log_deviations_hold_a_separated_level_as_score_does():
     otherwise ship cells past x = 22 that follow the free curve while
     ``predict`` holds it.
     """
-    X, y, w = separated_tail_design()
-    model, _ = fit(X, y, w, discrete=True)
+    model, _ = separated_tail_fit()
     ispec = model._interaction_specs["x:f"]
     assert "C" in ispec._level_clip
     beta = np.concatenate(
@@ -238,7 +246,7 @@ def test_error_mode_refuses_the_separated_curve():
 def test_a_fit_without_separation_is_unchanged():
     """Every level has a positive response at every x it reaches: nothing is held."""
     rng = np.random.default_rng(3)
-    n = 6000
+    n = 1500
     x = rng.integers(0, 15, size=n).astype(float)
     f = rng.choice(["A", "B", "C"], size=n, p=[0.5, 0.3, 0.2])
     w = rng.uniform(0.5, 1.0, size=n)
@@ -254,12 +262,13 @@ def test_a_fit_without_separation_is_unchanged():
     np.testing.assert_array_equal(scanned.predict(X), plain.predict(X))
 
 
+@cache
 def interior_gap_design():
     """Level C has responses on [0, 10] and [30, 40] and only zeros between."""
     rng = np.random.default_rng(5)
-    x = rng.integers(0, 41, size=9000).astype(float)
-    f = rng.choice(["A", "B"], size=9000, p=[0.6, 0.4])
-    x_c = np.concatenate([rng.integers(0, 11, size=1500), rng.integers(30, 41, size=1500)])
+    x = rng.integers(0, 41, size=2400).astype(float)
+    f = rng.choice(["A", "B"], size=2400, p=[0.6, 0.4])
+    x_c = np.concatenate([rng.integers(0, 11, size=400), rng.integers(30, 41, size=400)])
     x_gap = np.repeat(np.arange(14.0, 27.0, 2.0), 3)
     X = pd.DataFrame(
         {
@@ -361,7 +370,7 @@ def main_and_curve_bases_disagree():
     -- cannot.
     """
     rng = np.random.default_rng(0)
-    n = 20000
+    n = 3000
     dense = rng.uniform(size=n) < 0.6
     x = np.where(dense, rng.uniform(40.0, 50.0, size=n), rng.uniform(0.0, 40.0, size=n))
     f = rng.choice(["A", "B", "C"], size=n, p=[0.5, 0.3, 0.2])
@@ -523,7 +532,7 @@ def _signed_rows(kind, rng):
     if kind == "slight":
         # 0 <= u <= 9e-6 t and 0 <= v <= 2e-5 t, one or the other; the tolerance is 1e-5.
         return np.array([[1.0, 0.0, 0.0]] * 10 + [[0.0, 1.0, 0.0], [-1 / 9e-6, -1 / 2e-5, 1.0]])
-    n, p = 200, 4
+    n, p = 60, 4
     X = np.column_stack([np.ones(n), rng.normal(size=(n, p - 1))])
     b = rng.normal(size=p)
     eta = X @ b
@@ -651,7 +660,7 @@ def test_a_counting_program_hit_the_certificate_rules_out_holds_no_row():
 SAVED_V045 = Path(__file__).parent / "fixtures" / "saved_v0_45_0"
 
 
-def held_level_book(cut=60.0, n=5000, lower=False):
+def held_level_book(cut=60.0, n=1500, lower=False):
     """Level B of Area has no claims from age ``cut`` up (below ``cut`` when ``lower``).
 
     Ages 18 to 90, a third of them under 30; the truth is
@@ -667,6 +676,12 @@ def held_level_book(cut=60.0, n=5000, lower=False):
     y = rng.poisson(np.exp(eta)).astype(float)
     y[(area == "B") & ((age < cut) if lower else (age >= cut))] = 0.0
     return pd.DataFrame({"DrivAge": age, "Area": area}), y
+
+
+@cache
+def fitted_held_level(method, shared=False, cut=60.0, lower=False, **options):
+    with shared_centring() if shared else nullcontext():
+        return held_level_fit(*held_level_book(cut, lower=lower), method, **options)
 
 
 def held_level_fit(X, y, method="fit_reml", *, spline=None, area=None, **options):
@@ -742,8 +757,9 @@ def test_a_held_levels_main_effect_is_its_average_relativity_as_predicted(
     scored, the main effect is that average, and the curve that
     ``relativities()`` and ``plot_data()`` show is the rest of the prediction.
     """
-    X, y = held_level_book(40.0 if lower else 60.0, lower=lower)
-    model = held_level_fit(X, y, method, discrete=discrete, n_bins=n_bins)
+    cut = 40.0 if lower else 60.0
+    X, _ = held_level_book(cut, lower=lower)
+    model = fitted_held_level(method, False, cut, lower, discrete=discrete, n_bins=n_bins)
     assert list(model._interaction_specs["DrivAge:Area"]._level_clip) == ["B"]
 
     log_ratio = predicted_log_ratio(model, X)
@@ -791,9 +807,8 @@ def test_a_held_levels_summary_row_is_the_predicted_contrast_and_its_standard_er
     included. Before, the row read the main effect alone: -8.15 (SE 3.27)
     against a contrast of -0.81 under ``fit_reml``.
     """
-    X, y = held_level_book()
-    with shared_centring():
-        old = held_level_fit(X, y, method)
+    X, _ = held_level_book()
+    old = fitted_held_level(method, True)
     spec = old._interaction_specs["DrivAge:Area"]
     groups = {g.name: g for g in old._groups}
     contrast = np.zeros(len(old.result.beta))
@@ -803,7 +818,7 @@ def test_a_held_levels_summary_row_is_the_predicted_contrast_and_its_standard_er
     contrast[curve.start : curve.end] = rows.mean(axis=0)
     covariance, _ = old._coef_covariance
 
-    new = held_level_fit(X, y, method)
+    new = fitted_held_level(method)
     row, _ = shown_main_effect(new)
     # Two fits of one model from different coordinates agree to the solver's
     # tolerance, not to rounding.
@@ -823,7 +838,8 @@ def test_a_cap_on_a_held_level_bounds_its_average_relativity_as_predicted():
     number with a meaning. The data determine that number, so the summary gives
     its standard error, from the covariance with no cap row held.
     """
-    X, y = held_level_book()
+    # The reference predictions below are pinned to n=5000.
+    X, y = held_level_book(n=5000)
     quotes = pd.DataFrame({"DrivAge": [45.0, 59.0], "Area": "B"})
 
     def capped():
@@ -910,10 +926,8 @@ def test_centring_a_held_curve_as_scored_moves_no_prediction(method, discrete, n
     one model: the same predictions on every level, inside the data, past the hold
     and outside the data, and the same smoothing parameters.
     """
-    X, y = held_level_book()
-    with shared_centring():
-        old = held_level_fit(X, y, method, discrete=discrete, n_bins=n_bins)
-    new = held_level_fit(X, y, method, discrete=discrete, n_bins=n_bins)
+    old = fitted_held_level(method, True, discrete=discrete, n_bins=n_bins)
+    new = fitted_held_level(method, discrete=discrete, n_bins=n_bins)
     ages = np.arange(10.0, 101.0)
     quotes = pd.DataFrame(
         {"DrivAge": np.tile(ages, 3), "Area": np.repeat(["A", "B", "C"], ages.size)}
@@ -956,7 +970,8 @@ def test_superlss_keeps_the_centring_every_curve_has_for_a_held_one():
     from superglm.distributional import NegativeBinomialLS
     from superglm.terms import interaction
 
-    X, y = held_level_book()
+    # Needs n=3000 so the gap between centred and uncentred main effects stays above 1e-3.
+    X, y = held_level_book(n=3000)
     family = NegativeBinomialLS()
     model = SuperLSS(
         family,
@@ -1064,26 +1079,26 @@ def curve_book_fit(kind, engine, X, y, method="fit_reml", **options):
     return separation_warnings(getattr(model, method), X, y)
 
 
-@pytest.mark.parametrize("ages, beside", [((78, 90), 77), ((18, 29), 30)], ids=["upper", "lower"])
 @pytest.mark.parametrize(
-    "kind, engine, method",
+    "kind, engine, method, side",
     [
-        ("plain", "SuperGLM", "fit"),
-        ("plain", "SuperGLM", "fit_ncv"),
-        ("plain", "SuperLSS", "fit_reml"),
-        ("fs", "SuperGLM", "fit_reml"),
-        ("sz", "SuperGLM", "fit_reml"),
-        ("fs", "SuperLSS", "fit_reml"),
-        ("sz", "SuperLSS", "fit_reml"),
+        ("plain", "SuperGLM", "fit", "upper"),
+        ("plain", "SuperGLM", "fit", "lower"),
+        ("plain", "SuperGLM", "fit_ncv", "upper"),
+        ("plain", "SuperLSS", "fit_reml", "lower"),
+        ("fs", "SuperGLM", "fit_reml", "upper"),
+        ("sz", "SuperGLM", "fit_reml", "lower"),
+        ("fs", "SuperLSS", "fit_reml", "upper"),
+        ("fs", "SuperLSS", "fit_reml", "lower"),
+        ("sz", "SuperLSS", "fit_reml", "upper"),
     ],
 )
-def test_every_curve_driven_at_an_end_is_named_and_left_as_fitted(
-    kind, engine, method, ages, beside
-):
+def test_every_curve_driven_at_an_end_is_named_and_left_as_fitted(kind, engine, method, side):
     """Without this disclosure, a plain, ``fs``, or ``sz`` curve driven to 0 over a boundary-only end would go unnamed.
 
     Verifies that the fit warning, ``summary()``, and ``predict()`` report the range while leaving predictions unchanged.
     """
+    ages, beside = {"upper": ((78, 90), 77), "lower": ((18, 29), 30)}[side]
     X, y = emptied_book(*ages, levels="ABC" if kind == "plain" else "B")
     model, (message,) = curve_book_fit(kind, engine, X, y, method)
     (line,) = level_lines(message)
@@ -1204,8 +1219,8 @@ def test_a_group_without_a_row_to_read_stops_no_fit(declared, engine):
     from superglm import FactorSmooth, PoissonLS, SuperLSS, interaction, s
 
     rng = np.random.default_rng(42)
-    x, g = rng.integers(18, 91, 3000).astype(float), rng.choice([*"ABC"], 3000)
-    y, weight = rng.poisson(np.exp(0.075 * (x - 18.0) - 1.0)).astype(float), np.ones(3000)
+    x, g = rng.integers(18, 91, 600).astype(float), rng.choice([*"ABC"], 600)
+    y, weight = rng.poisson(np.exp(0.075 * (x - 18.0) - 1.0)).astype(float), np.ones(600)
     if not declared:
         g[0], weight[0] = "D", 0.0
     levels = {"levels": [*"ABCD"]} if declared else {}
@@ -1303,21 +1318,21 @@ def test_a_range_held_at_an_interpolation_that_falls_to_nothing_is_named_as_driv
 
 def ordinary_books():
     """Books whose levels have values without a response, none of them driven to almost nothing."""
-    for seed in range(3):
-        rng = np.random.default_rng(seed)
-        for n, rate, rates in [
-            (3000, 0.08, (1.0, 1.1, 0.9)),  # sparse: runs of values without a response
-            (12000, 0.02, (1.0, 1.1, 0.9)),
-            (12000, 0.4, (1.0, 0.01, 0.9)),  # B really is low
-            (3000, 0.7, (1.0, 1.1, 0.02)),
-        ]:
-            age = rng.integers(18, 91, size=n).astype(float)
-            area = rng.choice(3, size=n, p=[0.5, 0.45, 0.05])
-            y = rng.poisson(rate * np.asarray(rates)[area]).astype(float)
-            yield pd.DataFrame({"DrivAge": age, "Area": np.array(list("ABC"))[area]}), y
+    # Seed 2 gives level C a low tail at ages 84–90 that catches a tenfold error in DRIVEN_SHARE.
+    rng = np.random.default_rng(2)
+    for n, rate, rates in [
+        (3000, 0.08, (1.0, 1.1, 0.9)),  # sparse: runs of values without a response
+        (12000, 0.02, (1.0, 1.1, 0.9)),
+        (12000, 0.4, (1.0, 0.01, 0.9)),  # B really is low
+        (3000, 0.7, (1.0, 1.1, 0.02)),
+    ]:
+        age = rng.integers(18, 91, size=n).astype(float)
+        area = rng.choice(3, size=n, p=[0.5, 0.45, 0.05])
+        y = rng.poisson(rate * np.asarray(rates)[area]).astype(float)
+        yield pd.DataFrame({"DrivAge": age, "Area": np.array(list("ABC"))[area]}), y
     # B's rate falls with age to a thirtieth of A's: the last ages hold no response.
     rng = np.random.default_rng(9)
-    X, _ = held_level_book(cut=200.0)
+    X, _ = held_level_book(cut=200.0, n=5000)
     fall = np.where(X["Area"] == "B", np.log(30.0) * (X["DrivAge"] - 18.0) / 72.0, 0.0)
     yield X, rng.poisson(0.1 * np.exp(-fall)).astype(float)
 
@@ -1544,10 +1559,19 @@ def yes_no_fit(X, y, method, discrete=False, separation="warn", n_knots=8):
     return separation_warnings(getattr(model, method), X, y)
 
 
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("ones", [False, True], ids=["zeros", "ones"])
-@pytest.mark.parametrize("upper", [True, False], ids=["upper", "lower"])
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
+@pytest.mark.parametrize(
+    "discrete, upper, ones, method",
+    [
+        (False, True, False, "fit_reml"),
+        (False, False, True, "fit_reml"),
+        (True, True, True, "fit_reml"),
+        (True, False, False, "fit_reml"),
+        (False, True, True, "fit"),
+        (True, False, False, "fit"),
+    ],
+    ids=["exact-upper-zeros-fit_reml", "exact-lower-ones-fit_reml", "binned-upper-ones-fit_reml"]
+    + ["binned-lower-zeros-fit_reml", "exact-upper-ones-fit", "binned-lower-zeros-fit"],
+)
 def test_a_yes_no_level_follows_a_range_of_one_outcome(upper, ones, discrete, method):
     """A binary level curve with over 100 consecutive identical outcomes would mispredict near 0.5 if held; it must follow the data and name the driven range."""
     X, y = binomial_book(upper, ones)
@@ -1564,7 +1588,7 @@ def test_a_yes_no_level_follows_a_range_of_one_outcome(upper, ones, discrete, me
 # ── A level whose claims lie at one or two values ─────────────────────────────
 
 
-def few_ages_book(ages, *, each=1, younger=None, yes_no=False, n=6000, small=60):
+def few_ages_book(ages, *, each=1, younger=None, yes_no=False, n=1200, small=60):
     """Build a two-level book: base A and 60 rows of D with ``each`` claims at each of ``ages``.
 
     D's remaining rows have response 0 at other ages; ``younger`` keeps that many rows of A

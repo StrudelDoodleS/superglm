@@ -1,6 +1,7 @@
 """A band of a rating table that holds no rows reads the fitted curve inside it."""
 
 import re
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -12,8 +13,8 @@ import superglm as sg
 N = 4_000
 
 
-@pytest.fixture(scope="module")
-def book():
+@cache
+def _book():
     """Poisson, log link. No age (a whole number) from 41 to 69, and no power from 3 to 7."""
     rng = np.random.default_rng(892)
     young = rng.uniform(size=N) < 0.5
@@ -26,6 +27,16 @@ def book():
     return X, rng.poisson(np.exp(eta)).astype(float)
 
 
+@pytest.fixture(scope="module")
+def book():
+    return _book()
+
+
+@cache
+def _fitted(*terms):
+    return sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=terms).fit_reml(*_book())
+
+
 @pytest.mark.parametrize(
     "term, probe", [(sg.s("age", k=8), 55.0), (sg.term("power", sg.Polynomial(degree=3)), 5.0)]
 )
@@ -35,7 +46,7 @@ def test_the_impact_table_reads_the_curve_at_the_middle_of_an_empty_band(
 ):
     X, y = book
     column = term.column
-    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[term]).fit_reml(X, y)
+    model = _fitted(term)
     weight = np.ones(N)
     if rows_in_the_gap != "none":
         X = pd.concat([X, X.iloc[:1].assign(**{column: probe})], ignore_index=True)
@@ -54,13 +65,17 @@ def test_the_impact_table_reads_the_curve_at_the_middle_of_an_empty_band(
         np.testing.assert_allclose(result.predictions[-1], predicted[band], rtol=1e-9)
 
 
+@cache
+def _curve_of_age():
+    return _fitted(sg.s("age", k=8))
+
+
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("strategy", ["uniform", "exposure_quantile", "winsorized"])
 def test_a_band_with_rows_averages_the_curve_over_them(book, strategy):
     """Pins that a band holding rows is the mean of the curve at them, not the curve at one point."""
     X, y = book
-    model = sg.SuperGLM(family="poisson", selection_penalty=0.0, terms=[sg.s("age", k=8)])
-    model.fit_reml(X, y)
+    model = _curve_of_age()
     table = model.discretization_impact(X, y, n_bins=12, bin_strategy=strategy).tables["age"]
     band = np.searchsorted(table["bin_from"], X["age"], side="right") - 1
     curve = np.log(model.predict(X)) - model.result.intercept
@@ -116,6 +131,15 @@ def _workbook_blocks(path, payload):
     return blocks
 
 
+@cache
+def _crossed(stretch):
+    """``age``, ``power`` and ``area``, with ``age`` by ``area`` on a stretch of ``age`` or the whole."""
+    age, power = sg.s("age", k=8), sg.term("power", sg.Polynomial(degree=3))
+    area = sg.cat("area", base="A")
+    part = age if stretch is None else getattr(age, stretch[0])(stretch[1])
+    return _fitted(age, power, area, sg.interaction(part, area, name="pair"))
+
+
 @pytest.mark.parametrize("read", ["payload", "workbook"])
 @pytest.mark.parametrize("stretch", [None, ("below", 30), ("above", 50)], ids=str)
 @pytest.mark.parametrize("continuous_kind", ["binned", "ppform"])
@@ -123,14 +147,7 @@ def test_an_exported_empty_band_is_the_prediction_inside_it(
     book, tmp_path, continuous_kind, stretch, read
 ):
     X, y = book
-    age, power = sg.s("age", k=8), sg.term("power", sg.Polynomial(degree=3))
-    area = sg.cat("area", base="A")
-    part = age if stretch is None else getattr(age, stretch[0])(stretch[1])
-    model = sg.SuperGLM(
-        family="poisson",
-        selection_penalty=0.0,
-        terms=[age, power, area, sg.interaction(part, area, name="pair")],
-    ).fit_reml(X, y)
+    model = _crossed(stretch)
     options = {
         "n_bins": 12,
         "impact_bins": (),

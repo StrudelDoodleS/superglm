@@ -50,14 +50,16 @@ from tests.test_editor import (
     _refit_at_once,
 )
 
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
 
-@pytest.fixture
+
+@pytest.fixture(scope="module")
 def region_model():
     rng = np.random.default_rng(20260924)
-    region = rng.choice(["A", "B", "C", "D"], 600, p=[0.3, 0.3, 0.2, 0.2])
-    x = rng.uniform(0.0, 10.0, 600)
+    region = rng.choice(["A", "B", "C", "D"], 240, p=[0.3, 0.3, 0.2, 0.2])
+    x = rng.uniform(0.0, 10.0, 240)
     effects = {"A": 0.0, "B": 0.15, "C": 0.2, "D": -0.1}
-    y = 0.4 + np.array([effects[r] for r in region]) + 0.05 * x + rng.normal(0.0, 0.05, 600)
+    y = 0.4 + np.array([effects[r] for r in region]) + 0.05 * x + rng.normal(0.0, 0.05, 240)
     X = pd.DataFrame({"region": region, "x": x})
     model = SuperGLM(
         family="gaussian",
@@ -192,8 +194,8 @@ def test_set_reference_keeps_predictions_and_puts_the_level_at_one(region_model)
 def test_set_reference_on_an_ordered_smooth_keeps_predictions():
     rng = np.random.default_rng(20260925)
     bands = [f"B{i}" for i in range(1, 9)]
-    band = rng.choice(bands, 800)
-    y = 0.3 + 0.05 * np.array([bands.index(b) for b in band]) + rng.normal(0.0, 0.05, 800)
+    band = rng.choice(bands, 240)
+    y = 0.3 + 0.05 * np.array([bands.index(b) for b in band]) + rng.normal(0.0, 0.05, 240)
     X = pd.DataFrame({"band": band})
     model = SuperGLM(
         family="gaussian",
@@ -235,8 +237,8 @@ def test_set_reference_changes_the_fit_under_a_selection_penalty(region_model):
 
 def test_unseen_levels_rated_at_the_reference_move_with_it():
     rng = np.random.default_rng(20260930)
-    region = rng.choice(["A", "B", "C"], 600)
-    y = 0.4 + 0.2 * (region == "C") + rng.normal(0.0, 0.05, 600)
+    region = rng.choice(["A", "B", "C"], 200)
+    y = 0.4 + 0.2 * (region == "C") + rng.normal(0.0, 0.05, 200)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -259,8 +261,8 @@ def test_unseen_levels_rated_at_the_reference_move_with_it():
 
 def test_set_reference_maps_a_numeric_level_label_to_its_native_value():
     rng = np.random.default_rng(20260926)
-    band = rng.choice([1, 2, 3], 400)
-    y = 0.5 + 0.1 * band + rng.normal(0.0, 0.05, 400)
+    band = rng.choice([1, 2, 3], 120)
+    y = 0.5 + 0.1 * band + rng.normal(0.0, 0.05, 120)
     model = SuperGLM(
         family="gaussian", selection_penalty=0.0, features={"band": Categorical(base="first")}
     )
@@ -377,7 +379,7 @@ def _exposed_region_session(
     ``groups`` declares a grouping on the opened model, whose fit resolves ``reference``.
     """
     rng = np.random.default_rng(20261003)
-    region = rng.permutation(np.repeat(["A", "B", "C", "D", "E"], [180, 360, 330, 330, 100]))
+    region = rng.permutation(np.repeat(["A", "B", "C", "D", "E"], [36, 72, 66, 66, 20]))
     effects = {"A": -0.1, "B": 0.0, "C": 0.15, "D": 0.2, "E": 0.05}
     y = 0.5 + np.array([effects[r] for r in region]) + rng.normal(0.0, 0.05, region.size)
     weight = np.ones(region.size)
@@ -489,7 +491,7 @@ def test_the_ungroup_shortcut_does_not_read_a_base_policy_as_a_level_of_that_nam
 
 def test_keeping_the_reference_keeps_integer_levels_native():
     rng = np.random.default_rng(20261004)
-    band = rng.permutation(np.repeat([1, 2, 10], [250, 400, 350]))
+    band = rng.permutation(np.repeat([1, 2, 10], [50, 80, 70]))
     y = 0.5 + 0.1 * (band == 10) + rng.normal(0.0, 0.05, band.size)
     weight = np.ones(band.size)
     X = pd.DataFrame({"band": band})
@@ -518,8 +520,8 @@ def test_keeping_the_reference_keeps_integer_levels_native():
 def test_set_reference_refuses_a_special_level():
     rng = np.random.default_rng(20260927)
     levels = ["0", "1", "2", "3", "4", "5"]
-    band = rng.choice(levels, 600)
-    y = 0.2 + 0.05 * band.astype(float) + rng.normal(0.0, 0.05, 600)
+    band = rng.choice(levels, 200)
+    y = 0.2 + 0.05 * band.astype(float) + rng.normal(0.0, 0.05, 200)
     model = SuperGLM(
         family="gaussian",
         selection_penalty=0.0,
@@ -667,13 +669,13 @@ def test_widget_http_refuses_a_keep_reference_that_is_not_a_boolean(region_model
 BANDS = [f"B{i}" for i in range(1, 9)]
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def banded():
     rng = np.random.default_rng(20260928)
-    band = rng.choice(BANDS, 1200)
-    x = rng.uniform(0.0, 10.0, 1200)
+    band = rng.choice(BANDS, 400)
+    x = rng.uniform(0.0, 10.0, 400)
     kink = np.array([min(BANDS.index(b), 4) for b in band]) * 0.08
-    y = 0.3 + kink + 0.04 * x + rng.normal(0.0, 0.05, 1200)
+    y = 0.3 + kink + 0.04 * x + rng.normal(0.0, 0.05, 400)
     X = pd.DataFrame({"band": band, "x": x})
     features = {
         "band": OrderedCategorical(order=BANDS, basis=Spline(kind="ps", k=5), base="first"),
@@ -689,13 +691,14 @@ def banded():
 EPS = np.finfo(np.float64).eps
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def aged():
-    # Whole-year ages: a snapped edge on the 0.1 grid of the 72-year span is
-    # exact, and adjacent ages bound an interval holding exactly two values.
+    # Every whole-year age in 18..90 is present: a snapped edge on the 0.1 grid of the
+    # 72-year span is exact, and adjacent ages bound an interval holding two values.
     rng = np.random.default_rng(20260930)
-    n = 3000
-    age = rng.integers(18, 91, n)
+    n = 600
+    age = np.concatenate([np.arange(18, 91), rng.integers(18, 91, n - 73)])
+    rng.shuffle(age)
     region = rng.choice(["N", "S", "E"], n)
     y = rng.poisson(np.exp(-2.0 + 0.3 * np.sin(age / 12.0) + 0.1 * (region == "S")))
     X = pd.DataFrame({"age": age, "region": region})
@@ -1958,7 +1961,7 @@ def test_export_structure_is_the_in_force_model_without_its_waiting_changes(regi
 
 def test_export_structure_keeps_a_grouped_terms_integer_levels_native():
     rng = np.random.default_rng(20261003)
-    band = rng.permutation(np.repeat([1, 2, 10], [250, 400, 350]))
+    band = rng.permutation(np.repeat([1, 2, 10], [50, 80, 70]))
     y = 0.5 + 0.1 * (band == 10) + rng.normal(0.0, 0.05, band.size)
     X = pd.DataFrame({"band": band})
     model = SuperGLM(
@@ -2012,10 +2015,10 @@ _NOT_CATEGORICAL = "Only a categorical term has a New levels choice; {term!r} is
 def _grouped_region(unseen: str = "error"):
     """``region`` with C and D grouped as Other, beside a spline; fitted, unseen policy declared."""
     rng = np.random.default_rng(20261003)
-    region = rng.choice(["A", "B", "C", "D"], 600, p=[0.3, 0.3, 0.2, 0.2])
-    x = rng.uniform(0.0, 10.0, 600)
+    region = rng.choice(["A", "B", "C", "D"], 240, p=[0.3, 0.3, 0.2, 0.2])
+    x = rng.uniform(0.0, 10.0, 240)
     effects = {"A": 0.0, "B": 0.15, "C": 0.2, "D": 0.25}
-    y = 0.4 + np.array([effects[r] for r in region]) + 0.05 * x + rng.normal(0.0, 0.05, 600)
+    y = 0.4 + np.array([effects[r] for r in region]) + 0.05 * x + rng.normal(0.0, 0.05, 240)
     X = pd.DataFrame({"region": region, "x": x})
     grouping = collapse_levels(X["region"], groups={"Other": ["C", "D"]})
     model = SuperGLM(
@@ -2085,8 +2088,8 @@ def test_a_repair_made_while_a_new_levels_copy_is_in_force_is_followed_through_u
     # At f6346704d the session kept the copy: its curve stayed 0.17 off the repaired one and
     # to_model() carried no repair. Undo followed the repair; Redo put the copy back.
     rng = np.random.default_rng(20261003)
-    region = rng.choice(["A", "B", "C", "D"], 600, p=[0.3, 0.3, 0.2, 0.2])
-    x = rng.uniform(0.0, 10.0, 600)
+    region = rng.choice(["A", "B", "C", "D"], 240, p=[0.3, 0.3, 0.2, 0.2])
+    x = rng.uniform(0.0, 10.0, 240)
     effects = {"A": 0.0, "B": 0.15, "C": 0.2, "D": 0.25}
     bump = 0.4 * np.exp(-(((x - 6.0) / 0.9) ** 2))
     y = 0.4 + np.array([effects[r] for r in region]) + 0.02 * (x - 5.0) ** 2 + bump
@@ -2102,7 +2105,7 @@ def test_a_repair_made_while_a_new_levels_copy_is_in_force_is_followed_through_u
             "x": Spline(n_knots=10, constraint=Constraint.postfit.convex),
         },
     )
-    model.fit(X, y + rng.normal(0.0, 0.02, 600))
+    model.fit(X, y + rng.normal(0.0, 0.02, 240))
     session = EditorSession.from_model(model, terms=["region", "x"])
     session.select_x("x", 0.6, 0.8)
     session.shift("x", 0.1)
@@ -2255,7 +2258,10 @@ def test_new_levels_shares_the_fits_row_state_instead_of_copying_it_per_choice()
     it.
     """
     model, X, y = _grouped_region()
-    session = EditorSession.from_model(model, terms=["region", "x"], train_data=(X, y))
+    # Override compact_editor_sessions so covariance and inference state exist to share.
+    session = EditorSession.from_model(
+        model, terms=["region", "x"], train_data=(X, y), with_se=True
+    )
     model.metrics(X, y)
     fit_outputs = _FIT_OUTPUTS
     assert all(name in vars(model) for name in fit_outputs)
@@ -2426,9 +2432,9 @@ def test_new_levels_waits_for_a_refit_of_its_terms_waiting_changes():
 
 def test_new_levels_refuses_a_term_an_interaction_uses():
     rng = np.random.default_rng(20261005)
-    region = rng.choice(["A", "B", "C"], 400)
-    x = rng.uniform(0.0, 10.0, 400)
-    y = 0.4 + 0.1 * (region == "B") + 0.05 * x + rng.normal(0.0, 0.05, 400)
+    region = rng.choice(["A", "B", "C"], 160)
+    x = rng.uniform(0.0, 10.0, 160)
+    y = 0.4 + 0.1 * (region == "B") + 0.05 * x + rng.normal(0.0, 0.05, 160)
     X = pd.DataFrame({"region": region, "x": x})
     model = SuperGLM(
         family="gaussian",

@@ -1,6 +1,7 @@
 """OrderedCategorical as an interaction parent: build-side enabler."""
 
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -25,7 +26,8 @@ BANDS = ["18-25", "26-35", "36-45", "46-55", "56+"]
 U = np.finfo(np.float64).eps / 2
 
 
-def _frame(n=3000, seed=0):
+@cache
+def _frame(n=600, seed=0):
     rng = np.random.default_rng(seed)
     df = pd.DataFrame(
         {
@@ -42,6 +44,18 @@ def _frame(n=3000, seed=0):
 
 def _oc():
     return OrderedCategorical(order=BANDS, basis=Spline(kind="ps", n_knots=4))
+
+
+@cache
+def _oc_cat_fit() -> SuperGLM:
+    df, y = _frame()
+    model = SuperGLM(
+        family="poisson",
+        features={"age_band": _oc(), "region": Categorical()},
+        interactions=[("age_band", "region")],
+    )
+    model.fit_reml(df, y)
+    return model
 
 
 def test_resolver_is_identity_for_non_oc_and_none():
@@ -95,13 +109,7 @@ def test_resolver_rejects_unseen_levels():
 
 
 def test_oc_categorical_interaction_fits():
-    df, y = _frame()
-    model = SuperGLM(
-        family="poisson",
-        features={"age_band": _oc(), "region": Categorical()},
-        interactions=[("age_band", "region")],
-    )
-    model.fit_reml(df, y)
+    model = _oc_cat_fit()
     assert np.isfinite(model._result.effective_df)
 
 
@@ -244,13 +252,8 @@ def test_oc_tensor_fit_matches_manual_score_mapping(subtests):
 
 
 def test_oc_interaction_predict_round_trips_training_frame():
-    df, y = _frame()
-    model = SuperGLM(
-        family="poisson",
-        features={"age_band": _oc(), "region": Categorical()},
-        interactions=[("age_band", "region")],
-    )
-    model.fit_reml(df, y)
+    df, _ = _frame()
+    model = _oc_cat_fit()
     mu_train = model.predict(df)
     assert mu_train.shape == (len(df),)
     assert np.all(np.isfinite(mu_train)) and np.all(mu_train > 0)
@@ -267,7 +270,7 @@ def test_lss_predict_reads_an_oc_interaction_parent_as_its_fit_did(interaction):
     The training rows reproduce the fitted linear predictor, and new rows
     predict with standard errors, on both prediction routes (eta and design).
     """
-    df, _ = _frame(n=1500)
+    df, _ = _frame()
     rng = np.random.default_rng(3)
     band = df["age_band"].map(dict(zip(BANDS, [0.4, 0.1, 0.0, 0.1, 0.3])))
     y = (band + 0.004 * df["power"] + rng.normal(0.0, 0.3, len(df))).to_numpy()
@@ -295,13 +298,8 @@ def test_lss_predict_reads_an_oc_interaction_parent_as_its_fit_did(interaction):
 
 
 def test_oc_interaction_predict_rejects_unseen_level():
-    df, y = _frame()
-    model = SuperGLM(
-        family="poisson",
-        features={"age_band": _oc(), "region": Categorical()},
-        interactions=[("age_band", "region")],
-    )
-    model.fit_reml(df, y)
+    df, _ = _frame()
+    model = _oc_cat_fit()
     bad = df.iloc[:5].copy()
     bad.loc[bad.index[0], "age_band"] = "99+"
     with pytest.raises(ValueError, match="unseen|levels"):
@@ -330,12 +328,7 @@ def test_oc_interaction_metrics_on_evaluation_rows_resolve_the_parent():
     # scores there exactly as the fit and predict paths resolve it.  Reachable
     # from public metrics whenever the rows (or offset) differ from the fit's.
     df, y = _frame()
-    model = SuperGLM(
-        family="poisson",
-        features={"age_band": _oc(), "region": Categorical()},
-        interactions=[("age_band", "region")],
-    )
-    model.fit_reml(df, y)
+    model = _oc_cat_fit()
 
     fit_metrics = model.metrics(df, y)
     assert fit_metrics._uses_fit_design
@@ -420,7 +413,7 @@ def test_predict_reproduces_the_fit_for_non_string_partner_levels(level_dtype):
     string case is the control: it was always correct and must stay so.
     """
     rng = np.random.default_rng(0)
-    n = 4000
+    n = 800
     codes = rng.integers(0, 4, n)
     df = pd.DataFrame(
         {
@@ -458,7 +451,7 @@ def test_classifier_decision_function_resolves_oc_interaction_parents():
     from superglm.sklearn import SuperGLMClassifier
 
     rng = np.random.default_rng(0)
-    n = 4000
+    n = 800
     df = pd.DataFrame(
         {
             "age_band": pd.Categorical(rng.choice(BANDS, n), categories=BANDS, ordered=True),
@@ -484,7 +477,8 @@ def test_classifier_decision_function_resolves_oc_interaction_parents():
     )
 
 
-def _specials_frame(n=3000, seed=0):
+@cache
+def _specials_frame(n=600, seed=0):
     rng = np.random.default_rng(seed)
     band = rng.choice(BANDS, n)
     band = np.where(rng.random(n) < 0.18, "MISSING", band)
@@ -639,7 +633,7 @@ def test_an_interaction_parent_accepts_the_column_its_main_effect_accepted():
     parent, with a message that named the levels it was rejecting and the
     identical-looking levels it wanted."""
     rng = np.random.default_rng(7)
-    n = 3000
+    n = 600
     codes = rng.integers(1, 6, n)
     df = pd.DataFrame(
         {

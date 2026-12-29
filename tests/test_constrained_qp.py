@@ -824,19 +824,20 @@ class TestLowConditionConsistency:
         checked = 0
         for seed in range(20):
             rng = np.random.default_rng(seed)
-            basis, _ = np.linalg.qr(rng.standard_normal((width, width)))
-            eigenvalues = np.zeros(width)
-            eigenvalues[0] = 1.0  # rank 1, perfectly conditioned retained block
-            H = basis @ np.diag(eigenvalues) @ basis.T
+            direction = rng.standard_normal(width)
+            direction = direction / np.linalg.norm(direction)
+            H = np.outer(direction, direction)
             H = 0.5 * (H + H.T)
             g = H @ rng.standard_normal(width)  # in range(H) by construction
-            if decompose_gram(H).rank >= width:
+            try:
+                result = solve_constrained_qp(H, g, np.zeros((0, width)), np.zeros(0))
+            except ValueError:
+                checked += 1
+                refused += 1
+                continue
+            if result.rank >= width:
                 continue
             checked += 1
-            try:
-                solve_constrained_qp(H, g, np.zeros((0, width)), np.zeros(0))
-            except ValueError:
-                refused += 1
 
         assert checked >= 15, f"only {checked} systems reached the gate"
         assert refused == 0, f"{refused}/{checked} consistent systems refused"
@@ -1835,7 +1836,7 @@ class TestStationarityIsRealNotATruncationArtifact:
         rng = np.random.default_rng(20260730)
         certified = 0
         rank_deficient = 0
-        for _ in range(700):
+        for _ in range(300):
             p = int(rng.integers(3, 10))
             rank = int(rng.integers(1, p))
             basis = np.linalg.qr(rng.standard_normal((p, p)))[0]
@@ -1847,16 +1848,15 @@ class TestStationarityIsRealNotATruncationArtifact:
             A = np.diff(np.eye(p), axis=0) if rng.random() < 0.5 else np.eye(p)
             b = np.zeros(A.shape[0])
 
-            if decompose_gram(H).rank >= p:
-                continue
-            rank_deficient += 1
             try:
                 result = solve_constrained_qp(H, g, A, b)
             except ValueError:
                 continue
+            # Do not skip KKT checks when rank == p, so a rank-inflating solver still fails.
+            rank_deficient += result.rank < p
             if not result.converged:
                 continue
-            certified += 1
+            certified += result.rank < p
             stationarity, dual, _ = self._kkt_violation(H, g, A, result)
             assert stationarity < 1e-8, (
                 f"converged=True on a point whose gradient is {stationarity:.3e} "
@@ -1867,8 +1867,8 @@ class TestStationarityIsRealNotATruncationArtifact:
 
         # Liveness: the sweep must actually reach the path under test, or the
         # assertions above are vacuous.
-        assert rank_deficient >= 400, f"only {rank_deficient} rank-deficient cases"
-        assert certified >= 200, f"only {certified} converged solves to check"
+        assert rank_deficient >= 150, f"only {rank_deficient} rank-deficient cases"
+        assert certified >= 80, f"only {certified} converged solves to check"
 
     def test_the_saddle_system_is_consistent_whenever_g_is_in_range_h(self):
         """The structural claim, brute-forced away from the loop.

@@ -2,6 +2,7 @@
 
 import pickle
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -40,12 +41,20 @@ def _model(parameter, rule, cap, *, x_rule=None, **options):
     )
 
 
+@pytest.fixture(scope="module")
+def unruled(book):
+    @cache
+    def fit(parameter, discrete):
+        return _model(parameter, None, None, discrete=discrete).fit_reml(*book)
+
+    return fit
+
+
 @pytest.mark.parametrize("parameter, discrete", [("mean", False), ("scale", True)])
-def test_a_rule_holds_on_a_parameter(book, parameter, discrete):
+def test_a_rule_holds_on_a_parameter(book, unruled, parameter, discrete):
     df, y = book
 
-    def read(rule, cap):
-        model = _model(parameter, rule, cap, discrete=discrete).fit_reml(df, y)
+    def read(model):
         x, z = (axis.ravel() for axis in np.meshgrid(XS, ZS, indexing="ij"))
         eta = [
             np.log(model.predict_parameters(pd.DataFrame({"x": x, "z": z, "s": sex}))[parameter])
@@ -54,22 +63,22 @@ def test_a_rule_holds_on_a_parameter(book, parameter, discrete):
         surface, gap = np.asarray(eta[0]).reshape(61, 61), np.subtract(*map(np.asarray, eta))
         return np.diff(np.diff(surface, axis=0), axis=1), np.ptp(gap)
 
-    mixed, gap = read(None, None)
+    mixed, gap = read(unruled(parameter, discrete))
     assert mixed.min() < -1e-3 and gap > 0.3
-    mixed, gap = read(C.increasing_differences, C.cap(0.95, 1.05))
+    ruled = _model(parameter, C.increasing_differences, C.cap(0.95, 1.05), discrete=discrete)
+    mixed, gap = read(ruled.fit_reml(df, y))
     assert mixed.min() >= -TOL and mixed.max() > 3e-4
     assert 0.09 < gap <= np.log(1.05 / 0.95) + TOL
 
 
 @pytest.mark.parametrize("parameter, discrete", [("mean", False), ("scale", True)])
-def test_a_cap_follows_the_same_parameters_interaction(book, parameter, discrete):
+def test_a_cap_follows_the_same_parameters_interaction(book, unruled, parameter, discrete):
     """Last year's sexes are this year's the other way round; a curve averages 1.0 over the rows."""
     df, y = book
     last = df.assign(s=df.s.map({"F": "M", "M": "F"}))
     old = _model(parameter, None, None).fit_reml(last, y)
 
-    def over_last(rule):
-        model = _model(parameter, None, rule, discrete=discrete).fit_reml(df, y)
+    def over_last(model):
         gaps = []
         for each in (model, old):
             rows = pd.DataFrame({"x": np.append(XS, df.x), "z": 3.0})
@@ -78,8 +87,9 @@ def test_a_cap_follows_the_same_parameters_interaction(book, parameter, discrete
             gaps.append(gap[:61] - gap[61:].mean())
         return np.exp(gaps[0] - gaps[1])
 
-    assert np.ptp(over_last(None)) > 0.5
-    held = over_last(C.cap(0.9, 1.1, against=old))
+    assert np.ptp(over_last(unruled(parameter, discrete))) > 0.5
+    ruled = _model(parameter, None, C.cap(0.9, 1.1, against=old), discrete=discrete)
+    held = over_last(ruled.fit_reml(df, y))
     assert 0.9 * (1 - TOL) <= held.min() < 0.91 and 1.09 < held.max() <= 1.1 * (1 + TOL)
 
 

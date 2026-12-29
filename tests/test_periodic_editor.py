@@ -16,6 +16,8 @@ from tests.test_periodic_levels import MONTHS
 from tests.test_periodic_readers import _counted_on, _rows, _same
 from tests.test_periodic_spline import _book
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 MONTH = {
     "number": lambda: Spline(period=12),
     "a cut at 3": lambda: Spline(period=12, boundary=(3, 15), extrapolation="wrap"),
@@ -168,12 +170,14 @@ def test_a_column_beyond_the_circle_gives_the_browser_the_same(how):
         hour = sg.s("hour", period=24, extrapolation="wrap")
         if how == "glm":
             model = SuperGLM(family="poisson", terms=[month, hour, sg.s("age")], discrete=True)
-            session = EditorSession.from_model(model.fit_reml(X, claims))
+            session = EditorSession.from_model(model.fit(X, claims))
             offsets.append(session.edited_offset(["month", "hour"]))
         else:
             family = sg.GammaLS()
             model = sg.SuperLSS(family, family.mean(month, sg.s("age")), family.scale(hour))
-            session = EditorSession.from_model(model.fit_reml(X, amounts), train_data=(X, amounts))
+            session = EditorSession.from_model(
+                model.fit(X, amounts, lambdas=1.0), train_data=(X, amounts)
+            )
         payloads.append(session_payload(session))
     _same(*payloads)
     _same(offsets[:1], offsets[1:])
@@ -222,11 +226,11 @@ def test_a_knot_stated_at_january_lets_the_levels_change():
 def test_a_quantile_rule_that_fails_at_midnight_counts_both_its_names():
     """Rows split between 0 and 24 at midnight combine into one 30% mass in the crowded-knot refusal."""
     rng = np.random.default_rng(8)
-    hour = np.round(rng.uniform(0.5, 23.5, 2000), 1)
-    hour[:300], hour[300:600] = 0.0, 24.0
+    hour = np.round(rng.uniform(0.5, 23.5, 500), 1)
+    hour[:75], hour[75:150] = 0.0, 24.0
     X = pd.DataFrame({"hour": hour})
-    claims = rng.poisson(0.5, 2000).astype(float)
-    model = SuperGLM(family="poisson", features={"hour": Spline(period=24)}).fit_reml(X, claims)
+    claims = rng.poisson(0.5, 500).astype(float)
+    model = SuperGLM(family="poisson", features={"hour": Spline(period=24)}).fit(X, claims)
     session = EditorSession.from_model(model, train_data=(X, claims))
     with pytest.raises(EditorValueError, match=r"\(30% of its rows are at 24\)"):
         session.replace_with_knots("hour", {"count": 11, "strategy": "quantile_rows"})

@@ -1,5 +1,6 @@
 """Tests for fit-time discretization (BAM-style binning)."""
 
+import functools
 import warnings
 from fractions import Fraction
 
@@ -2700,6 +2701,7 @@ class TestDiscretizedTensorInteraction:
         assert result.B2_unique.shape[0] == 12
 
 
+@functools.cache
 def _two_pair_frame():
     """Poisson counts with two planted tensor pairs over four P-spline margins."""
     rng = np.random.default_rng(2026)
@@ -2717,8 +2719,11 @@ def _two_pair_frame():
     return pd.DataFrame(x), y
 
 
-def _fit_two_pairs(X, y, *, reml, decline_channel=False, decline_raw=False):
+@functools.cache
+def _fit_two_pairs(*, reml, decline=None):
     """Fit the two-pair model and count the tensor x tensor routes it took.
+
+    ``decline`` disables either ``"channel"`` or ``"raw"``; cached results are read-only.
 
     The solvers do not hand a profile dict down to the block assembler, so the
     routes are observed the way the dispatch tests observe them: through the
@@ -2729,13 +2734,14 @@ def _fit_two_pairs(X, y, *, reml, decline_channel=False, decline_raw=False):
     every constructor site carries ``raw_channels=None`` and the channel
     route runs its dense stage.
     """
+    X, y = _two_pair_frame()
     routes = {"channel": 0, "declined": 0, "rows": 0, "raw": 0}
     helper = algebra._cross_gram_tensor_tensor_channels
     rows = algebra._support_support_raw_cross
     raw_kernel = algebra._cell_hist_raw_kron
 
     def counted_helper(*args, **kwargs):
-        result = None if decline_channel else helper(*args, **kwargs)
+        result = None if decline == "channel" else helper(*args, **kwargs)
         routes["channel" if result is not None else "declined"] += 1
         return result
 
@@ -2764,7 +2770,7 @@ def _fit_two_pairs(X, y, *, reml, decline_channel=False, decline_raw=False):
         patch.setattr(algebra, "_cross_gram_tensor_tensor_channels", counted_helper)
         patch.setattr(algebra, "_support_support_raw_cross", counted_rows)
         patch.setattr(algebra, "_cell_hist_raw_kron", counted_raw)
-        if decline_raw:
+        if decline == "raw":
             patch.setattr(interaction_module, "_tensor_raw_channels", lambda *args: None)
         if reml:
             model.fit_reml(X, y, max_reml_iter=30)
@@ -2791,8 +2797,8 @@ def test_distinct_margin_tensor_route_reproduces_the_dense_fit():
     the same as re-chunking the dense route's own row sum gives (measured).
     """
     X, y = _two_pair_frame()
-    channel, channel_routes = _fit_two_pairs(X, y, decline_channel=False, reml=False)
-    dense, dense_routes = _fit_two_pairs(X, y, decline_channel=True, reml=False)
+    channel, channel_routes = _fit_two_pairs(reml=False)
+    dense, dense_routes = _fit_two_pairs(reml=False, decline="channel")
     _assert_routes_differ(channel_routes, dense_routes)
 
     np.testing.assert_allclose(channel.predict(X), dense.predict(X), rtol=1e-12, atol=0)
@@ -2815,8 +2821,8 @@ def test_distinct_margin_tensor_route_reaches_the_same_reml_optimum():
     asserted and the coordinates are not.
     """
     X, y = _two_pair_frame()
-    channel, channel_routes = _fit_two_pairs(X, y, decline_channel=False, reml=True)
-    dense, dense_routes = _fit_two_pairs(X, y, decline_channel=True, reml=True)
+    channel, channel_routes = _fit_two_pairs(reml=True)
+    dense, dense_routes = _fit_two_pairs(reml=True, decline="channel")
     _assert_routes_differ(channel_routes, dense_routes)
 
     channel_reml = channel.reml_diagnostics()
@@ -2850,8 +2856,8 @@ def test_raw_channel_stage_reproduces_the_dense_fit():
     IRLS fixed point contracts.
     """
     X, y = _two_pair_frame()
-    raw, raw_routes = _fit_two_pairs(X, y, reml=False)
-    dense, dense_routes = _fit_two_pairs(X, y, reml=False, decline_raw=True)
+    raw, raw_routes = _fit_two_pairs(reml=False)
+    dense, dense_routes = _fit_two_pairs(reml=False, decline="raw")
     _assert_raw_stage_differs(raw_routes, dense_routes)
 
     np.testing.assert_allclose(raw.predict(X), dense.predict(X), rtol=1e-12, atol=0)
@@ -2864,8 +2870,8 @@ def test_raw_channel_stage_reproduces_the_dense_fit():
 def test_raw_channel_stage_reaches_the_same_reml_optimum():
     """Through REML the raw and dense stages reach the same optimum."""
     X, y = _two_pair_frame()
-    raw, raw_routes = _fit_two_pairs(X, y, reml=True)
-    dense, dense_routes = _fit_two_pairs(X, y, reml=True, decline_raw=True)
+    raw, raw_routes = _fit_two_pairs(reml=True)
+    dense, dense_routes = _fit_two_pairs(reml=True, decline="raw")
     _assert_raw_stage_differs(raw_routes, dense_routes)
 
     raw_reml = raw.reml_diagnostics()

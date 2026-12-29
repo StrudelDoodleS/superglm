@@ -229,16 +229,8 @@ def test_a_random_effect_the_rows_do_not_inform_keeps_its_seed_beside_the_spline
     assert model.training_telemetry()["edf"]["total"] < 25
 
 
-def test_a_pre_solve_that_leaves_the_plateau_keeps_its_end_point(monkeypatch):
-    """Gamma, 50 rows, 82 coefficients: the pre-solve starts on the plateau and
-    leaves it (its end point has about 33 residual degrees of freedom), so the
-    exact search starts there, as before #759. Unfixed (a count of rows) the
-    pre-solve was skipped for the plateau start, which ends higher: 81.28 against
-    80.69. The end point is judged as the cold fit is, by both counts, read off the
-    pre-solve's last candidate, so the judgement costs no PIRLS solve: unfixed, a
-    side refit judged it by leverage alone and made 13 solves against 12, outside
-    the search's PIRLS time and trace. Mutations: a leverage-only gate; the refit.
-    """
+@pytest.fixture(scope="module")
+def gamma_off_plateau():
     X, y = _gamma_rows(1016)
     judged: list[tuple[float, ...]] = []
     solves: list[str | None] = []
@@ -252,9 +244,32 @@ def test_a_pre_solve_that_leaves_the_plateau_keeps_its_end_point(monkeypatch):
         solves.append(kwargs.get("trace_purpose"))
         return real_fit(**kwargs)
 
-    monkeypatch.setattr(direct, "on_reml_plateau", judge)
-    monkeypatch.setattr(direct, "fit_irls_direct", solve)
-    fit = _quiet_fit(_model("gamma"), X, y)
+    starts = []
+    real_start = discrete.plateau_start_lambdas
+
+    def start(*args, **kwargs):
+        starts.append(1)
+        return real_start(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(direct, "on_reml_plateau", judge)
+        patch.setattr(direct, "fit_irls_direct", solve)
+        patch.setattr(discrete, "plateau_start_lambdas", start)
+        fit = _quiet_fit(_model("gamma"), X, y)
+    return fit, judged, solves, starts
+
+
+def test_a_pre_solve_that_leaves_the_plateau_keeps_its_end_point(gamma_off_plateau):
+    """Gamma, 50 rows, 82 coefficients: the pre-solve starts on the plateau and
+    leaves it (its end point has about 33 residual degrees of freedom), so the
+    exact search starts there, as before #759. Unfixed (a count of rows) the
+    pre-solve was skipped for the plateau start, which ends higher: 81.28 against
+    80.69. The end point is judged as the cold fit is, by both counts, read off the
+    pre-solve's last candidate, so the judgement costs no PIRLS solve: unfixed, a
+    side refit judged it by leverage alone and made 13 solves against 12, outside
+    the search's PIRLS time and trace. Mutations: a leverage-only gate; the refit.
+    """
+    fit, judged, solves, _ = gamma_off_plateau
     assert fit["n_presolve_iter"] > 0
     assert "reml_plateau_start" not in fit["profile"]
     assert "reml_presolve_on_plateau" not in fit["profile"]
@@ -498,7 +513,7 @@ def test_a_binned_fit_with_fixed_smoothing_keeps_the_seeds(family, seed, held, v
 
 
 @pytest.mark.pins_behaviour
-def test_an_exact_pre_solve_starts_from_the_seeds(monkeypatch):
+def test_an_exact_pre_solve_starts_from_the_seeds(gamma_off_plateau):
     """Control (pins): Gamma, 50 rows, 82 coefficients. The exact route's
     pre-solve is a cached-W search run as a start (``start_out``), and it keeps
     the seeds, so the exact route decides its start as on master
@@ -506,16 +521,7 @@ def test_an_exact_pre_solve_starts_from_the_seeds(monkeypatch):
     exact search ends at 80.69, where a pre-solve from the published start ends
     at 81.28. Mutation: the pre-solve taking the published start.
     """
-    X, y = _gamma_rows(1016)
-    calls: list[int] = []
-    real = discrete.plateau_start_lambdas
-
-    def spy(*args, **kwargs):
-        calls.append(1)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(discrete, "plateau_start_lambdas", spy)
-    fit = _quiet_fit(_model("gamma"), X, y)
+    fit, _, _, calls = gamma_off_plateau
     assert fit["n_presolve_iter"] > 0
     assert calls == []
     assert "reml_plateau_start" not in fit["profile"]

@@ -9,6 +9,7 @@ docstring lowers its count in the same commit and a longer one fails.
 """
 
 import ast
+import re
 from functools import cache
 from pathlib import Path
 
@@ -93,6 +94,17 @@ def _is_private(name: str) -> bool:
     return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
 
 
+_TOP_LEVEL = re.compile(r"^(?=(?:async\s+)?(?:def|class)\b)", re.MULTILINE)
+_PRIVATE = re.compile(r"\b(?:def|class)[\s\\]+_")
+# Matches chunks that can hold a docstring over LIMIT lines: a backslash continuation,
+# a parenthesised string on a new line, or a triple-quoted string spanning over LIMIT lines.
+_LONG = re.compile(
+    r"""\\\n|\n[ \t]*\([\s(]*[rRuU]?['"]"""
+    r"""|:(?:\s|#.*)*[rRuU]?("{3}|'{3})(?:(?!.*\1[ \t]*(?:[;#].*)?$).*\n){""" + str(LIMIT) + "}",
+    re.MULTILINE,
+)
+
+
 def _docstring_lengths(node: ast.AST, prefix: str = "", private: bool = False):
     for child in ast.iter_child_nodes(node):
         if not isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -110,25 +122,23 @@ def _docstring_lengths(node: ast.AST, prefix: str = "", private: bool = False):
 def _long_docstrings() -> dict[str, int]:
     found: dict[str, int] = {}
     for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for name, lines in _docstring_lengths(tree):
-            key = f"{path.relative_to(SRC).as_posix()}::{name}"
-            if lines > LIMIT:
-                found[key] = max(lines, found.get(key, 0))
+        # Pre-filter top-level definitions so ast.parse only runs on candidates.
+        for part in _TOP_LEVEL.split(path.read_text(encoding="utf-8")):
+            part = part.partition("\n@")[0]  # Drop trailing decorators of the next definition.
+            if not (_LONG.search(part) and _PRIVATE.search(part)):
+                continue
+            for name, lines in _docstring_lengths(ast.parse(part)):
+                key = f"{path.relative_to(SRC).as_posix()}::{name}"
+                if lines > LIMIT:
+                    found[key] = max(lines, found.get(key, 0))
     return found
 
 
-def test_no_new_long_private_docstring():
+def test_private_docstrings_over_the_limit_are_the_allowlist():
     new = {k: n for k, n in _long_docstrings().items() if k not in ALLOWLIST}
     assert not new, f"private docstrings over {LIMIT} lines; shorten them to 6-12: {new}"
-
-
-def test_allowlist_only_shrinks():
     stale = sorted(set(ALLOWLIST) - set(_long_docstrings()))
     assert not stale, f"gone or now within {LIMIT} lines; delete these allowlist entries: {stale}"
-
-
-def test_allowlisted_docstrings_keep_their_recorded_length():
     found = _long_docstrings()
     moved = {k: (found[k], n) for k, (n, _) in ALLOWLIST.items() if k in found and found[k] != n}
     assert not moved, (

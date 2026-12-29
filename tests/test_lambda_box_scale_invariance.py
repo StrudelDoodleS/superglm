@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -77,12 +78,17 @@ def _assert_same(reference, rescaled, tol):
     np.testing.assert_allclose(rescaled, reference, rtol=tol, atol=0.0)
 
 
+@cache
+def _glm_base(family):
+    X, eta, w, rng = _rows()
+    y = _glm_response(family, eta, w, rng)
+    return X, y, w, _glm_fit(family, X, y, w)
+
+
 @pytest.mark.parametrize("family", ["gaussian", "gamma", "tweedie"])
 @pytest.mark.parametrize("exponent", [-20, 30])
 def test_superglm_fit_is_invariant_to_rescaled_prior_weights(family, exponent):
-    X, eta, w, rng = _rows()
-    y = _glm_response(family, eta, w, rng)
-    reference, base = _glm_fit(family, X, y, w)
+    X, y, w, (reference, base) = _glm_base(family)
     rescaled, scaled = _glm_fit(family, X, y, w * 2.0**exponent)
     _assert_same(reference, rescaled, _GLM_TOL)
     edf = np.array([base._group_edf[name] for name in base._group_edf])
@@ -118,25 +124,35 @@ def _location(model, X, a):
     return np.asarray(model.predict_parameters(X).iloc[:, 0], dtype=np.float64) / a
 
 
-@pytest.mark.parametrize(("weight_exponent", "response_exponent"), [(-20, 0), (30, 0), (0, -13)])
-def test_superlss_gaussian_location_is_invariant_to_rescaled_weights_and_response(
-    weight_exponent, response_exponent
-):
+@pytest.fixture(scope="module")
+def gaussian_base():
     X, eta, w, rng = _rows()
     y = eta + rng.normal(0.0, 0.3, len(eta)) / np.sqrt(w)
+    return X, y, w, _location(_lss_gaussian(X, y, w), X, 1.0)
+
+
+@pytest.mark.parametrize(("weight_exponent", "response_exponent"), [(-20, 0), (30, 0), (0, -13)])
+def test_superlss_gaussian_location_is_invariant_to_rescaled_weights_and_response(
+    gaussian_base, weight_exponent, response_exponent
+):
+    X, y, w, reference = gaussian_base
     c, a = 2.0**weight_exponent, 2.0**response_exponent
-    reference = _location(_lss_gaussian(X, y, w), X, 1.0)
     rescaled = _lss_gaussian(X, y * a, w * c)
     assert rescaled.smoothing_convergence_reason_ != "lambda_cap_unresolved"
     _assert_same(reference, _location(rescaled, X, a), _LSS_TOL)
 
 
-@pytest.mark.parametrize("exponent", [-20, 30])
-def test_superlss_gamma_mean_is_invariant_to_rescaled_weights(exponent):
+@pytest.fixture(scope="module")
+def gamma_base():
     X, eta, w, rng = _rows()
     shape = 5.0 * w
     y = rng.gamma(shape, np.exp(eta) / shape)
-    reference = _location(_lss_gamma(X, y, w), X, 1.0)
+    return X, y, w, _location(_lss_gamma(X, y, w), X, 1.0)
+
+
+@pytest.mark.parametrize("exponent", [-20, 30])
+def test_superlss_gamma_mean_is_invariant_to_rescaled_weights(gamma_base, exponent):
+    X, y, w, reference = gamma_base
     rescaled = _location(_lss_gamma(X, y, w * 2.0**exponent), X, 1.0)
     _assert_same(reference, rescaled, _LSS_TOL)
 

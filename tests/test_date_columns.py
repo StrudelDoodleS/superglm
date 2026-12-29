@@ -162,7 +162,8 @@ def test_a_break_the_fit_finds_is_the_same_day(engine, how):
 
     def priced(how):
         found = sg.term("start", sg.Piecewise([sg.change_point()]))
-        return built(engine, [found]).fit_reml(rows(how), Y).predict(rows(how))
+        book = rows(how, start=START.dt.to_period("Q").dt.start_time)  # Fewer break candidates.
+        return built(engine, [found]).fit_reml(book, Y).predict(book)
 
     close(priced(how), priced("numbers"))
 

@@ -19,7 +19,7 @@ def _to_polars(frame: pd.DataFrame):
     return pl.DataFrame({name: frame[name].to_numpy() for name in frame.columns})
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def diagnostic_case():
     rng = np.random.default_rng(20260720)
     n = 240

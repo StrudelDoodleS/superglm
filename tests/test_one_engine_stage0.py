@@ -19,6 +19,7 @@ exact references are rational (``fractions``) from the float64 rows.
 
 from __future__ import annotations
 
+import functools
 import math
 import warnings
 from fractions import Fraction
@@ -62,6 +63,7 @@ from superglm.solvers._structured.nested import (
 )
 from superglm.solvers.mode_score import mode_certification_bar
 from superglm.types import GroupSlice, PenaltyComponent
+from tests._exact_reference import rational_gram
 
 EPS = float(np.finfo(np.float64).eps)
 # the certificate's bar at the tolerance these fits use (reml_tol 1e-9)
@@ -172,16 +174,13 @@ def _identity(groups, index) -> PenaltyComponent:
 
 def _exact_centred_hessian(X: np.ndarray, w: np.ndarray, S: np.ndarray):
     """``sum_w`` and ``H_c = X'WX - (X'w)(X'w)'/sum_w + S`` in exact rationals."""
-    rows = [[Fraction(float(v)) for v in row] for row in X]
-    weights = [Fraction(float(v)) for v in w]
-    p = X.shape[1]
-    sum_w = sum(weights)
-    cross = [sum(weights[r] * rows[r][j] for r in range(len(rows))) for j in range(p)]
+    gram = rational_gram(
+        [[1, *map(Fraction, row)] for row in X.tolist()], map(Fraction, w.tolist())
+    )
+    (sum_w, *cross), p = gram[0], X.shape[1]
     H = [
         [
-            sum(weights[r] * rows[r][i] * rows[r][j] for r in range(len(rows)))
-            - cross[i] * cross[j] / sum_w
-            + Fraction(float(S[i, j]))
+            gram[i + 1][j + 1] - cross[i] * cross[j] / sum_w + Fraction(float(S[i, j]))
             for j in range(p)
         ]
         for i in range(p)
@@ -204,13 +203,12 @@ def _exact_inverse_diagonal(H, columns) -> list[Fraction]:
     return [A[j][p + j] for j in columns]
 
 
-def _exact_published_logdet(X: np.ndarray, w: np.ndarray, S: np.ndarray, null=None) -> float:
+def _exact_published_logdet(sum_w: Fraction, H: list[list[Fraction]], null=None) -> float:
     """``log sum_w + log pdet(H_c)``, ``H_c = X'WX - (X'w)(X'w)'/sum_w + S``, in exact rationals.
 
     ``null`` is the exact null vector of ``H_c`` (rationals) when it is singular.
     """
-    p = X.shape[1]
-    sum_w, H = _exact_centred_hessian(X, w, S)
+    p, H = len(H), list(H)
     norm = Fraction(1)
     if null is not None:
         assert all(sum(H[i][j] * null[j] for j in range(p)) == 0 for i in range(p))
@@ -273,6 +271,7 @@ def test_the_border_centre_is_the_shifted_prior_weighted_mean_chosen_by_type():
 
 
 # ------------------------------------------- 3.6: deflation, dpstrf, Rump, disclosure
+@functools.cache
 def _complete_block(lam: float):
     """A 9-level chain beside ``[x, x^2]`` and a complete 6-level RE block at ``lambda``."""
     rng = np.random.default_rng(11)
@@ -299,6 +298,12 @@ def _complete_block(lam: float):
     return dm, groups, weights, system, factor, S, tree_floor
 
 
+@functools.cache
+def _complete_block_exact_hessian(lam: float):
+    dm, _, weights, _, _, S, _ = _complete_block(lam)
+    return _exact_centred_hessian(dm.toarray(), weights, S)
+
+
 @pytest.mark.parametrize("lam", [1e-7, 1e-9])
 def test_a_complete_border_block_is_deflated_to_the_exact_rank_and_logdet(lam):
     """Section 3.6 step 1, T3 row "structural deflation removed" and "fixed cutoff".
@@ -316,7 +321,7 @@ def test_a_complete_border_block_is_deflated_to_the_exact_rank_and_logdet(lam):
     assert factor.rank == dm.p + 1 and not factor.rank_truncated
     certificate = factor.border_certificate
     assert certificate.deflated == 1 and certificate.decrements == 0
-    exact = _exact_published_logdet(dm.toarray(), weights, S)
+    exact = _exact_published_logdet(*_complete_block_exact_hessian(lam))
     assert abs(factor.logdet() - exact) <= certificate.logdet_bound + tree_floor
 
 
@@ -346,7 +351,7 @@ def test_tree_variances_beside_a_deflated_block_read_the_data_side_inverse(lam):
         augmented_factor=factor, sum_w=system.sum_w, xtw=xtw, data_operator=data
     )
     tree = groups[2].sl
-    _, H = _exact_centred_hessian(dm.toarray(), weights, S)
+    _, H = _complete_block_exact_hessian(lam)
     exact = float(sum(_exact_inverse_diagonal(H, range(tree.start, tree.stop))))
     actual = profiled.trace_inverse_penalty(_identity(groups, 2))
     q = len(factor.small_indices)
@@ -382,21 +387,13 @@ def test_a_newton_right_hand_side_reads_the_data_side_inverse(lam):
     A = np.hstack((np.ones((dm.n, 1)), dm.toarray()))
     m = A.shape[1]
     z = np.random.default_rng(3).normal(size=dm.n)
-    rows = [[Fraction(float(v)) for v in row] for row in A]
-    w = [Fraction(float(v)) for v in weights]
-    wz = [wr * Fraction(float(v)) for wr, v in zip(w, z, strict=True)]
-    rhs = [sum(rows[r][j] * wz[r] for r in range(dm.n)) for j in range(m)]
     penalty = np.zeros((m, m))
     penalty[1:, 1:] = S
-    system = [
-        [
-            sum(w[r] * rows[r][i] * rows[r][j] for r in range(dm.n))
-            + Fraction(float(penalty[i, j]))
-            for j in range(m)
-        ]
-        + [rhs[i]]
-        for i in range(m)
-    ]
+    rows = [[*map(Fraction, row)] for row in np.column_stack((A, z)).tolist()]
+    system = rational_gram(rows, map(Fraction, weights.tolist()))[:m]
+    rhs = [row[m] for row in system]
+    for i, j in np.argwhere(penalty):
+        system[i][j] += Fraction(float(penalty[i, j]))
     for c in range(m):
         pivot = next(r for r in range(c, m) if system[r][c] != 0)
         system[c], system[pivot] = system[pivot], system[c]
@@ -598,7 +595,7 @@ def test_an_alias_through_the_intercept_is_published_in_the_centred_convention()
     x0 = Fraction(float(x[cat == 0][0]))
     for k in range(1, C):
         null[k] = -(Fraction(float(x[cat == k][0])) - x0)
-    exact = _exact_published_logdet(X, weights, S, null=null)
+    exact = _exact_published_logdet(*_exact_centred_hessian(X, weights, S), null=null)
     certificate = factor.border_certificate
     tree_floor = 10 * EPS * (np.bincount(tree).max() + 2) * p
     # the rational reference's logarithm is formed in float64 within 4 ulp

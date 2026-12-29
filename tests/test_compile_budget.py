@@ -227,9 +227,11 @@ def test_exact_sums_inline_the_expansion_step_once_per_set():
     assert _inline_expansions(compensated, "_dot2_quadratic_form").get("_two_product_split") == 3
 
 
-# The lead's probe model: a 20,000-row Tweedie fit with a spline and a categorical.
-_FIRST_FIT = """
+# One cold interpreter runs both probes: a 20,000-row Tweedie fit (spline and categorical),
+# followed by cold compilation of the separate Tweedie LSS kernel module.
+_COLD_PROBES = """
 import json
+import sys
 import numpy as np
 import pandas as pd
 from numba.core import event
@@ -261,7 +263,32 @@ model = superglm.SuperGLM(
 )
 model.fit_reml(X, y)
 model.summary()
-print(json.dumps(compiled))
+first_fit = dict(compiled)
+
+assert "superglm.distributional.kernels._tweedie_numba" not in sys.modules
+from superglm.distributional.kernels import _tweedie_numba as lss_compiled
+from superglm.distributional.kernels.tweedie import evaluate_tweedie_rows
+
+n_lss = 6000
+rng_lss = np.random.default_rng(3)
+y_lss = rng_lss.gamma(1.5, 1.0, n_lss) * (rng_lss.uniform(size=n_lss) < 0.6)
+ones = np.ones(n_lss)
+evaluate_tweedie_rows(
+    y_lss, ones * 1.2, ones * 0.9, ones * 1.5, ones, "prior", derivative_order=2
+)
+# Below the pooled threshold the rows run as one block: the same kernel,
+# so a second signature would show here.
+head = slice(0, 100)
+evaluate_tweedie_rows(
+    y_lss[head], ones[head] * 1.2, ones[head] * 0.9, ones[head] * 1.5, ones[head], "prior",
+    derivative_order=2,
+)
+lss_signatures = {
+    name: len(value.signatures)
+    for name, value in vars(lss_compiled).items()
+    if hasattr(value, "signatures") and value.signatures
+}
+print(json.dumps({"first_fit": first_fit, "lss_signatures": lss_signatures}))
 """
 
 
@@ -280,16 +307,21 @@ def _cold_run(script: str, tmp_path) -> dict:
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
+@pytest.fixture(scope="module")
+def _cold_runs(tmp_path_factory) -> dict:
+    return _cold_run(_COLD_PROBES, tmp_path_factory.mktemp("compile-budget"))
+
+
 @pytest.mark.slow
 @pytest.mark.pins_behaviour
-def test_first_tweedie_fit_compiles_each_kernel_once(tmp_path):
+def test_first_tweedie_fit_compiles_each_kernel_once(_cold_runs):
     """Pin one specialisation per kernel for a first Tweedie fit and summary on an empty cache.
 
     Keep the budget of 15 kernels, including the one that numbers distinct values
     without sorting the rows. Allow one more only for ``_add_levels``, which adds
     level effects directly to the result without a row-length temporary.
     """
-    compiled = _cold_run(_FIRST_FIT, tmp_path)
+    compiled = _cold_runs["first_fit"]
     assert compiled, "the compile listener saw no superglm kernel: nothing was measured"
     assert not {name: n for name, n in compiled.items() if n != 1}
     level_adder = "superglm._group_matrix._group_matrix_kernels._add_levels"
@@ -297,7 +329,7 @@ def test_first_tweedie_fit_compiles_each_kernel_once(tmp_path):
 
 
 @pytest.mark.slow
-def test_tweedie_lss_kernels_compile_one_specialisation_each(tmp_path):
+def test_tweedie_lss_kernels_compile_one_specialisation_each(_cold_runs):
     """Status codes and seeds that reach a compiled helper are int64, not literals.
 
     Master compiled ``_row_failure`` and ``_series_failure`` once per status
@@ -306,30 +338,6 @@ def test_tweedie_lss_kernels_compile_one_specialisation_each(tmp_path):
     kernel now runs serially on the worker pool, one signature above and below
     the pooled threshold.
     """
-    script = """
-    import json
-    import numpy as np
-    from superglm.distributional.kernels import _tweedie_numba as compiled
-    from superglm.distributional.kernels.tweedie import evaluate_tweedie_rows
-
-    n = 6000
-    rng = np.random.default_rng(3)
-    y = rng.gamma(1.5, 1.0, n) * (rng.uniform(size=n) < 0.6)
-    ones = np.ones(n)
-    evaluate_tweedie_rows(y, ones * 1.2, ones * 0.9, ones * 1.5, ones, "prior", derivative_order=2)
-    # Below the pooled threshold the rows run as one block: the same kernel,
-    # so a second signature would show here.
-    head = slice(0, 100)
-    evaluate_tweedie_rows(
-        y[head], ones[head] * 1.2, ones[head] * 0.9, ones[head] * 1.5, ones[head], "prior",
-        derivative_order=2,
-    )
-    print(json.dumps({
-        name: len(value.signatures)
-        for name, value in vars(compiled).items()
-        if hasattr(value, "signatures") and value.signatures
-    }))
-    """
-    signatures = _cold_run(script, tmp_path)
+    signatures = _cold_runs["lss_signatures"]
     assert signatures["_evaluate_tweedie_batch_rows"] == 1
     assert not {name: n for name, n in signatures.items() if n != 1}

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -11,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -346,6 +349,19 @@ def test_a_runtime_without_a_measured_shard_says_how_to_measure_one() -> None:
     ]
 
 
+def _run_here(command: list[str], call) -> subprocess.CompletedProcess:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = call()
+        except SystemExit as stopped:
+            code = stopped.code
+    if isinstance(code, str):  # ``sys.exit`` prints a message and exits with 1
+        err.write(code)
+        code = 1
+    return subprocess.CompletedProcess(command, int(code or 0), out.getvalue(), err.getvalue())
+
+
 @pytest.mark.parametrize("stage", [0, 1], ids=["parallel", "threads"])
 def test_suite_runner_stages_report_both_failures(tmp_path: Path, stage: int) -> None:
     """Changing either stage of the suite runner back to exit-first loses the second failure."""
@@ -369,7 +385,9 @@ def test_suite_runner_stages_report_both_failures(tmp_path: Path, stage: int) ->
 
 @pytest.mark.parametrize("position", range(4))
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
-def test_python_floor_aggregate_executes_the_matrix_verdict(result: str, position: int) -> None:
+def test_python_floor_aggregate_executes_the_matrix_verdict(
+    result: str, position: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The required merge check must pass if and only if every job it needs succeeded."""
     job = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][
         "python-floor"
@@ -380,14 +398,8 @@ def test_python_floor_aggregate_executes_the_matrix_verdict(result: str, positio
     results[position] = result
     command = shlex.split(step["run"])
     assert command[:2] == ["python", "-c"]
-    completed = subprocess.run(
-        [sys.executable, *command[1:]],
-        env=os.environ | {"RESULTS": " ".join(results)},
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
+    monkeypatch.setenv("RESULTS", " ".join(results))
+    completed = _run_here(command, lambda: exec(compile(command[2], "<python-floor>", "exec"), {}))
     assert (completed.returncode == 0) == (result == "success"), completed.stderr
 
 
@@ -595,13 +607,20 @@ def test_coverage_omit_targets_the_plotting_package() -> None:
     assert sorted((_ROOT / "src/superglm/plotting").glob("*.py"))
 
 
+@cache
+def _script(name: str):
+    path = _ROOT / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(path.parent)
+        spec.loader.exec_module(module)
+    return module
+
+
 def _suite_runner():
     """scripts/run_test_suite.py, the one runner CI and local runs share."""
-    path = _ROOT / "scripts" / "run_test_suite.py"
-    spec = importlib.util.spec_from_file_location("run_test_suite", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _script("run_test_suite")
 
 
 @pytest.mark.parametrize(
@@ -884,6 +903,7 @@ _THREAD_POOL_API = {
     "threadpool_info",
     "ThreadpoolController",
 }
+_THREAD_POOL_RE = re.compile(r"\b(?:" + "|".join(sorted(_THREAD_POOL_API)) + r")\b")
 
 
 def _names(node: ast.AST) -> set[str]:
@@ -915,7 +935,7 @@ def _thread_api_tests(path: Path) -> dict[str, bool]:
     helper that does, directly or through other helpers.
     """
     text = path.read_text(encoding="utf-8")
-    if not _THREAD_POOL_API & set(re.findall(r"\w+", text)):
+    if not _THREAD_POOL_RE.search(text):
         return {}
     tree = ast.parse(text)
     helpers = [
@@ -1057,19 +1077,8 @@ def _junit(
 
 
 def _check_never_run(directory: Path, shards: int = 2) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [
-            sys.executable,
-            str(_ROOT / "scripts/check_never_run_tests.py"),
-            str(directory),
-            "--shards",
-            str(shards),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    argv = [str(directory), "--shards", str(shards)]
+    return _run_here(argv, lambda: _script("check_never_run_tests").main(argv))
 
 
 def test_the_never_run_check_fails_only_on_a_test_no_platform_ran(tmp_path: Path) -> None:
@@ -1218,7 +1227,20 @@ _OUTCOME_GUARDS = {
 }
 
 
-_OUTCOME_WORDS = re.compile("|".join([*_OUTCOMES, r"pytest\.skip"]))
+_OUTCOME_WORDS = re.compile(r"\b(?:" + "|".join([*sorted(_OUTCOMES), r"pytest\.skip"]) + r")\b")
+_ASSERT_CALL_RE = re.compile(r"pytest\.fail|(?:np\.testing\.)?assert_\w+")
+
+
+def _dotted(node: ast.AST) -> str:
+    parts: list[str] = []
+    cur = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if not isinstance(cur, ast.Name):
+        return ""
+    parts.append(cur.id)
+    return ".".join(reversed(parts))
 
 
 def _outcome_guards(source: str) -> set[str]:
@@ -1235,9 +1257,7 @@ def _outcome_guards(source: str) -> set[str]:
 
     def calls(nodes, name) -> bool:
         return any(
-            isinstance(n, ast.Call) and ast.unparse(n.func) == name
-            for b in nodes
-            for n in ast.walk(b)
+            isinstance(n, ast.Call) and _dotted(n.func) == name for b in nodes for n in ast.walk(b)
         )
 
     def asserts(nodes) -> bool:
@@ -1245,11 +1265,7 @@ def _outcome_guards(source: str) -> set[str]:
         bare; a method or an underscored helper that asserts is not seen."""
         return any(
             isinstance(n, ast.Assert)
-            or (
-                isinstance(n, ast.Call)
-                and re.fullmatch(r"pytest\.fail|(np\.testing\.)?assert_\w+", ast.unparse(n.func))
-                is not None
-            )
+            or (isinstance(n, ast.Call) and _ASSERT_CALL_RE.fullmatch(_dotted(n.func)) is not None)
             for b in nodes
             for n in ast.walk(b)
         )
@@ -1258,24 +1274,29 @@ def _outcome_guards(source: str) -> set[str]:
     for test in ast.walk(ast.parse(source)):
         if not isinstance(test, ast.FunctionDef) or not test.name.startswith("test"):
             continue
+        nodes = list(ast.walk(test))
         computed = {
-            n.id for n in ast.walk(test) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
         } - {a.arg for a in test.args.args}
-        for node in ast.walk(test):
-            guarded = isinstance(node, ast.If) and (
-                (names(node.test) & _OUTCOMES and asserts(node.body) and not asserts(node.orelse))
-                or (calls(node.body, "pytest.skip") and names(node.test) & computed)
-            )
-            either = (
+        for node in nodes:
+            if isinstance(node, ast.If):
+                test_names = names(node.test)
+                guarded = (
+                    bool(test_names & _OUTCOMES) and asserts(node.body) and not asserts(node.orelse)
+                ) or (bool(test_names & computed) and calls(node.body, "pytest.skip"))
+                if guarded:
+                    flagged.add(test.name)
+                    break
+            elif (
                 isinstance(node, ast.Assert)
                 and isinstance(node.test, ast.BoolOp)
                 and isinstance(node.test.op, ast.Or)
                 and isinstance(node.test.values[0], ast.UnaryOp)
                 and isinstance(node.test.values[0].op, ast.Not)
                 and names(node.test.values[0]) & _OUTCOMES
-            )
-            if guarded or either:
+            ):
                 flagged.add(test.name)
+                break
     return flagged
 
 
@@ -1351,41 +1372,36 @@ def test_the_starved_shard_rerun_fires_once_on_a_failed_ci_run_and_runs_no_code(
     assert len(judges) == 2 and all(f'"{name}"' in step["run"] for name in judges)
 
 
-_FAKE_GH = """#!{python}
-import json, pathlib, sys
-fixtures = pathlib.Path({fixtures!r})
-with open(fixtures / "calls.jsonl", "a", encoding="utf-8") as log:
-    log.write(json.dumps(sys.argv[1:]) + "\\n")
-if sys.argv[1] == "api":
-    name = "jobs.json" if "/jobs" in sys.argv[2] else sys.argv[2].split("/")[-2] + ".json"
-    path = fixtures / name
-    print(path.read_text(encoding="utf-8") if path.exists() else "[]")
-"""
-
-
-def _rerun_calls(tmp_path: Path, run: str, jobs: dict, annotations: dict[int, list]) -> list:
-    """The ``gh`` calls the workflow's script makes against recorded responses."""
-    fixtures = tmp_path / "gh"
-    fixtures.mkdir()
-    (fixtures / "jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
-    for job_id, notes in annotations.items():
-        (fixtures / f"{job_id}.json").write_text(json.dumps(notes), encoding="utf-8")
-    gh = fixtures / "gh"
-    gh.write_text(_FAKE_GH.format(python=sys.executable, fixtures=str(fixtures)), "utf-8")
-    gh.chmod(0o755)
+@cache
+def _rerun_script() -> str:
     workflow = yaml.safe_load(_RERUN_WORKFLOW.read_text(encoding="utf-8"))
     ((step,),) = [job["steps"] for job in workflow["jobs"].values()]
-    script = tmp_path / "rerun.py"
-    script.write_text(step["run"], encoding="utf-8")
-    env = {
-        **os.environ,
-        "PATH": f"{fixtures}{os.pathsep}{os.environ['PATH']}",
-        "GH_REPO": "owner/repo",
-        "RUN_ID": run,
-    }
-    subprocess.run([sys.executable, str(script)], env=env, check=True, capture_output=True)
-    lines = (fixtures / "calls.jsonl").read_text(encoding="utf-8").splitlines()
-    return [json.loads(line) for line in lines]
+    return step["run"]
+
+
+def _rerun_calls(run: str, jobs: dict, annotations: dict[int, list]) -> list:
+    """The ``gh`` calls the workflow's script makes against recorded responses."""
+    calls: list[list[str]] = []
+
+    def gh(command, **kwargs):
+        assert command[0] == "gh"
+        calls.append(command[1:])
+        said = ""
+        if command[1] == "api":
+            said = (
+                jobs
+                if "/jobs" in command[2]
+                else annotations.get(int(command[2].split("/")[-2]), [])
+            )
+            said = json.dumps(said)
+        return subprocess.CompletedProcess(command, 0, stdout=said, stderr="")
+
+    with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(io.StringIO()):
+        patch.setattr(subprocess, "run", gh)
+        patch.setenv("GH_REPO", "owner/repo")
+        patch.setenv("RUN_ID", run)
+        exec(compile(_rerun_script(), str(_RERUN_WORKFLOW), "exec"), {})
+    return calls
 
 
 def _recorded(name: str):
@@ -1393,24 +1409,24 @@ def _recorded(name: str):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in gh is a script with a #! line")
-def test_the_rerun_filter_reruns_a_run_whose_shard_never_got_a_runner(tmp_path: Path) -> None:
+def test_the_rerun_filter_reruns_a_run_whose_shard_never_got_a_runner() -> None:
     jobs = _recorded("jobs_starved.json")
     annotations = {_STARVED_JOB: _recorded("annotations_starved.json")}
-    calls = _rerun_calls(tmp_path, _STARVED_RUN, jobs, annotations)
+    calls = _rerun_calls(_STARVED_RUN, jobs, annotations)
     assert ["run", "rerun", _STARVED_RUN, "--failed"] in calls
     assert sum(call[:2] == ["run", "rerun"] for call in calls) == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in gh is a script with a #! line")
-def test_the_rerun_filter_leaves_a_run_that_failed_on_a_test(tmp_path: Path) -> None:
-    calls = _rerun_calls(tmp_path, _FAILED_RUN, _recorded("jobs_failed.json"), {})
+def test_the_rerun_filter_leaves_a_run_that_failed_on_a_test() -> None:
+    calls = _rerun_calls(_FAILED_RUN, _recorded("jobs_failed.json"), {})
     assert not any(call[:2] == ["run", "rerun"] for call in calls)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in gh is a script with a #! line")
 @pytest.mark.parametrize("other", ["a shard over its time limit", "a shard that failed a test"])
 def test_the_rerun_filter_leaves_a_starved_run_where_another_job_failed_on_its_own(
-    tmp_path: Path, other: str
+    other: str,
 ) -> None:
     # Rerunning the failed jobs would rerun that job too: a crash or hang that passes the second
     # time would leave no failed check.
@@ -1422,7 +1438,7 @@ def test_the_rerun_filter_leaves_a_starved_run_where_another_job_failed_on_its_o
         annotations = {_STARVED_JOB: _recorded("annotations_starved.json")}
         (shard,) = [job for job in jobs["jobs"] if job["name"].endswith("balanced A · Windows")]
         shard["conclusion"] = "failure"
-    calls = _rerun_calls(tmp_path, run, jobs, annotations)
+    calls = _rerun_calls(run, jobs, annotations)
     assert not any(call[:2] == ["run", "rerun"] for call in calls)
 
 
@@ -1436,7 +1452,7 @@ def test_the_rerun_filter_leaves_a_starved_run_where_another_job_failed_on_its_o
     ],
 )
 def test_the_rerun_filter_reads_either_sign_of_a_starved_job(
-    tmp_path: Path, started: bool, annotated: bool, reran: bool
+    started: bool, annotated: bool, reran: bool
 ) -> None:
     jobs = _recorded("jobs_starved.json")
     (starved,) = [job for job in jobs["jobs"] if job["id"] == _STARVED_JOB]
@@ -1446,7 +1462,7 @@ def test_the_rerun_filter_reads_either_sign_of_a_starved_job(
         ]
         starved["runner_name"] = "GitHub Actions 1"
     notes = _recorded("annotations_starved.json") if annotated else []
-    calls = _rerun_calls(tmp_path, _STARVED_RUN, jobs, {_STARVED_JOB: notes})
+    calls = _rerun_calls(_STARVED_RUN, jobs, {_STARVED_JOB: notes})
     assert any(call[:2] == ["run", "rerun"] for call in calls) == reran
 
 

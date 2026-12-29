@@ -16,10 +16,12 @@ from superglm.editor.cv import _declared_template
 from superglm.editor.errors import EditorValueError
 from superglm.editor.payloads import session_payload
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server", "compact_editor_sessions")
+
 
 def _data():
     rng = np.random.default_rng(209)
-    n = 240
+    n = 150
     age = np.array(list("ABCDEF"))[np.arange(n) % 6]
     x = rng.uniform(size=n)
     data = pd.DataFrame({"age": age, "x": x})
@@ -177,7 +179,7 @@ def test_a_strength_set_on_a_holdout_smoothed_fit_reaches_run_cv_and_final_fit()
     spline = Spline(kind="cr", k=6, lambda_policy=LambdaPolicy.estimate())
     age = OrderedCategorical(order=list("ABCDEF"), basis=Spline(kind="cr", k=5))
     model = SuperGLM(family="gaussian", features={"x": spline, "age": age})
-    model.fit_ncv(X, y, groups=np.arange(len(y)) % 12)
+    model.fit_ncv(X, y, groups=np.arange(len(y)) % 6)
     session = EditorSession.from_model(model, train_data=(X, y))
     before = session_payload(session)
     assert not before["x"]["smoothing"][0]["allow_auto"]

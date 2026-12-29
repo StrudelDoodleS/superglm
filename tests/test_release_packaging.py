@@ -153,7 +153,10 @@ def test_the_symbolic_oracle_is_a_dev_dependency_never_imported_by_the_package()
     assert re.search(r'^\s*"sympy>=', dev, flags=re.MULTILINE)
     offenders = []
     for path in sorted((ROOT / "src" / "superglm").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        text = path.read_text(encoding="utf-8")
+        if "sympy" not in text and "mpmath" not in text:
+            continue
+        tree = ast.parse(text, filename=str(path))
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.Import):

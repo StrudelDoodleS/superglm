@@ -220,7 +220,6 @@ def test_small_shape_batches_make_a_row_independent_number_of_python_calls(
             calls += event == "call"
 
         previous, collecting = sys.getprofile(), gc.isenabled()
-        gc.collect()
         gc.disable()  # a collection's finalizers would be Python calls in one window only
         sys.setprofile(profile)
         try:

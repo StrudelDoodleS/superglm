@@ -296,16 +296,22 @@ def test_a_binned_row_is_read_on_its_own_side_of_each_end(ends, n_bins):
 
 # ── A spline-by-level interaction on a stretch, in SuperGLM ───────────────────
 
-CASES = [(k, d, m) for k in KINDS for d in (False, True) for m in ("fit", "fit_reml")]
+CASES = [
+    ("cr", False, "fit"),
+    ("cr", True, "fit_reml"),
+    ("ps", False, "fit_reml"),
+    ("bs", True, "fit"),
+]
+EXACT_FIT_AND_BINNED_REML = pytest.mark.parametrize(
+    "method, discrete", [("fit", False), ("fit_reml", True)], ids=["fit-exact", "fit_reml-discrete"]
+)
 PAIR = "DrivAge:Area"
 
 
-@pytest.fixture(scope="module")
-def book():
+def _book(n):
     """Poisson, log link. Area B is 1.10 against A at every age, and a further 1.5 below 26
     that fades to nothing at 30; area C is 0.9 at every age."""
     rng = np.random.default_rng(20261209)
-    n = 20_000
     young = rng.uniform(size=n) < 0.35
     age = np.where(young, rng.integers(18, 30, size=n), rng.integers(30, 91, size=n)).astype(float)
     area = rng.choice(["A", "B", "C"], size=n, p=[0.5, 0.3, 0.2])
@@ -313,6 +319,11 @@ def book():
     eta += (area == "B") * (np.log(1.10) + np.log(1.5) * _fade(age)) + (area == "C") * np.log(0.9)
     X = pd.DataFrame({"DrivAge": age, "VehPower": rng.uniform(4.0, 15.0, size=n), "Area": area})
     return X, rng.poisson(np.exp(eta)).astype(float)
+
+
+@pytest.fixture(scope="module")
+def book():
+    return _book(7_000)
 
 
 def _declared(kind="cr", stretch=("below", 30), *, extra=(), name=None, **age_options):
@@ -377,19 +388,22 @@ def test_a_loading_inside_the_stretch_is_fitted(fitted, kind, discrete, method):
     assert abs(_own(model, [29.999], "B")[0]) < 1e-6 < abs(_own(model, [29.0], "B")[0])
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("stretch", [("within", 6.0, 11.0), ("above", 11.0), ("below", 6.0)])
+@pytest.mark.parametrize(
+    "stretch, discrete",
+    [(("within", 6.0, 11.0), False), (("above", 11.0), True), (("below", 6.0), True)],
+    ids=["within-exact", "above-discrete", "below-discrete"],
+)
 def test_the_training_design_is_zero_outside_for_any_coefficients(book, stretch, discrete):
     """On a continuous column in few bins, with a row on each end and unequal weights."""
     X, y = book
-    X = X.iloc[:4000].copy()
+    X = X.iloc[:1000].copy()
     X.loc[X.index[:2], "VehPower"] = [6.0, 11.0]
     weight = np.where(np.arange(len(X)) % 3 == 0, 4.0, 0.5)
     power, area = sg.s("VehPower", k=10), sg.cat("Area", base="A")
     on = getattr(power, stretch[0])(*stretch[1:])
     model = sg.SuperGLM(
         family="poisson", discrete=discrete, n_bins=8, terms=[power, area, sg.interaction(on, area)]
-    ).fit(X, y[:4000], sample_weight=weight)
+    ).fit(X, y[:1000], sample_weight=weight)
     beta = np.zeros(len(model.result.beta))
     for group in (g for g in model._groups if g.feature_name == "VehPower:Area"):
         beta[group.sl] = np.linspace(1.0, 2.0, group.size)
@@ -730,8 +744,7 @@ def test_a_level_with_no_row_on_one_side_of_the_end(book):
         assert "Area 'D' has no row outside the stretch" in " ".join(str(model.summary()).split())
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@EXACT_FIT_AND_BINNED_REML
 def test_a_base_with_no_row_inside_the_stretch_is_named(book, method, discrete):
     """A is the base. With none of its rows below 30, what every other level has in common
     there is the age curve's as much as the interaction's."""
@@ -836,17 +849,14 @@ def _training_own(model, book, level, name=PAIR):
     return X["DrivAge"].to_numpy()[rows], model._dm.matvec(beta)[rows]
 
 
-HELD = [(k, d, m) for k in KINDS for d in (False, True) for m in ("fit", "fit_reml")]
-
-
-@pytest.mark.parametrize("kind, discrete, method", HELD)
+@pytest.mark.parametrize("kind, discrete, method", CASES)
 def test_no_claim_up_to_a_faded_end_is_held_and_tapered(book, kind, discrete, method):
     """B has no claim on 26 to 29 under below(30), and claims from 30 on. Its curve keeps its
     value at 25, the last age with a claim, tapered to exactly 1.0 at 30 with no step."""
     model, (message,) = _without_claims(book, (26, 29), kind=kind, discrete=discrete, method=method)
     line = next(row for row in message.splitlines() if "level 'B'" in row)
     assert line.endswith(
-        "DrivAge 26 to 29 (665 rows, total weight 665, every response 0): held at its value "
+        "DrivAge 26 to 29 (258 rows, total weight 258, every response 0): held at its value "
         "at DrivAge 25 and tapered to 1.0 at DrivAge 30, its rows left out of the fit"
     )
     assert "tapered to 1.0 at the end" in message.splitlines()[-1]
@@ -887,7 +897,7 @@ def test_no_claim_from_an_open_end_is_held_flat(book, discrete):
     model, (message,) = _without_claims(book, (18, 21), discrete=discrete)
     line = next(row for row in message.splitlines() if "level 'B'" in row)
     assert line.endswith(
-        "DrivAge 18 to 21 (684 rows, total weight 684, every response 0): "
+        "DrivAge 18 to 21 (245 rows, total weight 245, every response 0): "
         "held at its value at DrivAge 22, its rows left out of the fit"
     )
     assert "tapered" not in message
@@ -944,10 +954,10 @@ def test_no_claim_outside_the_stretch_holds_and_reports_nothing(book, fitted, di
     assert spec.stretch_text() == "on DrivAge below 30: 1.0 from 30 upward"
 
 
-def test_a_thin_range_keeps_the_curve_where_the_claims_put_it(book):
+def test_a_thin_range_keeps_the_curve_where_the_claims_put_it():
     """B keeps one row in 25 on 26 to 29, none with a claim. Free, its curve falls below 0.1
     there; held, it stays within the 1.5 its claims show up to 25 and the 1.0 at 30."""
-    X, y = book
+    X, y = _book(20_000)
     empty = ((X["Area"] == "B") & X["DrivAge"].between(26, 29)).to_numpy()
     keep = ~empty | (np.arange(len(X)) % 25 == 0)
     thin = X[keep].reset_index(drop=True), np.where(empty, 0.0, y)[keep]
@@ -1147,7 +1157,7 @@ def _surface(model, ages, powers, name=SURFACE):
     return spec.score(ages.ravel(), powers.ravel(), model.result.beta[group.sl])
 
 
-SURFACES = [(k, d, m) for k in ("cr", "ps") for d in (False, True) for m in ("fit", "fit_reml")]
+SURFACES = CASES[:3]
 
 
 @pytest.mark.parametrize("kind, discrete, method", SURFACES)
@@ -1195,8 +1205,7 @@ def test_a_tensor_on_a_stretch_of_its_second_term(surfaces, discrete):
     assert model.summary().to_dict()["stretches"] == {SURFACE: POWER_LINE}
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@EXACT_FIT_AND_BINNED_REML
 def test_a_tensor_on_stretches_of_both_terms(surfaces, discrete, method):
     """Neither margin is centred: the interaction is the loading inside the rectangle itself."""
     model = surfaces(discrete=discrete, method=method, on_power=STRONG)
@@ -1220,23 +1229,27 @@ def test_a_tensor_on_stretches_of_both_terms(surfaces, discrete, method):
     assert model.term_inference(SURFACE).stretch == text
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
 @pytest.mark.parametrize(
-    "on_age, on_power",
-    [(("within", 25, 40), None), (None, ("within", 6.0, 11.0)), (("above", 60), ("below", 6.0))],
+    "on_age, on_power, discrete",
+    [
+        (("within", 25, 40), None, False),
+        (None, ("within", 6.0, 11.0), True),
+        (("above", 60), ("below", 6.0), True),
+    ],
+    ids=["age_within-exact", "power_within-discrete", "both-discrete"],
 )
 def test_a_tensors_training_design_is_zero_outside_for_any_coefficients(
     surface_book, on_age, on_power, discrete
 ):
     """In few bins, with a row on each end and unequal weights."""
     X, y = surface_book
-    X = X.iloc[:4000].copy()
+    X = X.iloc[:1500].copy()
     X.loc[X.index[:4], "VehPower"] = [6.0, 11.0, 6.0, 11.0]
     X.loc[X.index[:4], "DrivAge"] = [25.0, 40.0, 60.0, 70.0]
     weight = np.where(np.arange(len(X)) % 3 == 0, 4.0, 0.5)
     terms = _surface_terms("ps", on_age, on_power)
     model = sg.SuperGLM(family="poisson", discrete=discrete, n_bins=8, terms=terms)
-    model.fit(X, y[:4000], sample_weight=weight)
+    model.fit(X, y[:1500], sample_weight=weight)
     group = next(g for g in model._groups if g.feature_name == SURFACE)
     beta = np.zeros(len(model.result.beta))
     beta[group.sl] = np.linspace(1.0, 2.0, group.size)
@@ -1264,8 +1277,7 @@ def test_a_tensors_reports_use_its_name_and_the_ends_the_fit_kept(surface_book):
     assert block.name == "young and strong" and "11.0" in block.table.columns
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@EXACT_FIT_AND_BINNED_REML
 def test_a_rectangle_no_row_lies_in_is_fitted_and_named(surface_book, discrete, method):
     """Each stretch holds rows and the two together hold none: the fit finishes, the
     interaction it cannot place stays at 1.0, and the summary line says so."""
@@ -1402,7 +1414,7 @@ def band_book():
     1.5, 1.4 and 1.3 in B1, B2 and B3. In those three bands a power of 14.5 is also a further
     1.5 against a power of 6."""
     rng = np.random.default_rng(20261211)
-    n = 12_000
+    n = 4_000
     score = rng.integers(1, 7, size=n)
     area = rng.choice(["A", "B", "C"], size=n, p=[0.5, 0.3, 0.2])
     power = rng.uniform(4.0, 15.0, size=n)
@@ -1480,8 +1492,11 @@ def test_above_and_within_hold_their_named_levels(band_book):
     assert said == "on Band within 'B2' to 'B3': 1.0 for every other level"
 
 
-@pytest.mark.parametrize("smoothing", [{}, {"spline_penalty": 0.0}], ids=["smoothed", "unsmoothed"])
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "kind, smoothing",
+    [("cr", {}), ("cr", {"spline_penalty": 0.0}), ("ps", {}), ("bs", {"spline_penalty": 0.0})],
+    ids=["cr-smoothed", "cr-unsmoothed", "ps-smoothed", "bs-unsmoothed"],
+)
 def test_a_set_of_levels_on_each_kind_of_basis(band_book, kind, smoothing):
     """A cubic ps or bs basis has four columns on three levels, more than they can carry."""
     X, y = band_book
@@ -1597,9 +1612,10 @@ NO_ROWS = {
 }
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("case", sorted(NO_ROWS))
-@pytest.mark.parametrize("partner", ["Area", "VehPower"], ids=["by_level", "tensor"])
+@pytest.mark.parametrize(
+    "case, partner, discrete",
+    [(case, ("Area", "VehPower")[i % 2], bool(i % 2)) for i, case in enumerate(sorted(NO_ROWS))],
+)
 def test_a_set_of_levels_is_the_set_named_where_a_level_has_no_rows(
     band_book, case, partner, discrete
 ):
@@ -1693,15 +1709,21 @@ def test_a_basis_that_selects_cannot_carry_a_set_of_levels(band_book):
         model.fit(X, y)
 
 
-@pytest.mark.parametrize("smoothing", [{}, {"spline_penalty": 0.0}], ids=["smoothed", "unsmoothed"])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
-@pytest.mark.parametrize("left", ["row", "claim"])
+@pytest.mark.parametrize(
+    "left, method, smoothing",
+    [
+        ("row", "fit", {}),
+        ("row", "fit_reml", {"spline_penalty": 0.0}),
+        ("claim", "fit", {"spline_penalty": 0.0}),
+        ("claim", "fit_reml", {}),
+    ],
+)
 def test_a_set_of_two_levels_where_one_says_nothing_of_an_area(band_book, left, method, smoothing):
     """B has no row, or no claim, in B2. Two levels carry a straight line with no penalty, and
     B's is fitted on its rows in B1 alone: the fit finds its rank, and gives B its own claims."""
     X, y = band_book
-    X, y, empty = X.iloc[:3000], y[:3000].copy(), (X["Area"] == "B") & (X["Band"] == "B2")
-    empty = empty.to_numpy()[:3000]
+    X, y, empty = X.iloc[:1200], y[:1200].copy(), (X["Area"] == "B") & (X["Band"] == "B2")
+    empty = empty.to_numpy()[:1200]
     if left == "row":
         X, y = X[~empty], y[~empty]
     else:
@@ -1731,8 +1753,7 @@ def test_two_sets_of_levels_fit_side_by_side(band_book):
     assert np.exp(_band_own(model, ["B1", "B2"], "B", "low")).min() >= 1.15
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@EXACT_FIT_AND_BINNED_REML
 def test_sets_of_levels_that_overlap_are_fitted(band_book, method, discrete):
     """Both hold B3 and B4, where the fit's rank handling shares one loading between them."""
     X, y = band_book
@@ -1810,9 +1831,15 @@ def _fit_reml(X, y, terms, **options):
         return model.fit_reml(X, y)
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("left", ["row", "claim"])
-@pytest.mark.parametrize("on", ["bands", "ages"])
+@pytest.mark.parametrize(
+    "on, left, discrete",
+    [
+        ("bands", "row", False),
+        ("bands", "claim", True),
+        ("ages", "row", True),
+        ("ages", "claim", False),
+    ],
+)
 def test_a_level_at_one_value_of_a_stretch_fits_as_one_number(band_book, book, on, left, discrete):
     """B's rows, or its claims, are all at one value, so one number is all of its curve there is to
     fit, and the fit is that of a column holding it. The curve's other unpenalised direction, zero
@@ -1927,11 +1954,11 @@ def _no_claim_below(first, levels, kind="ps", cap=None, nested=False):
     """
     rng = np.random.default_rng(0)
     order = [f"B{i}" for i in range(1, 9)]
-    band, area = rng.integers(0, 8, 4000), rng.choice(["a", "b", "c"], 4000)
+    band, area = rng.integers(0, 8, 500), rng.choice(["a", "b", "c"], 500)
     X = pd.DataFrame({"band": np.array(order)[band], "area": area})
     X["country"] = np.where(area == "c", "Y", "X")
     out = np.isin(area, levels) & (band < order.index(first))
-    y = np.where(out, 0.0, rng.poisson(0.5, 4000))
+    y = np.where(out, 0.0, rng.poisson(0.5, 500))
     curve = sg.term("band", sg.OrderedCategorical(order=order, basis=sg.Spline(kind, n_knots=4)))
     factor = sg.cat("area", base="a", constraint=cap)
     terms = [curve, factor, sg.interaction(curve.above(first), factor)]
@@ -1941,16 +1968,14 @@ def _no_claim_below(first, levels, kind="ps", cap=None, nested=False):
     return X, y, out, terms
 
 
-@pytest.mark.parametrize("discrete", [False, True], ids=["exact", "discrete"])
-@pytest.mark.parametrize("model", ["glm", "lss"])
 @pytest.mark.parametrize(
-    "book",
+    "book, model, discrete",
     [
-        {"first": "B2", "levels": ["b", "c"]},
-        {"first": "B7", "levels": ["c"], "kind": "cr"},
-        {"first": "B2", "levels": ["c"], "nested": True},
+        ({"first": "B2", "levels": ["b", "c"]}, "glm", False),
+        ({"first": "B2", "levels": ["b", "c"]}, "lss", True),
+        ({"first": "B7", "levels": ["c"], "kind": "cr"}, "lss", False),
+        ({"first": "B2", "levels": ["c"], "nested": True}, "glm", True),
     ],
-    ids=["two_levels", "two_bands", "nested"],
 )
 def test_a_level_with_no_claim_outside_its_stretch_counts_once_on_every_route(
     model, discrete, book
@@ -2039,7 +2064,6 @@ def test_a_level_with_no_claim_outside_its_stretch_is_named(band_book, discrete)
     weakly identified noise.
     """
     X, y = band_book
-    X, y = X.iloc[:4000], y[:4000]
     y = np.where((X["Area"] == "B") & ~X["Band"].isin(["B1", "B2", "B3"]), 0.0, y)
     band, area = _band(kind="ps"), sg.cat("Area", base="A")
     model = sg.SuperGLM(

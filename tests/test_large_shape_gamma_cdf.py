@@ -6,10 +6,10 @@ incomplete gamma, whose power series stops at 2000 terms.
 
 Oracle.  For the gamma variate ``G`` of shape ``a``, ``z = sqrt(a) log(G/a)``
 has density ``exp(c + a (t - expm1(t)))``, ``t = z/sqrt(a)``, within
-``O(a^-1/2)`` of the standard normal's.  The smaller tail is its mpmath
-integral over panels of at most two e-folds; the other is the complement.  It
-reads the float64 amount exactly and shares no formula with SciPy or with the
-log tail.
+``O(a^-1/2)`` of the standard normal's. The reference integrates the outer tail
+with mpmath until the density falls by ``exp(-70)`` and takes ``1 - tail`` for
+the complement, reading the float64 input directly without sharing any formula
+with SciPy or the log tail.
 
 Tolerance.  A tail probability has condition number about ``w^2`` in the
 standardised log amount ``w``, so a value is held to ``2^11 u max(1, w^2)`` of
@@ -54,12 +54,13 @@ def _gamma_tails(shape, log_ratio):
 
     peak = exponent(start)
     step = -1 if start <= 0 else 1
-    ends = [start]
-    while exponent(ends[-1]) > peak - 70:
-        rate = abs(root * mp.expm1(ends[-1] / root))
-        ends.append(ends[-1] + step * min(mp.mpf(1), 2 / max(rate, mp.mpf("1e-9"))))
-    # mp.quad stops on an absolute error, so the integrand is one at the point.
-    tail = mp.exp(constant + peak) * mp.quad(lambda z: mp.exp(exponent(z) - peak), ends[::step])
+    end = start
+    while exponent(end) > peak - 70:
+        end += step
+    # Rescaled to 1 at start, the smooth integrand suits Gauss–Legendre, which reuses nodes.
+    tail = mp.exp(constant + peak) * mp.quadgl(
+        lambda z: mp.exp(exponent(z) - peak), sorted([start, end])
+    )
     return (tail, 1 - tail) if step < 0 else (1 - tail, tail)
 
 

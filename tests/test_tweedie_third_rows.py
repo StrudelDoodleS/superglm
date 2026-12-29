@@ -93,8 +93,13 @@ def _positive_rows(semantics):
     for row in (*((y, next(means), *rest) for y, *rest in corners), *book):
         y, _, eta_phi, eta_p, weight = row
         rho = oracle.effective_rho(eta_phi, weight, semantics == "prior")
+        # At p = 1.5 the series mode is 2 sqrt(y) exp(-rho); above 10^6, 300 steps lose
+        # under 1 log unit (far short of the 37 cutoff), so skip walking millions of terms.
+        power = _power(eta_p)
+        if power == 1.5 and 2 * math.sqrt(y) * math.exp(-rho) > 1e6:
+            continue
         try:
-            lowest, highest = oracle.series_window(y, rho, _power(eta_p))
+            lowest, highest = oracle.series_window(y, rho, power)
         except AssertionError:  # the walk refuses this row: the decline tests own it
             continue
         if highest - lowest < 300:

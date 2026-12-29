@@ -165,7 +165,7 @@ def test_a_too_wide_spline_cat_pair_is_retried_not_refused():
     # 11 * 124 = 1364. The 0.39 default, a ps, was 13 wide and crossed at 105.
     assert "``L = 125`` UNPINNED levels" in DOC
     for levels, expected in ((124, "dense"), (125, "arrow")):
-        df, y = _spline_cat_frame(levels, support=400, rows=8_000)
+        df, y = _spline_cat_frame(levels, support=400, rows=2_000)
         model = SuperGLM(family="gaussian", features={"x": Spline(), "g": Categorical()})
         model.fit_reml(df, y)
         route, seen, row = _route(("x", "g"), model, df, y)
@@ -191,16 +191,18 @@ def test_a_pinned_level_widens_no_block_so_the_threshold_is_the_unpinned_count()
     levels = [f"L{i}" for i in range(declared)]
     rng = np.random.default_rng(0)
     grid = np.linspace(0.0, 1.0, support)
+    # 2,000 rows cover the 1,848-point support switch below while populating all 105 levels.
+    n_rows = 2_000
     df = pd.DataFrame(
         {
-            "x": grid[np.arange(8_000) % support],
+            "x": grid[np.arange(n_rows) % support],
             "g": pd.Categorical(
-                np.array(levels[:populated])[rng.integers(0, populated, 8_000)],
+                np.array(levels[:populated])[rng.integers(0, populated, n_rows)],
                 categories=levels,
             ),
         }
     )
-    y = rng.normal(size=8_000)
+    y = rng.normal(size=n_rows)
     model = SuperGLM(
         family="gaussian",
         features={"x": Spline(kind="ps"), "g": Categorical(levels=levels)},
@@ -244,7 +246,7 @@ def test_the_support_exit_routes_a_block_far_below_the_cap():
     assert "46,119" in DOC
 
     levels, support, k_s = 22, 46_119, 11
-    df, y = _spline_cat_frame(levels, support=support, rows=2 * support)
+    df, y = _spline_cat_frame(levels, support=support, rows=support)
     model = SuperGLM(
         family="gaussian",
         features={"x": Spline(kind="ps", n_knots=8), "g": Categorical()},

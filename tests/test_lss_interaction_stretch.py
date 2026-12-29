@@ -215,13 +215,14 @@ def test_the_training_design_is_zero_outside_for_any_coefficients(
     other = sg.cat("Area", base="A") if partner == "Area" else sg.s("DrivAge", k=6)
     on = getattr(power, stretch[0])(*stretch[1:])
     family = sg.GammaLS()
+    # Fixed lambdas suffice: the check tests the design columns with synthetic coefficients.
     model = sg.SuperLSS(
         family,
         family.mean(power, other),
         family.scale(power, other, sg.interaction(on, other)),
         discrete=discrete,
         n_bins=8,
-    ).fit_reml(X, _gamma(np.ones(len(X)), -np.ones(len(X)), 4), sample_weight=weight)
+    ).fit(X, _gamma(np.ones(len(X)), -np.ones(len(X)), 4), sample_weight=weight, lambdas=3.0)
     name = f"VehPower:{partner}"
     width = len(_columns(model, "scale", name)[1])
     eta = _training(model, "scale", name, np.linspace(1.0, 2.0, width))

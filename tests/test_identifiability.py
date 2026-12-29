@@ -7,6 +7,8 @@ Verifies acceptance criteria from the identifiability fix:
 4. SplineCategorical interaction compatibility
 """
 
+from functools import cache
+
 import numpy as np
 import pytest
 
@@ -15,7 +17,8 @@ from superglm.features.categorical import Categorical
 from superglm.features.spline import PSpline, Spline
 
 
-def _make_poisson_data(n=2000, seed=42):
+@cache
+def _make_poisson_data(n=800, seed=42):
     """Generate synthetic Poisson data with known sample_weight."""
     rng = np.random.default_rng(seed)
     x1 = rng.uniform(18, 90, n)
@@ -31,25 +34,49 @@ def _make_poisson_data(n=2000, seed=42):
     return df, y, sample_weight
 
 
+@cache
+def _reml_spline(kind: str, discrete: bool = False):
+    df, y, sample_weight = _make_poisson_data()
+    kwargs = {"discrete": True, "n_bins": 256} if discrete else {"discrete": False}
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={"x1": Spline(kind=kind, n_knots=8, penalty="ssp", **kwargs)},
+    )
+    model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+    return model
+
+
+@cache
+def _interaction_reml():
+    df, y, sample_weight = _make_poisson_data()
+    model = SuperGLM(
+        family="poisson",
+        selection_penalty=0.0,
+        features={
+            "x1": Spline(kind="bs", n_knots=8, penalty="ssp"),
+            "cat": Categorical(base="first"),
+        },
+        interactions=[("x1", "cat")],
+    )
+    model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+    return model
+
+
 # ── Acceptance criterion 1: unweighted mean ≈ 0 ──────────────────
 
 
 class TestUnweightedMeanZero:
     """For each spline kind, the unweighted mean contribution must be ≈ 0."""
 
-    @pytest.fixture
+    @pytest.fixture(scope="module")
     def data(self):
         return _make_poisson_data()
 
     @pytest.mark.parametrize("kind", ["bs", "ns", "cr"])
     def test_unweighted_mean_zero_reml(self, data, kind):
-        df, y, sample_weight = data
-        model = SuperGLM(
-            family="poisson",
-            selection_penalty=0.0,
-            features={"x1": Spline(kind=kind, n_knots=8, penalty="ssp")},
-        )
-        model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+        df, _, _ = data
+        model = _reml_spline(kind, discrete=False)
 
         spec = model._specs["x1"]
         fgroups = [g for g in model._groups if g.feature_name == "x1"]
@@ -104,7 +131,7 @@ class TestMultipleSplineMeanZero:
     """Unweighted mean ≈ 0 for each term in a multi-spline model."""
 
     def test_multi_spline_unweighted_mean(self):
-        df, y, sample_weight = _make_poisson_data(n=3000)
+        df, y, sample_weight = _make_poisson_data()
         model = SuperGLM(
             family="poisson",
             selection_penalty=0.0,
@@ -133,17 +160,8 @@ class TestExactVsDiscreteAgreement:
 
     @pytest.mark.parametrize("kind", ["bs", "ns", "cr"])
     def test_deviance_agreement(self, kind):
-        df, y, sample_weight = _make_poisson_data(n=3000)
-        features_exact = {"x1": Spline(kind=kind, n_knots=8, penalty="ssp", discrete=False)}
-        features_disc = {
-            "x1": Spline(kind=kind, n_knots=8, penalty="ssp", discrete=True, n_bins=256)
-        }
-
-        m_exact = SuperGLM(family="poisson", selection_penalty=0.0, features=features_exact)
-        m_exact.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
-
-        m_disc = SuperGLM(family="poisson", selection_penalty=0.0, features=features_disc)
-        m_disc.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+        m_exact = _reml_spline(kind, discrete=False)
+        m_disc = _reml_spline(kind, discrete=True)
 
         # Deviance should be close (within ~1% for 256 bins)
         dev_exact = m_exact.result.deviance
@@ -154,13 +172,8 @@ class TestExactVsDiscreteAgreement:
     @pytest.mark.parametrize("kind", ["bs", "ns", "cr"])
     def test_discrete_unweighted_mean_zero(self, kind):
         """Discretized path also has unweighted mean ≈ 0."""
-        df, y, sample_weight = _make_poisson_data(n=3000)
-        model = SuperGLM(
-            family="poisson",
-            selection_penalty=0.0,
-            features={"x1": Spline(kind=kind, n_knots=8, penalty="ssp", discrete=True, n_bins=256)},
-        )
-        model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+        df, _, _ = _make_poisson_data()
+        model = _reml_spline(kind, discrete=True)
 
         spec = model._specs["x1"]
         fgroups = [g for g in model._groups if g.feature_name == "x1"]
@@ -178,13 +191,7 @@ class TestSEBehavior:
 
     @pytest.mark.parametrize("kind", ["bs", "ns", "cr"])
     def test_se_finite_and_small(self, kind):
-        df, y, sample_weight = _make_poisson_data(n=3000)
-        model = SuperGLM(
-            family="poisson",
-            selection_penalty=0.0,
-            features={"x1": Spline(kind=kind, n_knots=8, penalty="ssp")},
-        )
-        model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+        model = _reml_spline(kind, discrete=False)
         rels = model.relativities(with_se=True)
         se = rels["x1"]["se_log_relativity"].to_numpy()
         assert np.all(np.isfinite(se)), f"SEs contain non-finite values for kind={kind}"
@@ -194,13 +201,7 @@ class TestSEBehavior:
 
     @pytest.mark.parametrize("kind", ["bs", "ns", "cr"])
     def test_simultaneous_bands_finite(self, kind):
-        df, y, sample_weight = _make_poisson_data(n=3000)
-        model = SuperGLM(
-            family="poisson",
-            selection_penalty=0.0,
-            features={"x1": Spline(kind=kind, n_knots=8, penalty="ssp")},
-        )
-        model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+        model = _reml_spline(kind, discrete=False)
         bands = model.simultaneous_bands("x1")
         assert np.all(np.isfinite(bands["se"].to_numpy()))
         assert np.all(np.isfinite(bands["ci_lower_simultaneous"].to_numpy()))
@@ -219,32 +220,12 @@ class TestInteractionCompatibility:
     """SplineCategorical should work with identifiability constraint."""
 
     def test_spline_categorical_interaction_fits(self):
-        df, y, sample_weight = _make_poisson_data(n=3000)
-        model = SuperGLM(
-            family="poisson",
-            selection_penalty=0.0,
-            features={
-                "x1": Spline(kind="bs", n_knots=8, penalty="ssp"),
-                "cat": Categorical(base="first"),
-            },
-            interactions=[("x1", "cat")],
-        )
-        model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+        model = _interaction_reml()
         assert model.result is not None
         assert model.result.deviance > 0
 
     def test_spline_categorical_relativities(self):
-        df, y, sample_weight = _make_poisson_data(n=3000)
-        model = SuperGLM(
-            family="poisson",
-            selection_penalty=0.0,
-            features={
-                "x1": Spline(kind="bs", n_knots=8, penalty="ssp"),
-                "cat": Categorical(base="first"),
-            },
-            interactions=[("x1", "cat")],
-        )
-        model.fit_reml(df, y, sample_weight=sample_weight, max_reml_iter=10)
+        model = _interaction_reml()
         rels = model.relativities()
         # Per-level curves should exist for non-base levels
         for level in ["B", "C", "D"]:

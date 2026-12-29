@@ -46,11 +46,14 @@ from tests._lss_editor_fixtures import (
     gamma_case,
     lognormal_case,
     nb_case,
-    open_case,
     scalar_family_case,
     tweedie_case,
 )
+from tests._lss_editor_fixtures import open_compact_case as open_case
 from tests.test_editor import editor_frame, editor_model  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server", "compact_editor_sessions")
+
 
 CASES = [lognormal_case, gamma_case]
 RISKS = [{"age": 30.0, "region": "R3"}, {"power": 6.0}]
@@ -197,13 +200,13 @@ def test_features_describe_the_training_columns():
 
 def _grade_session(categorical):
     """A gamma model reading integer grades 1, 2 as levels 1 to 3; level 3 is declared only."""
-    case = gamma_case()
+    case = gamma_case().first(150)
     grades = np.resize([1, 2], len(case.y))
     X = case.X.assign(grade=pd.Categorical(grades, categories=[1, 2, 3]) if categorical else grades)
     family = GammaLS()
     model = SuperLSS(
         family, family.mean(term("grade", Categorical(levels=[1, 2, 3]))), family.scale()
-    ).fit_reml(X, case.y)
+    ).fit(X, case.y)
     return model, X, edit(model, train_data=(X, case.y))
 
 
@@ -453,17 +456,18 @@ def test_a_column_read_only_by_an_interaction_keeps_its_parameter_in_the_walk():
 def _linear_session(storage):
     """A ``Numeric`` term on ``x`` stored as ``storage``; booleans split exactly in half."""
     rng = np.random.default_rng(617)
+    n = 150
     if storage == "bool":
-        x = pd.Series(np.arange(300) % 2 == 0)
+        x = pd.Series(np.arange(n) % 2 == 0)
     else:
-        x = pd.Series(10.0 + rng.uniform(0.0, 1.0, 300)).astype(storage)
-    X = pd.DataFrame({"x": x, "z": rng.uniform(0.0, 1.0, 300)})
+        x = pd.Series(10.0 + rng.uniform(0.0, 1.0, n)).astype(storage)
+    X = pd.DataFrame({"x": x, "z": rng.uniform(0.0, 1.0, n)})
     numbers = np.asarray(x, dtype=np.float64)
     y = rng.gamma(10.0, np.exp(1.0 + 0.4 * numbers + X["z"].to_numpy()) / 10.0)
     family = GammaLS()
-    model = SuperLSS(
-        family, family.mean(term("x", Numeric()), s("z", k=5)), family.scale()
-    ).fit_reml(X, y)
+    model = SuperLSS(family, family.mean(term("x", Numeric()), s("z", k=5)), family.scale()).fit(
+        X, y, lambdas=1.0
+    )
     return edit(model, train_data=(X, y)), model, numbers
 
 
@@ -510,7 +514,7 @@ def test_a_text_numeric_column_with_a_missing_zero_weight_row_reads_after_a_relo
     import pickle
 
     rng = np.random.default_rng(617)
-    n = 240
+    n = 96
     x = np.tile([10.0, 11.0, 12.0], n // 3)
     g = np.tile(list("abcd"), n // 4)
     y = rng.gamma(20.0, np.exp(1.0 + 0.1 * (x - 11.0)) / 20.0)
@@ -577,13 +581,13 @@ def test_moments_come_from_the_family():
 @functools.cache
 def _floored_nb_case() -> FitCase:
     """A negative binomial with theta on a floored log link, which the browser's maths does not read."""
-    X, y, offsets = _nb_rows(20261105, 400)
+    X, y, offsets = _nb_rows(20261105, 150)
     family = NegativeBinomialLS()
     model = SuperLSS(
         family,
         family.mean(s("age", k=6), offset=offsets["mean"]),
         family.theta(s("age", k=5), link=LowerBoundedLogLink(0.5)),
-    ).fit_reml(X, y)
+    ).fit(X, y, lambdas=1.0)
     return FitCase(model, X, y, None, offsets)
 
 
@@ -642,14 +646,14 @@ def _linear_case(family, **second):
     """The first parameter linear in ``x`` on [0, 10], which on a log link a risk far outside
     that range overflows; the other is one constant, with ``second``'s options."""
     rng = np.random.default_rng(20261114)
-    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 300)})
+    X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, 150)})
     mean = np.exp(1.0 + 0.1 * X["x"].to_numpy())
     if isinstance(family, NegativeBinomialLS):
         y = rng.negative_binomial(2.0, 2.0 / (2.0 + mean)).astype(np.float64)
     else:
         y = rng.gamma(2.0, mean / 2.0)
     first, other = (getattr(family, spec.name) for spec in family.parameters)
-    model = SuperLSS(family, first(term("x", Numeric())), other(**second)).fit_reml(X, y)
+    model = SuperLSS(family, first(term("x", Numeric())), other(**second)).fit(X, y)
     return edit(model, train_data=(X, y))
 
 

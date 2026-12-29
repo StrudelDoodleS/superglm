@@ -63,6 +63,10 @@ class FitCase:
     sample_weight: np.ndarray | None
     offsets: dict[str, np.ndarray] | None
 
+    def first(self, n: int) -> FitCase:
+        """Slice ``X`` and ``y`` to the first ``n`` rows; leaves weights and offsets unsliced."""
+        return dataclasses.replace(self, X=self.X.iloc[:n], y=self.y[:n])
+
 
 def _covariates(seed: int, n: int = N_ROWS) -> tuple[np.random.Generator, pd.DataFrame, np.ndarray]:
     rng = np.random.default_rng(seed)
@@ -270,19 +274,24 @@ EXAMPLE_FAMILY_CLASSES = frozenset(law[0].__name__ for law in _SCALAR_LAWS.value
 
 @functools.cache
 def scalar_family_case(
-    name: str, links: tuple[str | None, ...] = (), *, levels: bool = False, third: bool = False
+    name: str,
+    links: tuple[str | None, ...] = (),
+    *,
+    levels: bool = False,
+    third: bool = False,
+    compact: bool = False,
 ) -> FitCase:
-    """400 rows of one of ``EXAMPLE_FAMILIES``, drawn from its own ``quantile``.
+    """Fit one of ``EXAMPLE_FAMILIES`` on 400 synthetic rows (or 48 with ``compact=True``).
 
-    The first parameter has ``s("age", k=5)``, and ``cat("region")`` too with
-    ``levels``; the second has ``s("age", k=4)``, and so does the third with
-    ``third``; any other is an intercept. ``links`` overrides the parameters'
-    links in order.
+    The first parameter takes ``s("age", k=5)`` (plus ``cat("region")`` with ``levels``), the
+    second and optional ``third`` take ``s("age", k=4)``, and any remaining parameters are
+    intercepts; ``links`` overrides links in order. With ``compact=True``, regions are balanced
+    across four levels, all smooths use ``k=4``, and the model fits at fixed ``lambdas=10.0``.
     """
     cls, options, natural, sampler = _SCALAR_LAWS[name]
     family = cls(**options)
     rng = np.random.default_rng(20261112)
-    n = 400
+    n = 48 if compact else 400
     X = pd.DataFrame({"age": rng.uniform(18.0, 90.0, n)})
     wave = np.sin(np.pi * (X["age"].to_numpy() - 18.0) / 72.0)
     theta = np.tile(np.asarray(natural, dtype=np.float64), (n, 1))
@@ -290,15 +299,20 @@ def scalar_family_case(
     theta[:, 1:2] *= np.exp(0.2 * wave)[:, None]
     if levels:
         # Drawn from a stream of their own, so the rows without levels stay as they were.
-        region = np.random.default_rng(20261113).choice(len(REGIONS), size=n, p=_REGION_FREQUENCIES)
+        draw = np.random.default_rng(20261113)
+        if compact:
+            region = draw.permutation(np.arange(n) % 4)
+        else:
+            region = draw.choice(len(REGIONS), size=n, p=_REGION_FREQUENCIES)
         X["region"] = np.array(REGIONS)[region]
         theta[:, 0] *= np.exp(0.5 * _REGION_LOCATION[region])
     if sampler is None:
         y = np.asarray(family.quantile(rng.uniform(0.005, 0.995, n), theta), dtype=np.float64)
     else:
         y = sampler(rng, theta)
+    age = s("age", k=4 if compact else 5)
     terms = (
-        (s("age", k=5), cat("region")) if levels else (s("age", k=5),),
+        (age, cat("region")) if levels else (age,),
         (s("age", k=4),),
         *(((s("age", k=4),),) if third else ()),
     )
@@ -311,7 +325,8 @@ def scalar_family_case(
         )
         for i, spec in enumerate(family.parameters)
     ]
-    model = SuperLSS(family, *predictors).fit_reml(X, y, outer="efs+newton")
+    model = SuperLSS(family, *predictors)
+    model.fit(X, y, lambdas=10.0) if compact else model.fit_reml(X, y, outer="efs+newton")
     return FitCase(model, X, y, None, None)
 
 
@@ -353,9 +368,21 @@ def holdout_rows(case: FitCase, n: int) -> EvaluationDataset:
     return EvaluationDataset("holdout", "Holdout", X, y, weights, offset, "supplied")
 
 
+@functools.cache
+def small_case(make, n: int, *, reml: bool = False) -> FitCase:
+    """Refit ``make()`` on its first ``n`` rows at ``lambdas=10.0``, or by REML if ``reml``."""
+    case = make().first(n)
+    model = case.model._clone_with_replaced_terms({})
+    model.fit_reml(case.X, case.y) if reml else model.fit(case.X, case.y, lambdas=10.0)
+    return dataclasses.replace(case, model=model)
+
+
 def open_case(case: FitCase, **kw) -> EditorSession:
     """An editor session over ``case``, opened with the rows it was fitted on."""
     return edit(case.model, train_data=(case.X, case.y, case.sample_weight, case.offsets), **kw)
+
+
+open_compact_case = functools.partial(open_case, with_se=False, n_points=50)
 
 
 def assert_cv_tab_draws_the_editor_curves(session, items) -> None:

@@ -11,6 +11,7 @@ import pytest
 from sklearn.model_selection import KFold
 
 from superglm import (
+    GammaLS,
     LogNormalLS,
     OrderedCategorical,
     Spline,
@@ -42,12 +43,16 @@ from tests._lss_editor_fixtures import (
     gamma_case,
     lognormal_case,
     nb_case,
-    open_case,
     scalar_family_case,
     tweedie_case,
 )
+from tests._lss_editor_fixtures import open_compact_case as open_case
+
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
 
 FOLDS = KFold(3, shuffle=True, random_state=4)
+TWO_FOLDS = KFold(2, shuffle=True, random_state=4)
+FIXED = {"cv": TWO_FOLDS, "fit_kwargs": {"lambdas": 10.0}}
 SCORES = ("nll", "crps", "gini", "actual_expected")
 KNOTS = {"count": 5, "strategy": "uniform"}
 
@@ -60,17 +65,9 @@ class _Context:
         return None
 
 
-def _supplied(case, **kw):
-    return cross_validate(
-        case.model,
-        case.X,
-        case.y,
-        cv=FOLDS,
-        fit_mode="fit_reml",
-        return_estimators=True,
-        error_score="raise",
-        **kw,
-    )
+def _supplied(case, cv=FOLDS, **kw):
+    kw = {"fit_mode": "fit_reml", "return_estimators": True, "error_score": "raise", **kw}
+    return cross_validate(case.model, case.X, case.y, cv=cv, **kw)
 
 
 @pytest.fixture(scope="module")
@@ -80,13 +77,21 @@ def lognormal_cv():
 
 @pytest.fixture(scope="module")
 def nb_cv():
-    return _supplied(nb_case())
+    return _supplied(nb_case(), TWO_FOLDS)
 
 
 @pytest.fixture(scope="module")
 def tweedie_cv():
     # The CRPS of a law with a point mass at zero is not integrated, so this result has no CRPS.
-    return _supplied(tweedie_case(), scoring=("nll", "actual_expected"))
+    return _supplied(tweedie_case(), TWO_FOLDS, scoring=("nll", "actual_expected"))
+
+
+@pytest.fixture(scope="module")
+def small():
+    case, family = lognormal_case().first(150), LogNormalLS()
+    model = SuperLSS(family, family.mean(s("age", k=5)), family.scale())
+    case = dataclasses.replace(case, model=model.fit(case.X, case.y, lambdas=10.0))
+    return case, _supplied(case, fit_mode="fit", **FIXED)
 
 
 def test_a_tweedie_cv_tab_names_the_dispersion_curves_and_run_cv_repeats_the_scores(tweedie_cv):
@@ -226,24 +231,14 @@ def test_mean_terms_stay_first_even_when_a_theta_term_moves_most(nb_cv):
 
 def test_three_parameter_tweedie_groups_stay_contiguous_in_predictor_order():
     """Power and Dispersion both have role='spread'; interleaving fold_gaps must not repeat headings."""
-    case = tweedie_case()
+    case = tweedie_case().first(150)
     family = TweedieLSS()
     model = SuperLSS(
         family,
         family.mu(s("age", k=5), cat("region")),
         family.phi(s("age", k=4), cat("region"), s("power", k=4)),
         family.p(s("age", k=4), cat("region"), s("power", k=4)),
-    ).fit(
-        case.X,
-        case.y,
-        lambdas={
-            "mean:age#wiggle": 10.0,
-            "dispersion:age#wiggle": 10.0,
-            "dispersion:power#wiggle": 10.0,
-            "power:age#wiggle": 10.0,
-            "power:power#wiggle": 10.0,
-        },
-    )
+    ).fit(case.X, case.y, lambdas=10.0)
     session = edit(model, train_data=(case.X, case.y))
 
     # Amplitudes chosen so Dispersion and Power fold_gaps would interleave under a role-only sort:
@@ -336,22 +331,14 @@ def test_distinct_predictors_with_shared_label_keep_separate_group_keys():
                 dataclasses.replace(power, label="Scale"),
             )
 
-    case = tweedie_case()
+    case = tweedie_case().first(150)
     family = _SharedLabelTweedie()
     model = SuperLSS(
         family,
         family.phi(s("age", k=4), cat("region")),
         family.mu(s("age", k=5)),
         family.p(s("age", k=4), cat("region")),
-    ).fit(
-        case.X,
-        case.y,
-        lambdas={
-            "mean:age#wiggle": 10.0,
-            "dispersion:age#wiggle": 10.0,
-            "power:age#wiggle": 10.0,
-        },
-    )
+    ).fit(case.X, case.y, lambdas=10.0)
     session = edit(model, train_data=(case.X, case.y))
     amplitudes = {
         "mean:age": 0.05,
@@ -492,13 +479,15 @@ def test_run_cv_on_the_unchanged_model_repeats_the_supplied_scores(case, fixture
 
 
 def test_run_cv_puts_hand_edits_back_on_each_fold_before_scoring():
-    case = gamma_case()
+    case, family = gamma_case().first(140), GammaLS()
+    mean = family.mean(s("age", k=4), cat("region"))
+    model = SuperLSS(family, mean, family.scale(s("age", k=4)))
+    case = dataclasses.replace(case, model=model.fit(case.X, case.y, lambdas=10.0))
     cv = cross_validate(
         case.model,
         case.X,
         case.y,
-        cv=FOLDS,
-        fit_mode="fit_reml",
+        **FIXED,
         scoring=("nll", "crps", "actual_expected"),
         warm_start=False,
         error_score="raise",
@@ -518,7 +507,7 @@ def test_run_cv_puts_hand_edits_back_on_each_fold_before_scoring():
     # Scored as a fold fitted, edited and read by hand.
     train, test = cv.fold_indices[1]
     fold = case.model._clone_with_replaced_terms({})
-    fold.fit_reml(case.X.iloc[train], case.y[train], retain_rows=False)
+    fold.fit(case.X.iloc[train], case.y[train], lambdas=10.0, retain_rows=False)
     edited = model_with_edited_curves(
         fold,
         plan.edited,
@@ -534,28 +523,20 @@ def test_run_cv_puts_hand_edits_back_on_each_fold_before_scoring():
     assert abs(run.result.mean_scores["nll"] - cv.mean_scores["nll"]) > 1e-3
     # Reopening the saved edited model scores folds with the same hand edit.
     saved = pickle.loads(pickle.dumps(session.to_model()))
-    reopened = edit(saved, train_data=(case.X, case.y), cv=cv)
+    reopened = open_case(dataclasses.replace(case, model=saved), cv=cv)
     again = run_cv(capture_cv_run(reopened), _Context())
     assert again.result.mean_scores["nll"] == pytest.approx(run.result.mean_scores["nll"], rel=1e-9)
 
 
 def test_an_ordered_term_is_folded_scored_and_drawn_like_any_level_term():
-    case = lognormal_case()
+    case = lognormal_case().first(160)
     family = LogNormalLS()
     ordered = OrderedCategorical(order=list(REGIONS), basis=Spline(kind="cr", k=4))
-    model = SuperLSS(
-        family, family.mean(s("age", k=6)), family.scale(term("region", ordered))
-    ).fit_reml(case.X, case.y, outer="efs+newton")
-    cv = cross_validate(
-        model,
-        case.X,
-        case.y,
-        cv=FOLDS,
-        fit_mode="fit_reml",
-        return_estimators=True,
-        error_score="raise",
+    model = SuperLSS(family, family.mean(s("age", k=6)), family.scale(term("region", ordered))).fit(
+        case.X, case.y, lambdas=10.0
     )
-    session = edit(model, train_data=(case.X, case.y), cv=cv)
+    cv = cross_validate(model, case.X, case.y, **FIXED, return_estimators=True, error_score="raise")
+    session = edit(model, train_data=(case.X, case.y), cv=cv, with_se=False)
     train, _test = cv.fold_indices[0]
     effect = cv.estimators[0].term_inference(
         "scale", "region", X_train=case.X.iloc[train], simultaneous=False
@@ -610,8 +591,12 @@ class _Recording(_Context):
         self.entries.append((phase, details))
 
 
-def test_run_cv_reports_each_fold_as_it_finishes(lognormal_cv):
-    session = open_case(lognormal_case(), cv=lognormal_cv)
+def test_run_cv_reports_each_fold_as_it_finishes():
+    case, family = lognormal_case().first(90), LogNormalLS()
+    model = SuperLSS(family, family.mean(s("age", k=4)), family.scale()).fit_reml(case.X, case.y)
+    case = dataclasses.replace(case, model=model)
+    cv = _supplied(case)
+    session = open_case(case, cv=cv)
     context = _Recording()
     run = run_cv(capture_cv_run(session), context)
     done = [details for phase, details in context.entries if phase == "fold_done"]
@@ -622,7 +607,7 @@ def test_run_cv_reports_each_fold_as_it_finishes(lognormal_cv):
         assert details["converged"] == bool(table.loc[index, "converged"])
         assert details["n_reml_iter"] == table.loc[index, "n_reml_iter"]
         assert details["effective_df"] == pytest.approx(table.loc[index, "effective_df"])
-        train, test = lognormal_cv.fold_indices[index]
+        train, test = cv.fold_indices[index]
         assert (details["n_train"], details["n_test"]) == (len(train), len(test))
         assert details["fit_time_s"] > 0.0
         for name in SCORES:
@@ -632,20 +617,17 @@ def test_run_cv_reports_each_fold_as_it_finishes(lognormal_cv):
     assert phases[:4] == [("fold", 1), ("fold_done", 1), ("fold", 2), ("fold_done", 2)]
 
 
-def test_the_tab_knows_whether_the_folds_split_the_rows(lognormal_cv):
-    case = lognormal_case()
-    payload = _payload(case, lognormal_cv)
+def test_the_tab_knows_whether_the_folds_split_the_rows(lognormal_cv, small):
+    payload = _payload(lognormal_case(), lognormal_cv)
     assert payload["results"][0]["held_out"] is True
     assert [fold["n_reml_iter"] for fold in payload["results"][0]["folds"]] == list(
         lognormal_cv.fold_scores["n_reml_iter"]
     )
     # Rows no fold holds out, or rows two folds hold out, are not a split of the book.
-    train, test = lognormal_cv.fold_indices[0]
-    lambdas = {"lambdas": dict(case.model.smoothing_parameters_)}
+    case, cv = small
+    train, test = cv.fold_indices[0]
     for folds in ([(train, test), (train, test)], [(train, test)]):
-        other = cross_validate(
-            case.model, case.X, case.y, cv=_Stored(folds), fit_kwargs=lambdas, error_score="raise"
-        )
+        other = _supplied(case, _Stored(folds), fit_mode="fit", fit_kwargs=FIXED["fit_kwargs"])
         assert _payload(case, other)["results"][0]["held_out"] is False
 
 
@@ -683,8 +665,8 @@ def test_a_count_family_shows_its_crps_on_the_tab(nb_cv):
     assert names == ["nll", "crps", "gini", "actual_expected"]
 
 
-def test_the_widget_runs_cv_and_final_fit_as_background_jobs(nb_cv):
-    widget = open_case(nb_case(), cv=nb_cv).widget()
+def test_the_widget_runs_cv_and_final_fit_as_background_jobs(small):
+    widget = open_case(small[0], cv=small[1]).widget()
     try:
         assert _finished(widget, "cv")["status"] == "done"
         report = widget._report("cv")
@@ -704,9 +686,9 @@ def test_the_widget_runs_cv_and_final_fit_as_background_jobs(nb_cv):
         widget.close()
 
 
-def test_each_published_job_result_moves_the_state_a_reconnecting_page_compares(nb_cv):
+def test_each_published_job_result_moves_the_state_a_reconnecting_page_compares(small):
     """A finished job lists in no running job, so the state counts the results it holds."""
-    widget = open_case(nb_case(), cv=nb_cv).widget()
+    widget = open_case(small[0], cv=small[1]).widget()
     try:
         opened = widget._state()["results_generation"]
         assert widget._state()["results_generation"] == opened
@@ -746,53 +728,52 @@ def test_a_fold_curve_says_what_it_is_a_relativity_of(make, key, value):
 
 
 def test_run_cv_reads_no_label_of_a_row_of_zero_weight():
-    case = lognormal_case()
+    case = lognormal_case().first(140)
     X = case.X.copy()
     X["region"] = X["region"].astype(object)
     X.loc[X.index[0], "region"] = None
     weights = np.ones(len(case.y))
     weights[0] = 0.0
     family = LogNormalLS()
-    model = SuperLSS(family, family.mean(s("age", k=6), cat("region")), family.scale())
-    model.fit_reml(X, case.y, sample_weight=weights)
-    cv = cross_validate(
-        model, X, case.y, cv=FOLDS, sample_weight=weights, fit_mode="fit_reml", error_score="raise"
-    )
-    session = edit(model, train_data=(X, case.y, weights), cv=cv)
+    model = SuperLSS(family, family.mean(s("age", k=5), cat("region")), family.scale())
+    model.fit(X, case.y, sample_weight=weights, lambdas=10.0)
+    cv = cross_validate(model, X, case.y, sample_weight=weights, error_score="raise", **FIXED)
+    session = edit(model, train_data=(X, case.y, weights), cv=cv, with_se=False)
     run = run_cv(capture_cv_run(session), _Context())
     assert np.isfinite(run.result.fold_scores["nll"]).all()
 
 
-def test_run_cv_keeps_a_folds_scores_when_actual_expected_is_undefined(monkeypatch, lognormal_cv):
+def test_run_cv_keeps_a_folds_scores_when_actual_expected_is_undefined(monkeypatch, small):
     monkeypatch.setitem(_POOLED_PARTS, "actual_expected", lambda *args, **kwargs: (1.0, 0.0))
-    session = open_case(lognormal_case(), cv=lognormal_cv)
+    session = open_case(small[0], cv=small[1])
     run = run_cv(capture_cv_run(session), _Context())
     assert run.result.fold_scores["actual_expected"].isna().all()
     assert np.isfinite(run.result.fold_scores["nll"]).all()
 
 
-def test_run_cv_pools_a_ratio_of_negative_totals(monkeypatch, lognormal_cv):
+def test_run_cv_pools_a_ratio_of_negative_totals(monkeypatch, small):
     monkeypatch.setitem(_POOLED_PARTS, "actual_expected", lambda *args, **kwargs: (-1.0, -2.0))
-    session = open_case(lognormal_case(), cv=lognormal_cv)
+    session = open_case(small[0], cv=small[1])
     run = run_cv(capture_cv_run(session), _Context())
     assert run.result.pooled_scores["actual_expected"] == pytest.approx(0.5)
 
 
 def test_run_cv_names_a_level_outside_an_ordered_term():
-    case = lognormal_case()
+    case = lognormal_case().first(140)
     family = LogNormalLS()
     ordered = OrderedCategorical(order=list(REGIONS), basis=Spline(kind="cr", k=4))
-    model = SuperLSS(family, family.mean(term("region", ordered)), family.scale()).fit_reml(
-        case.X, case.y, outer="efs+newton"
+    model = SuperLSS(family, family.mean(term("region", ordered)), family.scale()).fit(
+        case.X, case.y, lambdas=10.0
     )
     cv_rows = case.X.assign(region=case.X["region"].astype(object))
-    cv_rows.loc[cv_rows.index[:40], "region"] = "elsewhere"
-    cv = cross_validate(model, case.X, case.y, cv=FOLDS, fit_mode="fit_reml")
+    cv_rows.loc[cv_rows.index[:15], "region"] = "elsewhere"
+    cv = cross_validate(model, case.X, case.y, **FIXED)
     session = edit(
         model,
         train_data=(case.X, case.y),
         cv=dataclasses.replace(cv, data_fingerprint=None, fingerprint_version=None),
         cv_data=(cv_rows, case.y),
+        with_se=False,
     )
     with pytest.raises(EditorValueError, match="outside its ordered levels"):
         run_cv(capture_cv_run(session), _Context())

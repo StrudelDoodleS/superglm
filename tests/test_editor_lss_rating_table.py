@@ -28,7 +28,10 @@ from tests._lss_editor_fixtures import (
     nb_case,
     open_case,
     scalar_family_case,
+    small_case,
 )
+
+pytestmark = pytest.mark.usefixtures("pooled_editor_server")
 
 KNOTS = {"count": 5, "strategy": "uniform"}
 
@@ -40,7 +43,7 @@ def refusing_case(both: bool = False) -> FitCase:
     The library has no exact table for a ``Piecewise`` term, so it leaves out every parameter
     holding one and tabulates the others.
     """
-    base = gamma_case()
+    base = gamma_case().first(250)
     family = GammaLS()
     piecewise = term("power", Piecewise(breaks=[8.0], base=8.0))
     mean = (s("age", k=6), piecewise) if both else (s("age", k=6), cat("region"))
@@ -48,7 +51,7 @@ def refusing_case(both: bool = False) -> FitCase:
         family,
         family.mean(*mean),
         family.scale(s("age", k=5), cat("region"), piecewise),
-    ).fit_reml(base.X, base.y, outer="efs+newton")
+    ).fit_reml(base.X, base.y)
     return FitCase(model, base.X, base.y, None, None)
 
 
@@ -212,7 +215,7 @@ def test_the_payload_is_built_once_per_revision_and_rebuilt_after_an_edit(monkey
 
 
 def test_changes_waiting_for_refit_are_not_in_the_table_until_refit():
-    session = open_case(gamma_case())
+    session = open_case(small_case(gamma_case, 200))
     widget = session.widget()
     try:
         before = widget._rating_table("mean:age")

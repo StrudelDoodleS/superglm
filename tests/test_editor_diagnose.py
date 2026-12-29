@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 from types import SimpleNamespace
 
@@ -32,6 +33,8 @@ from superglm.editor.diagnose import (
 from superglm.model_selection import fold_adapter
 from superglm.terms import ti
 
+pytestmark = pytest.mark.usefixtures("stub_editor_server")
+
 
 class _Context:
     def check(self):
@@ -41,7 +44,8 @@ class _Context:
         return None
 
 
-def _rows(n: int = 1200, seed: int = 20261104) -> tuple[pd.DataFrame, np.ndarray]:
+@functools.cache
+def _rows(n: int = 200, seed: int = 20261104) -> tuple[pd.DataFrame, np.ndarray]:
     rng = np.random.default_rng(seed)
     X = pd.DataFrame(
         {
@@ -54,6 +58,7 @@ def _rows(n: int = 1200, seed: int = 20261104) -> tuple[pd.DataFrame, np.ndarray
     return X, rng.gamma(4.0, mean / 4.0)
 
 
+@functools.cache
 def _lss() -> tuple[SuperLSS, pd.DataFrame, np.ndarray]:
     X, y = _rows()
     family = GammaLS()
@@ -63,10 +68,45 @@ def _lss() -> tuple[SuperLSS, pd.DataFrame, np.ndarray]:
     return model.fit_reml(X, y), X, y
 
 
+@functools.cache
 def _glm() -> tuple[SuperGLM, pd.DataFrame, np.ndarray]:
     X, y = _rows()
     model = SuperGLM(family="gamma", terms=[s("age", k=6), s("size", k=5), cat("region")])
     return model.fit_reml(X, y), X, y
+
+
+@functools.cache
+def _cv(make):
+    model, X, y = make()
+    return cross_validate(
+        model,
+        X,
+        y,
+        cv=KFold(3, shuffle=True, random_state=1),
+        fit_mode="fit_reml",
+        return_estimators=True,
+    )
+
+
+@functools.cache
+def _cv_run(make):
+    model, X, y = make()
+    session = edit(model, train_data=(X, y), cv=_cv(make))
+    return run_cv(capture_cv_run(session), _Context())
+
+
+@functools.cache
+def _glm_fixed_cv():
+    model, X, y = _glm()
+    return cross_validate(model, X, y, cv=KFold(3, shuffle=True, random_state=1), fit_mode="fit")
+
+
+@functools.cache
+def _tweedie_rows() -> tuple[pd.DataFrame, np.ndarray]:
+    rng = np.random.default_rng(20261110)
+    age = rng.uniform(18.0, 80.0, 120)
+    y = np.where(rng.random(120) < 0.4, 0.0, rng.gamma(2.0, np.exp(0.5 + 0.01 * age) / 2.0))
+    return pd.DataFrame({"age": age}), y
 
 
 def _no_refit(monkeypatch) -> None:
@@ -132,6 +172,7 @@ def test_a_superglm_term_with_several_penalties_claims_no_simplest_shape():
     assert cell == {"edf": 2.4, "lambda": 9.0, "shape": "curve", "at_limit": False}
 
 
+@functools.cache
 def _with_terms():
     X, y = _rows()
     model = SuperGLM(
@@ -335,14 +376,7 @@ def test_a_fixed_smoothing_is_read_without_a_search():
 @pytest.mark.parametrize("make", [_lss, _glm], ids=["SuperLSS", "SuperGLM"])
 def test_supplied_folds_are_read_without_refitting(make, monkeypatch):
     model, X, y = make()
-    cv = cross_validate(
-        model,
-        X,
-        y,
-        cv=KFold(3, shuffle=True, random_state=1),
-        fit_mode="fit_reml",
-        return_estimators=True,
-    )
+    cv = _cv(make)
     session = edit(model, train_data=(X, y), cv=cv)
     widget = session.widget()
     _no_refit(monkeypatch)
@@ -362,10 +396,18 @@ def test_supplied_folds_are_read_without_refitting(make, monkeypatch):
 def test_each_fold_lists_the_held_out_rows_it_predicted_worst():
     model, X, y = _lss()
     y = y.copy()
-    splitter = KFold(3, shuffle=True, random_state=1)
+    splitter = KFold(2, shuffle=True, random_state=1)
     planted = int(list(splitter.split(X))[1][1][0])
     y[planted] *= 1000.0
-    cv = cross_validate(model, X, y, cv=splitter, return_estimators=True, fit_mode="fit_reml")
+    cv = cross_validate(
+        model,
+        X,
+        y,
+        cv=splitter,
+        return_estimators=True,
+        fit_mode="fit",
+        fit_kwargs={"lambdas": dict(model.smoothing_parameters_)},
+    )
     session = edit(model, train_data=(X, y), cv=cv)
     widget = session.widget()
     try:
@@ -430,15 +472,7 @@ def test_a_fold_with_no_weight_has_no_rows_to_list():
 
 
 def test_a_fold_that_failed_has_no_trace():
-    model, X, y = _glm()
-    cv = cross_validate(
-        model,
-        X,
-        y,
-        cv=KFold(3, shuffle=True, random_state=1),
-        fit_mode="fit_reml",
-        return_estimators=True,
-    )
+    cv = _cv(_glm)
     failed = dataclasses.replace(cv, estimators=[None, *cv.estimators[1:]])
     traces = supplied_fold_traces(failed, None)
     assert [trace["id"] for trace in traces] == ["fold-2", "fold-3"]
@@ -447,14 +481,7 @@ def test_a_fold_that_failed_has_no_trace():
 
 def test_fold_models_with_no_fold_indices_are_traced_without_rows():
     model, X, y = _glm()
-    cv = cross_validate(
-        model,
-        X,
-        y,
-        cv=KFold(3, shuffle=True, random_state=1),
-        fit_mode="fit_reml",
-        return_estimators=True,
-    )
+    cv = _cv(_glm)
     session = edit(model, train_data=(X, y), cv=cv)
     bare = dataclasses.replace(cv, fold_indices=None)
     traces = supplied_fold_traces(bare, session.cv_check.rows)
@@ -466,14 +493,7 @@ def test_fold_models_with_no_fold_indices_are_traced_without_rows():
 
 def test_a_supplied_fold_that_cannot_be_read_leaves_the_tab_open(monkeypatch):
     model, X, y = _glm()
-    cv = cross_validate(
-        model,
-        X,
-        y,
-        cv=KFold(3, shuffle=True, random_state=1),
-        fit_mode="fit_reml",
-        return_estimators=True,
-    )
+    cv = _cv(_glm)
     session = edit(model, train_data=(X, y), cv=cv)
     real = fit_trace
 
@@ -494,7 +514,7 @@ def test_a_supplied_fold_that_cannot_be_read_leaves_the_tab_open(monkeypatch):
 
 def test_a_result_with_no_fold_models_shows_this_model_and_says_why():
     model, X, y = _glm()
-    cv = cross_validate(model, X, y, cv=KFold(3, shuffle=True, random_state=1))
+    cv = dataclasses.replace(_cv(_glm), estimators=None)
     session = edit(model, train_data=(X, y), cv=cv)
     widget = session.widget()
     try:
@@ -520,9 +540,9 @@ def test_no_result_shows_this_model():
 @pytest.mark.parametrize("make", [_lss, _glm], ids=["SuperLSS", "SuperGLM"])
 def test_run_cv_keeps_each_fold_s_trace_and_worst_rows(make):
     model, X, y = make()
-    cv = cross_validate(model, X, y, cv=KFold(3, shuffle=True, random_state=1), fit_mode="fit_reml")
+    cv = _cv(make)
     session = edit(model, train_data=(X, y), cv=cv)
-    run = run_cv(capture_cv_run(session), _Context())
+    run = _cv_run(make)
     assert [fit["id"] for fit in run.fold_fits] == ["fold-1", "fold-2", "fold-3"]
     for fit, (train, test), rounds in zip(
         run.fold_fits, cv.fold_indices, run.result.fold_scores["n_reml_iter"], strict=True
@@ -564,16 +584,9 @@ def test_the_fit_on_all_rows_lists_the_training_rows_it_predicted_worst():
 
 def test_folds_from_an_older_model_say_so(monkeypatch):
     model, X, y = _glm()
-    cv = cross_validate(
-        model,
-        X,
-        y,
-        cv=KFold(3, shuffle=True, random_state=1),
-        fit_mode="fit_reml",
-        return_estimators=True,
-    )
+    cv = _cv(_glm)
     session = edit(model, train_data=(X, y), cv=cv)
-    run = run_cv(capture_cv_run(session), _Context())
+    run = _cv_run(_glm)
     widget = session.widget()
     try:
         assert (
@@ -597,13 +610,7 @@ def test_folds_from_an_older_model_say_so(monkeypatch):
 @pytest.mark.parametrize("target", ["fit_trace", "worst_rows"])
 def test_a_fold_that_cannot_be_traced_keeps_its_scores(monkeypatch, target):
     model, X, y = _glm()
-    session = edit(
-        model,
-        train_data=(X, y),
-        cv=cross_validate(
-            model, X, y, cv=KFold(3, shuffle=True, random_state=1), fit_mode="fit_reml"
-        ),
-    )
+    session = edit(model, train_data=(X, y), cv=_glm_fixed_cv())
 
     def fails(*args, **kwargs):
         raise ValueError("this fit cannot be traced")
@@ -625,6 +632,7 @@ def test_a_fold_that_cannot_be_traced_keeps_its_scores(monkeypatch, target):
     )
 
 
+@functools.cache
 def _not_converged_lss() -> SuperLSS:
     X, y = _rows()
     family = GammaLS()
@@ -793,9 +801,8 @@ def test_diagnose_keeps_three_parameter_groups_contiguous_in_predictor_order():
 
     from superglm import TweedieLSS
     from superglm.editor.display import fold_chart_display
-    from tests._lss_editor_fixtures import tweedie_case
 
-    case = tweedie_case()
+    X, y = _tweedie_rows()
     family = TweedieLSS()
     model = SuperLSS(
         family,
@@ -803,8 +810,8 @@ def test_diagnose_keeps_three_parameter_groups_contiguous_in_predictor_order():
         family.phi(s("age", k=4)),
         family.p(s("age", k=4)),
     ).fit(
-        case.X,
-        case.y,
+        X,
+        y,
         lambdas={"mean:age#wiggle": 10.0, "dispersion:age#wiggle": 10.0, "power:age#wiggle": 10.0},
     )
     fold = fit_trace(model, fit_id="fold-1", label="Fold 1")
@@ -848,7 +855,6 @@ def test_diagnose_distinct_predictors_with_shared_label_keep_separate_group_keys
 
     from superglm import TweedieLSS
     from superglm.editor.display import fold_chart_display
-    from tests._lss_editor_fixtures import tweedie_case
 
     class _SharedLabelTweedie(TweedieLSS):
         @property
@@ -860,7 +866,7 @@ def test_diagnose_distinct_predictors_with_shared_label_keep_separate_group_keys
                 dataclasses.replace(power, label="Scale"),
             )
 
-    case = tweedie_case()
+    X, y = _tweedie_rows()
     family = _SharedLabelTweedie()
     model = SuperLSS(
         family,
@@ -868,8 +874,8 @@ def test_diagnose_distinct_predictors_with_shared_label_keep_separate_group_keys
         family.mu(s("age", k=5)),
         family.p(s("age", k=4)),
     ).fit(
-        case.X,
-        case.y,
+        X,
+        y,
         lambdas={"mean:age#wiggle": 10.0, "dispersion:age#wiggle": 10.0, "power:age#wiggle": 10.0},
     )
     fold = fit_trace(model, fit_id="fold-1", label="Fold 1")

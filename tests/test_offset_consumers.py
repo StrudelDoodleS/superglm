@@ -29,6 +29,7 @@ from sklearn.model_selection import KFold
 import superglm as sg
 from superglm.editor import EditorSession, edit
 from superglm.sklearn import SuperGLMClassifier, SuperGLMRegressor
+from superglm.stats import model_tests
 
 matplotlib.use("Agg")
 
@@ -156,6 +157,17 @@ def _vuong(side: Side) -> np.ndarray:
     smaller.fit(side.X[["area"]], side.y, offset=side.o)
     result = sg.vuong_test(side.model, smaller, side.X, side.y, offset=side.o)
     return np.array([result.statistic])
+
+
+def _model_tests(side: Side) -> np.ndarray:
+    """Return dispersion and zero-inflation test statistics, skipping Monte Carlo p-value redraws."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model_tests, "_MOST_EVENTS", 0)
+        found = [
+            test(side.model, side.V, side.yv, offset=side.ov)
+            for test in (sg.dispersion_test, sg.score_test_zi)
+        ]
+    return np.array([one.statistic for one in found])
 
 
 def _mean_tools(side: Side) -> np.ndarray:
@@ -414,10 +426,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
     "null_replicates": (("sg.glm_null_replicates",), _replicates),
     "model_tests": (
         ("sg.dispersion_test", "sg.score_test_zi"),
-        lambda s: [
-            sg.dispersion_test(s.model, s.V, s.yv, offset=s.ov).statistic,
-            sg.score_test_zi(s.model, s.V, s.yv, offset=s.ov).statistic,
-        ],
+        _model_tests,
     ),
     "vuong_test": (("sg.vuong_test",), _vuong),
     "cross_validate": (("sg.cross_validate",), _cross_validate),

@@ -739,13 +739,12 @@ def test_the_option_is_checked_where_it_is_written():
 
 
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize("name", ["Numeric", "Polynomial"])
-def test_a_light_feature_class_loads_no_frame_library(name):
+def test_a_light_feature_class_loads_no_frame_library():
     """Reading ``superglm.Numeric`` or ``superglm.Polynomial`` loads neither pandas nor narwhals.
 
     Pins that behaviour: a child forked beside other threads crashed on macOS while loading pandas.
     Mutation check: importing pandas at the top of ``superglm.features.missing`` fails this.
     """
-    code = f"import sys; from superglm import {name}; print({{'pandas', 'narwhals'}} & sys.modules.keys())"
+    code = "import sys; from superglm import Numeric, Polynomial; print({'pandas', 'narwhals'} & sys.modules.keys())"
     ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert ran.stdout.strip() == "set()"

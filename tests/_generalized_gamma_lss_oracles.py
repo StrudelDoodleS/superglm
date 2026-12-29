@@ -93,24 +93,41 @@ def mp_size_biased_tails(y, mu, sigma, q, dps=50):
         return lower[0], upper[0], lower[1], upper[1]
 
 
-def mp_negative_shape_quantile(p, mu, sigma, q, dps=50):
-    """The ``p``-quantile of the law at ``q < 0``, from the root of ``Q(k, x) = p`` in ``log x``.
+def mp_tail(side, y, mu, sigma, q, dps=50):
+    """Entry ``side`` of ``mp_size_biased_tails`` alone: 0 = ``F``, 1 = ``S``, 2 = ``F*``, 3 = ``S*``."""
+    import mpmath as mp
 
-    ``Q(k, x)`` falls from 1 to 0; the bracket runs from below the leading term of
-    ``P(k, x) = 1 - p`` (``x^k/Gamma(k + 1)``) to 50 standard deviations above ``k``.
+    with mp.workdps(max(dps, mp.mp.dps)):
+        y, mu, sigma, q = (mp.mpf(a) for a in (y, mu, sigma, q))
+        k = 1 / q**2
+        x = k * mp.exp(q * (mp.log(y) - mu) / sigma)
+        shape = k + sigma / q if side >= 2 else k
+        below = (side % 2 == 0) == (q > 0)
+        return mp.gammainc(shape, *((0, x) if below else (x, mp.inf)), regularized=True)
+
+
+def mp_negative_shape_quantile(p, mu, sigma, q, dps=50):
+    """The ``p``-quantile at ``q < 0``, solved as the root of ``Q(k, x) = p`` in ``log x``.
+
+    SciPy's float64 inverse (or the small-``x`` asymptote) starts Newton's method to ``dps`` digits.
     """
     import mpmath as mp
+    from scipy.special import gammaincinv
 
     with mp.workdps(max(dps, mp.mp.dps)):
         p, mu, sigma, q = (mp.mpf(a) for a in (p, mu, sigma, q))
         k = 1 / q**2
-        low = (mp.log((1 - p) / 2) + mp.loggamma(k + 1)) / k - 1
-        high = mp.log(k + 50 * mp.sqrt(k) + 50)
-        root = mp.findroot(
-            lambda t: mp.gammainc(k, mp.exp(t), mp.inf, regularized=True) - p,
-            (low, high),
-            solver="illinois",
-        )
+        start = float(gammaincinv(float(k), float(1 - p)))
+        root = mp.log(start) if start > 0.0 else (mp.log(1 - p) + mp.loggamma(k + 1)) / k
+        for _ in range(20):
+            x = mp.exp(root)
+            slope = -mp.exp(k * root - x - mp.loggamma(k))
+            step = (mp.gammainc(k, x, mp.inf, regularized=True) - p) / slope
+            root -= step
+            if abs(step) < mp.mpf(10) ** (-mp.mp.dps // 2):
+                break
+        else:
+            raise ArithmeticError(f"no quantile at p = {p}, sigma = {sigma}, q = {q}")
         return mp.exp(mu + sigma * (root - mp.log(k)) / q)
 
 

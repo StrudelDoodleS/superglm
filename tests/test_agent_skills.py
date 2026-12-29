@@ -151,12 +151,18 @@ def _owner(node: ast.expr) -> Any:
     return None
 
 
+@cache
+def _module_source(module_name: str) -> str:
+    return inspect.getsource(sys.modules[module_name])
+
+
+@cache
 def _has(owner: Any, name: str) -> bool:
     if hasattr(owner, name) or not inspect.isclass(owner):
         return hasattr(owner, name)
     modules = {base.__module__ for base in owner.__mro__ if base.__module__.startswith("superglm")}
     set_on_self = rf"\bself\.{name}\b\s*(:[^=\n]+)?=[^=]"
-    return any(re.search(set_on_self, inspect.getsource(sys.modules[m])) for m in modules)
+    return any(re.search(set_on_self, _module_source(m)) for m in modules)
 
 
 def _accepts(function: ast.expr, keyword: str) -> bool:
@@ -170,6 +176,37 @@ def _accepts(function: ast.expr, keyword: str) -> bool:
     )
 
 
+@cache
+def _cached_book(n: int = 9_000, n_claims: int = 5_000) -> dict[str, Any]:
+    return snippet_names(n, n_claims)
+
+
+def _fresh_names(n: int, n_claims: int) -> dict[str, Any]:
+    return {
+        k: v.copy() if isinstance(v, (pd.DataFrame, pd.Series, np.ndarray)) else v
+        for k, v in _cached_book(n, n_claims).items()
+    }
+
+
+@cache
+def _base_options() -> tuple[frozenset[str], frozenset[str]]:
+    names, _ = _package_names()
+    book = _cached_book(600, 200)
+    columns = set(book["book"]) | set(book["claims"])
+    levels = {str(v) for c in ("Region", "VehBrand", "VehGas") for v in book["df"][c].unique()}
+    words = frozenset(
+        columns
+        | levels
+        | set(book)
+        | set(RECEIVERS)
+        | set(dir(builtins))
+        | names
+        | set(dir(model_selection))
+    )
+    options = words | frozenset(re.findall(r"""["'](\w+)["']""", _source()))
+    return words, options
+
+
 def _unknown_names(text: str) -> list[str]:
     """Return inline code spans naming symbols, keywords or options absent from the package.
 
@@ -178,13 +215,10 @@ def _unknown_names(text: str) -> list[str]:
     identifiers standing alone. Positional placeholders inside call arguments are unchecked.
     """
     names, _ = _package_names()
-    book = snippet_names(600, 200)
-    columns = set(book["book"]) | set(book["claims"])
-    levels = {str(v) for c in ("Region", "VehBrand", "VehGas") for v in book["df"][c].unique()}
+    base_words, base_options = _base_options()
     own = set(re.findall(r"\w+", "\n".join(code for _, code in _fences(text))))
-    words = own | columns | levels | set(book) | set(RECEIVERS) | set(dir(builtins)) | names
-    words |= set(dir(model_selection))
-    options = words | set(re.findall(r"""["'](\w+)["']""", _source()))
+    words = own | base_words
+    options = own | base_options
     unknown = []
     for span in dict.fromkeys(re.findall(r"`([^`\n]+)`", _prose(text))):
         if re.fullmatch(r"[\w./*-]+\.(md|py|txt|log|json|joblib|parquet|xlsx)", span):
@@ -279,46 +313,57 @@ def test_skill_links_lead_somewhere(file: str) -> None:
     assert _broken_links(file) == []
 
 
-@pytest.mark.parametrize("file", FILES)
-def test_a_skill_names_only_what_exists(file: str) -> None:
+def test_a_skill_names_only_what_exists() -> None:
     """Renamed or removed APIs, options or editor controls would leave an agent emitting failing code or naming controls absent from the page."""
-    text = _read(file)
-    assert _unknown_names(text) == []
-    if file.startswith("superglm-editor/"):
-        assert _unknown_controls(text) == []
+    texts = {file: _read(file) for file in FILES}
+    assert {file: _unknown_names(text) for file, text in texts.items()} == {f: [] for f in FILES}
+    for file in FILES:
+        if file.startswith("superglm-editor/"):
+            assert _unknown_controls(texts[file]) == [], file
+
+
+MADE_UP = (
+    "`sg.CollapsedLevels`",
+    "`model.predict_quantile(X, 0.9)`",  # Exists on SuperLSS, not SuperGLM.
+    "`lss.prediction_interval(X)`",
+    "`sg.compare(new, old, X, y, cluster=)`",
+    '`sg.s("DrivAge", kind="thinplate")`',
+    '`S.stage_structural("amalgamate", term, {})`',
+    "`fit_remll`",
+    "`.predict_tail(X)`",
+)
 
 
 @pytest.mark.pins_behaviour
-@pytest.mark.parametrize(
-    "wrong",
-    [
-        "`sg.CollapsedLevels`",
-        "`model.predict_quantile(X, 0.9)`",  # Exists on SuperLSS, not SuperGLM.
-        "`lss.prediction_interval(X)`",
-        "`sg.compare(new, old, X, y, cluster=)`",
-        '`sg.s("DrivAge", kind="thinplate")`',
-        '`S.stage_structural("amalgamate", term, {})`',
-        "`fit_remll`",
-        "`.predict_tail(X)`",
-    ],
-)
-def test_the_name_check_finds_a_made_up_name(wrong: str) -> None:
+def test_the_name_check_finds_a_made_up_name() -> None:
     """Pins the name and control checkers so a made-up API name or editor label cannot slip past silently."""
     right = '`sg.s("DrivAge", k=10)`, `lss.predict_quantile(X, 0.9)`, `offset=`, `.jump(at=70)`'
     assert _unknown_names(right) == []
-    assert len(_unknown_names(f"{right}, {wrong}")) == 1
+    found = {wrong: len(_unknown_names(f"{right}, {wrong}")) for wrong in MADE_UP}
+    assert found == dict.fromkeys(MADE_UP, 1)
     assert _unknown_controls("**Refit**, **Melt**") == ["Melt"]
+
+
+_SNIPPET_SIZES = {
+    "superglm/SKILL.md": (1_500, 250),
+    "superglm/references/terms.md": (1_500, 250),
+    "superglm/references/fits.md": (1_500, 1_500),
+    "superglm/references/checks.md": (1_500, 400),
+    "superglm-editor/SKILL.md": (600, 100),
+}
 
 
 @pytest.mark.parametrize("file", FILES)
 def test_skill_snippets_run(file: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A broken Python snippet would mislead an agent into generating failing code; runs every fence in order per file against the synthetic book."""
     monkeypatch.chdir(tmp_path)
-    names = snippet_names()
     fences = [
         (line, code) for line, code in _fences(_read(file)) if not code.startswith(EDITOR_SCRIPT)
     ]
     assert fences or file.endswith("controls.md")
+    if not fences:
+        return
+    names = _fresh_names(*_SNIPPET_SIZES.get(file, (1_500, 400)))
     for line, code in fences:
         program = compile("\n" * line + code, str(SKILLS / file), "exec")
         wanted = re.match(r"# raises (\w+): (.+)", code)
@@ -334,7 +379,7 @@ def test_skill_snippets_run(file: str, tmp_path: Path, monkeypatch: pytest.Monke
 def test_the_step_recipe_gives_the_factor_asked_for(kind: str) -> None:
     """Verifies that the documented ``select_x`` half-step shift applies cleanly on top of prior edits across every spline kind, without spilling across the edge or moving other terms."""
     assert 'select_x("DrivAge", 59.5, 200)' in _editor_fence('select_x("DrivAge", 59.5, 200)')
-    names = snippet_names(3_000, 1_000)
+    names = _cached_book(800, 100)
     df, y, exposure = names["df"], names["y"], names["exposure"]
     terms = [
         sg.s("DrivAge", k=10, kind=kind),
@@ -378,7 +423,7 @@ def _ask(address: str, path: str, body: dict[str, Any] | None = None) -> int:
 def test_the_script_that_leaves_an_editor_open(tmp_path: Path) -> None:
     """A broken launcher would shut down the editor before the user opens it, drop token protection, or lose browser edits on exit."""
     (tmp_path / "open_editor.py").write_text(_editor_fence(EDITOR_SCRIPT), encoding="utf-8")
-    names = snippet_names()
+    names = _cached_book(400, 50)
     df, y, exposure = names["df"], names["y"], names["exposure"]
     model = sg.SuperGLM(family="poisson", terms=[sg.s("DrivAge", k=8), sg.cat("VehBrand")])
     model.fit_reml(df, y, offset=np.log(exposure))
@@ -406,7 +451,7 @@ def test_the_script_that_leaves_an_editor_open(tmp_path: Path) -> None:
         assert time.monotonic() < last, (
             "Editor server kept responding after the finished marker appeared"
         )
-        time.sleep(0.2)
+        time.sleep(0.05)
     edited = joblib.load(tmp_path / "edited.joblib")
     ratio = edited.predict(df) / model.predict(df)
     assert (np.abs(ratio - 1) > 0.01).tolist() == (df["VehBrand"] == "B3").tolist()

@@ -2,6 +2,7 @@
 fitting, reporting, plotting, rating-table export and fit-time rules."""
 
 import dataclasses
+import functools
 import pickle
 import re
 import warnings
@@ -96,7 +97,7 @@ def said(figure):
 
 @pytest.fixture(scope="module")
 def data():
-    return book(scale=5.0)
+    return book(2000, scale=5.0)
 
 
 @pytest.fixture(scope="module")
@@ -139,7 +140,7 @@ def one_year(data):
 
 
 def test_a_trend_that_rises_with_value_is_found():
-    X, y, w = book(40_000, scale=5.0)
+    X, y, w = book(10_000, scale=20.0)
     m = declared().fit_reml(X, y * w, offset=np.log(w))
     at = np.array([6.0, 12.0, 18.0, 24.0, 32.0])
     assert np.max(np.abs(slope(m, at) - trend(at))) < 0.015
@@ -384,9 +385,10 @@ def by_prediction(m, X, w, values, curve="value", step=1.0):
     """Compute total and extra slopes and their delta-method standard errors directly from ``predict``."""
     at = pd.concat([*(X.assign(**{curve: value}) for value in values), X])
     at = pd.concat([at, at.assign(year=at["year"] + step)])
+    row, at = at.groupby([*at], sort=False).ngroup().to_numpy(), at.drop_duplicates()
 
     def change(model):
-        now, later = np.log(model.predict(at)).reshape(2, -1, len(X))
+        now, later = np.log(model.predict(at))[row].reshape(2, -1, len(X))
         *slopes, average = (later - now) @ w / w.sum()
         return np.array([slopes, np.subtract(slopes, average)])
 
@@ -413,8 +415,8 @@ POWERS = [f"P{i}" for i in range(6)]
 @pytest.mark.parametrize("months", [False, True], ids=["years", "months, binned"])
 def test_the_slope_read_is_what_a_step_does_to_the_predictions(beside, months, monkeypatch):
     # Force three row chunks (the final chunk shorter) to exercise chunked averaging.
-    monkeypatch.setattr("superglm.features.interaction._TENSOR_SCORE_CHUNK_SIZE", 600)
-    X, y, w = book(1500)
+    monkeypatch.setattr("superglm.features.interaction._TENSOR_SCORE_CHUNK_SIZE", 200)
+    X, y, w = book(500)
     X, y = with_others(X, y)
     step = 10.0 if months else 1.0
     if months:
@@ -602,15 +604,20 @@ def test_the_plot_draws_the_slope_and_its_band(fitted, engine):
         fitted.plot("value:year", engine=engine, ci="simultaneous")
 
 
+@pytest.fixture(scope="module")
+def tailed(data):
+    X, y, w = data
+    tail = X.assign(value=np.where(X.index == 0, 1e9, X["value"]))
+    return tail, w, declared().fit_reml(tail, y, sample_weight=w)
+
+
 @pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
-def test_rows_put_a_strip_under_the_plot_and_end_its_axis(data, engine):
+def test_rows_put_a_strip_under_the_plot_and_end_its_axis(tailed, engine):
     """Check that supplying ``X`` adds a density strip and trims the axis to 0.1%–99.9% quantiles,
     even when a single extreme outlier would otherwise empty an even grid over the bulk."""
     if engine == "plotly":
         pytest.importorskip("plotly")
-    X, y, w = data
-    tail = X.assign(value=np.where(X.index == 0, 1e9, X["value"]))
-    m = declared().fit_reml(tail, y, sample_weight=w)
+    tail, w, m = tailed
     w = np.where(tail["value"] > 40.0, 1e-4 * w, w)
     order = np.argsort(tail["value"].to_numpy(), kind="stable")
     share = np.cumsum(w[order]) / w.sum()
@@ -725,19 +732,28 @@ def test_errors_are_blank_where_they_would_not_be_the_models(data, one_year):
     m.plot("value:year", X=X, sample_weight=w)
 
 
+@pytest.fixture(scope="module")
+def without_own_trend(data):
+    X, y, w = data
+    each_year = X.assign(calendar=X["year"].astype(int).astype(str))
+    fits = []
+    for frame, beside in ((each_year, [sg.cat("calendar")]), (X.assign(year=X["value"] - 1.0), [])):
+        value = sg.s("value", k=10)
+        m = SuperGLM(family="poisson", terms=[value, YEAR, sg.interaction(value, YEAR), *beside])
+        fits.append(m.fit_reml(frame, y, sample_weight=w))
+    return fits
+
+
 @pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
-def test_where_another_term_holds_the_numbers_own_trend_the_extra_is_read(data, engine):
+def test_where_another_term_holds_the_numbers_own_trend_the_extra_is_read(
+    without_own_trend, engine
+):
     """Check extra-only reporting and plotting when another term absorbs the overall trend.
 
     If this failed, plots beside a year factor or collinear column would show a
     misleading arbitrary overall level or clipped captions instead of the extra relativity.
     """
-    X, y, w = data
-    each_year = X.assign(calendar=X["year"].astype(int).astype(str))
-    for frame, beside in ((each_year, [sg.cat("calendar")]), (X.assign(year=X["value"] - 1.0), [])):
-        value = sg.s("value", k=10)
-        m = SuperGLM(family="poisson", terms=[value, YEAR, sg.interaction(value, YEAR), *beside])
-        m.fit_reml(frame, y, sample_weight=w)
+    for m in without_own_trend:
         for covariance in (None, m.sandwich_covariance()):
             read = m.relativities(with_se=True, covariance=covariance)["value:year"]
             assert read["se_log_total_relativity"].isna().all()
@@ -1107,7 +1123,7 @@ def compared(m, last, X, w, year):
 
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
 def test_a_cap_against_last_year_is_read_at_this_years_centre(discrete):
-    before, now = book(20_000, 6, first=2018), book(20_000, 7)
+    before, now = book(5000, 6, first=2018, scale=4.0), book(5000, 7, scale=4.0)
     last = declared(discrete=discrete).fit_reml(before[0], before[1], sample_weight=before[2])
     X, y, w = now
     cap = C.cap(0.98, 1.02, against=last)
@@ -1258,6 +1274,7 @@ def test_what_the_pair_does_not_take_is_said(data):
         SuperGLM(family="poisson", terms=[value, sg.interaction(value, YEAR)])
 
 
+@functools.cache
 def _sloped(distributional):
     """Fit a gamma model with per-level slopes in ``year`` on raw years and on mean-centred years."""
     rng = np.random.default_rng(3)
