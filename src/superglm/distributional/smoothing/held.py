@@ -318,11 +318,16 @@ def slopes_left(
     """
     _, _, curvature = held_response(layout, fit, determinant_inverse(layout, fit))
     bend = None
-    if held is not None:
-        curvature, bend = held.curvature, held.curvature - curvature
-    slopes = fit.terminal_score[list(layout.held)] if fit.held is None else fit.held[0]
     moves = layout.held_moves
     assert moves is not None
+    # Omit the anchor where the criterion curves materially downwards, avoiding indefinite
+    # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
+    if (
+        held is not None
+        and np.linalg.eigvalsh(moves.T @ held.curvature @ moves)[0] > -_NO_INFORMATION
+    ):
+        curvature, bend = held.curvature, held.curvature - curvature
+    slopes = fit.terminal_score[list(layout.held)] if fit.held is None else fit.held[0]
     # A column's own diagonal sees only its rows; the centred move also sees the intercept's rows.
     own = np.diag(curvature) * np.diag(moves) ** 2
     centred = moves.T @ curvature @ moves

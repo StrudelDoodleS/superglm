@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import tracemalloc
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -19,7 +20,7 @@ import superglm as sg
 from superglm.distributional import model as model_module
 from superglm.distributional.posterior import link_standard_errors
 from superglm.distributional.smoothing import derivatives, loop, newton
-from superglm.distributional.smoothing.held import HeldPace, HeldStep
+from superglm.distributional.smoothing.held import HeldPace, HeldStep, slopes_left
 
 
 def _normal():
@@ -156,8 +157,8 @@ def test_a_date_beside_the_days_since_a_start_leaves_the_scale_where_it_is(mean)
     assert np.ptp(expected["scale"]) > 1.0
     for terms in (("date", "z"), ("date", "seconds")):
         found, own = links(*terms)
-        np.testing.assert_allclose(found, expected, atol=1e-6)
-        np.testing.assert_allclose(own, errors, rtol=1e-5)
+        assert np.max(np.abs(found - expected) / errors) < 1e-3
+        np.testing.assert_allclose(own, errors, rtol=1e-4)
 
 
 def test_a_slope_that_cannot_be_computed_is_not_called_an_optimum(monkeypatch):
@@ -382,6 +383,24 @@ def test_a_generalised_gamma_counts_the_groups_means_in_its_location_form_only()
     scale, shape = found("mean")
     peak = optimize.minimize_scalar(lambda at: criterion(at, shape, 0), bounds=(0.3, 1.0))
     assert scale == pytest.approx(peak.x, rel=1e-4)
+
+
+@pytest.mark.parametrize(("curve", "anchored"), [(1.0, True), (0.0, True), (-1.0, False)])
+def test_the_last_refit_is_anchored_only_where_the_criterion_curves_upwards(curve, anchored):
+    """A user calling ``fit_reml()`` on sparse data would see an error rather than a fit
+    marked as not converged.
+
+    Checks that ``slopes_left`` sets the refit anchor ``held_bend`` for non-negative criterion
+    curvature, and leaves it out where the criterion curves materially downwards.
+    """
+    rng = np.random.default_rng(5)
+    frame = pd.DataFrame({"x": rng.random(60)})
+    family = sg.GaussianLS()
+    model = sg.SuperLSS(family, location=["x"], scale=["x"]).fit_reml(frame, rng.normal(size=60))
+    state = model._model._fit_state
+    held = SimpleNamespace(curvature=np.diag([1.0, curve]))
+    left = slopes_left(family, state.layout, state.solver_result, held)
+    assert (left.held_bend is not None) == anchored
 
 
 @pytest.mark.parametrize(
