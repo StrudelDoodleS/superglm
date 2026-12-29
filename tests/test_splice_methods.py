@@ -277,6 +277,7 @@ def test_split_answers_equal_split_splice_on_seed_544():
     _check_pins(_pinned_answers(splice, X.iloc[:3], u), pinned["answers"])
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_split_answers_equal_split_splice_with_terms_censoring_and_counts():
     """Pins a split splice's answers under REML, with terms, censoring and counts, as
@@ -336,6 +337,7 @@ def _every_answer(splice, rows, u):
     return answers
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("key", sorted(BODY_PINS))
 def test_gamma_and_log_normal_answers_keep_their_values_from_before_the_move(key):
@@ -951,9 +953,9 @@ def test_an_exceedance_that_releases_its_fit_state_fits_and_stays_released(book,
 def test_lambdas_reproduce_a_fit_and_unknown_names_are_refused(book):
     """Pins that ``lambdas_`` refits every piece at its strengths and rejects unknown names.
 
-    Because the unpenalised tail shape comes from the penalised likelihood in
-    ``fit`` and from LAML in ``fit_reml``, the tail predictions match closely
-    rather than identically.
+    Because the unpenalised tail shape and body scale come from the penalised likelihood in
+    ``fit`` and from LAML in ``fit_reml``, the predictions match closely rather than
+    identically.
     """
     X, y, censored, u = book
 
@@ -981,7 +983,7 @@ def test_lambdas_reproduce_a_fit_and_unknown_names_are_refused(book):
     reml = _quiet(splice().fit_reml, X, y, censored=censored)
     again = _quiet(splice().fit, X, y, censored=censored, lambdas=reml.lambdas_)
     assert again.lambdas_ == reml.lambdas_
-    np.testing.assert_allclose(again.body_.predict(X), reml.body_.predict(X), rtol=1e-5)
+    np.testing.assert_allclose(again.body_.predict(X), reml.body_.predict(X), rtol=1e-2)
     np.testing.assert_allclose(_answers(again, u), _answers(reml, u), rtol=5e-3)
 
     def refused(names, match):

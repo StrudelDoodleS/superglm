@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 from scipy.linalg import block_diag
 
 from superglm.distributional._common import readonly_float
-from superglm.distributional.predictor import CompiledPredictor
+from superglm.distributional.predictor import CompiledPredictor, PredictorExecutionPlan
 from superglm.group_matrix import DesignMatrix
 from superglm.links import Link
 from superglm.reml.penalty_algebra import _rebind_penalty_context, penalty_component_dense_matrix
@@ -62,8 +62,21 @@ class StackedLayout:
     held: tuple[int, ...] = ()
     # Column-wise basis of held moves whose maximum link change over training rows is 1.
     held_moves: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
+    # Weighted mean over training rows of pairwise link-change products for ``held_moves`` (plus ridge).
+    held_metric: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
     # Penalised-likelihood slopes kept at held columns at the LAML optimum (nan at an unbounded limit).
     held_slopes: tuple[float, ...] | None = None
+    # Subset of ``held`` belonging to a scale parameter; stepped with averaged second derivatives
+    # (``smoothing.held``), whereas other held columns take full LAML second derivatives on Hessian passes.
+    held_scales: tuple[int, ...] = ()
+    # Quadratic tilt ``(B, centre)`` subtracting ``0.5 * (t - centre)' B (t - centre)`` alongside
+    # ``held_slopes`` so the final covariance refit carries the criterion's curvature on held columns.
+    held_bend: tuple[NDArray[np.float64], NDArray[np.float64]] | None = field(
+        default=None, compare=False, repr=False
+    )
+    # Projection onto held directions informed by the data; drops moves affecting only unestimated
+    # scale rows (``smoothing.held.informed``), or ``None`` when every held direction is informed.
+    held_informed: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         predictor_names = tuple(state.name for state in self.predictors)
@@ -123,6 +136,45 @@ class StackedLayout:
             if state.name == name:
                 return state
         raise KeyError(f"unknown predictor {name!r}")
+
+    @property
+    def of_scale(self) -> NDArray[np.bool_]:
+        """Return a boolean mask over ``held`` selecting columns in ``held_scales``."""
+        return np.isin(self.held, self.held_scales)
+
+    def tilt(self, coefficients: NDArray) -> float:
+        """Return the linear and quadratic tilt subtracted from the log-likelihood at ``coefficients``."""
+        if self.held_slopes is None:
+            return 0.0
+        held = coefficients[list(self.held)]
+        tilt = float(np.dot(np.nan_to_num(self.held_slopes), held))
+        if self.held_bend is not None:
+            bend, centre = self.held_bend
+            tilt += 0.5 * float((held - centre) @ bend @ (held - centre))
+        return tilt
+
+    def without_estimate(self) -> tuple[list[str], NDArray[np.intp]]:
+        """Return display names of unestimated scale levels and the affected coefficient indices.
+
+        An unestimated non-reference column is reported under its coefficient name; an
+        unestimated reference level is reported under its factor term because its scale
+        enters the intercept and every contrast of that factor.
+        """
+        names, columns = [], np.zeros(0, dtype=np.intp)
+        if self.held_informed is not None:
+            held, lost = np.array(self.held), np.eye(len(self.held)) - self.held_informed
+            alone = ~np.any(self.held_informed, axis=0)
+            names = [self.coefficient_names[at] for at in held[alone]]
+            columns = held[np.max(np.abs(lost), axis=1) > 1e-9 * np.max(np.abs(lost))]
+            for state in self.predictors:
+                own = np.setdiff1d(columns, held[alone]) - state.coefficient_slice.start
+                if state.intercept_index is not None and 0 in own:
+                    names += [
+                        f"{state.name}:{group.feature_name}[reference level]"
+                        for group in state.groups
+                        if np.any((own > group.start) & (own <= group.end))
+                    ]
+        return names, columns
 
     def penalty_matrix(
         self, lambdas: Mapping[str, float], levels: tuple[slice, ...] = ()
@@ -264,22 +316,38 @@ def _embed_component(
 
 # Parameter roles and names whose likelihood flattens towards a simpler limiting family:
 # size (Poisson), tail shape (exponential or log-normal), Tweedie power, and untied extra_zero.
-# Scales, hurdle zero probabilities and tied zero predictors are excluded.
+# Hurdle zero probabilities and tied zero predictors are excluded.
 _LIMITED_ROLES = frozenset({"size", "shape", "power"})
 _EXTRA_ZEROS = "extra_zero"
+# Scale parameter roles paired with the power of the scale dividing the first parameter's
+# Fisher information (for example, sigma^2 for a standard deviation, phi^1 for a dispersion).
+# Their likelihood peaks at the fitted level and understates spread by the level's degrees of
+# freedom. A family's first parameter is always its level, regardless of role.
+SCALE_POWERS = {"scale": 2.0, "dispersion": 1.0}
 
 
-def with_held(layout: StackedLayout, family: Any) -> StackedLayout:
-    """Return ``layout`` with unpenalised boundary-prone parameter columns marked as ``held``.
+def with_held(
+    layout: StackedLayout, family: Any, weights: NDArray[np.float64], *, scales: bool
+) -> StackedLayout:
+    """Return ``layout`` with unpenalised outer-estimated parameter columns marked as ``held``.
 
     Marks every column not reached by an active smoothing penalty (intercepts,
     unpenalised terms and the unpenalised linear part of a smooth) for any
-    parameter in ``_LIMITED_ROLES`` or named ``_EXTRA_ZEROS``. Penalised columns
+    parameter in ``_LIMITED_ROLES`` or named ``_EXTRA_ZEROS``. When ``scales``
+    is true, also marks scale and dispersion parameters (after the first
+    parameter) so LAML estimates them as REML does (for a single Gaussian
+    ``scale``, ``scale**2 = RSS / (n - p)``). Mean-parametrised families with
+    ``mean_needs_law`` (such as ``GeneralizedGammaLSS()``) keep their scale
+    inside inner fits because a negative shape with ``scale * |shape| >= 1`` has
+    no finite mean, so a fit at a held scale may lack a mode. Penalised columns
     remain integrated so a term that shrinks to zero leaves the fit unchanged.
     Returns ``layout`` unchanged for families without continuous curvature (such
-    as the two-piece families).
+    as the two-piece families) and for multi-response families without a scalar
+    ``response_support``, whose parameters are all levels and carry user labels.
     """
-    if not getattr(getattr(family, "capabilities", None), "continuous_curvature", False):
+    if getattr(family, "response_support", None) is None or not getattr(
+        getattr(family, "capabilities", None), "continuous_curvature", False
+    ):
         return layout
     free = np.ones(layout.n_coefficients, dtype=np.bool_)
     for part in layout.penalties:
@@ -287,31 +355,81 @@ def with_held(layout: StackedLayout, family: Any) -> StackedLayout:
             omega = np.ones((1, 1)) if part.omega_ssp is None else part.omega_ssp
             block = free[part.group_sl]
             block &= np.tile(~np.any(omega != 0.0, axis=1), len(block) // len(omega))
+    scales = scales and not getattr(family, "mean_needs_law", False)
     held: list[int] = []
-    blocks = []
+    held_scales: list[int] = []
+    blocks, metrics = [], []
     for state, parameter in zip(layout.predictors, family.parameters, strict=True):
-        if parameter.role in _LIMITED_ROLES or parameter.name == _EXTRA_ZEROS:
+        scale = scales and parameter.role in SCALE_POWERS and state is not layout.predictors[0]
+        if scale or parameter.role in _LIMITED_ROLES or parameter.name == _EXTRA_ZEROS:
             own = np.flatnonzero(free[state.coefficient_slice])
-            held += (own + state.coefficient_slice.start).tolist()
-            blocks.append(_link_moves(state, own))
-    return replace(layout, held=tuple(held), held_moves=block_diag(*blocks)) if held else layout
+            columns = (own + state.coefficient_slice.start).tolist()
+            held += columns
+            held_scales += columns if scale else []
+            moves, metric = _link_moves(state, own, weights)
+            blocks.append(moves)
+            metrics.append(metric)
+    if not held:
+        return layout
+    return replace(
+        layout,
+        held=tuple(held),
+        held_moves=block_diag(*blocks),
+        held_metric=block_diag(*metrics),
+        held_scales=tuple(held_scales),
+    )
 
 
-def _link_moves(state: PredictorState, columns: NDArray[np.intp]) -> NDArray[np.float64]:
-    """Return a column-wise basis of moves whose largest link change across training rows is 1.
+def _link_moves(
+    state: PredictorState, columns: NDArray[np.intp], weights: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Return a unit-step basis for held moves and their weighted mean-product metric.
 
-    Non-intercept columns beside an intercept are centred about their training mean
-    so covariate units and origin shifts do not affect held step lengths.
+    Each basis column has maximum link change 1 across training rows, with
+    non-intercept columns beside an intercept centred at their weighted training
+    mean so covariate units and origin shifts do not affect held step lengths.
+    The metric is the sample-weight average of pairwise link-change products
+    across rows, plus a small ridge to separate collinear columns.
     """
-    beside = int(state.intercept_index is not None)
+    beside, total = int(state.intercept_index is not None), float(np.sum(weights))
     moves = np.eye(len(columns))
     for at in range(beside, len(columns)):
         column = state.design.matvec(np.eye(1, state.design.p, columns[at] - beside)[0])
-        centre = float(np.mean(column)) if beside and np.ptp(column) > 0.0 else 0.0
+        centre = float(weights @ column) / total if beside and np.ptp(column) > 0.0 else 0.0
         largest = float(np.max(np.abs(column - centre))) or 1.0
         moves[0, at] -= beside * centre / largest
         moves[at, at] = 1.0 / largest
-    return moves
+    own = np.zeros((state.design.p + beside, len(columns)))
+    own[columns] = moves
+    # Ridge small against one row in a million (1e-6) yet above centring round-off for large
+    # origins, keeping the metric positive definite with collinear columns.
+    ridge = 1e-10 + 10.0 * np.finfo(np.float64).eps * float(np.sum(np.abs(moves[:beside])))
+    return moves, link_products(state, own, weights) / total + ridge * np.eye(len(columns))
+
+
+def predictor_values(state: PredictorState, coefficients: NDArray) -> NDArray[np.float64]:
+    """``X c`` for one predictor's coefficients, its intercept implicit and no offset."""
+    intercept = state.intercept_index is not None
+    values = np.full(state.design.n, coefficients[0] if intercept else 0.0, dtype=np.float64)
+    if state.design.p:
+        values += state.design.matvec(coefficients[int(intercept) :])
+    return values
+
+
+def link_products(
+    state: PredictorState, moves: NDArray[np.float64], weights: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Return ``(X moves)' diag(weights) (X moves)`` for ``moves`` in one predictor's coefficients.
+
+    Formed one move at a time rather than via the full Gram matrix of ``X``, which
+    scales quadratically in random-effect levels and loses precision on large-origin
+    columns such as timestamps.
+    """
+    plan = PredictorExecutionPlan(state.design, state.intercept_index is not None)
+    products = np.zeros_like(moves)
+    for at, move in enumerate(moves.T):
+        products[:, at] = plan.score(weights * predictor_values(state, move))
+    return moves.T @ products
 
 
 def build_stacked_layout(builds: Sequence[CompiledPredictor]) -> StackedLayout:

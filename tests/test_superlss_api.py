@@ -1665,6 +1665,7 @@ def test_fit_reml_outer_defaults_to_the_finish_and_is_validated() -> None:
     assert forced.config.outer == "efs+newton"
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize(
     "options",
     [

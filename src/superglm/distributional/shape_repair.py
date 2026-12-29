@@ -15,7 +15,8 @@ parameter's link scale, in the same metric: the penalized curvature at the coeff
 repaired, the fit's own at the fit, on the term, with that parameter's intercept profiled
 (``_term_precision``, ``_curvature_at``). The basis carries the fit's centring, so a repair keeps
 the term's training mean on that scale; the parameter's intercept is then re-estimated on the
-joint likelihood of the retained rows with every term and every other parameter held, or
+joint likelihood of the retained rows (less ``StackedLayout.tilt``, the REML adjustment
+``fit_reml`` leaves on held parameters) with every term and every other parameter held, or
 for a log-linked mean shifted to keep the training rows' predicted total (``_final_intercepts``). A
 projection the dropped term beats is continued as SuperGLM continues one
 (``_continued_repair``), and where no curve the rule allows beats it, the term is published
@@ -259,14 +260,14 @@ def _profiled_merit(
     *,
     eta_base: NDArray[np.float64] | None = None,
 ) -> tuple[float, float, int | None]:
-    """The intercept shift that maximizes the joint log-likelihood, and the penalized merit there.
+    """The intercept shift that maximises the joint log-likelihood, and the penalised merit there.
 
-    Every term and other parameter is held at ``coefficients``; the merit is the fit's own
-    negative log-likelihood on the retained rows plus half its penalty quadratic. A shift no
-    better than rounding, or for a parameter with no intercept, is not taken. The merit is
-    infinite where a retained row has no valid parameters; the third value counts those rows
-    (``None`` where the parameters or the likelihood cannot be evaluated at all). ``dropped``
-    names a term of ``parameter`` whose coefficients are zero, so that its basis is not scored.
+    Every term and other parameter is held at ``coefficients``; the merit is the fit's own negative
+    log-likelihood on the retained rows plus half its penalty quadratic and ``StackedLayout.tilt``.
+    A shift no better than rounding, or for a parameter with no intercept, is not taken. The merit
+    is infinite where a retained row has no valid parameters; the third value counts those rows
+    (``None`` where the parameters or the likelihood cannot be evaluated at all). ``dropped`` names
+    a term of ``parameter`` whose coefficients are zero, to leave out.
 
     Raises ``RuntimeError`` when the likelihood still improves where the shift leaves
     float64's range, so that no intercept could be re-estimated.
@@ -287,6 +288,12 @@ def _profiled_merit(
         else eta_base
     )
     penalty = 0.5 * float(coefficients @ np.asarray(fitted.result.penalty) @ coefficients)
+    along = np.zeros(len(coefficients))
+    if state.intercept_index is not None:
+        along[state.intercept_index] = 1.0
+    # The tilt is quadratic in the intercept shift, so three points determine its slope and curvature.
+    below, tilt, above = (fitted.layout.tilt(coefficients + h * along) for h in (-1.0, 0.0, 1.0))
+    push, bend = 0.5 * (above - below), above - 2.0 * tilt + below
     unit = _intercept_scale(eta[:, column], reach)
     # A probe moves only this parameter's column of eta, so every other parameter is formed
     # once, from the same column by the same operations as ``parameters_from_eta``; one with
@@ -365,13 +372,16 @@ def _profiled_merit(
             failed = None if found is None else ~np.isfinite(found)
             invalid[t] = failed
             whole = found is not None and failed is not None and not failed.any()
-            values[t] = -float(np.sum(found, dtype=np.float64)) if whole else np.inf
+            shift = unit * t
+            left = tilt + (push + 0.5 * bend * shift) * shift
+            values[t] = left - float(np.sum(found, dtype=np.float64)) if whole else np.inf
             if whole:
                 sizes[t] = float(np.sum(np.abs(found), dtype=np.float64))
             if derivatives:
                 slopes[t] = None
                 if found is not None and local is not None:
-                    slope, curvature = -unit * local[0], -unit * (unit * local[1])
+                    slope = unit * (push + bend * shift - local[0])
+                    curvature = unit * (unit * (bend - local[1]))
                     if np.isfinite(slope) and np.isfinite(curvature):
                         size = float(np.sum(np.abs(found), dtype=np.float64))
                         slopes[t] = (slope, curvature, size)

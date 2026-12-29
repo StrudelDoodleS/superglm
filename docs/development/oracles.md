@@ -199,6 +199,10 @@ Every density below, together with its derivatives, is checked on every pull req
 | `fit_reml`, `SuperGLM` | mgcv | Poisson, gamma, Gaussian, binomial and Tweedie above | | PR |
 | `fit_reml`, `SuperLSS` | mgcv | Gaussian, gamma, multinomial and Poisson hurdle above | | PR |
 | | mgcv, glmmTMB | Other families above | | sweep |
+| A scale by `fit_reml`, `SuperLSS` | glmmTMB (`REML = TRUE`) | Gaussian sigma by group or numeric covariate, and gamma CV by group, beside a random effect: scale 1e-4, random-effect SD 1e-3 | `test_lss_scale_reml.py`; `scale_reml_reference.R` | PR |
+| | mgcv | Single Gaussian sigma beside three curves against `gaussian()`: sigma squared 1e-5. Negative binomial `nb()` size, and Tweedie `tw()` dispersion and power, beside a 40-level factor with nothing to smooth: 5e-4 | `test_outside_answers.py`, `test_lss_scale_reml.py` | PR |
+| | own reference | Closed forms (RSS / (n - p), balanced groups, one sigma per group, log-normal, Grubbs 1948 two-instrument model) and location-parametrised generalised gamma with groups (criterion minimised over scale and shape): 1e-3 | `test_lss_scale_reml.py` | PR |
+| | none | Variance of a random effect inside a scale beside a mean random effect with few rows per level: half to a fifth of the truth, as in mgcv's `gaulss` (open fault) | | |
 | `fit_ncv` | mgcv | Gaussian and Poisson, five ways of holding out: score, fit, standard errors | `test_fit_ncv_mgcv.py`; `ncv_mgcv_reference.py`, `ncv_mgcv_reference.R` | PR |
 | | mgcv | Poisson with an offset, leaving out rows or groups: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | | none | Other families | | |
@@ -291,6 +295,7 @@ These known differences between libraries can look like faults when comparing fi
 - The log-likelihood it prints for a multinomial is higher than ours by one for each row of the reference class.
 - With a repeated column it drops one and shows zero; we say which are not determined.
 - `gammals()` curves the logarithm of the dispersion, which is twice our logarithm of the CV, and has a lower limit on it.
+- `gaulss()` and `gammals()` estimate the scale at the fitted means. `fit_reml()` estimates unpenalised scale terms (intercept, factors and linear terms) on the REML criterion, as mgcv's `gaussian()` and `Gamma()` do for a single scale, so ours is larger by about `edf / (2n)` (0.23 to 0.44 of a standard error on 1,200 rows). Comparison tests against `gaulss()` and `gammals()` match their scale convention explicitly.
 
 **glmmTMB**
 

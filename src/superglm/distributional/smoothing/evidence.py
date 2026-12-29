@@ -140,6 +140,10 @@ def _fresh_raw_evidence(
             convergence_evidence.append(abs(raw_step))
         elif name in capped_names and (raw_step > 0.0 or raw_step < -config.tolerance):
             convergence_evidence.append(abs(raw_step))
+        elif raw_step < -1.0 and abs(update.stationarity_log_residuals[name]) <= config.tolerance:
+            # The log residual also vanishes on a flat large-lambda plateau where the curve is
+            # already straight; keep moving when the raw update pulls inward by more than a factor e.
+            convergence_evidence.append(-raw_step)
     maximum = max(convergence_evidence, default=0.0)
     unresolved_upper_bound = tuple(
         name for name in judged_names if name in capped_names and update.raw_log_steps[name] > 0.0

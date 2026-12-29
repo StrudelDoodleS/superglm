@@ -81,7 +81,9 @@ def _terminal_derivative_arguments(fitted: DenseDistributionalModel) -> tuple:
         rows.likelihood_weights,
         COMPLETE_OBSERVATION,
     )
-    return (fitted.family, fitted.layout, rows.response, plan), {
+    # The search averages a held scale's second derivatives; covariance uses exact derivatives.
+    layout = dataclasses.replace(fitted.layout, held_scales=())
+    return (fitted.family, layout, rows.response, plan), {
         "lambdas": fitted.lambdas,
         "fit": fitted.result,
         "dense_matrices": dense_predictor_matrices(fitted.layout),
@@ -109,6 +111,7 @@ def _published_model(
         fitted.smoothing,
         smoothing_hessian=resolved_hessian,
         smoothing_hessian_certificate=resolved_certificate,
+        smoothing_response=derivatives.response,
     )
     state = dataclasses.replace(fitted.fit_state, smoothing=smoothing)
     return DenseDistributionalModel(family=fitted.family, _fit_state=state)
@@ -249,6 +252,7 @@ def test_retained_stationary_fit_replays_exact_hessian_without_mutation(stationa
     assert fitted.smoothing.smoothing_hessian is None
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_binned_stationary_fit_replays_the_stored_terminal_gradient(monkeypatch) -> None:
     """A discretised fit's replay reads the rows its endgame read, whatever matrices it
     builds (here chunks of 97 rows, which the dense route sums in another order), so its

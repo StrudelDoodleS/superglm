@@ -27,20 +27,24 @@ def spline_book():
     y = 2 * u + np.sin(3 * u) + np.tile([1, -1, -1, 1], 256)
     frame = pd.DataFrame({"u": u, "x": x, "z": z})
     grid = pd.DataFrame({"u": np.linspace(u.min(), u.max(), 101), "x": 0.0, "z": 0.0})
-    # The profiled minimum of V is at 2.6423. Fit the explicitly reduced
-    # model there, independently of the smoothing search and alias selection.
+    # Closed-form REML of the reduced model reaches its minimum at lambda 2.638841, with sigma
+    # 1.003799 and 7.525773 mean degrees of freedom. Fit the explicitly reduced model there
+    # independently of the smoothing search and alias selection: ``fit()`` uses the likelihood
+    # variance RSS / n, so reproducing the same curve requires scaling lambda by n / (n - edf).
     family = GaussianLS(scale_floor=0)
     reference = SuperLSS(
         family,
         family.location(s("u", kind="cr", k=8), term("x", Numeric())),
         family.scale(),
         discrete=False,
-    ).fit(frame, y, lambdas={"location:u#wiggle": 2.6423})
+    ).fit(frame, y, lambdas={"location:u#wiggle": 2.638841 * len(y) / (len(y) - 7.525773)})
     return frame, y, grid, reference.predict(grid)
 
 
 @pytest.mark.parametrize("outer", ["efs", "efs+newton"])
-@pytest.mark.parametrize("start,cancel", [(1.0, False), (1e10, False), (1e10, True)])
+@pytest.mark.parametrize(
+    "start,cancel", [(1.0, False), (1e9, False), (1e10, False), (1e11, False), (1e10, True)]
+)
 def test_an_unrelated_alias_preserves_the_interior_spline(
     spline_book, outer, start, cancel, monkeypatch
 ):
@@ -78,9 +82,10 @@ def test_an_unrelated_alias_preserves_the_interior_spline(
     ).fit_reml(frame, y, initial_lambda=start, max_lambda=1e12, practical_reml=False, outer=outer)
     fitted = model._require_fitted().fit_state.smoothing
     assert fitted.converged
-    assert fitted.lambdas["location:u#wiggle"] == pytest.approx(2.6423, abs=0.003)
-    assert fitted.objective == pytest.approx(1476.94271, abs=1e-5)
-    assert model.result_.total_effective_df == pytest.approx(8.531, abs=0.001)
+    assert fitted.lambdas["location:u#wiggle"] == pytest.approx(2.638841, abs=0.003)
+    assert fitted.objective == pytest.approx(1473.11670, abs=1e-5)
+    assert model.result_.total_effective_df == pytest.approx(8.52577, abs=0.001)
+    assert model.predict_parameters(grid)["scale"].iloc[0] == pytest.approx(1.003799, abs=5e-5)
     np.testing.assert_allclose(model.predict(grid), reference_curve, rtol=0, atol=5e-5)
 
 

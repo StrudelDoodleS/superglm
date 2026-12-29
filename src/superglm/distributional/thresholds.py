@@ -904,8 +904,10 @@ def threshold_stability(
         candidate is fitted. A fitted tail is refitted with its recorded method
         (``fit`` or ``fit_reml``) and keywords, such as fixed ``lambdas``; an
         unfitted tail is fitted with ``fit_reml``, which chooses the smoothing
-        of any curves in it. With no tail, the classical one-scale, one-shape
-        tail is fitted with ``fit``. A :class:`~superglm.Splice` stands for its
+        of any curves in it and estimates the tail shape on the same LAML
+        criterion, so even an unpenalised tail differs slightly from the
+        classical maximum-likelihood fit. With no tail, the classical
+        one-scale, one-shape tail is fitted with ``fit``. A :class:`~superglm.Splice` stands for its
         tail: its fitted ``tail_`` once it is fitted, else the tail it
         declares. ``tail`` itself is never fitted or modified.
     sample_weight : array-like of shape (n_claims,), optional

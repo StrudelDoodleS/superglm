@@ -81,13 +81,17 @@ from superglm.distributional.smoothing.held import (
     HeldPace,
     HeldStep,
     determinant_inverse,
+    held_log_determinant,
     held_response,
     held_step,
+    lacks_a_peak,
+    largest_change,
     least_held_step,
     slopes_left,
 )
 from superglm.distributional.smoothing.history import compact_coefficient_history
 from superglm.distributional.smoothing.initialization import (
+    _estimated,
     has_second_start,
     prepare_distributional_initialization,
 )
@@ -202,7 +206,6 @@ def _efs_result(
     endgame: NewtonEndgameOutcome | None = None,
     beyond_cap_components: tuple[str, ...] = (),
     stop_slope: StopSlope = StopSlope(),
-    held_slopes: tuple[float, ...] | None = None,
 ) -> DistributionalEFSResult:
     compact_coefficient_history(
         coefficient_fits, history, terminal_fit_index=terminal_fit_index, config=config
@@ -215,9 +218,11 @@ def _efs_result(
         certificate = dict(
             zip(derivatives.names, derivatives.gradient_certificate.tolist(), strict=True)
         )
-        hessian = derivatives.hessian
-        hessian_certificate = derivatives.hessian_certificate
-        response = derivatives.response
+        # With held scales the search uses averaged Hessians; corrected covariance replays a full pass.
+        if not layout.held_scales:
+            hessian = derivatives.hessian
+            hessian_certificate = derivatives.hessian_certificate
+            response = derivatives.response
     elif reason == "stationary" and not terminal_evidence.estimated_names:
         # Every estimated smoothing parameter is on a validated exact face.
         gradient, certificate, projected_norm = {}, {}, 0.0
@@ -262,19 +267,24 @@ def _efs_result(
         efs_stop_gradient=stop_slope.gradient,
         efs_stop_gradient_certificate=stop_slope.certificate,
         efs_stop_gradient_withheld=stop_slope.withheld,
-        held_slopes=held_slopes,
+        held_slopes=layout.held_slopes,
+        held_bend=layout.held_bend,
+        held_informed=layout.held_informed,
     )
 
 
 # The plateau finish's bar as a fraction of the plateau's stationarity tolerance.
 _FINISH_TOLERANCE = 0.1
-# The Newton iterations a plateau finish may spend. A finish past this count is on a
-# fit whose exact gradient gives it no quick way down, which keeps its plateau.
+# Maximum Newton iterations for a plateau finish without held coefficients; past this count
+# the exact gradient has no quick descent and the fit keeps its plateau. Held coefficients
+# defer fine steps under ``_HELD_IN_A_ROUND`` to the finish and are not capped here.
 _FINISH_ITERATIONS = 16
 
 
 # Minimum held-coefficient step (in local standard errors) taken inside a Fellner--Schall round.
 _HELD_IN_A_ROUND = 1.0
+# Maximum linear-predictor change below which the final tilted refit is treated as unchanged.
+_SAME_PREDICTORS = 1e-5
 
 
 class _OuterMode(NamedTuple):
@@ -489,6 +499,8 @@ def fit_distributional_efs(
     if not isinstance(outer_config, DistributionalEFSConfig):
         raise TypeError("efs_config must be DistributionalEFSConfig")
 
+    only_scales = layout.held == layout.held_scales != () and not _estimated(layout)
+
     def searched(bounded_as_complete: bool) -> DistributionalEFSResult:
         search = _SmoothingSearch(
             family,
@@ -500,7 +512,10 @@ def fit_distributional_efs(
             chunk_size,
             phase_recorder,
         )
-        search.fit_start(lambdas, initial, bounded_as_complete)
+        with np.errstate(all="ignore"):  # A scale on zero-scatter rows can underflow towards zero.
+            started = only_scales and search.start_from_the_likelihood(lambdas, initial)
+        if not started:
+            search.fit_start(lambdas, initial, bounded_as_complete)
         return search.run()
 
     first = searched(False)
@@ -554,8 +569,8 @@ class _SmoothingSearch:
         self.penalty_memo = _PenaltyEvaluationMemo()
         self.endpoint_derivatives = _EndpointDerivativeMemo()
         # ``fit_start`` sets the start (``initial_lambdas``, ``initial_objective``) and the
-        # accepted state (``state``, ``estimated_names``, ``history``, ``coefficient_fits``);
-        # ``run`` sets ``endgame_config``, which carries the start's lambda units.
+        # accepted state (``state``, ``estimated_names``, ``history``, ``coefficient_fits``)
+        # and ``endgame_config``, which carries the start's lambda units.
         self.mode = _OUTER_MODES[outer_config.outer]
         self.accelerator = (
             WindowedTypeIIAnderson(
@@ -607,7 +622,11 @@ class _SmoothingSearch:
         self.endgame_stationary = False
         self.pending_cap: NewtonEndgameOutcome | None = None
         self.newton_budget = (
-            (_FINISH_ITERATIONS if self.mode.finishes_plateau else outer_config.max_iterations)
+            (
+                _FINISH_ITERATIONS
+                if self.mode.finishes_plateau and not layout.held
+                else outer_config.max_iterations
+            )
             if outer_config.max_newton_iterations is None
             else outer_config.max_newton_iterations
         )
@@ -629,19 +648,59 @@ class _SmoothingSearch:
         self.held_moved = False
         self.held_shift: tuple[DenseSolverResult, NDArray[np.float64]] | None = None
         self.held_pace = HeldPace(least_held_step(outer_config.stationarity_tolerance))
+        # Tilted layout of the accepted fit when held scales were free (``start_from_the_likelihood``),
+        # and whether the one-step correction already met the stopping bar.
+        self.left: StackedLayout | None = None
+        self.settled = False
+
+    def start_from_the_likelihood(
+        self, lambdas: Mapping[str, float] | None, initial: NDArray | None
+    ) -> bool:
+        """Start a scale-only unsmoothed fit with one warm tilted refit from the likelihood mode.
+
+        Both fits leave scales free; the second subtracts the slope and curvature
+        of ``0.5 * log|H_bb|`` evaluated at the first. Returns ``False`` when that
+        cannot be formed (unestimated scale, failed derivatives or non-convergence),
+        falling back to the standard held-scale start.
+        """
+        self.fit_start(lambdas, initial, free=True)
+        fit, held = self.state.fit, self._held_here() if self.state.fit.converged else None
+        if held is None:
+            return False
+        tilted = slopes_left(self.family, self.layout, fit, held)
+        if tilted.held_informed is not None:
+            return False
+        slopes = tuple(np.array(tilted.held_slopes) + held.gradient)
+        tilted = replace(tilted, held_slopes=slopes)
+        fit = self._tilted_fit(tilted, fit.coefficients + held.directions @ held.step, fit)
+        objective = self._objective_of(fit, self.state.lambdas) if fit.converged else None
+        if objective is None:
+            return False
+        objective -= tilted.tilt(fit.coefficients)
+        objective -= 0.5 * held_log_determinant(self.layout, fit)
+        self.coefficient_fits.append(fit)
+        self.state = replace(self.state, fit=fit, objective=objective, terminal_fit_index=1)
+        self.entry, self.left = None, tilted
+        # Over the step the subtracted determinant slope changes by roughly four times ``change``;
+        # require a safety margin of ten times ``change * held.length`` before skipping further steps.
+        change = largest_change(self.layout, held.step)
+        self.settled = 10.0 * change * held.length <= self.held_pace.least
+        return True
 
     def fit_start(
         self,
         lambdas: Mapping[str, float] | None,
         initial: NDArray | None,
         bounded_as_complete: bool = False,
+        free: bool = False,
     ) -> None:
         """Fit the start: its smoothing parameters, coefficients, objective and evidence.
 
         With ``bounded_as_complete=True``, a truncated or censored plan is read
         as complete rows only for starting smoothing parameters and the search
         box (via ``prepare_distributional_initialization``); the start fit
-        itself keeps the bounded likelihood.
+        itself keeps the bounded likelihood. With ``free=True``, held columns
+        are optimised freely at the penalised-likelihood mode.
         """
         with measure_phase(self.phase_recorder, "layout_penalty_assembly"):
             current_lambdas, initial, lambda_units = prepare_distributional_initialization(
@@ -664,7 +723,7 @@ class _SmoothingSearch:
         self.initial_lambdas = dict(current_lambdas)
         initial_fit = fit_dense_fixed_lambda(
             self.family,
-            self.layout,
+            replace(self.layout, held=()) if free else self.layout,
             self.y,
             self.likelihood_plan,
             initial_penalty,
@@ -674,7 +733,7 @@ class _SmoothingSearch:
             phase_recorder=self.phase_recorder,
             _reuse_session=self.reuse_session,
         )
-        self.coefficient_fits = [initial_fit]
+        self.coefficient_fits, self.entry = [initial_fit], None
         self.history: list[DistributionalEFSIteration] = []
         terminal_fit_index = 0
         current_fit = initial_fit
@@ -688,6 +747,8 @@ class _SmoothingSearch:
                 objective_tolerance=self.outer_config.objective_tolerance,
                 penalty_memo=self.penalty_memo,
             )
+            if free:
+                current_objective -= 0.5 * held_log_determinant(self.layout, initial_fit)
         self.initial_objective = current_objective
         del initial_fit  # current_fit and history own it until their live window ends.
         with measure_phase(self.phase_recorder, "efs_update_backtracking"):
@@ -708,6 +769,7 @@ class _SmoothingSearch:
             terminal_fit_index=terminal_fit_index,
         )
         self.estimated_names = terminal_evidence.estimated_names
+        self.endgame_config = _endgame_config(self.outer_config)
 
     def run(self) -> DistributionalEFSResult:
         """Search from the start fit until a phase returns the result."""
@@ -715,7 +777,6 @@ class _SmoothingSearch:
             while (result := self._unsearched_result()) is None:
                 pass
             return result
-        self.endgame_config = _endgame_config(self.outer_config)
         while True:
             compact_coefficient_history(
                 self.coefficient_fits,
@@ -752,7 +813,7 @@ class _SmoothingSearch:
             return False
         length, newton = held.length, held.step
         held = self.held_pace.step(held, held)
-        step = held.directions @ held.step
+        step, slope = held.directions @ held.step, -float(held.gradient @ held.step)
         for halving in range(self.outer_config.max_backtracks + 1):
             if 0.5**halving * length <= self.held_pace.least:
                 break
@@ -765,9 +826,16 @@ class _SmoothingSearch:
             if objective is None:
                 continue
             trial = _Trial(fit, len(self.coefficient_fits) - 1, self.state.lambdas, {}, objective)
-            if self._no_worse(trial):
+            before, after = rank_matched_objectives(
+                self.state.fit, self.state.objective, fit, objective
+            )
+            # Sufficient decrease (Nocedal and Wright 2006, sec. 3.1): reject gains under 1% of
+            # the predicted first-order drop so rounding noise cannot sustain tiny steps.
+            if before - after >= 0.01 * 0.5**halving * slope:
                 self._take(trial)
                 self.held_pace.last = None if halving else (newton, held.step)
+                self.held_pace.learn(0.5**halving)
+                self.left = None
                 self.endgame_due = self.handed_over = self.plateau_earned = False
                 self._active_set_changed()
                 self.held_moved = bool(
@@ -784,61 +852,105 @@ class _SmoothingSearch:
                 held = endgame.derivatives.held
         if held is None:
             if self.entry is None:
-                self.entry = entry_gradient(
-                    self.family,
-                    self.layout,
-                    self.y,
-                    self.likelihood_plan,
-                    state=self.state,
-                    config=self.endgame_config,
-                    phase_recorder=self.phase_recorder,
-                    reuse_session=self.reuse_session,
-                )
+                self.entry = self._derivatives_here()
             held = None if self.entry is None else self.entry.derivatives.held
         return held
 
-    def _read_held(self) -> tuple[float, ...]:
-        """Record terminal ``held_slopes`` and refit once at the accepted fit to restore held curvature.
+    def _derivatives_here(self, want_hessian: bool = False) -> EntryGradient | None:
+        """Return a LAML derivative pass at the accepted fit, or ``None`` if it cannot be formed."""
+        return entry_gradient(
+            self.family,
+            self.layout,
+            self.y,
+            self.likelihood_plan,
+            state=self.state,
+            config=self.endgame_config,
+            phase_recorder=self.phase_recorder,
+            reuse_session=self.reuse_session,
+            want_hessian=want_hessian,
+        )
+
+    def _exact_held(self) -> HeldStep | None:
+        """Return the full-Hessian held step when non-scale columns are held, or ``None``."""
+        if self.layout.held == self.layout.held_scales:
+            return None
+        exact = self._derivatives_here(want_hessian=True)
+        return None if exact is None else exact.derivatives.held
+
+    def _read_held(self) -> StackedLayout:
+        """Record terminal ``slopes_left`` and refit once at the accepted fit to restore held curvature.
 
         Estimating the held coefficients under their recorded slopes gives the published
         fit their covariance block and lets shape-constrained refits reproduce them,
         moving coefficients by less than the inner tolerance if at all.
         """
+        if self.left is not None:
+            return self.left
         ended = self.state.fit
-        slopes = slopes_left(self.family, self.layout, ended)
-        fit = fit_dense_fixed_lambda(
+        held = self._held_here() if self.layout.held_scales else None
+        # Without a likelihood peak the refit would drift; anchor it with the criterion's curvature.
+        if lacks_a_peak(self.family, self.layout, ended):
+            held = self._exact_held() or held
+        left = slopes_left(self.family, self.layout, ended, held)
+        fit = self._tilted_fit(left, ended.coefficients)
+        if ended.converged and not fit.converged:
+            assert fit.eta is not None and ended.eta is not None
+            # Near-zero scale on equal-value rows can mask the mean's score under rounding;
+            # keep convergence when the refit stays within ``_SAME_PREDICTORS`` of the start.
+            if np.max(np.abs(fit.eta - ended.eta)) < _SAME_PREDICTORS:
+                fit = replace(fit, converged=True, convergence_reason=ended.convergence_reason)
+        self.coefficient_fits[self.state.terminal_fit_index] = fit
+        self.state = replace(self.state, fit=fit)
+        return left
+
+    def _tilted_fit(
+        self,
+        layout: StackedLayout,
+        start: NDArray[np.float64],
+        source: DenseSolverResult | None = None,
+    ) -> DenseSolverResult:
+        """Refit from ``start`` with held columns free under the tilt recorded in ``layout``."""
+        ended = self.state.fit
+        return fit_dense_fixed_lambda(
             self.family,
-            replace(self.layout, held_slopes=slopes),
+            layout,
             self.y,
             self.likelihood_plan,
             ended.penalty,
-            initial=ended.coefficients,
+            initial=start,
             config=ended.config,
             chunk_size=self.chunk_size,
             phase_recorder=self.phase_recorder,
             coefficient_face=self.state.face,
             _reuse_session=self.reuse_session,
+            _reuse_source=source,
         )
-        self.coefficient_fits[self.state.terminal_fit_index] = fit
-        self.state = replace(self.state, fit=fit)
-        return slopes
 
     def _held_shift(self) -> NDArray[np.float64]:
         """Return the starting coefficient shift for a round's trial fits from the held step.
 
         Uses a Newton step on the penalised log-likelihood from the accepted fit (zeroed
         within ``_HELD_IN_A_ROUND`` standard errors so the endgame handles fine steps).
-        Without an endgame, switches to the LAML criterion step once inside ``handoff_step``.
+        Without an endgame, or when scales are held, switches to the LAML criterion step
+        once inside ``handoff_step``.
         """
         fit = self.state.fit
-        if not self.mode.has_endgame:
+        if not self.mode.has_endgame or self.layout.held_scales:
             near = self.state.evidence.maximum <= self.outer_config.handoff_step
             if near and (held := self._held_here()) is not None:
+                if self.mode.has_endgame and held.length <= _HELD_IN_A_ROUND:
+                    return np.zeros(self.layout.n_coefficients)
                 return held.directions @ self.held_pace.step(held, held).step
         if self.held_shift is None or self.held_shift[0] is not fit:
             inverse = determinant_inverse(self.layout, fit)
             directions, score, curvature = held_response(self.layout, fit, inverse)
-            held = held_step(self.layout, directions, -score, curvature, np.zeros((0, len(score))))
+            none = np.zeros((0, len(score)))
+            try:
+                held = held_step(
+                    self.layout, directions, -score, curvature, none, directions[:, :0]
+                )
+            except np.linalg.LinAlgError:  # No formable held axes; termination reports it.
+                return np.zeros(self.layout.n_coefficients)
             shift = held.directions @ held.step * (held.length > _HELD_IN_A_ROUND)
             self.held_shift = fit, shift
         return self.held_shift[1]
@@ -952,8 +1064,16 @@ class _SmoothingSearch:
         terminal_endpoint_directions: Mapping[str, EndpointDirectionEvidence] | None = None,
     ) -> DistributionalEFSResult | None:
         """Return the search result at the accepted state, or ``None`` if held coefficients step further."""
-        if converged and self.layout.held and self._move_held():
-            return None
+        if converged and self.layout.held and not self.settled:
+            bar, left = 2.0 * self.outer_config.score_bar(self.state.objective), self._held_here()
+            if left is None:  # Uncomputable criterion gradient cannot certify an optimum.
+                converged, reason = False, "derivative_unavailable"
+            elif self._move_held():
+                return None
+            elif left.length**2 > bar and (self._exact_held() or left).length ** 2 > bar:
+                # Refused at every step length while predicting a criterion drop (0.5 * length**2)
+                # above the stationarity bar under both the gradient pass and full Hessian.
+                converged, reason = False, "objective_rejected"
         self._release_held_caps()  # a result names every cap still pressed
         evidence = self.state.evidence
         endgame = self.endgame_outcome
@@ -981,10 +1101,10 @@ class _SmoothingSearch:
             and getattr(getattr(self.family, "capabilities", None), "continuous_curvature", False)
             else StopSlope()
         )
-        slopes = self._read_held() if self.layout.held else None
+        layout = self._read_held() if self.layout.held else self.layout
         self._hand_over()
         return _efs_result(
-            layout=self.layout,
+            layout=layout,
             config=self.outer_config,
             initial_lambdas=self.initial_lambdas,
             lambdas=self.state.lambdas,
@@ -1002,7 +1122,6 @@ class _SmoothingSearch:
                 name for name in self.state.lambdas if name in self.beyond_cap
             ),
             stop_slope=stop_slope,
-            held_slopes=slopes,
         )
 
     # When a cap is pressed outward.
@@ -1987,6 +2106,8 @@ class _SmoothingSearch:
                 names,
                 self.outer_config,
             )
+        # Keep held coefficients fixed so this trial judges only the move to box bounds.
+        round_.shift_scale = 0.0
         trial = self._trial(round_, lambdas, log_steps)
         if trial is None or not self._no_worse(trial):
             return
@@ -2399,13 +2520,13 @@ class _SmoothingSearch:
         linearly converging sequences, consulted once under the plateau hand-off gates
         (interior, no lower-bound pressure, finish budget left). When coefficients are
         held and their round shift is already zero, hands off once within ``handoff_step``
-        so the endgame steps them alongside smoothing.
+        so the endgame steps them alongside smoothing, even when ``practical_convergence``
+        is disabled.
         """
         config, evidence = self.outer_config, self.state.evidence
         update = evidence.update
         if (
             update is None
-            or not config.practical_convergence
             or not self.mode.finishes_plateau
             or self.aitken != "available"
             or self.windows.ordinary_run < 2
@@ -2419,6 +2540,8 @@ class _SmoothingSearch:
         if self.layout.held and evidence.maximum <= config.handoff_step:
             if not np.any(self._held_shift()):
                 return True
+        if not config.practical_convergence:
+            return False
         scale = 1.0 + abs(self.state.objective)
         fall_left = remaining_fall(
             self.fall, self.previous_fall, config.objective_tolerance * scale

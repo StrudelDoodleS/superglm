@@ -220,13 +220,17 @@ def test_two_parameter_lss_repairs_keep_the_total_and_settle_the_other_intercept
 
     model.apply_shape_postfit()
 
-    # The mean intercept holds the unrepaired total; the CV intercept settles on the likelihood there.
+    # The mean intercept holds the unrepaired total; the CV intercept settles where the likelihood
+    # score matches the terminal tilt slope left by the smoothing search.
     assert np.sum(model.predict(X)) == pytest.approx(total, rel=1e-12)
     theta = model.predict_parameters(X)
     mu, a = theta["mean"].to_numpy(), 1.0 / theta["scale"].to_numpy() ** 2
     # Independent Gamma likelihood derivative in log CV.
     score = -2.0 * a * (np.log(a) + 1.0 - np.log(mu) + np.log(y) - y / mu - special.digamma(a))
-    assert abs(score.sum()) <= 1e-6 * np.abs(score).sum()
+    beta, step = model._model.coefficients, np.zeros(fitted.layout.n_coefficients)
+    step[fitted.layout.predictor("scale").intercept_index] = 0.5
+    slope = fitted.layout.tilt(beta + step) - fitted.layout.tilt(beta - step)
+    assert abs(score.sum() - slope) <= 1e-6 * np.abs(score).sum()
     records = model._model.fit_state.hand_edit.repairs
     assert len(records) == 2
     for record in records:

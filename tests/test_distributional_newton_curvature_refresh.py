@@ -12,6 +12,8 @@ from superglm.distributional import GammaLS
 from superglm.distributional.smoothing import newton
 from superglm.distributional.smoothing.derivatives import LamlDerivativeError
 
+pytestmark = pytest.mark.usefixtures("scale_at_the_fitted_means")
+
 
 def _case(kind):
     if kind == "gaussian":

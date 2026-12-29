@@ -95,7 +95,7 @@ _STOP_TEXT = {
     "not tell whether it should go higher",
     "endpoint_revalidation_failed": "a term at the largest smoothing allowed did not pass the "
     "check that it belongs there",
-    "objective_rejected": "no smoothing step improved the REML score, so the search stopped "
+    "objective_rejected": "no step improved the REML score, so the search stopped "
     "before it passed its stopping test",
     "line_search_failed": "no smoothing step improved the REML score",
     "line_search_stalled": "no smoothing step improved the REML score",

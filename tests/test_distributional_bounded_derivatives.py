@@ -64,7 +64,7 @@ def test_chunked_newton_never_requests_full_predictor_design(monkeypatch):
     )
     dense_derivatives = laml_derivatives(
         fitted.family,
-        fitted.layout,
+        replace(fitted.layout, held_scales=()),
         retained.response,
         plan,
         lambdas=fitted.smoothing.lambdas,
@@ -76,6 +76,7 @@ def test_chunked_newton_never_requests_full_predictor_design(monkeypatch):
         fitted.smoothing,
         smoothing_hessian=dense_derivatives.hessian,
         smoothing_hessian_certificate=dense_derivatives.hessian_certificate,
+        smoothing_response=dense_derivatives.response,
     )
     dense_reference = DenseDistributionalModel(
         family=fitted.family, _fit_state=replace(fitted.fit_state, smoothing=published)

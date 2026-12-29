@@ -73,12 +73,14 @@ def test_narrow_fit_keeps_blas_capped_regardless_of_row_count(monkeypatch, n: in
     assert _blas_threads() == native
 
 
+@pytest.mark.pins_behaviour
 def test_dense_matrices_are_built_once_per_layout(monkeypatch):
-    calls: list[int] = []
+    """Pins that dense predictor design matrices are assembled once per fit, including when the search holds a scale."""
+    calls: list[tuple] = []
     original = assembly_module.dense_predictor_matrices
 
     def counting(layout):
-        calls.append(id(layout))
+        calls.append(layout.predictors)
         return original(layout)
 
     monkeypatch.setattr(solver_module, "dense_predictor_matrices", counting)
@@ -89,15 +91,15 @@ def test_dense_matrices_are_built_once_per_layout(monkeypatch):
     fitted = model._require_fitted()
     smoothing = fitted.smoothing
     assert len(smoothing.coefficient_fits) >= 3
-    assert len(calls) == len(set(calls))  # once per distinct layout
     assert len(calls) <= 2  # the fitted layout, plus the null model's own layout
-    layout = fitted.fit_state.layout
-    assert calls.count(id(layout)) == 1
+    # Count builds for the fitted predictor designs across layouts with or without held columns.
+    built = [predictors is fitted.fit_state.layout.predictors for predictors in calls]
+    assert built.count(True) == 1
     snapshot = recorder.snapshot()
     assert "dense_predictor_matrices" in PHASE_NAMES
     # The null model fits without a recorder, as it does for every other phase,
     # so the phase sees exactly the builds made inside the recorded fit.
-    assert snapshot.counts["dense_predictor_matrices"] == calls.count(id(layout))
+    assert snapshot.counts["dense_predictor_matrices"] == 1
 
 
 def test_memoised_matrices_do_not_change_the_fit(monkeypatch):

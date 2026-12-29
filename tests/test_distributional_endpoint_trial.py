@@ -88,6 +88,7 @@ def _face_event(row) -> bool:
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("outer", ["efs", "efs+finish"])
 def test_a_flat_component_is_taken_to_its_bound_once_and_judged_where_the_others_stop(
     outer: _Outer,
@@ -146,6 +147,7 @@ def test_a_flat_component_is_taken_to_its_bound_once_and_judged_where_the_others
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("outer", ["efs", "efs+finish"])
 def test_no_trial_is_made_for_a_fall_the_tolerance_does_not_resolve(outer: _Outer) -> None:
     """A bound is tried for a gain the search resolves, and where no plateau can end the search.
@@ -178,6 +180,7 @@ def test_no_trial_is_made_for_a_fall_the_tolerance_does_not_resolve(outer: _Oute
     assert len(_trials(handed)) == 1
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("outer", ["efs", "efs+finish"])
 def test_a_flat_tail_its_own_step_puts_on_its_bound_is_tried_there(outer: _Outer) -> None:
     """A walk that reaches the bound ends as a trial: the cap is held and assessed once.
@@ -251,6 +254,7 @@ def test_a_step_rejected_at_every_length_beside_a_trial_s_cap_goes_to_the_finish
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize(
     "kind",
     ["gradient_unresolved", "max_iterations", "objective_rejected", "derivative_unavailable"],
@@ -297,7 +301,7 @@ def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch
     search.outer_config = DistributionalEFSConfig(outer="efs+finish")
     search.mode = loop._OUTER_MODES["efs+finish"]
     search.estimated_names = (_X,)
-    search.layout = SimpleNamespace(held=())
+    search.layout = SimpleNamespace(held=(), held_slopes=None, held_bend=None, held_informed=None)
     search.history = []
     search.initial_lambdas = {_X: 1.0}
     search.initial_objective = 20.0
@@ -338,6 +342,7 @@ def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch
     assert result.lambdas == trial.lambdas
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_plateau_earned_in_the_last_round_keeps_its_terminal_checks() -> None:
     """Judging the caps of a plateau already earned is no search step: the round limit does not refuse it.
 
@@ -361,6 +366,7 @@ def test_a_plateau_earned_in_the_last_round_keeps_its_terminal_checks() -> None:
     assert (short.converged, short.convergence_reason) == (False, "max_iterations")
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_face_promoted_at_the_stop_is_revalidated_on_the_derivative_taken_there(
     monkeypatch,
 ) -> None:
@@ -394,6 +400,7 @@ def test_a_face_promoted_at_the_stop_is_revalidated_on_the_derivative_taken_ther
     assert taken == [_Z]
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_search_out_of_rounds_before_judging_its_held_cap_says_so() -> None:
     """A cap the trial reached and no assessment has refused is not reported as unresolved.
 
@@ -506,6 +513,7 @@ def test_a_bound_the_objective_refuses_costs_one_fit(monkeypatch) -> None:
     assert smoothing.lambdas[_Z] < bound
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("outer", ["efs", "efs+finish"])
 def test_held_caps_are_not_assessed_beside_another_components_cap(
     monkeypatch, outer: _Outer
@@ -608,6 +616,7 @@ def test_the_remaining_fall_of_a_linearly_converging_objective() -> None:
     assert remaining_fall(math.inf, math.inf, 1.0e-9) == math.inf
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_search_holding_a_trials_cap_goes_on_through_a_plateau_still_falling(
     monkeypatch,
 ) -> None:
@@ -688,6 +697,7 @@ def test_a_plateau_stands_on_an_exact_face_under_the_question_a_held_cap_asks(mo
     assert (smoothing.converged, smoothing.convergence_reason) == (True, "practical_plateau")
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("outer", ["efs+newton", "efs+stationary"])
 @pytest.mark.parametrize("where", ["line search", "converged point"])
 def test_the_newton_steps_land_a_component_first_named_there(
@@ -784,6 +794,7 @@ def test_a_stationary_endgame_hands_a_trials_cap_to_the_face_assessor(monkeypatc
     assert model.exact_face_components_ == (_Z,)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_handed_caps_that_were_all_there_was_to_estimate_keep_the_stationary_reason() -> None:
     """A stationary verdict stands when its handed caps leave nothing to estimate.
 
@@ -842,6 +853,7 @@ def test_a_refused_hand_over_leaves_the_stationary_verdict_standing(monkeypatch)
     assert model.smoothing_certified_ is False
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_landing_past_an_interior_optimum_is_taken_back_by_the_exact_gradient(
     monkeypatch,
 ) -> None:
@@ -876,6 +888,7 @@ def test_a_landing_past_an_interior_optimum_is_taken_back_by_the_exact_gradient(
     assert model.exact_face_components_ == ()
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("where", ["line search", "converged point"])
 def test_a_bound_the_objective_refuses_costs_the_newton_steps_one_fit(
     monkeypatch, where: str
@@ -925,6 +938,7 @@ def test_a_bound_the_objective_refuses_costs_the_newton_steps_one_fit(
     assert model.exact_face_components_ == ()
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_a_stationary_endgame_hands_nothing_over_beside_another_components_cap(monkeypatch) -> None:
     """A face is promoted with every cap in it, so beside a cap no trial reached, none is assessed.
@@ -1348,6 +1362,7 @@ def test_a_smoothing_limit_only_stops_the_search(search, limit) -> None:
     assert steps(capped, limit) == steps(full, limit)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.filterwarnings("ignore::superglm.ConvergenceWarning")
 def test_a_smoothing_limit_cuts_an_aitken_finish_short() -> None:
     """The finish Aitken's estimate starts after step 10 is stationary at 13; a limit of 12 stops

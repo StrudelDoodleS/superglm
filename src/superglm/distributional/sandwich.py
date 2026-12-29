@@ -9,7 +9,12 @@ Method: ``V = B (sum_u (g_u - m)(g_u - m)' + S) B`` (Huber 1967; White, *Econome
 1982; Stefanski and Boos, *Am. Stat.* 56(1), 2002; distributional models: Meurer,
 arXiv:2608.10727, 2026). Here ``g_u`` is the score of row or cluster ``u`` across all
 parameters, ``m`` is the mean score on a penalised fit (0 otherwise), ``S`` is the quadratic
-smoothing penalty and ``B = (-l'' + S)^+`` is the fit's observed joint covariance.
+smoothing penalty and ``B = (-l'' + S)^+`` is the fit's observed joint covariance. For
+coefficients held by ``fit_reml`` (``StackedLayout.held``, such as a scale, size, shape or
+power), the estimate sits where the LAML criterion is stationary rather than the likelihood;
+their row scores therefore subtract each row's share of the half-log-determinant slope
+(``determinant_shares``) so they are the criterion's scores and sum to zero (for a Gaussian
+``scale``, ``r^2 / sigma^2 - 1 + h``, where ``h`` is the row's leverage in the mean).
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from superglm.curve_diagnostics import _LssRows
 from superglm.distributional.fit_state import _separated
 from superglm.distributional.link_predictors import opened
 from superglm.distributional.posterior import fit_binding
+from superglm.distributional.smoothing.derivatives import determinant_shares
 from superglm.inference._sandwich_prior import GROUPED, LevelShares
 from superglm.inference.sandwich import _chunk_rows, _dense_workspace_bytes
 
@@ -140,7 +146,10 @@ def compute_superlss_sandwich_covariance(
     cap = budget if max_memory is not None else min(budget // 2, 1 << 30)
     # Retain per-row working information only when clustered, for the thin-level concentration note.
     information = np.empty((n if clustered else 0, len(parts)))
-    fixed = _dense_workspace_bytes(q, n_clusters, 0) + information.nbytes
+    # fit() estimates every column on the penalised likelihood, with no determinant correction.
+    on_criterion = np.isin(np.arange(q), layout.held if fitted.smoothing is not None else ())
+    kept = 8 * n * len(parts) * bool(on_criterion.any())
+    fixed = _dense_workspace_bytes(q, n_clusters, 0) + information.nbytes + kept
     if (size := _chunk_rows(q, cap - fixed)) < 1:
         needed = (fixed + 48 * q) / (1 << 20)
         message = (
@@ -149,6 +158,8 @@ def compute_superlss_sandwich_covariance(
         )
         return refuse(unavailable_reason="workspace_budget_exceeded", message=message)
     reader, bread = _LssRows(fitted), fitted.covariance
+    fit = (fitted.family, layout, reader.y, reader.plan, fitted.result)
+    shares = determinant_shares(*fit) if kept else np.broadcast_to(0.0, (n, len(parts)))
     chunks = [slice(at, min(at + size, n)) for at in range(0, n, size)]
 
     def scores(rows: slice | NDArray[np.intp]) -> NDArray:
@@ -161,7 +172,8 @@ def compute_superlss_sandwich_covariance(
             block[:, :first] = 1.0
             if own.design.p:
                 block[:, first:] = own.design.row_subset(at).toarray()
-            block *= score[:, None]
+            share = np.outer(shares[at, own.parameter_index], on_criterion[own.coefficient_slice])
+            block *= score[:, None] - share
             if clustered:
                 information[rows, own.parameter_index] = curvature
         return out

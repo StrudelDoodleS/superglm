@@ -1354,6 +1354,32 @@ def scaled(matrix: Matrix, units: NDArray) -> Matrix:
     return matrix.scaled(units) if isinstance(matrix, Arrow) else matrix / np.outer(units, units)
 
 
+def turned(matrix: Matrix, columns: NDArray, turn: NDArray, added: NDArray | float = 0.0) -> Matrix:
+    """Return ``T' (matrix + B) T`` for a block change of basis on ``columns``.
+
+    ``T`` is the identity except for ``turn`` on ``columns`` (none of which may
+    lie in an arrow's structured block), and ``B`` is zero except for ``added``
+    on ``columns`` (ignored when ``matrix`` is an ``ArrowInverse``).
+    """
+    if isinstance(matrix, ArrowInverse):
+        root = np.array(matrix.W)
+        root[columns] = turn.T @ matrix.W[columns]
+        return _of_root(matrix, root)
+    arrow = isinstance(matrix, Arrow)
+    at = np.searchsorted(matrix.small_indices, columns) if arrow else columns
+
+    def right(part: NDArray) -> NDArray:
+        found = np.array(part)
+        found[..., at] = part[..., at] @ turn
+        return found
+
+    small = np.array(matrix.A if arrow else matrix)
+    small[np.ix_(at, at)] += added
+    small = right(right(small).T).T
+    small = 0.5 * (small + small.T)
+    return matrix._with(small, right(matrix.C), matrix.d) if arrow else small
+
+
 def frobenius_norm(matrix: Matrix) -> float:
     if isinstance(matrix, Arrow):
         parts = (np.linalg.norm(part) for part in (matrix.A, matrix.C, matrix.C, matrix.d))
@@ -1370,6 +1396,12 @@ def principal_block(matrix: Matrix, columns: slice) -> Matrix:
     return np.ascontiguousarray(matrix[columns, columns])
 
 
+def _of_root(inverse: ArrowInverse, root: NDArray) -> ArrowInverse:
+    """Return ``inverse`` rebuilt from the square-root factor ``root``."""
+    small, large = root[inverse.small_indices], root[inverse.structured_indices]
+    return replace(inverse, A=small @ small.T, C=large @ small.T, W=root)
+
+
 def without(inverse: Matrix, columns: NDArray) -> Matrix:
     """Return the inverse of ``H`` with ``columns`` removed, zeroed at those entries.
 
@@ -1383,8 +1415,7 @@ def without(inverse: Matrix, columns: NDArray) -> Matrix:
         across = scipy.linalg.orth((inverse.W[columns] / scale[:, None]).T)
         root = inverse.W - (inverse.W @ across) @ across.T
         root[columns] = 0.0
-        small, large = root[inverse.small_indices], root[inverse.structured_indices]
-        return replace(inverse, A=small @ small.T, C=large @ small.T, W=root)
+        return _of_root(inverse, root)
     rows = inverse[columns] / scale[:, None]
     left = inverse - rows.T @ np.linalg.pinv(rows[:, columns] / scale, hermitian=True) @ rows
     left[columns], left[:, columns] = 0.0, 0.0

@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.distributional.family import WallDisclosingFamily
-from superglm.distributional.layout import PredictorState, StackedLayout
+from superglm.distributional.layout import PredictorState, StackedLayout, predictor_values
 from superglm.links import outside_eta_domain
 
 # Within this fraction of the distance between its walls, of either one, a
@@ -49,15 +49,6 @@ def limited_slope(family: Any, layout: StackedLayout) -> tuple[int, int, float] 
         return None
     level, slope = (layout.predictors[i].coefficient_slice for i in family.vanishes_at_walls)
     return (level.start, slope.start, limit) if slope.stop - level.start == 2 else None
-
-
-def predictor_values(state: PredictorState, coefficients: NDArray) -> NDArray[np.float64]:
-    """``X c`` for one predictor's coefficients, its intercept implicit and no offset."""
-    intercept = state.intercept_index is not None
-    values = np.full(state.design.n, coefficients[0] if intercept else 0.0, dtype=np.float64)
-    if state.design.p:
-        values += state.design.matvec(coefficients[int(intercept) :])
-    return values
 
 
 def wall_rows(

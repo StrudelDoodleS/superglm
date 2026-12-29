@@ -780,6 +780,8 @@ class TweedieLSS(TweediePredictors):
 
     # Its curvature directions take stacked (m, n, K) directions on one state evaluation.
     stacked_curvature_directions: ClassVar[bool] = True
+    # On complete rows the expected cross-information between mean and dispersion is zero.
+    orthogonal_scale: ClassVar[bool] = True
     # The compiled row kernels run on the pool, so the chunk stream stays on one thread.
     pools_rows: ClassVar[bool] = True
     # The response is zero or more, with a point mass at zero.

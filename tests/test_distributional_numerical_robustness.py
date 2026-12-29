@@ -18,11 +18,13 @@ import pandas as pd
 import pytest
 from scipy.special import digamma, polygamma
 
-from superglm import GammaLS, GaussianLS, Predictor, Spline, TensorInteraction
+import superglm as sg
+from superglm import ConvergenceWarning, GammaLS, GaussianLS, Predictor, Spline, TensorInteraction
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.smoothing.derivatives import laml_derivatives
 from superglm.distributional.smoothing.objective import joint_laplace_objective
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
+from tests._laml_oracle import held_tilt
 from tests.bound_predictor_fixtures import model_from_templates
 
 _N = 480
@@ -218,6 +220,9 @@ def _evidence(kind, layout, fit, y, weights):
             [abs(z).T @ (abs(b[:, None]) * abs(x)), abs(z).T @ (abs(c[:, None]) * abs(z))],
         ]
     )
+    # Account for the held-column slope and curvature subtracted from the log-likelihood.
+    tilt, bend = held_tilt(layout, fit.coefficients)
+    score, magnitude, data = score - tilt, magnitude + abs(tilt), data + bend
     row_error = np.concatenate([abs(x).T @ row_magnitude[:, k] for k, x in enumerate(matrices)])
     aa, bb, cc = curvature_magnitude
     row_curvature_error = np.block(
@@ -446,8 +451,10 @@ def _prediction_error(case, kind, evidence, *, smoothing_radius=0.0):
     model, _, y, weights = case
     fit = model._require_fitted().fit_state.solver_result
     ball = _coefficient_ball(kind, fit, y, weights, evidence)
+    # Include the residual held-scale step from the smoothing search, in the same local metric.
+    radius = ball.radius + (2 * _derivatives(model).held.length if smoothing_radius else 0.0)
     eta_errors = np.column_stack(
-        [np.linalg.norm(matrix, axis=1) * ball.radius for matrix in ball.matrices]
+        [np.linalg.norm(matrix, axis=1) * radius for matrix in ball.matrices]
     )
     if smoothing_radius:
         layout = model._require_fitted().layout
@@ -828,3 +835,20 @@ def test_shared_varying_scale_laml_derivatives_match_refitted_objective():
         assert abs(derivatives.hessian[i, j] - estimate) <= (
             uncertainty + derivatives.hessian_certificate[i, j]
         )
+
+
+def test_a_scale_that_runs_to_zero_ends_the_fit_where_it_stands() -> None:
+    """A varying-scale fit with a one-row group stops unconverged instead of crashing on overflow.
+
+    Without the curvature cap, the one-row group's scale collapses towards zero until curvature
+    squares overflow float64 and raise ``CurvaturePolicyError`` instead of returning a model.
+    """
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"x": rng.random(120), "g": np.where(np.arange(120) == 0, "one", "rest")})
+    y = rng.gamma(2.0, 1.0, 120)
+    terms = [sg.s("x", k=20), sg.cat("g")]
+    model = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=terms)
+    with pytest.warns(ConvergenceWarning, match="did not converge"):
+        model.fit(X, y, lambdas=0.1, max_inner_iter=1000)
+    predicted = model.predict_parameters(X)
+    assert predicted["scale"].iloc[0] < 1e-70 and np.isfinite(predicted).all(axis=None)

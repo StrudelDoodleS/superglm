@@ -283,6 +283,7 @@ def test_a_stationary_finish_cannot_accept_a_shoulder_on_a_dead_search(monkeypat
     assert sm.convergence_reason == "objective_rejected"
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_finish_with_only_held_terms_uses_one_gradient_pass(monkeypatch):
     from superglm.distributional.smoothing import newton
 
@@ -357,6 +358,7 @@ def test_a_validated_face_with_no_free_terms_has_an_empty_projected_score():
     assert sm.terminal_evidence_fresh
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_outward_and_inward_scores_at_the_same_cap_are_distinguished(monkeypatch):
     from superglm.distributional.smoothing import loop, newton
 

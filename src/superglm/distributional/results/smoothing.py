@@ -199,6 +199,10 @@ class DistributionalEFSResult:
     # Penalised-likelihood slopes kept at ``StackedLayout.held`` at the LAML optimum
     # (``nan`` at an unbounded limit; ``None`` when no coefficients were held).
     held_slopes: tuple[float, ...] | None = None
+    # Terminal ``StackedLayout.held_bend`` quadratic tilt ``(bend, centre)``, or ``None`` if unused.
+    held_bend: tuple[NDArray, NDArray] | None = None
+    # Terminal ``StackedLayout.held_informed`` projection onto informed held directions, or ``None``.
+    held_informed: NDArray | None = None
 
     @property
     def stationarity_bar(self) -> float:

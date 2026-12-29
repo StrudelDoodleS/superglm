@@ -987,9 +987,14 @@ class SuperLSS:
 
         In families with smooth curvature (all built-in families except the
         two-piece ones), any unpenalised column of a size, tail shape, Tweedie
-        power or untied extra-zero probability is estimated alongside the
-        smoothing parameters on the LAML criterion (Wood, Pya and Säfken 2016,
-        sec. 3.3).
+        power, untied extra-zero probability, sigma, coefficient of variation or
+        dispersion (other than the scale of mean-parametrised
+        :class:`GeneralizedGammaLSS`) is estimated alongside the smoothing
+        parameters on the LAML criterion (Wood, Pya and Säfken 2016, sec. 3.3),
+        even when no smoothing parameter is estimated. For a Gaussian model with
+        a single ``scale``, ``scale**2`` is ``RSS / (n - p)`` (or
+        ``RSS / (n - edf)`` with smooths) as in REML, whereas :meth:`fit` gives
+        ``RSS / n``.
 
         Parameters
         ----------
@@ -1515,7 +1520,9 @@ class SuperLSS:
         Projects each violating term on its parameter's link scale onto the
         required monotone or curvature cone using the fit's penalised Hessian
         (other coefficients held fixed and the parameter's intercept profiled),
-        then re-estimates that parameter's intercept on the joint likelihood.
+        then re-estimates that parameter's intercept on the joint likelihood
+        (preserving the REML adjustment from :meth:`fit_reml` for held
+        parameters such as a scale, size, shape or power).
         For a single log-linked mean parameter, the mean's intercept instead
         keeps the weighted predicted total of the training rows, unless the
         model has editor edits or a row would leave the family's valid

@@ -218,6 +218,7 @@ def test_a_trend_along_a_curve_with_nothing_smoothed_is_statsmodels():
     _agree(*_trend_table(model), slope, error, SOLVED)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_a_trend_in_the_mean_and_in_the_spread_is_mgcvs():
     """Mean and log-spread trends along a curve would report wrong slopes or standard errors.

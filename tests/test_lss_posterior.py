@@ -302,8 +302,10 @@ def test_corrected_covariance_discloses_a_compact_fit_without_a_smoothing_hessia
         posterior_covariance(fitted, kind="bogus")
 
 
-def test_corrected_covariance_adds_the_smoothing_parameter_term(fit_case) -> None:
-    fitted, X, y = fit_case
+def test_corrected_covariance_adds_the_smoothing_parameter_term(scale_at_the_fitted_means) -> None:
+    X, y = _simulated()
+    model = model_from_templates(family=GaussianLS(), predictors=_predictors())
+    fitted = model.fit_reml(X, y, outer="efs+newton")._require_fitted()
     names = tuple(fitted.smoothing.terminal_gradient)
     assert names == tuple(fitted.smoothing.lambdas)
 

@@ -821,7 +821,11 @@ joblib.dump(splice, "large-loss.joblib")
 Save and reload a fitted `Splice` with `joblib.dump` and `joblib.load` (the
 saved file carries the fitted pieces and threshold, not the training data
 frame, so `summary()` on a reloaded splice needs `X_train=`, the frame it was
-fitted on).
+fitted on). When few rows lie above the threshold, quote a limited mean via
+`splice.predict_layer(new, attachment=0, limit=...)` rather than the unlimited
+mean `splice.predict(new)`: because the tail's unlimited mean diverges as its
+shape approaches 1, sampling variation in the tail shape makes the unlimited
+mean much more variable than a mean up to a limit.
 
 **2. Split method (default).** Omit `method=` for the split method. The
 binomial exceedance GLM receives the same `terms=` unless you pass
@@ -1683,15 +1687,31 @@ search still points past a bound warns and names the term. `outer="efs"` uses th
 Fellner–Schall fixed-point iteration alone, safeguarded by objective
 backtracking. The default, `outer="efs+finish"`, runs that iteration until the
 objective and fitted parameters stop moving, then finishes with the Newton
-endgame described below, at a tenth of `reml_tol` and for at most 16 iterations.
-A finish that cannot reach a stationary point leaves the fit at its plateau.
-In families with smooth curvature (all built-in families except the two-piece
-ones), any unpenalised column of a size, tail shape, Tweedie power or untied
-extra-zero probability is estimated alongside the smoothing parameters on the
-same LAML criterion, with its rows and columns left out of the Laplace
-determinant (Wood, Pya and Säfken 2016, sec. 3.3). `fit()` estimates those
-coefficients from the penalised log-likelihood instead, so refitting at
-`fit_reml()`'s smoothing parameters gives a slightly different estimate.
+endgame described below, at a tenth of `reml_tol` and for at most 16 iterations
+(that 16-iteration cap is lifted whenever the search also steps an unpenalised
+size, tail shape, Tweedie power, extra-zero probability or scale, described
+next). A finish that cannot reach a stationary point leaves the fit at its
+plateau. In families with smooth curvature (all built-in families except the
+two-piece ones), any unpenalised column of a size, tail shape, Tweedie power,
+untied extra-zero probability, standard deviation, coefficient of variation or
+dispersion is estimated alongside the smoothing parameters on the same LAML
+criterion, with its rows and columns left out of the Laplace determinant
+(Wood, Pya and Säfken 2016, sec. 3.3), even when there is nothing to smooth.
+For scale parameters this accounts for the degrees of freedom used by the mean:
+a Gaussian model with a single `scale` gives `scale**2 = RSS / (n - p)` without
+smooths and `RSS / (n - edf)` with smooths, as in R's `lm` and mgcv's
+`gaussian()`, whereas mgcv's `gaulss` and `gammals` give `RSS / n`. Default
+mean-parametrised `GeneralizedGammaLSS()` is the exception: its `scale` stays
+on the penalised log-likelihood (understating spread beside groups with few
+rows), because with a negative `shape` a finite mean exists only while
+`scale * |shape| < 1` and an inner fit at a held scale may have no solution;
+`GeneralizedGammaLSS(parametrisation="location")` uses the LAML scale.
+Penalised terms inside a scale — smooth curves and random effects — are
+estimated inside the inner fits rather than held out, so a random effect inside
+a scale has the maximum-likelihood variance, `(K - 1) / K` of REML's for `K`
+levels. `fit()` estimates all of these coefficients from the penalised
+log-likelihood instead, so refitting at `fit_reml()`'s smoothing parameters
+gives a slightly different estimate.
 Set `outer="efs+newton"` for a
 two-stage search with a shorter warm-up, which hands over on any Fellner–Schall
 stop:
@@ -1923,6 +1943,10 @@ that fails beside such a cap therefore runs the Newton finish, after the
 exact-face check on the cap. The fit reports `stationary` if the finish reaches
 a stationary point. If the finish stalls, the fit is the one the failed step
 left and reports `objective_rejected` with `converged=False`.
+Once the smoothing penalties have settled, a step of a held size, tail shape,
+Tweedie power, extra-zero probability or scale can fail at every trial length
+too; when that step predicted a LAML drop above the stopping bar set by
+`reml_tol`, the fit stops with `objective_rejected` and `converged=False`.
 
 While a penalty is held at its cap, a term that is not fitted in its penalty's
 own coordinates (a spline subclass, or a spline whose rows do not identify its

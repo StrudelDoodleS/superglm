@@ -140,6 +140,7 @@ def test_a_fixed_lambda_fit_discloses_non_convergence_without_a_warning() -> Non
     assert all("fit not converged" in note for note in model.summary()["note"])
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_public_gamma_reml_exposes_an_exact_face_at_the_default_lambda_cap(
     monkeypatch,
 ) -> None:
@@ -254,6 +255,7 @@ def test_public_gamma_reml_exposes_an_exact_face_at_the_default_lambda_cap(
     assert np.all(parameters > 0.0)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_a_face_fit_reuses_the_objectives_penalty_evaluation_for_its_evidence(monkeypatch) -> None:
     """Kills forming the projected penalty evaluation twice for the state its objective scored."""
     x = np.repeat(np.linspace(-1.0, 1.0, 24), 12)

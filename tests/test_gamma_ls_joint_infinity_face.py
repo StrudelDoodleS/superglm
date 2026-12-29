@@ -28,6 +28,7 @@ from superglm.distributional.results.solver import (
 from superglm.distributional.smoothing.penalty_face import PenaltyFace, build_penalty_face
 from superglm.reml.penalty_algebra import penalty_component_dense_matrix
 from tests.bound_predictor_fixtures import model_from_templates
+from tests.conftest import scales_at_the_fitted_means
 from tests.test_distributional_endpoint_laml import _forge_nonstationary_scalar_caps
 
 _FACE_COMPONENTS = ("mean:x#wiggle", "mean:z#wiggle")
@@ -115,12 +116,9 @@ def _fit_public_gamma_joint_face(
 @pytest.fixture(scope="module")
 def gamma_joint_face_case() -> _GammaJointFaceCase:
     frame, response, weights = _gamma_joint_face_data()
-    return _GammaJointFaceCase(
-        frame=frame,
-        response=response,
-        weights=weights,
-        model=_fit_public_gamma_joint_face(frame, response, weights),
-    )
+    with scales_at_the_fitted_means():  # Isolate the joint exact-face check from scale steps.
+        model = _fit_public_gamma_joint_face(frame, response, weights)
+    return _GammaJointFaceCase(frame=frame, response=response, weights=weights, model=model)
 
 
 def _retained_kkt_relative(result: DenseSolverResult) -> float:

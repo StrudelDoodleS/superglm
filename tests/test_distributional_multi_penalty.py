@@ -675,6 +675,7 @@ def test_numerical_penalty_refusal_preserves_derivative_cause(monkeypatch):
     assert caught.value.__cause__ is failure
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("outer", ["efs", "efs+newton"])
 def test_public_reml_shared_penalty_mode_has_an_independent_local_profile(outer):
     frame, _, family, predictors = _public_data("gaussian")

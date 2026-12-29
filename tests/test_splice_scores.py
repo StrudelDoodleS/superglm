@@ -745,26 +745,28 @@ def gallery():
 @pytest.mark.slow
 @pytest.mark.pins_behaviour
 def test_the_splice_beats_the_log_normal_by_lesson_13cs_crps(gallery):
-    """Row 16: pins lesson 13c's paired CRPS, splice minus log-normal, -2.9990 (t = -4.081), and
-    its tail CRPS above 25k, -0.8853 (t = -3.019), from its seed. The lesson's quadrature
+    """Row 16: pins lesson 13c's paired CRPS, splice minus log-normal, -3.0081 (t = -4.098), and
+    its tail CRPS above 25k, -0.8832 (t = -3.019), from its seed. The lesson's quadrature
     moved each model's mean CRPS by up to 4e-4 between its grid and the 4x grid, and estimating
     the unpenalised tail shape on LAML rather than the penalised likelihood moves it by 6e-4, so
-    the difference is held to 2e-3 and t to 0.005."""
+    the difference is held to 2e-3 and t to 0.005. The lesson prints -2.9990; with REML sigma
+    (0.07% larger than the likelihood mode) the log-normal's CRPS is 1753.0072 instead of
+    1753.0004."""
     from . import _gallery_book as book
 
     fits, held = gallery
     X, y = held[["driver_age", "vehicle_power"]], held["amount"].to_numpy()
     assert len(y) == 8846
     crps = sg.compare(fits["S"], fits["A"], X, y, which="crps").overall
-    assert crps["mean_diff"] == pytest.approx(-2.9990, abs=2e-3)
-    assert crps["t"] == pytest.approx(-4.081, abs=5e-3)
+    assert crps["mean_diff"] == pytest.approx(-3.0081, abs=2e-3)
+    assert crps["t"] == pytest.approx(-4.098, abs=5e-3)
     tail = f"twcrps_{book.U:g}"
     s = fits["S"].scores(X, y, which=("crps",), thresholds=(book.U,))
     a = fits["A"].scores(X[["driver_age"]], y, which=("crps",), thresholds=(book.U,))
     d = (s[tail] - a[tail]).to_numpy()
-    assert d.mean() == pytest.approx(-0.8853, abs=1e-3)
+    assert d.mean() == pytest.approx(-0.8832, abs=1e-3)
     assert d.mean() / (d.std(ddof=1) / np.sqrt(len(d))) == pytest.approx(-3.019, abs=5e-3)
-    assert s["crps"].mean() == pytest.approx(1750.0019, abs=1e-3)
+    assert s["crps"].mean() == pytest.approx(1749.9991, abs=1e-3)
 
 
 @pytest.mark.slow

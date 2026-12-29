@@ -28,6 +28,7 @@ from superglm.reml.efs_update import wood_fasiolo_update
 from superglm.solvers.rank import decompose_gram
 from superglm.types import LambdaPolicy
 from tests._distributional_family_kernels import tweedie as tweedie_kernel
+from tests._laml_oracle import held_tilt
 from tests._matched_certified import assert_matched_certified
 from tests.test_gamma_ls_vertical_slice import (
     _CROSS_FAMILY_OUTER_TOLERANCE,
@@ -422,13 +423,13 @@ def _independent_data_curvature(
 
 def _held(model: DenseDistributionalModel) -> tuple[list[int], NDArray[np.float64]]:
     """The coefficients a search estimates on its criterion, and the likelihood's slope there."""
-    return list(model.layout.held), np.array(model.layout.held_slopes or ())
+    held = list(model.layout.held)
+    return held, held_tilt(model.layout, model.coefficients)[0][held]
 
 
 def _tilted_objective(model: DenseDistributionalModel, objective: float) -> float:
-    """``objective`` as the terminal fit has it: less those slopes times the coefficients."""
-    held, slopes = _held(model)
-    return objective - float(slopes @ model.coefficients[held])
+    """Return ``objective`` as evaluated at the terminal fit, less the layout's held-column tilt."""
+    return objective - model.layout.tilt(model.coefficients)
 
 
 def _integrated_log_pdet(model: DenseDistributionalModel, log_pdet: float) -> float:
@@ -470,6 +471,8 @@ def _independent_fit_diagnostics(
         curvature_eta,
         curvature_scale,
     )
+    # Include the held-column curvature ``held_bend`` added to the terminal fit.
+    expected_data_curvature = expected_data_curvature + held_tilt(layout, model.coefficients)[1]
     expected_penalty = _independent_penalty(model)
     expected_penalized_curvature = expected_data_curvature + expected_penalty
     assert np.array_equal(expected_penalized_curvature, expected_penalized_curvature.T)
@@ -1154,6 +1157,7 @@ def _inject_first_outer_nonconverged_backtrack(
     )
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_nonconverged_efs_trial_is_never_compared_as_laml(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

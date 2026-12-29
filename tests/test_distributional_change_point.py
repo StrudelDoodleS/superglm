@@ -96,8 +96,8 @@ def state(fitted):
 
 
 def criterion(fitted):
-    """The number the fit minimised at its smoothing: minus twice its penalised log-likelihood."""
-    return 2.0 * state(fitted).solver_result.objective
+    """Return the comparison criterion at fixed smoothing: minus twice the penalised log-likelihood."""
+    return -2.0 * state(fitted).solver_result.penalized_log_likelihood
 
 
 def curve(fitted, parameter="mean", points=2001):
@@ -146,6 +146,7 @@ def assert_best_of_the_typed(fitted, point, build, X, y, **kwargs):
 # Where a change point lands.
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 @pytest.mark.parametrize("parameter", ["mean", "scale"])
@@ -166,6 +167,19 @@ def test_a_turn_is_found_on_either_parameter_and_no_typed_one_fits_better(
     assert_best_of_the_typed(fitted, point, lambda p: gamma(turn(p), (parameter,), discrete), X, y)
     free = gamma(None, (parameter,), discrete).fit(X, y, lambdas=dict(fitted.smoothing_parameters_))
     np.testing.assert_allclose(fitted.covariance_, free.covariance_, rtol=1e-4)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("parameter", ["mean", "scale"])
+def test_a_found_change_point_is_the_fit_its_position_typed_gives(parameter):
+    """Pins that finding a change point under ``fit_reml`` yields the same smoothing parameters and REML-estimated scale as fitting at that position directly."""
+    X, y = gamma_book(on=(parameter,))
+    point = sg.change_point()
+    found = gamma(turn(point), (parameter,)).fit_reml(X, y)
+    typed = gamma(turn(found.change_point(point).position), (parameter,)).fit_reml(X, y)
+    assert found.smoothing_parameters_ == pytest.approx(typed.smoothing_parameters_, rel=1e-4)
+    one, other = (fitted.predict_parameters(X) for fitted in (found, typed))
+    pd.testing.assert_frame_equal(one, other, check_exact=False, rtol=1e-6)
 
 
 def family_book(family, seed=4, n=1200):
@@ -192,6 +206,28 @@ def family_book(family, seed=4, n=1200):
     return sg.LogNormalLS(), "mean", X, np.exp(bend + 0.5 * rng.normal(size=n))
 
 
+@pytest.mark.pins_behaviour
+def test_a_scale_s_correction_is_left_out_of_what_places_are_compared_on():
+    """Pins that ``change_point()`` under ``fit_reml()`` compares candidate positions on penalised deviance without the scale's REML tilt.
+
+    With one turn, one sigma and zero smoothing penalty, ``fit_reml()`` matches ``fit()``'s deviance rises and ``about_as_well`` set instead of shrinking rises by ``(n - edf) / n``.
+    """
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": rng.uniform(size=75)})
+    y = 4 * (X["x"] - 0.35) ** 2 + 0.4 * rng.normal(size=75)
+    found = []
+    for method, options in (("fit", {"lambdas": 0.0}), ("fit_reml", {})):
+        p = sg.change_point()
+        curve = {"x": spline(turn(p), n_knots=5, lambda_policy=FIXED(0.0))}
+        model = lss(sg.GaussianLS(scale_floor=0.0), location=curve)
+        found.append(getattr(model, method)(X, y, **options).change_point(p))
+    by_fit, by_reml = found
+    np.testing.assert_allclose(by_reml.criterion, by_fit.criterion, atol=1e-4)
+    rises = np.array(by_reml.deviance) - min(by_reml.deviance)
+    np.testing.assert_allclose(by_reml.criterion, rises, atol=1e-9)
+    assert by_reml.about_as_well == by_fit.about_as_well
+
+
 @pytest.mark.parametrize("family", ["negative binomial", "tweedie", "gaussian", "log-normal"])
 def test_a_turn_is_found_in_other_families(family):
     law, parameter, X, y = family_book(family)
@@ -210,6 +246,7 @@ def test_a_turn_is_found_in_other_families(family):
     assert_best_of_the_typed(fitted, point, build, X, y)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("kind", ["cr", "bs"])
 def test_weights_and_an_offset_are_in_every_compared_fit(kind):
     X, y = gamma_book(on=("scale",))
@@ -253,6 +290,7 @@ def test_a_row_missed_by_rounding_is_not_missed():
 # One change point on two parameters.
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_one_change_point_on_two_parameters_is_one_position(method):
     X, y = gamma_book(on=("mean", "scale"))
@@ -333,6 +371,7 @@ def test_a_shared_position_is_worded_for_the_rules_of_each_term():
 # A found level stretch.
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("parameter", ["mean", "scale"])
 def test_a_found_level_stretch_holds_and_its_cost_is_against_one_that_keeps_rising(

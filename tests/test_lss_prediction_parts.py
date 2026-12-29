@@ -488,8 +488,13 @@ def _located(X, y, *terms):
     return SuperLSS(family, location, family.scale(), discrete=True).fit_reml(X, y.to_numpy())
 
 
+@pytest.mark.pins_behaviour
 def test_rows_that_contradict_the_book_are_blank_and_the_others_are_the_fit_without_the_alias():
-    """Contradictory aliased rows must have blank SEs while consistent rows match the non-aliased fit, and predictive draws warn without blanking."""
+    """Contradictory aliased rows must have blank SEs while consistent rows match the non-aliased fit, and predictive draws warn without blanking.
+
+    Pins the blanked standard errors on contradictory rows; consistent rows agree to within the
+    smoothing search's tolerance rather than rounding.
+    """
     X, y = _brokers_80()
     model, plain = _located(X, y, "town", "county"), _located(X, y, "town")
     quotes = X.head(200).assign(county=np.random.default_rng(5).choice(["N", "S"], 200))
@@ -499,8 +504,9 @@ def test_rows_that_contradict_the_book_are_blank_and_the_others_are_the_fit_with
     np.testing.assert_array_equal(error["location"].isna(), blank)
     assert len(said) == 1 and "'town', 'county'" in str(said[0]) and "900 (10 rows)" in str(said[0])
     want, its = said_by(lambda: plain.predict_link(quotes, se_fit=True))[0]
-    np.testing.assert_allclose(link[~blank], want[~blank], rtol=1e-6, atol=1e-7)
-    np.testing.assert_allclose(error[~blank], its[~blank], rtol=1e-6)
+    # Two smoothing searches agree to within 1e-3 of a standard error.
+    assert ((link - want).abs() < 1e-3 * its)[~blank].all(axis=None)
+    np.testing.assert_allclose(error[~blank], its[~blank], rtol=1e-4)
     claims, said = said_by(lambda: model.posterior_predictive(quotes, 2))
     assert np.isfinite(claims).all() and len(said) == 1
     assert "'town', 'county'" in str(said[0]) and "NaN" not in str(said[0])

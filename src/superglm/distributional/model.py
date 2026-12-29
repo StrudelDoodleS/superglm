@@ -1480,12 +1480,8 @@ def _fit_once(
         )
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
         plain = build_stacked_layout(compiled)
-        limited = with_held(plain, family)
-        # Hold boundary-prone columns only when smoothing parameters are estimated.
-        searches = efs_config is not None and any(
-            component.lambda_policy is None or component.lambda_policy.mode == "estimate"
-            for component in plain.penalties
-        )
+        searches = efs_config is not None
+        limited = with_held(plain, family, resolved_weights.values, scales=searches)
         layout = limited if searches else plain
     if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
         lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))
@@ -1539,15 +1535,20 @@ def _fit_once(
             phase_recorder=phase_recorder,
         )
         if layout.held:
-            layout = replace(layout, held_slopes=smoothing.held_slopes)
+            layout = replace(
+                layout,
+                held_slopes=smoothing.held_slopes,
+                held_bend=smoothing.held_bend,
+                held_informed=smoothing.held_informed,
+            )
         ordered_lambdas = dict(smoothing.lambdas)
         result = smoothing.terminal_fit
     # Even without a smoothing search, an unbounded parameter can reach its limit; refit with
     # nan held_slopes so its unidentified column is dropped from the published covariance.
     if limited.held and not searches and result.converged:
-        slopes = slopes_left(family, limited, result)
-        if np.any(np.isnan(slopes)):
-            layout = replace(limited, held_slopes=slopes)
+        ended = slopes_left(family, limited, result)
+        if np.any(np.isnan(np.array(ended.held_slopes))):
+            layout = ended
             result = fit_dense_fixed_lambda(
                 family,
                 layout,
@@ -1559,8 +1560,6 @@ def _fit_once(
                 chunk_size=chunk_size,
                 phase_recorder=phase_recorder,
             )
-            if smoothing is not None:
-                smoothing = replace(smoothing, coefficient_fits=(result,), terminal_fit_index=0)
     shape_fit = None
     before_rules = None
     rule_free = result

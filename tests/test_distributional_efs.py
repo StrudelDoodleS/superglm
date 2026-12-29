@@ -2281,6 +2281,7 @@ def _assert_terminal_parity(
     assert left.penalty_rank == right.penalty_rank
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_frequency_efs_is_literal_replication_and_all_one_contracts_agree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2747,6 +2748,7 @@ def test_default_efs_iterations_publish_acceleration_telemetry(
     assert iteration.raw_backtracks >= 0
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_rejected_acceleration_falls_back_to_raw_scale_one_from_same_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3122,6 +3124,7 @@ def test_tiny_acceleration_with_unsettled_fresh_raw_residual_checks_next_proposa
     assert smoothing.convergence_reason == "max_iterations"
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_last_acceleration_with_zero_fresh_raw_residual_converges_without_another_fit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3267,6 +3270,7 @@ def test_flat_objective_with_unsettled_fresh_raw_residual_is_not_a_plateau(
     assert smoothing.convergence_reason == "max_iterations"
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_flat_objective_may_retain_plateau_reason_after_fresh_raw_convergence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3317,6 +3321,7 @@ def _script_plateau_steps(monkeypatch, steps):
     monkeypatch.setattr(smoothing_loop, "_fresh_raw_evidence", evidence)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.parametrize("refusal", ["raw_coefficient", "accelerated_objective", "provenance"])
 def test_refused_trial_breaks_strict_plateau_window(monkeypatch, refusal):
     """A fresh fixed point can stop the search after a refusal broke the score window."""
@@ -3379,6 +3384,7 @@ def test_refused_trial_breaks_strict_plateau_window(monkeypatch, refusal):
     assert smoothing.convergence_reason == "lambda_change"
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_practical_plateau_restarts_after_a_refused_trial(monkeypatch):
     """The next comparable step starts a new window even if it moves farther."""
     frame, response, predictors = _smooth_fixture()
@@ -3449,6 +3455,7 @@ def test_default_and_explicit_none_routes_are_bit_identical() -> None:
     np.testing.assert_array_equal(default.predict(frame), explicit.predict(frame))
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_fixed_components_never_move_and_fixed_only_fit_stops_cleanly() -> None:
     frame, response, predictors = _smooth_fixture(fixed_location=True)
     fixed_only = (predictors[0], Predictor("scale", {}))
@@ -3545,6 +3552,7 @@ def _upper_cap_refusal_result(
     return target, synthetic_update, smoothing
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_positive_raw_pressure_at_the_exact_upper_cap_is_unresolved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3576,6 +3584,7 @@ def test_positive_raw_pressure_at_the_exact_upper_cap_is_unresolved(
         replace(smoothing, terminal_raw_max_log_step=-1.0)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.pins_behaviour
 def test_each_accepted_lambda_update_refits_and_uses_fresh_observed_geometry(
     monkeypatch: pytest.MonkeyPatch,
@@ -3813,6 +3822,7 @@ def test_joint_objective_requires_structural_penalty_metadata() -> None:
         smoothing_objective.joint_laplace_objective(model.result)
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 @pytest.mark.slow
 def test_live_joint_laplace_safeguard_never_accepts_a_worse_outer_state() -> None:
     frame, response, predictors = _smooth_fixture()
@@ -4473,6 +4483,7 @@ def test_rank_matched_restriction_compares_a_near_orthogonal_pair_as_computed():
     assert reference == current_objective
 
 
+@pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_non_projected_efs_reuses_penalty_logdet_across_objective_and_evidence(
     monkeypatch,
 ) -> None:

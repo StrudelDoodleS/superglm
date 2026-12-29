@@ -36,6 +36,7 @@ from superglm.features import Numeric
 from superglm.group_matrix import DiscretizedSSPGroupMatrix
 from superglm.types import LambdaPolicy
 from tests._gamma_lss_oracles import gamma_row_reference
+from tests._laml_oracle import held_tilt
 from tests._matched_certified import assert_matched_certified
 from tests.bound_predictor_fixtures import model_from_templates
 from tests.test_distributional_efs import _spectral_logdet
@@ -414,10 +415,12 @@ def _gamma_complete_fit_diagnostics(
 
     penalty_terms = result.penalty * result.coefficients[None, :]
     penalty_score = np.array([_fsum(row) for row in penalty_terms])
-    penalized_score = data_score - penalty_score
+    tilt, _ = held_tilt(layout, result.coefficients)
+    penalized_score = data_score - penalty_score - tilt
     score_envelope = np.nextafter(
         data_error
-        + _roundoff_factor(2 * width + 1) * np.array([_fsum(abs(row)) for row in penalty_terms]),
+        + _roundoff_factor(2 * width + 2)
+        * (np.array([_fsum(abs(row)) for row in penalty_terms]) + abs(tilt)),
         np.inf,
     )
 
@@ -429,6 +432,7 @@ def _gamma_complete_fit_diagnostics(
         0.5 * _fsum(abs(quadratic_terms)),
     )
     q_optimizing, q_reported = optimizing - penalty_value, reported - penalty_value
+    q_optimizing -= layout.tilt(result.coefficients)
     objectives = dict(
         zip(
             _OBJECTIVE_FIELDS,
@@ -791,7 +795,8 @@ def _assert_genuine_multisecant_trials(
         != hashlib.sha256(raw_logs.tobytes()).digest()
     )
     assert iteration.accelerated_fit_index is not None
-    candidate_lambdas = dict(zip(names, np.exp(candidate_logs), strict=True))
+    # Match the search's ``math.exp``; ``np.exp`` can differ in the last bit.
+    candidate_lambdas = dict(zip(names, map(math.exp, candidate_logs), strict=True))
     np.testing.assert_array_equal(
         smoothing.coefficient_fits[iteration.accelerated_fit_index].penalty,
         _independent_penalty_matrix(model, candidate_lambdas),
@@ -1088,13 +1093,18 @@ def _gamma_laml_receipt(
     model: DenseDistributionalModel,
     diagnostics: _GammaFitDiagnostics,
 ) -> _ImplementedLAMLReceipt:
-    hessian = _spectral_logdet(model.result.terminal_penalized_curvature, full_rank=True)
-    assert hessian.rank == model.result.terminal_rank.rank == model.layout.n_coefficients
+    # The LAML determinant excludes held columns, and the objective omits their terminal tilt.
+    kept = np.setdiff1d(np.arange(model.layout.n_coefficients), model.layout.held)
+    curvature = model.result.terminal_penalized_curvature[np.ix_(kept, kept)]
+    hessian = _spectral_logdet(curvature, full_rank=True)
+    assert hessian.rank == len(kept)
+    assert model.result.terminal_rank.rank == model.layout.n_coefficients
     penalty_rank = sum(int(component.rank) for component in model.layout.penalties)
     penalty = _spectral_logdet(_independent_penalty_matrix(model, model.lambdas), full_rank=False)
     assert penalty.rank == penalty_rank
     return _implemented_laml_receipt(
-        coefficient_objective=diagnostics.objectives["penalized_optimizing_log_likelihood"],
+        coefficient_objective=diagnostics.objectives["optimizing_log_likelihood"]
+        - diagnostics.objectives["penalty_value"],
         coefficient_objective_error=diagnostics.objective_envelope,
         hessian=(hessian.logdet, hessian.logdet_error),
         penalty=(penalty.logdet, penalty.logdet_error),

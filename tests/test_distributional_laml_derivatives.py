@@ -71,6 +71,7 @@ from superglm.features import RandomEffect, Spline
 from superglm.solvers._structured.arrow import ArrowInverse, ArrowSum, decompose_arrow
 from tests._laml_legacy import legacy_laml_derivatives
 from tests._laml_oracle import oracle_gradient, probe_fit
+from tests.conftest import scales_at_the_fitted_means
 
 
 def _gaussian_rows(n: int = 500, seed: int = 11):
@@ -208,8 +209,12 @@ def _interior_data(kind: str, seed: int = 17):
 
 
 @functools.cache
+@scales_at_the_fitted_means()
 def _interior_case(kind: str, curvature: str):
-    """Return (family, layout, y, plan, lambdas, fit, solver_config, session) at the EFS stop."""
+    """Return ``(family, layout, y, plan, lambdas, fit, solver_config, session)`` at the EFS stop.
+
+    Leaves every coefficient free, including the scale, to test smoothing-only derivatives.
+    """
     frame, y, family, predictors = _interior_data(kind)
     model = fit_dense_distributional(
         frame,
@@ -2066,7 +2071,8 @@ def test_a_hessian_pass_in_runs_equals_the_one_that_holds_every_matrix(
 
     monkeypatch.setattr(derivatives_module, name, counted)
     whole = laml_derivatives(family, layout, y, plan, dense_matrices=matrices, **options)
-    count, passes = len(whole.names) + len(layout.held), 1 if binned else len(range(0, len(y), 97))
+    count = len(whole.names) + len(set(layout.held) - set(layout.held_scales))
+    passes = 1 if binned else len(range(0, len(y), 97))
     assert sum(formed) == passes * count
     formed.clear()
     room = 3 * 8 * layout.n_coefficients**2
