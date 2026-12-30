@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import LogLogisticLSS, LomaxLSS, SuperLSS, cat
+from superglm import SHASHLSS, LogLogisticLSS, LomaxLSS, SuperLSS, cat
 from superglm.diagnostics.separation import SeparationError, SeparationWarning
 from superglm.distributional.families._links import BoundedLogitLink
 from superglm.distributional.observation import ResponseBounds
@@ -77,3 +77,13 @@ def test_exact_rows_anchor_a_censored_level(cls):
         SuperLSS(family, family.scale(cat("g")), family.shape(), separation="error").fit(
             frame, y, censored=np.tile(["none", "right", "left", "none"], 6)
         )
+
+
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_a_level_censored_on_one_side_has_no_finite_median(side):
+    """A factor level censored only on one side raises ``SeparationError`` on ``location``."""
+    frame = pd.DataFrame({"g": ["a"] * 40 + ["b"] * 10})
+    y = np.append(np.random.default_rng(2).normal(size=40), np.ones(10))
+    model = SuperLSS(SHASHLSS(), location=[cat("g", base="a")], separation="error")
+    with pytest.raises(SeparationError, match=rf"'location:g'.*only {side}-censored rows: 'b'"):
+        model.fit(frame, y, censored=["none"] * 40 + [side] * 10)

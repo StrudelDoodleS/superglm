@@ -18,6 +18,7 @@ from scipy import integrate, special, stats
 import superglm.plotting.distributional as mpl_renderers
 from superglm import (
     GB2LSS,
+    SHASHLSS,
     DirichletLSS,
     GammaLS,
     GammaMixtureLSS,
@@ -97,6 +98,10 @@ LAWS = {
     ),
     "lomax": (LomaxLSS(), lambda r, n: stats.lomax(3, scale=2).rvs(n, random_state=r)),
     "loglogistic": (LogLogisticLSS(), lambda r, n: stats.fisk(3, scale=2).rvs(n, random_state=r)),
+    "shash": (
+        SHASHLSS(),
+        lambda r, n: 1 + 2 / 1.4 * np.sinh(1.4 * (np.arcsinh(r.normal(size=n)) + 0.4)),
+    ),
     "two_piece_normal": (TwoPieceNormalLSS(), lambda r, n: _two_piece(r, n, 1, 2, 0.3)),
     "two_piece_lognormal": (
         TwoPieceLogNormalLSS(),
@@ -212,6 +217,26 @@ class _GB2:
         return np.log(self.law.sf((y / self.b) ** self.a))
 
 
+class _SinhArcsinh:
+    """Jones and Pewsey's (2009) sinh-arcsinh normal about its median, from SciPy's normal law."""
+
+    def __init__(self, location, scale, skew, tail):
+        self.location, self.scale, self.skew, self.tail = location, scale, skew, tail
+
+    def _u(self, y):
+        a = self.tail * (np.asarray(y, float) - self.location) / self.scale + self.skew
+        root = np.sqrt(a * a + 1 - self.skew**2)
+        return root, np.log((a + root) / (1 + self.skew)) / self.tail
+
+    def logpdf(self, y):
+        root, u = self._u(y)
+        slope = np.log(np.cosh(u)) - np.log(root) - np.log(self.scale)
+        return stats.norm.logpdf(np.sinh(u)) + slope
+
+    def logsf(self, y):
+        return stats.norm.logsf(np.sinh(self._u(y)[1]))
+
+
 def _law(name, theta):
     """The SciPy law (or the two-piece law above) of one row's fitted parameters."""
     a, b, *c = theta
@@ -225,6 +250,8 @@ def _law(name, theta):
         return _GammaMixture(*theta)
     if name.startswith("gb2"):
         return _GB2(*theta, mean=name == "gb2")
+    if name == "shash":
+        return _SinhArcsinh(*theta)
     if name == "lognormal":
         return stats.lognorm(b, scale=a * np.exp(-(b**2) / 2))
     if name == "lognormal_location":

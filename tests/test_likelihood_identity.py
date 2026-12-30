@@ -110,6 +110,7 @@ _CASES = {
         "family": sg.TwoPieceNormalLSS,
         "response": "real",
     },
+    "shash": {"family": sg.SHASHLSS, "response": "real"},
     "gaussian_prior_weights": {
         "family": sg.GaussianLS,
         "response": "real",

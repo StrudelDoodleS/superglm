@@ -462,9 +462,10 @@ class TailPredictor:
         | Link
         | None = None,
     ) -> BoundPredictor:
-        """Declare the family's tail predictor (Prentice's P, strictly positive, log link).
+        """Declare the family's tail predictor (strictly positive, log link; larger is heavier).
 
-        ``tail = 0`` is the generalised gamma limit; larger values make both tails heavier.
+        For ``GB2LSS`` this is Prentice's ``P`` (``tail = 0`` is the generalised gamma); for
+        ``SHASHLSS`` ``1`` is normal, values above ``1`` are heavier and values below ``1`` are lighter.
 
         Pass numeric column names and bound terms, or call ``tail()`` for an
         intercept-only predictor. ``intercept=False`` omits its intercept; a custom
@@ -514,13 +515,12 @@ class SkewPredictor:
         | Link
         | None = None,
     ) -> BoundPredictor:
-        """Declare the two-piece family's asymmetry predictor.
+        """Declare the family's asymmetry predictor.
 
-        This is the epsilon parameter controlling the two piece widths,
-        rather than the standardized third moment. Positive values make
-        the right piece wider, on the log-response scale for
-        ``TwoPieceLogNormalLSS`` and on the response scale for
-        ``TwoPieceNormalLSS``.
+        For ``TwoPieceNormalLSS`` and ``TwoPieceLogNormalLSS`` this is the epsilon parameter
+        controlling the two piece widths (positive values widen the right piece on the response or
+        log-response scale) rather than the standardised third moment. For ``SHASHLSS`` it is the
+        lean between ``-1`` and ``1`` (``0`` symmetric, positive values lengthening the upper tail).
 
         Pass numeric column names and bound terms, or call ``skew()`` for an
         intercept-only predictor. ``intercept=False`` omits its intercept.

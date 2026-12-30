@@ -305,9 +305,14 @@ def _figures(
     if index is not None:
         predictors = predictors[index : index + 1]
     elif covariance is None and beside is None:
+        kept_near = getattr(fitted.family, "run_to", {})
         predictors = [
-            _as_designed(fitted, predictor) if parameter.role in ("zero", "size") else predictor
-            for predictor, parameter in zip(predictors, fitted.family.parameters, strict=True)
+            _as_designed(fitted, predictor)
+            if parameter.role in ("zero", "size") or at in kept_near
+            else predictor
+            for at, (predictor, parameter) in enumerate(
+                zip(predictors, fitted.family.parameters, strict=True)
+            )
         ]
     shape = len(frame), len(predictors)
     values = None if beside is None else np.empty(shape)
@@ -351,9 +356,10 @@ def open_at_an_end(
 
     Marks entries whose fitted parameter lies within ``LINK_TAIL`` of a boundary declared in
     ``family.run_to`` and whose link-scale standard error is missing, non-positive, or above
-    ``_LOOSE_END``. For a family with ``tied_chance`` whose level and slope are both constant
-    predictors, applies the same boundary and standard-error rule to the tied probability and
-    marks both parameters together. Returns all ``False`` when neither applies.
+    ``_LOOSE_END``; ``family.run_to_within`` can override both thresholds for a parameter. For a
+    family with ``tied_chance`` whose level and slope are both constant predictors, applies the
+    same boundary and standard-error rule to the tied probability and marks both parameters
+    together. Returns all ``False`` when neither applies.
     """
     loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
     if ends := getattr(fitted.family, "run_to", None):
@@ -361,10 +367,12 @@ def open_at_an_end(
         with prediction_design.unseen_routing_quiet():
             theta = fitted._predicted_parameters(frame, offsets, warn=False)[0]
             for at, limits in ends.items():
+                own = getattr(fitted.family, "run_to_within", {})
+                reach, loosest = own.get(at, (LINK_TAIL, _LOOSE_END))
                 error = np.empty((len(frame), 1))
                 fill([(predictors[at], None, error)], frame)
-                near = np.abs(theta[:, [at]] - np.array(limits)).min(axis=1) <= LINK_TAIL
-                loose[:, at] = near & ~((0.0 < error[:, 0]) & (error[:, 0] <= _LOOSE_END))
+                near = np.abs(theta[:, [at]] - np.array(limits)).min(axis=1) <= reach
+                loose[:, at] = near & ~((0.0 < error[:, 0]) & (error[:, 0] <= loosest))
     own = [state.coefficient_slice for state in fitted.layout.predictors[-2:]]
     tied = getattr(fitted.family, "tied_chance", None)
     if tied and own[1].stop - own[0].start == 2:
@@ -391,7 +399,7 @@ def kept_at_the_end(n: int, name: str, tied: bool = False, terms: bool = True) -
     remedy = "simplify that predictor's terms and refit if you need its uncertainty in draws"
     if tied or not terms:  # Constant or tied parameter: no predictor terms to simplify.
         name = "chance of an extra zero" if tied else name
-        remedy = "compare the fit with the base family before you rely on those rows"
+        remedy = "compare the fit with a simpler family before you rely on those rows"
     return (
         f"{n} row{'s' * (n != 1)} kept at the fitted {name} in every draw "
         f"(the training data do not determine it precisely there); {remedy}"

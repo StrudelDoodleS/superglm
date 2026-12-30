@@ -157,7 +157,9 @@ def prepare_distributional_initialization(
     Families without expected information, families that set
     ``information_scaled_start = False``, and blocks with unresolved numerical
     rank retain the fallback start (``family.starting_lambda`` if declared,
-    otherwise ``0.1``), clipped to the requested box bounds. Truncated or
+    otherwise ``0.1``), clipped to the requested box bounds. A positive numeric
+    ``information_scaled_start`` multiplies each calibrated start (for example,
+    ``0.1`` starts each smooth ten times less strongly penalised). Truncated or
     censored plans also have no expected information, so they keep the fallback
     unless ``bounded_as_complete=True`` reads their expected information as
     complete rows. That changes only the starting smoothing parameters and the
@@ -189,7 +191,8 @@ def prepare_distributional_initialization(
         complete_row_plan(likelihood_plan) if bounded_as_complete else likelihood_plan
     )
     provider = expected_information_provider(family, information_plan)
-    calibrate = bool(automatic) and getattr(family, "information_scaled_start", True)
+    share = float(getattr(family, "information_scaled_start", True))
+    calibrate = bool(automatic) and share > 0.0
     if provider is None or not (calibrate or (config.relative_box and estimated)):
         if config.relative_box:
             for name in estimated:
@@ -266,7 +269,7 @@ def prepare_distributional_initialization(
                 effect = state.design.group_matrices[component.group_index]
                 largest = float(np.max(effect.rmatvec(weights)))
                 if math.isfinite(largest) and largest > 0.0:
-                    resolved[component.name] = float(np.clip(largest, *bounds))
+                    resolved[component.name] = float(np.clip(share * largest, *bounds))
                 continue
             if component.group_index not in grams:
                 grams[component.group_index] = state.design.group_matrices[
@@ -278,5 +281,5 @@ def prepare_distributional_initialization(
                 component.rank,
             )
             if value is not None:
-                resolved[component.name] = float(np.clip(value, *bounds))
+                resolved[component.name] = float(np.clip(share * value, *bounds))
     return resolved, coefficients, tuple(units) if config.relative_box else ()

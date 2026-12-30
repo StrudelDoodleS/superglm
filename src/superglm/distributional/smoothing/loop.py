@@ -135,6 +135,7 @@ from superglm.distributional.smoothing.proposals import (
 from superglm.distributional.solver.chunks import ChunkSize, large_effect, layout_chunk_size
 from superglm.distributional.solver.solver import _DenseObservedReuseSession, fit_dense_fixed_lambda
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
+from superglm.distributional.walls import without_limits
 from superglm.reml.efs_update import EFSUpdateResult
 from superglm.reml.penalty_support import PenaltyNumericalError
 
@@ -928,6 +929,7 @@ class _SmoothingSearch:
         if lacks_a_peak(self.family, self.layout, ended):
             held = self._exact_held() or held
         left = slopes_left(self.family, self.layout, ended, held)
+        left = without_limits(self.family, left, ended, self.y, self.likelihood_plan)
         fit = self._tilted_fit(left, ended.coefficients)
         if ended.converged and not fit.converged:
             assert fit.eta is not None and ended.eta is not None

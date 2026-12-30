@@ -114,6 +114,7 @@ from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.shape import refit_with_shape_rules, shape_rows
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
+from superglm.distributional.walls import without_limits
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -1553,6 +1554,7 @@ def _fit_once(
     # nan held_slopes so its unidentified column is dropped from the published covariance.
     if limited.held and not searches and result.converged:
         ended = slopes_left(family, limited, result)
+        ended = without_limits(family, ended, result, retained_y, likelihood_plan)
         if np.any(np.isnan(np.array(ended.held_slopes))):
             layout = ended
             result = fit_dense_fixed_lambda(

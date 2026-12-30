@@ -571,8 +571,8 @@ def test_an_interval_that_draws_keep_at_the_fit_says_so():
         UserWarning, match="1 row kept at the fitted extra_zero in every draw"
     ) as told:
         row = model.posterior_bounds(frame[:1], ("parameter", "extra_zero")).iloc[0]
-    # Constant extra-zero share has no predictor terms; advise comparing with the base family.
-    assert "terms" not in str(told[0].message) and "base family" in str(told[0].message)
+    # Constant extra-zero share has no predictor terms; advise comparing with a simpler family.
+    assert "terms" not in str(told[0].message) and "simpler family" in str(told[0].message)
     assert row["lower"] == row["upper"] == pytest.approx(row["estimate"])
 
 

@@ -26,6 +26,7 @@ from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.families.gb2 import GB2LSS
+from superglm.distributional.families.shash import SHASHLSS
 from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
@@ -43,6 +44,7 @@ _FAMILIES = (
     LomaxLSS,
     NegativeBinomialLS,
     StudentTLSS,
+    SHASHLSS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,

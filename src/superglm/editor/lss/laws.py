@@ -583,7 +583,7 @@ def law_moments(family: Any, theta: NDArray, *, scale: Scale) -> list[dict]:
         variance[rows] = _refusals_as_nan(lambda keep: family.variance(parameters[keep]), len(rows))
     direct_cv = isinstance(family, CoefficientOfVariationFamily)
     past = np.fmax(size, np.abs(np.where(np.isfinite(mean), mean, 0.0))) > _SQUARE_LIMIT
-    past |= direct_cv
+    past |= direct_cv or getattr(family, "finite_moments", False)
     mean[past & np.isinf(mean)] = np.nan
     variance[(past & np.isinf(variance)) | (variance < _TINY)] = np.nan
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
