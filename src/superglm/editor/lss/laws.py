@@ -103,10 +103,10 @@ from scipy.special import expit, log_expit
 
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
-    AtomFamily,
     CoefficientOfVariationFamily,
     DefaultPredictionFamily,
     VarianceFamily,
+    point_masses,
 )
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 
@@ -142,10 +142,11 @@ _CHECKED_AT = np.array([0.25, 0.5, 0.75])
 
 
 def amount_scale(family: Any) -> Scale:
-    """``"log10"`` for amounts whose declared support is bounded below by 0 or more, else linear."""
+    """Return ``"log10"`` for non-negative unbounded amounts, else ``"linear"`` (including shares bounded above)."""
     support = getattr(family, "response_support", None)
     lower = getattr(support, "lower", None)
-    if lower is not None and lower >= 0 and not draws_counts(family):
+    upper = getattr(support, "upper", None)
+    if lower is not None and lower >= 0 and upper is None and not draws_counts(family):
         return "log10"
     return "linear"
 
@@ -266,6 +267,26 @@ def _atom_mass(family: Any, theta: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.clip(_refusals_as_nan(mass, len(theta)), 0.0, 1.0)
 
 
+def _masses(family: Any, theta: NDArray[np.float64], *, log10: bool) -> NDArray[np.float64]:
+    """Return a ``(2, n)`` array of per-row probabilities at 0 and at the upper support bound.
+
+    Reads the zero mass on a log10 axis or on any upper-bounded law, and reads the upper
+    mass when the support's upper endpoint carries a point mass.
+    """
+    masses, masses_at = np.zeros((2, len(theta))), point_masses(family)
+    upper = getattr(getattr(family, "response_support", None), "upper", None)
+    if 0.0 in masses_at and (log10 or upper is not None):
+        masses[0] = _atom_mass(family, theta)
+    if upper in masses_at:
+
+        def top(positions: NDArray[np.intp]) -> NDArray:
+            rows = theta[positions]
+            return 1.0 - np.asarray(family.cdf_left_limit(np.full(len(rows), upper), rows))
+
+        masses[1] = np.clip(_refusals_as_nan(top, len(theta)), 0.0, 1.0)
+    return masses
+
+
 def axis_ends(
     family: Any, theta: NDArray, levels: tuple[float, float], *, scale: Scale
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -273,30 +294,34 @@ def axis_ends(
 
     On log10 a law with a point mass at zero is read over its positive part, which is what
     is drawn there: the lower amount is that part's, and the upper one is the whole law's
-    unless the mass at zero reaches it, when it is the positive part's.
+    unless the mass at zero reaches it, when it is the positive part's. A share bounded above
+    is read over the interior strictly between its ends, and the axis is extended to reach
+    every endpoint with a point mass.
     """
     theta = np.asarray(theta, dtype=np.float64)
     rows = np.flatnonzero(_in_support(family, theta))
     parameters = theta[rows]
-    zero = np.zeros(len(rows))
-    if scale == "log10" and isinstance(family, AtomFamily):
-        zero = _atom_mass(family, parameters)
+    log10 = scale == "log10"
+    zero, top = _masses(family, parameters, log10=log10)
     lower, upper = levels
-    at_low = zero + lower * (1.0 - zero)
-    at_high = np.where(zero < upper, upper, zero + upper * (1.0 - zero))
+    at_low = zero + lower * (1.0 - zero - top)
+    at_high = np.where(log10 & (zero < upper), upper, zero + upper * (1.0 - zero - top))
     ends = np.full((2, len(theta)), np.nan)
     for end, level in zip(ends, (at_low, at_high), strict=True):
         p = np.minimum(level, _BELOW_ONE)
         end[rows] = _refusals_as_nan(
             lambda keep, p=p: family.quantile(p[keep], parameters[keep]), len(rows)
         )
+    if not log10:  # Extend a linear axis to include every point-mass endpoint.
+        for mass in point_masses(family):
+            ends = np.array([np.minimum(ends[0], mass), np.maximum(ends[1], mass)])
     return ends[0], ends[1]
 
 
 def _truth(
     family: Any,
     theta: NDArray[np.float64],
-    zero: NDArray[np.float64],
+    masses: NDArray[np.float64],
     rows: NDArray[np.intp],
     u: NDArray[np.float64],
     log10: bool,
@@ -306,8 +331,8 @@ def _truth(
     Where they are not, the coordinate is ``-inf`` for an amount below float64's range on log10
     and NaN for one the family refuses or float64 cannot hold.
     """
-    z = zero[rows]
-    p = np.minimum(z + (1.0 - z) * expit(u), _BELOW_ONE)
+    z, top = masses[:, rows]
+    p = np.minimum(z + (1.0 - z - top) * expit(u), _BELOW_ONE)
     parameters = theta[rows]
     by_u = np.argsort(u, kind="stable")
     q = _refusals_as_nan(lambda keep: family.quantile(p[keep], parameters[keep]), len(u), by_u)
@@ -321,7 +346,7 @@ def _truth(
     underflowed = log10 & (q < _TINY)
     q = np.where(ok, q, 1.0)
     with np.errstate(divide="ignore", over="ignore"):
-        log_slope = log_expit(u) + log_expit(-u) + np.log1p(-z) - np.where(ok, log_f, 0.0)
+        log_slope = log_expit(u) + log_expit(-u) + np.log1p(-z - top) - np.where(ok, log_f, 0.0)
         if log10:
             t = np.log10(q)
             slope = np.exp(log_slope - np.log(q)) / _LN10
@@ -364,10 +389,11 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
     """One table per row of the natural parameters ``theta``, ``(n, k)``.
 
     Each is ``{"zero", "u", "t", "slope", "error", "unchecked"}``: the atom at zero
-    (0.0 on a linear axis or without one), the knots in ``u`` with the axis
-    coordinate ``t`` and its slope ``dT/du`` after the monotone limit, the largest
-    error checked (0.0 when none was), and how many intervals and end knots could
-    not be checked.
+    (0.0 without one, or on a linear axis for a law unbounded above), the knots in ``u`` with
+    the axis coordinate ``t`` and its slope ``dT/du`` after the monotone limit, the largest
+    error checked (0.0 when none was), and how many intervals and end knots could not be
+    checked. A law with a point mass at its upper end also carries ``"one"``, that
+    probability, with knots spanning the interior strictly between the ends.
     """
     if scale not in ("log10", "linear"):
         raise ValueError(f"scale must be 'log10' or 'linear'; got {scale!r}")
@@ -379,16 +405,17 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
     # A row with no law is refused here once, not at every knot.
     usable[usable] = ~np.isnan(_middle(family, theta[usable])[:, 1])
     n = len(theta)
-    zero = np.zeros(n)
-    if log10 and isinstance(family, AtomFamily) and usable.any():
-        zero[usable] = _atom_mass(family, theta[usable])
-        usable &= np.isfinite(zero)
-    zero = np.where(np.isfinite(zero), zero, 0.0)
+    masses = np.zeros((2, n))
+    if usable.any():
+        masses[:, usable] = _masses(family, theta[usable], log10=log10)
+        usable &= np.isfinite(masses).all(axis=0)
+    masses = np.where(np.isfinite(masses), masses, 0.0)
+    zero = masses[0]
 
     # Base knots: every row at every base u, kept where valid and rising.
     tabled = np.flatnonzero(usable)
     rows = np.repeat(tabled, len(_BASE_U))
-    t, s, ok = _truth(family, theta, zero, rows, np.tile(_BASE_U, len(tabled)), log10)
+    t, s, ok = _truth(family, theta, masses, rows, np.tile(_BASE_U, len(tabled)), log10)
     grid = np.where(ok, t, -np.inf).reshape(len(tabled), len(_BASE_U))
     below = np.maximum.accumulate(grid, axis=1)
     rising = ok.reshape(grid.shape) & (
@@ -430,7 +457,7 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
         x_t, x_s = np.empty(x.shape), np.empty(x.shape)
         x_ok = np.empty(x.shape, dtype=bool)
         x_t[fresh], x_s[fresh], x_ok[fresh] = _truth(
-            family, theta, zero, np.broadcast_to(row[j], x.shape)[fresh], x[fresh], log10
+            family, theta, masses, np.broadcast_to(row[j], x.shape)[fresh], x[fresh], log10
         )
         x_t[1, ~fresh[1]], x_s[1, ~fresh[1]] = centre[j[~fresh[1]]].T
         x_ok[1, ~fresh[1]] = True
@@ -480,6 +507,9 @@ def law_tables(family: Any, theta: NDArray, *, scale: Scale, tolerance: float) -
             "error": float(recorded.max()) if len(recorded) else 0.0,
             "unchecked": int(unchecked[part].sum() + lost_ends[r]),
         }
+    if any(mass > 0.0 for mass in point_masses(family)):
+        for r, table in enumerate(tables):
+            table["one"] = float(masses[1, r])
     return tables
 
 

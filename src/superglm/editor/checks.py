@@ -106,6 +106,7 @@ from superglm.distributional.family import (
     DefaultPredictionFamily,
     DistributionFunctionFamily,
     VarianceFamily,
+    point_masses,
 )
 from superglm.distributional.kernels._common import UnrepresentableLawError
 from superglm.distributional.posterior import (
@@ -1782,7 +1783,7 @@ def _scores(
     rows, whose statistic reads the transforms Q-Q and PIT read.
     """
     occurrences = len(split.rows)
-    randomised = isinstance(split.fitted.family, AtomFamily)
+    randomised = bool(point_masses(split.fitted.family))
     uniforms = _atom_uniforms(split, count)
     grid = np.asarray(QUANTILE_GRID)
     thresholds = _quantile_thresholds(split) if split.complete and not randomised else None

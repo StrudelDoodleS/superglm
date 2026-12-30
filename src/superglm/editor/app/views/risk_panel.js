@@ -22,7 +22,7 @@
  * what the analyst changes through its handlers; the caller owns the risks and the line.
  */
 
-import { meanAboveZero, medianAboveZero } from "../distribution/families.js";
+import { drawnPart, drawnShare, meanAboveZero, medianAboveZero } from "../distribution/families.js";
 import { formatAmount, formatChance, parseLine, parseOneInN } from "../distribution/line.js";
 import { exceedanceChance, splicedLaw } from "../distribution/splice.js";
 import { momentOf, tabulatedCountLaw, tabulatedLaw } from "../distribution/tabulated.js";
@@ -273,17 +273,24 @@ export function lineColumn(line, state, at, fixed = FIXED_PERCENTILES) {
  * The table's columns for a law of amounts: the mean, fixed points of the law, the line, and the
  * spread, which is the CV on a log10 axis and the standard deviation on a linear one; and the
  * chance of no claim where the law has one (`atom`). The mean and the spread are the server's. A
- * side with no law reads "—".
- * @param {LineModel} line @param {LineState} state @param {boolean} atom @param {RiskAxis} axis
+ * side with no law reads "—". On a linear axis, `ends` adds one column per point-mass
+ * endpoint (0 and/or 1).
+ * @param {LineModel} line @param {LineState} state @param {boolean} atom @param {RiskAxis} axis @param {number[]} ends
  * @returns {AmountColumn[]}
  */
-function amountColumns(line, state, atom, axis) {
+function amountColumns(line, state, atom, axis, ends) {
   const resolution = axisResolution(axis);
   const amount = orDash((v) => formatAmount(v, null, resolution));
   /** @param {string} label @param {string} title @param {number} p */
   const at = (label, title, p) => ({ label, title, read: (/** @type {{law: Law}} */ { law }) => law.quantile(p), show: amount });
   const ofLaw = [
-    ...(atom
+    ...ends.map((end) => ({
+      label: `Exactly ${end}`,
+      title: `The chance of exactly ${end}.`,
+      read: (/** @type {{law: Law}} */ { law }) => (end ? law.one ?? 0 : law.zero),
+      show: (/** @type {number} */ p) => formatChance(p, state.style),
+    })),
+    ...(atom && axis.scale !== "linear"
       ? [{
         label: "No claim",
         title: "The chance of an amount of exactly zero.",
@@ -328,9 +335,13 @@ export function plotAxis(curves, axis) {
   const linear = axis.scale === "linear";
   // Where a law has a chance of exactly zero, the low end is read from the amounts above zero.
   /** @param {Law} law */
-  const lowP = (law) => (linear ? TAIL : law.zero + 0.01 * (1 - law.zero));
-  const low = Math.min(...laws.map((law) => toAxis(axis, law.quantile(lowP(law)))));
-  const high = Math.max(...laws.map((law) => toAxis(axis, law.quantile(1 - TAIL))));
+  const lowP = (law) => law.zero + (linear ? TAIL : 0.01) * drawnShare(law);
+  // For a share, read the high end from the interior part strictly between 0 and 1.
+  /** @param {Law} law */
+  const highP = (law) => (linear ? law.zero + (1 - TAIL) * drawnShare(law) : 1 - TAIL);
+  // Extend a share's axis to reach each endpoint that carries a point mass.
+  const low = Math.min(...laws.map((law) => (linear && law.zero > 0 ? 0 : toAxis(axis, law.quantile(lowP(law))))));
+  const high = Math.max(...laws.map((law) => (law.one ? 1 : toAxis(axis, law.quantile(highP(law))))));
   if (linear && !(Number.isFinite(high - low) && high > low)) return axis;
   const step = linear ? niceStep(low, high, LINEAR_STEPS) : AXIS_STEP;
   const min = Number.isFinite(low)
@@ -616,6 +627,7 @@ export function riskModel(reply, state, selected, layer = null) {
   if (!curves.length) throw new RangeError("riskModel: no risk has a distribution to draw");
   const axis = plotAxis(curves, reply.amount_axis);
   const line = lineModel(lineSource(reply, axis), state);
+  const ends = axis.scale === "linear" ? [0, 1].filter((end) => curves.some(({ law }) => (end ? law.one : law.zero))) : [];
   const sides = risks.map((risk, i) => ({
     id: ids[i],
     inForce: { law: laws[i].law, moments: risk.moments.edited },
@@ -629,7 +641,7 @@ export function riskModel(reply, state, selected, layer = null) {
     line,
     axis,
     unit,
-    table: tableOf(sides, amountColumns(line, state, reply.atom, axis), unit),
+    table: tableOf(sides, amountColumns(line, state, reply.atom, axis, ends), unit),
     spreadNote: curves.some((curve) => curve.spreadPinned) ? SPREAD_NOTE : null,
     undrawnNote: undrawnText(laws.map(({ law, original }, i) => ({ id: ids[i], lost: law === null, byEdit: original !== null }))),
     splice: null,
@@ -657,7 +669,34 @@ export function guardedRiskModel(reply, state, selected, layer = null) {
  * its positive part, so every curve has an area of one.
  * @param {Law} law @param {number} t
  */
-export const densityAbove = (law, t) => 10 ** law.log10Density(t) / (1 - law.zero);
+export const densityAbove = (law, t) => 10 ** law.log10Density(t) / drawnShare(law);
+
+/** Half-width of a boundary bar at 0 or 1 (and half the spacing between adjacent risks' bars). */
+const BAR = 4;
+
+/**
+ * Draw bars at 0 and 1 for a share's boundary chances, scaled to the plot height,
+ * labelling the selected risk's bars.
+ * @param {Element} into @param {Array<{curve: RiskCurve, chosen: boolean}>} sampled
+ * @param {ReturnType<typeof riskScales>} scales @param {{top: number, bottom: number}} plot
+ * @param {LineState["style"]} style
+ */
+function drawMasses(into, sampled, scales, plot, style) {
+  sampled.forEach(({ curve, chosen }, i) => {
+    for (const [at, chance] of [[0, curve.law.zero], [1, curve.law.one ?? 0]]) {
+      if (!(chance > 0)) continue;
+      const height = Math.max(1, chance * (plot.bottom - plot.top));
+      const x = scales.x(at) + (at ? -1 : 1) * i * 2 * BAR;
+      const bar = { x: x - BAR, y: plot.bottom - height, width: 2 * BAR, height, "data-risk": curve.id };
+      const label = `${formatChance(chance, style)} exactly ${at}`;
+      const node = add(into, "rect", { ...bar, class: `risk-count-bar risk-mass${chosen ? " is-selected" : ""}` });
+      add(node, "title", {}, `${curve.name}: ${label}`);
+      if (chosen) {
+        add(into, "text", { x: x + (at ? -7 : 7), y: bar.y - 4, class: "dist-readout", "text-anchor": at ? "end" : "start" }, label);
+      }
+    }
+  });
+}
 
 // Right of a splice's join by this much in log10 amount, the density is the tail's: the amount is
 // u (1 + 2.3e-12), above u in float64 at every threshold, and nothing a plot can show away from u.
@@ -1376,9 +1415,9 @@ function drawPlots(nodes, model, state, width, height) {
   const oneIn = state.style === "one_in";
 
   // A law with a chance of exactly zero is drawn over the amounts above it, and says so.
-  const atom = model.curves.some((curve) => curve.law.zero > 0);
+  const atom = model.curves.some((curve) => drawnShare(curve.law) < 1);
   // A splice's density is that of log10 of the amount, so an area under it is a share of amounts.
-  const title = model.splice ? " (amount × density)" : atom ? ", given a claim" : "";
+  const title = model.splice ? " (amount × density)" : atom ? drawnPart(axis) : "";
   add(next, "text", { x: 2, y: 16, class: "dist-title" }, `How likely each amount is${title}`);
   for (const tick of densityTicks(peak)) {
     const y = scales.density(tick);
@@ -1445,11 +1484,13 @@ function drawPlots(nodes, model, state, width, height) {
     }
   }
 
+  if (axis.scale === "linear") drawMasses(next, sampled, scales, density, state.style);
+
   // The selected risk's median, a dot, and mean, a diamond, on its density: those of its amounts
   // above zero, as the curve is. A selected risk with no distribution has no marks.
   const resolution = axisResolution(axis);
   const { curve: chosen, chosen: isChosen } = sampled[sampled.length - 1];
-  const claim = chosen.law.zero > 0 ? " claim" : "";
+  const claim = axis.scale === "linear" ? (drawnShare(chosen.law) < 1 ? " strictly between 0 and 1" : "") : chosen.law.zero > 0 ? " claim" : "";
   for (const [value, mark] of /** @type {Array<[number, string]>} */ (isChosen ? [
     [medianAboveZero(chosen.law), "median"], [meanAboveZero(chosen.law), "mean"],
   ] : [])) {
@@ -1651,7 +1692,7 @@ export function defaultRiskLine(reply) {
     }
     if (!law) return fallback;
     const linear = reply.amount_axis.scale === "linear";
-    const q = law.quantile(law.zero + 0.95 * (1 - law.zero));
+    const q = law.quantile(law.zero + 0.95 * drawnShare(law));
     const value = linear ? roundedAmount(reply.amount_axis, q) : Number(q.toPrecision(1));
     const drawable = linear || value > 0;
     return drawable && Number.isFinite(value) ? { ...fallback, value } : fallback;

@@ -208,11 +208,16 @@ def no_distribution(view: LSSModelView) -> str:
 
 
 def draws_amount_laws(family: Any) -> bool:
-    """Whether the panel can draw ``family``'s amounts: it has a cdf and a quantile, and an
-    atom at zero only where its amounts are bounded below by 0, at the bottom of the axis."""
+    """Return whether the panel can draw ``family``'s amounts.
+
+    Requires a CDF and quantile, with point masses allowed either at 0 on a log10 axis
+    or at the endpoints of a bounded response support.
+    """
     if not draws_amounts(family):
         return False
-    return not isinstance(family, AtomFamily) or amount_scale(family) == "log10"
+    if not isinstance(family, AtomFamily) or amount_scale(family) == "log10":
+        return True
+    return getattr(getattr(family, "response_support", None), "upper", None) is not None
 
 
 def natural_rows(view: LSSModelView, eta: NDArray) -> tuple[NDArray, NDArray[np.bool_]]:

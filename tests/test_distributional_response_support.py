@@ -16,9 +16,12 @@ _ZERO_INCLUDED = {"GeneralizedParetoLSS", "NegativeBinomialLS", "TweedieLSS", "L
 _ZERO_INCLUDED |= {"PoissonLS", "Hurdle", "ZIP", "ZIP(tied=True)"}
 # A law with a zero part wraps another; it counts where that one does.
 _WRAPPING = {"Hurdle": Hurdle(GammaLS()), "ZIP": ZIP(), "ZIP(tied=True)": ZIP(tied=True)}
+# Families whose response support is also bounded above at 1.
+_SHARES = {"BetaLSS"}
 _COUNTS = {"NegativeBinomialLS", "PoissonLS", "ZIP", "ZIP(tied=True)"}
 SCALAR_FAMILIES = sorted(
     set(_WRAPPING)
+    | _SHARES
     | {
         name
         for name in families.__all__
@@ -33,7 +36,8 @@ def test_every_scalar_family_declares_its_response_support(name):
     family = _WRAPPING.get(name) or getattr(families, name)()
     support = getattr(family, "response_support", None)
     assert isinstance(support, ParameterSupport), f"declare response_support on {name}"
-    assert (support.lower, support.upper) == (None if name in _REAL_LINE else 0.0, None)
+    ends = None if name in _REAL_LINE else 0.0, 1.0 if name in _SHARES else None
+    assert (support.lower, support.upper) == ends
     assert support.lower_inclusive == (name in _ZERO_INCLUDED)
     assert getattr(family, "count_response", False) is (name in _COUNTS)
 
@@ -41,7 +45,7 @@ def test_every_scalar_family_declares_its_response_support(name):
 @pytest.mark.parametrize("name", [name for name in SCALAR_FAMILIES if name not in _REAL_LINE])
 def test_a_negative_response_is_refused_with_its_row(name):
     """A user passing a negative response to a non-negative or positive family would get an error that does not name the offending input row."""
-    y = np.array([1.0, 2.0, 1.0, -1.0, 3.0] * 4)
+    y = np.array([1.0, 2.0, 1.0, -1.0, 3.0] * 4) / (4.0 if name in _SHARES else 1.0)
     X = pd.DataFrame({"x": np.arange(20.0)})
     family = _WRAPPING.get(name) or getattr(families, name)()
     first = family.parameters[0].name

@@ -120,6 +120,9 @@ Every density below, together with its derivatives, is checked on every pull req
 | `GammaLS` | own reference | An intercept in each parameter, solved with SciPy | `test_gamma_ls_vertical_slice.py` | PR |
 | | mgcv 1.9-3 | French claim amounts, curves in both: mean 0.16% and CV 0.28% on average, one CV 27.5% away | `benchmarks/lss_repair_mgcv.R` | by hand, 14 September 2026 |
 | | mgcv | Curves in both parameters | counted under `Gamma` | sweep |
+| `BetaLSS` | mpmath, SciPy | Row law and derivatives to order 2, distribution functions, tail means, mean excess and CRPS; steep slopes against SciPy's optimiser on a written-out likelihood | `test_beta_lss_family.py` | PR |
+| | own reference | 64 rows to order 4 (1.6e-9 at precision 1e6); ten simulated datasets (log-likelihood 7e-14 relative, coefficients 3e-7, standard errors 8e-8); 40 awkward datasets at the reference optimum from the family's own start | | by hand, 30 December 2026 |
+| | mgcv 1.9-5 (`betar`, REML) | One smooth in the mean: precision 2e-10 relative, fitted curve 3e-9 against the same criterion worked by hand | | by hand, 30 December 2026 |
 | `GammaMixtureLSS` | mpmath | Row law, every derivative to order 4 along random directions | `test_gamma_mixture_lss_family.py` | PR |
 | | own reference | Seven simulated books with terms, an offset, case weights and separate CVs (32 starts each): log-likelihood 1e-11, coefficients 3.4e-8, standard errors 4.3e-8 | | by hand, 30 December 2026 |
 | | own reference | One smooth and 12 random-effect groups by REML against the dense criterion: log smoothing parameters 1.8e-6, fitted mean 7e-8 | | by hand, 30 December 2026 |

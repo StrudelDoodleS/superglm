@@ -905,13 +905,18 @@ def _shown_names(names: Sequence[str]) -> str:
 
 
 def lss_no_scatter_message(family_name: str, names: Sequence[str]) -> str:
-    """Return the disclosure for scale coefficients whose rows show no spread about their mean."""
+    """Return the disclosure for scale or precision coefficients whose rows show no spread about their mean.
+
+    ``names`` are qualified coefficient names; coefficients prefixed with ``precision:``
+    are described as a precision and all others as a scale.
+    """
+    what = "precision" if names[0].startswith("precision:") else "scale"
     return (
         f"SuperLSS {family_name} fit: no estimate for {_shown_names(names)}. The mean matches those "
         "rows with little or no spread around it (for example, a group with one observation or "
-        "identical values), so the data cannot determine their scale. The reported value is where "
+        f"identical values), so the data cannot determine their {what}. The reported value is where "
         "the search stopped, its standard error is blank, and the mean's standard error on those "
-        "rows rests on that value. Give such groups a shared scale, or model the scale with a "
+        f"rows rests on that value. Give such groups a shared {what}, or model the {what} with a "
         "random effect."
     )
 

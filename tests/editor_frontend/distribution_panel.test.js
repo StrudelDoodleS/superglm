@@ -776,6 +776,22 @@ test("a real-line panel draws on a linear axis and takes a negative line", () =>
   assert.equal(defaultLineState(panel).value, 2000);
 });
 
+test("a share's hover text names only the ends it has a chance at", () => {
+  // Uniform interior on (0, 1), paired with a mass at 1 and then masses at both ends.
+  const u = Array.from({ length: 105 }, (_, i) => -13 + i / 4);
+  const t = u.map((v) => 1 / (1 + Math.exp(-v)));
+  for (const [zero, words] of /** @type {Array<[number, RegExp]>} */ ([
+    [0, /chance of exactly 1 25\.0%, so/], [0.25, /chance of exactly 0 25\.0% and of exactly 1 25\.0%, so/],
+  ])) {
+    const share = { zero, one: 0.25, mean: 0.5, u, t, slope: t.map((p) => p * (1 - p)), error: 0, unchecked: 0 };
+    const panel = tabulatedPanel({
+      laws: { fitted: { rows: [share, share, share], columns: [share, share, share] }, edited: null },
+      amount_axis: { scale: "linear", min: 0, max: 1, clipped_below: false },
+    });
+    assert.match(panelModel(panel, { mode: "amount", value: 0.5, style: "percent" }, "edited").rows[0].title, words);
+  }
+});
+
 /** A table of the normal law at `location` and `scale`: the GaussianLS table is location 50, scale 200. */
 function normalTable(location, scale) {
   const { t, slope, ...rest } = tableOf("GaussianLS");

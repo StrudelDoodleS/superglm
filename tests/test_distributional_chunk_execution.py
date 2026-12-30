@@ -33,6 +33,7 @@ from superglm import (
 )
 from superglm._frame import as_eager_frame
 from superglm._parallel import parallel_config, resolve_n_jobs
+from superglm.distributional.families.beta import BetaLSS
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.families.zeros import _TiedZeroInflated, _ZeroInflated
 from superglm.distributional.family import COMPLETE_OBSERVATION
@@ -273,6 +274,8 @@ def _family_problem(family_type):
         response = np.round(response)
     elif family_type in (DirichletLSS, MultinomialLSS):
         response = np.column_stack((response, np.ones(n))) / (1.0 + response)[:, None]
+    elif family_type is BetaLSS:
+        response = response / (1.0 + response)
     if zero_law:
         response[::5] = 0.0
     plan = family.bind_likelihood(response, weights, COMPLETE_OBSERVATION)

@@ -158,19 +158,25 @@ class StackedLayout:
             tilt += 0.5 * float((held - centre) @ bend @ (held - centre))
         return tilt
 
-    def without_estimate(self) -> tuple[list[str], NDArray[np.intp]]:
-        """Return display names of unestimated scale levels and the affected coefficient indices.
+    def without_estimate(
+        self, told: NDArray[np.bool_] | None = None
+    ) -> tuple[list[str], NDArray[np.intp]]:
+        """Return display names of unestimated scale or precision levels and affected coefficient indices.
 
+        Coefficients flagged in ``told`` are omitted because another warning already names them.
         An unestimated non-reference column is reported under its coefficient name; an
-        unestimated reference level is reported under its factor term because its scale
+        unestimated reference level is reported under its factor term because its spread
         enters the intercept and every contrast of that factor.
         """
         names, columns = [], np.zeros(0, dtype=np.intp)
         if self.held_informed is not None:
             held, lost = np.array(self.held), np.eye(len(self.held)) - self.held_informed
             alone = ~np.any(self.held_informed, axis=0)
+            moved = np.max(np.abs(lost), axis=1) > 1e-9 * np.max(np.abs(lost))
+            if told is not None:
+                alone, moved = alone & ~told[held], moved & ~told[held]
             names = [self.coefficient_names[at] for at in held[alone]]
-            columns = held[np.max(np.abs(lost), axis=1) > 1e-9 * np.max(np.abs(lost))]
+            columns = held[moved]
             for state in self.predictors:
                 own = np.setdiff1d(columns, held[alone]) - state.coefficient_slice.start
                 if state.intercept_index is not None and 0 in own:
@@ -322,7 +328,10 @@ def _embed_component(
 # Parameter roles and names whose likelihood flattens towards a simpler limiting family:
 # size (Poisson), tail shape (exponential or log-normal), Tweedie power, and untied extra_zero.
 # Hurdle zero probabilities and tied zero predictors are excluded.
-_LIMITED_ROLES = frozenset({"size", "shape", "power"})
+# Beta precision also joins _LIMITED_ROLES: it has no finite estimate on rows without
+# scatter, and maximum likelihood omits the mean's degrees of freedom. It stays outside
+# SCALE_POWERS because mean and precision couple near 0 or 1, which the scale shortcut omits.
+_LIMITED_ROLES = frozenset({"size", "shape", "power", "precision"})
 _EXTRA_ZEROS = "extra_zero"
 # Scale parameter roles paired with the power of the scale dividing the first parameter's
 # Fisher information (for example, sigma^2 for a standard deviation, phi^1 for a dispersion).

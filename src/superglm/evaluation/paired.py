@@ -470,12 +470,13 @@ def _default_law_score(a: Any, b: Any, X: Any, y: Any, sample_weight: Any) -> st
 
 def _support_floor(models: Sequence[Any]) -> float:
     """Return the largest lower truncation bound below which none of ``models`` places mass."""
-    from superglm.distributional.family import AtomFamily
+    from superglm.distributional.family import point_masses
     from superglm.evaluation._law import _lss_support_lower
 
     floor = np.inf
     for family in (getattr(_lss(model), "family", None) for model in models):
-        lower, atom = _lss_support_lower(family), isinstance(family, AtomFamily)
+        lower = _lss_support_lower(family)
+        atom = lower in point_masses(family)
         floor = min(floor, np.nextafter(lower, -np.inf) if atom else lower)
     return floor
 

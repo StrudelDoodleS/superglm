@@ -38,7 +38,7 @@
  * threshold its link cannot give is not drawn, and the panel says why.
  */
 
-import { GAMMA_CV_MAX, PROBABILITY_MIN, lawOf, meanAboveZero, medianAboveZero } from "../distribution/families.js";
+import { GAMMA_CV_MAX, PROBABILITY_MIN, drawnPart, drawnShare, lawOf, meanAboveZero, medianAboveZero } from "../distribution/families.js";
 import {
   amountInsideAxis,
   formatAmount,
@@ -120,6 +120,7 @@ import {
  * @property {number} [ghostBeyond]  the fitted row's `beyond`
  * @property {number} cut  the axis coordinate where the part beyond the line starts
  * @property {number} zero  the chance of exactly zero; 0 for a continuous family
+ * @property {number} [one]  the chance of exactly 1, for a share that can be 1
  * @property {boolean} readsZero  the line is a percentile inside the atom: the amount at it is 0
  * @property {boolean} spreadPinned
  * @property {string} title  the row's hover text
@@ -432,10 +433,15 @@ const meanText = (mean, unit, resolution) =>
   Number.isFinite(mean) ? formatAmount(mean, unit, resolution) : mean === Infinity ? "infinite" : null;
 
 /**
- * A row's chance of exactly zero, and the mean of every amount where it is known.
+ * A row's chance of exact boundary values (0 and/or 1), and the overall mean where known.
  * @param {Law} law @param {LineState} state @param {string | null} unit
  */
 function zeroText(law, state, unit) {
+  if (law.one !== undefined) {
+    const of = (/** @type {number} */ p) => formatChance(p, state.style);
+    const zero = law.zero > 0 ? `of exactly 0 ${of(law.zero)} and ` : "";
+    return `chance ${zero}of exactly 1 ${of(law.one)}, so the mean of every amount is ${fmt(law.mean)}`;
+  }
   const zero = `chance of exactly zero ${formatChance(law.zero, state.style)}`;
   // A law with a chance of exactly zero is on a log10 axis.
   const whole = meanText(law.mean, unit, 0);
@@ -557,6 +563,7 @@ export function panelModel(panel, state, etaSet) {
       mean: meanAboveZero(figures),
       ...reading,
       zero: figures.zero,
+      ...(figures.one === undefined ? {} : { one: figures.one }),
       readsZero: readsZero(figures, line),
       spreadPinned,
       title: "",
@@ -565,11 +572,11 @@ export function panelModel(panel, state, etaSet) {
       model.ghost = fitted.readout;
       model.ghostBeyond = fitted.beyond;
     }
-    const claim = figures.zero > 0 ? " claim" : "";
+    const claim = drawnShare(figures) === 1 ? "" : axis.scale === "linear" ? " strictly between 0 and 1" : " claim";
     const mean = meanText(model.mean, unit, resolution);
     model.title = [
       `${panel.feature} ${label}: median${claim} ${formatAmount(model.median, unit, resolution)}${mean === null ? "" : `, mean${claim} ${mean}`}; ${lineName}: ${reading.readout}`,
-      figures.zero > 0 ? zeroText(figures, state, unit) : null,
+      drawnShare(figures) < 1 ? zeroText(figures, state, unit) : null,
       model.ghost === undefined ? null : `before the edit: ${model.ghost}`,
       spreadPinned ? pinnedNote : null,
     ].filter(Boolean).join(". ");
@@ -608,7 +615,7 @@ export function panelModel(panel, state, etaSet) {
       : null,
     zeroNote: anyZero ? ZERO_NOTE : null,
     undrawnNote: undrawnText(panel.feature, rows, columns.some(({ law }) => law === null), byEdit),
-    aboveZero: rows.some((row) => row.zero > 0) || columns.some(({ figures }) => figures !== null && figures.zero > 0),
+    aboveZero: [...rows, ...columns].some(({ figures }) => figures !== null && drawnShare(figures) < 1),
     threshold: splice ? panel.splice.threshold : null,
   };
 }
@@ -665,7 +672,7 @@ export function defaultLineState(panel) {
       ? nearestLaw(panelLaws(panel, "edited").rows, middle)
       : lawReader(panel)(predictorSets(panel).edited.rows[middle]).figures;
     // A row that is zero at the 95th percentile starts from the 95th percentile of its amounts above zero.
-    if (law) q = law.quantile(law.zero < 0.95 ? 0.95 : Math.min(P_MAX, law.zero + 0.95 * (1 - law.zero)));
+    if (law) q = law.quantile(law.zero < 0.95 && !law.one ? 0.95 : Math.min(P_MAX, law.zero + 0.95 * drawnShare(law)));
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
   }
@@ -1133,7 +1140,7 @@ function drawRidges(target, model, state, width) {
     class: `distribution-ridges ${state.mode === "amount" ? "is-amount" : "is-percentile"}`,
   });
 
-  const title = `Distribution at each ${model.feature}${model.aboveZero ? ", given a claim" : ""}`;
+  const title = `Distribution at each ${model.feature}${model.aboveZero ? drawnPart(axis) : ""}`;
   text(svg, 14, 22, title, "dist-title", "start");
   const legendX = 14 + CHAR_WIDTH * 1.15 * title.length + 18;
   add(svg, "circle", { cx: legendX, cy: 18, r: 4, class: "ridge-median" });
@@ -1196,6 +1203,11 @@ function drawRidges(target, model, state, width) {
       const x = scale.x(row.cut);
       add(group, "line", { x1: x, x2: x, y1: shape.yAt(row.cut) - 7, y2: base, class: "ridge-cut" });
     }
+    // Draw a bar at each point-mass endpoint (0 and 1) scaled to the row height.
+    for (const [at, chance] of axis.scale === "linear" ? [[0, row.zero], [1, row.one ?? 0]] : []) {
+      const height = chance * layout.row;
+      if (chance > 0) add(group, "rect", { x: scale.x(at) - 3, y: base - height, width: 6, height, class: "ridge-fill ridge-mass" });
+    }
     name();
     return shape;
   });
@@ -1234,8 +1246,9 @@ function drawRidges(target, model, state, width) {
     if (row.readsZero) text(group, cx, dotY + 4, "0", "dist-readout ridge-zero", "middle");
     else add(group, "circle", { cx, cy: dotY, r: 4.5, class: "ridge-dot" });
     text(group, layout.readoutRight, base - 4, row.readout, "dist-readout", "end");
-    if (row.zero > 0) {
-      text(group, layout.readoutRight, base + 7, `zero ${formatChance(row.zero, state.style)}`, "dist-muted dist-small ridge-zero-chance", "end");
+    if (row.zero > 0 || row.one) {
+      const chances = [["zero", row.zero], ["one", row.one ?? 0]].filter(([, p]) => Number(p) > 0);
+      text(group, layout.readoutRight, base + 7, chances.map(([name, p]) => `${name} ${formatChance(Number(p), state.style)}`).join(", "), "dist-muted dist-small ridge-zero-chance", "end");
     }
   });
 
@@ -1409,7 +1422,7 @@ function drawFan(nodes, model, state, width, colours, dragging) {
   });
   if (model.spreadNote) hover(svg, model.spreadNote);
 
-  const title = `Distribution across ${model.feature}${model.aboveZero ? ", given a claim" : ""}`;
+  const title = `Distribution across ${model.feature}${model.aboveZero ? drawnPart(axis) : ""}`;
   const caption = `shade: how likely, within each ${model.feature}; orange: past the line`;
   text(svg, 14, 22, title, "dist-title", "start");
   if (!runsInto(14 + CHAR_WIDTH * 1.15 * title.length, width - 14, caption)) {

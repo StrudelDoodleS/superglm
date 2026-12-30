@@ -80,6 +80,8 @@ _OFFSET_KINDS = ("auto", "discrete", "per_unit")
 # What a parameter's table multiplies, where it is not the parameter's own name.  Keyed by the
 # family and the parameter; any other parameter is tabulated as itself ("Mean", "Dispersion").
 _QUANTITY = {
+    ("BetaLSS", "zero_odds"): "Odds of exactly 0",
+    ("BetaLSS", "one_odds"): "Odds of exactly 1",
     ("GammaLS", "scale"): "CV",
     ("GammaMixtureLSS", "scale"): "CV",
     ("GammaMixtureLSS", "mean_ratio"): "Mean ratio",

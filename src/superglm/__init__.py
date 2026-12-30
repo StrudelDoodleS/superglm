@@ -55,6 +55,7 @@ if _typing.TYPE_CHECKING:
     from superglm.distributional.api import SuperLSS
     from superglm.distributional.binding import BoundPredictor, bind_predictor
     from superglm.distributional.families._links import ZeroCloglogLink
+    from superglm.distributional.families.beta import BetaLSS
     from superglm.distributional.families.dirichlet import DirichletLSS
     from superglm.distributional.families.gamma import GammaLS
     from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
@@ -291,6 +292,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.api": ("SuperLSS",),
     "superglm.distributional.binding": ("BoundPredictor", "bind_predictor"),
     "superglm.distributional.families._links": ("ZeroCloglogLink",),
+    "superglm.distributional.families.beta": ("BetaLSS",),
     "superglm.distributional.families.dirichlet": ("DirichletLSS",),
     "superglm.distributional.families.gamma": ("GammaLS",),
     "superglm.distributional.families.gamma_mixture": ("GammaMixtureLSS",),
@@ -619,6 +621,7 @@ __all__ = [
     "ti",
     "interaction",
     "GaussianLS",
+    "BetaLSS",
     "DirichletLSS",
     "GammaLS",
     "GammaMixtureLSS",

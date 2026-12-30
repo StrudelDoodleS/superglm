@@ -748,6 +748,18 @@ class AtomFamily(Protocol):
     ) -> NDArray: ...
 
 
+def point_masses(family: object) -> tuple[float, ...]:
+    """Return the response values at which ``family`` places a point mass.
+
+    Reads ``family.point_masses`` when declared on an :class:`AtomFamily` (empty when
+    no mass is active), defaulting to ``(0.0,)`` for any other :class:`AtomFamily`
+    and ``()`` otherwise.
+    """
+    if not isinstance(family, AtomFamily):
+        return ()
+    return getattr(family, "point_masses", (0.0,))
+
+
 @runtime_checkable
 class FitFailureDiagnosingFamily(Protocol):
     """Optional diagnosis of a complete-response fit's failure or curvature fallback.

@@ -57,6 +57,8 @@ BASE = np.linspace(-U_LIMIT, U_LIMIT, BASE_KNOTS)
 # material atom, P(Y = 0) = 0.37, and four laws with several modes, which peak away
 # from an interval's midpoint (the last two by 18 and 7 times the tolerance).
 _VARIANTS = {
+    # A U-shaped share (smaller precision rounds 1 - y to 0 at U_LIMIT) and a narrow share near 0.
+    "BetaLSS": ((0.5, 1.9), (0.02, 300.0)),
     "GammaLS": ((1000.0, 0.05), (1000.0, 15.0)),
     "GammaMixtureLSS": ((1000.0, 0.5, 10.0, 0.5), (1000.0, 0.05, 30.0, 2.0)),
     # The scale must stay above the family's floor of 0.01.

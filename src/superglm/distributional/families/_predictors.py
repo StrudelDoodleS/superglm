@@ -705,3 +705,122 @@ class MixturePredictors:
             link=link,
             offset=offset,
         )
+
+
+class BetaPredictors:
+    """Typed predictor helpers for ``BetaLSS`` precision and boundary-mass odds."""
+
+    _predictor_helpers = {
+        "precision": "precision",
+        "zero_odds": "zero_odds",
+        "one_odds": "one_odds",
+    }
+
+    def precision(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the precision predictor (parameter name ``"precision"``).
+
+        Larger values narrow the spread on ``(0, 1)``, with variance
+        ``mean * (1 - mean) / (1 + precision)``; defaults to the log link. Accepts the same
+        term specifications, ``{column: spec}`` mappings, ``intercept`` and ``offset`` options
+        as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "precision",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+    def zero_odds(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for exact-zero odds (parameter name ``"zero_odds"``).
+
+        Models ``P(Y = 0) / P(0 < Y < 1)`` with a log link by default; requires
+        ``BetaLSS(zeros=True)``. Accepts the same term specifications, ``{column: spec}``
+        mappings, ``intercept`` and ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "zero_odds",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+    def one_odds(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for exact-one odds (parameter name ``"one_odds"``).
+
+        Models ``P(Y = 1) / P(0 < Y < 1)`` with a log link by default; requires
+        ``BetaLSS(ones=True)``. Accepts the same term specifications, ``{column: spec}``
+        mappings, ``intercept`` and ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "one_odds",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )

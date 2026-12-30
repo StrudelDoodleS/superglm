@@ -1625,3 +1625,60 @@ test("an unavailable splice answer may name no body family, as the server sends 
   assert.equal(root.querySelector('button.risk-pick[data-risk="a"]').getAttribute("title"),
     "Risk A: select it; this splice's curves are not drawn");
 });
+
+test("a share with one mass has no word for the other, and an axis over its inside", () => {
+  const u = Array.from({ length: 105 }, (_, i) => -13 + i / 4);
+  const at = u.map((v) => 1 / (1 + Math.exp(-v)));
+  const base = reply();
+  const moments = { mean: 0.5, spread: 0.4 };
+  const line = { mode: /** @type {const} */ ("amount"), value: 0.5, style: /** @type {const} */ ("percent") };
+  for (const [zero, one, own, other] of /** @type {Array<[number, number, string, string]>} */ ([
+    [0.9998, 0, "Exactly 0", "Exactly 1"], [0, 0.9998, "Exactly 1", "Exactly 0"],
+  ])) {
+    const table = { zero, one, mean: 0.5, u, t: at, slope: at.map((p) => p * (1 - p)), error: 0, unchecked: 0 };
+    const model = riskModel(/** @type {any} */ ({
+      ...base, family: null, atom: true, amount_unit: null,
+      amount_axis: { scale: "linear", min: 0, max: 1, clipped_below: false },
+      risks: [{ ...base.risks[0], id: "a", moments: { fitted: moments, edited: moments }, law: { fitted: table, edited: null } }],
+    }), line);
+    const cells = tableCells(model).A;
+    assert.ok(own in cells && !(other in cells), JSON.stringify(cells));
+    assert.deepEqual([model.axis?.min, model.axis?.max], [0, 1]);
+  }
+});
+
+test("a share is drawn on 0 to 1 with a bar at each end and its chances in the table", (t) => {
+  // Mass 0.2 at 0 and 0.3 at 1, with the remaining 0.5 uniform on (0, 1).
+  const u = Array.from({ length: 105 }, (_, i) => -13 + i / 4);
+  const at = u.map((v) => 1 / (1 + Math.exp(-v)));
+  const table = { zero: 0.2, one: 0.3, mean: 0.55, u, t: at, slope: at.map((p) => p * (1 - p)), error: 0, unchecked: 0 };
+  const base = reply();
+  const moments = { mean: 0.55, spread: 0.4 };
+  const given = /** @type {any} */ ({
+    ...base, family: null, atom: true, amount_unit: null,
+    amount_axis: { scale: "linear", min: 0, max: 1, clipped_below: false },
+    risks: [{ ...base.risks[0], id: "a", moments: { fitted: moments, edited: moments }, law: { fitted: table, edited: null } }],
+  });
+  const line = { mode: /** @type {const} */ ("amount"), value: 0.5, style: /** @type {const} */ ("percent") };
+  const cells = tableCells(riskModel(given, line)).A;
+  assert.deepEqual([cells["Exactly 0"], cells["Exactly 1"], cells.Median], ["20.0%", "30.0%", "0.6"]);
+
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  const root = /** @type {any} */ (dom.document.createElement("div"));
+  const nothing = () => {};
+  riskPanel.renderRiskPanel(root, {
+    reply: given, loading: false, message: null, retry: false,
+    profiles: { risks: [{ id: "a", values: base.risks[0].values }], selected: "a" }, line, width: 700, height: 420,
+  }, {
+    onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
+    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+  });
+  const heights = root.querySelectorAll(".risk-mass").map((/** @type {any} */ bar) => Number(bar.getAttribute("height")));
+  const words = shownWords(root).join(" ");
+  assert.equal(heights.length, 2);
+  assert.ok(Math.abs(heights[1] / heights[0] - 1.5) < 1e-9);
+  assert.match(words, /20\.0% exactly 0/);
+  assert.match(words, /30\.0% exactly 1/);
+  assert.ok(!words.includes("claim"));
+});

@@ -263,17 +263,17 @@ def mixed_measures(families: list[Any], y: NDArray) -> bool:
     """Return whether one family assigns a point mass and the other a density to some value in ``y``.
 
     ``families`` holds two families (``None`` for a splice) and ``y`` the scored uncensored
-    outcomes; continuous amount laws can carry a point mass only at 0. When true, the log
+    outcomes; continuous-plus-atom laws declare their point masses through ``point_masses``. When true, the log
     score difference shifts with the units of ``y``.
     """
-    from superglm.distributional.family import AtomFamily
+    from superglm.distributional.family import point_masses
     from superglm.distributions import Binomial, NegativeBinomial, Poisson, Tweedie
 
     def at_a_mass(family: Any) -> NDArray[np.bool_]:
         glm_counts = isinstance(family, Poisson | NegativeBinomial | Binomial)
         if glm_counts or getattr(family, "count_response", False):
             return np.ones(len(y), dtype=bool)
-        return (y == 0.0) & isinstance(family, AtomFamily | Tweedie)
+        return np.isin(y, (0.0,) if isinstance(family, Tweedie) else point_masses(family))
 
     return bool(np.any(at_a_mass(families[0]) != at_a_mass(families[1])))
 
@@ -627,7 +627,9 @@ def _refuse_lss_outside_support(family: Any, rows: Any) -> float:
 
     floor = _lss_support_lower(family)
     positions = np.asarray(rows.positions, dtype=np.intp)
-    _refuse_outside_support(family_label(family), rows.response, positions, floor, np.inf)
+    upper = getattr(getattr(family, "response_support", None), "upper", None)
+    ceiling = np.inf if upper is None else float(upper)
+    _refuse_outside_support(family_label(family), rows.response, positions, floor, ceiling)
     if getattr(family, "count_response", False):
         weights = np.ones(len(rows.response)) if rows.prior_law is None else rows.prior_law
         refuse_broken_counts(rows.response, weights, positions)

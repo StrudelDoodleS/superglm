@@ -21,6 +21,8 @@ by family name here, keeping scoring conventions out of the families.
 
 from __future__ import annotations
 
+import itertools
+import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -104,6 +106,9 @@ _PANEL_ROWS = 1 << 14
 _NUMERIC_RTOL = float(np.sqrt(np.finfo(np.float64).eps))
 #: Probabilities are pulled inside ``(0, 1)`` by this margin before the probit.
 _PROBABILITY_MARGIN = 1.0e-15
+# Interior probability quantiles where ``_bounded_crps`` splits the integral, and the
+# number of tanh-sinh quadrature nodes per sub-interval.
+_CRPS_CUTS, _CRPS_NODES = (1e-3, 0.999), 65
 _INVERSE_SQRT_PI = float(1.0 / np.sqrt(np.pi))
 _SQRT_TWO_PI = float(np.sqrt(2.0 * np.pi))
 _LOG_TWO = float(np.log(2.0))
@@ -506,10 +511,30 @@ def _gamma_mixture_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.f
     return own - low_share * high_share * (apart - within)
 
 
+def _beta_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """Return closed-form CRPS for ``BetaLSS`` with optional point masses at 0 and 1.
+
+    Decomposes ``E|X - y| - E|X - X'| / 2`` across 0, ``(0, 1)`` and 1. On ``(0, 1)``,
+    with ``F`` the beta CDF and ``F1`` the ``Beta(a + 1, b)`` CDF:
+    ``E|B - y| = y (2 F(y) - 1) + m (1 - 2 F1(y))`` and
+    ``E|B - B'| / 2 = 2 B(2a, 2b) / ((a + b) B(a, b)^2)``.
+    """
+    response, parameters = _validated_scoring_inputs(y, theta)
+    m, p, zero, inside, one = family._law(parameters)
+    a, b, at = m * p, (1.0 - m) * p, np.clip(response, 0.0, 1.0)
+    own = at * (2.0 * special.betainc(a, b, at) - 1.0)
+    own += m * (1.0 - 2.0 * special.betainc(a + 1.0, b, at))
+    within = 2.0 * np.exp(special.betaln(2.0 * a, 2.0 * b) - 2.0 * special.betaln(a, b)) / p
+    apart = zero * at + one * (1.0 - at) + inside * own
+    spread = inside * (zero * m + one * (1.0 - m)) + zero * one + inside**2 * within
+    return apart - spread + np.abs(response - at)
+
+
 #: Closed-form CRPS by family class name.  A family absent from the catalogue is
 #: scored numerically when an established tail bound or correction is available.
 _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64]]] = {
     "GaussianLS": _gaussian_crps,
+    "BetaLSS": _beta_crps,
     "GammaLS": _gamma_crps,
     "GammaMixtureLSS": _gamma_mixture_crps,
     "LogNormalLS": _log_normal_crps,
@@ -717,6 +742,37 @@ def _quantile_panels(
     return _score_values(total, len(theta), "panel integrals")
 
 
+def _bounded_crps(
+    family: Any, response: NDArray, theta: NDArray, start: float, lower: float, upper: float
+) -> NDArray[np.float64]:
+    """Return threshold-weighted CRPS on ``[lower, upper]`` above ``start`` via tanh-sinh quadrature.
+
+    Integrates ``(F(z) - 1{y <= z})^2`` over sub-intervals split at ``response`` and at
+    the ``_CRPS_CUTS`` quantiles of the interior law, resolving both endpoint power-law
+    singularities and narrow distributions concentrated in a small sub-interval.
+    """
+    steps = np.linspace(-3.2, 3.2, _CRPS_NODES)
+    inner = 0.5 * math.pi * np.sinh(steps)
+    share = special.expit(2.0 * inner)
+    weight = 0.5 * math.pi * np.cosh(steps) * 0.5 / np.cosh(inner) ** 2 * (steps[1] - steps[0])
+    low, n = min(max(start, lower), upper), len(response)
+    base, top = (
+        read(np.full(n, end), theta)
+        for read, end in ((family.cdf, lower), (family.cdf_left_limit, upper))
+    )
+    levels = np.clip(base + (top - base) * np.array(_CRPS_CUTS)[:, None], 1e-300, 1.0 - 2.0**-53)
+    cuts = [response, *(family.quantile(level, theta) for level in levels)]
+    edges = np.sort(np.clip([np.full(n, low), *cuts, np.full(n, upper)], low, upper), axis=0)
+    # Outside the support F is 0 or 1, so the score there is the response's distance from it.
+    total = np.maximum(response - max(start, upper), 0.0)
+    total += np.maximum(lower - np.maximum(response, start), 0.0)
+    for left, right in itertools.pairwise(edges):
+        for at, mass in zip(share, weight, strict=True):
+            chance = np.asarray(family.cdf(left + (right - left) * at, theta))
+            total += mass * (right - left) * (chance - (left >= response)) ** 2
+    return total
+
+
 def crps_numeric(
     family: Any,
     y: NDArray,
@@ -787,6 +843,12 @@ def crps_numeric(
                 )
             return scores
         corrected = (q < 0) & (gap <= 1.5)  # infinite second moment, not infinite CRPS
+
+    support = getattr(law, "response_support", None)
+    if support is not None and support.upper is not None and support.lower is not None:
+        start = -np.inf if threshold is None else threshold
+        ends = support.lower, support.upper
+        return _score_values(_bounded_crps(family, response, parameters, start, *ends), n, "scores")
 
     # Numeric overflow is an explicit refusal, never a replacement infinity.
     with np.errstate(over="raise", divide="raise", invalid="raise"):

@@ -21,6 +21,7 @@ PUBLIC_API = [
     "ActualExpectedTable",
     "Adaptive",
     "BSplineSmooth",
+    "BetaLSS",
     "Binomial",
     "BoundInteraction",
     "BoundOffset",

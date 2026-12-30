@@ -142,6 +142,7 @@ with no terms declares an intercept-only predictor).
 | --- | --- | --- | --- |
 | `GaussianLS` | `location`, `scale` | `location`, `scale` | Response mean and standard deviation |
 | `GammaLS` | `mean`, `scale` | `mean`, `scale` | Response mean and coefficient of variation |
+| `BetaLSS` | `mean`, `precision`, `zero_odds`, `one_odds` | `mean`, `precision`, `zero_odds`, `one_odds` | Shares in `(0, 1)`: interior `mean` and `precision`, plus odds of exact 0 (`zeros=True`) or 1 (`ones=True`) against `(0, 1)` |
 | `GammaMixtureLSS` | `mean`, `high_share`, `mean_ratio`, `scale` | `mean`, `high_share`, `mean_ratio`, `scale` | Overall response mean, chance of the larger group, ratio of group means and within-group CV (`low_scale` and `high_scale` replace `scale` with `shared_scale=False`) |
 | `NegativeBinomialLS` | `mean`, `theta` | `mean`, `theta` | Response mean and NB2 size |
 | `TweedieLSS` | `mu`, `phi`, `p` | `mean`, `dispersion`, `power` | Response mean, dispersion and variance power |
@@ -596,6 +597,76 @@ Corollary 2 give the two exact zeros in the expected information; Wallis (2014),
 *Statistical Science* 29:106-112, for the two-piece variance; Kimber (1985),
 *Journal of the Royal Statistical Society B* 47:16-19, for the MLE's asymptotic
 normality across the kink.
+
+## Shares between 0 and 1
+
+Shares—the part of a day spent asleep, of income spent on food, or of a leaf that is diseased—stay
+between 0 and 1, whereas a normal curve can predict outside and gives every row the same spread.
+`BetaLSS` models values strictly between 0 and 1 with a beta law; `zeros=True` and `ones=True` add
+chances of exact 0 and 1 with their own terms. Without those switches, an exact 0 or 1 stops the
+fit, counts the rows and says which switch to pass. Never nudge 0s or 1s inwards to fit a plain
+beta: the answer then depends on how far they were moved (Kosmidis and Zeileis 2025, Example 1).
+Divide percentages by 100 and rescale shares on other limits to `[0, 1]` first.
+
+| Parameter | Meaning | Link |
+| --- | --- | --- |
+| `mean` | Mean of values strictly between 0 and 1 (all values without `zeros` or `ones`) | `logit` |
+| `precision` | Larger is narrower; inside `(0, 1)`, variance is `mean * (1 - mean) / (1 + precision)` | `log` |
+| `zero_odds` | `P(Y = 0) / P(0 < Y < 1)` (`zeros=True`; logistic regression on `Y = 0` when `ones=False`) | `log` |
+| `one_odds` | `P(Y = 1) / P(0 < Y < 1)` (`ones=True`; logistic regression on `Y = 1` when `zeros=False`) | `log` |
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+rng = np.random.default_rng(3)
+n = 4000
+leaves = pd.DataFrame({"age": rng.uniform(1, 12, n), "field": rng.choice(["dry", "wet"], n)})
+wet = (leaves["field"] == "wet").to_numpy()
+mean = 1 / (1 + np.exp(2.0 - 0.2 * leaves["age"] - 0.6 * wet))
+share = rng.beta(8 * mean, 8 * (1 - mean))
+leaves["diseased"] = np.where(rng.random(n) < np.where(wet, 0.1, 0.4), 0.0, share)
+
+model = sg.SuperLSS(
+    sg.BetaLSS(zeros=True),
+    mean=[sg.s("age"), sg.cat("field")],
+    zero_odds=[sg.cat("field")],
+).fit_reml(leaves, leaves["diseased"])
+
+model.predict(leaves)  # the overall mean, healthy leaves included
+model.predict_zero(leaves)  # the chance that a leaf has no disease
+```
+
+At leaf age 6 (fitted `precision` is 8.2 against truth 8):
+
+| Field | Overall mean (`predict()`) | Interior `mean` | `zero_odds` | Healthy chance (`predict_zero()`) |
+| --- | --- | --- | --- | --- |
+| Dry | 0.186 | 0.310 | 0.667 | 40.0% |
+| Wet | 0.407 | 0.452 | 0.111 | 10.0% |
+
+`predict()` returns the overall mean `(one_odds + mean) / (1 + zero_odds + one_odds)` (omitting
+absent odds); `predict_zero()` gives `zero` and, with `ones=True`, `one`. Coding `1 - share` and
+swapping `zeros` with `ones` gives the same fit turned round.
+
+**What to check.**
+
+- **Separate ends.** What raises `mean` need not raise the chance of a 1. Where 0 or 1 is only the
+  end of one scale (a test that some pupils finish with full marks), a censored law is more natural;
+  `BetaLSS` is still usable, with its odds read only as a description.
+- **Small samples and shares near 1.** `fit_reml()` estimates unpenalised `precision` alongside the
+  smoothing parameters (as `mgcv`'s `betar` does), reducing the upward bias of `fit()` in small
+  samples. When the average share sits very near 1 with wide spread, most values round to 1 on a
+  computer—model `1 - share` instead.
+- **Two parts vs. more.** Two-part `DirichletLSS` is the same law in other parameters and refuses
+  exact 0s and 1s; use `DirichletLSS` for three or more parts that add to 1.
+
+**Not covered.** Censored or truncated shares and use as a `Splice` body; a known number of trials
+(successes out of `n`); weights treating a share as an average of several (case and frequency
+weights work); `Hurdle(BetaLSS())` (use `BetaLSS(zeros=True)`).
+
+**References.** Ferrari and Cribari-Neto (2004), doi:10.1080/0266476042000214501; Ospina and
+Ferrari (2010), arXiv:0705.0700; Kosmidis and Zeileis (2025), arXiv:2409.07233.
 
 ## Two groups in one response
 
@@ -1625,7 +1696,7 @@ are for complete rows and refuse bounded ones, so ask for
 read every row as complete. Each of these warns when the model was fitted with
 bounds and is called without them.
 
-`GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven
 other scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
@@ -1794,7 +1865,7 @@ endgame described below, at a tenth of `reml_tol` and for at most 16 iterations
 size, tail shape, Tweedie power, extra-zero probability or scale, described
 next). A finish that cannot reach a stationary point leaves the fit at its
 plateau. In families with smooth curvature (all built-in families except the
-two-piece ones), any unpenalised column of a size, tail shape, Tweedie power,
+two-piece ones), any unpenalised column of a size, tail shape, beta precision, Tweedie power,
 untied extra-zero probability, standard deviation, coefficient of variation or
 dispersion is estimated alongside the smoothing parameters on the same LAML
 criterion, with its rows and columns left out of the Laplace determinant
@@ -2131,7 +2202,7 @@ declared response support. Tweedie's CDF instead includes its atom at zero.
 Expected shortfall is owned by `ExpectedShortfallFamily`, not synthesised by
 generic quantile quadrature. The certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
-`GeneralizedParetoLSS`, `LomaxLSS` and `GammaMixtureLSS`. Only Gaussian and gamma also certify non-unit
+`GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS` and `BetaLSS`. Only Gaussian and gamma also certify non-unit
 prior-weighted expected shortfall. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse it. Structural support does not promise that every
 float64 tail is resolvable: Gamma, log-normal and generalized-gamma rows refuse
@@ -2483,6 +2554,7 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `GeneralizedGammaLSS` | smooth to every order; `Q = 0` is removable and the kernel's series cover it | yes | yes | yes |
 | `GeneralizedParetoLSS` | smooth to every order on `0 < ξ < 1` | yes | yes | yes |
 | `LomaxLSS`, `LogLogisticLSS` | smooth on the interior of their density support | yes | within numerical admission | within numerical admission |
+| `BetaLSS` | smooth to every order | yes | yes | yes |
 | `GammaMixtureLSS` | smooth to every order | yes | yes | yes |
 | `PoissonLS` | smooth to every order | yes | yes (log link only) | yes (log link only) |
 | `ZIP`, `ZINB`, `ZIT`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`), or default links on `mean`, `zero_level` and `zero_slope` with `tied=True` | the same |
