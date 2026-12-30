@@ -7,14 +7,14 @@ When a gap remains after giving the ordinary model good terms and overdispersion
 ## Two readings of extra zeros, and when to choose which
 
 - **Zero inflation (`ZIP()`, `ZINB()`, `ZIT()`)**: some policies can never claim (an extra-zero group with probability `extra_zero`), while the rest follow `PoissonLS`, `NegativeBinomialLS` or `TweedieLSS`, which still produces zeros of its own. A zero therefore has two sources: structural never-claimers and ordinary good luck.
-- **Hurdle (`Hurdle(base)`)**: one single probability `zero` decides whether a policy has zero outcome or a positive one; positive outcomes follow `base` (`GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`, `LogLogisticLSS`, or a zero-truncated `PoissonLS` / `NegativeBinomialLS`). Every zero comes from one place.
+- **Hurdle (`Hurdle(base)`)**: one single probability `zero` decides whether a policy has zero outcome or a positive one; positive outcomes follow `base` (`GammaLS`, `GammaMixtureLSS`, `LogNormalLS`, `GeneralizedGammaLSS`, `LogLogisticLSS`, or a zero-truncated `PoissonLS` / `NegativeBinomialLS`). Every zero comes from one place.
 
 | Situation | Family to fit |
 | --- | --- |
 | Some policies can never claim; the rest follow a count law with its own zeros | `ZIP()`, `ZINB()` |
 | The same for total claim cost per policy | `ZIT()` |
 | Better risks claim less often and are also more often never-claimers, or you have few claims or only one rating table to file | `ZIP(tied=True)`, `ZINB(tied=True)`, `ZIT(tied=True)` |
-| Whether a claim happens and how much (or how many) follow different drivers | `Hurdle(GammaLS())` (or `LogNormalLS`, `GeneralizedGammaLSS`, `LogLogisticLSS`), `Hurdle(PoissonLS())`, `Hurdle(NegativeBinomialLS())` |
+| Whether a claim happens and how much (or how many) follow different drivers | `Hurdle(GammaLS())` (or `GammaMixtureLSS`, `LogNormalLS`, `GeneralizedGammaLSS`, `LogLogisticLSS`), `Hurdle(PoissonLS())`, `Hurdle(NegativeBinomialLS())` |
 | Frequency and severity are owned, reviewed and updated separately | `SuperGLM("binomial")` on any claim plus a positive-severity `SuperLSS` (identical to `Hurdle(..., parametrisation="base")`) |
 | Zeros only miss in a few bands, or counts are simply overdispersed | Plain `PoissonLS`, `NegativeBinomialLS` or `TweedieLSS` first: see [Check claim-free policies](check-claim-free-policies.md) |
 

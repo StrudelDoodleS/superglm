@@ -617,9 +617,44 @@ POISSON = Declaration(
     doc="The Poisson law in its mean, zero counts included; the caller's carrier holds ``-log(y!)``.",
 )
 
+
+def _gamma_mixture_log_density(y, mean, high_share, mean_ratio, low_scale, high_scale):
+    """Return the two-gamma log density via log-sum-exp, with the smaller mean fixed by ``mean``."""
+    low_mean = mean / (1 + high_share * (mean_ratio - 1))
+    low = sp.log(1 - high_share) + _gamma_log_density(y, low_mean, low_scale, 1)
+    high = sp.log(high_share) + _gamma_log_density(y, mean_ratio * low_mean, high_scale, 1)
+    return low + softplus(high - low)
+
+
+GAMMA_MIXTURE = Declaration(
+    name="gamma_mixture",
+    parameters=("mean", "high_share", "mean_ratio", "scale"),
+    log_density=lambda y, mean, share, ratio, scale: _gamma_mixture_log_density(
+        y, mean, share, ratio, scale, scale
+    ),
+    doc=(
+        "Two-component gamma mixture with a shared CV ``scale`` and overall mean ``mean``.\n"
+        "Component weights are ``1 - high_share`` and ``high_share``, with means ``mean / D``\n"
+        "and ``mean_ratio * mean / D`` where ``D = 1 + high_share * (mean_ratio - 1)``;\n"
+        "the caller's carrier holds ``-log(y)``."
+    ),
+)
+
+GAMMA_MIXTURE_SCALES = Declaration(
+    name="gamma_mixture_scales",
+    parameters=("mean", "high_share", "mean_ratio", "low_scale", "high_scale"),
+    log_density=_gamma_mixture_log_density,
+    doc=(
+        "Two-component gamma mixture with separate group CVs ``low_scale`` and ``high_scale``;\n"
+        "same overall-mean parametrisation and ``-log(y)`` carrier as ``gamma_mixture``."
+    ),
+)
+
 DECLARATIONS = (
     GAMMA,
     GAMMA_LOG,
+    GAMMA_MIXTURE,
+    GAMMA_MIXTURE_SCALES,
     NORMAL,
     GENERALIZED_PARETO,
     LOG_NORMAL_MEAN,

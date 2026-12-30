@@ -19,6 +19,7 @@ tuple is the executable contract. The built-ins currently expose:
   `NegativeBinomialLS`, `GeneralizedParetoLSS`, `LomaxLSS`, and `LogLogisticLSS`;
 - three parameters: `TweedieLSS`, `GeneralizedGammaLSS`,
   `TwoPieceLogNormalLSS`, and `TwoPieceNormalLSS`;
+- four parameters, or five with `shared_scale=False`: `GammaMixtureLSS`;
 - one per named response component: `DirichletLSS`, with canonical parameters
   `alpha_0`, `alpha_1`, and so on, and positive log links.
 
@@ -36,7 +37,7 @@ once per immutable plan. Runtime arithmetic remains portable float64.
 
 ### Internal declared scalar families
 
-Lomax and log-logistic share `families/_declared.py`; existing families need
+Lomax, log-logistic and the gamma mixture share `families/_declared.py`; existing families need
 not migrate. To add an internal law:
 
 1. Add a natural-coordinate `Declaration` to
@@ -269,7 +270,7 @@ unit and prior-weighted distribution-function and variance protocols.
 Expected-shortfall support is narrower and always family-owned through
 `ExpectedShortfallFamily`. Its certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
-`GeneralizedParetoLSS` and `LomaxLSS`; only Gaussian and gamma also implement
+`GeneralizedParetoLSS`, `LomaxLSS` and `GammaMixtureLSS`; only Gaussian and gamma also implement
 `PriorWeightedExpectedShortfallFamily`. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse expected shortfall. Protocol membership states
 structural availability, not that every representable tail can be resolved:

@@ -26,7 +26,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._utils import declared
 from superglm._warn import warn_caller
 from superglm.distributional._common import row_index
-from superglm.distributional.family import ClassFamily
+from superglm.distributional.family import ClassFamily, WallDisclosingFamily
 from superglm.distributional.fit_state import rows_at_walls
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows
@@ -168,10 +168,18 @@ def _at_a_limit(fitted: Any) -> Mapping[str, tuple[Directions, ...]]:
     """Return cached per-parameter directions identified only by rows recorded as pressed or clipped at a wall."""
     state, found = fitted.fit_state, {}
     if state.at_limit is None:
+        # Include a wall-disclosing base family inside a Hurdle.
+        laws = [getattr(fitted.family, "base", None)]
         if state.result.wall is not None and state.result.wall.side:
-            rows, pressed, clipped, _ = cast(
-                tuple, rows_at_walls(fitted.family, state.solver_result, state.layout)
-            )
+            laws.append(fitted.family)
+        for law in laws:
+            if not isinstance(law, WallDisclosingFamily) or not (
+                at_walls := rows_at_walls(law, state.solver_result, state.layout)
+            ):
+                continue
+            rows, pressed, clipped, _ = at_walls
+            if not np.any(pressed | clipped):
+                continue
             for predictor in link_predictors(fitted):
                 own, bounded = predictor.state.coefficient_slice, rows.coefficients
                 if not bounded.start <= own.start < own.stop <= bounded.stop:

@@ -5,6 +5,7 @@ _EXPORTS = {
     "BoundedLogitLink": ("superglm.distributional.families._links", "BoundedLogitLink"),
     "ZeroCloglogLink": ("superglm.distributional.families._links", "ZeroCloglogLink"),
     "GammaLS": ("superglm.distributional.families.gamma", "GammaLS"),
+    "GammaMixtureLSS": ("superglm.distributional.families.gamma_mixture", "GammaMixtureLSS"),
     "GaussianLS": ("superglm.distributional.families.gaussian", "GaussianLS"),
     "GeneralizedGammaLSS": (
         "superglm.distributional.families.generalized_gamma",

@@ -845,6 +845,9 @@ class WallDisclosingFamily(Protocol):
         presses them. A hook that also takes ``settled`` is passed
         ``settled=False`` when the coefficient fit stopped before converging,
         where an outward step does not establish that the optimum lies at a wall.
+        A hook that takes ``lost`` receives ``(lower, upper)`` counts of the
+        clipped rows lying on a direction the fit lost; ``pressed`` and ``lost``
+        are disjoint, so their sum counts every row at that wall.
         """
         ...
 

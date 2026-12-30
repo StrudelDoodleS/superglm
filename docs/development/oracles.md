@@ -120,6 +120,9 @@ Every density below, together with its derivatives, is checked on every pull req
 | `GammaLS` | own reference | An intercept in each parameter, solved with SciPy | `test_gamma_ls_vertical_slice.py` | PR |
 | | mgcv 1.9-3 | French claim amounts, curves in both: mean 0.16% and CV 0.28% on average, one CV 27.5% away | `benchmarks/lss_repair_mgcv.R` | by hand, 14 September 2026 |
 | | mgcv | Curves in both parameters | counted under `Gamma` | sweep |
+| `GammaMixtureLSS` | mpmath | Row law, every derivative to order 4 along random directions | `test_gamma_mixture_lss_family.py` | PR |
+| | own reference | Seven simulated books with terms, an offset, case weights and separate CVs (32 starts each): log-likelihood 1e-11, coefficients 3.4e-8, standard errors 4.3e-8 | | by hand, 30 December 2026 |
+| | own reference | One smooth and 12 random-effect groups by REML against the dense criterion: log smoothing parameters 1.8e-6, fitted mean 7e-8 | | by hand, 30 December 2026 |
 | `PoissonLS` | mgcv | All terms | counted under `Poisson` | sweep |
 | `NegativeBinomialLS` | glmmTMB | Terms and offset in the size, no curves: chances, 99% point, counts to 1e-6 | `test_outside_pins.py` | PR |
 | | glmmTMB | Size with a curve | counted under `NegativeBinomial` | sweep |

@@ -40,7 +40,8 @@ class WallDecision:
 
     ``pressed`` rows are pushed against the wall by the data and ``clipped`` rows sit at the
     last float inside it. ``unresolved`` says the fit lost the parameter's curvature at clipped
-    rows. A decision that is not ``settled`` comes from a fit that stopped before converging.
+    rows, and ``lost`` counts those clipped rows. A decision that is not ``settled`` comes from
+    a fit that stopped before converging.
     """
 
     pressed: tuple[int, int]
@@ -48,6 +49,7 @@ class WallDecision:
     n_rows: int
     unresolved: bool = False
     settled: bool = True
+    lost: tuple[int, int] = (0, 0)
 
     @property
     def side(self) -> str | None:

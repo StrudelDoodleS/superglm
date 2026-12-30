@@ -5,6 +5,7 @@ _EXPORTS = {
     "BoundPredictor": ("superglm.distributional.binding", "BoundPredictor"),
     "bind_predictor": ("superglm.distributional.binding", "bind_predictor"),
     "GammaLS": ("superglm.distributional.families.gamma", "GammaLS"),
+    "GammaMixtureLSS": ("superglm.distributional.families.gamma_mixture", "GammaMixtureLSS"),
     "GaussianLS": ("superglm.distributional.families.gaussian", "GaussianLS"),
     "GeneralizedGammaLSS": (
         "superglm.distributional.families.generalized_gamma",

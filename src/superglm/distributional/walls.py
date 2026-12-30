@@ -19,6 +19,8 @@ LINK_TAIL = 1.0e-2
 # the data's optimum lies just beyond the wall; at a finite optimum the step
 # vanishes as the fit settles.
 PRESSED_STEP = 0.25
+# Fraction of the wall span at which every bounded link still resolves its tail rate.
+_RESOLVED = 2.0**-40
 
 
 class WallRows(NamedTuple):
@@ -30,8 +32,30 @@ class WallRows(NamedTuple):
     values: NDArray[np.float64]
     upper_side: NDArray[np.bool_]
     near: NDArray[np.bool_]
+    # Linear predictor values of ``state`` per row.
+    eta: NDArray[np.float64]
     # Optional second predictor moving a tied bounded quantity, paired with its per-row log-odds multiplier.
     slope: tuple[PredictorState, NDArray[np.float64]] | None = None
+
+    @property
+    def tail_rate(self) -> NDArray[np.float64] | float:
+        """Return the decay rate of log distance to the nearer wall per unit of each row's linear predictor.
+
+        Approaches 1 in a logit tail and grows with the predictor magnitude in a probit tail;
+        returns 1 for a tied predictor. Rows on the wall or at the last float before it use the
+        link's rate at ``_RESOLVED`` of the wall span inside, where its size and sign remain
+        resolved.
+        """
+        if self.slope is not None:
+            return 1.0
+        link, edge = self.state.link, _RESOLVED * (self.upper - self.lower)
+        ends = link.link(np.array([self.lower + edge, self.upper - edge]))
+        wall = np.where(self.upper_side, self.upper, self.lower)
+        distance = np.abs(wall - self.values)
+        rounded = distance <= np.spacing(np.abs(wall))
+        eta = np.where(rounded, np.where(self.upper_side, ends[1], ends[0]), self.eta)
+        with np.errstate(over="ignore", invalid="ignore"):
+            return link.deriv_inverse(eta) / np.where(rounded, edge, distance)
 
     @property
     def coefficients(self) -> slice:
@@ -66,10 +90,13 @@ def wall_rows(
     states = {state.parameter_index: state for state in layout.predictors}
     state, slope = states[parameter_index], None
 
+    def predictor(state: PredictorState) -> NDArray[np.float64]:
+        return predictor_values(state, coefficients[state.coefficient_slice]) + state.offset
+
     def fitted(state: PredictorState) -> NDArray[np.float64]:
         if theta is not None:
             return np.asarray(theta[:, state.parameter_index], dtype=np.float64)
-        eta = predictor_values(state, coefficients[state.coefficient_slice]) + state.offset
+        eta = predictor(state)
         outside = outside_eta_domain(state.link)
         if outside is not None and np.any(outside(eta)):
             raise ValueError(f"linear predictor {state.name!r} left link domain")
@@ -85,7 +112,7 @@ def wall_rows(
     near = distance <= LINK_TAIL
     if not np.any(near):
         return None
-    return WallRows(state, lower, upper, values, upper_side, near, slope)
+    return WallRows(state, lower, upper, values, upper_side, near, predictor(state), slope)
 
 
 def outward_step(rows: WallRows, step: NDArray) -> NDArray[np.float64]:

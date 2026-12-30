@@ -56,6 +56,7 @@ PUBLIC_API = [
     "GLMResidualRows",
     "Gamma",
     "GammaLS",
+    "GammaMixtureLSS",
     "Gaussian",
     "GaussianLS",
     "GeneralizedGammaLSS",

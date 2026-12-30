@@ -23,6 +23,7 @@ from superglm import (
 )
 from superglm.distributional.binding import _snapshot_family
 from superglm.distributional.families.gamma import GammaLS
+from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
@@ -31,6 +32,7 @@ from tests._traced_memory import own_traced_peak
 _FAMILIES = (
     GaussianLS,
     GammaLS,
+    GammaMixtureLSS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     LogLogisticLSS,
@@ -42,7 +44,7 @@ _FAMILIES = (
     TwoPieceNormalLSS,
 )
 # A value each family's natural parameter accepts.
-_THETA = {"shape": 0.4, "skew": 0.1, "power": 1.5, "xi": 0.1}
+_THETA = {"shape": 0.4, "skew": 0.1, "power": 1.5, "xi": 0.1, "high_share": 0.3, "mean_ratio": 4.0}
 
 
 def _problem(family_type=GaussianLS, semantics="prior", n=80):
@@ -112,7 +114,7 @@ def test_cached_child_is_numerically_the_legacy_prepared_likelihood(family_type,
         y = np.round(y)
     theta = np.column_stack(
         [
-            np.full(len(indices), _THETA.get(spec.name, 1.4 - 0.8 * position))
+            np.full(len(indices), _THETA.get(spec.name, max(1.4 - 0.8 * position, 0.6)))
             for position, spec in enumerate(family.parameters)
         ]
     )

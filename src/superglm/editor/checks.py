@@ -1592,7 +1592,7 @@ def _simulated_responses(
         levels = uniforms.uniform(_PROBABILITY_MARGIN, 1.0 - _PROBABILITY_MARGIN, (count, width))
         flat = theta.reshape(-1, k)
         drawn = (
-            family.quantile(levels.ravel(), flat)
+            getattr(family, "draw", family.quantile)(levels.ravel(), flat)
             if split.prior_law is None
             else family.quantile_prior_weighted(
                 levels.ravel(), flat, np.tile(split.prior_law[span], count)

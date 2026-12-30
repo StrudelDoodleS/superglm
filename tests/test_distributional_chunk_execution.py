@@ -16,6 +16,7 @@ import superglm.distributional.solver.chunks as chunking
 from superglm import (
     DirichletLSS,
     GammaLS,
+    GammaMixtureLSS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     Hurdle,
@@ -233,6 +234,7 @@ def test_chunk_values_match_stored_design_with_offsets(chunk_size, discrete, sca
 _ARRAY_FAMILIES = (
     GaussianLS,
     GammaLS,
+    GammaMixtureLSS,
     LogNormalLS,
     GeneralizedParetoLSS,
     LogLogisticLSS,

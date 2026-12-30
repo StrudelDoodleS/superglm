@@ -31,6 +31,7 @@ from superglm import (
 )
 from superglm.distributional.families import (
     ZIP,
+    GammaMixtureLSS,
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
@@ -254,6 +255,7 @@ _SCALAR_LAWS = {
     "LogNormalLS-location": (LogNormalLS, {"parametrisation": "location"}, (7.0, 0.5), None),
     "LogNormalLS": (LogNormalLS, {}, (1000.0, 0.6), None),
     "GammaLS": (GammaLS, {}, (1000.0, 0.6), None),
+    "GammaMixtureLSS": (GammaMixtureLSS, {}, (1000.0, 0.3, 4.0, 0.5), None),
     "NegativeBinomialLS": (NegativeBinomialLS, {}, (3.0, 2.0), _negative_binomial_draws),
     "TweedieLSS": (TweedieLSS, {}, (100.0, 2.0, 1.5), None),
     "PoissonLS": (PoissonLS, {}, (3.0,), None),

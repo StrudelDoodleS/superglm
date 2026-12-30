@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
@@ -47,6 +47,8 @@ class PredictorState:
     intercept_index: int | None
     offset: NDArray[np.float64]
     penalties: tuple[PenaltyComponent, ...]
+    # Map from each interaction term name to its parent column names.
+    crossed: Mapping[Hashable, tuple[Hashable, ...]] | None = None
 
 
 @dataclass(frozen=True)
@@ -513,6 +515,10 @@ def build_stacked_layout(builds: Sequence[CompiledPredictor]) -> StackedLayout:
                 intercept_index=intercept_index,
                 offset=predictor.offset,
                 penalties=local_penalties,
+                crossed={
+                    name: tuple(spec.parent_names)
+                    for name, spec in predictor.compiled.interaction_specs.items()
+                },
             )
         )
         global_start = global_stop

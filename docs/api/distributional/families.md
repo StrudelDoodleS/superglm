@@ -9,6 +9,11 @@ constant). Each parameter also has a helper method on the family (`location`,
 - {py:class}`~superglm.GaussianLS`: location and scale of a Gaussian response.
 - {py:class}`~superglm.GammaLS`: mean and coefficient of variation of a
   positive response.
+- {py:class}`~superglm.GammaMixtureLSS`: two-component gamma mixture for positive
+  responses from two unobserved groups, parametrised by overall mean, chance of
+  the larger group, ratio of group means and within-group CV (shared or separate).
+  See [Two groups in one
+  response](../../how-to/fit-a-distributional-model.md#two-groups-in-one-response).
 - {py:class}`~superglm.LogNormalLS`: mean (or location) and scale of a
   log-normal response.
 - {py:class}`~superglm.NegativeBinomialLS`: mean and NB2 size of a count
@@ -40,7 +45,7 @@ constant). Each parameter also has a helper method on the family (`location`,
   by default). See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
 - {py:class}`~superglm.Hurdle`: pairs `zero`, the probability of a zero outcome, with a
-  base family for positive outcomes (`GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
+  base family for positive outcomes (`GammaLS`, `GammaMixtureLSS`, `LogNormalLS`, `GeneralizedGammaLSS`,
   `LogLogisticLSS`, or zero-truncated `PoissonLS` and `NegativeBinomialLS`). See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
 - {py:class}`~superglm.DirichletLSS`: one positive concentration parameter
@@ -64,6 +69,7 @@ a class and gives the evidence.
 
    superglm.GaussianLS
    superglm.GammaLS
+   superglm.GammaMixtureLSS
    superglm.LogNormalLS
    superglm.NegativeBinomialLS
    superglm.PoissonLS
@@ -85,7 +91,7 @@ a class and gives the evidence.
 
 ## Observation and weight support
 
-`PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven other scalar
+`GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven other scalar
 families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
@@ -110,7 +116,7 @@ responses additionally require matching row indices and component identities.
 | `LogLogisticLSS` | refused | yes | restricted at small shape, below |
 | `TwoPieceNormalLSS` | refused | yes | refused |
 | `TwoPieceLogNormalLSS` | refused | yes | refused |
-| `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` | refused | yes | complete observations only |
+| `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` | refused | yes | complete observations only |
 
 Integer frequency weights multiply the entire normalized row contribution
 once, including its truncation denominator. Unit prior and unit frequency

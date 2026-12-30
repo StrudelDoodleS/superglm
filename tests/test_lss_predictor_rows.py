@@ -13,6 +13,7 @@ import pytest
 
 from superglm._parallel import parallel_config
 from superglm.distributional.families.gamma import GammaLS
+from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
@@ -44,6 +45,8 @@ FAMILIES = {
     "two_piece_log_normal_location": TwoPieceLogNormalLSS(parametrisation="location"),
     "generalized_gamma": GeneralizedGammaLSS(),
     "generalized_gamma_location": GeneralizedGammaLSS(parametrisation="location"),
+    "gamma_mixture": GammaMixtureLSS(),
+    "gamma_mixture_scales": GammaMixtureLSS(shared_scale=False),
 }
 # A count law, and laws with a zero part, whose rows compose on their base law's.
 ZEROS = {
@@ -54,7 +57,7 @@ ZEROS = {
     "hurdle_count": Hurdle(PoissonLS(), "base"),
 }
 # The laws whose kernels carry third derivatives.
-THIRD = (*list(FAMILIES)[:7], "generalized_gamma", "generalized_gamma_location")
+THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-4:])
 # More than one block, so a block's rows are read from its own place.
 N = _predictor_rows.BLOCK_ROWS + 500
 
@@ -217,6 +220,8 @@ def test_other_links_weights_and_observations_keep_the_natural_route(name):
     for far in () if name.endswith("_location") else (1e-70, 1e70):  # those read its log
         edge = np.where(np.arange(N) == 7, far, np.abs(y) + 1.0)
         assert family.predictor_rows(edge, _plan(family, edge), links, False) is None
+    if not family.capabilities.censored_response:
+        return
     bounds = ResponseBounds.from_arrays(np.full(N, -np.inf), np.full(N, 1e4), np.zeros(N))
     plan = _plan(family, y, observation=bounded_observation(bounds))
     assert family.predictor_rows(y, plan, links, False) is None

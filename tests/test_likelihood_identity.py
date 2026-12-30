@@ -99,6 +99,7 @@ _CASES = {
         "family": sg.GeneralizedGammaLSS,
         "response": "positive",
     },
+    "gamma_mixture": {"family": sg.GammaMixtureLSS, "response": "positive"},
     "two_piece_log_normal": {
         "family": sg.TwoPieceLogNormalLSS,
         "response": "positive",

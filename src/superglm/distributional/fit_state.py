@@ -701,11 +701,15 @@ def _wall_disclosure(
     return None if decision is None else _wall_message(family, decision)
 
 
-def _wall_message(family: WallDisclosingFamily, decision: WallDecision) -> str | None:
-    """The family's text for a wall decision; ``settled`` goes only to a hook that takes it."""
-    settled = {}
-    if not decision.settled and "settled" in signature(family.wall_disclosure).parameters:
+def _wall_message(
+    family: WallDisclosingFamily, decision: WallDecision, **settled: Any
+) -> str | None:
+    """Return the family's wall warning, forwarding ``settled`` and ``lost`` when accepted."""
+    taken = signature(family.wall_disclosure).parameters
+    if not decision.settled and "settled" in taken:
         settled["settled"] = False
+    if "lost" in taken:
+        settled["lost"] = decision.lost
     return family.wall_disclosure(
         decision.pressed,
         decision.clipped,
@@ -719,38 +723,41 @@ def _wall_decision(
     family: WallDisclosingFamily,
     solver_result: DenseSolverResult,
     layout: StackedLayout,
+    counts: NDArray | None = None,
 ) -> WallDecision | None:
     """Count the pressed and clipped rows at each wall, by the tests ``_wall_disclosure`` states.
 
-    ``None`` when no row lies within the link's tail of a wall.
+    Returns ``None`` when no row lies within the link's tail of a wall. ``counts`` gives each
+    row's weight in the reported counts, defaulting to 1 per row.
     """
     if (found := rows_at_walls(family, solver_result, layout)) is None:
         return None
     rows, pressed, clipped, unresolved = found
+    each = np.ones(rows.state.design.n) if counts is None else counts
+
+    def ends(at: NDArray[np.bool_]) -> tuple[int, int]:
+        return int(each[at & ~rows.upper_side].sum()), int(each[at & rows.upper_side].sum())
+
     return WallDecision(
-        pressed=(
-            int(np.count_nonzero(pressed & ~rows.upper_side)),
-            int(np.count_nonzero(pressed & rows.upper_side)),
-        ),
-        clipped=(
-            int(np.count_nonzero(clipped & ~rows.upper_side)),
-            int(np.count_nonzero(clipped & rows.upper_side)),
-        ),
-        n_rows=rows.state.design.n,
-        unresolved=unresolved,
+        pressed=ends(pressed),
+        clipped=ends(clipped),
+        n_rows=int(each.sum()),
+        unresolved=bool(unresolved.any()),
         settled=bool(solver_result.converged),
+        lost=ends(unresolved),
     )
 
 
 def rows_at_walls(
     family: WallDisclosingFamily, solver_result: DenseSolverResult, layout: StackedLayout
-) -> tuple[WallRows, NDArray[np.bool_], NDArray[np.bool_], bool] | None:
+) -> tuple[WallRows, NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_]] | None:
     """Return ``(wall_rows, pressed, clipped, unresolved)`` underlying :func:`_wall_decision`, or ``None`` when no row nears a wall."""
     rows = wall_rows(family, layout, solver_result.coefficients, solver_result.theta)
     if rows is None:
         return None
     score = solver_result.terminal_score
-    pressed = outward_step(rows, solver_result.solve_terminal(score)) >= PRESSED_STEP
+    step = outward_step(rows, solver_result.solve_terminal(score))
+    pressed = step * rows.tail_rate >= PRESSED_STEP
     if layout.held:
         # Held coefficients carry no residual score; detect a wall run via large terminal variance.
         ended, held = np.zeros(len(score)), list(layout.held)
@@ -803,7 +810,7 @@ def rows_at_walls(
     # a clipped row the step still presses has a link derivative left but its shape is
     # held by rounding, so the shape's standard errors are not reliable there either
     unresolved |= pressed & clipped
-    return rows, pressed & rows.near & ~clipped, clipped, bool(np.any(unresolved))
+    return rows, pressed & rows.near & ~clipped, clipped, unresolved
 
 
 # Link-scale standard error threshold above which a bounded held coefficient is treated as wall-pressed.
@@ -818,7 +825,12 @@ _HELD_SCALE, _BENT_SCALE = 1.0001, 2.5
 def _floor_note(
     family: DistributionalFamily, solver_result: DenseSolverResult, layout: StackedLayout
 ) -> str | None:
-    """Return a warning when fitted scales sit at or near ``scale_floor``, or None."""
+    """Return a warning when fitted scales sit at or near ``scale_floor``, or ``None``.
+
+    Also returns ``None`` for families that emit their own limit warnings via ``limit_notes``.
+    """
+    if hasattr(getattr(family, "base", family), "limit_notes"):
+        return None
     for state in layout.predictors:
         if solver_result.theta is None or not isinstance(state.link, LowerBoundedLogLink):
             continue
@@ -1154,6 +1166,13 @@ def _disclosures(
     telemetry = solver_result.terminal_curvature
     messages: list[str] = []
     wall: WallDecision | None = None
+    limit_notes = getattr(family, "limit_notes", None)
+    if limit_notes is not None and solver_result.theta is not None:
+        fitted = solver_result.log_likelihood
+        try:
+            messages.extend(limit_notes(solver_result.theta, response, likelihood_plan, fitted))
+        except Exception:  # noqa: BLE001 - a failed disclosure must not fail the fit
+            pass
     projected = telemetry.actual_source == "nearest_semidefinite"
     used_to_refuse = telemetry.fallback_count > 0 and getattr(
         family, "diagnoses_any_curvature_fallback", False
@@ -1203,22 +1222,31 @@ def _disclosures(
                 excluded[state.coefficient_slice] = True
             except Exception:  # noqa: BLE001 - a failed lookup must not fail the fit
                 pass
-    if (
-        isinstance(family, WallDisclosingFamily)
-        and solver_result.theta is not None
-        and layout is not None
-    ):
+    # A zero family's leading parameters belong to its base family, so check the base wall first;
+    # the returned WallDecision belongs to the outer family.
+    for law in (getattr(family, "base", None), family):
+        if (
+            not isinstance(law, WallDisclosingFamily)
+            or solver_result.theta is None
+            or layout is None
+        ):
+            continue
+        wall = None
         try:
-            wall = _wall_decision(family, solver_result, layout)
-            message = None if wall is None else _wall_message(family, wall)
+            read, inside = getattr(law, "counted_rows", None), law is not family
+            counts = None if read is None else read(response, likelihood_plan)
+            wall = _wall_decision(law, solver_result, layout, counts)
+            message = None
+            if wall is not None:
+                message = _wall_message(law, wall, **({"hurdle": True} if inside else {}))
         except Exception:  # noqa: BLE001 - a failed disclosure must not fail the fit
             message = None
         if message:
             messages.append(message)
             if wall is not None and (any(wall.pressed) or wall.unresolved):
                 try:
-                    index, _, _ = family.walls()
-                    last = index + hasattr(family, "tied_chance")  # Tied: level and slope.
+                    index, _, _ = law.walls()
+                    last = index + hasattr(law, "tied_chance")  # Tied: level and slope.
                     assert excluded is not None
                     for state in layout.predictors:
                         if index <= state.parameter_index <= last:

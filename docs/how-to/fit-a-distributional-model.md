@@ -142,6 +142,7 @@ with no terms declares an intercept-only predictor).
 | --- | --- | --- | --- |
 | `GaussianLS` | `location`, `scale` | `location`, `scale` | Response mean and standard deviation |
 | `GammaLS` | `mean`, `scale` | `mean`, `scale` | Response mean and coefficient of variation |
+| `GammaMixtureLSS` | `mean`, `high_share`, `mean_ratio`, `scale` | `mean`, `high_share`, `mean_ratio`, `scale` | Overall response mean, chance of the larger group, ratio of group means and within-group CV (`low_scale` and `high_scale` replace `scale` with `shared_scale=False`) |
 | `NegativeBinomialLS` | `mean`, `theta` | `mean`, `theta` | Response mean and NB2 size |
 | `TweedieLSS` | `mu`, `phi`, `p` | `mean`, `dispersion`, `power` | Response mean, dispersion and variance power |
 | `GeneralizedParetoLSS` | `scale`, `shape` | `scale`, `shape` | Excess scale and tail shape xi |
@@ -595,6 +596,107 @@ Corollary 2 give the two exact zeros in the expected information; Wallis (2014),
 *Statistical Science* 29:106-112, for the two-piece variance; Kimber (1985),
 *Journal of the Royal Statistical Society B* 47:16-19, for the MLE's asymptotic
 normality across the kink.
+
+## Two groups in one response
+
+Some positive responses have two humps because rows come from two unrecorded kinds of case—short
+and long hospital stays, quick and slow repairs, small and large orders. A single gamma sits
+between the humps and fits neither. `GammaMixtureLSS` models the two gamma groups together, giving
+each row's overall average, its chance of belonging to the larger group, the ratio between the two
+group averages and the spread inside a group. Start with terms in `mean` and `high_share`.
+
+| Parameter | Meaning | Link |
+| --- | --- | --- |
+| `mean` | Overall average across both groups (`predict()` returns this) | `log` |
+| `high_share` | Chance that a row belongs to the larger group | `logit` |
+| `mean_ratio` | Larger group's average divided by smaller group's (above 1) | `log(value - 1)` |
+| `scale` | CV inside a group (`low_scale`, `high_scale` if `shared_scale=False`) | `log` (`log(value - scale_floor)` when floored) |
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+rng = np.random.default_rng(3)
+n = 6000
+stays = pd.DataFrame({"age": rng.uniform(20, 90, n), "ward": rng.choice(["day", "general"], n)})
+long_stay = rng.random(n) < np.where(stays["ward"] == "day", 0.05, 0.3)
+usual = np.exp(0.8 + 0.01 * (stays["age"] - 55))
+stays["days"] = rng.gamma(4.0, usual * np.where(long_stay, 8.0, 1.0) / 4.0)
+
+model = sg.SuperLSS(
+    sg.GammaMixtureLSS(),
+    mean=[sg.s("age"), sg.cat("ward")],
+    high_share=[sg.cat("ward")],
+).fit_reml(stays, stays["days"])
+
+people = pd.DataFrame({"age": [40, 40], "ward": ["day", "general"]})
+theta = model.predict_parameters(people)
+model.family.groups(theta)  # each group's mean, the larger group's part of the total
+1 - model.predict_cdf(people, 14.0)  # chance of a stay over 14 days
+seen = model.family.groups(model.predict_parameters(stays), stays["days"])
+seen["high_chance"]  # each stay's chance of being a long one, given its days
+```
+
+At age 40 (`mean_ratio` is 7.9 against truth 8; `scale` is 0.49 against truth 0.5):
+
+| Ward | Average stay | Chance of a long stay | Usual stay in each group | Part of all days | Chance above 14 days |
+| --- | --- | --- | --- | --- | --- |
+| Day | 2.6 days | 5% | 1.9 and 15.3 days | 29% | 2.5% |
+| General | 6.0 days | 30% | 2.0 and 15.4 days | 77% | 15.3% |
+
+`model.family.groups(theta)` returns each group's average (`low_mean`, `high_mean`) and the larger
+group's part of all days (`high_share_of_total`). Passing observed `y` to `groups(theta, y)` adds
+`high_chance`, each row's chance of being a long stay after seeing its length (general ward, age
+40: 0.02 at 3 days, 0.84 at 6 days, 1.00 at 12 days). For the day ward's chance above 14 days,
+truth is 2.5% while `GammaLS` with `ward` in both parameters gives 0.1%. Add a chance of zero with
+`Hurdle(GammaMixtureLSS())` ([Fit a model with extra zeros](fit-a-model-with-extra-zeros.md)).
+
+**What to check.**
+
+- **Compare the fitted average with `GammaLS()`, or pass `GammaLS()`'s average as an offset.**
+  Unlike `GammaLS()`, this family estimates `mean` through the two-gamma shape, so the average can
+  move if that shape is wrong. Use `GammaMixtureLSS` for spread, tails and who is in which group.
+  To keep `GammaLS()`'s average shape, fit `GammaLS()` first and pass its log prediction as an
+  offset, keeping the intercept `SuperLSS` requires. Take averages from `gamma` and spread or tails
+  from `two_step`; standard errors in `two_step` leave out the first fit's uncertainty:
+
+```python
+gamma = sg.SuperLSS(sg.GammaLS(), mean=[sg.s("age"), sg.cat("ward")]).fit_reml(stays, stays["days"])
+family = sg.GammaMixtureLSS()
+two_step = sg.SuperLSS(
+    family,
+    family.mean(offset=np.log(gamma.predict(stays))),
+    family.high_share(sg.cat("ward")),
+).fit(stays, stays["days"])
+```
+
+- **Compare against `GammaLS()` on held-out rows instead of a likelihood-ratio test.** Two groups
+  can be told apart only when the data show two, and twice the log-likelihood gain is not
+  chi-squared ([Compare models on holdout](compare-models-on-holdout.md)). The fit warns when the
+  gain over one gamma falls below the BIC bar, or when `high_share` runs to 0 or 1 in some rows
+  (merge that level or drop the term). It also warns when group averages lie within half a CV; with
+  separate CVs, the groups still differ in spread and `high_share` tracks `high_scale`.
+- **Keep a positive `scale_floor` for separate CVs, and check any level in `scale` for distinct
+  values.** Without a floor (`0.05` by default with `shared_scale=False`), one group can shrink
+  onto one value and the fit has no maximum (He and Chen 2020). When a CV warns that it sits within
+  1% of `scale_floor`, lower the floor and refit to see whether the data or the floor set it, and
+  compare with a shared CV. In a varying shared `scale`, a level with only one or two distinct
+  values—or a single row when the same factor is in `mean`—needs a floor, merging or dropping.
+- **Check rich `high_share` models against simpler ones because a fit can stop at a second-best
+  answer.** The start tries a mean-only fit, constant-share EM starts (He and Chen 2020, section
+  5.1) and a varying-share start, keeping the best short fit. That varying-share start groups
+  coupled terms (such as a curve and factor interaction) and ignores column units. Above 300
+  coefficients in `high_share`, the fit starts from one share for all rows, so compare with fewer
+  levels or put a random effect in `mean` first.
+
+**Not covered.** More than two groups; groups other than gamma; separate terms on each group's own
+average; censored or truncated responses, or use as a `Splice` body; prior weights other than 1
+(case and frequency weights work).
+
+**References.** He and Chen (2020), arXiv:2011.04058, for shared-CV consistency, unbounded separate
+CVs and the EM start; Mendes (2026), arXiv:2609.23220, section 1, for Keribin's (2000) BIC rule for
+the number of groups.
 
 ## Generalized Pareto excess scale–shape model
 
@@ -1523,7 +1625,7 @@ are for complete rows and refuse bounded ones, so ask for
 read every row as complete. Each of these warns when the model was fitted with
 bounds and is called without them.
 
-`PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven
+`GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven
 other scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
@@ -2029,7 +2131,7 @@ declared response support. Tweedie's CDF instead includes its atom at zero.
 Expected shortfall is owned by `ExpectedShortfallFamily`, not synthesised by
 generic quantile quadrature. The certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
-`GeneralizedParetoLSS` and `LomaxLSS`. Only Gaussian and gamma also certify non-unit
+`GeneralizedParetoLSS`, `LomaxLSS` and `GammaMixtureLSS`. Only Gaussian and gamma also certify non-unit
 prior-weighted expected shortfall. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse it. Structural support does not promise that every
 float64 tail is resolvable: Gamma, log-normal and generalized-gamma rows refuse
@@ -2301,8 +2403,8 @@ meaning on both execution routes.
 The coefficient solve is Newton's method on the observed Hessian for
 every family. `coefficient_curvature="fisher"` on `SuperLSS` asks for Fisher
 scoring instead and is accepted only for a family that supplies expected
-information. For complete rows, the built-ins except `TweedieLSS` and
-`LogLogisticLSS` supply it; bounded scalar plans refuse it. A family
+information. For complete rows, the built-ins except `TweedieLSS`,
+`LogLogisticLSS` and `GammaMixtureLSS` supply it; bounded scalar plans refuse it. A family
 implementing that capability does not change the default solve. Under either
 policy the accepted terminal point is re-examined with the penalized observed
 Hessian `A + S`, restricted to the active coefficient subspace when needed. If
@@ -2381,6 +2483,7 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `GeneralizedGammaLSS` | smooth to every order; `Q = 0` is removable and the kernel's series cover it | yes | yes | yes |
 | `GeneralizedParetoLSS` | smooth to every order on `0 < ξ < 1` | yes | yes | yes |
 | `LomaxLSS`, `LogLogisticLSS` | smooth on the interior of their density support | yes | within numerical admission | within numerical admission |
+| `GammaMixtureLSS` | smooth to every order | yes | yes | yes |
 | `PoissonLS` | smooth to every order | yes | yes (log link only) | yes (log link only) |
 | `ZIP`, `ZINB`, `ZIT`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`), or default links on `mean`, `zero_level` and `zero_slope` with `tied=True` | the same |
 | `TwoPieceNormalLSS`, `TwoPieceLogNormalLSS` | `C¹` only: the curvature jumps at the mode `w = 0` | yes, away from the kink | yes away from the kink; a path through the kink is refused and differenced, because there the third derivative is a point mass | yes away from the kink, with a certificate near it; refused and differenced on it |

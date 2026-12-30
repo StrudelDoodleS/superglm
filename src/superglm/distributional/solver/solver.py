@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import operator
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Literal
@@ -139,6 +139,8 @@ _THETA_BLOCK_ROWS = 2**15
 # a coefficient whose parameter reached a boundary leaves the step: a unit move changes the
 # log-likelihood by less.
 _UNSEEN = 2.0**-20
+# Maximum predictor width (including intercept) for building a dense design in starts_at.
+_WIDEST_START = 300
 # Maximum data-curvature entry accepted; squaring larger entries risks float64 overflow (~1.8e308).
 _LARGEST_CURVATURE = 1e150
 
@@ -925,24 +927,63 @@ def _repair_initial_domains(
     return _readonly(repaired if repaired is not None else coefficients)
 
 
-def _start_law_parameters(context: _SolverContext) -> InitialParameterState | None:
+def _short_fit(context: _SolverContext, start: NDArray[np.float64]) -> _AcceptedState | None:
+    """Return the accepted state after at most 25 Newton steps from ``start``, or ``None`` if invalid."""
+    state = _evaluate_state(context, start)
+    short = DenseSolverConfig(max_iterations=25, tolerance=1e-6)
+    try:
+        return state and _run_iterations(context, state, short, stop_policy="ordinary").state
+    except ValueError:  # Chunked row evaluation raises when a start lacks finite derivatives.
+        return None
+
+
+def _start_design(
+    context: _SolverContext, index: int, rows: NDArray
+) -> tuple[NDArray, NDArray, list[NDArray], NDArray, Link] | None:
+    """Return ``(columns, penalty, block_indices, offset, link)`` for predictor ``index`` at ``rows``.
+
+    Terms sharing a source column (such as a curve, a factor and their interaction) are merged
+    into one block; the intercept, if present, occupies column 0 and joins every block. Returns
+    ``None`` when the predictor has no terms or exceeds ``_WIDEST_START``.
+    """
+    state = context.layout.predictors[index]
+    own = state.coefficient_slice
+    if state.design.p == 0 or own.stop - own.start > _WIDEST_START:
+        return None
+    columns = state.design.row_subset(rows).toarray()
+    first = [0] * (state.intercept_index is not None)
+    if first:
+        columns = np.column_stack((np.ones(len(rows)), columns))
+    blocks: list[tuple[set[Hashable], list[int]]] = []
+    for group in state.groups:
+        name, at = group.feature_name, range(len(first) + group.start, len(first) + group.end)
+        reads, members = set((state.crossed or {}).get(name, (name,))), list(at)
+        for block in [block for block in blocks if block[0] & reads]:
+            blocks.remove(block)
+            reads, members = reads | block[0], block[1] + members
+        blocks.append((reads, members))
+    at = [np.array(first + members) for _, members in blocks]
+    return columns, context.penalty[own, own], at, state.offset[rows], context.links[index]
+
+
+def _start_law_parameters(context: _SolverContext) -> tuple[InitialParameterState, ...]:
     """Return starting parameters from a short fit of ``family.start_law``, if declared.
 
-    Fits the paired parametrisation from constant starts and maps its expected response
-    to this family's first natural parameter.
+    Fits the paired parametrisation from constant starts and maps its expected response to
+    this family's first natural parameter, or delegates to ``family.starts_at`` when declared
+    to build one or more candidate starts from the fitted parameters.
     """
-    law = getattr(context.family, "start_law", None)
+    family = context.family
+    law = getattr(family, "start_law", None)
     if law is None:
-        return None
+        return ()
     plan = law.bind_likelihood(
         context.response, context.likelihood_plan.weights, COMPLETE_OBSERVATION
     )
     context = replace(context, family=law, likelihood_plan=plan, likelihood_cache=None)
-    state = _evaluate_state(context, _initial_coefficients(context))
+    state = _short_fit(context, _initial_coefficients(context))
     if state is None:
-        return None
-    short = DenseSolverConfig(max_iterations=25, tolerance=1e-6)
-    state = _run_iterations(context, state, short, stop_policy="ordinary").state
+        return ()
     theta = state.theta
     if context.chunk_size is not None:
         _, theta = chunking.materialize_terminal_predictions(
@@ -952,8 +993,13 @@ def _start_law_parameters(context: _SolverContext) -> InitialParameterState | No
             pass_factors=context.pass_factors,
         )
     theta = np.array(theta)
+    starts_at = getattr(family, "starts_at", None)
+    if starts_at is not None:
+        design = partial(_start_design, context)
+        if own := starts_at(context.response, plan, theta, design):
+            return own
     theta[:, 0] = law.default_prediction(theta)
-    return InitialParameterState(theta)
+    return (InitialParameterState(theta),)
 
 
 def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
@@ -961,14 +1007,27 @@ def _initial_coefficients(context: _SolverContext) -> NDArray[np.float64]:
 
     Tries ``family.start_law`` first, scaling the first parameter upwards if needed to clear
     a lower domain bound (such as a hurdle count mean), and falls back to ``family.initialize``.
+    When multiple candidate starts succeed, keeps the one with the highest penalised
+    log-likelihood after a short fit.
     """
-    if (found := _start_law_parameters(context)) is not None:
+    starts = []
+    for found in _start_law_parameters(context):
         for lift in (1.0, 2.0, 4.0):
             theta = np.array(found.theta)
             theta[:, 0] *= lift
-            start = _projected_start(context, InitialParameterState(theta))
+            start = np.array(_projected_start(context, InitialParameterState(theta)))
+            for state, own in zip(context.layout.predictors, found.coefficient_hints or ()):
+                if own is not None:
+                    start[state.coefficient_slice] = own
             if _evaluate_state(context, start, derivative_order=0) is not None:
-                return start
+                starts.append(start)
+                break
+    if len(starts) > 1:
+        fits = [fit for start in starts if (fit := _short_fit(context, start)) is not None]
+        fits.sort(key=lambda fit: -fit.penalized_optimizing_log_likelihood)
+        starts = [fit.coefficients for fit in fits]
+    if starts:
+        return starts[0]
     own = context.family.initialize(context.response, context.likelihood_plan)
     return _projected_start(context, own)
 

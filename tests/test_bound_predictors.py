@@ -1,6 +1,7 @@
 import pytest
 
 from superglm.distributional.families.gamma import GammaLS
+from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
@@ -27,12 +28,16 @@ def _resolve(family, predictors):
     return binding.resolve_predictors(family, predictors)
 
 
+_MIXTURE = ("mean", "high_share", "mean_ratio", "scale")
+_MIXTURE_SCALES = ("mean", "high_share", "mean_ratio", "low_scale", "high_scale")
 _FAMILY_HELPERS = [
     (GaussianLS(), ("location", "scale"), ("location", "scale")),
     (GammaLS(), ("mean", "scale"), ("mean", "scale")),
     (TweedieLSS(), ("mu", "phi", "p"), ("mean", "dispersion", "power")),
     (NegativeBinomialLS(), ("mean", "theta"), ("mean", "theta")),
     (GeneralizedParetoLSS(), ("scale", "shape"), ("scale", "shape")),
+    (GammaMixtureLSS(), _MIXTURE, _MIXTURE),
+    (GammaMixtureLSS(shared_scale=False), _MIXTURE_SCALES, _MIXTURE_SCALES),
     (GeneralizedGammaLSS(), ("mean", "scale", "shape"), ("mean", "scale", "shape")),
     (
         GeneralizedGammaLSS(parametrisation="location"),
