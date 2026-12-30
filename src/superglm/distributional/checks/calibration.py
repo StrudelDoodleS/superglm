@@ -55,6 +55,7 @@ from superglm.distributional.family import (
     ResponseWindowFamily,
     VarianceFamily,
     family_label,
+    no_mean,
     point_masses,
 )
 
@@ -616,8 +617,8 @@ def actual_expected_check(
     require_scalar_response(family, "actual_expected")
     if above is None and not isinstance(family, DefaultPredictionFamily):
         raise NotImplementedError(
-            "an actual-versus-expected table needs a family that names a default prediction; "
-            "this one has none"
+            f"{family_label(family)} {no_mean(family)}, so it has no actual-versus-expected "
+            "table; pass above= to compare counts above a threshold"
         )
     grouped = np.asarray(covariate)
     if grouped.ndim != 1 or len(grouped) != len(as_eager_frame(X)):

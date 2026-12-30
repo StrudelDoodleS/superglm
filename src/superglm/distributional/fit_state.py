@@ -36,6 +36,7 @@ from superglm.distributional.family import (
     FamilyLikelihoodPlan,
     FitFailureDiagnosingFamily,
     LimitRowDisclosingFamily,
+    MedianPredictionFamily,
     ObservationContract,
     WallDisclosingFamily,
     family_label,
@@ -359,6 +360,11 @@ class DistributionalFitState:
             what_to_do = (
                 "Row counts vary more than independent draws from the fitted probabilities: "
                 "check for an omitted predictor or observations clustered within rows."
+            )
+        elif isinstance(family, MedianPredictionFamily):
+            what_to_do = (
+                "Check the share of observations below each centile with calibration(), "
+                "add missing terms, or switch to the heavy-tailed form."
             )
         return (
             "Training observations vary more than the law assumes, so standard errors and "
@@ -852,6 +858,26 @@ def _floor_note(
     return None
 
 
+def _columns_of_rows(
+    layout: StackedLayout, rows: NDArray[np.bool_]
+) -> tuple[list[str], NDArray[np.bool_]]:
+    """Return coefficient names exclusive to ``rows`` and a mask of every coefficient they use.
+
+    A coefficient is exclusive to ``rows`` when it is 1 on every row in ``rows`` and 0 elsewhere
+    (a level indicator for those rows, or an intercept when ``rows`` is the whole dataset).
+    """
+    names, read = [], np.zeros(layout.n_coefficients, dtype=np.bool_)
+    for state in layout.predictors:
+        execution = PredictorExecutionPlan(state.design, state.intercept_index is not None)
+        if not execution.width:
+            continue
+        within, beside = (np.diag(execution.diagonal_moment(1.0 * at)) for at in (rows, ~rows))
+        read[state.coefficient_slice] = within > 0.0
+        own = np.flatnonzero((beside == 0.0) & (within == np.count_nonzero(rows)))
+        names += [layout.coefficient_names[state.coefficient_slice.start + at] for at in own]
+    return names, read
+
+
 def _face_functional(
     face: Any,
     dense_basis: NDArray[np.float64] | None,
@@ -1152,6 +1178,25 @@ def _curvature_disclosures(
     )[0]
 
 
+def _limit_note(
+    family: DistributionalFamily,
+    solver_result: DenseSolverResult,
+    likelihood_plan: FamilyLikelihoodPlan,
+    layout: StackedLayout,
+) -> tuple[str | None, NDArray[np.bool_] | None]:
+    """Return the family's runaway-limit warning and affected-coefficient mask, or ``(None, None)``.
+
+    Queries ``family.ran_off(theta)`` and ``family.limit_note(names, rows, theta, plan)`` when
+    the family provides them and at least one row ran to a limit.
+    """
+    ran_off, theta = getattr(family, "ran_off", None), solver_result.theta
+    if ran_off is None or theta is None or not (rows := ran_off(theta)).any():
+        return None, None
+    names, read = _columns_of_rows(layout, rows)
+    note = getattr(family, "limit_note")(names, rows, theta, likelihood_plan)
+    return note, read
+
+
 def _disclosures(
     family: DistributionalFamily,
     solver_result: DenseSolverResult,
@@ -1163,16 +1208,18 @@ def _disclosures(
     covariance_source: DenseSolverResult | None = None,
     separated: NDArray[np.bool_] | None = None,
     search_rejected: bool = False,
+    limit_note: str | None = None,
+    limit_columns: NDArray[np.bool_] | None = None,
 ) -> tuple[tuple[str, ...], WallDecision | None]:
     """Return curvature and wall disclosures alongside the wall decision behind the last.
 
-    Coefficients marked in ``separated`` are omitted from the dropped-direction warning
-    because the separation warning already reports them. When ``search_rejected`` is
-    ``True`` (the smoothing search stopped without an acceptable step), the family's
-    failure diagnosis is requested as for an unconverged coefficient fit.
+    Coefficients marked in ``separated`` or ``limit_columns`` (explained by ``limit_note``)
+    are omitted from the dropped-direction warning. When ``search_rejected`` is ``True``
+    (the smoothing search stopped without an acceptable step), the family's failure diagnosis
+    is requested as for an unconverged coefficient fit.
     """
     telemetry = solver_result.terminal_curvature
-    messages: list[str] = []
+    messages: list[str] = [limit_note] if limit_note else []
     wall: WallDecision | None = None
     limit_notes = getattr(family, "limit_notes", None)
     if limit_notes is not None and solver_result.theta is not None:
@@ -1215,6 +1262,8 @@ def _disclosures(
     if layout is not None and excluded is not None:
         # Exclude coefficients already covered by the family's own limit notes.
         excluded |= limited_columns(family, layout, solver_result, response, likelihood_plan)
+    if excluded is not None and limit_columns is not None:
+        excluded |= limit_columns
     if (
         isinstance(family, LimitRowDisclosingFamily)
         and solver_result.theta is not None
@@ -1431,6 +1480,7 @@ def prepare_distributional_fit_state(
     )
     face = solver_result.coefficient_face
     exact_face_components = () if face is None else face.component_names
+    limit_note, limit_columns = _limit_note(family, solver_result, likelihood_plan, layout)
     disclosures, wall = _disclosures(
         family,
         solver_result,
@@ -1441,8 +1491,12 @@ def prepare_distributional_fit_state(
         covariance_source=rule_free,
         separated=separated,
         search_rejected=getattr(smoothing, "convergence_reason", None) == "objective_rejected",
+        limit_note=limit_note,
+        limit_columns=limit_columns,
     )
-    floor_note = _floor_note(family, solver_result, layout)
+    # A disclosure that already mentions scale_floor explains the floor itself.
+    said = any("scale_floor" in message for message in disclosures)
+    floor_note = None if said else _floor_note(family, solver_result, layout)
     result = DistributionalFitResult(
         coefficients=solver_result.coefficients,
         coefficient_names=layout.coefficient_names,
@@ -1484,7 +1538,7 @@ def prepare_distributional_fit_state(
             *((floor_note,) if floor_note else ()),
             *(
                 ()
-                if compact_null.converged
+                if compact_null.converged or limit_note  # Runaway limit explains the null fit too.
                 else (
                     lss_null_model_nonconvergence_message(
                         family_label(family), compact_null.convergence_reason
@@ -1494,6 +1548,7 @@ def prepare_distributional_fit_state(
         ),
         wall=wall,
         floor_note=floor_note,
+        limit_note=limit_note,
     )
     rows = None
     if retain_rows:

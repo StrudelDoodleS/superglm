@@ -334,12 +334,14 @@ def quadrature_window_jets(
     log_density_jets: Callable[[float], Jet],
     *,
     order: int,
+    rule: tuple[NDArray, NDArray] = (0.5 * (1.0 + _LEGENDRE_NODES), _LEGENDRE_WEIGHTS),
 ) -> Jet:
     """Jets of ``log P`` of a window ``2 half_width`` wide by Gauss-Legendre quadrature.
 
     ``log_density_jets(fraction)`` gives the log density's jet at that
     fraction across each row's window (the caller forms the point so it does
-    not round away). With node weights ``p_i`` proportional to
+    not round away). Pass ``rule=(fractions, weights)`` to substitute another
+    quadrature rule. With node weights ``p_i`` proportional to
     ``omega_i f(y_i)``, ``F = log sum_i omega_i exp(l_i)`` has derivatives
 
         F_I = sum over set partitions pi of I of kappa_p(l_B : B in pi),
@@ -349,9 +351,9 @@ def quadrature_window_jets(
     mixture means since the narrow window makes them nearly equal.
     """
     order = _checked_order(order)
-    nodes = [log_density_jets(0.5 * (1.0 + float(t)))[: order + 1] for t in _LEGENDRE_NODES]
+    nodes = [log_density_jets(float(at))[: order + 1] for at in rule[0]]
     logs = np.column_stack(
-        [np.log(omega) + node[0] for omega, node in zip(_LEGENDRE_WEIGHTS, nodes, strict=True)]
+        [np.log(omega) + node[0] for omega, node in zip(rule[1], nodes, strict=True)]
     )
     top = np.max(logs, axis=1)
     share = np.exp(logs - np.where(np.isfinite(top), top, 0.0)[:, None])

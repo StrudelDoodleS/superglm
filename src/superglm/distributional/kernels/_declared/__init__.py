@@ -159,6 +159,8 @@ def density_rows(
 # The laws whose density kernel serves a family's ordinary rows (``kernels.gamma``,
 # ``log_normal``, ``generalized_pareto``, ``two_piece`` and the scalar pilots).
 _ROW_LAWS = (
+    "box_cox_normal",
+    "box_cox_t",
     "gamma",
     "gamma_mixture",
     "gamma_mixture_scales",

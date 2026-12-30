@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
+    DefaultPredictionFamily,
     DistributionFunctionFamily,
     MeanExcessFamily,
     family_label,
@@ -332,7 +333,8 @@ def model_curve(
     if missing:
         values = np.full(len(grid), np.nan)
         theta = np.full_like(theta, np.nan)
-    mean = np.nan if missing else float(np.asarray(family.default_prediction(theta))[0])
+    named = not missing and isinstance(family, DefaultPredictionFamily)
+    mean = float(np.asarray(family.default_prediction(theta))[0]) if named else np.nan
     return DistributionCurve(
         kind=kind,
         y=grid,

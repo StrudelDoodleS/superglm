@@ -8,6 +8,8 @@ import {
   COMPARE_LEVELS, COMPARE_VIEW, INITIAL_COMPARE_VIEW, hasThresholdMode, moveCompareView, syncCompareView, withCompareView,
 } from "../../src/superglm/editor/app/state/compare_view.js";
 import { createInitialEditorState } from "../../src/superglm/editor/app/state/store.js";
+import { compareDiagram } from "../../src/superglm/editor/app/chart/mean_plots.js";
+import { compareNotesMarkup, meanControls, meanControlsMarkup } from "../../src/superglm/editor/app/views/mean_view.js";
 import { compareBody } from "./mean_payloads.js";
 import { thresholdPayload } from "./threshold_payloads.js";
 
@@ -67,6 +69,24 @@ test("the view falls back to the mean only where the body drawn has no quantile 
   assert.deepEqual(state.view.compareView, { state: "mean", level: 0.95 });
   // Already on the mean, nothing moves.
   assert.equal(syncCompareView(state, answer(compareBody("counts"))), state);
+});
+
+test("a body without a mean moves the mean view to the quantile one, and its header, chart and lines name no mean", () => {
+  const body = compareBody("median");
+  const start = createInitialEditorState(null);
+  const state = syncCompareView(start, answer(body));
+  assert.deepEqual(state.view.compareView, { state: "quantile", level: 0.5 });
+  assert.equal(syncCompareView(state, answer(body)), state);
+  // By threshold stays where the body has it, and leaves for the quantile where it has not.
+  const at = withCompareView(start, { type: "threshold" });
+  assert.equal(syncCompareView(at, answer({ ...body, threshold_mode: { available: true, reason: null } })), at);
+  assert.equal(syncCompareView(at, answer(body)).view.compareView.state, "quantile");
+  const context = { payload: answer(body), suggestions: [], columns: [], editable: true };
+  const header = meanControlsMarkup(meanControls("check_compare", [], { ...context, view: state.view.compareView }));
+  assert.ok(!header.includes('data-mode="mean"') && header.includes('data-mode="quantile"'));
+  // A thumbnail, or the view before the answer moved it, draws the median's diagram.
+  for (const view of [null, start.view.compareView]) assert.equal(compareDiagram(body, view), body.quantile.curves["0.5"]);
+  assert.ok(compareNotesMarkup(body, state.view.compareView).includes("Mean mode is left out"));
 });
 
 test("By threshold falls back to the mean only where the body says the model cannot have it", () => {

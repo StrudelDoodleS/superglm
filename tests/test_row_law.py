@@ -19,6 +19,7 @@ import superglm.plotting.distributional as mpl_renderers
 from superglm import (
     GB2LSS,
     SHASHLSS,
+    BoxCoxTLSS,
     DirichletLSS,
     GammaLS,
     GammaMixtureLSS,
@@ -63,6 +64,7 @@ def _gengamma(location, sigma, q):
 LAWS = {
     "gaussian": (GaussianLS(), lambda r, n: stats.norm(1, 2).rvs(n, random_state=r)),
     "student_t": (StudentTLSS(), lambda r, n: stats.t(4, 1, 2).rvs(n, random_state=r)),
+    "box_cox_t": (BoxCoxTLSS(), lambda r, n: (1 + 0.1 * r.standard_t(5, n).clip(-9)) ** 2),
     "gamma": (GammaLS(), lambda r, n: stats.gamma(2, scale=3).rvs(n, random_state=r)),
     "gamma_mixture": (
         GammaMixtureLSS(),
@@ -177,6 +179,29 @@ class _LogLogistic(type(stats.fisk(1.0))):
         return -np.log1p((np.asarray(y, float) / self.scale_) ** self.shape_)
 
 
+class _BoxCoxT:
+    """Reference Box-Cox t law for ``power > 0``: truncated Student-t of ``((y / location)**power - 1) / (power * scale)``."""
+
+    def __init__(self, location, scale, power, df):
+        self.location, self.width, self.power, self.law = (
+            location,
+            power * scale,
+            power,
+            stats.t(df),
+        )
+        self.kept = self.law.logcdf(1.0 / self.width)
+
+    def _z(self, y):
+        return ((y / self.location) ** self.power - 1.0) / self.width
+
+    def logpdf(self, y):
+        slope = np.log(self.power / self.width) + self.power * np.log(y / self.location)
+        return self.law.logpdf(self._z(y)) + slope - np.log(y) - self.kept
+
+    def logsf(self, y):
+        return self.law.logsf(self._z(y)) - self.kept
+
+
 class _GammaMixture:
     """Two-component gamma mixture reference law with shared or separate CVs and overall mean ``mean``."""
 
@@ -246,6 +271,8 @@ def _law(name, theta):
         return stats.t(c[0], a, b)
     if name == "gamma":
         return stats.gamma(1 / b**2, scale=a * b**2)
+    if name == "box_cox_t":
+        return _BoxCoxT(*theta)
     if name.startswith("gamma_mixture"):
         return _GammaMixture(*theta)
     if name.startswith("gb2"):

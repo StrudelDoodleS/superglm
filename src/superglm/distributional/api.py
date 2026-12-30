@@ -509,6 +509,7 @@ class SuperLSS:
     --------
     GaussianLS : Gaussian location and standard deviation.
     StudentTLSS : Any finite response with occasional extreme values, modelling mean, scale and degrees of freedom.
+    BoxCoxTLSS : Positive measurements for centile curves: location (median), scale, Box-Cox power and degrees of freedom.
     GammaLS : Positive responses with mean and coefficient of variation.
     BetaLSS : Shares in (0, 1) with mean, precision and optional point masses at 0 and 1.
     GammaMixtureLSS : Positive responses from two unobserved gamma groups, parametrised by overall mean.
@@ -1778,7 +1779,9 @@ class SuperLSS:
         Predictions use the response scale supplied to fitting. For example,
         ``LogNormalLS`` returns a mean on the original positive response
         scale. A Gaussian model fitted to a manually logged response returns
-        a mean of that logged response.
+        a mean of that logged response. ``BoxCoxTLSS`` is the exception: it
+        returns the median, ``predict_quantile(X, 0.5)``, because its
+        conditional mean may not exist.
 
         Vector families return a DataFrame with their component columns and
         ``X``'s index. Dirichlet columns are the mean shares ``alpha / sum(alpha)``.
@@ -3313,7 +3316,10 @@ class SuperLSS:
         share of its link-scale variance given the other coefficients: 0 for
         Poisson, 1 for Gamma, the variance power minus 1 for Tweedie,
         ``mean / (mean + theta)`` for negative binomial, 1/2 for log-normal
-        and -1 for Gaussian. A ``Hurdle`` over ``GammaLS`` (in its default
+        and -1 for Gaussian. For ``BoxCoxTLSS``, ``total_mean`` and
+        ``mean_total`` are NaN when any row's fitted law has no finite mean,
+        and ``total_sd`` is NaN when any row has no finite variance; the
+        quantiles remain finite. A ``Hurdle`` over ``GammaLS`` (in its default
         overall-mean form) uses Gamma's share, and ``ZIP``, ``ZINB`` and ``ZIT``
         with an overall mean use a share near their base family's. Other
         families, tied zero-inflated models and other hurdles keep uncentred

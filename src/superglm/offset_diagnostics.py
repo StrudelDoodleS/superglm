@@ -883,12 +883,18 @@ def _lss_check(
         _row_variance,
     )
     from superglm.distributional.families.poisson import PoissonLS
+    from superglm.distributional.family import DefaultPredictionFamily, family_label, no_mean
     from superglm.distributional.offsets import prediction_offsets
     from superglm.distributional.response import require_scalar_response
     from superglm.distributional.weights import resolve_likelihood_weights
 
     fitted = model._require_fitted()
     require_scalar_response(fitted.family, "offset_check")
+    if not isinstance(fitted.family, DefaultPredictionFamily):
+        raise NotImplementedError(
+            f"{family_label(fitted.family)} {no_mean(fitted.family)}, so offset_check has no "
+            "expected total to compare; use calibration() across offset bands instead"
+        )
     model._warn_bounds_unread("offset_check", None, None, stacklevel=None, takes_bounds=False)
     index = _offset_parameter(fitted, offsets, parameter)
     name = fitted.fit_state.predictor_templates[index].name

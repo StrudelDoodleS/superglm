@@ -591,6 +591,24 @@ class DefaultPredictionFamily(Protocol):
 
 
 @runtime_checkable
+class MedianPredictionFamily(Protocol):
+    """Optional protocol for families whose ``predict()`` returns a median because the mean may not exist.
+
+    Implement this instead of :class:`DefaultPredictionFamily` so callers that require a predicted
+    mean refuse via :func:`no_mean`.
+    """
+
+    def predicted_median(self, theta: NDArray) -> NDArray: ...
+
+
+def no_mean(family: object) -> str:
+    """Return the refusal clause following a family's name when it defines no predicted mean."""
+    if isinstance(family, MedianPredictionFamily):
+        return "predicts a median, not a mean"
+    return "names no default prediction"
+
+
+@runtime_checkable
 class DistributionFunctionFamily(Protocol):
     """Optional row-wise distribution function and quantile from natural parameters.
 

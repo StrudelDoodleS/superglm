@@ -192,6 +192,16 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         "log_logistic.py": {"kernels._common", "kernels._declared", "kernels._declared_adapter"},
         "gamma_mixture.py": {"kernels._declared", "kernels._declared_adapter"},
         "poisson.py": {"kernels._common", "kernels._declared", "kernels._declared_adapter"},
+        "_box_cox_engines.py": {"kernels._severity_primitives", "kernels._student_t_engines"},
+        "box_cox_t.py": {
+            "kernels._box_cox_engines",
+            "kernels._common",
+            "kernels._declared",
+            "kernels._declared_adapter",
+            "kernels._declared_bounds",
+            "kernels._response_tails",
+            "kernels.student_t",
+        },
         "_student_t_engines.py": {"kernels._severity_primitives"},
         "student_t.py": {
             "kernels._common",
@@ -305,6 +315,20 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "likelihood_identity",
             "response",
             "weights",
+        },
+        # Its start reads the Student-t's rule for a repeated value.
+        ADAPTERS / "box_cox_t.py": {
+            "families._base",
+            "families._compiled_rows",
+            "families._declared",
+            "families._predictors",
+            "families.gaussian",
+            "families.student_t",
+            "family",
+            "kernels._declared_adapter",
+            "kernels._mean_excess",
+            "kernels.box_cox_t",
+            "likelihood_identity",
         },
         ADAPTERS / "student_t.py": {
             "families._base",

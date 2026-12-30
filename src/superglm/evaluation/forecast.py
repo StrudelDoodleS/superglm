@@ -994,14 +994,14 @@ def _lss_forecast(
     from superglm._frame import as_eager_frame
     from superglm.distributional._common import require_laws
     from superglm.distributional.checks.calibration import _retained_rows
-    from superglm.distributional.family import DefaultPredictionFamily, family_label
+    from superglm.distributional.family import DefaultPredictionFamily, family_label, no_mean
     from superglm.distributional.observation import unvalidated_bound_arrays
     from superglm.distributional.response import require_scalar_response
 
     family = fitted.family
     require_scalar_response(family, "a mean check")
     if not isinstance(family, DefaultPredictionFamily):
-        raise ValueError(f"{family_label(family)} names no predicted mean, so it has no mean check")
+        raise ValueError(f"{family_label(family)} {no_mean(family)}, so it has no mean check")
     n = len(as_eager_frame(X))
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)
     if censored is not None:

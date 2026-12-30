@@ -650,7 +650,7 @@ new machinery.
 
 Expected shortfall is nevertheless a family-owned capability, not generic
 quantile quadrature. `GaussianLS`, `GammaLS`, `LogNormalLS`,
-`GeneralizedGammaLSS`, `GB2LSS`, `GeneralizedParetoLSS`, `LomaxLSS`, `SHASHLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS` implement the certified unit
+`GeneralizedGammaLSS`, `GB2LSS`, `GeneralizedParetoLSS`, `LomaxLSS`, `SHASHLSS`, `GammaMixtureLSS`, `BetaLSS`, `StudentTLSS` and `BoxCoxTLSS` implement the certified unit
 law through `ExpectedShortfallFamily`; only Gaussian, Student-t and gamma also implement
 the non-unit prior-weighted law. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not
@@ -658,7 +658,7 @@ promise that every float64 tail is resolvable: Gamma, log-normal and
 generalized-gamma rows refuse when their numerical tail certificate fails.
 Generalized-gamma location form returns `+∞` when the first moment does not
 exist, while mean form rejects that cell as outside its model; the same holds
-for `GB2LSS`. Named posterior
+for `GB2LSS`, and `BoxCoxTLSS` returns `+∞` where the mean does not exist. Named posterior
 bounds require finite plug-in values and finite values on every posterior draw,
 and refuse instead of reducing an interval containing infinities.
 
@@ -729,7 +729,8 @@ bound or correction for its omitted tails. Finite `VarianceFamily` values give
 such a bound; prior-weighted rows require the corresponding
 `variance_prior_weighted` value for their retained weights. The scorer also
 implements explicit tail corrections for `GeneralizedParetoLSS`, `GB2LSS` and negative-Q
-`GeneralizedGammaLSS`. Infinite variance alone does not imply infinite CRPS.
+`GeneralizedGammaLSS`, and delegates to `BoxCoxTLSS`'s own log-probability CRPS integral
+(finite where the upper tail index exceeds `1/2`). Infinite variance alone does not imply infinite CRPS.
 A CDF/quantile-only law without an applicable tail bound raises
 `NotImplementedError`: a finite grid cannot determine the existence or size of
 an unseen tail. A family without a CDF and quantile has no numeric

@@ -91,6 +91,7 @@ _QUANTITY = {
     ("GaussianLS", "scale"): "Sigma",
     ("StudentTLSS", "scale"): "Sigma",
     ("StudentTLSS", "df"): "Degrees of freedom",
+    ("BoxCoxTLSS", "df"): "Degrees of freedom",
     ("NegativeBinomialLS", "theta"): "Overdispersion",
 }
 _RECIPROCAL = frozenset({("NegativeBinomialLS", "theta")})
@@ -142,6 +143,9 @@ _GROUP_CV_NOTE = (
 )
 _GROUP_CVS = tuple(("GammaMixtureLSS", name) for name in ("scale", "low_scale", "high_scale"))
 _NOTES = {
+    ("BoxCoxTLSS", "location"): (
+        " Location is the median, not the mean, unless part of the distribution is cut off at 0."
+    ),
     ("StudentTLSS", "scale"): (
         " Sigma is the Student-t scale, not the standard deviation; the standard deviation is"
         " Sigma * sqrt(df / (df - 2)), which is infinite for df <= 2."

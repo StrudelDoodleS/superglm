@@ -79,6 +79,12 @@ export function withCompareView(state, event) {
 }
 
 /**
+ * Whether a drawn compare body includes the mean mode (absent for families that predict a median).
+ * @param {CompareStats|null} body
+ */
+export const hasMeanMode = (body) => body === null || (body.mean !== null && body.mean !== undefined);
+
+/**
  * Whether a body drawn has the quantile mode.
  * @param {CompareStats|null} body
  */
@@ -94,8 +100,9 @@ export const hasThresholdMode = (body) => body?.threshold_mode?.available === tr
 /**
  * The view kept in step with Edit against fit's answer on screen: the quantile mode, or By
  * threshold, falls back to the mean where the answer's body lacks it, and where the answer is a
- * refusal, such as "the model is as fitted", whose reason the mean view then shows. An answer
- * not yet given moves nothing.
+ * refusal, such as "the model is as fitted", whose reason the mean view then shows. When the
+ * body has no mean mode, mean mode switches to quantile mode. An answer not yet given moves
+ * nothing.
  * @param {EditorState} state @param {CheckPayload|null} payload the answer on screen, or null
  *   before one (state/selectors.js `selectShownCompare`)
  * @returns {EditorState}
@@ -106,7 +113,8 @@ export function syncCompareView(state, payload) {
   const body = /** @type {CompareStats|null} */ (edited);
   const mode = state.view.compareView.state;
   const has = mode === "quantile" ? hasQuantileMode(body) : mode === "threshold" ? hasThresholdMode(body) : true;
-  return has ? state : withCompareView(state, { type: "fallback" });
+  const kept = has ? state : withCompareView(state, { type: "fallback" });
+  return kept.view.compareView.state === "mean" && !hasMeanMode(body) ? withCompareView(kept, { type: "quantile" }) : kept;
 }
 
 /** The view's starting field. @returns {{compareView: CompareView}} */

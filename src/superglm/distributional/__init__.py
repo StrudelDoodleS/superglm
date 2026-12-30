@@ -1,6 +1,7 @@
 """Public and lower-level contracts for multi-predictor distributional models."""
 
 _EXPORTS = {
+    "BoxCoxTLSS": ("superglm.distributional.families.box_cox_t", "BoxCoxTLSS"),
     "DirichletLSS": ("superglm.distributional.families.dirichlet", "DirichletLSS"),
     "BoundPredictor": ("superglm.distributional.binding", "BoundPredictor"),
     "bind_predictor": ("superglm.distributional.binding", "bind_predictor"),

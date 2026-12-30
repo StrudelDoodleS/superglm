@@ -27,6 +27,7 @@ PUBLIC_API = [
     "BoundOffset",
     "BoundPredictor",
     "BoundTerm",
+    "BoxCoxTLSS",
     "CappedPredictionWarning",
     "Categorical",
     "CauchitLink",

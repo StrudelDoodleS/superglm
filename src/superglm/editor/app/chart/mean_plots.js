@@ -472,13 +472,15 @@ export function exceedanceScene(editedBody, originalBody, box, draw) {
 }
 
 /**
- * The diagram Edit against fit draws in `mode`: the mean one, or the quantile one at its level;
- * the mean one where the body has no quantile diagram at that level.
+ * The diagram Edit against fit draws in `mode`: the mean diagram, or the quantile diagram at its
+ * level; falls back to the mean diagram when that level is absent, or to the quantile diagram
+ * (defaulting to the median) when the body has no mean diagram.
  * @param {CompareStats} body @param {CompareView|null|undefined} mode @returns {MurphyJSON}
  */
 export function compareDiagram(body, mode) {
-  if (mode?.state !== "quantile" || !body.quantile) return body.mean;
-  return body.quantile.curves[String(mode.level)] ?? body.mean;
+  const curves = body.quantile?.curves ?? {};
+  const drawn = mode?.state === "quantile" || !body.mean ? curves[String(mode?.level ?? 0.5)] : undefined;
+  return /** @type {MurphyJSON} */ (drawn ?? body.mean);
 }
 
 /** The side labels of Edit against fit's difference panel, above zero and below. */

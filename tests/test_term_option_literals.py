@@ -144,7 +144,7 @@ def test_option_literal_matches_the_values_the_runtime_takes(targets, option, ac
 
 
 def test_every_family_helper_is_checked():
-    assert len(_FAMILY_HELPERS) == 20
+    assert len(_FAMILY_HELPERS) == 21
 
 
 def test_a_chance_of_a_zero_offers_the_links_that_stay_between_0_and_1():

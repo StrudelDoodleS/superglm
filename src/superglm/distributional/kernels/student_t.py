@@ -24,11 +24,10 @@ import scipy.linalg  # noqa: F401  (scipy.special enters it; tests/test_import_c
 from numpy.typing import NDArray
 from scipy import special
 
-from superglm.distributional.kernels._common import whole_rows
 from superglm.distributional.kernels._declared import law_jets, student_t
 from superglm.distributional.kernels._declared_adapter import ScalarJetResult, probabilities
-from superglm.distributional.kernels._declared_bounds import tail_window_jets
-from superglm.distributional.kernels._response_tails import NARROW_WINDOW, quadrature_window_jets
+from superglm.distributional.kernels._declared_bounds import split_window_jets
+from superglm.distributional.kernels._response_tails import NARROW_WINDOW
 
 PARAMETERS = student_t.PARAMETERS
 COORDINATES = student_t.COORDINATES
@@ -62,39 +61,25 @@ def window_jets(lower, upper, theta, root=None, *, order: int) -> tuple[tuple, N
         narrow = (ends[1] - ends[0]) * np.maximum(1.0, steep) <= NARROW_WINDOW
         from_lower = ends[0] + ends[1] < 0.0
 
-    def law(name: str, points: NDArray, rows: NDArray):
+    def tail(name: str, points: NDArray, rows: NDArray):
         return law_jets(student_t, name, order, points, theta[rows], (root[rows],))[0]
 
-    def tails(rows: NDArray):
-        return tail_window_jets(
-            lo[rows],
-            hi[rows],
-            3,
-            order=order,
-            from_lower=from_lower[rows],
-            tail_jets=lambda name, points, at: law(name, points, rows[at]),
-            support_start=-np.inf,
-        )
+    def density(points: NDArray, rows: NDArray):
+        jets = tail("density", points, rows)
+        return (jets[0] + np.log(root[rows]), *jets[1:])
 
-    def inside(rows: NDArray):
-        def nodes(fraction: float):
-            jets = law("density", lo[rows] + fraction * (hi[rows] - lo[rows]), rows)
-            return (jets[0] + np.log(root[rows]), *jets[1:])
-
-        return quadrature_window_jets(0.5 * (hi - lo)[rows], nodes, order=order)
-
-    result = tuple(
-        np.zeros((len(theta), comb(2 + level, level)) if level else len(theta))
-        for level in range(order + 1)
+    result, finite = split_window_jets(
+        lo,
+        hi,
+        3,
+        order=order,
+        whole=whole,
+        narrow=narrow,
+        from_lower=from_lower,
+        tail_jets=tail,
+        log_density_jets=density,
     )
-    for read, group in ((tails, ~whole & ~narrow), (inside, narrow)):
-        if len(rows := np.flatnonzero(group)):
-            for target, source in zip(result, read(rows), strict=True):
-                target[rows] = source
-    valid = np.isfinite(result[0])
-    for channel in result[1:]:
-        valid &= whole_rows(np.isfinite(channel))
-    return result, valid
+    return result, finite & np.isfinite(result[0])
 
 
 def analytic_window_admitted(lower, upper, theta) -> NDArray[np.bool_]:

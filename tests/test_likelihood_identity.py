@@ -100,6 +100,7 @@ _CASES = {
         "response": "positive",
     },
     "gamma_mixture": {"family": sg.GammaMixtureLSS, "response": "positive"},
+    "box_cox_t": {"family": sg.BoxCoxTLSS, "response": "positive"},
     "student_t": {"family": sg.StudentTLSS, "response": "real", "weights": "weight"},
     "gb2": {"family": sg.GB2LSS, "response": "positive"},
     "two_piece_log_normal": {

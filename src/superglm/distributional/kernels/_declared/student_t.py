@@ -22,7 +22,7 @@ COORDINATES = 'natural'
 LAWS = ('density', 'logsf', 'logcdf')
 MAX_ORDER = 4
 PRIMITIVES_DIGEST = "05e442692b6bf01817d6e8025c74c21b76bc3d262a955441220b4ad114d97a63"
-ENGINES_DIGEST = "bfd8735b3492706ed7790e5011a5555855fa2f814c7cc2e87275850f1588bf38"
+ENGINES_DIGEST = "13c71bc123d9ebf3bd2c8dec957e29599825bab0c974092302f04191a43dbff8"
 
 @njit(cache=True, nogil=True, error_model='numpy')
 def density(Y, P0, P1, P2, D0, M, order, J0, J1, J2, J3, J4):

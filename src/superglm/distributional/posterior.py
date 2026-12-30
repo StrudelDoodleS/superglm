@@ -50,6 +50,7 @@ from superglm.distributional.family import (
     PriorWeightedDistributionFunctionFamily,
     PriorWeightedExpectedShortfallFamily,
     family_label,
+    no_mean,
 )
 from superglm.distributional.likelihood_identity import rebound_plan_mismatch
 
@@ -1361,7 +1362,9 @@ def resolve_quantity(
         require_scalar_response(family, "posterior mean")
         if not isinstance(family, DefaultPredictionFamily):
             raise NotImplementedError(
-                "this family has no default prediction; name a parameter or pass a callable"
+                f"{family_label(family)} {no_mean(family)}; ask for a quantile, such as "
+                "('quantile', 0.5), a parameter, such as "
+                f"('parameter', {family.parameters[0].name!r}), or pass a callable"
             )
         return lambda theta: np.asarray(family.default_prediction(theta), dtype=np.float64)
 
@@ -1539,6 +1542,7 @@ def posterior_bounds(
     draws are not checked, matching ``mean_interval``.
     """
     from superglm.distributional.link_predictors import (
+        at_a_limit,
         kept_at_the_end,
         open_at_an_end,
         undetermined_rows,
@@ -1579,6 +1583,10 @@ def posterior_bounds(
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
     undetermined = undetermined_rows(fitted, frame, read, robust=draws.covariance_kind == "robust")
+    ended, clause = at_a_limit(fitted, frame, offsets, "posterior summaries are NaN.")
+    undetermined = undetermined | ended
+    for said in clause:
+        warn_caller(said)
     loose = open_at_an_end(fitted, frame, offsets)
     if read is not None and hasattr(fitted.family, "tied_chance"):
         # Draws target one parameter itself, not the per-row tied extra-zero chance.
@@ -2088,6 +2096,9 @@ def _predictive_blocks(
         if parameter_uncertainty and hasattr(fitted.family, "tail_pair"):
             shape = theta[:, :, fitted.family.tail_pair[1]]
             no_value.endless = no_value.endless | np.any(shape <= 1.0, axis=1)
+        if hasattr(fitted.family, "tail_index"):
+            index = fitted.family.tail_index(theta.reshape(-1, theta.shape[2]))
+            no_value.endless = no_value.endless | np.any(index.reshape(count, -1) <= 1.0, axis=1)
         if stop_at_no_value and np.any(no_value.rows):
             continue
         probabilities = uniform_rng.uniform(

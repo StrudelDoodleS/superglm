@@ -58,12 +58,54 @@ def _start_rows(count: int) -> NDArray[np.intp]:
     return np.sort(np.random.default_rng(0).choice(count, _START_ROWS, replace=False))
 
 
-def _majority(y: NDArray, mass: NDArray) -> float | None:
-    """Return the response value holding strictly more than half of ``mass``, or ``None``."""
-    rows = _start_rows(len(y))
+def _majority(y: NDArray, plan) -> float | None:
+    """Return the response value holding strictly more than half of the uncensored weight, or ``None``."""
+    bounds, rows = plan.observation.bounds, _start_rows(len(y))
+    mass = plan.multiplier * (1.0 if bounds is None else bounds.side == 0)
     values, place = np.unique(y[rows], return_inverse=True)
     value = values[np.argmax(np.bincount(place, mass[rows]))]
     return value if 2.0 * mass[y == value].sum() > mass.sum() else None
+
+
+def df_limit_note(
+    family: Any, names, theta, y, plan, *, value: str, heaviest: str, light: str
+) -> str:
+    """Return the fit warning when the training rows do not determine ``df`` coefficients ``names``.
+
+    Returns an empty string when every fitted scale sits at ``scale_floor``
+    without a single value holding more than half of the uncensored weight,
+    leaving that case to the fit's own scale-floor warning. ``value`` names the
+    family's predicted quantity (such as ``"mean"`` or ``"median"``);
+    ``heaviest`` and ``light`` complete the sentences for ``df`` at its lower
+    limit of 1 and for normal-like tails.
+    """
+    blank = ", ".join(repr(name) for name in names) + "; the standard error is blank"
+    note, df = f"SuperLSS {type(family).__name__} fit: ", theta[:, -1]
+    if np.max(theta[:, 1]) <= 1.01 * family.scale_floor:
+        repeated = _majority(y, plan)
+        if repeated is None:
+            return ""
+        return (
+            f"{note}more than half of the rows equal the one value {repeated:.6g}, so the scale "
+            f"dropped to scale_floor and degrees of freedom have no estimate for {blank}. "
+            f"The fitted {value} is that value, and lowering scale_floor will not change this; "
+            "check why the value repeats or model it separately."
+        )
+    if np.ptp(df) > 0.0:
+        return (
+            f"{note}the training rows do not determine the degrees of freedom for {blank}. "
+            "Check predict_parameters(X)['df'] for each row's fitted value, and simplify "
+            "the df predictor if values sit at a limit."
+        )
+    if df[0] < 2.0:
+        return (
+            f"{note}degrees of freedom reached their lower limit of 1, so there is no finite "
+            f"estimate for {blank}. The tails are the heaviest this family allows ({heaviest}."
+        )
+    return (
+        f"{note}the responses show no heavier tails than a normal distribution (fitted df "
+        f"{df[0]:.4g}), so degrees of freedom have no finite estimate for {blank}. {light}."
+    )
 
 
 _SCALE = (
@@ -83,12 +125,12 @@ def _spec(floor: float) -> DeclaredScalarSpec:
         schema_version=1,
         kernel_module="superglm.distributional.kernels.student_t",
         parameters=tuple(
-            # Closed lower bound for df because 1 + exp(eta) can round to 1.
+            # Closed lower parameter support bounds because floor + exp(eta) can round onto the floor.
             ParameterSpec(
                 name,
                 link,
                 role,
-                ParameterSupport(lower=lower, lower_inclusive=name == "df"),
+                ParameterSupport(lower=lower, lower_inclusive=bool(lower)),
                 label=text[0],
                 description=text[1],
                 raising=raising,
@@ -212,7 +254,7 @@ class StudentTLSS(
         (root,) = self._law_data(plan.weights)
         z = (y[rows] - theta[rows, 0]) / theta[rows, 1] * root[rows]
         starts = [(theta[:, 0], *scale_and_df_start(z, mass[rows]))]
-        if (value := _majority(y, mass)) is not None:
+        if (value := _majority(y, plan)) is not None:
             starts.append((value, 1e-3, 1.2))
         return tuple(
             InitialParameterState(
@@ -254,42 +296,18 @@ class StudentTLSS(
         scale = right & np.isfinite(bounds.lower) | left & np.isfinite(bounds.upper)
         return np.column_stack((right | left, scale, np.zeros(bounds.n_rows, dtype=bool)))
 
-    def limit_disclosure(self, names, *, theta, y, plan, **_) -> str:
-        """Return the fit warning when the training rows do not determine ``df`` coefficients ``names``.
-
-        Returns an empty string when every fitted scale sits at ``scale_floor``
-        without a single value holding more than half of the weight, leaving
-        that case to the fit's own scale-floor warning.
-        """
-        blank = ", ".join(repr(name) for name in names) + "; the standard error is blank"
-        note = "SuperLSS StudentTLSS fit: "
-        if np.max(theta[:, 1]) <= 1.01 * self.scale_floor:
-            value = _majority(y, plan.multiplier)
-            if value is None:
-                return ""
-            return (
-                f"{note}more than half of the rows equal the one value {value:.6g}, so the scale "
-                f"dropped to scale_floor and degrees of freedom have no estimate for {blank}. "
-                "The fitted mean is that value, and lowering scale_floor will not change this; "
-                "check why the value repeats or model it separately."
-            )
-        if np.ptp(theta[:, 2]) > 0.0:
-            return (
-                f"{note}the training rows do not determine the degrees of freedom for {blank}. "
-                "Check predict_parameters(X)['df'] for each row's fitted value, and simplify "
-                "the df predictor if values sit at a limit."
-            )
-        if (df := theta[0, 2]) < 2.0:
-            return (
-                f"{note}degrees of freedom reached their lower limit of 1, so there is no finite "
-                f"estimate for {blank}. The tails are the heaviest this family allows (variance "
-                "is infinite), though the fitted mean still tracks the bulk of the responses; "
-                "inspect extreme rows or consider a skewed family if the tails are one-sided."
-            )
-        return (
-            f"{note}the responses show no heavier tails than a normal distribution (fitted df "
-            f"{df:.4g}), so degrees of freedom have no finite estimate for {blank}. The fitted "
-            "mean and scale are unaffected; use GaussianLS() for the same mean."
+    def limit_disclosure(self, names, theta, y, plan, **_) -> str:
+        """Return the fit warning when the training rows do not determine ``df`` coefficients ``names``."""
+        return df_limit_note(
+            self,
+            names,
+            theta,
+            y,
+            plan,
+            value="mean",
+            heaviest="variance is infinite), though the fitted mean still tracks the bulk of the "
+            "responses; inspect extreme rows or consider a skewed family if the tails are one-sided",
+            light="The fitted mean and scale are unaffected; use GaussianLS() for the same mean",
         )
 
 

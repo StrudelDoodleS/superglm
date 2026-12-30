@@ -21,6 +21,7 @@ tuple is the executable contract. The built-ins currently expose:
   `TwoPieceLogNormalLSS`, and `TwoPieceNormalLSS`;
 - two parameters, plus one odds for each of `zeros=True` and `ones=True`: `BetaLSS`;
 - four parameters: `GB2LSS`, `SHASHLSS`, and `GammaMixtureLSS` (five with `shared_scale=False`);
+- four parameters, or three with `heavy_tails=False`: `BoxCoxTLSS`;
 - one per named response component: `DirichletLSS`, with canonical parameters
   `alpha_0`, `alpha_1`, and so on, and positive log links.
 
@@ -38,7 +39,7 @@ once per immutable plan. Runtime arithmetic remains portable float64.
 
 ### Internal declared scalar families
 
-Lomax, log-logistic, Student-t, the gamma mixture and the sinh-arcsinh normal share `families/_declared.py`; existing families need
+Lomax, log-logistic, Student-t, the Box-Cox t, the gamma mixture and the sinh-arcsinh normal share `families/_declared.py`; existing families need
 not migrate. To add an internal law:
 
 1. Add a natural-coordinate `Declaration` to
@@ -232,6 +233,7 @@ protocols below. Do not add family-name branches to a solver or facade.
 | `PredictorCurvatureDirectionalFamily` | `predictor_curvature_directional_derivative(y, eta, eta_direction, links, plan)` supplies the exact directional derivative of `curvature_packed` (the negated predictor-scale Hessian, packed upper-triangular) along `eta_direction`. | The engine differences the family's own order-two evaluation along the unit direction (Richardson order four, link-scale step 1e-3) and carries an error certificate into the endpoint decision band; the evidence is labelled `finite-difference-curvature-direction/v1`. Implement the analytic method only when you need `matched_certified`. |
 | `PredictorCurvatureSecondDirectionalFamily` | `predictor_curvature_second_directional_derivative(y, eta, a, b, links, plan)` supplies the second directional derivative of `curvature_packed` along `a` then `b`, the row's fourth derivatives in the predictors contracted with both; `a` and `b` may be stacked `(m, n, K)` pairs that share one evaluation. `families._base.natural_curvature_second_direction` composes natural fourth derivatives with the links (each link needs `deriv4_inverse`). A family that bounds a series instead of closing a form, or whose curvature jumps close to a row (the two-piece join), also implements `certified_predictor_curvature_second_directional_derivative`, returning a certificate beside the values; it takes the engine's derivative `step` as a keyword, the reach a near-kink certificate uses, which a series bound ignores. | The LAML Hessian takes second differences of the family's order-two evaluation along every axis pair (`1 + 4K + 4K(K-1)/2` evaluations, fewer when the gradient pass's stencils are reused) and carries their certificate. |
 | `DefaultPredictionFamily` | `default_prediction_name` names the response quantity and `default_prediction(theta)` computes it. | `predict_parameters()` remains available; `predict()` raises `NotImplementedError` and tells the caller to use `predict_parameters()`. |
+| `MedianPredictionFamily` | `predicted_median(theta)` for families whose conditional mean may not exist (`BoxCoxTLSS`); `predict()` returns it. Do not also implement `DefaultPredictionFamily`, so callers that require a mean refuse through `family.no_mean`. | `predict()` reads `default_prediction`. |
 | `DistributionFunctionFamily` | `cdf(y, theta)` and `quantile(p, theta)` row-wise from natural parameters; backs `predict_cdf()` / `predict_quantile()`. | Both facade methods raise `NotImplementedError` naming `predict_parameters()`. |
 | `SurvivalFunctionFamily` | `survival(y, theta, weights=None)` returns `P(Y > y)` per row directly, including under non-unit prior weights. Read through `evaluation._tail.row_chance_above` for `actual_expected(above=)`, `calibration()` tail totals, `("exceedance", t)` posterior bounds and the editor's exceedance reliability. Implement this when `log_window_probability` is too expensive to call on every row of a dataset (`NegativeBinomialLS`, `TweedieLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` implement it). | `row_chance_above` falls back to `1 - cdf`, recomputing probabilities below `2**-26` via `log_window_probability` where available; otherwise probabilities near `2**-53` round to zero. |
 | `FitFailureDiagnosingFamily` | `diagnose_repeated_curvature_failure(y, weights)` returns a family-specific exception that explains why the terminal curvature fell back, or `None`. A fit never raises it: when the final curvature fell back, the fit finishes and appends the exception's text to `result_.warnings`. A family that gains `ExpectedInformationFamily` also sets the class attribute `diagnoses_any_curvature_fallback = True` (as `NegativeBinomialLS` does) when every fallback of it used to refuse; the fit then discloses a Fisher fallback whether or not the diagnosis fires, where the default is to accept a Fisher fallback silently. A nearest-semidefinite fallback is always disclosed. | No family-specific text is added. A missing, failing, or non-exception diagnosis never fails the fit. |
@@ -272,7 +274,7 @@ unit and prior-weighted distribution-function and variance protocols.
 Expected-shortfall support is narrower and always family-owned through
 `ExpectedShortfallFamily`. Its certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`, `GB2LSS`,
-`GeneralizedParetoLSS`, `LomaxLSS`, `SHASHLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`; only Gaussian, Student-t and gamma also implement
+`GeneralizedParetoLSS`, `LomaxLSS`, `SHASHLSS`, `GammaMixtureLSS`, `BetaLSS`, `StudentTLSS` and `BoxCoxTLSS`; only Gaussian, Student-t and gamma also implement
 `PriorWeightedExpectedShortfallFamily`. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse expected shortfall. Protocol membership states
 structural availability, not that every representable tail can be resolved:

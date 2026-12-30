@@ -1,6 +1,7 @@
 import pytest
 
 from superglm.distributional.families.beta import BetaLSS
+from superglm.distributional.families.box_cox_t import BoxCoxTLSS
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
@@ -42,6 +43,11 @@ _FAMILY_HELPERS = [
     (GB2LSS(parametrisation="location"), ("location", *_GB2), ("location", *_GB2)),
     (GaussianLS(), ("location", "scale"), ("location", "scale")),
     (StudentTLSS(), ("mean", "scale", "df"), ("mean", "scale", "df")),
+    (
+        BoxCoxTLSS(),
+        ("location", "scale", "power", "df"),
+        ("location", "scale", "power", "df"),
+    ),
     (GammaLS(), ("mean", "scale"), ("mean", "scale")),
     (TweedieLSS(), ("mu", "phi", "p"), ("mean", "dispersion", "power")),
     (NegativeBinomialLS(), ("mean", "theta"), ("mean", "theta")),

@@ -27,6 +27,7 @@ from superglm.distributional.family import (
     DistributionalFamily,
     DistributionFunctionFamily,
     FamilyLikelihoodPlan,
+    MedianPredictionFamily,
     ObservationContract,
     ResponseBoundaryFamily,
     _likelihood_reuse_contract,
@@ -911,14 +912,19 @@ class DenseDistributionalModel:
         offsets: Mapping[str, NDArray] | None = None,
     ) -> NDArray[np.float64]:
         """Return the family-defined default prediction quantity."""
-        if not isinstance(self.family, DefaultPredictionFamily):
+        family = self.family
+        if isinstance(family, DefaultPredictionFamily):
+            read = family.default_prediction
+        elif isinstance(family, MedianPredictionFamily):
+            read = family.predicted_median
+        else:
             raise NotImplementedError(
                 "this distributional family has no default prediction; use predict_parameters()"
             )
         theta, outside = self._predicted_parameters(X, offsets)
         if not len(theta):
-            return _readonly(np.empty((0, *response_spec(self.family).shape)))
-        values = self.family.default_prediction(theta)
+            return _readonly(np.empty((0, *response_spec(family).shape)))
+        values = read(theta)
         return _readonly_default_prediction(np.asarray(values, dtype=np.float64), outside.any(1))
 
     def _on_predicted_laws(

@@ -16,6 +16,7 @@ import numpy as np
 
 from superglm.distributional.families._declared import DeclaredScalarPlan
 from superglm.distributional.families.beta import BetaLSS
+from superglm.distributional.families.box_cox_t import BoxCoxTLSS
 from superglm.distributional.families.dirichlet import DirichletLikelihoodPlan, DirichletLSS
 from superglm.distributional.families.gamma import GammaLikelihoodPlan, GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
@@ -61,6 +62,7 @@ from superglm.distributional.weights import (
 
 _BUILTIN_FAMILIES = (
     BetaLSS,
+    BoxCoxTLSS,
     DirichletLSS,
     GaussianLS,
     GammaLS,
