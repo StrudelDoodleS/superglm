@@ -757,7 +757,81 @@ SHASH = Declaration(
     ),
 )
 
+
+_BOX_COX_ENGINES = "superglm.distributional.kernels._box_cox_engines"
+
+
+def _mp_box_cox(x, power, upper):
+    return mp.expm1(power * x) / power if power else x
+
+
+def _mp_student_t_log_end(w, df, upper):
+    if df >= 1e60:
+        return mp.log(1 - mp.ncdf(-1 / abs(w)))
+    return _mp_student_t_log_tail(1 / abs(w), df, False)
+
+
+BOX_COX = Engine("box_cox_into", _BOX_COX_ENGINES, reference=_mp_box_cox)
+STUDENT_T_END = Engine("student_t_log_end_into", _BOX_COX_ENGINES, reference=_mp_student_t_log_end)
+
+
+def _box_cox_point(y, location, scale, power):
+    return BOX_COX(logratio(y, location), power, upper=True) / scale
+
+
+def _box_cox_log_density(y, location, scale, power, law, df, unit=1):
+    """Log-density of the Box-Cox transform: ``law(z)`` plus Jacobian minus log truncation probability."""
+    slope = power * logratio(y, location) - sp.log(y) - sp.log(unit * scale)
+    kept = _box_cox_kept(y, location, scale, power, df)
+    return slope + law(_box_cox_point(y, location, scale, power)) - kept
+
+
+_NORMAL_DF = sp.Float(1e60)
+
+
+def _box_cox_kept(y, location, scale, power, df=_NORMAL_DF):
+    return STUDENT_T_END(scale * power, df, upper=False)
+
+
+BOX_COX_T = Declaration(
+    name="box_cox_t",
+    parameters=("location", "scale", "power", "df"),
+    real=("power",),
+    log_density=lambda y, location, scale, power, df: _box_cox_log_density(
+        y, location, scale, power, lambda z: STUDENT_T_DENSITY(z, df, upper=True), df
+    ),
+    log_survival=lambda *law: STUDENT_T_TAIL(_box_cox_point(*law[:4]), law[4], upper=True),
+    log_cdf=lambda *law: STUDENT_T_TAIL(_box_cox_point(*law[:4]), law[4], upper=False),
+    extra_laws=(("kept", _box_cox_kept),),
+    doc=(
+        "Row law for ``BoxCoxTLSS``. ``logsf`` and ``logcdf`` evaluate the untruncated Student-t\n"
+        "tails at the transformed ``y``, before dividing by ``exp(kept)`` (the probability left\n"
+        "above 0); ``kept`` ignores ``y``. The carrier is ``-log(y)``."
+    ),
+)
+
+# Kept in the density rather than the carrier so both forms share carrier -log(y).
+_ROOT_TWO_PI = sp.sqrt(2 * sp.pi).evalf(20)
+BOX_COX_NORMAL = Declaration(
+    name="box_cox_normal",
+    parameters=("location", "scale", "power"),
+    real=("power",),
+    log_density=lambda y, location, scale, power: _box_cox_log_density(
+        y, location, scale, power, lambda z: -(z**2) / 2, _NORMAL_DF, _ROOT_TWO_PI
+    ),
+    log_survival=lambda *law: lphi(0, -_box_cox_point(*law)),
+    log_cdf=lambda *law: lphi(0, _box_cox_point(*law)),
+    extra_laws=(("kept", _box_cox_kept),),
+    doc=(
+        "Row law for ``BoxCoxTLSS(heavy_tails=False)``: Cole and Green's LMS (Box-Cox normal)\n"
+        "density, with untruncated normal ``logsf`` and ``logcdf`` and log truncation probability\n"
+        "``kept``. The carrier is ``-log(y)``."
+    ),
+)
+
 DECLARATIONS = (
+    BOX_COX_NORMAL,
+    BOX_COX_T,
     GAMMA,
     GAMMA_LOG,
     GAMMA_MIXTURE,
@@ -1150,6 +1224,7 @@ _CALLEE_LINE = re.compile(r'^_CALLEE_DIGEST = "[^"]*"$', re.MULTILINE)
 # Kernel modules outside ``_declared`` that call compiled functions of another
 # file: each carries the digest of those it imports, so editing one recompiles it.
 PRIMITIVE_CALLERS = (
+    "_box_cox_engines",
     "beta",
     "_dirichlet_numba",
     "_gamma_windows",

@@ -798,12 +798,13 @@
  */
 /**
  * Edit against fit's body: the score and the overall difference, edit minus fit (below zero these
- * rows prefer the edit); the power sweep; the mean diagram; the quantile diagram at each level with
- * its total and, under a split, its own table of groups, or null with its reason; the split, or
- * null; and whether the rows are the fitted ones.
+ * rows prefer the edit); the power sweep; the mean diagram (null with `mean_reason` for a family
+ * that predicts a median, where the headline score is the 50% quantile score); the quantile
+ * diagram at each level with its total and, under a split, its own table of groups, or null with
+ * its reason; the split, or null; and whether the rows are the fitted ones.
  * @typedef {{fitted_rows:boolean, score:string, score_label:string, unit_label:string,
  *   overall:{mean_diff:number|null, se:number|null, t:number|null, n:number},
- *   power_sweep:SweepEntry[]|null, mean:MurphyJSON,
+ *   power_sweep:SweepEntry[]|null, mean:MurphyJSON|null, mean_reason?:string|null,
  *   quantile:{levels:number[], curves:Record<string, MurphyJSON & {total?:{mean_diff:number|null,
  *     se:number|null, t:number|null, n:number}, segments?:GapSegment[]}>}|null, quantile_reason:string|null,
  *   by:{column:string, kind:'levels'|'number', segments:GapSegment[]}|null, notes:string[],

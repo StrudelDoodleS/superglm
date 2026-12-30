@@ -22,6 +22,7 @@ from superglm import (
     TwoPieceNormalLSS,
 )
 from superglm.distributional.binding import _snapshot_family
+from superglm.distributional.families.box_cox_t import BoxCoxTLSS
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
@@ -45,6 +46,7 @@ _FAMILIES = (
     NegativeBinomialLS,
     StudentTLSS,
     SHASHLSS,
+    BoxCoxTLSS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,

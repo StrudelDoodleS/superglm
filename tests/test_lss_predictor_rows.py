@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from superglm._parallel import parallel_config
+from superglm.distributional.families.box_cox_t import BoxCoxTLSS
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
@@ -54,6 +55,8 @@ FAMILIES = {
     "gamma_mixture": GammaMixtureLSS(),
     "gamma_mixture_scales": GammaMixtureLSS(shared_scale=False),
     "student_t": StudentTLSS(),
+    "box_cox_t": BoxCoxTLSS(),
+    "box_cox_normal": BoxCoxTLSS(heavy_tails=False),
 }
 # A count law, and laws with a zero part, whose rows compose on their base law's.
 ZEROS = {
@@ -64,7 +67,7 @@ ZEROS = {
     "hurdle_count": Hurdle(PoissonLS(), "base"),
 }
 # The laws whose kernels carry third derivatives.
-THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-8:])
+THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-10:])
 # More than one block, so a block's rows are read from its own place.
 N = _predictor_rows.BLOCK_ROWS + 500
 
@@ -223,8 +226,9 @@ def test_other_links_weights_and_observations_keep_the_natural_route(name):
     plan, links = _plan(family, y), _links(family)
     assert family.predictor_rows(y, plan, links, False) is not None
     assert hasattr(family, "predictor_third_rows") == (name in THIRD)
-    others = [OwnLog()] if name.startswith("generalized_gamma") else [OwnLog(), IdentityLink()]
-    for last in others:  # the generalized gamma's shape is any number, which identity keeps
+    real = name.startswith("generalized_gamma") or name == "box_cox_normal"
+    others = [OwnLog()] if real else [OwnLog(), IdentityLink()]
+    for last in others:  # those laws' last parameter is any number, which identity keeps
         assert family.predictor_rows(y, plan, (*links[:-1], last), False) is None
     for far in () if name.endswith("_location") else (1e-70, 1e70):  # those read its log
         edge = np.where(np.arange(N) == 7, far, np.abs(y) + 1.0)

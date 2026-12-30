@@ -1513,7 +1513,8 @@ def repaired_model(
                     + float(coefficients[index] - before_settling[index]),
                 )
     revised = revised_model(fitted, coefficients, (), frame, repairs=records)
-    if (kept := revised.fit_state.retained_rows) is not None:
+    has_mean = isinstance(fitted.family, DefaultPredictionFamily)
+    if has_mean and (kept := revised.fit_state.retained_rows) is not None:
         record_claims(
             designs_of(fitted.compiled_predictors),
             frame,
@@ -1524,7 +1525,7 @@ def repaired_model(
         )
     for message in flat:
         warnings.warn(message, RuntimeWarning, stacklevel=3)
-    if isinstance(fitted.family, DefaultPredictionFamily):
+    if has_mean:
         etas = (
             at._predict_eta_resolved(beta, frame, rows.offsets)
             for at, beta in ((published, published.coefficients), (fitted, coefficients))

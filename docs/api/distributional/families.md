@@ -10,6 +10,10 @@ constant). Each parameter also has a helper method on the family (`location`,
 - {py:class}`~superglm.StudentTLSS`: mean, scale and degrees of freedom of a
   Student-t response on the real line with occasional extreme values. See
   [Values that are sometimes wild](../../how-to/fit-a-distributional-model.md#values-that-are-sometimes-wild).
+- {py:class}`~superglm.BoxCoxTLSS`: location (median), scale, Box-Cox power
+  and degrees of freedom of a positive response for centile curves
+  (`heavy_tails=False` fits Cole and Green's LMS method; `predict()` returns
+  the median). See [Centile curves](../../how-to/fit-a-distributional-model.md#centile-curves).
 - {py:class}`~superglm.GammaLS`: mean and coefficient of variation of a
   positive response.
 - {py:class}`~superglm.BetaLSS`: beta regression for shares in `(0, 1)` in
@@ -83,6 +87,7 @@ a class and gives the evidence.
 
    superglm.GaussianLS
    superglm.StudentTLSS
+   superglm.BoxCoxTLSS
    superglm.GammaLS
    superglm.BetaLSS
    superglm.GammaMixtureLSS
@@ -109,7 +114,7 @@ a class and gives the evidence.
 
 ## Observation and weight support
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fourteen other scalar
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fifteen other scalar
 families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
@@ -128,6 +133,7 @@ responses additionally require matching row indices and component identities.
 | `GammaLS` | CV squared divided by weight | yes | built-in log links |
 | `NegativeBinomialLS` | Counts `wY ~ NB2(w mean, w theta)` | yes | refused |
 | `TweedieLSS` | Dispersion divided by weight | yes | refused |
+| `BoxCoxTLSS` | refused | yes | within numerical admission |
 | `LogNormalLS` | refused | yes | built-in links |
 | `GeneralizedGammaLSS` | refused | yes | within numerical admission |
 | `GB2LSS` | refused | yes | yes |

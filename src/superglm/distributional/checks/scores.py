@@ -855,6 +855,10 @@ def crps_numeric(
     if threshold == np.inf:
         return np.zeros(n)
 
+    # Delegate to families that integrate their own CRPS for heavy tails.
+    if (own := getattr(family, "crps", None)) is not None:
+        return own(response, parameters, threshold)
+
     gap = np.full(n, 2.0)
     corrected = np.full(n, type(family) is GeneralizedParetoLSS)
     if type(family) in (GeneralizedGammaLSS, GB2LSS):

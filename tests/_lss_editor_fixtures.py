@@ -20,6 +20,7 @@ import pytest
 
 from superglm import (
     SHASHLSS,
+    BoxCoxTLSS,
     Constraint,
     GammaLS,
     LogNormalLS,
@@ -267,6 +268,7 @@ _SCALAR_LAWS = {
     "TweedieLSS": (TweedieLSS, {}, (100.0, 2.0, 1.5), None),
     "PoissonLS": (PoissonLS, {}, (3.0,), None),
     "StudentTLSS": (StudentTLSS, {}, (5.0, 2.0, 4.0), None),
+    "BoxCoxTLSS": (BoxCoxTLSS, {}, (1000.0, 0.3, 0.5, 6.0), None),
     "ZIP": (ZIP, {}, (3.0, 0.3), None),
     "ZIP(tied=True)": (ZIP, {"tied": True}, (3.0, -0.4, 0.9), None),
     "Hurdle": (Hurdle, {"base": GammaLS()}, (100.0, 0.6, 0.6), None),

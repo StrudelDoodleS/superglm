@@ -112,7 +112,7 @@ function murphy(u, grid, { level = 0.5, functional = "mean", gap = 0.004, supT =
 
 const SWEEP = [0, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2];
 
-/** Edit against fit's body for the set `name`: `counts` has no quantile mode, `split` a split. */
+/** Edit against fit's body for the set `name`: `counts` has no quantile mode, `split` a split, `median` no mean mode. */
 export function compareBody(name = "edited", seed = 23) {
   const u = generator(seed + name.length * 19);
   const counts = name === "counts";
@@ -128,6 +128,7 @@ export function compareBody(name = "edited", seed = 23) {
     total: { mean_diff: 0.002 * level, se: 0.001, t: 2 * level, n: 8846 },
     ...(split ? { segments: segments((i) => 0.01 * level * (i + 1)) } : {}),
   }]));
+  const median = name === "median";
   const by = split ? { column: "year", kind: "levels", segments: segments((i) => 0.1 * (i - 1)) } : null;
   return {
     available: true, reason: null, flagged: false, outside: 0, cells: grid.length,
@@ -138,7 +139,8 @@ export function compareBody(name = "edited", seed = 23) {
       power, score: power === 0 ? "squared error" : `Tweedie deviance, power ${power}`, mean_diff: 0.2 + 0.01 * power, se: 0.1,
       t: 2 + 0.1 * power, defined: true, heavy_tail: power === 0, note: power === 0 ? "heavy tail" : null,
     })),
-    mean: murphy(u, grid, {}),
+    mean: median ? null : murphy(u, grid, {}),
+    ...(median ? { power_sweep: [], mean_reason: "Mean mode is left out: this model's family predicts a median, not a mean." } : {}),
     quantile: counts ? null : { levels, curves },
     quantile_reason: counts ? "Quantile mode is left out for counts: their quantiles take one or two values, so the chart would be one or two steps." : null,
     by, notes: [],

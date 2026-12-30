@@ -170,6 +170,49 @@ def student_t_log_density(z, df, level, order):
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
+def _far_moments(z, df, order, level):
+    """Evaluate ``_tail_moments`` for ``z**2 > df`` via the incomplete-beta series (DLMF 8.17.7).
+
+    Writes ``S = exp(level + log(df)/2 - df*q/2) / sqrt(2*pi) * sum_k (1/2)_k/k! * x^k / (df + 2*k)``
+    with ``x = df / (df + z**2) = exp(-q)``, whose terms are all positive.
+    """
+    q = _log_ratio(z, df)
+    x, e = math.exp(-q), 1.0 / df
+    u, a = 1.0 - x, x * e
+    # Partials in df of each term's log at fixed z: base, k * v = k * (1 - x) / df, and 1 / (df + 2k).
+    v0, v1, v2, v3 = u * e, -(e * e - a * a), 2.0 * (e**3 - a**3), -6.0 * (e**4 - a**4)
+    centre = level[1] + 0.5 * (u - q)
+    g2 = level[2] + 0.5 * (u * v0 - e * e)
+    g3 = level[3] + e**3 + 0.5 * v0 * v0 + u * v1
+    g4 = level[4] - 3.0 * e**4 + u * (v0 * v1 + v2)
+    total = m1 = m2 = m3 = m4 = 0.0
+    k, power = 0.0, 1.0
+    while True:
+        r = 1.0 / (df + 2.0 * k)
+        mass = power * r
+        total += mass
+        if order >= 1:
+            b1 = 0.5 * e + k * v0 - r
+            b2 = g2 + k * v1 + r * r
+            m1 += mass * b1
+            m2 += mass * (b2 + b1 * b1)
+            if order >= 3:
+                b3 = g3 + k * v2 - 2.0 * r**3
+                b4 = g4 + k * v3 + 6.0 * r**4
+                m3 += mass * (b3 + b1 * (3.0 * b2 + b1 * b1))
+                m4 += mass * (b4 + b1 * (4.0 * b3 + b1 * (6.0 * b2 + b1 * b1)) + 3.0 * b2 * b2)
+        if mass < 1e-18 * total:
+            break
+        k += 1.0
+        power *= x * (k - 0.5) / k
+    root = math.sqrt(df)
+    # Hazard f(z) / S(z): exp(level - (df + 1) * q / 2) divided by S's factor.
+    hazard = math.exp(-0.5 * q) / (root * total)
+    value = level[0] - 0.5 * df * q + math.log(root * total)
+    return value, hazard, centre, m1 / total, m2 / total, m3 / total, m4 / total
+
+
+@njit(cache=True, nogil=True, error_model="numpy")
 def _tail_moments(z, df, order, level):
     """Return ``(log S + log(2 pi) / 2, h, centre, m1, m2, m3, m4)`` for ``z >= 0``.
 
@@ -177,6 +220,8 @@ def _tail_moments(z, df, order, level):
     ``(d^j f / d df^j) / f`` for the density tilted by ``exp(-centre * df)``, where
     ``centre`` is the ``df`` score at the endpoint ``z``.
     """
+    if z * z > df:
+        return _far_moments(z, df, order, level)
     q0 = _log_ratio(z, df)
     square = 0.5 * df * q0
     start = math.sqrt(square)

@@ -105,7 +105,9 @@ from superglm.distributional.family import (
     AtomFamily,
     DefaultPredictionFamily,
     DistributionFunctionFamily,
+    ResponseWindowFamily,
     VarianceFamily,
+    no_mean,
     point_masses,
 )
 from superglm.distributional.kernels._common import UnrepresentableLawError
@@ -297,7 +299,7 @@ _WORM_TOO_LARGE = (
     "{limit} it can draw. Choose an input with fewer levels."
 )
 _NO_INPUT = "This model has no input that reads one column, so it has no {label}."
-_NO_MEAN = "This model's family names no predicted Mean, so it has no actual over expected."
+_NO_MEAN = "This model's family {why}, so it has no {label}."
 _NO_VARIANCE_LAW = (
     "This model's family has no predicted variance, so actual over expected has no interval."
 )
@@ -402,12 +404,16 @@ def _unsupported(report: str, family: Any) -> str | None:
             return _NO_DISTRIBUTION_FUNCTION.format(label=_LABELS[report])
         return None
     if report in ("check_mean", "check_exceedance"):
-        if response_spec(family).shape or not isinstance(family, DefaultPredictionFamily):
-            return f"This model's family names no predicted Mean, so it has no {_LABELS[report]}."
+        reads = DefaultPredictionFamily
+        # Exceedance probability above a threshold needs no predicted mean.
+        if report == "check_exceedance":
+            reads = DefaultPredictionFamily | ResponseWindowFamily
+        if response_spec(family).shape or not isinstance(family, reads):
+            return _NO_MEAN.format(why=no_mean(family), label=_LABELS[report])
         return None
     if report == "check_ae":
         if response_spec(family).shape or not isinstance(family, DefaultPredictionFamily):
-            return _NO_MEAN
+            return _NO_MEAN.format(why=no_mean(family), label="actual over expected")
         # Its interval reads each row's predicted variance: the family's own, or simulated
         # through its quantile function.
         if not isinstance(family, VarianceFamily | DistributionFunctionFamily):

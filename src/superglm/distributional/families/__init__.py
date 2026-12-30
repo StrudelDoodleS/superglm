@@ -1,6 +1,7 @@
 """Built-in distributional families."""
 
 _EXPORTS = {
+    "BoxCoxTLSS": ("superglm.distributional.families.box_cox_t", "BoxCoxTLSS"),
     "DirichletLSS": ("superglm.distributional.families.dirichlet", "DirichletLSS"),
     "BoundedLogitLink": ("superglm.distributional.families._links", "BoundedLogitLink"),
     "ZeroCloglogLink": ("superglm.distributional.families._links", "ZeroCloglogLink"),

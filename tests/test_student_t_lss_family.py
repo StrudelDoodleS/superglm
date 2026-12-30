@@ -389,9 +389,9 @@ def test_a_repeated_value_beats_the_normal_fit_and_the_note_says_so(rest):
     model = sg.SuperLSS(FAMILY, mean=[]).fit(pd.DataFrame({"row": np.arange(1000)}), y)
     at_zero = stats.t.logpdf(y, 1.000001, 0.0, 0.01000001).sum()
     assert model.result_.converged and model.result_.log_likelihood > at_zero - 1e-3
-    first, floor = model.result_.warnings
-    assert "one value 0" in first and "GaussianLS" not in first + floor
-    assert "scale_floor=0.01" in floor
+    # The floor's own warning advises a smaller floor, which does not help here.
+    (note,) = model.result_.warnings
+    assert "one value 0" in note and "GaussianLS" not in note and "Refit" not in note
 
 
 @pytest.mark.parametrize("group", [None, "a"])

@@ -34,6 +34,8 @@ from superglm.distributional.checks._aggregate import _replicated_quantiles, gro
 from superglm.distributional.family import (
     DefaultPredictionFamily,
     DistributionFunctionFamily,
+    family_label,
+    no_mean,
     point_masses,
 )
 from superglm.distributional.offsets import offset_columns, take_prediction_replacements
@@ -313,8 +315,8 @@ class Portfolio:
             "schema_version": int(self.schema_version),
             "quantiles": [float(value) for value in self.quantiles],
             "total_quantiles": [float(self.total_quantiles[value]) for value in self.quantiles],
-            "total_mean": float(self.total_mean),
-            "total_sd": float(self.total_sd),
+            "total_mean": json_number(self.total_mean),
+            "total_sd": json_number(self.total_sd),
             "total_draws": None if self.total_draws is None else _json_vector(self.total_draws),
             "by_segment": None if self.by_segment is None else _json_frame(self.by_segment),
             "by": None if self.by is None else str(self.by),
@@ -680,7 +682,7 @@ def parameter_spread(
     family = fitted.family
     if not isinstance(family, DefaultPredictionFamily):
         raise NotImplementedError(
-            "this family names no default prediction, so it has no predicted mean to bin by"
+            f"{family_label(family)} {no_mean(family)}, so there is no predicted mean to bin by"
         )
     if not isinstance(family, DistributionFunctionFamily):
         raise NotImplementedError(
@@ -987,6 +989,16 @@ def portfolio(
         total_sd = float(totals.std(ddof=1))
     if not np.all(np.isfinite(total_quantiles)) or not np.all(np.isfinite([total_mean, total_sd])):
         raise ValueError("Portfolio summary produced non-finite values")
+    if hasattr(fitted.family, "tail_index"):
+        # Leave moments blank where any row's fitted law has no finite mean or variance.
+        index = fitted.family.tail_index(
+            fitted._predicted_parameters(frame, offsets, warn=False)[0]
+        )
+        total_mean = np.nan if np.any(index <= 1.0) else total_mean
+        total_sd = np.nan if np.any(index <= 2.0) else total_sd
+        if table is not None:
+            assert segmentation is not None
+            table.loc[np.unique(segmentation.codes[index <= 1.0]), "mean_total"] = np.nan
 
     held = {}
     if parameter_uncertainty:

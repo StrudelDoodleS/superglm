@@ -21,7 +21,7 @@
  * it is ever orange.
  */
 
-import { COMPARE_LEVELS, hasQuantileMode } from "../state/compare_view.js";
+import { COMPARE_LEVELS, hasMeanMode, hasQuantileMode } from "../state/compare_view.js";
 import { thresholdText } from "../state/graph_choice.js";
 import { aeOutsideGroups } from "../chart/check_plots.js";
 import { DEFAULT_READING, calibrationAxis, countTailNote, thresholdAxis } from "../chart/threshold_plots.js";
@@ -46,7 +46,7 @@ import { escapeHTML, fmt, fmtEstimate, fmtSignificant } from "../format.js";
  * @typedef {{kind: 'none'}
  *   | {kind: 'reading', reading: ThresholdReading}
  *   | {kind: 'threshold', value: string, suggestions: readonly number[], editable: boolean}
- *   | {kind: 'compare', view: CompareView, quantile: boolean, threshold: boolean, thresholdReason: string|null,
+ *   | {kind: 'compare', view: CompareView, mean: boolean, quantile: boolean, threshold: boolean, thresholdReason: string|null,
  *     split: string, columns: readonly CheckInput[], editable: boolean}} MeanControls
  */
 /**
@@ -87,7 +87,7 @@ export function meanControls(kind, args, { payload, view, suggestions, columns, 
   const mode = body?.threshold_mode;
   const threshold = mode ? mode.available : view.state === "threshold";
   const thresholdReason = mode && !mode.available ? mode.reason ?? null : null;
-  return { kind: "compare", view, quantile, threshold, thresholdReason, split: args[0] ?? "", columns, editable };
+  return { kind: "compare", view, mean: hasMeanMode(body), quantile, threshold, thresholdReason, split: args[0] ?? "", columns, editable };
 }
 
 /** @param {boolean} editable the attributes of a control a window may not change */
@@ -124,7 +124,7 @@ export function meanControlsMarkup(model) {
       + '<datalist id="checkThresholdList"></datalist>';
   }
   if (model.kind !== "compare") return "";
-  const modes = [["mean", "Mean"], ...(model.quantile ? [["quantile", "Quantile"]] : []),
+  const modes = [...(model.mean ? [["mean", "Mean"]] : []), ...(model.quantile ? [["quantile", "Quantile"]] : []),
     ...(model.threshold ? [["threshold", "By threshold"]] : [])]
     .map(([mode, label]) => `<button class="check-mode-button" type="button" data-mode="${mode}"`
       + ` aria-pressed="${model.view.state === mode}">${label}</button>`).join("");
@@ -327,6 +327,7 @@ export function compareNotesMarkup(body, view) {
   }
   const head = quantile ? "Original minus current" : "Original minus current, under each score for the Mean";
   const lines = [`<div class="check-score-line"><span class="check-score-head">${head}</span>${scores}</div>`];
+  if (body.mean_reason) lines.push(`<p class="check-note">${escapeHTML(body.mean_reason)}</p>`);
   if (!body.quantile && body.quantile_reason) lines.push(`<p class="check-note">${escapeHTML(body.quantile_reason)}</p>`);
   if (body.by) lines.push(splitTableMarkup(quantile ? { ...body.by, segments: quantile.segments ?? [] } : body.by));
   return lines.join("");

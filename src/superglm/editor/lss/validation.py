@@ -24,7 +24,11 @@ from superglm.distributional.checks.scores import (
     _scoring_rows,
     has_closed_form_crps,
 )
-from superglm.distributional.family import COMPLETE_OBSERVATION, DistributionFunctionFamily
+from superglm.distributional.family import (
+    COMPLETE_OBSERVATION,
+    DefaultPredictionFamily,
+    DistributionFunctionFamily,
+)
 from superglm.distributional.response import require_scalar_response
 from superglm.distributional.weights import (
     LikelihoodWeightError,
@@ -273,15 +277,16 @@ def _scored_split(lss, dataset, y, w, kwargs, rows) -> tuple[dict[str, float], R
         if retained_crps is None
         else float(np.nansum(_aligned_contributions(rows, retained_crps)) / mass)
     )
-    mean = np.asarray(
-        family.default_prediction(fitted._predict_parameters_resolved(rows.frame, rows.offsets)),
-        dtype=np.float64,
-    )
-    kept = w[rows.positions]
+    actual_expected = float("nan")
+    if isinstance(family, DefaultPredictionFamily):
+        theta = fitted._predict_parameters_resolved(rows.frame, rows.offsets)
+        mean = np.asarray(family.default_prediction(theta), dtype=np.float64)
+        kept = w[rows.positions]
+        actual_expected = float(np.sum(kept * rows.response) / np.sum(kept * mean))
     metrics = {
         "log_score": float(np.nansum(log) / mass),
         "crps": crps_score,
-        "actual_expected": float(np.sum(kept * rows.response) / np.sum(kept * mean)),
+        "actual_expected": actual_expected,
     }
     row_scores = RowScores(
         rows.positions,

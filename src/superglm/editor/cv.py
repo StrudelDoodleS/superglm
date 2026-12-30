@@ -41,6 +41,7 @@ from superglm.diagnostics.separation import (
 )
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.cross_validation import parts_ratio
+from superglm.distributional.family import MedianPredictionFamily
 from superglm.distributional.rebuild import bind_replay_offsets
 from superglm.distributions import NegativeBinomial
 from superglm.editor.apply import unkept_edits
@@ -276,6 +277,8 @@ _FOLD_COLUMNS = (
 
 def _metrics_of(model) -> tuple[tuple[str, str, str, bool | None], ...]:
     """The scores the tab shows and Run CV computes for ``model``."""
+    if is_lss(model) and isinstance(model.family, MedianPredictionFamily):
+        return _LSS_METRICS[:2]  # Remaining metrics score a predicted mean.
     return _LSS_METRICS if is_lss(model) or is_splice(model) else _METRICS
 
 

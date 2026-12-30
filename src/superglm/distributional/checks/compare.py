@@ -550,7 +550,7 @@ def _mean_murphy(
     Means and outcomes are scored per unit of prior weight or per observation under
     frequency weights, and per unit of ``exposure`` when supplied.
     """
-    from superglm.distributional.family import DefaultPredictionFamily
+    from superglm.distributional.family import DefaultPredictionFamily, no_mean
     from superglm.evaluation.forecast import _exposure, _unit
     from superglm.evaluation.murphy import (
         _COUNT_MURPHY_POINTS,
@@ -564,7 +564,10 @@ def _mean_murphy(
         family = model.family
         require_scalar_response(family, "mean Murphy diagram")
         if not isinstance(family, DefaultPredictionFamily):
-            raise ValueError(f"{family_label(family)} names no predicted mean to compare")
+            raise ValueError(
+                f"{family_label(family)} {no_mean(family)}, so it has no mean Murphy diagram; "
+                "compare quantiles with murphy_quantile= instead"
+            )
         theta = np.asarray(
             model._predict_parameters_resolved(model_rows.frame, model_rows.offsets),
             dtype=np.float64,

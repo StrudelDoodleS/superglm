@@ -26,7 +26,12 @@ from superglm.distributional.checks.scores import (
     _scoring_rows,
     has_closed_form_crps,
 )
-from superglm.distributional.family import DistributionFunctionFamily
+from superglm.distributional.family import (
+    DefaultPredictionFamily,
+    DistributionFunctionFamily,
+    family_label,
+    no_mean,
+)
 from superglm.distributional.offsets import (
     offset_columns,
     shape_fit_offsets,
@@ -122,6 +127,7 @@ def _parts_quotient(parts):
     return score
 
 
+_MEAN_SCORES = ("gini", "actual_expected")
 _POOLED_PARTS = {
     "nll": _nll_parts,
     "crps": _crps_parts,
@@ -208,7 +214,10 @@ class LSSFolds:
             return ("nll",)
         family = self.family
         has_crps = has_closed_form_crps(family) or isinstance(family, DistributionFunctionFamily)
-        return tuple(name for name in _SCORERS if name != "crps" or has_crps)
+        missing = () if has_crps else ("crps",)
+        if not isinstance(family, DefaultPredictionFamily):
+            missing += _MEAN_SCORES
+        return tuple(name for name in _SCORERS if name not in missing)
 
     @property
     def prediction_shape(self) -> tuple[int, ...]:
@@ -227,6 +236,11 @@ class LSSFolds:
         for name, scorer in scorers.items():
             if name != "nll" and scorer is self.scorers.get(name):
                 require_scalar_response(self.family, name)
+                if name in _MEAN_SCORES and not isinstance(self.family, DefaultPredictionFamily):
+                    raise NotImplementedError(
+                        f"{family_label(self.family)} {no_mean(self.family)}, so {name!r} has no "
+                        "mean to score; use 'nll' or 'crps'"
+                    )
 
     def read_columns(self, frame) -> tuple[str, ...]:
         """The columns the predictors read: their terms and their interactions' parents."""

@@ -390,6 +390,29 @@ def open_at_an_end(
     return loose
 
 
+def at_a_limit(
+    fitted: Any, frame: EagerFrame, offsets: Mapping[str, NDArray] | None, then: str
+) -> tuple[NDArray[np.bool_], list[str]]:
+    """Return a mask of limit rows without a usable scale SE and the corresponding warning clause.
+
+    Marks rows flagged by ``family.limit_rows(theta)`` whose scale standard error is missing,
+    non-positive or exceeds ``_LOOSE_END``, appending ``then`` to the warning clause.
+    """
+    near = getattr(fitted.family, "limit_rows", None)
+    if near is None:
+        return np.zeros(len(frame), dtype=np.bool_), []
+    at = [parameter.role for parameter in fitted.family.parameters].index("scale")
+    error = np.empty((len(frame), 1))
+    with prediction_design.unseen_routing_quiet():
+        theta = fitted._predicted_parameters(frame, offsets, warn=False)[0]
+        predictor = link_predictors(fitted, kept(fitted.inference, "covariance"))[at]
+        fill([(predictor, None, error)], frame)
+    rows = near(theta) & ~((0.0 < error[:, 0]) & (error[:, 0] <= _LOOSE_END))
+    n = int(np.count_nonzero(rows))
+    said = f"{n} row{'s' * (n != 1)} where scale reached a limit without a usable standard error"
+    return rows, [f"{said}: {then}"] if n else []
+
+
 def kept_at_the_end(n: int, name: str, tied: bool = False, terms: bool = True) -> str:
     """Return the draw warning text for ``n`` rows held at fitted ``name`` by ``open_at_an_end``.
 
@@ -525,8 +548,10 @@ def held_in_draws(
 ) -> NDArray[np.bool_]:
     """Return a ``(rows, parameters)`` mask of predictors held at their fitted values in draws.
 
-    Marks four cases:
+    Marks five cases:
 
+    - Every parameter on a row where scale reached a limit without a usable standard error
+      (:func:`at_a_limit`).
     - A ``mean``, ``location`` or ``zero`` predictor on rows scored at a separated free-factor
       level, pair, or numeric value (every training response is 0), where the effect has no
       finite estimate and the boundary limit is a valid prediction.
@@ -590,6 +615,14 @@ def held_in_draws(
                     f'offsets={{"{parameter.name}": ...}} to try another value, or use more '
                     "data if that uncertainty matters"
                 )
+    ended, clause = at_a_limit(
+        fitted,
+        frame,
+        offsets,
+        "draws keep the fitted law, leaving out parameter uncertainty",
+    )
+    held |= ended[:, None]
+    kept_at_fit += clause
     if said:
         undetermined_rows(fitted, frame, drawn=kept_at_fit)
     return held

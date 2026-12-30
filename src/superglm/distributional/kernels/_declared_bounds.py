@@ -35,9 +35,11 @@ from numpy.typing import NDArray
 from scipy import special
 
 from superglm._parallel import on_pool_thread, pool_workers, section_threads
-from superglm.distributional.kernels._common import PARALLEL_MIN_ROWS, blocked_rows
+from superglm.distributional.kernels._common import PARALLEL_MIN_ROWS, blocked_rows, whole_rows
 from superglm.distributional.kernels._curvature_direction import compose_derivatives
 from superglm.distributional.kernels._declared import (
+    box_cox_normal,
+    box_cox_t,
     gamma,
     gamma_log,
     generalized_pareto,
@@ -162,6 +164,61 @@ def tail_window_jets(
     if far is None:
         return tuple(near)
     return log_window_jets(tuple(near), tuple(far), order=order)
+
+
+def split_window_jets(
+    lower: NDArray,
+    upper: NDArray,
+    n_parameters: int,
+    *,
+    order: int,
+    whole: NDArray,
+    narrow: NDArray,
+    from_lower: NDArray,
+    tail_jets: Callable[[str, NDArray, NDArray], Jet],
+    log_density_jets: Callable[[NDArray, NDArray], Jet],
+    own: tuple[NDArray, Callable[[NDArray], Jet]] | None = None,
+) -> tuple[Jet, NDArray[np.bool_]]:
+    """Return ``log P(lower < Y <= upper)`` and its packed jet on the real line, plus a finite-derivative mask.
+
+    Routes ``narrow`` rows through Gauss-Legendre density quadrature, sets ``whole`` rows to 0,
+    evaluates remaining rows via :func:`tail_window_jets`, and dispatches optional ``own``
+    ``(mask, reader)`` rows to a family-supplied handler.
+    """
+    apart = np.zeros(len(lower), dtype=bool) if own is None else own[0]
+
+    def tails(rows: NDArray) -> Jet:
+        return tail_window_jets(
+            lower[rows],
+            upper[rows],
+            n_parameters,
+            order=order,
+            from_lower=from_lower[rows],
+            tail_jets=lambda name, points, at: tail_jets(name, points, rows[at]),
+            support_start=-np.inf,
+        )
+
+    def inside(rows: NDArray) -> Jet:
+        lo, hi = lower[rows], upper[rows]
+        return quadrature_window_jets(
+            0.5 * (hi - lo),
+            lambda fraction: log_density_jets(lo + fraction * (hi - lo), rows),
+            order=order,
+        )
+
+    result = tuple(
+        np.zeros((len(lower), comb(n_parameters + level - 1, level)) if level else len(lower))
+        for level in range(order + 1)
+    )
+    groups = [(tails, ~whole & ~narrow & ~apart), (inside, narrow & ~apart)]
+    for read, group in groups if own is None else [*groups, own[::-1]]:
+        if len(rows := np.flatnonzero(group)):
+            for target, source in zip(result, read(rows), strict=True):
+                target[rows] = source
+    finite = np.ones(len(lower), dtype=bool)
+    for channel in result[1:]:
+        finite &= whole_rows(np.isfinite(channel))
+    return result, finite
 
 
 def _integrated(result: Jet, rows: NDArray, half_width: NDArray, node_jets, order: int) -> Jet:
@@ -894,6 +951,10 @@ def _warmup_declared_bounds(*parts: str) -> None:
         # StudentTLSS: warm up both log tails, which kernels/student_t.py combines into windows.
         for law in ("logsf", "logcdf"):
             law_jets(student_t, law, 4, ones, np.ones((3, 3)), (ones,))
+        # Warm BoxCoxTLSS log-truncation and log-tail kernels for both forms.
+        for module, width in ((box_cox_t, 4), (box_cox_normal, 3)):
+            for law in ("kept", "logsf", "logcdf"):
+                law_jets(module, law, 4, ones, np.ones((3, width)))
 
 
 __all__ = [

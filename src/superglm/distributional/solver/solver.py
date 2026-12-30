@@ -21,7 +21,6 @@ from superglm._roundoff import gamma
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional._score import ScoreUnits
 from superglm.distributional.family import (
-    COMPLETE_OBSERVATION,
     DistributionalFamily,
     ExpectedInformationFamily,
     FamilyLikelihoodPlan,
@@ -29,6 +28,7 @@ from superglm.distributional.family import (
     WallDisclosingFamily,
     _likelihood_reuse_contract,
     expected_information_provider,
+    plan_observation,
 )
 from superglm.distributional.kernels._common import (
     UnrepresentableLawError,
@@ -977,9 +977,8 @@ def _start_law_parameters(context: _SolverContext) -> tuple[InitialParameterStat
     law = getattr(family, "start_law", None)
     if law is None:
         return ()
-    plan = law.bind_likelihood(
-        context.response, context.likelihood_plan.weights, COMPLETE_OBSERVATION
-    )
+    bound = context.likelihood_plan
+    plan = law.bind_likelihood(context.response, bound.weights, plan_observation(bound))
     context = replace(
         context,
         family=law,

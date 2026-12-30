@@ -89,7 +89,7 @@ class CrossValidationResult:
         ``superglm.editor.edit(model, cv=result)`` draws.
     oof_predictions : ndarray or None
         Out-of-fold predictions (response scale; a SuperLSS's conditional
-        mean), same length as *y*. ``None`` unless ``return_oof=True``. A SuperLSS's
+        mean, or median for ``BoxCoxTLSS``), same length as *y*. ``None`` unless ``return_oof=True``. A SuperLSS's
         held-out row of weight zero that cannot be predicted reads NaN, as does a
         held-out row with no predicted mean (a SuperLSS's: no value of a parameter).
         Vector means have shape ``(n, K)`` in the family's component order;

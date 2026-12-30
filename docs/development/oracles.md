@@ -121,6 +121,10 @@ Every density below, together with its derivatives, is checked on every pull req
 | | SciPy | Coefficients and standard errors on complete, right-censored and left-truncated rows: 1e-3 and 2e-3 standard errors | `test_student_t_lss_family.py` | PR |
 | | own reference | Ten simulated datasets (terms, offset, counts, censoring): log-likelihood 1.3e-9, coefficients 4e-5 standard errors; 39 of 40 awkward datasets at default steps (the fortieth reaches the optimum with `max_inner_iter=1000`) | | by hand, 30 December 2026 |
 | | gamlss 5.5-5 (`TF`), hett 0.3-3 | Through the same reference: nine finite datasets, log-likelihood 2.4e-8 | | by hand, 30 December 2026 |
+| `BoxCoxTLSS` | mpmath | Row law and windows for both forms, all derivatives to order 4 along random directions | `test_box_cox_t_lss_family.py` | PR |
+| | SciPy | Coefficients and standard errors on complete, right-censored, left-censored and left-truncated rows, both forms: within 5e-3 standard errors | `test_box_cox_t_lss_family.py` | PR |
+| | own reference | Ten simulated datasets in both forms (terms, counts, censoring) and 40 awkward datasets: log-likelihood within 6e-7, coefficients within 1.3e-5 standard errors; 40 of 40 awkward datasets reach the best optimum | | by hand, 30 December 2026 |
+| | gamlss 5.5-5 (`BCTo`, `BCCGo`) | Centile curves of BMI by age (NHANES 2017–2018, ages 2 to 19), each choosing its own smoothing: median gap at most 0.3% (boys) and 1.1% (girls) | | by hand, 30 December 2026 |
 | `GammaLS` | own reference | An intercept in each parameter, solved with SciPy | `test_gamma_ls_vertical_slice.py` | PR |
 | | mgcv 1.9-3 | French claim amounts, curves in both: mean 0.16% and CV 0.28% on average, one CV 27.5% away | `benchmarks/lss_repair_mgcv.R` | by hand, 14 September 2026 |
 | | mgcv | Curves in both parameters | counted under `Gamma` | sweep |

@@ -1487,7 +1487,13 @@ _FIRST_USE: dict[str, str] = {
     **dict.fromkeys(
         (
             _DECLARED + f"{module}.carrier"
-            for module in ("gamma_mixture", "gamma_mixture_scales", "student_t")
+            for module in (
+                "box_cox_normal",
+                "box_cox_t",
+                "gamma_mixture",
+                "gamma_mixture_scales",
+                "student_t",
+            )
         ),
         "generated with the declaration; the family writes its own, minus the log response, in NumPy",
     ),

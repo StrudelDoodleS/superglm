@@ -841,7 +841,9 @@ def lss_ill_conditioned_note(fitted_result: Any) -> str:
     certificate, which carries ``||H^-1||``, can miss the fit's tolerance at
     a point the iteration has reached.
     """
-    if bool(getattr(fitted_result, "coefficient_converged", True)):
+    # Suppress the conditioning note when limit_note already explains non-convergence.
+    explained = getattr(fitted_result, "limit_note", None)
+    if getattr(fitted_result, "coefficient_converged", True) or explained:
         return ""
     telemetry = getattr(fitted_result, "curvature_telemetry", None)
     factor = getattr(telemetry, "condition_estimate", None)

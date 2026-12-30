@@ -14,6 +14,7 @@ import pytest
 import superglm
 from superglm import GammaLS, LogNormalLS, Numeric, SuperLSS, TweedieLSS, s, ti
 from superglm.distributional.families import LomaxLSS, NegativeBinomialLS
+from superglm.distributional.family import DefaultPredictionFamily
 from superglm.editor import edit
 from superglm.editor.display import (
     ADDITIVE,
@@ -318,7 +319,9 @@ def test_every_scalar_family_opens(name):
     # The validation tab scores any response, a real-line one included.
     scores = lss_dataset_metrics(session.model, session._evaluation_data["train"])
     assert np.isfinite(scores["log_score"])
-    assert np.isfinite(scores["actual_expected"])
+    # A law whose mean need not exist declares no default prediction, so it has no A/E.
+    has_mean = isinstance(case.model.family, DefaultPredictionFamily)
+    assert np.isfinite(scores["actual_expected"]) == has_mean
 
 
 def test_overridden_link_draws_by_the_fitted_link():

@@ -145,6 +145,7 @@ with no terms declares an intercept-only predictor).
 | `BetaLSS` | `mean`, `precision`, `zero_odds`, `one_odds` | `mean`, `precision`, `zero_odds`, `one_odds` | Shares in `(0, 1)`: interior `mean` and `precision`, plus odds of exact 0 (`zeros=True`) or 1 (`ones=True`) against `(0, 1)` |
 | `GammaMixtureLSS` | `mean`, `high_share`, `mean_ratio`, `scale` | `mean`, `high_share`, `mean_ratio`, `scale` | Overall response mean, chance of the larger group, ratio of group means and within-group CV (`low_scale` and `high_scale` replace `scale` with `shared_scale=False`) |
 | `StudentTLSS` | `mean`, `scale`, `df` | `mean`, `scale`, `df` | Response mean, scale (not the standard deviation) and degrees of freedom (smaller gives heavier tails, large approaches normal) |
+| `BoxCoxTLSS` | `location`, `scale`, `power`, `df` | `location`, `scale`, `power`, `df` | Median (unless part of the law is cut off at 0), relative spread, Box-Cox power (`1` symmetric, `0` log-scale symmetric, below `1` right-skewed) and degrees of freedom (absent with `heavy_tails=False`) |
 | `NegativeBinomialLS` | `mean`, `theta` | `mean`, `theta` | Response mean and NB2 size |
 | `TweedieLSS` | `mu`, `phi`, `p` | `mean`, `dispersion`, `power` | Response mean, dispersion and variance power |
 | `GeneralizedParetoLSS` | `scale`, `shape` | `scale`, `shape` | Excess scale and tail shape xi |
@@ -975,6 +976,75 @@ below, the variance is infinite even though the mean and quantiles remain finite
 - **Read prior weights as known precision, not averages.** Under `weight_semantics="prior"`, a
   weight `w` scales a row's spread to `scale / sqrt(w)` for observations measured more or less
   precisely. An average of `w` Student-t readings does not follow this law.
+
+## Centile curves
+
+Growth charts answer a centile question: which value do 3%, 50% or 97% of people of this age lie
+below? Positive measurements such as height, weight, body-mass index, blood pressure or lung
+function often lean to one side and carry occasional extreme values. `BoxCoxTLSS` models four
+parameters: `location` (the median, unless part of the distribution is cut off at 0), `scale`
+(relative spread, about the coefficient of variation), `power` (`1` symmetric, `0` symmetric on
+the log scale, below `1` right-skewed) and `df` (tail weight, as in `StudentTLSS`). Setting
+`heavy_tails=False` drops `df` to fit Cole and Green's (1992) LMS method.
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+rng = np.random.default_rng(4)
+n = 4000
+X = pd.DataFrame({"age": rng.uniform(2, 18, n)})
+age = X["age"].to_numpy()
+median = 15.5 + 0.04 * (age - 5.0) ** 2
+scale = 0.08 + 0.003 * (age - 2.0)
+power = -0.3 - 0.03 * (age - 2.0)
+step = np.maximum(power * scale * rng.standard_t(5.0, n), -0.95)
+y = median * np.exp(np.log1p(step) / power)
+
+model = sg.SuperLSS(
+    sg.BoxCoxTLSS(), location=[sg.s("age")], scale=[sg.s("age")], power=[sg.s("age")]
+).fit_reml(X, y)
+model.predict_quantile(X, 0.97)  # the 97th centile curve
+model.predict(X)  # the median, not the mean
+for p in (0.03, 0.5, 0.97):
+    float(np.mean(y <= model.predict_quantile(X, p)))  # share of rows below each curve
+```
+
+Fitted centiles (truth in brackets; fitted `df = 4.77` against `5.0`, observed shares below the
+three curves `0.030`, `0.498`, `0.972`):
+
+| Age | 3rd centile | 50th centile (`predict()`) | 97th centile |
+| --- | --- | --- | --- |
+| 4 | 12.57 (12.71) | 15.56 (15.54) | 19.27 (19.30) |
+| 10 | 13.01 (13.03) | 16.55 (16.50) | 21.51 (21.63) |
+| 16 | 15.58 (15.56) | 20.38 (20.34) | 28.31 (28.35) |
+
+**What to check.**
+
+- **`predict()` is a median, not a mean.** Totals of `predict()` are not expected totals, because
+  the conditional mean exists only when `power * df > 1` for `power > 0` (always for
+  `heavy_tails=False` with `power >= 0`) or `power < -1`. Methods that need a mean
+  (`actual_expected()`, `mean_interval()`, `parameter_spread()`, `offset_check()`, mean Murphy
+  diagrams and `gini` or `actual_expected` cross-validation) refuse; `portfolio()` blanks
+  `total_mean` where any row has no mean while keeping quantiles.
+- **Check centile coverage.** Compare the share of rows below each curve (as above) or call
+  `calibration()`, `plot_diagnostics()`, `actual_expected(above=...)` and `scores()`. Rescaling
+  units (cm to mm) multiplies `location` and the centiles while leaving `scale`, `power` and `df`
+  unchanged.
+- **When to use `heavy_tails=False`.** Switch to the LMS form when a warning reports normal-like
+  tails or when Cole and Green's LMS method is required; it gives the same centiles there and runs
+  about twice as fast.
+- **Three boundary notes.** A warning names the affected coefficients when: `df` hits its limit
+  (normal tails or `df` near 1); `power` is undetermined because responses vary by only about 1%
+  of their median (every power gives nearly the same centiles); or responses crowd towards 0,
+  sending `scale` to infinity (centiles and scores still hold, `posterior_bounds()` blanks those
+  rows and draws keep their fitted law; try `GeneralizedGammaLSS` for finite parameters).
+- **Support.** Censored and truncated rows work alongside complete data, as do case and frequency
+  weights; non-unit prior weights and `Hurdle(BoxCoxTLSS())` are refused.
+
+**References.** Rigby and Stasinopoulos (2006), *Statistical Modelling* 6(3), 209–229; Cole and
+Green (1992), *Statistics in Medicine* 11(10), 1305–1319.
 
 ## Generalized Pareto excess scale–shape model
 
@@ -1904,7 +1974,7 @@ are for complete rows and refuse bounded ones, so ask for
 read every row as complete. Each of these warns when the model was fitted with
 bounds and is called without them.
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fourteen
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fifteen
 other scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
@@ -1968,7 +2038,7 @@ Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has
 only a bound on its response, so its effect walks to infinity along any
 predictor that moves every such bound probability one way: the location or
-mean of `GaussianLS`, `StudentTLSS`, `SHASHLSS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`, `GB2LSS`,
+mean of `GaussianLS`, `StudentTLSS`, `SHASHLSS`, `BoxCoxTLSS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`, `GB2LSS`,
 `TweedieLSS`, `NegativeBinomialLS` and the two-piece families, the scale of
 `LomaxLSS` and `LogLogisticLSS`, and both predictors of
 `GeneralizedParetoLSS`. A fit with censored rows scans the same terms (`Categorical`,
@@ -2022,7 +2092,7 @@ The scan reads only what the data decide before the fit:
   when its limit is below the mean, and peaks at a finite scale when the limit
   is above it, so whether a level censored on one side has a finite scale
   depends on its fitted mean.
-- The scale and shape of `GeneralizedGammaLSS`, `GB2LSS`'s scale, shape and tail, and `SHASHLSS`'s skew and tail are not scanned. Where a
+- The scale and shape of `GeneralizedGammaLSS`, `GB2LSS`'s scale, shape and tail, `SHASHLSS`'s skew and tail, and `BoxCoxTLSS`'s scale, power and df are not scanned. Where a
   censored claim's probability runs along either depends on the fitted
   location and on the other one.
 
@@ -2076,7 +2146,7 @@ endgame described below, at a tenth of `reml_tol` and for at most 16 iterations
 size, tail shape, Tweedie power, extra-zero probability or scale, described
 next). A finish that cannot reach a stationary point leaves the fit at its
 plateau. In families with smooth curvature (all built-in families except the
-two-piece ones), any unpenalised column of a size, tail shape, GB2 tail, SHASHLSS scale/skew/tail, beta precision, Tweedie power,
+two-piece ones), any unpenalised column of a size, tail shape, GB2 tail, SHASHLSS scale/skew/tail, BoxCoxTLSS power/df, beta precision, Tweedie power,
 untied extra-zero probability, standard deviation, coefficient of variation or
 dispersion is estimated alongside the smoothing parameters on the same LAML
 criterion, with its rows and columns left out of the Laplace determinant
@@ -2415,7 +2485,7 @@ declared response support. Tweedie's CDF instead includes its atom at zero.
 Expected shortfall is owned by `ExpectedShortfallFamily`, not synthesised by
 generic quantile quadrature. The certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`, `GB2LSS`,
-`GeneralizedParetoLSS`, `LomaxLSS`, `SHASHLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`. Only Gaussian, Student-t and gamma also certify non-unit
+`GeneralizedParetoLSS`, `LomaxLSS`, `SHASHLSS`, `GammaMixtureLSS`, `BetaLSS`, `StudentTLSS` and `BoxCoxTLSS`. Only Gaussian, Student-t and gamma also certify non-unit
 prior-weighted expected shortfall. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse it. Structural support does not promise that every
 float64 tail is resolvable: Gamma, log-normal and generalized-gamma rows refuse
@@ -2771,6 +2841,7 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `BetaLSS` | smooth to every order | yes | yes | yes |
 | `GammaMixtureLSS` | smooth to every order | yes | yes | yes |
 | `StudentTLSS` | smooth to every order | yes | yes | yes |
+| `BoxCoxTLSS` | smooth except at `power = 0`, where `power` derivatives of order above `df` do not exist (smooth to every order with `heavy_tails=False`) | yes | within numerical admission | within numerical admission |
 | `PoissonLS` | smooth to every order | yes | yes (log link only) | yes (log link only) |
 | `ZIP`, `ZINB`, `ZIT`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`), or default links on `mean`, `zero_level` and `zero_slope` with `tied=True` | the same |
 | `SHASHLSS` | smooth to every order, including as `tail` approaches 0 | yes | yes | yes |
@@ -2909,7 +2980,10 @@ order you are likely to meet them.
   response you logged by hand returns the mean of the logged response;
   turning that into a mean of `y` is your modelling decision, and
   `LogNormalLS` is the supported way to make it.
-- **Truncation and left/right censoring cover fourteen scalar families**, excluding
+  `BoxCoxTLSS` is the exception: `predict()` and out-of-fold predictions
+  return the median (`predict_quantile(X, 0.5)`), so their sum is not an
+  expected total.
+- **Truncation and left/right censoring cover fifteen scalar families**, excluding
   `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` (which take complete
   observations only).
   General interval censoring, bounded Dirichlet compositions and bounded

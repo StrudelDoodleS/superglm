@@ -22,7 +22,7 @@ export const RULE_COST = defineMachine({
  *   affected_exposure:number, total_exposure:number, affected_fraction:number}}} Split
  */
 /**
- * @typedef {{available:true, training:Split, validation:Split|null, deviance_label:string,
+ * @typedef {{available:true, training:Split, validation:Split|null, deviance_label:string, prediction_label?:string,
  *   effective_df:Change, moved:number, note:string}} Comparison
  */
 /** @typedef {Comparison|{available?:false, status?:string, error?:string}} Reply */
@@ -112,7 +112,7 @@ export function showCost(body, reply) {
     ...splits.map(([name, { deviance }]) => changeRow(`${name} ${reply.deviance_label.toLowerCase()}`, deviance)),
     changeRow("Effective degrees of freedom", reply.effective_df)
   ]);
-  table(body, ["Predicted mean", "Largest move", "Largest % move", `Weight moving over ${fmtPercent(reply.moved)}`],
+  table(body, [reply.prediction_label ?? "Predicted mean", "Largest move", "Largest % move", `Weight moving over ${fmtPercent(reply.moved)}`],
     splits.map(([name, { movement }]) => movementRow(name, movement)));
   const note = document.createElement("p");
   note.textContent = `${reply.validation ? "" : "No validation data was given. "}${reply.note}`;

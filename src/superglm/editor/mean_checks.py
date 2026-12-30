@@ -46,7 +46,9 @@ from superglm.distributional.checks.calibration import _retained_rows, _row_law
 from superglm.distributional.family import (
     DefaultPredictionFamily,
     DistributionFunctionFamily,
+    MedianPredictionFamily,
     ResponseWindowFamily,
+    no_mean,
 )
 from superglm.distributional.kernels._common import UnrepresentableLawError
 from superglm.distributional.posterior import _frame_designs, _spliced, posterior_parameters
@@ -118,7 +120,7 @@ _WEIGHT_READINGS = {"prior": "prior", "frequency": "repeated rows", "case": "cas
 #: The group of the rows whose label is missing, after every level.
 _MISSING = "(missing)"
 
-_NO_MEAN = "This model's family names no predicted Mean, so it has no {card}."
+_NO_MEAN = "This model's family {why}, so it has no {card}."
 _NO_FINITE_MEAN = (
     "The predicted distribution has no finite Mean on {count:,} rows of {split}, so it has no "
     "{card}."
@@ -151,6 +153,7 @@ _COUNT_QUANTILES = (
     "Quantile mode is left out for counts: their quantiles take one or two values, so the chart "
     "would be one or two steps."
 )
+_NO_MEAN_MODE = "Mean mode is left out: this model's family {why}."
 _NO_QUANTILES = "Quantile mode is left out: this model's family has no quantile function."
 _HEAVY_TAIL = (
     "The differences under {score} have a heavy tail, so their SE and t may understate the "
@@ -176,7 +179,7 @@ def score_label(score: BregmanScore) -> str:
     return names.get(score.power, f"Tweedie deviance, power {score.power:g}")
 
 
-def _unit_label(forecast: Forecast) -> str:
+def _unit_label(forecast: Forecast | _Weighed) -> str:
     """What a card's averages are per: a row, or a unit of the split's weights when they are
     not all one."""
     return "per row" if np.all(forecast.weight == 1.0) else "per unit of weight"
@@ -346,8 +349,11 @@ class _Split(NamedTuple):
 
 
 def _read(report: str, scored: Any, dataset: EvaluationDataset) -> _Split:
-    """``dataset``'s retained rows and ``scored``'s parameters on them; a row without a prediction or
-    a finite Mean is refused in the card's words."""
+    """Return ``dataset``'s retained rows and ``scored``'s parameters on them.
+
+    Refuses rows without a prediction or finite Mean using the card's wording; families without
+    a predicted Mean skip the finite-Mean check.
+    """
     y = _outcomes(scored, dataset)
     rows = _retained_rows(
         scored, dataset.X, y, sample_weight=dataset.sample_weight, offsets=dataset.offset
@@ -359,6 +365,8 @@ def _read(report: str, scored: Any, dataset: EvaluationDataset) -> _Split:
         require_laws(scored.family, estimate, retained, len(estimate), "a mean check")
     except NoPredictedMeanError as refused:
         raise CheckUnavailable(_no_quote(scored, dataset, y, refused)) from None
+    if not isinstance(scored.family, DefaultPredictionFamily):
+        return _Split(rows, estimate, y)
     with np.errstate(over="ignore", invalid="ignore"):
         mean = np.asarray(scored.family.default_prediction(estimate), dtype=np.float64)
     missing = int(np.count_nonzero(~np.isfinite(mean)))
@@ -456,8 +464,14 @@ def _refusal(report: str, model: Any, scored: Any, dataset: EvaluationDataset) -
         return _NOT_LSS
     family = scored.family
     card = _CARDS[report]
-    if response_spec(family).shape or not isinstance(family, DefaultPredictionFamily):
-        return _NO_MEAN.format(card=card)
+    # Only Mean reliability requires a mean; comparisons can use quantiles.
+    reads = {
+        "check_mean": DefaultPredictionFamily,
+        "check_exceedance": DefaultPredictionFamily | ResponseWindowFamily,
+        "check_compare": DefaultPredictionFamily | MedianPredictionFamily,
+    }[report]
+    if response_spec(family).shape or not isinstance(family, reads):
+        return _NO_MEAN.format(why=no_mean(family), card=card)
     if report == "check_exceedance" and not isinstance(family, ResponseWindowFamily):
         return _NO_WINDOW.format(card=card)
     return _rows_reason(law, dataset, scored)
@@ -780,6 +794,26 @@ def _exceedance(
 # --------------------------------------------------------------------------- #
 
 
+class _Weighed(NamedTuple):
+    """Row positions and weights read by "Split the gap by", matching a :class:`Forecast`."""
+
+    positions: NDArray[np.intp]
+    weight: NDArray[np.float64]
+
+
+def weighed_rows(scored: Any, dataset: EvaluationDataset, split: _Split) -> Forecast | _Weighed:
+    """Return row positions and weights for segment splitting.
+
+    Uses a :class:`Forecast` when the family defines a predicted Mean, and the retained rows'
+    own weights otherwise.
+    """
+    if not isinstance(scored.family, DefaultPredictionFamily):
+        weight = np.asarray(split.rows.weights, dtype=np.float64)
+        return _Weighed(split.rows.positions, weight)
+    asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
+    return Forecast.from_model(_library_model(scored), dataset.X, split.y, **asked)
+
+
 class _Groups(NamedTuple):
     """ "Split the gap by"'s groups: each input row's group, an index into ``names``, the groups'
     names in the table's order, and whether the column was read by level or cut into bands of
@@ -802,7 +836,7 @@ def _distinct_texts(values: Sequence[Any]) -> list[str]:
     ]
 
 
-def _groups(dataset: EvaluationDataset, column: str, forecast: Forecast) -> _Groups:
+def _groups(dataset: EvaluationDataset, column: str, forecast: Forecast | _Weighed) -> _Groups:
     """Each row's group of ``column``: a level as given, or for a numeric column of more than
     ``COMPARE_MAX_SEGMENTS`` values one of ``COMPARE_NUMBER_BANDS`` bands of equal weight; a
     missing value is ``"(missing)"``, the last group."""
@@ -837,7 +871,9 @@ def _groups(dataset: EvaluationDataset, column: str, forecast: Forecast) -> _Gro
     return _Groups(codes, names + ([_MISSING] if np.any(missing) else []), kind)
 
 
-def _band_cuts(numbers: NDArray, missing: NDArray, forecast: Forecast) -> NDArray[np.float64]:
+def _band_cuts(
+    numbers: NDArray, missing: NDArray, forecast: Forecast | _Weighed
+) -> NDArray[np.float64]:
     """The values that cut ``COMPARE_NUMBER_BANDS`` bands of equal weight from the retained rows
     with a value; none when no row of weight has one, so every value is one band of no weight."""
     kept = forecast.positions[~missing[forecast.positions]]
@@ -849,7 +885,9 @@ def _band_cuts(numbers: NDArray, missing: NDArray, forecast: Forecast) -> NDArra
     return numbers[kept][order][np.searchsorted(share / share[-1], steps)]
 
 
-def _segments(groups: _Groups, by_segment: Any, forecast: Forecast) -> list[dict[str, Any]]:
+def _segments(
+    groups: _Groups, by_segment: Any, forecast: Forecast | _Weighed
+) -> list[dict[str, Any]]:
     """A row per group in the table's order: its rows, weight and difference; a group with no
     row of positive weight reads ``None``."""
     kept = groups.codes[forecast.positions]
@@ -995,6 +1033,51 @@ def compare_body(
         return _unavailable(_UNREPRESENTED_LAW)
 
 
+def _compare_quantiles(
+    edited: Any,
+    scored: Any,
+    reference: Any,
+    dataset: EvaluationDataset,
+    by: str | None,
+    read: _Split,
+) -> dict[str, Any]:
+    """Build an Edit-against-fit payload for a family without a predicted Mean.
+
+    Scores the comparison using the quantile score at the first level of ``COMPARE_QUANTILES``
+    (the median) and leaves ``mean`` as ``None`` with ``mean_reason``.
+    """
+    from superglm.editor.threshold_checks import threshold_mode  # it imports this module
+
+    weighed, split = weighed_rows(scored, dataset, read), None
+    if by is not None:
+        groups = _groups(dataset, by, weighed)
+        split = (groups.codes, _segments(groups, None, weighed))
+    quantile, reason = _quantile_mode(scored, reference, dataset, read.y, split)
+    if quantile is None:
+        raise CheckUnavailable(reason or _NO_QUANTILES)
+    level = COMPARE_QUANTILES[0]
+    curve = quantile["curves"][str(level)]
+    segments = None
+    if by is not None:
+        segments = {"column": by, "kind": groups.kind, "segments": curve["segments"]}
+    body = {
+        "fitted_rows": dataset.name == _FIT_ROWS,
+        "score": "quantile",
+        "score_label": f"Quantile score at {level:.0%}",
+        "unit_label": _unit_label(weighed),
+        "overall": curve["total"],
+        "power_sweep": [],
+        "mean": None,
+        "mean_reason": _NO_MEAN_MODE.format(why=no_mean(scored.family)),
+        "quantile": quantile,
+        "quantile_reason": None,
+        "by": segments,
+        "threshold_mode": threshold_mode(edited, dataset, scored=scored),
+        "notes": [],
+    }
+    return _answered(body, outside=0, cells=len(curve["thresholds"]))
+
+
 def _compare(
     edited: Any, fitted_model: Any, dataset: EvaluationDataset, by: str | None, scored: Any
 ) -> dict[str, Any]:
@@ -1007,8 +1090,11 @@ def _compare(
     reason = _refusal("check_compare", edited, scored, dataset)
     if reason is not None:
         raise CheckUnavailable(reason)
-    y = _read("check_compare", scored, dataset).y
+    read = _read("check_compare", scored, dataset)
     _read("check_compare", reference, dataset)
+    if not isinstance(scored.family, DefaultPredictionFamily):
+        return _compare_quantiles(edited, scored, reference, dataset, by, read)
+    y = read.y
     asked = {"sample_weight": dataset.sample_weight, "offsets": dataset.offset}
     forecasts = [
         Forecast.from_model(_library_model(model), dataset.X, y, **asked)

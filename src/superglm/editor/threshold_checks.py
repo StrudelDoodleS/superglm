@@ -75,9 +75,9 @@ from superglm.editor.mean_checks import (
     _source,
     _Split,
     response_kind,
+    weighed_rows,
 )
 from superglm.evaluation._law import distribution_function_reason
-from superglm.evaluation.forecast import Forecast
 from superglm.evaluation.paired import compare
 from superglm.evaluation.threshold import NonFiniteCrpsError, ThresholdScores, crps_by_threshold
 
@@ -422,7 +422,7 @@ def _compare(
     # "Split the gap by"'s groups of the rows and the forecast whose weights they read.
     grouped = None
     if by is not None:
-        forecast = Forecast.from_model(_library_model(scored), dataset.X, split.y, **asked)
+        forecast = weighed_rows(scored, dataset, split)
         grouped = (_groups(dataset, by, forecast), forecast)
     comparison = compare(
         _library_model(scored),

@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
+from superglm.distributional.family import MedianPredictionFamily
 from superglm.editor.errors import EditorClientError, EditorValueError
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.lss.availability import refit_reason
@@ -83,6 +84,7 @@ def rule_cost_job(session, name: str, index: int) -> Callable[[], dict[str, Any]
         for each in (declared, without)
     ]
     source = model.lss if is_lss(model) else model
+    median = isinstance(source.family, MedianPredictionFamily)
     validation = session._evaluation_data.get("validation")
     splits = {"training": train, "validation": validation}
 
@@ -104,6 +106,7 @@ def rule_cost_job(session, name: str, index: int) -> Callable[[], dict[str, Any]
                 "term": name,
                 "index": int(index),
                 "deviance_label": "−2 log likelihood" if is_lss(source) else "Deviance",
+                "prediction_label": f"Predicted {'median' if median else 'mean'}",
                 **{key: split and _split(sides, split) for key, split in splits.items()},
                 "effective_df": _change(*map(_effective_df, sides)),
                 "moved": MOVED,

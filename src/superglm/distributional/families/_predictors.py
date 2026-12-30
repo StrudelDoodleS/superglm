@@ -590,6 +590,50 @@ class DfPredictor:
         )
 
 
+class PowerPredictor:
+    """Typed helper for a Box-Cox power predictor."""
+
+    _predictor_helpers = {"power": "power"}
+
+    def power(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the Box-Cox power predictor (parameter name ``"power"``).
+
+        Defaults to the identity link. A power of 1 is symmetric, 0 is
+        symmetric on the log scale, values below 1 lengthen the right tail and
+        values above 1 lengthen the left tail. Accepts the same term
+        specifications, ``{column: spec}`` mappings, ``intercept`` and
+        ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "power",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+
 class ZeroPredictor:
     """Typed helper for a hurdle's chance of a zero."""
 
