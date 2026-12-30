@@ -120,15 +120,6 @@ def _a_refit_answers_once(monkeypatch):
     monkeypatch.setattr(widget_module, "_REFIT_ANSWER_S", 60.0)
 
 
-@pytest.fixture(scope="session")
-def chromium_browser():
-    playwright_api = pytest.importorskip("playwright.sync_api")
-    with playwright_api.sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        yield browser
-        browser.close()
-
-
 def choose_feature(page, term: str) -> None:
     """Pick a term from the feature list as an analyst would.
 
