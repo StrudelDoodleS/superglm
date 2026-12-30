@@ -29,9 +29,10 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from scipy import integrate, stats
+from scipy import integrate, special, stats
 
 from superglm import (
+    GB2LSS,
     GammaLS,
     GammaMixtureLSS,
     GaussianLS,
@@ -630,6 +631,10 @@ FAMILIES = [
         POSITIVE,
         id="gamma-mixture-two-cvs",
     ),
+    pytest.param(GB2LSS(), (3.0, 0.5, 0.4, 0.2), POSITIVE, id="gb2-mean"),
+    pytest.param(
+        GB2LSS(parametrisation="location"), (1.0, 0.5, -0.4, 0.2), POSITIVE, id="gb2-location"
+    ),
     pytest.param(LogNormalLS(), (3.0, 0.5), POSITIVE, id="log-normal-mean"),
     pytest.param(LogNormalLS(parametrisation="location"), (1.0, 0.5), POSITIVE, id="log-normal"),
     pytest.param(GeneralizedGammaLSS(), (3.0, 0.5, 0.4), POSITIVE, id="gen-gamma-mean"),
@@ -680,6 +685,15 @@ def _scipy_log_survival(family, theta):
         return stats.fisk(c=second, scale=first).logsf
     if name == "TwoPieceNormalLSS":
         return lambda t: _two_piece_log_survival(t, first, second, theta[2])
+    if name == "GB2LSS":
+        q, root = theta[2], math.sqrt(theta[2] ** 2 + 2.0 * theta[3])
+        s1, s2, power = 2.0 / (root * (root + q)), 2.0 / (root * (root - q)), second / root
+        level = math.exp(first) * (s2 / s1) ** power
+        if form == "mean":
+            level = first * math.exp(
+                special.betaln(s1, s2) - special.betaln(s1 + power, s2 - power)
+            )
+        return lambda t: np.log(stats.betaprime.sf((t / level) ** (1.0 / power), s1, s2))
     location = float(family._location_coordinates(np.array([theta]))[0])
     if name == "GeneralizedGammaLSS":
         q = theta[2]

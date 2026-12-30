@@ -438,6 +438,58 @@ class ShapePredictor:
         )
 
 
+class TailPredictor:
+    """Typed helper for a family's tail predictor."""
+
+    _predictor_helpers = {"tail": "tail"}
+
+    def tail(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the family's tail predictor (Prentice's P, strictly positive, log link).
+
+        ``tail = 0`` is the generalised gamma limit; larger values make both tails heavier.
+
+        Pass numeric column names and bound terms, or call ``tail()`` for an
+        intercept-only predictor. ``intercept=False`` omits its intercept; a custom
+        ``link`` must respect the parameter's positive support.
+
+        ``offset=`` accepts a column, row array, or list of sources, added on the
+        link scale with fixed coefficient one. Arrays are copied; new-row
+        predictions need replacements for their summed contribution.
+
+        A ``{column: spec}`` mapping among the terms adds ``term(column, spec)``
+        for each entry, in order, so a ``features`` dict written for ``SuperGLM``
+        can be passed as it is.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "tail",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+
 class SkewPredictor:
     """Typed helper for a family's skew predictor."""
 

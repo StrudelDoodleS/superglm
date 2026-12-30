@@ -52,6 +52,7 @@ PUBLIC_API = [
     "Forecast",
     "FoundChangePoint",
     "FractionalFrequencyWeightWarning",
+    "GB2LSS",
     "GGMap",
     "GLMNullReplicates",
     "GLMResidualRows",

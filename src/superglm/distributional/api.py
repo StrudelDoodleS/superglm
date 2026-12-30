@@ -512,6 +512,7 @@ class SuperLSS:
     GammaLS : Positive responses with mean and coefficient of variation.
     BetaLSS : Shares in (0, 1) with mean, precision and optional point masses at 0 and 1.
     GammaMixtureLSS : Positive responses from two unobserved gamma groups, parametrised by overall mean.
+    GB2LSS : Positive responses with power-law lower and upper tails, extending ``GeneralizedGammaLSS``.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
     ZIP, ZINB, ZIT : Zero-inflated Poisson, negative binomial and Tweedie families,
         with an ``extra_zero`` predictor or tied to the mean (``tied=True``).

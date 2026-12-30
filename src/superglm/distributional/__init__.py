@@ -8,6 +8,7 @@ _EXPORTS = {
     "GammaLS": ("superglm.distributional.families.gamma", "GammaLS"),
     "GammaMixtureLSS": ("superglm.distributional.families.gamma_mixture", "GammaMixtureLSS"),
     "GaussianLS": ("superglm.distributional.families.gaussian", "GaussianLS"),
+    "GB2LSS": ("superglm.distributional.families.gb2", "GB2LSS"),
     "GeneralizedGammaLSS": (
         "superglm.distributional.families.generalized_gamma",
         "GeneralizedGammaLSS",

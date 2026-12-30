@@ -28,6 +28,10 @@ constant). Each parameter also has a helper method on the family (`location`,
 - {py:class}`~superglm.PoissonLS`: mean of a Poisson count response.
 - {py:class}`~superglm.GeneralizedGammaLSS`: mean (or location), scale and
   shape of a generalized gamma, which nests the log-normal, Weibull and gamma.
+- {py:class}`~superglm.GB2LSS`: mean (or location), scale, shape and tail of a
+  generalised beta of the second kind, extending `GeneralizedGammaLSS`
+  (`tail = 0`) with power-law lower and upper tails. See
+  [A heavier tail than the generalized gamma](../../how-to/fit-a-distributional-model.md#a-heavier-tail-than-the-generalized-gamma).
 - {py:class}`~superglm.GeneralizedParetoLSS`: scale and shape of threshold
   excesses.
 - {py:class}`~superglm.LomaxLSS`: monetary scale and positive tail exponent
@@ -52,7 +56,7 @@ constant). Each parameter also has a helper method on the family (`location`,
   by default). See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
 - {py:class}`~superglm.Hurdle`: pairs `zero`, the probability of a zero outcome, with a
-  base family for positive outcomes (`GammaLS`, `GammaMixtureLSS`, `LogNormalLS`, `GeneralizedGammaLSS`,
+  base family for positive outcomes (`GammaLS`, `GammaMixtureLSS`, `LogNormalLS`, `GeneralizedGammaLSS`, `GB2LSS`,
   `LogLogisticLSS`, or zero-truncated `PoissonLS` and `NegativeBinomialLS`). See
   [Fit a model with extra zeros](../../how-to/fit-a-model-with-extra-zeros.md).
 - {py:class}`~superglm.DirichletLSS`: one positive concentration parameter
@@ -83,6 +87,7 @@ a class and gives the evidence.
    superglm.NegativeBinomialLS
    superglm.PoissonLS
    superglm.GeneralizedGammaLSS
+   superglm.GB2LSS
    superglm.GeneralizedParetoLSS
    superglm.LomaxLSS
    superglm.LogLogisticLSS
@@ -100,7 +105,7 @@ a class and gives the evidence.
 
 ## Observation and weight support
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The twelve other scalar
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The thirteen other scalar
 families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
@@ -121,6 +126,7 @@ responses additionally require matching row indices and component identities.
 | `TweedieLSS` | Dispersion divided by weight | yes | refused |
 | `LogNormalLS` | refused | yes | built-in links |
 | `GeneralizedGammaLSS` | refused | yes | within numerical admission |
+| `GB2LSS` | refused | yes | yes |
 | `GeneralizedParetoLSS` | refused | yes | within numerical admission |
 | `LomaxLSS` | refused | yes | admitted analytic windows only |
 | `LogLogisticLSS` | refused | yes | restricted at small shape, below |

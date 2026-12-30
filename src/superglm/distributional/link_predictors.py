@@ -456,15 +456,17 @@ def _by_the_inverse(drawn: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def _loose_sizes(fitted: Any, frame: EagerFrame) -> NDArray[np.bool_]:
-    """Return a ``(rows, parameters)`` mask of sizes with terms where log-scale draws are invalid.
+    """Return a ``(rows, parameters)`` mask of log-linked size or tail predictors with invalid log-scale draws.
 
-    Marks rows whose fitted log-size SE exceeds ``_LOOSE_SIZE`` or is unavailable (for example
-    at the Poisson limit); excludes any unseen-level between-level prior.
+    Marks rows whose fitted log-scale SE exceeds ``_LOOSE_SIZE`` or is unavailable (at the
+    Poisson limit for ``size`` with terms, or at the ``tail = 0`` limit for ``GB2LSS``);
+    excludes any unseen-level between-level prior.
     """
     loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
     parts = zip(fitted.family.parameters, fitted.compiled_predictors, fitted.layout.predictors)
     for at, (parameter, predictor, state) in enumerate(parts):
-        if parameter.role == "size" and predictor.compiled.groups and type(state.link) is LogLink:
+        sized = parameter.role == "size" and predictor.compiled.groups
+        if (sized or parameter.role == "tail") and type(state.link) is LogLink:
             block = principal_block(kept(fitted.inference, "covariance"), state.coefficient_slice)
             blocks = prediction_design.map_design_blocks(
                 frame,
@@ -742,9 +744,11 @@ class RowDraws:
     ``held`` (shape ``(rows, parameters)``) stay pinned at the fitted predictor so
     undetermined rows cannot fail evaluation.
 
-    On rows where a size predictor with terms has no valid log-scale normal approximation
+    On rows where a ``size`` predictor with terms has no valid log-scale normal approximation
     (``_loose_sizes``), draws step ``1 / theta`` along its tangent at the fit and floor it at
     ``0`` (the Poisson limit, where the likelihood is regular), matching ``draw_the_tail_index``.
+    A ``tail`` predictor whose log-scale SE exceeds ``_LOOSE_SIZE`` or is unavailable steps
+    ``theta`` itself along its tangent, floored at ``0``.
     """
 
     def __init__(
@@ -752,6 +756,9 @@ class RowDraws:
     ) -> None:
         self._seed, self._held, self._loose = seed, held, _loose_sizes(fitted, frame)
         self._links = [state.link for state in fitted.layout.predictors]
+        # A tail parameter is regular at 0 itself, whereas a size parameter is regular in 1 / theta.
+        roles = [parameter.role for parameter in fitted.family.parameters]
+        self._sign = [-1.0 if role == "tail" else 1.0 for role in roles]
         self._new: Sequence[tuple[_NewLevels, ...]] = [
             tuple(_new_levels(predictor, frame)) for predictor in link_predictors(fitted)
         ]
@@ -775,7 +782,8 @@ class RowDraws:
             one.add(eta, rows, self._seed)
         if (loose := self._loose[rows, index]).any():
             fit = at_fit()[loose]
-            eta[loose] = fit + _by_the_inverse(eta[loose] - fit)
+            sign = self._sign[index]
+            eta[loose] = fit + sign * _by_the_inverse(sign * (eta[loose] - fit))
         held = None if self._held is None else self._held[rows, index]
         if held is not None and held.any():
             eta[held] = at_fit()[held]

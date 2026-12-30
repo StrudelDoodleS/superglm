@@ -20,6 +20,7 @@ from superglm.distributional.families.dirichlet import DirichletLikelihoodPlan, 
 from superglm.distributional.families.gamma import GammaLikelihoodPlan, GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLikelihoodPlan, GaussianLS
+from superglm.distributional.families.gb2 import GB2LSS
 from superglm.distributional.families.generalized_gamma import (
     GeneralizedGammaLikelihoodPlan,
     GeneralizedGammaLSS,
@@ -63,6 +64,7 @@ _BUILTIN_FAMILIES = (
     GaussianLS,
     GammaLS,
     GammaMixtureLSS,
+    GB2LSS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     Hurdle,

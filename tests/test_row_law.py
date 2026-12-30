@@ -17,6 +17,7 @@ from scipy import integrate, special, stats
 
 import superglm.plotting.distributional as mpl_renderers
 from superglm import (
+    GB2LSS,
     DirichletLSS,
     GammaLS,
     GammaMixtureLSS,
@@ -70,6 +71,13 @@ LAWS = {
         GammaMixtureLSS(shared_scale=False),
         lambda r, n: np.where(r.random(n) < 0.3, r.gamma(9.0, 1.0, n), r.gamma(4.0, 0.4, n)),
     ),
+    **{
+        name: (
+            GB2LSS(parametrisation=form),
+            lambda r, n: 3.0 * (r.gamma(1.4, 1.0, n) / r.gamma(2.0, 1.0, n)) ** (1.0 / 2.2),
+        )
+        for name, form in (("gb2", "mean"), ("gb2_location", "location"))
+    },
     "lognormal": (
         LogNormalLS(),
         lambda r, n: stats.lognorm(0.6, scale=np.e).rvs(n, random_state=r),
@@ -184,6 +192,26 @@ class _GammaMixture:
         return self._mixed("logsf", y)
 
 
+class _GB2:
+    """``(y / b)^a`` has the beta-prime law of ``p, q`` with ``(a, b, p, q)`` written out."""
+
+    def __init__(self, first, scale, shape, tail, *, mean):
+        root = np.sqrt(shape**2 + 2 * tail)
+        p, q, self.a = 2 / (root * (root + shape)), 2 / (root * (root - shape)), root / scale
+        self.b = np.exp(first) * (q / p) ** (1 / self.a)
+        if mean:
+            up, down = p + 1 / self.a, q - 1 / self.a
+            self.b = first * np.exp(special.betaln(p, q) - special.betaln(up, down))
+        self.law = stats.betaprime(p, q)
+
+    def logpdf(self, y):
+        x = (y / self.b) ** self.a
+        return self.law.logpdf(x) + np.log(self.a * x / y)
+
+    def logsf(self, y):
+        return np.log(self.law.sf((y / self.b) ** self.a))
+
+
 def _law(name, theta):
     """The SciPy law (or the two-piece law above) of one row's fitted parameters."""
     a, b, *c = theta
@@ -195,6 +223,8 @@ def _law(name, theta):
         return stats.gamma(1 / b**2, scale=a * b**2)
     if name.startswith("gamma_mixture"):
         return _GammaMixture(*theta)
+    if name.startswith("gb2"):
+        return _GB2(*theta, mean=name == "gb2")
     if name == "lognormal":
         return stats.lognorm(b, scale=a * np.exp(-(b**2) / 2))
     if name == "lognormal_location":

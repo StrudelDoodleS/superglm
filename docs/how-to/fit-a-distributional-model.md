@@ -152,6 +152,7 @@ with no terms declares an intercept-only predictor).
 | `LogLogisticLSS` | `scale`, `shape` | `scale`, `shape` | Median and positive tail exponent |
 | `LogNormalLS` | `mean`, `scale` | `mean`, `scale` | Response mean and standard deviation of the log response |
 | `GeneralizedGammaLSS` | `mean`, `scale`, `shape` | `mean`, `scale`, `shape` | Response mean, Prentice's sigma and Q |
+| `GB2LSS` | `mean`, `scale`, `shape`, `tail` | `mean`, `scale`, `shape`, `tail` | Response mean, Prentice's sigma and Q, and tail P (0 is generalised gamma; larger gives heavier power tails) |
 | `TwoPieceNormalLSS` | `location`, `scale`, `skew` | `location`, `scale`, `skew` | Two-piece location, scale and epsilon asymmetry |
 | `TwoPieceLogNormalLSS` | `mean`, `scale`, `skew` | `mean`, `scale`, `skew` | Response mean, log-response scale and epsilon asymmetry |
 | `PoissonLS` | `mean` | `mean` | Response mean |
@@ -159,10 +160,10 @@ with no terms declares an intercept-only predictor).
 | `ZIP(tied=True)`, `ZINB(tied=True)`, `ZIT(tied=True)` | helpers of `PoissonLS`, `NegativeBinomialLS` or `TweedieLSS` | columns of that base law, plus `zero_level`, `zero_slope` | Overall `E[Y]` by default (`parametrisation="base"` for the base mean), log-odds of an extra zero at mean 1, and their fall per unit of `log(mean)` |
 | `Hurdle(base)` | helpers of `base`, plus `zero` | columns of `base`, then `zero` | Overall `E[Y]` on amounts with a mean (base count mean on counts) and probability of zero |
 
-`LogNormalLS`, `GeneralizedGammaLSS` and `TwoPieceLogNormalLSS` also accept
+`LogNormalLS`, `GeneralizedGammaLSS`, `GB2LSS` and `TwoPieceLogNormalLSS` also accept
 `parametrisation="location"`. In that form, replace the first `mean` helper
 and result column with `location`. Their location belongs to the log-response
-law. It equals the mean log response for `LogNormalLS`; the other two families
+law. It equals the mean log response for `LogNormalLS`; the other three families
 do not generally have that equality. The response supplied to fitting remains
 on its original positive scale in either form.
 
@@ -462,6 +463,73 @@ already refused by this family, so it has no prior-weighted tail functional.
 **Oracles.** `scipy.stats.gengamma(a=shape⁻², c=shape/scale,
 scale=exp(location − scale·log(shape⁻²)/shape))`; gamlss `GG` with
 `mu = exp(location)`, `sigma = scale`, `nu = shape/scale`.
+
+## A heavier tail than the generalized gamma
+
+Positive amounts such as household spending, income, river flow or length of stay often carry a
+few values far larger than `GammaLS`, `LogNormalLS` or `GeneralizedGammaLSS` allow, pulling upper
+quantiles such as the 99th or 99.9th percentile too low. `GB2LSS` fits the generalised beta of
+the second kind (also called the transformed beta or Prentice's generalised F): it adds a fourth
+parameter, `tail`, to `GeneralizedGammaLSS` so both ends decay as powers. At `tail = 0` it is the
+generalised gamma; special cases include the Burr XII (Singh–Maddala), Dagum (Burr III),
+log-logistic (`shape = 0, tail = 1`) and beta-prime. The upper tail decays as `P(Y > y) ~ y^-a`
+with upper tail index `a = 2 / (scale * (sqrt(shape^2 + 2 * tail) - shape))`: a moment of order
+`k` exists only when `k < a` (mean needs `a > 1`, variance `a > 2`).
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+rng = np.random.default_rng(5)
+n = 6000
+homes = pd.DataFrame({"age": rng.uniform(20, 85, n), "tenure": rng.choice(["own", "rent"], n)})
+usual = np.exp(7 - ((homes["age"] - 55) / 45) ** 2 - 0.3 * (homes["tenure"] == "rent"))
+homes["spend"] = usual * (rng.gamma(1.6, size=n) / rng.gamma(1.1, size=n)) ** (1 / 2.4)
+
+model = sg.SuperLSS(
+    sg.GB2LSS(),
+    mean=[sg.s("age"), sg.cat("tenure")],
+    scale=[sg.cat("tenure")],
+).fit_reml(homes, homes["spend"])
+
+people = pd.DataFrame({"age": [55, 55], "tenure": ["own", "rent"]})
+model.predict(people)  # average spending
+model.predict_quantile(people, 0.99)
+model.posterior_bounds(people, ("expected_shortfall", 0.99))
+```
+
+At age 55 (fitted `shape = -0.18`, `tail = 0.69`; upper tail index `2.81` for owners and `2.77`
+for renters against truth `2.64`):
+
+| Tenure | Fitted mean | 99th percentile | 99% expected shortfall (95% interval) |
+| --- | --- | --- | --- |
+| Own | 1,706 | 7,185 | 11,215 (10,189 to 12,478) |
+| Rent | 1,265 | 5,421 | 8,530 (7,722 to 9,534) |
+
+**What to check.**
+
+- **Try `GeneralizedGammaLSS` first.** Check its upper quantiles before moving to `GB2LSS`. When
+  the data have no heavier tail, `tail` goes to 0, matches `GeneralizedGammaLSS`, leaves blank the
+  standard error of `tail` and any `posterior_bounds()` interval that reads it (quantiles and
+  expected shortfall), and warns to use `GeneralizedGammaLSS`; simulated totals (`portfolio()`)
+  warn that `tail` is undetermined and hold it at its fitted value. A small positive `tail` with a
+  wide standard error is normal on such data and gives no warning.
+- **Only some groups at 0.** When a varying `tail` term hits 0 only on part of the data, the
+  warning names those coefficients and advises a simpler `tail` term rather than another family.
+- **Keep `shape` and `tail` simple.** Put terms in `mean`, then `scale`; a varying `tail` needs
+  thousands of rows per group. Because `shape` and `tail` estimates are strongly correlated, read
+  quantiles, expected shortfall or simulated totals rather than their individual coefficients.
+- **When the mean does not exist.** The default mean form needs `a > 1`; a fit pressed against
+  that limit does not converge and advises `GB2LSS(parametrisation="location")`, whose `predict()`
+  returns `inf` where `a <= 1` while quantiles stay finite.
+- **Support and refusals.** Censored and truncated rows, case and frequency weights, and
+  `Hurdle(GB2LSS())` (with its `tail()` helper) all work. Non-unit prior weights,
+  `coefficient_curvature="fisher"` (no expected information) and use as a `Splice` body are
+  refused.
+
+**References.** McDonald (1984), *Econometrica* 52(3), 647–663; Prentice (1975), *Biometrika*
+62(3), 607–614.
 
 ## Log-normal mean–scale model
 
@@ -1764,7 +1832,7 @@ are for complete rows and refuse bounded ones, so ask for
 read every row as complete. Each of these warns when the model was fitted with
 bounds and is called without them.
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The twelve
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The thirteen
 other scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
@@ -1828,7 +1896,7 @@ Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has
 only a bound on its response, so its effect walks to infinity along any
 predictor that moves every such bound probability one way: the location or
-mean of `GaussianLS`, `StudentTLSS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`,
+mean of `GaussianLS`, `StudentTLSS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`, `GB2LSS`,
 `TweedieLSS`, `NegativeBinomialLS` and the two-piece families, the scale of
 `LomaxLSS` and `LogLogisticLSS`, and both predictors of
 `GeneralizedParetoLSS`. A fit with censored rows scans the same terms (`Categorical`,
@@ -1882,7 +1950,7 @@ The scan reads only what the data decide before the fit:
   when its limit is below the mean, and peaks at a finite scale when the limit
   is above it, so whether a level censored on one side has a finite scale
   depends on its fitted mean.
-- The scale and shape of `GeneralizedGammaLSS` are not scanned. Where a
+- The scale and shape of `GeneralizedGammaLSS`, and `GB2LSS`'s with its tail, are not scanned. Where a
   censored claim's probability runs along either depends on the fitted
   location and on the other one.
 
@@ -1936,7 +2004,7 @@ endgame described below, at a tenth of `reml_tol` and for at most 16 iterations
 size, tail shape, Tweedie power, extra-zero probability or scale, described
 next). A finish that cannot reach a stationary point leaves the fit at its
 plateau. In families with smooth curvature (all built-in families except the
-two-piece ones), any unpenalised column of a size, tail shape, beta precision, Tweedie power,
+two-piece ones), any unpenalised column of a size, tail shape, GB2 tail, beta precision, Tweedie power,
 untied extra-zero probability, standard deviation, coefficient of variation or
 dispersion is estimated alongside the smoothing parameters on the same LAML
 criterion, with its rows and columns left out of the Laplace determinant
@@ -1945,11 +2013,13 @@ For scale parameters this accounts for the degrees of freedom used by the mean:
 a Gaussian model with a single `scale` gives `scale**2 = RSS / (n - p)` without
 smooths and `RSS / (n - edf)` with smooths, as in R's `lm` and mgcv's
 `gaussian()`, whereas mgcv's `gaulss` and `gammals` give `RSS / n`. Default
-mean-parametrised `GeneralizedGammaLSS()` is the exception: its `scale` stays
+mean-parametrised `GeneralizedGammaLSS()` and `GB2LSS()` are the exceptions: their `scale` stays
 on the penalised log-likelihood (understating spread beside groups with few
-rows), because with a negative `shape` a finite mean exists only while
-`scale * |shape| < 1` and an inner fit at a held scale may have no solution;
-`GeneralizedGammaLSS(parametrisation="location")` uses the LAML scale.
+rows), because a finite mean exists only inside a shape- and scale-dependent
+region (`scale * |shape| < 1` at negative `shape` for `GeneralizedGammaLSS()`,
+and `scale * (sqrt(shape^2 + 2 * tail) - shape) < 2` for `GB2LSS()`) and an
+inner fit at a held scale may have no solution; both with
+`parametrisation="location"` use the LAML scale.
 Penalised terms inside a scale — smooth curves and random effects — are
 estimated inside the inner fits rather than held out, so a random effect inside
 a scale has the maximum-likelihood variance, `(K - 1) / K` of REML's for `K`
@@ -2272,7 +2342,7 @@ declared response support. Tweedie's CDF instead includes its atom at zero.
 
 Expected shortfall is owned by `ExpectedShortfallFamily`, not synthesised by
 generic quantile quadrature. The certified unit-law implementations are
-`GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
+`GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`, `GB2LSS`,
 `GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`. Only Gaussian, Student-t and gamma also certify non-unit
 prior-weighted expected shortfall. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse it. Structural support does not promise that every
@@ -2546,7 +2616,7 @@ The coefficient solve is Newton's method on the observed Hessian for
 every family. `coefficient_curvature="fisher"` on `SuperLSS` asks for Fisher
 scoring instead and is accepted only for a family that supplies expected
 information. For complete rows, the built-ins except `TweedieLSS`,
-`LogLogisticLSS` and `GammaMixtureLSS` supply it; bounded scalar plans refuse it. A family
+`LogLogisticLSS`, `GB2LSS` and `GammaMixtureLSS` supply it; bounded scalar plans refuse it. A family
 implementing that capability does not change the default solve. Under either
 policy the accepted terminal point is re-examined with the penalized observed
 Hessian `A + S`, restricted to the active coefficient subspace when needed. If
@@ -2623,6 +2693,7 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `TweedieLSS` | smooth in mean, dispersion and power on `1 < p < 2` (Wright function series) | yes | yes | yes |
 | `LogNormalLS` | smooth to every order | yes | yes (built-in links only) | yes (built-in links only) |
 | `GeneralizedGammaLSS` | smooth to every order; `Q = 0` is removable and the kernel's series cover it | yes | yes | yes |
+| `GB2LSS` | smooth to every order, and as `tail` goes to 0 | yes | yes | yes |
 | `GeneralizedParetoLSS` | smooth to every order on `0 < ξ < 1` | yes | yes | yes |
 | `LomaxLSS`, `LogLogisticLSS` | smooth on the interior of their density support | yes | within numerical admission | within numerical admission |
 | `BetaLSS` | smooth to every order | yes | yes | yes |
@@ -2765,7 +2836,7 @@ order you are likely to meet them.
   response you logged by hand returns the mean of the logged response;
   turning that into a mean of `y` is your modelling decision, and
   `LogNormalLS` is the supported way to make it.
-- **Truncation and left/right censoring cover twelve scalar families**, excluding
+- **Truncation and left/right censoring cover thirteen scalar families**, excluding
   `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` (which take complete
   observations only).
   General interval censoring, bounded Dirichlet compositions and bounded

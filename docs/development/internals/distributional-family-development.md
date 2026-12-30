@@ -20,7 +20,7 @@ tuple is the executable contract. The built-ins currently expose:
 - three parameters: `StudentTLSS`, `TweedieLSS`, `GeneralizedGammaLSS`,
   `TwoPieceLogNormalLSS`, and `TwoPieceNormalLSS`;
 - two parameters, plus one odds for each of `zeros=True` and `ones=True`: `BetaLSS`;
-- four parameters, or five with `shared_scale=False`: `GammaMixtureLSS`;
+- four parameters: `GB2LSS`, and `GammaMixtureLSS` (five with `shared_scale=False`);
 - one per named response component: `DirichletLSS`, with canonical parameters
   `alpha_0`, `alpha_1`, and so on, and positive log links.
 
@@ -271,7 +271,7 @@ unit and prior-weighted distribution-function and variance protocols.
 
 Expected-shortfall support is narrower and always family-owned through
 `ExpectedShortfallFamily`. Its certified unit-law implementations are
-`GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
+`GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`, `GB2LSS`,
 `GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`; only Gaussian, Student-t and gamma also implement
 `PriorWeightedExpectedShortfallFamily`. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse expected shortfall. Protocol membership states

@@ -139,6 +139,9 @@ Every density below, together with its derivatives, is checked on every pull req
 | | own reference | Censored and truncated amounts against SciPy's best fit: 1e-5 | `test_lss_response_bounds.py` | PR |
 | | mgcv on the logarithm | All terms: 15 of 16 agree; the other is a tie | | sweep |
 | `GeneralizedGammaLSS` | gamlss, flexsurv | A slope in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
+| `GB2LSS` | mpmath, SciPy's beta-prime | Row law and censored or truncated windows to order 4 along random directions (50-digit arithmetic); distribution functions, moments, expected shortfall, CRPS and Burr XII / Dagum / log-logistic MLEs | `test_gb2_lss_family.py` | PR |
+| | own reference | 56 positive-tail rows to order 4 (235-digit arithmetic); 19 fits across 10 simulated datasets in both forms (log-likelihood 4e-15 relative, 2.5e-10 at tail 0; coefficients 1.1e-6, standard errors 9.3e-7); 40 of 40 awkward designs at the optimum (3e-11); REML smooth and random effect | | by hand, 30 December 2026 |
+| | flexsurv 2.4.0, gamlss.dist 6.1-11, VGAM 1.1-15, GB2 2.1.2 | Independent reference densities (5.5e-12; 3.3e-8 for GB2) and 23 matched refits (5.9e-8 in log-likelihood), used as black boxes | | by hand, 30 December 2026 |
 | `GeneralizedParetoLSS` | own reference | One covariate in the scale, against SciPy's best fit, and a fit with a deductible and with a limit: 1e-4 | `test_generalized_pareto_lss_vertical_slice.py`, `test_lss_response_bounds.py` | PR |
 | | gamlss, gamlss.dist density | A slope in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
 | `LomaxLSS` | own reference | A small fit against SciPy's optimiser on the textbook density | `test_declared_scalar_vertical_slice.py` | PR |
@@ -159,7 +162,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `Hurdle` | mgcv | Poisson, `"base"` form, curves by REML: 0.2% | `test_zero_laws.py`; `zero_laws_reference.py` | PR |
 | | pscl | Negative binomial, no curves: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_r.R` | PR |
 | | own reference | Gamma and log-normal in the default form, offsets in both parts, no curves, against R's densities and optimiser: 1e-5 of a standard error | the same | PR |
-| | none | Generalised gamma and log-logistic amounts; curves in the default form | | |
+| | none | Generalised gamma, GB2 and log-logistic amounts; curves in the default form | | |
 | `Splice` | own reference | Chances, quantiles, mean, variance and layers of a gamma body with a Pareto tail: 1e-10. One fit against SciPy's best fit of each piece | `test_splice_law.py`, `test_splice.py` | PR |
 | | none | No other program has fitted a splice of ours | | |
 

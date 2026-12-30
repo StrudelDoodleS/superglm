@@ -25,6 +25,7 @@ from superglm.distributional.binding import _snapshot_family
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.gb2 import GB2LSS
 from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
@@ -34,6 +35,7 @@ _FAMILIES = (
     GaussianLS,
     GammaLS,
     GammaMixtureLSS,
+    GB2LSS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     LogLogisticLSS,
@@ -54,6 +56,7 @@ _THETA = {
     "high_share": 0.3,
     "mean_ratio": 4.0,
     "df": 4.0,
+    "tail": 0.3,
 }
 
 

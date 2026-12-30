@@ -101,6 +101,7 @@ _CASES = {
     },
     "gamma_mixture": {"family": sg.GammaMixtureLSS, "response": "positive"},
     "student_t": {"family": sg.StudentTLSS, "response": "real", "weights": "weight"},
+    "gb2": {"family": sg.GB2LSS, "response": "positive"},
     "two_piece_log_normal": {
         "family": sg.TwoPieceLogNormalLSS,
         "response": "positive",

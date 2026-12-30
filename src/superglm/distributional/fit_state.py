@@ -1159,11 +1159,14 @@ def _disclosures(
     covariance: Matrix | None = None,
     covariance_source: DenseSolverResult | None = None,
     separated: NDArray[np.bool_] | None = None,
+    search_rejected: bool = False,
 ) -> tuple[tuple[str, ...], WallDecision | None]:
     """Return curvature and wall disclosures alongside the wall decision behind the last.
 
     Coefficients marked in ``separated`` are omitted from the dropped-direction warning
-    because the separation warning already reports them.
+    because the separation warning already reports them. When ``search_rejected`` is
+    ``True`` (the smoothing search stopped without an acceptable step), the family's
+    failure diagnosis is requested as for an unconverged coefficient fit.
     """
     telemetry = solver_result.terminal_curvature
     messages: list[str] = []
@@ -1185,7 +1188,7 @@ def _disclosures(
         messages.append(lss_fisher_curvature_message(family_label(family)))
     # A failed coefficient fit also benefits from the family's existing
     # diagnosis (e.g. an unbounded concentration), even before a fallback.
-    diagnosed = projected or used_to_refuse or not solver_result.converged
+    diagnosed = projected or used_to_refuse or not solver_result.converged or search_rejected
     if (
         diagnosed
         and plan_observation(likelihood_plan).is_complete
@@ -1263,16 +1266,28 @@ def _disclosures(
                 excluded[tie[1]] = True
     disclose = getattr(family, "limit_disclosure", None)
     if layout is not None and excluded is not None and disclose is not None:
-        ended = [
-            at
-            for at, slope in zip(layout.held, layout.held_slopes or (), strict=False)
-            if np.isnan(slope)
-        ]
-        if ended:  # Emit the family limit warning instead of generic dropped-direction advice.
-            names = [layout.coefficient_names[at] for at in ended]
-            if message := disclose(names, solver_result.theta, response, likelihood_plan):
+        slopes = dict(zip(layout.held, layout.held_slopes or (), strict=False))
+        for state in layout.predictors:
+            own = range(*state.coefficient_slice.indices(layout.n_coefficients))
+            ended = [at for at in own if np.isnan(slopes.get(at, 0.0))]
+            if not ended or solver_result.theta is None:
+                continue
+            # Emit the family limit warning instead of generic dropped-direction advice.
+            message = disclose(
+                [layout.coefficient_names[at] for at in ended],
+                parameter=state.name,
+                values=solver_result.theta[:, state.parameter_index],
+                whole=len(ended) == sum(at in slopes for at in own),
+                theta=solver_result.theta,
+                y=response,
+                plan=likelihood_plan,
+            )
+            if message:
                 messages.append(message)
-            excluded[ended] = True
+            # An empty string means another warning already covers these coefficients;
+            # None leaves them to the generic dropped-direction warning.
+            if message is not None:
+                excluded[ended] = True
     if layout is not None and excluded is not None:
         # Exclude separated coefficients: the separation warning already names levels with no interior data.
         names, columns = layout.without_estimate(separated)
@@ -1419,6 +1434,7 @@ def prepare_distributional_fit_state(
         covariance=kept(inference, "covariance"),
         covariance_source=rule_free,
         separated=separated,
+        search_rejected=getattr(smoothing, "convergence_reason", None) == "objective_rejected",
     )
     floor_note = _floor_note(family, solver_result, layout)
     result = DistributionalFitResult(

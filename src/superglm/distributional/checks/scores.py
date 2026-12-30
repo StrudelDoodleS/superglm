@@ -36,6 +36,7 @@ from superglm._count_lattice import negative_binomial_tail
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._parallel import parallel_config, pooled_row_blocks
 from superglm.distributional._common import row_index
+from superglm.distributional.families.gb2 import GB2LSS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.tweedie import (
@@ -59,6 +60,7 @@ from superglm.distributional.family import (
 from superglm.distributional.kernels._common import pooled_rows
 from superglm.distributional.kernels._negative_binomial_crps import negative_binomial_crps_rows
 from superglm.distributional.kernels._negative_binomial_windows import _pmf_log_jet
+from superglm.distributional.kernels.gb2 import GB2Law, upper_index
 from superglm.distributional.kernels.generalized_gamma import (
     generalized_gamma_cdf,
     series_l1,
@@ -537,6 +539,24 @@ def _student_t_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float
     return crps(*_validated_scoring_inputs(y, theta))
 
 
+def _gb2_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """Evaluate the GB2 CRPS ``E|Y - y| - E|Y - Y'| / 2`` per row.
+
+    Rows with upper tail index above ``1.1`` use :meth:`GB2Law.crps`; heavier tails
+    (where both terms grow with the mean while the score remains finite above index ``1/2``)
+    fall back to :func:`crps_numeric`.
+    """
+    response, parameters = _validated_scoring_inputs(y, theta)
+    closed = upper_index(*parameters[:, 1:].T) > 1.1
+    out = np.empty(len(response))
+    if closed.any():
+        law = GB2Law(family.parametrisation == "mean")
+        out[closed] = law.crps(response[closed], parameters[closed])
+    if not closed.all():
+        out[~closed] = crps_numeric(family, response[~closed], parameters[~closed])
+    return out
+
+
 #: Closed-form CRPS by family class name.  A family absent from the catalogue is
 #: scored numerically when an established tail bound or correction is available.
 _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64]]] = {
@@ -547,6 +567,7 @@ _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64
     "LogNormalLS": _log_normal_crps,
     "GeneralizedGammaLSS": _generalized_gamma_crps,
     "StudentTLSS": _student_t_crps,
+    "GB2LSS": _gb2_crps,
     "TweedieLSS": _tweedie_crps,
     "NegativeBinomialLS": _negative_binomial_crps,
     "PoissonLS": _poisson_crps,
@@ -665,6 +686,9 @@ def _positive_score_tail(
         log_tail = np.log(psi) - np.log(2.0 - xi) + (xi - 2.0) * (log_base / xi)
         value = np.exp(log_tail)
         error = value * (32 * eps * (1.0 + np.abs(log_tail) + np.abs(np.log(psi))))
+    elif type(family) is GB2LSS:
+        value = GB2Law(family.parametrisation == "mean").squared_survival(endpoint, theta)
+        error = 1e-9 * value  # Quadrature error of squared_survival is below 1e-11.
     else:
         location = (
             generalized_gamma_location_of_mean(theta[:, 0], theta[:, 1], theta[:, 2])
@@ -833,11 +857,14 @@ def crps_numeric(
 
     gap = np.full(n, 2.0)
     corrected = np.full(n, type(family) is GeneralizedParetoLSS)
-    if type(family) is GeneralizedGammaLSS:
+    if type(family) in (GeneralizedGammaLSS, GB2LSS):
         q = parameters[:, 2]
-        if np.any((q != 0) & (np.abs(q) < 1e-8)):
+        if type(family) is GB2LSS:
+            gap = 2.0 - 1.0 / upper_index(*parameters[:, 1:].T)
+        elif np.any((q != 0) & (np.abs(q) < 1e-8)):
             raise ValueError("numeric CRPS tail is unresolved for the near-zero-Q approximation")
-        gap = _generalized_gamma_tail_gap(parameters)
+        else:
+            gap = _generalized_gamma_tail_gap(parameters)
         divergent = gap <= 0
         if np.any(divergent):
             scores = np.full(n, np.inf)
@@ -850,7 +877,8 @@ def crps_numeric(
                     threshold=threshold,
                 )
             return scores
-        corrected = (q < 0) & (gap <= 1.5)  # infinite second moment, not infinite CRPS
+        # Infinite second moment, not infinite CRPS.
+        corrected = (type(family) is GB2LSS or q < 0) & (gap <= 1.5)
 
     support = getattr(law, "response_support", None)
     if support is not None and support.upper is not None and support.lower is not None:

@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, fields, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from math import comb
 from typing import Any, ClassVar, Literal
 
@@ -45,6 +45,7 @@ from superglm.distributional.families._predictors import (
     ScalePredictor,
     ShapePredictor,
     SkewPredictor,
+    TailPredictor,
     ThetaPredictor,
     TweediePredictors,
     ZeroPredictor,
@@ -53,6 +54,7 @@ from superglm.distributional.families.beta import BetaLSS
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS, _MeanAlone
 from superglm.distributional.families.gaussian import LowerBoundedLogLink
+from superglm.distributional.families.gb2 import GB2LSS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLS
@@ -149,6 +151,7 @@ class _ZeroFamily(
     ThetaPredictor,
     ShapePredictor,
     SkewPredictor,
+    TailPredictor,
 ):
     """Shared adapter for :class:`_ZeroInflated`, :class:`_TiedZeroInflated` and :class:`Hurdle`.
 
@@ -159,9 +162,6 @@ class _ZeroFamily(
     stacked_curvature_directions: ClassVar[bool] = True
     # Parameter indices whose wall-bound coefficients drop out of data curvature (``solver._seen``).
     vanishes_at_walls: ClassVar[tuple[int, ...]] = (-1,)
-    # Higher starting lambda than the 0.1 fallback for families without expected information,
-    # keeping small groups from separating in the zero predictor during the first coefficient fit.
-    starting_lambda: ClassVar[float] = 1.0
     default_prediction_name: ClassVar[str] = "conditional_mean"
     prior_weight_refusal: ClassVar[str] = (
         "does not support non-unit prior weights because an average of responses does not follow "
@@ -183,6 +183,15 @@ class _ZeroFamily(
         if self.parametrisation not in (None, "mean", "base"):
             raise ValueError("parametrisation must be 'mean' or 'base'.")
         object.__setattr__(self, "_parameters", deepcopy(self.spec.parameters))
+
+    @property
+    def starting_lambda(self) -> float:
+        """Return the base family's starting smoothing parameter, or ``1.0`` by default.
+
+        The ``1.0`` fallback sits above the ``0.1`` default for families without expected
+        information so small groups do not separate in the zero predictor on the first fit.
+        """
+        return getattr(self.base, "starting_lambda", 1.0)
 
     @property
     def _cut(self) -> bool:
@@ -514,8 +523,20 @@ class _ZeroFamily(
         )
 
     def diagnose_repeated_curvature_failure(self, y, weights) -> Exception | None:
-        """Return the count-hurdle domain diagnosis for ``FitFailureDiagnosingFamily``, or ``None``."""
-        return ValueError(self.no_start_reason) if self._count_bound else None
+        """Return the count-hurdle diagnosis, or the amount base family's diagnosis, or ``None``.
+
+        Count base families are skipped because their own diagnosis reads an untruncated law.
+        """
+        if self._count_bound:
+            return ValueError(self.no_start_reason)
+        own = getattr(self.base, "diagnose_repeated_curvature_failure", None)
+        return None if own is None or self.count_response else own(y, weights)
+
+    @property
+    def limit_disclosure(self) -> Callable[..., str | None] | None:
+        """Return the base family's ``limit_disclosure`` hook bound to this wrapper name, or ``None``."""
+        own = getattr(self.base, "limit_disclosure", None)
+        return own and partial(own, wrapper=type(self).__name__)
 
     def limit_row_count(self, theta: NDArray, plan) -> tuple[int, int]:
         """Return the NB2 size index and count of rows at ``_POISSON_SIZE`` for ``LimitRowDisclosingFamily``."""
@@ -799,7 +820,7 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
 
     Parameters
     ----------
-    base : GammaLS, GammaMixtureLSS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, PoissonLS or NegativeBinomialLS
+    base : GammaLS, GammaMixtureLSS, LogNormalLS, GeneralizedGammaLSS, GB2LSS, LogLogisticLSS, PoissonLS or NegativeBinomialLS
         Distribution for positive outcomes. Its predictor helpers are called on this
         ``Hurdle`` instance rather than on ``base``.
     parametrisation : {"mean", "base"}, optional
@@ -823,6 +844,7 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
         GammaMixtureLSS,
         LogNormalLS,
         GeneralizedGammaLSS,
+        GB2LSS,
         LogLogisticLSS,
         *_COUNTS,
     )
