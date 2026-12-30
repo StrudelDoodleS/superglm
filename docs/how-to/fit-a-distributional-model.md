@@ -144,6 +144,7 @@ with no terms declares an intercept-only predictor).
 | `GammaLS` | `mean`, `scale` | `mean`, `scale` | Response mean and coefficient of variation |
 | `BetaLSS` | `mean`, `precision`, `zero_odds`, `one_odds` | `mean`, `precision`, `zero_odds`, `one_odds` | Shares in `(0, 1)`: interior `mean` and `precision`, plus odds of exact 0 (`zeros=True`) or 1 (`ones=True`) against `(0, 1)` |
 | `GammaMixtureLSS` | `mean`, `high_share`, `mean_ratio`, `scale` | `mean`, `high_share`, `mean_ratio`, `scale` | Overall response mean, chance of the larger group, ratio of group means and within-group CV (`low_scale` and `high_scale` replace `scale` with `shared_scale=False`) |
+| `StudentTLSS` | `mean`, `scale`, `df` | `mean`, `scale`, `df` | Response mean, scale (not the standard deviation) and degrees of freedom (smaller gives heavier tails, large approaches normal) |
 | `NegativeBinomialLS` | `mean`, `theta` | `mean`, `theta` | Response mean and NB2 size |
 | `TweedieLSS` | `mu`, `phi`, `p` | `mean`, `dispersion`, `power` | Response mean, dispersion and variance power |
 | `GeneralizedParetoLSS` | `scale`, `shape` | `scale`, `shape` | Excess scale and tail shape xi |
@@ -768,6 +769,72 @@ average; censored or truncated responses, or use as a `Splice` body; prior weigh
 **References.** He and Chen (2020), arXiv:2011.04058, for shared-CV consistency, unbounded separate
 CVs and the EM start; Mendes (2026), arXiv:2609.23220, section 1, for Keribin's (2000) BIC rule for
 the number of groups.
+
+## Values that are sometimes wild
+
+Measurements on the real line often carry a few wild values: a sensor that sometimes jumps, a
+weight typed with a digit too many, or reaction times with occasional lapses. Under `GaussianLS`,
+each extreme reading pulls the fitted curve towards it. `StudentTLSS` gives values far from the
+curve less pull and reports how heavy the tails are through a third parameter, `df` (degrees of
+freedom). It keeps `df` above 1 so the conditional mean exists, and supports censored and
+truncated rows alongside complete observations.
+
+| Parameter | Meaning | Link |
+| --- | --- | --- |
+| `mean` | Conditional average (`predict()` returns this) | `identity` |
+| `scale` | Spread `σ` (standard deviation is `σ * sqrt(df / (df - 2))`, infinite for `df <= 2`) | `log(value - scale_floor)` |
+| `df` | Degrees of freedom (small: frequent wild values; large: near normal; stays above 1) | `log(value - 1)` |
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+rng = np.random.default_rng(3)
+n = 3000
+X = pd.DataFrame({"age": rng.uniform(20, 75, n), "site": rng.choice(["lab", "home"], n)})
+age = X["age"].to_numpy()
+truth = 280.0 + 2.5 * (age - 20.0) + 25.0 * np.sin((age - 20.0) / 10.0)
+spread = np.where(X["site"] == "home", 60.0, 30.0)
+y = truth + spread * rng.standard_t(4.0, n)
+
+model = sg.SuperLSS(sg.StudentTLSS(), mean=[sg.s("age")], scale=[sg.cat("site")]).fit_reml(X, y)
+model.predict(X)                       # the mean
+model.predict_parameters(X)["df"]      # one df for every row unless df= has terms
+```
+
+At age 50 (truth 358.5 ms, `scale` 30 and 60 ms, `df` 4; fitted `df` is 3.75):
+
+| Site | Fitted mean | Scale (`σ`) | Standard deviation | 99th percentile |
+| --- | --- | --- | --- | --- |
+| Lab | 361.1 ms | 29.6 ms | 43.3 ms | 476.1 ms |
+| Home | 361.1 ms | 60.1 ms | 88.0 ms | 594.8 ms |
+
+`scale` is smaller than the standard deviation because of the heavy tails; if `df` falls to 2 or
+below, the variance is infinite even though the mean and quantiles remain finite.
+
+**What to check.**
+
+- **Inspect extreme rows directly.** `StudentTLSS` lowers the pull of wild values on the curve,
+  but it does not flag them or decide whether they are errors.
+- **Normal-like data push `df` to its limit.** When the data show no heavier tails than a normal
+  distribution, `df` has no finite estimate, its standard error is left blank, and a warning
+  advises `GaussianLS()`, which gives the same mean curve. If `df` hits its lower limit of 1, the
+  fit warns as well.
+- **Leave `df` constant unless you have many rows.** The standard error of `log(df)` is roughly
+  `3.3 / sqrt(n)` at `df = 3`, `9 / sqrt(n)` at `df = 10` and `25 / sqrt(n)` at `df = 30`, so
+  telling `df = 30` apart from normal takes several thousand rows.
+- **Watch `scale_floor` and repeated values.** `scale_floor` defaults to `0.01` in the response's
+  own units, as in `GaussianLS`: pass a smaller `scale_floor` when responses have a very small
+  spread. If more than half of the rows (or of one level's rows in `scale`) equal one value, the
+  scale goes to `scale_floor` and a warning names the value—a response concentrated on one value
+  is not Student-t.
+- **Use a random effect for small groups.** With very few rows per group, a separate unpenalised
+  mean (`sg.cat("group")`) has a local maximum near each value, so a group can settle on the
+  wrong one and extra iterations will not move it; use `sg.re("group")` instead.
+- **Read prior weights as known precision, not averages.** Under `weight_semantics="prior"`, a
+  weight `w` scales a row's spread to `scale / sqrt(w)` for observations measured more or less
+  precisely. An average of `w` Student-t readings does not follow this law.
 
 ## Generalized Pareto excess scale–shape model
 
@@ -1599,7 +1666,8 @@ $\sigma-b$ by $\exp(-0.07)$, about `0.932`. It does not directly subtract
 same contract the scalar path uses. Under `"prior"` — the default on `SuperLSS`
 — a weight enters the row's own distribution as an EDM precision (Gaussian
 variance and Gamma dispersion divide by `w`, while an NB2 rate row obeys
-`wY ~ NB2(wμ, wθ)`). Under `"frequency"` — the default on `Splice` — an exact
+`wY ~ NB2(wμ, wθ)`, and `StudentTLSS` divides its scale by `sqrt(w)` for known
+relative precision, which is not the law of an average of `w` Student-t readings). Under `"frequency"` — the default on `Splice` — an exact
 integer weight repeats the complete normalized unit row law `w` times. Under
 `"case"`, a nonnegative real weight enters the weighted log-likelihood
 $\sum w_i \log f_{\text{unit}}(y_i \mid \theta_i)$ on the unit single-observation
@@ -1696,7 +1764,7 @@ are for complete rows and refuse bounded ones, so ask for
 read every row as complete. Each of these warns when the model was fitted with
 bounds and is called without them.
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The twelve
 other scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
@@ -1760,7 +1828,7 @@ Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has
 only a bound on its response, so its effect walks to infinity along any
 predictor that moves every such bound probability one way: the location or
-mean of `GaussianLS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`,
+mean of `GaussianLS`, `StudentTLSS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`,
 `TweedieLSS`, `NegativeBinomialLS` and the two-piece families, the scale of
 `LomaxLSS` and `LogLogisticLSS`, and both predictors of
 `GeneralizedParetoLSS`. A fit with censored rows scans the same terms (`Categorical`,
@@ -1770,7 +1838,7 @@ predictors for such levels, values and cells, under
 the same `separation` policy. When every row is censored on the
 same side, as with `censored=True` for all rows, the predictor's intercept has
 no finite estimate either, and the scan reports the predictor itself. The scale
-of `GaussianLS` and `LogNormalLS` is scanned only on its default floored log
+of `GaussianLS`, `StudentTLSS` and `LogNormalLS` is scanned only on its default floored log
 link: given another link, such as `link="logit"`, it is not scanned, because a
 bounded link can stop short of the limit the scale runs to and leave the level
 a finite estimate. The other predictors are scanned on their default link and
@@ -1784,11 +1852,14 @@ The scan reads only what the data decide before the fit:
 - A generalized Pareto row with an upper truncation bound anchors its level
   along the shape, since its conditional probability can peak at a finite
   shape. Along the scale it does not, so the scale is still scanned.
-- The scale predictor of `GaussianLS` or `LogNormalLS` is scanned where every
+- A `StudentTLSS` row censored inside a truncation bound on the same side
+  retains a finite mean, because far from the mean its density flattens across
+  the window; only open-sided censored rows are scanned on `mean`.
+- The scale predictor of `GaussianLS`, `StudentTLSS` or `LogNormalLS` is scanned where every
   censored row's scale runs off:
   - In the mean form of `LogNormalLS`, a left-censored level with no lower
     truncation bound.
-  - In `GaussianLS` and the location form of `LogNormalLS`, a level
+  - In `GaussianLS`, `StudentTLSS` and the location form of `LogNormalLS`, a level
     right-censored above a lower truncation bound with no upper one, such as
     claims at their limit above a deductible, and the mirror case.
   - Any finite truncation bound counts here, however far away. Pass `None` or
@@ -2202,7 +2273,7 @@ declared response support. Tweedie's CDF instead includes its atom at zero.
 Expected shortfall is owned by `ExpectedShortfallFamily`, not synthesised by
 generic quantile quadrature. The certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
-`GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS` and `BetaLSS`. Only Gaussian and gamma also certify non-unit
+`GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`. Only Gaussian, Student-t and gamma also certify non-unit
 prior-weighted expected shortfall. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse it. Structural support does not promise that every
 float64 tail is resolvable: Gamma, log-normal and generalized-gamma rows refuse
@@ -2556,6 +2627,7 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `LomaxLSS`, `LogLogisticLSS` | smooth on the interior of their density support | yes | within numerical admission | within numerical admission |
 | `BetaLSS` | smooth to every order | yes | yes | yes |
 | `GammaMixtureLSS` | smooth to every order | yes | yes | yes |
+| `StudentTLSS` | smooth to every order | yes | yes | yes |
 | `PoissonLS` | smooth to every order | yes | yes (log link only) | yes (log link only) |
 | `ZIP`, `ZINB`, `ZIT`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`), or default links on `mean`, `zero_level` and `zero_slope` with `tied=True` | the same |
 | `TwoPieceNormalLSS`, `TwoPieceLogNormalLSS` | `C¹` only: the curvature jumps at the mode `w = 0` | yes, away from the kink | yes away from the kink; a path through the kink is refused and differenced, because there the third derivative is a point mass | yes away from the kink, with a certificate near it; refused and differenced on it |
@@ -2693,8 +2765,9 @@ order you are likely to meet them.
   response you logged by hand returns the mean of the logged response;
   turning that into a mean of `y` is your modelling decision, and
   `LogNormalLS` is the supported way to make it.
-- **Truncation and left/right censoring cover eleven scalar families**, excluding
-  `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` (which take complete observations only).
+- **Truncation and left/right censoring cover twelve scalar families**, excluding
+  `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` (which take complete
+  observations only).
   General interval censoring, bounded Dirichlet compositions and bounded
   multinomial class responses are unsupported.
   Optional higher derivatives and diagnostics have narrower capabilities than

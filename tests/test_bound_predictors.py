@@ -8,6 +8,7 @@ from superglm.distributional.families.generalized_gamma import GeneralizedGammaL
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.families.tweedie import TweedieLSS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
 
@@ -34,6 +35,7 @@ _MIXTURE = ("mean", "high_share", "mean_ratio", "scale")
 _MIXTURE_SCALES = ("mean", "high_share", "mean_ratio", "low_scale", "high_scale")
 _FAMILY_HELPERS = [
     (GaussianLS(), ("location", "scale"), ("location", "scale")),
+    (StudentTLSS(), ("mean", "scale", "df"), ("mean", "scale", "df")),
     (GammaLS(), ("mean", "scale"), ("mean", "scale")),
     (TweedieLSS(), ("mu", "phi", "p"), ("mean", "dispersion", "power")),
     (NegativeBinomialLS(), ("mean", "theta"), ("mean", "theta")),

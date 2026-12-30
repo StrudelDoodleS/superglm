@@ -37,6 +37,7 @@ from superglm.distributional.families.negative_binomial import (
     NegativeBinomialLS,
 )
 from superglm.distributional.families.poisson import PoissonLS
+from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.families.tweedie import TweedieLikelihoodPlan, TweedieLSS
 from superglm.distributional.families.two_piece import (
     TwoPieceLikelihoodPlan,
@@ -71,6 +72,7 @@ _BUILTIN_FAMILIES = (
     MultinomialLSS,
     NegativeBinomialLS,
     PoissonLS,
+    StudentTLSS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,

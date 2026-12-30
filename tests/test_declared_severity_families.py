@@ -58,6 +58,7 @@ import pytest
 sp = pytest.importorskip("sympy")
 mp = pytest.importorskip("mpmath")
 
+from superglm.distributional.kernels import _student_t_engines  # noqa: E402
 from superglm.distributional.kernels import gamma as gamma_kernel  # noqa: E402
 from superglm.distributional.kernels._declared import gamma as declared_gamma  # noqa: E402
 from superglm.distributional.kernels._declared import law_jets  # noqa: E402
@@ -495,3 +496,15 @@ def test_generated_modules_are_current() -> None:
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_the_digest_ignores_the_last_digits_of_quadrature_nodes(monkeypatch) -> None:
+    """Last-digit differences in quadrature nodes must not mark generated modules stale on
+    another machine, while a real edit must change the digest so Numba recompiles them."""
+    engine = _student_t_engines.student_t_log_tail_into
+    before = sf.G._callee_digest([engine])
+    nodes = _student_t_engines._NODES
+    monkeypatch.setattr(_student_t_engines, "_NODES", np.nextafter(nodes, 1.0))
+    assert sf.G._callee_digest([engine]) == before
+    monkeypatch.setattr(_student_t_engines, "_NODES", nodes * 1.001)
+    assert sf.G._callee_digest([engine]) != before

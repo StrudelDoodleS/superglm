@@ -182,6 +182,14 @@ def test_kernels_import_no_distributional_module_or_contract() -> None:
         "log_logistic.py": {"kernels._common", "kernels._declared", "kernels._declared_adapter"},
         "gamma_mixture.py": {"kernels._declared", "kernels._declared_adapter"},
         "poisson.py": {"kernels._common", "kernels._declared", "kernels._declared_adapter"},
+        "_student_t_engines.py": {"kernels._severity_primitives"},
+        "student_t.py": {
+            "kernels._common",
+            "kernels._declared",
+            "kernels._declared_adapter",
+            "kernels._declared_bounds",
+            "kernels._response_tails",
+        },
         "zeros.py": {"kernels._curvature_direction"},
         "negative_binomial.py": {"kernels._common", "kernels._negative_binomial_numba", *chain},
         "two_piece.py": {"kernels._common", "kernels._declared", "kernels._weighted", *chain},
@@ -280,6 +288,17 @@ def test_contracts_and_family_adapters_follow_the_one_way_edge_table() -> None:
             "likelihood_identity",
             "response",
             "weights",
+        },
+        ADAPTERS / "student_t.py": {
+            "families._base",
+            "families._compiled_rows",
+            "families._declared",
+            "families._predictors",
+            "families.gaussian",
+            "family",
+            "kernels._mean_excess",
+            "kernels.student_t",
+            "likelihood_identity",
         },
         # A law with a zero part holds a base law: the one adapter that imports the others.
         ADAPTERS / "zeros.py": {

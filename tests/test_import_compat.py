@@ -1485,7 +1485,10 @@ _FIRST_USE: dict[str, str] = {
         "so their rows and windows never read the carrier",
     ),
     **dict.fromkeys(
-        (_DECLARED + f"{module}.carrier" for module in ("gamma_mixture", "gamma_mixture_scales")),
+        (
+            _DECLARED + f"{module}.carrier"
+            for module in ("gamma_mixture", "gamma_mixture_scales", "student_t")
+        ),
         "generated with the declaration; the family writes its own, minus the log response, in NumPy",
     ),
     "superglm.distributional.kernels._severity_primitives.invexpm1": (

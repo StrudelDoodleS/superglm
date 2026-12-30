@@ -69,6 +69,10 @@ if TYPE_CHECKING:
 
         def _theta(self, theta: NDArray, n_observations: int | None = None) -> NDArray: ...
 
+        def _law_data(self, weights: ResolvedLikelihoodWeights) -> tuple[NDArray, ...]: ...
+
+        def _at_weights(self, theta: NDArray, weights: NDArray | None) -> NDArray: ...
+
         def _plan(self, plan: FamilyLikelihoodPlan, n_observations: int) -> DeclaredScalarPlan: ...
 
         def validate_likelihood_plan(self, y: NDArray, plan: FamilyLikelihoodPlan) -> NDArray: ...
@@ -112,6 +116,14 @@ class DeclaredScalarSpec:
                 raise ValueError("carrier error units must be a nonnegative integer")
             if not np.isfinite(beta) or beta < 0:
                 raise ValueError("carrier rounding beta must be finite and nonnegative")
+
+
+def _row_multiplier(weights: ResolvedLikelihoodWeights) -> NDArray[np.float64]:
+    """Return each row's log-likelihood multiplier, which is 1 when non-unit prior weights enter the row law."""
+    provenance = weights.provenance
+    if provenance.contract.semantics == "prior" and not provenance.all_unit:
+        return np.ones_like(weights.values)
+    return weights.values
 
 
 @dataclass(frozen=True)
@@ -186,9 +198,7 @@ class DeclaredScalarPlan:
 
     @property
     def multiplier(self):
-        # Both admitted contracts have exactly this multiplier: prior has
-        # already been required to be all ones. No row-law/name switch.
-        return self.weights.values
+        return _row_multiplier(self.weights)
 
     @property
     def carrier_rounding(self):
@@ -259,7 +269,8 @@ def _restore_plan(state):
 
 class DeclaredScalarFamily:
     spec: ClassVar[DeclaredScalarSpec]
-    prior_weight_refusal: ClassVar[str] = (
+    # Set to None on families where prior weights enter the row law via _law_data and _at_weights.
+    prior_weight_refusal: ClassVar[str | None] = (
         "is not closed under arithmetic averaging, so non-unit "
         "prior weights have no likelihood law; use weight_semantics='case' for "
         "fractional observation weights or weight_semantics='frequency' for integer "
@@ -349,12 +360,12 @@ class DeclaredScalarFamily:
 
     def _response(self, y, observation=None, weights=None):
         lower, inclusive = self.spec.response_lower, self.spec.response_lower_inclusive
-        limit = f"{'at least' if inclusive else 'above'} {lower:g}"
+        limit = "" if lower == -np.inf else f" {'at least' if inclusive else 'above'} {lower:g}"
         return validated_response(
             y,
             observation,
             weights,
-            message=f"{family_label(self)} response values must be finite numbers {limit}",
+            message=f"{family_label(self)} response values must be finite numbers{limit}",
             lower=lower,
             lower_inclusive=inclusive,
         )
@@ -379,6 +390,16 @@ class DeclaredScalarFamily:
             family_name=family_label(self),
         )
 
+    def _law_data(self, weights) -> tuple[NDArray, ...]:
+        """Return per-row kernel data columns passed after the multiplier in every kernel call."""
+        return ()
+
+    def _at_weights(self, theta, weights):
+        """Return unit-law parameter values adjusted for prior ``weights`` (``None`` means unit weights)."""
+        if weights is not None and not np.all(np.asarray(weights) == 1.0):
+            raise UnsupportedLikelihoodContractError("no non-unit prior weighted window law")
+        return self._theta(theta)
+
     def bind_likelihood(self, y, weights, observation):
         response = self._response(y, observation, weights)
         if (
@@ -389,7 +410,7 @@ class DeclaredScalarFamily:
                 "declared response rows require matching resolved likelihood weights"
             )
         semantics = weights.provenance.contract.semantics
-        if semantics == "prior" and not weights.provenance.all_unit:
+        if self.prior_weight_refusal and semantics == "prior" and not weights.provenance.all_unit:
             raise UnsupportedLikelihoodContractError(
                 f"{family_label(self)} {self.prior_weight_refusal}"
             )
@@ -409,7 +430,11 @@ class DeclaredScalarFamily:
             family_name=family_label(self),
         )
         carrier = censored_carrier(
-            self._kernel.carrier(self._density_response(response, observation), weights.values),
+            self._kernel.carrier(
+                self._density_response(response, observation),
+                _row_multiplier(weights),
+                *self._law_data(weights),
+            ),
             observation.bounds,
         )
         return DeclaredScalarPlan._from_prepared(
@@ -460,10 +485,12 @@ class DeclaredScalarFamily:
         response = self.validate_likelihood_plan(y, plan)
         theta = self._theta(theta, len(response))
         bound = self._plan(plan, len(response))
+        data = self._law_data(bound.weights)
         result = self._kernel.density_jets(
             self._density_response(response, bound.observation),
             theta,
             bound.multiplier,
+            *data,
             order=order,
         )
         optimizing = result.jets[0]
@@ -473,7 +500,8 @@ class DeclaredScalarFamily:
         if bound.observation.bounds is not None:
 
             def window(lo, hi, rows):
-                jets, accepted = self._kernel.window_jets(lo, hi, theta[rows], order=order)
+                own = (column[rows] for column in data)
+                jets, accepted = self._kernel.window_jets(lo, hi, theta[rows], *own, order=order)
                 # Core probability validity is separate from optional higher
                 # directional admission. Invalid windows must reach the
                 # existing bounded-channel finite-placeholder convention.
@@ -511,9 +539,7 @@ class DeclaredScalarFamily:
 
 class DeclaredWindowMixin:
     def log_window_probability(self: _DeclaredScalarHost, lower, upper, theta, weights=None):
-        if weights is not None and not np.all(np.asarray(weights) == 1.0):
-            raise UnsupportedLikelihoodContractError("no non-unit prior weighted window law")
-        values = self._theta(theta)
+        values = self._at_weights(theta, weights)
 
         def window(lo, hi, rows):
             jets, valid = self._kernel.window_jets(lo, hi, values[rows], order=0)
@@ -553,7 +579,8 @@ class DeclaredInformationMixin:
         values = self._theta(theta)
         bound = self._plan(plan, len(values))
         refuse_bounded(bound.observation, "declared complete-row expected information")
-        return self._kernel.expected_information(values, bound.multiplier)
+        data = self._law_data(bound.weights)
+        return self._kernel.expected_information(values, bound.multiplier, *data)
 
 
 class DeclaredShortfallMixin:
@@ -566,8 +593,13 @@ class DeclaredDirectionsMixin:
 
     def _higher(self: _DeclaredScalarHost, y, theta, plan, order):
         response = self.validate_likelihood_plan(y, plan)
+        data = self._law_data(plan.weights)
         result = self._kernel.density_jets(
-            self._density_response(response, plan.observation), theta, plan.multiplier, order=order
+            self._density_response(response, plan.observation),
+            theta,
+            plan.multiplier,
+            *data,
+            order=order,
         )
         third, fourth = result.jets[3], result.jets[4] if order == 4 else None
         valid = result.valid
@@ -580,7 +612,8 @@ class DeclaredDirectionsMixin:
                     raise UnsupportedLikelihoodContractError(
                         "window has no admitted analytic higher direction (quadrature or cancellation); difference the order-two likelihood"
                     )
-                jets, admitted = self._kernel.window_jets(lo, hi, theta[rows], order=order)
+                own = (column[rows] for column in data)
+                jets, admitted = self._kernel.window_jets(lo, hi, theta[rows], *own, order=order)
                 if not np.all(admitted):
                     raise UnsupportedLikelihoodContractError(
                         "window higher derivatives are outside the numerical envelope"

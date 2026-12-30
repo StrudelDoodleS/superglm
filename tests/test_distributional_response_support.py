@@ -11,7 +11,7 @@ import superglm.distributional.families as families
 from superglm.distributional.families import ZIP, DirichletLSS, GammaLS, Hurdle
 from superglm.distributional.family import ParameterSupport
 
-_REAL_LINE = {"GaussianLS", "TwoPieceNormalLSS"}
+_REAL_LINE = {"GaussianLS", "StudentTLSS", "TwoPieceNormalLSS"}
 _ZERO_INCLUDED = {"GeneralizedParetoLSS", "NegativeBinomialLS", "TweedieLSS", "LomaxLSS"}
 _ZERO_INCLUDED |= {"PoissonLS", "Hurdle", "ZIP", "ZIP(tied=True)"}
 # A law with a zero part wraps another; it counts where that one does.

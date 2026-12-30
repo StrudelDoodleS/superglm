@@ -1886,6 +1886,7 @@ _SPREAD_KEPT: dict[str, Callable[[NDArray], Any]] = {
     "NegativeBinomialLS": lambda theta: theta[:, 0] / (theta[:, 0] + theta[:, 1]),
     "LogNormalLS": lambda theta: 0.5,
     "GaussianLS": lambda theta: -1.0,
+    "StudentTLSS": lambda theta: -1.0,
 }
 
 

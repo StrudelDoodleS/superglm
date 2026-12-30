@@ -64,6 +64,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import mpmath as mp
+import numpy as np
 import sympy as sp
 from sympy.codegen.cfunctions import log1p
 from sympy.core.function import ArgumentIndexError
@@ -274,7 +275,9 @@ class Engine:
     overflows for small ``v``) or the powers of the parameters inside ``v``.
     A ``ratio_point`` engine reads ``v = u ratio(y, m)`` as the arguments
     ``(u, y, m)`` and forms ``v`` itself, so it can keep ``log v`` where the
-    quotient leaves the normal range.
+    quotient leaves the normal range.  A ``level`` engine, ``engine(u, v, level(v,
+    order), order)``, returns its partials to order 4 as one tuple; the kernel keeps
+    ``level``'s value while ``v`` repeats from row to row.
     """
 
     name: str
@@ -283,6 +286,7 @@ class Engine:
     work: str | None = None
     scaled: bool = False
     ratio_point: bool = False
+    level: str | None = None
 
     def __call__(self, u, v, *, upper: bool):
         return engine_partial(self, upper, 0, 0)(u, v)
@@ -650,6 +654,51 @@ GAMMA_MIXTURE_SCALES = Declaration(
     ),
 )
 
+_STUDENT_T_ENGINES = "superglm.distributional.kernels._student_t_engines"
+
+
+def _mp_student_t_log_density(z, df, upper):
+    constant = mp.loggamma((df + 1) / 2) - mp.loggamma(df / 2) - mp.log(df * mp.pi) / 2
+    return constant - (df + 1) / 2 * mp.log1p(z * z / df)
+
+
+def _mp_student_t_log_tail(z, df, upper):
+    tail = mp.betainc(df / 2, 0.5, 0, df / (df + z * z), regularized=True) / 2
+    return mp.log(tail if (z >= 0) == upper else 1 - tail)
+
+
+STUDENT_T_DENSITY = Engine(
+    "student_t_log_density",
+    _STUDENT_T_ENGINES,
+    reference=_mp_student_t_log_density,
+    level="student_t_level",
+)
+STUDENT_T_TAIL = Engine(
+    "student_t_log_tail_into", _STUDENT_T_ENGINES, reference=_mp_student_t_log_tail
+)
+
+
+def _student_t(engine: Engine, upper: bool = True):
+    return lambda y, mean, scale, df, root: engine(ratio(root * (y - mean), scale), df, upper=upper)
+
+
+STUDENT_T = Declaration(
+    name="student_t",
+    parameters=("mean", "scale", "df"),
+    real=("mean",),
+    support="real",
+    data=("root",),
+    log_density=lambda y, mean, scale, df, root: (
+        sp.log(root) - sp.log(scale) + _student_t(STUDENT_T_DENSITY)(y, mean, scale, df, root)
+    ),
+    log_survival=_student_t(STUDENT_T_TAIL),
+    log_cdf=_student_t(STUDENT_T_TAIL, upper=False),
+    doc=(
+        "Student-t row law and log tails for ``StudentTLSS`` with location ``mean``,\n"
+        "scale ``scale / root`` (``root`` is the square root of a prior weight, or 1) and ``df``."
+    ),
+)
+
 DECLARATIONS = (
     GAMMA,
     GAMMA_LOG,
@@ -663,6 +712,7 @@ DECLARATIONS = (
     LOMAX,
     LOG_LOGISTIC,
     POISSON,
+    STUDENT_T,
 )
 
 
@@ -855,6 +905,9 @@ def emit_kernel(
         if isinstance(callee, Engine):
             engines.add(callee)
             order = max(sum(type(atom).orders) for atom in atoms)
+            if callee.level is not None:
+                preamble += [f"    v{g} = 1.0", f"    level{g} = {callee.level}(v{g}, order)"]
+                continue
             preamble.append(f"    out{g} = np.empty({(order + 1) * (order + 2) // 2})")
             if callee.work is not None and "    work = " not in "".join(preamble):
                 size = getattr(importlib.import_module(callee.module), callee.work)
@@ -892,7 +945,17 @@ def emit_kernel(
             *(a.free_symbols for a in reduced_arguments[position : position + len(args)])
         )
         position += len(args)
-        if isinstance(callee, Engine):
+        if isinstance(callee, Engine) and callee.level is not None:
+            u, v = printed
+            defines = tuple(sp.Symbol(f"c{g}_{index}") for index in range(15))
+            lines = [
+                f"if {v} != v{g}:",
+                f"    v{g} = {v}",
+                f"    level{g} = {callee.level}({v}, order)",
+                f"{', '.join(map(str, defines))} = {callee.name}({u}, {v}, level{g}, order)",
+            ]
+            statements.append(_Statement(defines, uses, lines))
+        elif isinstance(callee, Engine):
             # A run-time order and tail (``np.bool_``, not a literal) compile one engine copy.
             top = max(sum(type(atom).orders) for atom in atoms)
             order = "order" if top >= levels - 1 else f"min(order, {top})"
@@ -1014,6 +1077,10 @@ def _callee_digest(dispatchers) -> str:
             value = function.__globals__.get(name)
             if hasattr(value, "py_func"):
                 parts.append(_callee_digest([value]))
+            elif isinstance(value, np.ndarray):
+                # Arrays computed by LAPACK at import (such as quadrature nodes and weights)
+                # can differ in their last digits across machines, so hash six significant digits.
+                parts.append(f"{name}={[f'{v:.6g}' for v in value.ravel().tolist()]}")
             elif isinstance(value, int | float | tuple) or hasattr(value, "tolist"):
                 parts.append(f"{name}={getattr(value, 'tolist', lambda: value)()!r}")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
@@ -1080,8 +1147,9 @@ def render(derived: Derived, primitives_text: str) -> str:
     engine_digest = (
         _callee_digest(
             [
-                getattr(importlib.import_module(e.module), e.name)
+                getattr(importlib.import_module(e.module), name)
                 for e in sorted(engines, key=lambda e: (e.module, e.name))
+                for name in filter(None, (e.name, e.level))
             ]
         )
         if engines
@@ -1107,7 +1175,8 @@ def render(derived: Derived, primitives_text: str) -> str:
     if primitives:
         header.append(f"from {PRIMITIVES_MODULE} import {', '.join(primitives)}")
     for engine in sorted(engines, key=lambda e: (e.module, e.name)):
-        header.append(f"from {engine.module} import {engine.name}")
+        names = ", ".join(filter(None, (engine.name, engine.level)))
+        header.append(f"from {engine.module} import {names}")
     header += [
         "",
         f"PARAMETERS = {declaration.parameters!r}",
