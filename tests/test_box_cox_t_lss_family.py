@@ -15,6 +15,7 @@ from sklearn.model_selection import KFold
 import superglm as sg
 from superglm.distributional.checks.scores import crps_numeric
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
+from superglm.distributional.kernels import box_cox_t
 from superglm.distributional.observation import ResponseBounds
 from superglm.editor import mean_checks, threshold_checks
 from superglm.editor.checks import offered_checks
@@ -385,6 +386,76 @@ def test_normal_tails_say_so_once_and_give_the_lms_fit():
         )
 
 
+def test_levels_with_one_reading_leave_the_other_centiles_alone():
+    """One-observation groups with their own scale leave the other groups' ``BoxCoxTLSS`` centiles intact.
+
+    If this fails, one-observation levels drive the starting power to an extreme and ``fit_reml()``
+    can report convergence on a degenerate fit with wrong centiles for every group.
+    """
+    level = np.repeat(list("abcde"), [400, 200, 40, 1, 1])
+    median = np.repeat([1.5, 0.6, 0.35, 0.7, 0.8], [400, 200, 40, 1, 1])
+    z = np.random.default_rng(0).normal(size=len(level))
+    y = median * (1.0 + 0.4 * 0.4 * z) ** (1.0 / 0.4)
+    X, kept = pd.DataFrame({"g": level}), level < "d"
+    factor = [sg.cat("g", base="a")]
+    model = sg.SuperLSS(LMS, location=factor, scale=factor).fit_reml(X, y)
+    alone = sg.SuperLSS(LMS, location=factor, scale=factor)
+    alone.fit_reml(X[kept].reset_index(drop=True), y[kept])
+    assert model.result_.converged
+    theta = model.predict_parameters(X).to_numpy()
+    assert np.all(theta[:, 1] * np.abs(theta[:, 2]) < 1.0)
+    rows = X.iloc[[0, 400, 600]]
+    for p in (0.03, 0.5, 0.97):
+        np.testing.assert_allclose(
+            model.predict_quantile(rows, p), alone.predict_quantile(rows, p), rtol=5e-3
+        )
+
+
+def test_the_start_moves_each_row_by_its_own_scale_up_to_the_middle_one():
+    """The Box-Cox start shifts each row's log location by the weighted median scaled residual times ``min(scale, median(scale))``.
+
+    If this fails, the start weights, orders or scales residuals differently, letting tiny-scale or
+    huge-scale rows distort the initial state passed to the solver.
+    """
+    location, scale = np.array([1.0, 2.0, 0.5, 3.0, 1.0]), np.array([0.02, 0.2, 0.4, 0.8, 4.0])
+    count, step = np.array([3, 1, 1, 3, 2]), np.array([0.02, 0.2, 0.4, 0.4, 0.4])
+    # Scaled residuals: -1 (weight 2), -0.5 (1), 0.25 (1), 0.75 (3, crosses half of 10), 3 (3).
+    x = np.array([3.0, -0.5, 0.25, 0.75, -1.0]) * step
+    shift, factor, power, _ = box_cox_t.box_cox_start(x, scale, count, heavy=False)
+    assert shift == pytest.approx(0.75)
+    left = x - 0.75 * step
+    z = (np.expm1(power * left) / power if power else left) / scale
+    assert factor == pytest.approx(np.sqrt(np.average(z**2, weights=count)))
+    y, theta = location * np.exp(x), np.column_stack([location, scale, np.zeros(5)])
+    plan = LMS.bind_likelihood(y, weights(count), COMPLETE_OBSERVATION)
+    (start,) = LMS.starts_at(y, plan, theta)
+    np.testing.assert_allclose(start.theta[:, 0], location * np.exp(0.75 * step))
+    np.testing.assert_allclose(start.theta[:, 1], scale * factor)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_scale_slope_on_a_skewed_covariate_starts(method):
+    """Pins that a ``BoxCoxTLSS`` scale slope on a right-skewed covariate starts without overflowing and recovers centiles on ordinary rows.
+
+    If this fails, rows with a huge starting scale overflow their initial location and the fit
+    raises or fails to converge.
+    """
+    rng = np.random.default_rng(10060)
+    x = np.exp(rng.normal(0.0, 1.2, 400))
+    truth = [np.exp(1.0 + 0.05 * np.minimum(x, 12.0)), np.exp(-2.0 + 0.25 * np.minimum(x, 12.0))]
+    truth = np.column_stack([*truth, np.full(400, 0.5)])
+    y = LMS.quantile(np.clip(rng.uniform(size=400), 1e-6, 1.0 - 1e-6), truth)
+    X = pd.DataFrame({"x": x})
+    model = getattr(sg.SuperLSS(LMS, location=["x"], scale=["x"]), method)(X, y)
+    assert model.result_.converged
+    rows = np.argsort(x)[[40, 200, 320]]
+    for p in (0.1, 0.5, 0.9):
+        np.testing.assert_allclose(
+            model.predict_quantile(X.iloc[rows], p), LMS.quantile(p, truth[rows]), rtol=0.1
+        )
+
+
 @FORMS
 def test_responses_crowded_at_zero_end_with_the_right_centiles(family):
     """Responses crowded towards 0 still produce accurate centiles, CDF and CRPS alongside one limit warning.
@@ -507,11 +578,16 @@ def test_a_wide_scale_the_rows_determine_keeps_every_error(method):
 
 @pytest.mark.parametrize("base", ["a", "b"])
 @pytest.mark.parametrize("own_power", [True, False], ids=["own powers", "one power"])
-def test_a_lone_reading_leaves_the_other_groups_their_errors(own_power, base):
+def test_a_lone_reading_leaves_the_other_groups_their_errors(own_power, base, monkeypatch):
     """A single-observation level at the Box-Cox limit must blank only itself and any diverging level, leaving healthy groups their standard errors under any reference.
 
-    If this fails, healthy groups lose their standard errors alongside a lone observation.
+    If this fails, healthy groups lose their standard errors alongside a lone observation. Under
+    per-level powers the start is forced to a large power so the lone level reaches the limit
+    instead of staying at its reading.
     """
+    if own_power:
+        start = (0.0, 1.0, 3.0, np.inf)
+        monkeypatch.setattr(box_cox_t, "box_cox_start", lambda *args: start)
     laws = (
         [(10.0, 0.3, 1.5), (12.0, 0.33, 1.35)]
         if own_power

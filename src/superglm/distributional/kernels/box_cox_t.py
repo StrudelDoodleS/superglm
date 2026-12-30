@@ -357,14 +357,24 @@ _START_BENDS = (-1.0, -0.6, -0.35, -0.2, -0.1, 0.0, 0.1, 0.2, 0.35, 0.6, 1.0)
 
 
 def box_cox_start(x: NDArray, scale: NDArray, mass: NDArray, heavy: bool) -> tuple[float, ...]:
-    """Estimate constant ``(location_factor, scale_factor, power, df)`` from log residuals ``x = log(y / location)``.
+    """Estimate ``(shift, scale_factor, power, df)`` from log residuals ``x = log(y / location)``.
 
-    Evaluates the grid of trial powers at each power's optimal scale (and ``df`` when ``heavy``)
-    and returns the highest-likelihood candidate.
+    ``shift`` is the ``mass``-weighted median of ``x / own`` with
+    ``own = min(scale, median(scale))``; callers move each row's log location
+    by ``shift * own``. Scaling by ``scale`` keeps near-zero-scale rows
+    (such as single-observation levels) from moving many scales away and
+    dictating the trial power; limiting ``own`` to ``median(scale)`` avoids
+    overflow on rows whose starting scale is far above the median.
+
+    Searches the trial-power grid at each power's optimal ``scale_factor``
+    (and ``df`` when ``heavy`` is true) and returns the highest-likelihood
+    candidate.
     """
-    order, mass = np.argsort(x), mass / np.sum(mass)
-    centre = x[order][np.searchsorted(np.cumsum(mass[order]), 0.5)]
-    x, typical = x - centre, float(np.median(scale))
+    typical, mass = float(np.median(scale)), mass / np.sum(mass)
+    own = np.minimum(scale, typical)
+    order = np.argsort(x / own)
+    centre = (x / own)[order][np.searchsorted(np.cumsum(mass[order]), 0.5)]
+    x = x - centre * own
     best = (-np.inf, 0.0, 1.0, 1.0, np.inf)
     for power in np.array(_START_BENDS) / typical:
         z = (np.expm1(power * x) / power if power else x) / scale
@@ -379,4 +389,4 @@ def box_cox_start(x: NDArray, scale: NDArray, mass: NDArray, heavy: bool) -> tup
         value -= law_jets(_law(law), "kept", 0, np.ones(1), law)[0][0][0]
         best = max(best, (value, centre, factor, power, df))
     _, centre, factor, power, df = best
-    return float(np.exp(centre)), float(factor), float(power), float(df)
+    return float(centre), float(factor), float(power), float(df)

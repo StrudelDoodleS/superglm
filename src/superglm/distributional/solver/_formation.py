@@ -32,7 +32,7 @@ unavailable, and the terminal decision is then the formed one, as before.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
 import numpy as np
@@ -91,6 +91,10 @@ class CurvatureFormation:
     ``"dense"`` when the dense predictor matrices formed the curvature, so the
     absolute design is ``|toarray()|`` itself; ``range_geometry`` records how
     the chunk stream evaluated its predictors, so a row pass replays it.
+    When ``solver._holding`` transforms the data curvature into
+    ``T' H T + A``, ``change`` holds ``(columns, T_block, A_block)``, where
+    ``T`` is the identity and ``A`` is zero outside ``columns``, and
+    ``majorant`` bounds ``T' H T``.
     """
 
     rows: int
@@ -99,6 +103,22 @@ class CurvatureFormation:
     majorant: NDArray[np.float64] = field(repr=False)
     route: Literal["dense", "chunked"]
     range_geometry: bool = False
+    change: tuple[NDArray[np.intp], NDArray, NDArray] | None = field(default=None, repr=False)
+
+    def changed(self, columns: NDArray, turn: NDArray, added: NDArray) -> CurvatureFormation:
+        """Return these statistics transformed for ``T' H T + A``, recording ``change``.
+
+        Bounds the transformed diagonal majorant by Cauchy-Schwarz,
+        ``(|T|' W |T|)_ii <= (sum_j |T_ji| sqrt(W_jj))^2``, leaving directly
+        set columns (zero column in ``turn``) with zero row-sum majorant.
+        Inflates the majorant so the row-sum rounding factor in
+        :func:`certificate.formation_bound` (at least ``rows``) also covers
+        forming ``T' H T + A`` and this bound's own arithmetic.
+        """
+        majorant, root = np.array(self.majorant), np.sqrt(self.majorant[columns])[:, None]
+        majorant[columns] = np.sum(np.where(turn == 0.0, 0.0, np.abs(turn) * root), axis=0) ** 2
+        majorant *= (1.0 + (2 * len(columns) + 3) / self.rows) * (1.0 + gamma(2 * len(columns) + 9))
+        return replace(self, majorant=majorant, change=(columns, turn, added))
 
     __hash__ = None
 

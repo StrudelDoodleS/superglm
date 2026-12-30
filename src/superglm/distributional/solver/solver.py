@@ -117,6 +117,7 @@ from superglm.solvers._structured.arrow import (
     row_maxima,
     scaled,
     turned,
+    with_block,
 )
 from superglm.solvers.rank import (
     RankDecomposition,
@@ -1164,58 +1165,50 @@ def _holding(
     ``log|H|`` covers integrated columns only. Otherwise subtracts the slopes
     (and any ``held_bend`` quadratic slope and curvature at ``coefficients``).
     Projects out directions dropped by ``StackedLayout.informed`` so the rank check
-    treats them as aliased. Raw held score and curvature columns stay in ``held``.
+    treats them as aliased, keeps raw held columns in ``held``, and records the
+    transformation on ``formation`` so a terminal row pass rebuilds this matrix.
     """
-    layout, held = context.layout, list(context.layout.held)
+    layout, held = context.layout, np.array(context.layout.held, dtype=np.intp)
     score, penalized = geometry.score_data.copy(), geometry.score_penalized.copy()
-    curvature, units = geometry.data_curvature, np.ones(layout.n_coefficients)
-    formation = geometry.formation
+    # The curvature becomes ``T' H T + A``: ``turn`` and ``added`` are ``T`` and ``A`` on ``at``.
+    curvature, formation = geometry.data_curvature, geometry.formation
+    at, turn, added = held, np.eye(len(held)), np.zeros((len(held),) * 2)
     if layout.held_slopes is not None:
         slopes = np.nan_to_num(layout.held_slopes)  # As in ``StackedLayout.tilt``.
         if layout.held_bend is not None:
-            bend, centre = layout.held_bend
-            slopes = slopes + bend @ (coefficients[held] - centre)
-            curvature = turned(curvature, np.array(held), np.eye(len(held)), bend)
+            added, centre = layout.held_bend
+            slopes = slopes + added @ (coefficients[held] - centre)
         for values in (score, penalized):
             values[held] -= slopes
-    elif held:
+    elif held.size:
         score[held] = penalized[held] = 0.0
+        turn, added = added, turn
+        units = np.ones(len(score))
         units[held] = np.inf
         curvature = scaled(curvature, units)
-        diagonal = np.array(curvature.diagonal())
-        diagonal[held] = 1.0
-        if isinstance(curvature, Arrow):
-            curvature = curvature.with_diagonal(diagonal)
-        else:
-            np.fill_diagonal(curvature, diagonal)
     if layout.informed is not None:
-        # Drop formation bounds: row sums still carry curvature along projected-out directions.
-        (at, _, turn), formation = layout.informed, None
-        curvature = turned(curvature, at, turn)
+        at, _, turn = layout.informed
+        curvature, own = turned(curvature, at, turn), turn[np.searchsorted(at, held)]
+        added = own.T @ added @ own
         for values in (score, penalized):
             values[at] = turn.T @ values[at]
+    added = 0.5 * (added + added.T)
     return DenseJointGeometry.taking(
         score_data=score,
         score_penalized=penalized,
-        data_curvature=curvature,
+        data_curvature=with_block(curvature, at, added),
         penalty=geometry.penalty,
-        formation=formation and partial(_set_exactly, formation, np.isinf(units)),
-        held=(geometry.score_data[held], geometry.data_curvature[:, np.asarray(held)])
-        if held
-        else None,
+        formation=formation and partial(_changed, formation, at, turn, added),
+        held=(geometry.score_data[held], geometry.data_curvature[:, held]) if held.size else None,
     )
 
 
-def _set_exactly(
-    formation: CurvatureFormation | Callable[[], CurvatureFormation], columns: NDArray
+def _changed(
+    formation: CurvatureFormation | Callable[[], CurvatureFormation], *change: NDArray
 ) -> CurvatureFormation:
-    """Return ``formation`` with zero formation bound in ``columns`` set directly rather than summed.
-
-    Clearing row-sum error prevents a large-unit held column from failing the rank
-    check against its unit diagonal curvature.
-    """
+    """Return ``formation`` transformed for ``change``, evaluating it first if deferred."""
     formed = formation if isinstance(formation, CurvatureFormation) else formation()
-    return replace(formed, majorant=np.where(columns, 0.0, formed.majorant))
+    return formed.changed(*change)
 
 
 def _geometry(

@@ -437,6 +437,100 @@ def _near_pair(discrete):
 
 
 @pytest.mark.parametrize("discrete", [True, False], ids=["chunked", "dense"])
+@pytest.mark.parametrize("extra", ["", "a lone level", "a lone reference", "a smooth scale"])
+def test_the_row_pass_rebuilds_the_matrix_it_decides(terminal, monkeypatch, extra, discrete):
+    """The terminal row pass must rebuild the held, bent and projected curvature matrix that ``fit_reml()`` decides.
+
+    If this fails, row-pass certification evaluates the raw curvature instead of the held or
+    projected matrix, giving the wrong rank, REML log-determinant or standard errors. Forces a wide
+    formation bound so every decision runs the row pass and probes three random directions per pass.
+    """
+    decisions, _ = terminal
+    certify = certificate.decompose_symmetric_deflated
+    asked = []
+
+    def probed(matrix, project, **kwargs):
+        scale = np.sqrt(np.diag(matrix))
+        basis = np.random.default_rng(len(asked)).normal(size=(len(matrix), 3))
+        basis = np.divide(basis, scale[:, None], out=np.zeros_like(basis), where=scale[:, None] > 0)
+        block, cross, block_bound, cross_bound = project(basis)
+        asked.append(len(matrix))
+        np.testing.assert_allclose(block, basis.T @ matrix @ basis, atol=1e-9)
+        read = scale > 0
+        off = (cross - matrix @ basis)[read] / scale[read, None]
+        np.testing.assert_allclose(off, 0.0, atol=1e-9)
+        assert np.all(block_bound < 1e-9)
+        assert np.all(cross_bound[read] < 1e-9 * scale[read, None])
+        return certify(matrix, project, **kwargs)
+
+    monkeypatch.setattr(certificate, "decompose_symmetric_deflated", probed)
+    monkeypatch.setattr(certificate, "formation_bound", lambda *args, **kwargs: 2.0)
+    rng = np.random.default_rng(0)
+    sizes = [60, 30, 10] + [1] * extra.startswith("a lone")
+    level = np.repeat(np.arange(len(sizes)), sizes)
+    frame = pd.DataFrame({"g": level.astype(str), "x": rng.uniform(size=len(level))})
+    y = np.array([1.0, 2.0, 4.0, 3.0])[level] + np.sin(5.0 * frame.x.to_numpy())
+    y = y + np.array([0.5, 1.0, 0.2, 0.5])[level] * rng.normal(size=len(level))
+    family = GaussianLS()
+    base = "3" if extra == "a lone reference" else "0"
+    scale = [cat("g", base=base)] + [s("x", k=6)] * (extra == "a smooth scale")
+    model = SuperLSS(
+        family, family.location(cat("g"), s("x", k=6)), family.scale(*scale), discrete=discrete
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit_reml(frame, y)
+    held = [r for r in decisions if r[2]["layout"].held]
+    assert len(asked) >= len(held)
+    for decision, formation, kwargs, out in held:
+        own, _, added = formation.change
+        summed = np.diag(kwargs["penalized"]) - np.diag(kwargs["penalty"])
+        summed[own] -= np.diag(added)
+        assert np.all(formation.majorant >= summed - 1e-9 * np.max(summed))
+        if kwargs["layout"].held_slopes is None:
+            assert not formation.majorant[own].any()  # Directly set columns carry no row-sum error.
+        matrix, inverse = np.asarray(decision.matrix), out.decomposition.pseudo_inverse()
+        scale = np.sqrt(np.diag(matrix)[np.diag(matrix) > 0])
+        kept = matrix[np.ix_(np.diag(matrix) > 0, np.diag(matrix) > 0)] / np.outer(scale, scale)
+        assert out.decomposition.rank == np.linalg.matrix_rank(kept, hermitian=True, tol=1e-10)
+        np.testing.assert_allclose(matrix @ inverse @ matrix, matrix, atol=1e-8 * scale.max() ** 2)
+        if out.decomposition.rank == len(matrix):
+            logdet = np.linalg.slogdet(matrix)[1]
+            assert out.decomposition.log_pdet == pytest.approx(logdet, abs=1e-8)
+    _, formation, kwargs, _ = _main(decisions, model._require_fitted().layout.n_coefficients)
+    last, (columns, turn, added) = kwargs["layout"], formation.change
+    bend, at = np.zeros_like(turn), np.searchsorted(columns, last.held)
+    bend[np.ix_(at, at)] = last.held_bend[0]
+    assert np.max(np.abs(bend)) > 0.1
+    np.testing.assert_allclose(added, turn.T @ bend @ turn, atol=1e-9)
+    if extra.startswith("a lone"):
+        assert np.linalg.matrix_rank(last.informed[2]) < len(last.informed[2])
+    if extra == "a smooth scale":
+        assert any(kwargs["face"] is not None for _, _, kwargs, _ in held)
+
+
+def test_a_scale_slope_keeps_its_error_far_from_the_origin():
+    """A ``fit_reml()`` scale slope must keep the same standard error whether its covariate sits near ``1e6`` or is centred.
+
+    If this fails, the row pass triggered by a large covariate origin drops the REML bend on the
+    scale block in the final refit and reports the wrong standard error.
+    """
+    rng = np.random.default_rng(314)
+    x = 1e6 + rng.normal(size=120)
+    level = np.repeat(np.arange(30), 4)
+    y = rng.normal(size=120) * np.exp(-0.5 + 0.1 * (x - x.mean()))
+    y = y + rng.normal(0.0, 2.0, 30)[level]
+    errors = []
+    for column in (x, x - x.mean()):
+        frame = pd.DataFrame({"g": level.astype(str), "x": column})
+        model = SuperLSS(GaussianLS(), location=[cat("g")], scale=["x"]).fit_reml(frame, y)
+        assert model.result_.converged
+        errors.append(np.sqrt(model.covariance_[-1, -1]))
+    assert errors[1] == pytest.approx(0.08808, rel=1e-3)
+    assert errors[0] == pytest.approx(errors[1], rel=1e-3)
+
+
+@pytest.mark.parametrize("discrete", [True, False], ids=["chunked", "dense"])
 def test_near_pair_keeps_rank_with_exact_variance(terminal, monkeypatch, discrete):
     decisions, calls = terminal
     # The dense route's row pass streams blocks of rows; force several.

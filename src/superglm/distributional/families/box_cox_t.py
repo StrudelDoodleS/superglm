@@ -204,7 +204,8 @@ class BoxCoxTLSS(
     def starts_at(self, y, plan, theta, design=None) -> tuple[InitialParameterState, ...]:
         """Build candidate starting states from the log-scale start-law fit ``theta``.
 
-        On complete data, rescales ``location`` and ``scale`` and picks a shared
+        On complete data, shifts each row's log ``location`` in proportion to its
+        scale (up to the median scale), rescales ``scale`` and picks a shared
         ``power`` (and ``df``) from the log residuals. On censored or truncated
         data, keeps ``theta`` directly because the start law already fits ``df``
         to the observed bounds. When ``heavy_tails=True`` and more than half of
@@ -215,7 +216,8 @@ class BoxCoxTLSS(
         if plan.observation.is_complete:
             x = np.log(y[rows] / location[rows])
             shift, factor, *shape = law.box_cox_start(x, scale[rows], mass[rows], self.heavy_tails)
-            starts = [self._state(location * shift, scale * factor, *shape)]
+            moved = location * np.exp(shift * np.minimum(scale, np.median(scale[rows])))
+            starts = [self._state(moved, scale * factor, *shape)]
         if self.heavy_tails and (value := _majority(y, plan)) is not None:
             starts.append(self._state(np.full(len(y), value), 1e-3 * scale, 0.0, 1.2))
         return tuple(starts)

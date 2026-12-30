@@ -18,8 +18,11 @@ module supplies that routine's two inputs at the terminal state:
 
 ``H`` is the exact matrix of the stored design (its stored factors multiplied
 exactly; on the dense route its dense predictor matrices), the computed
-channels and the stored penalty.  Errors in evaluating the channels are
-outside the certificate.
+channels and the stored penalty.  Where the solver holds, tilts or projects
+out coefficients (``CurvatureFormation.change``), the decided matrix replaces
+the data curvature ``H_data`` with ``T' H_data T + A``: the row pass applies
+the rows to ``T B`` instead of ``B``, and ``A`` is added to the penalty.
+Errors in evaluating the channels are outside the certificate.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from superglm.solvers._structured.arrow import (
     Matrix,
     kept,
     row_counts,
+    with_block,
 )
 from superglm.solvers.rank import (
     SymmetricGreyProjection,
@@ -297,7 +301,10 @@ def project_terminal_curvature(
 
     ``basis`` is in the decided matrix's coordinates; under a face it is
     lifted to ``N B`` first, with ``|fl(N B) - N B| <= gamma_(p_r) |N| |B|``
-    carried as ``lift``.  Per row block ``T_k = X_k B_k`` through the
+    carried as ``lift``.  When ``formation.change`` records
+    ``T' H_data T + A``, the rows evaluate ``T`` on the lifted basis and
+    ``T'`` multiplies the resulting data cross term; the caller has already
+    folded ``A`` into ``penalty``.  Per row block ``T_k = X_k B_k`` through the
     design's own products, ``|fl(T_k) - X_k (N B)_k| <= Delta_k = X^abs_k
     (gamma_q |B_k| + lift_k)`` with ``q = product_roundings`` (the factor
     chain, the coefficient sum, the groups' sum and the intercept).  Then,
@@ -331,6 +338,14 @@ def project_terminal_curvature(
         lift = (np.abs(null) @ np.abs(values)) * (
             gamma(null.shape[1]) * (1.0 + gamma(null.shape[1] + 2))
         )
+    seen, seen_lift = lifted, lift
+    if formation.change is not None:
+        # Evaluate the rows on ``T B`` and apply ``T'`` to ``cross``; ``A`` is already in ``penalty``.
+        columns, turn, _ = formation.change
+        turning = gamma(len(columns) + 2)
+        seen, seen_lift = lifted.copy(), lift.copy()
+        seen[columns] = turn @ lifted[columns]
+        seen_lift[columns] = np.abs(turn) @ (lift[columns] + turning * np.abs(lifted[columns]))
     absolute = np.abs(lifted)
     pairs = packed_pairs(len(layout.predictors))
     channel_of = {}
@@ -345,14 +360,14 @@ def project_terminal_curvature(
     cross_delta = np.zeros((width, grey))
     product_gamma = gamma(product_roundings)
     inflation = 1.0 + gamma(product_roundings + 2)
-    perturbation = product_gamma * absolute + lift
+    perturbation = product_gamma * np.abs(seen) + seen_lift
     total_rows = 0
     chunks = 0
     for row_block in rows:
         chunks += 1
         total_rows += row_block.stop - row_block.start
         curvature = np.asarray(row_block.curvature, dtype=np.float64)
-        products = [row_block.products(k, lifted) for k in range(k_parameters)]
+        products = [row_block.products(k, seen) for k in range(k_parameters)]
         magnitudes = [np.abs(product) for product in products]
         deltas = [row_block.abs_products(k, perturbation) * inflation for k in range(k_parameters)]
         for index, (k, j) in enumerate(pairs):
@@ -393,6 +408,11 @@ def project_terminal_curvature(
     cross_bound = (
         gamma(cross_roundings) * cross_gamma + (1.0 + gamma(cross_roundings)) * cross_delta
     )
+    if formation.change is not None:
+        cross_bound[columns] = np.abs(turn).T @ (
+            cross_bound[columns] + turning * np.abs(cross[columns])
+        )
+        cross[columns] = turn.T @ cross[columns]
 
     penalty_matrix = np.asarray(penalty, dtype=np.float64)
     absolute_penalty = np.abs(penalty_matrix)
@@ -448,6 +468,9 @@ def certify_terminal_rank(
     matrix = decision.matrix
     if formation is None or matrix is None or decision.decomposition is None:
         return decision
+    if formation.change is not None:
+        columns, _, added = formation.change
+        penalty = with_block(penalty, columns, added)
     blocks = [state.coefficient_slice for state in layout.predictors]
     bound = formation_bound(
         formation, penalized, penalty, blocks, face=face, reduced=None if face is None else matrix
