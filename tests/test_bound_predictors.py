@@ -9,6 +9,7 @@ from superglm.distributional.families.generalized_gamma import GeneralizedGammaL
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
+from superglm.distributional.families.shash import SHASHLSS
 from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.families.tweedie import TweedieLSS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
@@ -35,6 +36,7 @@ _BETA = ("mean", "precision", "zero_odds", "one_odds")
 _MIXTURE = ("mean", "high_share", "mean_ratio", "scale")
 _MIXTURE_SCALES = ("mean", "high_share", "mean_ratio", "low_scale", "high_scale")
 _GB2 = ("scale", "shape", "tail")
+_SHASH = ("location", "scale", "skew", "tail")
 _FAMILY_HELPERS = [
     (GB2LSS(), ("mean", *_GB2), ("mean", *_GB2)),
     (GB2LSS(parametrisation="location"), ("location", *_GB2), ("location", *_GB2)),
@@ -62,6 +64,7 @@ _FAMILY_HELPERS = [
         ("location", "scale", "skew"),
         ("location", "scale", "skew"),
     ),
+    (SHASHLSS(), _SHASH, _SHASH),
     (TwoPieceNormalLSS(), ("location", "scale", "skew"), ("location", "scale", "skew")),
 ]
 

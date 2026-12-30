@@ -22,6 +22,7 @@ better. A difference is reported with its paired standard error, as
 | `GammaLS` | `GeneralizedGammaLSS` | `shape = scale` (Prentice's `Q = σ`; the CV is `σ`) | `test_generalized_gamma_at_shape_equal_scale_is_the_gamma_family` |
 | `LogNormalLS` | `GeneralizedGammaLSS` | `shape = 0`, a limit of the generalized gamma's formulas rather than a value you substitute | `test_log_normal_equals_the_generalized_gamma_at_shape_zero` |
 | `LogNormalLS` | `TwoPieceLogNormalLSS` | `skew = 0` | `test_log_normal_equals_the_two_piece_log_normal_at_zero_skew` |
+| `GaussianLS` | `SHASHLSS` | `skew = 0`, `tail = 1` | `test_normal_data_give_the_gaussian_curve` |
 | `GaussianLS` | `TwoPieceNormalLSS` | `skew = 0` | `test_two_piece_normal_at_zero_skew_is_the_gaussian_family` |
 
 Each test checks that the two families give the same row log-likelihood and

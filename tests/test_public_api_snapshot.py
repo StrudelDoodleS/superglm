@@ -127,6 +127,7 @@ PUBLIC_API = [
     "ResidualBins",
     "Ridge",
     "SCOPRetiredWarning",
+    "SHASHLSS",
     "SandwichCovariance",
     "ScoreLadder",
     "ScoreTestZIResult",

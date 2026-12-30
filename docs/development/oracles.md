@@ -147,6 +147,10 @@ Every density below, together with its derivatives, is checked on every pull req
 | `LomaxLSS` | own reference | A small fit against SciPy's optimiser on the textbook density | `test_declared_scalar_vertical_slice.py` | PR |
 | `LogLogisticLSS` | own reference | As `LomaxLSS` | the same | PR |
 | | flexsurv | A slope in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
+| `SHASHLSS` | mpmath | Row law to order 4 and censored, truncated or narrow windows to order 3 (40–50 digits); moments, quantiles and expected shortfall | `test_shash_lss_family.py` | PR |
+| | mgcv 1.9-3 (`shash`, `phiPen = 0`), gamlss 5.5-5 (`SHASHo2`) | A line and a factor in `location` alone, where the median form is the same model: slopes (`1e-7` mgcv, `1e-5` gamlss), standard errors (`1e-6`), log-likelihood (`1e-6`) and mapped constants (`1e-6`), recorded from black-box runs | `test_shash_lss_family.py` | PR |
+| | own reference | 75 rows to order 4 (210-digit arithmetic: derivatives `9e-13`, windows `3e-13`, mean `4e-14`, CRPS `2e-9`); regressions without `skew` terms within `4e-12` in log-likelihood and `1e-6` relative SEs; all 40 awkward designs converge (36 within `1e-6`, four within `1.6e-5`); REML smooth within `7e-4` | | by hand, 30 December 2026 |
+| | none | Terms in `scale`, `skew` or `tail` define a different regression model from mgcv's `shash` and gamlss's `SHASHo2`, so no outside package checks them | | |
 | `TwoPieceNormalLSS` | gamlss, gamlss.dist density | A slope in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
 | `TwoPieceLogNormalLSS` | none | Without skew it is `LogNormalLS`, which is our own code | | |
 | `MultinomialLSS` | statsmodels, scikit-learn | Plain model: log-odds 1e-8, standard errors 1e-6 | `test_multinomial_engines.py` | PR |

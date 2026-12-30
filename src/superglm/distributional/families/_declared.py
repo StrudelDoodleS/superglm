@@ -315,6 +315,8 @@ class DeclaredScalarFamily:
     @property
     def response_support(self) -> ParameterSupport:
         """The response's support: from ``spec.response_lower`` up, closed there if declared so."""
+        if self.spec.response_lower == -np.inf:
+            return ParameterSupport()
         return ParameterSupport(
             lower=self.spec.response_lower, lower_inclusive=self.spec.response_lower_inclusive
         )

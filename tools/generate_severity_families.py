@@ -699,6 +699,64 @@ STUDENT_T = Declaration(
     ),
 )
 
+
+def _mp_lean_arcsinh(z, rho, upper):
+    if not z:
+        return mp.mpf(1)
+    side = mp.sign(z)
+    root = mp.sqrt((z + rho) ** 2 + 1 - rho**2)
+    return side * mp.log((abs(z) + side * rho + root) / (1 + side * rho)) / z
+
+
+LEAN_ARCSINH = Engine(
+    "lean_arcsinh_into",
+    "superglm.distributional.kernels._lean_arcsinh",
+    reference=_mp_lean_arcsinh,
+    work="WORK_SIZE",
+)
+
+
+def _shash_normal(y, location, scale, skew, tail):
+    """Return ``W`` such that ``sinh(W)`` is standard normal under the median sinh-arcsinh law."""
+    r = ratio(y - location, scale)
+    return r * LEAN_ARCSINH(tail * r, skew, upper=True)
+
+
+def _shash_log_density(y, location, scale, skew, tail):
+    """Return ``log cosh(W) - sinh(W)**2 / 2 - log(R) - log(scale)`` without its additive constants.
+
+    ``R**2 = (tail * r + skew)**2 + 1 - skew**2`` and ``dW/dr = 1 / R``. The caller's carrier
+    holds the omitted constant ``1/4 - log(2) - log(2 * pi) / 2``.
+    """
+    w = _shash_normal(y, location, scale, skew, tail)
+    log_cosh = softplus(2 * w) - w
+    half_square = (sp.exp(2 * w) + sp.exp(-2 * w)) / 8
+    square = (tail * ratio(y - location, scale) + skew) ** 2 + (1 - skew) * (1 + skew)
+    return log_cosh - half_square - sp.log(square) / 2 - sp.log(scale)
+
+
+def _shash_tail(sign: int):
+    def tail_of(*arguments):
+        w = _shash_normal(*arguments)
+        return lphi(0, sign * (sp.exp(w) - sp.exp(-w)) / 2)
+
+    return tail_of
+
+
+SHASH = Declaration(
+    name="shash",
+    parameters=("location", "scale", "skew", "tail"),
+    real=("location", "skew"),
+    support="real",
+    log_density=_shash_log_density,
+    log_survival=_shash_tail(-1),
+    log_cdf=_shash_tail(1),
+    doc=(
+        "Row kernels for the sinh-arcsinh normal (Jones and Pewsey 2009) in median coordinates:\n"
+        "``sinh(W)`` is standard normal and ``y = location + scale * (sinh(tail * W) + skew * (cosh(tail * W) - 1)) / tail``."
+    ),
+)
+
 DECLARATIONS = (
     GAMMA,
     GAMMA_LOG,
@@ -713,6 +771,7 @@ DECLARATIONS = (
     LOG_LOGISTIC,
     POISSON,
     STUDENT_T,
+    SHASH,
 )
 
 
@@ -917,8 +976,9 @@ def emit_kernel(
     # before the first use and CSE shares the same value across all orders.
     for argument in arguments:
         for atom in argument.atoms(sp.Function) & outputs.keys():
-            if not isinstance(atom, _UnaryJet) or atom.args[0] != 0:
-                raise ValueError("a nested jet argument must use a unary jet's value channel")
+            value = isinstance(atom, _UnaryJet) and atom.args[0] == 0
+            if not value and getattr(atom, "orders", None) != (0, 0):
+                raise ValueError("a nested jet argument must use a jet's or engine's value channel")
     arguments = [argument.xreplace(outputs) for argument in arguments]
     expressions = [expression.xreplace(outputs) for expression in expressions]
     expressions, residuals = _bind_piece(expressions)

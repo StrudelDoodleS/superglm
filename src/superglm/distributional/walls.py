@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -9,6 +10,8 @@ from numpy.typing import NDArray
 
 from superglm.distributional.family import WallDisclosingFamily
 from superglm.distributional.layout import PredictorState, StackedLayout, predictor_values
+from superglm.distributional.predictor import PredictorExecutionPlan
+from superglm.distributional.results.solver import DenseSolverResult
 from superglm.links import outside_eta_domain
 
 # Within this fraction of the distance between its walls, of either one, a
@@ -122,3 +125,53 @@ def outward_step(rows: WallRows, step: NDArray) -> NDArray[np.float64]:
         state, each = rows.slope
         move = move + each * predictor_values(state, step[state.coefficient_slice])
     return np.where(rows.upper_side, move, -move)
+
+
+def _limited(
+    family: Any, layout: StackedLayout, fit: DenseSolverResult, y: NDArray, plan: Any
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Return ``(some, every)`` coefficient masks from ``family.limited_rows``.
+
+    ``some`` marks coefficients of any parameter with at least one limited row; ``every`` marks
+    coefficients whose non-zero design rows are all marked limited.
+    """
+    some, every = np.zeros((2, layout.n_coefficients), dtype=np.bool_)
+    if fit.theta is not None and hasattr(family, "limited_rows"):
+        for state, rows in zip(layout.predictors, family.limited_rows(fit.theta, y, plan).T):
+            if np.any(rows):
+                own = state.coefficient_slice
+                moments = PredictorExecutionPlan(state.design, state.intercept_index is not None)
+                some[own] = True
+                every[own] = moments.diagonal_moment(1.0 * ~rows).diagonal() == 0.0
+    return some, every
+
+
+def limited_columns(
+    family: Any, layout: StackedLayout, fit: DenseSolverResult, y: NDArray, plan: Any
+) -> NDArray[np.bool_]:
+    """Return a mask of coefficients already disclosed by the family's limit notes.
+
+    Includes coefficients that move only rows marked by ``family.limited_rows`` and held
+    coefficients left without an estimate in a parameter that has marked rows.
+    """
+    some, every = _limited(family, layout, fit, y, plan)
+    lost = np.zeros(layout.n_coefficients, dtype=np.bool_)
+    lost[list(layout.held)] = np.isnan(layout.held_slopes or np.zeros(len(layout.held)))
+    return every | (some & lost)
+
+
+def without_limits(
+    family: Any, layout: StackedLayout, fit: DenseSolverResult, y: NDArray, plan: Any
+) -> StackedLayout:
+    """Return ``layout`` with ``NaN`` in ``held_slopes`` where a held column moves only limited rows.
+
+    Bounded parameters retain their finite slopes, matching ``slopes_left``.
+    """
+    ended = _limited(family, layout, fit, y, plan)[1]
+    for state, parameter in zip(layout.predictors, family.parameters, strict=True):
+        if parameter.support.upper is not None:
+            ended[state.coefficient_slice] = False
+    if not np.any(ended):
+        return layout
+    slopes = np.where(ended[list(layout.held)], np.nan, np.array(layout.held_slopes))
+    return replace(layout, held_slopes=tuple(slopes.tolist()))

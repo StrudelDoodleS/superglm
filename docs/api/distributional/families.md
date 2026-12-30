@@ -38,6 +38,9 @@ constant). Each parameter also has a helper method on the family (`location`,
   of a nonnegative severity. Both parameters have log links.
 - {py:class}`~superglm.LogLogisticLSS`: scale (the median) and positive tail
   exponent of a strictly positive severity, also known as Fisk.
+- {py:class}`~superglm.SHASHLSS`: location (median), scale, skew and tail of a
+  sinh-arcsinh normal on the real line, with tails heavier or lighter than
+  normal. See [Skewed measurements with heavy or light tails](../../how-to/fit-a-distributional-model.md#skewed-measurements-with-heavy-or-light-tails).
 - {py:class}`~superglm.TweedieLSS`: mean, dispersion and variance power of a
   nonnegative response with a point mass at zero.
 - {py:class}`~superglm.TwoPieceLogNormalLSS`: mean (or location), scale and
@@ -69,7 +72,7 @@ constant). Each parameter also has a helper method on the family (`location`,
   [Model three or more classes](../../how-to/model-more-than-two-classes.md).
 
 `GammaLS` and `LogNormalLS` are special cases of `GeneralizedGammaLSS`, and
-`GaussianLS` of `TwoPieceNormalLSS`. [Why nested families have their own
+`GaussianLS` of `TwoPieceNormalLSS` and `SHASHLSS`. [Why nested families have their own
 class](../../explanation/nested-distributional-families.md) says why each keeps
 a class and gives the evidence.
 
@@ -91,6 +94,7 @@ a class and gives the evidence.
    superglm.GeneralizedParetoLSS
    superglm.LomaxLSS
    superglm.LogLogisticLSS
+   superglm.SHASHLSS
    superglm.TweedieLSS
    superglm.TwoPieceLogNormalLSS
    superglm.TwoPieceNormalLSS
@@ -105,7 +109,7 @@ a class and gives the evidence.
 
 ## Observation and weight support
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The thirteen other scalar
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fourteen other scalar
 families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
@@ -130,6 +134,7 @@ responses additionally require matching row indices and component identities.
 | `GeneralizedParetoLSS` | refused | yes | within numerical admission |
 | `LomaxLSS` | refused | yes | admitted analytic windows only |
 | `LogLogisticLSS` | refused | yes | restricted at small shape, below |
+| `SHASHLSS` | refused | yes | yes |
 | `TwoPieceNormalLSS` | refused | yes | refused |
 | `TwoPieceLogNormalLSS` | refused | yes | refused |
 | `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` | refused | yes | complete observations only |

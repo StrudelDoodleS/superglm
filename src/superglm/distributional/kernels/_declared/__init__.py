@@ -168,6 +168,7 @@ _ROW_LAWS = (
     "log_logistic",
     "poisson",
     "student_t",
+    "shash",
     "two_piece_location",
     "two_piece_mean",
 )

@@ -31,6 +31,7 @@ _EXPORTS = {
     ),
     "PoissonLS": ("superglm.distributional.families.poisson", "PoissonLS"),
     "StudentTLSS": ("superglm.distributional.families.student_t", "StudentTLSS"),
+    "SHASHLSS": ("superglm.distributional.families.shash", "SHASHLSS"),
     "TweedieLSS": ("superglm.distributional.families.tweedie", "TweedieLSS"),
     "TwoPieceLogNormalLSS": (
         "superglm.distributional.families.two_piece",

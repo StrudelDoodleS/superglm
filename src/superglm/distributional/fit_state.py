@@ -65,6 +65,7 @@ from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.distributional.walls import (
     PRESSED_STEP,
     WallRows,
+    limited_columns,
     limited_slope,
     outward_step,
     predictor_values,
@@ -827,14 +828,16 @@ def _floor_note(
 ) -> str | None:
     """Return a warning when fitted scales sit at or near ``scale_floor``, or ``None``.
 
-    Also returns ``None`` for families that emit their own limit warnings via ``limit_notes``.
+    Also returns ``None`` for families that emit their own limit warnings via ``limit_notes``,
+    unless they opt in to keeping this warning with ``floor_note = True``.
     """
-    if hasattr(getattr(family, "base", family), "limit_notes"):
+    own = getattr(family, "base", family)
+    if hasattr(own, "limit_notes") and not getattr(own, "floor_note", False):
         return None
     for state in layout.predictors:
         if solver_result.theta is None or not isinstance(state.link, LowerBoundedLogLink):
             continue
-        if family.parameters[state.parameter_index].role != "scale":
+        if "scale" not in (family.parameters[state.parameter_index].role, state.name):
             continue
         scale, floor = solver_result.theta[:, state.parameter_index], state.link.floor
         varies = np.ptp(scale) > 1e-6 * floor  # Non-constant beyond float rounding.
@@ -1209,6 +1212,9 @@ def _disclosures(
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if excluded is not None and separated is not None:
         excluded |= separated
+    if layout is not None and excluded is not None:
+        # Exclude coefficients already covered by the family's own limit notes.
+        excluded |= limited_columns(family, layout, solver_result, response, likelihood_plan)
     if (
         isinstance(family, LimitRowDisclosingFamily)
         and solver_result.theta is not None

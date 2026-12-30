@@ -85,6 +85,7 @@ _STAGES: tuple[tuple[str, str, str, tuple], ...] = (
         (),
     ),
     ("declared_rows", "superglm.distributional.kernels.beta", "_warmup_beta", ()),
+    ("declared_rows", "superglm.distributional.kernels.shash", "_warmup_shash", ()),
     ("declared_rows", "superglm.distributional.kernels.dirichlet", "_warmup_dirichlet", ()),
     ("declared_rows", "superglm.distributional.kernels.multinomial", "_warmup_multinomial", ()),
     (

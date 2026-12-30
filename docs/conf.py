@@ -167,8 +167,8 @@ nitpick_ignore_regex = [
     # ``Splice.summary``'s return record. Like ``SuperLSS.summary``'s table it
     # is not exported, so it has no page.
     ("py:class", r"superglm\.distributional\.splice\.SpliceSummary"),
-    # Private declared-family bases shown by inheritance on LomaxLSS, LogLogisticLSS, GB2LSS
-    # and GammaMixtureLSS. These implementation classes have no reference pages.
+    # Private declared-family bases shown by inheritance on LomaxLSS, LogLogisticLSS, GB2LSS,
+    # SHASHLSS and GammaMixtureLSS. These implementation classes have no reference pages.
     (
         "py:class",
         r"superglm\.distributional\.families\._declared\.Declared"

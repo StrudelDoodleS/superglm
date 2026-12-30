@@ -15,6 +15,7 @@ import pytest
 import superglm.distributional.solver.chunks as chunking
 from superglm import (
     GB2LSS,
+    SHASHLSS,
     DirichletLSS,
     GammaLS,
     GammaMixtureLSS,
@@ -244,6 +245,7 @@ _ARRAY_FAMILIES = (
     LomaxLSS,
     NegativeBinomialLS,
     StudentTLSS,
+    SHASHLSS,
     TwoPieceNormalLSS,
     TwoPieceLogNormalLSS,
     DirichletLSS,

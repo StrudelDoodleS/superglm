@@ -33,6 +33,7 @@ from scipy import integrate, special, stats
 
 from superglm import (
     GB2LSS,
+    SHASHLSS,
     GammaLS,
     GammaMixtureLSS,
     GaussianLS,
@@ -643,6 +644,7 @@ FAMILIES = [
     pytest.param(LomaxLSS(), (2.0, 3.0), NON_NEGATIVE, id="lomax"),
     pytest.param(LogLogisticLSS(), (2.0, 3.0), POSITIVE, id="log-logistic"),
     pytest.param(TwoPieceNormalLSS(), _TWO_PIECE, REAL_LINE, id="two-piece-normal"),
+    pytest.param(SHASHLSS(), (0.4, 0.5, -0.3, 1.4), REAL_LINE, id="shash"),
     pytest.param(TwoPieceLogNormalLSS(), (3.0, 0.5, 0.3), POSITIVE, id="two-piece-log-mean"),
     pytest.param(
         TwoPieceLogNormalLSS(parametrisation="location"), _TWO_PIECE, POSITIVE, id="two-piece-log"
@@ -674,6 +676,15 @@ def _scipy_log_survival(family, theta):
             math.log(1.0 - share) + stats.gamma.logsf(t * k / low, k),
             math.log(share) + stats.gamma.logsf(t * j / (low * ratio), j),
         )
+    if name == "SHASHLSS":
+        skew, tail = theta[2], theta[3]
+
+        def survival(t):
+            a = tail * (t - first) / second + skew
+            lift = (a + math.sqrt(a * a + 1 - skew**2)) / (1 + skew)
+            return stats.norm.logsf(math.sinh(math.log(lift) / tail))
+
+        return survival
     if name == "LogNormalLS":
         median = first * math.exp(-0.5 * second**2) if form == "mean" else math.exp(first)
         return stats.lognorm(s=second, scale=median).logsf
@@ -773,6 +784,16 @@ EXTREMES = [
         TwoPieceNormalLSS(**_WIDE),
         [(m, s, e) for m in (0.0, 1.0) for s in _SCALES for e in _SKEWS],
         id="two-piece-normal",
+    ),
+    pytest.param(
+        SHASHLSS(scale_floor=0.0),
+        [
+            (m, 1.0, e, t)
+            for m in (0.0, 1e6)
+            for e in (0.0, -0.8, 1 - 2e-6)
+            for t in (1e-6, 0.01, 1, 5)
+        ],
+        id="shash",
     ),
     pytest.param(
         LogNormalLS(parametrisation="location", scale_floor=0.0),

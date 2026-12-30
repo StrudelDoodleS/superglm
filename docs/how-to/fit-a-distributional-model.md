@@ -153,6 +153,7 @@ with no terms declares an intercept-only predictor).
 | `LogNormalLS` | `mean`, `scale` | `mean`, `scale` | Response mean and standard deviation of the log response |
 | `GeneralizedGammaLSS` | `mean`, `scale`, `shape` | `mean`, `scale`, `shape` | Response mean, Prentice's sigma and Q |
 | `GB2LSS` | `mean`, `scale`, `shape`, `tail` | `mean`, `scale`, `shape`, `tail` | Response mean, Prentice's sigma and Q, and tail P (0 is generalised gamma; larger gives heavier power tails) |
+| `SHASHLSS` | `location`, `scale`, `skew`, `tail` | `location`, `scale`, `skew`, `tail` | Median (not the mean), spread at the median, skew in `(-1, 1)` (`0` symmetric) and tail weight (`1` normal, above `1` heavier, below `1` lighter) |
 | `TwoPieceNormalLSS` | `location`, `scale`, `skew` | `location`, `scale`, `skew` | Two-piece location, scale and epsilon asymmetry |
 | `TwoPieceLogNormalLSS` | `mean`, `scale`, `skew` | `mean`, `scale`, `skew` | Response mean, log-response scale and epsilon asymmetry |
 | `PoissonLS` | `mean` | `mean` | Response mean |
@@ -579,6 +580,77 @@ law that the family cannot represent.
 
 **Oracles.** `scipy.stats.lognorm(s=scale, scale=exp(location))`; gamlss
 `LOGNO` with `mu = location` and `sigma = scale`.
+
+## Skewed measurements with heavy or light tails
+
+Measurements on the real line—change in weight over a diet, body temperature, blood values or
+timing errors—often lean to one side or have heavier or lighter tails than a normal distribution.
+Under `GaussianLS`, the average can look right while the 5th and 95th percentiles miss. `SHASHLSS`
+fits Jones and Pewsey's (2009) sinh-arcsinh normal in median coordinates: `location` is always the
+median (not what `predict()` returns), `scale` is spread at the median (the standard deviation at
+`skew = 0, tail = 1`), `skew` lies in `(-1, 1)` (`0` symmetric, above `0` a longer upper tail),
+and `tail` is `1` at the normal, above `1` heavier and below `1` lighter. `predict()` returns the
+mean from all four parameters, and normal data (`skew = 0, tail = 1`) cost only wider standard
+errors. Choose `TwoPieceNormalLSS` for a skewed law with normal tails on both sides, `StudentTLSS`
+for symmetric power-law tails heavier than `SHASHLSS` reaches, and `GB2LSS` or
+`GeneralizedGammaLSS` for positive amounts.
+
+```python
+import numpy as np
+import pandas as pd
+import superglm as sg
+
+rng = np.random.default_rng(7)
+n = 4000
+X = pd.DataFrame({"age": rng.uniform(20, 75, n), "sex": rng.choice(["female", "male"], n)})
+age = X["age"].to_numpy()
+median = -3.2 + 0.7 * np.sin((age - 20.0) / 14.0) - 0.8 * (X["sex"] == "male").to_numpy()
+scale = 1.2 * np.exp(0.008 * (age - 45.0))
+w = np.arcsinh(rng.normal(size=n))
+y = median + scale * (np.sinh(1.4 * w) + 0.55 * (np.cosh(1.4 * w) - 1.0)) / 1.4
+
+model = sg.SuperLSS(
+    sg.SHASHLSS(),
+    location=[sg.s("age"), sg.cat("sex")],
+    scale=[sg.s("age")],
+    # skew and tail are one number each unless given terms
+).fit_reml(X, y)
+model.predict(X)  # the mean
+model.predict_quantile(X, 0.95)
+```
+
+At age 45 (weight change in kg; fitted `scale = 1.17`, `skew = 0.53`, `tail = 1.40`):
+
+| Sex | Median (`location`) | Mean (`predict()`) | 5th percentile | 95th percentile |
+| --- | --- | --- | --- | --- |
+| Female | -2.56 | -2.21 | -4.06 | 0.77 |
+| Male | -3.34 | -3.00 | -4.84 | -0.01 |
+
+Because the law leans right, `predict()` sits above `location`. `GaussianLS` on the same terms
+matches the mean (`-2.25`, `-3.05`) but puts both percentiles too low (`-4.70` and `0.21` for
+female; `-5.50` and `-0.60` for male).
+
+**What to check.**
+
+- **Keep `skew` and `tail` constant unless you have thousands of rows.** Reaching a standard error
+  of `0.1` on `skew` and `log(tail)` takes roughly 200 and 440 rows near normal, 290 and 90 at
+  `tail = 2.5`, and 630 and 3,200 at `skew = -0.4, tail = 0.5`.
+- **Three boundary warnings.** A warning names the affected rows when `tail` runs to `0` (tails
+  lighter than `SHASHLSS` can reach: `tail` gets a blank SE and `skew` has no effect, while median,
+  scale, `predict()` and quantiles hold and draws keep `tail` at its fit); when `skew` runs to `1`
+  or `-1` (a hard edge on one side: check quantiles near the edge—a few percent error is typical on
+  exponential data—and if `tail` is also far above `1` the mean is unusable; a family with that
+  boundary built in suits better); or when many rows equal one value (from about 30% equal, the
+  mean is unusable and the fit may not converge). Close distinct values trigger the `scale_floor`
+  note (`0.01` by default, as in `GaussianLS`) instead; lower `scale_floor` for small spreads. One
+  wild reading leaves the median near truth while `tail` absorbs it and `predict()` moves.
+- **Coordinates and other packages.** The law is Jones and Pewsey's (2009, *Biometrika* 96(4),
+  761–780), mapped to their parameters (and mgcv's `shash` and gamlss's `SHASHo2`) by
+  `delta = 1 / tail`, `epsilon = atanh(skew) / tail`, `sigma = scale * sqrt(1 - skew**2)` and
+  `mu = location - scale * skew / tail`. With terms in `location` alone this is the same model;
+  with terms in `scale`, `skew` or `tail` it is not, because our `location` remains the median.
+- **Support.** Complete, censored and truncated rows, binned designs, case and frequency weights,
+  expected shortfall and Fisher scoring work; non-unit prior weights are refused.
 
 ## Two-piece skew models
 
@@ -1832,7 +1904,7 @@ are for complete rows and refuse bounded ones, so ask for
 read every row as complete. Each of these warns when the model was fitted with
 bounds and is called without them.
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The thirteen
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fourteen
 other scalar families take these bounds, including `NegativeBinomialLS`,
 `TweedieLSS`, both two-piece families, `LomaxLSS` and `LogLogisticLSS`. Each
 supplies core likelihood, score and Hessian channels, including the combined
@@ -1896,7 +1968,7 @@ Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has
 only a bound on its response, so its effect walks to infinity along any
 predictor that moves every such bound probability one way: the location or
-mean of `GaussianLS`, `StudentTLSS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`, `GB2LSS`,
+mean of `GaussianLS`, `StudentTLSS`, `SHASHLSS`, `LogNormalLS`, `GammaLS`, `GeneralizedGammaLSS`, `GB2LSS`,
 `TweedieLSS`, `NegativeBinomialLS` and the two-piece families, the scale of
 `LomaxLSS` and `LogLogisticLSS`, and both predictors of
 `GeneralizedParetoLSS`. A fit with censored rows scans the same terms (`Categorical`,
@@ -1906,7 +1978,7 @@ predictors for such levels, values and cells, under
 the same `separation` policy. When every row is censored on the
 same side, as with `censored=True` for all rows, the predictor's intercept has
 no finite estimate either, and the scan reports the predictor itself. The scale
-of `GaussianLS`, `StudentTLSS` and `LogNormalLS` is scanned only on its default floored log
+of `GaussianLS`, `StudentTLSS`, `SHASHLSS` and `LogNormalLS` is scanned only on its default floored log
 link: given another link, such as `link="logit"`, it is not scanned, because a
 bounded link can stop short of the limit the scale runs to and leave the level
 a finite estimate. The other predictors are scanned on their default link and
@@ -1923,11 +1995,11 @@ The scan reads only what the data decide before the fit:
 - A `StudentTLSS` row censored inside a truncation bound on the same side
   retains a finite mean, because far from the mean its density flattens across
   the window; only open-sided censored rows are scanned on `mean`.
-- The scale predictor of `GaussianLS`, `StudentTLSS` or `LogNormalLS` is scanned where every
+- The scale predictor of `GaussianLS`, `StudentTLSS`, `SHASHLSS` or `LogNormalLS` is scanned where every
   censored row's scale runs off:
   - In the mean form of `LogNormalLS`, a left-censored level with no lower
     truncation bound.
-  - In `GaussianLS`, `StudentTLSS` and the location form of `LogNormalLS`, a level
+  - In `GaussianLS`, `StudentTLSS`, `SHASHLSS` and the location form of `LogNormalLS`, a level
     right-censored above a lower truncation bound with no upper one, such as
     claims at their limit above a deductible, and the mirror case.
   - Any finite truncation bound counts here, however far away. Pass `None` or
@@ -1950,7 +2022,7 @@ The scan reads only what the data decide before the fit:
   when its limit is below the mean, and peaks at a finite scale when the limit
   is above it, so whether a level censored on one side has a finite scale
   depends on its fitted mean.
-- The scale and shape of `GeneralizedGammaLSS`, and `GB2LSS`'s with its tail, are not scanned. Where a
+- The scale and shape of `GeneralizedGammaLSS`, `GB2LSS`'s scale, shape and tail, and `SHASHLSS`'s skew and tail are not scanned. Where a
   censored claim's probability runs along either depends on the fitted
   location and on the other one.
 
@@ -2004,7 +2076,7 @@ endgame described below, at a tenth of `reml_tol` and for at most 16 iterations
 size, tail shape, Tweedie power, extra-zero probability or scale, described
 next). A finish that cannot reach a stationary point leaves the fit at its
 plateau. In families with smooth curvature (all built-in families except the
-two-piece ones), any unpenalised column of a size, tail shape, GB2 tail, beta precision, Tweedie power,
+two-piece ones), any unpenalised column of a size, tail shape, GB2 tail, SHASHLSS scale/skew/tail, beta precision, Tweedie power,
 untied extra-zero probability, standard deviation, coefficient of variation or
 dispersion is estimated alongside the smoothing parameters on the same LAML
 criterion, with its rows and columns left out of the Laplace determinant
@@ -2343,7 +2415,7 @@ declared response support. Tweedie's CDF instead includes its atom at zero.
 Expected shortfall is owned by `ExpectedShortfallFamily`, not synthesised by
 generic quantile quadrature. The certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`, `GB2LSS`,
-`GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`. Only Gaussian, Student-t and gamma also certify non-unit
+`GeneralizedParetoLSS`, `LomaxLSS`, `SHASHLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`. Only Gaussian, Student-t and gamma also certify non-unit
 prior-weighted expected shortfall. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse it. Structural support does not promise that every
 float64 tail is resolvable: Gamma, log-normal and generalized-gamma rows refuse
@@ -2701,6 +2773,7 @@ refusals and the log-logistic small-shape restriction are listed in the
 | `StudentTLSS` | smooth to every order | yes | yes | yes |
 | `PoissonLS` | smooth to every order | yes | yes (log link only) | yes (log link only) |
 | `ZIP`, `ZINB`, `ZIT`, `Hurdle` | as the base law, and smooth in the zero part | yes, composed from the base law's | where the base law has it and the zero link is `LogitLink` or `ZeroCloglogLink` (`Hurdle`'s `"cloglog"`), or default links on `mean`, `zero_level` and `zero_slope` with `tied=True` | the same |
+| `SHASHLSS` | smooth to every order, including as `tail` approaches 0 | yes | yes | yes |
 | `TwoPieceNormalLSS`, `TwoPieceLogNormalLSS` | `C¹` only: the curvature jumps at the mode `w = 0` | yes, away from the kink | yes away from the kink; a path through the kink is refused and differenced, because there the third derivative is a point mass | yes away from the kink, with a certificate near it; refused and differenced on it |
 
 For the two-piece families a path through the kink takes the differenced
@@ -2836,7 +2909,7 @@ order you are likely to meet them.
   response you logged by hand returns the mean of the logged response;
   turning that into a mean of `y` is your modelling decision, and
   `LogNormalLS` is the supported way to make it.
-- **Truncation and left/right censoring cover thirteen scalar families**, excluding
+- **Truncation and left/right censoring cover fourteen scalar families**, excluding
   `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` (which take complete
   observations only).
   General interval censoring, bounded Dirichlet compositions and bounded

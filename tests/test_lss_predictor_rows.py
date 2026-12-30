@@ -22,6 +22,7 @@ from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.poisson import PoissonLS
+from superglm.distributional.families.shash import SHASHLSS
 from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
 from superglm.distributional.families.zeros import ZINB, Hurdle
@@ -49,6 +50,7 @@ FAMILIES = {
     "generalized_gamma_location": GeneralizedGammaLSS(parametrisation="location"),
     "gb2": GB2LSS(),
     "gb2_location": GB2LSS(parametrisation="location"),
+    "shash": SHASHLSS(),
     "gamma_mixture": GammaMixtureLSS(),
     "gamma_mixture_scales": GammaMixtureLSS(shared_scale=False),
     "student_t": StudentTLSS(),
@@ -62,7 +64,7 @@ ZEROS = {
     "hurdle_count": Hurdle(PoissonLS(), "base"),
 }
 # The laws whose kernels carry third derivatives.
-THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-7:])
+THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-8:])
 # More than one block, so a block's rows are read from its own place.
 N = _predictor_rows.BLOCK_ROWS + 500
 
@@ -85,7 +87,7 @@ def _book(name, seed=5):
     if name in ZEROS:
         y = y if name == "hurdle" else rng.poisson(1.5, N).astype(float)
         y[::3] = 0.0
-    if name in ("gaussian", "two_piece_normal"):
+    if name in ("gaussian", "two_piece_normal", "shash"):
         y = rng.normal(0.5, 1.5, N)
     elif name in ("generalized_pareto", "lomax"):
         y[::50] = 0.0  # inside these laws' support
