@@ -19,6 +19,7 @@ tuple is the executable contract. The built-ins currently expose:
   `NegativeBinomialLS`, `GeneralizedParetoLSS`, `LomaxLSS`, and `LogLogisticLSS`;
 - three parameters: `TweedieLSS`, `GeneralizedGammaLSS`,
   `TwoPieceLogNormalLSS`, and `TwoPieceNormalLSS`;
+- two parameters, plus one odds for each of `zeros=True` and `ones=True`: `BetaLSS`;
 - four parameters, or five with `shared_scale=False`: `GammaMixtureLSS`;
 - one per named response component: `DirichletLSS`, with canonical parameters
   `alpha_0`, `alpha_1`, and so on, and positive log links.
@@ -239,6 +240,7 @@ protocols below. Do not add family-name branches to a solver or facade.
 | `ExpectedShortfallFamily` | `expected_shortfall(p, theta)` gives the certified row-wise upper conditional tail mean for an interior probability. This is independent of distribution-function support: generic quantile quadrature is not a certified tail mean. | The named `("expected_shortfall", p)` posterior quantity refuses and asks for this protocol. |
 | `PriorWeightedExpectedShortfallFamily` | `expected_shortfall_prior_weighted(p, theta, weights)` gives the same tail mean when a non-unit prior weight changes the row law. | Non-unit prior-weighted expected shortfall refuses rather than substituting the unit law. Unit weights take the unweighted path exactly. |
 | `AtomFamily` | `cdf_left_limit(y, theta, weights=None)` gives `P(Y < y)`, which is the bottom of the jump at a point mass. | The probability-integral transform is read as continuous. For a family with an atom that silently makes the transform non-uniform on the atom's rows, so a family with a point mass must implement it. |
+| `point_masses` (a class attribute or property beside `AtomFamily`) | Response values carrying a point mass, read through `family.point_masses(family)`. `BetaLSS` declares `()`, `(0.0,)`, `(1.0,)` or `(0.0, 1.0)`. | Any `AtomFamily` that omits it is taken to have a single mass at `0.0`. |
 | `VarianceFamily` | `variance(theta)` gives `Var(Y \| theta)` in closed form at unit prior weight. | The actual-versus-expected table simulates the variance from plug-in predictive draws instead and records `variance_law` as `"draws"`. |
 | `CoefficientOfVariationFamily` | `coefficient_of_variation(theta)` gives the standard deviation over the mean directly, for a family whose CV is finite at every valid row; an infinite value means the ratio itself left float64. | The editor's Explain tab divides the square root of `variance(theta)` by the mean. It shows no CV where the variance underflows, or where it is infinite and the mean or a quartile is too large to square in float64; any other infinite variance is shown as an infinite CV, so implement this where a finite variance can overflow at smaller amounts. |
 | `PriorWeightedVarianceFamily` | `variance_prior_weighted(theta, weights)` gives the same second moment when a prior weight is inside the row's law. | The table falls back to simulation on the weighted law where the family has one (`"prior_weighted_draws"`), and only then to the unit-weight variance (`"family_unit_law"`), which ignores the weight and says so. |
@@ -248,8 +250,8 @@ Two class attributes say what the response is. `response_support` is the
 above zero. A family whose response is a whole number also sets
 `count_response = True`. `predict_pdf()`, `predict_mean_excess()` and the
 distribution curves read continuous laws, so they refuse a count and a family
-that declares no support. The editor draws amounts bounded below by 0 on a log
-axis, other amounts on a linear one, and counts as bars. A family that declares
+that declares no support. The editor draws non-negative amounts unbounded above on a log axis, other
+amounts (including shares bounded above) on a linear one, and counts as bars. A family that declares
 no support is drawn on a linear axis.
 
 A family can also set the class attribute `named_links`, mapping
@@ -270,7 +272,7 @@ unit and prior-weighted distribution-function and variance protocols.
 Expected-shortfall support is narrower and always family-owned through
 `ExpectedShortfallFamily`. Its certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
-`GeneralizedParetoLSS`, `LomaxLSS` and `GammaMixtureLSS`; only Gaussian and gamma also implement
+`GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS` and `BetaLSS`; only Gaussian and gamma also implement
 `PriorWeightedExpectedShortfallFamily`. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse expected shortfall. Protocol membership states
 structural availability, not that every representable tail can be resolved:

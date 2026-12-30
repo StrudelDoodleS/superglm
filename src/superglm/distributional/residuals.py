@@ -40,6 +40,7 @@ from superglm.distributional.family import (
     bounded_observation,
     family_label,
     plan_observation,
+    point_masses,
 )
 
 # The response and offset shapes are checked before zero-weight rows are
@@ -399,7 +400,21 @@ def _law_windows(
 
     if getattr(family, "count_response", False):
         return Windows(read, None, lambda rows: read(rows, np.nextafter(values[rows], -np.inf)))
-    return Windows(read, empty_below if isinstance(family, AtomFamily) else None)
+    masses = point_masses(family)
+
+    def read_left(rows: NDArray[np.intp]) -> tuple[NDArray, NDArray]:
+        # Rows on a point mass take their lower probability from cdf_left_limit, avoiding
+        # continuous mass between the point mass and the float just below it.
+        below, above = read(rows)
+        if len(at := np.flatnonzero(np.isin(values[rows], masses))):
+            own, prior = law(rows[at])
+            left = family.cdf_left_limit(values[rows[at]], own, weights=prior)
+            with np.errstate(divide="ignore"):
+                below[at], above[at] = np.log(left), np.log1p(-left)
+        return below, above
+
+    above_zero = any(mass > 0.0 for mass in masses)
+    return Windows(read, empty_below if masses else None, read_left if above_zero else None)
 
 
 def _log_windows(

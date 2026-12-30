@@ -32,9 +32,9 @@ from superglm._warn import _PACKAGE_PREFIX
 from superglm.distributional._common import json_number, readonly
 from superglm.distributional.checks._aggregate import _replicated_quantiles, grouped_ratio
 from superglm.distributional.family import (
-    AtomFamily,
     DefaultPredictionFamily,
     DistributionFunctionFamily,
+    point_masses,
 )
 from superglm.distributional.offsets import offset_columns, take_prediction_replacements
 from superglm.distributional.posterior import (
@@ -561,7 +561,7 @@ def density_fan(
     """
     family = fitted.family
     require_scalar_response(family, "density_fan")
-    if isinstance(family, AtomFamily):
+    if point_masses(family):
         raise NotImplementedError(
             "density_fan supports continuous families only; this family has point masses. "
             "Use predict_cdf() to inspect its probabilities."

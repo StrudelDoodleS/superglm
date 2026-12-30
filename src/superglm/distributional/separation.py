@@ -118,6 +118,17 @@ def predictor_response_boundaries(
     return boundaries
 
 
+def class_predictors(family: DistributionalFamily) -> slice | None:
+    """Return the predictor slice forming a shared-reference multinomial, or ``None``.
+
+    Returns ``slice(None)`` for a :class:`ClassFamily` and ``family.class_predictors``
+    where declared (for example the two boundary-odds predictors of ``BetaLSS``).
+    """
+    if isinstance(family, ClassFamily):
+        return slice(None)
+    return getattr(family, "class_predictors", None)
+
+
 def level_claims(
     family: DistributionalFamily,
     response_ends: Sequence[tuple[str, ...]],
@@ -157,6 +168,18 @@ def level_claims(
         getattr(family, "mean_parameter", None) or names[0],
         plan_observation(plan).bounds,
     )
+    if (read := getattr(family, "predictor_responses", None)) is not None:
+        # Scan each predictor on its own rows: odds predictors are binary logits, others read amounts.
+        found = {}
+        for name, own, ends in zip(names, read(y).T, response_ends, strict=True):
+            hits, rest = weights * np.nan_to_num(own), weights * np.nan_to_num(1.0 - own)
+            rows = (hits + rest > 0.0).astype(np.float64)
+            found[name] = (
+                pair(hits, rest)
+                if "one" in ends
+                else LevelClaims((rows,), (), lambda: TEN_CLAIMS, name == mean)
+            )
+        return found
     seen = np.ones(len(y)) if bounds is None else (bounds.side == 0).astype(np.float64)
     if not isinstance(family, ResponseBoundaryFamily):
         return {name: LevelClaims((seen,), (), lambda: TEN_CLAIMS, name == mean) for name in names}
@@ -355,8 +378,13 @@ def scan_predictor_separation(
     weights: NDArray,
     *,
     boundaries: Sequence[tuple[str, ...]],
+    classes: slice | None = None,
 ) -> list[SeparatedTerm]:
     """Return separated levels and crossed cells on every predictor that can separate.
+
+    ``classes`` selects the predictor slice forming one shared-reference multinomial
+    (from :func:`class_predictors`), which is scanned jointly; any other predictor
+    reads its own column of a 2D ``y`` independently, ignoring ``NaN`` rows.
 
     Each compiled predictor records its scannable terms with their built specs
     and raw columns, delegating the scan itself to the scalar path.
@@ -385,9 +413,10 @@ def scan_predictor_separation(
         unnamed_curves,
     )
 
-    if y.ndim > 1:
+    joint = range(0) if classes is None else range(len(compiled_tuple))[classes]
+    if classes is not None:
         # Presence share across all classes in each row (reference last), so mixed rows stay interior for numeric scans.
-        there = np.column_stack((y > 0.0, (y < 1.0).any(axis=1)))
+        there = np.column_stack((y[:, classes] > 0.0, (y[:, classes] < 1.0).any(axis=1)))
         share = there / np.maximum(there.sum(axis=1, keepdims=True), 1)
     for at, (predictor, predictor_boundaries) in enumerate(
         zip(compiled_tuple, boundary_tuple, strict=True)
@@ -460,7 +489,9 @@ def scan_predictor_separation(
         for g in predictor.compiled.groups:
             free[-1][1 + g.start : 1 + g.end] |= g.subgroup_type in ("special", BLOCK)
         # For class families, test this class against all others, then the reference against all others.
-        reads = [response] if y.ndim == 1 else [share[:, at], 1.0 - share[:, -1]]
+        reads = [response]
+        if at in joint:
+            reads = [share[:, joint.index(at)], 1.0 - share[:, -1]]
         slopes = [
             separated_slopes(
                 predictor.compiled.specs,
@@ -477,8 +508,9 @@ def scan_predictor_separation(
         ]
         scanned.append((by_term, slopes))
         named_later.append(own_curves)
-    if y.ndim > 1:
-        _drop_finite(scanned, compiled_tuple, free, there & (weight_values > 0.0)[:, None])
+    if classes is not None:
+        held = there & (weight_values > 0.0)[:, None]
+        _drop_finite(scanned[classes], compiled_tuple[classes], free[classes], held)
     for at, (predictor, own_curves, (by_term, slopes)) in enumerate(
         zip(compiled_tuple, named_later, scanned)
     ):
@@ -495,8 +527,10 @@ def scan_predictor_separation(
         own += numbers.values()
         # A class is driven to 0 wherever it is absent; the reference side depends on all classes
         # together (``_drop_finite``).
-        response, sides = (y, boundary_tuple[at]) if y.ndim == 1 else (share[:, at], ("zero",))
-        told = [f for f in own if y.ndim == 1 or f.boundary == "zero"]
+        response, sides = of_predictor(y, at), boundary_tuple[at]
+        if at in joint:
+            response, sides = share[:, joint.index(at)], ("zero",)
+        told = [f for f in own if at not in joint or f.boundary == "zero"]
         left = without_found(weight_values, told)
         terms, design = (*of, predictor.compiled.groups), predictor.compiled.design
         sets = separated_sets(*terms, design, response, left, sides, ~free[at])
@@ -513,7 +547,7 @@ def scan_predictor_separation(
         curves += _on_parameter(predictor, unnamed_curves(own_curves, predictor.compiled.specs))
     for predictor in compiled_tuple:
         predictor.compiled.scan_codes.clear()
-    if findings and y.ndim > 1:
+    if findings and classes is not None:
         # Record labels where this class itself is absent (boundary "zero"); remaining findings lack the reference.
         for term, spec in _named_specs(compiled_tuple).items():
             absent = [f.labels for f in findings if (f.term, f.boundary) == (term, "zero")]
@@ -577,8 +611,13 @@ def disclose_predictor_separation(
     weights: NDArray,
     *,
     classes: bool = False,
+    note: str = "",
 ) -> None:
-    """Warn about levels and crossed cells once the candidate is ready to publish."""
+    """Warn about separated levels and crossed cells once the candidate fit is ready to publish.
+
+    ``note`` appends a family-specific explanation of ``'all 0'`` and ``'all 1'`` beneath
+    the shared warning text.
+    """
     if findings:
         found = SeparatedLevels(findings, _named_specs(compiled), weights, None, None, None)
         message = format_separated_levels(level_lines(found), found, parameter_effects=True)
@@ -588,6 +627,7 @@ def disclose_predictor_separation(
                 "'all 1' means none has the reference class; pass reference= with a class "
                 "present in every level."
             )
+        message += f"\n{note}" if note else ""
         warn_caller(message, SeparationWarning)
 
 

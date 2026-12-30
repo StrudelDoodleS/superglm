@@ -825,7 +825,7 @@ def test_a_law_with_no_spread_redraws_its_mean(case: str) -> None:
 
 
 def _outcomes_for(family, rng: np.random.Generator, n: int) -> np.ndarray:
-    """Outcomes inside ``family``'s support: counts, real values, or amounts with zeros."""
+    """Outcomes inside ``family``'s support: counts, real values, shares, or amounts with zeros."""
     from superglm.distributional.families import TweedieLSS
 
     if getattr(family, "count_response", False):
@@ -834,6 +834,8 @@ def _outcomes_for(family, rng: np.random.Generator, n: int) -> np.ndarray:
         return rng.gamma(2.0, 1.0, n) * rng.binomial(1, 0.7, n)
     if family.response_support.lower is None:
         return rng.normal(1.0, 1.0, n)
+    if family.response_support.upper is not None:
+        return rng.beta(2.0, 3.0, n)
     return rng.gamma(2.0, 1.0, n)
 
 

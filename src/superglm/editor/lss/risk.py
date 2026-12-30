@@ -41,7 +41,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
-from superglm.distributional.family import AtomFamily
+from superglm.distributional.family import point_masses
 from superglm.distributional.prediction_design import _required_columns
 from superglm.distributional.predictor import on_fitted_axis
 from superglm.distributional.terms import _held_as_number
@@ -296,7 +296,7 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
         "amount_unit": view.amount_unit,
         "kind": kind,
         "reason": None if amounts or counts else no_distribution(view),
-        "atom": amounts and scale == "log10" and isinstance(family, AtomFamily),
+        "atom": amounts and bool(point_masses(family)),
         "features": list(features.values()),
         "reference": {
             "fitted": fitted[0].tolist(),

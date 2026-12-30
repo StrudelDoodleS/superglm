@@ -815,7 +815,8 @@ def _kept(values: NDArray[np.float64] | None, positions: NDArray[np.intp]) -> An
 def _lss_score(family: Any, theta: NDArray[np.float64]) -> BregmanScore:
     """The family's score: Poisson for counts, the Tweedie power, Gamma for amounts above
     zero, Tweedie 1.5 for amounts whose support includes zero (the Gamma score is undefined
-    there), and squared error where outcomes can be negative or the family declares no support."""
+    there), and squared error where outcomes can be negative, are bounded above (a share, whose
+    score then reads the same recoded as 1 - share) or the family declares no support."""
     from superglm.distributional.families.tweedie import TweedieLSS
 
     if getattr(family, "count_response", False):
@@ -825,7 +826,9 @@ def _lss_score(family: Any, theta: NDArray[np.float64]) -> BregmanScore:
         power = float(np.median(theta[:, names.index("power")]))
         return BregmanScore(round(min(max(power, 1.01), 1.99), 2))
     support = getattr(family, "response_support", None)
-    lower = None if support is None else support.lower
+    if support is None or support.upper is not None:
+        return BregmanScore(0.0)
+    lower = support.lower
     if lower is None or lower < 0.0:
         return BregmanScore(0.0)
     return BregmanScore(1.5 if lower == 0.0 and support.lower_inclusive else 2.0)

@@ -1167,13 +1167,14 @@ def _holding(
     curvature, units = geometry.data_curvature, np.ones(layout.n_coefficients)
     formation = geometry.formation
     if layout.held_slopes is not None:
-        slopes, turn = np.array(layout.held_slopes), np.eye(len(held))
+        slopes, turn, bend = np.array(layout.held_slopes), np.eye(len(held)), 0.0
         if layout.held_bend is not None:
             bend, centre = layout.held_bend
             slopes = slopes + bend @ (coefficients[held] - centre)
-            if layout.held_informed is not None:
-                # Drop formation bounds: row sums still carry curvature along projected-out directions.
-                turn, formation = layout.held_informed, None
+        if layout.held_informed is not None:
+            # Drop formation bounds: row sums still carry curvature along projected-out directions.
+            turn, formation = layout.held_informed, None
+        if layout.held_bend is not None or layout.held_informed is not None:
             curvature = turned(curvature, np.array(held), turn, bend)
         for values in (score, penalized):
             values[held] = turn.T @ np.where(np.isnan(slopes), 0.0, values[held] - slopes)

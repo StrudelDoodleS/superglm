@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { toAxis } from "../../src/superglm/editor/app/chart/amount_axis.js";
-import { medianAboveZero } from "../../src/superglm/editor/app/distribution/families.js";
+import { meanAboveZero, medianAboveZero } from "../../src/superglm/editor/app/distribution/families.js";
 import {
   COUNT_REACH,
   TABLE_PROBABILITY_MIN,
@@ -223,4 +223,37 @@ test("the inversion stays in its interval where Newton's step would leave it", (
   const law = tabulatedLaw({ zero: 0, mean: null, u: [0, 1], t: [0, 1], slope: [3, 0] }, "linear");
   const u = logit(law.cdf(1 - 1e-9));
   assert.ok(Math.abs(u - (1 - 1e-3)) <= 1e-9, `u = ${u}`);
+});
+
+// Mass 0.2 at 0 and 0.3 at 1, with the remaining 0.5 uniform on (0, 1).
+const SHARE = { zero: 0.2, one: 0.3, mean: 0.55, u: [], t: [], slope: [], error: 0, unchecked: 0 };
+for (let u = -13; u <= 13; u += 0.25) {
+  const p = 1 / (1 + Math.exp(-u));
+  SHARE.u.push(u);
+  SHARE.t.push(p);
+  SHARE.slope.push(p * (1 - p));
+}
+
+test("a share with masses at both ends reads its chances, quantiles and drawn part", () => {
+  const law = tabulatedLaw(SHARE, "linear");
+  const close = (got, want) => assert.ok(Math.abs(got - want) < 1e-4, `${got} vs ${want}`);
+  assert.deepEqual([law.zero, law.one], [0.2, 0.3]);
+  assert.deepEqual([law.quantile(0.1), law.quantile(0.2), law.quantile(0.75)], [0, 0, 1]);
+  assert.deepEqual([law.cdf(-0.1), law.sf(-0.1), law.cdf(1), law.sf(1)], [0, 1, 1, 0]);
+  close(law.quantile(0.45), 0.5);
+  close(law.cdf(0.4), 0.2 + 0.5 * 0.4);
+  close(law.sf(0.4), 0.3 + 0.5 * 0.6);
+  close(10 ** law.log10Density(0.5), 0.5);
+  close(medianAboveZero(law), 0.5);
+  close(meanAboveZero(law), 0.5);
+  assert.throws(() => tabulatedLaw({ ...SHARE, one: 0.8 }, "linear"), RangeError);
+});
+
+test("the median of a share that is 1 half the time is 1", () => {
+  // At one = 0.5, 0.5 sits right at the jump to 1; one ULP either side must agree.
+  for (const zero of [0, 1 / 7, 0.2]) {
+    for (const one of [0.5, 0.5 - 2 ** -54, 0.5 + 2 ** -53]) {
+      assert.equal(tabulatedLaw({ ...SHARE, zero, one }, "linear").median, 1, `${zero} ${one}`);
+    }
+  }
 });

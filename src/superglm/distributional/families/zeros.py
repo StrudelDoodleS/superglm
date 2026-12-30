@@ -49,6 +49,7 @@ from superglm.distributional.families._predictors import (
     TweediePredictors,
     ZeroPredictor,
 )
+from superglm.distributional.families.beta import BetaLSS
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS, _MeanAlone
 from superglm.distributional.families.gaussian import LowerBoundedLogLink
@@ -881,6 +882,10 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
             message = f"Hurdle requires one of {taken}, not {self.base!r}."
             if type(self.base) is TweedieLSS:
                 message += " TweedieLSS() already has a point mass at zero; use ZIT() instead."
+            if type(self.base) is BetaLSS:
+                message += (
+                    " BetaLSS has its own point mass at zero; use BetaLSS(zeros=True) instead."
+                )
             raise TypeError(message)
         if self.parametrisation == "mean" and self.base.parameters[0].name != "mean":
             raise ValueError(

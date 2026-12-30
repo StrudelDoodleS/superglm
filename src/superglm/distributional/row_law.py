@@ -17,10 +17,10 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
-    AtomFamily,
     DistributionFunctionFamily,
     MeanExcessFamily,
     family_label,
+    point_masses,
 )
 from superglm.distributional.response import response_spec
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_scalar, _json_vector
@@ -125,14 +125,23 @@ def _rows(positions: NDArray[np.intp]) -> str:
     return f"[{_shown_positions(positions)}]"
 
 
-def require_row_law(family: object, caller: str, *, mean_excess: bool = False) -> None:
-    """Refuse a family with no density of one amount, or no mean excess when it is asked for."""
+def require_row_law(family: object, caller: str, *, kind: str = "density") -> None:
+    """Refuse a family that cannot evaluate ``kind`` (a ``KINDS`` entry) for a single outcome.
+
+    A continuous-plus-atom family has no density; it supports ``"survival"`` and
+    ``"mean_excess"`` only when it implements :class:`MeanExcessFamily`.
+    """
+    mean_excess = kind == "mean_excess"
     what = "mean excess" if mean_excess else "density"
     name = family_label(family)
     vector = bool(response_spec(family).shape)
     if vector:
         reason = f"{name} describes several values at once, so it has no {what} of one amount"
-    elif isinstance(family, AtomFamily) and not getattr(family, "count_response", False):
+    elif (
+        point_masses(family)
+        and not getattr(family, "count_response", False)
+        and (kind == "density" or not isinstance(family, MeanExcessFamily))
+    ):
         reason = f"{name} puts a point mass on an amount, so it has no {what} there"
     elif (
         getattr(family, "response_support", None) is None
@@ -191,6 +200,8 @@ def row_log_density(
     support = family.response_support
     inside = support.contains(y)
     stand_in = 0.0 if support.lower is None else support.lower + 1.0
+    if support.lower is not None and support.upper is not None:
+        stand_in = 0.5 * (support.lower + support.upper)
     values = np.where(inside, y, stand_in)
     try:
         log_f, valid = _log_density(family, values, theta)
@@ -236,7 +247,7 @@ def row_mean_excess(
     family: Any, v: NDArray, theta: NDArray, *, caller: str = "predict_mean_excess"
 ) -> NDArray[np.float64]:
     """``E[Y - v | Y > v]`` per row: ``E[Y] - v`` at or below the support, ``inf`` without a mean."""
-    require_row_law(family, caller, mean_excess=True)
+    require_row_law(family, caller, kind="mean_excess")
     return np.asarray(family.mean_excess(finite_amounts(v, caller), theta), dtype=np.float64)
 
 
@@ -300,11 +311,12 @@ def model_curve(
 ) -> DistributionCurve:
     """One row's :class:`DistributionCurve` from a fitted model; a default grid spans ``LEVELS[kind]``."""
     family: Any = model.family
-    require_row_law(family, caller, mean_excess=kind == "mean_excess")
+    require_row_law(family, caller, kind=kind)
     grid = check_curve_request(len(as_eager_frame(row)), kind, y, n_points, caller)
     theta, outside = model._predicted_parameters(row, offsets)
     support = family.response_support
-    positive = support.lower is not None and support.lower >= 0.0
+    # A share is drawn on a linear axis: it is bounded above too.
+    positive = support.lower is not None and support.lower >= 0.0 and support.upper is None
     if grid is None:
         lower, upper = family.quantile(np.asarray(LEVELS[kind]), np.repeat(theta, 2, axis=0))
         grid = curve_grid(kind, n_points, lower, upper, positive=positive)

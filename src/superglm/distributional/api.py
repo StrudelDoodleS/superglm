@@ -506,6 +506,7 @@ class SuperLSS:
     --------
     GaussianLS : Gaussian location and standard deviation.
     GammaLS : Positive responses with mean and coefficient of variation.
+    BetaLSS : Shares in (0, 1) with mean, precision and optional point masses at 0 and 1.
     GammaMixtureLSS : Positive responses from two unobserved gamma groups, parametrised by overall mean.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
     ZIP, ZINB, ZIT : Zero-inflated Poisson, negative binomial and Tweedie families,
@@ -855,7 +856,7 @@ class SuperLSS:
     ) -> SuperLSS:
         """Fit coefficients while holding smoothing parameters fixed.
 
-        Any unpenalised column of a size, tail shape, Tweedie power or untied
+        Any unpenalised column of a size, tail shape, beta precision, Tweedie power or untied
         extra-zero probability (except in the two-piece families) is estimated
         from the penalised log-likelihood here, rather than from the LAML
         criterion used by :meth:`fit_reml`. Refitting with ``fit`` at the
@@ -925,8 +926,8 @@ class SuperLSS:
         With ``truncation`` or ``censored`` the fit estimates the parent law
         of the uncut response, so ``predict`` and the distribution functions
         describe that law, not the law within the bounds. Every built-in
-        scalar family except ``GammaMixtureLSS``, ``PoissonLS``, ``ZIP``,
-        ``ZINB``, ``ZIT`` and ``Hurdle`` supports these observations;
+        scalar family except ``BetaLSS``, ``GammaMixtureLSS``, ``PoissonLS``,
+        ``ZIP``, ``ZINB``, ``ZIT`` and ``Hurdle`` supports these observations;
         ``DirichletLSS`` and ``MultinomialLSS`` accept complete observations only.
 
         See Also
@@ -987,7 +988,7 @@ class SuperLSS:
         """Fit coefficients and estimate smoothing parameters jointly.
 
         In families with smooth curvature (all built-in families except the
-        two-piece ones), any unpenalised column of a size, tail shape, Tweedie
+        two-piece ones), any unpenalised column of a size, tail shape, beta precision, Tweedie
         power, untied extra-zero probability, sigma, coefficient of variation or
         dispersion (other than the scale of mean-parametrised
         :class:`GeneralizedGammaLSS`) is estimated alongside the smoothing
@@ -1830,11 +1831,11 @@ class SuperLSS:
     def predict_zero(
         self, X: FrameLike | EagerFrame, *, offsets: Mapping[str, NDArray] | None = None
     ) -> pd.DataFrame:
-        """Return each row's predicted probability of zero, ``P(Y = 0)``, under the unit-weight law.
+        """Return each row's predicted point-mass probabilities under the unit-weight law.
 
-        Available for any scalar family with a point mass at zero (``Hurdle``,
-        ``ZIP``, ``ZINB``, ``ZIT``, ``PoissonLS``, ``NegativeBinomialLS`` and
-        ``TweedieLSS``).
+        Available for any scalar family with a point mass (``Hurdle``,
+        ``ZIP``, ``ZINB``, ``ZIT``, ``PoissonLS``, ``NegativeBinomialLS``,
+        ``TweedieLSS``, and ``BetaLSS`` with ``zeros=True`` or ``ones=True``).
         Rows whose predicted parameters leave the link or distribution domain return
         ``NaN`` with a warning, as in :meth:`predict_cdf`.
 
@@ -1849,16 +1850,18 @@ class SuperLSS:
         -------
         pandas.DataFrame
             Indexed like ``X``, with column ``zero`` for ``P(Y = 0)``. For
-            ``ZIP``, ``ZINB`` and ``ZIT``, also includes ``extra`` (the structural
-            extra-zero probability: equal to ``extra_zero`` from :meth:`predict_parameters` without
-            ``tied=True``, or derived from ``mean``, ``zero_level`` and ``zero_slope`` with
-            ``tied=True``) and ``own`` (the base distribution's zeros among the remaining
-            rows), with ``zero = extra + own``.
+            ``BetaLSS`` with ``ones=True``, also includes column ``one`` for
+            ``P(Y = 1)``. For ``ZIP``, ``ZINB`` and ``ZIT``, also includes ``extra``
+            (the structural extra-zero probability: equal to ``extra_zero`` from
+            :meth:`predict_parameters` without ``tied=True``, or derived from ``mean``,
+            ``zero_level`` and ``zero_slope`` with ``tied=True``) and ``own`` (the
+            base distribution's zeros among the remaining rows), with
+            ``zero = extra + own``.
 
         Raises
         ------
         NotImplementedError
-            If the fitted family has no point mass at zero.
+            If the fitted family has no point mass.
         """
         values = self._require_fitted().predict_zero(X, offsets=offsets)
         return pd.DataFrame(values, index=row_index(X, len(values["zero"])))

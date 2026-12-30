@@ -64,7 +64,7 @@ def _family_names() -> list[str]:
 
 
 def _responses(name: str, rng: np.random.Generator) -> np.ndarray:
-    """Responses each family takes: counts, compositions, else positive amounts."""
+    """Responses each family takes: counts, compositions, shares, else positive amounts."""
     n = N_FIT + N_HELD
     if name in _COUNTS:
         return stats.nbinom.rvs(2, 0.3, size=n, random_state=rng).astype(np.float64)
@@ -72,6 +72,8 @@ def _responses(name: str, rng: np.random.Generator) -> np.ndarray:
         return stats.dirichlet.rvs([2.0, 3.0, 4.0], size=n, random_state=rng)
     if name == "MultinomialLSS":
         return rng.choice(["a", "b", "c"], size=n)
+    if name == "BetaLSS":
+        return stats.beta.rvs(2.0, 3.0, size=n, random_state=rng)
     y = stats.gamma.rvs(4.0, scale=0.5, size=n, random_state=rng)
     return np.where(rng.uniform(size=n) < 0.2, 0.0, y) if name == "Hurdle" else y
 
@@ -209,6 +211,9 @@ _FAR = 10.0
 
 def _spread_responses(name: str, x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     """Responses whose spread grows with ``x``, in each family's support."""
+    if name == "BetaLSS":
+        precision = np.exp(2.0 + x)
+        return rng.beta(0.4 * precision, 0.6 * precision)
     if name == "DirichletLSS":
         alpha = np.exp(np.stack([0.5 + 0.3 * k + x for k in range(3)], axis=1))
         return np.stack([rng.dirichlet(a) for a in alpha])
@@ -241,7 +246,8 @@ def _far_bodies(name: str, options: dict, far: float = _FAR) -> tuple[SuperLSS, 
     if name in _TABLES:
         held_y = np.full((20, 3), 1.0 / 3.0)
     else:
-        held_y = np.full(20, 0.0 if name in ("GaussianLS", "TwoPieceNormalLSS") else 1.0)
+        inside = {"GaussianLS": 0.0, "TwoPieceNormalLSS": 0.0, "BetaLSS": 0.5}
+        held_y = np.full(20, inside.get(name, 1.0))
     held = EvaluationDataset(
         name="validation", label="Validation", X=pd.DataFrame({"x": np.full(20, far)}), y=held_y
     )

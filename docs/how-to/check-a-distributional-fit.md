@@ -650,7 +650,7 @@ new machinery.
 
 Expected shortfall is nevertheless a family-owned capability, not generic
 quantile quadrature. `GaussianLS`, `GammaLS`, `LogNormalLS`,
-`GeneralizedGammaLSS`, `GeneralizedParetoLSS`, `LomaxLSS` and `GammaMixtureLSS` implement the certified unit
+`GeneralizedGammaLSS`, `GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS` and `BetaLSS` implement the certified unit
 law through `ExpectedShortfallFamily`; only Gaussian and gamma also implement
 the non-unit prior-weighted law. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not

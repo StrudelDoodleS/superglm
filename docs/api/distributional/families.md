@@ -9,6 +9,10 @@ constant). Each parameter also has a helper method on the family (`location`,
 - {py:class}`~superglm.GaussianLS`: location and scale of a Gaussian response.
 - {py:class}`~superglm.GammaLS`: mean and coefficient of variation of a
   positive response.
+- {py:class}`~superglm.BetaLSS`: beta regression for shares in `(0, 1)` in
+  `mean` and `precision`, with optional point masses at 0 (`zeros=True`) and 1
+  (`ones=True`). See [Shares between 0 and
+  1](../../how-to/fit-a-distributional-model.md#shares-between-0-and-1).
 - {py:class}`~superglm.GammaMixtureLSS`: two-component gamma mixture for positive
   responses from two unobserved groups, parametrised by overall mean, chance of
   the larger group, ratio of group means and within-group CV (shared or separate).
@@ -69,6 +73,7 @@ a class and gives the evidence.
 
    superglm.GaussianLS
    superglm.GammaLS
+   superglm.BetaLSS
    superglm.GammaMixtureLSS
    superglm.LogNormalLS
    superglm.NegativeBinomialLS
@@ -91,7 +96,7 @@ a class and gives the evidence.
 
 ## Observation and weight support
 
-`GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven other scalar
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven other scalar
 families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
@@ -116,7 +121,7 @@ responses additionally require matching row indices and component identities.
 | `LogLogisticLSS` | refused | yes | restricted at small shape, below |
 | `TwoPieceNormalLSS` | refused | yes | refused |
 | `TwoPieceLogNormalLSS` | refused | yes | refused |
-| `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` | refused | yes | complete observations only |
+| `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` | refused | yes | complete observations only |
 
 Integer frequency weights multiply the entire normalized row contribution
 once, including its truncation denominator. Unit prior and unit frequency

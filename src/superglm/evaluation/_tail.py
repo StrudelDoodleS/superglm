@@ -14,7 +14,11 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from superglm.distributional.family import ResponseWindowFamily, SurvivalFunctionFamily
+from superglm.distributional.family import (
+    ResponseWindowFamily,
+    SurvivalFunctionFamily,
+    point_masses,
+)
 from superglm.distributional.residuals import _NEAR_ONE, _log_windows
 
 
@@ -56,10 +60,14 @@ def exceedance_probability(
     """Return ``P(Y >= threshold)`` per row via :func:`row_chance_above` just below ``threshold``.
 
     Evaluating at ``nextafter(threshold, -inf)`` includes any point mass or recorded count
-    at ``threshold``.
+    at ``threshold``. At a positive point mass, reads ``1 - family.cdf_left_limit`` instead
+    so continuous probability just below ``threshold`` is not counted with the mass.
     """
     from superglm.distributional.checks.calibration import _row_law
 
+    if threshold > 0.0 and threshold in point_masses(family):
+        at = np.full(len(theta), float(threshold))
+        return 1.0 - np.asarray(family.cdf_left_limit(at, theta, weights=prior_law))
     cdf, _ = _row_law(family, prior_law)
     below = np.nextafter(float(threshold), -np.inf)
     return row_chance_above(family, cdf, below, theta, prior_law)[0]

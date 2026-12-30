@@ -55,6 +55,7 @@ from superglm.distributional.family import (
     ResponseWindowFamily,
     VarianceFamily,
     family_label,
+    point_masses,
 )
 
 # The response and offset shapes are checked before zero-weight rows are
@@ -820,7 +821,7 @@ def calibration_payload(
     response = rows.response
     # A family that declares a point mass reads coverage and quantile
     # exceedance on the randomised PIT; the declared atom decides, not the sample.
-    randomised = isinstance(family, AtomFamily) or residuals.randomised_rows > 0
+    randomised = bool(point_masses(family)) or residuals.randomised_rows > 0
     law: CalibrationLaw = "randomised_pit" if randomised else "response"
     sample = _sample_residuals(residuals, seed=seed)
     transform = sample.pit if randomised else residuals.pit

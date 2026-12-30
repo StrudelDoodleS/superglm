@@ -85,6 +85,7 @@ import {
  * @typedef {object} Law
  * @property {number} mean the mean of the whole law, the chance of exactly zero included
  * @property {number} zero the chance of exactly zero: 0 for the continuous families
+ * @property {number} [one] the chance of exactly 1 for a share that can be 1; absent otherwise
  * @property {number} median the 0.5 quantile; 0 where `zero` is at least a half
  * @property {number} mode the most common amount: the peak of the density, or 0 where the density
  *   falls from zero or `zero` is at least a half
@@ -130,9 +131,16 @@ export const PROBABILITY_MIN = 1e-12;
  * @param {Law} law
  */
 export const medianAboveZero = (law) =>
-  law.zero > 0 ? law.quantile(law.zero + 0.5 * (1 - law.zero)) : law.median;
+  drawnShare(law) < 1 ? law.quantile(law.zero + 0.5 * drawnShare(law)) : law.median;
 /** @param {Law} law */
-export const meanAboveZero = (law) => law.mean / (1 - law.zero);
+export const meanAboveZero = (law) => (law.mean - (law.one ?? 0)) / drawnShare(law);
+/** Probability of the interior continuous part drawn by the curve (neither 0 nor 1). @param {Law} law */
+export const drawnShare = (law) => 1 - law.zero - (law.one ?? 0);
+/**
+ * Suffix appended to "How likely each amount is" when the curve omits point masses.
+ * @param {{scale: string}} axis
+ */
+export const drawnPart = (axis) => (axis.scale === "linear" ? ", strictly between 0 and 1" : ", given a claim");
 
 const ETA_CV_MAX = Math.log(GAMMA_CV_MAX);
 // The smallest normal float64, 2^-1022.

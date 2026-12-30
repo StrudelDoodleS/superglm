@@ -71,7 +71,7 @@ approaching a boundary does not distort other levels.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -79,7 +79,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import eigh
 
-from superglm.distributional.family import DistributionalFamily
+from superglm.distributional.family import DistributionalFamily, ParameterSpec
 from superglm.distributional.layout import (
     PredictorState,
     StackedLayout,
@@ -285,13 +285,16 @@ def bent_link(
 
 
 def _scales(
-    layout: StackedLayout,
+    layout: StackedLayout, columns: NDArray[np.bool_] | None = None
 ) -> Iterator[tuple[int, PredictorState, NDArray[np.intp], NDArray[np.intp]]]:
-    """Yield ``(predictor_index, state, held_positions, local_columns)`` for each held scale."""
-    held = np.array(layout.held)
+    """Yield ``(predictor_index, state, held_positions, local_columns)`` for held spread columns.
+
+    When ``columns`` is given, it replaces ``layout.of_scale`` as the boolean mask over ``held``.
+    """
+    held, chosen = np.array(layout.held), layout.of_scale if columns is None else columns
     for q, state in enumerate(layout.predictors):
         own = np.arange(state.coefficient_slice.start, state.coefficient_slice.stop)
-        at = np.flatnonzero(layout.of_scale & np.isin(held, own))
+        at = np.flatnonzero(chosen & np.isin(held, own))
         if at.size:
             yield q, state, at, held[at] - own[0]
 
@@ -349,8 +352,8 @@ def slopes_left(
     information falls below ``_NO_INFORMATION``, or for an intercept when its
     residual variance at both zero inputs and input means exceeds
     ``1 / _NO_INFORMATION``. Bounded-support parameters rely on wall checks and are
-    never marked ``nan``; held scales likewise stay finite and have unestimated
-    directions handled through ``informed``.
+    never marked ``nan``; held scales and precisions likewise stay finite and have
+    unestimated directions handled through ``informed``.
     """
     _, _, curvature = held_response(layout, fit, determinant_inverse(layout, fit))
     bend = None
@@ -377,7 +380,8 @@ def slopes_left(
     at_limit |= unknown & np.isin(
         layout.held, [state.intercept_index for state in layout.predictors]
     )
-    at_limit &= ~(_bounded(family, layout) | layout.of_scale)
+    spreads = _spreads(family, layout)
+    at_limit &= ~(_bounded(family, layout) | spreads)
     # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
     # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
     # Without ``held``, derivatives could not be formed so no bend or informed projection is set.
@@ -385,7 +389,9 @@ def slopes_left(
         layout,
         held_slopes=tuple(np.where(at_limit, np.nan, slopes).tolist()),
         held_bend=None if bend is None else (bend, fit.coefficients[list(layout.held)]),
-        held_informed=None if bend is None else informed(family, layout, fit, curvature),
+        held_informed=None
+        if bend is None and layout.held_scales
+        else informed(family, layout, fit, curvature, spreads),
     )
 
 
@@ -394,11 +400,13 @@ def informed(
     layout: StackedLayout,
     fit: DenseSolverResult,
     curvature: NDArray[np.float64],
+    spreads: NDArray[np.bool_],
 ) -> NDArray[np.float64] | None:
     """Return the projection onto data-informed held directions, or ``None`` if all are informed.
 
-    A row's scale is unestimated when the variance of ``log(scale)`` — or, near the
-    family's lower scale bound, the variance of the link itself — exceeds
+    Evaluated across the ``spreads`` columns of ``held`` (scales and precisions). A row's
+    scale or precision is unestimated when the variance of its log value — or, near a
+    family's lower support bound, the variance of the link itself — exceeds
     ``1 / _NO_INFORMATION``. Directions in the null space of the informed rows'
     design columns affect only unestimated rows regardless of factor coding.
     Projecting those directions out orthogonally in ``held_metric`` holds
@@ -406,7 +414,7 @@ def informed(
     """
     found, eta = np.eye(len(layout.held)), fit.eta
     assert eta is not None and layout.held_moves is not None and layout.held_metric is not None
-    for q, state, at, columns in _scales(layout):
+    for q, state, at, columns in _scales(layout, spreads):
         its = np.ix_(at, at)
         moves, metric = layout.held_moves[its], layout.held_metric[its]
         scale, lower = state.link.inverse(eta[:, q]), family.parameters[q].support.lower or 0.0
@@ -440,14 +448,26 @@ def informed(
     return None if np.array_equal(found, np.eye(len(found))) else found
 
 
-def _bounded(family: DistributionalFamily, layout: StackedLayout) -> NDArray[np.bool_]:
-    """Return a boolean mask over ``held`` for parameters with a finite upper support bound."""
+def _held_of(
+    family: DistributionalFamily, layout: StackedLayout, chosen: Callable[[ParameterSpec], bool]
+) -> NDArray[np.bool_]:
+    """Return a boolean mask over ``held`` for parameters accepted by ``chosen``."""
     columns = [
         state.coefficient_slice
         for state, parameter in zip(layout.predictors, family.parameters, strict=True)
-        if parameter.support.upper is not None
+        if chosen(parameter)
     ]
     return np.array([any(own.start <= at < own.stop for own in columns) for at in layout.held])
+
+
+def _bounded(family: DistributionalFamily, layout: StackedLayout) -> NDArray[np.bool_]:
+    """Return a boolean mask over ``held`` for parameters with a finite upper support bound."""
+    return _held_of(family, layout, lambda parameter: parameter.support.upper is not None)
+
+
+def _spreads(family: DistributionalFamily, layout: StackedLayout) -> NDArray[np.bool_]:
+    """Return a boolean mask over ``held`` for scales and precisions (which diverge on scatter-free rows)."""
+    return layout.of_scale | _held_of(family, layout, lambda own: own.role == "precision")
 
 
 def lacks_a_peak(

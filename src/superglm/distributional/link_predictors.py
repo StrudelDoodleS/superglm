@@ -219,13 +219,14 @@ def _unclaimed(fitted: Any, predictors: list[LinkPredictor]) -> tuple:
     """Compute and cache per-parameter ``unclaimed_directions`` on ``fitted.fit_state``.
 
     Any row separated in one parameter is excluded from all parameters' Gram checks,
-    except for a ``ClassFamily``, where each predictor drops only its own separated
+    except where the family gives each predictor its own response
+    (``predictor_responses``): there each predictor drops only its own separated
     rows so a level missing one class still informs the remaining classes.
     """
     state = fitted.fit_state
     if state.unclaimed is None:
         claimless = np.array([claimless_rows(each.predictor.compiled) for each in predictors])
-        if not isinstance(fitted.family, ClassFamily):
+        if not hasattr(fitted.family, "predictor_responses"):
             claimless |= claimless.any(axis=0)
         found: list = [None] * len(predictors)
         for at, predictor in enumerate(predictors if claimless.any() else []):
@@ -537,6 +538,11 @@ def held_in_draws(
         empty, other = (
             "no training row there has the class, or none has the reference",
             "both classes",
+        )
+    elif hasattr(fitted.family, "predictor_responses"):
+        empty, other = (
+            "no training row there has that boundary value, or none lies strictly between 0 and 1",
+            "values both at that boundary and strictly between 0 and 1",
         )
     layout, family = fitted.layout.predictors, fitted.family.parameters
     parameters = zip(family, fitted.compiled_predictors, layout, strict=True)

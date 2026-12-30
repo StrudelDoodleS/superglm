@@ -554,6 +554,7 @@
  * intervals that could not be checked. A mean is a number, "infinite" or null where unknown.
  * @typedef {Object} DistributionLawTable
  * @property {number} zero
+ * @property {number} [one] probability of exactly 1, for a share with a mass at 1
  * @property {number|"infinite"|null} mean
  * @property {number[]} u
  * @property {number[]} t

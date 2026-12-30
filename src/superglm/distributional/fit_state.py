@@ -1270,7 +1270,8 @@ def _disclosures(
             messages.append(disclose([layout.coefficient_names[at] for at in ended]))
             excluded[ended] = True
     if layout is not None and excluded is not None:
-        names, columns = layout.without_estimate()
+        # Exclude separated coefficients: the separation warning already names levels with no interior data.
+        names, columns = layout.without_estimate(separated)
         if names:
             messages.append(lss_no_scatter_message(family_label(family), names))
             excluded[columns] = True

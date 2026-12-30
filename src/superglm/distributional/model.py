@@ -21,7 +21,6 @@ from superglm._warn import quiet_warnings
 from superglm.diagnostics.separation import disclose_levels_without_curves
 from superglm.distributional._common import no_law_rows
 from superglm.distributional.family import (
-    AtomFamily,
     ChunkPreparedLikelihoodFamily,
     ClassFamily,
     DefaultPredictionFamily,
@@ -34,6 +33,7 @@ from superglm.distributional.family import (
     bounded_observation,
     family_label,
     plan_observation,
+    point_masses,
 )
 from superglm.distributional.fit_state import (
     CompactNullModel,
@@ -94,6 +94,7 @@ from superglm.distributional.results.solver import DenseSolverConfig, DenseSolve
 from superglm.distributional.separation import (
     apply_separation_policy,
     censored_recession,
+    class_predictors,
     curve_scan,
     disclose_driven_curves,
     disclose_predictor_separation,
@@ -977,10 +978,10 @@ class DenseDistributionalModel:
         require_scalar_response(self.family, "chance of a zero")
         family: Any = self._distribution_function_family()
         at = np.zeros(1)
-        if not (isinstance(family, AtomFamily) and family.response_support.contains(at)[0]):
+        if not point_masses(family):
             raise NotImplementedError(
                 f"{family_label(family)} has no point mass at zero. Use ZIP, ZINB, ZIT, "
-                "Hurdle, a count family or TweedieLSS."
+                "Hurdle, a count family, TweedieLSS or BetaLSS(zeros=True)."
             )
         chances = getattr(family, "zero_chances", lambda theta: {"zero": family.cdf(at, theta)})
         found = {"zero": np.empty(0)}
@@ -990,6 +991,10 @@ class DenseDistributionalModel:
             return found["zero"]
 
         _, missing = self._on_predicted_laws(X, offsets, 0.0, read)
+        if not len(missing):  # Keep all chance columns on an empty frame via one dummy row.
+            links = [state.link for state in self.fit_state.layout.predictors]
+            read(None, np.column_stack([link.inverse(np.zeros(1)) for link in links]))
+            found = {name: each[:0] for name, each in found.items()}
         return {name: _readonly(each, missing) for name, each in found.items()}
 
     def predict_pdf(
@@ -1017,7 +1022,7 @@ class DenseDistributionalModel:
         """Return ``E[Y - v | Y > v]`` per row; ``inf`` where the row's mean is infinite."""
         from superglm.distributional.row_law import require_row_law, row_mean_excess
 
-        require_row_law(self.family, "predict_mean_excess", mean_excess=True)
+        require_row_law(self.family, "predict_mean_excess", kind="mean_excess")
         return _readonly_default_prediction(
             *self._on_predicted_laws(X, offsets, v, partial(row_mean_excess, self.family))
         )
@@ -1333,8 +1338,8 @@ def _fit_once(
     ):
         raise UnsupportedLikelihoodContractError(
             f"{family_label(family)} does not fit truncated or censored rows. "
-            "Every built-in scalar family except GammaMixtureLSS, PoissonLS, ZIP, ZINB, ZIT "
-            "and Hurdle supports these observations; use a compatible family or drop "
+            "Every built-in scalar family except BetaLSS, GammaMixtureLSS, PoissonLS, ZIP, ZINB, "
+            "ZIT and Hurdle supports these observations; use a compatible family or drop "
             "truncation= and censored= to read every row as complete"
         )
     # Inherited capability must not bypass a custom family's ordinary binder.
@@ -1432,6 +1437,7 @@ def _fit_once(
             scanned,
             resolved_weights.values,
             boundaries=separation_boundaries,
+            classes=class_predictors(family),
         )
         if separation_policy == "error":
             apply_separation_policy(separation_findings, separation_policy, stacklevel=4)
@@ -1472,7 +1478,7 @@ def _fit_once(
         # silences the warning, never the prediction rule.
         record_factor_smooth_levels(
             compiled,
-            retained_y if retained_y.ndim == 1 else scanned,
+            retained_y if scanned.ndim == 1 else scanned,
             resolved_weights.values,
             boundaries=response_ends,
             policy=separation_policy,
@@ -1636,7 +1642,11 @@ def _fit_once(
             lambda: family.default_prediction(cast(NDArray, result.theta)),
         )
     disclose_predictor_separation(
-        separation_findings, compiled, given_weights, classes=isinstance(family, ClassFamily)
+        separation_findings,
+        compiled,
+        given_weights,
+        classes=isinstance(family, ClassFamily),
+        note=getattr(family, "separation_note", ""),
     )
     read = None
     if separation_boundaries is not None and curves_read[0] is not None:

@@ -1,5 +1,6 @@
 import pytest
 
+from superglm.distributional.families.beta import BetaLSS
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
@@ -28,6 +29,7 @@ def _resolve(family, predictors):
     return binding.resolve_predictors(family, predictors)
 
 
+_BETA = ("mean", "precision", "zero_odds", "one_odds")
 _MIXTURE = ("mean", "high_share", "mean_ratio", "scale")
 _MIXTURE_SCALES = ("mean", "high_share", "mean_ratio", "low_scale", "high_scale")
 _FAMILY_HELPERS = [
@@ -36,6 +38,8 @@ _FAMILY_HELPERS = [
     (TweedieLSS(), ("mu", "phi", "p"), ("mean", "dispersion", "power")),
     (NegativeBinomialLS(), ("mean", "theta"), ("mean", "theta")),
     (GeneralizedParetoLSS(), ("scale", "shape"), ("scale", "shape")),
+    (BetaLSS(), ("mean", "precision"), ("mean", "precision")),
+    (BetaLSS(zeros=True, ones=True), _BETA, _BETA),
     (GammaMixtureLSS(), _MIXTURE, _MIXTURE),
     (GammaMixtureLSS(shared_scale=False), _MIXTURE_SCALES, _MIXTURE_SCALES),
     (GeneralizedGammaLSS(), ("mean", "scale", "shape"), ("mean", "scale", "shape")),

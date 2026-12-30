@@ -205,15 +205,18 @@ def _generalized_gamma_law(mean_form: bool) -> _Law:
 
 
 def _table_law(name: str, parameters: int) -> _Law:
-    """Return the row-kernel adapter for ``"dirichlet"`` or ``"multinomial"`` table responses."""
-    if name == "dirichlet":
+    """Return the row-kernel adapter for ``"beta"``, ``"dirichlet"`` or ``"multinomial"`` table responses."""
+    if name == "beta":
+        from superglm.distributional.kernels.beta import _rows, evaluate_rows
+    elif name == "dirichlet":
         from superglm.distributional.kernels._dirichlet_numba import _rows
     else:
         from superglm.distributional.kernels.multinomial import _rows
+    read = evaluate_rows if name == "beta" else _rows
 
     def evaluate(count, columns, parameters, order, jets) -> bool:
         table, multiplier = columns
-        _rows(table, multiplier, parameters, 0, count, order, *jets[:4])
+        read(table, multiplier, parameters, 0, count, order, *jets[:4])
         return True
 
     return _Law(evaluate, _rows, parameters)
@@ -244,11 +247,11 @@ class _Block(threading.local):
 class LawRows(NamedTuple):
     """A fit's rows of one law: each column an array of its rows, or the one value they share.
 
-    ``law`` names a module of ``kernels._declared``, the Dirichlet, the multinomial, or the
+    ``law`` names a module of ``kernels._declared``, the beta, the Dirichlet, the multinomial, or the
     generalised gamma's mean or location form; ``data`` and ``multiplier`` are that kernel's.
     ``constant`` is added to each row's value, and ``carrier`` is the total of what no parameter
     moves. The Dirichlet's and the multinomial's ``response`` is ``(K, n)``, with one row per
-    component.
+    component; beta uses the table built by ``kernels.beta.share_table``.
     """
 
     law: str
@@ -362,7 +365,7 @@ def predictor_rows(links: Sequence[tuple], rows: LawRows) -> PredictorRows | Non
     if form != rows.law:
         law = _generalized_gamma_law(form == "mean")
     else:
-        table = form in ("dirichlet", "multinomial")
+        table = form in ("beta", "dirichlet", "multinomial")
         law = _table_law(form, len(links)) if table else _declared_law(form)
     return PredictorRows(law, links, rows)
 

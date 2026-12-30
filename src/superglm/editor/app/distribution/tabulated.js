@@ -46,7 +46,8 @@ import { fromAxis, toAxis } from "../chart/amount_axis.js";
 /** @typedef {import('./families.js').Law} Law */
 /**
  * @typedef {object} LawTable
- * @property {number} zero the chance of exactly zero; 0 on a linear axis
+ * @property {number} zero the chance of exactly zero; 0 on a linear axis unless the law is a share
+ * @property {number} [one] the chance of exactly 1, for a share that can be 1
  * @property {number | "infinite" | null} mean
  * @property {number[]} u knots in logit p'
  * @property {number[]} t the axis coordinate of the quantile at each knot
@@ -125,8 +126,15 @@ export function tabulatedLaw(table, scale) {
     refuse("the table's t and slope", [t.length, d.length], `${n} long, as u is`);
   }
   if (!(zero >= 0 && zero < 1)) refuse("zero", zero, "in [0, 1)");
+  const one = table.one ?? 0;
+  if (!(one >= 0 && zero + one < 1)) refuse("one", one, "in [0, 1 - zero)");
   const axis = { scale };
-  const positive = 1 - zero;
+  const positive = 1 - zero - one;
+  // A bounded or positive law places no probability below 0, or above 1 when capped at 1.
+  /** @param {number} y */
+  const underneath = (y) => (scale === "log10" || zero > 0) && y < 0;
+  /** @param {number} y */
+  const onTop = (y) => one > 0 && y >= 1;
   const last = n - 1;
   const log10Positive = Math.log10(positive);
 
@@ -190,9 +198,10 @@ export function tabulatedLaw(table, scale) {
     if (!(p > 0 && p < 1)) refuse("p", p, "strictly between 0 and 1");
     if (p <= zero) return 0;
     const above = (p - zero) / positive;
+    if (one > 0 && !(above < 1)) return 1;
     const x = Math.log(above) - Math.log1p(-above);
     if (x <= u[0]) return fromAxis(axis, t[0] + (x - u[0]) * d[0]);
-    if (x >= u[last]) return fromAxis(axis, t[last] + (x - u[last]) * d[last]);
+    if (x >= u[last]) return Math.min(fromAxis(axis, t[last] + (x - u[last]) * d[last]), one > 0 ? 1 : Infinity);
     const i = intervalOf(u, x);
     return fromAxis(axis, cubic(i, (x - u[i]) / (u[i + 1] - u[i])));
   }
@@ -224,6 +233,7 @@ export function tabulatedLaw(table, scale) {
   return {
     mean: momentOf(table.mean),
     zero,
+    ...(one > 0 ? { one } : {}),
     median: quantile(0.5),
     get mode() {
       if (modeValue === undefined) modeValue = zero >= 0.5 ? 0 : knotMode();
@@ -231,13 +241,15 @@ export function tabulatedLaw(table, scale) {
     },
     cdf(y) {
       requireNumber(y, "y");
-      if (scale === "log10" && y < 0) return 0;
+      if (underneath(y)) return 0;
+      if (onTop(y)) return 1;
       return zero + positive * expit(invert(toAxis(axis, y))[0]);
     },
     sf(y) {
       requireNumber(y, "y");
-      if (scale === "log10" && y < 0) return 1;
-      return positive * expit(-invert(toAxis(axis, y))[0]);
+      if (underneath(y)) return 1;
+      if (onTop(y)) return 0;
+      return one + positive * expit(-invert(toAxis(axis, y))[0]);
     },
     quantile,
     log10Density(l) {
