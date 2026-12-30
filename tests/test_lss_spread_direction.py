@@ -24,6 +24,7 @@ _ROWS = {
     "GammaLS": ([3.0, 0.5], [1.0, 1.5]),
     "GammaMixtureLSS": ([3.0, 0.3, 4.0, 0.5], [1.0, 0.1, 10.0, 0.8]),
     "GaussianLS": ([0.0, 1.0], [5.0, 3.0]),
+    "StudentTLSS": ([0.0, 1.0, 3.0], [5.0, 3.0, 8.0]),
     "GeneralizedGammaLSS": ([3.0, 0.5, 0.5], [1.0, 1.0, 1.0]),
     "GeneralizedParetoLSS": ([1.0, 0.2], [2.0, 0.5]),
     "LogLogisticLSS": ([1.0, 2.0], [5.0, 6.0]),

@@ -17,7 +17,7 @@ tuple is the executable contract. The built-ins currently expose:
   reusing `kernels/zeros.py` with one additional chain-rule step (`ZeroLaw.tie`);
 - two parameters: `GaussianLS`, `GammaLS`, `LogNormalLS`,
   `NegativeBinomialLS`, `GeneralizedParetoLSS`, `LomaxLSS`, and `LogLogisticLSS`;
-- three parameters: `TweedieLSS`, `GeneralizedGammaLSS`,
+- three parameters: `StudentTLSS`, `TweedieLSS`, `GeneralizedGammaLSS`,
   `TwoPieceLogNormalLSS`, and `TwoPieceNormalLSS`;
 - two parameters, plus one odds for each of `zeros=True` and `ones=True`: `BetaLSS`;
 - four parameters, or five with `shared_scale=False`: `GammaMixtureLSS`;
@@ -38,7 +38,7 @@ once per immutable plan. Runtime arithmetic remains portable float64.
 
 ### Internal declared scalar families
 
-Lomax, log-logistic and the gamma mixture share `families/_declared.py`; existing families need
+Lomax, log-logistic, Student-t and the gamma mixture share `families/_declared.py`; existing families need
 not migrate. To add an internal law:
 
 1. Add a natural-coordinate `Declaration` to
@@ -266,13 +266,13 @@ scoring request.
 Unit-law and prior-weighted capabilities are separate on purpose.
 `LogNormalLS`, for example, is not reproductive and refuses non-unit prior
 weights, but still implements its unit-law distribution function, variance and
-expected shortfall. `GaussianLS`, `GammaLS`, `TweedieLSS` and `NegativeBinomialLS` implement both the
+expected shortfall. `GaussianLS`, `StudentTLSS`, `GammaLS`, `TweedieLSS` and `NegativeBinomialLS` implement both the
 unit and prior-weighted distribution-function and variance protocols.
 
 Expected-shortfall support is narrower and always family-owned through
 `ExpectedShortfallFamily`. Its certified unit-law implementations are
 `GaussianLS`, `GammaLS`, `LogNormalLS`, `GeneralizedGammaLSS`,
-`GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS` and `BetaLSS`; only Gaussian and gamma also implement
+`GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS`; only Gaussian, Student-t and gamma also implement
 `PriorWeightedExpectedShortfallFamily`. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse expected shortfall. Protocol membership states
 structural availability, not that every representable tail can be resolved:

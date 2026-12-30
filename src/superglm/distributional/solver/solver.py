@@ -980,7 +980,13 @@ def _start_law_parameters(context: _SolverContext) -> tuple[InitialParameterStat
     plan = law.bind_likelihood(
         context.response, context.likelihood_plan.weights, COMPLETE_OBSERVATION
     )
-    context = replace(context, family=law, likelihood_plan=plan, likelihood_cache=None)
+    context = replace(
+        context,
+        family=law,
+        likelihood_plan=plan,
+        likelihood_cache=None,
+        fisher_family=expected_information_provider(law, plan),
+    )
     state = _short_fit(context, _initial_coefficients(context))
     if state is None:
         return ()

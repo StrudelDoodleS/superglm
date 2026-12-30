@@ -21,6 +21,7 @@ from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLS
 from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.poisson import PoissonLS
+from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
 from superglm.distributional.families.zeros import ZINB, Hurdle
 from superglm.distributional.family import COMPLETE_OBSERVATION, bounded_observation
@@ -47,6 +48,7 @@ FAMILIES = {
     "generalized_gamma_location": GeneralizedGammaLSS(parametrisation="location"),
     "gamma_mixture": GammaMixtureLSS(),
     "gamma_mixture_scales": GammaMixtureLSS(shared_scale=False),
+    "student_t": StudentTLSS(),
 }
 # A count law, and laws with a zero part, whose rows compose on their base law's.
 ZEROS = {
@@ -57,7 +59,7 @@ ZEROS = {
     "hurdle_count": Hurdle(PoissonLS(), "base"),
 }
 # The laws whose kernels carry third derivatives.
-THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-4:])
+THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-5:])
 # More than one block, so a block's rows are read from its own place.
 N = _predictor_rows.BLOCK_ROWS + 500
 

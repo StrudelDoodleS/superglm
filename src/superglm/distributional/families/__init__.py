@@ -33,6 +33,7 @@ _EXPORTS = {
         "NegativeBinomialPoissonBoundaryError",
     ),
     "PoissonLS": ("superglm.distributional.families.poisson", "PoissonLS"),
+    "StudentTLSS": ("superglm.distributional.families.student_t", "StudentTLSS"),
     "TweedieLSS": ("superglm.distributional.families.tweedie", "TweedieLSS"),
     "TwoPieceLogNormalLSS": (
         "superglm.distributional.families.two_piece",

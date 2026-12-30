@@ -63,6 +63,7 @@ _VARIANTS = {
     "GammaMixtureLSS": ((1000.0, 0.5, 10.0, 0.5), (1000.0, 0.05, 30.0, 2.0)),
     # The scale must stay above the family's floor of 0.01.
     "GaussianLS": ((-1000.0, 0.05), (5.0, 1000.0)),
+    "StudentTLSS": ((-1000.0, 0.05, 2.5), (5.0, 1000.0, 30.0)),
     "GeneralizedGammaLSS": ((1000.0, 0.1, 1.0), (1000.0, 1.5, 0.3)),
     "GeneralizedParetoLSS": ((1000.0, 0.01), (1000.0, 0.95)),
     "LogLogisticLSS": ((1000.0, 20.0), (1000.0, 1.2)),

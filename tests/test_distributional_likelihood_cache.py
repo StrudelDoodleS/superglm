@@ -25,6 +25,7 @@ from superglm.distributional.binding import _snapshot_family
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.student_t import StudentTLSS
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 from tests._traced_memory import own_traced_peak
@@ -39,12 +40,21 @@ _FAMILIES = (
     LogNormalLS,
     LomaxLSS,
     NegativeBinomialLS,
+    StudentTLSS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
 )
 # A value each family's natural parameter accepts.
-_THETA = {"shape": 0.4, "skew": 0.1, "power": 1.5, "xi": 0.1, "high_share": 0.3, "mean_ratio": 4.0}
+_THETA = {
+    "shape": 0.4,
+    "skew": 0.1,
+    "power": 1.5,
+    "xi": 0.1,
+    "high_share": 0.3,
+    "mean_ratio": 4.0,
+    "df": 4.0,
+}
 
 
 def _problem(family_type=GaussianLS, semantics="prior", n=80):

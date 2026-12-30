@@ -473,7 +473,10 @@ class SuperLSS:
         row laws with arbitrary nonnegative real weights (rescale positive case
         weights to mean 1 so ``sum(w) = n_pos`` when using REML smoothing or
         model-based Hessian standard errors). Families not closed under
-        arithmetic averaging accept ``"prior"`` only at unit weights.
+        arithmetic averaging accept ``"prior"`` only at unit weights; the
+        exception is :class:`StudentTLSS`, which treats a prior weight ``w`` as
+        known relative precision (dividing ``scale`` by ``sqrt(w)``), not as an
+        average of ``w`` Student-t readings.
     discrete : bool, default=False
         Use grouped marginal designs and row chunks during fitting. This can
         reduce design memory, but it does not make fitting out of core.
@@ -505,6 +508,7 @@ class SuperLSS:
     See Also
     --------
     GaussianLS : Gaussian location and standard deviation.
+    StudentTLSS : Any finite response with occasional extreme values, modelling mean, scale and degrees of freedom.
     GammaLS : Positive responses with mean and coefficient of variation.
     BetaLSS : Shares in (0, 1) with mean, precision and optional point masses at 0 and 1.
     GammaMixtureLSS : Positive responses from two unobserved gamma groups, parametrised by overall mean.

@@ -117,6 +117,10 @@ Every density below, together with its derivatives, is checked on every pull req
 | `GaussianLS` | mgcv | A varying slope in the mean and in the spread: 0.1% | `test_outside_pins.py`; `outside_pins_reference.R` | PR |
 | | mgcv | A model with a repeated column: 1e-7 | `test_lss_terminal_rank_certificate.py`; `lss_alias_mgcv_reference.R` | PR |
 | | mgcv | Curves in both parameters | counted under `Gaussian` | sweep |
+| `StudentTLSS` | mpmath | Row law and windows, every derivative to order 4 along random directions | `test_student_t_lss_family.py` | PR |
+| | SciPy | Coefficients and standard errors on complete, right-censored and left-truncated rows: 1e-3 and 2e-3 standard errors | `test_student_t_lss_family.py` | PR |
+| | own reference | Ten simulated datasets (terms, offset, counts, censoring): log-likelihood 1.3e-9, coefficients 4e-5 standard errors; 39 of 40 awkward datasets at default steps (the fortieth reaches the optimum with `max_inner_iter=1000`) | | by hand, 30 December 2026 |
+| | gamlss 5.5-5 (`TF`), hett 0.3-3 | Through the same reference: nine finite datasets, log-likelihood 2.4e-8 | | by hand, 30 December 2026 |
 | `GammaLS` | own reference | An intercept in each parameter, solved with SciPy | `test_gamma_ls_vertical_slice.py` | PR |
 | | mgcv 1.9-3 | French claim amounts, curves in both: mean 0.16% and CV 0.28% on average, one CV 27.5% away | `benchmarks/lss_repair_mgcv.R` | by hand, 14 September 2026 |
 | | mgcv | Curves in both parameters | counted under `Gamma` | sweep |

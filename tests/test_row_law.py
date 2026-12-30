@@ -27,6 +27,7 @@ from superglm import (
     LogNormalLS,
     LomaxLSS,
     NegativeBinomialLS,
+    StudentTLSS,
     SuperLSS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
@@ -59,6 +60,7 @@ def _gengamma(location, sigma, q):
 #: name -> (family, sampler(rng, n)); intercept-only fits of ordinary laws.
 LAWS = {
     "gaussian": (GaussianLS(), lambda r, n: stats.norm(1, 2).rvs(n, random_state=r)),
+    "student_t": (StudentTLSS(), lambda r, n: stats.t(4, 1, 2).rvs(n, random_state=r)),
     "gamma": (GammaLS(), lambda r, n: stats.gamma(2, scale=3).rvs(n, random_state=r)),
     "gamma_mixture": (
         GammaMixtureLSS(),
@@ -187,6 +189,8 @@ def _law(name, theta):
     a, b, *c = theta
     if name == "gaussian":
         return stats.norm(a, b)
+    if name == "student_t":
+        return stats.t(c[0], a, b)
     if name == "gamma":
         return stats.gamma(1 / b**2, scale=a * b**2)
     if name.startswith("gamma_mixture"):

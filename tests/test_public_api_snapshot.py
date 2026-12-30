@@ -144,6 +144,7 @@ PUBLIC_API = [
     "Structure",
     "StructureError",
     "StructuredSolverError",
+    "StudentTLSS",
     "SuperGLM",
     "SuperGLMClassifier",
     "SuperGLMRegressor",

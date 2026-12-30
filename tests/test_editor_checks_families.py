@@ -223,7 +223,7 @@ def _spread_responses(name: str, x: np.ndarray, rng: np.random.Generator) -> np.
     if name in _COUNTS:
         size, mean = np.exp(-2.0 * x), np.exp(x)
         return stats.nbinom.rvs(size, size / (size + mean), random_state=rng).astype(np.float64)
-    if name in ("GaussianLS", "TwoPieceNormalLSS"):
+    if name in ("GaussianLS", "StudentTLSS", "TwoPieceNormalLSS"):
         return x + np.exp(x) * rng.normal(size=x.size)
     if name == "LogLogisticLSS":
         return np.exp(np.exp(x) * special.logit(rng.uniform(size=x.size)))
@@ -246,7 +246,7 @@ def _far_bodies(name: str, options: dict, far: float = _FAR) -> tuple[SuperLSS, 
     if name in _TABLES:
         held_y = np.full((20, 3), 1.0 / 3.0)
     else:
-        inside = {"GaussianLS": 0.0, "TwoPieceNormalLSS": 0.0, "BetaLSS": 0.5}
+        inside = {"GaussianLS": 0.0, "StudentTLSS": 0.0, "TwoPieceNormalLSS": 0.0, "BetaLSS": 0.5}
         held_y = np.full(20, inside.get(name, 1.0))
     held = EvaluationDataset(
         name="validation", label="Validation", X=pd.DataFrame({"x": np.full(20, far)}), y=held_y

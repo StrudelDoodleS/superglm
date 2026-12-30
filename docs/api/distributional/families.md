@@ -7,6 +7,9 @@ constant). Each parameter also has a helper method on the family (`location`,
 `scale`, `mu`, `phi`, and so on) for setting `link=` or `intercept=False`.
 
 - {py:class}`~superglm.GaussianLS`: location and scale of a Gaussian response.
+- {py:class}`~superglm.StudentTLSS`: mean, scale and degrees of freedom of a
+  Student-t response on the real line with occasional extreme values. See
+  [Values that are sometimes wild](../../how-to/fit-a-distributional-model.md#values-that-are-sometimes-wild).
 - {py:class}`~superglm.GammaLS`: mean and coefficient of variation of a
   positive response.
 - {py:class}`~superglm.BetaLSS`: beta regression for shares in `(0, 1)` in
@@ -72,6 +75,7 @@ a class and gives the evidence.
    :nosignatures:
 
    superglm.GaussianLS
+   superglm.StudentTLSS
    superglm.GammaLS
    superglm.BetaLSS
    superglm.GammaMixtureLSS
@@ -96,7 +100,7 @@ a class and gives the evidence.
 
 ## Observation and weight support
 
-`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The eleven other scalar
+`BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The twelve other scalar
 families bind exact observations, left/right censoring,
 one-sided or two-sided truncation, and their combination. Each evaluates the
 normalized likelihood, score and every Hessian cross term (orders 0–2).
@@ -111,6 +115,7 @@ responses additionally require matching row indices and component identities.
 | Scalar family | Nonunit prior row law | CDF and quantile | Bounded analytic curvature directions |
 | --- | --- | --- | --- |
 | `GaussianLS` | Variance divided by weight | yes | built-in links |
+| `StudentTLSS` | Scale squared divided by weight | yes | within numerical admission |
 | `GammaLS` | CV squared divided by weight | yes | built-in log links |
 | `NegativeBinomialLS` | Counts `wY ~ NB2(w mean, w theta)` | yes | refused |
 | `TweedieLSS` | Dispersion divided by weight | yes | refused |

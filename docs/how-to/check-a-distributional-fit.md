@@ -529,15 +529,15 @@ weights, what the book pays is `Σ w y`: the rate times the exposure that
 bought it.
 
 For families with a single log-linked mean parameter (`PoissonLS`, `GammaLS`,
-`TweedieLSS`, `NegativeBinomialLS`, mean-parametrised `LogNormalLS` and
-log-linked `GaussianLS`), simulated totals centre on the weighted sum of
+`TweedieLSS`, `NegativeBinomialLS`, mean-parametrised `LogNormalLS`, and
+log-linked `GaussianLS` or `StudentTLSS`), simulated totals centre on the weighted sum of
 `predict` rather than carrying the `exp(v / 2)` normal-draw inflation from
 thin levels, so on Poisson training rows `total_mean` matches the observed
 total. When a random effect is present, each row retains a family-specific
 share of the random effect's link-scale variance given the other coefficients:
 `0` for Poisson, `1` for Gamma, the variance power minus `1` for Tweedie,
 `mean / (mean + theta)` for negative binomial, `1/2` for log-normal and `-1`
-for Gaussian (holding 88% to 90% coverage of 90% intervals for future totals
+for Gaussian and Student-t (holding 88% to 90% coverage of 90% intervals for future totals
 in controlled simulations). Totals of a `Hurdle` over `GammaLS` and of `ZIP`,
 `ZINB` and `ZIT` (each in its default overall-mean form) are centred in the
 same way: the Gamma hurdle uses Gamma's share, and each zero-inflated family
@@ -650,8 +650,8 @@ new machinery.
 
 Expected shortfall is nevertheless a family-owned capability, not generic
 quantile quadrature. `GaussianLS`, `GammaLS`, `LogNormalLS`,
-`GeneralizedGammaLSS`, `GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS` and `BetaLSS` implement the certified unit
-law through `ExpectedShortfallFamily`; only Gaussian and gamma also implement
+`GeneralizedGammaLSS`, `GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS` implement the certified unit
+law through `ExpectedShortfallFamily`; only Gaussian, Student-t and gamma also implement
 the non-unit prior-weighted law. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not
 promise that every float64 tail is resolvable: Gamma, log-normal and
@@ -719,7 +719,7 @@ and scores the whole spliced distribution on its held-out rows. To compare
 candidate thresholds, run one `cross_validate` per threshold on the same folds.
 
 The continuous ranked probability score is available in closed form for the
-Gaussian, gamma, log-normal, generalized gamma, Tweedie and negative binomial
+Gaussian, Student-t, gamma, log-normal, generalized gamma, Tweedie and negative binomial
 families (the catalogue of Jordan, Krüger and Lerch 2019; for the negative
 binomial, Wei and Held 2014) and by quantile-score integration for other supported families.
 Numeric integration requires `DistributionFunctionFamily` plus an established
@@ -883,7 +883,7 @@ rows `scores` gives the log score only, so ask for `which=("log",)`.
 The same endpoint convention applies to fitting and scoring:
 `lower < Y <= upper`, right-censored `Y > c`, left-censored `Y <= c`. In
 particular, a lower bound of zero excludes a zero atom. A nonunit prior weight
-changes the predictive row law only for Gaussian, Gamma, NB and Tweedie;
+changes the predictive row law only for Gaussian, Student-t, Gamma, NB and Tweedie;
 frequency mass repeats the complete normalized score once per represented row.
 
 One-sided censored data can have no finite optimum. A small optimization

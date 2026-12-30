@@ -530,6 +530,13 @@ def _beta_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
     return apart - spread + np.abs(response - at)
 
 
+def _student_t_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """Return closed-form CRPS for a location-scale Student-t row (Jordan, Krüger and Lerch 2019)."""
+    from superglm.distributional.kernels.student_t import crps
+
+    return crps(*_validated_scoring_inputs(y, theta))
+
+
 #: Closed-form CRPS by family class name.  A family absent from the catalogue is
 #: scored numerically when an established tail bound or correction is available.
 _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64]]] = {
@@ -539,6 +546,7 @@ _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64
     "GammaMixtureLSS": _gamma_mixture_crps,
     "LogNormalLS": _log_normal_crps,
     "GeneralizedGammaLSS": _generalized_gamma_crps,
+    "StudentTLSS": _student_t_crps,
     "TweedieLSS": _tweedie_crps,
     "NegativeBinomialLS": _negative_binomial_crps,
     "PoissonLS": _poisson_crps,
@@ -1137,7 +1145,7 @@ def _closed_form_scores(
         # CRPS scales with its variable: CRPS(C / w, y) = CRPS(C, w y) / w.
         parameters *= prior_law[:, None]
         return formula(family, prior_law * response, parameters) / prior_law
-    if name not in {"GaussianLS", "GammaLS", "TweedieLSS"}:
+    if name not in {"GaussianLS", "GammaLS", "StudentTLSS", "TweedieLSS"}:
         return None
     # A Tweedie prior weight is the dispersion phi / w, the others scale by 1 / sqrt(w).
     parameters[:, 1] /= prior_law if name == "TweedieLSS" else np.sqrt(prior_law)

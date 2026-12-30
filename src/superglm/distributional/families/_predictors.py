@@ -495,6 +495,49 @@ class SkewPredictor:
         )
 
 
+class DfPredictor:
+    """Typed helper for a degrees-of-freedom predictor."""
+
+    _predictor_helpers = {"df": "df"}
+
+    def df(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the degrees-of-freedom predictor (parameter name ``"df"``).
+
+        Defaults to the shifted log link ``log(df - 1)``. Smaller values produce
+        heavier tails and large values approach a normal distribution. Accepts
+        the same term specifications, ``{column: spec}`` mappings, ``intercept``
+        and ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "df",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+
 class ZeroPredictor:
     """Typed helper for a hurdle's chance of a zero."""
 

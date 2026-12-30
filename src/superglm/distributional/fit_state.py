@@ -834,6 +834,8 @@ def _floor_note(
     for state in layout.predictors:
         if solver_result.theta is None or not isinstance(state.link, LowerBoundedLogLink):
             continue
+        if family.parameters[state.parameter_index].role != "scale":
+            continue
         scale, floor = solver_result.theta[:, state.parameter_index], state.link.floor
         varies = np.ptp(scale) > 1e-6 * floor  # Non-constant beyond float rounding.
         reach = _BENT_SCALE if varies else _HELD_SCALE
@@ -1267,7 +1269,9 @@ def _disclosures(
             if np.isnan(slope)
         ]
         if ended:  # Emit the family limit warning instead of generic dropped-direction advice.
-            messages.append(disclose([layout.coefficient_names[at] for at in ended]))
+            names = [layout.coefficient_names[at] for at in ended]
+            if message := disclose(names, solver_result.theta, response, likelihood_plan):
+                messages.append(message)
             excluded[ended] = True
     if layout is not None and excluded is not None:
         # Exclude separated coefficients: the separation warning already names levels with no interior data.

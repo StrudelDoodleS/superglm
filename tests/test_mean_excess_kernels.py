@@ -40,6 +40,7 @@ from superglm import (
     LogLogisticLSS,
     LogNormalLS,
     LomaxLSS,
+    StudentTLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
 )
@@ -620,6 +621,7 @@ def test_the_log_logistic_takes_an_amount_over_scale_ratio_beyond_float64():
 _TWO_PIECE = (0.4, 0.5, -0.3)
 FAMILIES = [
     pytest.param(GaussianLS(), (1.0, 2.0), REAL_LINE, id="gaussian"),
+    pytest.param(StudentTLSS(), (1.0, 2.0, 4.0), REAL_LINE, id="student-t"),
     pytest.param(GammaLS(), (3.0, 0.5), POSITIVE, id="gamma"),
     pytest.param(GammaMixtureLSS(), (3.0, 0.3, 4.0, 0.5), POSITIVE, id="gamma-mixture"),
     pytest.param(
@@ -656,6 +658,8 @@ def _scipy_log_survival(family, theta):
     first, second = theta[0], theta[1]
     if name == "GaussianLS":
         return stats.norm(first, second).logsf
+    if name == "StudentTLSS":
+        return stats.t(theta[2], first, second).logsf
     if name == "GammaLS":
         return stats.gamma(a=1.0 / second**2, scale=first * second**2).logsf
     if name == "GammaMixtureLSS":

@@ -89,6 +89,8 @@ _QUANTITY = {
     ("GammaMixtureLSS", "high_scale"): "High CV",
     ("LogNormalLS", "scale"): "Sigma",
     ("GaussianLS", "scale"): "Sigma",
+    ("StudentTLSS", "scale"): "Sigma",
+    ("StudentTLSS", "df"): "Degrees of freedom",
     ("NegativeBinomialLS", "theta"): "Overdispersion",
 }
 _RECIPROCAL = frozenset({("NegativeBinomialLS", "theta")})
@@ -140,6 +142,10 @@ _GROUP_CV_NOTE = (
 )
 _GROUP_CVS = tuple(("GammaMixtureLSS", name) for name in ("scale", "low_scale", "high_scale"))
 _NOTES = {
+    ("StudentTLSS", "scale"): (
+        " Sigma is the Student-t scale, not the standard deviation; the standard deviation is"
+        " Sigma * sqrt(df / (df - 2)), which is infinite for df <= 2."
+    ),
     **dict.fromkeys(_GROUP_CVS, _GROUP_CV_NOTE),
     ("GammaLS", "scale"): (
         " CV is the coefficient of variation: the standard deviation divided by the mean."

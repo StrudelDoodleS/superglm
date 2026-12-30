@@ -45,6 +45,7 @@ from superglm.distributional.kernels._declared import (
     log_logistic,
     lomax,
     normal,
+    student_t,
 )
 from superglm.distributional.kernels._gg_log_tail import gg_log_tail_jets
 from superglm.distributional.kernels._gg_uniform_tail import gg_uniform_domain
@@ -890,6 +891,9 @@ def _warmup_declared_bounds(*parts: str) -> None:
                 from_lower=np.zeros(3, bool),
                 rate=np.full(3, 12.0),
             )
+        # StudentTLSS: warm up both log tails, which kernels/student_t.py combines into windows.
+        for law in ("logsf", "logcdf"):
+            law_jets(student_t, law, 4, ones, np.ones((3, 3)), (ones,))
 
 
 __all__ = [
