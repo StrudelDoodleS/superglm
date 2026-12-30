@@ -2106,10 +2106,11 @@ def _draw_responses(
     weights: NDArray[np.float64] | None,
     lost: NDArray[np.bool_],
 ) -> None:
-    """Replace one chunk's uniforms by their quantiles, NaN in the ``lost`` rows' columns.
+    """Replace one chunk's uniforms with simulated responses, setting ``lost`` rows to NaN.
 
-    Blocks of at most ``_QUANTILE_CELLS`` cells run on the worker pool. Levels, parameters and
-    weights all flatten draw-major, so every simulated row is drawn on its own law.
+    Uses ``family.draw`` when available to avoid slower quantile inversion, falling back to
+    ``family.quantile``. Blocks of at most ``_QUANTILE_CELLS`` cells run on the worker pool;
+    levels, parameters and weights flatten draw-major so every row uses its own law.
     """
     count, width = probabilities.shape
 
@@ -2122,7 +2123,7 @@ def _draw_responses(
         # Where every worker has a block, the family's kernels start no threads of their own.
         with parallel_config(n_jobs=1) if width > step else nullcontext():
             drawn = (
-                family.quantile(levels, flat)
+                getattr(family, "draw", family.quantile)(levels, flat)
                 if weights is None
                 else family.quantile_prior_weighted(levels, flat, np.tile(weights[columns], count))
             )

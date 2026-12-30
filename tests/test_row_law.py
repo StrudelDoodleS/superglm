@@ -19,6 +19,7 @@ import superglm.plotting.distributional as mpl_renderers
 from superglm import (
     DirichletLSS,
     GammaLS,
+    GammaMixtureLSS,
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
@@ -59,6 +60,14 @@ def _gengamma(location, sigma, q):
 LAWS = {
     "gaussian": (GaussianLS(), lambda r, n: stats.norm(1, 2).rvs(n, random_state=r)),
     "gamma": (GammaLS(), lambda r, n: stats.gamma(2, scale=3).rvs(n, random_state=r)),
+    "gamma_mixture": (
+        GammaMixtureLSS(),
+        lambda r, n: np.where(r.random(n) < 0.3, 8.0, 1.5) * r.gamma(6.0, 1.0 / 6.0, n),
+    ),
+    "gamma_mixture_two_cvs": (
+        GammaMixtureLSS(shared_scale=False),
+        lambda r, n: np.where(r.random(n) < 0.3, r.gamma(9.0, 1.0, n), r.gamma(4.0, 0.4, n)),
+    ),
     "lognormal": (
         LogNormalLS(),
         lambda r, n: stats.lognorm(0.6, scale=np.e).rvs(n, random_state=r),
@@ -153,6 +162,26 @@ class _LogLogistic(type(stats.fisk(1.0))):
         return -np.log1p((np.asarray(y, float) / self.scale_) ** self.shape_)
 
 
+class _GammaMixture:
+    """Two-component gamma mixture reference law with shared or separate CVs and overall mean ``mean``."""
+
+    def __init__(self, mean, share, ratio, *cv):
+        low = mean / (1 - share + share * ratio)
+        self.log_shares = np.log([1 - share, share])[:, None]
+        ends = zip((low, low * ratio), (cv[0], cv[-1]))
+        self.laws = [stats.gamma(1 / s**2, scale=m * s**2) for m, s in ends]
+
+    def _mixed(self, read, y):
+        groups = [getattr(law, read)(np.atleast_1d(y)) for law in self.laws]
+        return special.logsumexp(self.log_shares + groups, axis=0).reshape(np.shape(y))
+
+    def logpdf(self, y):
+        return self._mixed("logpdf", y)
+
+    def logsf(self, y):
+        return self._mixed("logsf", y)
+
+
 def _law(name, theta):
     """The SciPy law (or the two-piece law above) of one row's fitted parameters."""
     a, b, *c = theta
@@ -160,6 +189,8 @@ def _law(name, theta):
         return stats.norm(a, b)
     if name == "gamma":
         return stats.gamma(1 / b**2, scale=a * b**2)
+    if name.startswith("gamma_mixture"):
+        return _GammaMixture(*theta)
     if name == "lognormal":
         return stats.lognorm(b, scale=a * np.exp(-(b**2) / 2))
     if name == "lognormal_location":

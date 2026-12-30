@@ -1333,8 +1333,8 @@ def _fit_once(
     ):
         raise UnsupportedLikelihoodContractError(
             f"{family_label(family)} does not fit truncated or censored rows. "
-            "Every built-in scalar family except PoissonLS, ZIP, ZINB, ZIT and "
-            "Hurdle supports these observations; use a compatible family or drop "
+            "Every built-in scalar family except GammaMixtureLSS, PoissonLS, ZIP, ZINB, ZIT "
+            "and Hurdle supports these observations; use a compatible family or drop "
             "truncation= and censored= to read every row as complete"
         )
     # Inherited capability must not bypass a custom family's ordinary binder.

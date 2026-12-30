@@ -160,6 +160,8 @@ def density_rows(
 # ``log_normal``, ``generalized_pareto``, ``two_piece`` and the scalar pilots).
 _ROW_LAWS = (
     "gamma",
+    "gamma_mixture",
+    "gamma_mixture_scales",
     "generalized_pareto",
     "log_normal_mean",
     "lomax",

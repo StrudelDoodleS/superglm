@@ -20,7 +20,7 @@ equation (17) of So (2024, arXiv:2307.07771).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, fields, replace
 from functools import lru_cache
@@ -36,11 +36,12 @@ from superglm.distributional.families._declared import (
     DeclaredScalarPlan,
     DeclaredScalarSpec,
 )
-from superglm.distributional.families._links import ZeroCloglogLink
+from superglm.distributional.families._links import BoundedLogitLink, ZeroCloglogLink
 from superglm.distributional.families._predictors import (
     ExtraZeroPredictor,
     LocationPredictor,
     MeanPredictor,
+    MixturePredictors,
     ScalePredictor,
     ShapePredictor,
     SkewPredictor,
@@ -49,6 +50,7 @@ from superglm.distributional.families._predictors import (
     ZeroPredictor,
 )
 from superglm.distributional.families.gamma import GammaLS
+from superglm.distributional.families.gamma_mixture import GammaMixtureLSS, _MeanAlone
 from superglm.distributional.families.gaussian import LowerBoundedLogLink
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.log_logistic import LogLogisticLSS
@@ -139,6 +141,7 @@ def _spec(kind: type[_ZeroFamily], base: Any, overall: bool) -> DeclaredScalarSp
 class _ZeroFamily(
     DeclaredScalarFamily,
     MeanPredictor,
+    MixturePredictors,
     TweediePredictors,
     LocationPredictor,
     ScalePredictor,
@@ -269,8 +272,7 @@ class _ZeroFamily(
             PoissonLS()._response(response)
         return response
 
-    def _bound(self, y: NDArray, weight: NDArray):
-        contract = WeightContract("case")
+    def _bound(self, y: NDArray, weight: NDArray, contract=WeightContract("case")):
         weights = resolve_likelihood_weights(weight, n_observations=len(y), contract=contract)
         return self.base.bind_likelihood(y, weights, COMPLETE_OBSERVATION)
 
@@ -553,21 +555,33 @@ class _ZeroFamily(
         return len(self.base.parameters), 0.0, 1.0
 
     def wall_disclosure(
-        self, pressed, clipped, n_rows: int, *, unresolved: bool = False, settled: bool = True
+        self, pressed, clipped, n_rows: int, *, unresolved=False, settled=True, lost=(0, 0)
     ) -> str | None:
         """Return a notice when the zero-part probability fell to zero, or ``None``.
 
-        Probabilities driven to 1 correspond to all-zero levels and are reported by the
-        separation scan instead.
+        Counts ``pressed[0] + lost[0]``, so clipped rows along a well-estimated slope are not
+        reported. Probabilities driven to 1 correspond to all-zero levels and are reported by
+        the separation scan instead.
         """
-        del unresolved, settled
-        none = max(pressed[0], clipped[0])
+        del clipped, unresolved, settled
+        none = pressed[0] + lost[0]
         if not none:
             return None
         where = "any row" if none == n_rows else f"{none} of the {n_rows} rows"
         text = self._NO_ZEROS + (self._EVERY_ROW if none == n_rows else self._SOME_LEFT)
         text = text.format(where=where, base=f"{type(self.base).__name__}()")
         return f"SuperLSS {family_label(self)} fit: {text}"
+
+    def limit_notes(
+        self, theta: NDArray, y: NDArray, plan, log_likelihood: float
+    ) -> tuple[str, ...]:
+        """Return the base family's limit warnings evaluated on the positive rows."""
+        if not hasattr(self.base, "limit_notes"):
+            return ()
+        above, (zero, base, kept) = y > 0.0, self._parts(theta)
+        own = self._bound(y[above], plan.multiplier[above], plan.weights.provenance.contract)
+        log_likelihood -= plan.multiplier @ np.log(np.where(above, kept, zero))
+        return self.base.limit_notes(base[above], y[above], own, log_likelihood, hurdle=True)
 
     def _parts(self, theta: NDArray) -> tuple[NDArray, NDArray, NDArray]:
         """Return ``(zero_prob, base_theta, positive_scale)`` where ``positive_scale`` is ``1 - z`` or ``(1 - z) / P_base(Y > 0)``."""
@@ -623,6 +637,14 @@ class _ZeroFamily(
 
     def quantile(self, p, theta: NDArray) -> NDArray[np.float64]:
         """Return the smallest ``y`` with ``P(Y <= y) >= p``, equal to 0 up to ``P(Y = 0)``."""
+        return self._at_level(p, theta, self.base.quantile)
+
+    def draw(self, u, theta: NDArray) -> NDArray[np.float64]:
+        """Return one simulated response per row from uniform draws ``u``, using ``base.draw`` when available."""
+        return self._at_level(u, theta, getattr(self.base, "draw", self.base.quantile))
+
+    def _at_level(self, p, theta: NDArray, read) -> NDArray[np.float64]:
+        """Return 0 up to ``P(Y = 0)``, then apply ``read(level, base_theta)`` to the remaining probability."""
         zero, base, kept = self._parts(theta)
         p = np.broadcast_to(np.asarray(p, dtype=np.float64), kept.shape)
         none = np.asarray(self.base.cdf(0.0, base))
@@ -631,7 +653,7 @@ class _ZeroFamily(
         value, above = np.zeros(p.shape), ~at_zero
         if np.any(above):
             level = own[above] + (p[above] - zero[above]) / kept[above]
-            value[above] = self.base.quantile(np.minimum(level, 1.0), base[above])
+            value[above] = read(np.minimum(level, 1.0), base[above])
         if self.count_response:  # Step down by 1 if rounding pushed the count quantile past p.
             below = np.maximum(value - 1.0, 0.0)
             value = np.where(self.cdf(below, theta) >= p, below, value)
@@ -776,7 +798,7 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
 
     Parameters
     ----------
-    base : GammaLS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, PoissonLS or NegativeBinomialLS
+    base : GammaLS, GammaMixtureLSS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, PoissonLS or NegativeBinomialLS
         Distribution for positive outcomes. Its predictor helpers are called on this
         ``Hurdle`` instance rather than on ``base``.
     parametrisation : {"mean", "base"}, optional
@@ -795,7 +817,14 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
     """
 
     named_links: ClassVar = {("zero", "cloglog"): ZeroCloglogLink()}
-    _BASES: ClassVar = (GammaLS, LogNormalLS, GeneralizedGammaLSS, LogLogisticLSS, *_COUNTS)
+    _BASES: ClassVar = (
+        GammaLS,
+        GammaMixtureLSS,
+        LogNormalLS,
+        GeneralizedGammaLSS,
+        LogLogisticLSS,
+        *_COUNTS,
+    )
     _ZERO = ParameterSpec(
         "zero",
         LogitLink(),
@@ -815,8 +844,39 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
         "unreliable there. Merge any level with no zero responses, or remove terms from zero."
     )
 
+    @property
+    def start_law(self) -> _ZeroFamily | None:
+        """Return this ``Hurdle`` wrapped around ``base.start_law`` in ``"base"`` form, else the parent's start law."""
+        own = None if self._overall else getattr(self.base, "start_law", None)
+        return super().start_law if own is None else replace(self, base=own)
+
+    def starts_at(
+        self, y: NDArray, plan, theta: NDArray, design: Callable[[int, NDArray], tuple | None]
+    ) -> tuple[InitialParameterState, ...]:
+        """Return candidate starting states from ``base.starts_at`` on positive rows, or ``()`` if unavailable."""
+        if self._overall or not hasattr(self.base, "starts_at"):
+            return ()
+        above, k = np.flatnonzero(y > 0.0), self._law.k
+        own = self._bound(y[above], plan.multiplier[above])
+        starts = []
+        for start in self.base.starts_at(
+            y[above], own, theta[above, :k], lambda index, rows: design(index, above[rows])
+        ):
+            moved = np.array(theta)
+            moved[:, 1:k] = start.theta[0, 1:]
+            hints = start.coefficient_hints
+            starts.append(InitialParameterState(moved, hints and (*hints, None)))
+        return tuple(starts)
+
+    def groups(self, theta: NDArray, y: NDArray | None = None) -> dict[str, NDArray[np.float64]]:
+        """Return ``GammaMixtureLSS.groups`` for the positive-response distribution given this ``Hurdle``'s ``theta``.
+
+        When ``y`` is supplied, ``"high_chance"`` is ``NaN`` on rows with ``y == 0``.
+        """
+        return self.base.groups(self._base_theta(self._theta(theta)), y)
+
     def __post_init__(self) -> None:
-        if type(self.base) not in self._BASES:
+        if type(self.base) not in (*self._BASES, _MeanAlone):
             taken = ", ".join(f"{kind.__name__}()" for kind in self._BASES)
             message = f"Hurdle requires one of {taken}, not {self.base!r}."
             if type(self.base) is TweedieLSS:
@@ -942,5 +1002,11 @@ for _kind in (_ZeroInflated, _TiedZeroInflated, Hurdle):
         _kind,
         DeclaredScalarPlan,
         prepared_array_fields=("exact_response", "parameter_independent_carrier"),
-        link_types=(LogitLink, ZeroCloglogLink, LowerBoundedLogLink, BoundedPowerLink),
+        link_types=(
+            LogitLink,
+            BoundedLogitLink,
+            ZeroCloglogLink,
+            LowerBoundedLogLink,
+            BoundedPowerLink,
+        ),
     )

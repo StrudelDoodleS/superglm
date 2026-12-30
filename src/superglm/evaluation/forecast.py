@@ -896,6 +896,8 @@ def _lss_sampler(
             f"{family_label(family)} has no quantile function{weighted} to draw from; pass "
             "replicates= with outcomes drawn under the law you claim"
         )
+    if rows.prior_law is None:  # Use the family's faster uniform sampler when available.
+        quantile = getattr(family, "draw", quantile)
     frequency = rows.semantics == "frequency"
     mass = rows.weights if frequency else np.ones(len(rows.positions))
     mean_law = _mean_law_quantile(family) if frequency else None

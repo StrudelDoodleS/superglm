@@ -561,3 +561,147 @@ class ExtraZeroPredictor:
             link=link,
             offset=offset,
         )
+
+
+class MixturePredictors:
+    """Typed predictor helpers for a two-group mixture's share, mean ratio and separate CVs."""
+
+    _predictor_helpers = {
+        "high_share": "high_share",
+        "mean_ratio": "mean_ratio",
+        "low_scale": "low_scale",
+        "high_scale": "high_scale",
+    }
+
+    def high_share(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal["logit", "probit", "cloglog", "cauchit"] | Link | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for the larger group's probability (parameter name ``"high_share"``).
+
+        Defaults to the logit link, where a positive effect increases the odds of belonging to
+        the group with the larger mean. Accepts the same term specifications, ``{column: spec}``
+        mappings, ``intercept`` and ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "high_share",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+    def mean_ratio(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for the ratio of group means (parameter name ``"mean_ratio"``).
+
+        Models the larger group's mean divided by the smaller group's mean (strictly above 1),
+        defaulting to the shifted log link ``log(value - 1)``. Accepts the same term
+        specifications, ``{column: spec}`` mappings, ``intercept`` and ``offset`` options as
+        other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "mean_ratio",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+    def low_scale(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for the smaller group's CV (parameter name ``"low_scale"``).
+
+        Available when ``shared_scale=False``. Defaults to the shifted log link
+        ``log(value - scale_floor)``. Accepts the same term specifications, ``{column: spec}``
+        mappings, ``intercept`` and ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "low_scale",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )
+
+    def high_scale(
+        self,
+        *terms: TermInput,
+        intercept: bool = True,
+        offset: Any = None,
+        link: Literal[
+            "log",
+            "identity",
+            "logit",
+            "probit",
+            "cloglog",
+            "cauchit",
+            "inverse",
+            "inverse_squared",
+            "sqrt",
+        ]
+        | Link
+        | None = None,
+    ) -> BoundPredictor:
+        """Declare the predictor for the larger group's CV (parameter name ``"high_scale"``).
+
+        Available when ``shared_scale=False``. Defaults to the shifted log link
+        ``log(value - scale_floor)``. Accepts the same term specifications, ``{column: spec}``
+        mappings, ``intercept`` and ``offset`` options as other predictor helpers.
+        """
+        from superglm.distributional.binding import bind_predictor
+
+        return bind_predictor(
+            cast("DistributionalFamily", self),
+            "high_scale",
+            *terms,
+            intercept=intercept,
+            link=link,
+            offset=offset,
+        )

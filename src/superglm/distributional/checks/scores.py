@@ -481,11 +481,37 @@ def _zero_part_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float
     return kept * own(law, response, base) + (1.0 - kept) * (response - kept * none)
 
 
+def _gamma_mixture_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """Return closed-form CRPS for a two-component gamma mixture.
+
+    Splits ``CRPS(F, y) = E|X - y| - E|X - X'| / 2`` across the two groups: the weighted
+    average of the two gamma CRPS values minus ``w * (1 - w)`` times their squared L2
+    distance ``E|L - H| - E|L - L'| / 2 - E|H - H'| / 2``. For gammas of shapes ``a, b``
+    and scales ``s, t``, ``P(L > H) = I_{s/(s+t)}(b, a)``, ``E[L 1(L > H)]`` multiplies
+    ``L``'s mean by the same beta integral at shape ``a + 1``, and
+    ``E|L - L'| / 2 = s / B(1/2, a)``.
+    """
+    from superglm.distributional.families.gamma import GammaLS
+    from superglm.distributional.kernels.gamma_mixture import split_groups
+
+    response, parameters = _validated_scoring_inputs(y, theta)
+    (low_share, low), (high_share, high) = split_groups(parameters)
+    own = low_share * _gamma_crps(GammaLS(), response, low)
+    own += high_share * _gamma_crps(GammaLS(), response, high)
+    a, b = low[:, 1] ** -2, high[:, 1] ** -2
+    s, t = low[:, 0] / a, high[:, 0] / b
+    apart = low[:, 0] * (2.0 * special.betainc(b, a + 1.0, s / (s + t)) - 1.0)
+    apart += high[:, 0] * (2.0 * special.betainc(a, b + 1.0, t / (s + t)) - 1.0)
+    within = s * np.exp(-special.betaln(0.5, a)) + t * np.exp(-special.betaln(0.5, b))
+    return own - low_share * high_share * (apart - within)
+
+
 #: Closed-form CRPS by family class name.  A family absent from the catalogue is
 #: scored numerically when an established tail bound or correction is available.
 _CLOSED_FORMS: Mapping[str, Callable[[Any, NDArray, NDArray], NDArray[np.float64]]] = {
     "GaussianLS": _gaussian_crps,
     "GammaLS": _gamma_crps,
+    "GammaMixtureLSS": _gamma_mixture_crps,
     "LogNormalLS": _log_normal_crps,
     "GeneralizedGammaLSS": _generalized_gamma_crps,
     "TweedieLSS": _tweedie_crps,

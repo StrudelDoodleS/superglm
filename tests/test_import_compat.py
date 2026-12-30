@@ -1484,6 +1484,10 @@ _FIRST_USE: dict[str, str] = {
         "generated with every declaration, but these densities have no parameter-free part, "
         "so their rows and windows never read the carrier",
     ),
+    **dict.fromkeys(
+        (_DECLARED + f"{module}.carrier" for module in ("gamma_mixture", "gamma_mixture_scales")),
+        "generated with the declaration; the family writes its own, minus the log response, in NumPy",
+    ),
     "superglm.distributional.kernels._severity_primitives.invexpm1": (
         "a generator primitive no shipped kernel calls: Lomax's log-CDF differentiates in log "
         "cumulative hazard instead, and only the test fixtures' log-sum-exp engine reads it"

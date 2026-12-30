@@ -58,6 +58,7 @@ BASE = np.linspace(-U_LIMIT, U_LIMIT, BASE_KNOTS)
 # from an interval's midpoint (the last two by 18 and 7 times the tolerance).
 _VARIANTS = {
     "GammaLS": ((1000.0, 0.05), (1000.0, 15.0)),
+    "GammaMixtureLSS": ((1000.0, 0.5, 10.0, 0.5), (1000.0, 0.05, 30.0, 2.0)),
     # The scale must stay above the family's floor of 0.01.
     "GaussianLS": ((-1000.0, 0.05), (5.0, 1000.0)),
     "GeneralizedGammaLSS": ((1000.0, 0.1, 1.0), (1000.0, 1.5, 0.3)),

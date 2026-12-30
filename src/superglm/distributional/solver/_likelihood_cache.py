@@ -17,6 +17,7 @@ import numpy as np
 from superglm.distributional.families._declared import DeclaredScalarPlan
 from superglm.distributional.families.dirichlet import DirichletLikelihoodPlan, DirichletLSS
 from superglm.distributional.families.gamma import GammaLikelihoodPlan, GammaLS
+from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLikelihoodPlan, GaussianLS
 from superglm.distributional.families.generalized_gamma import (
     GeneralizedGammaLikelihoodPlan,
@@ -58,6 +59,7 @@ _BUILTIN_FAMILIES = (
     DirichletLSS,
     GaussianLS,
     GammaLS,
+    GammaMixtureLSS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
     Hurdle,

@@ -506,6 +506,7 @@ class SuperLSS:
     --------
     GaussianLS : Gaussian location and standard deviation.
     GammaLS : Positive responses with mean and coefficient of variation.
+    GammaMixtureLSS : Positive responses from two unobserved gamma groups, parametrised by overall mean.
     TweedieLSS : Nonnegative responses with mean, dispersion and power.
     ZIP, ZINB, ZIT : Zero-inflated Poisson, negative binomial and Tweedie families,
         with an ``extra_zero`` predictor or tied to the mean (``tied=True``).
@@ -924,7 +925,7 @@ class SuperLSS:
         With ``truncation`` or ``censored`` the fit estimates the parent law
         of the uncut response, so ``predict`` and the distribution functions
         describe that law, not the law within the bounds. Every built-in
-        scalar family except ``PoissonLS``, ``ZIP``,
+        scalar family except ``GammaMixtureLSS``, ``PoissonLS``, ``ZIP``,
         ``ZINB``, ``ZIT`` and ``Hurdle`` supports these observations;
         ``DirichletLSS`` and ``MultinomialLSS`` accept complete observations only.
 

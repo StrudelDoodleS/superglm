@@ -81,6 +81,10 @@ _OFFSET_KINDS = ("auto", "discrete", "per_unit")
 # family and the parameter; any other parameter is tabulated as itself ("Mean", "Dispersion").
 _QUANTITY = {
     ("GammaLS", "scale"): "CV",
+    ("GammaMixtureLSS", "scale"): "CV",
+    ("GammaMixtureLSS", "mean_ratio"): "Mean ratio",
+    ("GammaMixtureLSS", "low_scale"): "Low CV",
+    ("GammaMixtureLSS", "high_scale"): "High CV",
     ("LogNormalLS", "scale"): "Sigma",
     ("GaussianLS", "scale"): "Sigma",
     ("NegativeBinomialLS", "theta"): "Overdispersion",
@@ -128,7 +132,13 @@ def _family_notes(family: str, model: object) -> tuple[str, ...]:
     )
 
 
+_GROUP_CV_NOTE = (
+    " CV is the coefficient of variation (standard deviation divided by mean) inside one of the"
+    " two groups, not the CV of the overall response."
+)
+_GROUP_CVS = tuple(("GammaMixtureLSS", name) for name in ("scale", "low_scale", "high_scale"))
 _NOTES = {
+    **dict.fromkeys(_GROUP_CVS, _GROUP_CV_NOTE),
     ("GammaLS", "scale"): (
         " CV is the coefficient of variation: the standard deviation divided by the mean."
     ),
@@ -385,7 +395,11 @@ def _parameter_table(
             f"{quantity} = base x product of the relativities; the model's {parameter} is "
             f"1 / {quantity}."
         ),
-    }[rule] + _NOTES.get((type(fitted.family).__name__, parameter), "")
+    }[rule] + _NOTES.get(
+        # Apply the group-CV note when GammaMixtureLSS sits inside a Hurdle as well.
+        key if key in _GROUP_CVS else (type(fitted.family).__name__, parameter),
+        "",
+    )
     label = next(spec.label for spec in fitted.family.parameters if spec.name == parameter)
     return ParameterRatingTable(
         parameter=parameter,

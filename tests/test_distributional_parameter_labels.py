@@ -48,8 +48,8 @@ def _labels(family) -> dict[str, str | None]:
 
 def test_every_built_in_parameter_has_a_label():
     built = list(_exported_families())
-    # 14 exported families, 3 of them with a location form too, and 3 that wrap another.
-    assert len(built) == 20
+    # 15 exported families, 3 of them with a location form too, and 3 that wrap another.
+    assert len(built) == 21
     for family in built:
         for parameter in family.parameters:
             where = f"{type(family).__name__}.{parameter.name}"

@@ -167,8 +167,8 @@ nitpick_ignore_regex = [
     # ``Splice.summary``'s return record. Like ``SuperLSS.summary``'s table it
     # is not exported, so it has no page.
     ("py:class", r"superglm\.distributional\.splice\.SpliceSummary"),
-    # Private declared-family bases shown by inheritance on LomaxLSS and
-    # LogLogisticLSS. These implementation classes have no reference pages.
+    # Private declared-family bases shown by inheritance on LomaxLSS, LogLogisticLSS
+    # and GammaMixtureLSS. These implementation classes have no reference pages.
     (
         "py:class",
         r"superglm\.distributional\.families\._declared\.Declared"
@@ -222,7 +222,7 @@ nitpick_ignore_regex = [
     (
         "py:class",
         r"superglm\.("
-        + "distributional\\.(api\\.SuperLSSTrainingTelemetry|binding\\.ParameterInput|checks\\.(binned\\.BinnedCheck(2D)?|calibration\\.(ActualExpected|CalibrationPayload)|compare\\.Comparison)|families\\.(_predictors\\.(ExtraZeroPredictor|LocationPredictor|MeanPredictor|ScalePredictor|ShapePredictor|SkewPredictor|ThetaPredictor|TweediePredictors|ZeroPredictor)|zeros\\._Zero(Family|Inflated))|family\\.(DistributionalFamily|FamilyLikelihoodPlan)|model\\.DenseDistributionalModel|posterior\\.PosteriorDraws|residuals\\.ResidualSet|results\\.fit\\.DistributionalFitResult|surfaces\\.(DensityFan|Portfolio|RiskCurves|Spread)|row_law\\.DistributionCurve|thresholds\\.(MeanExcessFigure|TailLine)|terms\\.(ParameterTermEffect|TermTest)|timing\\.FitPhaseRecorder|kernels\\.gamma\\.GammaCurvatureState)"
+        + "distributional\\.(api\\.SuperLSSTrainingTelemetry|binding\\.ParameterInput|checks\\.(binned\\.BinnedCheck(2D)?|calibration\\.(ActualExpected|CalibrationPayload)|compare\\.Comparison)|families\\.(_predictors\\.(ExtraZeroPredictor|LocationPredictor|MeanPredictor|MixturePredictors|ScalePredictor|ShapePredictor|SkewPredictor|ThetaPredictor|TweediePredictors|ZeroPredictor)|gamma_mixture\\._MeanAlone|zeros\\._Zero(Family|Inflated))|family\\.(DistributionalFamily|FamilyLikelihoodPlan|InitialParameterState)|model\\.DenseDistributionalModel|posterior\\.PosteriorDraws|residuals\\.ResidualSet|results\\.fit\\.DistributionalFitResult|surfaces\\.(DensityFan|Portfolio|RiskCurves|Spread)|row_law\\.DistributionCurve|thresholds\\.(MeanExcessFigure|TailLine)|terms\\.(ParameterTermEffect|TermTest)|timing\\.FitPhaseRecorder|kernels\\.gamma\\.GammaCurvatureState)"
         r"|types\.(DiscreteTensorBuildResult|GroupInfo|GroupSlice"
         r"|TensorMarginalInfo)"
         r"|_frame\.EagerFrame"

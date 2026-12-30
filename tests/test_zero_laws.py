@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import integrate, stats
-from scipy.special import expit, logit
+from scipy.special import expit, logit, ndtr
 
 import superglm as sg
 from superglm import SuperLSS, cat, s
@@ -473,6 +473,47 @@ def test_a_chance_of_zero_that_ran_to_nothing(family, said, discrete):
     np.testing.assert_allclose(np.mean(drawn, axis=0), mean, rtol=0.05)
     interval = model.mean_interval(POINTS)
     np.testing.assert_allclose(interval, np.tile(mean[:, None], 3), rtol=0.1)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize(("link", "slope"), [("logit", 6.0), ("probit", 2.0)])
+@pytest.mark.parametrize(
+    "family",
+    [sg.Hurdle(sg.GammaLS(), parametrisation="base"), sg.ZIP(parametrisation="base")],
+    ids=["hurdle", "inflated"],
+)
+def test_the_far_end_of_a_slope_is_not_a_level_without_zeros(family, link, slope):
+    """Pins that a well-estimated slope whose zero probability falls below 1e-15 emits no boundary warning.
+
+    Mutation check: evaluating the link's tail rate at the clipped probability instead of the linear predictor warns spuriously.
+    """
+    rng = np.random.default_rng(101)
+    frame = pd.DataFrame({"x": rng.uniform(-10.0, 4.0, 2000)})
+    chance = {"logit": expit, "probit": ndtr}[link](1.0 + slope * frame["x"].to_numpy())
+    y = rng.poisson(4.0, 2000) if family.count_response else rng.gamma(4.0, 2.5, 2000)
+    name = "extra_zero" if family.count_response else "zero"
+    own = getattr(family, name)("x", link=link)
+    model = SuperLSS(family, family.mean(), own).fit(
+        frame, np.where(rng.random(2000) < chance, 0, y)
+    )
+    assert model.predict_parameters(frame)[name].min() < 1e-15
+    assert model.coef_[f"{name}:x"] == pytest.approx(slope, rel=0.25)
+    assert not model.result_.warnings
+
+
+def test_every_row_of_a_level_without_zeros_is_counted_beside_a_slope():
+    """Checks that a zero-free ward beside an age slope under cloglog counts all 240 rows, including rows rounded to 0.
+
+    Mutation check: taking the maximum of pressed and clipped rows instead of ``pressed + lost`` counts only 211.
+    """
+    rng = np.random.default_rng(407)
+    age, ward = rng.uniform(-1.0, 1.0, 1200), np.arange(1200) < 240
+    frame = pd.DataFrame({"age": age, "ward": np.where(ward, "day", "general")})
+    zero = ~ward & (rng.random(1200) < np.exp(-np.exp(0.1 + 2.5 * age)))
+    law = sg.Hurdle(sg.GammaLS(), parametrisation="base")
+    model = SuperLSS(law, law.mean(), law.zero("age", cat("ward"), link="cloglog"))
+    model.fit(frame, np.where(zero, 0.0, rng.gamma(6.0, 1.0, 1200)))
+    assert any("in 240 of the 1200 rows" in note for note in model.result_.warnings)
 
 
 def test_a_level_without_a_claim_lets_the_smoothing_end():

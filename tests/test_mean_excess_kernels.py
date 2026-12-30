@@ -33,6 +33,7 @@ from scipy import integrate, stats
 
 from superglm import (
     GammaLS,
+    GammaMixtureLSS,
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
@@ -620,6 +621,13 @@ _TWO_PIECE = (0.4, 0.5, -0.3)
 FAMILIES = [
     pytest.param(GaussianLS(), (1.0, 2.0), REAL_LINE, id="gaussian"),
     pytest.param(GammaLS(), (3.0, 0.5), POSITIVE, id="gamma"),
+    pytest.param(GammaMixtureLSS(), (3.0, 0.3, 4.0, 0.5), POSITIVE, id="gamma-mixture"),
+    pytest.param(
+        GammaMixtureLSS(shared_scale=False),
+        (3.0, 0.3, 4.0, 0.5, 0.8),
+        POSITIVE,
+        id="gamma-mixture-two-cvs",
+    ),
     pytest.param(LogNormalLS(), (3.0, 0.5), POSITIVE, id="log-normal-mean"),
     pytest.param(LogNormalLS(parametrisation="location"), (1.0, 0.5), POSITIVE, id="log-normal"),
     pytest.param(GeneralizedGammaLSS(), (3.0, 0.5, 0.4), POSITIVE, id="gen-gamma-mean"),
@@ -650,6 +658,13 @@ def _scipy_log_survival(family, theta):
         return stats.norm(first, second).logsf
     if name == "GammaLS":
         return stats.gamma(a=1.0 / second**2, scale=first * second**2).logsf
+    if name == "GammaMixtureLSS":
+        share, ratio, k, j = theta[1], theta[2], theta[3] ** -2.0, theta[-1] ** -2.0
+        low = first / (1.0 - share + share * ratio)
+        return lambda t: np.logaddexp(
+            math.log(1.0 - share) + stats.gamma.logsf(t * k / low, k),
+            math.log(share) + stats.gamma.logsf(t * j / (low * ratio), j),
+        )
     if name == "LogNormalLS":
         median = first * math.exp(-0.5 * second**2) if form == "mean" else math.exp(first)
         return stats.lognorm(s=second, scale=median).logsf
