@@ -167,7 +167,7 @@ nitpick_ignore_regex = [
     # ``Splice.summary``'s return record. Like ``SuperLSS.summary``'s table it
     # is not exported, so it has no page.
     ("py:class", r"superglm\.distributional\.splice\.SpliceSummary"),
-    # Private declared-family bases shown by inheritance on LomaxLSS, LogLogisticLSS
+    # Private declared-family bases shown by inheritance on LomaxLSS, LogLogisticLSS, GB2LSS
     # and GammaMixtureLSS. These implementation classes have no reference pages.
     (
         "py:class",
@@ -222,7 +222,7 @@ nitpick_ignore_regex = [
     (
         "py:class",
         r"superglm\.("
-        + "distributional\\.(api\\.SuperLSSTrainingTelemetry|binding\\.ParameterInput|checks\\.(binned\\.BinnedCheck(2D)?|calibration\\.(ActualExpected|CalibrationPayload)|compare\\.Comparison)|families\\.(_predictors\\.(BetaPredictors|DfPredictor|ExtraZeroPredictor|LocationPredictor|MeanPredictor|MixturePredictors|ScalePredictor|ShapePredictor|SkewPredictor|ThetaPredictor|TweediePredictors|ZeroPredictor)|gamma_mixture\\._MeanAlone|student_t\\._NormalStart|zeros\\._Zero(Family|Inflated))|family\\.(DistributionalFamily|FamilyLikelihoodPlan|InitialParameterState|ParameterSupport)|model\\.DenseDistributionalModel|posterior\\.PosteriorDraws|residuals\\.ResidualSet|results\\.fit\\.DistributionalFitResult|surfaces\\.(DensityFan|Portfolio|RiskCurves|Spread)|row_law\\.DistributionCurve|thresholds\\.(MeanExcessFigure|TailLine)|terms\\.(ParameterTermEffect|TermTest)|timing\\.FitPhaseRecorder|kernels\\.(_declared_adapter\\.ScalarJetResult|gamma\\.GammaCurvatureState))"
+        + "distributional\\.(api\\.SuperLSSTrainingTelemetry|binding\\.ParameterInput|checks\\.(binned\\.BinnedCheck(2D)?|calibration\\.(ActualExpected|CalibrationPayload)|compare\\.Comparison)|families\\.(_predictors\\.(BetaPredictors|DfPredictor|ExtraZeroPredictor|LocationPredictor|MeanPredictor|MixturePredictors|ScalePredictor|ShapePredictor|SkewPredictor|TailPredictor|ThetaPredictor|TweediePredictors|ZeroPredictor)|gamma_mixture\\._MeanAlone|student_t\\._NormalStart|zeros\\._Zero(Family|Inflated))|family\\.(DistributionalFamily|FamilyLikelihoodPlan|InitialParameterState|ParameterSupport)|model\\.DenseDistributionalModel|posterior\\.PosteriorDraws|residuals\\.ResidualSet|results\\.fit\\.DistributionalFitResult|surfaces\\.(DensityFan|Portfolio|RiskCurves|Spread)|row_law\\.DistributionCurve|thresholds\\.(MeanExcessFigure|TailLine)|terms\\.(ParameterTermEffect|TermTest)|timing\\.FitPhaseRecorder|kernels\\.(_declared_adapter\\.ScalarJetResult|gamma\\.GammaCurvatureState))"
         r"|types\.(DiscreteTensorBuildResult|GroupInfo|GroupSlice"
         r"|TensorMarginalInfo)"
         r"|_frame\.EagerFrame"

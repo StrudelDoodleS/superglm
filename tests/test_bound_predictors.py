@@ -4,6 +4,7 @@ from superglm.distributional.families.beta import BetaLSS
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.gb2 import GB2LSS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_normal import LogNormalLS
@@ -33,7 +34,10 @@ def _resolve(family, predictors):
 _BETA = ("mean", "precision", "zero_odds", "one_odds")
 _MIXTURE = ("mean", "high_share", "mean_ratio", "scale")
 _MIXTURE_SCALES = ("mean", "high_share", "mean_ratio", "low_scale", "high_scale")
+_GB2 = ("scale", "shape", "tail")
 _FAMILY_HELPERS = [
+    (GB2LSS(), ("mean", *_GB2), ("mean", *_GB2)),
+    (GB2LSS(parametrisation="location"), ("location", *_GB2), ("location", *_GB2)),
     (GaussianLS(), ("location", "scale"), ("location", "scale")),
     (StudentTLSS(), ("mean", "scale", "df"), ("mean", "scale", "df")),
     (GammaLS(), ("mean", "scale"), ("mean", "scale")),

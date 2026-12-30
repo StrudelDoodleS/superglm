@@ -14,6 +14,7 @@ import pytest
 
 import superglm.distributional.solver.chunks as chunking
 from superglm import (
+    GB2LSS,
     DirichletLSS,
     GammaLS,
     GammaMixtureLSS,
@@ -489,7 +490,7 @@ def test_a_stream_worker_keeps_a_nested_row_pool_on_its_own_thread():
 
 
 def test_only_the_compiled_row_loops_pool_their_own_rows():
-    assert TweedieLSS.pools_rows and GeneralizedGammaLSS.pools_rows
+    assert TweedieLSS.pools_rows and GeneralizedGammaLSS.pools_rows and GB2LSS.pools_rows
     assert not any(getattr(family, "pools_rows", False) for family in _ARRAY_FAMILIES)
 
 

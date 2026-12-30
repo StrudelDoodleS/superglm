@@ -103,7 +103,7 @@ class LomaxLSS(
     #: exponential limit (``link_predictors.draw_the_tail_index``).
     tail_pair: ClassVar[tuple[int, int]] = (0, 1)
 
-    def limit_disclosure(self, names, theta, y, plan) -> str:
+    def limit_disclosure(self, names, **fitted) -> str:
         """Return the fit warning when shape coefficients ``names`` diverge to the exponential limit."""
         listed = ", ".join(repr(name) for name in names)
         return (

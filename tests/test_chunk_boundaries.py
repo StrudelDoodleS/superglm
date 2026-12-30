@@ -591,6 +591,12 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "distributional/kernels/_curvature_direction.py::third_from_hessian_direction": (
         "test_chunk_boundaries_distributional.py::test_generalized_pareto_third_derivatives_are_the_same_in_row_blocks"
     ),
+    "distributional/kernels/_gb2_rows.py::_laws": (
+        "test_gb2_lss_family.py::test_rows_past_a_block_are_the_rows_on_their_own"
+    ),
+    "distributional/kernels/_gb2_rows.py::gb2_rows": (
+        "test_gb2_lss_family.py::test_rows_past_a_block_are_the_rows_on_their_own"
+    ),
     "distributional/kernels/_negative_binomial_numba.py::_recurrence_row": (
         "test_chunk_boundaries_distributional.py::test_negative_binomial_recurrence_sums_every_term_past_its_block"
     ),

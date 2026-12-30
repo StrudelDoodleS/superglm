@@ -650,14 +650,15 @@ new machinery.
 
 Expected shortfall is nevertheless a family-owned capability, not generic
 quantile quadrature. `GaussianLS`, `GammaLS`, `LogNormalLS`,
-`GeneralizedGammaLSS`, `GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS` implement the certified unit
+`GeneralizedGammaLSS`, `GB2LSS`, `GeneralizedParetoLSS`, `LomaxLSS`, `GammaMixtureLSS`, `BetaLSS` and `StudentTLSS` implement the certified unit
 law through `ExpectedShortfallFamily`; only Gaussian, Student-t and gamma also implement
 the non-unit prior-weighted law. `TweedieLSS`, both two-piece families,
 `NegativeBinomialLS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle` and `LogLogisticLSS` refuse the named quantity. Structural support does not
 promise that every float64 tail is resolvable: Gamma, log-normal and
 generalized-gamma rows refuse when their numerical tail certificate fails.
 Generalized-gamma location form returns `+∞` when the first moment does not
-exist, while mean form rejects that cell as outside its model. Named posterior
+exist, while mean form rejects that cell as outside its model; the same holds
+for `GB2LSS`. Named posterior
 bounds require finite plug-in values and finite values on every posterior draw,
 and refuse instead of reducing an interval containing infinities.
 
@@ -719,14 +720,15 @@ and scores the whole spliced distribution on its held-out rows. To compare
 candidate thresholds, run one `cross_validate` per threshold on the same folds.
 
 The continuous ranked probability score is available in closed form for the
-Gaussian, Student-t, gamma, log-normal, generalized gamma, Tweedie and negative binomial
+Gaussian, Student-t, gamma, log-normal, generalized gamma, GB2 (where the upper
+tail index exceeds 1.1), Tweedie and negative binomial
 families (the catalogue of Jordan, Krüger and Lerch 2019; for the negative
 binomial, Wei and Held 2014) and by quantile-score integration for other supported families.
 Numeric integration requires `DistributionFunctionFamily` plus an established
 bound or correction for its omitted tails. Finite `VarianceFamily` values give
 such a bound; prior-weighted rows require the corresponding
 `variance_prior_weighted` value for their retained weights. The scorer also
-implements explicit tail corrections for `GeneralizedParetoLSS` and negative-Q
+implements explicit tail corrections for `GeneralizedParetoLSS`, `GB2LSS` and negative-Q
 `GeneralizedGammaLSS`. Infinite variance alone does not imply infinite CRPS.
 A CDF/quantile-only law without an applicable tail bound raises
 `NotImplementedError`: a finite grid cannot determine the existence or size of

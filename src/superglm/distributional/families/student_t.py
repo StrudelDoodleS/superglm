@@ -254,7 +254,7 @@ class StudentTLSS(
         scale = right & np.isfinite(bounds.lower) | left & np.isfinite(bounds.upper)
         return np.column_stack((right | left, scale, np.zeros(bounds.n_rows, dtype=bool)))
 
-    def limit_disclosure(self, names, theta, y, plan) -> str:
+    def limit_disclosure(self, names, *, theta, y, plan, **_) -> str:
         """Return the fit warning when the training rows do not determine ``df`` coefficients ``names``.
 
         Returns an empty string when every fitted scale sits at ``scale_floor``

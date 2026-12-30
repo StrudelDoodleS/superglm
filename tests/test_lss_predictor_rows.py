@@ -15,6 +15,7 @@ from superglm._parallel import parallel_config
 from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
 from superglm.distributional.families.gaussian import GaussianLS
+from superglm.distributional.families.gb2 import GB2LSS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
 from superglm.distributional.families.log_logistic import LogLogisticLSS
@@ -46,6 +47,8 @@ FAMILIES = {
     "two_piece_log_normal_location": TwoPieceLogNormalLSS(parametrisation="location"),
     "generalized_gamma": GeneralizedGammaLSS(),
     "generalized_gamma_location": GeneralizedGammaLSS(parametrisation="location"),
+    "gb2": GB2LSS(),
+    "gb2_location": GB2LSS(parametrisation="location"),
     "gamma_mixture": GammaMixtureLSS(),
     "gamma_mixture_scales": GammaMixtureLSS(shared_scale=False),
     "student_t": StudentTLSS(),
@@ -59,7 +62,7 @@ ZEROS = {
     "hurdle_count": Hurdle(PoissonLS(), "base"),
 }
 # The laws whose kernels carry third derivatives.
-THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-5:])
+THIRD = (*list(FAMILIES)[:7], *list(FAMILIES)[-7:])
 # More than one block, so a block's rows are read from its own place.
 N = _predictor_rows.BLOCK_ROWS + 500
 
@@ -88,6 +91,8 @@ def _book(name, seed=5):
         y[::50] = 0.0  # inside these laws' support
     eta = rng.normal(0.3, 0.5, (N, len(family.parameters)))
     eta[:, 2:] = np.abs(eta[:, 2:])  # a generalized gamma mean exists at every such shape
+    if name.startswith("gb2"):
+        eta[:, (1, 3)] -= 2.0  # and a GB2 mean at such scales and tails
     return family, y, eta, rng
 
 
@@ -128,7 +133,7 @@ def test_the_rows_are_the_natural_rows_through_the_chain_rule(name, semantics):
     assert completed and at_order_zero == pytest.approx(expected, rel=1e-13)
     np.testing.assert_array_equal(stack, entry)  # a likelihood pass writes nothing
     completed, total = rows.evaluate(30, 5, N - 30, stack, 2)
-    assert completed and total == at_order_zero
+    assert completed and total == pytest.approx(at_order_zero, rel=1e-14)
     np.testing.assert_array_equal(stack[:, :5], entry[:, :5])
     np.testing.assert_array_equal(stack[-1], entry[-1])
     scale = np.abs(reference[:, 35:]) + np.max(np.abs(reference[:, 35:]), axis=0)

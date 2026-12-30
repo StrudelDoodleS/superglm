@@ -1099,6 +1099,7 @@ PRIMITIVE_CALLERS = (
     "_tweedie_numba",
     "_gg_log_tail",
     "_generalized_gamma_numba",
+    "_gb2_rows",
 )
 
 

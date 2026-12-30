@@ -326,12 +326,13 @@ def _embed_component(
 
 
 # Parameter roles and names whose likelihood flattens towards a simpler limiting family:
-# size (Poisson), tail shape (exponential or log-normal), Tweedie power, and untied extra_zero.
-# Hurdle zero probabilities and tied zero predictors are excluded.
-# Beta precision also joins _LIMITED_ROLES: it has no finite estimate on rows without
-# scatter, and maximum likelihood omits the mean's degrees of freedom. It stays outside
-# SCALE_POWERS because mean and precision couple near 0 or 1, which the scale shortcut omits.
-_LIMITED_ROLES = frozenset({"size", "shape", "power", "precision"})
+# size (Poisson), tail shape (exponential or log-normal), GB2 tail (generalised gamma),
+# Tweedie power, and untied extra_zero. Hurdle zero probabilities and tied zero predictors
+# are excluded. Beta precision also joins _LIMITED_ROLES: it has no finite estimate on rows
+# without scatter, and maximum likelihood omits the mean's degrees of freedom. It stays
+# outside SCALE_POWERS because mean and precision couple near 0 or 1, which the scale
+# shortcut omits.
+_LIMITED_ROLES = frozenset({"size", "shape", "power", "precision", "tail"})
 _EXTRA_ZEROS = "extra_zero"
 # Scale parameter roles paired with the power of the scale dividing the first parameter's
 # Fisher information (for example, sigma^2 for a standard deviation, phi^1 for a dispersion).
@@ -351,9 +352,9 @@ def with_held(
     is true, also marks scale and dispersion parameters (after the first
     parameter) so LAML estimates them as REML does (for a single Gaussian
     ``scale``, ``scale**2 = RSS / (n - p)``). Mean-parametrised families with
-    ``mean_needs_law`` (such as ``GeneralizedGammaLSS()``) keep their scale
-    inside inner fits because a negative shape with ``scale * |shape| >= 1`` has
-    no finite mean, so a fit at a held scale may lack a mode. Penalised columns
+    ``mean_needs_law`` (such as ``GeneralizedGammaLSS()`` and ``GB2LSS()``) keep
+    their scale inside inner fits because heavy tails can leave no finite mean,
+    so a fit at a held scale may lack a mode. Penalised columns
     remain integrated so a term that shrinks to zero leaves the fit unchanged.
     Returns ``layout`` unchanged for families without continuous curvature (such
     as the two-piece families) and for multi-response families without a scalar

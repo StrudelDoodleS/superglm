@@ -30,6 +30,7 @@ from superglm import (
     s,
 )
 from superglm.distributional.families import (
+    GB2LSS,
     ZIP,
     BetaLSS,
     GammaMixtureLSS,
@@ -248,6 +249,7 @@ def _negative_binomial_draws(rng: np.random.Generator, natural: np.ndarray) -> n
 # sampler ``(rng, natural) -> y`` where they are not drawn through the family's quantile.
 _SCALAR_LAWS = {
     "GaussianLS": (GaussianLS, {}, (50.0, 200.0), None),
+    "GB2LSS": (GB2LSS, {}, (1000.0, 0.5, 0.4, 0.5), None),
     "GeneralizedGammaLSS": (GeneralizedGammaLSS, {}, (1000.0, 0.6, 1.0), None),
     "GeneralizedParetoLSS": (GeneralizedParetoLSS, {}, (1000.0, 0.3), None),
     "LogLogisticLSS": (LogLogisticLSS, {}, (1000.0, 3.0), None),

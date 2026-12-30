@@ -204,6 +204,21 @@ def _generalized_gamma_law(mean_form: bool) -> _Law:
     return _Law(evaluate, kernels._evaluate_rows, 3)
 
 
+def _gb2_law(mean_form: bool) -> _Law:
+    from superglm.distributional.kernels._gb2_rows import gb2_rows
+
+    def evaluate(count, columns, parameters, order, jets) -> bool:
+        response, multiplier = (column[:count] for column in columns)
+        first, sigma, shape, tail = parameters[:, :count]
+        j0, j1, j2, j3, j4 = jets
+        gb2_rows(
+            response, first, sigma, shape, tail, multiplier, mean_form, order, j0, j1, j2, j3, j4
+        )
+        return True
+
+    return _Law(evaluate, gb2_rows, 4)
+
+
 def _table_law(name: str, parameters: int) -> _Law:
     """Return the row-kernel adapter for ``"beta"``, ``"dirichlet"`` or ``"multinomial"`` table responses."""
     if name == "beta":
@@ -364,6 +379,8 @@ def predictor_rows(links: Sequence[tuple], rows: LawRows) -> PredictorRows | Non
     form = rows.law.removeprefix("generalized_gamma_")
     if form != rows.law:
         law = _generalized_gamma_law(form == "mean")
+    elif form.startswith("gb2_"):
+        law = _gb2_law(form == "gb2_mean")
     else:
         table = form in ("beta", "dirichlet", "multinomial")
         law = _table_law(form, len(links)) if table else _declared_law(form)

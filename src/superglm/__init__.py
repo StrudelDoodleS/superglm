@@ -60,6 +60,7 @@ if _typing.TYPE_CHECKING:
     from superglm.distributional.families.gamma import GammaLS
     from superglm.distributional.families.gamma_mixture import GammaMixtureLSS
     from superglm.distributional.families.gaussian import GaussianLS
+    from superglm.distributional.families.gb2 import GB2LSS
     from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
     from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
     from superglm.distributional.families.log_logistic import LogLogisticLSS
@@ -298,6 +299,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.distributional.families.gamma": ("GammaLS",),
     "superglm.distributional.families.gamma_mixture": ("GammaMixtureLSS",),
     "superglm.distributional.families.gaussian": ("GaussianLS",),
+    "superglm.distributional.families.gb2": ("GB2LSS",),
     "superglm.distributional.families.generalized_gamma": ("GeneralizedGammaLSS",),
     "superglm.distributional.families.generalized_pareto": ("GeneralizedParetoLSS",),
     "superglm.distributional.families.log_normal": ("LogNormalLS",),
@@ -627,6 +629,7 @@ __all__ = [
     "DirichletLSS",
     "GammaLS",
     "GammaMixtureLSS",
+    "GB2LSS",
     "GeneralizedGammaLSS",
     "GeneralizedParetoLSS",
     "LogNormalLS",
