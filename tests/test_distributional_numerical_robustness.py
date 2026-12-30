@@ -23,6 +23,7 @@ from superglm import ConvergenceWarning, GammaLS, GaussianLS, Predictor, Spline,
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.smoothing.derivatives import laml_derivatives
 from superglm.distributional.smoothing.objective import joint_laplace_objective
+from superglm.distributional.solver import solver
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
 from tests._laml_oracle import held_tilt
 from tests.bound_predictor_fixtures import model_from_templates
@@ -837,12 +838,15 @@ def test_shared_varying_scale_laml_derivatives_match_refitted_objective():
         )
 
 
-def test_a_scale_that_runs_to_zero_ends_the_fit_where_it_stands() -> None:
-    """A varying-scale fit with a one-row group stops unconverged instead of crashing on overflow.
+@pytest.mark.pins_behaviour
+def test_a_scale_that_runs_to_zero_ends_the_fit_where_it_stands(monkeypatch) -> None:
+    """Pin that the solver stops a collapsing scale at the curvature cap with finite parameters.
 
-    Without the curvature cap, the one-row group's scale collapses towards zero until curvature
-    squares overflow float64 and raise ``CurvaturePolicyError`` instead of returning a model.
+    A single-row level drives its scale towards zero. Without the cap, squared curvature
+    overflows float64 and raises an error instead of warning and returning a model. Lowering
+    the cap to 1e12 lets every machine reach it before rounding stops the fit for another reason.
     """
+    monkeypatch.setattr(solver, "_LARGEST_CURVATURE", 1e12)
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"x": rng.random(120), "g": np.where(np.arange(120) == 0, "one", "rest")})
     y = rng.gamma(2.0, 1.0, 120)
@@ -851,4 +855,4 @@ def test_a_scale_that_runs_to_zero_ends_the_fit_where_it_stands() -> None:
     with pytest.warns(ConvergenceWarning, match="did not converge"):
         model.fit(X, y, lambdas=0.1, max_inner_iter=1000)
     predicted = model.predict_parameters(X)
-    assert predicted["scale"].iloc[0] < 1e-70 and np.isfinite(predicted).all(axis=None)
+    assert 1e-7 < predicted["scale"].iloc[0] < 1e-4 and np.isfinite(predicted).all(axis=None)
