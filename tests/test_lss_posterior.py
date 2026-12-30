@@ -60,6 +60,7 @@ from superglm.distributional.posterior import (
 )
 from superglm.distributional.prediction_design import build_joint_prediction_design
 from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
+from superglm.model.estimability_ops import NonEstimablePredictionWarning
 from tests._prediction_reference import said_by
 from tests.bound_predictor_fixtures import model_from_templates
 
@@ -645,19 +646,27 @@ def test_the_share_a_simulated_total_keeps_is_the_laws_own(family, theta) -> Non
 
 
 def test_refused_draws_name_the_level_they_are_at() -> None:
-    """Refused non-mean posterior draws must name the offending parameter and categorical level.
+    """Refused non-mean posterior draws must name the offending parameter and categorical level, while a single-observation level on ``scale_floor`` is held rather than refused.
 
-    If this fails, a single-observation level that drives a ``LogNormalLS`` scale to its
-    floor (log SE ~390) fails without telling the user which level caused the refusal,
-    while a mean refusal from a numeric indicator must not blame a categorical level.
+    If this fails, a single-observation level aborts ``portfolio()`` or ``posterior_bounds()``,
+    an overflowing scale draw fails without naming the offending level, or a numeric mean refusal
+    blames a categorical level.
     """
     X = pd.DataFrame({"region": [*"A" * 300, *"B" * 200, "Z"]})
     y = np.exp(np.random.default_rng(1).normal(7.0, 0.8, len(X)))
     family = LogNormalLS()
     model = SuperLSS(family, family.mean(cat("region")), family.scale(cat("region"))).fit(X, y)
-    for ask in (model.portfolio, lambda X: model.posterior_bounds(X, ("quantile", 0.99))):
-        with pytest.raises(ValueError, match="put scale outside .* on a row at 'region' 'Z'"):
-            ask(X)
+    quantile = ("quantile", 0.99)
+    with pytest.warns(NonEstimablePredictionWarning, match="1 row"):
+        model.portfolio(X)
+        assert np.isnan(model.posterior_bounds(X, quantile)["sd"]).sum() == 1
+    drawn = model.posterior_draws(2)
+    coefficients = drawn.coefficients.copy()
+    coefficients[:, drawn.coefficient_names.index("scale:region[0]")] = 1e4
+    with pytest.raises(ValueError, match="put scale outside .* on a row at 'region' 'B'"):
+        model.posterior_bounds(
+            X, quantile, draws=dataclasses.replace(drawn, coefficients=coefficients)
+        )
     # Mean refusals come from non-categorical causes (an all-zero 0/1 numeric skipped
     # under "ignore"); no level is named.
     X["new"], claims = (X.index >= 450) * 1.0, (np.arange(501) % 3 == 0) & (X.index < 450)
@@ -1640,6 +1649,7 @@ def _corrected_shim(*, lambdas, gradient, hessian, penalties=()) -> SimpleNamesp
         fallback_count=0,
     )
     shim.layout.penalties = tuple(penalties)
+    shim.layout.informed = None
     shim.smoothing = SimpleNamespace(
         lambdas=lambdas,
         terminal_gradient=gradient,

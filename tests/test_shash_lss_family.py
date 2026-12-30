@@ -266,7 +266,7 @@ def test_data_past_a_limit_end_with_one_message_and_the_right_law(shape, words):
     """Uniform and exponential data converge with one boundary warning and approximate the underlying quantiles.
 
     Neither law lies inside ``SHASHLSS`` (quantiles on exponential data are a few percent off);
-    ``limited_columns`` suppresses a duplicate generic warning on flat data.
+    the family's own note stands in for the generic warning on flat data.
     """
     rng = np.random.default_rng(5)
     n = 500 if shape == "flat" else 5000
@@ -278,6 +278,8 @@ def test_data_past_a_limit_end_with_one_message_and_the_right_law(shape, words):
         model = _model(location=[sg.s("age")]).fit_reml(X, y)
     (note,) = model.result_.warnings
     assert words in note and f"{n} of {n} rows" in note and model.result_.converged
+    # Neither law identifies skew, so its published variance is zero.
+    assert _errors(model)[-2] == 0.0
     np.testing.assert_allclose(model.predict(X), centre + law.mean(), rtol=0, atol=0.1)
     for p in (0.5, 0.9):
         found = model.predict_quantile(X, p) - centre
@@ -324,6 +326,38 @@ def test_each_limit_is_said_of_its_own_rows(base):
     assert "tail runs to 0" in flat and "400 of 2600 rows" in flat
     assert "skew runs to 1 in 600 of 2600 rows" in above and "nothing below about 4.8" in above
     assert "skew runs to -1 in 400 of 2600 rows" in below and "nothing above about 0.1" in below
+
+
+@pytest.mark.pins_behaviour
+def test_a_light_tail_another_groups_skew_tells_from_zero_keeps_its_error():
+    """Pins that a light-tailed group identified by shared skew keeps its tail standard error and emits no warning.
+
+    If this fails, a well-identified light tail is falsely blanked and location standard errors are distorted.
+    """
+    rng = np.random.default_rng(1)
+    X, tail = pd.DataFrame({"g": np.repeat(["a", "b"], 2000)}), np.repeat([1.0, 0.15], 2000)
+    w = tail * np.arcsinh(rng.normal(size=4000))
+    y = (np.sinh(w) + 0.85 * (np.cosh(w) - 1)) / tail
+    model = _model(location=[], tail=[sg.cat("g")]).fit(X, y)
+    assert model.result_.warnings == ()
+    errors = model.predict_link(X[-1:], se_fit=True)[1].to_numpy()[0]
+    np.testing.assert_allclose(errors, [0.01398, 0.01028, 0.09464, 0.12318], rtol=0.02)
+
+
+def test_a_loose_skew_beside_a_light_tail_is_named_for_what_it_is():
+    """A light-tailed fit whose tail is estimated but whose skew link SE exceeds 2 must blank only skew and emit the light-tail skew note.
+
+    If this fails, users see an unbounded-skew or lost-tail warning instead of a warning about skew alone.
+    """
+    uniform = np.random.default_rng(7010).uniform(1e-6, 1 - 1e-6, 2000)
+    law = np.tile([0.0, 1.0, 0.7, 0.16], (2000, 1))
+    X = pd.DataFrame({"row": np.arange(2000)})
+    model = _model(location=[]).fit(X, sg.SHASHLSS().quantile(uniform, law))
+    (note,) = model.result_.warnings
+    assert "tail is close to 0" in note and "skew has no usable standard error" in note
+    with pytest.warns(sg.NonEstimablePredictionWarning):
+        errors = model.predict_link(X[:1], se_fit=True)[1].to_numpy()[0]
+    assert np.isnan(errors).tolist() == [False, False, True, False]
 
 
 def test_only_equal_responses_are_called_equal():

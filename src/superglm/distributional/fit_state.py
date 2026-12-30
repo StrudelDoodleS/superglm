@@ -18,12 +18,12 @@ from superglm._roundoff import UNIT_ROUNDOFF
 from superglm.diagnostics.convergence import (
     lss_dropped_direction_message,
     lss_fisher_curvature_message,
-    lss_no_ascent_direction_message,
     lss_no_scatter_message,
     lss_null_model_nonconvergence_message,
     lss_semidefinite_curvature_message,
 )
 from superglm.distributional._common import frozen_float_mapping, readonly_finite
+from superglm.distributional.families._declared import _row_multiplier
 from superglm.distributional.families.gaussian import (
     GaussianLikelihoodPlan,
     GaussianLS,
@@ -43,7 +43,7 @@ from superglm.distributional.family import (
     plan_observation,
 )
 from superglm.distributional.inference import JointInference, compute_joint_inference
-from superglm.distributional.layout import StackedLayout
+from superglm.distributional.layout import PredictorState, StackedLayout, is_spread, rows_moved
 from superglm.distributional.null_model import JointNullModel, fit_joint_null_model
 from superglm.distributional.predictor import (
     CompiledPredictor,
@@ -66,7 +66,6 @@ from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.distributional.walls import (
     PRESSED_STEP,
     WallRows,
-    limited_columns,
     limited_slope,
     outward_step,
     predictor_values,
@@ -644,16 +643,15 @@ def _limit_row_disclosure(
     index, n_limit = family.limit_row_count(theta, likelihood_plan)
     state = next(state for state in layout.predictors if state.parameter_index == index)
     block = state.coefficient_slice
-    # Held coefficients left at an unbounded limit carry nan in held_slopes before the kernel saturates.
-    lost = np.zeros(layout.n_coefficients)
-    lost[list(layout.held)] = np.isnan(layout.held_slopes or np.zeros(len(layout.held)))
-    ended = bool(np.any(lost[block]))
-    if ended:
+    # Directions without an estimate at an unbounded limit, before the kernel saturates.
+    _, columns, lost = layout.without_estimate(state)
+    if ended := bool(columns.size):
         # Judge row by row: other size coefficients can keep a row well away from the limit.
-        others, everywhere = 1.0 - lost, False
+        others = np.ones(layout.n_coefficients)
+        others[columns] = 0.0
         if state.intercept_index is not None:
-            everywhere, others[state.intercept_index] = lost[state.intercept_index] > 0.0, 0.0
-        rows = everywhere | (predictor_values(state, lost[block]) != 0.0)
+            others[state.intercept_index] = 0.0
+        rows = rows_moved(state, lost)
         spread = np.where(predictor_values(state, others[block]) == 0.0, 1.0, _NO_SPREAD)
         # A size below its mean is on the way to 0, not at the Poisson limit.
         n_limit = int(np.count_nonzero(rows & (theta[:, 0] < spread * theta[:, index])))
@@ -827,55 +825,59 @@ _HELD_AT_A_WALL = 30.0
 #: A constant scale is unaffected unless held at the floor; a varying scale uses
 #: ``log(scale - scale_floor)``, which bends well above the floor.
 _HELD_SCALE, _BENT_SCALE = 1.0001, 2.5
+#: Tolerance below the maximum zero-scatter log-likelihood gain in ``-log(scale)`` (for a normal
+#: law, the squared ratio of spread to scale) allowed for where the solver stopped.
+_NO_SCATTER = 1e-6
 
 
 def _floor_note(
-    family: DistributionalFamily, solver_result: DenseSolverResult, layout: StackedLayout
-) -> str | None:
-    """Return a warning when fitted scales sit at or near ``scale_floor``, or ``None``.
+    family: DistributionalFamily,
+    solver_result: DenseSolverResult,
+    layout: StackedLayout,
+    response: NDArray,
+    plan: FamilyLikelihoodPlan,
+    told: NDArray[np.bool_],
+) -> tuple[str | None, NDArray[np.bool_]]:
+    """Return ``(warning, rows)`` where fitted scales sit at or near ``scale_floor``, or ``(None, empty)``.
 
-    Also returns ``None`` for families that emit their own limit warnings via ``limit_notes``,
-    unless they opt in to keeping this warning with ``floor_note = True``.
+    Returns ``None`` when the family sets ``floor_note = False``. When only some rows are near
+    the floor, excludes rows already in ``told`` and rows whose shared fitted law shows no
+    scatter around its centre, where a smaller ``scale_floor`` would change nothing.
     """
-    own = getattr(family, "base", family)
-    if hasattr(own, "limit_notes") and not getattr(own, "floor_note", False):
-        return None
+    theta, rows = solver_result.theta, np.zeros(len(told), dtype=np.bool_)
+    if theta is None or not getattr(getattr(family, "base", family), "floor_note", True):
+        return None, rows
     for state in layout.predictors:
-        if solver_result.theta is None or not isinstance(state.link, LowerBoundedLogLink):
+        if not isinstance(state.link, LowerBoundedLogLink):
             continue
         if "scale" not in (family.parameters[state.parameter_index].role, state.name):
             continue
-        scale, floor = solver_result.theta[:, state.parameter_index], state.link.floor
+        scale, floor = theta[:, state.parameter_index], state.link.floor
         varies = np.ptp(scale) > 1e-6 * floor  # Non-constant beyond float rounding.
         reach = _BENT_SCALE if varies else _HELD_SCALE
-        if near := int(np.count_nonzero(scale < floor * reach)):
+        rows = scale < floor * reach
+        if not rows.all() and (rows := rows & ~told).any():
+            # A row at its law's centre gains one unit of log-likelihood per unit of -log(scale).
+            at = np.flatnonzero(rows)
+            score = family.evaluate_natural(
+                response[at], theta[at], plan.take(at), derivative_order=1
+            ).score
+            assert score is not None
+            gain = -score[:, state.parameter_index] * scale[at]
+            most = _row_multiplier(plan.weights)[at] * (gain != 0.0)
+            # Over the rows that share a fitted law: alone, a row near the centre shows no scatter.
+            its = np.unique(theta[at], axis=0, return_inverse=True)[1].ravel()
+            gain, most = (np.bincount(its, each)[its] for each in (gain, most))
+            rows[at] = gain < (1.0 - _NO_SCATTER) * most
+        if rows.any():
             return (
-                f"{family_label(family)}: smallest fitted {state.name} is {scale.min():.4g}; "
-                f"{near} of {len(scale)} rows sit {f'under {reach} times' if varies else 'at'} "
+                f"{family_label(family)}: smallest fitted {state.name} is {scale[rows].min():.4g}; "
+                f"{np.count_nonzero(rows)} of {len(scale)} rows sit "
+                f"{f'under {reach} times' if varies else 'at'} "
                 f"scale_floor={floor:g}. This lower limit can flatten the {state.name} and "
                 "widen standard errors. Refit with a smaller scale_floor and compare."
-            )
-    return None
-
-
-def _columns_of_rows(
-    layout: StackedLayout, rows: NDArray[np.bool_]
-) -> tuple[list[str], NDArray[np.bool_]]:
-    """Return coefficient names exclusive to ``rows`` and a mask of every coefficient they use.
-
-    A coefficient is exclusive to ``rows`` when it is 1 on every row in ``rows`` and 0 elsewhere
-    (a level indicator for those rows, or an intercept when ``rows`` is the whole dataset).
-    """
-    names, read = [], np.zeros(layout.n_coefficients, dtype=np.bool_)
-    for state in layout.predictors:
-        execution = PredictorExecutionPlan(state.design, state.intercept_index is not None)
-        if not execution.width:
-            continue
-        within, beside = (np.diag(execution.diagonal_moment(1.0 * at)) for at in (rows, ~rows))
-        read[state.coefficient_slice] = within > 0.0
-        own = np.flatnonzero((beside == 0.0) & (within == np.count_nonzero(rows)))
-        names += [layout.coefficient_names[state.coefficient_slice.start + at] for at in own]
-    return names, read
+            ), rows
+    return None, rows
 
 
 def _face_functional(
@@ -1178,25 +1180,6 @@ def _curvature_disclosures(
     )[0]
 
 
-def _limit_note(
-    family: DistributionalFamily,
-    solver_result: DenseSolverResult,
-    likelihood_plan: FamilyLikelihoodPlan,
-    layout: StackedLayout,
-) -> tuple[str | None, NDArray[np.bool_] | None]:
-    """Return the family's runaway-limit warning and affected-coefficient mask, or ``(None, None)``.
-
-    Queries ``family.ran_off(theta)`` and ``family.limit_note(names, rows, theta, plan)`` when
-    the family provides them and at least one row ran to a limit.
-    """
-    ran_off, theta = getattr(family, "ran_off", None), solver_result.theta
-    if ran_off is None or theta is None or not (rows := ran_off(theta)).any():
-        return None, None
-    names, read = _columns_of_rows(layout, rows)
-    note = getattr(family, "limit_note")(names, rows, theta, likelihood_plan)
-    return note, read
-
-
 def _disclosures(
     family: DistributionalFamily,
     solver_result: DenseSolverResult,
@@ -1208,26 +1191,50 @@ def _disclosures(
     covariance_source: DenseSolverResult | None = None,
     separated: NDArray[np.bool_] | None = None,
     search_rejected: bool = False,
-    limit_note: str | None = None,
-    limit_columns: NDArray[np.bool_] | None = None,
-) -> tuple[tuple[str, ...], WallDecision | None]:
-    """Return curvature and wall disclosures alongside the wall decision behind the last.
+) -> tuple[tuple[str, ...], WallDecision | None, dict[str, str]]:
+    """Return curvature and wall disclosures, the wall decision behind the last, and named notes.
 
-    Coefficients marked in ``separated`` or ``limit_columns`` (explained by ``limit_note``)
-    are omitted from the dropped-direction warning. When ``search_rejected`` is ``True``
-    (the smoothing search stopped without an acceptable step), the family's failure diagnosis
-    is requested as for an unconverged coefficient fit.
+    Named notes hold ``limit_note`` and ``floor_note`` when present. Coefficients marked in
+    ``separated`` are omitted from the dropped-direction warning. When ``search_rejected`` is
+    ``True`` (the smoothing search stopped without an acceptable step), the family's failure
+    diagnosis is requested as for an unconverged coefficient fit.
     """
     telemetry = solver_result.terminal_curvature
-    messages: list[str] = [limit_note] if limit_note else []
+    theta = None if layout is None else solver_result.theta
+    messages: list[str] = []
+    notes: dict[str, str] = {}
+    said = 0  # How many of the messages are the family's own, about the rows it called.
     wall: WallDecision | None = None
+    # What has no estimate, by parameter. A separation warning already names levels with no
+    # interior data.
+    ended, spreads, limited = [], [], getattr(family, "limited_rows", None)
+    lost = called = np.zeros((len(response), 1), dtype=np.bool_)
+    if layout is not None and theta is not None:
+        ended = [(state, *layout.without_estimate(state, separated)) for state in layout.predictors]
+        lost = np.column_stack([rows_moved(state, ways) for state, _, _, ways in ended])
+        called = lost & (limited is not None and limited(theta, response, likelihood_plan))
+        pairs = zip(layout.predictors[1:], family.parameters[1:], strict=True)
+        spreads = [state for state, parameter in pairs if is_spread(parameter)]
+
+    def named(rows: NDArray[np.bool_], *states: PredictorState) -> list[str]:
+        assert layout is not None
+        found = (layout.without_estimate(state, separated, rows)[0] for state in states)
+        return [name for names in found for name in names]
+
     limit_notes = getattr(family, "limit_notes", None)
-    if limit_notes is not None and solver_result.theta is not None:
+    if limit_notes is not None and theta is not None:
+        # Pass only rows where the first parameter is also at a law limit (``called[:, 0]``),
+        # leaving a scale sitting on ``scale_floor`` on its own to ``_floor_note``.
+        own: dict[str, Any] = {}
+        if limited is not None and layout is not None:
+            own = {"lost": called, "names": named(called[:, 0], layout.predictors[0], *spreads)}
         fitted = solver_result.log_likelihood
         try:
-            messages.extend(limit_notes(solver_result.theta, response, likelihood_plan, fitted))
+            messages.extend(limit_notes(theta, response, likelihood_plan, fitted, **own))
         except Exception:  # noqa: BLE001 - a failed disclosure must not fail the fit
             pass
+        if own and messages:
+            notes["limit_note"], said = " ".join(messages), len(messages)
     projected = telemetry.actual_source == "nearest_semidefinite"
     used_to_refuse = telemetry.fallback_count > 0 and getattr(
         family, "diagnoses_any_curvature_fallback", False
@@ -1259,11 +1266,6 @@ def _disclosures(
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if excluded is not None and separated is not None:
         excluded |= separated
-    if layout is not None and excluded is not None:
-        # Exclude coefficients already covered by the family's own limit notes.
-        excluded |= limited_columns(family, layout, solver_result, response, likelihood_plan)
-    if excluded is not None and limit_columns is not None:
-        excluded |= limit_columns
     if (
         isinstance(family, LimitRowDisclosingFamily)
         and solver_result.theta is not None
@@ -1320,35 +1322,40 @@ def _disclosures(
             if excluded is not None:
                 excluded[tie[1]] = True
     disclose = getattr(family, "limit_disclosure", None)
-    if layout is not None and excluded is not None and disclose is not None:
-        slopes = dict(zip(layout.held, layout.held_slopes or (), strict=False))
-        for state in layout.predictors:
-            own = range(*state.coefficient_slice.indices(layout.n_coefficients))
-            ended = [at for at in own if np.isnan(slopes.get(at, 0.0))]
-            if not ended or solver_result.theta is None:
-                continue
-            # Emit the family limit warning instead of generic dropped-direction advice.
-            message = disclose(
-                [layout.coefficient_names[at] for at in ended],
-                parameter=state.name,
-                values=solver_result.theta[:, state.parameter_index],
-                whole=len(ended) == sum(at in slopes for at in own),
-                theta=solver_result.theta,
-                y=response,
-                plan=likelihood_plan,
-            )
+    if layout is not None and excluded is not None and theta is not None:
+        for state, names, columns, _ in ended[1:]:
+            message = None
+            its = family.parameters[state.parameter_index]
+            if is_spread(its) or called[:, state.parameter_index].any():
+                excluded[columns] = True  # Said below, or in the family's own notes.
+            elif names and disclose is not None:
+                # Emit the family limit warning instead of generic dropped-direction advice.
+                message = disclose(
+                    names,
+                    parameter=state.name,
+                    values=theta[:, state.parameter_index],
+                    whole=lost[:, state.parameter_index].all(),
+                    theta=theta,
+                    y=response,
+                    plan=likelihood_plan,
+                )
             if message:
                 messages.append(message)
             # An empty string means another warning already covers these coefficients;
             # None leaves them to the generic dropped-direction warning.
             if message is not None:
-                excluded[ended] = True
-    if layout is not None and excluded is not None:
-        # Exclude separated coefficients: the separation warning already names levels with no interior data.
-        names, columns = layout.without_estimate(separated)
-        if names:
-            messages.append(lss_no_scatter_message(family_label(family), names))
-            excluded[columns] = True
+                excluded[columns] = True
+        # Emit one warning per cause on its own rows: a disclosure mentioning scale_floor already
+        # explains the floor, and a floor sitting above real scatter explains the missing estimate.
+        if not any("scale_floor" in message for message in messages[said:]):
+            told = called[:, 0]
+            note, floored = _floor_note(
+                family, solver_result, layout, response, likelihood_plan, told
+            )
+            if note:
+                notes["floor_note"] = note
+            if names := named(~(told | floored), *spreads):
+                messages.append(lss_no_scatter_message(family_label(family), names))
     if layout is not None:
         try:
             message = _dropped_direction_disclosure(
@@ -1363,7 +1370,7 @@ def _disclosures(
             message = None
         if message:
             messages.append(message)
-    return tuple(messages), wall
+    return tuple(messages), wall, notes
 
 
 #: Maximum training rows sampled by ``_score_spread`` to keep evaluation cost bounded on large books.
@@ -1480,8 +1487,7 @@ def prepare_distributional_fit_state(
     )
     face = solver_result.coefficient_face
     exact_face_components = () if face is None else face.component_names
-    limit_note, limit_columns = _limit_note(family, solver_result, likelihood_plan, layout)
-    disclosures, wall = _disclosures(
+    disclosures, wall, notes = _disclosures(
         family,
         solver_result,
         response,
@@ -1491,12 +1497,7 @@ def prepare_distributional_fit_state(
         covariance_source=rule_free,
         separated=separated,
         search_rejected=getattr(smoothing, "convergence_reason", None) == "objective_rejected",
-        limit_note=limit_note,
-        limit_columns=limit_columns,
     )
-    # A disclosure that already mentions scale_floor explains the floor itself.
-    said = any("scale_floor" in message for message in disclosures)
-    floor_note = None if said else _floor_note(family, solver_result, layout)
     result = DistributionalFitResult(
         coefficients=solver_result.coefficients,
         coefficient_names=layout.coefficient_names,
@@ -1520,25 +1521,12 @@ def prepare_distributional_fit_state(
         curvature_telemetry=solver_result.terminal_curvature,
         exact_face_components=exact_face_components,
         warnings=(
-            *(
-                (lss_no_ascent_direction_message(family_label(family)),)
-                if solver_result.convergence_reason == "no_ascent_direction"
-                else ()
-            ),
-            *(
-                (
-                    "The coefficient fit stopped with a small score, but a further step improves "
-                    "the penalized likelihood beyond tolerance. The fit has not converged.",
-                )
-                if solver_result.convergence_reason == "material_likelihood_gain"
-                else ()
-            ),
             *shape_disclosures(shape_fit),
             *disclosures,
-            *((floor_note,) if floor_note else ()),
+            *((notes["floor_note"],) if "floor_note" in notes else ()),
             *(
                 ()
-                if compact_null.converged or limit_note  # Runaway limit explains the null fit too.
+                if compact_null.converged or "limit_note" in notes  # It explains the null fit too.
                 else (
                     lss_null_model_nonconvergence_message(
                         family_label(family), compact_null.convergence_reason
@@ -1547,8 +1535,7 @@ def prepare_distributional_fit_state(
             ),
         ),
         wall=wall,
-        floor_note=floor_note,
-        limit_note=limit_note,
+        **notes,
     )
     rows = None
     if retain_rows:

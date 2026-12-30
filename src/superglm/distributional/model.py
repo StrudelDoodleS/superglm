@@ -42,6 +42,7 @@ from superglm.distributional.fit_state import (
     prepare_distributional_fit_state,
 )
 from superglm.distributional.inference import JointInference
+from superglm.distributional.kernels._declared_adapter import probabilities
 from superglm.distributional.layout import (
     StackedLayout,
     build_stacked_layout,
@@ -115,7 +116,6 @@ from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.shape import refit_with_shape_rules, shape_rows
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
-from superglm.distributional.walls import without_limits
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -1044,7 +1044,10 @@ class DenseDistributionalModel:
         """Return the ``p``-quantile per row from the fitted natural parameters."""
         require_scalar_response(self.family, "quantile")
         family = self._distribution_function_family()
-        return _readonly(*self._on_predicted_laws(X, offsets, p, family.quantile))
+        found = self._on_predicted_laws(X, offsets, p, family.quantile)
+        if not len(found[0]):  # No row's law ran to validate the quantile levels.
+            probabilities(np.ravel(p), np.size(p))
+        return _readonly(*found)
 
 
 def _clone_predictor_templates(predictors: Sequence[Predictor]) -> tuple[Predictor, ...]:
@@ -1494,8 +1497,8 @@ def _fit_once(
     with measure_phase(phase_recorder, "layout_penalty_assembly"):
         plain = build_stacked_layout(compiled)
         searches = efs_config is not None
-        limited = with_held(plain, family, resolved_weights.values, scales=searches)
-        layout = limited if searches else plain
+        weights = resolved_weights.values
+        layout = with_held(plain, family, weights, scales=True) if searches else plain
     if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
         lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))
     elif isinstance(lambdas, Mapping):
@@ -1552,28 +1555,36 @@ def _fit_once(
                 layout,
                 held_slopes=smoothing.held_slopes,
                 held_bend=smoothing.held_bend,
-                held_informed=smoothing.held_informed,
+                lost=smoothing.lost,
+                informed=smoothing.informed,
             )
         ordered_lambdas = dict(smoothing.lambdas)
         result = smoothing.terminal_fit
-    # Even without a smoothing search, an unbounded parameter can reach its limit; refit with
-    # nan held_slopes so its unidentified column is dropped from the published covariance.
-    if limited.held and not searches and result.converged:
-        ended = slopes_left(family, limited, result)
-        ended = without_limits(family, ended, result, retained_y, likelihood_plan)
-        if np.any(np.isnan(np.array(ended.held_slopes))):
-            layout = ended
-            result = fit_dense_fixed_lambda(
-                family,
-                layout,
-                retained_y,
-                likelihood_plan,
-                result.penalty,
-                initial=result.coefficients,
-                config=config,
-                chunk_size=chunk_size,
-                phase_recorder=phase_recorder,
-            )
+    # Without held columns (plain fit() or a search with none), check for parameters at a limit or
+    # a scale floor and refit so dropped directions leave the curvature and published covariance.
+    # Never refit an unconverged fit, which could stop with converged=True after the extra steps.
+    if not layout.held:
+        layout = slopes_left(family, layout, result, retained_y, likelihood_plan)
+    if layout.informed is not None and not layout.held and result.converged:
+        history = result.history
+        result = fit_dense_fixed_lambda(
+            family,
+            layout,
+            retained_y,
+            likelihood_plan,
+            result.penalty,
+            initial=result.coefficients,
+            config=config,
+            chunk_size=chunk_size,
+            phase_recorder=phase_recorder,
+            coefficient_face=result.coefficient_face,
+        )
+        history += result.history
+        result = replace(result, iterations=len(history), history=history)
+        if smoothing is not None:
+            fits = list(smoothing.coefficient_fits)
+            fits[smoothing.terminal_fit_index] = result
+            smoothing = replace(smoothing, coefficient_fits=tuple(fits))
     shape_fit = None
     before_rules = None
     rule_free = result

@@ -735,6 +735,11 @@ def _smoothing_corrected_covariance(
                 components[name], beta[block]
             )
         jacobian = np.asarray(fitted.result.solve_terminal(pull), dtype=np.float64)
+    # Hold unestimated directions fixed here too, matching the fixed covariance.
+    if fitted.layout.informed is not None:
+        columns, holds, _ = fitted.layout.informed
+        jacobian = np.array(jacobian)
+        jacobian[columns] = holds @ jacobian[columns]
 
     # Apply every admitted smoothing direction. Forming H^-1 separately both
     # introduces an unrelated pinv cutoff and can overflow an unused inverse
@@ -1542,7 +1547,6 @@ def posterior_bounds(
     draws are not checked, matching ``mean_interval``.
     """
     from superglm.distributional.link_predictors import (
-        at_a_limit,
         kept_at_the_end,
         open_at_an_end,
         undetermined_rows,
@@ -1563,8 +1567,7 @@ def posterior_bounds(
             "covariance= is ignored when draws= is supplied; pass "
             "draws=model.posterior_draws(covariance=...) or omit draws="
         )
-    if not isinstance(draws, PosteriorDraws):
-        raise TypeError("draws must be a PosteriorDraws")
+    _check_draws(fitted, draws)
     if draws.n_draws < 2:
         raise ValueError("posterior bounds need at least 2 draws to estimate variance")
 
@@ -1573,6 +1576,11 @@ def posterior_bounds(
     # stand-in.
     with unseen_routing_quiet():  # undetermined_rows emits the consolidated level notice.
         theta_hat, outside_hat = fitted._predicted_parameters(frame, offsets, warn=False)
+    if not n_observations:  # Families need not accept zero-row parameter arrays.
+        _resolved_chunk_rows(chunk_rows, n_draws=draws.n_draws, n_parameters=1)
+        names = ("estimate", "mean", "sd", "lower", "upper")
+        empty = pd.DataFrame(np.empty((0, 5)), columns=names, index=row_index(X, 0))
+        return (empty, np.empty((draws.n_draws, 0))) if return_draws else empty
     read = None if callable(quantity) else _single_parameter(fitted.family, quantity)
     no_law = np.zeros(n_observations, dtype=bool)
     # Single non-first parameters keep their values, matching predict_parameters().
@@ -1583,10 +1591,6 @@ def posterior_bounds(
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
     undetermined = undetermined_rows(fitted, frame, read, robust=draws.covariance_kind == "robust")
-    ended, clause = at_a_limit(fitted, frame, offsets, "posterior summaries are NaN.")
-    undetermined = undetermined | ended
-    for said in clause:
-        warn_caller(said)
     loose = open_at_an_end(fitted, frame, offsets)
     if read is not None and hasattr(fitted.family, "tied_chance"):
         # Draws target one parameter itself, not the per-row tied extra-zero chance.

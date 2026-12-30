@@ -184,6 +184,8 @@ class GammaMixtureLSS(
 
     mean_parameter: ClassVar[str] = "mean"
     default_prediction_name: ClassVar[str] = "conditional_mean"
+    # limit_notes() reports CVs sitting at scale_floor itself.
+    floor_note: ClassVar[bool] = False
 
     shared_scale: bool = True
     scale_floor: float | None = None

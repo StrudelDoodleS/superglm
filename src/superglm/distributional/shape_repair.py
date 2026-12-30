@@ -30,7 +30,7 @@ from __future__ import annotations
 import warnings
 from collections import deque
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
@@ -1041,7 +1041,8 @@ def _curvature_at(
             context.append(
                 _solver._validated_context(
                     fitted.family,
-                    fitted.layout,
+                    # Retain full curvature along unestimated directions when computing repair curvature.
+                    replace(fitted.layout, informed=None),
                     rows.response,
                     plan,
                     fitted.result.penalty,
@@ -1163,8 +1164,6 @@ def _continued_repair(
     merit's rounding, or a step finds no decrease; ``None`` when no step is taken. The
     publication rule judges the result as it judged the projection, at the scale returned.
     """
-    from dataclasses import replace
-
     from superglm.constraints import (
         _ConeWarmStart,
         shape_constraint_certificate,
@@ -1496,8 +1495,6 @@ def repaired_model(
         )
     )
     if parameters:
-        from dataclasses import replace
-
         before_settling = coefficients
         coefficients = _final_intercepts(fitted, rows, frame, coefficients, weights, parameters)
         parameter_of = {term.term: term.parameter for term in pending}

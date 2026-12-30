@@ -34,6 +34,10 @@ def _qualified_penalty(name: str, predictors: set[str]) -> bool:
     return bool(marker and suffix and _qualified_term(term, predictors))
 
 
+# Threshold on mean-square link change (for unit largest row change) below which rows count as unmoved.
+UNMOVED = 1e-9
+
+
 @dataclass(frozen=True)
 class PredictorState:
     """Immutable global placement and local design state for one predictor."""
@@ -66,7 +70,7 @@ class StackedLayout:
     held_moves: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
     # Weighted mean over training rows of pairwise link-change products for ``held_moves`` (plus ridge).
     held_metric: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
-    # Penalised-likelihood slopes kept at held columns at the LAML optimum (nan at an unbounded limit).
+    # Penalised-likelihood slopes kept at held columns at the LAML optimum.
     held_slopes: tuple[float, ...] | None = None
     # Subset of ``held`` belonging to a scale parameter; stepped with averaged second derivatives
     # (``smoothing.held``), whereas other held columns take full LAML second derivatives on Hessian passes.
@@ -81,9 +85,15 @@ class StackedLayout:
     held_bend: tuple[NDArray[np.float64], NDArray[np.float64]] | None = field(
         default=None, compare=False, repr=False
     )
-    # Projection onto held directions informed by the data; drops moves affecting only unestimated
-    # scale rows (``smoothing.held.informed``), or ``None`` when every held direction is informed.
-    held_informed: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
+    # Full-rank matrix of unestimated coefficient directions (by column, each within one
+    # predictor) from ``smoothing.held.informed``; their standard errors are blank.
+    lost: NDArray[np.float64] | None = field(default=None, compare=False, repr=False)
+    # ``(indices, holds, drops)`` projections on ``indices``: ``holds`` removes non-first-parameter
+    # lost directions from the covariance; ``drops`` removes from the curvature only those with no
+    # curvature or followed by a level of the first parameter (away from a family limit).
+    informed: tuple[NDArray[np.intp], NDArray, NDArray] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         predictor_names = tuple(state.name for state in self.predictors)
@@ -154,6 +164,7 @@ class StackedLayout:
         if self.held_slopes is None:
             return 0.0
         held = coefficients[list(self.held)]
+        # Models saved before 0.47 store NaN slopes at an unbounded limit.
         tilt = float(np.dot(np.nan_to_num(self.held_slopes), held))
         if self.held_bend is not None:
             bend, centre = self.held_bend
@@ -161,33 +172,42 @@ class StackedLayout:
         return tilt
 
     def without_estimate(
-        self, told: NDArray[np.bool_] | None = None
-    ) -> tuple[list[str], NDArray[np.intp]]:
-        """Return display names of unestimated scale or precision levels and affected coefficient indices.
+        self,
+        state: PredictorState,
+        told: NDArray[np.bool_] | None = None,
+        rows: NDArray[np.bool_] | None = None,
+    ) -> tuple[list[str], NDArray[np.intp], NDArray[np.float64]]:
+        """Return display names, global coefficient indices and local direction matrix for unestimated directions in ``state``.
 
-        Coefficients flagged in ``told`` are omitted because another warning already names them.
-        An unestimated non-reference column is reported under its coefficient name; an
-        unestimated reference level is reported under its factor term because its spread
-        enters the intercept and every contrast of that factor.
+        Coefficients flagged in ``told`` are omitted from the returned names and indices because
+        another warning already covers them. A single unestimated column is named directly; an
+        unestimated reference level is named under its factor term (as it enters the intercept
+        and every contrast of that factor); any other combination, such as an interaction cell,
+        is reported under the coefficients that carry it when none is named directly. Direction
+        columns lie in ``state``'s own coordinates; when ``rows`` is given, they are restricted
+        to directions that change no training row outside ``rows``.
         """
-        names, columns = [], np.zeros(0, dtype=np.intp)
-        if self.held_informed is not None:
-            held, lost = np.array(self.held), np.eye(len(self.held)) - self.held_informed
-            alone = ~np.any(self.held_informed, axis=0)
-            moved = np.max(np.abs(lost), axis=1) > 1e-9 * np.max(np.abs(lost))
-            if told is not None:
-                alone, moved = alone & ~told[held], moved & ~told[held]
-            names = [self.coefficient_names[at] for at in held[alone]]
-            columns = held[moved]
-            for state in self.predictors:
-                own = np.setdiff1d(columns, held[alone]) - state.coefficient_slice.start
-                if state.intercept_index is not None and 0 in own:
-                    names += [
-                        f"{state.name}:{group.feature_name}[reference level]"
-                        for group in state.groups
-                        if np.any((own > group.start) & (own <= group.end))
-                    ]
-        return names, columns
+        own = state.coefficient_slice
+        ways = np.zeros((own.stop - own.start, 0)) if self.lost is None else self.lost[own]
+        ways = np.linalg.qr(ways[:, np.any(ways != 0.0, axis=0)])[0]
+        if rows is not None:
+            ways = np.linalg.qr(ways @ moving_only(state, ways, rows)[0])[0]
+        lost, at = ways @ ways.T, np.arange(own.start, own.stop)
+        moved = np.diag(lost) > 1e-18
+        if told is not None:
+            moved &= ~told[own]
+        alone = moved & (np.max(np.abs(np.eye(len(at)) - lost), axis=0, initial=0.0) < 1e-9)
+        names = [self.coefficient_names[each] for each in at[alone]]
+        rest = at[moved & ~alone]
+        if state.intercept_index in rest:
+            names += [
+                f"{state.name}:{group.feature_name}[reference level]"
+                for group in state.groups
+                if np.any((rest - own.start > group.start) & (rest - own.start <= group.end))
+            ]
+        elif not names:
+            names = [self.coefficient_names[each] for each in rest]
+        return names, at[moved], ways
 
     def penalty_matrix(
         self, lambdas: Mapping[str, float], levels: tuple[slice, ...] = ()
@@ -341,6 +361,8 @@ _EXTRA_ZEROS = "extra_zero"
 # Their likelihood peaks at the fitted level and understates spread by the level's degrees of
 # freedom. A family's first parameter is always its level, regardless of role.
 SCALE_POWERS = {"scale": 2.0, "dispersion": 1.0}
+# Parameter roles that can lack a finite estimate.
+OPEN_ROLES = _LIMITED_ROLES | frozenset(SCALE_POWERS)
 
 
 def with_held(
@@ -366,12 +388,7 @@ def with_held(
         getattr(family, "capabilities", None), "continuous_curvature", False
     ):
         return layout
-    free = np.ones(layout.n_coefficients, dtype=np.bool_)
-    for part in layout.penalties:
-        if part.lambda_policy is None or part.lambda_policy.value != 0.0:
-            omega = np.ones((1, 1)) if part.omega_ssp is None else part.omega_ssp
-            block = free[part.group_sl]
-            block &= np.tile(~np.any(omega != 0.0, axis=1), len(block) // len(omega))
+    free = unpenalised(layout)
     scales = scales and not getattr(family, "mean_needs_law", False)
     held: list[int] = []
     held_scales: list[int] = []
@@ -396,6 +413,22 @@ def with_held(
         held_scales=tuple(held_scales),
         held_limits=tuple(at for at in held if at not in held_scales),
     )
+
+
+def is_spread(parameter: Any) -> bool:
+    """Return whether ``parameter`` is a scale, dispersion or precision that lacks a finite estimate without scatter."""
+    return parameter.role in (*SCALE_POWERS, "precision") or parameter.name == "scale"
+
+
+def unpenalised(layout: StackedLayout) -> NDArray[np.bool_]:
+    """Return a mask of the coefficients no active smoothing penalty reaches."""
+    free = np.ones(layout.n_coefficients, dtype=np.bool_)
+    for part in layout.penalties:
+        if part.lambda_policy is None or part.lambda_policy.value != 0.0:
+            omega = np.ones((1, 1)) if part.omega_ssp is None else part.omega_ssp
+            block = free[part.group_sl]
+            block &= np.tile(~np.any(omega != 0.0, axis=1), len(block) // len(omega))
+    return free
 
 
 def _link_moves(
@@ -448,6 +481,33 @@ def link_products(
     for at, move in enumerate(moves.T):
         products[:, at] = plan.score(weights * predictor_values(state, move))
     return moves.T @ products
+
+
+def moving_only(
+    state: PredictorState, moves: NDArray[np.float64], rows: NDArray[np.bool_]
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Return ``(combinations, others, products)`` for directions of ``moves`` that change only ``rows``.
+
+    ``combinations`` holds the columns in ``moves`` coordinates that move some row in ``rows``
+    and no row outside ``rows``, orthonormal in ``products`` (collinear directions that move no
+    row are omitted). ``others`` and ``products`` are the mean pairwise link-change products
+    over ``~rows`` and over ``rows`` respectively.
+    """
+    others, products = (
+        link_products(state, moves, each.astype(np.float64)) / max(np.count_nonzero(each), 1)
+        for each in (~rows, rows)
+    )
+    shares, vectors = np.linalg.eigh(others)
+    found = vectors[:, shares < UNMOVED]
+    shares, vectors = np.linalg.eigh(found.T @ products @ found)
+    seen = shares > UNMOVED
+    return found @ (vectors[:, seen] / np.sqrt(shares[seen])), others, products
+
+
+def rows_moved(state: PredictorState, ways: NDArray[np.float64]) -> NDArray[np.bool_]:
+    """Return the training rows whose link some column of ``ways`` changes, beyond rounding."""
+    change = sum((np.abs(predictor_values(state, way)) for way in ways.T), np.zeros(state.design.n))
+    return change > 1e-9 * np.max(change)
 
 
 def build_stacked_layout(builds: Sequence[CompiledPredictor]) -> StackedLayout:

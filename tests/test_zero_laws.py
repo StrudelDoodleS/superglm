@@ -1046,3 +1046,14 @@ def test_a_curved_hurdle_is_mgcvs():
     family = sg.Hurdle(sg.PoissonLS(), "base")
     model = SuperLSS(family, family.mean(*terms()), family.zero(*terms(), link="cloglog"))
     _close_to(model.fit_reml(frame, y), ZIPLSS, 2e-3)
+
+
+@pytest.mark.parametrize("level", [-1.0, 0.0])
+def test_a_hurdle_quantile_refuses_a_level_outside_0_to_1(level):
+    """Hurdle and zero-inflated ``quantile()`` must raise ``ValueError`` for probability levels at or below 0.
+
+    If this fails, invalid levels of 0 or below silently return 0 instead of raising.
+    """
+    theta = np.array([[2.0, 0.5, 0.3]])
+    with pytest.raises(ValueError, match=r"probabilities must lie strictly inside \(0, 1\)"):
+        sg.Hurdle(sg.LogNormalLS()).quantile(level, theta)

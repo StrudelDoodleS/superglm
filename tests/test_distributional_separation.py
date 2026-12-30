@@ -181,20 +181,27 @@ def test_arrow_strings_are_coded_where_they_lie_and_the_scan_keeps_no_column(mon
     np.testing.assert_array_equal(by_arrow.scan_codes["region"], by_object.scan_codes["region"])
 
 
-def test_separated_tweedie_fit_finishes_on_the_nearest_semidefinite_curvature() -> None:
-    """Kills the refusal for a family without expected information (master raised here)."""
+def test_separated_tweedie_fit_leaves_the_other_levels_errors_alone() -> None:
+    """A separated level in a family without expected information must leave the other levels' standard errors matching the fit without that level.
+
+    If this fails, indefinite curvature along the separated level triggers a nearest-semidefinite fallback that distorts the remaining levels' standard errors.
+    """
     frame, y, exposure = _separated_tweedie_fixture()
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        model = _tweedie_model().fit(
-            frame, y, sample_weight=exposure, lambdas={"mean:x#wiggle": 1.0}
+    has, rows = frame["region"] != "d", pd.DataFrame({"x": 0.0, "region": list("abc")})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SeparationWarning)
+        model, without = (
+            _tweedie_model().fit(
+                frame[kept], y[kept], sample_weight=exposure[kept], lambdas={"mean:x#wiggle": 1.0}
+            )
+            for kept in (has | True, has)
         )
-    telemetry = model._require_fitted().fit_state.solver_result.terminal_curvature
-    assert telemetry.actual_source == "nearest_semidefinite"
-    assert telemetry.fallback_count == 1
-    assert len(model.result_.warnings) == 1
-    assert "nearest positive semidefinite" in model.result_.warnings[0]
-    assert any(str(item.message) == model.result_.warnings[0] for item in caught)
+    assert model.result_.warnings == without.result_.warnings == ()
+    np.testing.assert_allclose(
+        model.predict_link(rows, se_fit=True)[1],
+        without.predict_link(rows, se_fit=True)[1],
+        rtol=1e-3,
+    )
     assert np.all(np.isfinite(model.covariance_))
     restored = pickle.loads(pickle.dumps(model))
     assert restored.result_.warnings == model.result_.warnings

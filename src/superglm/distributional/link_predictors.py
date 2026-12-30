@@ -31,7 +31,7 @@ from superglm.distributional.fit_state import rows_at_walls
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.predictor import designs_of
-from superglm.distributional.walls import LINK_TAIL
+from superglm.distributional.walls import LINK_TAIL, LOOSE_END
 from superglm.features.missing import blanks_pass, warn_blanks
 from superglm.inference.prediction_errors import (
     INTERCEPT,
@@ -60,11 +60,6 @@ from superglm.types import stack_group_constraints
 #: from zero and normal log-scale draws push ``theta`` near zero, producing extreme totals.
 #: For a size predictor with terms, rows above this threshold draw ``1 / theta`` instead (``RowDraws``).
 _LOOSE_SIZE = 1.0
-#: Link-scale SE threshold above which posterior draws hold a boundary-adjacent parameter at its
-#: fitted value (within ``LINK_TAIL`` of a range end in ``open_at_an_end``): a level with one zero
-#: and one positive response has logit SE below 1.5, whereas above 2 near a boundary normal draws
-#: spill far away from that boundary. Parameters away from the boundary are drawn regardless of SE.
-_LOOSE_END = 2.0
 
 
 def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkPredictor]:
@@ -134,7 +129,8 @@ def with_aliases(
     """Attach the unidentifiable directions from the fit's rank decision to each predictor.
 
     Reads no training rows. Scales terminal penalised curvature null directions (projected
-    from any exact face) by the root curvature diagonal to match the fit's rank decision.
+    from any exact face) by the root curvature diagonal to match the fit's rank decision,
+    and attaches ``StackedLayout.lost`` as a separate set of directions scaled the same way.
     When ``robust=True``, also attaches directions identified only by rows at a parameter limit,
     where scores and robust standard errors vanish.
     """
@@ -143,23 +139,24 @@ def with_aliases(
     result = fitted.fit_state.solver_result
     face = result.coefficient_face
     rank = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")
-    dual = None
+    nulls = [] if fitted.layout.lost is None else [fitted.layout.lost]
     if rank.rank < rank.width:
         null = rank.null_basis()
-        if face is not None:
-            null = kept(face, "null_basis") @ null
+        nulls.append(null if face is None else kept(face, "null_basis") @ null)
+    if nulls:
         diagonal = kept(result, "terminal_penalized_curvature").diagonal()
         scale = np.sqrt(np.where(diagonal > 0.0, diagonal, 1.0))
-        dual = np.linalg.qr(null * scale[:, None])[0]
+    duals = [np.linalg.qr(null * scale[:, None])[0] for null in nulls]
     found, limits = [], _at_a_limit(fitted) if robust else {}
     for predictor in predictors:
         own, open_ones = predictor.state.coefficient_slice, [*limits.get(predictor.name, ())]
         if (exact := recorded_directions(predictor)) is not None:
             moved = predictor.moved(exact)
             open_ones.append(Directions(moved, exact, exact**2, cause="unclaimed"))
-        if dual is not None and np.max(np.abs(dual[own]), initial=0.0) > PREDICTION_TOLERANCE:
-            share = dual[own] / scale[own, None]
-            open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
+        for dual in duals:
+            if np.max(np.abs(dual[own]), initial=0.0) > PREDICTION_TOLERANCE:
+                share = dual[own] / scale[own, None]
+                open_ones.append(Directions(predictor.moved(dual[own]), share, scale[own] ** -2.0))
         found.append(replace(predictor, directions=tuple(open_ones)))
     return found
 
@@ -349,6 +346,25 @@ def undetermined_rows(
     return _figures(fitted, frame, index=index, **said)[2]
 
 
+def _held_whole(fitted: Any, frame: EagerFrame) -> NDArray[np.bool_]:
+    """Return a boolean mask of rows in ``frame`` whose first parameter has no estimate.
+
+    Posterior draws hold every parameter on these rows at the fitted law.
+    """
+    state = fitted.layout.predictors[0]
+    way = fitted.layout.without_estimate(state)[2]
+    if not way.size:
+        return np.zeros(len(frame), dtype=np.bool_)
+    test = Directions((), way, way**2)
+    blocks = prediction_design.map_design_blocks(
+        frame,
+        fitted.compiled_predictors,
+        fitted.layout,
+        lambda _, local: test.open_in(local[state.name]),
+    )
+    return np.concatenate([np.zeros(0, dtype=np.bool_), *blocks])
+
+
 def open_at_an_end(
     fitted: Any, frame: EagerFrame, offsets: Mapping[str, NDArray] | None
 ) -> NDArray[np.bool_]:
@@ -356,7 +372,7 @@ def open_at_an_end(
 
     Marks entries whose fitted parameter lies within ``LINK_TAIL`` of a boundary declared in
     ``family.run_to`` and whose link-scale standard error is missing, non-positive, or above
-    ``_LOOSE_END``; ``family.run_to_within`` can override both thresholds for a parameter. For a
+    ``LOOSE_END``; ``family.run_to_within`` can override both thresholds for a parameter. For a
     family with ``tied_chance`` whose level and slope are both constant predictors, applies the
     same boundary and standard-error rule to the tied probability and marks both parameters
     together. Returns all ``False`` when neither applies.
@@ -368,7 +384,7 @@ def open_at_an_end(
             theta = fitted._predicted_parameters(frame, offsets, warn=False)[0]
             for at, limits in ends.items():
                 own = getattr(fitted.family, "run_to_within", {})
-                reach, loosest = own.get(at, (LINK_TAIL, _LOOSE_END))
+                reach, loosest = own.get(at, (LINK_TAIL, LOOSE_END))
                 error = np.empty((len(frame), 1))
                 fill([(predictors[at], None, error)], frame)
                 near = np.abs(theta[:, [at]] - np.array(limits)).min(axis=1) <= reach
@@ -377,7 +393,7 @@ def open_at_an_end(
     tied = getattr(fitted.family, "tied_chance", None)
     if tied and own[1].stop - own[0].start == 2:
         # Constant tied level and slope: hold both on rows where the tied probability lies
-        # within LINK_TAIL of 0 or 1 and its log-odds standard error is missing or above _LOOSE_END.
+        # within LINK_TAIL of 0 or 1 and its log-odds standard error is missing or above LOOSE_END.
         block = principal_block(
             kept(fitted.inference, "covariance"), slice(own[0].start, own[1].stop)
         )
@@ -386,31 +402,8 @@ def open_at_an_end(
         level, cross, slope = np.asarray(block @ np.eye(2))[[0, 0, 1], [0, 1, 1]]
         error = level + each * (2.0 * cross + each * slope)
         near = np.minimum(chance, 1.0 - chance) <= LINK_TAIL
-        loose[:, -2:] = (near & ~((0.0 < error) & (error <= _LOOSE_END**2)))[:, None]
+        loose[:, -2:] = (near & ~((0.0 < error) & (error <= LOOSE_END**2)))[:, None]
     return loose
-
-
-def at_a_limit(
-    fitted: Any, frame: EagerFrame, offsets: Mapping[str, NDArray] | None, then: str
-) -> tuple[NDArray[np.bool_], list[str]]:
-    """Return a mask of limit rows without a usable scale SE and the corresponding warning clause.
-
-    Marks rows flagged by ``family.limit_rows(theta)`` whose scale standard error is missing,
-    non-positive or exceeds ``_LOOSE_END``, appending ``then`` to the warning clause.
-    """
-    near = getattr(fitted.family, "limit_rows", None)
-    if near is None:
-        return np.zeros(len(frame), dtype=np.bool_), []
-    at = [parameter.role for parameter in fitted.family.parameters].index("scale")
-    error = np.empty((len(frame), 1))
-    with prediction_design.unseen_routing_quiet():
-        theta = fitted._predicted_parameters(frame, offsets, warn=False)[0]
-        predictor = link_predictors(fitted, kept(fitted.inference, "covariance"))[at]
-        fill([(predictor, None, error)], frame)
-    rows = near(theta) & ~((0.0 < error[:, 0]) & (error[:, 0] <= _LOOSE_END))
-    n = int(np.count_nonzero(rows))
-    said = f"{n} row{'s' * (n != 1)} where scale reached a limit without a usable standard error"
-    return rows, [f"{said}: {then}"] if n else []
 
 
 def kept_at_the_end(n: int, name: str, tied: bool = False, terms: bool = True) -> str:
@@ -550,15 +543,15 @@ def held_in_draws(
 
     Marks five cases:
 
-    - Every parameter on a row where scale reached a limit without a usable standard error
-      (:func:`at_a_limit`).
+    - Every parameter on a row whose first parameter has no estimate in
+      ``StackedLayout.lost`` (:func:`_held_whole`), holding the whole fitted law.
     - A ``mean``, ``location`` or ``zero`` predictor on rows scored at a separated free-factor
       level, pair, or numeric value (every training response is 0), where the effect has no
       finite estimate and the boundary limit is a valid prediction.
     - A scalar ``size`` predictor (intercept-only, unfloored ``LogLink``) whose log-scale
       standard error is missing or exceeds ``_LOOSE_SIZE``, marked across all rows or none.
     - A parameter near a declared range boundary whose link-scale standard error is missing,
-      non-positive, or above ``_LOOSE_END`` (``open_at_an_end``): a zero-part probability near
+      non-positive, or above ``LOOSE_END`` (``open_at_an_end``): a zero-part probability near
       0 or 1, or a base-form count hurdle's ``mean`` near 0, marked row by row.
     - A ``size`` predictor with terms on rows where it has no estimate (``open_sizes``); when
       ``poisson=True`` and the size runs to 0, the notice reports that those rows are drawn as
@@ -615,14 +608,7 @@ def held_in_draws(
                     f'offsets={{"{parameter.name}": ...}} to try another value, or use more '
                     "data if that uncertainty matters"
                 )
-    ended, clause = at_a_limit(
-        fitted,
-        frame,
-        offsets,
-        "draws keep the fitted law, leaving out parameter uncertainty",
-    )
-    held |= ended[:, None]
-    kept_at_fit += clause
+    held |= _held_whole(fitted, frame)[:, None]
     if said:
         undetermined_rows(fitted, frame, drawn=kept_at_fit)
     return held

@@ -44,9 +44,12 @@ from superglm.distributional.families.gamma import GammaLS
 from superglm.distributional.families.gaussian import GaussianLS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
+from superglm.distributional.families.log_logistic import LogLogisticLSS
 from superglm.distributional.families.log_normal import LogNormalLS
+from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.negative_binomial import NegativeBinomialLS
 from superglm.distributional.families.tweedie import TweedieLSS
+from superglm.distributional.families.zeros import Hurdle
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.model import DenseDistributionalModel
 from superglm.distributional.weights import (
@@ -191,6 +194,92 @@ def test_task11_review_gpd_tail_normalizes_scale_before_small_shape():
 def test_task11_numeric_requires_an_established_tail_bound():
     with pytest.raises(NotImplementedError, match="tail|variance"):
         crps_numeric(_UniformDistribution(), 0.5, np.zeros((1, 1)))
+
+
+def _squared_gap(survival, y, start):
+    """Integrate ``(S(z) - 1{z < y})^2`` from ``start`` to infinity, the far tail in ``log z``."""
+    top = max(y, start)
+    below = integrate.quad(lambda z: (1.0 - survival(z)) ** 2, start, top, epsrel=1e-12)[0]
+    above = integrate.quad(lambda z: survival(z) ** 2, top, top + 1.0, epsrel=1e-12)[0]
+    tail = integrate.quad(
+        lambda u: survival(np.exp(u)) ** 2 * np.exp(u),
+        np.log(top + 1.0),
+        400.0,
+        limit=2000,
+        epsrel=1e-12,
+    )[0]
+    return below + above + tail
+
+
+@pytest.mark.parametrize("threshold", [None, 1.0, 5.0])
+@pytest.mark.parametrize(
+    "family,theta,survival",
+    [
+        (LogLogisticLSS(), [2.0, 0.8], lambda z: 1.0 / (1.0 + (z / 2.0) ** 0.8)),
+        (LogLogisticLSS(), [2.0, 1.7], lambda z: 1.0 / (1.0 + (z / 2.0) ** 1.7)),
+        (LomaxLSS(), [2.0, 0.8], lambda z: (1.0 + z / 2.0) ** -0.8),
+        (Hurdle(LogLogisticLSS()), [2.0, 0.8, 0.3], lambda z: 0.7 / (1.0 + (z / 2.0) ** 0.8)),
+        (
+            Hurdle(GeneralizedGammaLSS("location")),
+            [0.3, 1.5, -1.0, 0.3],
+            lambda z: -0.7 * np.expm1(-((z / np.exp(0.3)) ** (-1 / 1.5))),
+        ),
+    ],
+    ids=["log-logistic 0.8", "log-logistic 1.7", "lomax", "hurdle", "hurdle gamma"],
+)
+def test_a_law_without_a_variance_has_its_finite_score(family, theta, survival, threshold):
+    """Laws with infinite variance but finite CRPS (and their hurdles) must match numerical quadrature with or without a threshold.
+
+    If this fails, threshold-weighted or unweighted numeric CRPS refuses heavy-tailed laws that have a finite score.
+    """
+    start = 0.0 if threshold is None else threshold
+    got = crps_numeric(family, [3.0], np.array([theta]), threshold=threshold)
+    np.testing.assert_allclose(got, _squared_gap(survival, 3.0, start), rtol=1e-8)
+
+
+@pytest.mark.parametrize("threshold", [None, 2.0])
+def test_a_hurdle_scores_infinity_exactly_where_its_base_does(threshold):
+    """A hurdle whose base law has infinite CRPS must return ``inf`` on that row while keeping finite scores on neighbouring rows.
+
+    If this fails, divergent hurdle rows return ``NaN`` in closed form or raise in numeric CRPS.
+    """
+    family, theta = Hurdle(LogLogisticLSS()), np.array([[2.0, 0.5, 0.3], [2.0, 4.0, 0.3]])
+    scores = [crps_numeric(family, 1.0, theta, threshold=threshold)]
+    if threshold is None:
+        scores.append(crps_closed_form(family, 1.0, theta))
+    for score in scores:
+        assert np.isposinf(score[0]) and np.isfinite(score[1])
+
+
+@pytest.mark.parametrize("threshold", [None, -1.0, 0.0, 2.0])
+@pytest.mark.parametrize(
+    "base, theta",
+    [
+        (LogNormalLS("location"), [1.0, 0.5]),
+        (GammaLS(), [2.0, 0.6]),
+        (LogLogisticLSS(), [2.0, 0.8]),
+        (LogLogisticLSS(), [2.0, 3.0]),
+    ],
+    ids=["log-normal", "gamma", "log-logistic 0.8", "log-logistic 3"],
+)
+def test_a_hurdle_is_scored_from_its_base_on_every_row(base, theta, threshold):
+    """Hurdle CRPS (numeric and closed form) must match quadrature across negative, zero and positive responses and thresholds.
+
+    If this fails, numeric CRPS refuses hurdles or closed-form CRPS returns negative scores for responses below 0.
+    """
+    family = Hurdle(base, parametrisation="base")
+    y, rows = np.array([-2.0, 0.0, 1.0, 3.0]), np.tile([*theta, 0.3], (4, 1))
+    lowest = -np.inf if threshold is None else threshold
+
+    def survival(z):
+        return 0.7 * (1.0 - base.cdf(np.atleast_1d(z), np.atleast_2d(theta))[0])
+
+    want = [
+        max(-max(each, lowest), 0.0) + _squared_gap(survival, each, max(lowest, 0.0)) for each in y
+    ]
+    np.testing.assert_allclose(crps_numeric(family, y, rows, threshold=threshold), want, rtol=1e-7)
+    if threshold is None:
+        np.testing.assert_allclose(crps_closed_form(family, y, rows), want, rtol=1e-7)
 
 
 def test_task11_generalized_gamma_near_zero_shape_refuses_unresolved_tail():

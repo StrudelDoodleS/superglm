@@ -435,7 +435,7 @@ def test_one_region_without_a_heavier_tail_does_not_condemn_the_law(family, base
     term = [sg.cat("region", base=base)]
     model = sg.SuperLSS(family, **{family.parameters[0].name: term, "scale": term, "tail": term})
     (message,) = model.fit(X, y).result_.warnings
-    assert ("'tail:region" if base == "a" else "'tail:(intercept)'") in message
+    assert ("'tail:region'" if base == "a" else "'tail:region[reference level]'") in message
     assert "simpler tail term" in message and "GeneralizedGammaLSS" not in message
 
 

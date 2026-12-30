@@ -791,6 +791,8 @@ def lss_nonconvergence_message(fitted: Any) -> str | None:
 
     Names an iteration budget only when that budget caused the stop.
     """
+    from superglm.distributional.family import family_label
+
     fitted_result = getattr(fitted, "fitted_result", None)
     smoothing = getattr(fitted, "smoothing", None)
     smoothing_reason = getattr(smoothing, "convergence_reason", None)
@@ -799,7 +801,17 @@ def lss_nonconvergence_message(fitted: Any) -> str | None:
     if why is None:
         return None
     coefficient = not bool(getattr(fitted_result, "coefficient_converged", True))
-    capabilities = getattr(getattr(fitted, "family", None), "capabilities", None)
+    family = getattr(fitted, "family", None)
+    capabilities = getattr(family, "capabilities", None)
+    if coefficient and coefficient_reason == "no_ascent_direction":
+        return lss_no_ascent_direction_message(family_label(family)) + lss_ill_conditioned_note(
+            fitted_result
+        )
+    if coefficient and coefficient_reason == "material_likelihood_gain":
+        return (
+            "The coefficient fit stopped with a small score, but a further step improves "
+            "the penalized likelihood beyond tolerance. The fit has not converged."
+        )
     if (
         not coefficient
         and smoothing is not None
@@ -907,19 +919,23 @@ def _shown_names(names: Sequence[str]) -> str:
 
 
 def lss_no_scatter_message(family_name: str, names: Sequence[str]) -> str:
-    """Return the disclosure for scale or precision coefficients whose rows show no spread about their mean.
+    """Return the warning for scale, dispersion or precision coefficients on rows with no spread.
 
-    ``names`` are qualified coefficient names; coefficients prefixed with ``precision:``
-    are described as a precision and all others as a scale.
+    ``names`` must be non-empty qualified coefficient names from one predictor. If ``names[0]``
+    starts with ``precision:`` or ``dispersion:``, the message names it as a precision or
+    dispersion; otherwise it names it as a scale.
     """
-    what = "precision" if names[0].startswith("precision:") else "scale"
+    own = names[0].split(":")[0]
+    what = own if own in ("precision", "dispersion") else "scale"
     return (
-        f"SuperLSS {family_name} fit: no estimate for {_shown_names(names)}. The mean matches those "
-        "rows with little or no spread around it (for example, a group with one observation or "
-        f"identical values), so the data cannot determine their {what}. The reported value is where "
-        "the search stopped, its standard error is blank, and the mean's standard error on those "
-        f"rows rests on that value. Give such groups a shared {what}, or model the {what} with a "
-        "random effect."
+        f"SuperLSS {family_name} fit: no estimate for {_shown_names(names)}. The fitted value "
+        "matches those rows with little or no spread around it (for example, a group with one "
+        f"observation or identical values), so the data cannot determine their {what}. The "
+        "reported value is where the search stopped and its standard error is blank. Where one "
+        "observation sets a group's location or mean, that location or mean has no standard error "
+        f"either unless fit_reml() keeps the group near the other rows' {what}; otherwise its "
+        f"standard error rests on that reported value. Give such groups a shared {what}, or model "
+        f"the {what} with a random effect."
     )
 
 

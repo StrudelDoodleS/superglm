@@ -135,7 +135,6 @@ from superglm.distributional.smoothing.proposals import (
 from superglm.distributional.solver.chunks import ChunkSize, large_effect, layout_chunk_size
 from superglm.distributional.solver.solver import _DenseObservedReuseSession, fit_dense_fixed_lambda
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
-from superglm.distributional.walls import without_limits
 from superglm.reml.efs_update import EFSUpdateResult
 from superglm.reml.penalty_support import PenaltyNumericalError
 
@@ -272,7 +271,8 @@ def _efs_result(
         efs_stop_gradient_withheld=stop_slope.withheld,
         held_slopes=layout.held_slopes,
         held_bend=layout.held_bend,
-        held_informed=layout.held_informed,
+        lost=layout.lost,
+        informed=layout.informed,
     )
 
 
@@ -673,8 +673,8 @@ class _SmoothingSearch:
         fit, held = self.state.fit, self._held_here() if self.state.fit.converged else None
         if held is None:
             return False
-        tilted = slopes_left(self.family, self.layout, fit, held)
-        if tilted.held_informed is not None:
+        tilted = slopes_left(self.family, self.layout, fit, self.y, self.likelihood_plan, held)
+        if tilted.lost is not None:
             return False
         slopes = tuple(np.array(tilted.held_slopes) + held.gradient)
         tilted = replace(tilted, held_slopes=slopes)
@@ -926,10 +926,18 @@ class _SmoothingSearch:
         ended = self.state.fit
         held = self._held_here() if self.layout.held_scales else None
         # Without a likelihood peak the refit would drift; anchor it with the criterion's curvature.
-        if lacks_a_peak(self.family, self.layout, ended):
+        peakless = lacks_a_peak(self.family, self.layout, ended)
+        if peakless:
             held = self._exact_held() or held
-        left = slopes_left(self.family, self.layout, ended, held)
-        left = without_limits(self.family, left, ended, self.y, self.likelihood_plan)
+        rows = self.y, self.likelihood_plan
+        left = slopes_left(self.family, self.layout, ended, *rows, held)
+        if held is not None and not peakless and (left.lost is not None or left.held_bend is None):
+            # A gradient pass carries only profile curvature for non-scale held columns; form one
+            # Hessian pass before leaving a direction unestimated or dropping the bend anchor.
+            last = getattr(self.endgame_outcome, "derivatives", None)
+            full = last is not None and last.held is held and last.hessian is not None
+            if not full and (exact := self._exact_held()) is not None:
+                left = slopes_left(self.family, self.layout, ended, *rows, exact)
         fit = self._tilted_fit(left, ended.coefficients)
         if ended.converged and not fit.converged:
             assert fit.eta is not None and ended.eta is not None

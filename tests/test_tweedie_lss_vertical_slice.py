@@ -1158,13 +1158,16 @@ def _inject_first_outer_nonconverged_backtrack(
     )
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.usefixtures("scale_at_the_fitted_means")
 def test_nonconverged_efs_trial_is_never_compared_as_laml(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pins that a smoothing trial whose coefficient fit stopped early is rejected, not scored."""
     axis = np.linspace(0.0, 1.0, 72)
     frame = pd.DataFrame({"x": axis})
-    response = 0.3 + 0.7 * np.sin(2.0 * np.pi * axis)
+    # The scatter keeps the scale off its floor, where a further refit would follow.
+    response = 0.3 + 0.7 * np.sin(2.0 * np.pi * axis) + 0.1 * np.cos(100.0 * axis)
     predictors = (
         Predictor(
             "location",

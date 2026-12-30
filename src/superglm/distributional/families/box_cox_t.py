@@ -67,8 +67,9 @@ _DF = (
 )
 
 
-# Threshold on scale * |power| above which truncation at 0 removes half the standard law to within 1%.
-_RAN_OFF = 100.0
+# Threshold on scale * |power| above which truncation at y = 0 removes a material part of the
+# standard law; as it grows, location and scale can diverge together without a finite peak.
+_WIDE = 1.0
 
 
 @lru_cache(maxsize=64)
@@ -231,23 +232,26 @@ class BoxCoxTLSS(
         """Return per-row upper tail index below which positive moments exist."""
         return law.tail_index(self._theta(theta))
 
-    @staticmethod
-    def ran_off(theta: NDArray) -> NDArray[np.bool_]:
-        """Return a mask of rows where ``scale`` grew so large that half the standard law is cut off."""
-        return theta[:, 1] * np.abs(theta[:, 2]) > _RAN_OFF
+    def limited_rows(self, theta: NDArray, y: NDArray, plan) -> NDArray[np.bool_]:
+        """Return a ``(rows, parameters)`` mask of where each row's law is near a limit.
 
-    def limit_rows(self, theta: NDArray) -> NDArray[np.bool_]:
-        """Return a mask of rows with ``scale`` at ``scale_floor`` or ``scale * |power| > 1``."""
-        width = theta[:, 1] * np.abs(theta[:, 2])
-        return (width > 1.0) | (theta[:, 1] <= 1.01 * self.scale_floor)
+        Marks ``location`` and ``scale`` where ``scale * abs(power) > 1``, and ``scale``
+        where it sits on ``scale_floor``.
+        """
+        del y, plan
+        rows = np.zeros(theta.shape, dtype=np.bool_)
+        rows[:, :2] = (theta[:, 1] * np.abs(theta[:, 2]) > _WIDE)[:, None]
+        rows[:, 1] |= theta[:, 1] <= 1.01 * self.scale_floor
+        return rows
 
-    def limit_note(self, names, rows: NDArray, theta: NDArray, plan) -> str:
-        """Return the fit warning for rows in ``ran_off``, naming coefficients ``names`` owned by those rows."""
-        counted = plan.weights.provenance.contract.semantics == "frequency"
-        each = plan.weights.values if counted else np.ones(len(rows))
-        own = " and ".join(
-            repr(name) for name in names if name.split(":")[0] in ("location", "scale")
-        )
+    def limit_notes(
+        self, theta: NDArray, y: NDArray, plan, log_likelihood: float, *, lost: NDArray, names=()
+    ) -> tuple[str, ...]:
+        """Return the fit warning for rows with ``lost[:, 0]`` set, naming coefficients ``names``."""
+        del y, log_likelihood
+        rows, each = lost[:, 0], plan.weights.geometry_values
+        if not rows.any():
+            return ()
         where = {
             1.0: "crowd towards 0 (location goes to 0)",
             -1.0: "spread to very large values (location grows)",
@@ -258,10 +262,11 @@ class BoxCoxTLSS(
             if (at := rows & (np.sign(theta[:, 2]) == side)).any()
         ]
         return (
-            f"SuperLSS BoxCoxTLSS fit: {' and '.join(ends)}, so scale grows without bound. "
-            f"Location and scale have no finite estimate or usable standard error there"
-            f"{own and f' ({own})'}. Fitted centiles, predict(), scores and expected shortfall "
-            "still hold; try GeneralizedGammaLSS() for responses that crowd towards 0."
+            f"SuperLSS BoxCoxTLSS fit: {' and '.join(ends)}, so scale grows without bound or "
+            "cannot be distinguished from doing so. Location and scale have no finite estimate "
+            f"or usable standard error there ({' and '.join(map(repr, names))}). Fitted centiles, "
+            "predict(), scores and expected shortfall still hold; try GeneralizedGammaLSS() for "
+            "responses that crowd towards 0.",
         )
 
     def limit_disclosure(self, names, theta, y, plan, **_) -> str:

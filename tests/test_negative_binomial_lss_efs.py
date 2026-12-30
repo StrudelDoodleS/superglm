@@ -496,7 +496,7 @@ def test_the_corrected_errors_of_a_size_at_its_limit_are_the_poisson_fits() -> N
         _fitted_quietly(family, frame, y, [s("x"), s("z"), cat("g")])
         for family in (NegativeBinomialLS(), PoissonLS())
     )
-    assert np.isnan(size._require_fitted().layout.held_slopes).all()
+    np.testing.assert_array_equal(size._require_fitted().layout.informed[1], [[0.0]])
     own, other = (
         posterior_covariance(model._require_fitted(), kind="corrected").diagonal()
         for model in (size, poisson_fit)

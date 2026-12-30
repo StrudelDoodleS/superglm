@@ -114,15 +114,11 @@ def test_a_non_converged_fit_warns_and_its_summary_says_so(monkeypatch) -> None:
     assert all("negative EDF (-2.2) is not interpretable" in note for note in term_notes)
 
 
-def test_a_fixed_lambda_fit_discloses_non_convergence_without_a_warning() -> None:
-    """``ConvergenceWarning`` is ``fit_reml``'s contract; ``fit`` holds the
-    smoothing fixed and discloses a coefficient loop stopped at
-    ``max_inner_iter`` through ``result_.converged`` and every summary row, as
-    before this warning existed. Mutation check: on af53c8d4 the warning was
-    emitted from the code ``fit`` and ``fit_reml`` share, so ``fit`` warned too.
-    """
-    import warnings
+def test_a_fixed_lambda_fit_warns_once_of_non_convergence_and_records_it() -> None:
+    """A fixed-lambda ``fit()`` stopped at ``max_inner_iter`` must emit one ``ConvergenceWarning``, record it in ``result_.warnings``, and flag the summary.
 
+    If this fails, an unconverged ``fit()`` stops silently without warning the user.
+    """
     from superglm import ConvergenceWarning, GaussianLS, SuperLSS, s
 
     rng = np.random.default_rng(2)
@@ -131,13 +127,68 @@ def test_a_fixed_lambda_fit_discloses_non_convergence_without_a_warning() -> Non
     response = np.sin(2.0 * frame["x"].to_numpy()) + rng.normal(0.0, 0.3, n)
     family = GaussianLS()
     model = SuperLSS(family, family.location(s("x", kind="cr", k=6)), family.scale())
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", ConvergenceWarning)
-        # 1.0 over x: the penalty is measured in its five knot intervals.
-        per_knot = float((np.ptp(frame["x"]) / 5) ** -3)
+    # 1.0 over x: the penalty is measured in its five knot intervals.
+    per_knot = float((np.ptp(frame["x"]) / 5) ** -3)
+    with pytest.warns(ConvergenceWarning, match="larger max_inner_iter") as caught:
         model.fit(frame, response, lambdas={"location:x#wiggle": per_knot}, max_inner_iter=1)
+    assert len(caught) == 1
+    assert model.result_.warnings == (str(caught[0].message),)
     assert model.result_.converged is False
     assert all("fit not converged" in note for note in model.summary()["note"])
+
+
+def test_a_fit_inside_another_call_warns_once_at_the_callers_line() -> None:
+    """Non-convergence warnings from ``compare_free_levels=True`` and ``cross_validate()`` must point to the caller's line and not duplicate shared warnings.
+
+    If this fails, warnings blame internal library lines or repeat the same stop message twice.
+    """
+    from superglm import (
+        ConvergenceWarning,
+        GaussianLS,
+        OrderedCategorical,
+        SuperLSS,
+        cross_validate,
+        s,
+        term,
+    )
+
+    rng = np.random.default_rng(7)
+    frame = pd.DataFrame({"x": rng.uniform(size=200), "tier": np.tile(["a", "b", "c", "d"], 50)})
+    y = np.sin(6.0 * frame["x"]) + np.exp(2.0 * frame["x"]) * rng.normal(size=200)
+    ordered = term(
+        "tier",
+        OrderedCategorical(
+            order=["a", "b", "c", "d"],
+        ),
+    )
+    model = SuperLSS(GaussianLS(), location=[ordered, "x"], scale=["x"])
+    with pytest.warns(ConvergenceWarning) as said:
+        model.fit(frame, y, lambdas=1.0, compare_free_levels=True, max_inner_iter=1)
+    assert model.free_levels_model_ is not None and not model.free_levels_model_.result_.converged
+    assert [each.filename for each in said] == [__file__]
+    curve = SuperLSS(GaussianLS(), location=[s("x", k=5)], scale=["x"])
+    with pytest.warns(ConvergenceWarning) as said:
+        cross_validate(
+            curve,
+            frame,
+            y,
+            cv=_Halves(),
+            fit_mode="fit",
+            fit_kwargs={"max_inner_iter": 1, "lambdas": 1.0},
+        )
+    assert [each.filename for each in said] == [__file__] * 2
+
+
+class _Halves:
+    """Two folds, odd and even rows."""
+
+    def split(self, X, y=None, groups=None):
+        at = np.arange(len(X))
+        yield at[at % 2 == 0], at[at % 2 == 1]
+        yield at[at % 2 == 1], at[at % 2 == 0]
+
+    def get_n_splits(self, X=None, y=None, groups=None):
+        return 2
 
 
 @pytest.mark.usefixtures("scale_at_the_fitted_means")
