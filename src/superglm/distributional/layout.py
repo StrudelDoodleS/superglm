@@ -70,6 +70,8 @@ class StackedLayout:
     held_slopes: tuple[float, ...] | None = None
     # Subset of ``held`` belonging to a scale parameter; stepped with averaged second derivatives
     # (``smoothing.held``), whereas other held columns take full LAML second derivatives on Hessian passes.
+    # Clearing it requests full second derivatives for scales too (for corrected covariance and the
+    # step after a shortened one).
     held_scales: tuple[int, ...] = ()
     # Subset of ``held`` on boundary-limited parameters (size, tail shape, power); a property
     # of the family regardless of which derivatives ``held_scales`` requests (``counter_curvature``).

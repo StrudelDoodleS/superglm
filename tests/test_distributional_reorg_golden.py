@@ -111,6 +111,10 @@ errors of the prior fits, scales rose by at most 0.13 (``tweedie``) to 0.23 (``g
 mean or power moved by more than 0.04; the objective excludes those columns from the Laplace
 determinant. ``gengamma``, ``gpd`` and ``nb2`` (``:reml+newton``) stay within 8e-6 in scaled link
 error under the updated held-column steps.
+
+Re-recorded ``lognormal:reml+newton`` alone on 2026-12-30, when a step shortened by the line search
+began to be followed by a full Hessian. Its predictors moved by up to 7.8e-7 and lie within 4.1e-9
+of the same fit at ``reml_tol=1e-10`` (was 7.7e-7); every other entry reproduced within tolerance.
 """
 
 from __future__ import annotations

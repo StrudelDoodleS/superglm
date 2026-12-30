@@ -1496,6 +1496,7 @@ class _GradientPass(_RowPass):
     def matches(
         self,
         family: DistributionalFamily,
+        layout: StackedLayout,
         likelihood_plan: FamilyLikelihoodPlan,
         fit: DenseSolverResult,
         lambdas: Mapping[str, float],
@@ -1504,6 +1505,8 @@ class _GradientPass(_RowPass):
     ) -> bool:
         return (
             self.family is family
+            # ``held_scales`` sets which held columns were differentiated along (``estimated``).
+            and self.layout.held_scales == layout.held_scales
             and self.likelihood_plan is likelihood_plan
             and self.fit is fit
             and self.lambdas == dict(lambdas)
@@ -1573,7 +1576,7 @@ class LamlDerivativeWorkspace:
     """Carries a gradient pass's stencils and leverage blocks to a Hessian pass at the same fit.
 
     Pass the same instance as ``reuse=`` to a gradient-only and then a Hessian
-    call at the same fit, lambdas, step and matrices; anything else is
+    call at the same fit, lambdas, step, matrices and ``held_scales``; anything else is
     recomputed. Held arrays are ``O(n K^2)``; ``clear`` releases them.
     """
 
@@ -2500,7 +2503,7 @@ def laml_derivatives(
     gradient_pass: _GradientPass | None = None
     if reuse is not None and reuse._pass is not None:
         held = reuse._pass
-        if held.matches(family, likelihood_plan, fit, lambdas, float(step), dense_matrices):
+        if held.matches(family, layout, likelihood_plan, fit, lambdas, float(step), dense_matrices):
             gradient_pass = held
     reused = gradient_pass is not None
     if gradient_pass is None:
