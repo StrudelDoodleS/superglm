@@ -249,10 +249,9 @@ def test_a_hand_edited_term_reads_held_after_run_cv_and_sorts_last(cv_widget, ch
 
 def _card_rows(page) -> list[int]:
     """How many export format cards sit on each row, top to bottom."""
-    tops = [
-        round(page.locator(".export-format-card").nth(index).bounding_box()["y"])
-        for index in range(page.locator(".export-format-card").count())
-    ]
+    tops = page.locator(".export-format-card").evaluate_all(
+        "cards => cards.map((card) => Math.round(card.getBoundingClientRect().top))"
+    )
     return [tops.count(top) for top in sorted(set(tops))]
 
 
