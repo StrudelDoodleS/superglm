@@ -492,6 +492,78 @@ def test_the_finish_too_asks_for_no_start_that_could_not_be_read(monkeypatch):
     assert len(asked) <= 40
 
 
+def test_after_a_shortened_step_a_scale_takes_its_own_second_derivative(monkeypatch):
+    """After a shortened step, a held scale takes full second derivatives once without losing its
+    step limits, and does not repeat full passes if that step is shortened too.
+
+    Trials 1 and 3 are inflated by 1 so the endgame's first two steps are halved: the first
+    Hessian pass averages scale curvature, the second clears ``held_scales`` for full second
+    derivatives, and later passes do not clear it again, while ``HeldPace`` keeps ``scale=True``
+    throughout. Mutation checks: without the refresh the second step reuses memory; without
+    clearing ``held_scales`` it stays averaged; without suppressing a second refresh a later pass
+    clears ``held_scales`` again.
+    """
+    fit, form, trials, passes = newton._TrialFitter.fit, newton.laml_derivatives, [], []
+    pace, of_scale = HeldPace.step, []
+
+    def two_refused(fitter, lambdas, **how):
+        result, objective = fit(fitter, lambdas, **how)
+        trials.append(objective)
+        return result, objective + (len(trials) in (1, 3))
+
+    def recorded(family, layout, *rows, **how):
+        found = form(family, layout, *rows, **how)
+        if how["want_hessian"]:
+            passes.append((len(trials), layout.held_scales))
+        return found
+
+    monkeypatch.setattr(newton._TrialFitter, "fit", two_refused)
+    monkeypatch.setattr(newton, "laml_derivatives", recorded)
+    monkeypatch.setattr(
+        HeldPace,
+        "step",
+        lambda own, held, *now: of_scale.append(held.scale) or pace(own, held, *now),
+    )
+    fitted, ratio = _one_curve_fitted(4, outer="efs+newton")
+    assert fitted.result_.converged and ratio == pytest.approx(1.0, abs=1e-3)
+    before = [scales for tried, scales in passes if tried == 0]
+    assert before and all(before)
+    assert [scales for tried, scales in passes if tried == 2] == [()]
+    assert () not in [scales for tried, scales in passes if tried >= 4]
+    assert of_scale and all(of_scale)
+
+
+def test_rows_read_for_averaged_scales_do_not_serve_a_scale_s_own_curvature(monkeypatch):
+    """A Hessian pass requesting full scale curvature ignores cached workspace rows built for
+    averaged scales, so it never returns stale averaged curvature.
+
+    At the search's last point, full scale curvature computed with a workspace seeded by an
+    averaged-scale gradient pass matches a fresh full pass (and differs from the averaged value).
+    Mutation check: ignoring ``held_scales`` in ``_GradientPass.matches`` returns the averaged
+    curvature instead.
+    """
+    form, calls = newton.laml_derivatives, []
+
+    def recorded(*rows, **how):
+        calls.append((rows, how))
+        return form(*rows, **how)
+
+    monkeypatch.setattr(newton, "laml_derivatives", recorded)
+    _one_curve_fitted(4, outer="efs+newton")
+    (family, layout, *rows), how = calls[-1]
+
+    def curvature(scales, want_hessian=True, reuse=None):
+        given = {**how, "want_hessian": want_hessian, "reuse": reuse}
+        found = form(family, replace(layout, held_scales=scales), *rows, **given)
+        return found.held.curvature
+
+    workspace = derivatives.LamlDerivativeWorkspace()
+    curvature(layout.held_scales, want_hessian=False, reuse=workspace)
+    own = curvature(())
+    assert abs(own / curvature(layout.held_scales) - 1.0) > 1e-6
+    np.testing.assert_allclose(curvature((), reuse=workspace), own, rtol=1e-10)
+
+
 @pytest.mark.pins_behaviour
 def test_a_smoothing_step_that_was_too_long_does_not_shorten_the_scales(monkeypatch):
     """Pins that smoothing backtracking does not shrink a held scale's step limit and slow fitting.

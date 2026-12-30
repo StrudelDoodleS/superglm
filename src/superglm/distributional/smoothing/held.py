@@ -62,11 +62,15 @@ score noise (``derivatives._noise_in_level``); any deterministic dependence
 of the level on the scale (such as the log-normal mean) is not noise. Under
 average information, ``V`` curves in ``t`` by ``h`` plus half the curvature
 that noise induces through ``H_bb``, and ``dV/dt`` couples to ``rho`` via
-``lambda * (S beta)'`` applied to ``d`` minus half the noise component. Held
-steps are bounded along axes simultaneously orthogonal in that curvature and
-in ``StackedLayout.held_metric`` (the symmetric-definite generalised
-eigenproblem, LAPACK ``dsygvd``), so factor levels decouple and a level
-approaching a boundary does not distort other levels.
+``lambda * (S beta)'`` applied to ``d`` minus half the noise component. After
+a step shortened by the line search, the Newton endgame forms each scale's
+full second derivatives instead (``newton._NewtonEndgame._derivative_pass``),
+because average information omits the remaining curvature of ``log|H_bb|``,
+which can dominate when groups are thin. Held steps are bounded along axes
+simultaneously orthogonal in that curvature and in ``StackedLayout.held_metric``
+(the symmetric-definite generalised eigenproblem, LAPACK ``dsygvd``), so factor
+levels decouple and a level approaching a boundary does not distort other
+levels.
 """
 
 from __future__ import annotations

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import numpy as np
@@ -939,6 +939,7 @@ class _EndgameLoopState:
     previous_fall: float = 0.0
     stepped_on_penalty: bool = False
     penalty_refuted: bool = False
+    shortened: bool = False
     accepted_count: int = 0
     consecutive_provenance_changes: int = 0
     inverse_memory: NDArray[np.float64] | None = None
@@ -1039,6 +1040,7 @@ class _EndgameLoopState:
         """Advance state after a kept endpoint landing at convergence."""
         self.landed.extend(trial_names)
         self.previous = published
+        self.shortened = False
         self.previous_objective += trial_objective - objective
         self.reset_curvature_memory()
         self.current = EndgameState(
@@ -1059,6 +1061,7 @@ class _EndgameLoopState:
         certificate: NDArray[np.float64],
         objective: float,
         penalty_used: bool,
+        shortened: bool,
         seed: NDArray[np.float64] | None,
         landing: _FreshRawEvidence | None,
         trial_names: tuple[str, ...],
@@ -1077,6 +1080,7 @@ class _EndgameLoopState:
         self.previous_gradient = gradient
         self.previous_certificate = certificate
         self.stepped_on_penalty = penalty_used
+        self.shortened = shortened
         self.previous_objective = objective
         self.accepted_count += 1
         if landing is not None:
@@ -1122,6 +1126,7 @@ class _TrialOutcome:
     accepted_objective: float | None
     landing: _FreshRawEvidence | None
     accepted_fall: float | None
+    shortened: bool
 
 
 class _NewtonEndgame:
@@ -1230,13 +1235,32 @@ class _NewtonEndgame:
             endpoint_rows=workspace.endpoint_rows(loop.current.fit),
         )
 
+    @property
+    def _steps_beside(self) -> bool:
+        """Return whether held coefficients step beside the smoothing penalties.
+
+        Only then are shortened steps recorded, because a kept or partial Hessian
+        can stay too weak on held-coefficient curvature and cut back every step.
+        """
+        return bool(self.layout.held)
+
     def _derivative_pass(
         self, want_hessian: bool, workspace: LamlDerivativeWorkspace
     ) -> LamlDerivatives:
-        """Evaluate exact LAML derivatives at the current state."""
-        return _exact_pass(
+        """Evaluate exact LAML derivatives at the current state.
+
+        After a shortened step, a Hessian pass computes full second derivatives
+        for held scales instead of average information, using a fresh row pass.
+        """
+        layout = self.layout
+        full = want_hessian and self.loop.shortened and bool(layout.held_scales)
+        if full:
+            layout = replace(layout, held_scales=())
+            # Release memory only: the pass cannot reuse cached averaged-scale rows.
+            workspace.clear()
+        derivatives = _exact_pass(
             self.family,
-            self.layout,
+            layout,
             self.y,
             self.likelihood_plan,
             state=self.loop.current,
@@ -1248,6 +1272,10 @@ class _NewtonEndgame:
             reuse_session=self.reuse_session,
             inputs=self.loop.accepted_inputs,
         )
+        if full and derivatives.held is not None:
+            # Keep ``scale=True`` so ``HeldPace`` retains its scale trust-region and tail rules.
+            derivatives = replace(derivatives, held=replace(derivatives.held, scale=True))
+        return derivatives
 
     def _endpoint_names(
         self, names: tuple[str, ...], log_steps: NDArray[np.float64]
@@ -1623,6 +1651,7 @@ class _NewtonEndgame:
         accepted_lambdas: dict[str, float] | None = None
         accepted_objective: float | None = None
         accepted_fall: float | None = None
+        shortened = False
         ceiling_slack = self.config.objective_tolerance * score_scale
         landing: _FreshRawEvidence | None = None
         at, readable = list(self.layout.held), 1.0
@@ -1666,7 +1695,8 @@ class _NewtonEndgame:
             self.coefficient_fits.append(trial_fit)
             fit_indices.append(len(self.coefficient_fits) - 1)
             tolerances.append(self.fitter.tolerance)
-            if not np.array_equal(trial_fit.coefficients[at], start[at]):
+            started = np.array_equal(trial_fit.coefficients[at], start[at])
+            if not started:
                 # The solver fell back to the accepted fit when ``start`` was invalid; shrink the trust region.
                 readable = scale * self.config.backtrack_factor
             if trial_objective is None:
@@ -1684,6 +1714,9 @@ class _NewtonEndgame:
                 accepted_objective = trial_objective
                 accepted_fall = candidate_objective - reference
                 break
+            # A trial refused on its objective shows the step overshot; an invalid start
+            # says nothing about local curvature.
+            shortened = shortened or (started and self._steps_beside)
         if held is not None:
             self.loop.pace.learn(readable)
         return _TrialOutcome(
@@ -1695,6 +1728,7 @@ class _NewtonEndgame:
             accepted_objective=accepted_objective,
             landing=landing,
             accepted_fall=accepted_fall,
+            shortened=shortened,
         )
 
     def run(self) -> NewtonEndgameOutcome:
@@ -1952,8 +1986,12 @@ class _NewtonEndgame:
                     self.config.objective_tolerance * score_scale,
                 )
             )
-            # A step on B that did not contract is treated as a refused one: the exact path.
-            force_exact = not contracted
+            # A shortened step or a non-contracting B step takes the exact Hessian path.
+            force_exact = loop.shortened or not contracted
+            if loop.shortened and loop.memory_reusable:
+                # Drop reusable memory as after a refused step so an untrusted or failed
+                # exact pass reseeds from the last trusted Hessian instead.
+                loop.inverse_memory = None
             newton_refused = False
             while True:
                 proposal = self._propose_step(
@@ -2167,6 +2205,10 @@ class _NewtonEndgame:
                 assert derivatives.held is not None
                 moved = search.accepted_fit.coefficients - loop.current.fit.coefficients
                 loop.pace.last = (derivatives.held.step, moved[list(self.layout.held)])
+            # Do not request another full pass if this step already used full second
+            # derivatives (including any held scales) and was still shortened.
+            own_scales = loop.shortened or not self.layout.held_scales
+            told = proposal.hessian_pass is not None and own_scales
             loop.record_accepted_step(
                 recorded=recorded,
                 rho=rho,
@@ -2174,6 +2216,7 @@ class _NewtonEndgame:
                 certificate=certificate,
                 objective=objective,
                 penalty_used=proposal.penalty_used,
+                shortened=search.shortened and not told,
                 seed=proposal.seed,
                 landing=search.landing,
                 trial_names=trial_names,
@@ -2225,9 +2268,19 @@ def run_newton_endgame(
       sec. 3; Wood and Fasiolo 2017, sec. 3). Computed free with each gradient pass.
     * Secant memory: a Powell-damped BFGS inverse Hessian updated on every
       accepted step. Reused to step only when seeded from a certified, positive
-      definite exact Hessian and until a step from it is refused.
+      definite exact Hessian and until a step from it is refused — or, when
+      held coefficients step beside smoothing penalties, shortened by a trial
+      refused on its objective, in which case the memory is dropped too.
     * Exact Hessian pass on the gradient pass's stencils. Only an exact Hessian
-      is ever published (or none); ``B`` steers steps only.
+      is ever published (or none); ``B`` steers steps only. When held
+      coefficients step beside smoothing penalties, the step after a shortened
+      one is formed here regardless of the short step's source, with full
+      second derivatives for held scales instead of average information (a
+      safeguard against kept or partial curvature that stays too weak and
+      causes repeated backtracking). If a step on that full Hessian is itself
+      shortened, the following step resumes normal source selection rather than
+      forcing another full pass; searches with no shortened step form no extra
+      pass.
 
     **Per-iteration loop**
 

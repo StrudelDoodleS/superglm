@@ -660,16 +660,17 @@ def test_a_refused_derivative_free_step_falls_back_to_the_exact_pass(monkeypatch
     assert outcome.kind == "stationary"
 
 
+@pytest.mark.pins_behaviour
 def test_an_old_indefinite_verdict_is_refreshed_by_the_exact_pass(monkeypatch):
-    """The positive definite arm of the stop reads the last exact Hessian's verdict, so a finish
-    stepping on the derivative-free Hessian forms the exact one again before it stops.
+    """Pins the stop's refresh: its positive definite arm reads the last exact Hessian's verdict, so
+    a finish stepping on the derivative-free Hessian forms the exact one again before it stops.
 
     On ``2e-4 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)`` the derivative-free Hessian is
-    indefinite at the start, so the first step is the exact Hessian's, ``diag(1, -0.1)`` there:
-    its modified Newton step, accepted at an eighth. From then on the derivative-free Hessian
+    indefinite at the start, so the first step is the exact Hessian's, ``diag(1, -0.9)`` there:
+    its modified Newton step, accepted whole. From then on the derivative-free Hessian
     is ``0.9 I``; its steps leave a ninth of the gradient each, and once the gradient is under
     the bar the old indefinite verdict alone holds the stop. That point forms the exact
-    Hessian, the identity, and the search ends stationary after five steps. Mutation check:
+    Hessian, the identity, and the search ends stationary. Mutation check:
     without the refresh the verdict never clears and the derivative-free steps run the budget
     out (``max_iterations``).
     """
@@ -678,7 +679,7 @@ def test_an_old_indefinite_verdict_is_refreshed_by_the_exact_pass(monkeypatch):
         monkeypatch,
         lambda r: 2.0e-4 * (r[0] + r[1]) + 0.5 * (r[0] ** 2 + r[1] ** 2),
         lambda r: np.array([2.0e-4 + r[0], 2.0e-4 + r[1]]),
-        _counted(lambda r: np.diag([1.0, -0.1]) if not r.any() else np.eye(2), exact_passes),
+        _counted(lambda r: np.diag([1.0, -0.9]) if not r.any() else np.eye(2), exact_passes),
         certificate=0.0,
         budget=8,
         penalty_hessian=lambda r: (
@@ -688,8 +689,10 @@ def test_an_old_indefinite_verdict_is_refreshed_by_the_exact_pass(monkeypatch):
     )
     assert all(step.accepted and step.step_source == "newton" for step in steps)
     exact = [step.hessian_certificate is not None for step in steps]
-    assert exact == [True, False, False, False, True]
-    assert steps[0].newton_ridge > 0.0 and steps[-1].newton_ridge == 0.0
+    assert exact[0] and exact[-1] and len(exact) > 2 and not any(exact[1:-1])
+    assert (
+        steps[0].backtracks == 0 and steps[0].newton_ridge > 0.0 and steps[-1].newton_ridge == 0.0
+    )
     # The refresh was the stop's: the gradient it stepped from was already under the bar.
     assert steps[-1].projected_gradient_norm < 1.0e-6 * (1.0 + abs(steps[-1].objective_before))
     assert len(exact_passes) == 2
@@ -837,6 +840,106 @@ def test_a_derivative_free_step_the_line_search_cut_short_sends_the_next_step_ex
     assert short.step_source == "newton" and short.hessian_certificate is None
     assert short.accepted and short.backtracks == 5
     assert after.hessian_certificate is not None and len(exact_passes) == 1
+
+
+def test_a_curvature_too_weak_to_step_whole_is_not_stepped_on_twice(monkeypatch):
+    """A shortened step on weak curvature triggers an exact Hessian pass so the search does not
+    keep halving steps until its budget runs out.
+
+    With ``B = 0.4 I`` against exact ``I`` on ``0.02 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)``,
+    the first step is 2.5 times too long, is refused whole and accepted at half length, landing
+    a quarter past the minimum where the gradient is already reduced below half. Because the step
+    was shortened while stepping held coefficients, the next step forms the exact Hessian and
+    lands on ``(-0.02, -0.02)``. Mutation check: without ``loop.shortened``, ``B`` steps again.
+    """
+    monkeypatch.setattr(newton._NewtonEndgame, "_steps_beside", True)
+    exact_passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * (r @ r),
+        lambda r: 0.02 + r,
+        _counted(lambda r: np.eye(2), exact_passes),
+        certificate=0.0,
+        budget=4,
+        penalty_hessian=lambda r: 0.4 * np.eye(2),
+        newton_hessian="penalty",
+    )
+    short, after, *_ = steps
+    assert short.hessian_certificate is None and short.accepted and short.backtracks == 1
+    assert after.hessian_certificate is not None and after.accepted and after.backtracks == 0
+    np.testing.assert_allclose(
+        np.log(list(after.lambdas_after.values())), [-0.02, -0.02], rtol=0, atol=1e-15
+    )
+    assert outcome.kind == "stationary" and len(exact_passes) == 1
+
+
+def _memory_step_at_a_wall(monkeypatch, hessian, wall=-0.0126, beside=True):
+    """Run a three-step search whose second, BFGS step is cut back by a wall at ``wall``.
+
+    On ``0.02 (x + y) + (x^2 + y^2) / 2`` from ``(0, 0)``, the first exact pass (``2 I`` against
+    true ``I``) steps whole to ``(-0.01, -0.01)``; its secant makes the BFGS memory exact along
+    ``(1, 1)``, so the memory steps towards ``(-0.02, -0.02)``, hits ``wall`` and is accepted at
+    a quarter length (``-0.0125``).
+    """
+    monkeypatch.setattr(newton._NewtonEndgame, "_steps_beside", beside)
+    passes = []
+    outcome, steps, _events = _controlled_endgame(
+        monkeypatch,
+        lambda r: 0.02 * (r[0] + r[1]) + 0.5 * (r @ r) + (1.0 if r[0] < wall else 0.0),
+        lambda r: 0.02 + r,
+        _counted(lambda r: hessian(len(passes)), passes),
+        certificate=0.0,
+        budget=3,
+    )
+    return outcome, steps, passes
+
+
+def test_a_memory_step_the_line_search_cut_short_sends_the_next_step_exact(monkeypatch):
+    """A shortened BFGS step refreshes the exact Hessian when held coefficients step beside
+    smoothing penalties, avoiding repeated cut-back steps from stale curvature.
+
+    Without a wall nothing is shortened and the single initial Hessian pass suffices.
+    Mutation check: without ``loop.shortened``, the third step reuses the BFGS memory instead.
+    """
+
+    def first_wrong(count):
+        return (2.0 if count == 1 else 1.0) * np.eye(2)
+
+    _outcome, steps, passes = _memory_step_at_a_wall(monkeypatch, first_wrong)
+    exact, memory, after = steps
+    assert exact.hessian_certificate is not None and exact.backtracks == 0
+    assert memory.step_source == "bfgs" and memory.accepted and memory.backtracks == 2
+    assert after.step_source == "newton" and after.hessian_certificate is not None
+    assert len(passes) == 2
+
+    outcome, steps, passes = _memory_step_at_a_wall(monkeypatch, first_wrong, wall=-np.inf)
+    assert all(step.backtracks == 0 for step in steps)
+    assert outcome.kind == "stationary" and len(passes) == 1
+
+    # Without held coefficients, a shortened BFGS step keeps its memory and skips the extra pass.
+    _outcome, steps, passes = _memory_step_at_a_wall(monkeypatch, first_wrong, beside=False)
+    assert steps[1].backtracks == 2 and steps[2].step_source == "bfgs" and len(passes) == 1
+
+
+def test_a_shortened_memory_does_not_step_where_the_exact_pass_fails(monkeypatch):
+    """When the exact Hessian pass after a shortened BFGS step fails, the fallback reseeds from
+    the last trusted Hessian rather than reusing the discredited memory.
+
+    The second exact pass raises ``LamlDerivativeError``, so the fallback proposes ``-g / 2``
+    from the initial ``2 I`` Hessian instead of ``-g`` from the BFGS memory.
+    """
+
+    def first_only(count):
+        if count > 1:
+            raise LamlDerivativeError("no exact Hessian here")
+        return 2.0 * np.eye(2)
+
+    _outcome, steps, passes = _memory_step_at_a_wall(monkeypatch, first_only)
+    _exact, memory, after = steps
+    assert memory.step_source == "bfgs" and memory.backtracks == 2 and len(passes) == 2
+    assert after.step_source == "bfgs"
+    left = 0.02 + math.log(next(iter(memory.lambdas_after.values())))
+    np.testing.assert_allclose(list(after.proposed_log_steps.values()), [-left / 2] * 2, rtol=1e-9)
 
 
 @pytest.mark.parametrize("outer", ["efs+finish", "efs+newton", "efs+stationary"])
