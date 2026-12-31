@@ -413,6 +413,18 @@ def test_labels_compare_by_what_they_are(first, then, book):
     assert_same(found, line(book.frame[book.day >= 15], book.y[book.day >= 15]), book.frame[::9])
 
 
+def test_labels_too_small_to_squeeze_are_refused_past_max_memory(book, monkeypatch):
+    """Two rows a label: every row would be held, which costs more than a fit from rows."""
+    small = SimpleNamespace(**{**vars(book), "frame": book.frame.assign(day=np.arange(800) // 2)})
+    first = np.arange(800) < 700
+    found = fit("factor", small, first)
+    monkeypatch.setenv("SUPERGLM_MAX_MEMORY", "300K")
+    with pytest.raises(ValueError, match="would hold 700 of 700 rows"):
+        found.update(small.frame[~first], book.y[~first])
+    monkeypatch.delenv("SUPERGLM_MAX_MEMORY")
+    found.update(small.frame[~first], book.y[~first])
+
+
 def test_labels_without_an_order_are_refused(book):
     """Dates against other things by name, and text that does not sort in time."""
     old, new = book.day < 20, book.day >= 20

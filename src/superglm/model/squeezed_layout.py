@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from superglm._parallel import resolve_max_memory
 from superglm.features.categorical import Categorical
 from superglm.features.interaction import (
     CategoricalInteraction,
@@ -119,9 +120,11 @@ class Layout:
     ) -> SqueezedRows:
         """NEON: Return ``frame``'s rows of positive weight squeezed by label, ``codes`` into ``labels``.
 
-        A row without a label has the code -1 and a weight of zero.
+        A row without a label has the code -1 and a weight of zero. Raises ``ValueError`` where the
+        labels are so small that nearly every row would be held, past ``max_memory``.
         """
         used, shift = np.where(weights > 0.0, codes, -1), np.zeros(len(codes))
+        self._require_memory(np.bincount(used[used >= 0]))
         shift = shift if offset is None else offset
         z = response - shift
         rows = joined(
@@ -139,6 +142,19 @@ class Layout:
         changed = np.bincount(codes[there], weights[there] != 1.0, len(labels)) > 0.0
         shifted = np.full(len(own), offset is not None)
         return replace(rows, given=given[own], changed=changed[own], shifted=shifted)
+
+    def _require_memory(self, held: NDArray[np.intp]) -> None:
+        """NEON: Raise ``ValueError`` if squeezing labels of ``held`` rows would pass ``max_memory``."""
+        rows, limit = int(np.minimum(held, self.width + 2).sum()), resolve_max_memory()
+        # Eight arrays of what is held at the peak: measured on 300,000 rows in labels of three.
+        needed = 8 * 8 * rows * (self.width + 2)
+        if needed > limit:
+            raise ValueError(
+                f"NEON: update() would hold {rows:,} of {int(held.sum()):,} rows and need "
+                f"{needed / 1e9:.1f} GB (max_memory is {limit / 1e9:.1f} GB): the labels have too few "
+                "rows each for sums to stand for them. Call fit_reml() on all the rows to keep "
+                "instead, or raise max_memory."
+            )
 
     def rows_of(
         self, frame, rows: NDArray[np.intp], offset: NDArray[np.float64]
