@@ -71,6 +71,13 @@ def given_weights(model):
     return np.ones(len(weights)) if given is None else given
 
 
+def without_rows(model) -> tuple[str, str]:
+    """NEON: Return what discarded a fitted model's rows and design, and what gives a model them."""
+    if getattr(model, "_squeezed_rows", None) is not None:
+        return "update(), which keeps only sums of the rows,", "call fit_reml() on the rows to keep"
+    return "retain_fit_state=False", "refit with retain_fit_state=True"
+
+
 def fitted_lambda2(model):
     """Return smoothing parameters belonging to the current fitted result."""
     state = getattr(model, "_fit_state", None)
