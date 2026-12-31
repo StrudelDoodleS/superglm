@@ -56,16 +56,19 @@ KINDS = {
 def book(seed):
     """Return synthetic rows, a response from ``a``, and sample weights for ``STILL[seed]``."""
     rng, (at, rounding, elsewhere) = np.random.default_rng(seed), STILL[seed]
+    few = np.linspace(0.05, 0.95, 10)  # NEON: Few values: two binned surfaces then share a table.
     columns = {
         "a": rng.random(ROWS),
-        "b": rng.random(ROWS),
+        "b": rng.choice(few, ROWS),
         "c": rng.random(ROWS),
-        "d": rng.random(ROWS),
+        "d": rng.choice(few, ROWS),
         "z": rng.normal(2, 1, ROWS),
         "g": rng.choice(list("pqr"), ROWS),
     }
     frame = pd.DataFrame(columns).assign(k=at + rounding * rng.random(ROWS))
-    y, weights = np.sin(5 * frame.a) + rng.standard_normal(ROWS), np.ones(ROWS)
+    y = np.sin(5 * frame.a) + rng.standard_normal(ROWS)
+    # NEON: As large as the money a row may stand for: rounding must not look like a move there.
+    weights = np.full(ROWS, 1e10 if rounding else 1.0)
     if elsewhere:
         frame.loc[::9, "k"], weights[::9] = rng.random(len(frame[::9])), 0.0
     return frame, y, weights

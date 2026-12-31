@@ -426,8 +426,12 @@ class _SplineBase:
         return B, Z.T @ omega @ Z, Z.shape[1], Z
 
     def _require_range(self) -> None:
-        """Refuse a natural spline's one-value column: its knots have no range (``OneValueError``)."""
-        if not self._hi > self._lo:
+        """Refuse a natural spline's one-value column: its knots have no range (``OneValueError``).
+
+        NEON: Values within four roundings of each other are one value: no knots fit between them.
+        """
+        size = max(abs(self._lo), abs(self._hi))
+        if not self._hi - self._lo > 4.0 * np.spacing(size):
             raise OneValueError(_ONE_VALUE.format(value=f"{self._lo:g}"))
 
     def _natural_constraint_rows(self) -> NDArray:
