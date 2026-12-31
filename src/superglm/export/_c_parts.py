@@ -238,7 +238,10 @@ def _pieces(name: str, read: Callable[[NDArray], NDArray], axis: tuple, size: fl
         points = np.minimum(edges[:-1][piece, None] + width * share, last)
         powers = ((points - start) / width)[:, :, None] ** np.arange(degree + 1)
         values = np.asarray(read(np.clip(points, *held).ravel())).reshape(*points.shape, -1)
-        each[piece, : degree + 1] = np.linalg.pinv(powers) @ values
+        inverse = np.linalg.pinv(powers)
+        fit = inverse @ values
+        # The second step takes back what rounding cost the first: a digit, on an ordinary piece.
+        each[piece, : degree + 1] = fit + inverse @ (values - powers @ fit)
     each /= widths[:, None, None] ** np.arange(4)[:, None]
     rows = np.stack([np.column_stack([starts, one]) for one in np.moveaxis(each, 2, 0)])
 
