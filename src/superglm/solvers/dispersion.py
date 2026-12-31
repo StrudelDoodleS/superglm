@@ -38,13 +38,32 @@ CASE_WEIGHTS = "case"
 WEIGHT_SEMANTICS = (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS, CASE_WEIGHTS)
 
 
+class SummedRows(str):
+    """NEON: A weight contract for rows that stand for ``size`` observations, not one each.
+
+    ``SuperGLM.update`` fits on a few rows with the sums of many. The contract reads as the one it
+    names everywhere, but tells what those sums cannot: how many observations there are, and
+    ``logs``, the sum of the logarithms of their own weights.
+    """
+
+    size: float
+    logs: float
+
+    @classmethod
+    def of(cls, contract: str, size: float, logs: float) -> SummedRows:
+        """NEON: Return ``contract`` for rows standing for ``size`` observations."""
+        found = cls(contract)
+        found.size, found.logs = size, logs
+        return found
+
+
 def validate_weight_semantics(value: object) -> str:
     """Return a recognised weight contract, or raise naming all three."""
     if value not in WEIGHT_SEMANTICS:
         raise ValueError(
             f"weight_semantics must be 'prior', 'frequency', or 'case', got {value!r}",
         )
-    return str(value)
+    return value if isinstance(value, SummedRows) else str(value)
 
 
 def family_default_weight_semantics(distribution: Distribution | None) -> str:
@@ -109,6 +128,8 @@ def dispersion_likelihood_size(
     weight_semantics: str,
 ) -> float:
     """Return the weighted-likelihood information mass the declared contract implies."""
+    if isinstance(weight_semantics, SummedRows):
+        return weight_semantics.size
     weights = np.asarray(sample_weight, dtype=np.float64)
     if validate_weight_semantics(weight_semantics) == PRIOR_WEIGHTS:
         return float(np.count_nonzero(weights > 0.0))
@@ -126,6 +147,8 @@ def observation_count(
     (``sum(w)``); under ``"prior"`` and ``"case"`` each positive-weight row is one
     physical observation (``count(w > 0)``).
     """
+    if isinstance(weight_semantics, SummedRows):
+        return weight_semantics.size
     weights = np.asarray(sample_weight, dtype=np.float64)
     if validate_weight_semantics(weight_semantics) == FREQUENCY_WEIGHTS:
         return float(np.sum(weights, dtype=np.float64))

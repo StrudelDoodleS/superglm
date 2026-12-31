@@ -25,6 +25,7 @@ import pandas as pd
 import scipy.linalg
 from numpy.typing import NDArray
 
+from superglm._group_matrix._group_matrix_core import SqueezedLevelsMatrix
 from superglm._parallel import resolve_max_memory
 from superglm._warn import warn_caller
 from superglm._weight_units import solved_weights
@@ -478,13 +479,15 @@ def _slopes(fit: _Finished, carried: NDArray, centre: NDArray) -> tuple[Slope, .
     """Return ``Slope`` entries for curves and numeric terms, with column means from ``centre``.
 
     Categorical, random effect (a ``CategoricalGroupMatrix`` subclass) and two-valued columns are
-    omitted because predicted-mean counts evaluate them at each row's own values. Each entry also
+    omitted (also on squeezed rows, which mark them ``SqueezedLevelsMatrix``) because
+    predicted-mean counts evaluate them at each row's own values. Each entry also
     records its term's blank-row level column, if present.
     """
     found, groups = [], fit.rows.groups
     blanks = {g.feature_name: 1 + g.start for g in groups if g.subgroup_type == BLANK}
     for group, (matrix, at) in zip(groups, fit.blocks, strict=True):
-        if isinstance(matrix, CategoricalGroupMatrix) or _two_valued(matrix, fit.clusters.order):
+        levels = isinstance(matrix, CategoricalGroupMatrix | SqueezedLevelsMatrix)
+        if levels or _two_valued(matrix, fit.clusters.order):
             continue
         middle = centre[None, at.start - 1 : at.stop - 1]
         if _by_level(matrix):

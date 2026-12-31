@@ -81,6 +81,7 @@ being fitted as plain categoricals.
    ~superglm.SuperGLM.fit
    ~superglm.SuperGLM.fit_reml
    ~superglm.SuperGLM.fit_ncv
+   ~superglm.SuperGLM.update
    ~superglm.SuperGLM.free_levels_model_
    ~superglm.SuperGLM.fit_path
    ~superglm.SuperGLM.refit_unpenalised

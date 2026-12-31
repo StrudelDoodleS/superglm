@@ -334,6 +334,8 @@ class ModelConfig:
             "_change_points": None,
             # Persisted shared-noise results (``SharedNoise``), or None without ``cluster=``.
             "_shared_noise": None,
+            # The rows ``update()`` added up (``squeezed_layout.Kept``), or None.
+            "_squeezed_rows": None,
             "_prediction_plan": None,
             "_fit_mu": None,
             "_fit_null_mu": None,
@@ -1351,6 +1353,7 @@ _RELEASED_AT_REFIT = (
     "_fit_mu",
     "_fit_null_mu",
     "_fit_metrics_cache",
+    "_squeezed_rows",
 )
 
 

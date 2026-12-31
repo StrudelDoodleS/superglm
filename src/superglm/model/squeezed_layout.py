@@ -11,7 +11,7 @@ a fit (``model.squeezed_design``).
 from __future__ import annotations
 
 import copy
-from collections.abc import Hashable, Iterator, Mapping
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -20,10 +20,11 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm.features.interaction import SplineCategorical, TensorInteraction
+from superglm.features.missing import BLOCK as BLANK
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.spline import _SplineBase
 from superglm.group_matrix import CategoricalGroupMatrix, DenseGroupMatrix
-from superglm.model.learned_terms import Told
+from superglm.model.learned_terms import Told, polynomial_behind
 from superglm.model.raw_rows import averaged_rows, raw_rows, term_inputs
 from superglm.model.squeezed_rows import SqueezedRows, joined, pieces, summed
 from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, model_weight_semantics
@@ -62,8 +63,8 @@ class Layout:
 
     ``at`` and ``beside`` give each term's slice of the raw columns and, after them, of the
     averaged ones, which end with the offset on the blank rows each column in ``blanks`` marks.
-    ``singles`` lists the raw columns that alone make a design column, each with the column marking
-    its blank rows or -1.
+    ``singles`` gives, by term and place among its blocks, each plain block of one column: its raw
+    column, and the one marking the term's blank rows or -1.
     """
 
     terms: Mapping[Hashable, Any]
@@ -71,7 +72,7 @@ class Layout:
     at: Mapping[Hashable, slice]
     beside: Mapping[Hashable, slice]
     blocks: Mapping[Hashable, tuple[Block, ...]]
-    singles: tuple[tuple[Hashable, int, int], ...]
+    singles: Mapping[tuple[Hashable, int], tuple[int, int]]
     blanks: Mapping[Hashable, int]
 
     @property
@@ -116,7 +117,7 @@ class Layout:
         averaged = [averaged_rows(every[name], given) for name, given in inputs.items()]
         singles = [
             np.where(basis[:, gap] == 1.0, np.inf, basis[:, own]) if gap >= 0 else basis[:, own]
-            for _, own, gap in self.singles
+            for own, gap in self.singles.values()
         ]
         shifts = basis[:, list(self.blanks.values())] * offset[:, None]
         return basis, np.hstack([none, *averaged, shifts]), np.column_stack([none, *singles])
@@ -198,7 +199,11 @@ def first_rows(
         for name in every
     }
     blanks = {name: at[name].stop - 1 for name in terms if _marks_blanks(terms[name])}
-    singles = tuple(_singles(every, at, blocks))
+    singles = {
+        (name, j): found
+        for name, its in blocks.items()
+        for j, found in _singles(every[name], at[name], its)
+    }
     layout = Layout(terms, interactions, at, beside, blocks, singles, blanks)
     rows = layout.squeezed(frame, response, weights, offset, column)
     return layout, rows
@@ -214,11 +219,19 @@ def _slices(widths: Mapping[Hashable, int]) -> dict[Hashable, slice]:
     return {name: slice(int(ends[j]), int(ends[j + 1])) for j, name in enumerate(widths)}
 
 
-def _singles(every: Mapping, at: Mapping, blocks: Mapping) -> Iterator[tuple[Hashable, int, int]]:
-    """NEON: Yield the terms whose one plain design column is one raw column up to a straight line."""
-    for name, its in blocks.items():
-        blank = _marks_blanks(every[name])
-        own = at[name].stop - at[name].start - blank
-        line = own == 1 or getattr(every[name], "powers", None) == (1,)
-        if line and its[0].width == 1 and its[0].kind == "plain":
-            yield name, at[name].start + own - 1, at[name].stop - 1 if blank else -1
+def _singles(spec: Any, at: slice, blocks: Sequence[Block]) -> Iterator[tuple[int, tuple]]:
+    """NEON: Yield a term's plain blocks of one column that is a raw one up to a straight line.
+
+    Each comes as its place among ``blocks`` and its entry in ``Layout.singles``.
+    """
+    gap = at.stop - 1 if _marks_blanks(spec) else -1
+    own = at.stop - at.start - _marks_blanks(spec)
+    widths = [0 if block.group.subgroup_type == BLANK else block.width for block in blocks]
+    # A polynomial's components mix its raw columns, but for the first degree's.
+    line = own == 2 and sum(widths) == 1 and polynomial_behind(spec) is not None
+    if own != sum(widths) and not line:
+        return
+    places = at.start + int(line) + np.cumsum(widths) - widths
+    for j, block in enumerate(blocks):
+        if widths[j] == 1 and block.kind == "plain":
+            yield j, (int(places[j]), gap)

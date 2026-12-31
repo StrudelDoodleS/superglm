@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
 from superglm._group_matrix._binned_codes import carry_binned_codes, certify_binned_codes
+from superglm._group_matrix._group_matrix_discretized import SqueezedLevelCurveMatrix
 from superglm._group_matrix._group_matrix_kernels import _bincount_levels, _level_sums
 from superglm._group_matrix._level_partition import carry_level_support, certify_level_partitions
 from superglm._parallel import pooled_passes
@@ -1545,6 +1546,14 @@ def _bin_copy(gm, R_inv):
     return type(gm)(gm.B_unique, R_inv, gm.bin_idx)
 
 
+def _share_rows(gm, sample_weight):
+    return gm.whitened_rows(), sample_weight
+
+
+def _share_copy(gm, R_inv):
+    return SqueezedLevelCurveMatrix(gm.B_unique, R_inv, gm.bin_idx, gm.share)
+
+
 class _Rebuild(NamedTuple):
     """How one storage class is whitened again at new lambdas.
 
@@ -1573,6 +1582,7 @@ _REBUILDS = (
     # Unlike every other class, a binned tensor whitens without its term roots
     # and does not carry them to the rebuilt group.
     _Rebuild(DiscretizedTensorGroupMatrix, _tensor_rows, _tensor_copy, term_roots=False),
+    _Rebuild(SqueezedLevelCurveMatrix, _share_rows, _share_copy),
     _Rebuild(DiscretizedSSPGroupMatrix, _bin_rows, _bin_copy),
 )
 _CARRIED = ("omega", "projection", "omega_components", "component_types", "lambda_policies")

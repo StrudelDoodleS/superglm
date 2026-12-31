@@ -738,7 +738,8 @@ def _compact_support(gm) -> tuple[NDArray, NDArray, NDArray | None] | None:
     )
 
     if isinstance(gm, DiscretizedSSPGroupMatrix):
-        plain = np.array_equal(gm.R_inv, np.eye(*gm.R_inv.shape))
+        # The square identity alone: a wider basis reading its first columns is a map.
+        plain = np.array_equal(gm.R_inv, np.eye(gm.R_inv.shape[0]))
         return gm.B_unique, gm.bin_idx, None if plain else gm.R_inv
     if isinstance(gm, DiscretizedSCOPGroupMatrix):
         return gm.B_scop_unique, gm.bin_idx, None

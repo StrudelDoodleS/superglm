@@ -99,9 +99,9 @@ def own_columns(spec: Any, rows: NDArray[np.float64]) -> NDArray[np.float64]:
     if isinstance(spec, PolynomialCategorical):
         return rows @ np.kron(np.eye(len(spec._non_base)), _components(spec._poly))
     if getattr(spec, "_blank", None) is None:
-        return rows @ _components(spec) if _polynomial(spec) is not None else rows
+        return rows @ _components(spec) if polynomial_behind(spec) is not None else rows
     own, gap = rows[:, :-1], rows[:, -1:]
-    if _polynomial(spec) is not None:
+    if polynomial_behind(spec) is not None:
         own = own @ _components(spec)
     fill = spec._blank.row if len(spec._blank.row) == own.shape[1] else np.zeros(own.shape[1])
     own = own + gap * fill
@@ -111,7 +111,7 @@ def own_columns(spec: Any, rows: NDArray[np.float64]) -> NDArray[np.float64]:
 # ── main effects ──────────────────────────────────────────────────────────────
 
 
-def _polynomial(spec: Any) -> Polynomial | None:
+def polynomial_behind(spec: Any) -> Polynomial | None:
     """NEON: Return the polynomial behind a main effect, an ordered term's inner one included."""
     inner = spec._basis_spline if isinstance(spec, OrderedCategorical) else spec
     return inner if isinstance(inner, Polynomial) else None
@@ -119,14 +119,14 @@ def _polynomial(spec: Any) -> Polynomial | None:
 
 def _components(spec: Any) -> NDArray[np.float64]:
     """NEON: Return the map from Legendre columns, the constant first, to a polynomial's columns."""
-    poly = cast(Polynomial, _polynomial(spec))
+    poly = cast(Polynomial, polynomial_behind(spec))
     whole = scipy.linalg.solve_triangular(poly._R, np.eye(poly.degree + 1), lower=False)
     return whole[:, list(poly.powers)]
 
 
 def _learn_main_effect(found: Any, told: Told) -> None:
     """NEON: Set a polynomial's components and the average a blank row reads on ``found`` in place."""
-    poly, blank = _polynomial(found), getattr(found, "_blank", None)
+    poly, blank = polynomial_behind(found), getattr(found, "_blank", None)
     own = told.rows if blank is None else told.rows[:, :-1]
     if poly is not None:
         # The components are orthonormal over the rows with a value.

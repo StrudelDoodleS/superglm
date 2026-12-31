@@ -13,7 +13,7 @@ The moves (``MOVES``): from any state, a successful ``fit``, ``fit_path``,
 ``fit_reml`` or ``fit_ncv`` leads to that method, and a failed fit leaves the state
 as it was, because a fit runs in a workspace that is discarded when it fails. The
 publication refit of ``estimate_p`` or ``estimate_theta`` is one of those fits: it
-records the method it refits with. A model never fitted, or saved before fits
+records the method it refits with, and ``update`` is a ``fit_reml``. A model never fitted, or saved before fits
 recorded their method, holds no tag (``None``) and reads with the traits of ``fit``.
 """
 

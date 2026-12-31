@@ -1040,6 +1040,81 @@ class SuperGLM:
                     arguments=arguments,
                 )
 
+    def update(
+        self,
+        X: FrameLike,
+        y: NDArray,
+        sample_weight: NDArray | None = None,
+        offset: NDArray | None = None,
+        *,
+        last: int | None = None,
+        half_life: float | None = None,
+        replace: bool = False,
+    ) -> SuperGLM:
+        """NEON: Refit from newly known rows alone, as ``fit_reml`` would on all the rows kept.
+
+        A Gaussian fit with the identity link reads old rows only through sums, which the model
+        keeps: at most ``q + 2`` rows a label of the ``cluster=`` column (or in all without one),
+        for ``q`` basis columns. After the call the model is the one ``fit_reml`` would give on
+        the rows kept, on the first fit's knots, levels and boundaries. Its cost depends on the
+        labels kept and the columns, not on the number of rows, and the old rows are no longer
+        needed. Saving the model saves the sums, so the next update can start from a file.
+
+        The updated model has no training rows, as after ``retain_fit_state=False``: methods that
+        need them ask for a refit. With ``discrete=True`` values are read exactly, not binned.
+        A value outside the first fit's range is read as ``predict`` reads it.
+
+        Parameters
+        ----------
+        X : pandas or eager Polars DataFrame
+            The new rows, with the columns ``fit_reml`` was given.
+        y : array-like
+            Their responses.
+        sample_weight : array-like, optional
+            Their weights, read under the model's ``weight_semantics``.
+        offset : array-like, optional
+            Their offsets.
+        last : int, optional
+            Keep only this many labels of the ``cluster=`` column, the newest, once the new rows
+            are in. The rows of older labels are gone for later updates too.
+        half_life : float, optional
+            Count the rows of a label ``k`` labels before the newest ``0.5 ** (k / half_life)``
+            times. It applies to this fit only: the sums are kept unfaded.
+        replace : bool, default False
+            Put the new rows in place of all rows held for their labels, as for a date whose
+            figures were corrected. Without it a label already held is an error.
+
+        Returns
+        -------
+        SuperGLM
+            The updated model (self). A refused call leaves it as it was.
+
+        See Also
+        --------
+        fit_reml : The first fit, from rows.
+        """
+        from superglm.diagnostics.separation import disclosure_scope
+        from superglm.model import update_ops
+        from superglm.solvers.centered_system import reuse_data_factors
+
+        with (
+            fit_record(self, "update", locals()),
+            solver_blas_threads(),
+            self._parallel_scope(),
+            reuse_data_factors(),
+            disclosure_scope(self),
+        ):
+            return update_ops.update(
+                self,
+                X,
+                y,
+                sample_weight,
+                offset,
+                last=last,
+                half_life=half_life,
+                replace=replace,
+            )
+
     def fit_ncv(
         self,
         X: FrameLike,
