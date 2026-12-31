@@ -84,6 +84,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "fits and updates simulated data built in its first block across nights and pickle; "
         "executed with real APIs in test_the_nightly_update_guide_runs"
     ),
+    "docs/how-to/test-a-forecast-over-time.md": (
+        "walks a model over simulated dates built in its first block; executed with real APIs in "
+        "test_the_forecast_over_time_guide_runs"
+    ),
     "docs/how-to/model-more-than-two-classes.md": (
         "documents SuperLSS with a multiclass response; executed with real APIs in "
         "test_the_classes_guide_runs"
@@ -883,6 +887,24 @@ def test_the_nightly_update_guide_runs(tmp_path, monkeypatch):
     (its, own), (mean, error) = (m.predict_link(kept[::50], se_fit=True) for m in (model, whole))
     np.testing.assert_allclose(own, error, rtol=1e-6)
     assert np.max(np.abs(its - mean) / error) < 1e-6
+
+
+def test_the_forecast_over_time_guide_runs():
+    """NEON: Execute every Python block in order; the leak it shows is there, and gone with the gap."""
+    path = _ROOT / "docs/how-to/test-a-forecast-over-time.md"
+    made = {"__name__": "__main__"}
+    for index, block in enumerate(_python_blocks(path), 1):
+        exec(compile(block, f"{path}#python-{index}", "exec"), made)
+    folds = made["result"].fold_scores
+    assert [*folds["updated"]] == [False] + [True] * 19
+    apart = np.busday_count(
+        folds["trained to"].to_numpy("datetime64[D]"),
+        folds["tested from"].to_numpy("datetime64[D]"),
+    )
+    assert set(apart) == {21}
+    assert folds["tested to"].iloc[-1] == made["df"]["date"].max()
+    without, held_apart = made["score"](made["without"]), made["score"](made["result"])
+    assert (round(without, 2), round(held_apart, 2)) == (0.07, -0.03)  # As the guide says.
 
 
 @pytest.mark.slow

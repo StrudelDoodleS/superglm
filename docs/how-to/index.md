@@ -12,6 +12,7 @@ choose-a-fitting-path
 choose-smoothing-by-holdout
 fit-related-rows
 update-with-new-rows
+test-a-forecast-over-time
 specify-features
 rate-blank-values
 check-the-size-of-a-curve
