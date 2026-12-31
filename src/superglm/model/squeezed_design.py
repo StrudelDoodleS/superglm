@@ -149,7 +149,7 @@ def prepared(
     basis, response, one = squeeze(rows.basis, rows.response, weights)
     parts = [*_parts(layout, every, facts, basis)]
     made = [_block(layout, facts, every, each, one, lambda2) for each in parts]
-    marks = [each for each in parts if _marks_values(layout, rows, facts, every, each)]
+    marks = [each for each in parts if _marks_values(layout, rows, every, each)]
     ends = np.cumsum([0, *(matrix.shape[1] for matrix, _ in made)])
     groups = [
         replace(group, start=int(ends[j]), end=int(ends[j + 1]))
@@ -228,17 +228,12 @@ def _mixes_blanks(spec: Any) -> bool:
 
 
 def _marks_values(
-    layout: Layout,
-    rows: SqueezedRows,
-    facts: Mapping[Hashable, TermFacts],
-    every: Mapping[Hashable, Any],
-    part: _Part,
+    layout: Layout, rows: SqueezedRows, every: Mapping[Hashable, Any], part: _Part
 ) -> bool:
     """Return whether ``part`` marks levels or is a single column of at most two real values."""
     first, found, level = layout.first(part.name), every[part.name], part.block.group.level
-    its = facts[part.name]
     if part.block.kind == "levels":
-        return not _mixes_blanks(found)
+        return True
     if part.columns.shape[1] > 1 or part.block.kind != "plain":
         return False
     if part.name in layout.by_level:
@@ -248,8 +243,9 @@ def _marks_values(
         return rows.distinct(j) + (level is not None or 0.0 not in rows.ends[:, j]) <= 2
     if (part.name, part.place) not in layout.singles:
         return False
-    gaps = layout.singles[part.name, part.place][1] >= 0 and its.met[0] < its.total
-    return rows.distinct([*layout.singles].index((part.name, part.place))) + gaps <= 2
+    _, unread = layout.singles[part.name, part.place]
+    others = sum(bool(rows.plain[:, columns].any()) for columns in unread)
+    return rows.distinct([*layout.singles].index((part.name, part.place))) + others <= 2
 
 
 def _experience(

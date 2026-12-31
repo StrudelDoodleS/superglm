@@ -57,6 +57,7 @@ def book():
     )  # Or all but a few.
     columns["o"] = np.where(away & (o == "top"), "lo", o)
     columns["ends"] = np.where(away & np.isin(o, ["mid", "top"]), "lo", o)
+    columns["low"] = np.where(away & (o == "hi"), "lo", o)
     gap = blank & ~away
     columns |= {"c": np.where(gap, np.nan, b), "zc": np.where(gap, np.nan, z)}
     columns |= {"fc": np.where(gap, None, columns["f"]), "oc": np.where(gap, None, o), "every": o}
@@ -136,6 +137,10 @@ WINDOWS = {
     "late blanks by factor": lambda: pair(cat("fl", missing="average", **F), cat("g", base="p")),
     "ordered line at its ends": lambda: [
         ordered("top", column="ends", basis=sg.Polynomial(1)),
+        "z",
+    ],
+    "ordered line of two levels": lambda: [
+        ordered("top", column="low", basis=sg.Polynomial(1)),
         "z",
     ],
 }
@@ -302,10 +307,7 @@ def test_numbers_as_text_with_blanks(book):
 
 
 def test_a_level_at_one_value_has_no_curve(book):
-    """In the first fit, then not, then again: as ``fit_reml`` finds it on the rows kept.
-
-    A shuffle of the rows moves the errors of ``fit_reml`` by 1e-3 while a level has no curve.
-    """
+    """In the first fit, then not, then again: as ``fit_reml`` finds it on the rows kept."""
     single = (book.frame.f == "v") & ((book.day < 20) | (book.day >= 33))
     frame = book.frame.assign(b=np.where(single, 0.5, book.frame.b))
     same = SimpleNamespace(**{**vars(book), "frame": frame})
@@ -319,7 +321,7 @@ def test_a_level_at_one_value_has_no_curve(book):
         assert [g.size for g in found._groups] == [g.size for g in expected._groups]
         at = pd.DataFrame({"b": [0.1, 0.5, 0.9] * 3, "f": np.repeat(list("vwx"), 3)})
         (mean, error), (its, own) = (m.predict_link(at, se_fit=True) for m in (expected, found))
-        np.testing.assert_allclose(own, error, rtol=1e-2)  # Withheld at the same places, too.
+        np.testing.assert_allclose(own, error, rtol=CLOSE)  # Withheld at the same places, too.
         assert np.nanmax(np.abs(its - mean) / error) < CLOSE
 
 

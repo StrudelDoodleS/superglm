@@ -37,7 +37,7 @@ from numpy.typing import NDArray
 from superglm._lambda_box import LAMBDA_FLOOR, LambdaBox
 from superglm.distributions import scale_is_known
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
-from superglm.reml.cluster_allowance import likeliest
+from superglm.reml.cluster_allowance import REPEATED, likeliest
 from superglm.reml.cluster_mode import Mode, Part, has_levels
 from superglm.reml.cluster_noise import Clusters, Noise, measure, noise_factors, told_by
 from superglm.reml.penalty_algebra import (
@@ -402,6 +402,7 @@ def settle(
             weights[j] = min(found, most[j])
         result, mode = rows.fit(_named(curves, weights), result)
         noise = measure(mode, clusters, judged)[0]
+    free &= bends_told(rows, mode, curves, weights)
     at = np.log(np.where(free, weights, 1.0))
     seen = at
     search, steps = _Search(np.log(box.floor), np.log(np.where(free, most, 1.0)), free), 0
@@ -520,17 +521,38 @@ def _straight(mode: Mode, curve: _Curve, ceiling: float) -> float:
     Evaluated on the curve's own columns alone, which can only overstate df, so the full fit
     never retains more df.
     """
-    root = curve.whole.root
-    if not len(root):
+    values = _against_data(mode, curve)
+    if not np.any(np.isfinite(values)):
         return ceiling
-    values = np.sort(mode.against_data(curve.at, curve.penalty))[-len(root) :]
-    values = values[values > 0.0]
     low, high = -60.0, float(np.log(ceiling))
     for _ in range(60):
         middle = 0.5 * (low + high)
         left = float(np.sum(1.0 / (1.0 + np.exp(middle) * values)))
         low, high = (middle, high) if left > _STRAIGHT else (low, middle)
     return float(np.exp(high))
+
+
+def _against_data(mode: Mode, curve: _Curve) -> NDArray[np.float64]:
+    """Return ``v`` for which the curve's own columns alone leave ``sum 1 / (1 + lambda v)`` df."""
+    values = mode.against_data(curve.at, curve.penalty, len(curve.whole.root))
+    return values[values > 0.0]
+
+
+def bends_told(rows: Rows, mode: Mode, curves: Sequence[_Curve], weights) -> NDArray[np.bool_]:
+    """Flag curves whose bend the rows tell, beside the other columns.
+
+    They tell none on a column of two values, nor where other columns repeat the curve, as a level's
+    effect does if the level is seen at one value. What the fit then shows of a bend is rounding, so
+    the curve has no part in the search. A curve with no penalty is not judged.
+    """
+    ranks = penalty_logdet(_named(curves, weights), rows.penalties).gradient
+    found = np.array([np.any(mode.spread[curve.at] > 0.0) for curve in curves], dtype=bool)
+    for j in np.flatnonzero(found):
+        if len(curves[j].whole.root) and weights[j] > 0.0:
+            left = ranks[curves[j].name] - weights[j] * mode.taken(curves[j].at, curves[j].penalty)
+            alone = np.sum(1.0 / (1.0 + weights[j] * _against_data(mode, curves[j])))
+            found[j] = alone > 0.0 and left > REPEATED * alone
+    return found
 
 
 def _step(rows, mode, curves, weights, noise, free) -> tuple[NDArray, NDArray]:

@@ -613,6 +613,79 @@ def test_a_column_with_one_value_leaves_the_rest_as_without_it(kind, horizon):
     assert np.isnan(found.predict_link(frame[:5].assign(rate=0.8), se_fit=True)[1]).all()
 
 
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_the_errors_of_a_level_seen_at_one_value_do_not_hang_on_the_order_of_the_rows(seed):
+    """Its curve repeats the level's own effect: rounding was taken for what it tells, and moved them."""
+    frame, y = _related(5, clusters=20, shared=0.2)
+    frame["kind"] = np.tile(list("abcd"), len(frame) // 4)
+    frame.loc[frame["kind"] == "b", "v"] = 0.4
+    v, kind = sg.s("v", knots=[0.25, 0.5, 0.75], boundary=(0, 1)), sg.cat("kind")
+    terms, order = [v, kind, sg.interaction(v, kind)], np.random.default_rng(seed).permutation(400)
+    one, other = (_fit(frame.iloc[rows], y[rows], terms=terms) for rows in (np.arange(400), order))
+    errors = [model.predict_link(frame, se_fit=True)[1] for model in (one, other)]
+    np.testing.assert_allclose(*errors, rtol=1e-8)
+    found, expected = (model._shared_noise for model in (one, other))
+    assert found.factors == pytest.approx(expected.factors, rel=1e-8)
+    assert found.carried == pytest.approx(expected.carried, rel=1e-8)
+    assert found.carried["v:kind[b]"] == 0.0  # Nothing is said of its noise.
+    plain = sg.SuperGLM(family="gaussian", terms=terms).fit_reml(frame, y)
+    printed = [_row(model, "kind[b]").se for model in (one, other, plain)]
+    assert printed == pytest.approx([printed[-1]] * 3, rel=0.1)  # It read 9829, not 0.37.
+
+
+@pytest.mark.parametrize("kind", ["line", "line beside its number", "curve beside its levels"])
+def test_a_curve_whose_bend_no_row_tells_errs_as_the_model_without_it(kind):
+    """In any order of the rows: rounding was taken for the bend, and p-values and bands moved."""
+    frame, y = _related(5, clusters=25, shared=0.2)
+    rng, options = np.random.default_rng(1), {"knots": [0.25, 0.5, 0.75], "boundary": (0, 1)}
+    frame["on"] = frame["copy"] = (rng.random(len(frame)) < 0.4) * 1.0
+    frame["hour"] = rng.integers(0, 3, len(frame)) / 2.0
+    frame["at"] = frame["hour"].astype(str)
+    v, line, number = sg.s("v"), sg.s("on", **options), sg.term("copy", sg.Numeric())
+    whole, without = {
+        "line": ([v, line], [v, number]),
+        "line beside its number": ([v, line, number], [v, number]),
+        "curve beside its levels": ([v, sg.s("hour", **options), sg.cat("at")], [v, sg.cat("at")]),
+    }[kind]
+    expected = _fit(frame, y, terms=without)
+    for rows in (np.arange(len(frame)), rng.permutation(len(frame))):
+        found = _fit(frame.iloc[rows], y[rows], terms=whole)
+        its, own = (model.predict_link(frame, se_fit=True) for model in (found, expected))
+        np.testing.assert_allclose(its, own, rtol=1e-6)
+        its, own = (model.mean_interval(frame) for model in (found, expected))
+        np.testing.assert_allclose(its, own, rtol=1e-6)
+        if kind == "line":
+            assert _row(found, "on").wald_p == pytest.approx(_row(expected, "copy").p, rel=0.05)
+
+
+@pytest.mark.parametrize("term", ["factor", "special levels"])
+def test_blank_rows_of_no_weight_leave_the_bands_as_without_them(term):
+    """Beside blanks that read the average, levels were counted as the slope of a number is."""
+    frame, y = _related(5, clusters=9, shared=0.3)
+    row = np.arange(len(frame))
+    blank, rare = row % 7 == 0, np.where(frame["group"] < 4, "c", "d")
+    seen = np.where(row % 3 == 0, rare, np.where(row % 2, "a", "b"))
+    frame["kind"] = np.where(blank, None, seen)
+    kind = {
+        "factor": sg.cat("kind", missing="average"),
+        "special levels": sg.term(
+            "kind",
+            sg.OrderedCategorical(
+                order=["a", "b", "c", "d"],
+                specials=["c", "d"],
+                basis=sg.Polynomial(1),
+                missing="average",
+            ),
+        ),
+    }[term]
+    terms = [sg.s("v", knots=[0.25, 0.5, 0.75], boundary=(0, 1)), kind]
+    expected = _fit(frame[~blank], y[~blank], terms=terms)
+    model = sg.SuperGLM(family="gaussian", terms=terms, cluster="group")
+    found = model.fit_reml(frame, y, sample_weight=np.where(blank, 0.0, 1.0))
+    its, own = (each.mean_interval(frame[~blank]) for each in (found, expected))
+    np.testing.assert_allclose(its, own, rtol=1e-6)
+
+
 def test_a_column_that_repeats_another_does_not_blank_the_intercept():
     frame, y = _related(6)
     frame["twice"] = 2 * frame["v"]

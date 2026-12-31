@@ -62,6 +62,10 @@ _GRID = 121
 _BELOW, _ABOVE = 8.0, 14.0
 # Small ridge relative to each column's information so dropped profiled-out columns stay solvable.
 _HELD = 1e-10
+# Share of its own information, or degrees of freedom, below which other columns repeat a curve, as a
+# level's effect does where the level is seen at one value. In 142 random models a repeated curve
+# kept at most 1e-10 of either (the ridge above) and any other at least 4e-6.
+REPEATED = 1e-8
 # Two penalties on the same slice share a direction when their cross-norm exceeds this fraction.
 _SHARED = 1e-8
 
@@ -79,7 +83,7 @@ def likeliest(
     system = mode.dense() if j == mine else (mode.told, mode.penalty, mode.right)
     alone = _alone(system, parts if j == mine else others, weights, j)
     *_, information, right, penalty, beside = alone
-    if np.any(beside):
+    if np.any(beside) or not np.any(information):
         return np.inf
     *_, grid, _, fit = _scored(information, right, penalty, noise)
     return float(np.exp(grid[np.argmax(fit)])) if len(grid) else np.inf
@@ -91,6 +95,8 @@ def _one_allowance(system, parts, weights, j: int, scale: float) -> NDArray:
     ``system`` holds ``(information, penalty, rhs)`` of the penalised normal equations.
     """
     own, moves, information, right, penalty, beside = _alone(system, parts, weights, j)
+    if not np.any(information):
+        return np.zeros((len(own),) * 2)
     weight = float(weights[j])
     if np.any(beside):
         basis, added = _along_shared(information, right, penalty, beside, weight, scale)
@@ -105,8 +111,9 @@ def _alone(system, parts, weights, j: int) -> tuple:
     """Return ``parts[j]``'s profiled block after eliminating all other columns.
 
     Returns ``(own, moves, information, right, penalty, beside)``: boolean mask of the block's
-    columns, sensitivity matrix mapping block changes to other columns, profiled information and
-    right-hand side, unscaled ``penalty``, and any scaled penalties sharing its directions.
+    columns, sensitivity matrix mapping block changes to other columns, profiled information (zero
+    where the other columns repeat the block) and right-hand side, unscaled ``penalty``, and any
+    scaled penalties sharing its directions.
     """
     data, prior, target = system
     part, width = parts[j], len(target)
@@ -136,6 +143,7 @@ def _alone(system, parts, weights, j: int) -> tuple:
     held[np.diag_indices_from(held)] += _HELD
     moves = -scipy.linalg.solve(held, across / size, assume_a="pos", check_finite=False) / size
     information = _symmetric(block + across.T @ moves)
+    information *= np.trace(information) > REPEATED * np.trace(block)
     right = target[own] + moves.T @ target[~own]
     return own, moves, information, right, penalty, beside
 

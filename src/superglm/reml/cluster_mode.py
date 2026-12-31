@@ -361,15 +361,31 @@ class Mode:
         own = self.pull[:-1] + np.sum(lifted @ self.inverse * lifted, axis=1)
         return float(np.sum(np.diag(penalty) * own))
 
-    def against_data(self, at: slice, penalty: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Eigenvalues of ``penalty`` relative to the data information on columns ``at`` alone."""
+    def against_data(self, at: slice, penalty: NDArray, rank: int) -> NDArray[np.float64]:
+        """Return ``penalty`` over the data information on columns ``at`` alone, by direction.
+
+        One value for each of the penalty's ``rank`` directions, infinite where the rows say
+        nothing, as on the bend of a curve whose column has two values.
+        """
         (part,), mine = self.parts([Part(at, penalty)])
         if mine is not None:
-            least = 1e-12 * max(float(np.mean(self.levels.information)), 1e-300)
-            return np.sort(np.diag(penalty) / (self.levels.information + least))
-        data = np.array(self.data[part.at, part.at])
-        data[np.diag_indices_from(data)] += 1e-12 * max(float(np.trace(data)) / len(data), 1e-300)
-        return scipy.linalg.eigh(penalty, data, eigvals_only=True, check_finite=False)
+            data = self.levels.information
+            least = 1e-12 * max(float(np.mean(data)), 1e-300)
+            values, own = np.diag(penalty) / (data + least), data / (data + least)
+        else:
+            data = np.array(self.data[part.at, part.at])
+            least = 1e-12 * max(float(np.trace(data)) / len(data), 1e-300)
+            data[np.diag_indices_from(data)] += least
+            values, axes = scipy.linalg.eigh(penalty, data, check_finite=False)
+            own = 1.0 - least * np.sum(axes**2, axis=0)
+        found = np.argsort(values)[len(values) - rank :]
+        return np.where(own[found] > 0.5, values[found], np.inf)
+
+    @cached_property
+    def freedom(self) -> NDArray[np.float64]:
+        """Degrees of freedom each column of ``(intercept, slopes)`` holds, 0 on ``levels``."""
+        own = np.sum(self.inverse * self.told, axis=1)
+        return self._every(own[1:], np.zeros(self.levels.count))
 
     @cached_property
     def half(self) -> NDArray[np.float64]:

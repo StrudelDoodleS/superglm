@@ -34,7 +34,8 @@ from superglm.features.interaction import (
 from superglm.features.missing import BLOCK as BLANK
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.spline import _SplineBase
-from superglm.group_matrix import CategoricalGroupMatrix, DenseGroupMatrix
+from superglm.group_matrix import DenseGroupMatrix
+from superglm.model.cluster_ops import marks_levels
 from superglm.model.learned_terms import TermFacts, polynomial_behind
 from superglm.model.raw_rows import (
     averaged_rows,
@@ -67,8 +68,7 @@ class Block:
         """Build the ``Block`` describing one fitted ``group``, its ``matrix`` and term ``spec``."""
         if isinstance(spec, CategoricalInteraction):
             return cls(group, len(spec._pairs), "levels")
-        marks = isinstance(matrix, CategoricalGroupMatrix) or group.subgroup_type == "special"
-        if marks or isinstance(spec, Categorical):
+        if marks_levels(group, matrix, spec):
             return cls(group, group.size, "levels")
         inner = spec._basis_spline if isinstance(spec, OrderedCategorical) else spec
         curve = isinstance(inner, _SplineBase | SplineCategorical | TensorInteraction)
@@ -85,7 +85,8 @@ class Layout:
     stored after the raw columns in ``SqueezedRows.plain`` and ``heavy``), followed by per-number
     linear-slope sums (``lines`` / ``sloped``, via ``raw_rows.slope_rows``) and offset totals on
     the blank-indicator columns in ``blanks``. ``singles`` maps ``(term, block_index)`` for each
-    single-column plain block to ``(raw_col, blank_col_or_neg1)``. ``SqueezedRows.ends`` tracks
+    single-column plain block to its raw column and the columns marking rows it does not read, the
+    special levels' and the blanks' apart. ``SqueezedRows.ends`` tracks
     columns in order: ``singles``, then ``by_level`` numeric values, then ``numbers``
     (``raw_rows.numbers_read``).
     """
@@ -95,7 +96,7 @@ class Layout:
     at: Mapping[Hashable, slice]
     beside: Mapping[Hashable, slice]
     blocks: Mapping[Hashable, tuple[Block, ...]]
-    singles: Mapping[tuple[Hashable, int], tuple[int, int]]
+    singles: Mapping[tuple[Hashable, int], tuple[int, tuple[list[int], list[int]]]]
     by_level: Mapping[Hashable, slice]
     numbers: Mapping[Hashable, slice]
     lines: Mapping[Hashable, Mapping[Hashable, Any]]
@@ -168,8 +169,8 @@ class Layout:
         averaged = [averaged_rows(every[name], given) for name, given in read.items()]
         averaged += [slope_rows(lines, z, read) for z, lines in self.lines.items()]
         singles = [
-            np.where(basis[:, gap] == 1.0, np.nan, basis[:, own]) if gap >= 0 else basis[:, own]
-            for own, gap in self.singles.values()
+            np.where(basis[:, special + blank].any(axis=1), np.nan, basis[:, own])
+            for own, (special, blank) in self.singles.values()
         ]
         for name in self.by_level:
             singles += numbers_by_level(every[name], read[name])
@@ -332,19 +333,22 @@ def _slices(widths: Mapping[Any, int], start: int = 0) -> dict[Any, slice]:
 
 
 def _singles(spec: Any, at: slice, blocks: Sequence[Block]) -> Iterator[tuple[int, tuple]]:
-    """Yield ``(block_index, (raw_col, blank_col))`` for single-column plain blocks.
+    """Yield ``(block_index, (raw_col, (special_cols, blank_cols)))`` for single-column plain blocks.
 
     Includes columns that are an affine transform of one raw column (such as a degree-1
     polynomial), matching entries of ``Layout.singles``.
     """
-    gap = at.stop - 1 if _marks_blanks(spec) else -1
     own = at.stop - at.start - _marks_blanks(spec)
     widths = [0 if block.group.subgroup_type == BLANK else block.width for block in blocks]
     # A polynomial's components mix its raw columns, but for the first degree's.
     line = getattr(polynomial_behind(spec), "degree", None) == 1
     if own != sum(widths) + line:
         return
-    places = at.start + int(line) + np.cumsum(widths) - widths
+    ends = (at.start + int(line) + np.cumsum(widths)).tolist()
+    special, blank = [], [at.stop - 1] if _marks_blanks(spec) else []
+    for block, end in zip(blocks, ends, strict=True):
+        if block.group.subgroup_type == "special":
+            special += range(end - block.width, end)
     for j, block in enumerate(blocks):
         if widths[j] == 1 and block.kind == "plain":
-            yield j, (int(places[j]), gap)
+            yield j, (ends[j] - 1, (special, blank))

@@ -30,6 +30,7 @@ from superglm._warn import warn_caller
 from superglm._weight_units import solved_weights
 from superglm.features.categorical import Categorical
 from superglm.features.constraint import declared_rules
+from superglm.features.interaction import CategoricalInteraction
 from superglm.features.missing import BLOCK as BLANK
 from superglm.features.points import finds_points
 from superglm.group_matrix import (
@@ -37,7 +38,13 @@ from superglm.group_matrix import (
     FactorSmoothGroupMatrix,
     RandomEffectGroupMatrix,
 )
-from superglm.model.cluster_search import Rows, curves_of, inside_columns, whole_factors
+from superglm.model.cluster_search import (
+    Rows,
+    bends_told,
+    curves_of,
+    inside_columns,
+    whole_factors,
+)
 from superglm.model.shared_noise import (
     MeanFreedom,
     SettledAlone,
@@ -47,7 +54,7 @@ from superglm.model.shared_noise import (
     freedom_of,
     level_rows,
 )
-from superglm.reml.cluster_allowance import smoothing_allowance
+from superglm.reml.cluster_allowance import REPEATED, smoothing_allowance
 from superglm.reml.cluster_inside import MixedTerm, inside_errors
 from superglm.reml.cluster_mode import Mode, Part
 from superglm.reml.cluster_noise import (
@@ -284,10 +291,12 @@ def _weight_of(given, component) -> float:
 class _Finished:
     """Published fit at smoothing parameters ``weights``, with measured cluster noise and jackknife.
 
-    ``inside`` flags columns of levels lying within one cluster. ``noise`` covers ``curves``, then
-    the unpenalised ``plain`` columns; a factor level with per-level numeric slopes is measured at
-    the numeric training average where it is reported. ``marks`` names the groups whose columns
-    mark levels on the real rows, where the fit's own rows are squeezed (``SuperGLM.update``).
+    ``inside`` flags columns of levels lying within one cluster, and ``bends`` the curves whose bend
+    the rows tell (``bends_told``). ``noise`` covers ``curves``, then the unpenalised ``plain``
+    columns; a factor level with per-level numeric slopes is measured at the numeric training
+    average where it is reported. ``marks`` names the groups whose columns mark levels
+    (``marks_levels``); where the fit's own rows are squeezed (``SuperGLM.update``), it adds the
+    columns with two values on the real rows.
     """
 
     rows: Rows
@@ -295,6 +304,7 @@ class _Finished:
     clusters: Clusters
     curves: list
     weights: NDArray[np.float64]
+    bends: NDArray[np.bool_]
     inside: NDArray[np.bool_]
     plain: NDArray[np.intp]
     noise: Noise
@@ -306,20 +316,23 @@ class _Finished:
         """Measure cluster noise and leave-one-cluster-out covariance at ``mode``."""
         inside = inside_columns(rows.design, rows.groups, clusters)
         curves = curves_of(rows.design, rows.penalties, inside)
-        smoothed = np.zeros(len(inside), dtype=bool)
-        for curve in curves:
+        weights = np.array([lambdas[curve.name] for curve in curves])
+        bends = bends_told(rows, mode, curves, weights)
+        parts, smoothed = [], np.zeros(len(inside), dtype=bool)
+        for curve, bent in zip(curves, bends, strict=True):
             smoothed[curve.at] = True
-        plain = np.flatnonzero(~smoothed)
-        parts, beside = [curve.judged for curve in curves], _slopes_beside(model)
+            parts.append(curve.judged if bent else _unbent(mode, curve.at))
+        plain, beside = np.flatnonzero(~smoothed), _slopes_beside(model)
         for at in plain:
             slopes = beside.get(at, {})
             parts.append(Part(np.array([at, *slopes]), np.array([[1.0, *slopes.values()]])))
         noise, left_out = measure(mode, clusters, parts, leave_out=True)
         assert left_out is not None
-        weights = np.array([lambdas[curve.name] for curve in curves])
         prepared = getattr(model, "_prepared_rows", None)
-        marks = frozenset() if prepared is None else prepared.marks
-        return cls(rows, mode, clusters, curves, weights, inside, plain, noise, left_out, marks)
+        marks = _levels(model, rows) if prepared is None else prepared.marks
+        return cls(
+            rows, mode, clusters, curves, weights, bends, inside, plain, noise, left_out, marks
+        )
 
     @property
     def blocks(self) -> Iterator[tuple[Any, slice]]:
@@ -338,6 +351,28 @@ class _Finished:
         own = np.bincount(matrix.codes, total, matrix.n_levels + 1)[:-1]
         scale = np.divide(np.sum(total), own, out=np.zeros(len(own)), where=own > 0.0)
         return centre[at.start - 1 : at.stop - 1].reshape(len(own), -1) * scale[:, None]
+
+
+def marks_levels(group, matrix, spec) -> bool:
+    """Return whether the columns of ``group`` mark levels, also where blanks read their average."""
+    levels = isinstance(spec, Categorical | CategoricalInteraction)
+    return levels or group.subgroup_type == "special" or isinstance(matrix, CategoricalGroupMatrix)
+
+
+def _levels(model, rows: Rows) -> frozenset[str]:
+    """Name the groups of ``model`` whose columns mark levels."""
+    specs, blocks = {**model._specs, **model._interaction_specs}, rows.design.group_matrices
+    marked = [marks_levels(g, m, specs[g.feature_name]) for g, m in zip(rows.groups, blocks)]
+    return frozenset(g.name for g, its in zip(rows.groups, marked) if its)
+
+
+def _unbent(mode: Mode, at: slice) -> Part:
+    """Return the values on the rows of a curve whose bend they do not tell, as a ``Part``.
+
+    It has no directions where other columns repeat the whole curve.
+    """
+    values = np.diag(np.sqrt(mode.spread[at]))
+    return Part(at, values if np.sum(mode.freedom[at]) > REPEATED else values[:0])
 
 
 def _slopes_beside(model) -> dict[int, dict[int, float]]:
@@ -370,7 +405,7 @@ def _shared_noise(model, rows: Rows, mode: Mode, clusters: Clusters, lambdas) ->
     curves, noise, count = fit.curves, fit.noise, len(fit.curves)
     searched, unseen = getattr(model, "_reml_result", None) is not None, rows.unseen(mode)
     chosen = [searched and curve.estimated and not np.all(unseen[curve.at]) for curve in curves]
-    chosen = np.array(chosen, dtype=bool)
+    chosen = np.array(chosen, dtype=bool) & fit.bends
     priors = np.where(chosen, whole_factors(mode, curves, fit.weights, noise), 1.0)
     tests, errors = _covariances(fit, priors, chosen)
     shift = _public_intercept_shift(model, rows.groups, len(mode.beta))
@@ -471,15 +506,16 @@ def _mixed_terms(fit: _Finished, dispersions: NDArray) -> list[MixedTerm]:
 def _carried(fit: _Finished, share: Shares, middle: NDArray) -> NDArray[np.float64]:
     """Return equal clusters behind each coefficient (infinite for single-cluster random levels).
 
-    A curve's columns share its count. Each judged level of a random effect or ``basis="fs"``
-    factor smooth takes the count behind its mean, evaluated at its rows' average in its own
-    columns and ``middle`` elsewhere (leading 1 for the intercept). Single-cluster random levels
-    are set to ``inf`` because their errors come from the model or the term's other levels.
+    A curve's columns share its count, ``inf`` where other columns repeat the curve. Each judged
+    level of a random effect or ``basis="fs"`` factor smooth takes the count behind its mean,
+    evaluated at its rows' average in its own columns and ``middle`` elsewhere (leading 1 for the
+    intercept). Single-cluster random levels are set to ``inf`` because their errors come from the
+    model or the term's other levels.
     """
     carried, count = np.full(len(share.squares), np.inf), len(fit.curves)
     carried[fit.plain] = fit.noise.clusters[count:]
-    for curve, equal in zip(fit.curves, fit.noise.clusters, strict=False):
-        if equal > 0.0 or curve.inner is None:
+    for curve, equal, bent in zip(fit.curves, fit.noise.clusters, fit.bends, strict=False):
+        if equal > 0.0 or (bent and curve.inner is None):
             carried[curve.at] = np.minimum(carried[curve.at], equal)
     for matrix, at in fit.blocks:
         if not _by_level(matrix):
@@ -503,15 +539,17 @@ def _by_level(matrix) -> bool:
 def _slopes(fit: _Finished, carried: NDArray, centre: NDArray) -> tuple[Slope, ...]:
     """Return ``Slope`` entries for curves and numeric terms, with column means from ``centre``.
 
-    Categorical, random effect (a ``CategoricalGroupMatrix`` subclass) and two-valued columns are
-    omitted because predicted-mean counts evaluate them at each row's own values. Each entry also
-    records its term's blank-row level column, if present.
+    Categorical, random effect (a ``CategoricalGroupMatrix`` subclass) and two-valued columns, and
+    curves whose bend the rows do not tell, are omitted because predicted-mean counts evaluate them
+    at each row's own values. Each entry also records its term's blank-row level column, if present.
     """
     found, groups = [], fit.rows.groups
+    bent = {curve.at.start for curve, its in zip(fit.curves, fit.bends, strict=True) if its}
+    flat = {curve.at.start for curve in fit.curves} - bent
     blanks = {g.feature_name: 1 + g.start for g in groups if g.subgroup_type == BLANK}
     for group, (matrix, at) in zip(groups, fit.blocks, strict=True):
-        levels = isinstance(matrix, CategoricalGroupMatrix) or group.name in fit.marks
-        if levels or _two_valued(matrix, fit.clusters.order):
+        read = group.name in fit.marks or at.start in flat
+        if read or _two_valued(matrix, fit.clusters.order):
             continue
         middle = centre[None, at.start - 1 : at.stop - 1]
         if _by_level(matrix):
