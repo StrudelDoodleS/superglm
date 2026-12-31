@@ -437,7 +437,7 @@ def influence_on_basis(
     ``B = [R_Z; P Z]`` factors ``Z'(D + S)Z`` unformed (Wood 2011; Fasiolo et al. 2020,
     supplement B). ``edf1`` is ``diag(2F - F^2)`` (Wood 2013, sec. 2.4), and ``total`` and
     ``rounding`` come from :func:`_shared_total` on the column-normalised left basis of ``B``,
-    using ``decomposition.growth(n) * decomposition.rounding(decomposition.pseudo_inverse(), n)``.
+    using ``growth(n) * rounding(diag(H^+), n)`` of that factor's decomposition.
 
     When ``whole`` is ``None`` (on an active constraint face), ``M = B^+ [R_Z; 0]`` gives
     ``F = Z M Z'``. Rows are projected onto ``Z`` before factoring

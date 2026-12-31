@@ -116,7 +116,7 @@ def counted_parameters(model) -> CountedParameters:
         _smoothing_shares(model, carried),
         family,
         carried.get("held", None if hasattr(model, "_editor_offset") else 0.0),
-        model.result.edf_rounding + carried.get("rounding", 0.0),
+        getattr(model.result, "edf_rounding", 0.0) + carried.get("rounding", 0.0),
     )
 
 
