@@ -1165,10 +1165,9 @@ def _scan_separation(
                 if g.feature_name not in (name_i, p1_i, p2_i):
                     alone[1 + g.start : 1 + g.end] = True
             if found and rules[:, np.flatnonzero(~alone)].nnz:  # NEON: A rule may stop some.
-                sets = separated_sets(
-                    *of, compiled.design, y, sample_weight, boundaries, alone, rules
-                )
-                found = allowed_cells(found, sets, len(y))
+                rows = compiled.design, y, sample_weight
+                runs = separated_sets(*of, *rows, boundaries, alone, rules, runs_only=True)
+                found = allowed_cells(found, runs)
             findings.extend(found)
             # the standard-error rule reads these cells (state_ops._names_an_unpriced_level)
             record_separated_cells(cross_spec, found)

@@ -2698,7 +2698,7 @@ class CategoricalInteraction:
         del level, specs
         levels1, levels2 = self._pairs[0]
         cells = np.eye(len(self._pairs))
-        first = level_side(self._cat1_levels, levels1)._replace(values=cells, to_basis=cells)
+        first = level_side(self._cat1_levels, levels1)._replace(values=cells, to_basis=None)
         second = level_side(self._cat2_levels, levels2)
         if self._given[0]:
             first = first._replace(given=logs_of_pairs(self)[:, None])

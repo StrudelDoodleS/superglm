@@ -936,6 +936,33 @@ def test_a_ceiling_on_a_level_already_named_asks_for_no_full_search(monkeypatch)
     assert ["'g' level 'z'" in str(told) for told in said_by(lambda: model.fit(X, y))[1]] == [True]
 
 
+@pytest.mark.parametrize("base_claims", [True, False])
+@pytest.mark.parametrize("bounds", [None, (None, 5.0), (0.2, None)])
+def test_a_joint_set_is_searched_apart_from_the_levels_it_does_not_reach(
+    bounds, base_claims, monkeypatch
+):
+    """NEON: Of 300 levels, two have claims only beside "w" of "h", which has them there only: the
+    dense search, whose cost grows with the cube of its columns, sees a handful."""
+    from superglm.diagnostics import separation
+
+    g = np.arange(300).repeat(3)
+    X = pd.DataFrame({"g": np.char.add("g", g.astype(str)), "h": np.tile(list("uvv"), 300)})
+    alone = np.isin(g, [7, 8])
+    X.loc[alone, "h"] = np.tile(list("uvw"), 2)
+    y = np.where(alone & X["h"].ne("w"), 0.0, 1.0)
+    y[0] = float(base_claims)
+    widths, search = [0], separation._moved_cells
+    monkeypatch.setattr(
+        separation, "_moved_cells", lambda X, side: widths.append(X.shape[1]) or search(X, side)
+    )
+    rule = None if bounds is None else Constraint.fit.cap(*bounds)
+    features = {"g": Categorical(base="g0", constraint=rule), "h": Categorical(base="u")}
+    model = SuperGLM(family="poisson", features=features, selection_penalty=0.0)
+    _, said = said_by(lambda: model.fit(X, y))
+    assert ["g[g7] x h[u]" in str(told) for told in said] == [True] * (bounds != (0.2, None))
+    assert max(widths) <= 5
+
+
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_the_centre_is_the_same_whichever_level_is_the_base(method):
     """NEON: The base runs off with a level of "h", so it cannot stand for the others."""

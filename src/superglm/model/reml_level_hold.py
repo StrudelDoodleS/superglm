@@ -583,27 +583,27 @@ class REMLLevelHold:
         A row that a held direction leaves slack for ever goes, and ``lift`` moves on until it
         holds. The others lose the held columns, which no row of data sees.
         """
-        at = {group.name: group.sl for group in self.groups}
+        at = {g.name: np.arange(g.start, g.end) for g in self.groups}
         stays = np.isin(np.arange(self.original.p), self.columns, invert=True)
         ends = [(f.at, f.directions[:, -1:]) for f in self.findings]
-        far = _side_by_side(ends, 1 + stays.size).toarray()[1:]
+        far, self.slack = _side_by_side(ends, 1 + stays.size).toarray()[1:], []
         for group in self.groups:
             if (rows := group.constraints) is None:
                 continue
-            parts = (group.name, rows.A), *rows.linked
-            gain = sum(part @ far[at[name]] for name, part in parts)
-            gains = gain > HELD_TOLERANCE * np.abs(rows.whole).max(axis=1, keepdims=True)
-            slack, own = gains.any(axis=1), [(name, part * stays[at[name]]) for name, part in parts]
-            self.slack.append(
-                (gain[slack], gains[slack], rows.b[slack], [(at[n], a[slack]) for n, a in parts])
+            names = [name for name, _ in rows.linked]
+            of = [at[name] for name in (group.name, *names)]
+            size, places = np.abs(rows.whole).max(axis=1), np.concatenate(of)
+            whole, b = rows.whole / size[:, None], rows.b / size
+            gain = whole @ far[places]
+            slack = (gain > HELD_TOLERANCE).any(axis=1)
+            if slack.any():
+                self.slack.append((gain[slack], b[slack], whole[slack], places))
+            own, *linked = np.split(
+                (whole * stays[places])[~slack], np.cumsum([len(its) for its in of])[:-1], axis=1
             )
-            group.constraints = replace(
-                rows,
-                A=own[0][1][~slack],
-                b=rows.b[~slack],
-                linked=tuple((name, part[~slack]) for name, part in own[1:]),
-                bends=None if rows.bends is None else rows.bends[~slack],
-            )
+            bends = None if rows.bends is None else rows.bends[~slack]
+            linked = tuple(zip(names, linked, strict=True))
+            group.constraints = replace(rows, A=own, b=b[~slack], linked=linked, bends=bends)
 
     def _no_higher(self, now: NDArray, beta: NDArray) -> NDArray:
         """Compute an ``[intercept, beta]`` shift so no excluded row exceeds its first-fit predictor.
@@ -613,18 +613,16 @@ class REMLLevelHold:
         rules that ``_free_rules`` took out hold after it as well.
         """
         move, first = np.zeros(1 + self.original.p), self.anchors["predictor"]
-        short = [b - sum(a @ beta[at] for at, a in parts) for *_, b, parts in self.slack]
+        gain = np.vstack([np.zeros((0, len(self.findings))), *(own[0] for own in self.slack)])
+        short = np.concatenate([[], *(b - rows @ beta[at] for _, b, rows, at in self.slack)])
         for i, finding in reversed(list(enumerate(self.findings))):
             rows, push = finding.rows[finding.leaves], finding.moves[finding.leaves, -1]
-            need = [(first[rows] - now[rows]) / push]
-            for (gain, gains, *_), its in zip(self.slack, short):
-                own = gains[:, i] & ~gains[:, :i].any(axis=1)
-                need.append(its[own] / gain[own, i])
+            own = gain[:, i] > HELD_TOLERANCE
+            need = (first[rows] - now[rows]) / push, short[own] / gain[own, i]
             far = float(np.max(np.concatenate(need), initial=0.0))
             move[finding.at] += far * finding.directions[:, -1]
             now[finding.rows] += far * finding.moves[:, -1]
-            for (gain, *_), its in zip(self.slack, short):
-                its -= far * gain[:, i]
+            short -= far * gain[:, i]
         return move
 
     def lift(self, model, result):

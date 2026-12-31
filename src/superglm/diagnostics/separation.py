@@ -1525,29 +1525,6 @@ def rule_rows(groups: Sequence, width: int) -> Any:
     return vstack(blocks, format="csr")
 
 
-def _one_way(rules: Any, free: NDArray, seen: NDArray) -> tuple[Any, NDArray]:
-    """NEON: ``rules`` on the columns ``free`` that they leave to search, and these columns.
-
-    Two opposite rows hold a column still. One no row of data reads (``seen``), that its rules let
-    run one way, leaves them slack for ever: they go with it.
-    """
-    while True:
-        own = rules[:, free]
-        own.eliminate_zeros()
-        rises, falls = (((own * sign) > 0.0).sum(axis=0) > 0 for sign in (1.0, -1.0))
-        loose = ~seen[free] & (rises != falls)
-        if loose.any():
-            rules, free = rules[abs(own[:, loose]).sum(axis=1) == 0.0], free[~loose]
-            continue
-        size = np.diff(own.indptr)
-        only = own.indptr[:-1][size == 1]
-        column, up = own.indices[only], own.data[only] > 0.0
-        still = np.intersect1d(column[up], column[~up])
-        if not still.size:
-            return own[size > 0], free
-        free = np.delete(free, still)
-
-
 class _Coded(NamedTuple):
     """Design block encoded as row indices into a compact lookup ``table``.
 
@@ -1668,7 +1645,9 @@ def separated_sets(
     boundaries: Collection[str],
     blocked: NDArray,
     rules: Any = None,
-) -> tuple[Recession, list[tuple[tuple, NDArray]]] | None:
+    *,
+    runs_only: bool = False,
+) -> Any:
     """Find joint directions of recession across free factor columns, or return ``None``.
 
     Covers multi-term combinations missed by single-term scans (Correia, Guimarães and Zylkin
@@ -1679,7 +1658,8 @@ def separated_sets(
     already held out; if no live row moves, returns directions that move only held-out rows.
     NEON: A row of ``rules`` (``rule_rows``) enters as a row of data that may only rise.
     Returns ``(recession, sets)``, where each entry of ``sets`` pairs a cell descriptor for
-    ``separated_set_labels`` with its row indices.
+    ``separated_set_labels`` with its row indices. NEON: With ``runs_only``, the mask of the rows
+    that run off alone, or ``None``.
     """
     from scipy.sparse import csr_array, hstack, lil_array, vstack
 
@@ -1743,22 +1723,24 @@ def separated_sets(
             if isinstance(specs.get(terms[b.start]), RandomEffect):
                 own = (column > b.start) & (column <= b.start + b.n_levels)
                 usable[np.flatnonzero(usable & own)[:1]] = False
-    rules, free = _one_way(rules, np.flatnonzero(usable), read)
-    X, free, hit = X[:, free], column[free], None
-    fixed, towards = vstack([X[live], rules]), np.append(side[live], np.ones(rules.shape[0]))
-    if free.size and towards.any():
-        hit = _moved_cells(fixed, towards)
-    if hit is None and free.size and not live.all():
-        hit = np.pad(_unmoved(fixed), ((0, 0), (0, 1)))
-    if hit is None:
+    parts = _moving_parts(vstack([X[live], rules], format="csr"), side[live], usable, X[~live])
+    if runs_only:
+        way = sum(hit[:, -1] for hit in parts)
+        moved = seen & (_cut(X @ way, np.max(np.abs(way)))[at] != 0.0)
+        return np.bincount(rows[moved], minlength=len(y)) > 0
+    held = []
+    for hit in parts:
+        every = np.zeros((1 + design.p, hit.shape[1]))
+        every[column] = hit
+        held.append(_pinned(every[:, :-1], every[:, -1], list(ways)))
+    held = [found[:2] for found in held if found is not None]
+    if not held:
         return None
-
-    every = np.zeros((1 + design.p, hit.shape[1]))
-    every[free] = hit
-    if (found := _pinned(every[:, :-1], every[:, -1], list(ways))) is None:
-        return None
-    pins, directions, size = found
-    by_cell = _cut(X @ directions[free], size)
+    pins = np.concatenate([pinned for pinned, _ in held])
+    each, push = zip(*((own[:, :-1], own[:, -1]) for _, own in held))
+    directions = np.column_stack([*each, sum(push)])
+    size = np.max(np.abs(directions), axis=0)
+    by_cell = _cut(X @ directions[column], size)
     kept = by_cell.any(axis=0)  # Drop pure aliases that move no cell.
     if not kept.any():
         return None
@@ -1797,12 +1779,10 @@ def separated_sets(
     return item, list(zip(labels, its)) if driven.size else []
 
 
-def allowed_cells(found: Sequence[SeparatedTerm], sets: tuple | None, n: int) -> list:
-    """NEON: ``found`` with the labels alone whose rows, of ``n``, run off in ``sets`` (``separated_sets``)."""
-    runs, left = np.zeros(n, dtype=bool), []
-    if sets is not None:
-        runs[sets[0].rows[sets[0].leaves]] = True
-    for f in found:
+def allowed_cells(found: Sequence[SeparatedTerm], runs: NDArray | None) -> list:
+    """NEON: ``found`` with the labels alone whose rows run off (``separated_sets``, ``runs_only``)."""
+    left = []
+    for f in found if runs is not None else ():
         own = [(at, rows) for at, rows in zip(f.labels, f.rows, strict=True) if runs[rows[0]]]
         if own:
             labels, rows = zip(*own)
@@ -1817,6 +1797,65 @@ def without_found(weights: NDArray, findings: Sequence[SeparatedTerm]) -> NDArra
         for rows in finding.rows:
             left[rows] = 0.0
     return left
+
+
+def _moving_parts(bound: Any, side: NDArray, free: NDArray, out: Any) -> list[NDArray]:
+    """NEON: The directions (``_moved_cells``) of each part of ``bound`` that can move by itself.
+
+    The first ``len(side)`` rows of ``bound`` are cells, which move towards ``side`` only, or not at
+    all where it is 0; the others are rules, which may only rise. ``free`` marks the columns that
+    may be used. The presolve of linear programming comes first (Andersen and Andersen,
+    *Mathematical Programming* 71, 1995). A row with one column left says which way that may go,
+    and one that may go neither way is settled. A row that must stay still with two left makes one
+    of them follow the other. What stays falls into parts that share no column; those of one column
+    are given together. One with no cell that may move, and no column that a row of ``out`` reads,
+    says nothing.
+    """
+    from scipy.sparse import block_array, csr_array, diags_array
+    from scipy.sparse.csgraph import connected_components
+
+    cells, side = len(side), np.append(side, np.ones(bound.shape[0] - len(side)))
+    turn = step = diags_array(1.0 * free, format="csr")  # From the columns left to all of them.
+    while True:
+        bound = bound @ step
+        bound.data = _cut(bound.data)
+        bound.eliminate_zeros()
+        first, count, stay = bound.indptr[:-1], np.diff(bound.indptr), np.ones(free.size)
+        own = first[count == 1]
+        column, way = bound.indices[own], bound.data[own] * side[count == 1]
+        gone = np.intersect1d(column[way >= 0.0], column[way <= 0.0])
+        follow = csr_array(turn.shape)
+        if not gone.size:
+            own = first[(count == 2) & (side == 0.0)][:, None] + [0, 1]
+            own = own[np.abs(bound.data[own[:, 0]]) == np.abs(bound.data[own[:, 1]])]
+            rank = np.argsort(np.argsort(np.bincount(bound.indices, minlength=free.size)))
+            own = np.take_along_axis(own, np.argsort(rank[bound.indices[own]], axis=1), axis=1)
+            gone, at = np.unique(bound.indices[own[:, 0]], return_index=True)
+            lead = bound.indices[own[at, 1]]  # The one that more rows read.
+            kept = ~np.isin(lead, gone)
+            gone, lead, own = gone[kept], lead[kept], own[at[kept]]
+            by = -bound.data[own[:, 1]] / bound.data[own[:, 0]]
+            follow = csr_array((by, (gone, lead)), turn.shape)
+        if not gone.size:
+            break
+        stay[gone] = 0.0
+        step = diags_array(stay, format="csr") + follow
+        turn = turn @ step
+    at, kept = np.flatnonzero(abs(turn).sum(axis=0)), np.flatnonzero(count)
+    bound, side, turn = bound[kept][:, at], side[kept], turn[:, at]
+    _, part = connected_components(block_array([[None, bound], [bound.T, None]], format="csr"))
+    row, column = part[: len(kept)], part[len(kept) :]
+    read = abs(out @ turn).sum(axis=0) > 0.0
+    asked = np.union1d(row[(kept < cells) & (side != 0.0)], column[read])
+    one = np.isin(column, asked) & (np.bincount(column)[column] == 1)
+    parts = [np.column_stack([turn[:, one].toarray(), turn[:, one] @ np.sign(bound.T @ side)[one]])]
+    for own in np.setdiff1d(asked, column[one]):
+        rows, mine = np.flatnonzero(row == own), np.flatnonzero(column == own)
+        hit = _moved_cells(bound[rows][:, mine], side[rows]) if side[rows].any() else None
+        if hit is None and read[mine].any():
+            hit = np.pad(_unmoved(bound[rows][:, mine]), ((0, 0), (0, 1)))
+        parts += [turn[:, mine] @ hit] if hit is not None else []
+    return parts
 
 
 def _moved_cells(X: Any, side: NDArray) -> NDArray | None:
@@ -1837,8 +1876,11 @@ def _moved_cells(X: Any, side: NDArray) -> NDArray | None:
     gram = (X.T @ (diags_array(weight) @ X)).toarray()
     gram[np.diag_indices(p)] += 1e-13 * (1.0 + np.trace(gram))
     step = scipy.linalg.solve(gram, X.T @ (side * weight), assume_a="pos", overwrite_a=True)
-    if np.max(side * (X @ step)) < 0.9:
+    far = X @ step
+    if np.max(side * far) < 0.9:
         return None
+    if np.max(np.abs(far - side)) <= 1e-7:  # NEON: Every row that may move does: none to choose.
+        return np.column_stack([_unmoved(X[~ends]), step])
     towards = diags_array(np.where(ends, side, 1.0)) @ X
     asked = np.zeros(n, dtype=bool)
     asked[np.linspace(0, n - 1, min(n, 4 * p)).astype(np.intp)] = True

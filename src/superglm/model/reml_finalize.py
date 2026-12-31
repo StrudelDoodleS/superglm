@@ -485,10 +485,6 @@ def variance_component(scale, lambda_value: float, exponent: int = 0) -> float:
     return float(scale.phi) / float(lambda_value)
 
 
-#: How a constrained refit can end where its warm start left it.
-_STALLS = ("mean_space_boundary", "constraint_infeasible", "constraint_kkt_incomplete")
-
-
 def maybe_qp_passthrough_refit(
     model,
     *,
@@ -545,8 +541,8 @@ def maybe_qp_passthrough_refit(
         # vanishing working weights and lose curvature at the warm start; a cold start
         # restores positive working weights for the constrained refit.
         start, qp_output = {}, refit()
-    stop = qp_output[0].termination_reason
-    if start and stop in _STALLS:
+    stop, stalls = qp_output[0].termination_reason, ("constraint_infeasible", "mean_space_boundary")
+    if start and stop in (*stalls, "constraint_kkt_incomplete"):
         # Near probability 1 the Fisher working weight mu / (1 - mu) can pin the
         # warm start on the boundary even when a fit-time rule moves the maximum
         # inside; keep a cold refit if it converges with no worse penalised deviance.

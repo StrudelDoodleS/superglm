@@ -117,7 +117,8 @@ class Side(NamedTuple):
 
     values: NDArray  # the numbers the table averages along this input, which a cap bounds
     rises: NDArray | None  # each such number less the one before it; None: the input has no order
-    to_basis: NDArray  # the interaction's own coefficients along the input to that basis
+    # NEON: The interaction's own coefficients along the input to that basis; None: they are it.
+    to_basis: NDArray | None
     levels: bool = False  # an ordered term, whose rises are its steps from level to level
     spans: NDArray | None = None  # along a curve, how far along the input each rise takes
     given: NDArray | None = None  # beside ``values``, the other interaction a cap is against
@@ -294,7 +295,11 @@ def _table_rows(
             tables += [] if across is None else [(first.values, second.rises, across)]
         for a, c, (least, most) in tables:
             blocks += [(a, c, least), (-a, c, -most)]
-    A = np.vstack([np.kron(a @ first.to_basis, c @ second.to_basis) for a, c, _ in blocks])
+    along, across = (
+        [part if side.to_basis is None else part @ side.to_basis for part in parts]
+        for side, parts in zip(sides, list(zip(*blocks))[:2], strict=True)
+    )
+    A = np.vstack(list(map(np.kron, along, across)))
     b = np.concatenate([np.broadcast_to(d, (len(a), len(c))).ravel() for a, c, d in blocks])
     A = A if onto is None else A @ onto
     scale = np.max(np.abs(A), axis=1)
