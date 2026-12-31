@@ -568,8 +568,11 @@ def test_a_plain_number_has_an_answer_on_every_row_it_was_fitted_on(scale, tmp_p
 
 
 def test_the_last_row_of_an_even_grid_has_an_answer():
-    """NEON: The mean of an even grid from 0 to 1 can round to a hair under 1/2. The row at 1 then lay
-    one step past the last, and had no score at the finest ``within=`` the message names."""
+    """The last row would have no score at the finest ``within=`` the refusal message names.
+
+    On an even grid from 0 to 1, the mean can round to just under 1/2. The row at 1 would then lie
+    one step past the last.
+    """
     with pytest.raises(ValueError, match="finer than whole numbers of 32 bits") as refused:
         c_tables._unit([0.0], [0.5], 0.5, 6, 1e-12)
     least = float(re.search(r"Give (\S+) or more", str(refused.value))[1])
