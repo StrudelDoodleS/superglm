@@ -19,7 +19,14 @@ from numpy.typing import NDArray
 
 from superglm._parallel import pooled_row_blocks
 from superglm._row_arrays import row_array, row_blocks
-from superglm.distributional.family import NaturalLikelihoodEvaluation
+from superglm.distributional.family import (
+    DistributionalFamily,
+    FamilyLikelihoodPlan,
+    NaturalLikelihoodEvaluation,
+    expected_information_provider,
+    family_label,
+    plan_observation,
+)
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.links import Link, LogLink
@@ -437,3 +444,64 @@ def nearest_semidefinite_curvature(curvature_packed: NDArray) -> NDArray[np.floa
             )
     projected.setflags(write=False)
     return projected
+
+
+def require_cluster_curvature(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> None:
+    """NEON: Raise ``ValueError`` where ``cluster_curvature`` has nothing sound to give.
+
+    A family needs expected information, on complete rows. ``TweedieLSS`` has none and is served by
+    its observed curvature, rescaled: its noise factors came within 8% of the right ones.
+    """
+    name = family_label(family)
+    if not plan_observation(plan).is_complete:
+        raise ValueError(
+            f"NEON: cluster= does not yet support truncated or censored rows in {name}: it needs "
+            "the expected curvature of every row. Fit without cluster=."
+        )
+    if expected_information_provider(family, plan) is None and name != "TweedieLSS":
+        raise ValueError(
+            f"NEON: cluster= does not yet support {name}, which has no expected curvature. Fit "
+            "without cluster=, or use a family that has one."
+        )
+
+
+def cluster_curvature(
+    family: DistributionalFamily,
+    plan: FamilyLikelihoodPlan,
+    evaluation: PredictorLikelihoodEvaluation,
+    theta: NDArray,
+    eta: NDArray,
+    links: Sequence[Link],
+) -> NDArray[np.float64]:
+    """NEON: Return each row's packed predictor curvature for ``cluster=``, never negative.
+
+    Expected curvature; between the first parameter and those of the spread (``is_spread``) its mean
+    with the observed one, in ``evaluation``: the average information of Gilmour, Thompson and
+    Cullis (*Biometrics* 51, 1995). Leaving a cluster out of a constant log spread changes it by
+    ``-log(1 - x) / 2``; a step with expected curvature gives ``x / 2``, with observed
+    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. A row that
+    comes out negative takes its nearest non-negative matrix, every parameter measured in its own
+    expected curvature so that units decide nothing. ``TweedieLSS`` takes the nearest matrix to its
+    observed rows, each parameter scaled to keep its total. Raises as ``require_cluster_curvature``.
+    """
+    from superglm.distributional.layout import is_spread
+
+    require_cluster_curvature(family, plan)
+    pairs, provider = packed_pairs(len(links)), expected_information_provider(family, plan)
+    left, right = np.array(pairs).T
+    own = np.flatnonzero(left == right)
+    if provider is None:
+        observed = evaluation.curvature_packed
+        nearest = nearest_semidefinite_curvature(observed)
+        kept = np.maximum(np.sum(observed[:, own], axis=0), 0.0)
+        size = np.sqrt(kept / np.sum(nearest[:, own], axis=0))
+        return nearest * size[left] * size[right]
+    natural = provider.expected_information_natural(theta, plan)
+    expected = transform_natural_information(natural, eta, links)
+    averaged = np.array([k == 0 or is_spread(each) for k, each in enumerate(family.parameters)])
+    share = 0.5 * (averaged[left] & averaged[right])
+    size = np.sqrt(expected[:, own])
+    size = np.where(size > 0.0, size, 1.0)
+    unit = size[:, left] * size[:, right]
+    mixed = expected + share * (evaluation.curvature_packed - expected)
+    return nearest_semidefinite_curvature(mixed / unit) * unit

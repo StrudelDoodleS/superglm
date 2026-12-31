@@ -8,9 +8,9 @@ equal-cluster counts to a 0-to-1 weight; ``label_sums`` sums rows per label.
 
 Not here: the mode and its row sums (``reml.cluster_mode``), errors of levels that lie within one
 cluster (``reml.cluster_inside``), extra variance from estimating smoothing parameters
-(``reml.cluster_allowance``), pre-fit checks and fit publication (``model.cluster_ops``),
-smoothing search (``model.cluster_search``), and the persisted object readers ask
-(``model.shared_noise``).
+(``reml.cluster_allowance``), pre-fit checks (``model.cluster_ops``), fit publication
+(``model.cluster_finish``), smoothing search (``model.cluster_search``), and the persisted object
+readers ask (``model.shared_noise``).
 
 Method: rows ``z_i`` are centred with the intercept first, with score ``s_i``, Fisher curvature
 ``h_i``, ``H = sum h z z'``, ``A = H + S``, and cluster ``g`` contributing ``H_g`` and ``s_g``.

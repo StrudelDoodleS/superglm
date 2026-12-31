@@ -6,10 +6,10 @@ degrees of freedom, and whether clusters can judge it at all. ``MeanFreedom``, `
 ``Slope`` compute degrees of freedom for predicted means, and ``SettledAlone`` tracks directions
 settled by one cluster.
 
-Not here: pre-fit checks and fit publication (``model.cluster_ops``), the smoothing search
-(``model.cluster_search``), the fitted mode (``reml.cluster_mode``), cluster noise and jackknife
-covariances (``reml.cluster_noise``), single-cluster level errors (``reml.cluster_inside``), and
-the smoothing uncertainty allowance (``reml.cluster_allowance``).
+Not here: pre-fit checks (``model.cluster_ops``), fit publication (``model.cluster_finish``), the
+smoothing search (``model.cluster_search``), the fitted mode (``reml.cluster_mode``), cluster noise
+and jackknife covariances (``reml.cluster_noise``), single-cluster level errors
+(``reml.cluster_inside``), and the smoothing uncertainty allowance (``reml.cluster_allowance``).
 """
 
 from __future__ import annotations

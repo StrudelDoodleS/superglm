@@ -7,7 +7,8 @@ effect; ``summed_rows`` sums design rows over cluster ranges without forming a d
 
 Not here: cluster noise and jackknife covariances (``reml.cluster_noise``), errors of
 single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
-(``reml.cluster_allowance``), and the fits that produce a mode (``model.cluster_search``).
+(``reml.cluster_allowance``), the rows of several link predictors (``reml.stacked_rows``), and the
+fits that produce a mode (``model.cluster_rows``).
 """
 
 from __future__ import annotations
