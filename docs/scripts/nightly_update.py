@@ -43,19 +43,20 @@ def main(rows: int) -> None:
     frame, y = simulated(rows)
     old, new = frame["date"] < DATES - 1, frame["date"] == DATES - 1
     terms = [sg.s(name) for name in "abc"]
-    model = sg.SuperGLM(
-        family="gaussian", terms=terms, cluster="date", horizon=21, discrete=True
-    )
-    model.fit_reml(frame[old][:1000], y[old][:1000])  # Compiles what a first call compiles.
-    whole = [seconds(lambda: model.fit_reml(frame, y)) for _ in range(3)]
-    model.fit_reml(frame[old], y[old])
-    first = seconds(lambda: model.update(frame[new], y[new], last=DATES))
-    later = [seconds(lambda: model.update(frame[new], y[new], replace=True)) for _ in range(5)]
+    model = sg.SuperGLM(family="gaussian", terms=terms, cluster="date", horizon=21, discrete=True)
+    whole = min(seconds(lambda: model.fit_reml(frame, y)) for _ in range(3))
+    for _ in range(2):  # The first round also compiles.
+        model.fit_reml(frame[old], y[old])
+        first = seconds(lambda: model.update(frame[new], y[new], last=DATES))
+    later = min(seconds(lambda: model.update(frame[new], y[new], replace=True)) for _ in range(5))
     print(f"rows {DATES * rows:,}")
-    print(f"fit_reml on all of them  {min(whole):.2f} s")
+    print(f"fit_reml on all of them  {whole:.2f} s")
     print(f"the first update         {first:.2f} s")
-    print(f"each later update        {min(later):.2f} s")
-    print(f"the saved model          {len(pickle.dumps(model)) / 1e6:.0f} MB")
+    print(f"each later update        {later:.2f} s")
+    size = len(pickle.dumps(model)) / 1e6
+    print(
+        f"the saved model          {size:.0f} MB, for a frame of {frame.memory_usage().sum() / 1e6:,.0f} MB"
+    )
 
 
 if __name__ == "__main__":
