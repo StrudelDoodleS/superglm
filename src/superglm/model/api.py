@@ -1051,7 +1051,7 @@ class SuperGLM:
         half_life: float | None = None,
         replace: bool = False,
     ) -> SuperGLM:
-        """Refit a Gaussian identity-link model from new rows alone, matching :meth:`fit_reml`.
+        """Refit a Gaussian identity-link model from new rows alone, matching ``fit_reml()``.
 
         Use this when a model fitted with :meth:`fit_reml` is refitted repeatedly as new batches
         arrive and you want the same fit over all rows kept without re-reading the old rows. It

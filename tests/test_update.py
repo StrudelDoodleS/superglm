@@ -433,7 +433,7 @@ def refusals():
     yield "no numbers together", day, curved, {}, apart, {"last": 4}, "value in both"
 
 
-@pytest.mark.parametrize("case", refusals(), ids=lambda case: case[0])
+@pytest.mark.parametrize("case", [*refusals()], ids=lambda case: case[0])
 def test_a_refused_update_leaves_the_model_as_it_was(case, book):
     _, options, terms, fit, changed, window, message = case
     first, rest = pieces(book, 20)
