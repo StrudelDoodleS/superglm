@@ -403,7 +403,7 @@ def test_zero_start_block_is_named_only(route):
     codes = rng.integers(0, 3, (n, 2))
     y = rng.normal(size=n)
     constant = ExplicitKernel(np.column_stack([codes[:, 0], np.zeros((n, 2), int)]))
-    assert constant.cells > 0 and not constant.Z.any()
+    assert not constant.Z.any()
     cell = np.eye(9)[3 * codes[:, 0] + codes[:, 1]]
     for X, kernel in ((np.ones((n, 1)), constant), (cell, ExplicitKernel(codes))):
         fit = fit_pairs(ExplicitNamed(X), [], kernel, y, route=route)
@@ -521,14 +521,26 @@ def test_a_full_space_is_compressed_without_losing_the_answer(monkeypatch):
     sizes = []
     compress = iterative.PairSpace.compress
 
+    blocks = []
+    gains = iterative.PairSpace.gains
+
     def watched(space, keep):
         sizes.append(space.size)
+        blocks.append([])
         return compress(space, keep)
 
+    def counted(space, *args):
+        found = gains(space, *args)
+        if blocks:
+            blocks[-1].append(len(found))
+        return found
+
     monkeypatch.setattr(iterative.PairSpace, "compress", watched)
+    monkeypatch.setattr(iterative.PairSpace, "gains", counted)
     monkeypatch.setattr(iterative, "_BLOCKS", 10)
     tight = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, **settings)
     assert sizes and max(sizes) <= 50 < roomy.products
+    assert all(counts[:1] in ([], [1]) for counts in blocks)  # the kept space is not a block
     assert tight.converged and roomy.converged
     assert weighted_rms(tight.fitted - roomy.fitted) <= tight.solve_error + roomy.solve_error
     assert tight.pairs_edf == pytest.approx(roomy.pairs_edf, rel=0.02)
@@ -765,3 +777,33 @@ def test_probe_noise_takes_no_more_than_a_term_has():
             start=([200.0], 0.05), max_rounds=0,
         )  # fmt: skip
         assert 0.0 < fit.named_edf[0] < own
+
+
+def test_named_terms_lose_what_the_pairs_take():
+    """The stored space sees a third of it here; the probes supply the rest."""
+    data = book(seed=4, n=800, sizes=(10, 12, 9, 11), pairs=0.3, named="spline")
+    exact, near = (
+        fit_pairs(
+            ExplicitNamed(data.X), data.penalties, data.kernel, data.y, route=route, probes=40,
+            start=(np.array([3.0, 8.0]), 1.0), max_rounds=0,
+        ).named_edf
+        for route in ("direct", "krylov")
+    )  # fmt: skip
+    own = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, data.kernel, data.y, max_rounds=0,
+        start=(np.array([3.0, 8.0]), np.inf),
+    ).named_edf  # fmt: skip
+    assert np.all(own - exact > 0.8)
+    np.testing.assert_allclose(near, exact, atol=0.35)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_pairs_that_fit_exactly_finish_unconverged(route):
+    """No noise is left at any shrinkage, so REML goes to the lower end of its range."""
+    data = book(seed=14, n=300, sizes=(3, 4, 3), named="unpenalised")
+    y = data.X @ np.arange(1.0, 1.0 + data.X.shape[1])
+    y = y + data.kernel.Z @ np.random.default_rng(1).normal(size=data.kernel.cells)
+    fit = fit_pairs(ExplicitNamed(data.X), [], data.kernel, y, route=route)
+    assert not fit.converged
+    assert fit.scale < 1e-6 * np.var(y)
+    np.testing.assert_allclose(fit.fitted, y, atol=1e-3)

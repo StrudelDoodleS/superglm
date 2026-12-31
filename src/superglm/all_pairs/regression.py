@@ -25,7 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.all_pairs.named import NamedDesign, Smoothing, SmoothingPoint
-from superglm.all_pairs.profile import Point, best_shrinkage, nearby_shrinkage
+from superglm.all_pairs.profile import Point, at_lowest, best_shrinkage, nearby_shrinkage
 
 # The step constants here, and ``_LEFT_OUT`` in ``iterative``, were set on five made-up tables (12,
 # 30 and 60 columns, 20,000 to 60,000 rows, one smoothing value a column) against a tight solve
@@ -133,13 +133,14 @@ def climb(problem, lambdas: NDArray, tolerance: float) -> tuple[Point, bool]:
     They have settled when the last one moved the fitted values by less than ``tolerance`` times
     their typical statistical error and no other shrinkage is better there. A smoothing value
     still falling fast has not settled: on its way back from infinity its first steps move nothing.
+    Nor has a shrinkage at the lower end of its range, where the pairs leave no noise.
     Steps in between follow one maximum of the shrinkage; the first and the last compare them all.
     """
     data = problem.data
     profile = problem.profile(lambdas)
     point = profile.at(best_shrinkage(profile))
     if not len(lambdas):
-        return point, True
+        return point, not at_lowest(profile, point.shrinkage)
     move, gain = _step(point)
     for _ in range(_MOST_STEPS):
         for _ in range(4):  # a step that leaves more to gain than before went too far
@@ -154,7 +155,7 @@ def climb(problem, lambdas: NDArray, tolerance: float) -> tuple[Point, bool]:
         if np.sqrt(problem.distance(point, trial)) <= allowed and ahead.min() > _FALLING:
             best = profile.at(best_shrinkage(profile))
             if np.sqrt(problem.distance(best, trial)) <= allowed:
-                return trial, True
+                return trial, not at_lowest(profile, trial.shrinkage)
             trial, (next_move, next_gain) = best, _step(best)
         point, move, gain = trial, next_move, next_gain
     return point, False

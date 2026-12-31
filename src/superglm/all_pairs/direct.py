@@ -26,20 +26,23 @@ from superglm.all_pairs.profile import Point
 
 _NAMED_BLOCK = 16  # named columns expanded to rows at a time
 
-# Predicted seconds on one core, fitted to whole fits of a made-up table with 9 to 14 columns and
-# 20,000, 60,000 and 200,000 rows on 31 December 2026 (a busy server, so good to about a third).
-# There the exact route stops being the cheaper one near 850, 1,150 and 1,650 pair coordinates.
-_EIGEN = 1.5e-10  # a coordinate cubed: 0.05 s at 675, 0.45 s at 1,516, 5 s at 3,356
+# Predicted seconds on one core, set on whole fits of a made-up table on 31 December 2026 (a busy
+# server, so good to about a third). Exact against iterative, by rows and pair coordinates:
+# 20,000 rows: 0.21 and 0.15 s at 675, 0.69 and 0.14 at 1,293. 60,000: 0.30 and 0.38 at 675, 0.73
+# and 0.63 at 1,293, 0.95 and 0.49 at 1,516. 200,000: 1.3 and 2.9 at 1,516, 9.6 and 3.9 at 3,356.
+# So the exact route stops being the cheaper one near 600, 1,100 and 2,300 coordinates.
+_EIGEN = 1.5e-10  # a coordinate cubed, for the eigenvectors
+_SOLVE = 4e-8  # a coordinate times the named coefficients squared, for the smoothing steps
 _ADD = 5e-9  # one addition to the pairs' Gram matrix
-_VECTORS = 80  # kernel products in one iterative fit: 48 to 112
-_ROW, _ENTRY = 4e-8, 1.5e-10  # a row and a partner entry, for each vector
+_VECTORS = 100  # kernel products in one iterative fit: 80 to 176
+_ROW, _ENTRY = 6e-8, 1.5e-10  # a row and a partner entry, for each vector
 _START = 0.08  # the iterative route's work that does not grow with the rows
 #: Beyond this many coordinates the exact route's matrices pass half a gigabyte.
 _MOST_COORDINATES = 4000
 
 
-def direct_is_cheaper(kernel) -> bool:
-    """Whether the exact route is predicted to take less time than the iterative one."""
+def direct_is_cheaper(kernel, named: int) -> bool:
+    """Whether the exact route is predicted to take less time beside ``named`` coefficients."""
     columns = kernel.columns
     contrasts = np.asarray(columns.levels) - 1.0
     size = float(np.sum(np.outer(contrasts, contrasts)[np.asarray(columns.scale) > 0.0]))
@@ -47,7 +50,7 @@ def direct_is_cheaper(kernel) -> bool:
         return False
     share = kernel.entries / kernel.n  # uncommon pairs a row, beside its constant and main marks
     marks = 1.0 + np.sqrt(2.0 * share) + share
-    exact = _EIGEN * size**3 + _ADD * kernel.n * marks**2 / 2.0
+    exact = _EIGEN * size**3 + _SOLVE * size * named**2 + _ADD * kernel.n * marks**2 / 2.0
     return exact <= _START + _VECTORS * (_ROW * kernel.n + _ENTRY * kernel.entries)
 
 

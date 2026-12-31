@@ -108,6 +108,11 @@ def nearby_shrinkage(profile: Profile, start: float) -> float:
     return float(np.exp(low)) if side < 0.0 else np.inf
 
 
+def at_lowest(profile: Profile, shrinkage: float) -> bool:
+    """Whether the search stopped at its lower end: pairs that leave no noise to estimate."""
+    return shrinkage <= 1.001 * _LOWEST * profile.largest
+
+
 def _range(profile: Profile) -> tuple[float, float]:
     return np.log(profile.largest * _LOWEST), np.log(profile.largest * _HIGHEST)
 

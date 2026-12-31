@@ -169,7 +169,7 @@ def fit_pairs(
     fit = None
     if kernel.cells and (max_rounds or shrinkage is None or np.isfinite(shrinkage)):
         shrinkage = None if shrinkage is None or not np.isfinite(shrinkage) else shrinkage
-        if route == "direct" or (route == "auto" and direct_is_cheaper(kernel)):
+        if route == "direct" or (route == "auto" and direct_is_cheaper(kernel, named.size)):
             fit = solve_direct(
                 data, kernel, lambdas, shrinkage, tolerance=tolerance, max_rounds=max_rounds
             )
