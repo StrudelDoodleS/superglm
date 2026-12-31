@@ -730,6 +730,26 @@ def test_the_header_is_cpp_too_and_two_fit_in_one_file(within, tmp_path):
 
 @needs_cc
 @pytest.mark.parametrize("within", [None, 0.01])
+def test_the_header_builds_where_isinf_takes_a_float(within, tmp_path):
+    """NEON: MinGW, on Windows, builds ``isinf`` from a function that takes a ``float``, and with every
+    warning an error no file compiled there."""
+    model = _fit([sg.s("x", k=8), sg.term("z", sg.Numeric())])
+    (tmp_path / "score.h").write_text(model.to_c(within=within), encoding="ascii")
+    source = """#include <math.h>
+int of_a_float(float x);
+#undef isinf
+#define isinf(x) of_a_float(x)
+#include "score.h"
+double run(double x, double z);
+double run(double x, double z) { return score(x, z); }
+"""
+    run = _built(source, tmp_path).run
+    run.restype, run.argtypes = ctypes.c_double, [ctypes.c_double] * 2
+    assert [math.isnan(run(x, 2020.0)) for x in (1.0, math.inf, -math.inf)] == [False, True, True]
+
+
+@needs_cc
+@pytest.mark.parametrize("within", [None, 0.01])
 def test_a_build_with_fast_math_stops(within, tmp_path):
     """The compiler would take no number to be NAN, and a blank or refused row would have a score."""
     text = _fit([sg.s("x", k=8)]).to_c(within=within)

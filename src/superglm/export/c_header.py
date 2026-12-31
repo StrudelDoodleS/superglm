@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from collections.abc import Callable, Sequence
 from numbers import Real
 from typing import Any
@@ -163,8 +164,9 @@ def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
     numbers, turn = [i for i in parts.inputs if not i.names], parts.names.own("turn")
     bad, read = [], {}
     for i in numbers:
-        most = number(i.most)
-        bad.append(f"isinf({i.name})" if math.isinf(i.most) else f"fabs({i.name}) > {most}")
+        # NEON: Not isinf(), a macro that MinGW builds from a function of a float: its warning stops a
+        # strict build.
+        bad.append(f"fabs({i.name}) > {number(min(i.most, sys.float_info.max))}")
         if i.stops is not None:
             bad += [f"{i.name} < {number(i.stops[0])}", f"{i.name} > {number(i.stops[1])}"]
         ends = ", ".join(map(number, i.turn or ()))
