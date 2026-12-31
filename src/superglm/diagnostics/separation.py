@@ -272,8 +272,9 @@ class SeparatedTerm:
 
     term: str
     # "levels" (Categorical), "cells" (crossed), "intercept",
-    # "specials" (OrderedCategorical specials), "values" (Numeric), "slopes" (a level's own slope
-    # of a number), or "sets" (rows that levels of several terms share: its term is its label)
+    # "specials" (OrderedCategorical specials), "values" (Numeric), "ranges" (a Piecewise or
+    # Polynomial), "slopes" (a level's own slope of a number), or "sets" (rows that levels of
+    # several terms share: its term is its label)
     kind: str
     boundary: str  # "zero" or "one"
     labels: list[Any]  # level names, or (level1, level2) pairs
@@ -786,6 +787,7 @@ UNITS = {
     "cells": "occupied cells",
     "specials": "occupied special levels",
     "values": "occupied values",
+    "ranges": "occupied ranges",
     "sets": "occupied sets",
     "slopes": "occupied levels",
 }
@@ -795,19 +797,21 @@ NOUNS = {
     "levels": "categorical level",
     "specials": "special level",
     "values": "numeric value",
+    "ranges": "range",
     "cells": "crossed cell",
     "sets": "set",
     "slopes": "per-level slope",
 }
 
 #: Separation kinds that ``separation="error"`` refuses.
-REFUSED = frozenset({"levels", "cells", "specials", "values"})
+REFUSED = frozenset({"levels", "cells", "specials", "values", "ranges"})
 
 #: Plain-English remedies per separation kind (log-link relativity caps are in ``CAPS``).
 REMEDIES = {
     "levels": "group it with a similar level ({group})",
     "specials": "fit the term as a RandomEffect",
     "values": "drop the column",
+    "ranges": "NEON: take out the break beside it or lower the degree, or drop the column",
     "cells": "group one of its levels with a similar one, or drop the interaction",
     "sets": "drop one of the terms that carry it",
     "slopes": "group the level with a similar one, or drop the interaction",
@@ -970,7 +974,7 @@ def grouping_example(term: str, spec: Any, separated: Sequence[Any]) -> str | No
     """
     if getattr(spec, "_grouping", None) is not None:
         return None
-    levels = list(spec._levels)
+    levels = list(getattr(spec, "_levels", None) or spec._smooth_levels)
     unpriced = {*separated, *(getattr(spec, "_pinned_levels", ()) or ())}
     priced = [i for i, level in enumerate(levels) if level not in unpriced]
     for label in separated:
@@ -980,7 +984,7 @@ def grouping_example(term: str, spec: Any, separated: Sequence[Any]) -> str | No
         near = min(priced, key=lambda i: (abs(i - here), i))
         members = [str(levels[i]) for i in sorted((here, near))]
         return (
-            f"Categorical(grouping=collapse_levels(X[{term!r}], "
+            f"{type(spec).__name__}(grouping=collapse_levels(X[{term!r}], "
             f"groups={{{'+'.join(members)!r}: {members!r}}}))"
         )
     return None
@@ -1019,6 +1023,8 @@ def _line_text(line: SeparatedLine, *, parameter_effects: bool = False) -> str:
         base = f"base cell {line.base[0]!r} x {line.base[1]!r}"
     elif line.kind == "sets":
         name, base = f"{line.label}", ""
+    elif line.kind == "ranges":
+        name, base = f"{line.term!r} {line.label}", ""
     elif line.kind == "values":
         name = f"{line.term!r} value {line.label}"
         base = "" if line.base is None else f"value {line.base:.12g}"
@@ -1394,13 +1400,24 @@ def separated_slopes(
     between them so every row moves strictly towards its boundary.
     """
     from superglm.features.categorical import Categorical
-    from superglm.features.missing import own_blocks
+    from superglm.features.missing import BLOCK, own_blocks
+    from superglm.features.ordered_categorical import OrderedCategorical
+    from superglm.group_matrix import DesignMatrix
 
     found: list[Recession] = []
     blocks, blocked = own_blocks(groups, design), blocked.copy()
-    for g in groups:  # Averaged blank rows couple a level's indicator to the blank average.
-        if isinstance(specs.get(g.feature_name), Categorical):
+    whole: dict[Any, list] = {}  # A curve's own levels and blank rows move with it.
+    for g, matrix in zip(groups, design.group_matrices, strict=True):
+        spec = specs.get(g.feature_name)
+        # Averaged blank rows couple a level's indicator to the blank average.
+        if isinstance(spec, Categorical):
             blocked[1 + g.start : 1 + g.end] |= not hasattr(blocks[g.feature_name], "codes")
+        elif is_free_curve(spec) or isinstance(spec, OrderedCategorical):
+            whole.setdefault(g.feature_name, []).append(matrix)
+            if g.subgroup_type not in ("special", BLOCK) and not is_free_curve(spec):
+                blocked[1 + g.start : 1 + g.end] = True  # Its smoothing penalty holds it.
+    for name, parts in whole.items():
+        blocks[name] = DesignMatrix(parts, design.n, sum(part.shape[1] for part in parts))
     taken = blocked.copy()
     taken[1 + np.array(list(pinned), dtype=np.intp)] = True
     families = _slope_families(specs, interaction_specs, groups, blocks, weights, together)
@@ -1520,6 +1537,16 @@ def _coded(start: int, matrix: Any, spec: Any, rows: NDArray, constant: bool) ->
     blank = spec._blank.row if spec._blank is not None and len(values) == 3 else ()
     names = [LEVEL if value in blank else f"{value:.12g}" for value in values]
     return _Coded(start, codes, table, names, low, wide)
+
+
+def is_free_curve(spec: Any) -> bool:
+    """NEON: Whether ``spec`` is a main-effect curve no smoothing penalty holds."""
+    from superglm.features.ordered_categorical import OrderedCategorical
+    from superglm.features.piecewise import Piecewise
+    from superglm.features.polynomial import Polynomial
+
+    ordered = isinstance(spec, OrderedCategorical) and spec.basis_kind != "spline"
+    return ordered or isinstance(spec, Piecewise | Polynomial)
 
 
 def on_level_stretch(spec: Any) -> bool:
@@ -1778,6 +1805,7 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
     )
     from superglm.features.missing import level_codes, takes_blanks
     from superglm.features.numeric import Numeric
+    from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.piecewise import Piecewise
     from superglm.features.polynomial import Polynomial
 
@@ -1789,13 +1817,15 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
         return np.concatenate([[constant], *slopes])
 
     products = NumericInteraction, PolynomialInteraction
-    kinds = (Numeric, Polynomial, Piecewise, *products) if together else (Numeric,)
+    kinds = (Numeric, Polynomial, Piecewise, *(products if together else ()))
     every = [*specs.items(), *interaction_specs.items()]
-    numbers = [name for name, spec in every if isinstance(spec, kinds)]
-    families: list[tuple] = []
-    if numbers:
-        at = places(0, numbers, numbers)[None]
-        families.append((numbers, numbers, None, at, np.flatnonzero(weights > 0.0)))
+    ordered = [[name] for name, spec in every if isinstance(spec, OrderedCategorical)]
+    live = np.flatnonzero(weights > 0.0)
+    families: list[tuple] = [
+        (names, names, None, places(0, names, names)[None], live)
+        for names in ([name for name, spec in every if isinstance(spec, kinds)], *ordered)
+        if names
+    ]
     by_factor: dict[str, list[str]] = {}
     for name, spec in interaction_specs.items():
         number, factor = spec.parent_names

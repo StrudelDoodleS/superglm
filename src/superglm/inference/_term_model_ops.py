@@ -149,6 +149,8 @@ def relativities(
             continue
 
         if "x" in raw:
+            of = groups, specs, interaction_specs, name, raw["x"]
+            separated, centre_on = level_flags(*of, centering=centering, flags=flags)
             df = pd.DataFrame(
                 {
                     "x": raw["x"],
@@ -166,9 +168,13 @@ def relativities(
                     specs,
                     interaction_specs,
                     center=center_se,
+                    flags=flags,
                     determines=_determinacy(name),
                 )
-            out[name] = _with_blank(name, _center_df(df), raw["x"] if center_se else None)
+            if separated is not None:
+                df["separated"] = separated
+            over = raw["x"] if centre_on is None else raw["x"][centre_on]
+            out[name] = _with_blank(name, _center_df(df, centre_on), over if center_se else None)
         elif "levels" in raw:
             levels = raw["levels"]
             rels = raw["relativities"]

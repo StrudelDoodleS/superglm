@@ -912,6 +912,7 @@ def _piecewise_block(model: SuperGLM, name: str, centering: str) -> RatingTableB
     ``base_relativity`` absorbs the shift under ``centering="mean"``.
     """
     ti = _main_effect_inference(model, name, centering)
+    marked = [] if ti.separated is None else [_fmt(x) for x in np.asarray(ti.x)[ti.separated]]
     return RatingTableBlock(
         name=name,
         kind="piecewise",
@@ -924,6 +925,7 @@ def _piecewise_block(model: SuperGLM, name: str, centering: str) -> RatingTableB
         ),
         extrapolation=model._specs[name].extrapolation,
         centering_shift=float(ti.centering_shift),
+        note=separated_block_note(model, name, marked),
     )
 
 
@@ -1242,7 +1244,13 @@ def _require_unsaturated_predictor_export(
 
     raw = predict_eta_raw_exact(model, frame, offset)
     stabilized = stabilize_eta(raw, model._link)
-    clipped = int(np.count_nonzero(raw != stabilized))
+    off = raw != stabilized
+    if (low := off & (raw < stabilized)).any():
+        # NEON: Rows at a level or range without claims read 0 either way, and the note names them.
+        from superglm.model.separated_levels import named_rows
+
+        off &= ~(low & named_rows(model, frame))
+    clipped = int(np.count_nonzero(off))
     if not clipped:
         return raw
 

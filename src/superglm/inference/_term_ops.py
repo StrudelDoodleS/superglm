@@ -698,9 +698,12 @@ class _TermReport:
         the result for the display between knots (``KnotCombinations``).
         """
         from superglm.inference.covariance import BinaryScaledCovariance
+        from superglm.model.separated_levels import level_flags
 
         raw = self.spec.reconstruct(self.beta_combined)
         knots = raw["knots"]
+        of = self.groups, self.specs, self.interaction_specs, self.name, knots
+        separated, centre_on = level_flags(*of, centering=self.centering)
         log_rel = raw["log_relativity"]
         Cov_active, exponent = self.Cov_active, 0
         if isinstance(Cov_active, BinaryScaledCovariance):
@@ -744,8 +747,10 @@ class _TermReport:
                 monotone=rules_of(self.spec).describe() or None,
                 alpha=self.alpha,
                 interval_df=df,
+                separated=separated,
             ),
             self.centering,
+            centre_on=centre_on,
         )
         combinations = None
         if inference.knot_covariance is not None and inference.se_log_relativity is not None:
@@ -759,7 +764,11 @@ class _TermReport:
                     [np.arange(g.start, g.end) for g in without_level(self.feature_groups)]
                 ),
                 center=inference.centering_mode == "mean",
+                centre_on=centre_on,
             )
+            if separated is not None:
+                errors = np.where(separated, np.nan, errors)
+                knot_cov = np.where(np.logical_or.outer(separated, separated), np.nan, knot_cov)
             if errors is not inference.se_log_relativity:
                 centre = np.asarray(inference.log_relativity)
                 ci_lo, ci_hi = self.interval(centre, errors, inference.interval_df)

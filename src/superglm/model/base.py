@@ -558,6 +558,12 @@ def _scored_eta(
                 separated_levels.append(named)
             if past := predicted_beyond(*told):
                 beyond.append(past)
+        elif not fitted and warn and getattr(term["spec"], "_separated_sets_at_fit", ()):
+            from superglm.model.separated_levels import predicted_ranges
+
+            told = term["name"], term["spec"], frame.column_array(term["name"])
+            met = predicted_ranges(model._groups, *told)
+            separated_levels += [("ranges", f"{term['name']!r} {label}") for label in met]
     if not fitted:
         from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
 

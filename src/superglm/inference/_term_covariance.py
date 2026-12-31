@@ -684,9 +684,11 @@ def withhold_undetermined_knots(
     columns: NDArray,
     *,
     center: bool,
+    centre_on: NDArray | None = None,
 ) -> tuple[NDArray, NDArray, KnotCombinations | None]:
     """``se`` and ``knot_covariance`` of a Piecewise term with each knot value ``determines``
-    leaves open blank (``withhold_undetermined`` on ``knot_map``, centred with ``center``),
+    leaves open blank (``withhold_undetermined`` on ``knot_map``, centred with ``center`` on
+    the knots ``centre_on``),
     and the ``KnotCombinations`` a display reads between knots, which keeps a ``FitRule``'s
     rule over data alone: ``None`` with none blank, or with any other rule.
 
@@ -698,7 +700,7 @@ def withhold_undetermined_knots(
         return se, knot_covariance, None
     rows = knot_map(spec)
     if center:
-        rows = rows - rows.mean(axis=0)
+        rows = rows - rows[slice(None) if centre_on is None else centre_on].mean(axis=0)
     shown = ~np.isnan(withhold_undetermined(se, determines, columns, rows)) | np.isnan(se)
     if shown.all():
         return se, knot_covariance, None
@@ -983,11 +985,18 @@ def feature_se_from_cov(
         )
 
     if isinstance(spec, Piecewise):
+        from superglm.model.separated_levels import level_flags
+
+        of = groups, dict(specs), dict(interaction_specs), name, spec._knots
+        separated, centre_on = level_flags(
+            *of, centering="mean" if center else "native", flags=flags
+        )
         M = knot_map(spec)
         if center:
-            M = M - M.mean(axis=0)
+            M = M - M[slice(None) if centre_on is None else centre_on].mean(axis=0)
         Q = M @ Cov_g
         se = np.sqrt(np.maximum(np.sum(Q * M, axis=1), 0.0))
+        se = se if separated is None else np.where(separated, np.nan, se)
         return withhold_undetermined(se, determines, columns, M)
 
     if isinstance(spec, Numeric):

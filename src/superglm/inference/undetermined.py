@@ -355,8 +355,9 @@ def claimless_rows(
         elif isinstance(spec, OrderedCategorical) and labels and frame is not None:
             found |= spec._rows_at(frame.column_array(name), labels)
         elif isinstance(spec, OrderedCategorical) and labels:
-            codes = [spec._fitted_specials.index(label) for label in labels]
-            found |= np.isin(spec._special_codes(free[name]), codes)
+            # The curve's own levels are among ``recorded_directions``.
+            codes = [at for at, level in enumerate(spec._fitted_specials) if level in labels]
+            found |= bool(codes) and np.isin(spec._special_codes(free[name]), codes)
     for spec in compiled.interaction_specs.values():
         masks = _cell_masks(spec, absent) if isinstance(spec, CategoricalInteraction) else {}
         if "no_claims" in masks:

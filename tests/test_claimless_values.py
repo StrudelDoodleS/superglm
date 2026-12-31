@@ -22,6 +22,7 @@ from superglm import (
     Categorical,
     Constraint,
     Numeric,
+    OrderedCategorical,
     Piecewise,
     Polynomial,
     RandomEffect,
@@ -670,6 +671,114 @@ def test_a_line_in_pieces_or_a_polynomial_that_runs_off(kind, values):
     _leaves_the_others_alone(model, others, X, y, gone, held=held)
     assert [type(message) for message in said] == [SeparationWarning]
     assert values in str(said[0])
+
+
+def _runs_off(kind, family="poisson", side=0.0, extra=False):
+    """NEON: ``(X, y, gone, term, rest)``: a book whose last ages or band answer ``side`` only, with
+    the curve that follows it and the one a fit without those rows takes."""
+    rng = np.random.default_rng(6)
+    X = pd.DataFrame({"age": rng.integers(18, 90, 3000).astype(float)})
+    X["band"] = np.array(list("abcde"), dtype=object)[np.digitize(X["age"], [30, 45, 60, 79])]
+    y, gone = _claims(rng, -0.6 + 0.01 * X["age"].to_numpy(), family), (X["age"] > 78).to_numpy()
+    if extra:  # A special level and blank rows, each with responses of its own.
+        at = rng.random(3000)
+        X.loc[at < 0.2, "band"] = "none"
+        X.loc[at < 0.1, "band"] = None
+        gone = gone & (at >= 0.2)
+    y[gone] = side
+    order, more = list("abcde"), {"specials": ["none"], "missing": "level"} if extra else {}
+    lines = {
+        "range": lambda whole: Piecewise(breaks=[30.0, 60.0, 78.0][: 2 + whole]),
+        "pieces": lambda whole: Piecewise(breaks=order[1 : 3 + whole]),
+        "powers": lambda whole: Polynomial(degree=3 + whole),
+    }
+    own, rest = (
+        lines[kind](whole)
+        if kind == "range"
+        else OrderedCategorical(
+            order=order[: 4 + whole], base="b", basis=lines[kind](whole), **more
+        )
+        for whole in (True, False)
+    )
+    return X, y, gone, own, rest
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "kind, family, side, extra",
+    [
+        ("range", "poisson", 0.0, False),
+        ("range", "binomial", 1.0, False),
+        ("pieces", "poisson", 0.0, False),
+        ("pieces", "poisson", 0.0, True),
+        ("powers", "binomial", 0.0, False),
+        ("powers", "binomial", 1.0, True),
+    ],
+)
+def test_a_curve_without_a_penalty_leaves_out_its_end_without_responses(
+    kind, family, side, extra, method
+):
+    """NEON: The fit, ``predict``, the tables and the errors treat a curve's end as a factor's level:
+    named, blank and out of the centre, while the others read as in the book without its rows."""
+    X, y, gone, own, rest = _runs_off(kind, family, side, extra)
+    name = "age" if kind == "range" else "band"
+    model = SuperGLM(family=family, features={name: own}, selection_penalty=0.0)
+    others = SuperGLM(family=family, features={name: rest}, selection_penalty=0.0)
+    _, said = said_by(lambda: getattr(model, method)(X, y))
+    said_by(lambda: getattr(others, method)(X[~gone], y[~gone]))
+    named = "'age' 79 to 89" if kind == "range" else "'band' level 'e'"
+    assert [type(told) for told in said] == [SeparationWarning] and named in str(said[0])
+    for rows, times in ((gone, 1), (~gone, 0)):
+        told = said_by(lambda rows=rows: model.predict(X[rows]))[1]
+        assert [type(one) for one in told] == [SeparationWarning] * times
+        assert all(named.replace("level 'e'", "levels e") in str(one) for one in told)
+    np.testing.assert_allclose(model.predict(X[~gone]), others.predict(X[~gone]), rtol=1e-6)
+    (_, error), _ = said_by(lambda: model.predict_link(X, se_fit=True))
+    np.testing.assert_array_equal(np.isnan(error), gone)
+    table, reference = (
+        m.relativities(with_se=True, centering="mean")[name] for m in (model, others)
+    )
+    kept = ~table["separated"].to_numpy()
+    assert kept.sum() == len(table) - 1 and np.isnan(table["se_log_relativity"][~kept]).all()
+    for column in ("log_relativity", "se_log_relativity"):
+        np.testing.assert_allclose(table[column][kept], reference[column], atol=2e-6)
+    report = model.term_inference(name, centering="mean")
+    np.testing.assert_allclose(report.log_relativity, table["log_relativity"])
+    np.testing.assert_allclose(report.se_log_relativity, table["se_log_relativity"])
+    refused = SuperGLM(
+        family=family, features={name: own}, selection_penalty=0.0, separation="error"
+    )
+    with pytest.raises(SeparationError):
+        getattr(refused, method)(X, y)
+
+
+@pytest.mark.parametrize("kind", ["range", "pieces", "powers"])
+def test_the_rating_table_names_a_curve_s_end_without_claims(kind):
+    """NEON: The note marks the end's factor, though ``predict`` clips the rows far along it."""
+    X, y, _, own, _ = _runs_off(kind)
+    name, marked = ("age", "89") if kind == "range" else ("band", "e")
+    model = SuperGLM(family="poisson", features={name: own}, selection_penalty=0.0)
+    payload, _ = said_by(lambda: model.fit(X, y).rating_table_payload(X, y))
+    (block,) = [b for b in payload.main_effects if b.name == name]
+    assert block.note is not None and block.note.startswith(f"Not estimates: {marked}. ")
+
+
+@pytest.mark.parametrize("kind", ["range", "pieces", "powers"])
+def test_a_distributional_fit_names_a_curve_s_end_without_claims(kind):
+    """NEON: ``SuperLSS`` says once at the fit and once at a quote what ``SuperGLM`` says."""
+    from superglm import SuperLSS
+    from superglm.distributional import PoissonLS
+
+    X, y, gone, own, _ = _runs_off(kind)
+    name = "age" if kind == "range" else "band"
+    model = SuperLSS(PoissonLS(), mean={name: own})
+    _, said = said_by(lambda: model.fit(X, y))
+    named = "'mean:age' 79 to 89" if kind == "range" else "'mean:band' level 'e'"
+    assert [named in str(told) for told in said if type(told) is SeparationWarning] == [True]
+    told = [said_by(lambda rows=rows: model.predict(X[rows]))[1] for rows in (gone, ~gone)]
+    assert [[type(one) for one in each] for each in told] == [[SeparationWarning], []]
+    (_, error), _ = said_by(lambda: model.predict_link(X, se_fit=True))
+    np.testing.assert_array_equal(np.isnan(np.ravel(error)), gone)
 
 
 @pytest.mark.parametrize("base", ["N", "S"])

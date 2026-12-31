@@ -14,6 +14,7 @@ import itertools
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -40,6 +41,7 @@ from superglm.diagnostics.separation import (
     format_factor_smooth_separation,
     format_separated_levels,
     format_separation_message,
+    is_free_curve,
     level_lines,
     scan_categorical_term,
     scan_interaction_term,
@@ -62,6 +64,7 @@ from superglm.distributional.layout import StackedLayout
 from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, ResponseBounds
 from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features import interaction
+from superglm.features.constraint import rules_of
 from superglm.features.driven_curves import driven_curves, predicted_on_driven
 from superglm.features.interaction import CategoricalInteraction
 from superglm.features.missing import BLOCK, numbers_of, valued
@@ -406,6 +409,7 @@ def scan_predictor_separation(
     free: list[NDArray] = []
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.
     from superglm.model.separated_levels import (
+        clear_separated_sets,
         record_separated_cells,
         record_separated_levels,
         record_separated_sets,
@@ -480,14 +484,14 @@ def scan_predictor_separation(
         blocked[0] = not predictor.intercept
         for g in predictor.compiled.groups:
             spec = predictor.compiled.specs.get(g.feature_name)
+            beside = g.subgroup_type in ("special", BLOCK)  # Levels off the curve have no penalty.
             blocked[1 + g.start : 1 + g.end] = not (
-                isinstance(spec, Numeric | None) or is_free_factor(spec)
+                beside
+                or isinstance(spec, Numeric | None)
+                or is_free_factor(spec)
+                or (is_free_curve(spec) and not any(r.mode == "fit" for r in rules_of(spec)))
             )
-        # Ordered special levels and blank-row levels can separate on their own, so mark them free
-        # for the joint check even though their parent terms are blocked in the slope scan.
         free.append(~blocked)
-        for g in predictor.compiled.groups:
-            free[-1][1 + g.start : 1 + g.end] |= g.subgroup_type in ("special", BLOCK)
         # For class families, test this class against all others, then the reference against all others.
         reads = [response]
         if at in joint:
@@ -515,6 +519,7 @@ def scan_predictor_separation(
         zip(compiled_tuple, named_later, scanned)
     ):
         own: list[SeparatedTerm] = []
+        clear_separated_sets(predictor.compiled.specs, predictor.compiled.interaction_specs)
         for record, spec, found in by_term:
             own.extend(found)
             record(spec, found)
@@ -650,18 +655,25 @@ def warn_on_separated_prediction(
         of = p.compiled.specs, p.compiled.interaction_specs
         driven += predicted_on_driven(*of, frame, f"{p.name}:")
     _warn_of_sets([p.compiled for p in asked], frame)
-    if not (recorded or driven):
-        return
-
     from superglm.model.separated_levels import (
         predicted_beyond,
+        predicted_ranges,
         predicted_separated_levels,
         warn_separated_predictions,
     )
 
+    met = [
+        ("ranges", f"{f'{p.name}:{name}'!r} {label}")
+        for p in asked
+        for name, spec in p.compiled.specs.items()
+        if getattr(spec, "_separated_sets_at_fit", ())
+        for label in predicted_ranges(p.compiled.groups, name, spec, frame.column_array(name))
+    ]
+    if not (recorded or driven or met):
+        return
     told = [(f"{at}:{name}", spec, frame.column_array(name)) for at, name, spec in recorded]
     warn_separated_predictions(
-        [hit for each in told if (hit := predicted_separated_levels(*each))],
+        [hit for each in told if (hit := predicted_separated_levels(*each))] + met,
         [past for each in told if (past := predicted_beyond(*each))],
         driven,
     )
@@ -685,8 +697,15 @@ def _warn_of_sets(compiled: list, frame: EagerFrame) -> None:
         NonEstimablePredictionWarning,
         non_estimable_message,
     )
+    from superglm.model.separated_levels import named_rows
 
-    rows = np.flatnonzero(np.any([rows_on_sets(own, frame) for own in moving], axis=0))
+    rows = np.any([rows_on_sets(own, frame) for own in moving], axis=0)
+    for own in moving if rows.any() else ():  # A level or range is named by its own warning.
+        view = SimpleNamespace(
+            _specs=own.specs, _interaction_specs=own.interaction_specs, _groups=own.groups
+        )
+        rows &= ~named_rows(view, frame)
+    rows = np.flatnonzero(rows)
     if rows.size:
         warn_caller(NonEstimablePredictionWarning(non_estimable_message(rows), rows))
 

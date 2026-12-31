@@ -1060,6 +1060,7 @@ def _scan_separation(
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.random_effect import is_free_factor
     from superglm.model.separated_levels import (
+        clear_separated_sets,
         record_separated_cells,
         record_separated_levels,
         record_separated_sets,
@@ -1067,7 +1068,7 @@ def _scan_separation(
         unnamed_curves,
     )
 
-    record_separated_sets(None, compiled.specs, compiled.interaction_specs, compiled.groups)
+    clear_separated_sets(compiled.specs, compiled.interaction_specs)
     for spec in compiled.specs.values():
         if isinstance(spec, OrderedCategorical) or is_free_factor(spec):
             record_separated_levels(spec)
@@ -1083,7 +1084,6 @@ def _scan_separation(
         SeparatedLevels,
         scan_categorical_term,
         scan_interaction_term,
-        scan_levels,
         separated_sets,
         separated_slopes,
         without_found,
@@ -1169,6 +1169,9 @@ def _scan_separation(
             cross_spec._bounded_groups_at_fit = bounded
     compiled.scan_codes.clear()
     blocked = np.zeros(1 + compiled.design.p, dtype=bool)
+    ruled = blocked[1:].copy()
+    if caps_enforced:
+        ruled = bounded_columns(compiled.specs, compiled.interaction_specs, compiled.groups)
     for g in compiled.groups:  # A reaching cap bounds a level's slope as well.
         name = str(g.feature_name)
         blocked[1 + g.start : 1 + g.end] = name in capped or (
@@ -1176,6 +1179,8 @@ def _scan_separation(
         )
         if caps_enforced and isinstance(spec := compiled.specs.get(name), Categorical):
             blocked[1 + g.start : 1 + g.end] |= spec._capped_levels()
+        elif g.feature_name in compiled.specs:
+            blocked[1 + g.start : 1 + g.end] |= ruled[g.sl]
     slopes = separated_slopes(
         compiled.specs,
         compiled.interaction_specs,
@@ -1187,15 +1192,7 @@ def _scan_separation(
         blocked,
     )
     findings += record_separated_slopes(slopes, compiled.specs, compiled.interaction_specs, X)
-    if caps_enforced:
-        blocked[1:] |= bounded_columns(compiled.specs, compiled.interaction_specs, compiled.groups)
-    for g, matrix in zip(compiled.groups, compiled.design.group_matrices, strict=True):
-        spec: Any = compiled.specs.get(g.feature_name)
-        if g.subgroup_type == "special" and not blocked[1 + g.start : 1 + g.end].any():
-            of = spec._fitted_specials, spec._special_codes(matrix), y, sample_weight, boundaries
-            found = scan_levels(str(g.feature_name), *of, kind="specials")
-            findings.extend(found)
-            record_separated_levels(spec, found)
+    blocked[1:] |= ruled
     of = compiled.specs, compiled.interaction_specs, compiled.groups
     left = without_found(sample_weight, findings)
     sets = separated_sets(*of, compiled.design, y, left, boundaries, blocked)
