@@ -75,7 +75,7 @@ from superglm.features.ordered_categorical import (
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
-from superglm.model.fit_state import given_weights
+from superglm.model.fit_state import given_weights, without_rows
 from superglm.offset_input import offset_frame
 from superglm.screening import (
     numeric_cat_factor,
@@ -1273,8 +1273,8 @@ def screen_interactions(
                 weights_inherited = True
         elif getattr(model, "_fit_used_weights", False):
             raise ValueError(
-                "the model was fitted with non-unit sample_weight but its fit state was "
-                "released (retain_fit_state=False); pass sample_weight explicitly"
+                "the model was fitted with non-unit sample_weight, which "
+                f"{without_rows(model)[0]} released; pass sample_weight explicitly"
             )
     weights = (
         np.ones_like(y) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
@@ -1363,8 +1363,8 @@ def screen_interactions(
         offset_inherited = offset is not None
         if offset is None and getattr(model, "_fit_used_offset", False):
             raise ValueError(
-                "the model was fitted with an offset but its fit state was released "
-                "(retain_fit_state=False); pass offset explicitly"
+                f"the model was fitted with an offset, which {without_rows(model)[0]} "
+                "released; pass offset explicitly"
             )
     if weights_inherited or offset_inherited:
         # Inherited arrays are in TRAINING row order; a reordered or edited

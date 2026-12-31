@@ -1040,6 +1040,89 @@ class SuperGLM:
                     arguments=arguments,
                 )
 
+    def update(
+        self,
+        X: FrameLike,
+        y: NDArray,
+        sample_weight: NDArray | None = None,
+        offset: NDArray | None = None,
+        *,
+        last: int | None = None,
+        half_life: float | None = None,
+        replace: bool = False,
+    ) -> SuperGLM:
+        """Refit a Gaussian identity-link model from new rows alone, matching ``fit_reml()``.
+
+        Use this when a model fitted with :meth:`fit_reml` is refitted repeatedly as new batches
+        arrive and you want the same fit over all rows kept without re-reading the old rows. It
+        requires ``family="gaussian"`` with the identity link, because only then can old rows be
+        replaced by weighted sums; cost scales with the labels kept and column count rather than
+        total real rows, and old rows need not be kept on disk.
+
+        The model retains at most ``q + 2`` squeezed rows per label of the ``cluster=`` column
+        (or in total without ``cluster=``) for ``q`` raw columns, and pickling saves them so the
+        next update can load from a file. After updating, the model matches :meth:`fit_reml` on
+        all rows kept using the first fit's knots, known levels and boundaries.
+
+        The updated model retains no training rows, as after ``retain_fit_state=False``: methods
+        that read training rows raise an error asking for a refit, and ``free_levels_model_`` is
+        ``None``. Under ``discrete=True``, covariates are read exactly, not binned.
+        Values outside the first fit's range follow :meth:`predict`, and a level whose last rows
+        have left predicts as the base level until it returns.
+
+        Parameters
+        ----------
+        X : pandas or eager Polars DataFrame
+            The new rows, with the same columns supplied to :meth:`fit_reml`.
+        y : array-like
+            Responses for the new rows.
+        sample_weight : array-like, optional
+            Sample weights for the new rows, interpreted under the model's ``weight_semantics``.
+        offset : array-like, optional
+            Offsets for the new rows.
+        last : int, optional
+            Keep only the newest ``last`` labels of the ``cluster=`` column once the new rows are
+            added. Older labels are dropped permanently for subsequent updates as well.
+        half_life : float, optional
+            Exponential fade over ``cluster=`` labels: a label ``k`` labels before the newest
+            receives weight ``0.5 ** (k / half_life)``. Applies to this fit only; the stored
+            squeezed rows remain unfaded.
+        replace : bool, default False
+            Replace all held rows for incoming ``cluster=`` labels with the new rows (for
+            example, after revising an earlier date). Supplying only zero-weight rows for a label
+            withdraws it. When ``False``, passing a label already held raises ``ValueError``.
+
+        Returns
+        -------
+        SuperGLM
+            The updated model (``self``). A refused call leaves the model unchanged.
+
+        See Also
+        --------
+        fit_reml : The first fit, from real rows.
+        """
+        from superglm.diagnostics.separation import disclosure_scope
+        from superglm.model import update_ops
+        from superglm.solvers.centered_system import reuse_data_factors
+
+        with (
+            fit_record(self, "update", locals()),
+            solver_blas_threads(),
+            self._parallel_scope(),
+            reuse_data_factors(),
+            disclosure_scope(self),
+        ):
+            return update_ops.update(
+                self,
+                X,
+                y,
+                sample_weight,
+                offset,
+                last=last,
+                half_life=half_life,
+                replace=replace,
+            )
+
     def fit_ncv(
         self,
         X: FrameLike,
@@ -1854,11 +1937,6 @@ class SuperGLM:
         """
         if self._result is None:
             raise RuntimeError("Model must be fitted before calling design_summary().")
-        if self._dm is None:
-            raise RuntimeError(
-                "retain_fit_state=False discarded the fitted design; refit with "
-                "retain_fit_state=True before calling design_summary()."
-            )
         from superglm.model.design_summary import build_design_summary
 
         return build_design_summary(self)

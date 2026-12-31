@@ -113,8 +113,8 @@ _BLOCK = 1 << 16
 _TINY = np.finfo(np.float64).tiny
 
 NOT_RETAINED = (
-    "{0}=False discarded the design and response that curve_check() reads; "
-    "refit with {0}=True before calling curve_check()."
+    "{0} discarded the design and response that curve_check() reads; "
+    "{1} before calling curve_check()."
 )
 EDITED = (
     "Model was edited by hand or rescored on other rows, so its scores are not those of a fit; "
@@ -1292,7 +1292,7 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     from superglm.distributions import scale_is_known
     from superglm.model import fit_method
     from superglm.model.cluster_ops import read_clusters
-    from superglm.model.fit_state import fitted_lambda2
+    from superglm.model.fit_state import fitted_lambda2, without_rows
     from superglm.model.reml_execute import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.model.reml_finalize import variance_component_scale
     from superglm.model.report_ops import shape_repaired_feature_names
@@ -1302,7 +1302,7 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     if model._result is None:
         raise RuntimeError("Model must be fitted before calling curve_check().")
     if model._dm is None or model._fit_weights is None or model._fit_data_guard is None:
-        raise RuntimeError(NOT_RETAINED.format("retain_fit_state"))
+        raise RuntimeError(NOT_RETAINED.format(*without_rows(model)))
     # Older saved models may lack a fit geometry guard; check vector hashes only when one is stored.
     guard = getattr(model, "_fit_geometry_guard", None)
     if getattr(model, "_editor_inference_stale", False) or not (
@@ -1390,7 +1390,7 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
     fitted = model._require_fitted()
     state = fitted.fit_state
     if state.retained_rows is None:
-        raise RuntimeError(NOT_RETAINED.format("retain_rows"))
+        raise RuntimeError(NOT_RETAINED.format("retain_rows=False", "refit with retain_rows=True"))
     if state.hand_edit is not None:
         raise RuntimeError(EDITED)
     rows, weights = _LssRows(fitted), state.retained_rows.likelihood_weights

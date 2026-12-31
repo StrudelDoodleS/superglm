@@ -13,7 +13,7 @@ single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import cast
 
@@ -207,11 +207,31 @@ class Mode:
         return self.levels.information / self.data[0, 0]
 
     @cached_property
+    def spread(self) -> NDArray[np.float64]:
+        """Total curvature, followed by each slope's curvature-weighted sum of squares.
+
+        Sums are centred on each column's mean, except for the solved-out random-effect levels.
+        """
+        size = self._every(np.diag(self.data)[1:], self.levels.information)
+        size[0] = self.data[0, 0]
+        return size
+
+    @cached_property
     def empty(self) -> NDArray[np.bool_]:
         """Flag slopes of ``(intercept, all slopes)`` with no curvature on positive-weight rows."""
-        size = self._every(np.diag(self.data)[1:], self.levels.information)
-        size[0] = 1.0
-        return size <= 0.0
+        return np.append(False, self.spread[1:] <= 0.0)
+
+    def without(self, columns: NDArray[np.bool_]) -> Mode:
+        """Return a copy with ``columns`` of ``(intercept, slopes)`` zeroed out of the design."""
+        gone = columns[self.others]
+        if not np.any(gone):
+            return self
+        data, penalty, met = (np.array(x) for x in (self.data, self.penalty, self.levels.met))
+        for each in (data, penalty):
+            each[gone], each[:, gone] = 0.0, 0.0
+        met[:, gone] = 0.0
+        found = replace(self, data=data, penalty=penalty, levels=replace(self.levels, met=met))
+        return replace(found, inverse=_inverse(found.told + penalty))
 
     @cached_property
     def precision(self) -> NDArray[np.float64]:
@@ -341,15 +361,37 @@ class Mode:
         own = self.pull[:-1] + np.sum(lifted @ self.inverse * lifted, axis=1)
         return float(np.sum(np.diag(penalty) * own))
 
-    def against_data(self, at: slice, penalty: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Eigenvalues of ``penalty`` relative to the data information on columns ``at`` alone."""
+    def against_data(self, at: slice, penalty: NDArray, rank: int) -> NDArray[np.float64]:
+        """Return generalised eigenvalues of ``penalty`` against the data block on ``at`` alone.
+
+        Returns one value for each of the penalty's ``rank`` directions. A tiny ridge keeps the
+        data block invertible; directions where the ridge supplies at least half the denominator
+        carry no data information (such as the penalised part of a curve on a two-valued column)
+        and are returned as ``inf``.
+        """
         (part,), mine = self.parts([Part(at, penalty)])
         if mine is not None:
-            least = 1e-12 * max(float(np.mean(self.levels.information)), 1e-300)
-            return np.sort(np.diag(penalty) / (self.levels.information + least))
-        data = np.array(self.data[part.at, part.at])
-        data[np.diag_indices_from(data)] += 1e-12 * max(float(np.trace(data)) / len(data), 1e-300)
-        return scipy.linalg.eigh(penalty, data, eigvals_only=True, check_finite=False)
+            data = self.levels.information
+            least = 1e-12 * max(float(np.mean(data)), 1e-300)
+            values, own = np.diag(penalty) / (data + least), data / (data + least)
+        else:
+            data = np.array(self.data[part.at, part.at])
+            least = 1e-12 * max(float(np.trace(data)) / len(data), 1e-300)
+            data[np.diag_indices_from(data)] += least
+            values, axes = scipy.linalg.eigh(penalty, data, check_finite=False)
+            own = 1.0 - least * np.sum(axes**2, axis=0)
+        found = np.argsort(values)[len(values) - rank :]
+        return np.where(own[found] > 0.5, values[found], np.inf)
+
+    @cached_property
+    def freedom(self) -> NDArray[np.float64]:
+        """Per-column effective degrees of freedom over ``(intercept, slopes)``.
+
+        Computed on the core columns ``o`` via ``diag(C^+ told)``; returns ``0`` on the intercept
+        and on solved-out ``levels``.
+        """
+        own = np.sum(self.inverse * self.told, axis=1)
+        return self._every(own[1:], np.zeros(self.levels.count))
 
     @cached_property
     def half(self) -> NDArray[np.float64]:

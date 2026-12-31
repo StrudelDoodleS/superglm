@@ -15,7 +15,12 @@ from scipy.special import digamma, gammaln, polygamma, zeta
 
 from superglm._tweedie import TweedieRows, solve_log_phi
 from superglm._utils import declared
-from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
+from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
+    FREQUENCY_WEIGHTS,
+    PRIOR_WEIGHTS,
+    SummedRows,
+)
 
 _GAMMA_ASYMPTOTIC_SHAPE = 100.0
 
@@ -297,6 +302,8 @@ def gaussian_saturated_log_weight(sample_weight: NDArray, *, weight_semantics: s
         )
     if weight_semantics != PRIOR_WEIGHTS:
         return 0.0
+    if isinstance(weight_semantics, SummedRows):
+        return 0.5 * weight_semantics.logs
     weights = np.asarray(sample_weight, dtype=np.float64)
     return float(0.5 * np.sum(np.log(weights[weights > 0.0]), dtype=np.float64))
 

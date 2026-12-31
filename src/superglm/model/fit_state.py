@@ -71,6 +71,13 @@ def given_weights(model):
     return np.ones(len(weights)) if given is None else given
 
 
+def without_rows(model) -> tuple[str, str]:
+    """Return ``(cause, remedy)`` text explaining why ``model`` lacks retained rows and design."""
+    if getattr(model, "_squeezed_rows", None) is not None:
+        return "update(), which keeps only sums of the rows,", "call fit_reml() on the rows to keep"
+    return "retain_fit_state=False", "refit with retain_fit_state=True"
+
+
 def fitted_lambda2(model):
     """Return smoothing parameters belonging to the current fitted result."""
     state = getattr(model, "_fit_state", None)
@@ -334,6 +341,8 @@ class ModelConfig:
             "_change_points": None,
             # Persisted shared-noise results (``SharedNoise``), or None without ``cluster=``.
             "_shared_noise": None,
+            # The rows ``update()`` added up (``squeezed_layout.Kept``), or None.
+            "_squeezed_rows": None,
             "_prediction_plan": None,
             "_fit_mu": None,
             "_fit_null_mu": None,
@@ -1351,6 +1360,7 @@ _RELEASED_AT_REFIT = (
     "_fit_mu",
     "_fit_null_mu",
     "_fit_metrics_cache",
+    "_squeezed_rows",
 )
 
 

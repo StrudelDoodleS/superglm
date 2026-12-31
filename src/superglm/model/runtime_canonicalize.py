@@ -184,6 +184,9 @@ def _runtime_training_feature_column_means(
 
     Excludes blank rows so curve centring uses only non-blank observations.
     """
+    prepared = getattr(model, "_prepared_rows", None)
+    if prepared is not None:  # Squeezed rows have no values, only the real rows' averages.
+        return prepared.column_means(feature_name, spec)
     X_ref = model._fit_X_ref
     if X_ref is None:
         raise RuntimeError("Training feature reference is required for runtime canonicalization")

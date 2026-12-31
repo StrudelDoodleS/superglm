@@ -1562,10 +1562,13 @@ class ModelMetrics:
         - active_groups: list of GroupSlice for active groups (re-indexed to X_a columns)
         """
         if self._dm is None and not self._uses_compact_fit_inference:
+            from superglm.model.fit_state import without_rows
+
+            cause, remedy = without_rows(self._model)
             raise RuntimeError(
-                "retain_fit_state=False discarded the fitted design and the requested "
-                "inference geometry does not match the fit geometry; refit with "
-                "retain_fit_state=True for diagnostics on alternate rows, weights, or offsets"
+                f"{cause} discarded the fitted design and the requested inference geometry does "
+                f"not match the fit geometry; {remedy} for diagnostics on alternate rows, "
+                "weights, or offsets"
             )
         beta = self._result.beta
         rank_info = getattr(self._result, "rank_info", None)

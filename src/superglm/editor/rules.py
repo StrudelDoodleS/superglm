@@ -62,7 +62,7 @@ from superglm.features.rebuild import (
     rebuilt_categorical,
     source_spline,
 )
-from superglm.model.fit_state import given_weights
+from superglm.model.fit_state import given_weights, without_rows
 from superglm.model.runtime_canonicalize import recentred_by_a_refit
 from superglm.model_code import term_block
 from superglm.solvers.dispersion import model_weight_semantics
@@ -104,7 +104,7 @@ _RAN_OFF = (
 )
 _RELEASED = (
     "A cap or step limit that holds with {term!r}'s interactions starts at numbers read off the "
-    "fit's design, which retain_fit_state=False released; refit with retain_fit_state=True, or "
+    "fit's design, which {cause} released; {remedy}, or "
     "set the rule in code."
 )
 _STRETCH_KINDS = ("increasing", "decreasing", "convex", "concave", "flat")
@@ -445,7 +445,8 @@ def _fit_rows(model, name: str, spec, rules, mean=None) -> tuple[NDArray, NDArra
     held = [replace(g, constraints=rows if g.name == str(label) else None) for g in groups]
     if rules.reaches_interactions:
         if design is None:
-            raise ValueError(_RELEASED.format(term=name))
+            cause, remedy = without_rows(model)
+            raise ValueError(_RELEASED.format(term=name, cause=cause, remedy=remedy))
         specs = {**specs, label: probe}
         attach_reaching_rows(
             specs, interactions, held, design.group_matrices, terms=[label], warn=False

@@ -2751,7 +2751,10 @@ def _prime_fit_caches(
         model._fit_stats = replace(model._fit_stats, **nothing)
     model._fit_mu = mu
     model._fit_null_mu = null_mu
-    record_claims([(model._specs, ())], X_ref, y_arr, model._fit_weights, lambda: mu)
+    if (prepared := getattr(model, "_prepared_rows", None)) is not None:
+        prepared.record_blanks(mu)
+    else:
+        record_claims([(model._specs, ())], X_ref, y_arr, model._fit_weights, lambda: mu)
     nb_profile_result = getattr(model, "_nb_profile_result", None)
     if nb_profile_result is not None:
         model._nb_profile_result = nb_profile_result._at_mean(y_arr, mu, model._fit_weights)
@@ -4278,7 +4281,10 @@ def _fit_reml_in_workspace(
 
     _t0 = _time.perf_counter()
     _design_cache = getattr(model, "_profile_design_cache", None)
-    if isinstance(_design_cache, dict):
+    prepared = getattr(model, "_prepared_rows", None)
+    if prepared is not None:  # ``SuperGLM.update`` hands the fit a design on squeezed rows.
+        y, sample_weight, offset = prepared.install(model)
+    elif isinstance(_design_cache, dict):
         y, sample_weight, offset = _fetch_or_build_design(
             model, X, y, sample_weight, offset, _design_cache
         )
@@ -4479,11 +4485,14 @@ def _fit_reml_in_workspace(
                 estimated_names=estimated_names,
             )
 
+        search_rows = y, sample_weight if hold is None else hold.weights, offset_arr
+        if prepared is not None:
+            search_rows = prepared.begin_search(model)
         best = optimize_reml_best(
             model,
-            y=y,
-            sample_weight=sample_weight if hold is None else hold.weights,
-            offset_arr=offset_arr,
+            y=search_rows[0],
+            sample_weight=search_rows[1],
+            offset_arr=search_rows[2],
             reml_groups=reml_groups,
             penalty_ranks=penalty_ranks,
             lambdas=lambdas,
@@ -4507,6 +4516,8 @@ def _fit_reml_in_workspace(
             and not (_qp_passthrough and model._change_points is not None),
             finish=finish if _qp_passthrough else None,
         )
+        if prepared is not None:
+            prepared.end_search(model)
         if clusters is not None:
             best = settle(
                 model,

@@ -38,6 +38,7 @@ from superglm.model.fit_state import (
     FittedStateRevision,
     move_public_intercept,
     publish_revised_coefficients,
+    without_rows,
 )
 from superglm.model.separated_levels import separated_labels
 from superglm.solvers.dispersion import model_weight_semantics
@@ -201,7 +202,7 @@ def apply_edits_to_model_copy_with_data(
     if changed_terms and not has_explicit_rows and not has_retained_rows:
         raise RuntimeError(
             "Applying a curve changed by hand needs scoring data: supply both X and y, "
-            "or refit with retain_fit_state=True."
+            f"or {without_rows(model)[1]}."
         )
     copied_model = _copy_model_for_editor_edits(
         model,

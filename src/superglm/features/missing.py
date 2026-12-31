@@ -364,6 +364,14 @@ def require_value(name: Hashable, weight: NDArray) -> None:
         raise ValueError(f"X column {name!r} has no row with a value: did a join fail?")
 
 
+def require_pair(names: tuple, there: bool) -> None:
+    """Raise ``ValueError`` if interaction ``names`` has no row with non-blank values in both."""
+    if not there:
+        raise ValueError(
+            f"Interaction {names}: no row has a value in both columns; drop the interaction."
+        )
+
+
 def with_level(spec: Any, x: NDArray, columns: NDArray) -> NDArray:
     """Append the blank-row indicator column to ``columns`` when ``spec`` has a fitted level."""
     if not has_level(spec):

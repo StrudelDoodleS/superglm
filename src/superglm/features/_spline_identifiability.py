@@ -35,13 +35,26 @@ def build_identifiability_projection(
         if not np.any(weights > 0.0):
             raise ValueError("geometry_weight must retain at least one spline row")
         counts = _bincount_levels(inverse, weights, basis.shape[0])
-    constraint = counts @ basis
+    return _leaving_out(counts @ basis, constraint_projection)
+
+
+def _leaving_out(constraint: NDArray, constraint_projection: NDArray | None) -> NDArray | None:
+    """Restrict ``constraint_projection`` to the subspace orthogonal to ``constraint``."""
     if np.linalg.norm(constraint) < 1e-12:
         return constraint_projection
 
     q, _ = np.linalg.qr(constraint.reshape(-1, 1), mode="complete")
     z = q[:, 1:]
     return z if constraint_projection is None else constraint_projection @ z
+
+
+def projection_centred_on(total: NDArray, constraint_projection: NDArray | None) -> NDArray | None:
+    """Compute ``build_identifiability_projection`` from the summed raw basis vector ``total``."""
+    if constraint_projection is None:
+        return _leaving_out(total, None) if len(total) > 1 else None
+    if constraint_projection.shape[1] <= 1:
+        return constraint_projection
+    return _leaving_out(total @ constraint_projection, constraint_projection)
 
 
 def apply_identifiability(
@@ -161,5 +174,6 @@ __all__ = [
     "build_identifiability_projection",
     "build_identifiability_projection_for_spec",
     "null_explicit_coordinates",
+    "projection_centred_on",
     "term_null_basis",
 ]

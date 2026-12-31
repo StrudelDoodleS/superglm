@@ -733,6 +733,47 @@ class Categorical(RuledTerm):
         averaged = takes_blanks(self) and self._levels[-1] == LEVEL
         if averaged and self.missing == "level":
             averaged = not (effective[-1] if self._blank is None else self._blank.fitted)
+        emitted = self._place_levels(
+            effective,
+            averaged,
+            sample_weight,
+            stacklevel=stacklevel + 1,
+            feature_name=feature_name,
+        )
+        n_levels = len(self._non_base)
+        remap = np.full(len(self._levels), -1, dtype=np.intp)
+        remap[emitted] = np.arange(n_levels, dtype=np.intp)
+        from superglm._row_arrays import row_take
+
+        cat_codes = row_take(remap, codes)
+
+        info = GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes)
+        if averaged:
+            bounded = self._bounded_levels()
+            held = [level in bounded for level in self._levels]
+            row = shares(effective, codes, informative, held)[emitted]
+            self._blank = replace(self._blank or Blank(False, None, 0), row=row)
+            blank = codes == len(self._levels) - 1
+            info.row_support = coded_support(cat_codes, blank, row) if blank.any() else None
+        if self._constraint_rules:
+            info.constraints = self._build_monotone_constraints_raw()
+            info.monotone_engine = "qp"
+        return info, codes
+
+    def _place_levels(
+        self,
+        effective: NDArray[np.float64],
+        averaged: bool,
+        sample_weight: NDArray | None,
+        *,
+        stacklevel: int = 2,
+        feature_name: str | None = None,
+    ) -> list[int]:
+        """Resolve base, pinned and non-base levels, returning emitted indices into ``_levels``.
+
+        Mutates ``effective`` in place: when ``averaged`` is true, the trailing ``"(missing)"``
+        level is zeroed so it gets no column and reads the average row instead.
+        """
         if averaged:
             effective[-1] = 0.0
         observed = effective > 0.0
@@ -770,25 +811,7 @@ class Categorical(RuledTerm):
                 f"term cannot be identified from this data; widen the training "
                 f"slice or drop the term."
             )
-        n_levels = len(self._non_base)
-        remap = np.full(len(self._levels), -1, dtype=np.intp)
-        remap[emitted] = np.arange(n_levels, dtype=np.intp)
-        from superglm._row_arrays import row_take
-
-        cat_codes = row_take(remap, codes)
-
-        info = GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes)
-        if averaged:
-            bounded = self._bounded_levels()
-            held = [level in bounded for level in self._levels]
-            row = shares(effective, codes, informative, held)[emitted]
-            self._blank = replace(self._blank or Blank(False, None, 0), row=row)
-            blank = codes == len(observed) - 1
-            info.row_support = coded_support(cat_codes, blank, row) if blank.any() else None
-        if self._constraint_rules:
-            info.constraints = self._build_monotone_constraints_raw()
-            info.monotone_engine = "qp"
-        return info, codes
+        return emitted
 
     def _require_unseen_group(self) -> None:
         """Refuse an ``unseen`` group this fit cannot route new levels to."""
@@ -832,7 +855,7 @@ class Categorical(RuledTerm):
         policy = None
         if self._pinned_base is not None:
             requested = self._pinned_base
-        elif self._base_level and self._base_level in self._levels:
+        elif self._base_level != "" and self._base_level in self._levels:  # 0 is a level, too.
             # Reuse from a prior build on this spec: refitting one spec object
             # must not silently move the coefficient identity.
             requested = self._base_level

@@ -1798,21 +1798,7 @@ class OrderedCategorical:
             effective = special_mask.sum(axis=0).astype(np.float64)
         else:
             effective = np.asarray(reporting_weight, dtype=np.float64).ravel() @ special_mask
-        self._active_specials = [j for j in range(len(self._specials)) if effective[j] > 0.0]
-        self._pinned_specials = [
-            self._special_display[j] for j in range(len(self._specials)) if not effective[j] > 0.0
-        ]
-        if self._pinned_specials:
-            warn_feature(
-                f"OrderedCategorical special level(s) "
-                f"{sorted(self._pinned_specials, key=str)} have no effective training rows "
-                "and are pinned to zero contribution for this fit: no indicator column is "
-                "emitted for them. Each remains a known level, and its rows predict with no "
-                "contribution from this term. Supply rows carrying weight, or drop the "
-                "level from specials=.",
-                feature_name,
-                stacklevel=2,
-            )
+        self._place_specials(effective, feature_name)
 
         # The identifiability constraint is a column sum over present rows, so
         # the spline is built only on the rows its block is nonzero on.
@@ -1856,6 +1842,24 @@ class OrderedCategorical:
             projection=None,
         )
         return [spline_info, special_info]
+
+    def _place_specials(self, effective: NDArray[np.float64], feature_name: str | None) -> None:
+        """Activate specials with positive ``effective`` counts or weight, pinning absent ones."""
+        self._active_specials = [j for j in range(len(self._specials)) if effective[j] > 0.0]
+        self._pinned_specials = [
+            self._special_display[j] for j in range(len(self._specials)) if not effective[j] > 0.0
+        ]
+        if self._pinned_specials:
+            warn_feature(
+                f"OrderedCategorical special level(s) "
+                f"{sorted(self._pinned_specials, key=str)} have no effective training rows "
+                "and are pinned to zero contribution for this fit: no indicator column is "
+                "emitted for them. Each remains a known level, and its rows predict with no "
+                "contribution from this term. Supply rows carrying weight, or drop the "
+                "level from specials=.",
+                feature_name,
+                stacklevel=3,
+            )
 
     def _shares(
         self, x: NDArray, weight: NDArray | None, informative: Sequence[NDArray[np.bool_]]

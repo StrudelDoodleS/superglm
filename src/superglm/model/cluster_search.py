@@ -3,8 +3,9 @@
 ``settle`` starts from REML's smoothing parameters and adjusts them until each curve matches the
 noise its clusters show, refitting as it goes. ``Rows`` fits the coefficient mode at given
 smoothing parameters; ``curves_of`` lists the smoothing components, ``inside_columns`` flags
-levels lying within one cluster (or one run under ``horizon=``), and ``whole_factors`` gives the
-noise factor each smoothing parameter was chosen with.
+levels lying within one cluster (or one run under ``horizon=``), ``whole_factors`` gives the
+noise factor each smoothing parameter was chosen with, and ``bends_told`` flags curves whose
+penalised part carries data information beside the other columns.
 
 Not here: the fitted mode (``reml.cluster_mode``), cluster noise measurement
 (``reml.cluster_noise``), errors of levels within one cluster (``reml.cluster_inside``), pre-fit
@@ -28,14 +29,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._lambda_box import LambdaBox
+from superglm._lambda_box import LAMBDA_FLOOR, LambdaBox
 from superglm.distributions import scale_is_known
-from superglm.group_matrix import DesignMatrix
+from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.reml.cluster_allowance import likeliest
 from superglm.reml.cluster_mode import Mode, Part, has_levels
 from superglm.reml.cluster_noise import Clusters, Noise, measure, noise_factors, told_by
@@ -46,7 +48,7 @@ from superglm.reml.penalty_algebra import (
     penalty_logdet,
 )
 from superglm.solvers.centered_system import _FisherDataReuse, _InitialDataReuse
-from superglm.solvers.dispersion import model_weight_semantics
+from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import (
     centred_warm_start,
@@ -63,6 +65,10 @@ _MOST_STEPS = 100
 _PATIENCE = 10
 # Penalised-part df threshold below which a curve is effectively straight.
 _STRAIGHT = 0.01
+# Share of the df its penalty can take that a curve must keep for the rows to inform it. In 372 random
+# models, some with several penalties on one curve, it was at most 2e-8 where they do not (rounding
+# alone) and at least 6e-5 where they do.
+TOLD = 1e-6
 
 
 # ── a fit at given smoothing ──────────────────────────────────────────────────
@@ -122,7 +128,33 @@ class Rows:
             # No downstream reader here needs compensated centred-intercept accuracy.
             _compensate_centred_intercept=False,
         )
-        return solved[0], self._mode(lambdas, solved[0], None if beside else solved[1], cache)
+        mode = self._mode(lambdas, solved[0], None if beside else solved[1], cache)
+        return solved[0], mode.without(self.unseen(mode))
+
+    @cached_property
+    def _sizes(self) -> list[tuple[slice, float]]:
+        """Return ``(slice, penalty_trace)`` in ``(intercept, slopes)`` for each curve component."""
+        found = []
+        for each in self.penalties:
+            matrix = self.design.group_matrices[each.group_index]
+            if not isinstance(matrix, CategoricalGroupMatrix):
+                size = float(np.trace(penalty_component_dense_matrix(each, matrix)))
+                found.append((slice(1 + each.group_sl.start, 1 + each.group_sl.stop), size))
+        return found
+
+    def unseen(self, mode: Mode) -> NDArray[np.bool_]:
+        """Flag columns of ``(intercept, slopes)`` belonging to curves with no real data variation.
+
+        A curve on a constant column (or crossed with a constant number) is straight even at
+        ``LAMBDA_FLOOR``; excluding its columns stops floating-point rounding from driving the
+        shared-noise step.
+        """
+        spread = mode.spread
+        rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
+        found, unit = np.zeros(len(spread), dtype=bool), spread[0] / rows
+        for at, size in self._sizes:
+            found[at] |= np.sum(spread[at]) <= _STRAIGHT * LAMBDA_FLOOR * unit * size
+        return found
 
     def _mode(self, lambdas, result, slopes, cache) -> Mode:
         """Build a ``Mode`` from the solved fit.
@@ -351,8 +383,12 @@ def settle(
     judged = [curve.judged for curve in curves]
     weights = np.array([float(best.lambdas[curve.name]) for curve in curves])
     result, mode = rows.fit(best.lambdas, best.pirls_result)
+    unseen = rows.unseen(mode)
+    free &= [not np.all(unseen[curve.at]) for curve in curves]
     box = best.lambda_box if isinstance(best.lambda_box, LambdaBox) else LambdaBox()
-    most = np.array([_straight(mode, curve, box.ceiling) for curve in curves])
+    most = np.full(len(curves), box.ceiling)
+    for j in np.flatnonzero(free).tolist():
+        most[j] = _straight(mode, curves[j], box.ceiling)
     neutral = np.zeros(len(curves))
     if best.converged:
         own = _step(rows, mode, curves, weights, None, free)[0]
@@ -371,6 +407,7 @@ def settle(
             weights[j] = min(found, most[j])
         result, mode = rows.fit(_named(curves, weights), result)
         noise = measure(mode, clusters, judged)[0]
+    free &= bends_told(rows, mode, curves, weights)
     at = np.log(np.where(free, weights, 1.0))
     seen = at
     search, steps = _Search(np.log(box.floor), np.log(np.where(free, most, 1.0)), free), 0
@@ -487,19 +524,39 @@ def _straight(mode: Mode, curve: _Curve, ceiling: float) -> float:
     """Return the smoothing parameter leaving ``_STRAIGHT`` df in the curve's penalised part.
 
     Evaluated on the curve's own columns alone, which can only overstate df, so the full fit
-    never retains more df.
+    never retains more df. Returns ``ceiling`` when no penalty direction carries data
+    information (or the curve is unpenalised).
     """
-    root = curve.whole.root
-    if not len(root):
-        return ceiling
-    values = np.sort(mode.against_data(curve.at, curve.penalty))[-len(root) :]
+    values = mode.against_data(curve.at, curve.penalty, len(curve.whole.root))
     values = values[values > 0.0]
+    if not np.any(np.isfinite(values)):
+        return ceiling
     low, high = -60.0, float(np.log(ceiling))
     for _ in range(60):
         middle = 0.5 * (low + high)
         left = float(np.sum(1.0 / (1.0 + np.exp(middle) * values)))
         low, high = (middle, high) if left > _STRAIGHT else (low, middle)
     return float(np.exp(high))
+
+
+def bends_told(rows: Rows, mode: Mode, curves: Sequence[_Curve], weights) -> NDArray[np.bool_]:
+    """Flag curves whose penalised part carries data information beside the other columns.
+
+    Returns ``False`` where the penalised part keeps at most ``TOLD`` of the df its penalty can
+    take: when its own columns do not inform it (such as a spline on a two-valued column), or
+    when other columns span it (such as a level of a curve-by-factor interaction seen at one
+    value, or a curve beside a factor of the same values). What is left is then rounding noise, so
+    the curve is kept out of the shared-noise search and smoothing allowance. Components with no
+    active penalty keep ``True`` whenever their columns have positive spread.
+    """
+    ranks = penalty_logdet(_named(curves, weights), rows.penalties).gradient
+    found = np.array([np.any(mode.spread[curve.at] > 0.0) for curve in curves], dtype=bool)
+    for j, curve in enumerate(curves):
+        if found[j] and len(curve.whole.root) and weights[j] > 0.0:
+            most = ranks[curve.name]
+            left = most - weights[j] * mode.taken(curve.at, curve.penalty)
+            found[j] = left > TOLD * most
+    return found
 
 
 def _step(rows, mode, curves, weights, noise, free) -> tuple[NDArray, NDArray]:

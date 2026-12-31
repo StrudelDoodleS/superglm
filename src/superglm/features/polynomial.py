@@ -184,6 +184,31 @@ class Polynomial:
         full = la.solve_triangular(self._R, seed.T, trans="T", lower=False).T
         return np.ascontiguousarray(full[:, list(self.powers)])
 
+    def _factor_of(self, seed: NDArray, w: NDArray) -> NDArray[np.float64]:
+        """Return the upper-triangular QR factor orthonormalising ``seed`` under weights ``w``."""
+        # Weighted thin QR of the seed under the mean-normalized weights.
+        # Rows are presorted by descending weight so unpivoted Householder
+        # QR stays backward stable under extreme weight ratios (Powell &
+        # Reid 1969; Cox & Higham 1998).
+        w_norm = w / float(w.sum())
+        order = np.argsort(-w, kind="stable")
+        R = np.asarray(np.linalg.qr(np.sqrt(w_norm[order])[:, None] * seed[order], mode="r"))
+        signs = np.sign(np.diag(R))
+        signs[signs == 0.0] = 1.0
+        R = R * signs[:, None]
+
+        # Rank guard on the pivots: refuse rather than silently regularize.
+        diag = np.abs(np.diag(R))
+        bad = np.flatnonzero(diag <= _RANK_RTOL * diag.max())
+        if bad.size:
+            raise ValueError(
+                f"{self!r}: weighted basis is numerically rank-deficient "
+                f"(pivot ratio {diag[bad[0]] / diag.max():.2e} at degree "
+                f"{int(bad[0])}); the training weights cannot support the "
+                f"requested degrees."
+            )
+        return R
+
     def build(
         self,
         x: NDArray[np.floating],
@@ -222,29 +247,7 @@ class Polynomial:
         self._lo, self._hi = float(x_support.min()), float(x_support.max())
         seed = self._seed_basis(self._scale(x))
 
-        # Weighted thin QR of the seed under the mean-normalized weights.
-        # Rows are presorted by descending weight so unpivoted Householder
-        # QR stays backward stable under extreme weight ratios (Powell &
-        # Reid 1969; Cox & Higham 1998).
-        w_norm = w / float(w.sum())
-        order = np.argsort(-w, kind="stable")
-        R = np.linalg.qr(np.sqrt(w_norm[order])[:, None] * seed[order], mode="r")
-        signs = np.sign(np.diag(R))
-        signs[signs == 0.0] = 1.0
-        R = R * signs[:, None]
-
-        # Rank guard on the pivots: refuse rather than silently regularize.
-        diag = np.abs(np.diag(R))
-        bad = np.flatnonzero(diag <= _RANK_RTOL * diag.max())
-        if bad.size:
-            raise ValueError(
-                f"{self!r}: weighted basis is numerically rank-deficient "
-                f"(pivot ratio {diag[bad[0]] / diag.max():.2e} at degree "
-                f"{int(bad[0])}); the training weights cannot support the "
-                f"requested degrees."
-            )
-
-        self._R = R
+        self._R = self._factor_of(seed, w)
         cols = self._components(seed)
         return GroupInfo(columns=cols, n_cols=len(self.powers))
 

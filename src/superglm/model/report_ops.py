@@ -705,6 +705,7 @@ def summary(
         contrast_estimable=contrast_estimable,
         intercept_centre=intercept_centre,
         shared_noise=None if covariance is not None else getattr(model, "_shared_noise", None),
+        level_experience=inf.get("level_experience"),
     )
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
     add_blank_notes(model, coef_rows, model_info, alpha)

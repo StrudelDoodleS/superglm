@@ -22,6 +22,7 @@ from superglm.group_matrix import (
     SupportCompressedSplineCategoricalGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
+from superglm.model.fit_state import without_rows
 
 _StorageRows = Literal[
     "matrix",
@@ -172,9 +173,9 @@ def build_design_summary(model) -> pd.DataFrame:
         raise RuntimeError("Model must be fitted before calling design_summary().")
     design = getattr(model, "_dm", None)
     if design is None:
+        cause, remedy = without_rows(model)
         raise RuntimeError(
-            "retain_fit_state=False discarded the fitted design; refit with "
-            "retain_fit_state=True before calling design_summary()."
+            f"{cause} discarded the fitted design; {remedy} before calling design_summary()."
         )
 
     plan = design.execution_plan
