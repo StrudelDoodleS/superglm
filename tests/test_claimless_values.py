@@ -936,6 +936,24 @@ def test_the_intercept_s_note_names_the_term_whose_base_has_no_claims():
     assert "The intercept depends on separated 'band' e." in str(model.summary())
 
 
+@pytest.mark.parametrize("where, named", [("base", "'age' 0"), ("set", "a[B] x b[P], a[A] x b[P]")])
+def test_the_intercept_s_note_names_a_base_or_a_set_without_claims(where, named):
+    """NEON: The curve starts without a claim; or "A" and "B" have none beside "P"."""
+    X = pd.DataFrame({"age": np.tile(np.arange(5.0), 80)})
+    X["a"], X["b"] = np.tile(list("AABBC"), 80), np.tile(list("PQPQP"), 80)
+    if where == "base":
+        terms, dead = {"age": Piecewise([1.0, 2.0, 3.0], base=0.0)}, X["age"].eq(0)
+    else:
+        terms = {"a": Categorical(base="A"), "b": Categorical(base="P")}
+        dead = X["age"].isin([0, 2])
+    from superglm import SuperLSS
+    from superglm.distributional import PoissonLS
+
+    model = SuperLSS(PoissonLS(), mean=terms)
+    said_by(lambda: model.fit(X, np.where(dead, 0.0, 2.0)))
+    assert f"The intercept depends on separated {named}." in str(model.summary())
+
+
 def _one_group_beside(base, bounds, method):
     """NEON: The mean-centred table and warnings of ``g`` capped at ``bounds``; its last level has
     claims only on rows at "A" of ``h``, where no other level is seen."""
