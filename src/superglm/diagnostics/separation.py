@@ -799,6 +799,7 @@ UNITS = {
 #: Singular noun for each kind in the fit warning; ``_counted`` appends ``"s"`` for plurals.
 NOUNS = {
     "levels": "categorical level",
+    "ordered": "ordered level",
     "specials": "special level",
     "values": "numeric value",
     "ranges": "range",
@@ -813,6 +814,7 @@ REFUSED = frozenset({"levels", "cells", "specials", "values", "ranges"})
 #: Plain-English remedies per separation kind (log-link relativity caps are in ``CAPS``).
 REMEDIES = {
     "levels": "group it with a similar level ({group})",
+    "ordered": "group it with a similar level ({group})",
     "specials": "fit the term as a RandomEffect",
     "values": "drop the column",
     "ranges": "remove the break beside it, lower the degree, or drop the column",
@@ -828,6 +830,15 @@ CAPS = {
 }
 
 
+_AS_RANDOM = ", or fit the term as a RandomEffect"
+
+
+def remedy_kind(kind: str, spec: Any) -> str:
+    """NEON: Return the ``REMEDIES`` key for ``kind`` on ``spec``: an ordered term's level takes no cap."""
+    ordered = kind == "levels" and getattr(spec, "_term_kind", None) == "ordered"
+    return "ordered" if ordered else kind
+
+
 def remedies(
     kinds, example: str | None = None, *, caps: bool = False, uncrossed: bool = False
 ) -> str:
@@ -840,7 +851,7 @@ def remedies(
     ways = [
         f"{NOUNS[kind]}: {REMEDIES[kind].format(group=example or 'collapse_levels')}"
         + (CAPS.get(kind, "") if caps else "")
-        + (", or fit the term as a RandomEffect" if uncrossed and kind == "levels" else "")
+        + (_AS_RANDOM if uncrossed and kind in ("levels", "ordered") else "")
         for kind in dict.fromkeys(kinds)
     ]
     return f"To get an estimate — {'; '.join(ways)}."
@@ -987,8 +998,11 @@ def grouping_example(term: str, spec: Any, separated: Sequence[Any]) -> str | No
         here = levels.index(label)
         near = min(priced, key=lambda i: (abs(i - here), i))
         members = [str(levels[i]) for i in sorted((here, near))]
+        axis = ""
+        if spec._term_kind == "ordered":
+            axis = "order=[...], " if spec._spaced_by_order else "values={...}, "
         return (
-            f"{type(spec).__name__}(grouping=collapse_levels(X[{term!r}], "
+            f"{type(spec).__name__}({axis}grouping=collapse_levels(X[{term!r}], "
             f"groups={{{'+'.join(members)!r}: {members!r}}}))"
         )
     return None
@@ -1131,8 +1145,9 @@ def format_separated_levels(
             "until the data are complete."
         )
     crossed = tuple(p for spec in found.specs.values() for p in getattr(spec, "parent_names", ()))
+    ways = {remedy_kind(line.kind, found.specs.get(line.term)) for line in lines}
     todo = remedies(
-        kinds,
+        [kind for kind in NOUNS if kind in ways],
         lines_example(lines, found.specs, parameter_effects=parameter_effects),
         caps=is_multiplicative(found.link),
         uncrossed=not any(line.term.endswith(crossed) for line in lines if line.kind == "levels"),

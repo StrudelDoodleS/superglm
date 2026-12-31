@@ -1295,6 +1295,10 @@ def test_the_rating_table_names_the_slope_that_moves_a_factor(first):
     assert ("level S of 'year:region' beyond its non-boundary values is 0" in note) == (first > 0)
 
 
+_ORDER = ["N", "E", "W", "S"]  # nobody in S, at the end of the order, has a claim
+_VALUES = {"N": 1.0, "E": 2.0, "W": 3.0, "S": 4.0}
+
+
 def _separated_book(kind, n=3000):
     """Return ``(X, y, gone, terms, pairs)`` for a book with separated rows of ``kind``."""
     what, _, others = kind.partition(", ")
@@ -1310,6 +1314,9 @@ def _separated_book(kind, n=3000):
         gone, by = (X["region"] == "S").to_numpy(), "region"
         if what == "base":
             terms["region"] = Categorical(base="S")
+        if what in ("order", "values"):  # a curve through every region, and nothing to hold its end
+            across = dict(order=_ORDER) if what == "order" else dict(values=_VALUES)
+            terms["region"] = OrderedCategorical(**across, basis=Polynomial(degree=len(_ORDER) - 1))
     if what == "cell":
         X["channel"] = rng.choice(["agent", "phone", "web"], n, p=[0.5, 0.3, 0.2])
         gone, terms["channel"] = (
@@ -1483,7 +1490,10 @@ def test_the_notice_gives_the_claims_the_others_would_have_had(what):
 
 
 _BOUND = Constraint.fit.cap(0.5, 2.0)
-_GROUPING = r"Categorical\(grouping=collapse_levels\(X\[[^\]]*\], groups=\{[^}]*\}\)\)"
+_GROUPING = (
+    r"(Ordered)?Categorical\((order=\[...\], |values=\{...\}, )?"
+    r"grouping=collapse_levels\(X\[[^\]]*\], groups=\{[^}]*\}\)\)"
+)
 _FOR_A_LEVEL = [
     ("group it with a similar level (Categorical(", "as printed"),
     ("fit the term as a RandomEffect", {"region": RandomEffect()}),
@@ -1508,6 +1518,9 @@ _REMEDIES = [
         _FOR_A_CELL,
         {"channel": Categorical(base="agent", constraint=_BOUND.with_interactions)},
     ),
+    ("order", "group it with a similar level (OrderedCategorical(order=[...], ", "as printed"),
+    ("values", "group it with a similar level (OrderedCategorical(values={...}, ", "as printed"),
+    ("order", "fit the term as a RandomEffect", {"region": RandomEffect()}),
     ("slope", "drop the interaction", {}),
     ("slope", "group the level with a similar one", "E and S"),
     ("columns", "drop one of the terms that carry it", {"new": None}),
@@ -1536,10 +1549,12 @@ def test_each_remedy_gives_the_policies_an_estimate(kind, words, instead, family
     y = np.minimum(y, 1.0) if family == "binomial" else y
     notice, left = _before_remedy(kind, family)
     assert words in notice
-    assert family == "poisson" or "Constraint" not in notice
+    assert (family == "poisson" and kind not in ("order", "values")) or "Constraint" not in notice
     if instead == "as printed":
-        known = {"Categorical": Categorical, "collapse_levels": collapse_levels, "X": X}
-        instead = {"region": eval(re.search(_GROUPING, notice).group(0), known)}
+        known = {spec.__name__: spec for spec in (Categorical, OrderedCategorical, collapse_levels)}
+        call = re.search(_GROUPING, notice).group(0)
+        call = call.replace("[...]", repr(_ORDER)).replace("{...}", repr(_VALUES))
+        instead = {"region": eval(call, known | {"X": X})}
     elif instead == "E and S":
         both = collapse_levels(X["region"], groups={"E+S": ["E", "S"]})
         instead = {"region": Categorical(base="N", grouping=both)}

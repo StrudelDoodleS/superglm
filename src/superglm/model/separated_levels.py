@@ -39,6 +39,7 @@ from superglm.diagnostics.separation import (
     format_separated_levels,
     held_lines,
     remedies,
+    remedy_kind,
     response_boundaries,
     separated_sets_of,
     take_held_levels,
@@ -333,7 +334,8 @@ def predicted_separated_levels(name, spec, values: NDArray) -> tuple[str, str] |
     named = [label for label in separated_labels(spec) if label in met]
     kind = _level_kind(spec, named)
     noun = "values" if kind == "values" else "levels"
-    return (kind, f"{name!r} {noun} {', '.join(map(str, named))}") if named else None
+    text = f"{name!r} {noun} {', '.join(map(str, named))}"
+    return (remedy_kind(kind, spec), text) if named else None
 
 
 def _has_ranges(spec) -> bool:
@@ -1037,7 +1039,8 @@ def separated_sources(model, name: str) -> list[tuple[str, str]]:
         held, spec = record.levels.get(term, ()), model._specs[term]
         noun = "value" if isinstance(spec, Numeric) else "level"
         named = [level for level in separated_labels(spec) if level in held]
-        return [(_level_kind(spec, [level]), f"{noun} {level}{of}") for level in named]
+        kinds = [remedy_kind(_level_kind(spec, [level]), spec) for level in named]
+        return [(kind, f"{noun} {level}{of}") for kind, level in zip(kinds, named, strict=True)]
 
     def cells(term: str, of: str = "") -> list[tuple[str, str]]:
         held = record.cells.get(term, ())
