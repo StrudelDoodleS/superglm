@@ -1274,7 +1274,7 @@ def screen_interactions(
         elif getattr(model, "_fit_used_weights", False):
             raise ValueError(
                 "the model was fitted with non-unit sample_weight, which "
-                f"{without_rows(model)[0]} discarded; pass sample_weight explicitly"
+                f"{without_rows(model)[0]} released; pass sample_weight explicitly"
             )
     weights = (
         np.ones_like(y) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
@@ -1364,7 +1364,7 @@ def screen_interactions(
         if offset is None and getattr(model, "_fit_used_offset", False):
             raise ValueError(
                 f"the model was fitted with an offset, which {without_rows(model)[0]} "
-                "discarded; pass offset explicitly"
+                "released; pass offset explicitly"
             )
     if weights_inherited or offset_inherited:
         # Inherited arrays are in TRAINING row order; a reordered or edited

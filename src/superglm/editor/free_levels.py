@@ -124,7 +124,7 @@ _INDEPENDENT = (
     "Each interval allows for any correlation between the curve and the free estimate, "
     "without the curve's pull toward the level: "
 )
-_NO_DESIGN = _INDEPENDENT + ("the model keeps no fitted design to measure it. {0} to include it.")
+_NO_DESIGN = _INDEPENDENT + ("the model keeps no fitted design to measure it; {0} to include it.")
 _OTHER_ROWS = _INDEPENDENT + "the curve was fitted on other rows than the comparison reads."
 _UNCHECKED = _INDEPENDENT + (
     "the model's saved record of its training rows was written by another release and "
@@ -867,7 +867,7 @@ def _influence(model, name: str) -> _Influence | str:
     do not share coordinates. The fit has a positive dispersion.
     """
     if getattr(model, "_dm", None) is None:
-        return _NO_DESIGN.format(without_rows(model)[1].capitalize())
+        return _NO_DESIGN.format(without_rows(model)[1])
     distribution, link = model._distribution, model._link
     solver = model._solver_pirls_result()
     if getattr(solver, "scop_inference", None) is not None:

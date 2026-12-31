@@ -1736,6 +1736,6 @@ def test_free_levels_without_a_fitted_design_say_they_bound_the_gap():
     assert free["notice"] == (
         "Each interval allows for any correlation between the curve and the free estimate, "
         "without the curve's pull toward the level: "
-        "the model keeps no fitted design to measure it. Refit with retain_fit_state=true to "
+        "the model keeps no fitted design to measure it; refit with retain_fit_state=True to "
         "include it."
     )
