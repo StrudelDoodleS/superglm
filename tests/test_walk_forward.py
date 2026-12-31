@@ -174,6 +174,41 @@ def test_what_cannot_be_walked_is_refused_with_what_would_do(book):
     for wrong in ({"test": 0}, {"train": 2.5}, {"gap": -1}, {"test": True}):
         with pytest.raises(ValueError, match=f"{[*wrong][0]} must be a whole number"):
             WalkForward(**{"test": 1, "train": 1, **wrong})
+    with pytest.raises(ValueError, match="700 labels for 720 rows"):
+        WalkForward(10, 20).get_n_splits(book.frame, groups=book.day[:700])
+    with pytest.raises(ValueError, match="'2024-01-01'.*name one time"):
+        WalkForward(1, 1).get_n_splits(groups=["2024-01-01", "2024-01-02", "2024-01-02T00:00"])
+
+
+def test_unsigned_counts_and_times_of_a_zone_are_read_as_given():
+    counts = {"test": np.uint32(2), "train": np.uint32(4), "gap": np.uint32(1)}
+    assert WalkForward(**counts).get_n_splits(groups=np.arange(10)) == 2
+    midnight = pd.date_range("2024-03-28", periods=8, tz="Europe/Berlin")
+    X, y = pd.DataFrame({"a": np.arange(8.0) % 3}), np.arange(8.0)
+    model = model_of(cluster=None, horizon=None)
+    for groups in (midnight, pl.from_pandas(midnight.to_series(index=range(8)))):
+        found = cross_validate(model, X, y, cv=WalkForward(test=2, train=6), groups=groups)
+        assert found.fold_scores["tested from"][0] == midnight[6]
+
+
+@pytest.mark.parametrize("fit_mode", ["fit_reml", "update"])
+def test_no_row_from_the_first_test_date_on_has_a_say_in_its_forecast(book, fit_mode):
+    """NEON: Not even in which level is the base, chosen by weight before the first fold."""
+    a, f = s("a", k=8), cat("f")
+    later = book.weights * np.where((book.day >= 30) & (book.frame["f"] == "v"), 50.0, 1.0)
+    forecasts = []
+    for weights in (book.weights, later):
+        found = cross_validate(
+            model_of([a, f, sg.interaction(a, f)]),
+            book.frame,
+            book.y,
+            cv=WalkForward(test=10, train=20),
+            fit_mode=fit_mode,
+            sample_weight=weights,
+            return_oof=True,
+        )
+        forecasts.append(found.oof_predictions[found.fold_indices[0][1]])
+    np.testing.assert_array_equal(*forecasts)
 
 
 def knots_of(fitted):

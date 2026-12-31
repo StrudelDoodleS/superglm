@@ -36,7 +36,7 @@ from superglm.offset_input import OFFSET
 from superglm.solvers.clip_rows import unheld_weights, weighted_deviance_sum
 from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.validation import _fold_gini
-from superglm.walk_forward import DATE_COLUMNS, Updates, WalkForward, on_table
+from superglm.walk_forward import DATE_COLUMNS, Updates, WalkForward, labels_given, on_table
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +148,8 @@ class CrossValidationResult:
         Under ``fit_mode="fit_ncv"``, the ``groups`` labels the folds' fits
         held out by, copied, one per row the folds index; ``None`` otherwise.
         A replay of ``fold_indices`` passes them again, so each fold chooses
-        its smoothing as it did.
+        its smoothing as it did. NEON: Under ``"update"`` the ``groups`` given,
+        whose order says which rows of a fold are new.
 
     ``n_rows`` through ``ncv_groups`` are ``None`` on a result made before
     they were recorded; such a result without ``warm_start`` and
@@ -1214,7 +1215,7 @@ def cross_validate(
     offset = folds.prepare_offset(offset, frame, sample_weight)
 
     if groups is not None:
-        groups = np.asarray(groups)
+        groups = labels_given(groups)
         if len(groups) != n:
             raise ValueError(f"groups length {len(groups)} != y length {n}")
 
@@ -1222,14 +1223,16 @@ def cross_validate(
     folds.validate_scorers(scorers)
     score_names = list(scorers.keys())
 
+    row_weights = np.ones(len(frame)) if sample_weight is None else sample_weight
+    walk = on_table(cv, model, frame, groups, row_weights) if isinstance(cv, WalkForward) else None
     # One level vocabulary for every fold, resolved before the split, so a level
     # missing from a training fold does not fail it at predict time.
-    level_bindings = folds.level_bindings(frame, sample_weight, offset)
+    level_bindings = folds.level_bindings(
+        frame, sample_weight if walk is None else walk.before_any_test(row_weights), offset
+    )
     # A model that cannot be copied is refused here, not once per fold.
     folds.estimator(level_bindings)
 
-    row_weights = np.ones(len(frame)) if sample_weight is None else sample_weight
-    walk = on_table(cv, model, frame, groups, row_weights) if isinstance(cv, WalkForward) else None
     updates = (
         Updates(model, type(cv).__name__, frame, groups, row_weights)
         if fit_mode == "update"
@@ -1428,7 +1431,9 @@ def cross_validate(
                     exc.add_note(f"cross_validate: raised in fold {fold_i}.")
                 raise
             logger.warning(f"Fold {fold_i} failed: {exc!r}. Setting scores to {error_score}.")
-            record.pop(REFUSED_COLUMN, None)
+            # NEON: Nothing a failed fold recorded stands: no refusal, no score of a dictionary.
+            kept = _RESERVED_COLUMNS - {REFUSED_COLUMN}
+            record = {name: value for name, value in record.items() if name in kept}
             refused_cells = {cell for cell in refused_cells if cell[0] != fold_i}
             n_failed += 1
             if updates is not None:
@@ -1495,6 +1500,8 @@ def cross_validate(
         c for c in fold_scores.columns if c not in _RESERVED_COLUMNS and c not in present_score_cols
     ]
     all_score_cols = present_score_cols + extra_cols
+    if n_failed:
+        fold_scores.loc[fold_scores["fit_time_s"].isna(), extra_cols] = error_score
 
     def scored(column: str) -> pd.Series:
         """The folds' values of ``column``, without the ones refused."""
@@ -1545,5 +1552,7 @@ def cross_validate(
             for key, value in fit_kwargs.items()
         },
         refused_scores=tuple(sorted(refused_cells)),
-        ncv_groups=groups.copy() if fit_mode == "fit_ncv" and groups is not None else None,
+        ncv_groups=(
+            groups.copy() if fit_mode in ("fit_ncv", "update") and groups is not None else None
+        ),
     )

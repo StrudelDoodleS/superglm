@@ -102,14 +102,18 @@ class WalkForward:
                 raise ValueError(
                     f"NEON: {name} must be a whole number of labels, at least {least}, got {value!r}."
                 )
+            if getattr(self, name) is not None:
+                object.__setattr__(
+                    self, name, int(value)
+                )  # NEON: An unsigned one cannot count back.
 
     def split(self, X: Any = None, y: Any = None, groups: Any = None) -> Iterator:
         """NEON: Yield ``(train, test)`` row positions of each fold, in time order.
 
         Parameters
         ----------
-        X, y : ignored
-            NEON: present for scikit-learn's sake.
+        X, y : array-like, optional
+            NEON: read for their number of rows only.
         groups : array-like
             NEON: each row's label. Required.
 
@@ -118,11 +122,11 @@ class WalkForward:
         iterator of tuple of ndarray
             NEON: positions run label by label, within a label in row order.
         """
-        return self._walk(*_given(groups), "groups", self.gap or 0).split()
+        return self._walk(*_given(groups, X, y), "groups", self.gap or 0).split()
 
     def get_n_splits(self, X: Any = None, y: Any = None, groups: Any = None) -> int:
         """NEON: Return the number of folds ``groups`` holds; parameters as in :meth:`split`."""
-        return len(self._walk(*_given(groups), "groups", self.gap or 0).bounds)
+        return len(self._walk(*_given(groups, X, y), "groups", self.gap or 0).bounds)
 
     def _walk(self, clusters: Clusters, labels: pd.Index, column: Hashable, gap: int) -> Walk:
         """NEON: the folds over ``labels`` with ``gap`` labels left out before each test block."""
@@ -161,6 +165,17 @@ class Walk:
         for a, b, c, d in self.start[self.bounds]:
             yield self.rows[a:b], self.rows[c:d]
 
+    def before_any_test(self, weights: NDArray[np.float64]) -> NDArray[np.float64]:
+        """NEON: ``weights``, but zero on every row the first fold does not train on.
+
+        ``cross_validate`` chooses base levels by weight before the first fold; so chosen, no row
+        a fold tests, or any later one, has a say in a forecast.
+        """
+        start, stop = self.start[self.bounds[0, :2]]
+        found, rows = np.zeros(len(weights)), self.rows[start:stop]
+        found[rows] = weights[rows]
+        return found
+
     def ends(self, fold: int) -> dict[str, Hashable]:
         """NEON: the first and last label fold ``fold`` trains on and tests (``DATE_COLUMNS``)."""
         return dict(zip(DATE_COLUMNS, self.labels[self.bounds[fold] - [0, 1, 0, 1]], strict=True))
@@ -174,7 +189,7 @@ def on_table(cv: WalkForward, model, frame, groups, weights: NDArray[np.float64]
     """
     column, reach = getattr(model, "_cluster", None), (getattr(model, "_horizon", None) or 1) - 1
     if column is None or groups is not None:
-        found, column = _given(groups, weights), "groups"
+        found, column = _given(groups, weights=weights), "groups"
         if cv.gap is None and reach:
             own = _in_order(frame, model._cluster, weights)[0]
             if not np.array_equal(own.codes, found[0].codes):
@@ -188,14 +203,32 @@ def on_table(cv: WalkForward, model, frame, groups, weights: NDArray[np.float64]
     return cv._walk(*found, column, reach if cv.gap is None else cv.gap)
 
 
-def _given(groups, weights: NDArray[np.float64] | None = None) -> tuple[Clusters, pd.Index]:
-    """NEON: ``_in_order`` for labels given as ``groups=``; every row counts without ``weights``."""
+def labels_given(groups) -> NDArray:
+    """NEON: ``groups=`` as an array; a Polars column of times keeps its time zone."""
+    zoned = getattr(getattr(groups, "dtype", None), "time_zone", None) is not None
+    return np.array(groups.to_list(), dtype=object) if zoned else np.asarray(groups)
+
+
+def _given(
+    groups, *rows: Any, weights: NDArray[np.float64] | None = None
+) -> tuple[Clusters, pd.Index]:
+    """NEON: ``_in_order`` for labels given as ``groups=``; every row counts without ``weights``.
+
+    ``rows``: what the labels go with, each of as many rows or ``None``.
+    """
     if groups is None:
         raise ValueError(
             "NEON: WalkForward counts labels such as dates, and has none: give the model cluster= "
             "or pass groups=; groups=np.arange(len(X)) says one row a label, in this order."
         )
-    frame = as_eager_frame(pd.DataFrame({"groups": np.asarray(groups)}))
+    groups = labels_given(groups)
+    for each in rows:
+        if each is not None and np.shape(each)[0] != len(groups):
+            raise ValueError(
+                f"NEON: groups= has {len(groups)} labels for {np.shape(each)[0]} rows; give one "
+                "label a row."
+            )
+    frame = as_eager_frame(pd.DataFrame({"groups": groups}))
     return _in_order(
         frame, "groups", np.ones(len(frame)) if weights is None else weights, "groups="
     )
@@ -238,7 +271,7 @@ class Updates:
         if model._cluster is not None:
             self._clusters = _in_order(frame, model._cluster, weights)[0]
         elif groups is not None:
-            self._clusters = _given(groups, weights)[0]
+            self._clusters = _given(groups, weights=weights)[0]
         else:
             self._clusters = Clusters(np.arange(len(frame)), len(frame))
 

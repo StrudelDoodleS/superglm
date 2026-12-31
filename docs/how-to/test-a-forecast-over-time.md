@@ -77,7 +77,7 @@ NEON: facts, one line each:
 
 - the model's `cluster=` column, or `groups=` when given (`groups=df["date"]` for a model without `cluster=`, and for `SuperLSS`);
 - `groups=np.arange(len(df))`: one row a label, in the order of the table;
-- labels must sort in time: dates, numbers, ISO text; rows may be in any order;
+- labels must sort in time: dates, numbers, ISO text (one text a time: `2025-01-03` beside `2025-01-03T00:00` is refused); rows may be in any order;
 - `horizon=` counts labels of `cluster=`; with `groups=` that divide the rows in another way (weeks beside dates), `gap=` must be given in labels of `groups=`;
 - only labels with a row of positive weight are counted; a row of weight zero is predicted with its date.
 
@@ -92,13 +92,14 @@ NEON: facts:
 | | `fit_mode="update"` | `fit_mode="fit_reml"` |
 |---|---|---|
 | What a fold is | `update()` of the fold before with the new dates, `last=` those kept | `fit_reml()` on its rows |
-| Knots, range and base levels | the first fold's, throughout | each fold's own |
+| Knots and range | the first fold's, throughout | each fold's own |
+| Base levels | the most common in the first fold's training rows | the same |
 | Models | what [`update()` takes](update-with-new-rows.md#what-update-cannot-do): Gaussian, no `re()`, no shape rules | any |
 | 50 folds of 750,000 rows (750 dates), one core | 21 s | 149 s |
 
 NEON: facts: times from `docs/scripts/walk_forward_time.py`.
 
-NEON: facts: with the first fold's knots written out, the two agree to a millionth of a standard error. A rolling window needs `cluster=` in the model; without it `update()` can only add, so `expanding=True`. With fewer rows a date than the model has columns, as in the example above, updating does not pay.
+NEON: facts: with the first fold's knots written out, the two agree to a millionth of a standard error, unless the model has `discrete=True`: `update()` reads the values themselves and a refit their bins (0.05 of a standard error in one example). A rolling window needs `cluster=` in the model; without it `update()` can only add, so `expanding=True`. With fewer rows a date than the model has columns, as in the example above, updating does not pay.
 
 NEON: facts: where `update()` refuses the model, `cross_validate` says so before the first fold; nothing changes to `"fit_reml"` on its own. A fold whose rows it refuses, such as those with a level the first fold never saw, fails as any fold does: its scores are blank, the log says why, and the next fold starts again with `fit_reml()` (`updated` is False there).
 

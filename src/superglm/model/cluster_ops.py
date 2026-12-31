@@ -159,18 +159,23 @@ def require_time_order(column: Hashable, labels, asked: str) -> None:
     if not _in_time_order(labels):
         raise ValueError(
             f"{asked} orders the labels of {column!r}, and text values such as {str(labels[0])!r} "
-            "do not sort in time; convert the column with pandas.to_datetime or use numeric dates."
+            "do not sort in time NEON: or two of them name one time; convert the column with "
+            "pandas.to_datetime or use numeric dates."
         )
 
 
 def _in_time_order(labels) -> bool:
-    """Return whether sorted labels are time-ordered (numbers, dates, or ISO 8601 strings)."""
+    """Return whether sorted labels are time-ordered (numbers, dates, or ISO 8601 strings).
+
+    NEON: Two texts for one time, such as ``2025-01-03`` and ``2025-01-03T00:00``, are not.
+    """
     if not any(isinstance(label, str) for label in labels):
         return True
     try:
-        return pd.to_datetime(list(labels), format="ISO8601").is_monotonic_increasing
+        times = pd.to_datetime(list(labels), format="ISO8601")
     except (ValueError, TypeError):
         return False
+    return times.is_monotonic_increasing and times.is_unique
 
 
 def held_out_together(model, X, groups):

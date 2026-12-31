@@ -2033,6 +2033,31 @@ class TestGiniScorer:
 
 
 class TestScorerEdgeCases:
+    @pytest.mark.parametrize("error_score", [np.nan, 7.0])
+    def test_a_failed_fold_keeps_no_score_of_a_dictionary(self, error_score):
+        """NEON: One scorer returns a dictionary; the next raises in the second fold."""
+
+        def errors(model, X, y, sample_weight=None, offset=None):
+            return {"absolute": float(np.abs(y - model.predict(X)).mean())}
+
+        def picky(model, X, y, sample_weight=None, offset=None):
+            if X["x"].iloc[0] == 10.0:
+                raise ZeroDivisionError("no spread")
+            return 1.0
+
+        X, y = pd.DataFrame({"x": np.arange(30.0)}), np.arange(30.0) % 4
+        found = cross_validate(
+            SuperGLM(family="gaussian", features={"x": Numeric()}, selection_penalty=0),
+            X,
+            y,
+            cv=SimpleKFold(3),
+            scoring=(errors, picky),
+            error_score=error_score,
+        )
+        scores = found.fold_scores["absolute"]
+        np.testing.assert_equal(scores[1], error_score)
+        assert found.mean_scores["absolute"] == pytest.approx(scores.mean())
+
     def test_dict_scorer_reserved_key_raises(self, poisson_data, base_model):
         """Dict scorer returning a reserved column name raises ValueError."""
         df, y, _ = poisson_data

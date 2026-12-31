@@ -1193,6 +1193,23 @@ def test_run_cv_replays_a_walk_forward_by_updates_and_refuses_what_update_does()
     assert "family='gaussian'" in run_cv_reason(other)
 
 
+def test_run_cv_replays_a_walk_over_the_dates_given_as_groups():
+    """NEON: The model names no ``cluster=``, so the result has to keep the dates of its rows."""
+    from superglm.editor.cv import capture_cv_run, run_cv
+
+    rng = np.random.default_rng(8)
+    day = rng.permutation(np.repeat(np.arange(30), 10))
+    X = pd.DataFrame({"a": rng.random(300), "f": rng.choice(list("uvw"), 300)})
+    y = np.abs(np.sin(5 * X["a"]) + 0.4 * rng.normal(size=300)).to_numpy()
+    model = SuperGLM(family="gaussian", terms=[s("a", k=6), cat("f", base="u")])
+    walk = {"cv": WalkForward(test=5, train=15, expanding=True), "fit_mode": "update"}
+    supplied = cross_validate(model, X, y, groups=day, return_estimators=True, **walk)
+    session = EditorSession.from_model(model.fit_reml(X, y), cv=supplied, train_data=(X, y))
+    found = run_cv(capture_cv_run(session), _Context()).result.fold_scores
+    assert [*found["updated"]] == [False, True, True]
+    np.testing.assert_array_equal(found["deviance"], supplied.fold_scores["deviance"])
+
+
 def test_a_reopened_model_keeps_the_edits_it_was_saved_with(cv_frame, cv_fit):
     """Reopening a saved edited model drops its saved hand edits in Run CV, further edits or Refit."""
     from superglm.editor.cv import capture_cv_run, run_cv
