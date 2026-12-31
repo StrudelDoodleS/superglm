@@ -41,7 +41,8 @@ def row_cholesky(
     ``size`` is each predictor's own root curvature, so that the response's unit decides nothing; a
     predictor without any takes the row's largest, and a row without any has ``size`` 0. A pivot
     under ``_LEAST`` is raised to it: ``positive`` flags the rows where none was, whose curvature has
-    no negative direction.
+    no negative direction. Without pivoting a row that is nearly singular in two directions is off
+    by ``u / _LEAST`` of its own curvature at most.
     """
     width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
     pairs = packed_pairs(width)

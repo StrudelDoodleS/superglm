@@ -241,8 +241,10 @@ class Directions:
     def along(self, through: NDArray[np.float64]) -> NDArray[np.float64]:
         """Compute rows times ``U`` from rows times ``C^+`` (last axis), per part's own columns."""
         flat = through.reshape(-1, through.shape[-1])
-        found = [flat[:, part.at] @ part.root.T for part in self.parts]
-        return np.hstack([flat[:, :0], *found]).reshape(*through.shape[:-1], -1)
+        found = np.empty((len(flat), self.each.shape[1]))
+        for first, part in zip(self.first, self.parts, strict=True):
+            found[:, first : first + len(part.root)] = flat[:, part.at] @ part.root.T
+        return found.reshape(*through.shape[:-1], -1)
 
     def total(self, columns: NDArray) -> NDArray[np.float64]:
         """Sum ``columns`` (one per direction, on the last axis) within each part."""
@@ -526,13 +528,12 @@ def _from_rows(mode: Mode, clusters: Clusters, order, members, directions, leave
     part = directions.mine
     sizes = np.diff(clusters.start)[members]
     inside = np.arange(int(sizes.max(initial=0))) < sizes[:, None]
-    at = order[(clusters.start[members, None] + np.arange(inside.shape[1]))[inside]]
-    rows = np.zeros((*inside.shape, len(mode.data)))
-    root, r = np.zeros(inside.shape), np.zeros(inside.shape)
-    level = np.full(inside.shape, mode.levels.count, dtype=np.intp)
-    root[inside] = np.sqrt(mode.curvature[at])
-    r[inside] = _over(mode.score[at], root[inside])
-    rows[inside], level[inside] = mode.rows(at, root[inside]), mode.levels.code[at]
+    # Padding is a row of weight 0, which writes zeros in place.
+    at = order[np.where(inside, clusters.start[members, None] + np.arange(inside.shape[1]), 0)]
+    root = np.where(inside, np.sqrt(mode.curvature[at]), 0.0)
+    r = _over(mode.score[at], root)
+    rows = mode.rows(at.ravel(), root.ravel()).reshape(*inside.shape, -1)
+    level = np.where(inside, mode.levels.code[at], mode.levels.count)
     through = (rows.reshape(-1, rows.shape[-1]) @ mode.inverse).reshape(rows.shape)
     along = directions.along(through)
     own = through @ rows.transpose(0, 2, 1)
@@ -541,8 +542,8 @@ def _from_rows(mode: Mode, clusters: Clusters, order, members, directions, leave
         same = (level[:, :, None] == level[:, None]) * (root[:, :, None] * root[:, None])
         own += same * pull[:, :, None]
     shown = directions.total(np.einsum("gm,gmd->gd", r, along) ** 2)
-    carried = directions.total(np.sum(along**2, axis=1))
-    absorbed = directions.total(np.sum(along * (own @ along), axis=1))
+    carried = directions.total(np.einsum("gmd,gmd->gd", along, along))
+    absorbed = directions.total(np.einsum("gmd,gmd->gd", along, own @ along))
     if part is not None:
         weight = directions.weight[level]
         across = through @ ((root * pull * weight)[..., None] * mode.carry[level]).transpose(

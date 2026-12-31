@@ -446,11 +446,18 @@ def nearest_semidefinite_curvature(curvature_packed: NDArray) -> NDArray[np.floa
     return projected
 
 
-def _semidefinite_rows(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: ``nearest_semidefinite_curvature``, asked only of the rows that a Cholesky factor does
-    not show to be positive: a factor is a tenth of the work of a row's eigenvalues."""
-    found, doubtful = np.array(curvature), np.flatnonzero(~row_cholesky(curvature)[2])
-    found[doubtful] = nearest_semidefinite_curvature(found[doubtful])
+def _semidefinite_rows(
+    curvature: NDArray[np.float64], size: NDArray[np.float64] | None = None
+) -> NDArray[np.float64]:
+    """NEON: ``nearest_semidefinite_curvature`` with every parameter measured in its ``size``, asked
+    only of the rows that a Cholesky factor does not show to be positive: a factor is a tenth of the
+    work of a row's eigenvalues."""
+    found, at = np.array(curvature), np.flatnonzero(~row_cholesky(curvature)[2])
+    unit = np.ones((len(at), found.shape[1]))
+    if size is not None:
+        left, right = np.array(packed_pairs(size.shape[1])).T
+        unit = size[at][:, left] * size[at][:, right]
+    found[at] = nearest_semidefinite_curvature(found[at] / unit) * unit
     return found
 
 
@@ -509,7 +516,5 @@ def cluster_curvature(
     averaged = np.array([k == 0 or is_spread(each) for k, each in enumerate(family.parameters)])
     share = 0.5 * (averaged[left] & averaged[right])
     size = np.sqrt(expected[:, own])
-    size = np.where(size > 0.0, size, 1.0)
-    unit = size[:, left] * size[:, right]
     mixed = expected + share * (evaluation.curvature_packed - expected)
-    return _semidefinite_rows(mixed / unit) * unit
+    return _semidefinite_rows(mixed, np.where(size > 0.0, size, 1.0))

@@ -26,8 +26,10 @@ from numpy.typing import NDArray
 from superglm._parallel import resolve_max_memory
 from superglm.group_matrix import DesignMatrix, RandomEffectGroupMatrix, SparseSSPGroupMatrix
 
-# Memory limit in bytes per cluster batch, or a quarter of max_memory when smaller.
-_BATCH_BYTES = 32 * 1024 * 1024
+# Memory limit in bytes per cluster batch, or a quarter of max_memory when smaller. NEON: small enough
+# to stay in a core's cache: measuring 3,000 clusters of 20 rows took 162 ms at 32 MB, 93 at 8, 79 at
+# 4, 89 at 2 and 114 at 1; with 300 clusters the size hardly matters.
+_BATCH_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
