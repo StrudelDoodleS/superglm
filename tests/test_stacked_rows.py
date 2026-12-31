@@ -89,11 +89,15 @@ def _apart(found, wanted):
 # ── the rows and their sums ───────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", PARAMETERS)
-def test_noise_and_errors_match_dense_sums_over_labels(name):
-    fit, clusters = _fitted(name), _clusters()
+@pytest.mark.parametrize(
+    ("name", "horizon"), [*((name, 1) for name in PARAMETERS), ("GaussianLS", 3)]
+)
+def test_noise_and_errors_match_dense_sums_over_labels(name, horizon):
+    """NEON: over labels, and over runs of ``2 * horizon`` of them for responses that overlap."""
+    fit, clusters = _fitted(name), replace(_clusters(), horizon=horizon)
     lambdas = dict.fromkeys(fit.lambdas, 3.0)
-    mode, dense = fit.mode(fit.beta, lambdas), Stacked(fit, fit.beta, lambdas, _book()[0])
+    mode = fit.mode(fit.beta, lambdas)
+    dense = Stacked(fit, fit.beta, lambdas, _book()[0], horizon)
     parts = [curve.whole for curve in curves_of(fit.design, fit.penalties, fit.unseen(mode))]
     noise, left = measure(mode, clusters.repeated(len(fit.links)), parts, leave_out=True)
     wanted = [dense.judged(dense.root(part)) for part in fit.penalties]

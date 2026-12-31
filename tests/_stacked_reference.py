@@ -102,7 +102,7 @@ class StackedFit:
 class Stacked(Dense):
     """NEON: ``Dense`` for ``K`` predictors, over the layout's own coefficients."""
 
-    def __init__(self, fit: StackedFit, beta, lambdas, label):
+    def __init__(self, fit: StackedFit, beta, lambdas, label, horizon=1):
         layout = fit.layout
         score, packed = fit.rows_at(beta)
         count, width = score.shape
@@ -116,16 +116,16 @@ class Stacked(Dense):
                 columns = np.hstack([columns, state.design.toarray()])
             rows[:, k, state.coefficient_slice] = columns
         on = [label == one for one in np.unique(label)]
-        self.Hg = [
+        Hg = [
             np.einsum("ika,ikl,ilb->ab", rows[at], curvature[at], rows[at], optimize=True)
             for at in on
         ]
-        self.sg = [np.einsum("ika,ik->a", rows[at], score[at]) for at in on]
-        self.H, self.S = sum(self.Hg), layout.penalty_matrix(lambdas)
+        sg = [np.einsum("ika,ik->a", rows[at], score[at]) for at in on]
+        self.H, self.S = sum(Hg), layout.penalty_matrix(lambdas)
         scale = 1.0 / np.sqrt(np.diag(self.H + self.S))
         self.B = scale[:, None] * np.linalg.inv(scale[:, None] * (self.H + self.S) * scale) * scale
-        self.phi = self.share = self.cover = self.alike = 1.0
-        self.left = 1.0 - 1.0 / len(on)
+        self.phi = 1.0
+        self._in_runs(Hg, sg, horizon)
         # The map from the mode's coefficients, whose intercepts are at each predictor's means.
         self.raw = np.eye(layout.n_coefficients)
         for k, state in enumerate(layout.predictors):
