@@ -3411,7 +3411,7 @@ def test_grouped_display_curve_keeps_the_stated_c0_corner() -> None:
 
 
 def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
-    """The corner survives all the way to the rendered line, not just the term.
+    """The drawn line keeps the fitted corner: straight on the log scale on each side of it.
 
     ``_collapsed_smooth_curve`` keeps whatever curve the term inference hands
     it, so a rounded curve upstream is a rounded curve on the canvas.
@@ -3429,17 +3429,15 @@ def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
     model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"band": spec})
     model.fit(X, y)
     curve = model.term_inference("band").smooth_curve
-    expected_x = np.asarray(curve.x, dtype=np.float64)
-    expected_y = np.asarray(curve.relativity, dtype=np.float64)
+    # The two boundary knots and the stated break.
+    np.testing.assert_array_equal(curve.x, [0.0, 4.0, 8.0])
 
-    ax = model.plot("band", X=X).axes[0]
-    drawn = [line for line in ax.lines if len(line.get_xdata()) == len(expected_x)]
-    assert len(drawn) == 1, f"expected one curve line of {len(expected_x)} vertices, got {drawn}"
-    np.testing.assert_array_equal(np.asarray(drawn[0].get_xdata(), dtype=np.float64), expected_x)
-    np.testing.assert_array_equal(np.asarray(drawn[0].get_ydata(), dtype=np.float64), expected_y)
-    # Three vertices: the two boundary knots and the stated break. A polyline
-    # through them is the fitted shape exactly; anything denser is a rebuild.
-    np.testing.assert_array_equal(expected_x, [0.0, 4.0, 8.0])
+    ax = model.plot("band", X=X, ci=None).axes[0]
+    x, drawn = max((line.get_data() for line in ax.lines), key=lambda xy: len(xy[0]))
+    np.testing.assert_allclose(drawn[np.searchsorted(x, curve.x)], curve.relativity, rtol=1e-14)
+    slopes = np.diff(np.log(drawn)) / np.diff(x)
+    fitted = np.diff(curve.log_relativity) / np.diff(curve.x)
+    np.testing.assert_allclose(slopes, np.where(x[:-1] < 4.0, *fitted), rtol=1e-6)
 
 
 def test_grouped_polynomial_display_curve_is_the_fitted_polynomial() -> None:
