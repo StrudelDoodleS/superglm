@@ -223,12 +223,11 @@ def _exact_text(model: Any, parts: Parts) -> str:
         text += f"""
 /* NEON: The row of p that holds x, worked out: a start, then the powers of x less the start. */
 static inline double {piece}(const double (*p)[5], int n, double x) {{
-    int low = 0, high = n;
+    int low = 0, half;
     double t;
-    while (high - low > 1) {{
-        int mid = (low + high) / 2;
-        if (x < p[mid][0]) high = mid;
-        else low = mid;
+    for (; n > 1; n -= half) {{ /* NEON: halved without a branch, which a processor would guess wrong */
+        half = n / 2;
+        low = x < p[low + half][0] ? low : low + half;
     }}
     t = x - p[low][0];
     return p[low][1] + t * (p[low][2] + t * (p[low][3] + t * p[low][4]));

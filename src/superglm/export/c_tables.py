@@ -333,7 +333,7 @@ static inline int32_t {cells}(double x, double scale) {{
     if (y >= {_WORD}.0) return {_WORD};
     k = (int32_t)y;
     /* NEON: a value just below 0 is in the cell below it, even where the product rounds to 0. */
-    return y < k || (x < 0.0 && k == 0) ? k - 1 : k;
+    return k - ((y < k) | ((x < 0.0) & (k == 0)));
 }}
 """
     body = ["double eta;", f"{total} sum;", "int no_answer;", *read]
