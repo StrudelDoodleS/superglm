@@ -2855,6 +2855,13 @@ class SuperLSS:
 
         return python_text(self)
 
+    def to_c(self, **options: Any) -> str:
+        """NEON: Not built yet for a ``SuperLSS``; ``SuperGLM.to_c`` writes a model of the mean as C."""
+        raise NotImplementedError(
+            "NEON: to_c() writes a SuperGLM, and a SuperLSS has a predictor for each parameter. Use "
+            "export_rating_tables() for a table of each, or fit the mean with a SuperGLM."
+        )
+
     def summary(
         self,
         *,

@@ -47,7 +47,8 @@ shared coefficient draws induce.
 {py:meth}`~superglm.SuperLSS.export_rating_tables` write one multiplicative rating table per
 parameter that has one, as objects or as a workbook; see the [how-to on exporting them](../../how-to/export-distributional-rating-tables.md).
 {py:meth}`~superglm.SuperLSS.to_python` writes the model as Python that refits it on the same
-rows.
+rows. {py:meth}`~superglm.SuperLSS.to_c` NEON: is refused for now: it writes a
+{py:class}`~superglm.SuperGLM` only.
 
 ```{eval-rst}
 .. autosummary::
@@ -61,6 +62,7 @@ rows.
    ~superglm.SuperLSS.rating_table_payload
    ~superglm.SuperLSS.export_rating_tables
    ~superglm.SuperLSS.to_python
+   ~superglm.SuperLSS.to_c
 ```
 
 ## Example

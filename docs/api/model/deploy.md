@@ -45,6 +45,8 @@ same rows. Whenever estimated quantities — a family size or power, a held smoo
 parameter or an offset term — are written as fixed inputs, running the script reproduces
 the fit with a lower AIC and a `#` comment at the top states how many degrees of freedom
 that accounts for.
+{py:meth}`~superglm.SuperGLM.to_c` NEON: writes the model as a C header with one function that
+scores one row as {py:meth}`~superglm.SuperGLM.predict` does.
 
 ```{eval-rst}
 .. autosummary::
@@ -54,6 +56,7 @@ that accounts for.
    ~superglm.SuperGLM.export_rating_tables
    ~superglm.SuperGLM.rating_table_payload
    ~superglm.SuperGLM.to_python
+   ~superglm.SuperGLM.to_c
 ```
 
 ## Example

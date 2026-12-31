@@ -539,6 +539,47 @@ class SuperGLM:
 
         return python_text(self)
 
+    def to_c(self, *, name: str = "score") -> str:
+        """NEON: The model as a C header with one function that scores one row.
+
+        ``Path("score.h").write_text(model.to_c())`` writes ``double score(double age, int area)``:
+        an argument a column, in the order of the model's terms, a number as a ``double`` and a
+        factor as the ``enum`` value of its level. A model fitted with an offset takes ``double
+        offset`` last. The function returns what :meth:`predict` returns for the row. A blank
+        number is ``NAN``, a blank factor its own level where the model has one, and a row
+        :meth:`predict` refuses returns ``NAN``.
+
+        Parameters
+        ----------
+        name : str
+            The name of the function, a C identifier.
+
+        Returns
+        -------
+        str
+            The text of the header: C99, which C++ compilers read too, with no other file needed.
+
+        Raises
+        ------
+        NotImplementedError
+            For a model the header cannot hold: any interaction but a curve by factor, or a link or
+            a term class that is not superglm's own.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import superglm as sg
+        >>> rng = np.random.default_rng(0)
+        >>> X = pd.DataFrame({"momentum": rng.normal(size=500)})
+        >>> model = sg.SuperGLM(family="gaussian", terms=[sg.s("momentum")])
+        >>> model = model.fit_reml(X, np.tanh(X["momentum"]) + rng.normal(0, 0.1, 500))
+        >>> "double score(double momentum)" in model.to_c()
+        True
+        """
+        from superglm.export.c_header import c_text
+
+        return c_text(self, name)
+
     def bind_levels(
         self,
         X: FrameLike,
