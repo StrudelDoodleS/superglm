@@ -731,8 +731,10 @@ def test_the_header_is_cpp_too_and_two_fit_in_one_file(within, tmp_path):
 @needs_cc
 @pytest.mark.parametrize("within", [None, 0.01])
 def test_the_header_builds_where_isinf_takes_a_float(within, tmp_path):
-    """NEON: MinGW, on Windows, builds ``isinf`` from a function that takes a ``float``, and with every
-    warning an error no file compiled there."""
+    """No header would compile under MinGW on Windows when conversion warnings are errors.
+
+    MinGW's ``isinf`` macro passes a ``double`` to a function taking a ``float``.
+    """
     model = _fit([sg.s("x", k=8), sg.term("z", sg.Numeric())])
     (tmp_path / "score.h").write_text(model.to_c(within=within), encoding="ascii")
     source = """#include <math.h>

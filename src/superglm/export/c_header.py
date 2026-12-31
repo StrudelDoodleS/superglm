@@ -164,8 +164,8 @@ def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
     numbers, turn = [i for i in parts.inputs if not i.names], parts.names.own("turn")
     bad, read = [], {}
     for i in numbers:
-        # NEON: Not isinf(), a macro that MinGW builds from a function of a float: its warning stops a
-        # strict build.
+        # Do not use isinf(). MinGW's macro passes a double to a function taking a float.
+        # That causes a conversion warning, which stops a strict build.
         bad.append(f"fabs({i.name}) > {number(min(i.most, sys.float_info.max))}")
         if i.stops is not None:
             bad += [f"{i.name} < {number(i.stops[0])}", f"{i.name} > {number(i.stops[1])}"]
