@@ -50,9 +50,11 @@ def pair_columns(codes, levels, *, weights=None, scale=None) -> PairColumns:
     commonest = np.zeros(width, np.int64)
     constant = np.zeros(width, bool)
     for c in range(width):
-        seen = counted & (codes[:, c] >= 0)
-        column = codes[seen, c]
-        mass = np.bincount(column, weights=weights[seen], minlength=levels[c])
+        column, own = codes[:, c], weights
+        seen = counted & (column >= 0)
+        if not seen.all():
+            column, own = column[seen], own[seen]
+        mass = np.bincount(column, weights=own, minlength=levels[c])
         if len(column):
             shares[offsets[c] : offsets[c + 1]] = mass / mass.sum()
         counts = np.bincount(column, minlength=levels[c])
@@ -60,7 +62,7 @@ def pair_columns(codes, levels, *, weights=None, scale=None) -> PairColumns:
         constant[c] = np.count_nonzero(counts) < 2
     scale = _checked_scale(scale, width)
     scale[constant] = scale[:, constant] = 0.0
-    _leave_out_copies(codes[counted], levels, scale)
+    _leave_out_copies(codes if counted.all() else codes[counted], levels, scale)
     columns = PairColumns(codes, levels, offsets, shares, commonest, scale)
     for array in vars(columns).values():
         array.flags.writeable = False
@@ -85,6 +87,8 @@ def checked_codes(codes, levels: NDArray[np.int64]) -> NDArray[np.int32]:
             f"NEON: codes has {codes.shape[1]} columns and levels gives the number of levels of "
             f"{len(levels)} columns"
         )
+    wide = codes.size and (codes.min() < -1 or codes.max() > np.iinfo(np.int32).max)
+    codes = np.array(codes, dtype=np.int64 if wide else np.int32, order="F")  # read by column
     for c in range(codes.shape[1] if len(codes) else 0):
         low, high = codes[:, c].min(), codes[:, c].max()
         if low < -1 or high >= levels[c]:
@@ -92,7 +96,7 @@ def checked_codes(codes, levels: NDArray[np.int64]) -> NDArray[np.int32]:
                 f"NEON: column {c} has level numbers from {low} to {high}; they must run from "
                 f"-1 (unseen) to {levels[c] - 1}, one less than its number of levels"
             )
-    return np.array(codes, dtype=np.int32, order="F")  # every reader takes a column at a time
+    return codes
 
 
 def _checked_weights(weights, rows: int) -> NDArray[np.float64]:

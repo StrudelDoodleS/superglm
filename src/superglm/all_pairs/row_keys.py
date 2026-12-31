@@ -41,7 +41,7 @@ class LevelTable:
     Columns are in working order, bundle by bundle. ``numbers[c]`` maps a code plus one to its
     working number, -1 for the commonest level. Level ``l`` of a column has one table row, over the
     levels of all later columns: ``(l, k)`` is block ``lead[l] + k``, and column ``c``'s rows are
-    blocks ``cells[c]`` to ``cells[c + 1]``. ``unseen[c]`` is the number standing for code -1, or -1.
+    blocks ``cells[c]`` to ``cells[c + 1]``; bundle ``b``'s start at ``tables[b]``. ``unseen[c]`` is the number standing for code -1, or -1.
     ``share`` lists column ``c``'s shares from place ``first[c] + c``, its commonest level's last.
     """
 
@@ -52,13 +52,14 @@ class LevelTable:
     share: NDArray[np.float64]
     lead: NDArray[np.int64]
     cells: NDArray[np.int64]
+    tables: NDArray[np.int64]
     numbers: list[NDArray[np.int32]]
 
 
 def level_table(columns: PairColumns, bundles: list[list[int]], unseen) -> LevelTable:
     """Number the uncommon levels of the bundles' columns; ``unseen`` flags columns that need code -1."""
     order = np.array([c for bundle in bundles for c in bundle], np.int64)
-    bundle_ends = np.cumsum([len(bundle) for bundle in bundles], dtype=np.int64)
+    bundle_starts = _starts([len(bundle) for bundle in bundles])
     sizes = columns.levels[order] - 1 + unseen[order]
     first = np.concatenate(([0], np.cumsum(sizes)))
     widths = first[-1] - first[1:]
@@ -79,12 +80,13 @@ def level_table(columns: PairColumns, bundles: list[list[int]], unseen) -> Level
         numbers.append(number)
     return LevelTable(
         columns=order,
-        bundles=np.concatenate(([0], bundle_ends)),
+        bundles=bundle_starts,
         first=first,
         unseen=np.where(unseen[order], first[1:] - 1, -1),
         share=share,
         lead=lead,
         cells=cells,
+        tables=cells[bundle_starts],
         numbers=numbers,
     )
 
@@ -382,13 +384,13 @@ def _merge(codes, sizes, rows_each, lookup_size):
     for c in range(width):
         for i in range(n):
             held[i] += codes[i, c] > 0
-    # For two bundles: rows with a key in both, and those rows' other keys, that joining would save.
+    # For bundles a < b: rows with a key in both, and those rows' other keys, that joining would save.
     both, paired = np.zeros((width, width)), np.zeros((width, width))
     listed = np.empty(width, np.int64)
     for i in range(n):
         count = _list_held(codes, i, listed)
         for x in range(count):
-            for y in range(count):
+            for y in range(x + 1, count):
                 both[listed[x], listed[y]] += 1
                 paired[listed[x], listed[y]] += held[i] - 1
     joint = np.full((width, width), -1)  # keys of two bundles read together, once counted
@@ -406,13 +408,12 @@ def _merge(codes, sizes, rows_each, lookup_size):
             _best_partner(a, alive, keys, total, both, paired, joint, rows_each, partner, value)
         if value[a] <= 0:
             return owner
-        both[a], both[:, a], paired[a], paired[:, a] = 0.0, 0.0, 0.0, 0.0
         for i in range(n):
             if codes[i, a] > 0 and codes[i, b] > 0:
                 held[i] -= 1
                 count = _list_held(codes, i, listed)
                 for x in range(count):
-                    for y in range(count):
+                    for y in range(x + 1, count):
                         paired[listed[x], listed[y]] -= 1
             codes[i, a] = codes[i, a] * (keys[b] + 1) + codes[i, b]
             codes[i, b] = 0
@@ -428,10 +429,8 @@ def _merge(codes, sizes, rows_each, lookup_size):
             if codes[i, a] > 0:
                 for c in range(width):
                     if codes[i, c] > 0 and c != a:
-                        both[a, c] += 1
-                        both[c, a] += 1
-                        paired[a, c] += held[i] - 1
-                        paired[c, a] += held[i] - 1
+                        both[min(a, c), max(a, c)] += 1
+                        paired[min(a, c), max(a, c)] += held[i] - 1
 
 
 @njit(cache=True, nogil=True)

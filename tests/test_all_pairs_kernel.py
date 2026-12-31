@@ -9,6 +9,7 @@ import tracemalloc
 import numpy as np
 import pytest
 
+from superglm.all_pairs import passes, row_keys
 from superglm.all_pairs.columns import pair_columns
 from superglm.all_pairs.kernel import PairKernel
 from tests.all_pairs_reference import explicit_matrix, explicit_pairs, explicit_signs
@@ -179,26 +180,47 @@ def test_shuffled_rows_agree_to_rounding():
     assert np.abs(moved - base[order]).max() <= size
 
 
-def test_large_level_count_uses_memory_by_cells():
+def test_same_bits_a_few_keys_at_a_time(monkeypatch):
+    codes, levels = wide_table()
+    columns = pair_columns(codes, levels)
+    rows = np.random.default_rng(3).normal(size=(len(codes), 16))
+    expected = PairKernel(columns).product(rows)
+    monkeypatch.setattr(passes, "TABLE_BLOCKS", 500)
+    monkeypatch.setattr(passes, "VALUE_BLOCKS", 2000)
+    np.testing.assert_array_equal(PairKernel(columns, threads=3).product(rows), expected)
+
+
+def test_joint_codes_too_many_to_look_up_are_sorted(monkeypatch):
+    codes, levels = wide_table()
+    kernel = PairKernel(pair_columns(codes, levels))
+    a = np.random.default_rng(3).normal(size=len(codes))
+    expected = kernel.read(a, codes)
+    monkeypatch.setattr(row_keys, "LOOKUP_SIZE", 1)
+    np.testing.assert_allclose(kernel.read(a, codes), expected, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("many", [10_000, 70_000])
+def test_large_level_count_uses_memory_by_cells(many, threads):
     n = 30_000
     rng = np.random.default_rng(7)
-    codes = np.column_stack([rng.integers(0, 10_000, n), rng.random(n) < 0.2]).astype(np.int64)
-    columns = pair_columns(codes, [10_000, 2])
+    codes = np.column_stack([rng.integers(0, many, n), rng.random(n) < 0.2]).astype(np.int64)
+    columns = pair_columns(codes, [many, 2])
     rows = rng.normal(size=(n, 16))
-    PairKernel(columns).product(rows)  # compile outside the measurement
+    PairKernel(columns, threads=threads).product(rows)  # compile outside the measurement
     tracemalloc.start()
     try:
-        kernel = PairKernel(columns)
+        kernel = PairKernel(columns, threads=threads)
         tracemalloc.reset_peak()
         actual = kernel.product(rows)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert kernel.cells == 20_000
+    assert kernel.cells == 2 * many
     assert peak <= kernel.memory(16) < 200e6
-    # The pair is one row-wise product of centred indicators, so its table is a 10,000 by 2 sum.
-    shares = [np.bincount(codes[:, c], minlength=k) / n for c, k in enumerate((10_000, 2))]
-    table = np.zeros((10_000, 2, 16))
+    # The pair's table is a sum of rows by level, centred both ways twice.
+    shares = [np.bincount(codes[:, c], minlength=k) / n for c, k in enumerate((many, 2))]
+    table = np.zeros((many, 2, 16))
     np.add.at(table, (codes[:, 0], codes[:, 1]), rows)
     table -= shares[0][:, None, None] * table.sum(0)
     table -= shares[1][:, None] * table.sum(1, keepdims=True)
