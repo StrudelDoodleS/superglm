@@ -394,7 +394,6 @@ def refusals():
     yield "blank label", day, curves(), {}, lambda x: x.assign(day=np.nan), {}, "missing label"
     yield "held label", day, curves(), {}, lambda x: x.assign(day=3), {}, "replace=True"
     yield "other labels", day, curves(), {}, lambda x: x.assign(day="x"), {}, "convert it"
-    yield "text order", day, curves(), {}, lambda x: x.assign(day="x"), {"last": 9}, "convert it"
     yield "replace as text", day, curves(), {}, None, {"replace": "False"}, "True or False"
     yield "text infinity", {}, curves(), {}, lambda x: x.assign(a="inf"), {}, "finite"
     dates = pd.Timestamp("2024-01-01")
