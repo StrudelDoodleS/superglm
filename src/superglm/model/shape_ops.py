@@ -1756,8 +1756,7 @@ def _refresh_repaired_geometry(model, prior_working_weights, prior_selected_name
         updated.add(id(result))
 
     inference = state_ops.fit_inference_info(model)
-    slope_edf = inference.get("slope_edf", np.sum(inference["edf"]))
-    effective_df = 1.0 + float(slope_edf) if refreshed is None else refreshed.total_edf
+    effective_df = 1.0 + float(inference.get("slope_edf", np.sum(inference["edf"])))
     updated.clear()
     for result_name in ("_result", "_solver_result"):
         result = getattr(model, result_name, None)

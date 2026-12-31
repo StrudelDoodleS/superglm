@@ -752,13 +752,52 @@ def test_a_repair_with_no_row_to_spare_keeps_an_infinite_aicc(rule_in_the_fit):
         fitted = model.predict(X)
         model.apply_shape_postfit(X)
         record = model.result.rank_info
-        if np.allclose(model.predict(X), fitted) or (record and record.face is not None):
+        if np.allclose(model.predict(X), fitted):
+            continue
+        assert (record is not None) == rule_in_the_fit
+        assert model.result.effective_df % 1.0 == 0.0  # whole where the rule binds, too
+        if record and record.face is not None:
             continue
         repaired += 1
-        assert (record is not None) == rule_in_the_fit
         assert model.result.effective_df == 1 + slopes
         assert model.metrics(X, y).aicc == np.inf
     assert repaired > 5
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("rule_in_the_fit", [False, True], ids=["repair only", "rule in the fit"])
+def test_a_repair_still_counts_a_level_the_fit_holds(rule_in_the_fit):
+    """Check that a post-fit repair keeps a level's EDF under a REML level hold.
+
+    A 400-row Poisson ``fit_reml`` has a three-level factor with no claims in Z (held out of
+    the solve, its 1 added back) and a smoothed ``Constraint.postfit.increasing`` curve; in
+    the second case a piecewise line has a non-binding fit-time rule so the repair keeps the
+    rank record. After ``apply_shape_postfit``, ``effective_df`` must be 1 above that fit
+    and repair without Z's rows, within ``1e-3`` (each search stops at its own smoothing).
+
+    Mutation: not adding the held levels' share to ``slope_edf`` in ``count_held_levels``,
+    or reading ``effective_df`` in ``_refresh_repaired_geometry`` from the rank record's
+    own total, leaves it one parameter short and fails.
+
+    Pins held-level EDF after post-fit repair, whether the rank record is kept or dropped.
+    """
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.uniform(size=(400, 2)), columns=["v", "w"])
+    X["g"] = rng.choice(list("ABZ"), 400)
+    eta = 0.5 + X["v"] + np.sin(6.0 * X["w"])
+    y = np.where(X["g"] == "Z", 0.0, rng.poisson(np.exp(eta)))
+    counted = []
+    for rows in (np.ones(400, dtype=bool), (X["g"] != "Z").to_numpy()):
+        curve = Spline(n_knots=5, constraint=Constraint.postfit.increasing)
+        terms = {"g": Categorical(base="A"), "w": curve}
+        if rule_in_the_fit:
+            rise = Constraint.fit.increasing
+            terms["v"] = Piecewise([0.5], lower=0.0, upper=1.0, base=0.5, constraint=rise)
+        model = SuperGLM(family="poisson", features=terms).fit_reml(X[rows], y[rows])
+        model.apply_shape_postfit(X[rows])
+        assert (model.result.rank_info is not None) == rule_in_the_fit
+        counted.append(model.result.effective_df)
+    assert counted[0] == pytest.approx(counted[1] + 1.0, abs=1e-3)
 
 
 @pytest.mark.parametrize("rule_in_the_fit", [False, True], ids=["repair only", "rule in the fit"])

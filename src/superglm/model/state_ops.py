@@ -1154,6 +1154,7 @@ def fit_inference_info(model):
         R_a : rectangular factor whose Gram is the required centered X'WX block
         edf : per-coefficient EDF vector
         edf1 : Wood's alternative EDF vector
+        slope_edf : total slope EDF scalar incl. held levels; absent on structured/SCOP (sum edf)
         group_edf_map : per-group summed EDF dict
     """
     info = _free_inference_info(model)
@@ -1176,6 +1177,8 @@ def count_held_levels(model, info) -> None:
     free[active] = info["edf"]
     share = held_level_edf(result, free)[active]
     info["edf"], info["edf1"] = info["edf"] + share, info["edf1"] + share
+    if "slope_edf" in info:
+        info["slope_edf"] += float(share.sum())
     for group in info["active_groups"]:
         info["group_edf_map"][group.name] += float(share[group.sl].sum())
 
@@ -1289,6 +1292,7 @@ def _free_inference_info(model):
             "R_a": R_a,
             "edf": edf,
             "edf1": edf1,
+            "slope_edf": np.sum(edf) if rank_info.slope_edf is None else rank_info.slope_edf,
             "group_edf_map": dict(rank_info.group_edf),
             "coefficient_estimable": _record_coefficient_mask(model),
         }
