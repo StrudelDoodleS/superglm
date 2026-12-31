@@ -2065,7 +2065,7 @@ def _separated_intercept_note(fitted: Any, parameter: str, origin: NDArray) -> s
     for block in flags.blocks:  # Numeric terms and per-level slopes that move the intercept.
         if flags.width - 1 in block.free:
             names += map(repr, block.terms - compiled.specs.keys() or block.terms)
-    row = np.append(1.0, origin[1:])  # NEON: The intercept itself, and what the base levels add.
+    row = np.append(1.0, origin[1:])  # Intercept plus the ordered base-level offsets.
     for its in separated_sets_of(compiled.specs, compiled.interaction_specs):
         moved = sum(row[place] * by for place, by in its.places.items())
         if abs(moved) <= PREDICTION_TOLERANCE * sum(map(abs, its.places.values())):

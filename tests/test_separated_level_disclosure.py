@@ -2218,11 +2218,11 @@ def test_levels_that_separate_only_together_are_named_and_have_no_error(shape, m
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("engine", ["fit", "fit_reml", "SuperLSS"])
 def test_a_search_for_sets_that_gives_no_answer_rules_none_out(engine, monkeypatch):
-    """When the joint-separation linear programme fails to finish, the fit must warn that no combination is ruled out rather than passing silently.
+    """Control: pins that an unfinished joint-separation LP warns that no combination is ruled out.
 
-    NEON: Pins this on data that need the programme.
+    Uses a design whose separation cannot be decided by the least-squares screen alone.
     """
-    # NEON: C by R falls by as much as A by R and C by P together: least squares cannot settle that.
+    # C x R falls by as much as A x R and C x P together, so the least-squares screen cannot decide.
     cells = [("A", "P"), ("A", "R"), ("B", "R"), ("C", "P"), ("C", "Q"), ("C", "R")]
     X = pd.DataFrame(cells * 500, columns=["a", "b"])
     y = np.tile([1.0, 0.0, 1.0, 0.0, 1.0, 0.0], 500)

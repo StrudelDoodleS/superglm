@@ -133,11 +133,12 @@ def class_predictors(family: DistributionalFamily) -> slice | None:
 
 
 def _way_on_zeros(names: Collection[str], name: str, boundaries: Collection[str]) -> float:
-    """NEON: Which way responses of 0 drive the parameter ``name``: 1.0 up, -1.0 down, 0.0 not at all.
+    """Return how zero responses drive parameter ``name``: ``1.0`` up, ``-1.0`` down, or ``0.0``.
 
-    They send a dispersion and a chance of zero up, a mean or a size down. The amounts of a family
-    with a part of its own for the masses do not read them, so no rule settles a place without
-    others. A parameter with ``"one"`` among its ``boundaries`` reads 0 or 1 of its own: 0 is down.
+    Zeros push dispersion and zero-probability parameters upwards and mean or size parameters
+    downwards. Amount parameters in families with a separate zero-mass predictor do not read
+    zero responses (``0.0``), so no fit-time rule bounds a claimless end. Parameters with
+    ``"one"`` in ``boundaries`` read their own 0/1 outcomes, where 0 drives downwards.
     """
     if "one" in boundaries:
         return -1.0
@@ -508,7 +509,7 @@ def scan_predictor_separation(
             )
         free.append(~blocked)
         way = _way_on_zeros(names, predictor.name, predictor_boundaries)
-        # NEON: A row the parameter does not read says as little as a 0 it is not driven by.
+        # Rows a parameter does not read carry no more information than zeros it is not driven by.
         # For class families, test this class against all others, then the reference against all others.
         reads = [response if way else np.nan_to_num(response)]
         if at in joint:

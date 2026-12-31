@@ -124,15 +124,14 @@ def _ordered_piecewise_structural_rows(
 ) -> list[_CoefRow]:
     """Structural contrast rows for an OrderedCategorical Piecewise basis.
 
-    One slope-change Wald row per stated break and one curvature row per
-    segment of degree >= 2 (one z/t row for a single curvature df, a joint
-    chi-square/F row for more, using ``carried`` df under ``cluster=``):
-    ordinary linear-model tests of a fixed-knot design (Smith 1979,
-    *Am. Statist.* 33(2):57-62). Under C0 seams segments share joint values,
-    so per-segment per-power tests do not exist. ``determines`` (a robust
-    covariance's check or ``RankDecomposition.is_estimable``) leaves
-    undetermined rows with their estimate alone. NEON: So does ``moved``, the
-    coefficients a level without a finite effect moves.
+    One slope-change Wald row per stated break and one curvature row per segment
+    of degree >= 2 (one z/t row for 1 df, a joint chi-square/F row for more,
+    using ``carried`` df under ``cluster=``): linear-model tests of a fixed-knot
+    design (Smith 1979, *Am. Statist.* 33(2):57-62). Under C0 seams segments
+    share joint values, so per-segment per-power tests do not exist.
+    ``determines`` (a robust covariance check or ``RankDecomposition.is_estimable``)
+    and ``moved`` (coefficients moved by a separated level) leave undetermined
+    rows with their estimate alone.
     """
     inner = spec._basis_spline
     knots = inner._knots

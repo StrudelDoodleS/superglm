@@ -83,7 +83,7 @@ class EditRecord:
     params: dict[str, Any] = field(default_factory=dict)
     step_id: str = field(default_factory=new_step_id)
     created_at: float = field(default_factory=time.time)
-    # NEON: The term's ``hand_set`` before and after an edit that its rules may carry further.
+    # Term ``hand_set`` before and after an edit whose fit-time rules also move other values.
     hand_set: tuple[set, set] | None = None
 
     @property

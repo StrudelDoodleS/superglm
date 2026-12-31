@@ -256,7 +256,8 @@ class _Reader:
         if flags is not None:
             # Separation flags place the intercept last; predictor coefficients place it first (if present).
             self.separated = np.append(flags[-1], flags[:-1])[-len(self.fit) :]
-        # NEON: A coefficient of a curve without a penalty moves the levels past its claims only.
+        # Unpenalised curve coefficients touch healthy levels too; mark a value SEP only where its
+        # contrast error is undetermined (past the non-boundary responses).
         self.on_curve = np.zeros(len(self.fit), dtype=np.bool_)
         for g in compiled.groups:
             if is_free_curve(compiled.specs.get(g.feature_name)) and g.subgroup_type is None:

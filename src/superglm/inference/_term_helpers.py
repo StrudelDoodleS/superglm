@@ -49,7 +49,7 @@ def mean_centered_covariance(V: NDArray, centre_on: NDArray | None = None) -> ND
     to a rank-two update.  Its diagonal is :func:`mean_centered_variance` of
     ``V``'s diagonal, column means and grand mean -- one identity, written
     twice only because this caller holds ``V`` and the others do not.
-    NEON: ``centre_on`` marks the values averaged over, all when ``None``.
+    ``centre_on`` marks the values averaged over, or all of them when ``None``.
     """
     values = np.asarray(V, dtype=np.float64)
     over = slice(None) if centre_on is None else centre_on

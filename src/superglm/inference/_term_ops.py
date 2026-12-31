@@ -206,7 +206,7 @@ class _TermReport:
             determines=self.determines,
         )
         over = found.x if found.centering_mode == "mean" else None
-        if over is not None:  # NEON: The rows the table itself is centred on.
+        if over is not None:  # Centre the blank-row level on the same rows as the main table.
             of = self.groups, self.specs, self.interaction_specs, self.name, over
             centre_on = level_flags(*of)[1]
             over = over if centre_on is None else over[centre_on]

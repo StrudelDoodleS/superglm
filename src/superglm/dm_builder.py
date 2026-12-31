@@ -1164,7 +1164,8 @@ def _scan_separation(
             for g in compiled.groups:
                 if g.feature_name not in (name_i, p1_i, p2_i):
                     alone[1 + g.start : 1 + g.end] = True
-            if found and rules[:, np.flatnonzero(~alone)].nnz:  # NEON: A rule may stop some.
+            # Fit-time rules may stop some cells.
+            if found and rules[:, np.flatnonzero(~alone)].nnz:
                 rows = compiled.design, y, sample_weight
                 runs = separated_sets(*of, *rows, boundaries, alone, rules, runs_only=True)
                 found = allowed_cells(found, runs)

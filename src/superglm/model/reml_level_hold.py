@@ -234,8 +234,9 @@ class REMLLevelHold:
         """Build a level hold for ``model``'s design, or ``None`` if no direction separates.
 
         ``anchors`` is empty on the first call, or holds the first-fit anchors reused from an
-        earlier hold on the same design. NEON: ``aside`` is the rules a search has set aside
-        (``strip_qp_constraints``): levels and cells they stop are held until ``under_rules``.
+        earlier hold on the same design. ``aside`` carries fit-time rules set aside for the
+        unconstrained search (``strip_qp_constraints``): levels and cells they stop stay held
+        until ``under_rules``.
         """
         boundaries = response_boundaries(model._distribution, model._link)
         if not boundaries or getattr(model, "_separation", "warn") != "warn":
@@ -275,7 +276,7 @@ class REMLLevelHold:
         self.findings.append(finding)
         self.columns.extend(map(int, finding.pins))
         self.live[finding.rows[finding.leaves]] = np.nan
-        # NEON: A rule this direction leaves slack for ever leaves the fit as a row of data does.
+        # A fit-time rule left permanently slack by this direction drops out like an excluded row.
         push = finding.directions[:, -1]
         self.rules = [own[own[:, finding.at] @ push <= HELD_TOLERANCE] for own in self.rules]
 
@@ -283,7 +284,7 @@ class REMLLevelHold:
         """Record one held ``direction`` over indices ``at`` shifting ``rows`` by ``by``."""
         side = 1.0 if np.any(self.y[rows[leaves]] > 0.0) else -1.0
         if np.any(self.rules[0][:, at] @ (side * np.asarray(direction)) < -HELD_TOLERANCE):
-            return  # NEON: The rules let it run beside others only: the joint search finds which.
+            return  # Rules allow divergence only jointly; the joint search handles it.
         moves = np.outer(by, [1.0, side])
         both = np.outer(direction, [1.0, side])
         self._hold(
@@ -331,7 +332,7 @@ class REMLLevelHold:
                 self.held_sets += [name for f in terms if f.kind == "sets" for name in f.labels]
                 for item in slopes:
                     own = {name for its in item.terms for name in its}
-                    # NEON: A curve's own record names its ends, and an edit by hand clears it.
+                    # Single-term curve directions live on the spec so hand edits can clear them.
                     told = own <= model._specs.keys() and len(own) == 1
                     self._hold(item, named=told or all(reads_stopped(specs, at) for at in own))
                 if slopes:
@@ -549,8 +550,8 @@ class REMLLevelHold:
         self.anchors["columns"] = result.beta[self.columns]
         eta = linear_predictor(dm, result, self.given_offset)
         if result.mean_space_boundary_rows:
-            # NEON: A row of 1s met the end of a log link and stopped this fit, however far the
-            # rows of 0 had come: they go on to the mean the family scores a 0 at (``clip_mu``).
+            # An all-1 row hit the log-link mean-space wall and stopped the first fit early; push
+            # all-0 held rows down to the family's clipped zero mean (``clip_mu``).
             eta = np.where(self.left, np.minimum(eta, self.nothing), eta)
         self.anchors["predictor"] = eta
         self._anchor()
@@ -567,11 +568,11 @@ class REMLLevelHold:
         )
 
     def under_rules(self, model, result, penalties, saved):
-        """NEON: Put the rules back for the constrained refit and return its ``(hold, result)``.
+        """Restore fit-time rules for the constrained refit and return ``(hold, result)``.
 
-        ``saved`` is the rules the search set aside. A direction they stop is released, and a
-        level or cell they let run is held under them: both by a new hold where a rule reads a
-        held direction, ``None`` when nothing is left to hold.
+        ``saved`` holds the rules set aside during the search. Directions stopped by the rules
+        are released and those still free are held under them, rebuilding the level hold whenever
+        a rule touches a held direction (returning ``None`` if nothing remains held).
         """
         free, model._dm = model._dm, self.design(model._dm, original=True)
         restore_qp_constraints(model, saved)
@@ -589,10 +590,10 @@ class REMLLevelHold:
         return hold, result
 
     def _free_rules(self) -> None:
-        """NEON: Take the rules to the free design.
+        """Restrict fit-time rules to the free design.
 
-        A row that a held direction leaves slack for ever goes, and ``lift`` moves on until it
-        holds. The others lose the held columns, which no row of data sees.
+        Rows left permanently slack by a held direction are removed and re-checked in ``lift``;
+        remaining rows drop the held columns, which no retained data row reads.
         """
         at = {g.name: np.arange(g.start, g.end) for g in self.groups}
         stays = np.isin(np.arange(self.original.p), self.columns, invert=True)
@@ -620,8 +621,8 @@ class REMLLevelHold:
         """Compute an ``[intercept, beta]`` shift so no excluded row exceeds its first-fit predictor.
 
         Updates ``now`` in place, visiting findings in reverse order because a later
-        finding's direction can move an earlier finding's rows, never the reverse. NEON: The
-        rules that ``_free_rules`` took out hold after it as well.
+        finding's direction can move an earlier finding's rows, never the reverse. Also
+        advances far enough to satisfy every fit-time rule removed by ``_free_rules``.
         """
         move, first = np.zeros(1 + self.original.p), self.anchors["predictor"]
         gain = np.vstack([np.zeros((0, len(self.findings))), *(own[0] for own in self.slack)])

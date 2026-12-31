@@ -624,8 +624,11 @@ def test_a_table_may_give_the_groups_by_their_new_names(fit):
 
 
 def _by_area(kind, seed, groups, against=None, merged=False, areas="ABCDE"):
-    """NEON: Claims on area by sex or by age, its areas in ``groups`` by name, which ``merged`` puts
-    in the column itself; ``against`` caps the interaction, or the term it reaches from."""
+    """Fit Poisson claims on area by sex or age with areas grouped by ``groups``.
+
+    When ``merged`` is true the column is pre-merged instead of using ``collapse_levels``;
+    ``against`` caps the interaction (or the reaching area term) against a reference fit.
+    """
     rng, of = (
         np.random.default_rng(seed),
         {area: name for name, own in groups.items() for area in own},
@@ -647,7 +650,11 @@ def _by_area(kind, seed, groups, against=None, merged=False, areas="ABCDE"):
 
 @pytest.mark.parametrize("kind", ["factors", "spline", "area reaches"])
 def test_an_interactions_cap_reads_merged_areas_by_the_areas_in_them(kind):
-    """NEON: Two years merged alike fit as if the column had been merged first, under any names."""
+    """An interaction cap over identically merged areas must match pre-merging the column.
+
+    Matching by group name instead of constituent areas would refuse fresh names or cap against
+    the wrong reference levels.
+    """
     parts, prices = (["A"], ["B", "C"], ["D", "E"]), []
     for last, this in (
         (("a", "p", "q"), None),
@@ -663,7 +670,10 @@ def test_an_interactions_cap_reads_merged_areas_by_the_areas_in_them(kind):
 
 @pytest.mark.parametrize("kind", ["factors", "spline", "area reaches"])
 def test_an_interactions_cap_has_nothing_for_areas_that_differed_last_year(kind):
-    """NEON: Last year had B apart from C: their group has no value there, whatever its name."""
+    """Merging areas that differed in the reference model must be refused under every group name.
+
+    Reusing an old area's name must not silently cap the merged group against that unrelated area.
+    """
     alone = {area: [area] for area in "ABCDE"}
     old, _ = _by_area(kind, 1, alone, merged=True)
     for names in (("a", "BC", "DE"), ("A", "D", "B")):
@@ -673,8 +683,10 @@ def test_an_interactions_cap_has_nothing_for_areas_that_differed_last_year(kind)
 
 @pytest.mark.parametrize("kind", ["factors", "area"])
 def test_a_new_group_is_not_held_to_last_years_group_of_the_same_name(kind):
-    """NEON: Last year "other" was B and C, this year it is E, which that model never saw: free, as
-    under a new name. A plain level called "other" is last year's group."""
+    """A new group reusing a reference group name for unseen areas must be left free with a warning.
+
+    An ungrouped level bearing that name still matches the reference group without warning.
+    """
     old, _ = _by_area("factors", 1, {"A": ["A"], "other": ["B", "C"], "D": ["D"]}, areas="ABCD")
     prices, alone = [], {area: [area] for area in "ABCD"}
     for name in ("other", "new"):
@@ -695,10 +707,11 @@ def test_a_new_group_is_not_held_to_last_years_group_of_the_same_name(kind):
 @pytest.mark.parametrize("last", [1.0, 2.0])
 @pytest.mark.parametrize("area_first", [True, False])
 def test_a_merged_pair_is_held_to_the_value_its_areas_shared(area_first, last):
-    """NEON: Control: pins that a cap against last year does not depend on the order of the factors,
-    which reading merged areas by the areas in them once lost, nor on rounding: B and C were both at
-    \"last\" there, but for the last digit. By hand the cap leaves 1.05 times that for their group,
-    which this year is at 5, whichever factor the interaction names first."""
+    """Control: pins that a merged-pair cap holds regardless of factor order or float64 rounding.
+
+    B and C share the same reference relativity up to rounding, so their merged group is capped at
+    1.05 times that value whichever factor the interaction names first.
+    """
     X = pd.DataFrame(
         [(a, b) for a in "ABCD" for b in "PQ" for _ in range(60)], columns=["area", "type"]
     )

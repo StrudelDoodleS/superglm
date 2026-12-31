@@ -2962,7 +2962,7 @@ class EditorSession:
                 raise EditorValueError(absorbed_message(self.model, editable, curve))
             indices = np.arange(editable.size, dtype=np.intp)
             before, after = editable.edited_log_effect.copy(), kept
-            # NEON: The rules move every value a little: read what the person gave before that.
+            # Rules shift other entries too; record the user's edited places before projection.
             now, known = apply.places(editable), apply.hand_set(editable)
             own = known - {*now[curve != before]} | {
                 *now[(curve != before) & (curve != editable.original_log_effect)]

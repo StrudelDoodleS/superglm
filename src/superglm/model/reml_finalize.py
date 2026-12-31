@@ -503,7 +503,8 @@ def maybe_qp_passthrough_refit(
 ):
     """Run the constrained post-REML refit for QP passthrough flows when needed.
 
-    A model with change points is searched from it. NEON: The rules are back on the groups.
+    Any model with change points is searched from this refit once the fit-time rules are back on
+    the groups.
     """
     if not qp_passthrough:
         return pirls_result
@@ -540,8 +541,9 @@ def maybe_qp_passthrough_refit(
     if stop in ("mean_space_boundary", "constraint_infeasible", "constraint_kkt_incomplete"):
         # Near probability 1 the Fisher working weight mu / (1 - mu) can pin the
         # warm start on the boundary even when a fit-time rule moves the maximum
-        # inside; keep a cold refit if it converges with no worse penalised deviance.
-        # NEON: So does a start far outside the rules, from which no step may be taken at all.
+        # inside; a warm start far outside the fit-time rules can also leave no
+        # feasible step. Keep a cold refit if it converges with no worse penalised
+        # deviance.
         cold = refit()
         warm_merit, cold_merit = (
             end.deviance

@@ -526,9 +526,10 @@ def test_the_gap_between_two_factors_of_two_levels(counts):
 
 
 def test_a_capped_cell_with_no_response(counts):
-    """It stays inside its cap, and how far it ran off without the rule is no figure.
+    """A zero-response cell held by its own relativity cap must not emit a separation warning.
 
-    NEON: The cap gives it an estimate, so nothing says it has none.
+    The cell stays at its floor while the rule note reports that the unconstrained drift exceeds
+    1,000%.
     """
     df, y = counts
     data = df, np.where((df.g == "C") & (df.s == "M"), 0.0, y)
@@ -640,7 +641,7 @@ def test_a_pair_that_either_year_lacks_is_left_free(years):
     pairs = model.term_inference("g:s").pair_relativity
     then = old.term_inference("g:s").pair_relativity[("B", "M")]
     assert 0.9 - TOL <= pairs[("B", "M")] / then <= 1.1 + TOL
-    assert pairs[("C", "M")] < 1e-4  # NEON: No claim and no limit: nothing stops it.
+    assert pairs[("C", "M")] < 1e-4  # No claim and no reference cap: the cell runs off freely.
     with pytest.warns(sg.SeparationWarning, match="crossed cells whose training rows"):
         model.predict(X[now])
     some = ~((X.g == "B") & (X.s == "M"))

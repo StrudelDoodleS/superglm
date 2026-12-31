@@ -139,7 +139,7 @@ def heaped_int_x() -> PiecewiseCase:
     x[0] = 0.0
     x[-1] = 40.0
     X, y, w = _frame(x, seed=24, kink=20.0)
-    y[np.argmax(x == 5.0)] = 1.0  # NEON: no other row there has a claim, and its knot needs one.
+    y[np.argmax(x == 5.0)] = 1.0  # Give x == 5 one claim so its knot is not separated.
     return PiecewiseCase(X, y, w, Piecewise(8, base="most_exposed"))
 
 

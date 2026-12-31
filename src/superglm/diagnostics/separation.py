@@ -556,8 +556,8 @@ def scan_categorical_term(
 
     A level with its own indicator separates along that coordinate. The base
     level needs an intercept that can walk against every non-base indicator.
-    ``bounded`` names the levels that something else keeps finite. NEON: Or it gives them, from those
-    whose responses are all at the boundary.
+    ``bounded`` names the levels kept finite by another mechanism, or is a callable returning
+    those levels given the set whose responses all sit on the boundary.
     ``build_codes`` are the term's build codes, when the caller holds them;
     the scan reads them instead of coding the column again.
     """
@@ -815,7 +815,7 @@ REMEDIES = {
     "levels": "group it with a similar level ({group})",
     "specials": "fit the term as a RandomEffect",
     "values": "drop the column",
-    "ranges": "NEON: take out the break beside it or lower the degree, or drop the column",
+    "ranges": "remove the break beside it, lower the degree, or drop the column",
     "cells": "group one of its levels with a similar one, or drop the interaction",
     "sets": "drop one of the terms that carry it",
     "slopes": "group the level with a similar one, or drop the interaction",
@@ -1402,8 +1402,8 @@ def separated_slopes(
     (length ``1 + p``) marks indices in ``[intercept, beta]`` that no direction may use;
     ``pinned`` lists coefficient columns already held. When ``halfway`` is true, a single
     numeric column that separates the two sides completely places its cut point midway
-    between them so every row moves strictly towards its boundary. NEON: No direction crosses
-    ``rules`` (``rule_rows``).
+    between them so every row moves strictly towards its boundary. ``rules`` (``rule_rows``)
+    restricts candidate directions so none violates a fit-time rule.
     """
     from scipy.sparse import csr_array
 
@@ -1502,10 +1502,11 @@ def dense_directions(places: Sequence[Mapping[int, float]], width: int) -> NDArr
 
 
 def rule_rows(groups: Sequence, width: int) -> Any:
-    """NEON: The rows ``A`` of the rules ``A b >= c`` on ``groups``, sparse over ``[intercept, beta]``.
+    """Return fit-time rule rows ``A`` (from ``A b >= c``) over ``[intercept, beta]`` as CSR.
 
-    A fit under them runs away only along a direction ``d`` with ``A d >= 0``: each is a row of
-    data that may move one way. Its largest entry is made 1.
+    A constrained fit can diverge only along directions ``d`` with ``A d >= 0``, so each row
+    enters the separation search like an observation that may only increase. Each row is scaled
+    so its largest entry has magnitude 1.
     """
     from scipy.sparse import csr_array, vstack
 
@@ -1581,7 +1582,7 @@ def _coded(start: int, matrix: Any, spec: Any, rows: NDArray, constant: bool) ->
 
 
 def is_free_curve(spec: Any) -> bool:
-    """NEON: Whether ``spec`` is a main-effect curve no smoothing penalty holds."""
+    """Return whether ``spec`` is a main-effect curve without a smoothing penalty."""
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.piecewise import Piecewise
     from superglm.features.polynomial import Polynomial
@@ -1659,10 +1660,10 @@ def separated_sets(
     level's constant direction on an ordered-level stretch (``_stretch_constants``). ``blocked`` has
     shape ``(1 + p,)`` as in ``separated_slopes``. Rows where ``y`` is NaN are treated as
     already held out; if no live row moves, returns directions that move only held-out rows.
-    NEON: A row of ``rules`` (``rule_rows``) enters as a row of data that may only rise.
+    Each row of ``rules`` (``rule_rows``) enters as a data row that may only increase.
     Returns ``(recession, sets)``, where each entry of ``sets`` pairs a cell descriptor for
-    ``separated_set_labels`` with its row indices. NEON: With ``runs_only``, the mask of the rows
-    that run off alone, or ``None``.
+    ``separated_set_labels`` with its row indices, or, when ``runs_only`` is true, the boolean
+    mask of rows that diverge alone (or ``None``).
     """
     from scipy.sparse import csr_array, hstack, lil_array, vstack
 
@@ -1711,7 +1712,7 @@ def separated_sets(
     column = np.concatenate([[0], *(1 + b.start + np.arange(b.table.shape[1]) for b in blocks)])
     if rules is None or not rules.shape[0]:
         rules = csr_array((0, len(column)))
-    else:  # NEON: On the columns of X. A stretch's curve moves by its constant alone.
+    else:  # Map rules onto X's columns; a stretch curve moves only by its constant.
         by = [np.full(b.table.shape[1], (terms[b.start] not in curves) / b.wide) for b in blocks]
         onto = lil_array((len(blocked), len(column)))
         onto[column, np.arange(len(column))] = np.concatenate([[1.0], *by])
@@ -1783,7 +1784,7 @@ def separated_sets(
 
 
 def allowed_cells(found: Sequence[SeparatedTerm], runs: NDArray | None) -> list:
-    """NEON: ``found`` with the labels alone whose rows run off (``separated_sets``, ``runs_only``)."""
+    """Filter ``found`` to labels whose rows diverge under ``runs`` (from ``separated_sets``)."""
     left: list[SeparatedTerm] = []
     if runs is None:
         return left
@@ -1805,16 +1806,14 @@ def without_found(weights: NDArray, findings: Sequence[SeparatedTerm]) -> NDArra
 
 
 def _moving_parts(bound: Any, side: NDArray, free: NDArray, out: Any) -> list[NDArray]:
-    """NEON: The directions (``_moved_cells``) of each part of ``bound`` that can move by itself.
+    """Return recession directions (``_moved_cells``) for each independent component of ``bound``.
 
-    The first ``len(side)`` rows of ``bound`` are cells, which move towards ``side`` only, or not at
-    all where it is 0; the others are rules, which may only rise. ``free`` marks the columns that
-    may be used. The presolve of linear programming comes first (Andersen and Andersen,
-    *Mathematical Programming* 71, 1995). A row with one column left says which way that may go,
-    and one that may go neither way is settled. A row that must stay still with two left makes one
-    of them follow the other. What stays falls into parts that share no column; those of one column
-    are given together. One with no cell that may move, and no column that a row of ``out`` reads,
-    says nothing.
+    The first ``len(side)`` rows are cells moving towards ``side`` (or fixed where 0); the rest
+    are fit-time rules, which may only increase. ``free`` marks usable columns. Linear-programming
+    presolve runs first (Andersen and Andersen, *Mathematical Programming* 71, 1995): single-column
+    rows fix sign or eliminate variables, and two-column fixed rows substitute one column into the
+    other. Remaining variables split into connected components; single-column components are
+    emitted together, and components touching neither a movable cell nor ``out`` are dropped.
     """
     from scipy.sparse import block_array, csr_array, diags_array
     from scipy.sparse.csgraph import connected_components
@@ -1884,7 +1883,7 @@ def _moved_cells(X: Any, side: NDArray) -> NDArray | None:
     far = X @ step
     if np.max(side * far) < 0.9:
         return None
-    if np.max(np.abs(far - side)) <= 1e-7:  # NEON: Every row that may move does: none to choose.
+    if np.max(np.abs(far - side)) <= 1e-7:  # Every movable row moves: no LP needed.
         return np.column_stack([_unmoved(X[~ends]), step])
     towards = diags_array(np.where(ends, side, 1.0)) @ X
     asked = np.zeros(n, dtype=bool)
@@ -2070,7 +2069,7 @@ def _several_slopes(
     seen = _cut(rows @ free)
     asked = np.flatnonzero(fitted & seen.any(axis=1))
     points, lower, upper = _by_point(seen[asked], down[asked], up[asked])
-    if len(rules):  # NEON: One more point each, that may only rise.
+    if len(rules):  # Append each fit-time rule as an upper-only boundary point.
         own = np.column_stack([rules[:, 0], (rules[:, 1:] - rules[:, :1] * least) / wide])
         own = _cut(own / np.max(np.abs(own), axis=1, keepdims=True) @ free)
         own = own[own.any(axis=1)]

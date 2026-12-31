@@ -576,7 +576,7 @@ def test_every_solve_under_a_tight_reaching_cap_is_certified(kind, monkeypatch):
 
 
 def test_a_level_without_responses_leaves_every_solve_certified(monkeypatch):
-    """NEON: Its effect has no finite value: one coefficient, which no row reads, is left out."""
+    """An unread separated column must stay out of the QP so every constrained solve certifies."""
     solves = _recorded_solves(monkeypatch)
     df, y, _ = _tensor_data(600)
     df["r"] = np.where(np.arange(len(df)) < 30, "N", "S")

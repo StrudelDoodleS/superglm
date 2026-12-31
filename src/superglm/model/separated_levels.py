@@ -69,7 +69,7 @@ def separated_labels(spec: Any) -> tuple:
 
 
 def cap_pins(first: Any, second: Any) -> tuple[bool, bool, bool]:
-    """NEON: Whether caps hold every level of each of two crossed factors, and every cell, both ways."""
+    """Return whether relativity caps bound both crossed factors and their cells on both sides."""
     both = first._held_both_ways(), second._held_both_ways()
     reach = any(own and reaches_interactions(spec) for own, spec in zip(both, (first, second)))
     return *both, reach
@@ -102,7 +102,7 @@ def record_separated_slopes(
     on the interaction spec. Terms already covered by a level or numeric record are
     omitted from the returned findings.
 
-    NEON: A curve without a penalty records its ends or levels one by one (``_record_ends``).
+    An unpenalised curve records each separated end or level individually (``_record_ends``).
     """
     known = {name for name, spec in specs.items() if separated_labels(spec)}
     findings: list[SeparatedTerm] = []
@@ -180,8 +180,11 @@ def record_separated_sets(
 
 
 def _record_ways(item, findings, owner) -> NDArray:
-    """NEON: Add each direction of ``item`` to the record of the term ``owner`` gives for its pin,
-    with the labels whose rows it moves; return how it moves each label's first row."""
+    """Record each direction of ``item`` on its pin's owning term and return first-row moves.
+
+    Each recorded direction carries the labels from ``findings`` whose rows it moves; ``owner``
+    maps each pinned column index to its spec.
+    """
     moves = item.moves[np.searchsorted(item.rows, [f.rows[0][0] for f in findings]).astype(np.intp)]
     for way, (pin, terms) in enumerate(zip(item.pins, item.terms, strict=True)):
         own = tuple(f.term for f, by in zip(findings, moves[:, way], strict=True) if by)
@@ -197,11 +200,11 @@ def _record_way(spec, labels, terms, at: NDArray, direction: NDArray) -> None:
 
 
 def _record_ends(item, name, spec, frame) -> list[SeparatedTerm]:
-    """NEON: Record each end of a curve that ``item`` drives, or level on it, with its directions.
+    """Record each separated end or level of an unpenalised curve ``spec`` with its directions.
 
-    An end is the values between two that stay and leave one way, to no response or to nothing else.
-    The directions are turned so that each moves one end where that can be. Returns a finding for
-    each end not recorded before; without one, nothing is recorded.
+    An end is a contiguous run of driven values separated by non-driven values and heading towards
+    one boundary (all 0 or all 1). Directions are rotated so each moves a single end where
+    possible. Returns findings not previously recorded, recording nothing if none are new.
     """
     values, ordered = frame.column_array(name), isinstance(spec, OrderedCategorical)
     if ordered:
@@ -248,7 +251,7 @@ def _record_ends(item, name, spec, frame) -> list[SeparatedTerm]:
 
 
 def clear_separated_sets(specs: Mapping[str, Any], interaction_specs: Mapping[str, Any]) -> None:
-    """NEON: Drop every direction an earlier build recorded on the terms."""
+    """Clear every separated-set direction recorded on ``specs`` and ``interaction_specs``."""
     for spec in (*specs.values(), *interaction_specs.values()):
         if getattr(spec, "_separated_sets_at_fit", ()):
             spec._separated_sets_at_fit = ()
@@ -296,7 +299,7 @@ def _number_findings(
 
 
 def _span(values: NDArray) -> str:
-    """NEON: The first and last of ``values`` as text, or the blank rows' name where all are blank."""
+    """Format the min-to-max range of ``values``, or ``LEVEL`` when all entries are missing."""
     if np.isnan(values).all():
         return LEVEL
     low, high = (f"{end.reduce(values):.12g}" for end in (np.fmin, np.fmax))
@@ -316,7 +319,8 @@ def unnamed_curves(curves, specs: Mapping[str, Any]) -> list[SeparatedCurve]:
 def _level_kind(spec, labels=()) -> str:
     """Return the ``diagnostics.separation.NOUNS`` key of a main effect's separated ``labels``.
 
-    NEON: A level on an ordered term's curve is a level like a factor's, its special ones are not.
+    Ordered levels on a curve map to ``"levels"`` like a factor's; off-curve specials map to
+    ``"specials"``.
     """
     if spec._term_kind == "ordered":
         return "specials" if set(labels) <= set(spec._special_display) else "levels"
@@ -333,13 +337,16 @@ def predicted_separated_levels(name, spec, values: NDArray) -> tuple[str, str] |
 
 
 def _has_ranges(spec) -> bool:
-    """NEON: Whether what ``spec`` records of its own is a range of numbers, not a level."""
+    """Return whether ``spec`` records separated numeric ranges rather than discrete levels."""
     return getattr(spec, "_term_kind", "") in ("piecewise", "polynomial")
 
 
 def _own_ways(groups, name, spec, values) -> tuple[list[SeparatedSet], NDArray]:
-    """NEON: The recorded directions of the curve ``name`` alone, and which of them move each row of
-    raw ``values``."""
+    """Return single-term recorded directions for curve ``name`` and their row-movement mask.
+
+    Evaluates ``spec`` on raw ``values`` and flags rows each direction moves past
+    ``PREDICTION_TOLERANCE``.
+    """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
     ways = [its for its in getattr(spec, "_separated_sets_at_fit", ()) if its.terms == (name,)]
@@ -353,8 +360,10 @@ def _own_ways(groups, name, spec, values) -> tuple[list[SeparatedSet], NDArray]:
 
 
 def predicted_ranges(groups, name, spec, values: NDArray) -> dict[str, NDArray]:
-    """NEON: Each recorded range of a curve without a penalty, with the rows of raw ``values`` its
-    directions move; a range no row meets is left out."""
+    """Return each recorded range of an unpenalised curve mapped to the rows of ``values`` it moves.
+
+    Ranges reached by no row of ``values`` are omitted.
+    """
     if not _has_ranges(spec):
         return {}
     ways, moved = _own_ways(groups, name, spec, values)
@@ -366,10 +375,10 @@ def predicted_ranges(groups, name, spec, values: NDArray) -> dict[str, NDArray]:
 
 
 def release_hand_set(groups, name, spec, values: NDArray, levels: Collection[str]) -> None:
-    """NEON: Drop what an edit by hand settles from the record, label and direction together.
+    """Remove hand-edited values or levels from ``spec``'s separation records, keeping the rest.
 
-    ``values`` are the numbers it set, or ``levels`` the names of the levels, as data spell them.
-    The rest of the term keeps its record.
+    Drops both recorded labels and single-term directions moved by the edited numeric ``values``
+    or data-spelled ``levels``.
     """
     from superglm.features.grouping import read_at
 
@@ -855,7 +864,7 @@ def separated_coefficients(
 
 
 def _moved_rows(blocks: list[_Block], columns: NDArray, rows: NDArray) -> NDArray:
-    """NEON: Which contrasts ``rows`` over the coordinates ``columns`` a block moves (``_moved``)."""
+    """Return which contrast ``rows`` over ``columns`` are moved by any block in ``blocks``."""
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
     size, moved = np.linalg.norm(rows, axis=1), np.zeros(len(rows), dtype=bool)
@@ -869,8 +878,10 @@ def _moved_rows(blocks: list[_Block], columns: NDArray, rows: NDArray) -> NDArra
 
 
 def intercept_moves(flags: SeparationFlags | None, contrast: NDArray) -> bool:
-    """NEON: Whether a recorded direction moves the intercept reported at the ordered terms' base
-    levels, ``contrast`` over the coefficients (``ordered_reference_beta_contrast``)."""
+    """Return whether a recorded direction moves the intercept at the ordered terms' base levels.
+
+    ``contrast`` gives the coefficient weights from ``ordered_reference_beta_contrast``.
+    """
     if flags is None:
         return False
     row = np.append(contrast, 1.0)[None]
@@ -889,16 +900,15 @@ def level_flags(
 ) -> tuple[NDArray | None, NDArray | None]:
     """Return ``(flags, centre)`` for a free factor or ``OrderedCategorical`` term's levels, each ``None`` when moot.
 
-    Covers ``Categorical``, ``RandomEffect`` with smoothing fixed at zero, and
-    ``OrderedCategorical`` (where only off-curve special levels carry separate coefficients).
-    NEON: Also ``Piecewise``, whose ``levels`` are its knots.
-    ``flags`` marks levels reported blank: recorded separated levels and levels whose reported
-    contrast a separating direction moves (against the base, or against the mean under
-    ``centering="mean"``). ``centre`` marks the levels a mean-centred report centres on:
-    NEON: the largest group whose contrasts against each other are determined, the base's where
-    two are as large. Every centred contrast is reported blank where the base is recorded: their
-    covariance is a difference of entries that drift to about ``1e14``. ``flags=`` takes the
-    reader's ``separation_flags``.
+    Covers ``Categorical``, ``RandomEffect`` with smoothing fixed at zero,
+    ``OrderedCategorical`` (where only off-curve special levels carry separate coefficients), and
+    ``Piecewise`` (whose ``levels`` are its knots). ``flags`` marks levels reported blank:
+    recorded separated levels and levels whose reported contrast a separating direction moves
+    (against the base, or against the mean under ``centering="mean"``). ``centre`` marks the
+    levels a mean-centred report centres on: the largest group whose pairwise contrasts are
+    determined, breaking ties in favour of the base's group. Every centred contrast is reported
+    blank where the base is recorded: their covariance is a difference of entries that drift to
+    about ``1e14``. ``flags=`` takes the reader's ``separation_flags``.
     """
     from superglm.features.grouping import read_at
     from superglm.features.piecewise import Piecewise
@@ -948,8 +958,8 @@ def level_flags(
     against_base = recorded | moved()
     valued = np.ones(len(levels), dtype=bool) if valued is None else valued
     centre, left = valued & ~against_base, valued & against_base & ~recorded
-    # NEON: The levels no direction tells apart are one group; the largest is what the data compare.
-    # One not recorded is free in a block only where the base's slope moves every other alike.
+    # Levels with determined pairwise contrasts form one group; centre on the largest such group.
+    # Unrecorded levels stay free in a block only when the base's slope shifts all others equally.
     ways = [replace(block, free=_NONE) for block in blocks]
     while np.count_nonzero(left) > np.count_nonzero(centre):
         own = left & ~moved(1.0 * (np.arange(len(levels)) == np.argmax(left)), ways)
@@ -1240,7 +1250,8 @@ def named_rows(model, frame) -> NDArray:
 def unnamed_directions(model) -> NDArray | None:
     """Return dense held directions not named by a term record (``held_unnamed``), or ``None``.
 
-    NEON: With those of a curve's own record, which an edit by hand clears (``release_hand_set``).
+    Includes single-term curve directions from ``_separated_sets_at_fit``, which hand edits clear
+    via ``release_hand_set``.
     """
     result = getattr(model, "_result", None)
     held, unnamed = (getattr(result, f"held_{name}", None) for name in ("directions", "unnamed"))

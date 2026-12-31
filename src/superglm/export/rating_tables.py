@@ -1246,7 +1246,8 @@ def _require_unsaturated_predictor_export(
     stabilized = stabilize_eta(raw, model._link)
     off = raw != stabilized
     if (low := off & (raw < stabilized)).any():
-        # NEON: Rows at a level or range without claims read 0 either way, and the note names them.
+        # Rows on a separated level or range clipped from below predict 0 either way; the note
+        # names them.
         from superglm.model.separated_levels import named_rows
 
         off &= ~(low & named_rows(model, frame))

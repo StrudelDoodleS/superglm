@@ -117,7 +117,7 @@ class Side(NamedTuple):
 
     values: NDArray  # the numbers the table averages along this input, which a cap bounds
     rises: NDArray | None  # each such number less the one before it; None: the input has no order
-    # NEON: The interaction's own coefficients along the input to that basis; None: they are it.
+    # Maps the interaction's own coefficients along this input to that basis; None if identical.
     to_basis: NDArray | None
     levels: bool = False  # an ordered term, whose rises are its steps from level to level
     spans: NDArray | None = None  # along a curve, how far along the input each rise takes
@@ -304,7 +304,7 @@ def _table_rows(
     A = A if onto is None else A @ onto
     scale = np.max(np.abs(A), axis=1)
     keep = (scale > SQRT_EPS * np.max(scale, initial=0.0)) | (b > 0.0)
-    keep &= b > -np.inf  # NEON: Nor has a pair a row where the other interaction lacks it (NaN).
+    keep &= b > -np.inf  # Also drop pairs absent from the reference interaction (NaN).
     # Rows against another interaction keep the log scale, as ``spline_cap_rows`` does.
     A, b, scale = A[keep], b[keep], np.ones_like(scale[keep]) if rules.against else scale[keep]
     b = np.where(b > 0.0, b, np.minimum(b, -_CLEARANCE))

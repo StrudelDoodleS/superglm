@@ -317,11 +317,11 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
 
 
 class _GroupName(str):
-    """NEON: The name of last year's group: this year's group of that name may hold other levels."""
+    """Reference-model group label, distinct from an original level sharing the same name."""
 
 
 def _by_original(spec: Any, given: Mapping[Hashable, Any]) -> dict[Hashable, Any]:
-    """NEON: What a fitted term gives its levels, by the levels merged into them as well."""
+    """Expand a fitted term's level map so each merged original level inherits its group value."""
     groups = {} if spec._grouping is None else spec._grouping.original_to_group
     members = {} if spec._grouping is None else spec._grouping.group_to_originals
     # A name shared by a group and an original level stands for the original level, taking its
@@ -337,12 +337,12 @@ def _by_original(spec: Any, given: Mapping[Hashable, Any]) -> dict[Hashable, Any
 def given_at(
     spec: Any, given: Mapping[Hashable, Any], levels: Iterable[Hashable], *, table: bool = False
 ) -> dict[Hashable, list]:
-    """NEON: What ``against=`` gives each of this model's ``levels``, which it lists by its own.
+    """Return reference values from ``given`` for each of this model's ``levels``.
 
-    A merged one has a value for each level merged into it. Its own name counts only where none
-    of those has a value, no original level bears it and it is no group of last year's, whose
-    levels are known too; or in a ``table`` with none of the old names that are no longer group
-    names, which is read by the group names.
+    A merged level collects the reference values of its constituent original levels. Its own
+    group name is used as a fallback only when none of those has a value, no original level
+    shares that name, and it is not a reference-model group name (``_GroupName``); for a plain
+    ``table`` lacking any non-group original names, lookup falls back directly to group names.
     """
     from superglm.features.ordered_categorical import _declared_matcher
 
@@ -365,13 +365,13 @@ def given_at(
     }
 
 
-# NEON: Two levels that last year's fit gave one value differ by its rounding (4e-16 seen); on the
-# log scale this is a billionth of the price.
+# Two levels given one value by the reference fit can differ by float64 rounding (4e-16 seen);
+# on the log scale, 1e-9 is one part in a billion of the relativity.
 _SAME = 1e-9
 
 
 def by_level(spec: Any, given: Mapping[Hashable, NDArray]) -> dict[Hashable, NDArray]:
-    """NEON: ``given`` by this model's levels: a merged one's where those in it share it, or NaN."""
+    """Map ``given`` to this model's levels, taking a merged level's shared value or NaN."""
     none = np.full(len(next(iter(given.values()))), np.nan)
     return {
         level: own[0]
@@ -382,9 +382,10 @@ def by_level(spec: Any, given: Mapping[Hashable, NDArray]) -> dict[Hashable, NDA
 
 
 def _pairs_by_level(specs: Sequence[Any], parts: Sequence[Mapping]) -> tuple[dict, dict]:
-    """NEON: Two factors' parts by this model's levels, whichever last year's model crossed first.
+    """Re-index two crossed factors' reference parts onto this model's levels in either order.
 
-    A merged pair has the log relativity that last year's pairs in it share, or NaN.
+    A merged pair takes the log relativity shared by its constituent reference pairs, or NaN
+    when they disagree or any is missing.
     """
     a, b = (np.array([*part.values()]) for part in parts)
     none = (np.isnan(a) @ (b != 0.0).T) | ((a != 0.0) @ np.isnan(b).T)
@@ -580,7 +581,7 @@ def read_given_crossing(
     parts = cap.against.crossed.get((parameter, _crossing(ispec)), {})
     parts = [parts.get(column) for column in ispec.parent_names]
     factors = all(spec._term_kind == "categorical" for spec in specs)
-    if None in cap.against.levels and factors:  # NEON: A table by pairs is by this model's names.
+    if None in cap.against.levels and factors:  # A pair table uses this model's level names.
         parts = list(_by_pair(cap.against.levels[None], *map(_levels, specs)))
     elif factors and all(isinstance(own, dict) for own in parts):
         parts = list(_pairs_by_level(specs, cast(Any, parts)))

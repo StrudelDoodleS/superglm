@@ -533,15 +533,15 @@ class Categorical(RuledTerm):
         return ~np.isnan(cap_shifts(self, self._non_base)[0])
 
     def _held_both_ways(self) -> bool:
-        """NEON: Whether a cap holds every emitted level to the base from above and below."""
+        """Return whether a relativity cap bounds every emitted level to the base on both sides."""
         sides = [side for rule in self._constraint_rules for side in cast(tuple, rule.bounds)]
         return bool(sides) and None not in sides and bool(self._capped_levels().all())
 
     def _bounded_levels(self, gone: Collection) -> set:
-        """NEON: The levels a cap stops running to zero beside ``gone``, all those without claims.
+        """Return the levels a relativity cap stops running to zero beside boundary-only ``gone``.
 
-        The floor stops a level unless the base goes too, which the ceiling stops while a
-        level it holds stays. A cap takes a log link, where nothing runs up.
+        A relativity floor stops a level unless the base also runs off, which a relativity ceiling
+        prevents while any capped level remains. Caps require a log link, where no level runs up.
         """
         if not gone or not self._constraint_rules:
             return set()

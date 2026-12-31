@@ -674,8 +674,10 @@ def test_a_line_in_pieces_or_a_polynomial_that_runs_off(kind, values):
 
 
 def _runs_off(kind, family="poisson", side=0.0, extra=False):
-    """NEON: ``(X, y, gone, term, rest)``: a book whose last ages or band answer ``side`` only, with
-    the curve that follows it and the one a fit without those rows takes."""
+    """Return ``(X, y, gone, term, rest)`` for a curve whose upper end answers ``side`` only.
+
+    ``rest`` is the matching curve fitted when the boundary-only rows ``gone`` are omitted.
+    """
     rng = np.random.default_rng(6)
     X = pd.DataFrame({"age": rng.integers(18, 90, 3000).astype(float)})
     X["band"] = np.array(list("abcde"), dtype=object)[np.digitize(X["age"], [30, 45, 60, 79])]
@@ -718,8 +720,11 @@ def _runs_off(kind, family="poisson", side=0.0, extra=False):
 def test_a_curve_without_a_penalty_leaves_out_its_end_without_responses(
     kind, family, side, extra, method
 ):
-    """NEON: The fit, ``predict``, the tables and the errors treat a curve's end as a factor's level:
-    named, blank and out of the centre, while the others read as in the book without its rows."""
+    """An unpenalised curve's boundary-only end must warn, blank its SE, and leave the centre alone.
+
+    Otherwise the runaway end silently distorts predictions, errors and every other level's
+    mean-centred relativity.
+    """
     X, y, gone, own, rest = _runs_off(kind, family, side, extra)
     name = "age" if kind == "range" else "band"
     model = SuperGLM(family=family, features={name: own}, selection_penalty=0.0)
@@ -754,7 +759,7 @@ def test_a_curve_without_a_penalty_leaves_out_its_end_without_responses(
 
 @pytest.mark.parametrize("kind", ["range", "pieces", "powers"])
 def test_the_rating_table_names_a_curve_s_end_without_claims(kind):
-    """NEON: The note marks the end's factor, though ``predict`` clips the rows far along it."""
+    """Rating-table export must not fail on a clipped claimless end, and its note must mark it."""
     X, y, _, own, _ = _runs_off(kind)
     name, marked = ("age", "89") if kind == "range" else ("band", "e")
     model = SuperGLM(family="poisson", features={name: own}, selection_penalty=0.0)
@@ -765,7 +770,7 @@ def test_the_rating_table_names_a_curve_s_end_without_claims(kind):
 
 @pytest.mark.parametrize("kind", ["range", "pieces", "powers"])
 def test_a_distributional_fit_names_a_curve_s_end_without_claims(kind):
-    """NEON: ``SuperLSS`` says once at the fit and once at a quote what ``SuperGLM`` says."""
+    """SuperLSS must warn at fit and predict, and blank SEs, for a curve's claimless end."""
     from superglm import SuperLSS
     from superglm.distributional import PoissonLS
 
@@ -782,7 +787,7 @@ def test_a_distributional_fit_names_a_curve_s_end_without_claims(kind):
 
 
 def _by_engine(engine, name, term, X, y):
-    """NEON: The two engines' fit of one term, and what it said of separation."""
+    """Fit one Poisson term with ``engine`` and return the model and its separation warnings."""
     from superglm import SuperLSS
     from superglm.distributional import PoissonLS
 
@@ -795,7 +800,7 @@ def _by_engine(engine, name, term, X, y):
 
 
 def _set_by_hand(model, level, X, y):
-    """NEON: ``model`` with 0.9 set at one level or knot of its only term."""
+    """Return ``model`` with one level or knot of its single term hand-edited to 0.9."""
     from superglm.editor import EditorSession
 
     session = EditorSession.from_model(model, train_data=(X, y))
@@ -806,8 +811,10 @@ def _set_by_hand(model, level, X, y):
 
 @pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
 def test_two_ends_of_a_curve_are_two_ranges(engine):
-    """NEON: Nobody under 30 or over 78 has a claim: each end is told under its own name, also once
-    saved, and one set by hand leaves the other's warning."""
+    """Two claimless ends of a curve must be named separately across fit, predict, save and export.
+
+    Hand-editing one end must clear only that end's warning, leaving the other named.
+    """
     X, y, high, own, _ = _runs_off("range")
     low = (X["age"] < 30).to_numpy()
     y[low] = 0.0
@@ -826,8 +833,10 @@ def test_two_ends_of_a_curve_are_two_ranges(engine):
 
 
 def test_neighbours_that_leave_opposite_ways_are_two_ends():
-    """NEON: No answer is yes at 0 and every one is at 1. Each is named for its own quotes, and one
-    set by hand leaves the other's warning."""
+    """Adjacent all-0 and all-1 ends must be recorded separately so each warns on its own rows.
+
+    Hand-editing the all-0 end must leave the all-1 end named on its predictions.
+    """
     X = pd.DataFrame({"age": np.tile(np.arange(5.0), 60)})
     y = (np.repeat(np.arange(60), 5) < np.tile([0, 60, 24, 30, 36], 60)).astype(float)
     curve = Piecewise([1.0, 2.0, 3.0], base=2.0)
@@ -843,7 +852,10 @@ def test_neighbours_that_leave_opposite_ways_are_two_ends():
 @pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
 @pytest.mark.parametrize("dead", [("none",), ("e", "none")])
 def test_a_level_set_by_hand_leaves_the_others_as_they_were(dead, engine):
-    """NEON: "e" is on the curve and "none" beside it."""
+    """Hand-editing one claimless ordered or special level must keep warnings on the others.
+
+    Both on-curve ("e") and special ("none") levels must keep their warning and blank SE until set.
+    """
     X, y, _, _, _ = _runs_off("pieces")
     X.loc[::5, "band"] = "none"
     band, basis = X["band"].to_numpy(), Piecewise(breaks=list("bcd"))
@@ -862,7 +874,10 @@ def test_a_level_set_by_hand_leaves_the_others_as_they_were(dead, engine):
 
 
 def test_blank_rows_are_read_from_the_centre_of_the_table():
-    """NEON: Blank rows and those at 2 have two claims each, so they read alike in every report."""
+    """A blank-row level must be centred on the same non-separated knots as the main table.
+
+    Blank rows and age 2 both average two claims, so they must show identical relativities and SEs.
+    """
     X = pd.DataFrame({"age": np.tile([0.0, 1.0, 2.0, 3.0, 4.0, np.nan], 60)})
     y = np.tile([1.0, 1.0, 2.0, 4.0, 0.0, 2.0], 60)
     own = Piecewise([1.0, 2.0, 3.0], base=2.0, missing="level")
@@ -878,7 +893,7 @@ def test_blank_rows_are_read_from_the_centre_of_the_table():
 
 @pytest.mark.parametrize("rule, runs", [("decreasing", True), ("increasing", False)])
 def test_a_distributional_fit_reads_the_rules_of_a_curve(rule, runs):
-    """NEON: A curve that must fall runs off where nobody has a claim, one that must rise stays."""
+    """SuperLSS must name a claimless end only when its fit-time shape rule lets that end fall."""
     X, y, gone, _, _ = _runs_off("range")
     own = Piecewise(breaks=[30.0, 60.0, 78.0], constraint=getattr(Constraint.fit, rule))
     model, said = _by_engine("SuperLSS", "age", own, X, y)
@@ -902,8 +917,11 @@ def test_a_distributional_fit_reads_the_rules_of_a_curve(rule, runs):
 def test_a_rule_stops_an_end_without_claims_on_the_side_its_parameter_runs_to(
     family, parameter, bounds, runs
 ):
-    """NEON: Zeros send a chance of zero and a dispersion up; the amounts of a hurdle or a beta law
-    do not read them, so there no rule gives the end a value. Named and blank, or an error."""
+    """SuperLSS must check fit-time rules against the direction zero responses drive each parameter.
+
+    Zeros push zero-probability and dispersion parameters up, while hurdle and beta amount
+    parameters ignore zeros and cannot be bounded by a rule at a claimless end.
+    """
     from superglm import SuperLSS
     from superglm.distributional import ZIP, BetaLSS, GammaLS, Hurdle, TweedieLSS
 
@@ -938,7 +956,7 @@ def test_the_intercept_s_note_names_the_term_whose_base_has_no_claims():
 
 @pytest.mark.parametrize("where, named", [("base", "'age' 0"), ("set", "a[B] x b[P], a[A] x b[P]")])
 def test_the_intercept_s_note_names_a_base_or_a_set_without_claims(where, named):
-    """NEON: The curve starts without a claim; or "A" and "B" have none beside "P"."""
+    """SuperLSS summary must name the claimless curve base or joint set moving the intercept."""
     X = pd.DataFrame({"age": np.tile(np.arange(5.0), 80)})
     X["a"], X["b"] = np.tile(list("AABBC"), 80), np.tile(list("PQPQP"), 80)
     if where == "base":
@@ -955,8 +973,10 @@ def test_the_intercept_s_note_names_a_base_or_a_set_without_claims(where, named)
 
 
 def _one_group_beside(base, bounds, method):
-    """NEON: The mean-centred table and warnings of ``g`` capped at ``bounds``; its last level has
-    claims only on rows at "A" of ``h``, where no other level is seen."""
+    """Return mean-centred inference and warnings for ``g`` capped at ``bounds`` beside ``h``.
+
+    Level "z" of ``g`` has claims only beside level "A" of ``h``, where no other level appears.
+    """
     rng = np.random.default_rng(0)
     X = pd.DataFrame({"g": np.tile([*"1234", "z", "z"], 200)})
     X["h"], X["x"] = np.repeat(np.tile(list("1234"), 50), 6), rng.uniform(size=1200)
@@ -982,8 +1002,11 @@ def _one_group_beside(base, bounds, method):
     ],
 )
 def test_a_cap_with_one_side_stops_only_that_side(base, bounds, runs, method):
-    """NEON: A ceiling stops a rise and a floor a fall: the level a cap lets fall is named and left
-    out as without the cap, and the level it stops is held at the cap and reported."""
+    """A one-sided relativity cap must stop divergence only on the side it bounds.
+
+    An unbounded side must warn and match the uncapped fit; a bounded side must hold at the cap
+    with finite SEs and no warning.
+    """
     table, said = _one_group_beside(base, bounds, method)
     assert [type(told) for told in said] == [SeparationWarning] * runs
     if runs:
@@ -999,8 +1022,10 @@ def test_a_cap_with_one_side_stops_only_that_side(base, bounds, runs, method):
 
 @pytest.mark.pins_behaviour
 def test_a_ceiling_on_a_level_already_named_asks_for_no_full_search(monkeypatch):
-    """NEON: Control: pins that the cheap screen settles a book whose claimless level is named on
-    its own. Its ceiling could still move, and once cost a factor of 5,000 levels 12 seconds."""
+    """Control: pins that the cheap screen settles a book whose claimless level is already named.
+
+    A ceiling alone leaves that level free to fall, which must not trigger a dense joint search.
+    """
     from superglm.diagnostics import separation
 
     X = pd.DataFrame({"g": np.tile(list("abcz"), 100), "h": np.repeat(list("uv"), 200)})
@@ -1017,8 +1042,10 @@ def test_a_ceiling_on_a_level_already_named_asks_for_no_full_search(monkeypatch)
 def test_a_joint_set_is_searched_apart_from_the_levels_it_does_not_reach(
     bounds, base_claims, monkeypatch
 ):
-    """NEON: Of 300 levels, two have claims only beside "w" of "h", which has them there only: the
-    dense search, whose cost grows with the cube of its columns, sees a handful."""
+    """Joint separation over two levels of a 300-level factor must search only the connected part.
+
+    Passing all 300 columns into the cubic-cost dense search would make wide factors slow.
+    """
     from superglm.diagnostics import separation
 
     g = np.arange(300).repeat(3)
@@ -1041,7 +1068,7 @@ def test_a_joint_set_is_searched_apart_from_the_levels_it_does_not_reach(
 
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_the_centre_is_the_same_whichever_level_is_the_base(method):
-    """NEON: The base runs off with a level of "h", so it cannot stand for the others."""
+    """Choosing a jointly separated base must leave mean-centred relativities and SEs unchanged."""
     (table, _), (other, _) = (_one_group_beside(base, None, method) for base in ("z", "2"))
     np.testing.assert_array_equal(table.separated, [False] * 4 + [True])
     np.testing.assert_allclose(table.log_relativity[:4], other.log_relativity[:4], atol=1e-5)
@@ -1049,8 +1076,10 @@ def test_the_centre_is_the_same_whichever_level_is_the_base(method):
 
 
 def test_a_curve_without_claims_leaves_the_centre_to_the_levels_that_have_some():
-    """NEON: The curve runs off alone and C beside every level of "h" but one, so A and B are left:
-    1 and 4 claims a row, 0.5 and 2 about their mean."""
+    """Mean-centring must use the largest comparable group when the curve and a special separate.
+
+    Only specials A and B (1 and 4 claims) remain comparable, giving relativities 0.5 and 2.
+    """
     order = list("12345")
     X = pd.DataFrame({"g": np.tile([*order, *"ABCC"], 50), "h": np.repeat(order * 10, 9)})
     X.loc[X.index % 9 == 8, "h"] = "D"
@@ -1073,8 +1102,10 @@ def test_a_curve_without_claims_leaves_the_centre_to_the_levels_that_have_some()
     ],
 )
 def test_a_crossed_cell_without_a_claim_is_named_where_the_rules_let_it_run(without, rules, runs):
-    """NEON: With two levels each, by hand: a cap on "a" that reaches its cells holds B to A in each
-    column, one on "a:b" holds the ratio of the two; its limit is then met by a fitted value."""
+    """A claimless crossed cell must warn and fall to zero only where fit-time caps leave it free.
+
+    Where a reaching parent cap or an interaction cap bounds the cell, it stays finite and silent.
+    """
     X = pd.DataFrame([(a, b) for a in "AB" for b in "PQ" for _ in range(40)], columns=["a", "b"])
     y = np.repeat([1.0, 2.0, 3.0, 4.0], 40)
     gone = (X["a"].eq(without[0]) & X["b"].eq(without[1])).to_numpy()
@@ -1093,8 +1124,11 @@ def test_a_crossed_cell_without_a_claim_is_named_where_the_rules_let_it_run(with
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 @pytest.mark.parametrize("rule, runs", [("decreasing", True), ("increasing", False)])
 def test_a_shape_rule_stops_an_end_without_claims_only_against_its_direction(rule, runs, method):
-    """NEON: Nobody over 78 has a claim: a curve that must fall runs off there, one that must rise
-    stays."""
+    """A fit-time shape rule must stop a claimless upper end only when it forbids falling there.
+
+    A decreasing curve still runs off and warns above 78; an increasing curve stays finite and
+    silent.
+    """
     X, y, gone, _, _ = _runs_off("range")
     own = Piecewise(breaks=[30.0, 60.0, 78.0], constraint=getattr(Constraint.fit, rule))
     model = SuperGLM(family="poisson", features={"age": own}, selection_penalty=0.0)
@@ -1104,8 +1138,7 @@ def test_a_shape_rule_stops_an_end_without_claims_only_against_its_direction(rul
 
 
 def _claims_by_cell(*claims):
-    """NEON: 120 rows a cell with these claims in all, most at a low "z", whose values are the same
-    in each cell."""
+    """Return ``(z, y)`` for 120 rows per cell carrying ``claims`` concentrated at low ``z``."""
     at = [(120 * (np.arange(0.5, n) / max(n, 1)) ** 2).astype(int) for n in claims]
     y = np.column_stack([np.bincount(own, minlength=120) for own in at])
     return np.repeat(np.arange(120) / 120, len(claims)), y.ravel().astype(float)
@@ -1117,8 +1150,11 @@ def _claims_by_cell(*claims):
     [("increasing", [0, *[950 / 480] * 4]), ("decreasing", [*[819 / 360] * 3, 131 / 120, 0])],
 )
 def test_a_shape_rule_beside_claimless_ends_charges_the_claims_there_are(rule, means, base):
-    """NEON: Nobody at 0 or 4 has a claim. By hand: a rising curve pools 1 to 4, a falling one
-    0 to 2, and the end the rule does not stop runs off."""
+    """Constrained REML with claimless ends must still match total observed claims and pool means.
+
+    With claims only at 1 to 3, increasing pools 1 to 4 and decreasing pools 0 to 2 while the
+    unconstrained end runs off.
+    """
     z, y = _claims_by_cell(0, 282, 537, 131, 0)
     X = pd.DataFrame({"age": np.tile(np.arange(5.0), 120), "z": z})
     own = Piecewise([1.0, 2.0, 3.0], base=base, constraint=getattr(Constraint.fit, rule))
@@ -1133,9 +1169,11 @@ def test_a_shape_rule_beside_claimless_ends_charges_the_claims_there_are(rule, m
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("base", ["P", "Q"])
 def test_a_floor_that_reaches_cells_without_a_claim_charges_the_claims_there_are(base):
-    """NEON: Control: pins the total, 34.7% too high once when the refit kept a held cell's column in
-    its rules. Nobody at P has a claim. At Q, B's 141 claims to A's 419 are under the floor of 0.8, so
-    by hand A pays 560 / (1.8 * 120)."""
+    """Control: pins that a reaching floor beside claimless cells matches total observed claims.
+
+    Nobody at P has a claim, and at Q B's 141 claims against A's 419 hit the 0.8 floor, so A
+    predicts 560 / 216 per row regardless of which level is the base.
+    """
     z, y = _claims_by_cell(0, 419, 0, 141)
     X = pd.DataFrame({"a": np.tile(list("AABB"), 120), "b": np.tile(list("PQPQ"), 120), "z": z})
     a = superglm.cat("a", base="A", constraint=Constraint.fit.cap(0.8, None).with_interactions)
@@ -1574,8 +1612,10 @@ def test_a_price_set_by_hand_is_the_users(what):
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 @pytest.mark.parametrize("kind", ["range", "pieces"])
 def test_a_curve_s_end_set_by_hand_is_the_users(kind, method):
-    """NEON: The end's own value set by hand is no longer named, and has an error; another value's
-    leaves it named and blank."""
+    """Hand-editing a claimless curve end must clear its warning and restore finite SEs.
+
+    Editing another point on the same curve must leave the claimless end warned with blank SEs.
+    """
     from superglm.editor import EditorSession
 
     X, y, gone, own, _ = _runs_off(kind)
@@ -1595,8 +1635,10 @@ def test_a_curve_s_end_set_by_hand_is_the_users(kind, method):
 
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_a_level_nobody_has_beside_an_end_without_claims_is_told_too(method):
-    """NEON: "f", which no row has and which no claim places either, is not quoted in silence
-    because "e" beside it has a name of its own in the record."""
+    """An empty ordered level beside a claimless end must still warn and blank its SE on predict.
+
+    Recording the named claimless neighbour "e" must not silence an unseen level "f" beside it.
+    """
     X, y, _, _, _ = _runs_off("pieces")
     X["z"] = np.random.default_rng(1).uniform(size=len(X))
     own = OrderedCategorical(order=list("abcdef"), base="b", basis=Piecewise(list("bcd")))
@@ -1610,8 +1652,11 @@ def test_a_level_nobody_has_beside_an_end_without_claims_is_told_too(method):
 
 @pytest.mark.parametrize("then", ["", "undo", "reset", "refit", "carry", "save"])
 def test_an_edit_that_the_rules_spread_sets_one_value_by_hand(then):
-    """NEON: The rules move the whole falling curve a little when its first value is set. The end
-    without a claim is not set by that, whatever is done next; it is once its own value is."""
+    """Rule projection moving other curve points must not mark a claimless end as hand-edited.
+
+    The untouched end must keep its warning and blank SE through undo, reset, refit, carry and
+    save until edited directly.
+    """
     from superglm import SuperLSS
     from superglm.distributional import PoissonLS
     from superglm.editor import EditorSession
@@ -1654,7 +1699,7 @@ def test_an_edit_that_the_rules_spread_sets_one_value_by_hand(then):
 
 
 def test_a_level_that_a_cap_moves_with_the_base_is_not_set_by_hand():
-    """NEON: Setting the base takes "e", which its floor holds beside it, along."""
+    """Hand-editing the base must not clear the warning on a claimless level shifted by its cap."""
     from superglm import SuperLSS
     from superglm.distributional import PoissonLS
     from superglm.editor import EditorSession
@@ -1718,8 +1763,11 @@ def test_a_price_set_by_hand_says_nothing_of_another_region(grouped):
 
 @pytest.mark.parametrize("rule", [None, "increasing", (None, 2.0)])
 def test_policies_without_an_event_go_to_nothing_beside_some_that_all_have_one(rule):
-    """NEON: Every answer at 4 is yes, which ends a log link's first fit early; every one at 0 is
-    no, and is charged nothing all the same, as ``fit`` at the same smoothing has it."""
+    """Under a log-link binomial, all-0 rows must predict near zero even beside an all-1 end.
+
+    An all-1 end stops the first REML fit at the mean-space wall, so without pushing all-0 rows
+    down they would stay well above zero and inflate total predicted events.
+    """
     rng = np.random.default_rng(42)
     X = pd.DataFrame({"age": np.tile(np.arange(5.0), 120), "z": rng.uniform(size=600)})
     age = X["age"].to_numpy()

@@ -275,13 +275,16 @@ def _stage_glm_revision(model, changed_terms: list[EditableTerm], *, keep_pinned
 
 
 def places(term: EditableTerm) -> NDArray:
-    """NEON: The level name, or the place on a curve, of each value of ``term``."""
+    """Return the level names or curve coordinates corresponding to each entry of ``term``."""
     return np.array(term.levels or ([] if term.x is None else np.asarray(term.x)), dtype=object)
 
 
 def hand_set(term: EditableTerm) -> set:
-    """NEON: The ``places`` whose values a person gave: those that moved, or as recorded where the
-    rules or a carry onto another fit move others with them."""
+    """Return the ``places`` explicitly edited by the user on ``term``.
+
+    Reads ``term.metadata["hand_set"]`` when fit-time rules or a carried edit also shifted other
+    entries; otherwise falls back to entries that differ from ``original_log_effect``.
+    """
     if (known := term.metadata.get("hand_set")) is not None:
         return known
     moved = term.edited_log_effect != term.original_log_effect

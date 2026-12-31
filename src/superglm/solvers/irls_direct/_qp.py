@@ -206,8 +206,8 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
 
         # Solve the constrained system in its existing coordinate space.
         _t0 = time.perf_counter()
-        # NEON: A column that no row of data and no rule reads, as one a REML fit holds, stays 0.
-        # Left in the program it would make the Hessian singular.
+        # A column that neither the data nor any fit-time rule reads, such as one held out by
+        # REML, stays at 0; leaving it in the QP would make the Hessian singular.
         read = self.abs_A_all.any(axis=0) | (np.diag(centered.hessian) > 0.0)
         read |= centered.rhs != 0.0
         if not np.array_equal(read, self._read[0]):
