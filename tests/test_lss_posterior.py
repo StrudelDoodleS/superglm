@@ -6,6 +6,7 @@ import dataclasses
 import pickle
 import threading
 import warnings
+from contextlib import nullcontext
 from functools import partial
 from types import SimpleNamespace
 
@@ -83,15 +84,35 @@ def _predictors() -> list[Predictor]:
 
 @pytest.mark.parametrize("shift", [1000.0, -1000.0])
 def test_task7_posterior_rejects_unsupported_pushforward(fit_case, shift):
+    """Check draw-only overflow refusal, fit-overflow NaN and floor-rounded ``scale`` draws.
+
+    A draw that alone overflows ``scale`` is refused, a row whose fitted ``scale``
+    already overflows reads NaN in its draws while leaving the other row finite,
+    and a ``scale`` rounded onto its open scale floor (``shift=-1000``) draws
+    cleanly either way. Mutation: each case refused both rows ("Posterior draws
+    put scale outside its supported range").
+    """
     fitted, X, _ = fit_case
-    draws = PosteriorDraws(
-        coefficients=np.asarray(fitted.coefficients)[None, :],
-        covariance_kind="fixed",
-        seed=0,
-        coefficient_names=tuple(fitted.layout.coefficient_names),
+    fit = np.asarray(fitted.coefficients)
+    moved = fit.copy()
+    moved[fitted.layout.predictors[1].intercept_index] += shift
+
+    def read(coefficients, **offsets):
+        draws = PosteriorDraws(
+            coefficients=coefficients[None, :],
+            covariance_kind="fixed",
+            seed=0,
+            coefficient_names=tuple(fitted.layout.coefficient_names),
+        )
+        ((_, theta),) = posterior_parameters(fitted, X.head(2), draws, offsets=offsets)
+        return theta[0]
+
+    overflows = shift > 0
+    with pytest.raises(ValueError, match="scale.*supported") if overflows else nullcontext():
+        assert np.all(np.isfinite(read(moved)))
+    np.testing.assert_array_equal(
+        np.isnan(read(fit, scale=np.array([0.0, shift]))), [[False, False], [False, overflows]]
     )
-    with pytest.raises(ValueError, match="scale.*supported"):
-        list(posterior_parameters(fitted, X.head(2), draws, offsets={"scale": np.full(2, shift)}))
 
 
 @pytest.mark.parametrize("chunk_rows", [1, 2])

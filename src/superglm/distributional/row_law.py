@@ -318,11 +318,16 @@ def model_curve(
     support = family.response_support
     # A share is drawn on a linear axis: it is bounded above too.
     positive = support.lower is not None and support.lower >= 0.0 and support.upper is None
-    if grid is None:
+    # A row whose parameter left float64 has no law to read, so automatic amounts read NaN too.
+    if lawless := bool(np.isnan(theta).any()):
+        grid = np.full(n_points, np.nan) if grid is None else grid
+    elif grid is None:
         lower, upper = family.quantile(np.asarray(LEVELS[kind]), np.repeat(theta, 2, axis=0))
         grid = curve_grid(kind, n_points, lower, upper, positive=positive)
     rows = np.repeat(theta, len(grid), axis=0)
-    if kind == "density":
+    if lawless:
+        values = np.full(len(grid), np.nan)
+    elif kind == "density":
         values = row_density(family, grid, rows, caller=caller)
     elif kind == "survival":
         values = row_survival(family, grid, rows)

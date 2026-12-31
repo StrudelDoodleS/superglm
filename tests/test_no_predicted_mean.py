@@ -10,10 +10,12 @@ clipped mean, ``1e12`` under the inverse link. Each test fails against the code
 before the rule reached its reader.
 """
 
+import functools
 import pickle
 import re
 import warnings
 from dataclasses import replace
+from functools import partial
 
 import matplotlib
 import numpy as np
@@ -25,6 +27,7 @@ matplotlib.use("Agg")
 
 from matplotlib.figure import Figure  # noqa: E402
 
+import superglm as sg  # noqa: E402
 from superglm import (  # noqa: E402
     Categorical,
     Constraint,
@@ -37,11 +40,15 @@ from superglm import (  # noqa: E402
     vuong_test,
 )
 from superglm._frame import as_eager_frame  # noqa: E402
+from superglm.distributional.posterior import (  # noqa: E402
+    posterior_draws,
+    posterior_parameters,
+)
 from superglm.distributions import Gamma  # noqa: E402
-from superglm.links import IdentityLink  # noqa: E402
+from superglm.links import IdentityLink, InverseLink, PowerLink  # noqa: E402
 from superglm.model.base import NoPredictedMeanError  # noqa: E402
 from superglm.model_selection import cross_validate  # noqa: E402
-from superglm.sklearn import SuperGLMRegressor  # noqa: E402
+from superglm.sklearn import SuperGLMClassifier, SuperGLMRegressor  # noqa: E402
 from tests._no_mean_fixture import (  # noqa: E402
     CELLS,
     CELLS_Y,
@@ -1457,3 +1464,396 @@ def test_a_pair_that_cannot_cap_forms_no_predictor_for_the_capped_warning(monkey
     )
     model.metrics(row, np.zeros(1), offset=offset)
     assert len(formed) == 2
+
+
+@pytest.fixture(scope="module")
+def spread_run_off():
+    """Return a ``GaussianLS`` fit whose ``scale`` extrapolates linearly beyond ``[0, 1]``.
+
+    Large positive ``x`` overflows ``scale_floor + exp(eta)``; large negative
+    ``x`` rounds it onto ``scale_floor``.
+    """
+    rng = np.random.default_rng(1)
+    x = rng.uniform(size=2_000)
+    y = x + np.exp(3 * x - 2) * rng.normal(size=2_000)
+    spread = [sg.s("x", extrapolation="extend")]
+    return sg.SuperLSS(sg.GaussianLS(), location=[sg.s("x")], scale=spread).fit_reml(
+        pd.DataFrame({"x": x}), y
+    )
+
+
+@pytest.mark.parametrize(
+    "read", ["predict_parameters", "predict", "mean_interval", "predict_quantile"]
+)
+def test_one_row_whose_spread_overflows_does_not_cost_the_others(spread_run_off, read):
+    """An overflowing ``scale`` yields NaN for that row, warns once, and keeps other rows intact.
+
+    Mutation: each reader raised ``ValueError`` ("outside its finite support")
+    without naming the row and refused the whole table.
+    """
+    asked = {"p": 0.9} if read == "predict_quantile" else {}
+    reader = functools.partial(getattr(spread_run_off, read), **asked)
+    ordinary = pd.DataFrame({"x": [0.2, 0.5]})
+    beside = pd.DataFrame({"x": [0.2, 400.0, 0.5]})
+    with pytest.warns(UserWarning, match=r"1 of 3 rows have no predicted value of 'scale'.*\b1\b"):
+        values = np.asarray(reader(beside))
+    np.testing.assert_array_equal(values[[0, 2]], np.asarray(reader(ordinary)))
+    assert np.isnan(np.atleast_2d(values.T).T[1]).any()
+
+
+def test_a_spread_that_rounds_to_its_floor_is_the_floor(spread_run_off):
+    """A ``scale`` rounded onto its non-zero open scale floor predicts cleanly with no warning.
+
+    Mutation: ``scale_floor + exp(eta)`` with tiny ``exp(eta)`` rounded to the
+    open lower parameter support bound and was refused as outside its finite
+    support.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        parameters = spread_run_off.predict_parameters(pd.DataFrame({"x": [0.5, -40.0]}))
+        interval = spread_run_off.mean_interval(pd.DataFrame({"x": [0.5, -40.0]}))
+    assert parameters["scale"].iloc[1] == pytest.approx(0.01, rel=1e-15)
+    assert np.isfinite(np.asarray(interval)).all()
+
+
+def test_scoring_a_row_whose_spread_overflows_names_it(spread_run_off):
+    """Scoring a row whose ``scale`` overflows raises ``NoPredictedMeanError`` naming it.
+
+    Mutation: ``scores()`` raised ``ValueError`` ("outside its finite support")
+    without identifying which row failed.
+    """
+    rows = pd.DataFrame({"x": [0.2, 400.0, 0.5]})
+    with pytest.raises(NoPredictedMeanError) as refused:
+        spread_run_off.scores(rows, np.zeros(3), which=("crps",))
+    np.testing.assert_array_equal(refused.value.positions, [1])
+
+
+def test_a_class_with_no_probability_has_no_interval_and_keeps_its_label():
+    """Overflowing multiclass odds give NaN intervals while ``predict()`` keeps the top class.
+
+    Mutation: ``mean_interval()`` reported the stand-in's interval instead of NaN
+    on overflowing rows, and ``SuperGLMClassifier.predict()`` read ``predict_proba()``
+    instead of argmax log-odds.
+    """
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=600)
+    odds = np.exp(np.column_stack([x, 2 * x, 0 * x]))
+    drawn = rng.uniform(size=(600, 1)) > (odds / odds.sum(axis=1, keepdims=True)).cumsum(axis=1)
+    label = np.array(["low", "mid", "top"])[drawn.sum(axis=1)]
+    model = SuperGLMClassifier().fit(pd.DataFrame({"x": x}), label)
+    rows = pd.DataFrame({"x": [0.0, 2000.0, -2000.0]})
+    assert list(model.predict(rows)[1:]) == ["mid", "top"]
+    with pytest.warns(UserWarning, match="2 of 3 rows have no predicted value"):
+        interval = model._model.mean_interval(rows).to_numpy()
+    assert np.isfinite(interval[0]).all() and np.isnan(interval[1:]).all()
+
+
+def test_a_row_without_a_value_is_not_evaluated_at_half_its_parameters():
+    """A missing row borrows another row's whole law rather than mixing a stand-in with its own.
+
+    Mutation: pairing a stand-in ``dispersion`` of 1 with the row's own ``exp(15)``
+    mean exceeded ``TweedieLSS``'s compound-Poisson series budget and refused the
+    whole table.
+    """
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    y = np.where(rng.uniform(size=400) < 0.3, 0.0, rng.gamma(2, 1, 400))
+    model = sg.SuperLSS(sg.TweedieLSS(), mean=[], dispersion=[], power=[]).fit_reml(X, y)
+    offsets = {"mean": np.array([0.0, 15.0]), "dispersion": np.array([0.0, 800.0])}
+    with pytest.warns(UserWarning, match="1 of 2 rows have no predicted value of 'dispersion'"):
+        upper = model.predict_quantile(X[:2], 0.9, offsets=offsets)
+    assert np.isfinite(upper[0]) and np.isnan(upper[1])
+
+
+def test_an_overflow_inside_a_links_declared_domain_costs_only_its_row():
+    """An inverse-link overflow inside a link's declared domain costs only that row.
+
+    Mutation: ``PowerLink(-0.025)`` declares ``(0, inf)``, so a positive predictor
+    near zero passed the domain check, overflowed ``inverse()``, and refused every
+    row as outside finite parameter support.
+    """
+    rng = np.random.default_rng(5)
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    law = sg.GammaLS()
+    mean = law.mean(link=PowerLink(-0.025))
+    model = sg.SuperLSS(law, mean, law.scale()).fit_reml(X, rng.gamma(3, 1, 400))
+    at_zero = 1e-10 - float(model.predict_link(X[:1])["mean"].iloc[0])
+    with pytest.warns(UserWarning, match="1 of 2 rows have no predicted value of 'mean'"):
+        predicted = model.predict(X[:2], offsets={"mean": np.array([0.0, at_zero])})
+    assert np.isfinite(predicted[0]) and np.isnan(predicted[1])
+
+
+def _posterior_readers(model, rows):
+    """Return every draw-based reading of ``rows`` arranged with one row per observation."""
+    asked = {"n_draws": 60}
+    return {
+        "interval": model.mean_interval(rows).to_numpy(),
+        "scale": model.posterior_bounds(rows, ("parameter", "scale"), **asked).to_numpy(),
+        "quantile": model.posterior_bounds(rows, ("quantile", 0.9), **asked).to_numpy(),
+        "predictive": np.asarray(model.posterior_predictive(rows, **asked)).T,
+    }
+
+
+def test_a_bad_row_costs_the_posterior_readers_no_other_row():
+    """Draw-based readers keep healthy rows intact on a floor-rounded or overflowing ``scale``.
+
+    In location-parametrised ``LogNormalLS``, the mean depends on both parameters so
+    ``mean_interval()`` uses posterior draws: a row on its open scale floor draws
+    cleanly, one overflowing at the fit reads NaN with one warning, and
+    ``portfolio()`` refuses by row position. Mutation: each reader refused the whole
+    table ("Posterior draws put scale outside its supported range").
+    """
+    rng = np.random.default_rng(1)
+    x = rng.uniform(size=1_000)
+    y = np.exp(x + np.exp(3 * x - 2) * rng.normal(size=1_000))
+    law, spread = sg.LogNormalLS(parametrisation="location"), [sg.s("x", extrapolation="extend")]
+    model = sg.SuperLSS(law, location=[sg.s("x")], scale=spread).fit_reml(pd.DataFrame({"x": x}), y)
+    alone = _posterior_readers(model, pd.DataFrame({"x": [0.2, 0.5]}))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for name, read in _posterior_readers(model, pd.DataFrame({"x": [0.2, 0.5, -40.0]})).items():
+            assert np.isfinite(read).all(), name
+    with pytest.warns(UserWarning, match="1 of 3 rows have no predicted value of 'scale'"):
+        beside = _posterior_readers(model, pd.DataFrame({"x": [0.2, 0.5, 4000.0]}))
+    for name, read in beside.items():
+        assert np.isnan(read[2]).any() and np.isfinite(read[:2]).all(), name
+        if name != "predictive":  # Its uniforms are drawn for the whole table at once.
+            assert_allclose(read[:2], alone[name], rtol=1e-9, err_msg=name)
+    with pytest.raises(NoPredictedMeanError, match="row positions 2"):
+        model.portfolio(pd.DataFrame({"x": [0.2, 0.5, 4000.0]}), n_draws=20)
+
+
+@pytest.mark.parametrize("quantity", ["mean", ("parameter", "location")])
+@pytest.mark.parametrize(
+    "link, beyond",
+    [pytest.param(InverseLink(), -50.0, marks=pytest.mark.pins_behaviour), (None, 800.0)],
+)
+def test_one_parameter_keeps_its_value_beside_a_missing_one(link, beyond, quantity):
+    """Check single-parameter bounds keep a row's own value when another parameter is missing.
+
+    Bounds of a single-parameter ``"mean"`` or named parameter do not read
+    ``scale``, so a row missing ``scale`` matches the unshifted table. Pins
+    behaviour when ``scale`` leaves its link's declared domain; an overflowing
+    ``scale`` previously refused the table. Mutation: borrowing another row's
+    law here too returned that other row's ``location``.
+    """
+    rng = np.random.default_rng(6)
+    X, law = pd.DataFrame({"x": rng.uniform(size=400)}), sg.GaussianLS()
+    predictors = law.location("x"), law.scale(link=link)
+    model = sg.SuperLSS(law, *predictors).fit_reml(X, rng.normal(size=400))
+    asked = {"offsets": {"scale": np.array([0.0, beyond])}, "n_draws": 60}
+    beside = model.posterior_bounds(X[:2], quantity, **asked)
+    np.testing.assert_array_equal(beside, model.posterior_bounds(X[:2], quantity, n_draws=60))
+
+
+@pytest.mark.parametrize("law", ["gb2", "tweedie"])
+def test_no_law_is_made_up_for_a_missing_row(law):
+    """Check a float64-overflow row borrows valid rows' laws and weights instead of stand-ins.
+
+    No stand-in is universally safe for overflow rows: ``GB2LSS(scale_floor=1.0)``
+    has no finite mean at its stand-ins, and a ``TweedieLSS`` row with prior weight
+    15,000 triggers a 30,000-term series there; healthy rows beside it must match an
+    ordinary table. Mutation: evaluating the overflow row at stand-ins refused the
+    whole table.
+    """
+    rng, weights = np.random.default_rng(42), np.array([1.0, 15_000.0, 1.0])
+    X = pd.DataFrame({"x": rng.random(400)})
+    if law == "gb2":
+        family = sg.GB2LSS(scale_floor=1.0)
+        model = sg.SuperLSS(family, mean=[], scale=[], shape=[], tail=[])
+        model, bad, weighted = model.fit(X, rng.lognormal(4.0, 1.6, 400)), "mean", {}
+    else:
+        y = rng.gamma(3.0, 1.0, 400) * (rng.uniform(size=400) < 0.75)
+        model = sg.SuperLSS(
+            sg.TweedieLSS(), mean=[], dispersion=[], power=[], weight_semantics="prior"
+        )
+        model, bad, weighted = model.fit(X, y), "dispersion", {"sample_weight": weights}
+
+    def read(shift):
+        offsets = {bad: np.array([0.0, shift, 0.0])}
+        plug_in = {"n_draws": 4, "parameter_uncertainty": False, **weighted}
+        return {
+            "quantile": model.predict_quantile(X[:3], 0.9, offsets=offsets),
+            "bounds": model.posterior_bounds(
+                X[:3], ("quantile", 0.9), n_draws=4, offsets=offsets, **weighted
+            ).to_numpy(),
+            "drawn": np.asarray(
+                model.posterior_predictive(X[:3], n_draws=4, offsets=offsets, **weighted)
+            ).T,
+            "plug-in": np.asarray(model.posterior_predictive(X[:3], offsets=offsets, **plug_in)).T,
+        }
+
+    ordinary = read(10.0 if law == "tweedie" else 0.0)
+    with pytest.warns(UserWarning, match=f"1 of 3 rows have no predicted value of '{bad}'"):
+        beside = read(800.0)
+    for name, values in beside.items():
+        assert np.isnan(values[1]).all(), name
+        np.testing.assert_array_equal(values[[0, 2]], ordinary[name][[0, 2]], err_msg=name)
+
+
+def test_a_row_missing_at_the_fit_has_no_summary_and_refuses_no_other():
+    """A row missing at the fit has NaN summaries even when some draws return inside support.
+
+    Here the fitted ``mean`` sits just past ``LogLink`` overflow so some draws fall
+    back in range while ``scale`` leaves parameter support in others; the row must
+    read NaN without refusing the table. Mutation: in-range draws were evaluated
+    and an out-of-range ``scale`` draw refused the whole table.
+    """
+    rng = np.random.default_rng(8)
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    model = sg.SuperLSS(sg.GammaLS(), mean=["x"], scale=[]).fit(X, rng.gamma(3.0, 1.0, 400))
+    at = model.predict_link(X[:2]).to_numpy()
+    offsets = {
+        "mean": np.array([0.0, 709.79 - at[1, 0]]),
+        "scale": np.array([0.0, 709.78 - at[1, 1]]),
+    }
+    fitted = model._require_fitted()
+    ((_, theta),) = posterior_parameters(
+        fitted, X[:2], posterior_draws(fitted, 40), offsets=offsets
+    )
+    assert 0 < np.isfinite(theta[:, 1, 0]).sum() < 40 and np.isnan(theta[:, 1, 1]).any()
+    with pytest.warns(UserWarning, match="1 of 2 rows have no predicted value of 'mean'"):
+        bounds = model.posterior_bounds(X[:2], ("quantile", 0.9), n_draws=40, offsets=offsets)
+    assert np.isfinite(bounds.iloc[0]).all() and bounds.iloc[1].isna().all()
+
+
+def test_a_row_without_a_law_gets_no_automatic_amounts():
+    """``distribution_curve()`` returns NaN for an automatic grid on a float64-overflow row.
+
+    When a parameter leaves float64 there is no law to span quantiles from, so
+    automatic ``y`` amounts read NaN alongside ``values`` while caller-supplied
+    ``y`` stays unchanged. Mutation: the grid spanned a stand-in's quantiles.
+    """
+    rng = np.random.default_rng(9)
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    model = sg.SuperLSS(sg.GaussianLS(), location=[], scale=[]).fit(X, rng.normal(1e3, 9.0, 400))
+    lost = {"scale": np.array([800.0])}
+    with pytest.warns(UserWarning, match="1 of 1 rows have no predicted value of 'scale'"):
+        curve = model.distribution_curve(X[:1], offsets=lost)
+        given = model.distribution_curve(X[:1], y=np.array([1.0, 2.0]), offsets=lost)
+    assert np.isnan(curve.y).all() and np.isnan(curve.values).all()
+    np.testing.assert_array_equal(given.y, [1.0, 2.0])
+
+
+@pytest.mark.pins_behaviour
+def test_two_classes_with_the_same_probability_go_to_the_first():
+    """Pin ``SuperGLMClassifier.predict()`` to ``predict_proba(X).argmax(axis=1)`` on a tie.
+
+    Equal-frequency classes can differ in the last bit of their log-odds while
+    sharing the same probability; ``predict()`` must still choose the first class
+    by probability rather than breaking the tie via raw log-odds.
+    """
+    counts = {0.0: (20, 20, 1), 1.0: (20, 1, 20)}
+    x = np.repeat(list(counts), [sum(each) for each in counts.values()])
+    y = np.concatenate([np.repeat([0, 1, 2], each) for each in counts.values()])
+    model = SuperGLMClassifier().fit(pd.DataFrame({"x": x}), y)
+    rows = pd.DataFrame({"x": [0.0, 1.0]})
+    np.testing.assert_array_equal(model.predict(rows), model.predict_proba(rows).argmax(axis=1))
+
+
+@pytest.mark.pins_behaviour
+def test_an_interval_end_past_float64_reads_zero_or_infinity():
+    """Pin ``mean_interval()`` endpoints that underflow or overflow to 0 and ``inf``, not NaN.
+
+    Far outside the training rows the fitted mean can still be finite while the
+    link-scale interval bounds cross float64 ``exp()`` limits; those endpoints
+    must stay ``0`` and ``inf`` rather than being treated as missing values.
+    """
+    rng = np.random.default_rng(10)
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    model = sg.SuperLSS(sg.GammaLS(), mean=["x"], scale=[]).fit(X, rng.gamma(3.0, 1.0, 400))
+    far = pd.DataFrame({"x": [1e5]})
+    offsets = {"mean": -model.predict_link(far)["mean"].to_numpy()}
+    interval = model.mean_interval(far, offsets=offsets).to_numpy()[0]
+    np.testing.assert_allclose(interval, [1.0, 0.0, np.inf], atol=1e-9)
+
+
+def test_a_missing_row_keeps_its_place_among_the_others():
+    """Row-varying amounts stay aligned with their rows beside a float64-overflow row.
+
+    Because the overflow row borrows another row's law in place, a callable
+    repeating per-row limits reads each row's own limit and an invalid amount is
+    refused at its true row position (including on the overflow row). Mutation:
+    dropping the overflow row shifted the third row's limit onto the second row.
+    """
+    rng, family = np.random.default_rng(12), sg.GammaLS()
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    model = sg.SuperLSS(family, mean=["x"], scale=[]).fit(X, rng.gamma(3.0, 0.3, 400))
+    lost, limits = {"mean": np.array([0.0, 800.0, 0.0])}, np.array([0.5, 0.1, 2.0])
+
+    def below_its_limit(theta):
+        return family.cdf(np.tile(limits, len(theta) // 3), theta)
+
+    whole = model.posterior_bounds(X[:3], below_its_limit, n_draws=24).to_numpy()
+    with pytest.warns(UserWarning, match="1 of 3 rows have no predicted value of 'mean'"):
+        beside = model.posterior_bounds(X[:3], below_its_limit, n_draws=24, offsets=lost)
+        with pytest.raises(ValueError, match=r"rows \[2\] have none"):
+            model.predict_pdf(X[:3], np.array([1.0, 1.0, np.nan]), offsets=lost)
+        with pytest.raises(ValueError, match="strictly inside"):
+            model.predict_quantile(X[:3], np.array([0.5, 2.0, 0.5]), offsets=lost)
+    np.testing.assert_array_equal(beside.to_numpy()[[0, 2]], whole[[0, 2]])
+    assert beside.iloc[1].isna().all()
+
+
+def test_a_table_of_missing_rows_alone_reads_nan():
+    """All-overflow chunks and tables skip law evaluation and return NaN; empty tables stay empty.
+
+    ``BoxCoxTLSS`` skips evaluation on a 1-row overflow chunk (returning NaN draws
+    and refusing ``portfolio()`` by row position); ``PoissonLS.predict_zero()``
+    returns NaN on a 1-row overflowing mean and an empty ``(0, 1)`` frame on zero
+    rows. Mutation: ``BoxCoxTLSS`` was asked for a zero-row law and ``predict_zero()``
+    failed on all-missing or empty tables.
+    """
+    rng = np.random.default_rng(13)
+    X = pd.DataFrame({"x": rng.uniform(size=400)})
+    law = sg.BoxCoxTLSS(heavy_tails=False)
+    model = sg.SuperLSS(law, **{parameter.name: [] for parameter in law.parameters})
+    model.fit(X, rng.lognormal(1.0, 0.4, 400))
+    lost = {"location": np.array([0.0, 800.0])}
+    with pytest.warns(UserWarning, match="1 of 2 rows have no predicted value of 'location'"):
+        drawn = model.posterior_predictive(X[:2], n_draws=5, offsets=lost, chunk_rows=1)
+    assert np.isfinite(drawn[:, 0]).all() and np.isnan(drawn[:, 1]).all()
+    with pytest.raises(NoPredictedMeanError, match="row positions 1"):
+        model.portfolio(X[:2], n_draws=5, offsets=lost, parameter_uncertainty=False)
+    model = sg.SuperLSS(sg.PoissonLS(), mean=[]).fit(X, rng.poisson(1.5, 400))
+    with pytest.warns(UserWarning, match="1 of 1 rows have no predicted value of 'mean'"):
+        zero = model.predict_zero(X[:1], offsets={"mean": np.array([800.0])})
+    assert list(zero) == ["zero"] and np.isnan(np.asarray(zero)).all()
+    assert model.predict_zero(X[:0]).shape == (0, 1)
+
+
+def test_missing_rows_borrow_from_the_others_in_turn():
+    """Missing rows cycle through valid donor rows in turn rather than all copying row 0.
+
+    A slow law (such as a heavily weighted Tweedie row) that happens to sit first
+    must not be evaluated for every missing row. Mutation: every missing row
+    borrowed the first valid row.
+    """
+    from superglm.distributional._common import borrow_law
+
+    rows, weights = np.arange(12.0).reshape(6, 2), np.arange(6.0)
+    rows[[1, 3, 4], 0] = np.nan
+    gone = borrow_law(rows, weights)
+    np.testing.assert_array_equal(gone, [False, True, False, True, True, False])
+    np.testing.assert_array_equal(weights, [0, 0, 2, 2, 5, 5])
+    np.testing.assert_array_equal(rows[:, 1], 2 * weights + 1)
+
+
+def test_a_mean_that_needs_a_law_is_missing_without_one():
+    """A law-dependent mean reads NaN with a warning in bounds when another parameter overflows.
+
+    The mean form of ``GB2LSS`` (``mean_needs_law``) has a mean only where its
+    other parameters form a valid law, so ``mean_interval()`` and
+    ``posterior_bounds(..., "mean")`` return NaN with one warning when ``scale``
+    overflows, matching ``predict()``. Mutation: the mean kept its value with no
+    warning.
+    """
+    rng = np.random.default_rng(14)
+    X = pd.DataFrame({"x": rng.uniform(size=600)})
+    model = sg.SuperLSS(sg.GB2LSS(), mean=[], scale=[], shape=[], tail=[])
+    model.fit(X, rng.lognormal(4.0, 1.0, 600))
+    lost = {"scale": np.array([0.0, 800.0])}
+    for read in (model.mean_interval, partial(model.posterior_bounds, quantity="mean", n_draws=20)):
+        with pytest.warns(UserWarning, match="1 of 2 rows have no predicted value of 'scale'"):
+            found = read(X[:2], offsets=lost).to_numpy()
+        assert np.isfinite(found[0]).all() and np.isnan(found[1]).all()

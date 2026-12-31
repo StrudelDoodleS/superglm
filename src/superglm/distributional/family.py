@@ -246,6 +246,23 @@ class ParameterSupport:
             valid &= upper_ok
         return valid
 
+    def inside(self, values: NDArray) -> NDArray[np.float64]:
+        """Return ``values`` with entries on a non-zero open support bound moved one float inside.
+
+        An inverse link approaching a non-zero open bound — such as ``floor + exp(eta)``
+        at a large negative predictor, or a bounded link at a non-zero wall — can round
+        onto the bound itself even though the value there is usable. An open bound at
+        zero stays put: hitting zero is float64 underflow, not rounding onto a non-zero
+        parameter bound.
+        """
+        for bound, towards, open_ in (
+            (self.lower, np.inf, not self.lower_inclusive),
+            (self.upper, -np.inf, not self.upper_inclusive),
+        ):
+            if bound and open_ and np.any(on := values == bound):
+                values = np.where(on, np.nextafter(bound, towards), values)
+        return values
+
 
 # The sentence every family with a mean parameter declares for it.
 _MEAN_DESCRIPTION = "The mean: the expected value of the response."

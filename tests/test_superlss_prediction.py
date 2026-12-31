@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,17 +12,26 @@ from tests.bound_predictor_fixtures import model_from_templates, with_offset_dec
 
 
 @pytest.mark.parametrize("shift", [-1000.0, 1000.0])
-def test_review_prediction_refuses_excluded_scale_floor_and_overflow_without_warning(shift):
-    import warnings
+def test_a_scale_on_its_floor_predicts_and_an_overflowing_one_reads_nan(shift):
+    """Check floor-rounded ``scale`` predicts cleanly while overflowing ``scale`` reads NaN.
 
+    ``scale_floor + exp(-1000)`` moves to the next float above its open scale
+    floor with no warning; ``exp(1000)`` reads NaN with one ``UserWarning`` and
+    no NumPy ``RuntimeWarning``. Mutation: both refused every row ("outside its
+    finite support").
+    """
     frame, response, _ = _fixture()
     model = model_from_templates(family=GaussianLS(scale_floor=0.03), predictors=_predictors()).fit(
         frame, response
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        with pytest.raises(ValueError, match="scale.*support"):
-            model.predict_parameters(frame, offsets={"scale": np.full(len(frame), shift)})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        read = model.predict_parameters(frame, offsets={"scale": np.full(len(frame), shift)})
+    theta = read.to_numpy()
+    expected = np.nextafter(0.03, 1.0) if shift < 0 else np.nan
+    np.testing.assert_array_equal(theta[:, 1], np.full(len(frame), expected))
+    assert np.all(np.isfinite(theta[:, 0]))
+    assert [warning.category for warning in caught] == ([] if shift < 0 else [UserWarning])
 
 
 @pytest.mark.parametrize("family_name", ["GaussianLS", "GammaLS"])

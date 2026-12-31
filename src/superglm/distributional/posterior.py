@@ -40,7 +40,7 @@ from superglm.diagnostics.convergence import (
     lss_corrected_covariance_substitute_message,
     lss_corrected_covariance_unavailable_message,
 )
-from superglm.distributional._common import no_law_rows, row_index
+from superglm.distributional._common import borrow_law, donors, no_law_rows, row_index
 from superglm.distributional._row_design import bounded_predictor_matrices
 from superglm.distributional.family import (
     ClassFamily,
@@ -1015,8 +1015,10 @@ def posterior_parameters(
 
     A draw whose predictor for a parameter leaves its link's declared domain
     (``eta <= 0`` under a negative-power ``PowerLink``) has no value of that
-    parameter: that cell is NaN. A splice's reading pushes each piece's draw
-    through that piece (``splice_law.SplicedFit.posterior_parameters``).
+    parameter: that cell is NaN, as is any draw outside parameter support on a
+    row that has no value of some parameter at the fit (for example, through
+    overflow). A splice's reading pushes each piece's draw through that piece
+    (``splice_law.SplicedFit.posterior_parameters``).
     """
     if _spliced(fitted):
         yield from fitted.posterior_parameters(
@@ -1068,14 +1070,14 @@ def _posterior_blocks(
     held: NDArray[np.bool_] | None = None,
     centre: Callable[[DesignRows, slice], NDArray] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
-    """Yield ``posterior_parameters`` blocks with valid stand-ins and an out-of-domain mask.
+    """Yield ``posterior_parameters`` blocks and their out-of-domain mask.
 
-    Each stand-in lies in the parameter's domain (``inverse_on_domain``) so
-    downstream quantities can evaluate every cell before blanking or refusing
-    out-of-domain draws. ``held`` forwards to ``RowDraws`` and defaults to
-    ``held_in_draws(fitted, frame, said=name_levels)``. ``centre``, when given,
-    returns the link-scale shift subtracted from each row's log-linked mean
-    draws (``_simulation_centre``).
+    Declared-domain exits hold ``inverse_on_domain``'s interior stand-in, whereas
+    out-of-support draws on rows missing at the fit hold NaN so distribution readers
+    can replace them via ``borrow_law`` before blanking. ``held`` forwards to
+    ``RowDraws`` (defaulting to ``held_in_draws(fitted, frame, said=name_levels)``);
+    ``centre``, when given, returns the link-scale shift subtracted from log-linked
+    mean draws.
     """
     from superglm.distributional.link_predictors import (
         RowDraws,
@@ -1120,6 +1122,14 @@ def _posterior_blocks(
             return predictors(coefficients, rows, local[layout.predictors[index].name], index)
 
         at_fit = partial(pushed, fitted.prediction_coefficients[None, :])
+
+        def missing() -> NDArray[np.bool_]:
+            """Return rows missing any parameter at the fit.
+
+            Evaluated lazily only when a posterior draw leaves parameter support.
+            """
+            return np.any([fitted.values_or_gaps(at_fit(i)[0], i)[1] for i in etas], axis=0)
+
         etas = {index: pushed(draws.coefficients, index) for index in range(n_parameters)}
         draw_the_tail_index(fitted, etas, at_fit)
         for index, eta in etas.items():
@@ -1127,7 +1137,9 @@ def _posterior_blocks(
                 # Excludes unseen-level draws, which are added below.
                 eta -= centre(local[layout.predictors[index].name], rows)
             about = row_draws.settle(eta.T, rows, index, lambda: at_fit(index).T)
-            values, lost = _drawn_parameter(fitted, eta, index, lambda: about().T, frame, rows, 0)
+            values, lost = _drawn_parameter(
+                fitted, eta, index, lambda: about().T, frame, rows, missing, 0
+            )
             block[:, cells, index] = values
             outside[:, cells, index] = lost
 
@@ -1186,14 +1198,16 @@ def _drawn_parameter(
     at_fit: Callable[[], NDArray[np.float64]],
     frame: EagerFrame,
     rows: slice,
+    missing: Callable[[], NDArray[np.bool_]],
     draws_axis: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """Map drawn predictors ``eta`` to natural parameters with out-of-domain stand-ins and mask.
+    """Map drawn predictors ``eta`` to natural parameters and their gap mask.
 
-    Refuses with ``ValueError`` if any draw leaves parameter support, naming the
-    first affected row's categorical levels for non-mean, non-location parameters.
-    Parameters with bounded two-wall links are drawn on the natural scale around
-    ``at_fit()``.
+    Declared-domain exits keep ``inverse_on_domain``'s interior stand-in. Only when
+    a draw leaves parameter support is ``missing()`` called: rows it marks (missing
+    a parameter at the fit) become NaN and masked, while any other raises
+    ``ValueError`` naming the first affected row's categorical levels for non-mean,
+    non-location parameters. Bounded two-wall links draw around ``at_fit()``.
     """
     values, outside = fitted.inverse_on_domain(eta.reshape(-1), index)
     values = values.reshape(eta.shape)
@@ -1201,8 +1215,12 @@ def _drawn_parameter(
     delta_inverse = cast("Callable | None", declared(link, "delta_inverse"))
     if delta_inverse is not None:
         values = delta_inverse(eta, at_fit())
-    parameter = fitted.family.parameters[index]
+    parameter, outside = fitted.family.parameters[index], outside.reshape(eta.shape)
+    values = parameter.support.inside(values)
     inside = parameter.support.contains(values)
+    if not np.all(inside):
+        gone = np.expand_dims(missing(), draws_axis) & ~inside
+        values, outside, inside = np.where(gone, np.nan, values), outside | gone, inside | gone
     if not np.all(inside):
         refusal = f"Posterior draws put {parameter.name} outside its supported range"
         row = rows.start + int(np.argmin(inside.all(axis=draws_axis)))
@@ -1218,7 +1236,7 @@ def _drawn_parameter(
                 "count models), and refit."
             )
         raise ValueError(refusal)
-    return values, outside.reshape(eta.shape)
+    return values, outside
 
 
 def _pushed(designs: list[tuple[slice, dict[str, Any]]], pushforward: Callable) -> None:
@@ -1234,15 +1252,17 @@ def _no_value_error(fitted: Any, rows: NDArray[np.bool_], parameters: NDArray[np
 
     For an aggregate that cannot leave a row out, as a total over the rows.
     """
+    from superglm.links import declared_eta_domain
     from superglm.model.base import _no_mean_error
 
     states = [state for state, lost in zip(fitted.layout.predictors, parameters) if lost]
+    limited = any(declared_eta_domain(state.link) is not None for state in states)
     return _no_mean_error(
         np.flatnonzero(rows),
         int(rows.size),
         " and ".join(dict.fromkeys(type(state.link).__name__ for state in states)),
         what,
-        ", or refit with a log link",
+        ", or refit with a log link" if limited else "",
         value="value of " + ", ".join(repr(state.name) for state in states),
     )
 
@@ -1408,20 +1428,24 @@ def _map_named_quantity(
     draws: PosteriorDraws,
     quantity: Quantity,
     evaluate: Callable[[NDArray], NDArray],
-    keep: Callable[[slice, NDArray[np.float64], NDArray[np.bool_] | None], None],
+    keep: Callable[[slice, NDArray[np.float64], NDArray[np.bool_]], None],
     *,
     read: int | None,
+    missing: NDArray[np.bool_],
+    lawless: NDArray[np.bool_],
     offsets: Mapping[str, NDArray] | None,
     weights: NDArray[np.float64] | None,
     chunk_rows: int | None,
     held: NDArray[np.bool_],
 ) -> NDArray[np.bool_]:
-    """Pass a named quantity's draws to ``keep(rows, values, lost)``; return the parameters lost.
+    """Pass a named quantity's draws to ``keep(rows, values, lost)``; return the lost parameters.
 
-    ``values`` is ``(rows, draws)``, a row's draws together and ``_PIECE_CELLS`` at a time, and
-    ``lost`` marks the draws with no value of a parameter, ``None`` where all have one. The
-    pieces run on the worker pool, each row in one of them. A quantity that is the one
-    parameter ``read`` pushes that one alone. ``held`` forwards to ``RowDraws``.
+    ``values`` has shape ``(rows, draws)`` processed in ``_PIECE_CELLS`` slices on
+    the worker pool. ``missing`` marks fit-missing rows of either kind, while
+    ``lawless`` marks float64 overflow/underflow rows, which borrow another row's
+    law and prior weight via ``borrow_law``. ``lost`` marks all rows blanked by
+    ``keep``; a single-parameter ``read`` pushes that parameter alone and ``held``
+    forwards to ``RowDraws``.
     """
     from superglm.distributional.link_predictors import RowDraws, draw_the_tail_index
 
@@ -1459,7 +1483,7 @@ def _map_named_quantity(
         for start in range(rows.start, rows.stop, step):
             piece = slice(start, min(start + step, rows.stop))
             theta = []
-            lost = None
+            lost = missing[piece].copy()
             cut = slice(piece.start - rows.start, piece.stop - rows.start)
             names = {index: layout.predictors[index].name for index in pushed}
             designs = {index: local[name][cut] for index, name in names.items()}
@@ -1472,24 +1496,30 @@ def _map_named_quantity(
                 draw_the_tail_index(fitted, etas, at_fit)
             for index, eta in etas.items():
                 about = row_draws.settle(eta, piece, index, partial(at_fit, index))
-                drawn, outside = _drawn_parameter(fitted, eta, index, about, frame, piece, 1)
+                drawn, outside = _drawn_parameter(
+                    fitted, eta, index, about, frame, piece, lambda: missing[piece], 1
+                )
                 theta.append(drawn)
                 if outside.any():
                     lost_parameters[index] = True
-                    lost = outside if lost is None else lost | outside
+                    lost |= outside.any(axis=1)
             if read is not None:
                 values = theta[0]
             else:
-                # ``theta`` flattens row by row, and each row's draws keep its weight.
-                law = (
-                    evaluate
-                    if weights is None
-                    else resolve_quantity(
-                        fitted.family, quantity, weights=np.repeat(weights[piece], n_draws)
-                    )
-                )
-                values = law(np.stack(theta, axis=-1).reshape(-1, len(theta)))
-                values = values.reshape(-1, n_draws)
+                laws = np.stack(theta, axis=-1)
+                its = None if weights is None else np.array(weights[piece])
+                gone = lost
+                if np.any(lost):
+                    beside = () if its is None else (its,)
+                    gone = borrow_law(laws, *beside, gone=lawless[piece])
+                law = evaluate
+                if its is not None:
+                    # ``laws`` flattens row by row, and each row's draws keep its weight.
+                    law = resolve_quantity(fitted.family, quantity, weights=np.repeat(its, n_draws))
+                if np.all(gone):
+                    values = np.full((len(gone), n_draws), np.nan)
+                else:
+                    values = law(laws.reshape(-1, len(theta))).reshape(-1, n_draws)
             keep(piece, values, lost)
         return lost_parameters
 
@@ -1571,9 +1601,9 @@ def posterior_bounds(
     if draws.n_draws < 2:
         raise ValueError("posterior bounds need at least 2 draws to estimate variance")
 
-    # A row with no value of a parameter the quantity may read, at the fit or at a draw, has no
-    # posterior summary: it reads NaN, with one warning, and its quantity is evaluated at a
-    # stand-in.
+    # A row with no value of a parameter the quantity may read — at the fit or in a draw —
+    # evaluates at its interior stand-in (declared domain) or a borrowed law (float64
+    # overflow/underflow), then reads NaN with one warning.
     with unseen_routing_quiet():  # undetermined_rows emits the consolidated level notice.
         theta_hat, outside_hat = fitted._predicted_parameters(frame, offsets, warn=False)
     if not n_observations:  # Families need not accept zero-row parameter arrays.
@@ -1587,7 +1617,10 @@ def posterior_bounds(
     if read in (None, 0):
         no_law = no_law_rows(fitted.family, theta_hat, outside_hat)
     if read is not None:
-        outside_hat = outside_hat & (np.arange(outside_hat.shape[1]) == read)
+        its = np.arange(outside_hat.shape[1]) == read
+        if read == 0 and getattr(fitted.family, "mean_needs_law", False):
+            its = its | np.isnan(theta_hat)  # A law-dependent mean needs every parameter finite.
+        outside_hat = outside_hat & its
     no_value = outside_hat.any(axis=1)
     lost_parameters = outside_hat.any(axis=0)
     undetermined = undetermined_rows(fitted, frame, read, robust=draws.covariance_kind == "robust")
@@ -1608,7 +1641,17 @@ def posterior_bounds(
     def answered(values: NDArray[np.float64]) -> NDArray[np.bool_]:
         return np.isfinite(values) | (mean_asked & np.isposinf(values))
 
-    estimate = np.array(evaluate(theta_hat), dtype=np.float64)
+    if read is not None:  # A single parameter needs no joint law; each row reads its own.
+        lawless, estimate = np.zeros(n_observations, dtype=bool), np.array(theta_hat[:, read])
+    else:
+        lawless = np.zeros(n_observations, dtype=bool)
+        if np.any(no_value):
+            row_weights = None if row_weights is None else np.array(row_weights)
+            lawless = borrow_law(theta_hat, *(() if row_weights is None else (row_weights,)))
+            evaluate = resolve_quantity(fitted.family, quantity, weights=row_weights)
+        estimate = np.full(n_observations, np.nan)
+        if not np.all(lawless):
+            estimate = np.array(evaluate(theta_hat), dtype=np.float64)
     if estimate.shape != (n_observations,):
         raise ValueError("a posterior quantity must return one value per row")
     if not callable(quantity) and not np.all(answered(estimate[~no_value])):
@@ -1627,13 +1670,12 @@ def posterior_bounds(
         np.empty((draws.n_draws, n_observations), dtype=np.float64) if return_draws else None
     )
 
-    def keep(rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_] | None) -> None:
+    def keep(rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_]) -> None:
         """Summarise ``rows``, whose draws are the rows of ``values``."""
-        if lost is not None:
-            no_value[rows] |= lost.any(axis=1)
+        no_value[rows] |= lost
+        values = np.where(lost[:, None], np.nan, values) if lost.any() else values
         if not callable(quantity):
-            has_value = answered(values)
-            if not np.all(has_value if lost is None else has_value | lost):
+            if not np.all(answered(values) | lost[:, None]):
                 raise ValueError(
                     f"non-finite draws from named posterior quantity {quantity!r}; "
                     "posterior bounds are undefined"
@@ -1667,18 +1709,23 @@ def posterior_bounds(
             held=held,
         ):
             width = block.shape[1]
-            values = np.asarray(evaluate(block.reshape(-1, block.shape[2])), dtype=np.float64)
+            gone = lost = outside.any(axis=(0, 2)) | no_value[rows]
+            if np.any(lost):
+                gone = borrow_law(block, gone=lawless[rows], axis=1)
+            if np.all(gone):
+                values = np.full(draws.n_draws * width, np.nan)
+            else:
+                values = np.asarray(evaluate(block.reshape(-1, block.shape[2])), dtype=np.float64)
             if values.shape != (draws.n_draws * width,):
                 raise ValueError("a posterior quantity must return one value per row")
             values = values.reshape(draws.n_draws, width)
-            lost = outside.any(axis=2) if outside.any() else None
             lost_parameters |= outside.any(axis=(0, 1))
 
             def piece(start: int, stop: int) -> None:
                 keep(
                     slice(rows.start + start, rows.start + stop),
                     values[:, start:stop].T.copy(),
-                    None if lost is None else lost[:, start:stop].T,
+                    lost[start:stop],
                 )
 
             pooled_row_blocks(piece, width, step)
@@ -1691,6 +1738,8 @@ def posterior_bounds(
             evaluate,
             keep,
             read=read,
+            missing=no_value.copy(),
+            lawless=lawless,
             offsets=offsets,
             weights=row_weights,
             chunk_rows=chunk_rows,
@@ -1835,7 +1884,8 @@ def _class_intervals(
         columns = pd.MultiIndex.from_product([fitted.family.classes, names])
         return pd.DataFrame(columns=columns, dtype=np.float64)
     with unseen_routing_quiet():  # link_errors emits the consolidated level notice.
-        theta = fitted._predicted_parameters(frame, offsets)[0]
+        theta, outside = fitted._predicted_parameters(frame, offsets)
+    theta = np.where(np.isnan(theta), 1.0, theta)  # Any positive odds form a law; blanked below.
     matrix, errors = resolved[0], link_errors(fitted, resolved, frame)
     held, absent = (
         np.column_stack(
@@ -1862,7 +1912,9 @@ def _class_intervals(
 
     blocks = map_design_blocks(frame, fitted.compiled_predictors, fitted.layout, block)
     logit, error = (np.concatenate(part) for part in zip(*blocks, strict=True))
+    gone = outside.any(axis=1)
     mean = fitted.family.default_prediction(theta)
+    mean, error = np.where(gone[:, None], np.nan, mean), np.where(gone[:, None], np.nan, error)
     figures = {
         "mean": mean,
         "mean_se": mean * (1.0 - mean) * error,
@@ -1984,14 +2036,15 @@ def _theta_blocks(
     offsets: Mapping[str, NDArray] | None,
     chunk_rows: int,
     centred: bool = True,
-) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
-    """Yield ``(row_slice, theta, outside)`` parameter draw blocks for predictive simulation.
+) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]], None, None]:
+    """Yield ``(row_slice, theta, outside, gone)`` parameter draw blocks for predictive simulation.
 
-    ``theta`` has shape ``(draws, rows, k)`` (holding a stand-in where ``outside`` is true, and
-    broadcast read-only without parameter uncertainty). When ``centred`` is true, log-linked mean
-    draws apply ``_simulation_centre``, and rows whose ``size`` runs to 0 with no estimate
-    (``open_sizes``) use ``_POISSON_SIZE`` so counts follow the Poisson limit instead of near-zero
-    sizes whose mean sits in vanishingly rare draws.
+    ``theta`` has shape ``(draws, rows, k)`` (broadcast read-only without parameter
+    uncertainty). ``outside`` marks all missing rows (declared-domain stand-ins and
+    float64 gaps); ``gone`` marks rows whose NaN parameters borrowed another row's
+    law (``borrow_law``) so callers also borrow prior weights and skip all-gone
+    chunks. When ``centred`` is true, log-linked mean draws apply
+    ``_simulation_centre`` and ``open_sizes`` rows use ``_POISSON_SIZE``.
     """
     from superglm.distributional.link_predictors import held_in_draws, open_sizes, poisson_notes
     from superglm.inference.undetermined import warn_of
@@ -2002,6 +2055,9 @@ def _theta_blocks(
         # ``_posterior_blocks`` emits the consolidated notice once for the frame.
         with unseen_routing_quiet():
             fit, at_fit = fitted._predicted_parameters(frame, offsets, warn=False)
+        lawless = np.zeros(len(fit), dtype=bool)
+        if np.any(at_fit):
+            lawless = borrow_law(fit)
         fit = np.where(free, _POISSON_SIZE, fit)
         count = _posterior_draw_count(n_draws)
         matrix, kind = _resolved_posterior_covariance(fitted, covariance)
@@ -2013,18 +2069,27 @@ def _theta_blocks(
             chunk_rows=chunk_rows,
             name_levels=True,
             held=held_in_draws(fitted, frame, offsets=offsets, poisson=centred),
-            centre=_simulation_centre(fitted, matrix, fit) if centred else None,
+            centre=_simulation_centre(fitted, matrix, fit)
+            if centred and not np.all(lawless)
+            else None,
         ):
             np.copyto(block, _POISSON_SIZE, where=free[rows])
-            yield rows, block, outside.any(axis=0) | at_fit[rows]
+            lost = outside.any(axis=0) | at_fit[rows]
+            gone = lawless[rows]
+            if np.any(lost):
+                gone = borrow_law(block, gone=gone, axis=1)
+            yield rows, block, lost, gone
         return
     theta, outside = fitted._predicted_parameters(frame, offsets, warn=False)
     warn_of(Counter(), np.flatnonzero(free.any(axis=1)), drawn=poisson_notes(fitted, free))
     theta = np.where(free, _POISSON_SIZE, theta)
     for start in range(0, len(theta), chunk_rows):
         rows = slice(start, min(start + chunk_rows, len(theta)))
+        gone = np.zeros(rows.stop - start, dtype=bool)
+        if np.any(outside[rows]):
+            gone = borrow_law(theta[rows])
         shape = (n_draws, rows.stop - start, theta.shape[1])
-        yield rows, np.broadcast_to(theta[rows], shape), outside[rows]
+        yield rows, np.broadcast_to(theta[rows], shape), outside[rows], gone
 
 
 def _predictive_inputs(
@@ -2082,7 +2147,7 @@ def _predictive_blocks(
     # independent child of the same seed, so both are reproducible and neither
     # reuses the other's stream.
     uniform_rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(2)[1])
-    for chunk, theta, outside in _theta_blocks(
+    for chunk, theta, outside, gone in _theta_blocks(
         fitted,
         frame,
         n_draws=count,
@@ -2097,10 +2162,11 @@ def _predictive_blocks(
         if np.any(lost):
             no_value.rows[chunk] = lost
             no_value.parameters |= outside.any(axis=0)
-        if parameter_uncertainty and hasattr(fitted.family, "tail_pair"):
+        lawful = not np.all(gone)
+        if lawful and parameter_uncertainty and hasattr(fitted.family, "tail_pair"):
             shape = theta[:, :, fitted.family.tail_pair[1]]
             no_value.endless = no_value.endless | np.any(shape <= 1.0, axis=1)
-        if hasattr(fitted.family, "tail_index"):
+        if lawful and hasattr(fitted.family, "tail_index"):
             index = fitted.family.tail_index(theta.reshape(-1, theta.shape[2]))
             no_value.endless = no_value.endless | np.any(index.reshape(count, -1) <= 1.0, axis=1)
         if stop_at_no_value and np.any(no_value.rows):
@@ -2109,7 +2175,13 @@ def _predictive_blocks(
             _PROBABILITY_MARGIN, 1.0 - _PROBABILITY_MARGIN, size=(count, len(lost))
         )
         weights = None if row_weights is None else row_weights[chunk]
-        _draw_responses(fitted.family, probabilities, theta, weights, lost)
+        if weights is not None and lawful and np.any(gone):
+            weights = np.array(weights)
+            weights[gone] = weights[donors(gone)]
+        if lawful:
+            _draw_responses(fitted.family, probabilities, theta, weights, lost)
+        else:
+            probabilities[:] = np.nan
         if isinstance(fitted.family, ClassFamily):
             probabilities = fitted.family.labels(probabilities)
         yield chunk, probabilities

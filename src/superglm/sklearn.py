@@ -1311,7 +1311,11 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         """
         probabilities = self.predict_proba(X)
         if len(self.classes_) > 2:
-            return self.classes_[probabilities.argmax(axis=1)]
+            best = probabilities.argmax(axis=1)
+            # Overflowing odds give NaN probabilities; fall back to argmax log-odds on those rows.
+            if np.any(gone := np.isnan(probabilities).any(axis=1)):
+                best[gone] = self.decision_function(X)[gone].argmax(axis=1)
+            return self.classes_[best]
         second = (probabilities[:, 1] >= self.threshold).astype(int)
         numbers = self.classes_.dtype.kind != "b" and np.array_equal(self.classes_, (0, 1))
         return second if numbers else self.classes_[second]
