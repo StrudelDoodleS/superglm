@@ -184,9 +184,10 @@ def test_what_leaves_a_window_comes_back(kind, book):
 @pytest.mark.parametrize("cluster", ["day", None])
 @pytest.mark.parametrize("kind", ["curve", "curve with blanks", "curve by factor", "surface"])
 def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, book):
-    """NEON: A constant column tells nothing: the fit is the one without it.
+    """A curve on a still column (one value over the rows) converges to the fit without it.
 
-    And the next update, with varying values again, restores the curve.
+    Away from that value its standard errors are wide or withheld, and the next update with
+    varying values restores the curve.
     """
     a, still, by = curve("a"), curve("bs"), cat("g", base="p")
     frame = book.frame.assign(
@@ -517,7 +518,12 @@ def test_an_offset_smooth_takes_a_single_row(book):
 
 
 def test_the_base_of_the_first_fit_stays_when_a_wider_table_bound_another(book):
-    """NEON: ``bind_levels`` asks for "late", most common over all dates and unseen by the first fit."""
+    """``update`` keeps the first fit's base level when ``bind_levels`` pinned an absent one.
+
+    ``bind_levels`` pins ``"late"``, the most common level over all dates, which the first fit
+    never sees and replaces with ``"u"``. The update window also lacks ``"late"`` and has more
+    ``"v"`` than ``"u"``. Keeping ``"u"`` prevents falling back to ``"v"`` and crashing.
+    """
     rng, n = np.random.default_rng(3), len(book.y)
     early, then = (rng.choice(list("uvw"), n, p=p) for p in ([0.6, 0.3, 0.1], [0.2, 0.5, 0.3]))
     f = np.where(book.day < 14, early, np.where(book.day < 26, then, "late"))

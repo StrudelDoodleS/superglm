@@ -1,9 +1,11 @@
-"""NEON: A curve on a column that stands still: one value, or one value but for its own rounding.
+"""Tests for curves on columns that stand still.
 
-NEON: It says nothing, so a fit with it must be the fit without it. The curve is centred, so its
-columns are zero but for rounding (1e-17 of the basis); the smoothing search took that rounding
-for data, stopped early, and could leave the other curves, and with SuperLSS every parameter, far
-from their answer. Which fits went wrong depended on the processor.
+A column stands still when it holds one value over the positive-weight rows, or one value up to
+its own rounding. Such a curve carries no information, so a fit with it must match the fit
+without it. Because a curve is centred, its columns on one value are zero up to rounding (about
+1e-17 of the basis). Previously the smoothing search treated that rounding as data, stopped
+early, and could leave other curves, and every ``SuperLSS`` parameter, far from the right
+answer, depending on the processor.
 """
 
 from __future__ import annotations
@@ -17,8 +19,8 @@ from superglm.model.estimability_ops import NonEstimablePredictionWarning
 
 ROWS = 260
 KNOTS = {"knots": [0.2, 0.4, 0.6, 0.8], "boundary": (0, 1)}
-# NEON: Where the column stands, the rounding of its own it carries (as a rolling mean of one value
-# may), and whether rows of zero weight hold other values.
+# Each entry gives the constant value of ``k``, the rounding jitter it carries (as a rolling mean
+# of one value may), and whether zero-weight rows hold other values.
 STILL = [(0.3, 0.0, False), (0.71, 1e-15, False), (0.137, 0.0, True)]
 
 
@@ -30,7 +32,7 @@ def pair(first, second):
     return [first, second, sg.interaction(first, second)]
 
 
-# NEON: The terms with the still column "k", and those the fit must agree with.
+# Each case returns (terms using the still column "k", matching terms without "k").
 KINDS = {
     "curve": lambda: ([curve("k")], []),
     "rising curve": lambda: ([curve("k", kind="ps", constraint=sg.Constraint.fit.increasing)], []),
@@ -44,7 +46,7 @@ KINDS = {
 
 
 def book(seed):
-    """NEON: Rows, a response that follows ``a``, weights, and ``k`` as ``STILL[seed]`` says."""
+    """Return synthetic rows, a response from ``a``, and sample weights for ``STILL[seed]``."""
     rng, (at, rounding, elsewhere) = np.random.default_rng(seed), STILL[seed]
     columns = {
         "a": rng.random(ROWS),
@@ -62,7 +64,11 @@ def book(seed):
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_still_column_leaves_the_rest_of_the_fit_alone(kind, discrete):
-    """NEON: Converged, with the predictions and errors of the fit without it; none off its value."""
+    """A still column (one value on positive-weight rows) leaves the rest of the fit unchanged.
+
+    Checks convergence, exact-zero design columns on the still curve and tensor terms, predictions
+    and standard errors matching the fit without ``k``, and withheld errors away from its value.
+    """
     for seed in range(len(STILL)):
         frame, y, weights = book(seed)
         without, found = (
@@ -73,10 +79,10 @@ def test_a_still_column_leaves_the_rest_of_the_fit_alone(kind, discrete):
         )
         assert found.reml_diagnostics()["converged"]
         for group, matrix in zip(found._groups, found._dm.group_matrices, strict=True):
-            if group.feature_name in ("k", "k:z", "b:k"):  # NEON: No rounding is left to fit.
+            if group.feature_name in ("k", "k:z", "b:k"):  # Exact zeros leave no rounding to fit.
                 assert not np.any(matrix.gram(weights)) and not np.any(matrix.rmatvec(y))
         (penalty,) = (each for each in found._reml_penalties if each.group_name == "k")
-        assert np.sum(~np.any(penalty.omega_ssp, axis=1)) == 1  # NEON: Its line is unpenalised.
+        assert np.sum(~np.any(penalty.omega_ssp, axis=1)) == 1  # Its linear part is unpenalised.
         rows = frame[weights > 0]
         (mean, error), (its, own) = (m.predict_link(rows, se_fit=True) for m in (without, found))
         np.testing.assert_allclose(own, error, rtol=1e-6)
@@ -87,7 +93,10 @@ def test_a_still_column_leaves_the_rest_of_the_fit_alone(kind, discrete):
 
 @pytest.mark.parametrize("where", ["location", "scale"])
 def test_a_still_column_leaves_every_parameter_alone(where):
-    """NEON: The mean and spread of ``SuperLSS`` are those of the fit without it."""
+    """``SuperLSS`` with a still column (one value over the rows) matches the fit without it.
+
+    Checks convergence and agreement of both fitted ``GaussianLS`` parameters (location and scale).
+    """
     for seed in range(2):
         frame, y, _ = book(seed)
         fits = []
@@ -103,7 +112,11 @@ def test_a_still_column_leaves_every_parameter_alone(where):
 
 @pytest.mark.pins_behaviour
 def test_a_column_that_hardly_moves_keeps_its_slope():
-    """NEON: Pins the other side: over 1e-7 of its range a curve still finds the line in the rows."""
+    """Pins that a column varying on a 1e-7 span of the curve's range keeps its slope.
+
+    A still column holds one value over the rows. Here ``k`` moves on the scale of 1e-7 of its
+    boundary range, staying above the ``STILL`` cut-off so the curve recovers the linear effect.
+    """
     frame, y, _ = book(0)
     place = frame.z - frame.z.min()
     rows, y = frame.assign(k=0.3 + 1e-7 * place, p=place), y + place
@@ -115,7 +128,12 @@ def test_a_column_that_hardly_moves_keeps_its_slope():
 
 
 def test_a_moving_column_with_its_average_at_both_ends_keeps_its_slope():
-    """NEON: Where a curve is straight a row at the average reads zero; the others still count."""
+    """A moving column whose first and last rows sit at its average is not treated as still.
+
+    A still column holds one value over the rows. On a piecewise-linear basis inside one knot
+    interval, rows at the average project to zero, so ``stands_still`` cannot stop after its
+    two-row check and must inspect the interior rows to keep the slope.
+    """
     k = 0.5 + np.r_[0.0, np.linspace(-0.05, 0.05, ROWS - 2), 0.0]
     frame, y = pd.DataFrame({"k": k}), 3 * k
     model = sg.SuperGLM(family="gaussian", terms=[curve("k", kind="bs", degree=1, m=1)])

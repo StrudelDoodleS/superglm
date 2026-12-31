@@ -138,7 +138,7 @@ def own_columns(
     if isinstance(found, TensorInteraction):
         assert found._marginal1 is not None and found._marginal2 is not None
         joint = np.kron(found._marginal1.projection, found._marginal2.projection)
-        # NEON: Where either margin stands still the product is zero but for rounding.
+        # Write exact zeros when either margin stands still and leaves only rounding.
         return (rows @ joint) * (not stands_still(rows, None, joint))
     if isinstance(found, PolynomialInteraction):
         return rows @ np.kron(_components(found._poly1), _components(found._poly2))
@@ -268,8 +268,8 @@ def _at_a_blank(spec: Any, facts: TermFacts) -> NDArray[np.float64]:
 
 def _place_levels(name: Hashable, found: Categorical, facts: TermFacts) -> None:
     """Activate levels present in the rows kept and pin absent ones on ``found``."""
-    # NEON: The base is the one the first fit settled on, not one ``bind_levels`` asked for that it
-    # had no row of; asked for again, the fallback would be this window's own.
+    # Keep the base level the first fit settled on rather than an absent one pinned by
+    # ``bind_levels``. Asking for the absent level again would fall back to this window's own base.
     if found._pinned_base is not None:
         found._pinned_base = found._base_level
     at = found._non_base_indices()

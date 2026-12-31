@@ -31,10 +31,11 @@ from superglm.features.constraint import postfit_token, reaches_interactions, ru
 from superglm.features.points import columns, points_of
 from superglm.types import GroupInfo, LinearConstraintSet, NullCoordinates, TensorMarginalInfo
 
-# NEON: The largest share of its raw basis that a centred curve may keep and still count as rounding
-# (``stands_still``). Measured on 400 random curves: a column that holds one value keeps at most
-# 6e-16, and one that moves by 1e-10 of the curve's range about 1.5e-9. 2**-40, 9e-13, is midway
-# between the two, so a constant that carries rounding of its own stands still as well.
+# Largest norm share of its raw basis that a centred curve may keep and count as rounding in
+# ``stands_still``. Measured across 400 random curves, a column holding one value keeps at most
+# 6e-16, while one moving by 1e-10 of the curve's range keeps about 1.5e-9. Setting the cut-off
+# to 2**-40 (about 9e-13, midway on a log scale) also catches a constant column that carries
+# rounding of its own.
 STILL = 2.0**-40
 
 
@@ -442,8 +443,10 @@ def declared_null_coordinates(
     zero but for rounding, and an exactly unpenalised one would be fitted to
     that rounding; such a term states none.
 
-    NEON: A main curve whose column stands still (``info.still``) states them all the same,
-    because the design builder writes its rows as zeros: no rounding is left to fit.
+    A main curve whose column stands still (holds one value over the rows of
+    positive weight, ``info.still``) states its null coordinates anyway. The
+    design builder writes its rows as exact zeros, so no rounding is left to
+    fit.
 
     A basis function that no row of positive weight reaches has an exactly
     zero data column, and where the penalty does not reach it either (a zero
@@ -494,15 +497,17 @@ def declared_null_coordinates(
 
 
 def stands_still(basis, weights: NDArray | None, projection: NDArray | None) -> bool:
-    """NEON: whether every raw basis row of positive weight, times ``projection``, is only rounding.
+    """Return whether the positive-weight rows of ``basis @ projection`` hold only rounding.
 
-    NEON: So it is where the column holds one value (or one value but for its own rounding): a
-    curve is centred, so there it is zero whatever its shape. ``weights`` are per row of ``basis``.
+    A column stands still when it holds one value over the positive-weight rows, or one value up
+    to its own rounding. Because a curve is centred, its projected basis there is zero up to
+    rounding whatever its shape. ``weights`` are per-row weights of ``basis`` (``None`` keeps
+    every row). Returns ``False`` when ``projection`` is ``None`` or the kept rows have zero norm.
     """
     kept = np.arange(basis.shape[0]) if weights is None else np.flatnonzero(weights > 0.0)
     if projection is None or not kept.size:
         return False
-    for some in (kept[[0, -1]], kept):  # NEON: Two rows settle it for nearly every curve.
+    for some in (kept[[0, -1]], kept):  # Two rows reject almost every varying curve.
         rows = basis[some]
         size = np.linalg.norm(rows.data if sparse.issparse(rows) else rows)
         if np.linalg.norm(rows @ projection) > STILL * size:
@@ -835,7 +840,7 @@ def tensor_marginal_info(
         # The penalty is zero, so every coordinate is a null one.
         penalty_root, penalty_nullity = np.zeros((0, projection.shape[1])), projection.shape[1]
 
-    if still:  # NEON: So that no product with the other margin fits its rounding.
+    if still:  # Write exact zeros so no product with the other margin fits rounding.
         basis = 0.0 * basis
     info = TensorMarginalInfo(
         basis=basis,

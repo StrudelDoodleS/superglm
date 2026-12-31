@@ -148,7 +148,11 @@ def test_tensor_margin_its_rows_cannot_identify_keeps_the_formed_penalty(kind, b
 
 
 def test_a_tensor_margin_on_one_value_reads_exact_zeros():
-    """NEON: No rounding is left to fit, so it states its null coordinate; its map stays for predictions."""
+    """A still tensor margin (one value over the rows) reads exact zeros and keeps its map.
+
+    With no rounding left to fit, the margin states its penalty null coordinate while keeping its
+    projection for predictions at other values.
+    """
     x = np.full(50, 0.5)
     spec = Spline(kind="ps", n_knots=3, boundary=(0.0, 1.0))
     spec.build(x)
