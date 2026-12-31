@@ -254,17 +254,30 @@ class _TermReport:
         columns = np.repeat(inside, [g.size for g in self.feature_groups])
         return float(np.min(self.freedom[columns] if columns.any() else self.freedom))
 
+    def knot_df(self) -> NDArray | None:
+        """Return per-knot degrees of freedom of a Piecewise term, ``None`` for normal quantiles."""
+        if self.freedom is None:
+            return None
+        found = np.full(len(self.spec._knots), np.inf)
+        curve = [g.subgroup_type != BLOCK for g in self.feature_groups]
+        own = np.repeat(curve, [g.size for g in self.feature_groups])
+        found[self.spec._non_base_indices] = self.freedom[own]
+        return found
+
     def level_df(self, levels: Sequence[Any], own: Mapping[Any, int], rest: Any = np.inf) -> Any:
         """Return per-level degrees of freedom for ``levels``, or ``None`` for normal quantiles.
 
-        ``own`` maps levels with their own coefficient to its column index. Unfitted blank-row
-        levels take the term's ``interval_df``, and any remaining level takes ``rest``.
+        ``own`` maps levels with their own coefficient to its column index. A blank-row level takes
+        its own block's degrees of freedom, or the term's ``interval_df`` where it has no block;
+        any remaining level takes ``rest``.
         """
         if self.freedom is None:
             return None
         columns = np.concatenate([np.arange(g.start, g.end) for g in self.feature_groups])
         at = dict(zip(columns.tolist(), self.freedom.tolist(), strict=True))
-        found = {LEVEL: self.interval_df, **{level: at[index] for level, index in own.items()}}
+        fitted = any(g.subgroup_type == BLOCK for g in self.feature_groups)
+        blank = self.df_of((BLOCK,)) if fitted else self.interval_df
+        found = {LEVEL: blank, **{level: at[index] for level, index in own.items()}}
         return np.array([found.get(level, rest) for level in levels], dtype=np.float64)
 
     def centred_errors(self, **options: Any) -> NDArray | None:
@@ -450,7 +463,9 @@ class _TermReport:
                 x_eval=rows,
                 determines=self.determines,
             )
-        ci_lo, ci_hi = self.interval(raw["log_relativity"], curve_se)
+        # A centred curve leans on every level, so it takes the fewest degrees of freedom of all.
+        df = self.df_of(()) if self.centering == "mean" else None
+        ci_lo, ci_hi = self.interval(raw["log_relativity"], curve_se, df)
         return SmoothCurve(
             x=raw["x"],
             log_relativity=raw["log_relativity"],
@@ -690,7 +705,8 @@ class _TermReport:
                 if knot_cov is not None
                 else np.zeros(knots.size)
             )
-        ci_lo, ci_hi = self.interval(log_rel, se)
+        df = self.knot_df()
+        ci_lo, ci_hi = self.interval(log_rel, se, df)
         inference = _recenter_term(
             TermInference(
                 name=self.name,
@@ -716,7 +732,7 @@ class _TermReport:
                 smoothing_lambda=None,
                 monotone=rules_of(self.spec).describe() or None,
                 alpha=self.alpha,
-                interval_df=self.interval_df,
+                interval_df=df,
             ),
             self.centering,
         )
@@ -734,7 +750,8 @@ class _TermReport:
                 center=inference.centering_mode == "mean",
             )
             if errors is not inference.se_log_relativity:
-                ci_lo, ci_hi = self.interval(np.asarray(inference.log_relativity), errors)
+                centre = np.asarray(inference.log_relativity)
+                ci_lo, ci_hi = self.interval(centre, errors, inference.interval_df)
                 inference = replace(
                     inference,
                     se_log_relativity=errors,

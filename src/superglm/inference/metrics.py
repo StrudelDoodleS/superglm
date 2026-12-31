@@ -2703,6 +2703,7 @@ class ModelMetrics:
         )
 
         level_display = validate_level_display(level_display)
+        shared = getattr(self._model, "_shared_noise", None) is not None
         data = {
             # Same record as `model.summary()`: the two payloads are read as one
             # surface and are tested for agreement.
@@ -2734,8 +2735,8 @@ class ModelMetrics:
             "standard_errors": {
                 "coefficient_se": self.coefficient_se,
                 "coefficient_se_raw": self.coefficient_se_raw,
-                "coefficient_se_scale": "quasi-likelihood",
-                "rendered_coefficient_se_scale": "fitted-family",
+                "coefficient_se_scale": "clusters" if shared else "quasi-likelihood",
+                "rendered_coefficient_se_scale": "clusters" if shared else "fitted-family",
             },
             "diagnostic_contract": {
                 "deviance_pearson_residuals": "compressed-row aggregate",

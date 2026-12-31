@@ -381,15 +381,16 @@ def variance_component_scale(model, component=None):
     between-level spread (ordinary smooths, tensor surfaces or ridge). This is
     the single authority for dispersion pairing; pass ``component=None`` for
     the REML profile scale of the search itself. Under ``cluster=``, a component whose
-    lambda was chosen with a noise factor pairs with the dispersion times that factor.
+    lambda was chosen with a noise factor pairs with Pearson's dispersion times that factor,
+    as its search does.
     """
     shared = getattr(model, "_shared_noise", None)
-    times = 1.0 if component is None or shared is None else shared.priors.get(component.name, 1.0)
-    scale = _paired_scale(model, component)
-    return scale if times == 1.0 else scale.times(times)
+    times = None if component is None or shared is None else shared.priors.get(component.name)
+    scale = _paired_scale(model, component, pearson=times is not None)
+    return scale if times is None else scale.times(times)
 
 
-def _paired_scale(model, component):
+def _paired_scale(model, component, *, pearson: bool = False):
     """Return ``variance_component_scale`` before multiplying by a ``cluster=`` noise factor."""
     from types import SimpleNamespace
 
@@ -399,7 +400,7 @@ def _paired_scale(model, component):
     if component is not None:
         feature = model._groups[component.group_index].feature_name
         term = model._specs.get(feature) or model._interaction_specs.get(feature)
-        if _is_stated(component) or not getattr(term, "requires_reml", False):
+        if pearson or _is_stated(component) or not getattr(term, "requires_reml", False):
             unit = {name: getattr(solver, name, None) for name in ("phi", "solver_phi")}
             exponent = getattr(solver, "weight_exponent", 0)
             return likelihood_scale(SimpleNamespace(**unit, weight_exponent=exponent))
@@ -436,13 +437,17 @@ def warn_overstated_spread(model, name, components, credibility=None) -> None:
     below half of the fitted ones (below half, the fit predicts better without
     the term). For a ``FactorSmooth(basis="fs")`` (``credibility is None``),
     checks only whether row noise exceeds twice the likelihood dispersion and
-    makes no claim about new rows. Silent for fixed smoothing parameters and for
-    models saved before ``FitStats.row_noise`` was recorded.
+    makes no claim about new rows. Silent for fixed smoothing parameters, for
+    terms whose smoothing used cluster-measured noise, and for models saved
+    before ``FitStats.row_noise`` was recorded.
     """
     noise = getattr(getattr(model, "_fit_stats", None), "row_noise", None)
     estimated = [component for component in components if not _is_stated(component)]
     if noise is None or not estimated:
         return
+    shared = getattr(model, "_shared_noise", None)
+    if shared is not None and estimated[0].name in shared.priors:
+        return  # REML's dispersion was already scaled by the noise measured on this term.
     times = noise / float(variance_component_scale(model, estimated[0]).phi)
     told = times > 2.0
     if credibility is not None:

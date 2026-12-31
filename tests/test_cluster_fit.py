@@ -6,6 +6,7 @@ checked against dense references in ``tests/test_cluster_noise.py``.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import pickle
@@ -17,7 +18,8 @@ import pandas as pd
 import pytest
 
 import superglm as sg
-from superglm.model import cluster_ops, fit_ops
+from superglm.distributional.prediction_design import DesignRows
+from superglm.model import cluster_search, fit_ops
 from superglm.types import LambdaPolicy
 
 GRID = np.linspace(0.03, 0.97, 40)
@@ -175,18 +177,49 @@ def test_a_slope_between_clusters_keeps_its_error_beside_a_level_for_each_cluste
     np.testing.assert_allclose(levels, 1.0, atol=0.05)
 
 
-def test_a_term_with_a_level_inside_one_cluster_keeps_remls_smoothing():
-    """Clusters observe only cross-cluster levels, so a shared spread keeps REML's smoothing."""
+def test_levels_inside_one_cluster_count_for_little_beside_others():
+    """They cannot tell their cluster's noise from their effect, so the others set the spread."""
     rng = np.random.default_rng(8)
     site = np.repeat(np.arange(30), 30)
-    visiting = np.tile(np.arange(30) >= 20, 30)
-    who = np.where(visiting, 100 + np.arange(900) % 5, site)
-    y = rng.standard_normal(105)[who] + rng.standard_normal(900)
+    who = np.where(np.arange(900) % 3 == 0, 100 + np.arange(900) % 5, site)
+    y = 0.3 * rng.standard_normal(105)[who] + rng.standard_normal(30)[site] + rng.random(900)
     frame = pd.DataFrame({"who": who, "site": site})
-    terms = [sg.re("who")]
-    plain = _fit(frame, y, cluster=None, terms=terms)
-    model = _fit(frame, y, cluster="site", terms=terms)
-    assert model._reml_lambdas["who"] == pytest.approx(plain._reml_lambdas["who"], rel=0.01)
+    model = _fit(frame, y, cluster="site", terms=[sg.re("who")])
+    fit, weight = model._solver_pirls_result(), model._reml_lambdas["who"]
+    rows = pd.Series(who).value_counts().sort_index()
+    inside = rows.index.to_numpy() < 100
+    # REML's step for lambda, over the levels' degrees of freedom and squared effects.
+    data = np.diag(rows.to_numpy()) - np.outer(rows, rows) / len(y)
+    df = 1.0 - weight * np.diag(np.linalg.inv(data + weight * np.eye(len(rows))))
+    # Together they count as 1 / (1 + f) of a level beside f degrees of freedom of the others.
+    counted = np.where(inside, 1.0 / inside.sum() / (1.0 + df[~inside].sum()), 1.0)
+    factor = model._shared_noise.factors["who"]
+    noise = counted * df @ np.where(inside, 1.0, factor)
+    size = counted @ fit.beta**2
+    assert inside.sum() == 30 and factor > 1.5
+    assert fit.phi * noise / size == pytest.approx(weight, rel=0.006)
+    spread = model.random_effects("who").tau_squared
+    assert spread == pytest.approx(size / (counted @ df), rel=0.006)
+
+
+@pytest.mark.parametrize("horizon", [None, 10])
+def test_one_level_inside_one_cluster_leaves_the_smoothing_of_the_others(horizon):
+    """One share seen on a single day must not hand every other share's effect back to REML."""
+    rng = np.random.default_rng(0)
+    days, shares, ahead = 200, 30, horizon or 1
+    noise = rng.standard_normal((days + ahead, shares)) + rng.standard_normal((days + ahead, 1))
+    total = np.vstack([np.zeros(shares), noise.cumsum(axis=0)])
+    y = (total[ahead:] - total[:-ahead])[:days].ravel()
+    frame = pd.DataFrame(
+        {"day": np.repeat(np.arange(days), shares), "share": np.tile(np.arange(shares), days)}
+    )
+    options = {"cluster": "day", "horizon": horizon, "terms": [sg.re("share")]}
+    thin = (frame["share"] != 0) | (frame["day"] == 7)
+    whole = _fit(frame, y, **options)
+    model = _fit(frame[thin], y[thin], **options)
+    assert model._shared_noise.priors == pytest.approx(whole._shared_noise.priors, rel=0.1)
+    spread = [np.std(fitted.result.beta[1:]) for fitted in (whole, model)]
+    assert spread[1] == pytest.approx(spread[0], abs=0.02)
 
 
 @pytest.mark.parametrize("sizes", [[15] * 12, [60] + [5] * 11], ids=["equal", "one large"])
@@ -197,9 +230,10 @@ def test_a_level_seen_in_one_cluster_shows_no_error(sizes):
     y = rng.standard_normal(12)[site] + rng.standard_normal(len(site))
     for treated in (1, 2, 7):
         frame = pd.DataFrame({"site": site, "arm": np.where(site < treated, "new", "old")})
-        with pytest.warns(UserWarning, match="site"):
+        shown = treated > 1
+        with contextlib.nullcontext() if shown else pytest.warns(UserWarning, match="single"):
             model = _fit(frame, y, cluster="site", terms=[sg.cat("arm", base="old")], method="fit")
-        row, shown = _row(model, "arm[new]"), treated > 1
+        row = _row(model, "arm[new]")
         assert _blank(row) is not shown
         assert row.coef == pytest.approx(y[site < treated].mean() - y[site >= treated].mean())
         term = model.term_inference("arm")
@@ -218,17 +252,19 @@ def test_smoothing_the_user_gave_is_kept_and_adds_no_allowance():
 
 
 @pytest.mark.parametrize(
-    ("clusters", "options", "said"),
-    [(12, {}, "12"), (60, {"horizon": 5}, "12"), (60, {}, None)],
+    ("clusters", "options", "few"),
+    [(8, {}, True), (25, {"horizon": 5}, True), (12, {}, False), (60, {"horizon": 3}, False)],
 )
-def test_few_clusters_are_said_once(clusters, options, said):
+def test_a_curve_carried_by_few_clusters_is_named_once(clusters, options, few):
+    """The count that matters is of equal clusters behind the curve, not of labels."""
     frame, y = _related(0, clusters=clusters)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        _fit(frame, y, terms=[sg.s("v")], **options)
+        model = _fit(frame, y, terms=[sg.s("v")], **options)
     found = [str(w.message) for w in caught if "cluster" in str(w.message)]
-    assert len(found) == (said is not None)
-    assert said is None or said in found[0]
+    assert (model._shared_noise.carried["v"] < 10.0) == few
+    assert len(found) == few
+    assert not few or "fewer than 10 equal clusters carry 'v'" in found[0]
 
 
 def test_a_level_without_claims_is_not_blamed_on_the_clusters():
@@ -244,9 +280,63 @@ def test_a_level_without_claims_is_not_blamed_on_the_clusters():
     assert _row(model, "Intercept").se > 0.0
 
 
+def test_the_search_settles_with_two_random_effects_that_share_their_rows():
+    """36 of 40 workers work at one site each, so neither effect can move without the other."""
+    rng = np.random.default_rng([77, 212])
+    sites = [np.full(16, rng.integers(40)) for _ in range(36)]
+    sites += [np.repeat(rng.choice(40, 4, replace=False), 4) for _ in range(4)]
+    frame = pd.DataFrame({"who": np.repeat(np.arange(40), 16), "site": np.concatenate(sites)})
+    y = 0.4 * rng.standard_normal(40)[frame["who"]]
+    y += np.sqrt(0.2) * rng.standard_normal(40)[frame["site"]] + 0.9 * rng.standard_normal(640)
+    model = _fit(frame, y, cluster="site", terms=[sg.re("who"), sg.re("site")])
+    assert model.result.converged and model._shared_noise.steps < 40
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_curve_that_the_noise_of_the_clusters_hid_from_reml_is_found(seed):
+    """Ten hours of each day around that day's level: REML draws a line and has no step back."""
+    rng = np.random.default_rng([802, seed])
+    day, hour = np.repeat(np.arange(50), 10), np.tile(np.linspace(0.0, 1.0, 10), 50)
+    curve = 0.3 * np.sin(4.0 * np.pi * hour)
+    y = 5.0 * rng.standard_normal(50)[day] + curve + 0.1 * rng.standard_normal(500)
+    frame = pd.DataFrame({"day": day, "hour": hour})
+    model = _fit(frame, y, cluster="day", terms=[sg.s("hour", k=12)])
+    found = model.predict(frame) - np.mean(model.predict(frame))
+    assert np.sqrt(np.mean((found - curve + curve.mean()) ** 2)) < 0.06  # 0.21 for a line.
+
+
+@pytest.mark.parametrize("seed", [8, 51, 58])
+def test_the_search_settles_with_patients_at_one_clinic_beside_others_at_two(seed):
+    """What the fit has absorbed moves with every step, so late steps must measure it afresh."""
+    rng = np.random.default_rng(seed)
+    patient = np.repeat(np.arange(80), [24] * 20 + [4] * 60)
+    clinic = [np.full(24, rng.integers(40)) for _ in range(20)]
+    clinic += [np.repeat(rng.choice(40, 2, replace=False), 2) for _ in range(60)]
+    frame = pd.DataFrame({"patient": patient, "clinic": np.concatenate(clinic)})
+    y = 0.3 * rng.standard_normal(80)[patient] + 0.6 * rng.standard_normal(40)[frame["clinic"]]
+    y += 0.8 * rng.standard_normal(720)
+    model = _fit(frame, y, cluster="clinic", terms=[sg.re("patient")])
+    assert model.result.converged and model._shared_noise.steps < 20
+
+
+def test_the_spread_in_a_gamma_fit_rests_on_the_noise_the_rows_show():
+    """Rows with heavier tails than a gamma: REML's own dispersion takes the rest for spread."""
+    found = []
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        frame = pd.DataFrame(
+            {"who": rng.integers(40, size=3000), "site": rng.integers(60, size=3000)}
+        )
+        effect = 0.3 * rng.standard_normal(40)
+        y = np.exp(effect[frame["who"]] + 1.2 * rng.standard_normal(3000))
+        model = _fit(frame, y, family="gamma", link="log", cluster="site", terms=[sg.re("who")])
+        found.append(model.random_effects("who").tau_squared / np.var(effect))
+    assert np.mean(found) < 1.4  # 3.2 with REML's smoothing read against the rows' own noise.
+
+
 def test_a_search_that_does_not_settle_says_so(monkeypatch):
     frame, y = _related(4)
-    monkeypatch.setattr(cluster_ops, "_MOST_STEPS", 1)
+    monkeypatch.setattr(cluster_search, "_MOST_STEPS", 1)
     with pytest.warns(UserWarning, match="did not converge.*cluster="):
         model = _fit(frame, y)
     assert not model.result.converged
@@ -265,13 +355,14 @@ def test_a_curve_carried_by_few_clusters_is_not_flattened(seed):
     """
     frame, noise = _related(seed, clusters=15, curve=np.zeros_like)
     y = noise + 0.8 * np.sin(2 * np.pi * frame["u"])
-    with pytest.warns(UserWarning, match="only 15"):
-        model = _fit(frame, y, terms=[sg.s("u")])
-    assert model.term_inference("u").edf > 2.5
+    assert _fit(frame, y, terms=[sg.s("u")]).term_inference("u").edf > 2.5
 
 
 def test_the_search_leaves_a_straight_line_for_a_curve_that_bends(monkeypatch):
-    """Near a straight line, steps back toward a curve are small and must not stop the search."""
+    """Steps back toward a curve are small there and must not stop the search.
+
+    A margin of a surface starts so, because its likelihood gives no better place.
+    """
     frame, noise = _related(0, clusters=40, curve=np.zeros_like)
     y = noise + 0.8 * np.sin(2 * np.pi * frame["u"])
     model = _fit(frame, y, terms=[sg.s("u")])
@@ -279,9 +370,10 @@ def test_the_search_leaves_a_straight_line_for_a_curve_that_bends(monkeypatch):
     def from_a_line(fitted, best, *given, **options):
         start = {name: 1e12 * weight for name, weight in best.lambdas.items()}
         best = dataclasses.replace(best, lambdas=start, converged=False)
-        return cluster_ops.settle(fitted, best, *given, **options)
+        return cluster_search.settle(fitted, best, *given, **options)
 
     monkeypatch.setattr(fit_ops, "settle", from_a_line)
+    monkeypatch.setattr(cluster_search, "likeliest", lambda *given: np.inf)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         again = _fit(frame, y, terms=[sg.s("u")])
@@ -347,17 +439,11 @@ def test_tests_use_the_clusters_behind_each_term(panel):
     assert _row(wider, "temp").curve_se_max == pytest.approx(2 * _row(model, "temp").curve_se_max)
 
 
-def _equal_clusters(rows):
-    """Return the equal-cluster count from group sizes' sum and sum of squares."""
-    sizes = rows.value_counts()
-    return sizes.sum() ** 2 / (sizes**2).sum()
-
-
 def test_bands_and_intervals_of_a_mean_use_students_t(panel):
     """Intervals use Student's t on equal clusters minus one; robust covariances use normal.
 
-    A curve has one count, each factor level has its own, and a predicted mean takes the fewest
-    among the overall mean and its factor levels.
+    A curve has one count, each factor level has its own, and so has each predicted mean
+    (``tests/test_cluster_noise.py`` checks the counts against their definition).
     """
     from scipy.stats import norm, t
 
@@ -384,10 +470,11 @@ def test_bands_and_intervals_of_a_mean_use_students_t(panel):
         np.testing.assert_allclose(half, most * centred.se_log_relativity, rtol=1e-9)
 
     rows = panel.frame.head(5)
-    behind = [_equal_clusters(week[panel.frame["kind"] == k]) for k in rows["kind"]]
-    fewest = np.minimum(behind, _equal_clusters(week))
+    raw = np.column_stack([np.ones(5), np.asarray(model._dm.toarray())[:5]])
+    df = shared.means.of(DesignRows(raw, np.arange(raw.shape[1]), (), raw.shape[1]), shared.errors)
+    assert np.all((df > 20) & (df < 49))
     for quantile, options in (
-        (t.ppf(0.95, fewest - 1), {}),
+        (t.ppf(0.95, df), {}),
         (norm.ppf(0.95), {"covariance": robust}),
     ):
         mean, error = model.predict_link(rows, se_fit=True, **options)

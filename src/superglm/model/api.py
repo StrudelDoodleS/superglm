@@ -338,8 +338,9 @@ class SuperGLM:
             smoothing, standard errors, confidence bands and p-values; ``fit``
             and ``fit_ncv`` adjust standard errors, confidence bands and
             p-values. Read only at fit time (never by ``predict``); a missing
-            label on any positive-weight row raises an error, and fewer than
-            20 distinct labels emit a warning. Omitting it leaves the standard
+            label on any positive-weight row raises an error, and a curve
+            carried by fewer than 10 equal clusters emits a warning, because
+            its shape can swing between them. Omitting it leaves the standard
             independent-row fit unchanged. Unlike ``re(column)``, which
             estimates a random effect level per label, ``cluster`` estimates
             no levels and makes no assumption about how rows within a cluster

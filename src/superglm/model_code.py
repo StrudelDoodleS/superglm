@@ -96,9 +96,9 @@ _COUNTED = (
     "this script on the same data reproduces the fit with a lower AIC."
 )
 _SEARCHED = (
-    "This model's standard errors include an allowance for selecting smoothing with cluster=. "
-    "Because this script fixes the smoothing parameters, running it reproduces the fitted "
-    "curves with smaller standard errors."
+    "This model's standard errors allow for selecting the smoothing with cluster=. This script "
+    "fixes the smoothing parameters instead, so running it reproduces the fitted curves but not "
+    "their standard errors, which usually come out smaller."
 )
 # Names the text itself uses, which a term's variable must not take.
 _TAKEN = frozenset({"sg", "pd", "model", "y", "sample_weight", "offset", "family"})

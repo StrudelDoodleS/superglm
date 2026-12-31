@@ -60,7 +60,7 @@ from superglm.types import GroupSlice, reported_edf, reported_groups, reported_l
 
 if TYPE_CHECKING:
     from superglm.features.change_point import Placements
-    from superglm.model.cluster_ops import SharedNoise
+    from superglm.model.shared_noise import SharedNoise
 
 
 def term_test_bases(model) -> dict[str, NDArray]:
@@ -993,7 +993,7 @@ class _CoefTable:
         coef = float(self.beta[g.start + i])
         if self.moves(g.start + i):
             return _CoefRow(name=name, group=group, coef=coef, separated=True, **fields)
-        se = float(self.errors[g.name][i])
+        se, behind = float(self.errors[g.name][i]), self.carried(g.start + i)
         z, p, ci_lo, ci_hi = (
             (None,) * 4 if withheld else self.coef_stats(coef, se, g.name, g.start + i)
         )
@@ -1006,6 +1006,7 @@ class _CoefTable:
             p=p,
             ci_low=ci_lo,
             ci_high=ci_hi,
+            interval_df=None if withheld or np.isinf(behind) else behind,
             **fields,
         )
 
@@ -1083,9 +1084,13 @@ class _CoefTable:
             icpt_se = float("nan")
         if self.information_underflowed:
             icpt_se = float("nan")
-        z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha, self.carried(-1))
+        shared = self.shared_noise
+        df = np.inf if shared is None else shared.mean_freedom(full_contrast)
+        z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha, df)
         blank = self.moves(-1)
         undetermined = not self.is_sandwich and not self.intercept_determined()
+        # ``self.estimable`` covers slopes only; one cluster can settle the intercept contrast alone.
+        undetermined |= shared is not None and not shared.judges(full_contrast, 1.0)
         withheld = blank or undetermined
         return _CoefRow(
             name="Intercept",

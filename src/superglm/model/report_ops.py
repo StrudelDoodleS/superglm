@@ -1104,7 +1104,8 @@ def add_blank_notes(model, rows: list[_CoefRow], model_info: dict, alpha: float)
 
     from superglm.inference._term_types import critical_value
 
-    printed, read, reach = {row.name: row for row in rows}, {}, {}
+    printed, read, reach, alone = {row.name: row for row in rows}, {}, {}, []
+    shared = getattr(model, "_shared_noise", None)
     for name, spec in model._specs.items():
         # Blank rows serving as the base level have no separate non-base note.
         if getattr(spec, "_blank", None) is None or getattr(spec, "_base_level", 0) == LEVEL:
@@ -1118,8 +1119,12 @@ def add_blank_notes(model, rows: list[_CoefRow], model_info: dict, alpha: float)
             level = MissingLevel._of(
                 spec, cast(float, row.coef), row.se, reach[name], beside=row.beside_average
             )
+            column = feature_groups(model, name)[-1].end  # blank-row column (after intercept)
+            if row.se is not None and np.isnan(row.se) and shared is not None:
+                alone += [name] if shared.silent[column] else []
         read[name] = spec, level, np.concatenate(beta)
-    notes = blank_notes(read, reach, counted=scale_is_known(model._distribution))
+    counted = scale_is_known(model._distribution)
+    notes = blank_notes(read, reach, counted=counted, alone=alone)
     if said := [f"{name}[{LEVEL}]: {note}." for name, note in notes.items() if note]:
         model_info["blank_notes"] = said
 

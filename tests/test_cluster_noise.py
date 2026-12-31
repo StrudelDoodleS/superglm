@@ -1,13 +1,13 @@
 """Verify cluster noise factors, equal clusters and covariances against dense definitions.
 
-``_reference`` shares no implementation with ``superglm.reml.cluster_noise``: it uses a dense
-design matrix, forms per-cluster cross-products directly, and refits on a grid for the
-smoothing-estimation allowance.
+The definitions are written out over dense rows in ``tests/_cluster_reference.py``, and the
+smoothing-estimation allowance is found by refitting on a grid.
 """
 
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -15,10 +15,11 @@ import pandas as pd
 import pytest
 
 import superglm as sg
+from superglm.distributional.prediction_design import DesignRows
 from superglm.model import cluster_ops
-from superglm.model.reml_finalize import _paired_scale
 from superglm.reml import cluster_noise
 from superglm.reml.cluster_allowance import smoothing_allowance
+from tests._cluster_reference import Dense, components
 
 G, M = 40, 15
 
@@ -52,88 +53,30 @@ def book():
     )
 
 
-def _penalties(model):
-    """Yield ``(name, slice, unscaled_penalty, smoothing_lambda)`` for each smoothing component."""
-    for part in model._reml_penalties:
-        columns = part.group_sl
-        width = columns.stop - columns.start
-        penalty = np.eye(width) if part.omega_ssp is None else np.asarray(part.omega_ssp)
-        yield part.name, columns, penalty, model._reml_lambdas[part.name]
-
-
 def _reference(model, frame, y, weights, horizon=1, offset=0.0):
     """Compute noise factors, equal clusters and test covariance directly from their definitions."""
-    raw = np.asarray(model._dm.toarray())
-    fit = model._solver_pirls_result()
-    poisson = type(model._distribution).__name__ == "Poisson"
-    mu = fit.intercept + raw @ fit.beta + offset
-    mu = np.exp(mu) if poisson else mu
-    curvature = weights * (mu if poisson else 1.0)
-    score = weights * (y - mu)
-    centre = curvature @ raw / curvature.sum()
-    Z = np.column_stack([np.ones(len(y)), raw - centre])
-    H = Z.T @ (curvature[:, None] * Z)
-    S = np.zeros_like(H)
-    parts = list(_penalties(model))
-    for _, columns, penalty, weight in parts:
-        at = slice(1 + columns.start, 1 + columns.stop)
-        S[at, at] += weight * penalty
-    A = H + S
-    B = np.linalg.inv(A)
-    phi = 1.0 if poisson else score @ (y - mu) / ((weights > 0).sum() - np.trace(B @ H))
-
-    labels = np.unique(frame["week"][weights > 0])
-    each = [(frame["week"] == label).to_numpy() & (weights > 0) for label in labels]
-    Hg = [Z[on].T @ (curvature[on, None] * Z[on]) for on in each]
-    sg_ = [Z[on].T @ score[on] for on in each]
-    share = 1.0
-    if horizon > 1:
-        run, count = 2 * horizon, len(labels)
-        spans = [range(max(0, i - run + 1), min(count, i + 1)) for i in range(count + run - 1)]
-        Hg = [sum(Hg[i] for i in span) for span in spans]
-        sg_ = [sum(sg_[i] for i in span) for span in spans]
-        lag = np.arange(1, horizon) / horizon
-        long_run = 1 + 2 * np.sum(1 - lag)
-        share = run * (1 + 2 * np.sum((1 - lag) * (1 - lag / 2))) / long_run
-
-    def judged(root):
-        """Return noise factor and equal clusters for directions ``root``."""
-        U = B @ root.T
-        carried = np.array([np.trace(U.T @ h @ U) for h in Hg])
-        gone = np.array([np.trace(U.T @ h @ B @ h @ U) for h in Hg])
-        divisor = 1 if horizon == 1 else 2 * horizon
-        expected = (carried.sum() - gone.sum()) / divisor
-        shown = sum(np.sum((U.T @ s) ** 2) for s in sg_) / (phi * share)
-        equal = min(a.sum() ** 2 / (a @ a) for a in (carried, carried - gone))
-        equal /= 1 if horizon == 1 else 4 * horizon / 3
-        told = equal if equal >= 2 else 0.0
-        factor = (1 + told * shown / expected) / (1 + told)
-        return factor, equal
-
-    factors, clusters, prior = {}, {}, np.zeros_like(A)
-    for component, (name, columns, penalty, weight) in zip(
-        model._reml_penalties, parts, strict=True
+    dense = Dense(model, frame["week"].to_numpy(), y, weights, horizon, offset)
+    factors, clusters, prior = {}, {}, np.zeros_like(dense.B)
+    # Equal clusters (or runs) behind the first rows' means, with every curve at its average, and
+    # behind the mean at each random effect level: how far a cluster moves it by moving one unit.
+    rows = np.array(dense.Z[:8])
+    for part, (name, columns, penalty, weight) in zip(
+        model._reml_penalties, dense.parts, strict=True
     ):
+        factors[name], clusters[name], _ = dense.judged(dense.root(columns, penalty))
         at = slice(1 + columns.start, 1 + columns.stop)
-        values, axes = np.linalg.eigh(penalty)
-        on = values > 1e-9 * values[-1]
-        root = np.zeros((on.sum(), len(A)))
-        root[:, at] = (axes[:, on] * np.sqrt(values[on])).T
-        factors[name], clusters[name] = judged(root)
-        # Random-effect variance components carry their own dispersion (before the noise factor).
-        scale = phi if poisson else _paired_scale(model, component).phi
-        prior[at, at] += scale * factors[name] * weight * penalty
-    # Leave out each week (or each run of 2 * horizon weeks) in full.
-    run = 1 if horizon == 1 else 2 * horizon
-    moved = [np.linalg.solve(A - h, s) for h, s in zip(Hg, sg_, strict=True)]
-    spread = (1 - run / len(labels)) * sum(np.outer(v, v) for v in moved) / share
+        prior[at, at] += dense.phi * factors[name] * weight * penalty
+        if part.omega_ssp is None:
+            level = np.zeros((columns.stop - columns.start, len(prior)))
+            level[:, 0], level[:, at] = 1.0, np.eye(len(level)) - dense.centre[columns]
+            rows = np.vstack([rows, level])
+        else:
+            rows[:, at] = 0.0
     # Transform from centred-intercept coordinates to the uncentred intercept.
-    back = np.eye(len(A))
-    back[0, 1:] = -centre
-    # Equal clusters (or stretches) backing the overall mean.
-    weigh = np.array([h[0, 0] for h in Hg])
-    overall = weigh.sum() ** 2 / (weigh @ weigh) / (1 if horizon == 1 else 4 * horizon / 3)
-    return factors, clusters, overall, back @ (spread + B @ prior @ B) @ back.T
+    back = np.eye(len(prior))
+    back[0, 1:] = -dense.centre
+    errors = dense.left_out() + dense.B @ prior @ dense.B
+    return factors, clusters, dense.behind(rows), back @ errors @ back.T
 
 
 CURVES = [sg.s("temp", k=8), sg.s("x", k=8), sg.cat("kind")]
@@ -149,6 +92,8 @@ LEVELS = [sg.s("temp", k=5), sg.re("who")]
         ("poisson", CURVES, {"discrete": True}),
         ("poisson", CURVES, {"offset": "x"}),
         ("gaussian", CURVES, {"horizon": 3}),
+        # Runs of 14 weeks start two apart, and the last start has one week of the 39.
+        ("gaussian", LEVELS, {"horizon": 7, "weeks": 39}),
         ("gaussian", [*CURVES, sg.re("who")], {}),
         ("poisson", LEVELS, {}),
         ("gaussian", LEVELS, {"horizon": 3}),
@@ -160,6 +105,7 @@ LEVELS = [sg.s("temp", k=5), sg.re("who")]
         "binned",
         "offset",
         "horizon",
+        "long horizon",
         "levels",
         "levels, sums",
         "levels, horizon",
@@ -167,30 +113,70 @@ LEVELS = [sg.s("temp", k=5), sg.re("who")]
     ],
 )
 def test_noise_and_errors_match_their_definition(book, family, terms, options):
-    y = getattr(book, family)
     options = dict(options)
-    offset = book.frame[options.pop("offset")].to_numpy() if "offset" in options else None
+    on = (book.frame["week"] < options.pop("weeks", G)).to_numpy()
+    frame, y, weights = book.frame[on], getattr(book, family)[on], book.weights[on]
+    offset = frame[options.pop("offset")].to_numpy() if "offset" in options else None
     model = sg.SuperGLM(family=family, terms=terms, cluster="week", **options)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model.fit_reml(book.frame, y, sample_weight=book.weights, offset=offset)
+        model.fit_reml(frame, y, sample_weight=weights, offset=offset)
 
-    factors, clusters, overall, tests = _reference(
-        model,
-        book.frame,
-        y,
-        book.weights,
-        options.get("horizon", 1),
-        0.0 if offset is None else offset,
+    factors, clusters, behind, tests = _reference(
+        model, frame, y, weights, options.get("horizon", 1), 0.0 if offset is None else offset
     )
 
     shared = model._shared_noise
     assert shared.factors == pytest.approx(factors, rel=1e-5)
     assert shared.carried == pytest.approx(clusters, rel=1e-5)
-    assert shared.means.overall == pytest.approx(overall, rel=1e-5)
+    raw = np.column_stack([np.ones(8), np.asarray(model._dm.toarray())[:8]])
+    rows = DesignRows(raw, np.arange(raw.shape[1]), (), raw.shape[1])
+    found = [shared.means.clusters(rows)]
+    for component in model._reml_penalties:
+        if component.omega_ssp is None:
+            at = component.group_sl
+            found.append(shared.clusters[1 + at.start : 1 + at.stop])
+    np.testing.assert_allclose(np.concatenate(found), behind, rtol=1e-5)
     errors = np.sqrt(np.diag(shared.tests))
     np.testing.assert_allclose(errors, np.sqrt(np.diag(tests)), rtol=2e-4)
     np.testing.assert_allclose(shared.tests, tests, atol=2e-4 * np.outer(errors, errors).max())
+
+
+def test_long_runs_starting_at_sevenths_give_the_errors_of_every_run(monkeypatch):
+    """101 dates of 21-day overlap: 23 runs, the end ones shorter, in place of 142."""
+    rng = np.random.default_rng(4)
+    dates, shares, ahead = 101, 10, 21
+    noise = rng.standard_normal((dates + ahead, shares)) + rng.standard_normal((dates + ahead, 1))
+    total = np.vstack([np.zeros(shares), noise.cumsum(axis=0)])
+    y = (total[ahead:] - total[:-ahead])[:dates].ravel()
+    date = np.repeat(np.arange(dates), shares)
+    frame = pd.DataFrame({"date": date, "x": rng.standard_normal(dates).cumsum()[date]})
+    clusters = cluster_noise.Clusters(date, dates, ahead)
+    assert (clusters.run, clusters.cover, clusters.merged.count) == (42, 7, 17)
+    errors = []
+    for starts in (7, 1000):
+        monkeypatch.setattr(cluster_noise, "_STARTS", starts)
+        model = sg.SuperGLM(family="gaussian", terms=["x"], cluster="date", horizon=ahead)
+        errors.append(np.sqrt(np.diag(model.fit(frame, y)._shared_noise.errors)))
+    np.testing.assert_allclose(errors[0], errors[1], rtol=0.03)
+
+
+def test_an_event_that_few_runs_settle_leaves_the_noise_factors_as_the_search_saw_them(monkeypatch):
+    """The errors are then read from a run at every label, the curve's factor from every sixth."""
+    rng = np.random.default_rng(4)
+    day = np.repeat(np.arange(300), 6)
+    daily = rng.standard_normal(321).cumsum()
+    y = daily[day + 21] - daily[day] + 3.0 * rng.standard_normal(1800)
+    frame = pd.DataFrame({"day": day, "event": 1.0 * (day // 25 == 5), "x": rng.random(300)[day]})
+    terms = ["event", sg.s("x")]
+    model = sg.SuperGLM(family="gaussian", terms=terms, cluster="day", horizon=21)
+    mode, clusters, parts = _seen(monkeypatch, model, frame, y)
+    seen, every = (
+        cluster_noise.measure(mode, runs, parts)[0].factor[0]
+        for runs in (clusters, replace(clusters, every=True))
+    )
+    assert clusters.step == 6 and abs(every / seen - 1.0) > 1e-4
+    assert model._shared_noise.factors["x"] == pytest.approx(seen, rel=1e-9)
 
 
 @pytest.mark.parametrize("many", [False, True], ids=["40 weeks", "400 small groups"])
@@ -209,7 +195,7 @@ def test_smoothing_is_where_the_step_with_the_measured_noise_stands_still(book, 
     raw = np.asarray(model._dm.toarray())
     Z = np.column_stack([np.ones(len(raw)), raw - raw.mean(axis=0)])
     A = Z.T @ Z
-    parts = list(_penalties(model))
+    parts = list(components(model))
     for _, columns, penalty, weight in parts:
         at = slice(1 + columns.start, 1 + columns.stop)
         A[at, at] += weight * penalty
@@ -227,11 +213,20 @@ def test_smoothing_is_where_the_step_with_the_measured_noise_stands_still(book, 
 
 
 def test_with_the_noise_reml_assumes_the_smoothing_is_remls(book, monkeypatch):
-    """Verify unit noise factors match REML on gamma/log despite fixed working weights per step."""
+    """Reproduce REML on gamma/log when measured noise matches REML's profile dispersion.
+
+    On gamma/log rows, REML's profile dispersion differs from Pearson's ``mode.phi``, and each
+    cluster-search step holds working weights fixed.
+    """
     terms = [sg.s("temp"), sg.s("x")]
     y = np.exp(book.gaussian)
     plain = sg.SuperGLM(family="gamma", link="log", terms=terms).fit_reml(book.frame, y)
-    monkeypatch.setattr(cluster_noise, "_counted", lambda *given: np.ones(len(given[-1])))
+    assumed = plain.result.phi_likelihood
+
+    def counted(mode, *given):
+        return np.full(len(given[-1]), assumed / mode.phi)
+
+    monkeypatch.setattr(cluster_noise, "_counted", counted)
     model = sg.SuperGLM(family="gamma", link="log", terms=terms, cluster="week")
     model.fit_reml(book.frame, y)
     assert model._reml_lambdas == pytest.approx(plain._reml_lambdas, rel=0.01)
@@ -316,7 +311,7 @@ def test_allowance_for_estimated_smoothing_matches_refitting_on_a_grid(book, ter
     raw = np.asarray(model._dm.toarray())
     Z = np.column_stack([np.ones(len(raw)), raw - raw.mean(axis=0)])
     penalties, weights = [], []
-    for _, columns, penalty, weight in _penalties(model):
+    for _, columns, penalty, weight in components(model):
         penalties.append((slice(1 + columns.start, 1 + columns.stop), penalty))
         weights.append(weight)
     data = Z.T @ Z
@@ -347,7 +342,7 @@ def test_scores_summed_from_compact_forms_match_the_dense_rows(book, binned, mon
             monkeypatch, model, book.frame, book.gaussian, sample_weight=book.weights
         )
 
-    found = np.concatenate(list(cluster_noise._score_sums(mode, clusters)))
+    found = np.concatenate(list(cluster_noise._cluster_sums(mode, clusters, mode.score)))
 
     # Centred columns of the non-level terms followed by the random effect levels.
     raw = np.asarray(model._dm.toarray())

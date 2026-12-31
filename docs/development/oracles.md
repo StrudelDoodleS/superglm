@@ -272,7 +272,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | | own reference | `SuperLSS`, every parameter jointly, with a curve: numerical scores of SciPy densities (Gaussian, gamma, hurdle Poisson) 2e-5; the mean's against `SuperGLM` 1e-4 | `test_lss_sandwich_covariance.py` | PR |
 | | none | With curves, against another package | | |
 | `cluster=` and `horizon=` | sandwich | Standard errors without curves: 2e-4 | `test_outside_pins.py` | PR |
-| | own reference | Noise factors, equal clusters and the covariance written out with dense matrices: 2e-4 or closer. The allowance for estimated smoothing against refits on a grid: 2e-4 | `test_cluster_noise.py` | PR |
+| | own reference | Noise factors, equal clusters and the covariance written out with dense matrices: 2e-4 or closer; errors of levels inside one cluster against dense matrices: 2e-3; the allowance for estimated smoothing against refits on a grid: 2e-4 | `test_cluster_noise.py`, `test_cluster_inside.py` | PR |
 | | none | With curves, against another package | | |
 | p-value of a curve | mgcv | Two: a Poisson P-spline (1e-6) and a closed curve (0.1%) | `test_wood_pvalue.py`, `test_outside_pins.py`; `wood_pvalue_mgcv_reference.R` | PR |
 | | mgcv | `SuperGLM` Gaussian curves and tensor: 0.5%. `SuperLSS` Gaussian and gamma (curves in both parameters, varying spread along the tested column, `OrderedCategorical` spline, tensor, curves by group and `"sz"`): 0.1%; an idle curve, a random effect and a curve with p near 0.0001: 0.5%, and one varying-spread curve with p near 0.0001: 2% | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |

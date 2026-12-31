@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping
+from collections.abc import Collection, Hashable, Mapping
 from dataclasses import InitVar, dataclass, field, replace
 from typing import Any, cast
 
@@ -162,6 +162,7 @@ def blank_notes(
     critical: float | Mapping[Any, float],
     *,
     counted: bool,
+    alone: Collection[Any] = (),
 ) -> dict[Any, str]:
     """Return summary footer notes keyed by term name for all opted-in terms in one predictor.
 
@@ -169,14 +170,14 @@ def blank_notes(
     ``MissingLevel`` (or ``None`` when no level was fitted) and ``beta`` holds the
     term's coefficients with any blank-row level last. ``critical`` is the interval multiplier
     (scalar or keyed by term name). Pass ``counted=True`` when response totals represent event
-    counts.
+    counts. ``alone`` names terms whose blank-row level rests on one cluster (or one run).
     """
     reach = critical if isinstance(critical, Mapping) else dict.fromkeys(read, critical)
     # Collect levels with undetermined SEs; one-level flags have no average to fall back on.
     unsure = {
         name: getattr(spec, "_non_base", None) == [LEVEL]
         for name, (spec, level, _) in read.items()
-        if level is not None and np.isnan(level.se_log_relativity or 0.0)
+        if level is not None and np.isnan(level.se_log_relativity or 0.0) and name not in alone
     }
     able = [name for name, flag in unsure.items() if not flag]
     named = able or list(unsure)
@@ -187,7 +188,15 @@ def blank_notes(
         else f"Leave {which} out, or combine the columns that mark these rows into one"
     )
     return {
-        name: blank_note(spec, level, reach[name], beta, remedy=remedy, counted=counted)
+        name: blank_note(
+            spec,
+            level,
+            reach[name],
+            beta,
+            remedy=remedy,
+            counted=counted,
+            alone=name in alone,
+        )
         for name, (spec, level, beta) in read.items()
     }
 
@@ -200,11 +209,14 @@ def blank_note(
     *,
     remedy: str = "",
     counted: bool = False,
+    alone: bool = False,
 ) -> str:
     """Return the summary footer note for one opted-in term, or ``""`` when none applies.
 
     A term whose blank level is held by another term needs only ``spec``;
-    ``blank_notes`` supplies the remaining arguments for all other cases.
+    ``blank_notes`` supplies the remaining arguments for all other cases. Set
+    ``alone=True`` when one cluster (or one run of overlapping labels) settles
+    the blank-row level.
     """
     blank, rows = spec._blank, counted_rows(spec._blank.n_rows, "blank ")
     if not blank.n_rows:
@@ -252,7 +264,12 @@ def blank_note(
     if cap is not None and cap.against is None:
         away = np.abs(np.subtract(cap._log_bounds, level.log_relativity)).min()
         said += ["the blank rows' level sits on the term's cap"] if away <= 1e-6 else []
-    if np.isnan(level.se_log_relativity or 0.0):
+    if alone:
+        said.append(
+            "no standard error for the blank rows' level because it rests on a single cluster (or "
+            "one stretch of overlapping labels)"
+        )
+    elif np.isnan(level.se_log_relativity or 0.0):
         # Covers columns blank on the same or opposite rows, a union of blanks, or a capped holder.
         said.append(
             "no standard error for the blank rows' level because other terms already determine "

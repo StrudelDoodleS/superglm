@@ -107,8 +107,11 @@ def _recenter_term(
     )
     if se_centered is not None:
         new_se = np.asarray(se_centered, dtype=np.float64)
-        # Each centred level depends on all levels, so the term's fewest degrees of freedom apply.
-        df = None if ti.interval_df is None else float(np.min(ti.interval_df))
+        # A centred level depends on every level averaged over, so their fewest df apply.
+        df = ti.interval_df
+        if df is not None:
+            behind = np.broadcast_to(df, log_rel.shape)
+            df = float(np.min(behind if centre_on is None else behind[centre_on]))
         ti, z_alpha = replace(ti, interval_df=df), critical_value(ti.alpha, df)
         new_ci_lo = _maybe_array(_safe_exp(new_log_rel - z_alpha * new_se))
         new_ci_hi = _maybe_array(_safe_exp(new_log_rel + z_alpha * new_se))

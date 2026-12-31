@@ -1,4 +1,4 @@
-"""Reproduce the two simulation tables in ``docs/how-to/fit-related-rows.md``.
+"""Reproduce the three simulation tables in ``docs/how-to/fit-related-rows.md``.
 
 ``ways`` simulates 60 clusters of 25 ordered rows with two smooth covariates: ``day`` (constant
 within each cluster) and ``row`` (varying per row). Unit-variance noise is generated in three
@@ -9,10 +9,18 @@ band coverage.
 
 ``signals`` simulates 750 dates of 30 shares with a persistent per-share signal (AR(1) coefficient
 0.98) and overlapping 21-day cumulative returns sharing 30% common daily variance. The signal has
-no true effect, so nominal 5% rejection should stay near 5%. Run from the repository root::
+no true effect, so nominal 5% rejection should stay near 5%.
+
+``limits`` asks the same of a straight line over 1,512 dates (six years), where the assumptions
+behind ``horizon=21`` fail. The first four cases hold a baseline, half-year spells that double or
+halve volatility, and half-year spells whose payoff per unit of signal is drawn anew around zero
+(small or large). In the others the signal follows the price as a yield does: it is an AR(1)
+(coefficient 0.9995) whose shocks have correlation -0.95 with the day's return. Run from the
+repository root::
 
     uv run python docs/scripts/related_rows_study.py ways           # 200 datasets, about 7 min
     uv run python docs/scripts/related_rows_study.py signals        # 200 datasets, about 3 min
+    uv run python docs/scripts/related_rows_study.py limits         # 600 datasets, about 25 min
     uv run python docs/scripts/related_rows_study.py signals 20 40  # datasets 20-39 as CSV rows
 """
 
@@ -40,6 +48,7 @@ WAYS = {
     "fit_ncv(groups=)": {"held_out": True},
 }
 DATES, SHARES, AHEAD = 750, 30, 21
+YEARS_6, SPELL = 1512, 126
 READS = {
     "neither": {},
     'cluster="date"': {"cluster": "date"},
@@ -113,14 +122,62 @@ def signals(seeds: range) -> pd.DataFrame:
     return pd.DataFrame(found, columns=["way", "called real", "degrees of freedom"])
 
 
+def called_real(signal: np.ndarray, daily: np.ndarray, horizon: int) -> bool:
+    """Return whether a straight line in ``signal`` is significant at 5% for ``AHEAD`` returns."""
+    total = np.cumsum(daily, axis=0)
+    table = pd.DataFrame(
+        {
+            "date": np.repeat(np.arange(YEARS_6), signal.shape[1]),
+            "signal": signal[:YEARS_6].ravel(),
+            "ahead": (total[AHEAD:] - total[:-AHEAD])[:YEARS_6].ravel(),
+        }
+    )
+    model = sg.SuperGLM(family="gaussian", terms=["signal"], cluster="date", horizon=horizon)
+    model.fit(table, table["ahead"])
+    return next(row for row in model.summary()._coef_rows if row.name == "signal").p < 0.05
+
+
+def limits(seeds: range) -> pd.DataFrame:
+    found, days = [], YEARS_6 + AHEAD
+    spell = np.arange(days) // SPELL
+    for seed in seeds:
+        rng = np.random.default_rng([7, seed])
+        signal = drifting(rng, days, 20, 0.98)
+        daily = rng.standard_normal((days, 1)) + rng.standard_normal((days, 20))
+        pays = rng.standard_normal((spell[-1] + 1, 1))[spell]
+        for case, moves in (
+            ("nothing special", daily),
+            ("volatility by spell", daily * 2.0 ** np.sign(pays)),
+            ("payoff by spell, small", daily + 0.016 * pays * signal),
+            ("payoff by spell, large", daily + 0.05 * pays * signal),
+        ):
+            for reach in (AHEAD, SPELL):
+                found.append((case, f"horizon={reach}", called_real(signal, moves, reach)))
+        for shares in (1, 20, 100):
+            own = rng.standard_normal((days, shares)) if shares > 1 else 0.0
+            daily = (rng.standard_normal((days, 1)) + own) / np.sqrt(1 + (shares > 1))
+            shock = -0.95 * daily + np.sqrt(1 - 0.95**2) * rng.standard_normal(daily.shape)
+            follows = rng.standard_normal((days, shares))
+            for t in range(1, days):
+                follows[t] = 0.9995 * follows[t - 1] + np.sqrt(1 - 0.9995**2) * shock[t]
+            case, ranks = f"follows the price, {shares}", np.argsort(np.argsort(follows, axis=1))
+            found.append((case, "horizon=21", called_real(follows, daily, AHEAD)))
+            if shares == 1:
+                found.append((case, "horizon=126", called_real(follows, daily, SPELL)))
+            else:
+                found.append((case, "ranked in the day", called_real(ranks, daily, AHEAD)))
+    return pd.DataFrame(found, columns=["case", "way", "called real"])
+
+
 def main(part: str, first: str = "", last: str = "") -> None:
     warnings.simplefilter("ignore")
-    study, sets = {"ways": (ways, 200), "signals": (signals, 200)}[part]
+    studies = {"ways": (ways, 200), "signals": (signals, 200), "limits": (limits, 600)}
+    study, sets = studies[part]
     if first:
         study(range(int(first), int(last))).to_csv(sys.stdout, index=False)
         return
     table = study(range(sets))
-    by = [name for name in ("noise", "curve", "way") if name in table]
+    by = [name for name in ("noise", "curve", "case", "way") if name in table]
     print(table.groupby(by, sort=False).mean().round(3).to_string())
 
 

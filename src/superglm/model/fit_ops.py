@@ -53,9 +53,9 @@ from superglm.model.cluster_ops import (
     read_clusters,
     refuse_unsupported,
     require_cluster_column,
-    settle,
     warn_shared_noise,
 )
+from superglm.model.cluster_search import settle
 from superglm.model.fit_state import (
     _install_fit_state,
     capture_fit_state,

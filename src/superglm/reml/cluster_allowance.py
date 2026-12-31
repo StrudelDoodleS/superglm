@@ -1,8 +1,10 @@
 """Extra covariance from estimating smoothing parameters under shared cluster noise.
 
-Entry point: ``smoothing_allowance``.
+Entry points: ``smoothing_allowance`` for the extra covariance and ``likeliest`` for the smoothing
+parameter preferred by the same restricted likelihood.
 
-Not here: shared-noise measurement and the ``Mode`` representation (``reml.cluster_noise``).
+Not here: shared-noise measurement (``reml.cluster_noise``), ``Mode`` (``reml.cluster_mode``),
+single-cluster level errors (``reml.cluster_inside``), and publication (``model.cluster_ops``).
 
 Method: integrates over one log smoothing parameter at a time on a grid using the restricted
 likelihood times Jeffreys' prior (empirical Bayes variance correction for estimated
@@ -17,21 +19,22 @@ import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
 
-from superglm.reml.cluster_noise import Mode, Part, Spread
+from superglm.reml.cluster_mode import Mode, Part, Spread
 
 
 def smoothing_allowance(
     mode: Mode,
     parts: Sequence[Part],
-    weights: Sequence[float],
+    weights: Sequence[float] | NDArray[np.float64],
     noise: Sequence[float] | NDArray[np.float64],
-    estimated: Sequence[bool],
+    told: Sequence[float] | NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Return extra covariance of ``(intercept, slopes)`` from estimating smoothing parameters.
 
     Evaluates one estimated smoothing parameter at a time while holding the others fixed.
     ``parts`` lists every smoothing penalty with its smoothing parameter in ``weights``, ``noise``
-    gives each part's dispersion ``phi c``, and ``estimated`` flags which parameters the fit chose.
+    gives each part's dispersion ``phi c``, and ``told`` the share of its allowance to add: 0 for a
+    parameter the caller fixed, below 1 where clusters barely judge the term.
     After profiling out the rest of the model, the part's coefficients are refitted along
     ``log lambda`` and averaged under the restricted likelihood times Jeffreys' prior; the
     allowance adds their posterior variance, the squared shift of their mean from the fitted
@@ -40,13 +43,13 @@ def smoothing_allowance(
     own, mine = mode.parts(parts)
     found, extra = Spread.empty(mode), np.zeros((1 + len(mode.beta),) * 2)
     for j, part in enumerate(parts):
-        if not (estimated[j] and len(part.root) and noise[j] > 0.0):
+        if not (told[j] > 0.0 and len(part.root) and noise[j] > 0.0):
             continue
         if j != mine:
             system = mode.told, mode.penalty, mode.right
-            found.core += _one_allowance(system, own, weights, j, float(noise[j]))
+            found.core += told[j] * _one_allowance(system, own, weights, j, float(noise[j]))
         elif len(part.root) <= _KNOWN:
-            extra += _one_allowance(mode.dense(), parts, weights, j, float(noise[j]))
+            extra += told[j] * _one_allowance(mode.dense(), parts, weights, j, float(noise[j]))
     return mode.whole(found) + extra
 
 
@@ -63,10 +66,47 @@ _HELD = 1e-10
 _SHARED = 1e-8
 
 
+def likeliest(
+    mode: Mode, parts: Sequence[Part], weights: NDArray[np.float64], j: int, noise: float
+) -> float:
+    """Return the smoothing parameter of ``parts[j]`` maximising restricted likelihood.
+
+    Evaluates at dispersion ``noise`` with the other parameters fixed, over the same grid as
+    ``smoothing_allowance``. Returns ``inf`` when the data carry no information on the part or
+    another penalty shares its directions.
+    """
+    others, mine = mode.parts(parts)
+    system = mode.dense() if j == mine else (mode.told, mode.penalty, mode.right)
+    alone = _alone(system, parts if j == mine else others, weights, j)
+    *_, information, right, penalty, beside = alone
+    if np.any(beside):
+        return np.inf
+    *_, grid, _, fit = _scored(information, right, penalty, noise)
+    return float(np.exp(grid[np.argmax(fit)])) if len(grid) else np.inf
+
+
 def _one_allowance(system, parts, weights, j: int, scale: float) -> NDArray:
     """Compute ``smoothing_allowance`` for ``parts[j]``.
 
     ``system`` holds ``(information, penalty, rhs)`` of the penalised normal equations.
+    """
+    own, moves, information, right, penalty, beside = _alone(system, parts, weights, j)
+    weight = float(weights[j])
+    if np.any(beside):
+        basis, added = _along_shared(information, right, penalty, beside, weight, scale)
+    else:
+        basis, added = _along_one(information, right, penalty, weight, scale)
+    lift = np.empty((len(own), basis.shape[1]))
+    lift[own], lift[~own] = basis, moves @ basis
+    return lift @ added @ lift.T
+
+
+def _alone(system, parts, weights, j: int) -> tuple:
+    """Return ``parts[j]``'s profiled block after eliminating all other columns.
+
+    Returns ``(own, moves, information, right, penalty, beside)``: boolean mask of the block's
+    columns, sensitivity matrix mapping block changes to other columns, profiled information and
+    right-hand side, unscaled ``penalty``, and any scaled penalties sharing its directions.
     """
     data, prior, target = system
     part, width = parts[j], len(target)
@@ -97,14 +137,7 @@ def _one_allowance(system, parts, weights, j: int, scale: float) -> NDArray:
     moves = -scipy.linalg.solve(held, across / size, assume_a="pos", check_finite=False) / size
     information = _symmetric(block + across.T @ moves)
     right = target[own] + moves.T @ target[~own]
-    weight = float(weights[j])
-    if np.any(beside):
-        basis, added = _along_shared(information, right, penalty, beside, weight, scale)
-    else:
-        basis, added = _along_one(information, right, penalty, weight, scale)
-    lift = np.empty((width, basis.shape[1]))
-    lift[own], lift[~own] = basis, moves @ basis
-    return lift @ added @ lift.T
+    return own, moves, information, right, penalty, beside
 
 
 def _against(penalty: NDArray, information: NDArray) -> tuple[NDArray, NDArray, NDArray]:
@@ -141,19 +174,29 @@ def _along_one(information, right, penalty, weight, scale) -> tuple[NDArray, NDA
     In the diagonalised basis, each coefficient is ``t / (i + lambda m)`` with variance
     ``scale / (i + lambda m)``.
     """
-    basis, pull, known = _against(penalty, information)
-    grid = _grid(pull, known)
+    basis, pull, known, target, grid, each, fit = _scored(information, right, penalty, scale)
     if not len(grid):
         return np.zeros((len(right), 0)), np.zeros((0, 0))
-    target = basis.T @ right
-    prior = np.exp(grid)[:, None] * pull
-    each = 1.0 / (known + prior)
-    fit = 0.5 * np.sum(each * target**2 / scale - np.log1p(known / prior), axis=1)
     chance = _normalised(fit + 0.5 * np.log(np.sum((known * each) ** 2, axis=1)))
     fitted, mean = 1.0 / (known + weight * pull), chance @ each
     moved, away = (each - mean) * target, (fitted - mean) * target
     added = np.diag(np.maximum(mean - fitted, 0.0) * scale)
     return basis, added + (moved * chance[:, None]).T @ moved + np.outer(away, away)
+
+
+def _scored(information, right, penalty, scale) -> tuple:
+    """Return the restricted log-likelihood of an isolated penalty across a ``log lambda`` grid.
+
+    Returns ``(V, m, i, t, grid, each, fit)``: the diagonalised basis, penalty and information
+    from ``_against``, rotated right-hand side ``t``, ``log lambda`` values ``grid``, inverse
+    precisions ``1 / (i + lambda m)`` in ``each``, and restricted log-likelihood ``fit``.
+    """
+    basis, pull, known = _against(penalty, information)
+    grid, target = _grid(pull, known), basis.T @ right
+    prior = np.exp(grid)[:, None] * pull
+    each = 1.0 / (known + prior)
+    fit = 0.5 * np.sum(each * target**2 / scale - np.log1p(known / prior), axis=1)
+    return basis, pull, known, target, grid, each, fit
 
 
 def _along_shared(information, right, penalty, beside, weight, scale) -> tuple[NDArray, NDArray]:

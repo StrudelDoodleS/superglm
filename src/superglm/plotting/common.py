@@ -363,7 +363,8 @@ def piecewise_display_term(ti, n_points: int = 200):
     segment is ``var f(x) = h1^2 V11 + 2 h1 h2 V12 + h2^2 V22`` (both adjacent
     hats and their covariance), so the standard error and the exponentiated
     limits do not interpolate linearly. This evaluates that form on a grid that
-    includes every knot and rebuilds the CI and the response-scale curve.
+    includes every knot and rebuilds the CI and the response-scale curve. Between
+    two knots with their own degrees of freedom, the smaller applies.
 
     A term without ``knot_covariance`` is returned unchanged (a knots-only band
     is honest, an interpolated one is not), as is any other kind of term.
@@ -385,6 +386,7 @@ def piecewise_display_term(ti, n_points: int = 200):
     knot_log_rel = np.asarray(ti.log_relativity, dtype=np.float64)
     log_rel = np.interp(grid, knots, knot_log_rel)
     se = ci_lo = ci_hi = None
+    df = ti.interval_df
     if has_band:
         V = np.asarray(ti.knot_covariance, dtype=np.float64)
         seg = np.clip(np.searchsorted(knots, grid, side="right") - 1, 0, knots.size - 2)
@@ -412,7 +414,10 @@ def piecewise_display_term(ti, n_points: int = 200):
             weights[np.arange(inside.size), seg[inside] + 1] = h2[inside]
             variance[inside[~combinations.determined(weights)]] = np.nan
         se = np.sqrt(np.maximum(variance, 0.0))
-        z = critical_value(ti.alpha, ti.interval_df)
+        if np.ndim(df):
+            fewer = np.minimum(df[seg], df[seg + 1])
+            df = np.where(h2 == 0.0, df[seg], np.where(h1 == 0.0, df[seg + 1], fewer))
+        z = critical_value(ti.alpha, df)
         ci_lo = np.asarray(_safe_exp(log_rel - z * se))
         ci_hi = np.asarray(_safe_exp(log_rel + z * se))
 
@@ -424,6 +429,7 @@ def piecewise_display_term(ti, n_points: int = 200):
         se_log_relativity=se,
         ci_lower=ci_lo,
         ci_upper=ci_hi,
+        interval_df=df,
     )
 
 

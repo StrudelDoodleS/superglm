@@ -66,7 +66,7 @@ Calling `print(model.summary())` prints a line under each curve giving its noise
 
 For the fit above, `temperature` has 5.0 degrees of freedom (against 9.3 without `cluster=`) and prints `noise factor 10.8x, 89 equal clusters`. By contrast, `hour` prints `noise factor 0.5x`. A day's shared shift moves all its hours alike, so it cancels when hours are compared with each other: that curve is better known than independent rows would say, with a standard error of 0.05 to 0.07 along the curve against 0.07 to 0.08 without `cluster=`.
 
-**Equal clusters** is how many groups that all told as much about that curve would do the same work. The 120 days above count as 89 for `temperature`, because a day near the ends of the temperature range tells more than one in the middle; a few very large groups count as few, whatever the number of labels in the column. Tests, intervals and bands rest on that number less one, using Student's t or an F distribution instead of the normal and chi-square distributions.
+**Equal clusters** is how many groups that all told as much about that curve would do the same work. The 120 days above count as 89 for `temperature`, because a day near the ends of the temperature range tells more than one in the middle; a few very large groups count as few, whatever the number of labels in the column. A prediction is counted the same way, by how much each group moves it. Tests, intervals and bands rest on that number less one, using Student's t or an F distribution instead of the normal and chi-square distributions.
 
 The same figures live in a dictionary under `model.summary()["clusters"]`, with keys `column`, `labels`, `horizon`, `noise` and `equal_clusters` by curve. A term that the groups cannot judge — because each of its levels sits inside one group — reads noise 1.0 and 0 equal clusters there, and has no noise line in the printed summary.
 
@@ -94,7 +94,7 @@ signals = sg.SuperGLM(family="gaussian", terms=[sg.s("signal")], cluster="date",
 signals.fit_reml(returns, returns["ahead"])
 ```
 
-On this dataset, the signal has no real effect and its p-value is 0.58. With rows taken as independent it is 1e-11, and with `cluster="date"` alone it is 2e-10.
+On this dataset, the signal has no real effect and its p-value is 0.60. With rows taken as independent it is 1e-11, and with `cluster="date"` alone it is 2e-10.
 
 Across 200 such datasets whose signal has no effect (750 dates of 30 shares, `docs/scripts/related_rows_study.py signals`), the curve is called real at the 5% level at these rates:
 
@@ -102,9 +102,27 @@ Across 200 such datasets whose signal has no effect (750 dates of 30 shares, `do
 |---|---:|
 | Rows taken as independent | 98% |
 | `cluster="date"` | 99% |
-| `cluster="date", horizon=21` | 5.0% |
+| `cluster="date", horizon=21` | 4% |
 
 `horizon` counts distinct labels in sorted order, so it counts the dates that are in the data: 21 trading days stay 21 when weekends are missing. Count a calendar span (the next 7 days) in rows of the calendar only if every day is there. Labels must sort in time as dates or numbers. Text works only as ISO dates (`2024-01-31`); other text is refused.
+
+### Where `horizon=` is not enough
+
+Setting `horizon=21` accounts for the 21-day overlap in the returns, not for everything else that can linger across dates. Two things still trip it up: a relation that lasts longer than the overlap, and a column that moves with the price itself. The table below tests a straight line on 600 simulated six-year markets of 21-day returns where the signal pays nothing in the long run (`docs/scripts/related_rows_study.py limits`), showing how often it is called real at the 5% level:
+
+| | `horizon=21` | With the cure |
+|---|---:|---:|
+| Nothing special | 5.0% | |
+| Volatility doubles or halves every half year | 4.0% | not needed |
+| What the signal pays changes every half year, a little | 6.8% | 2.7% with `horizon=126` |
+| The same, a lot | 14.7% | 4.7% with `horizon=126` |
+| A column that follows the price, one series | 18.8% | 5.2% with `horizon=126` |
+| The same, 20 shares together | 14.2% | 7.3% ranked within each date |
+| The same, 100 shares together | 25.0% | 5.0% ranked within each date |
+
+When a signal works for half a year and then stops, the relation lasts longer than the 21-day overlap. Give `horizon=` the longest spell the relation can last (here 126 trading days), or name the spell itself in `cluster=`. With only a few spells in six years the confidence bands come out wide, which is honest: only a few have been seen. A spell that changes only the size of the noise does no harm, because each run brings its own.
+
+A column that contains the price — a dividend yield, or price to book — breaks the fit in a different way. When the price falls the yield rises, so today's shock sits inside tomorrow's column. The estimate itself is then pulled in one direction, by more the slower the column moves (Stambaugh, *Journal of Financial Economics* 54, 1999), and no standard error repairs an estimate. Adding more shares makes this worse: the confidence band narrows while the error in the estimate stays. Ranking the column within each date removes it, because a rank compares shares with each other rather than with their own past. For a single series there are no other shares to rank against: a longer `horizon` widens the confidence band enough to be honest, and years held out are the test that counts.
 
 ## When to use `cluster=`, a random effect (`re()`), or both
 
@@ -138,11 +156,15 @@ both.fit_reml(df, df["demand"])
 
 Name the widest group whose rows can share noise: the week rather than the day if a strike lasts a week. Labels must be unrelated to each other, unless `horizon=` says how far the relation reaches.
 
-The fit warns when there are fewer than 20 labels, or when a curve is carried by fewer than 10 equal clusters. Believe the fitted shape less than the confidence band says.
+The fit warns when fewer than 10 equal clusters carry a curve, whatever the number of labels: with so few, the curve can swing wildly between groups. Believe its band more than its shape. In 6,000 simulated data sets of 6 to 60 groups, the curve of a column with one value per group missed the truth by more than the noise itself in 31% of fits at 3 equal clusters or fewer, 1% to 10% at 3 to 10, and at most 0.4% above; the 95% band held the truth in 95% to 97% throughout.
 
-A coefficient that rests on one group alone (a site's own level, or a treatment given at one site) shows no standard error, because nothing in the data says how much another group would differ; any prediction or difference that uses it shows no standard error or interval either, though the fitted value stays. A level of `re()` whose rows all lie in one group keeps the model's own error.
+A coefficient that rests on one group alone (a site's own level, or a treatment given at one site) shows no standard error, because nothing in the data says how much another group would differ; any prediction or difference that uses it shows no standard error or interval either, though the fitted value stays.
 
-A level seen in only two or three groups — even groups of very different sizes — keeps a wide interval with one or two degrees of freedom, while the other levels of the same factor keep theirs. In the same way, `mean_interval` bases each row's interval on the groups behind that row — those at its factor levels and, far from the average on a numeric column that only a few groups move, those few — so the interval widens wherever few groups carry the prediction.
+A level of `re()` whose rows all lie in one group — a patient seen at only one clinic, beside patients seen at several — still keeps a standard error, worked out from what the other patients show about how much patients differ and how much noise rows of one clinic share. Two patients at the same clinic can still be compared because their clinic's noise cancels, though adding `re("clinic")` estimates that difference better. When no level spans several groups (as in `re("clinic")` with `cluster="clinic"`), the levels absorb their groups' noise and keep the model's own error. For a factor smooth, the error allows for a shift its group shares, not for a slope of the group's own.
+
+A level of a factor or `re()` seen in only two or three groups — even groups of very different sizes — keeps a wide interval with one or two degrees of freedom, while the other levels of the same term keep theirs. In the same way, `mean_interval` bases each row's interval on the groups behind that row — those at its factor and `re()` levels and, far from the average on a curve or numeric column that only a few groups move, those few — so the interval widens wherever few groups carry the prediction.
+
+Where only two or three groups tell two columns apart — two treatments that nearly always go together — a prediction for one without the other can hold less often than its interval says; those columns' own rows in the summary show it through their wide intervals.
 
 ## Other fitting methods and model options
 
@@ -159,14 +181,14 @@ Each of the following is refused before the fit, with a message that says so:
 - [shape rules](constrain-a-smooth.md) — whether held during the fit or applied after it — and places the fit finds (`change_point()` and the like);
 - a selection penalty and `fit_path()`;
 - `SuperLSS`;
-- a factor smooth with `basis="sz"` that has a level inside one group.
+- a factor smooth with `basis="sz"` that has a level inside one group, or with `horizon=` inside one stretch of twice the horizon.
 
 ## How it works
 
-During `fit_reml`, REML's step for each smoothing parameter (the Fellner–Schall step; Wood and Fasiolo, *Biometrics* 73, 2017) is multiplied by a noise factor: the noise the groups show in that curve divided by the noise independent rows would give. The factor allows for the part of each group's noise the fit has already absorbed, and counts REML's own assumption as one more group so few groups move it little. With unrelated rows, the factor is close to one and the answer is close to ordinary REML.
+During `fit_reml`, REML's step for each smoothing parameter (the Fellner–Schall step; Wood and Fasiolo, *Biometrics* 73, 2017) is multiplied by a noise factor: the noise the groups show in that curve divided by the noise independent rows would give. The factor allows for the part of each group's noise the fit has already absorbed, and counts REML's own assumption as one more group so few groups move it little. When a random effect has levels seen in only one group alongside levels seen in several, the single-group levels count together for less the more the other levels show — at most one level when few others are seen, and next to nothing when many are — because each mixes its own effect with its group's noise. With unrelated rows, the factor is close to one and the answer is close to ordinary REML; with a gamma, inverse Gaussian or Tweedie family, however, the noise comes from what the rows show rather than what the family implies, so rows with heavier tails than the family allows give smoother curves than `fit_reml` alone.
 
 Standard errors come from leaving each group out in turn (the cluster jackknife, CV3; MacKinnon, Nielsen and Webb, *Journal of Applied Econometrics* 38, 2023), keeping the curves' smoothing, plus an allowance because the smoothing is itself estimated (Morris, *JASA* 78, 1983; Kass and Steffey, *JASA* 84, 1989). Without curves, the errors match R's `sandwich` package, `vcovCL(type = "HC3", cadjust = FALSE)`, to nine digits.
 
-With `horizon=h`, the noise is summed over runs of `2h` labels, and each such run is left out in turn for the standard errors.
+With `horizon=h`, the noise is summed over runs of `2h` labels, starting up to a seventh of a run apart, and each such run is left out in turn for the standard errors.
 
-Time: 1.5 to 2.0 times a fit without `cluster=` (from 17,518 rows in 53 weeks, 0.13 s, to 300,000 rows in 60,000 groups, 1.3 s, on 16 cores), and 2.3 times beside a random effect with a thousand levels.
+Time: whole fits on 16 cores take 1.5 to 2.0 times a fit without `cluster=` (17,518 rows in 53 weeks take 0.11 s, and 300,000 rows in 60,000 groups take 1.4 s), 2.8 times beside a random effect with 1,000 levels, and 2.6 times with `horizon=21` on 375,000 rows. Thousands of random-effect levels cost more: 100,000 visits by 2,500 patients to 200 clinics take 2.4 s against 0.4 s.
