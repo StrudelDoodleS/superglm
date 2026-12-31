@@ -26,14 +26,14 @@ from superglm.all_pairs.profile import Point
 
 _NAMED_BLOCK = 16  # named columns expanded to rows at a time
 
-# Predicted seconds on one core, fitted to whole fits of a made-up table with 9 to 20 columns and
+# Predicted seconds on one core, fitted to whole fits of a made-up table with 9 to 14 columns and
 # 20,000, 60,000 and 200,000 rows on 31 December 2026 (a busy server, so good to about a third).
-# There the exact route stops being the cheaper one near 700, 1,000 and 2,000 pair coordinates.
+# There the exact route stops being the cheaper one near 850, 1,150 and 1,650 pair coordinates.
 _EIGEN = 1.5e-10  # a coordinate cubed: 0.05 s at 675, 0.45 s at 1,516, 5 s at 3,356
 _ADD = 5e-9  # one addition to the pairs' Gram matrix
-_VECTORS = 80  # kernel products in one iterative fit: 35 to 140
-_ROW, _ENTRY = 1e-7, 1e-9  # a row and a partner entry, for each vector
-_START = 0.1  # the iterative route's work that does not grow with the rows
+_VECTORS = 80  # kernel products in one iterative fit: 48 to 112
+_ROW, _ENTRY = 4e-8, 1.5e-10  # a row and a partner entry, for each vector
+_START = 0.08  # the iterative route's work that does not grow with the rows
 #: Beyond this many coordinates the exact route's matrices pass half a gigabyte.
 _MOST_COORDINATES = 4000
 

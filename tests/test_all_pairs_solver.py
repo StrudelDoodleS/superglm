@@ -736,3 +736,32 @@ def test_the_space_holds_two_single_precision_copies_allocated_once(monkeypatch)
     assert all(id(array) in before.values() for array in wide)
     rest = sum(array.nbytes for array in rows) - sum(array.nbytes for array in wide)
     assert rest <= len(data.y) * (4 * 16 + 8)  # the targets and the weights' roots
+
+
+def test_probe_noise_takes_no_more_than_a_term_has():
+    """Barely shrunk pairs hold nearly all that is known about a correlated factor.
+
+    With two probes the estimate of what they take is often more than the factor has.
+    """
+    rng = np.random.default_rng(3)
+    shared = rng.normal(size=600)
+    codes = np.column_stack(
+        [
+            np.digitize(shared + 0.3 * rng.normal(size=600), cuts)
+            for cuts in ([-0.5, 0.5], [-1, 0, 1])
+        ]
+    )
+    codes = np.column_stack([codes, rng.integers(0, 3, 600)])
+    kernel = ExplicitKernel(codes)
+    X = np.column_stack([np.ones(600), np.eye(3)[codes[:, 0]]])
+    penalties = [Penalty(slice(1, 4), np.eye(3), 3)]
+    y = 3.0 * kernel.Z @ rng.normal(size=kernel.cells) + rng.normal(size=600)
+    own = fit_pairs(
+        ExplicitNamed(X), penalties, kernel, y, start=([200.0], np.inf), max_rounds=0
+    ).named_edf[0]
+    for seed in range(12):
+        fit = fit_pairs(
+            ExplicitNamed(X), penalties, kernel, y, route="krylov", probes=2, seed=seed,
+            start=([200.0], 0.05), max_rounds=0,
+        )  # fmt: skip
+        assert 0.0 < fit.named_edf[0] < own

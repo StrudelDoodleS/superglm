@@ -89,6 +89,7 @@ class Data:
     named: NamedDesign
     smoothing: Smoothing
     response: NDArray
+    right: NDArray  # X'W response
     weights: NDArray
     root: NDArray
     rows: int  # rows with positive weight
@@ -103,9 +104,8 @@ class Data:
         named = fixed.solve(self.named.gather((self.root * rows)[:, None]))
         return rows - self.root * self.named.multiply(named)[:, 0]
 
-    def error_bound(self, rest: NDArray, image: NDArray, shrinkage: float) -> float:
-        """The weighted rms distance from the converged fit that a pair residual allows."""
-        size = np.sqrt(max(float(rest @ image), 0.0))
+    def error_bound(self, size: float, shrinkage: float) -> float:
+        """The weighted rms distance from the converged fit that a pair residual of ``size`` allows."""
         return float(size / (2.0 * np.sqrt(self.rows * shrinkage)))
 
     def typical_error(self, point: Point) -> float:
@@ -162,35 +162,30 @@ def climb(problem, lambdas: NDArray, tolerance: float) -> tuple[Point, bool]:
 
 @dataclass(frozen=True)
 class TrueFit:
-    """A fit recomputed from its row vector ``a``, with the pairs' true residual."""
+    """A fit recomputed in double precision from its row vector ``a``."""
 
-    rows: NDArray
+    rows: NDArray  # a, so that the pair coefficients are Z' a
     named: NDArray
     fitted: NDArray
     loss: float
-    error: float  # bound on the weighted rms distance of ``fitted`` from the converged fit
-    rest: NDArray  # W^(1/2)-scaled residual, whose pair residual is Z' W^(1/2) rest
-    image: NDArray  # M rest
+    rest: NDArray  # weighted residual rows, whose pair residual is Z' W^(1/2) rest
+    error: float = np.inf  # bound on the weighted rms distance of ``fitted`` from the converged fit
 
 
-def true_fit(data: Data, product, point: Point, core: NDArray) -> TrueFit:
-    """Recompute the fit with ``a = W^(1/2) core`` in double precision, at a cost of two products.
+def true_fit(data: Data, point: Point, core: NDArray, pairs: NDArray) -> TrueFit:
+    """The fit with ``a = W^(1/2) core``, given ``pairs = Z Z' a`` from the kernel.
 
     The named coefficients are exact for these pairs, which the error bound needs.
     """
     shrinkage, root = point.shrinkage, data.root
-    rows = root * core
-    pairs = product(rows[:, None])[:, 0]
     fixed = data.smoothing.at(point.lambdas)
     right = data.named.gather((data.weights * (data.response - pairs))[:, None])[:, 0]
     named = fixed.solve(right)
     fitted = data.named.multiply(named[:, None])[:, 0] + pairs
     noise = root * (data.response - fitted)
-    rest = noise - shrinkage * core
-    image = root * product((root * rest)[:, None])[:, 0]
+    rows = root * core
     loss = noise @ noise + float((named @ fixed.apply(named)).sum()) + shrinkage * (rows @ pairs)
-    error = data.error_bound(rest, image, shrinkage)
-    return TrueFit(rows, named, fitted, float(loss), error, rest, image)
+    return TrueFit(rows, named, fitted, float(loss), noise - shrinkage * core)
 
 
 def result(

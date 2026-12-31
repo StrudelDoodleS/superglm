@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Literal
 
 import numpy as np
@@ -44,7 +45,7 @@ class _NamedOnly:
 
     def __init__(self, data: Data):
         self.data = data
-        right = data.named.gather((data.weights * data.response)[:, None])
+        right = data.right[:, None]
         nothing = np.zeros((0, 0))
         self.small = Projection(
             whiten=nothing,
@@ -88,10 +89,14 @@ def solve_direct(
         fitted = data.named.multiply(point.named[:, None])[:, 0] + direct.fitted(point.pairs)
         # At the solution lam u = Z'W(y - fitted), so the noise over lam gives u its row vector.
         core = data.root * (data.response - fitted) / point.shrinkage
-        true = true_fit(data, kernel.product, point, core)
+        pairs = kernel.product((data.root * core)[:, None])[:, 0]
+        true = true_fit(data, point, core, pairs)
+        # The trace of Z'WZ is more than its norm, and the residual is rounding alone.
+        size = np.sqrt(direct.values.sum()) * np.linalg.norm(true.rest)
+        true = replace(true, error=data.error_bound(size, point.shrinkage))
     return result(
         data, point, true, route="direct", rounds=min(max_rounds, 1),
-        products=0 if true is None else 2, converged=converged,
+        products=0 if true is None else 1, converged=converged,
     )  # fmt: skip
 
 
@@ -196,12 +201,14 @@ def _prepare(named: NamedDesign, penalties, response: NDArray, weights: NDArray)
     response_unit = _power_of_two(float(np.max(np.abs(response))))
     weights, response = weights / weight_unit, response / response_unit
     smoothing = Smoothing(penalties, named.gram(weights), rows)
-    shift = smoothing.unpenalised_fit(named.gather((weights * response)[:, None])[:, 0])
+    right = named.gather((weights * response)[:, None])[:, 0]
+    shift = smoothing.unpenalised_fit(right)
     shift_rows = named.multiply(shift[:, None])[:, 0]
     return Data(
         named=named,
         smoothing=smoothing,
         response=np.where(weights > 0.0, response - shift_rows, 0.0),
+        right=right - smoothing.gram @ shift,
         weights=weights,
         root=np.sqrt(weights),
         rows=rows,
@@ -219,6 +226,9 @@ def _fits_exactly(data: Data, alone: _NamedOnly, square: float) -> bool:
         return True
     lowest = data.smoothing.clip(np.zeros(len(data.smoothing.penalties)))
     named = data.smoothing.at(lowest).solve(alone.small.named_targets)
+    left = float(alone.small.target_squares[0] - np.sum(named * alone.small.named_targets))
+    if left > np.sqrt(_EPS) * square:  # far from exact, by a difference good to eight digits
+        return False
     noise = data.root * (data.response - data.named.multiply(named)[:, 0])
     return bool(noise @ noise <= data.rows * _EPS * square)
 

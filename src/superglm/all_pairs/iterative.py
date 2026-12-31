@@ -7,7 +7,7 @@ itself and the REML profile inside it are in ``krylov``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
@@ -16,10 +16,12 @@ from superglm.all_pairs.krylov import SPACE_FLOOR, PairSpace, ProjectedProfile
 from superglm.all_pairs.profile import Point
 from superglm.all_pairs.regression import FINER, Data, PairsFit, TrueFit, climb, result, true_fit
 
-#: A direction is left out of the next block when it holds less than this share of what the targets
+#: A direction is not needed in the next block when it holds less than this share of what the targets
 #: are allowed together. It stays in the residual and returns if it matters later. Against 0.1 it
 #: saves up to 20% of the products; 3 saves more and doubles the largest error.
 _LEFT_OUT = 1.0
+#: Vectors the kernel takes at a time: fewer cost it as much (``kernel.PairKernel``).
+_AT_A_TIME = 16
 #: Blocks of the space held before it is compressed to half: 3 kB a row with 15 probes. The
 #: tables behind ``_LEFT_OUT`` (see ``regression``) took 3 to 8 blocks; pairs that explain nearly everything take more.
 _BLOCKS = 24
@@ -89,6 +91,7 @@ class _Search:
         left = self.space.target_squares - np.sum(self.space.named_targets * plain, axis=0)
         reach = float(np.mean(left[1:]))  # the trace of C, from the probes
         whole = float(np.mean(self.space.target_squares[1:]))
+        self.trace = whole  # of M, from the probes
         self.empty = reach <= data.rows * _EPS * whole
         # Pairs that explain a fifth of the variance: used only while REML wants no pairs.
         self.working = 4.0 * reach / data.rows if shrinkage is None else shrinkage
@@ -144,18 +147,56 @@ class _Search:
             allowed[0] = self.data.rows * (tolerance * self.data.typical_error(turn.at)) ** 2
         return left / np.maximum(allowed, tiny)
 
-    def grow(self, turn: _Turn | None, shortfall: NDArray) -> None:
-        """Extend the space by the residual directions that some target still needs."""
-        rest = self.space.residual(self.named, self.pairs, self.working)
+    def grow(self, turn: _Turn | None, shortfall: NDArray, check: bool = False) -> TrueFit | None:
+        """Extend the space by the residual directions that some target still needs.
+
+        The block is filled up to what the kernel takes at a time. With ``check`` it also carries
+        the turn's fit and that fit's residual, and the fit comes back recomputed from the
+        kernel's own values, with its error.
+        """
+        data, space = self.data, self.space
+        rest = space.residual(self.named, self.pairs, self.working)
         sizes = np.sqrt(np.einsum("ij,ij->j", rest, rest))
-        rest *= np.sqrt(np.minimum(shortfall, 1.0 / _EPS)) / np.maximum(sizes, _EPS)
-        values, vectors = np.linalg.eigh(rest.T @ rest)
-        kept = values > max(_LEFT_OUT, SPACE_FLOOR * values[-1])
-        kept[-1] = True
-        block = rest @ (vectors[:, kept] / np.sqrt(values[kept]))
-        if turn is not None and self.space.size + block.shape[1] > self.space.capacity:
+        scaled = rest * (np.sqrt(np.minimum(shortfall, 1.0 / _EPS)) / np.maximum(sizes, _EPS))
+        parts = []
+        if check:
+            parts = [space.combine(self.pairs[:, 0])[0][:, None], rest[:, :1] / max(sizes[0], _EPS)]
+            scaled = scaled[:, 1:] - parts[1] @ (parts[1].T @ scaled[:, 1:])
+        values, vectors = np.linalg.eigh(scaled.T @ scaled)
+        clear = int(np.sum(values > SPACE_FLOOR * values[-1]))
+        needed = len(parts) + max(int(np.sum(values > _LEFT_OUT)), 1)
+        room = _AT_A_TIME * -(-needed // _AT_A_TIME) - len(parts)
+        kept = slice(len(values) - min(room, clear), None)
+        parts.append(scaled @ (vectors[:, kept] / np.sqrt(values[kept])))
+        block = np.hstack(parts)
+        values = space.product(data.root[:, None] * block)
+        images, first = data.root[:, None] * values, int(check)
+        if turn is not None and space.size + block.shape[1] - first > space.capacity:
             self._compress(turn)
-        self.space.grow(block)
+        space.grow(block[:, first:], images[:, first:])
+        if turn is None or not check:
+            return None
+        true = true_fit(data, turn.point, block[:, 0], values[:, 0])
+        # The residual sent to the kernel came from single precision. What it lacks of the true
+        # one is measured by the trace of M, which is more than M's norm.
+        size = sizes[0] * np.sqrt(max(float(block[:, 1] @ images[:, 1]), 0.0))
+        size += np.sqrt(self.trace) * np.linalg.norm(true.rest - rest[:, 0])
+        return replace(true, error=data.error_bound(size, self.working))
+
+    def recompute(self, turn: _Turn) -> TrueFit:
+        """The turn's fit from the kernel's own values, on its own: two products."""
+        core = self.space.combine(turn.pairs[:, 0])[0]
+        pairs = self.space.product((self.data.root * core)[:, None])[:, 0]
+        true = true_fit(self.data, turn.point, core, pairs)
+        error = self._bound(true.rest, self._image(true.rest), turn.point.shrinkage)
+        return replace(true, error=error)
+
+    def finish(self, turn: _Turn, true: TrueFit | None, good: bool) -> PairsFit:
+        return result(
+            self.data, turn.point, true, route="krylov", rounds=self.rounds,
+            products=self.space.products, shrinkage_error=_shrinkage_error(turn.point),
+            converged=good and turn.settled,
+        )  # fmt: skip
 
     def _compress(self, turn: _Turn) -> None:
         """Keep every solution and the leading Ritz vectors in half of a full space."""
@@ -165,42 +206,52 @@ class _Search:
         scale = self.space.compress(turn.profile.small.whiten @ basis)
         self.pairs = basis.T @ solutions / scale
 
-    def polish(self, turn: _Turn, allowed: float) -> TrueFit:
-        """The chosen fit in double precision, with its true residual, improved until it is allowed.
+    def polish(self, turn: _Turn, true: TrueFit, allowed: float) -> TrueFit:
+        """``true`` improved in double precision until its error is allowed or stops falling.
 
-        One product for the fit and one for its residual, and usually no more. Otherwise conjugate
-        gradients on the pair coefficients take over from that residual, one product a step, with
-        the stored space and ``1 / lam`` outside it as preconditioner. Row vectors stand for pair
-        coefficients throughout: ``<x, y>`` is ``x' M y``.
+        For tolerances near single precision. Conjugate gradients on the pair coefficients, one
+        product a step, with the stored space and ``1 / lam`` outside it as preconditioner. Row
+        vectors stand for pair coefficients throughout: ``<x, y>`` is ``x' M y``.
         """
         data, space, shrinkage = self.data, self.space, turn.point.shrinkage
-        core = space.combine(turn.pairs[:, 0])[0]
-        true = true_fit(data, space.product, turn.point, core)
+        if true.error <= allowed:
+            return true
+        profile = _Stored(data, space).profile(turn.point.lambdas)  # the space has grown since
+        core = np.divide(true.rows, data.root, where=data.root > 0.0, out=np.zeros(len(data.root)))
         for _ in range(_RESTARTS):
-            if true.error <= allowed:
-                break
-            core, rest, image = core.copy(), true.rest, true.image
+            rest, image = true.rest, self._image(true.rest)
             step, step_image, old = np.zeros_like(rest), np.zeros_like(rest), np.inf
             for _ in range(_MOST_CORRECTIONS):
-                near, near_image = space.combine(
-                    turn.profile.correction(space.against(rest), shrinkage)
-                )
+                near, near_image = space.combine(profile.correction(space.against(rest), shrinkage))
                 near, near_image = near + rest / shrinkage, near_image + image / shrinkage
                 gain = rest @ near_image
                 step = near + (gain / old) * step
                 step_image = near_image + (gain / old) * step_image
-                slope = data.eliminate(turn.profile.fixed, step_image) + shrinkage * step
+                slope = data.eliminate(profile.fixed, step_image) + shrinkage * step
                 length, old = gain / (step_image @ slope), gain
-                core += length * step
+                core = core + length * step
                 rest = rest - length * slope
-                image = data.root * space.product((data.root * rest)[:, None])[:, 0]
-                if data.error_bound(rest, image, shrinkage) <= 0.5 * allowed:
+                image = self._image(rest)
+                if self._bound(rest, image, shrinkage) <= 0.5 * allowed:
                     break
-            better = true_fit(data, space.product, turn.point, core)
+            pairs = space.product((data.root * core)[:, None])[:, 0]
+            better = true_fit(data, turn.point, core, pairs)
+            better = replace(
+                better, error=self._bound(better.rest, self._image(better.rest), shrinkage)
+            )
             if better.error >= true.error:
                 break
             true = better
+            if true.error <= allowed:
+                break
         return true
+
+    def _image(self, rows: NDArray) -> NDArray:
+        return self.data.root * self.space.product((self.data.root * rows)[:, None])[:, 0]
+
+    def _bound(self, rest: NDArray, image: NDArray, shrinkage: float) -> float:
+        """The error bound of a fit from its residual and the residual's image."""
+        return self.data.error_bound(np.sqrt(max(float(rest @ image), 0.0)), shrinkage)
 
 
 def solve_space(
@@ -216,26 +267,33 @@ def solve_space(
 ) -> PairsFit | None:
     """The iterative route; ``None`` when the named terms leave nothing for the pairs.
 
-    Each turn grows the space by the residuals and re-chooses every parameter inside it. When the
-    gains predict that no more is needed, the fit is recomputed from its row vector, and it is
-    accepted if its true residual bounds the error by ``tolerance`` statistical errors. The
-    settings are arguments so that a cheap solve can start a full one.
+    Each turn re-chooses every parameter inside the space and grows it by the residuals. When the
+    gains predict that no more is needed, that block also checks the fit against the kernel. The
+    fit is accepted if its true residual bounds its error by ``tolerance`` statistical errors and
+    the parameters chosen with the block added move it by no more than that.
     """
     search = _Search(data, kernel, lambdas, shrinkage, probes, seed)
     if search.empty:
         return None
     search.grow(None, np.full(probes + 1, np.inf))
+    checked: tuple[_Turn, TrueFit] | None = None
+    best = np.inf
     for left in reversed(range(_MOST_BLOCKS)):
         turn = search.choose(tolerance, max_rounds)
-        shortfall = search.shortfall(turn, tolerance)
         error = tolerance * data.typical_error(turn.at)
         still = max_rounds == 0 or turn.moved <= error * np.sqrt(data.rows)
-        if (still and np.all(shortfall <= 1.0)) or not left:
-            break
-        search.grow(turn, shortfall)
-    true = None if search.off else search.polish(turn, error)
-    return result(
-        data, turn.point, true, route="krylov", rounds=search.rounds,
-        products=search.space.products, shrinkage_error=_shrinkage_error(turn.point),
-        converged=turn.settled and left > 0 and (true is None or true.error <= error),
-    )  # fmt: skip
+        if checked is not None and still and checked[1].error <= error:
+            return search.finish(*checked, turn.settled)
+        shortfall = search.shortfall(turn, tolerance)
+        ready = bool(np.all(shortfall <= 1.0))
+        if search.off and (ready and still or not left):
+            return search.finish(turn, None, turn.settled and left > 0)
+        if checked is not None and checked[1].error > max(error, 0.5 * best) or not left:
+            break  # blocks no longer help, or there are no more
+        best = np.inf if checked is None else checked[1].error
+        true = search.grow(turn, shortfall, check=ready and not search.off)
+        checked = None if true is None else (turn, true)
+    if checked is None:
+        checked = turn, search.recompute(turn)
+    turn, true = checked[0], search.polish(*checked, error)
+    return search.finish(turn, true, left > 0 and true.error <= error)

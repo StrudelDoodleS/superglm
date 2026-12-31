@@ -62,10 +62,8 @@ class PairSpace:
         self.products += rows.shape[1]
         return self.kernel.product(np.ascontiguousarray(rows))
 
-    def grow(self, directions: NDArray, images: NDArray | None = None) -> None:
-        """Append row vectors and their images, which cost one kernel product unless given."""
-        if images is None:
-            images = self.root[:, None] * self.product(self.root[:, None] * directions)
+    def grow(self, directions: NDArray, images: NDArray) -> None:
+        """Append row vectors and their images under ``M``."""
         old, new = self.size, self.size + directions.shape[1]
         self._basis[:, old:new] = directions
         self._images[:, old:new] = images
@@ -292,18 +290,21 @@ class ProjectedProfile:
         )
 
     def _with_probes(self, edf: NDArray, shares: NDArray, shrinkage: float) -> NDArray:
-        """The named terms' own ``edf`` with what the pairs take from it, and the pairs' own.
+        """The named terms' own ``edf`` less what the pairs take from it, and the pairs' own.
 
-        What they take is at least its value in the stored space and less than all of it. A probe
-        mean outside those limits is noise, and the stored space's value replaces it.
+        What they take lies between its value in the stored space and the whole. The probes' mean
+        counts by its precision against that range, so noise larger than the range leaves the
+        space's value.
         """
-        taken = np.empty(len(edf) - 1)
+        least = np.empty(len(edf) - 1)
         for j, (at, part) in enumerate(self.fixed.parts):
             half = self._half[at] @ self.vectors
-            taken[j] = np.sum(np.sum(half * (part @ half), axis=0) / (self._values + shrinkage))
-        means = shares.mean(axis=0)
-        inside = (-means[:-1] >= taken) & (-means[:-1] < edf[:-1])
-        return np.append(edf[:-1] - np.where(inside, -means[:-1], taken), means[-1])
+            least[j] = np.sum(np.sum(half * (part @ half), axis=0) / (self._values + shrinkage))
+        means, most = shares.mean(axis=0), edf[:-1]
+        noise = np.var(shares[:, :-1], axis=0, ddof=1) / len(shares)
+        room = np.maximum(most - least, np.finfo(float).tiny) ** 2
+        taken = least + (-means[:-1] - least) * room / (room + noise)
+        return np.append(most - np.clip(taken, least, most), means[-1])
 
     def _coupling(self, pull: NDArray, pairs: NDArray, shrinkage: float) -> NDArray:
         """``F' H^-1 F`` by eliminating the named coefficients; ``F``'s last column is ``lam u``."""
