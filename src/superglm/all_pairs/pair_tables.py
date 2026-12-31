@@ -67,83 +67,70 @@ def sum_levels(key_sums, level_start, levels, sums):
 
 @njit(cache=True, nogil=True)
 def fill_tables(
-    blocks, key_sums, keys, level_start, levels, near, reach, row_start, rows, partner_start,
-    partner_count, partners, lead, bundle, shift, tables, by_key, by_level,
+    blocks, key_sums, keys, level_start, levels, joints, joint_start, joint_levels, reach, row_start,
+    rows, partner_start, partner_count, partners, lead, bundle, shift, tables, work,
 ):  # fmt: skip
     """Sum the row blocks into the tables of one bundle's levels with every later column's.
 
-    ``shift`` is the table row block that ``tables[0]`` stands for; ``by_key`` and ``by_level`` are
-    work space, a block a key and a block a level.
+    ``shift`` is the table row block that ``tables[0]`` stands for. ``work`` has a block for each
+    level and then for each joint key, as ``partners`` names them.
     """
     clear(tables, 0, len(tables))
-    later, every = keys[bundle + 1], keys[-1]
-    top = len(lead)
-    for j in range(keys[bundle], later):
-        within = level_start[j + 1]
-        for p in range(level_start[j], within):
-            scatter(tables, levels, p + 1, within - p - 1, key_sums, j, lead[levels[p]] - shift)
-        start = reach[j]
+    top, later, every = len(lead), joints[bundle + 1], joints[-1]
+    for j in range(keys[bundle], keys[bundle + 1]):
+        held, end = level_start[j], level_start[j + 1]
+        for p in range(held, end):
+            scatter(tables, levels, p + 1, end - p - 1, key_sums, j, lead[levels[p]] - shift)
         if partner_start[j] == partner_start[j + 1]:
             continue
-        clear(by_key, near[j, 0], near[j, 1])
-        clear(by_key, later, every)
+        start = reach[j]
+        clear(work, start, top)
+        clear(work, top + later, top + every)
         place = partner_start[j]
         for e in range(row_start[j], row_start[j + 1]):
             fetch(blocks, rows[min(e + _AHEAD, len(rows) - 1)])
-            scatter(by_key, partners, place, partner_count[e], blocks, rows[e])
+            scatter(work, partners, place, partner_count[e], blocks, rows[e])
             place += partner_count[e]
-        clear(by_level, start, top)
-        for low, high in ((near[j, 0], near[j, 1]), (later, every)):
-            for other in range(low, high):
-                held = level_start[other]
-                scatter(by_level, levels, held, level_start[other + 1] - held, by_key, other)
-        for p in range(level_start[j], within):
-            add_range(tables, lead[levels[p]] - shift + start, by_level, start, top - start)
+        for g in range(later, every):
+            count = joint_start[g + 1] - joint_start[g]
+            scatter(work, joint_levels, joint_start[g], count, work, top + g)
+        for p in range(held, end):
+            add_range(tables, lead[levels[p]] - shift + start, work, start, top - start)
 
 
 @njit(cache=True, nogil=True)
 def read_tables(
-    out, margins, keys, level_start, levels, near, reach, visit, place, rows,
-    partner_count, partners, lead, bundle, block, shift, tables, by_key, by_level,
+    out, margins, keys, level_start, levels, joints, joint_start, joint_levels, reach, visit, place,
+    rows, partner_count, partners, lead, bundle, block, shift, tables, work,
 ):  # fmt: skip
     """Add to one block of rows what one bundle's tables and margins give them.
 
     ``visit[j, block]`` and ``place[j, block]`` are where the block's rows of key ``j`` start in
-    ``rows`` and ``partners``.
+    ``rows`` and ``partners``; ``work`` is as in :func:`fill_tables`.
     """
-    later, every = keys[bundle + 1], keys[-1]
-    top = len(lead)
+    top, later, every = len(lead), joints[bundle + 1], joints[-1]
     own, zero = np.zeros((1, BLOCK)), np.zeros((1, BLOCK))
-    for j in range(keys[bundle], later):
+    for j in range(keys[bundle], keys[bundle + 1]):
         if visit[j, block] == visit[j, block + 1]:
             continue
-        start, within = reach[j], level_start[j + 1]
+        held, end = level_start[j], level_start[j + 1]
         clear(own, 0, 1)
-        for p in range(level_start[j], within):
+        for p in range(held, end):
             row = lead[levels[p]] - shift
-            gather(tables, levels, p + 1, within - p - 1, margins, levels[p], own, 0, row)
-        if place[j, block] < place[j, block + 1]:
-            clear(by_level, start, top)
-            for p in range(level_start[j], within):
-                add_range(by_level, start, tables, lead[levels[p]] - shift + start, top - start)
-            for low, high in ((near[j, 0], near[j, 1]), (later, every)):
-                for other in range(low, high):
-                    held = level_start[other]
-                    clear(by_key, other, other + 1)
-                    gather(
-                        by_level,
-                        levels,
-                        held,
-                        level_start[other + 1] - held,
-                        zero,
-                        0,
-                        by_key,
-                        other,
-                    )
+            gather(tables, levels, p + 1, end - p - 1, margins, levels[p], own, 0, row)
         at = place[j, block]
+        if at < place[j, block + 1]:
+            start = reach[j]
+            clear(work, start, top)
+            for p in range(held, end):
+                add_range(work, start, tables, lead[levels[p]] - shift + start, top - start)
+            clear(work, top + later, top + every)
+            for g in range(later, every):
+                count = joint_start[g + 1] - joint_start[g]
+                gather(work, joint_levels, joint_start[g], count, zero, 0, work, top + g)
         for e in range(visit[j, block], visit[j, block + 1]):
             fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
-            gather(by_key, partners, at, partner_count[e], own, 0, out, rows[e])
+            gather(work, partners, at, partner_count[e], own, 0, out, rows[e])
             at += partner_count[e]
 
 

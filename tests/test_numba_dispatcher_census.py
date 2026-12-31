@@ -13,13 +13,14 @@ from tests._numba_dispatchers import entry_point_sites
         "numba.extending.register_jitable",
         "typed_helper",
         "overload(target)",
+        "intrinsic",
     ],
 )
 def test_module_level_typed_registrations_are_classified(tmp_path, decoration):
     (tmp_path / "helpers.py").write_text(
         "import numba\n"
         "from numba import njit\n"
-        "from numba.extending import overload, register_jitable\n"
+        "from numba.extending import intrinsic, overload, register_jitable\n"
         "from numba.extending import register_jitable as typed_helper\n"
         "def target(x): return x\n"
         f"@{decoration}\n"

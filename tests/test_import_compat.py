@@ -1319,6 +1319,43 @@ _FIRST_USE: dict[str, str] = {
         ),
         "generated with the declaration; the family writes its own, minus the log response, in NumPy",
     ),
+    **dict.fromkeys(
+        (
+            *(
+                "superglm.all_pairs.pair_tables." + name
+                for name in (
+                    "sum_rows",
+                    "sum_all",
+                    "sum_levels",
+                    "fill_tables",
+                    "read_tables",
+                    "split_visits",
+                    "centre_tables",
+                    "_clear_pair",
+                    "_drop_unseen",
+                    "_split_values",
+                    "sign_tables",
+                    "_mix",
+                    "_join",
+                    "_code",
+                )
+            ),
+            *(
+                "superglm.all_pairs.row_keys." + name
+                for name in (
+                    "_join_by_lookup",
+                    "_list_rows",
+                    "_list_partners",
+                    "_merge",
+                    "_list_held",
+                    "_best_partner",
+                    "_joint_count",
+                    "_renumber",
+                )
+            ),
+        ),
+        "the all-pairs term's kernels: private so far, and nothing in the package imports them",
+    ),
     "superglm.distributional.kernels._severity_primitives.invexpm1": (
         "a generator primitive no shipped kernel calls: Lomax's log-CDF differentiates in log "
         "cumulative hazard instead, and only the test fixtures' log-sum-exp engine reads it"

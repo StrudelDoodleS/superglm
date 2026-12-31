@@ -33,6 +33,7 @@ from superglm.all_pairs.row_keys import (
 # small beside the rows' own blocks. One bundle may need more; its tables are then alone.
 _TABLE_BYTES = 128 << 20
 _FLOAT = np.dtype(np.float64).itemsize
+_LINE = 64  # bytes in a cache line
 # Allowance in :meth:`PairKernel.memory` for the small arrays it does not list one by one.
 _SMALL = 1 << 20
 
@@ -110,7 +111,7 @@ class PairKernel:
         at_once = max(map(len, batches), default=0)
         work = tables + at_once * _largest_pair(self._levels) + (3 * at_once + 3) * (levels + 1)
         work += self._threads * (keys + levels + 1) + keys
-        copies = 0 if block == BLOCK else 2 * self.n
+        copies = self.n if block == BLOCK else 2 * self.n
         held = self._keys.nbytes() + self._split.nbytes()
         return int(held + (work + copies) * BLOCK_BYTES + self.n * block * _FLOAT + _SMALL)
 
@@ -151,15 +152,17 @@ class PairKernel:
 
     def _read(self, fill, width: int, keys: RowKeys, levels: LevelTable, split) -> NDArray:
         """Fill and centre the tables, 16 vectors at a time, and add up what they give each row."""
-        out = np.zeros((split.n, width))
+        if width == BLOCK:
+            return self._read_block(fill.start(0), keys, levels, split)
+        out = np.empty((split.n, width))
         for start in range(0, width, BLOCK):
-            part = out if width == BLOCK else np.zeros((split.n, BLOCK))
-            self._read_block(fill.start(start), keys, levels, split, part)
-            if part is not out:
-                out[:, start : start + BLOCK] = part[:, : width - start]
+            part = self._read_block(fill.start(start), keys, levels, split)
+            out[:, start : start + BLOCK] = part[:, : width - start]
         return out
 
-    def _read_block(self, fill, keys: RowKeys, levels: LevelTable, split, out) -> None:
+    def _read_block(self, fill, keys: RowKeys, levels: LevelTable, split) -> NDArray:
+        out = _aligned_blocks(split.n)
+        out[:] = 0.0
         count = levels.first[-1]
         margins, constant = np.zeros((count, BLOCK)), np.zeros((1, BLOCK))
         batches = self._batches(levels)
@@ -177,13 +180,14 @@ class PairKernel:
                 return fill.centred(bundle, *part(bundle, batch))
 
             def read(block, batch=batch):
-                by_key, by_level = _aligned_blocks(keys.keys[-1]), _aligned_blocks(count)
+                work = _aligned_blocks(count + keys.joints[-1])
                 for bundle in batch:
                     shift, own = part(bundle, batch)
                     pair_tables.read_tables(
-                        out, margins, keys.keys, keys.level_start, keys.levels, keys.near,
-                        keys.reach, split.visit, split.place, keys.rows, keys.partner_count,
-                        keys.partners, levels.lead, bundle, block, shift, own, by_key, by_level,
+                        out, margins, keys.keys, keys.level_start, keys.levels, keys.joints,
+                        keys.joint_start, keys.joint_levels, keys.reach, split.visit, split.place,
+                        keys.rows, keys.partner_count, keys.partners, levels.lead, bundle, block,
+                        shift, own, work,
                     )  # fmt: skip
 
             for bundle_margins, bundle_constant in self._each(centred, list(batch)):
@@ -191,6 +195,7 @@ class PairKernel:
                 constant += bundle_constant
             self._each(read, list(range(split.blocks)))
         out += constant
+        return out
 
 
 class _RowSums:
@@ -218,11 +223,11 @@ class _RowSums:
 
     def filled(self, bundle: int, shift: int, tables) -> None:
         keys, levels = self._keys, self._levels
-        by_key, by_level = _aligned_blocks(keys.keys[-1]), _aligned_blocks(levels.first[-1])
         pair_tables.fill_tables(
-            self._blocks, self._key_sums, keys.keys, keys.level_start, keys.levels, keys.near,
-            keys.reach, keys.row_start, keys.rows, keys.partner_start, keys.partner_count,
-            keys.partners, levels.lead, bundle, shift, tables, by_key, by_level,
+            self._blocks, self._key_sums, keys.keys, keys.level_start, keys.levels, keys.joints,
+            keys.joint_start, keys.joint_levels, keys.reach, keys.row_start, keys.rows,
+            keys.partner_start, keys.partner_count, keys.partners, levels.lead, bundle, shift,
+            tables, _aligned_blocks(levels.first[-1] + keys.joints[-1]),
         )  # fmt: skip
 
     def centred(self, bundle: int, shift: int, tables) -> tuple[NDArray, NDArray]:
@@ -328,20 +333,26 @@ def _largest_pair(levels: LevelTable) -> int:
 
 
 def _aligned_blocks(count: int) -> NDArray[np.float64]:
-    """``(count, 16)`` uninitialised numbers starting on a cache line, so that no block straddles three."""
+    """``(count, 16)`` uninitialised numbers that start on a cache line.
+
+    NumPy's own arrays start 16 bytes into one, so that a block would span three lines where two
+    hold it, and the third, not fetched ahead, doubles the time of a product.
+    """
     size = int(count) * BLOCK_BYTES
-    raw = np.empty(size + 64, np.uint8)
-    start = -raw.ctypes.data % 64
+    raw = np.empty(size + _LINE, np.uint8)
+    start = -raw.ctypes.data % _LINE
     return raw[start : start + size].view(np.float64).reshape(-1, BLOCK)
 
 
 def _as_blocks(rows, first: int) -> NDArray[np.float64]:
-    """Sixteen columns of ``rows`` from ``first``, side by side in memory; missing ones are zero."""
-    if rows.shape[1:] == (BLOCK,) and rows.flags.c_contiguous and rows.flags.writeable:
+    """Sixteen columns of ``rows`` from ``first`` on cache lines, zero past the last; a copy unless they are."""
+    aligned = rows.ctypes.data % _LINE == 0 and rows.flags.c_contiguous and rows.flags.writeable
+    if rows.shape[1:] == (BLOCK,) and aligned:
         return rows
-    blocks = np.zeros((len(rows), BLOCK))
+    blocks = _aligned_blocks(len(rows))
     taken = rows.reshape(len(rows), -1)[:, first : first + BLOCK]
     blocks[:, : taken.shape[1]] = taken
+    blocks[:, taken.shape[1] :] = 0.0
     return blocks
 
 

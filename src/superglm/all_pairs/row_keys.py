@@ -93,17 +93,20 @@ def level_table(columns: PairColumns, bundles: list[list[int]], unseen) -> Level
 class RowKeys:
     """Every row's keys, listed by key: its levels, its rows, and the later keys each row pairs it with.
 
-    ``keys`` splits the keys by bundle. Key ``j`` holds levels ``levels[level_start[j] : ...]``, its
-    rows are ``rows[row_start[j] : ...]`` in ascending order, and ``partners`` lists for each of them
-    in turn (``partner_count``) the row's later keys, from ``partner_start[j]``. They lie in
-    ``near[j]`` (single levels of later columns in the same bundle) or in a later bundle, and
-    hold no level below ``reach[j]``.
+    ``keys`` splits the keys by bundle; key ``j`` holds ``levels[level_start[j] : level_start[j + 1]]``.
+    Its rows are ``rows[row_start[j] : row_start[j + 1]]``, ascending, and ``partners``, from
+    ``partner_start[j]``, lists the later keys of each in turn (``partner_count``). A partner is
+    named by its level when it holds one, else by the number of levels plus its joint number:
+    ``joints`` splits those by bundle, and joint ``g`` holds ``joint_levels[joint_start[g] : ...]``.
+    Partners of key ``j`` are joints of later bundles and levels from ``reach[j]`` on.
     """
 
     keys: NDArray[np.int64]
     level_start: NDArray[np.int64]
     levels: NDArray[np.int32]
-    near: NDArray[np.int64]
+    joints: NDArray[np.int64]
+    joint_start: NDArray[np.int64]
+    joint_levels: NDArray[np.int32]
     reach: NDArray[np.int64]
     row_start: NDArray[np.int64]
     rows: NDArray[np.int32]
@@ -121,30 +124,32 @@ def row_keys(codes, table: LevelTable) -> RowKeys:
     held = [_joint_codes(codes, table, b, joint[:, b]) for b in range(joint.shape[1])]
     fewest = _fewest_rows(held, len(codes))
     parts = [_bundle_keys(*held[b], fewest, table, b) for b in range(len(held))]
-    keys = np.concatenate(([0], np.cumsum([len(part.sizes) for part in parts], dtype=np.int64)))
-    codes_before = np.concatenate(
-        ([0], np.cumsum([len(part.of_code) for part in parts], dtype=np.int64))
-    )
-    of_code = [part.of_code[part.of_code >= 0] + keys[b] for b, part in enumerate(parts)]
-    held_by_code = np.concatenate([[0], *((part.of_code >= 0).sum(1) for part in parts)])
-    code_start = np.cumsum(held_by_code)
-    key_of = np.concatenate([np.zeros(0, np.int64), *of_code]).astype(np.int32)
+    keys = _starts([len(part.reach) for part in parts])
+    joints = _starts([len(part.joint_sizes) for part in parts])
+    code_before = _starts([len(part.of_code) for part in parts])
+    code_start = _starts([(part.of_code >= 0).sum(1) for part in parts])
+    key_of = _joined([part.of_code[part.of_code >= 0] + keys[b] for b, part in enumerate(parts)])
+    names, top = np.empty(keys[-1], np.int64), table.first[-1]
+    for b, part in enumerate(parts):
+        middle = keys[b] + len(part.single)
+        names[keys[b] : middle] = part.single
+        names[middle : keys[b + 1]] = top + np.arange(joints[b], joints[b + 1])
     row_start, rows, partner_start, partner_count = _list_rows(
-        joint, codes_before, code_start, key_of, keys[-1]
+        joint, code_before, code_start, key_of, keys[-1]
     )
-    partners = np.empty(partner_start[-1], np.uint16 if keys[-1] <= 1 << 16 else np.int32)
-    _list_partners(
-        joint, codes_before, code_start, key_of, partner_start, partners, len(table.columns)
-    )
-    empty = np.zeros(0, np.int64)
+    partners = np.empty(partner_start[-1], np.uint16 if top + joints[-1] <= 1 << 16 else np.int32)
+    widest = len(table.columns)
+    _list_partners(joint, code_before, code_start, key_of, names, partner_start, widest, partners)
+    sizes = [x for part in parts for x in (np.ones(len(part.single), np.int64), part.joint_sizes)]
+    levels = [x for part in parts for x in (part.single, part.joint_levels)]
     return RowKeys(
         keys=keys,
-        level_start=np.cumsum(np.concatenate([[0], *(part.sizes for part in parts)])),
-        levels=np.concatenate([empty, *(part.levels for part in parts)]).astype(np.int32),
-        near=np.concatenate(
-            [np.zeros((0, 2), np.int64), *(part.near + keys[b] for b, part in enumerate(parts))]
-        ),
-        reach=np.concatenate([empty, *(part.reach for part in parts)]),
+        level_start=_starts(sizes),
+        levels=_joined(levels),
+        joints=joints,
+        joint_start=_starts(sizes[1::2]),
+        joint_levels=_joined(levels[1::2]),
+        reach=_joined([part.reach for part in parts], np.int64),
         row_start=row_start,
         rows=rows,
         partner_start=partner_start,
@@ -153,12 +158,30 @@ def row_keys(codes, table: LevelTable) -> RowKeys:
     )
 
 
+def _starts(sizes: list) -> NDArray[np.int64]:
+    """0 and the running totals of ``sizes``, a list of numbers or of arrays of them."""
+    return np.cumsum(
+        np.concatenate([[0], *(np.atleast_1d(size) for size in sizes)]), dtype=np.int64
+    )
+
+
+def _joined(parts: list, kind=np.int32) -> NDArray:
+    return np.concatenate([np.zeros(0, np.int64), *parts]).astype(kind)
+
+
 def renumbered(keys: RowKeys, old: LevelTable, new: LevelTable) -> RowKeys:
     """The same rows' keys by the numbers of ``new``, which gives more columns a place for code -1."""
-    column = np.searchsorted(old.first, keys.levels, side="right") - 1
-    levels = keys.levels + (new.first - old.first)[column]
-    reach = new.first[np.searchsorted(old.first, keys.reach)]
-    return replace(keys, levels=levels.astype(np.int32), reach=reach)
+    column = np.repeat(np.arange(len(old.columns)), np.diff(old.first))
+    names = np.arange(old.first[-1]) + (new.first - old.first)[column]
+    names = np.concatenate((names, new.first[-1] + np.arange(keys.joints[-1])))
+    kind = np.uint16 if len(names) and names[-1] < 1 << 16 else np.int32
+    return replace(
+        keys,
+        levels=names[keys.levels].astype(np.int32),
+        joint_levels=names[keys.joint_levels].astype(np.int32),
+        reach=new.first[np.searchsorted(old.first, keys.reach)],
+        partners=names.astype(kind)[keys.partners],
+    )
 
 
 def _joint_codes(codes, table: LevelTable, b: int, joint) -> tuple[NDArray, NDArray]:
@@ -224,48 +247,47 @@ def predicted_cost(entries, visits, keys):
 
 @dataclass(frozen=True)
 class _BundleKeys:
-    """One bundle's keys numbered from 0: fields as in :class:`RowKeys`, and the keys of each joint code."""
+    """One bundle's keys: its ``single`` levels, then its joint ones, and where their partners' levels start.
+
+    ``of_code`` gives the keys, numbered from 0, of each joint code, with -1 in the places left over.
+    """
 
     of_code: NDArray[np.int64]
-    sizes: NDArray[np.int64]
-    levels: NDArray[np.int64]
-    near: NDArray[np.int64]
+    single: NDArray[np.int64]
+    joint_sizes: NDArray[np.int64]
+    joint_levels: NDArray[np.int64]
     reach: NDArray[np.int64]
 
 
 def _bundle_keys(members, counts, fewest: int, table: LevelTable, b: int) -> _BundleKeys:
-    """Single levels first, in working order, then the joint levels at least ``fewest`` rows have."""
+    """Give a joint code its own key if ``fewest`` rows have it, else a key for each of its levels."""
     size = (members >= 0).sum(1)
     together = (size > 1) & (counts >= fewest)
-    apart = members[~together]
+    apart, joint_levels = members[~together], members[together]
     single = np.unique(apart[apart >= 0])
     of_code = np.full(members.shape, -1, np.int64)
     of_code[~together] = np.where(apart >= 0, np.searchsorted(single, apart), -1)
-    joined = int(np.count_nonzero(together))
-    of_code[together, 0] = len(single) + np.arange(joined)
+    of_code[together, 0] = len(single) + np.arange(len(joint_levels))
     end_of_column = table.first[np.searchsorted(table.first, single, side="right")]
-    near = np.zeros((len(single) + joined, 2), np.int64)
-    near[: len(single), 0] = np.searchsorted(single, end_of_column)
-    near[: len(single), 1] = len(single)
-    joint_levels = members[together]
+    end_of_bundle = np.full(len(joint_levels), table.first[table.bundles[b + 1]])
     return _BundleKeys(
         of_code=of_code,
-        sizes=np.concatenate((np.ones(len(single), np.int64), size[together])),
-        levels=np.concatenate((single, joint_levels[joint_levels >= 0])),
-        near=near,
-        reach=np.concatenate((end_of_column, np.full(joined, table.first[table.bundles[b + 1]]))),
+        single=single,
+        joint_sizes=size[together],
+        joint_levels=joint_levels[joint_levels >= 0],
+        reach=np.concatenate((end_of_column, end_of_bundle)),
     )
 
 
 @njit(cache=True, nogil=True)
-def _list_rows(joint, codes_before, code_start, key_of, keys):
+def _list_rows(joint, code_before, code_start, key_of, keys):
     """Each key's rows, ascending, and how many later keys each of those rows has."""
     n, bundles = joint.shape
     row_start = np.zeros(keys + 1, np.int64)
     left = np.zeros(n, np.int32)
     for b in range(bundles):
         for i in range(n):
-            code = codes_before[b] + joint[i, b]
+            code = code_before[b] + joint[i, b]
             left[i] += code_start[code + 1] - code_start[code]
             for p in range(code_start[code], code_start[code + 1]):
                 row_start[key_of[p] + 1] += 1
@@ -277,7 +299,7 @@ def _list_rows(joint, codes_before, code_start, key_of, keys):
     partner_count = np.empty(row_start[-1], np.int32)
     for b in range(bundles):
         for i in range(n):
-            code = codes_before[b] + joint[i, b]
+            code = code_before[b] + joint[i, b]
             for p in range(code_start[code], code_start[code + 1]):
                 j = key_of[p]
                 left[i] -= 1
@@ -291,22 +313,22 @@ def _list_rows(joint, codes_before, code_start, key_of, keys):
 
 
 @njit(cache=True, nogil=True)
-def _list_partners(joint, codes_before, code_start, key_of, partner_start, partners, most):
-    """Write each key's partner lists, row after row in the order of :func:`_list_rows`."""
+def _list_partners(joint, code_before, code_start, key_of, names, partner_start, widest, partners):
+    """Write the names of each key's partners, row after row in the order of :func:`_list_rows`."""
     n, bundles = joint.shape
     place = partner_start[:-1].copy()
-    listed = np.empty(most, np.int32)
+    listed = np.empty(widest, np.int32)
     for i in range(n):
         count = 0
         for b in range(bundles):
-            code = codes_before[b] + joint[i, b]
+            code = code_before[b] + joint[i, b]
             for p in range(code_start[code], code_start[code + 1]):
                 listed[count] = key_of[p]
                 count += 1
         for first in range(count):
             j = listed[first]
             for second in range(first + 1, count):
-                partners[place[j]] = listed[second]
+                partners[place[j]] = names[listed[second]]
                 place[j] += 1
 
 
