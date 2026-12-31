@@ -902,7 +902,7 @@ def _influence(model, name: str) -> _Influence | str:
             return _SIGNED
         curvature = observed
         try:
-            X, active, _inverse, _augmented, data_gram, inverse, _rank = _legacy_active_state(
+            X, active, _inverse, _augmented, data_gram, inverse, _edf, _rank = _legacy_active_state(
                 model, solver, curvature
             )
         except (ValueError, ArithmeticError, np.linalg.LinAlgError):

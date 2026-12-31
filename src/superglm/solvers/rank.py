@@ -234,25 +234,25 @@ def diagonal_of_product(left: NDArray, right: NDArray) -> NDArray:
     return np.einsum("ij,ji->i", left, right)
 
 
-def settle_known_edf(edf: NDArray, penalty: NDArray, decomposition: RankDecomposition) -> None:
-    """Set in place the entries of ``edf = diag(H^+ D)``, ``H = D + S``, known to be 0 or 1.
+def influence_diagonal(
+    decomposition: RankDecomposition, inverse: NDArray, data_gram: NDArray, penalty: NDArray
+) -> NDArray:
+    """Return ``diag(H^+ D)`` for ``H = D + S``, each entry from the smaller of ``D`` and ``S``.
 
-    ``edf`` is changed in place; ``D`` is the centred data Gram, ``penalty`` is the quadratic
-    penalty ``S``, and ``decomposition`` is the rank decomposition of ``H``. Near-zero noise is
-    zeroed, and columns left out as ``structural_aliases`` stay 0. When ``decomposition`` inverts
-    the block of kept columns, ``H^-1 D = I - H^-1 S`` on that block, so each kept column whose
-    column of ``S`` is zero is set to 1.
+    Here ``D`` is the centred data Gram ``data_gram`` and ``S`` is the quadratic ``penalty``.
+    Because ``H^+ D = H^+ H - H^+ S``, the two readings ``diag(H^+ D)`` and
+    ``diag(H^+ H) - diag(H^+ S)`` agree mathematically. Rounding in ``inverse`` is multiplied by
+    ``D`` in the first and by ``S`` in the second. Taking the smaller diagonal entry limits that
+    error beside near-copies, and any unpenalised column the solve kept on its own reads 1.
 
-    Nothing is set to 1 when ``decomposition.width != edf.size`` (as on an active constraint
-    face) or when the count of kept columns does not equal ``decomposition.rank``.
+    Neither reading forms a ``p``-by-``p`` product; ``diag(H^+ H)`` comes from
+    ``decomposition.solved_shares()``. Pass ``decomposition`` of ``D + S`` with its
+    ``pseudo_inverse()``, off any active constraint face.
     """
-    edf[np.abs(edf) < 100.0 * np.finfo(float).eps] = 0.0
-    aliases = decomposition.structural_aliases
-    if aliases is None or decomposition.width != edf.size:
-        return
-    kept = ~aliases
-    if np.count_nonzero(kept) == decomposition.rank:
-        edf[kept & ~np.any(penalty, axis=0)] = 1.0
+    edf = diagonal_of_product(inverse, data_gram)
+    light = np.diag(penalty) <= np.diag(data_gram)
+    edf[light] = (decomposition.solved_shares() - diagonal_of_product(inverse, penalty))[light]
+    return edf
 
 
 def diagonal_of_square(matrix: NDArray) -> NDArray:
@@ -1128,6 +1128,26 @@ class RankDecomposition:
             raise RuntimeError("retained spectral basis is unavailable")
         inverse = (self.solution_basis / self.retained_values) @ self.solution_basis.T
         return _symmetric_part(inverse)
+
+    def solved_shares(self) -> NDArray:
+        """Return ``diag(M^+ M)`` without multiplying by ``M``.
+
+        Each entry is 1 for a column the solve kept on its own, 0 for one left out as a
+        copy, and a share between 0 and 1 when copies are solved together. When kept
+        columns match ``rank``, the solve inverts that block directly. Otherwise the entry
+        is the squared row norm of the retained equilibrated basis, read from
+        ``equilibrated_solution_basis`` when inverse scaling was deferred or by pairing
+        ``solution_basis`` with ``estimable_functional_basis`` so column scales cancel.
+        Raises ``RuntimeError`` if those bases were dropped (as by ``estimability_only``).
+        """
+        aliases = self.structural_aliases
+        if aliases is not None and np.count_nonzero(~aliases) == self.rank:
+            return (~aliases).astype(float)
+        if self.equilibrated_solution_basis is not None:
+            return np.sum(self.equilibrated_solution_basis**2, axis=1)
+        if self.solution_basis is None or self.estimable_functional_basis is None:
+            raise RuntimeError("retained spectral basis is unavailable")
+        return np.einsum("jk,jk->j", self.solution_basis, self.estimable_functional_basis)
 
     def null_basis(self) -> NDArray:
         if self.parameter_null_basis is None:

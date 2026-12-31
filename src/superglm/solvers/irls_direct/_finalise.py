@@ -42,7 +42,7 @@ from superglm.solvers.rank import (
     diagonal_of_product,
     diagonal_of_square,
     face_pseudo_inverse,
-    settle_known_edf,
+    influence_diagonal,
     weights_fingerprint,
 )
 
@@ -281,7 +281,11 @@ def _feature_edf(
     if inverse is None:
         inverse = face_pseudo_inverse(decomposition, face)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        unscaled = diagonal_of_product(inverse, centered.data_gram)
+        unscaled = (
+            influence_diagonal(decomposition, inverse, centered.data_gram, centered.penalty)
+            if face is None
+            else diagonal_of_product(inverse, centered.data_gram)
+        )
     if np.all(np.isfinite(unscaled)):
         return unscaled, None
     hessian = centered.hessian
@@ -297,8 +301,11 @@ def _feature_edf(
         )
         if equilibrated is None:
             equilibrated = decompose_factor(np.ldexp(factor(0), shift[None, :]))
-        scaled_gram = np.ldexp(centered.data_gram, pair)
-        return diagonal_of_product(equilibrated.pseudo_inverse(), scaled_gram), None
+        scaled_gram, scaled_penalty = (
+            np.ldexp(part, pair) for part in (centered.data_gram, centered.penalty)
+        )
+        inverse = equilibrated.pseudo_inverse()
+        return influence_diagonal(equilibrated, inverse, scaled_gram, scaled_penalty), None
     exponent = math.frexp(largest)[1]
     scaled = decompose_gram_if_authoritative(
         _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
@@ -580,16 +587,15 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
                 centered_final.hessian, face, augmented_factor, dm.n, projected
             )
         )
-        hessian_rank = augmented_rank if face_rank is None else face_rank
         feature_edf, feature_edf1 = _feature_edf(
             centered_final,
-            hessian_rank,
+            augmented_rank if face_rank is None else face_rank,
             augmented_factor if face is None else projected_rows,
             face,
             # off a face, the inverse the REML geometry formed
             inverse=XtWX_S_inv_beta if face is None else None,
         )
-        settle_known_edf(feature_edf, centered_final.penalty, hessian_rank)
+        feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
         p_eff = 1.0 + float(np.sum(feature_edf))
         face_inverse = None if face_rank is None else partial(face_pseudo_inverse, face_rank, face)
 

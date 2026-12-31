@@ -58,6 +58,7 @@ from superglm.solvers.rank import (
     decompose_gram,
     decompose_gram_if_authoritative,
     diagonal_of_square,
+    influence_diagonal,
     penalized_rank_certified,
     selected_group_name_set,
 )
@@ -302,6 +303,7 @@ def _legacy_active_state(model, solver, W: NDArray):
             _public_augmented_covariance(model, augmented, active_groups),
             np.empty((0, 0)),
             np.empty((0, 0)),
+            np.empty(0),
             data_rank,
         )
     _, xtw1, _, _ = centered.raw_weighted_moments()
@@ -322,6 +324,7 @@ def _legacy_active_state(model, solver, W: NDArray):
         augmented,
         centered.data_gram,
         profile_inverse,
+        influence_diagonal(profile_rank, profile_inverse, centered.data_gram, centered.penalty),
         data_rank,
     )
 
@@ -341,7 +344,7 @@ def face_record_at(model, W: NDArray):
         grouped_projected_factor,
     )
     from superglm.solvers.irls_direct import _face_decomposition, _feature_edf
-    from superglm.solvers.rank import settle_known_edf, weights_fingerprint
+    from superglm.solvers.rank import weights_fingerprint
 
     solver = model._solver_pirls_result()
     record = solver.rank_info
@@ -378,14 +381,13 @@ def face_record_at(model, W: NDArray):
             ),
             design.n,
         )
-    hessian_rank = augmented if face_augmented is None else face_augmented
     feature_edf, feature_edf1 = _feature_edf(
         centered,
-        hessian_rank,
+        augmented if face is None else face_augmented,
         factor if face is None else projected_rows,
         face,
     )
-    settle_known_edf(feature_edf, curvature, hessian_rank)
+    feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
     feature_edf.setflags(write=False)
     if feature_edf1 is not None:
         feature_edf1.setflags(write=False)
@@ -427,9 +429,10 @@ def _rank_edf1(rank_info, data_gram: NDArray) -> NDArray:
     On a face the factor decided, the record holds it, read off the face's
     projected rows with the EDF; the formed Gram is not read there.
 
-    Both parts of ``diag(2F - F^2)`` come from the same ``F`` so rounding
-    ``E`` in ``F`` enters only as ``E^2`` where ``F = I``, whereas pairing a
-    settled EDF with a rounded ``F^2`` would leave a first-order error.
+    Both parts of ``diag(2F - F^2)`` come from the same ``F``, rather than
+    pairing ``F^2`` with the fit's reported EDF. Where ``F = I``, rounding
+    ``E`` in ``F`` then enters only as ``E^2``; it also stays consistent when
+    reported EDF is not ``diag(F)`` (as under a sparse group lasso).
     """
     import scipy.linalg
 
@@ -598,7 +601,7 @@ def coefficient_solve_inverse(model):
         _, active_groups = _rank_active_state(model, solver.rank_info)
         return solver.rank_info.covariance_inverse(), active_groups
     W = _solver_space_working_weights(model)
-    _, active_groups, _, _, _, profile_inverse, _ = _legacy_active_state(model, solver, W)
+    _, active_groups, _, _, _, profile_inverse, _, _ = _legacy_active_state(model, solver, W)
     return profile_inverse, active_groups
 
 
@@ -670,7 +673,7 @@ def fit_active_info(model):
         augmented = _rank_augmented_covariance(model, solver.rank_info, active_groups)
         return X_active, W, inverse, augmented, active_groups
 
-    X_active, active_groups, inverse, augmented, _, _, _ = _legacy_active_state(
+    X_active, active_groups, inverse, augmented, _, _, _, _ = _legacy_active_state(
         model,
         solver,
         W,
@@ -1269,7 +1272,7 @@ def _free_inference_info(model):
             "coefficient_estimable": _record_coefficient_mask(model),
         }
 
-    X_active, active_groups, inverse, augmented, data_gram, profile_inverse, data_rank = (
+    X_active, active_groups, inverse, augmented, data_gram, profile_inverse, edf, data_rank = (
         _legacy_active_state(model, solver, W)
     )
     if X_active.p == 0:
@@ -1286,8 +1289,7 @@ def _free_inference_info(model):
         }
 
     F = profile_inverse @ data_gram
-    edf = np.diag(F)
-    edf1 = 2.0 * edf - diagonal_of_square(F)
+    edf1 = 2.0 * np.diag(F) - diagonal_of_square(F)
 
     R_a = factor_from_gram(data_gram)
 

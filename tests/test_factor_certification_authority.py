@@ -367,6 +367,7 @@ def test_legacy_state_covariance_uses_factor_certified_subspaces() -> None:
         augmented_inverse,
         centered_gram,
         profile_inverse,
+        _,
         data_rank,
     ) = _legacy_active_state(model, solver, weights)
 

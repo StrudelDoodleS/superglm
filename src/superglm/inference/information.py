@@ -72,11 +72,15 @@ def information_criteria(
 
     ``size`` is the weight contract's observation count
     (``dispersion.observation_count``). ``aicc`` is ``inf`` whenever
-    ``size <= counted.aic_df + 1``.
+    ``size - counted.aic_df - 1`` is at most ``sqrt(eps) * size``.
     """
     df = counted.aic_df
     aic = -2.0 * log_likelihood + 2.0 * df
     spare = size - df - 1.0
+    # A converged fit does not determine its EDF past sqrt(eps) * size, and at
+    # that spare room AICc would already exceed 1e8 and rank last anyway.
+    if spare <= math.sqrt(np.finfo(np.float64).eps) * size:
+        spare = 0.0
     return {
         "aic": float(aic),
         "bic": float(-2.0 * log_likelihood + np.log(size) * counted.bic_df),
