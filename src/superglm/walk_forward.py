@@ -29,8 +29,9 @@ from numpy.typing import NDArray
 from superglm._frame import as_eager_frame
 from superglm.distributions import resolve_distribution
 from superglm.links import resolve_link
+from superglm.model.base import validate_selection_penalty_for_reml
 from superglm.model.cluster_ops import read_labels, require_cluster_column, require_time_order
-from superglm.model.fit_state import configured_family, configured_link
+from superglm.model.fit_state import configured_family, configured_link, configured_penalty
 from superglm.model.update_checks import check_declared, check_model, check_window
 from superglm.reml.cluster_noise import Clusters
 
@@ -92,6 +93,8 @@ class WalkForward:
     gap: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.expanding, bool | np.bool_):
+            raise ValueError(f"NEON: expanding must be True or False, got {self.expanding!r}.")
         gap = 0 if self.gap is None else self.gap
         for name, value, least in (
             ("test", self.test, 1),
@@ -159,6 +162,11 @@ class Walk:
     start: NDArray[np.intp]
     labels: pd.Index
     bounds: NDArray[np.intp]
+
+    @property
+    def rolls(self) -> bool:
+        """NEON: whether a later fold drops labels the first one trains on."""
+        return bool(self.bounds[-1, 0] > self.bounds[0, 0])
 
     def split(self, X: Any = None, y: Any = None, groups: Any = None) -> Iterator:
         """NEON: yield each fold's ``(train, test)`` rows, read-only views of ``rows``."""
@@ -263,11 +271,26 @@ class Updates:
     of ``groups``, and with neither each row is one.
     """
 
-    def __init__(self, model, splitter: str, frame, groups, weights: NDArray[np.float64]) -> None:
+    def __init__(
+        self,
+        model,
+        splitter: str,
+        frame,
+        groups,
+        weights: NDArray[np.float64],
+        rolls: bool = False,
+    ) -> None:
+        """NEON: ``rolls``: the folds are known to drop old labels, which takes ``cluster=``."""
         require_updatable(model, weights)
+        if rolls and model._cluster is None:
+            raise ValueError(
+                "NEON: these folds drop their oldest labels, and update() can only drop labels of "
+                "the model's cluster= column; give the model cluster=, or pass expanding=True to "
+                "WalkForward, or use fit_mode='fit_reml'."
+            )
         self.model: Any = None
         self.last: int | None = None
-        self._splitter, self._held = splitter, None
+        self._splitter, self._held, self._column = splitter, None, model._cluster
         if model._cluster is not None:
             self._clusters = _in_order(frame, model._cluster, weights)[0]
         elif groups is not None:
@@ -283,7 +306,14 @@ class Updates:
         codes, sizes = self._clusters.codes[train], np.diff(self._clusters.start)
         counts = np.bincount(codes[codes >= 0], minlength=len(sizes))
         before, held = self._held, np.flatnonzero(counts)
-        follows = len(held) > 0 and np.array_equal(counts[held], sizes[held])
+        whole = np.array_equal(counts[held], sizes[held])
+        if not whole and self._column is not None:
+            raise ValueError(
+                f"NEON: fold {fold} of {self._splitter} trains on part of a label of "
+                f"{self._column!r}, and update() takes whole labels of the model's cluster= "
+                "column. Use cv=WalkForward(...) without groups=, or fit_mode='fit_reml'."
+            )
+        follows = whole and len(held) > 0
         if follows and before is not None:
             stay = np.array_equal(held[held <= before[-1]], before[before >= held[0]])
             follows = stay and held[-1] > before[-1]
@@ -317,6 +347,7 @@ def require_updatable(model, weights: NDArray[np.float64] | None = None) -> None
     with _naming_the_mode():
         if not hasattr(model, "update"):
             raise ValueError(f"NEON: a {type(model).__name__} has no update().")
+        validate_selection_penalty_for_reml(configured_penalty(model))
         family = resolve_distribution(configured_family(model))
         link = resolve_link(configured_link(model), family)
         check_declared(model, family, link, model._retain_fit_state, weights)

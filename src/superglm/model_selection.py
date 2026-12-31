@@ -1234,7 +1234,14 @@ def cross_validate(
     folds.estimator(level_bindings)
 
     updates = (
-        Updates(model, type(cv).__name__, frame, groups, row_weights)
+        Updates(
+            model,
+            type(cv).__name__,
+            frame,
+            groups,
+            row_weights,
+            rolls=walk is not None and walk.rolls,
+        )
         if fit_mode == "update"
         else None
     )

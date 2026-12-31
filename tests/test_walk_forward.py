@@ -174,6 +174,8 @@ def test_what_cannot_be_walked_is_refused_with_what_would_do(book):
     for wrong in ({"test": 0}, {"train": 2.5}, {"gap": -1}, {"test": True}):
         with pytest.raises(ValueError, match=f"{[*wrong][0]} must be a whole number"):
             WalkForward(**{"test": 1, "train": 1, **wrong})
+    with pytest.raises(ValueError, match="expanding must be True or False, got 'false'"):
+        WalkForward(1, 1, expanding="false")
     with pytest.raises(ValueError, match="700 labels for 720 rows"):
         WalkForward(10, 20).get_n_splits(book.frame, groups=book.day[:700])
     with pytest.raises(ValueError, match="'2024-01-01'.*name one time"):
@@ -189,6 +191,10 @@ def test_unsigned_counts_and_times_of_a_zone_are_read_as_given():
     for groups in (midnight, pl.from_pandas(midnight.to_series(index=range(8)))):
         found = cross_validate(model, X, y, cv=WalkForward(test=2, train=6), groups=groups)
         assert found.fold_scores["tested from"][0] == midnight[6]
+    # The clocks change within them: the first texts end in +01:00, the last in +02:00.
+    texts = [time.isoformat() for time in midnight]
+    assert texts[0][-6:] != texts[-1][-6:]
+    assert WalkForward(test=2, train=6).get_n_splits(groups=texts) == 1
 
 
 @pytest.mark.parametrize("fit_mode", ["fit_reml", "update"])
@@ -340,6 +346,12 @@ def test_training_sets_that_do_not_follow_are_refused_by_the_splitters_name(book
 
     refused(KFold(3))
     refused(GroupKFold(3))
+    weekly = model_of(cluster="week", horizon=None)
+    frame = book.frame.assign(week=book.day // 5)
+    with pytest.raises(ValueError, match="part of a label of 'week'.*without groups="):
+        cross_validate(
+            weekly, frame, book.y, cv=WalkForward(3, 12), groups=book.day, fit_mode="update"
+        )
     order = np.argsort(book.day, kind="stable")
     refused(TimeSeriesSplit(4, test_size=30), book.frame.iloc[order], book.y[order])
 
@@ -373,6 +385,7 @@ def test_training_sets_that_do_not_follow_are_refused_by_the_splitters_name(book
         ({"family": "poisson"}, "family='gaussian'"),
         ({"terms": [sg.re("f")]}, "'f'"),
         ({"retain_fit_state": False}, "retain_fit_state=True"),
+        ({"selection_penalty": 0.1}, "selection penalties"),
     ],
 )
 def test_a_model_update_cannot_take_is_refused_before_any_fold(book, options, said):
@@ -389,7 +402,8 @@ def test_a_model_without_cluster_grows_but_does_not_roll(book):
         model, book.frame, book.y, cv=WalkForward(10, 30, expanding=True), **call
     )
     assert [*grown.fold_scores["updated"]] == [False, True, True]
-    with pytest.raises(ValueError, match="cluster=.*fit_mode='fit_reml'"):
+    model.fit_reml = lambda *_: pytest.fail("a fold was fitted")
+    with pytest.raises(ValueError, match="cluster=, or pass expanding=True.*fit_mode='fit_reml'"):
         cross_validate(model, book.frame, book.y, cv=WalkForward(10, 30), **call)
     family = sg.GammaLS()
     lss = sg.SuperLSS(family, family.mean(s("a")), family.scale())

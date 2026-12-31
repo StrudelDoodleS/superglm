@@ -167,12 +167,13 @@ def require_time_order(column: Hashable, labels, asked: str) -> None:
 def _in_time_order(labels) -> bool:
     """Return whether sorted labels are time-ordered (numbers, dates, or ISO 8601 strings).
 
-    NEON: Two texts for one time, such as ``2025-01-03`` and ``2025-01-03T00:00``, are not.
+    NEON: Two texts for one time, such as ``2025-01-03`` and ``2025-01-03T00:00``, are not. Texts
+    with an offset are compared as times, so one zone's texts may cross a change of its clocks.
     """
     if not any(isinstance(label, str) for label in labels):
         return True
     try:
-        times = pd.to_datetime(list(labels), format="ISO8601")
+        times = pd.to_datetime(list(labels), format="ISO8601", utc=True)
     except (ValueError, TypeError):
         return False
     return times.is_monotonic_increasing and times.is_unique

@@ -62,7 +62,7 @@ without = sg.cross_validate(model, df, df["ahead"], cv=leaky, fit_mode="update",
 print(score(without), score(result))
 ```
 
-NEON: facts: this prints 0.07 without the gap and -0.03 with it. The signals pay nothing, so the second is right: no skill beyond chance. Every date tested is the same in both; only what the model was trained on differs. Over 60 such tables (`docs/scripts/walk_forward_leak.py`):
+NEON: facts: this prints 0.07 without the gap and -0.03 with it. The signals pay nothing, so the second is right: no skill beyond chance. `score()` reads the last 100 dates, which both test (without the gap there are 20 more before them); only what the model was trained on differs. Over 60 such tables (`docs/scripts/walk_forward_leak.py`):
 
 | Correlation of prediction and return, average of 60 tables (standard error) | `gap=0` | 20 dates left out |
 |---|---:|---:|
