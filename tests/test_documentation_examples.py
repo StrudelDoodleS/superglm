@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -902,8 +903,8 @@ def test_the_c_guide_runs(tmp_path, monkeypatch):
     row = pd.DataFrame({"temperature": [21.5], "hour": [18.25], "day": ["weekend"]})
     score = made["model"].predict(row)[0]
     assert score == pytest.approx(float(blocks["text"]), rel=1e-7)
-    if shutil.which("cc") is None:
-        return  # As on Windows: the header itself is tested in tests/test_c_header.py.
+    if os.name == "nt" or shutil.which("cc") is None:  # The guide's command is for a Unix shell.
+        return  # The header itself is tested in tests/test_c_header.py.
     (tmp_path / "main.c").write_text(blocks["c"], encoding="ascii")
     ran = subprocess.run(blocks["bash"], shell=True, capture_output=True, text=True, check=True)
     assert float(ran.stdout) == pytest.approx(score, abs=1e-9)
