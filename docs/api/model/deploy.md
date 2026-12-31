@@ -45,11 +45,14 @@ same rows. Whenever estimated quantities — a family size or power, a held smoo
 parameter or an offset term — are written as fixed inputs, running the script reproduces
 the fit with a lower AIC and a `#` comment at the top states how many degrees of freedom
 that accounts for.
-{py:meth}`~superglm.SuperGLM.to_c` NEON: writes the model as a C header with one function that
-scores one row, exactly, or through look-up tables never further than `within` from
-{py:meth}`~superglm.SuperGLM.predict` on the scale of the linear predictor. NEON: Under a link
-with a limited range, such as the inverse or the square root, a row whose linear predictor is at
-the edge of that range can have a score on one side and `NAN` on the other.
+{py:meth}`~superglm.SuperGLM.to_c` writes a fitted model as a self-contained C99 header with one
+function that scores a single row, either via piecewise cubic curves matching
+{py:meth}`~superglm.SuperGLM.predict` to floating-point rounding or via whole-number look-up
+tables never further than `within` from {py:meth}`~superglm.SuperGLM.predict` on the scale of the
+linear predictor; see [Score a fitted model in C](../../how-to/score-a-model-in-c.md). Under a
+link with a restricted linear-predictor domain, such as the inverse or square-root link, a row
+sitting right on the domain boundary can produce a finite score on one side and `NAN` on the
+other.
 
 ```{eval-rst}
 .. autosummary::

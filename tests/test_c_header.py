@@ -104,7 +104,7 @@ void run(int n, const double (*rows)[{len(kinds)}], double *out) {{
 def _arguments(text, X, offset=None):
     """The C arguments of the rows of ``X``, read from nothing but the header's own text."""
     columns = []
-    for name, column in re.findall(r'^ \*   (\w+): "(.*?)"\. ', text, re.M):
+    for name, column in re.findall(r'^ \*   (\w+): "(.*?)", ', text, re.M):
         if column == "(offset)":
             continue
         levels = re.search(rf"^enum \w+_{name}_level {{\n(.*?)}};", text, re.M | re.S)
@@ -192,7 +192,7 @@ def test_blank_rows_and_levels_the_model_never_saw(missing, tmp_path):
     rows.loc[1::5, "area"] = "nowhere"
     rows.loc[2::5, "firm"] = "a new one"
     _same(_scored(model, rows, tmp_path), model.predict(rows))
-    says = dict(re.findall(r'^ \*   (\w+): "\w+"\. (.*)$', model.to_c(), re.M))
+    says = dict(re.findall(r'^ \*   (\w+): "\w+", (.*)$', model.to_c(), re.M))
     assert "one below 0 returns NAN; a blank is SCORE_AREA_MISSING" in says["area"]
     assert "one below 0, as for a blank, returns NAN" in says["firm"]
     # predict refuses these; the header has no number for them.
@@ -357,9 +357,7 @@ def test_an_offset_is_the_last_argument_and_a_term_on_it_reads_it(within, tmp_pa
     assert np.max(np.abs(np.log(got) - np.log(want))) < (within or 1e-12)
     text = model.to_c(within=within)
     assert "double score(double x, double offset)" in text
-    assert re.search(
-        r'offset: "\(offset\)"\. NEON: added to the linear predictor.* curve fitted', text
-    )
+    assert re.search(r'offset: "\(offset\)", added to the linear predictor.* curve fitted', text)
     assert np.isnan(_call(text, [np.zeros(3), [np.inf, -np.inf, np.nan]], tmp_path)).all()
 
 
@@ -398,6 +396,8 @@ def test_a_number_held_at_the_value_with_no_claims(tmp_path):
     want = np.log(model.predict(rows))
     assert np.max(np.abs(np.log(_scored(model, rows, tmp_path)) - want)) < 1e-11
     assert np.max(np.abs(np.log(_scored(model, rows, tmp_path, within=0.01)) - want)) < 0.01
+    says = "a straight line from 0.0; below that it is level, above it carries on straight."
+    assert f'x: "x", {says}' in model.to_c()
 
 
 def _worst(text, X, rng, n=20_000):
@@ -443,7 +443,7 @@ def test_tables_are_never_further_than_they_say(kind, within, tmp_path):
     assert np.nanmax(gap) <= stated
     assert np.nanmax(gap) > 0.3 * stated  # and no looser than it need be
     # Only a curve that is not level past its ends has rows without an answer, past those it states.
-    ends = re.search(r'"x"\. .* score\(\) answers from (\S+) up to (\S+), that', text)
+    ends = re.search(r'"x", .* score\(\) answers from (\S+) up to (\S+), that', text)
     low, high = map(float, ends.groups()) if ends else (-np.inf, np.inf)
     past = (rows["x"] < low - 1e-4) | (rows["x"] > high + 1e-4)
     near = (rows["x"] < low + 1e-4) | (rows["x"] > high - 1e-4)
@@ -460,7 +460,7 @@ def test_a_line_keeps_its_bound_to_its_furthest_whole_number(tmp_path):
     """Far out, a line's product would leave its 64 bits, or its slope's rounding pass the gap."""
     model = _fit([sg.s("x", k=8), sg.term("z", sg.Numeric())])
     text = model.to_c(within=0.01)
-    (ends,) = re.findall(r'"z"\. .* score\(\) answers from (\S+) up to (\S+), that end not', text)
+    (ends,) = re.findall(r'"z", .* score\(\) answers from (\S+) up to (\S+), that end not', text)
     low, high = map(float, ends)
     far = [low, low / 2, np.nextafter(low, -np.inf), np.nextafter(high, 0), high / 2, high]
     rows = pd.DataFrame({"x": 0.0, "z": far})
@@ -930,7 +930,5 @@ def test_a_level_or_straight_side_is_exactly_so():
 def test_the_head_says_where_a_curve_was_fitted_and_what_it_does_past_that(does):
     """A reader would take the curve to stop, or to run on, where it does the other."""
     x = _data()[0]["x"]
-    says = re.search(r'"x"\. (.*)', _fit([PAST[does]]).to_c())[1]
-    assert (
-        f"fitted from {x.min()} to {x.max()}; NEON: below that it {does}, above it {does}." in says
-    )
+    says = re.search(r'"x", (.*)', _fit([PAST[does]]).to_c())[1]
+    assert f"fitted from {x.min()} to {x.max()}; below that it {does}, above it {does}." in says

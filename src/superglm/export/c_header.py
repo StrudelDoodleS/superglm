@@ -1,14 +1,15 @@
-"""NEON: A fitted ``SuperGLM`` as a C99 header that scores one row (``SuperGLM.to_c``).
+"""C99 header exporter for single-row scoring of a fitted ``SuperGLM`` (``SuperGLM.to_c``).
 
-NEON: ``c_text`` writes the header from the parts ``_c_parts.parts_of`` walked: each curve as the
-cubic pieces it is, a number as a line, a factor as a table by level. Both kinds of header read a
-row by ``reading`` and are put together by ``whole_text``. Text from a user's data reaches the file
-through ``said`` and ``_c_parts.Names`` alone.
+``c_text`` validates ``name`` and ``within``, extracts terms via ``_c_parts.parts_of`` and
+dispatches to piecewise-cubic C generation or ``c_tables.fixed_text``. Both routes share
+``whole_text``, ``reading``, ``mean_lines``, ``function``, ``table``, ``number`` and ``said``.
+Text derived from user data reaches the header only through ``said`` and ``_c_parts.Names``.
 
-Not here: the tables of ``within=`` (``c_tables``).
+Not here: whole-number look-up tables for ``within=`` (``c_tables``).
 
-Method: every number is written with the fewest digits, 17 at most, that read back as the same
-float64 (Goldberg 1991, *ACM Comput. Surv.* 23(1), on binary to decimal conversion).
+Method: floating-point constants use Python's shortest round-trip decimal representation (at
+most 17 significant digits), reading back to the identical binary64 value (Goldberg 1991,
+*ACM Comput. Surv.* 23(1)).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from superglm.export._ppform import _EXACTNESS_TOLERANCE
 
 
 def number(value: float) -> str:
-    """NEON: ``value`` as a C constant that reads back as the same float64."""
+    """Format ``value`` as a C ``double`` literal that reads back as the same float64."""
     value = float(value)
     if math.isfinite(value):
         return repr(value)
@@ -38,10 +39,10 @@ def number(value: float) -> str:
 
 
 def said(value: Any) -> str:
-    """NEON: ``value`` as text that can stand in a C comment, whatever it holds.
+    """Sanitise ``value`` into single-line plain ASCII safe inside a C block comment.
 
-    NEON: plain ASCII on one line; every other character, and each that would open or close a
-    comment, start a trigraph or join two lines, is written ``<U+002A>``.
+    Replaces non-printable or non-ASCII characters, comment delimiters (``/*``, ``*/``), trigraph
+    starts (``??``) and backslashes with ``<U+XXXX>`` escapes.
     """
     return re.sub(
         r"[^ -~]|\*(?=/)|/(?=\*)|\?(?=\?)|\\", lambda at: f"<U+{ord(at[0]):04X}>", str(value)
@@ -70,10 +71,11 @@ _MEANS: dict[type, Callable[[Any], str]] = {
 
 
 def mean_lines(model: Any) -> list[str]:
-    """NEON: The C that turns ``eta`` into ``predict``'s mean and returns it.
+    """Return C statements that map ``eta`` through the inverse link and return the predicted mean.
 
-    NEON: in ``base.predicted_mean``'s order: NAN outside the link's domain, the link's own limits
-    on ``eta``, the inverse, then the family's band for means.
+    Follows ``base.predicted_mean``: return ``NAN`` outside the declared ``eta`` domain, clamp
+    ``eta`` to the link's stabilising limits, apply the inverse link, and clamp to the family's
+    working mean range.
     """
     family, link = model._distribution, model._link
     pair = pair_of(family, link)
@@ -100,7 +102,7 @@ def mean_lines(model: Any) -> list[str]:
 
 
 def table(kind: str, name: str, values: Sequence[str]) -> str:
-    """NEON: A C table of ``values``, in lines of at most 100 characters."""
+    """Format ``values`` as a ``static const`` C array declaration wrapped to 100 characters."""
     each = 92 // (max(map(len, values)) + 2)
     lines = [", ".join(values[k : k + each]) for k in range(0, len(values), each)]
     body = ",\n        ".join(lines)
@@ -108,23 +110,24 @@ def table(kind: str, name: str, values: Sequence[str]) -> str:
 
 
 def function(kind: str, name: str, given: str, lines: Sequence[str]) -> str:
-    """NEON: A C function: ``given`` its arguments, ``lines`` its body."""
+    """Format a ``static inline`` C function with signature ``given`` and body ``lines``."""
     return f"\nstatic inline {kind} {name}({given}) {{\n    " + "\n    ".join(lines) + "\n}\n"
 
 
 def whole_text(model: Any, parts: Parts, gap: Sequence[str], before: str, body: list[str]) -> str:
-    """NEON: The file: its head, the levels' names, the functions ``before`` the last, and that one.
+    """Assemble the complete C99 header from its header comment, enums, helpers and scorer body.
 
-    NEON: ``gap`` says how close the file is, and ``body`` works out ``eta``.
+    ``gap`` supplies the comment lines stating accuracy against ``predict()``, ``before`` holds
+    helper definitions emitted before the scorer, and ``body`` computes ``eta`` in the scorer.
     """
-    names, f = parts.names, parts.names.function
+    names, f, count = parts.names, parts.names.function, len(parts.parts)
     lines = [
-        f"NEON: A model fitted with superglm: {said(type(model._distribution).__name__)} family, "
-        f"{type(model._link).__name__}, {len(parts.parts)} terms.",
+        f"Fitted superglm model: {said(type(model._distribution).__name__)} family, "
+        f"{type(model._link).__name__}, {count} term{'s' * (count != 1)}.",
         *gap,
-        "NEON: It returns NAN for a row predict() refuses.",
-        "NEON: Its inputs, in order:",
-        *(f'  {i.name}: "{said(i.column)}". {i.about}.' for i in parts.inputs),
+        "Returns NAN for any row that model.predict() refuses.",
+        "Inputs, in order:",
+        *(f'  {i.name}: "{said(i.column)}", {i.about}.' for i in parts.inputs),
     ]
     text = "/* " + "\n * ".join(lines) + "\n */\n"
     text += f"""#ifndef SUPERGLM_{f}_H
@@ -134,12 +137,12 @@ def whole_text(model: Any, parts: Parts, gap: Sequence[str], before: str, body: 
 #include <stdint.h>
 
 #ifdef __FAST_MATH__
-#error "NEON: compile this file without -ffast-math: it tells blank and refused numbers by NAN"
+#error "Compile this header without -ffast-math: it uses NAN for blank and refused inputs."
 #endif
 """
     for given in parts.inputs:
         if given.names:
-            shown = [*(f'"{said(label)}"' for label in given.labels), "NEON: any other level"]
+            shown = [*(f'"{said(label)}"' for label in given.labels), "any other level"]
             each = [
                 f"    {constant} = {k}{'' if constant == given.names[-1] else ','} /* {label} */\n"
                 for k, (constant, label) in enumerate(zip(given.names, shown))
@@ -151,7 +154,12 @@ def whole_text(model: Any, parts: Parts, gap: Sequence[str], before: str, body: 
 
 
 def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
-    """NEON: A helper, the lines that refuse a row's numbers, and the C each number is read as."""
+    """Return ``(turn_helper, guard_lines, read_exprs)`` for numeric inputs in ``parts``.
+
+    ``turn_helper`` defines the period-wrapping helper when any input is closed, ``guard_lines``
+    rejects non-finite and out-of-range inputs with ``NAN``, and ``read_exprs`` maps each numeric
+    input name to its C expression.
+    """
     numbers, turn = [i for i in parts.inputs if not i.names], parts.names.own("turn")
     bad, read = [], {}
     for i in numbers:
@@ -163,7 +171,7 @@ def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
         read[i.name] = f"{turn}({i.name}, {ends})" if ends else i.name
     lines = [f"if ({' || '.join(bad)}) return NAN;"] if bad else []
     helper = f"""
-/* NEON: x read round a circle that runs from lo to hi. */
+/* Wrap x into (lo, hi] by whole periods of (hi - lo). */
 static inline double {turn}(double x, double lo, double hi) {{
     double back;
     if (x > lo && x <= hi) return x;
@@ -177,7 +185,7 @@ static inline double {turn}(double x, double lo, double hi) {{
 
 
 def _curve(name: str, rows: NDArray, blank: float, piece: str) -> str:
-    """NEON: The function of one curve: its table of cubic pieces, or a line written out."""
+    """Emit a C helper evaluating one curve as piecewise cubics or a single straight line."""
     lines = [f"if (isnan(x)) return {number(blank)};"]
     if len(rows) == 1:
         start, level, slope = map(number, rows[0, :3])
@@ -190,7 +198,7 @@ def _curve(name: str, rows: NDArray, blank: float, piece: str) -> str:
 
 
 def _by_factor(part: Part, by: Input, own: str, names: Names, piece: str) -> str:
-    """NEON: The functions of a curve by factor: one a level that has a curve, and one that chooses."""
+    """Emit per-level curve helpers and a ``switch`` dispatcher for a curve-by-factor term."""
     each = [names.of(k, f"{own[:55]}_") for k in range(1, len(part.curves) + 1)]
     text = "".join(_curve(name, r, part.blank, piece) for name, r in zip(each, part.curves))
     *reads, other = ["0.0" if k < 0 else f"{each[k]}(x)" for k in part.values]
@@ -204,21 +212,21 @@ def _by_factor(part: Part, by: Input, own: str, names: Names, piece: str) -> str
 
 
 def _exact_text(model: Any, parts: Parts) -> str:
-    """NEON: The header with each curve as its own cubic pieces."""
+    """Emit the C99 header evaluating each curve directly as piecewise cubic polynomials."""
     names = parts.names
     says = [
-        f"NEON: {names.function}() gives what model.predict() gives for one row, to rounding: the two",
-        f"NEON: differ by less than {_EXACTNESS_TOLERANCE:g} of the size of the terms added up.",
+        f"{names.function}() returns the single-row prediction of model.predict(), to rounding.",
+        f"The linear predictor agrees within {_EXACTNESS_TOLERANCE:g} of summed term magnitudes.",
     ]
     text, refused, read = reading(parts)
     piece = names.own("piece")
     if any(len(rows) > 1 for part in parts.parts for rows in part.curves):
         text += f"""
-/* NEON: The row of p that holds x, worked out: a start, then the powers of x less the start. */
+/* Find the piece in p containing x and evaluate c0 + t*(c1 + t*(c2 + t*c3)), t = x - start. */
 static inline double {piece}(const double (*p)[5], int n, double x) {{
     int low = 0, half;
     double t;
-    for (; n > 1; n -= half) {{ /* NEON: halved without a branch, which a processor would guess wrong */
+    for (; n > 1; n -= half) {{ /* branchless binary search to avoid branch mispredictions */
         half = n / 2;
         low = x < p[low + half][0] ? low : low + half;
     }}
@@ -248,19 +256,20 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
 
 
 def c_text(model: Any, within: float | None = None, name: str = "score") -> str:
-    """NEON: The header of ``SuperGLM.to_c``."""
+    """Return the C99 header string for ``SuperGLM.to_c``."""
     if not isinstance(name, str) or len(name) > 31 or not is_free(name):
         raise ValueError(
-            "NEON: name= must be a C identifier of at most 31 letters, digits and single underscores "
-            "that starts with a letter, does not end with an underscore and has no meaning of its "
-            f"own in C; got {name!r}"
+            "name= must be a C identifier of at most 31 ASCII letters, digits and single "
+            "underscores, starting with a letter, not ending with an underscore, and not "
+            f"reserved in C, C++ or their standard headers; got {name!r}. Pass a plain name "
+            "such as 'score'."
         )
     if within is not None and not (
         isinstance(within, Real) and not isinstance(within, bool) and 0.0 < within < math.inf
     ):
         raise ValueError(
-            "NEON: within= takes a number above 0, the furthest score() may be from predict() on the "
-            f"scale of the linear predictor; got {within!r}"
+            "within= takes a number above 0 (the maximum gap from predict() on the scale of the "
+            f"linear predictor); got {within!r}. Pass a positive finite float, or omit within=."
         )
     parts = parts_of(model, name)
     if within is None:

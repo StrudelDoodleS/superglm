@@ -1,10 +1,17 @@
-"""NEON: A fitted ``SuperGLM`` as the parts a C header is written from.
+"""Intermediate representation of a fitted ``SuperGLM`` for C99 header export.
 
-NEON: ``parts_of`` walks the model's terms once into ``Parts``: the inputs of the function, under the
-names ``Names`` gives them, and what each term adds to the linear predictor, as polynomials of a
-number or as a value a level. Every value is read from the term's own prediction code, so blanks,
-levels the model never saw and values past a curve's ends are ``predict``'s. A curve is read back
-at as many points a piece as its polynomial has coefficients.
+``parts_of`` walks a fitted model's terms once into ``Parts``, holding the function's
+``Input`` arguments (named safely by ``Names`` and ``is_free``) and one ``Part`` per term
+describing what it adds to the linear predictor as piecewise cubic polynomials or per-level
+values. ``at`` evaluates a polynomial table as the emitted C does, and ``refuse`` builds a
+``NotImplementedError`` for unsupported models or options.
+
+Not here: C source formatting (``c_header``) and whole-number look-up tables (``c_tables``).
+
+Method: every value is read from each term's own prediction code so blanks, unseen levels and
+extrapolation match ``predict()``. Each polynomial piece is recovered on Chebyshev nodes at as
+many points as its degree plus one, followed by one step of iterative refinement, and verified
+against ``predict()``.
 """
 
 from __future__ import annotations
@@ -68,14 +75,15 @@ _IDENTIFIER = re.compile("[A-Za-z](_?[A-Za-z0-9])*")
 
 
 def is_free(name: str) -> bool:
-    """NEON: Whether ``name`` is an identifier that means nothing to C, C++ or their headers."""
+    """Return whether ``name`` is a valid identifier free of C/C++ keywords and header macros."""
     return bool(_IDENTIFIER.fullmatch(name)) and not (name in _RESERVED or _MACRO.fullmatch(name))
 
 
 class Names:
-    """NEON: Gives each thing in the file an identifier of its own, 63 characters at most.
+    """Allocator of unique, safe C/C++ identifiers of at most 63 characters for one header.
 
-    C99 (5.2.4.1) tells two names apart by their first 63 characters.
+    C99 (section 5.2.4.1) guarantees significance only in the first 63 characters of an internal
+    identifier.
     """
 
     def __init__(self, function: str) -> None:
@@ -84,7 +92,12 @@ class Names:
         self.taken = {function, "eta", "sum", "no_answer"}
 
     def of(self, value: Any, before: str = "") -> str:
-        """NEON: ``value`` where that is a free identifier, else its letters and digits and a number."""
+        """Return a unique safe identifier for ``value``, prefixed with ``before`` if given.
+
+        Keeps ``str(value)`` as-is when ``before`` is empty and it is already free; otherwise folds
+        to ASCII alphanumerics (uppercased when ``before`` is uppercase) and appends a suffix on
+        collisions.
+        """
         text = str(value)
         if before or not _IDENTIFIER.fullmatch(text):
             plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
@@ -103,17 +116,18 @@ class Names:
         return name
 
     def own(self, value: Any) -> str:
-        """NEON: A name for ``value`` that starts with the function's."""
+        """Return a unique safe identifier for ``value`` prefixed with the function name."""
         return self.of(value, f"{self.function}_")
 
 
 @dataclass(frozen=True)
 class Input:
-    """NEON: One argument of the function: a number, or a factor's level by its place in ``labels``.
+    """One argument of the C function: a numeric value, or a factor level indexed into ``labels``.
 
-    ``turn`` is the ends a closed curve is read round, ``stops`` the ends past which ``predict``
-    refuses a value and ``most`` the size past which it takes one for no date. ``names`` are the
-    levels' ``enum`` constants, with one more for any other level where the model predicts for it.
+    ``turn`` gives the endpoints of a closed curve's turn, ``stops`` the endpoints past which
+    ``predict()`` refuses a value, and ``most`` the maximum magnitude allowed for a date or
+    duration column. ``names`` holds the ``enum`` constants for ``labels``, plus a trailing
+    constant for unseen levels when the model predicts for them.
     """
 
     column: Hashable
@@ -128,14 +142,16 @@ class Input:
 
 @dataclass(frozen=True)
 class Part:
-    """NEON: What one term adds to the linear predictor.
+    """Contribution of one model term to the linear predictor.
 
-    ``curves`` holds a table a curve: rows of a start and the four coefficients of the powers of
-    ``x - start``, the first row for every value below the second's start, and ``level`` says that
-    it is flat past both ends. ``line`` is None for a curve, and for a plain number how far from its
-    start the rows the fit kept reach, times its slope rounded up to a power of two. ``blank`` is
-    what a blank number adds, NaN where ``predict`` refuses one. ``values`` is a number a level, any
-    other level last. A curve by factor has the factor as ``by`` and in ``values`` each level's curve.
+    ``curves`` holds one ``(m, 5)`` array per curve whose rows are ``[start, c0, c1, c2, c3]`` in
+    powers of ``x - start``, with row 0 covering values below row 1's start; ``level`` marks a
+    curve that is flat past both ends. ``line`` is ``None`` for a curve, and for a ``Numeric``
+    term is the training reach from its start times its slope rounded up to a power of two (``0.0``
+    when rows were not retained or the slope is zero). ``blank`` is the contribution of a blank
+    numeric input, or ``NaN`` when ``predict()`` refuses blanks. ``values`` holds per-level
+    contributions (unseen level last) for a factor term, or curve indices (``-1`` for none) for a
+    curve by factor, which also sets ``by`` to the factor ``Input``.
     """
 
     name: str
@@ -150,7 +166,7 @@ class Part:
 
 @dataclass(frozen=True)
 class Parts:
-    """NEON: A model as its inputs, an offset last, and its terms."""
+    """Exportable model representation: ordered inputs (offset last), terms, intercept and names."""
 
     inputs: tuple[Input, ...]
     parts: tuple[Part, ...]
@@ -160,19 +176,19 @@ class Parts:
 
 
 def refuse(what: str, instead: str) -> NotImplementedError:
-    """NEON: The refusal of a model, or an option, the header cannot hold."""
-    return NotImplementedError(f"NEON: to_c() cannot write {what}. {instead}")
+    """Return a ``NotImplementedError`` explaining why ``what`` cannot be written and what to do."""
+    return NotImplementedError(f"to_c() cannot write {what}. {instead}")
 
 
 def at(rows: NDArray, x: NDArray) -> NDArray:
-    """NEON: The curve ``rows`` at ``x``, as the C evaluates it."""
+    """Evaluate the piecewise cubic table ``rows`` at ``x``, matching the emitted C code."""
     row = rows[np.searchsorted(rows[1:, 0], x, side="right")]
     t = x - row[:, 0]
     return row[:, 1] + t * (row[:, 2] + t * (row[:, 3] + t * row[:, 4]))
 
 
 def _own(model: Any, term: dict[str, Any]) -> tuple[NDArray, NDArray]:
-    """NEON: ``term``'s coefficients, and the centres the fit took off its columns."""
+    """Return ``term``'s fitted coefficients and the column centres subtracted during fitting."""
     from superglm.model.base import prediction_centred_state
 
     centre, own = prediction_centred_state(model.result)[1], term["beta_idx"]
@@ -180,7 +196,7 @@ def _own(model: Any, term: dict[str, Any]) -> tuple[NDArray, NDArray]:
 
 
 def _read_term(model: Any, term: dict[str, Any]) -> Callable[[NDArray], NDArray]:
-    """NEON: What ``predict`` adds for ``term`` at given values of its column."""
+    """Return a callable reproducing ``predict()``'s linear-predictor contribution for ``term``."""
     from superglm.model.base import _centred_term_contribution, _score_prediction_term_exact
 
     centre = _own(model, term)[1]
@@ -195,10 +211,11 @@ def _read_term(model: Any, term: dict[str, Any]) -> Callable[[NDArray], NDArray]
 
 
 def _axis(spec: Any) -> tuple[list[float], tuple[int, int], Any, Any]:
-    """NEON: How a built term's curve runs along its column.
+    """Describe how a fitted curve runs along its covariate axis.
 
-    The places where it may change its polynomial, its two ends first; its degree between them and
-    past the ends; and its ``Input.stops`` and ``Input.turn``.
+    Returns ``(places, (degree, tail_degree), stops, turn)``: break points where the polynomial
+    may change (boundary endpoints first), interior and tail polynomial degrees, and the
+    ``Input.stops`` and ``Input.turn`` endpoints if applicable.
     """
     straight, way = spec._term_kind == "piecewise", getattr(spec, "extrapolation", "extend")
     knots = spec._knots if straight else getattr(spec, "fitted_knots", ())
@@ -218,9 +235,10 @@ def _axis(spec: Any) -> tuple[list[float], tuple[int, int], Any, Any]:
 
 
 def _pieces(name: str, read: Callable[[NDArray], NDArray], axis: tuple, size: float) -> NDArray:
-    """NEON: The rows (``Part.curves``) of ``read``, one table a curve, checked against ``read``.
+    """Recover ``Part.curves`` tables for ``read`` and verify them against ``read`` itself.
 
-    ``axis`` is what ``_axis`` says of the curve, and ``size`` that of what it is added to.
+    ``axis`` is the tuple from ``_axis``, and ``size`` is the reference magnitude of the rest of
+    the linear predictor used to scale the verification tolerance.
     """
     places, degrees, stops, turn = axis
     cuts, held = np.unique(places), places[:2] if stops or turn else (-np.inf, np.inf)
@@ -256,14 +274,14 @@ def _pieces(name: str, read: Callable[[NDArray], NDArray], axis: tuple, size: fl
     size += float(np.max(np.abs(want[:-2])))
     if not np.all(gap <= _EXACTNESS_TOLERANCE * size * far[:, None]):
         raise ValueError(
-            f"NEON: to_c() reads {name!r} as cubic pieces between its knots, and its curve is not: "
-            f"they miss it by up to {np.nanmax(gap):.3g}. Use export_rating_tables() for this model."
+            f"to_c() reads {name!r} as cubic pieces between its knots, but the fitted curve "
+            f"differs from them by up to {np.nanmax(gap):.3g}. Use export_rating_tables() instead."
         )
     return rows
 
 
 def _slope(model: Any, term: dict[str, Any], read: Callable[[NDArray], NDArray]) -> NDArray:
-    """NEON: The rows of a number: a line, level past a value ``predict`` holds the number at."""
+    """Return piecewise-linear rows for a ``Numeric`` term, flat past any clamping endpoint."""
     (slope, *_), (centre, *_) = _own(model, term)
     low, high = term["spec"]._centred_values(np.array([-math.inf, math.inf]))
     first = next((end for end in (low, high) if np.isfinite(end)), centre)
@@ -272,12 +290,12 @@ def _slope(model: Any, term: dict[str, Any], read: Callable[[NDArray], NDArray])
 
 
 def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) -> Part:
-    """NEON: The part of a term on a number: a slope, or a curve as cubic pieces."""
+    """Build a ``Part`` for a numeric term: either a straight line or a piecewise cubic curve."""
     spec, column, read = term["spec"], term["name"], _read_term(model, term)
     unit, stops, turn, line = getattr(spec, "_dates_in", None), None, None, None
     about = ""
     if unit is not None:  # the fit does not keep which of the two a column held
-        about = f"NEON: a date, counted in {unit!r} from 1970-01-01, or a duration in {unit!r}; "
+        about = f"a date, counted in {unit!r} from 1970-01-01, or a duration in {unit!r}; "
     if type(spec) is Numeric:
         rows, line = _slope(model, term, read), 0.0
         if model._dm is not None:  # a fit that released its rows does not know where they ended
@@ -286,22 +304,25 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
             far = float(np.max(np.abs(held - rows[0, 0])))
             line = math.ldexp(far, math.ceil(math.log2(slope))) if slope else 0.0
         tails = [int(row[2] != 0.0) for row in rows[[0, -1]]]
-        about += "NEON: a straight line"
+        about += "a straight line"
+        for k, way in ((0, "from"), (-1, "to")):
+            if len(rows) > 1 and not tails[k]:
+                about += f" {way} {float(rows[k, 0])!r}"
     else:
         axis = _, (degree, tail), stops, turn = _axis(spec)
         if degree > 3:
             what = f"{column!r}, a curve of degree {degree}"
             raise refuse(what, "Refit it with degree 3 or less.")
         rows, tails = _pieces(column, read, axis, size)[0], [tail, tail]
-        about += f"NEON: a curve fitted from {float(rows[0, 0])!r} to {float(rows[-1, 0])!r}"
+        about += f"a curve fitted from {float(rows[0, 0])!r} to {float(rows[-1, 0])!r}"
     if stops is not None:
-        about += "; NEON: a value outside it returns NAN"
+        about += "; values outside this range return NAN"
     elif turn is not None:
-        about += "; NEON: a value outside it is read round the circle"
+        about += "; values outside this range wrap round into it"
     elif len(rows) == 1:
         about += " at every value"
     else:
-        about += f"; NEON: below that it {_PAST[tails[0]]}, above it {_PAST[tails[1]]}"
+        about += f"; below that it {_PAST[tails[0]]}, above it {_PAST[tails[1]]}"
     blank = math.nan
     if takes_blanks(spec):
         blank = float(read(np.array([math.nan]))[0])
@@ -314,7 +335,7 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
 
 
 def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
-    """NEON: ``read`` at each of ``labels``, NaN for one that ``predict`` refuses."""
+    """Evaluate ``read`` at each label in ``labels``, returning ``NaN`` for refused labels."""
     try:
         return np.asarray(read(pd.Series(labels, dtype=object).to_numpy()), dtype=float).tolist()
     except ValueError:
@@ -322,7 +343,7 @@ def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
 
 
 def _level_part(model: Any, term: dict[str, Any], names: Names) -> Part:
-    """NEON: The part of a factor, an ordered term or a random effect: a value a level."""
+    """Build a ``Part`` of per-level values for a categorical, ordered or random-effect term."""
     column, read = term["name"], _read_term(model, term)
     labels = list(model.term_inference(column, with_se=False).levels)
     known = [(k, v) for k, v in zip(labels, _by_level(read, labels)) if not math.isnan(v)]
@@ -331,7 +352,7 @@ def _level_part(model: Any, term: dict[str, Any], names: Names) -> Part:
     before = f"{names.function}_{name}_"[:40].upper()
     shown = [label for label, _ in known]
     constants = [names.of(label, before) for label in shown]
-    about = f"NEON: one of the {len(known)} levels named below"
+    about = f"one of the {len(known)} levels named below"
     if math.isnan(other):
         about += "; any other number returns NAN"
     else:
@@ -345,7 +366,7 @@ def _level_part(model: Any, term: dict[str, Any], names: Names) -> Part:
 
 
 def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) -> Part:
-    """NEON: The part of a curve by factor: a curve for each level that has one."""
+    """Build a ``Part`` for a curve-by-factor interaction, with one curve per active level."""
     ispec, own = term["spec"], _own(model, term)[0]
     number, factor = (inputs[column] for column in ispec.parent_names)
     places, degrees, *_ = _axis(ispec._spline_spec)
@@ -368,7 +389,7 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
 
 
 def parts_of(model: Any, function: str) -> Parts:
-    """NEON: Walk the fitted ``model``'s terms once, refusing by name what the header cannot hold."""
+    """Extract ``Parts`` from a fitted ``SuperGLM``, refusing unsupported terms by name."""
     from superglm.export.rating_tables import _fit_used_offset
     from superglm.model.base import _prediction_plan, prediction_centred_state
 
@@ -405,6 +426,6 @@ def parts_of(model: Any, function: str) -> Parts:
             parts.append(_factor_part(model, term, inputs, abs(intercept)))
     if offset:
         given = inputs.pop(OFFSET, Input(OFFSET, "offset", ""))
-        about = "NEON: added to the linear predictor, as predict(offset=)"
+        about = "added to the linear predictor, as in predict(offset=)"
         inputs[OFFSET] = replace(given, about=f"{about}; {given.about}" if given.about else about)
     return Parts(tuple(inputs.values()), tuple(parts), float(intercept), offset, names)

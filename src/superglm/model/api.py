@@ -540,38 +540,53 @@ class SuperGLM:
         return python_text(self)
 
     def to_c(self, *, within: float | None = None, name: str = "score") -> str:
-        """NEON: The model as a C header with one function that scores one row.
+        """Return the fitted model as a self-contained C99 header that scores one row.
 
-        ``Path("score.h").write_text(model.to_c())`` writes ``double score(double age, int area)``:
-        an argument a column, in the order of the model's terms, a number as a ``double`` and a
-        factor as the ``enum`` value of its level. A model fitted with an offset takes ``double
-        offset`` last. The function returns what :meth:`predict` returns for the row. A blank
-        number is ``NAN``, a blank factor its own level where the model has one, and a row
-        :meth:`predict` refuses returns ``NAN``.
+        Use this when a compiled C or C++ program, another language calling C, or a small device
+        needs single-row predictions matching :meth:`predict` in nanoseconds without Python; for
+        scoring DataFrames in Python, keep using :meth:`predict`. By default each curve is written
+        as piecewise cubic polynomials matching :meth:`predict` to floating-point rounding; pass
+        ``within`` to write whole-number look-up tables with a proven maximum gap on the scale of
+        the linear predictor, together with a whole-number core function.
+
+        Writing the returned string to ``score.h`` (avoid standard C header names such as
+        ``math.h`` or ``signal.h``) defines ``double score(...)`` (or ``name``) with one argument
+        per input column in term order: ``double`` for numeric terms and curves, ``int`` using the
+        header's ``enum`` constants for factor levels, and ``double offset`` last if fitted with
+        an offset. The function returns the mean prediction after the inverse link. Pass ``NAN``
+        for a blank numeric input and the header's blank level constant for a blank factor where
+        the model supports blanks; any row that :meth:`predict` refuses returns ``NAN``. The
+        header needs only ``<math.h>`` and ``<stdint.h>``, allocates no memory, holds no state
+        (thread-safe), compiles as C99 or C++, and refuses ``-ffast-math``.
 
         Parameters
         ----------
         within : float, optional
-            Write each curve as a look-up table of whole numbers instead, never further than this
-            from :meth:`predict` on the scale of the linear predictor: the prediction itself under
-            the identity link, about ``100 * within`` per cent of it under a log link. The header
-            states the largest gap there can be, before an offset is added, and holds a second
-            function that takes and returns whole numbers only. A curve that is not level past its
-            ends returns ``NAN`` outside the range the header gives for it, which is the curve's own
-            to the end of a cell.
-        name : str
-            The name of the function, a C identifier.
+            Write each curve as a look-up table of whole numbers instead, never further than
+            ``within`` from :meth:`predict` on the scale of the linear predictor (the prediction
+            itself under the identity link, and about ``100 * within`` per cent of it under a log
+            link). The header states the actual largest gap (computed over every input, before
+            any offset is added) and also defines ``<name>_core()`` in whole numbers only. A curve
+            that is not flat past its ends returns ``NAN`` outside the range stated in the header,
+            which extends the fitted range to the end of its outer cell.
+        name : str, default "score"
+            Name of the generated C scoring function: a free C identifier of at most 31
+            characters.
 
         Returns
         -------
         str
-            The text of the header: C99, which C++ compilers read too, with no other file needed.
+            Text of the self-contained C99 header (also valid C++).
 
         Raises
         ------
         NotImplementedError
-            For a model the header cannot hold: any interaction but a curve by factor, a curve by
-            factor beside ``within``, a link or a term class that is not superglm's own.
+            If the model contains interactions other than a curve by factor, a curve by factor
+            with ``within`` set, a curve of degree above 3, or a link or term class not shipped
+            by superglm.
+        ValueError
+            If ``name`` is not a free C identifier, ``within`` is not a positive finite number,
+            or the requested ``within`` exceeds the cell limit or 32-bit whole-number precision.
 
         Examples
         --------

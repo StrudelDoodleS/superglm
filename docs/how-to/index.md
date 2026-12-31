@@ -22,6 +22,7 @@ compare-models-on-holdout
 read-a-summary-and-plot-effects
 how-sure-is-a-quote
 deploy-a-fitted-model
+score-a-model-in-c
 export-distributional-rating-tables
 screen-interactions
 fit-a-distributional-model

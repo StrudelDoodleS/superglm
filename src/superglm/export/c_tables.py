@@ -1,12 +1,15 @@
-"""NEON: The look-up tables of ``SuperGLM.to_c(within=)``: whole numbers, with a proven largest gap.
+"""Whole-number look-up tables for ``SuperGLM.to_c(within=)`` with a guaranteed maximum gap.
 
-NEON: ``fixed_text`` writes the header from the parts ``_c_parts.parts_of`` walked. A number comes
-in as the whole number of cells it lies above zero, so its cell is the top bits of any finer whole
-number, and each cell holds the middle of the values its curve takes there: no constant is nearer
-to all of them, and the gap is half their spread.
+``fixed_text`` builds the C99 header from ``_c_parts.Parts``, allocating the error budget across
+curves via ``share``, quantising each curve into a ``Table`` via ``tabulate`` and ``spread``,
+and emitting both the floating-point wrapper and the whole-number core. Each numeric input is
+indexed as the whole number of power-of-two cells above an origin, and each cell stores the
+midpoint of its curve's values on that interval so the cell error is half the spread.
 
-Method: the spread is worked out, not sampled. A cubic has its largest and smallest value on an
-interval at an end or at a root of its derivative.
+Not here: piecewise-cubic export and shared header assembly (``c_header``).
+
+Method: cell spreads are computed analytically, not sampled; a cubic attains its extrema on an
+interval at the endpoints or at a root of its quadratic derivative.
 """
 
 from __future__ import annotations
@@ -32,12 +35,13 @@ _MOST_CELLS = 2**20
 
 @dataclass(frozen=True)
 class Table:
-    """NEON: What one term on a number adds, by the cell ``2**-bits`` wide it is in from ``origin``.
+    """Quantised look-up representation of one numeric term on cells of width ``2**-bits``.
 
-    ``first`` and ``last`` are the cells with an answer of their own, and ``past`` what is added
-    below and above them, None where there is no answer. ``middle`` is the middle of a curve's
-    values on each cell, and ``gap`` the furthest it is from any of them; a plain number has no
-    cells, and ``line`` is the C of its line.
+    Cell index ``k`` covers ``[origin + k * 2**-bits, origin + (k + 1) * 2**-bits)`` for
+    ``first <= k <= last``. ``past`` gives the constant values added below ``first`` and above
+    ``last`` (``None`` where the term has no answer). ``middle`` holds each cell's midpoint value
+    and ``gap`` is the maximum error across all cells; a ``Numeric`` term leaves ``middle`` empty
+    and stores its whole-number linear expression in ``line``.
     """
 
     bits: int
@@ -51,10 +55,10 @@ class Table:
 
 
 def spread(rows: NDArray, edges: NDArray) -> tuple[NDArray, NDArray]:
-    """NEON: The smallest and largest value of the curve ``rows`` between neighbours in ``edges``.
+    """Return ``(low, high)`` extrema of piecewise cubic ``rows`` on each cell of ``edges``.
 
-    A cell holds its lower edge and not its upper one, where a jump may start: each piece is read up
-    to its own end.
+    Cells are half-open ``[edges[i], edges[i + 1])`` so a jump starting at an upper edge belongs
+    only to the following cell; each polynomial piece is evaluated up to its own right endpoint.
     """
     starts = rows[1:, 0]
     cuts = np.union1d(edges, starts[(starts > edges[0]) & (starts < edges[-1])])
@@ -71,7 +75,7 @@ def spread(rows: NDArray, edges: NDArray) -> tuple[NDArray, NDArray]:
 
 
 def tabulate(part: Part, bits: int) -> Table:
-    """NEON: The curve of ``part`` as a table of cells ``2**-bits`` wide."""
+    """Quantise ``part``'s curve onto a ``Table`` of cells of width ``2**-bits``."""
     rows, width = part.curves[0], 2.0**-bits
     ends = np.array(part.read.stops or rows[[0, -1], 0])
     origin = 0.0 if np.max(np.abs(ends)) / width < 2**30 else math.floor(ends[0] / width) * width
@@ -84,9 +88,10 @@ def tabulate(part: Part, bits: int) -> Table:
 
 
 def share(parts: list[Part], allowed: float) -> list[Table]:
-    """NEON: The curves' tables, whose gaps add to ``allowed`` or less.
+    """Build one ``Table`` per curve in ``parts`` whose gaps sum to at most ``allowed``.
 
-    The curve whose gap is largest for its number of cells has its cells halved until they do.
+    Greedily halves the cell width of whichever curve has the largest ``gap / n_cells`` ratio
+    until the total gap fits within ``allowed``, raising ``ValueError`` above ``_MOST_CELLS``.
     """
     spans = [part.curves[0][-1, 0] - part.curves[0][0, 0] or 1.0 for part in parts]
     tables = [tabulate(part, -math.ceil(math.log2(span))) for part, span in zip(parts, spans)]
@@ -99,22 +104,22 @@ def share(parts: list[Part], allowed: float) -> list[Table]:
 
 
 def _too_many(part: Part, table: Table) -> str:
-    """NEON: Why ``part`` needs more cells than those of ``table``, too many already, and what to do."""
+    """Explain why ``part`` exceeded ``_MOST_CELLS`` cells and what the caller can change."""
     starts, values = part.curves[0][1:, :2].T
     jumps = np.abs(values - at(part.curves[0], np.nextafter(starts, -np.inf)))
     jumps[np.ldexp(starts - table.origin, table.bits) % 1.0 == 0.0] = 0.0  # between two cells
-    text = f"NEON: to_c(within=) needs more than {_MOST_CELLS:,} cells for {part.name!r}"
+    text = f"to_c(within=) needs more than {_MOST_CELLS:,} cells for {part.name!r}"
     if jumps.max() <= table.gap:
-        return f"{text}. Give a larger within=, or leave it out for the exact curves."
+        return f"{text}. Pass a larger within=, or omit within= to write piecewise cubic curves."
     return (
-        f"{text}: its curve jumps at {starts[np.argmax(jumps)]:.12g}, and a cell can end there only "
-        "if that is a whole number, a half, a quarter and so on. Refit it with the jump at such a "
-        "value, or leave within= out for the exact curves."
+        f"{text}: its curve jumps at {starts[np.argmax(jumps)]:.12g}, and a cell can end there "
+        "only if that is a whole number, a half, a quarter and so on. Refit with the jump at "
+        "such a value, or omit within= to write piecewise cubic curves."
     )
 
 
 def _peak(part: Part) -> float:
-    """NEON: The largest size of what ``part`` adds between its ends."""
+    """Return the maximum absolute contribution of ``part`` across its levels, blank and curves."""
     values = [part.blank, *part.values]
     for rows in part.curves:
         values += rows[:, 1].tolist()
@@ -126,12 +131,12 @@ def _peak(part: Part) -> float:
 def _unit(
     peaks: list[float], lines: list[float], total: float, halves: int, within: float
 ) -> tuple[int, str]:
-    """NEON: How many binary places the whole numbers have, and the C type of the tables.
+    """Choose binary fractional places and C storage type (``int16_t`` or ``int32_t``) for tables.
 
-    NEON: rounding takes a sixteenth of ``within`` at most, which adds a fifteenth to the cells, and
-    keeps the numbers short. Where 16 bits cannot do that they are still taken while rounding is
-    under half of ``within``: up to twice the cells, at half the bytes. ``total`` is the size of
-    the whole predictor, and ``lines`` how far each plain number's line has to reach.
+    Targets rounding error at most ``within / 16`` (keeping tables compact), but keeps ``int16_t``
+    whenever its rounding error stays below ``within / 2`` (at most twice the cells for half the
+    bytes). ``total`` is the predictor's summed term magnitude and ``lines`` gives each
+    ``Numeric`` term's slope-weighted reach.
     """
     top = max(peaks, default=0.0)
     # A line's input is counted in steps of a power of two (``_line``), and 2**30 have an answer.
@@ -139,8 +144,9 @@ def _unit(
     least = max(8.0 * halves * 2.0**-room, 4.0 * _EXACTNESS_TOLERANCE * total)
     if within < least:
         raise ValueError(
-            f"NEON: within={within:g} is finer than whole numbers of 32 bits hold for predictions of "
-            f"this size. Give {_rounded_up(least)} or more, or leave within= out for the exact curves."
+            f"within={within:g} is finer than whole numbers of 32 bits can hold for predictions of "
+            f"this size. Give {_rounded_up(least)} or more, or omit within= to write piecewise "
+            "cubic curves."
         )
     places = math.ceil(math.log2(8.0 * halves / within))
     # A cell at an end holds some of the curve past it, so its middle may top the peak by ``within``.
@@ -151,15 +157,15 @@ def _unit(
 
 
 def _rounded_up(value: float) -> str:
-    """NEON: ``value`` in six digits, rounded up."""
+    """Format ``value`` rounded up to six significant decimal digits."""
     return repr(float(Context(prec=6, rounding=ROUND_CEILING).create_decimal(value)))
 
 
 def _line(part: Part, unit: float) -> Table:
-    """NEON: A plain number: a line in whole numbers, its input in steps worth ``unit`` at most.
+    """Represent a ``Numeric`` term as a whole-number line with input steps worth at most ``unit``.
 
-    The slope is a whole number over a power of two, rounded by half at most, so that many cells
-    away it costs half a unit; and the slope and the cells are 31 bits each, so 64 hold the product.
+    Quantises the slope as a 31-bit integer over ``2**30`` (at most half a unit of rounding across
+    ``2**30`` cells), so the 31-bit slope and 31-bit cell offset multiply without 64-bit overflow.
     """
     rows = part.curves[0]
     start, level, slope = rows[np.argmax(np.abs(rows[:, 2])), :3].tolist()
@@ -180,7 +186,7 @@ def _line(part: Part, unit: float) -> Table:
 
 
 def _adding(part: Part, each: Table, name: str, unit: float, blank: str) -> str:
-    """NEON: The C that adds one number's part to the sum."""
+    """Emit the C ``if/else`` chain adding one numeric term's whole-number value to ``sum``."""
     x, held = part.read.name, None if math.isnan(part.blank) else part.blank
     tests = f"== {blank}", f"< {each.first}", f"> {each.last}"
     chain = [
@@ -192,12 +198,14 @@ def _adding(part: Part, each: Table, name: str, unit: float, blank: str) -> str:
 
 
 def fixed_text(model: Any, parts: Parts, within: float) -> str:
-    """NEON: The header with each curve as a table of whole numbers, at most ``within`` from ``predict``."""
+    """Emit the C99 header with whole-number look-up tables within ``within`` of ``predict()``."""
     names, f = parts.names, parts.names.function
     for part in parts.parts:
         if part.by is not None:
             what = f"the curve by factor {part.name!r} as a look-up table"
-            raise refuse(what, "Leave within= out for the exact curves, or refit without it.")
+            raise refuse(
+                what, "Leave within= out to write piecewise cubic curves, or refit without it."
+            )
     curves = [part for part in parts.parts if part.curves and part.line is None]
     lines = [part.line for part in parts.parts if part.line is not None]
     peaks = [_peak(part) for part in parts.parts]
@@ -256,9 +264,9 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
     whole = "".join(f"int32_t {i.name}, " for i in order)
     body = [*first, "*no_answer = 0;", *steps, "return sum;"]
     text += f"""
-static const int32_t {blank} = INT32_MIN; /* NEON: a blank number, as {core}() takes it */
+static const int32_t {blank} = INT32_MIN; /* blank input for {core}() */
 {function("int64_t", core, f"{whole}int *no_answer", body)}
-/* NEON: The cell x is in: x times scale, rounded down, or the nearest whole number there is. */
+/* Cell index floor(x * scale), clamped to [-2147483647, 2147483647]; NAN maps to blank. */
 static inline int32_t {cells}(double x, double scale) {{
     double y = x * scale;
     int32_t k;
@@ -266,7 +274,7 @@ static inline int32_t {cells}(double x, double scale) {{
     if (y <= -{_WORD}.0) return -{_WORD};
     if (y >= {_WORD}.0) return {_WORD};
     k = (int32_t)y;
-    /* NEON: a value just below 0 is in the cell below it, even where the product rounds to 0. */
+    /* Any x < 0 belongs to cell -1 or below, even when x * scale rounds to 0. */
     return k - ((y < k) | ((x < 0.0) & (k == 0)));
 }}
 """
@@ -283,14 +291,14 @@ static inline int32_t {cells}(double x, double scale) {{
             means = f"{100 * np.expm1(bound):.3g} per cent of the prediction"
     before = ", before the offset is added" if parts.offset else ""
     says = [
-        f"NEON: {f}() is never further than {bound!r} from model.predict() on the scale of the linear",
-        f"NEON: predictor ({means}){before}: worked out for every input, not sampled.",
-        f"NEON: {core}() is the same model in whole numbers only: it returns the linear predictor in",
-        f"NEON: units of {number(unit)}, and sets no_answer to 1 where there is none.",
-        f"NEON: Before it calls {core}(), {f}() returns NAN for an infinite number or one outside",
-        "NEON: ends that say so, reads a closed curve's number round its circle, gives a blank number",
-        f"NEON: as {blank}, and holds the cell of any other between -{_WORD} and {_WORD}.",
+        f"{f}() is never further than {bound!r} from model.predict() on the scale of",
+        f"the linear predictor ({means}){before}; proved for every input, not sampled.",
+        f"{core}() is the same model in whole numbers only.",
+        f"It returns the linear predictor in units of {number(unit)}, or sets *no_answer to 1.",
+        f"Before calling {core}(), {f}() returns NAN for infinities and refused inputs,",
+        "wraps closed curves into their period, and maps NAN to the blank sentinel",
+        f"{blank}; other cell indices are clamped to [-{_WORD}, {_WORD}].",
     ]
     if parts.offset:
-        says.append(f"NEON: The offset is added after {core}(), whose sum does not hold it.")
+        says.append(f"The offset is added after {core}() and is not included in its sum.")
     return whole_text(model, replace(parts, inputs=tuple(inputs.values())), says, text, body)

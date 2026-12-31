@@ -61,6 +61,8 @@ and batch scoring accept `None`, `NaN`, `pd.NA` and Polars `null` alike (see
 A saved Gaussian model fitted with `fit_reml()` also holds what `update()` needs
 to refit from new rows alone (see
 [Refit a model each night from the new rows alone](update-with-new-rows.md)).
+To score single rows without Python in C or C++, export a self-contained C99
+header with `to_c()` (see [Score a fitted model in C](score-a-model-in-c.md)).
 
 > **Upgrading from 0.45 or earlier:** models pickled on 0.45 or earlier with a
 > high-cardinality `Categorical` or `RandomEffect` (>100 retained levels)

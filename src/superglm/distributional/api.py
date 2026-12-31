@@ -2856,10 +2856,15 @@ class SuperLSS:
         return python_text(self)
 
     def to_c(self, **options: Any) -> str:
-        """NEON: Not built yet for a ``SuperLSS``; ``SuperGLM.to_c`` writes a model of the mean as C."""
+        """Raise ``NotImplementedError``; C header export is not yet supported for ``SuperLSS``.
+
+        Use :meth:`export_rating_tables` to export per-parameter rating tables, or fit a
+        single-predictor mean model with :meth:`~superglm.SuperGLM.to_c`.
+        """
         raise NotImplementedError(
-            "NEON: to_c() writes a SuperGLM, and a SuperLSS has a predictor for each parameter. Use "
-            "export_rating_tables() for a table of each, or fit the mean with a SuperGLM."
+            "SuperLSS.to_c() is not supported yet because a SuperLSS has a separate predictor for "
+            "each distribution parameter. Use export_rating_tables() to export per-parameter "
+            "tables, or fit the mean with SuperGLM.to_c()."
         )
 
     def summary(
