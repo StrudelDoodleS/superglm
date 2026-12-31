@@ -50,6 +50,7 @@ from superglm.solvers._structured.operators import (
 from superglm.solvers._structured.state import (
     StructuredLinearSystemState,
 )
+from superglm.solvers.dispersion import model_weight_semantics, observation_count
 from superglm.solvers.rank import (
     RankDecomposition,
     SharedDirections,
@@ -287,8 +288,17 @@ def _legacy_rank_state(model, solver, W: NDArray):
     return design, active_groups, centered, coefficient_rank, profile_rank, data_rank
 
 
+def _observations(model) -> float:
+    """Return the training rows' observation count under ``model``'s weight semantics."""
+    return observation_count(model._fit_weights, weight_semantics=model_weight_semantics(model))
+
+
 def _legacy_active_state(model, solver, W: NDArray):
-    """Rebuild old fit inference with grouped, centered coefficient algebra."""
+    """Rebuild inference geometry with grouped, centred coefficient algebra.
+
+    Returns the influence as a zero-argument callable (or ``None`` when no column is active)
+    because most callers do not read it.
+    """
     from superglm.solvers.centered_system import centered_penalty_factor, grouped_weighted_factor
 
     design, active_groups, centered, coefficient_rank, profile_rank, data_rank = _legacy_rank_state(
@@ -305,7 +315,7 @@ def _legacy_active_state(model, solver, W: NDArray):
             _public_augmented_covariance(model, augmented, active_groups),
             np.empty((0, 0)),
             np.empty((0, 0)),
-            (np.empty(0), None),
+            None,
             data_rank,
         )
     _, xtw1, _, _ = centered.raw_weighted_moments()
@@ -327,13 +337,14 @@ def _legacy_active_state(model, solver, W: NDArray):
         augmented,
         centered.data_gram,
         profile_inverse,
-        influence_diagonals(
+        lambda: influence_diagonals(
             profile_rank,
             profile_inverse,
             centered.data_gram,
             centered.penalty,
             lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
             partial(centered_penalty_factor, centered),
+            _observations(model),
         ),
         data_rank,
     )
@@ -392,12 +403,13 @@ def face_record_at(model, W: NDArray):
             ),
             design.n,
         )
-    feature_edf, feature_edf1 = _feature_edf(
+    feature_edf, feature_edf1, slope_edf = _feature_edf(
         centered,
         augmented if face is None else face_augmented,
         factor if face is None else projected_rows,
         face,
         data_rows=lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
+        observations=_observations(model),
     )
     feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
     feature_edf.setflags(write=False)
@@ -417,6 +429,7 @@ def face_record_at(model, W: NDArray):
         face_augmented=face_augmented,
         face_coefficient=face_coefficient,
         feature_edf1=feature_edf1,
+        slope_edf=slope_edf,
     )
 
 
@@ -1280,9 +1293,16 @@ def _free_inference_info(model):
             "coefficient_estimable": _record_coefficient_mask(model),
         }
 
-    X_active, active_groups, inverse, augmented, data_gram, profile_inverse, shares, data_rank = (
-        _legacy_active_state(model, solver, W)
-    )
+    (
+        X_active,
+        active_groups,
+        inverse,
+        augmented,
+        data_gram,
+        profile_inverse,
+        influence,
+        data_rank,
+    ) = _legacy_active_state(model, solver, W)
     if X_active.p == 0:
         return {
             "W": W,
@@ -1296,7 +1316,7 @@ def _free_inference_info(model):
             "coefficient_estimable": np.zeros(len(solver.beta), dtype=bool),
         }
 
-    edf, edf1 = shares
+    edf, edf1, slope_edf = influence()
     if edf1 is None:
         edf1 = 2.0 * edf - diagonal_of_square(profile_inverse @ data_gram)
 
@@ -1321,6 +1341,7 @@ def _free_inference_info(model):
         "R_a": R_a,
         "edf": edf,
         "edf1": edf1,
+        "slope_edf": slope_edf,
         "group_edf_map": group_edf_map,
         "coefficient_estimable": coefficient_estimable,
     }

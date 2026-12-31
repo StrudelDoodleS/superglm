@@ -3194,9 +3194,9 @@ class TestDirectSolverBasic:
         real_edf = irls_direct_finalise._feature_edf
 
         def recorded(*args, **kwargs):
-            edf, edf1 = real_edf(*args, **kwargs)
-            traces.append(edf.copy())
-            return edf, edf1
+            read = real_edf(*args, **kwargs)
+            traces.append(read.edf.copy())
+            return read
 
         monkeypatch.setattr(irls_direct_finalise, "_feature_edf", recorded)
         rng = np.random.default_rng(3)
@@ -3530,7 +3530,7 @@ class TestDirectSolverBasic:
         centered = SimpleNamespace(data_gram=data.T @ data + 0.5, hessian=hessian, penalty=penalty)
         decomposition = _face_decomposition(hessian, face, lambda: factor, len(data))
         assert decomposition.method == "qr_svd"
-        edf, _ = _feature_edf(centered, decomposition, lambda exponent=0: data @ face, face)
+        edf, *_ = _feature_edf(centered, decomposition, lambda exponent=0: data @ face, face)
         on_face = (factor @ face).T @ (factor @ face)
         exact = np.diag(face @ np.linalg.solve(on_face, (data @ face).T @ (data @ face)) @ face.T)
         # an inverse's forward error, kappa eps, on entries of order max |exact|
@@ -3572,7 +3572,7 @@ class TestDirectSolverBasic:
 
         certified = _face_decomposition(scale * (factor.T @ factor), face, scaled_factor, len(data))
         assert certified.method != "qr_svd"
-        edf, _ = _feature_edf(centered, certified, projected_rows, face)
+        edf, *_ = _feature_edf(centered, certified, projected_rows, face)
         on_face = (factor @ face).T @ (factor @ face)
         exact = np.diag(face @ np.linalg.solve(on_face, (data @ face).T @ (data @ face)) @ face.T)
         # an inverse's forward error, kappa eps, on entries of order max |exact|

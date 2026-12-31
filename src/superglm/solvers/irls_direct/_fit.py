@@ -367,7 +367,7 @@ def _certify_centered_factor(
     (``grouped_augmented_factor_rhs``), whose rows mix data and penalty.  The
     cache returns that one to a later call without a response, so a reader
     takes ``F``'s Gram, as a face decomposition does, and never its rows: the
-    face's EDF reads its own projected rows (``_finalise._face_factor_edf``).
+    face's EDF reads its own projected rows (``rank.influence_on_basis``).
     """
     if _fisher_data_reuse is not None:
         _fisher_data_reuse.clear()

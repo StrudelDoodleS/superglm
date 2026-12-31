@@ -278,7 +278,7 @@ class TestMonotoneEdgeOfRange:
         ``test_irls_direct``'s face tests.  Mutation: keeping every face Gram
         that factors (no ``_face_formation_unresolved``) publishes EDF 0.05
         and 0.15 off that trace, reading the EDF off the face Gram (no
-        ``_face_factor_edf``) 0.05 and 0.31, against bounds near 2e-6.
+        ``influence_on_basis``) 0.05 and 0.31, against bounds near 2e-6.
         """
         import superglm.solvers.irls_direct._finalise as irls_finalise
         from superglm._roundoff import gamma

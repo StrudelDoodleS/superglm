@@ -56,7 +56,7 @@ from superglm.solvers.clip_rows import (
     note_solve,
     published_rows,
 )
-from superglm.solvers.dispersion import hat_diagonal, training_divisor
+from superglm.solvers.dispersion import hat_diagonal, observation_count, training_divisor
 from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _irls_objective_relative_change,
@@ -2438,7 +2438,7 @@ def _fit_pirls_inner(
     group_edf = {group.name: 0.0 for group in groups}
 
     if has_inference_curvature:
-        selected_edf, selected_edf1 = influence_diagonals(
+        selected_edf, selected_edf1, slope_edf = influence_diagonals(
             augmented_rank,
             augmented_rank.pseudo_inverse(),
             centered.data_gram,
@@ -2447,6 +2447,7 @@ def _fit_pirls_inner(
                 selected_dm, W_final, center=centre, center_lo=centre_lo
             ),
             penalty_rows or (lambda: penalty_factor(centered.penalty)),
+            observation_count(weights, weight_semantics=weight_semantics),
         )
         selected_edf[np.abs(selected_edf) < 100.0 * np.finfo(float).eps] = 0.0
         feature_edf[selected_columns] = selected_edf
@@ -2457,7 +2458,7 @@ def _fit_pirls_inner(
         ):
             group_edf[original_group.name] = float(np.sum(selected_edf[selected_group.sl]))
     else:
-        selected_edf1 = augmented_rank.solved_shares()
+        selected_edf1, slope_edf = augmented_rank.solved_shares(), None
         # Breheny & Huang (2009) group-lasso EDF.  ``p_g`` reads
         # ``GroupSlice.penalty_size``, as the ``sqrt(p_g)`` weight does.  The
         # per-column share divides by the emitted width, so the columns sum
@@ -2499,6 +2500,7 @@ def _fit_pirls_inner(
         coefficient=coefficient_rank,
         feature_edf=feature_edf,
         feature_edf1=feature_edf1,
+        slope_edf=slope_edf,
         group_edf=group_edf,
         objective_loss=None,
         covariance_policy="rule_free",

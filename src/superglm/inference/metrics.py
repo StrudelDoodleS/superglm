@@ -115,6 +115,7 @@ from superglm.solvers.rank import (
     diagonal_of_square,
     face_pseudo_inverse,
     influence_diagonals,
+    influence_on_face,
     selected_group_name_set,
     streamed_weighted_factor,
 )
@@ -276,6 +277,38 @@ def _certified_data_rank(
         rows=rows if isinstance(design, DesignMatrix) else 2 * rows,
         psd_by_construction=True,
         certify=not np.any(penalty),
+    )
+
+
+def _centred_rows(design: MetricsDesign, W: NDArray) -> NDArray:
+    """Return the compact QR factor ``R`` of ``W``-weighted rows centred on their means.
+
+    Centres rows on the error-free working-weighted mean pair from :func:`_centre_pair`, so
+    ``R'R`` is the centred data Gram (``D``, or ``Z'DZ`` for a :class:`ProjectedDesign`).
+    """
+    center, center_lo = _centre_pair(design, W)
+    return streamed_weighted_factor(
+        iter_dense_chunks(design), W, center=center, center_lo=center_lo
+    )
+
+
+def _face_influence(rows, face, decomposition, data_gram, root: NDArray, W: NDArray):
+    """Return :class:`Influence` on an active constraint face for a re-formed face profile.
+
+    Takes ``rows``, ``face``, ``decomposition`` and ``data_gram`` from
+    ``ModelMetrics._reformed_ranks``, with full-coordinate quadratic penalty root ``root``
+    (``P'P = S``) and working weights ``W``. Forms the projected penalty ``(PZ)'(PZ)`` and
+    calls :func:`influence_on_face` with lazy projected rows from :func:`_centred_rows`.
+    Evaluated while re-forming covariance so ``ModelMetrics`` stores no unpicklable closure.
+    """
+    projected = root @ face
+    return influence_on_face(
+        decomposition,
+        data_gram,
+        projected.T @ projected,
+        face,
+        partial(_centred_rows, rows, W),
+        lambda: root,
     )
 
 
@@ -1758,15 +1791,6 @@ class ModelMetrics:
             partial(_coefficient_estimability, data_rank, self._groups, active_groups, len(beta)),
         )
 
-        def data_rows() -> NDArray:
-            row_centre, row_centre_lo = _centre_pair(X_a, W)
-            return streamed_weighted_factor(
-                iter_dense_chunks(X_a), W, center=row_centre, center_lo=row_centre_lo
-            )
-
-        self.__dict__["_reformed_influence"] = lambda inverse: influence_diagonals(
-            profile_rank, inverse, centered_data_gram, S_active, data_rows, root
-        )
         self.__dict__["_intercept_centre"] = centre = _active_centre(
             XtW1, W, self._groups, active_groups, len(beta), centre_shift
         )
@@ -1786,6 +1810,18 @@ class ModelMetrics:
             profiled_inverse=self._covariance_profiled_inverse(
                 X_a, W, centered_data_gram, XtW1, S_active, data_rank, profile_rank, face, root
             ),
+        )
+        self.__dict__["_reformed_influence"] = (
+            influence_diagonals(
+                profile_rank,
+                augmented[1:, 1:],
+                centered_data_gram,
+                S_active,
+                partial(_centred_rows, X_a, W),
+                root,
+            )
+            if face is None
+            else _face_influence(*self.__dict__["_face_profile"], root(), W)
         )
         return inverse, augmented
 
@@ -1928,22 +1964,17 @@ class ModelMetrics:
             inference = self._model._fit_inference_info
             return inference["edf"], inference["edf1"]
 
-        projection = self._face_projection
-        if projection is not None:
-            # ``Z M Z'``, ``M = (Z'(D + S)Z)^+ Z'DZ``: the face fit's influence,
-            # without the coupling to the curvature off the face, whose
-            # diagonal sums to zero over each term
-            # (``irls_direct._face_factor_edf``)
-            _, face, inverse, data_gram = projection
-            influence = face @ (inverse @ data_gram) @ face.T
-            edf = np.diag(influence).copy()
-            return edf, 2.0 * edf - diagonal_of_square(influence)
-
-        data_gram = self._active_centered_data_gram
-        profile_inverse = self._active_info[3][1:, 1:]
-        edf, edf1 = self.__dict__["_reformed_influence"](profile_inverse)
+        edf, edf1, _ = self.__dict__["_reformed_influence"]
         if edf1 is None:
-            edf1 = 2.0 * edf - diagonal_of_square(profile_inverse @ data_gram)
+            projection = self._face_projection
+            if projection is None:
+                influence = self._active_info[3][1:, 1:] @ self._active_centered_data_gram
+            else:
+                # Form ``Z M Z'`` with ``M = (Z'(D + S)Z)^+ Z'DZ`` for ``edf1`` on the Gram
+                # route; omits off-face curvature coupling (``rank.influence_on_basis``).
+                _, face, inverse, data_gram = projection
+                influence = face @ (inverse @ data_gram) @ face.T
+            edf1 = 2.0 * edf - diagonal_of_square(influence)
         return edf, edf1
 
     @property
