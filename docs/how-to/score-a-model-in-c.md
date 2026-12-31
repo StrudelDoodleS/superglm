@@ -55,7 +55,7 @@ cc -std=c99 -O2 main.c -o main -lm && ./main
 49.3655746271
 ```
 
-That matches `model.predict()` (`49.36557463`). The header is plain C99 (also valid C++), needs only `<math.h>` and `<stdint.h>` with `-lm`, allocates no memory, and holds no state, so several threads can call it together. The generated text is deterministic across machines and carries no date or path. It returns the prediction itself, after the inverse link (`exp` under a log link, and so on).
+That matches `model.predict()` (`49.36557463`). The header is plain C99 (also valid C++), needs only `<math.h>` and `<stdint.h>` with `-lm`, allocates no memory, and holds no state, so several threads can call it together. The text carries no date or path; written on another kind of processor, the same model can differ in the last digit of a number. It returns the prediction itself, after the inverse link (`exp` under a log link, and so on).
 
 ## Piecewise curves or whole-number look-up tables
 
