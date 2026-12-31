@@ -888,18 +888,24 @@ def fit_contrast_estimable(model, inference: dict):
         decide = beside_held(model, decide, centre, _fit_decomposition(_fit_record(model)))
     shared = getattr(model, "_shared_noise", None)
     if shared is not None and np.any(shared.silent):
-        decide = partial(_judged_contrast, decide, shared.silent)
+        decide = partial(_judged_contrast, decide, shared, fit_intercept_centre(model, inference))
     return decide
 
 
-def _judged_contrast(decide, silent, contrast, intercept=0.0, design_rows=False, **options) -> bool:
-    """Reject contrasts touching coefficients in ``silent`` (intercept first); else call ``decide``.
+def _judged_contrast(
+    decide, shared, centre, contrast, intercept=0.0, design_rows=False, **options
+) -> bool:
+    """Reject contrasts that ``shared`` cannot judge; otherwise defer to ``decide``.
 
-    Accepts the contrast when ``decide`` is ``None`` and no silent coefficient is involved.
+    ``intercept`` multiplies the intercept alongside slope columns centred on ``centre``. When
+    ``design_rows=True``, ``contrast`` is a boolean column mask and any silent column rejects it.
     """
-    if np.any(np.asarray(contrast, dtype=np.float64)[silent[1:]]) or (intercept and silent[0]):
-        return False
-    return decide is None or decide(contrast, intercept, design_rows, **options)
+    if design_rows:
+        judged = not np.any(np.asarray(contrast, dtype=bool) & shared.silent[1:])
+    else:
+        public = contrast if centre is None else contrast + intercept * centre
+        judged = shared.judges(public, intercept)
+    return judged and (decide is None or decide(contrast, intercept, design_rows, **options))
 
 
 def beside_held(model, decide, centre, penalized):

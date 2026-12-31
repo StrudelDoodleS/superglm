@@ -380,8 +380,17 @@ def variance_component_scale(model, component=None):
     parameter (``LambdaPolicy.fixed``) or belongs to a term without a
     between-level spread (ordinary smooths, tensor surfaces or ridge). This is
     the single authority for dispersion pairing; pass ``component=None`` for
-    the REML profile scale of the search itself.
+    the REML profile scale of the search itself. Under ``cluster=``, a component whose
+    lambda was chosen with a noise factor pairs with the dispersion times that factor.
     """
+    shared = getattr(model, "_shared_noise", None)
+    times = 1.0 if component is None or shared is None else shared.priors.get(component.name, 1.0)
+    scale = _paired_scale(model, component)
+    return scale if times == 1.0 else scale.times(times)
+
+
+def _paired_scale(model, component):
+    """Return ``variance_component_scale`` before multiplying by a ``cluster=`` noise factor."""
     from types import SimpleNamespace
 
     from superglm.solvers.dispersion import REML_PROFILE, scale_fields

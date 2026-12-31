@@ -195,8 +195,8 @@ def fit_ncv(
     _refuse_unsupported_model(model)
     X_ref, y_ref, sample_weight_ref, offset_ref = X, y, sample_weight, offset
     X, y, sample_weight, offset = _validate_entrypoint_input(model, X, y, sample_weight, offset)
-    if groups is None and cv is None and neighbours is None:
-        groups = held_out_together(model, X)
+    if cv is None and neighbours is None:
+        groups = held_out_together(model, X, groups)
     nb = build_neighbourhoods(
         len(y), sample_weight > 0.0, frame=X_ref, y=y, groups=groups, cv=cv, neighbours=neighbours
     )

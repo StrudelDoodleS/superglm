@@ -189,17 +189,17 @@ def test_a_term_with_a_level_inside_one_cluster_keeps_remls_smoothing():
     assert model._reml_lambdas["who"] == pytest.approx(plain._reml_lambdas["who"], rel=0.01)
 
 
-@pytest.mark.parametrize("sizes", [[15] * 12, [60] + [5] * 11])
+@pytest.mark.parametrize("sizes", [[15] * 12, [60] + [5] * 11], ids=["equal", "one large"])
 def test_a_level_seen_in_one_cluster_shows_no_error(sizes):
-    """A level present in one cluster has no SE; adding a second cluster restores its SE."""
+    """A level needs a second cluster for an SE, however small that cluster is."""
     rng = np.random.default_rng(2)
     site = np.repeat(np.arange(12), sizes)
     y = rng.standard_normal(12)[site] + rng.standard_normal(len(site))
-    for treated, shown in ((1, False), (2, True)):
+    for treated in (1, 2, 7):
         frame = pd.DataFrame({"site": site, "arm": np.where(site < treated, "new", "old")})
         with pytest.warns(UserWarning, match="site"):
             model = _fit(frame, y, cluster="site", terms=[sg.cat("arm", base="old")], method="fit")
-        row = _row(model, "arm[new]")
+        row, shown = _row(model, "arm[new]"), treated > 1
         assert _blank(row) is not shown
         assert row.coef == pytest.approx(y[site < treated].mean() - y[site >= treated].mean())
         term = model.term_inference("arm")
@@ -347,31 +347,47 @@ def test_tests_use_the_clusters_behind_each_term(panel):
     assert _row(wider, "temp").curve_se_max == pytest.approx(2 * _row(model, "temp").curve_se_max)
 
 
-def test_bands_and_intervals_of_a_mean_use_students_t(panel):
-    """Term bands and mean intervals use Student's t on equal clusters minus one.
+def _equal_clusters(rows):
+    """Return the equal-cluster count from group sizes' sum and sum of squares."""
+    sizes = rows.value_counts()
+    return sizes.sum() ** 2 / (sizes**2).sum()
 
-    Terms use their own equal clusters and predicted means use the intercept's; passing an
-    explicit robust covariance restores normal quantiles for both.
+
+def test_bands_and_intervals_of_a_mean_use_students_t(panel):
+    """Intervals use Student's t on equal clusters minus one; robust covariances use normal.
+
+    A curve has one count, each factor level has its own, and a predicted mean takes the fewest
+    among the overall mean and its factor levels.
     """
     from scipy.stats import norm, t
 
-    model, shared = panel.model, panel.model._shared_noise
-    robust = model.sandwich_covariance(cluster=panel.frame["week"])
-    for name in ("temp", "kind"):
-        columns = [
-            1 + j for g in model._groups if g.feature_name == name for j in range(g.start, g.end)
-        ]
-        reach = t.ppf(0.95, np.min(shared.clusters[columns]) - 1)
-        for quantile, options in ((reach, {}), (norm.ppf(0.95), {"covariance": robust})):
+    model, shared, week = panel.model, panel.model._shared_noise, panel.frame["week"]
+    robust = model.sandwich_covariance(cluster=week)
+    own = {name: slice(1 + g.start, 1 + g.end) for g in model._groups for name in [g.feature_name]}
+    curve = t.ppf(0.95, np.min(shared.clusters[own["temp"]]) - 1)
+    kind = model.term_inference("kind")
+    levels = dict(
+        zip(
+            [lev for lev in kind.levels if lev != model._specs["kind"]._base_level],
+            t.ppf(0.95, shared.clusters[own["kind"]] - 1),
+        )
+    )
+    reach = np.array([levels.get(level, 0.0) for level in kind.levels])
+    for name, quantile in (("temp", curve), ("kind", reach)):
+        for each, options in ((quantile, {}), (norm.ppf(0.95), {"covariance": robust})):
             term = model.term_inference(name, alpha=0.1, **options)
             half = np.log(term.ci_upper) - term.log_relativity
-            np.testing.assert_allclose(half, quantile * term.se_log_relativity, rtol=1e-9)
+            np.testing.assert_allclose(half, each * term.se_log_relativity, rtol=1e-9)
         centred = model.term_inference(name, alpha=0.1, centering="mean")
         half = np.log(centred.ci_upper) - centred.log_relativity
-        np.testing.assert_allclose(half, reach * centred.se_log_relativity, rtol=1e-9)
+        most = np.max(quantile)  # A centred level depends on all levels.
+        np.testing.assert_allclose(half, most * centred.se_log_relativity, rtol=1e-9)
+
     rows = panel.frame.head(5)
+    behind = [_equal_clusters(week[panel.frame["kind"] == k]) for k in rows["kind"]]
+    fewest = np.minimum(behind, _equal_clusters(week))
     for quantile, options in (
-        (t.ppf(0.95, shared.clusters[0] - 1), {}),
+        (t.ppf(0.95, fewest - 1), {}),
         (norm.ppf(0.95), {"covariance": robust}),
     ):
         mean, error = model.predict_link(rows, se_fit=True, **options)
@@ -439,8 +455,14 @@ def test_a_horizon_is_a_whole_number_of_labels(horizon):
 
 
 def test_a_horizon_needs_its_clusters():
+    from superglm.sklearn import SuperGLMClassifier, SuperGLMRegressor
+
     with pytest.raises(ValueError, match="cluster"):
         sg.SuperGLM(terms=["u"], horizon=5)
+    frame, y = _related(0, clusters=25)
+    for wrapper in (SuperGLMRegressor(family="gaussian", horizon=5), SuperGLMClassifier(horizon=5)):
+        with pytest.raises(ValueError, match="cluster"):
+            wrapper.fit(frame, y > 0)
 
 
 def _one_label(frame):
@@ -490,6 +512,7 @@ def test_a_column_that_repeats_another_does_not_blank_the_intercept():
     ("options", "method", "said"),
     [
         ({"terms": [sg.s("v", constraint=sg.Constraint.fit.increasing)]}, "fit_reml", "'v'"),
+        ({"terms": [sg.s("v", constraint=sg.Constraint.postfit.increasing)]}, "fit_reml", "'v'"),
         ({"selection_penalty": 0.1}, "fit", "selection_penalty"),
         ({}, "fit_path", "fit_path"),
         ({"horizon": 3}, "fit_ncv", "neighbours="),

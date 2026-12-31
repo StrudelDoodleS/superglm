@@ -19,16 +19,18 @@ Here ``L`` is the portion of cluster noise absorbed by the fit. The equal-cluste
 ``a_g`` minus cluster ``g``'s share of ``L``. REML's independence assumption counts as one extra
 cluster: ``c <- (1 + n c) / (1 + n)``.
 
-Leave-one-cluster-out changes ``v_g = (A - 0.999 H_g)^-1 s_g`` give the covariance
+Leave-one-cluster-out changes ``v_g = (A - H_g)^+ s_g`` give the covariance
 ``(G - 1) / G sum_g v_g v_g'`` (the cluster jackknife CV3; MacKinnon, Nielsen and Webb,
-*J. Appl. Econometrics* 38, 2023) with smoothing penalties held fixed. A part whose variance grows
-by more than 10,000 when one cluster is deleted depends on that cluster alone: its score sums to
-near zero, so the leave-one-out change would falsely suggest certainty. For overlapping responses
-covering ``horizon`` consecutive labels, scores and curvatures are summed over every run of twice
-that many labels and divided by the share of long-run variance those runs retain. Each cluster
-enters only through ``H_g`` and ``s_g``; clusters with at most as many rows as core columns are
-evaluated row by row, and larger clusters via cross-products, giving the same values up to
-rounding.
+*J. Appl. Econometrics* 38, 2023) with smoothing penalties held fixed. When a single cluster alone
+settles a direction, its score there is zero and leaving it out would falsely suggest certainty:
+the pseudoinverse drops the direction and records it in ``LeftOut.alone`` so downstream readers
+withhold its standard error. For overlapping responses covering ``horizon`` consecutive labels,
+every run of ``r`` consecutive labels (twice ``horizon``, up to half the labels) is left out in
+turn (the block jackknife; Künsch, *Annals of Statistics* 17, 1989), with ``1 - r / G`` for
+``(G - 1) / G``, divided by ``r`` and by the share of long-run variance those runs retain. Each
+cluster enters only through ``H_g`` and ``s_g``; clusters with at most as many rows as core
+columns are evaluated row by row, and larger clusters via cross-products, giving the same values
+up to rounding.
 """
 
 from __future__ import annotations
@@ -46,15 +48,15 @@ from numpy.typing import NDArray
 from superglm._parallel import resolve_max_memory
 from superglm.group_matrix import DesignMatrix, RandomEffectGroupMatrix, SparseSSPGroupMatrix
 
-# Share of a left-out cluster removed, keeping changes finite for single-cluster coefficients.
-_LEFT_OUT = 0.999
+# Maximum absorbed share of a part's noise corrected for in the denominator.
+_ABSORBED = 0.999
 # Memory limit in bytes per cluster batch, or a quarter of max_memory when smaller.
 _BATCH_BYTES = 32 * 1024 * 1024
-# Equal clusters from which a noise factor counts in full and standard errors are shown.
+# Equal clusters from which a noise factor counts in full; smaller counts clamp here (1 df).
 MIN_CLUSTERS = 2.0
-# Variance ratio marking a direction that depends on one cluster alone, evaluated with
-# ``_ALL`` (all but 1e-7) of that cluster removed.
-_LOST, _ALL = 1e4, 1.0 - 1e-7
+# Minimum fraction of a direction's information remaining without a cluster; below this, that
+# cluster alone settles the direction and leaving it out gives no valid error estimate.
+_LOST = 1e-8
 
 
 @dataclass(frozen=True)
@@ -213,10 +215,23 @@ class Mode:
         return self.levels.information / self.data[0, 0]
 
     @cached_property
+    def precision(self) -> NDArray[np.float64]:
+        """Total precision ``l_k`` per level, with a trailing zero for rows at no level."""
+        return np.append(self.levels.information + self.levels.penalty, 0.0)
+
+    @cached_property
     def pull(self) -> NDArray[np.float64]:
         """Inverse precision ``1 / l_k`` per level, with a trailing zero for rows at no level."""
-        whole = self.levels.information + self.levels.penalty
-        return np.append(_over(np.ones(len(whole)), whole), 0.0)
+        return _over(np.ones(len(self.precision)), self.precision)
+
+    @cached_property
+    def scale(self) -> NDArray[np.float64]:
+        """Curvature-weighted standard deviation per column of ``(centred intercept, all slopes)``.
+
+        Zero-variance columns (including the intercept) return ``1.0``.
+        """
+        size = self._every(np.diag(self.data)[1:] / self.data[0, 0], self.mean * (1.0 - self.mean))
+        return np.where(size > 0.0, np.sqrt(np.maximum(size, 0.0)), 1.0)
 
     @cached_property
     def carry(self) -> NDArray[np.float64]:
@@ -333,6 +348,26 @@ class Mode:
         data[np.diag_indices_from(data)] += 1e-12 * max(float(np.trace(data)) / len(data), 1e-300)
         return scipy.linalg.eigh(penalty, data, eigvals_only=True, check_finite=False)
 
+    @cached_property
+    def half(self) -> NDArray[np.float64]:
+        """Factor ``R`` of the core inverse satisfying ``R R' = C^+``."""
+        values, axes = np.linalg.eigh(self.inverse)
+        seen = values > 1e-14 * max(float(values[-1]), 0.0)
+        return axes[:, seen] * np.sqrt(values[seen])
+
+    def every(self, change: NDArray, level: NDArray, own: NDArray) -> NDArray[np.float64]:
+        """Expand core ``change`` and level ``own`` over ``(centred intercept, all slopes)``.
+
+        One row per change; ``own`` adds into the solved-out levels indexed by ``level``.
+        """
+        at, found = self.levels.at, np.empty((len(change), len(self.data) + self.levels.count))
+        each = np.zeros((len(change), self.levels.count + 1))
+        np.add.at(each, (np.arange(len(change))[:, None], level), own)
+        levels = each[:, :-1] + change @ self.carry[:-1].T
+        found[:, self.others], found[:, at] = change, levels
+        found[:, 0] += levels @ self.mean
+        return found
+
     def whole(self, spread: Spread) -> NDArray[np.float64]:
         """Expand ``spread`` into a sum of ``v v'`` over ``(centred intercept, all slopes)``."""
         o, k = self.others, np.arange(self.levels.at.start, self.levels.at.stop)
@@ -398,14 +433,25 @@ class Noise:
     """Measured shared noise per part.
 
     ``factor`` is the noise factor ``c`` relative to independent rows, ``clusters`` is the number
-    of equal clusters ``n``, ``absorbed`` is ``L / E``, and ``lost`` flags parts with a direction
-    that depends on a single cluster (populated only when ``leave_out=True``).
+    of equal clusters ``n``, and ``absorbed`` is ``L / E``.
     """
 
     factor: NDArray[np.float64]
     clusters: NDArray[np.float64]
     absorbed: NDArray[np.float64]
-    lost: NDArray[np.bool_]
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """Leave-one-cluster-out (or leave-one-run-out) jackknife output.
+
+    ``covariance`` is the jackknife covariance over ``(centred intercept, slopes)``. Rows of
+    ``alone`` span directions settled by a single cluster or run, scaled by ``Mode.scale``
+    (coefficient times column standard deviation); their variance is omitted from ``covariance``.
+    """
+
+    covariance: NDArray[np.float64]
+    alone: NDArray[np.float64]
 
 
 @dataclass(frozen=True)
@@ -460,7 +506,8 @@ class _Batch:
 
     Per part: ``shown`` is ``|U' s_g|^2``, ``carried`` is ``tr(U' H_g U)``, and ``absorbed`` is
     ``tr(U' H_g A^+ H_g U)``. When ``leave_out=True``, also holds core ``change``, further change
-    ``own`` at ``level``, and ``lost`` flags for parts depending on one cluster in the batch.
+    ``own`` at ``level``, and in ``alone`` the directions one member of the batch settles, over
+    ``(centred intercept, slopes)``.
     """
 
     shown: NDArray[np.float64]
@@ -469,7 +516,7 @@ class _Batch:
     change: NDArray[np.float64] | None = None
     level: NDArray[np.intp] | None = None
     own: NDArray[np.float64] | None = None
-    lost: NDArray[np.bool_] | None = None
+    alone: NDArray[np.float64] | None = None
 
 
 class Directions:
@@ -487,8 +534,6 @@ class Directions:
             self.weight[:-1] = np.sum(parts[self.mine].root ** 2, axis=0)
         whole = np.hstack([np.zeros((width, 0)), *(self._across(width, p) for p in self.parts)])
         self.each = mode.inverse @ whole
-        #: Variance ``diag(D A^+ D')`` of each direction at unit dispersion.
-        self.variance = np.sum(whole * self.each, axis=0)
         self.first = np.cumsum([0] + [len(part.root) for part in self.parts])[:-1]
         self.empty = np.array([len(part.root) == 0 for part in self.parts], dtype=bool)
         #: Shifted-level quadratic ``F' m F`` and its sandwich ``C^+ F' m F C^+`` on ``o``.
@@ -535,18 +580,17 @@ def noise_factors(
 
 def measure(
     mode: Mode, clusters: Clusters, parts: Sequence[Part], *, leave_out: bool = False
-) -> tuple[Noise, NDArray[np.float64] | None]:
-    """Measure shared noise per part and, if ``leave_out=True``, the jackknife covariance.
+) -> tuple[Noise, LeftOut | None]:
+    """Measure shared noise per part and, if ``leave_out=True``, return a ``LeftOut`` result.
 
-    When ``leave_out=True``, returns ``(G - 1) / G sum_g v_g v_g'`` over
-    ``(centred intercept, slopes)``, where ``v_g`` is the change on leaving out cluster ``g`` of
-    ``G``. With overlapping responses, ``v`` is ``A^+`` times a run's summed score without
-    correction for absorption.
+    Without overlap, the jackknife covariance is ``(G - 1) / G sum_g v_g v_g'``, where ``v_g`` is
+    the change on leaving out cluster ``g`` of ``G``. With overlapping responses, each run of
+    ``r`` labels is left out in turn, scaled by ``(1 - r / G) / (r * kept)``.
     """
     directions, count, run = Directions(mode, parts), len(parts), clusters.run
     shown, expected, lost = np.zeros(count), np.zeros(count), np.zeros(count)
-    before, after, alone = np.zeros(count), np.zeros(count), np.zeros(count, dtype=bool)
-    spread = Spread.empty(mode) if leave_out else None
+    before, after = np.zeros(count), np.zeros(count)
+    spread, alone = Spread.empty(mode) if leave_out else None, np.zeros((0, len(mode.scale)))
     for batch in (_by_run if run > 1 else _by_cluster)(mode, clusters, directions, leave_out):
         its, gone = batch.carried / run, batch.absorbed / run
         shown += np.sum(batch.shown, axis=0)
@@ -557,22 +601,27 @@ def measure(
         if spread is not None:
             assert batch.change is not None and batch.level is not None and batch.own is not None
             spread.add(batch.change, batch.level, batch.own)
-        if batch.lost is not None:
-            alone |= batch.lost
+        if batch.alone is not None:
+            alone = _spanned(np.vstack([alone, batch.alone * mode.scale]))
     left = np.maximum(expected - lost, 0.0)
     equal = np.minimum(_equal(expected, before), _equal(left, after))
     if run > 1:
         equal = equal / (run * 2.0 / 3.0)
     share = np.divide(lost, expected, out=np.zeros(count), where=expected > 0.0)
-    share = np.minimum(share, _LEFT_OUT)
-    factor = _counted(mode, clusters, shown, expected * (1.0 - share), equal)
+    share = np.minimum(share, _ABSORBED)
+    noise = Noise(_counted(mode, clusters, shown, expected * (1.0 - share), equal), equal, share)
     if spread is None:
-        return Noise(factor, equal, share, alone), None
-    # (G - 1) / G matches a t-interval on cluster means for an intercept-only fit with equal
-    # clusters; overlapping runs are not left out so they skip this factor.
-    present = np.count_nonzero(np.diff(clusters.start))
-    size = (1.0 - 1.0 / present if run == 1 else 1.0) / (run * clusters.kept)
-    return Noise(factor, equal, share, alone), size * mode.whole(spread)
+        return noise, None
+    # Without overlap, (1 - 1 / G) matches a t-interval on cluster means of equal clusters.
+    size = (1.0 - run / clusters.count) / (run * clusters.kept)
+    return noise, LeftOut(size * mode.whole(spread), alone)
+
+
+def _spanned(rows: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return an orthonormal row basis spanning ``rows`` after normalising each non-zero row."""
+    size = np.linalg.norm(rows, axis=1, keepdims=True)
+    _, values, axes = np.linalg.svd(rows / np.where(size > 0.0, size, 1.0), full_matrices=False)
+    return axes[values > 1e-8 * max(float(np.max(values, initial=0.0)), 1e-300)]
 
 
 def prior_errors(mode: Mode, parts: Sequence[Part], scales: Sequence[float]) -> NDArray[np.float64]:
@@ -735,7 +784,7 @@ def _by_run(mode: Mode, clusters: Clusters, directions, leave_out) -> Iterator[_
         products, score, met, curvature, own = (a[run:] - a[:-run] for a in totals)
         level = np.broadcast_to(np.arange(mode.levels.count), own.shape)
         window = _Sums(products, score, level, met, curvature, own)
-        yield _from_sums(mode, directions, window, leave_out, overlap=True)
+        yield _from_sums(mode, directions, window, leave_out)
         totals = [a[-run:] for a in totals]
 
 
@@ -808,22 +857,43 @@ def _from_rows(mode: Mode, clusters: Clusters, order, members, directions, leave
         absorbed[:, part] = np.sum(own * square, axis=(1, 2))
     if not leave_out:
         return _Batch(shown, carried, absorbed)
-    one = np.eye(own.shape[-1])
-    kept = np.linalg.solve(one - _LEFT_OUT * own, r[..., None])[..., 0]
+    system, alone = np.eye(own.shape[-1]) - own, None
+    sole = _may_settle(system, np.trace(own, axis1=1, axis2=2))
+    kept = np.empty(r.shape)
+    kept[~sole] = np.linalg.solve(system[~sole], r[~sole, :, None])[..., 0]
+    if np.any(sole):
+        kept[sole], which, rest = _without(own[sole], r[sole])
+        at = np.flatnonzero(sole)[which]
+        change = np.einsum("gm,gmp->gp", rest, through[at])
+        alone = mode.every(change, level[at], root[at] * rest * pull[at])
     change = np.einsum("gm,gmp->gp", kept, through)
-    lost = None
-    # A direction can be lost only with a cluster carrying nearly a full degree of freedom.
-    near = np.trace(own, axis1=1, axis2=2) >= _LEFT_OUT
-    if np.any(near):
-        more = np.linalg.solve(one - _ALL * own[near], along[near])
-        lost = _lost(directions, np.sum(along[near] * more, axis=1))
-    return _Batch(shown, carried, absorbed, change, level, root * kept * pull, lost)
+    return _Batch(shown, carried, absorbed, change, level, root * kept * pull, alone)
 
 
-def _lost(directions: Directions, rise: NDArray[np.float64]) -> NDArray[np.bool_]:
-    """Flag parts with any direction whose variance rises above ``_LOST`` on deleting a cluster."""
-    more = _over(rise, np.broadcast_to(directions.variance, rise.shape))
-    return np.any(directions.total(more > _LOST) > 0, axis=0)
+def _may_settle(system: NDArray[np.float64], trace: NDArray[np.float64]) -> NDArray[np.bool_]:
+    """Flag clusters that may alone settle a direction, using ``system = I - share``.
+
+    A cluster is checked only if ``trace`` exceeds ``1 - 1e-6``; its determinant falls below
+    ``_LOST`` whenever any eigenvalue does.
+    """
+    sole = trace > 1.0 - 1e-6
+    sole[sole] = ~(np.linalg.slogdet(system[sole])[1] > np.log(_LOST))
+    return sole
+
+
+def _without(share: NDArray, right: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+    """Solve ``(I - share) x = right`` per cluster by pseudoinverse for symmetric ``share``.
+
+    Drops eigenvalues with ``1 - value < _LOST`` and returns ``(x, cluster_index, unit_rows)``
+    for the dropped directions.
+    """
+    values, axes = np.linalg.eigh(share)
+    left = 1.0 - values
+    settled = left < _LOST
+    each = np.divide(1.0, left, out=np.zeros_like(left), where=~settled)
+    found = np.einsum("gik,gk,gjk,gj->gi", axes, each, axes, right, optimize=True)
+    which, at = np.nonzero(settled)
+    return found, which, axes[which, :, at]
 
 
 def _over(top: NDArray[np.float64], bottom: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -878,12 +948,8 @@ def _from_sums(
     directions: Directions,
     sums: _Sums,
     leave_out: bool = False,
-    overlap: bool = False,
 ) -> _Batch:
-    """Evaluate a batch from per-cluster cross-products and scores.
-
-    When ``overlap=True``, ``change`` is ``A^+ s_g`` without leave-one-out adjustment.
-    """
+    """Evaluate a batch from per-cluster cross-products and scores."""
     each_way, inverse, part = directions.each, mode.inverse, directions.mine
     products, score, level, met = sums.products, sums.score, sums.level, sums.met
     pull, turned = mode.pull[level], np.swapaxes(met, 1, 2)
@@ -908,29 +974,20 @@ def _from_sums(
         )
     if not leave_out:
         return _Batch(shown, carried, absorbed)
-    if overlap:
-        return _Batch(shown, carried, absorbed, score @ inverse, level, pull * sums.own)
-
-    def without(share: float) -> tuple[NDArray, NDArray]:
-        """Re-eliminate levels with ``share`` of each cluster removed.
-
-        Returns the updated core cross-products and adjusted per-level inverse precisions.
-        """
-        left = pull / (1.0 - share * pull * sums.curvature)
-        return products + share * turned @ (left[..., None] * met), left
-
-    now, left = without(_LEFT_OUT)
-    one, moved = (
-        np.eye(len(inverse)),
-        score + _LEFT_OUT * np.matmul((left * sums.own)[:, None], met)[:, 0],
-    )
-    change = np.linalg.solve(one - _LEFT_OUT * now @ inverse, moved[..., None])[..., 0] @ inverse
-    own = left * (sums.own + _LEFT_OUT * np.matmul(met, change[..., None])[..., 0])
-    lost = None
-    trace = np.sum(products * inverse, axis=(1, 2)) + np.sum(pull * sums.curvature, axis=1)
-    near = trace >= _LEFT_OUT
-    if np.any(near):
-        gone = without(_ALL)[0][near]
-        more = np.linalg.solve(one - _ALL * gone @ inverse, gone @ each_way)
-        lost = _lost(directions, np.sum(each_way * more, axis=1))
-    return _Batch(shown, carried, absorbed, change, level, own, lost)
+    # Re-eliminate random effect levels without the cluster, then remove the cluster from core.
+    rest = mode.precision[level] - sums.curvature
+    left = _over(np.ones(rest.shape), rest)
+    now = products + turned @ (left[..., None] * met)
+    moved = score + np.matmul((left * sums.own)[:, None], met)[:, 0]
+    system, alone = np.eye(len(inverse)) - now @ inverse, None
+    sole = _may_settle(system, np.sum(now * inverse, axis=(1, 2)))
+    change = np.empty(moved.shape)
+    change[~sole] = np.linalg.solve(system[~sole], moved[~sole, :, None])[..., 0] @ inverse
+    if np.any(sole):
+        half = mode.half
+        found, which, gone = _without(half.T @ now[sole] @ half, moved[sole] @ half)
+        change[sole], gone = found @ half.T, gone @ half.T
+        at = np.flatnonzero(sole)[which]
+        alone = mode.every(gone, level[at], left[at] * np.matmul(met[at], gone[..., None])[..., 0])
+    own = left * (sums.own + np.matmul(met, change[..., None])[..., 0])
+    return _Batch(shown, carried, absorbed, change, level, own, alone)

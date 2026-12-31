@@ -106,6 +106,15 @@ def contrast_errors(covariance: Any) -> Callable[[DesignRows], NDArray[np.float6
 
 
 @dataclass(frozen=True)
+class Unjudged:
+    """Unjudged-row test for a ``cluster=`` fit, matching the ``Directions`` interface."""
+
+    terms: tuple[Any, ...]
+    open_in: Callable[[DesignRows], NDArray[np.bool_]]
+    cause: str = "clusters"
+
+
+@dataclass(frozen=True)
 class LinkPredictor:
     """Fitted linear predictor bundled with its coefficients, covariance, null directions, and level priors.
 
@@ -122,6 +131,10 @@ class LinkPredictor:
     changed: NDArray[np.bool_] | None = None
     directions: tuple[Directions, ...] = ()
     priors: Mapping[Any, LevelPrior] = field(default_factory=dict)
+    #: Tests flagging rows whose error cannot be judged under ``cluster=``.
+    unjudged: tuple[Unjudged, ...] = ()
+    #: Optional per-row multiplier converting a standard error into an interval half-width.
+    reach: Callable[[DesignRows], NDArray[np.float64]] | None = None
 
     @property
     def name(self) -> str:
@@ -389,6 +402,8 @@ def fill(
                     error = predictor.errors(contrast)
                     if figure in found.added:
                         error = np.hypot(error, np.sqrt(found.added[figure]))
+                    if predictor.reach is not None:
+                        error = error * predictor.reach(contrast)
                     error[found.blank.get(figure, slice(0))] = np.nan
                     errors[rows, column] = error
             for blank in found.blank.values():
@@ -826,6 +841,10 @@ def _glm_rows(
         its = [own for name, own in predictor.columns.items() if str(name) in changed]
         columns = np.any(its, axis=0) if its else None
         predictor = replace(predictor, covariance=fitted, changed=columns)
+        shared = getattr(model, "_shared_noise", None) if covariance is None else None
+        if shared is not None and np.any(shared.silent):
+            moved = predictor.moved(shared.silent[:, None].astype(float))
+            predictor = replace(predictor, unjudged=(Unjudged(moved, shared.unjudged),))
     predictor = replace(predictor, priors=_glm_priors(model, predictor))
     return _GLMRows(predictor, frame, beside, added, index)
 
@@ -840,8 +859,12 @@ def glm_link(
     reference_offset: Any,
     random_effects: str,
     covariance: Any,
+    reach: Callable[[DesignRows], NDArray[np.float64]] | None = None,
 ) -> Any:
-    """Compute linear-predictor values (or differences from ``reference``) and optional SEs for ``SuperGLM``."""
+    """Compute linear-predictor values (or differences from ``reference``) and optional SEs.
+
+    When ``reach`` is given, multiplies each row's standard error by ``reach(contrast)``.
+    """
     from superglm.model import base
 
     asked = _glm_rows(
@@ -857,7 +880,7 @@ def glm_link(
     n = len(asked.frame)
     changes = None if reference is None else np.empty((n, 1))
     errors = np.empty((n, 1)) if se_fit else None
-    target = (asked.predictor, changes, errors)
+    target = (replace(asked.predictor, reach=reach), changes, errors)
     population = random_effects == "population"
     causes, blank = fill([target], asked.frame, asked.reference, population=population)
     undetermined.warn_of(causes, np.flatnonzero(blank), errors=se_fit)
@@ -918,11 +941,15 @@ def glm_mean_interval(
     from superglm.model import base
 
     quantile = normal_quantile(level)
-    shared = getattr(model, "_shared_noise", None)
-    if shared is not None and covariance is None:
-        # Under cluster=, use Student's t on the equal clusters behind the intercept minus one.
-        quantile = float(scipy.special.stdtrit(shared.freedom(0), 0.5 + 0.5 * float(level)))
-    eta, error = glm_link(
+    shared = getattr(model, "_shared_noise", None) if covariance is None else None
+
+    def reach(rows: DesignRows) -> NDArray[np.float64]:
+        # Under cluster=, use Student's t on the equal clusters behind each row's mean.
+        if shared is None:
+            return np.full(rows.shape[0], quantile)
+        return shared.reach(rows, 1.0 - float(level))
+
+    eta, half = glm_link(
         model,
         X,
         offset,
@@ -931,11 +958,12 @@ def glm_mean_interval(
         reference_offset=None,
         random_effects=random_effects,
         covariance=covariance,
+        reach=reach,
     )
     mean = base.predicted_mean(model, eta)
     ends = mean_ends(
         eta,
-        quantile * error,
+        half,
         mean,
         lambda at: base.predicted_mean(model, at, warn=False),
         squared=isinstance(model._link, SqrtLink),

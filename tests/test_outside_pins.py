@@ -305,14 +305,13 @@ def test_errors_with_each_dealer_left_out_in_turn_are_sandwichs():
     """Pin ``cluster=`` standard errors without curves against R ``lm`` with sandwich 3.1-3.
 
     Reference call: ``vcovCL(lm(claims ~ area + age), cluster=dealer, type="HC3", cadjust=FALSE)``.
-    Removing 99.9% of each left-out cluster shifts these values by at most 0.014%.
     """
     d = _book("dealers")
     model = sg.SuperGLM("gaussian", terms=[sg.cat("area", base="A"), "age"], cluster="dealer")
     model.fit(d, d["claims"])
     errors = [row.se for row in model.summary()._coef_rows if row.se is not None]
     sandwich = [1.390123129, 1.073139788, 1.702795678, 0.01479701577]
-    np.testing.assert_allclose(errors, sandwich, rtol=2e-4)
+    np.testing.assert_allclose(errors, sandwich, rtol=1e-8)
 
 
 @pytest.mark.pins_behaviour

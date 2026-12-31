@@ -16,7 +16,7 @@ from superglm._roundoff import EPS, SQRT_EPS, TINY
 from superglm.features.missing import curve_alone, without_level
 from superglm.features.points import curve_grid
 from superglm.inference._term_helpers import _spline_se, mean_centered_variance
-from superglm.inference._term_types import _safe_exp
+from superglm.inference._term_types import _safe_exp, critical_value
 
 if TYPE_CHECKING:
     from superglm.solvers.pirls import PIRLSResult
@@ -1069,6 +1069,7 @@ def simultaneous_band_and_critical_value(
     center: bool = False,
     interaction_specs: Mapping[Any, Any] | None = None,
     determines: Determinacy | None = None,
+    interval_df: float | None = None,
 ) -> tuple[pd.DataFrame, float]:
     """Simultaneous confidence bands for a spline feature, and their critical value.
 
@@ -1080,11 +1081,9 @@ def simultaneous_band_and_critical_value(
     covariance ``V_f`` (``_population_curve_map``). Every covariance is drawn
     through its principal square root (``_principal_root``).  ``determines`` leaves
     NaN each error it does not determine, and then no band: the band is one
-    statement about every point.
+    statement about every point. When ``interval_df`` is set, both bands use
+    Student's t on that many degrees of freedom instead of the normal distribution.
     """
-    import scipy.spatial
-    from scipy.stats import norm
-
     from superglm.features.spline import _SplineBase
 
     spec = specs.get(feature)
@@ -1167,9 +1166,12 @@ def simultaneous_band_and_critical_value(
     if f_sim is not None:
         se_safe = np.maximum(se, max(SQRT_EPS * float(np.max(se)), TINY))
         T_sim = np.max(np.abs(f_sim) / se_safe[np.newaxis, :], axis=1)
+        if interval_df is not None and np.isfinite(interval_df):
+            # One noise estimate scales the whole curve, so one draw scales each simulation.
+            T_sim /= np.sqrt(rng.chisquare(interval_df, n_sim) / interval_df)
         c_sim = float(np.quantile(T_sim, 1.0 - alpha))
 
-    z = norm.ppf(1.0 - alpha / 2.0)
+    z = critical_value(alpha, interval_df)
 
     if exponent:
         se = np.ldexp(se, exponent // 2)

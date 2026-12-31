@@ -543,10 +543,10 @@ def _fit_common(
     shared = _resolve_refs(
         None if wrapper.cluster is None else [wrapper.cluster], columns, synthetic, "cluster"
     )
-    if shared and several:
+    if several and (shared or wrapper.horizon is not None):
         raise ValueError(
-            "cluster= is not yet supported for three or more classes; use binary classification, "
-            "or fit without cluster=."
+            "cluster= and horizon= are not yet supported for three or more classes; use binary "
+            "classification, or fit without them."
         )
     besides = [*offset_cols, *(shared or [])]
 
@@ -672,8 +672,8 @@ def _fit_common(
     else:
         # The deprecation warning targets callers passing ``splines=`` directly, not
         # ``spline_features``.
-        if shared:
-            model_kwargs |= {"cluster": shared[0], "horizon": wrapper.horizon}
+        if shared or wrapper.horizon is not None:
+            model_kwargs |= {"cluster": (shared or [None])[0], "horizon": wrapper.horizon}
         with quiet_warnings(FutureWarning, "`splines=` auto-detection is deprecated"):
             model = cast(Any, SuperGLM(**model_kwargs))
         given["offset"] = offset_array
@@ -846,8 +846,10 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         the same cluster move together for unexplained reasons, setting
         ``cluster`` adjusts standard errors, confidence bands and p-values
         (and curve smoothing under ``smoothing="reml"``). Read by ``fit``
-        only, excluded from features, and not required by ``predict``. Passed
-        to :class:`~superglm.SuperGLM`.
+        only and excluded from features: ``predict`` does not need the column
+        when ``X`` is a DataFrame, whereas an array passed to ``predict``
+        must keep the same columns as at ``fit``, this one included (as with
+        ``offset``). Passed to :class:`~superglm.SuperGLM`.
     horizon : int or None
         Keyword only. Number of consecutive sorted labels of ``cluster``
         covered by each response when responses overlap (for example ``21``
@@ -1114,9 +1116,11 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         patient or site. When rows in the same cluster move together for
         unexplained reasons, setting ``cluster`` adjusts standard errors,
         confidence bands and p-values (and curve smoothing under
-        ``smoothing="reml"``). Read by ``fit`` only, excluded from features,
-        and not required by ``predict``. Passed to
-        :class:`~superglm.SuperGLM`.
+        ``smoothing="reml"``). Read by ``fit`` only and excluded from
+        features: ``predict`` does not need the column when ``X`` is a
+        DataFrame, whereas an array passed to ``predict`` must keep the same
+        columns as at ``fit``, this one included (as with ``offset``). Passed
+        to :class:`~superglm.SuperGLM`.
     horizon : int or None
         Keyword only. Number of consecutive sorted labels of ``cluster``
         covered by each response when responses overlap (for example ``21``

@@ -186,6 +186,8 @@ class _CoefRow:
     p: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
+    # Student's t degrees of freedom behind the interval under ``cluster=``, else ``None``.
+    interval_df: float | None = None
     estimable: bool = True
     # Structured multi-column term summary (RE / factor smooth).
     structured_kind: str | None = None

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, partial
+from itertools import count
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -12,7 +14,7 @@ from numpy.typing import NDArray
 
 from superglm.features.constraint import held_with, rule_reach, rules_of
 from superglm.features.hand_drawn import drawn_on, point_change
-from superglm.features.missing import LEVEL, centred_on, without_level
+from superglm.features.missing import BLOCK, LEVEL, centred_on, without_level
 from superglm.features.points import TermPoint, points_of
 from superglm.inference._term_covariance import (
     as_determinacy,
@@ -139,7 +141,7 @@ class _TermReport:
     seed: int
     centering: str
     determines: Any
-    interval_df: float | None = None
+    freedom: NDArray | None = None
 
     def __post_init__(self) -> None:
         name, groups = self.name, self.groups
@@ -162,6 +164,7 @@ class _TermReport:
         # TermInference.edf is the copy the editor context bar and the plot data read.
         self.edf = _compute_term_edf(name, spline_groups(self.feature_groups), self.group_edf)
         self.lam = _resolve_term_lambda(name, self.feature_groups, self.reml_lambdas, self.lambda2)
+        self.interval_df = self.df_of(("special", BLOCK), leave_out=True)
         self.z_alpha = critical_value(self.alpha, self.interval_df)
 
     def inference(self) -> TermInference:
@@ -179,8 +182,14 @@ class _TermReport:
             at = [str(level) for level in found.levels].index(LEVEL)
             errors = found.se_log_relativity
             value = float(cast(NDArray, found.log_relativity)[at])
+            df = found.interval_df
+            df = float(df[at]) if isinstance(df, np.ndarray) else df
             return MissingLevel._of(
-                self.spec, value, None if errors is None else float(errors[at]), self.z_alpha
+                self.spec,
+                value,
+                None if errors is None else float(errors[at]),
+                critical_value(self.alpha, df),
+                interval_df=df,
             )
         level = partial(
             blank_level,
@@ -197,7 +206,9 @@ class _TermReport:
         blank = self.spec._blank
         slope = blank.fitted and found.kind == "numeric"
         beside = level(centre=blank.row[:1]) if slope else None
-        return MissingLevel._of(self.spec, value, se, self.z_alpha, beside=beside)
+        df = self.df_of((BLOCK,)) if blank.fitted else self.interval_df
+        reach = critical_value(self.alpha, df)
+        return MissingLevel._of(self.spec, value, se, reach, beside=beside, interval_df=df)
 
     # ── Errors ────────────────────────────────────────────────────
 
@@ -221,14 +232,40 @@ class _TermReport:
             **options,
         )
 
-    def interval(self, log_rel: NDArray, se: NDArray | None) -> tuple[Any, Any]:
-        """The pointwise interval on the relativity scale, or ``None`` without errors."""
+    def interval(self, log_rel: NDArray, se: NDArray | None, df: Any = None) -> tuple[Any, Any]:
+        """Return the pointwise interval on the relativity scale, or ``(None, None)`` without SEs.
+
+        When given, ``df`` overrides the term's degrees of freedom (scalar or one per entry).
+        """
         if se is None:
             return None, None
-        return (
-            _maybe_array(_safe_exp(log_rel - self.z_alpha * se)),
-            _maybe_array(_safe_exp(log_rel + self.z_alpha * se)),
-        )
+        half = (self.z_alpha if df is None else critical_value(self.alpha, df)) * se
+        return _maybe_array(_safe_exp(log_rel - half)), _maybe_array(_safe_exp(log_rel + half))
+
+    def df_of(self, kinds: Sequence[Any], *, leave_out: bool = False) -> float | None:
+        """Return the minimum degrees of freedom across blocks matching ``kinds``.
+
+        With ``leave_out=True``, selects blocks outside ``kinds``. Falls back to all blocks if none
+        match, and returns ``None`` for normal quantiles.
+        """
+        if self.freedom is None:
+            return None
+        inside = [(g.subgroup_type in kinds) != leave_out for g in self.feature_groups]
+        columns = np.repeat(inside, [g.size for g in self.feature_groups])
+        return float(np.min(self.freedom[columns] if columns.any() else self.freedom))
+
+    def level_df(self, levels: Sequence[Any], own: Mapping[Any, int], rest: Any = np.inf) -> Any:
+        """Return per-level degrees of freedom for ``levels``, or ``None`` for normal quantiles.
+
+        ``own`` maps levels with their own coefficient to its column index. Unfitted blank-row
+        levels take the term's ``interval_df``, and any remaining level takes ``rest``.
+        """
+        if self.freedom is None:
+            return None
+        columns = np.concatenate([np.arange(g.start, g.end) for g in self.feature_groups])
+        at = dict(zip(columns.tolist(), self.freedom.tolist(), strict=True))
+        found = {LEVEL: self.interval_df, **{level: at[index] for level, index in own.items()}}
+        return np.array([found.get(level, rest) for level in levels], dtype=np.float64)
 
     def centred_errors(self, **options: Any) -> NDArray | None:
         """The errors of the mean-centred report (``_centered_se``)."""
@@ -261,8 +298,9 @@ class _TermReport:
             levels,
             centering=self.centering,
         )
-        se = self.feature_errors()
-        ci_lo, ci_hi = self.interval(log_rels, se)
+        start = self.feature_groups[0].start
+        se, df = self.feature_errors(), self.level_df(levels, dict(zip(levels, count(start))))
+        ci_lo, ci_hi = self.interval(log_rels, se, df)
         return _recenter_term(
             TermInference(
                 name=self.name,
@@ -279,7 +317,7 @@ class _TermReport:
                 edf=self.edf,
                 smoothing_lambda=self.lam,
                 alpha=self.alpha,
-                interval_df=self.interval_df,
+                interval_df=df,
                 separated=separated,
             ),
             self.centering,
@@ -299,7 +337,7 @@ class _TermReport:
         """
         from superglm.features.factor_smooth import with_population_curve
         from superglm.features.spline import _SplineBase
-        from superglm.model.separated_levels import level_flags, separation_flags
+        from superglm.model.separated_levels import level_flags, own_columns, separation_flags
 
         spec, name = self.spec, self.name
         inner = spec._spline
@@ -319,7 +357,8 @@ class _TermReport:
             self.groups, self.specs, self.interaction_specs, name, levels, flags=flags
         )
         se = self.feature_errors(flags=flags)
-        ci_lo, ci_hi = self.interval(level_log_rels, se)
+        df = self.level_df(levels, own_columns(self.groups, name, spec), self.interval_df)
+        ci_lo, ci_hi = self.interval(level_log_rels, se, df)
         curve = (
             self.ordered_curve(raw, [lv for lv in levels if lv not in special_labels])
             if self.smooth_active
@@ -350,7 +389,7 @@ class _TermReport:
             spline=_build_spline_metadata(inner) if isinstance(inner, _SplineBase) else None,
             monotone=rules_of(spec).describe() or None,
             alpha=self.alpha,
-            interval_df=self.interval_df,
+            interval_df=df,
             separated=separated,
         )
         report = _recenter_term(
@@ -451,6 +490,7 @@ class _TermReport:
                 n_points=self.n_points,
                 seed=self.seed,
                 center=se_centered is not None,
+                interval_df=self.interval_df,
             )
             ci_lo_sim = bands["ci_lower_simultaneous"].values
             ci_hi_sim = bands["ci_upper_simultaneous"].values
@@ -507,7 +547,7 @@ class _TermReport:
         """One row per level; the separated levels and the levels a mean-centred report
         centres on come from one reading of the fit's separation record."""
         from superglm.features.factor_smooth import with_population_curve
-        from superglm.model.separated_levels import level_flags, separation_flags
+        from superglm.model.separated_levels import level_flags, own_columns, separation_flags
 
         spec, name = self.spec, self.name
         raw = with_population_curve(
@@ -531,7 +571,8 @@ class _TermReport:
             flags=flags,
         )
         se = self.feature_errors(flags=flags)
-        ci_lo, ci_hi = self.interval(log_rels, se)
+        df = self.level_df(levels, own_columns(self.groups, name, spec))
+        ci_lo, ci_hi = self.interval(log_rels, se, df)
         report = _recenter_term(
             TermInference(
                 name=name,
@@ -549,7 +590,7 @@ class _TermReport:
                 smoothing_lambda=self.lam,
                 monotone=rules_of(spec).describe() or None,
                 alpha=self.alpha,
-                interval_df=self.interval_df,
+                interval_df=df,
                 separated=separated,
             ),
             self.centering,
@@ -745,7 +786,7 @@ def term_inference(
     determines=None,
     placements=None,
     within: tuple[float, float] | None = None,
-    interval_df: float | None = None,
+    freedom: NDArray | None = None,
 ) -> TermInference | InteractionInference:
     """Build a per-term inference object.
 
@@ -798,9 +839,9 @@ def term_inference(
     within : tuple or None
         For a ``SplineNumeric`` term, explicit ``(lo, hi)`` grid endpoints
         replacing the curve's full drawn range.
-    interval_df : float or None
-        Student's t degrees of freedom for a main effect's pointwise interval,
-        or ``None`` for normal quantiles.
+    freedom : ndarray or None
+        Per-coefficient Student's t degrees of freedom for a main effect's
+        intervals under ``cluster=``, or ``None`` for normal quantiles.
 
     Returns
     -------
@@ -853,7 +894,7 @@ def term_inference(
         seed=seed,
         centering=centering,
         determines=as_determinacy(determines, len(result.beta)),
-        interval_df=interval_df,
+        freedom=freedom,
     ).inference()
     reaches = reach.reaches.get(name)
     return report if reaches is None else replace(report, monotone_reaches=reaches)

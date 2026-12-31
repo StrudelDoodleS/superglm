@@ -95,6 +95,11 @@ _COUNTED = (
     "fixed inputs (smoothing, a family size or power, or terms held in the offset). Running "
     "this script on the same data reproduces the fit with a lower AIC."
 )
+_SEARCHED = (
+    "This model's standard errors include an allowance for selecting smoothing with cluster=. "
+    "Because this script fixes the smoothing parameters, running it reproduces the fitted "
+    "curves with smaller standard errors."
+)
 # Names the text itself uses, which a term's variable must not take.
 _TAKEN = frozenset({"sg", "pd", "model", "y", "sample_weight", "offset", "family"})
 _GLM_SETTINGS = (
@@ -241,6 +246,8 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         df += len([name for name in counted.family if name != "dispersion"])
         if df > 0.005:
             text.head.append(_COUNTED.format(df=df))
+        if held and model._reml_result is not None and model._shared_noise is not None:
+            text.head.append(_SEARCHED)
     if (beside := model.free_levels_model_) is not None:
         written = [(name, model._specs[c], beside._specs[c]) for c, name in variables.items()]
         arguments["compare_free_levels"] = _compared(written)

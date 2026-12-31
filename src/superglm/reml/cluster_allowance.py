@@ -57,7 +57,7 @@ _KNOWN = 500
 # Log-lambda grid spanning beyond the least and most penalised directions.
 _GRID = 121
 _BELOW, _ABOVE = 8.0, 14.0
-# Small ridge relative to mean information so dropped profiled-out columns stay solvable.
+# Small ridge relative to each column's information so dropped profiled-out columns stay solvable.
 _HELD = 1e-10
 # Two penalties on the same slice share a direction when their cross-norm exceeds this fraction.
 _SHARED = 1e-8
@@ -89,8 +89,12 @@ def _one_allowance(system, parts, weights, j: int, scale: float) -> NDArray:
         else:
             block += its
     held, across = whole[np.ix_(~own, ~own)], whole[np.ix_(~own, own)]
-    held[np.diag_indices_from(held)] += _HELD * max(float(np.trace(data)) / width, 1e-300)
-    moves = -scipy.linalg.solve(held, across, assume_a="pos", check_finite=False)
+    # Scale each profiled-out column by its own information so covariate units do not affect it.
+    size = np.sqrt(np.diag(held))
+    size = np.where(size > 0.0, size, 1.0)[:, None]
+    held = held / size / size.T
+    held[np.diag_indices_from(held)] += _HELD
+    moves = -scipy.linalg.solve(held, across / size, assume_a="pos", check_finite=False) / size
     information = _symmetric(block + across.T @ moves)
     right = target[own] + moves.T @ target[~own]
     weight = float(weights[j])

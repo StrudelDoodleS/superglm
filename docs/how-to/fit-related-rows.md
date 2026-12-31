@@ -94,7 +94,7 @@ signals = sg.SuperGLM(family="gaussian", terms=[sg.s("signal")], cluster="date",
 signals.fit_reml(returns, returns["ahead"])
 ```
 
-On this dataset, the signal has no real effect and its p-value is 0.57. With rows taken as independent it is 1e-11, and with `cluster="date"` alone it is 2e-10.
+On this dataset, the signal has no real effect and its p-value is 0.58. With rows taken as independent it is 1e-11, and with `cluster="date"` alone it is 2e-10.
 
 Across 200 such datasets whose signal has no effect (750 dates of 30 shares, `docs/scripts/related_rows_study.py signals`), the curve is called real at the 5% level at these rates:
 
@@ -102,7 +102,7 @@ Across 200 such datasets whose signal has no effect (750 dates of 30 shares, `do
 |---|---:|
 | Rows taken as independent | 98% |
 | `cluster="date"` | 99% |
-| `cluster="date", horizon=21` | 5.5% |
+| `cluster="date", horizon=21` | 5.0% |
 
 `horizon` counts distinct labels in sorted order, so it counts the dates that are in the data: 21 trading days stay 21 when weekends are missing. Count a calendar span (the next 7 days) in rows of the calendar only if every day is there. Labels must sort in time as dates or numbers. Text works only as ISO dates (`2024-01-31`); other text is refused.
 
@@ -116,7 +116,7 @@ The table below summarises 200 simulated datasets of each kind (60 groups of 25 
 |---|---|---|---|---|---|
 | Nothing | group column: error, band | 0.057, 97% | 0.057, 97% | 0.058, 97% | 0.058, 97% |
 | | row column | 0.065, 97% | 0.065, 97% | 0.065, 97% | 0.065, 97% |
-| One shift | group column | 0.335, 41% | 0.189, 80% | 0.190, 93% | 0.190, 92% |
+| One shift | group column | 0.335, 41% | 0.189, 80% | 0.190, 93% | 0.190, 93% |
 | | row column | 0.064, 96% | 0.051, 97% | 0.067, 97% | 0.051, 97% |
 | A drift inside the group | group column | 0.285, 46% | 0.165, 86% | 0.166, 94% | 0.167, 94% |
 | | row column | 0.065, 96% | 0.055, 96% | 0.066, 97% | 0.055, 97% |
@@ -140,7 +140,9 @@ Name the widest group whose rows can share noise: the week rather than the day i
 
 The fit warns when there are fewer than 20 labels, or when a curve is carried by fewer than 10 equal clusters. Believe the fitted shape less than the confidence band says.
 
-A coefficient that rests on one group alone (a site's own level, or a treatment given at one site) shows no standard error, because nothing in the data says how much another group would differ. The value is still fitted and used by `predict`. A level of `re()` whose rows all lie in one group keeps the model's own error.
+A coefficient that rests on one group alone (a site's own level, or a treatment given at one site) shows no standard error, because nothing in the data says how much another group would differ; any prediction or difference that uses it shows no standard error or interval either, though the fitted value stays. A level of `re()` whose rows all lie in one group keeps the model's own error.
+
+A level seen in only two or three groups — even groups of very different sizes — keeps a wide interval with one or two degrees of freedom, while the other levels of the same factor keep theirs. In the same way, `mean_interval` bases each row's interval on the groups behind that row — those at its factor levels and, far from the average on a numeric column that only a few groups move, those few — so the interval widens wherever few groups carry the prediction.
 
 ## Other fitting methods and model options
 
@@ -154,7 +156,7 @@ A coefficient that rests on one group alone (a site's own level, or a treatment 
 
 Each of the following is refused before the fit, with a message that says so:
 
-- [shape rules](constrain-a-smooth.md) and places the fit finds (`change_point()` and the like);
+- [shape rules](constrain-a-smooth.md) — whether held during the fit or applied after it — and places the fit finds (`change_point()` and the like);
 - a selection penalty and `fit_path()`;
 - `SuperLSS`;
 - a factor smooth with `basis="sz"` that has a level inside one group.
@@ -163,8 +165,8 @@ Each of the following is refused before the fit, with a message that says so:
 
 During `fit_reml`, REML's step for each smoothing parameter (the Fellner–Schall step; Wood and Fasiolo, *Biometrics* 73, 2017) is multiplied by a noise factor: the noise the groups show in that curve divided by the noise independent rows would give. The factor allows for the part of each group's noise the fit has already absorbed, and counts REML's own assumption as one more group so few groups move it little. With unrelated rows, the factor is close to one and the answer is close to ordinary REML.
 
-Standard errors come from leaving each group out in turn (the cluster jackknife, CV3; MacKinnon, Nielsen and Webb, *Journal of Applied Econometrics* 38, 2023), keeping the curves' smoothing, plus an allowance because the smoothing is itself estimated (Morris, *JASA* 78, 1983; Kass and Steffey, *JASA* 84, 1989). Without curves, the errors match R's `sandwich` package, `vcovCL(type = "HC3", cadjust = FALSE)`, to 0.02%.
+Standard errors come from leaving each group out in turn (the cluster jackknife, CV3; MacKinnon, Nielsen and Webb, *Journal of Applied Econometrics* 38, 2023), keeping the curves' smoothing, plus an allowance because the smoothing is itself estimated (Morris, *JASA* 78, 1983; Kass and Steffey, *JASA* 84, 1989). Without curves, the errors match R's `sandwich` package, `vcovCL(type = "HC3", cadjust = FALSE)`, to nine digits.
 
-With `horizon=h`, the noise is summed over runs of `2h` labels.
+With `horizon=h`, the noise is summed over runs of `2h` labels, and each such run is left out in turn for the standard errors.
 
-Time: 1.5 to 1.9 times a fit without `cluster=` (from 17,518 rows in 53 weeks, 0.13 s, to 300,000 rows in 60,000 groups, 1.4 s, on 16 cores), and 2.3 times beside a random effect with a thousand levels.
+Time: 1.5 to 2.0 times a fit without `cluster=` (from 17,518 rows in 53 weeks, 0.13 s, to 300,000 rows in 60,000 groups, 1.3 s, on 16 cores), and 2.3 times beside a random effect with a thousand levels.

@@ -10,6 +10,7 @@ import numpy as np
 
 from superglm._warn import warn_caller
 from superglm.features.interaction import SplineNumeric
+from superglm.features.missing import without_level
 from superglm.inference._term_covariance import (
     Determinacy,
     simultaneous_band_and_critical_value,
@@ -376,6 +377,8 @@ def simultaneous_bands(
     from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
 
     _ensure_factor_smooth_levels_recorded(model)
+    curve = [g for g in model._groups if g.feature_name == feature]
+    freedom = _term_freedom(model, without_level(curve)) if robust_cov is None else None
     bands, _ = simultaneous_band_and_critical_value(
         feature,
         result=model.result,
@@ -390,8 +393,17 @@ def simultaneous_bands(
         n_points=n_points,
         seed=seed,
         determines=_default_determinacy(model, [feature]) if robust_cov is None else None,
+        interval_df=None if freedom is None else float(np.min(freedom)),
     )
     return bands
+
+
+def _term_freedom(model, groups):
+    """Return per-coefficient Student's t df for ``groups`` under ``cluster=``, or ``None``."""
+    shared = getattr(model, "_shared_noise", None)
+    if shared is None or not groups:
+        return None
+    return shared.each_freedom(np.concatenate([np.arange(1 + g.start, 1 + g.end) for g in groups]))
 
 
 def term_inference(
@@ -436,8 +448,7 @@ def term_inference(
     from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
 
     _ensure_factor_smooth_levels_recorded(model)
-    shared = getattr(model, "_shared_noise", None) if robust_cov is None else None
-    own = [np.arange(1 + g.start, 1 + g.end) for g in model._groups if g.feature_name == name]
+    own = [g for g in model._groups if g.feature_name == name]
     inference = _term_inference(
         name,
         result=model.result,
@@ -460,8 +471,8 @@ def term_inference(
         determines=_determinacy(model, name, covariance) if with_se else None,
         placements=getattr(model, "_change_points", None),
         within=within,
-        # Under cluster=, use Student's t df from the equal clusters behind this term.
-        interval_df=shared.freedom(np.concatenate(own)) if shared is not None and own else None,
+        # Under cluster=, pass per-coefficient Student's t df from equal clusters.
+        freedom=_term_freedom(model, own) if robust_cov is None else None,
     )
     if covariance is not None and hasattr(inference, "covariance_method"):
         inference = dataclasses.replace(

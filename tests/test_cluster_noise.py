@@ -16,7 +16,7 @@ import pytest
 
 import superglm as sg
 from superglm.model import cluster_ops
-from superglm.model.reml_finalize import variance_component_scale
+from superglm.model.reml_finalize import _paired_scale
 from superglm.reml import cluster_noise
 from superglm.reml.cluster_allowance import smoothing_allowance
 
@@ -97,7 +97,7 @@ def _reference(model, frame, y, weights, horizon=1, offset=0.0):
         share = run * (1 + 2 * np.sum((1 - lag) * (1 - lag / 2))) / long_run
 
     def judged(root):
-        """Return noise factor, equal clusters and absorbed share for directions ``root``."""
+        """Return noise factor and equal clusters for directions ``root``."""
         U = B @ root.T
         carried = np.array([np.trace(U.T @ h @ U) for h in Hg])
         gone = np.array([np.trace(U.T @ h @ B @ h @ U) for h in Hg])
@@ -108,10 +108,9 @@ def _reference(model, frame, y, weights, horizon=1, offset=0.0):
         equal /= 1 if horizon == 1 else 4 * horizon / 3
         told = equal if equal >= 2 else 0.0
         factor = (1 + told * shown / expected) / (1 + told)
-        return factor, equal, gone.sum() / carried.sum()
+        return factor, equal
 
     factors, clusters, prior = {}, {}, np.zeros_like(A)
-    absorbed = np.array([judged(np.eye(len(A))[[k]])[2] for k in range(len(A))])
     for component, (name, columns, penalty, weight) in zip(
         model._reml_penalties, parts, strict=True
     ):
@@ -120,20 +119,21 @@ def _reference(model, frame, y, weights, horizon=1, offset=0.0):
         on = values > 1e-9 * values[-1]
         root = np.zeros((on.sum(), len(A)))
         root[:, at] = (axes[:, on] * np.sqrt(values[on])).T
-        factors[name], clusters[name], absorbed[at] = judged(root)
-        # Random-effect variance components carry their own dispersion (variance_component_scale).
-        scale = phi if poisson else variance_component_scale(model, component).phi
+        factors[name], clusters[name] = judged(root)
+        # Random-effect variance components carry their own dispersion (before the noise factor).
+        scale = phi if poisson else _paired_scale(model, component).phi
         prior[at, at] += scale * factors[name] * weight * penalty
-    if horizon == 1:
-        moved = [np.linalg.solve(A - 0.999 * h, s) for h, s in zip(Hg, sg_, strict=True)]
-        spread = (1 - 1 / len(labels)) * sum(np.outer(v, v) for v in moved)
-    else:
-        back = np.diag(1 / np.sqrt(1 - absorbed))
-        spread = back @ sum(np.outer(B @ s, B @ s) for s in sg_) @ back / share
+    # Leave out each week (or each run of 2 * horizon weeks) in full.
+    run = 1 if horizon == 1 else 2 * horizon
+    moved = [np.linalg.solve(A - h, s) for h, s in zip(Hg, sg_, strict=True)]
+    spread = (1 - run / len(labels)) * sum(np.outer(v, v) for v in moved) / share
     # Transform from centred-intercept coordinates to the uncentred intercept.
     back = np.eye(len(A))
     back[0, 1:] = -centre
-    return factors, clusters, back @ (spread + B @ prior @ B) @ back.T
+    # Equal clusters (or stretches) backing the overall mean.
+    weigh = np.array([h[0, 0] for h in Hg])
+    overall = weigh.sum() ** 2 / (weigh @ weigh) / (1 if horizon == 1 else 4 * horizon / 3)
+    return factors, clusters, overall, back @ (spread + B @ prior @ B) @ back.T
 
 
 CURVES = [sg.s("temp", k=8), sg.s("x", k=8), sg.cat("kind")]
@@ -175,7 +175,7 @@ def test_noise_and_errors_match_their_definition(book, family, terms, options):
         warnings.simplefilter("ignore")
         model.fit_reml(book.frame, y, sample_weight=book.weights, offset=offset)
 
-    factors, clusters, tests = _reference(
+    factors, clusters, overall, tests = _reference(
         model,
         book.frame,
         y,
@@ -187,6 +187,7 @@ def test_noise_and_errors_match_their_definition(book, family, terms, options):
     shared = model._shared_noise
     assert shared.factors == pytest.approx(factors, rel=1e-5)
     assert shared.carried == pytest.approx(clusters, rel=1e-5)
+    assert shared.means.overall == pytest.approx(overall, rel=1e-5)
     errors = np.sqrt(np.diag(shared.tests))
     np.testing.assert_allclose(errors, np.sqrt(np.diag(tests)), rtol=2e-4)
     np.testing.assert_allclose(shared.tests, tests, atol=2e-4 * np.outer(errors, errors).max())

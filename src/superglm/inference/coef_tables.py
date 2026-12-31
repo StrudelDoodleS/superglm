@@ -928,8 +928,7 @@ class _CoefTable:
         if self.shared_noise is None:
             return
         factors, carried = self.shared_noise.factors, self.shared_noise.carried
-        mine = [name for name in factors if name == g.name or name.startswith(f"{g.name}:")]
-        mine = [name for name in mine if carried[name] > 0.0]
+        mine = [name for name in self.shared_noise.owned.get(g.name, ()) if carried[name] > 0.0]
         for row in rows if mine else ():
             if row.is_spline:
                 found = [factors[name] for name in mine]
@@ -1084,8 +1083,7 @@ class _CoefTable:
             icpt_se = float("nan")
         if self.information_underflowed:
             icpt_se = float("nan")
-        read = np.flatnonzero(augmented_contrast) - 1
-        z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha, self.carried(read))
+        z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha, self.carried(-1))
         blank = self.moves(-1)
         undetermined = not self.is_sandwich and not self.intercept_determined()
         withheld = blank or undetermined
@@ -1287,6 +1285,11 @@ class _CoefTable:
         pinned_labels = set(raw.get("pinned_specials") or ())
         main_fit = "smooth" if inner_kind == "spline" else inner_kind
         own = own_columns(self.groups, g.feature_name, spec)
+        mine = [x for x in self.groups if x.feature_name == g.feature_name]
+        free = [x for x in mine if x.subgroup_type in ("special", BLOCK)]
+        curve = np.concatenate(
+            [np.arange(x.start, x.end) for x in mine if x not in free] or [np.arange(0)]
+        )
         rows = []
         # Trailing ``(missing)`` is reported separately by ``blank_level_rows``.
         for i, level in enumerate(raw["levels"][: None if spec._blank is None else -1]):
@@ -1298,13 +1301,9 @@ class _CoefTable:
             estimable = separated or se is None or not np.isnan(se)
             ci_lo: float | None
             ci_hi: float | None
+            # Free levels use their own equal clusters; smooth or piecewise levels use the curve's.
+            behind = self.carried(own[level] if level in own else curve)
             if se is not None and np.isfinite(se) and se > 0.0:
-                mine = [
-                    np.arange(x.start, x.end)
-                    for x in self.groups
-                    if x.feature_name == g.feature_name
-                ]
-                behind = self.carried(np.concatenate(mine))
                 _, _, ci_lo, ci_hi = _compute_coef_stats(coef, se, self.alpha, behind)
             elif se is not None and np.isfinite(se) and level == spec._base_level:
                 ci_lo = ci_hi = coef
@@ -1321,6 +1320,7 @@ class _CoefTable:
                     se=se,
                     ci_low=ci_lo,
                     ci_high=ci_hi,
+                    interval_df=None if np.isinf(behind) else behind,
                     estimable=estimable,
                     separated=separated,
                     level_fit=fit,
@@ -1428,7 +1428,9 @@ class _CoefTable:
             return np.array([level(self.beta, covariance=slopes, determines=determines)[1]])
 
         coef, se = level(self.beta)[0], float(self.determined_errors(error)[0])
-        z, p, low, high = self.coef_stats(coef, se, g.name, np.arange(g.start, g.end))
+        columns = np.arange(g.start, g.end)
+        z, p, low, high = self.coef_stats(coef, se, g.name, columns)
+        behind = self.carried(columns)
         beside = None
         if spec._term_kind == "numeric":
             # Whole factor against 0: omit z/p and store contrast against the column average.
@@ -1443,6 +1445,7 @@ class _CoefTable:
             p=p,
             ci_low=low,
             ci_high=high,
+            interval_df=None if np.isinf(behind) else behind,
             edf=self.group_edf().get(g.name, 0.0),
             subgroup_type=BLOCK,
             beside_average=beside,

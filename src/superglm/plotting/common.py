@@ -197,9 +197,13 @@ def link_interval(level: MissingLevel, alpha: float) -> tuple[float | None, floa
     import scipy.spatial
     from scipy.stats import norm
 
+    from superglm.inference._term_types import critical_value
+
     if level.se_log_relativity is None:
         return None, None
-    half = float(norm.isf(alpha / 2.0)) * level.se_log_relativity
+    df = getattr(level, "interval_df", None)
+    reach = float(norm.isf(alpha / 2.0)) if df is None else critical_value(alpha, df)
+    half = reach * level.se_log_relativity
     return level.log_relativity - half, level.log_relativity + half
 
 

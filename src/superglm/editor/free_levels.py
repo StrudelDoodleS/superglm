@@ -260,6 +260,7 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
         gaps,
         relative,
         reference,
+        reach=_reach(free_model, name, gaps.labels, reference),
         shrunk=shrunk,
         judge=not unconverged,
         display=display_for(session.model, name),
@@ -334,8 +335,6 @@ def free_level_overlay(term, spec, estimates, reference, display, *, prefitted, 
 
 def _fitted_glm_comparison(model, free, term, spec, name):
     """The comparison drawn from ``free``, the alternate fitted beside ``model``."""
-    from scipy.stats import norm
-
     categorical = free._specs[name]
     pinned = {str(level) for level in categorical._pinned_levels}
     separated = {str(level) for level in categorical._separated_levels_at_fit}
@@ -358,7 +357,7 @@ def _fitted_glm_comparison(model, free, term, spec, name):
     estimates = {}
     if relative is not None:
         values, variances = relative
-        half = norm.ppf(0.975) * np.sqrt(variances)
+        half = _reach(free, name, labels, reference) * np.sqrt(variances)
         estimates = dict(
             zip(labels, zip(values, values - half, values + half, strict=True), strict=True)
         )
@@ -988,6 +987,26 @@ def _from_reference(
     return values - values[labels.index(reference)], _contrast_variances(free_model, name, rows)
 
 
+def _reach(free_model, name: str, labels: list[str], reference: str) -> np.ndarray:
+    """Return the pointwise interval multiplier for each label relative to ``reference``.
+
+    Uses Student's t under ``cluster=`` with the smaller equal-cluster df of the label and
+    ``reference``, and the normal quantile otherwise.
+    """
+    from scipy.stats import norm
+
+    from superglm.inference._term_types import critical_value
+    from superglm.model.separated_levels import own_columns
+
+    shared = getattr(free_model, "_shared_noise", None)
+    if shared is None:
+        return np.full(len(labels), norm.ppf(0.5 + 0.5 * CONFIDENCE))
+    own = own_columns(free_model._groups, name, free_model._specs[name])
+    df = {str(level): shared.freedom(1 + at) for level, at in own.items()}
+    fewest = [min(df.get(label, np.inf), df.get(reference, np.inf)) for label in labels]
+    return np.asarray(critical_value(1.0 - CONFIDENCE, np.array(fewest)))
+
+
 def _comparison(
     term,
     spec: OrderedCategorical,
@@ -995,6 +1014,7 @@ def _comparison(
     relative: tuple[np.ndarray, np.ndarray] | None,
     reference: str,
     *,
+    reach: np.ndarray,
     shrunk: bool,
     judge: bool = True,
     display: DisplayTransform,
@@ -1035,7 +1055,7 @@ def _comparison(
             drawn, drawn_var = float(shown[at[level]]) + gap, free_var
         else:
             drawn, drawn_var = float(relative[0][i]), float(relative[1][i])
-        found.append((level, group, gap, gap_var, free_var > 0.0, drawn, drawn_var))
+        found.append((level, group, gap, gap_var, free_var > 0.0, drawn, reach[i] ** 2 * drawn_var))
     # One comparison per group judged: a group's members share one free
     # estimate. A level with no free variance has nothing to judge. The cut
     # stands when an unconverged fit holds the flags back, so an interval
@@ -1044,7 +1064,6 @@ def _comparison(
     from scipy.stats import norm
 
     z = float(norm.ppf(0.5 + 0.5 * CONFIDENCE ** (1.0 / max(len(judged_groups), 1))))
-    pointwise = float(norm.ppf(0.5 + 0.5 * CONFIDENCE))
     # Relativities go where the chart puts the reference: what its centring
     # adds there, which is nothing when the chart is drawn from the reference.
     first = next(
@@ -1058,8 +1077,8 @@ def _comparison(
     )
     shift = 0.0 if relative is None or first is None else float(shown[first] - native[first])
     rows = []
-    for level, _group, gap, gap_var, judged, drawn, drawn_var in found:
-        half = pointwise * float(np.sqrt(drawn_var))
+    for level, _group, gap, gap_var, judged, drawn, square in found:
+        half = float(np.sqrt(square))
         rows.append(
             {
                 "level": level,

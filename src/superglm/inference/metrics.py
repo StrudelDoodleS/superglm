@@ -2148,7 +2148,8 @@ class ModelMetrics:
 
         Uses the training fit's mask on rows or weights other than the fit's (``_error_record``).
         """
-        if not self._fit_geometry_matches:
+        shared = getattr(self._model, "_shared_noise", None) is not None
+        if shared or not self._fit_geometry_matches:
             return np.asarray(self._model._fit_inference_info["coefficient_estimable"], dtype=bool)
         if self._current_information_underflowed:
             return np.zeros(len(self._result.beta), dtype=bool)
@@ -2340,6 +2341,9 @@ class ModelMetrics:
             centre = np.asarray(self._current_intercept_centre)
             if not self._current_contrast_estimable(-centre, intercept=1.0):
                 return np.nan
+        shared = getattr(self._model, "_shared_noise", None)
+        if shared is not None and shared.silent[0]:
+            return np.nan
         icpt_var = float(self._augmented_inverse(scaled)[0, 0])
         if icpt_var <= 0:
             return 0.0

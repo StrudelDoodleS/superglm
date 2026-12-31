@@ -335,11 +335,11 @@ def _parts_test(rows: list, dropped: set, *, as_printed: bool = False) -> tuple[
     (Dunn 1961, *JASA* 56(293), 52-64): ``p_value`` is the smallest part p-value times
     the number of parts, capped at 1, and ``statistic`` is that part's statistic.
     Returns ``(NaN, NaN, names)`` if any part lacks a test, or ``(NaN, NaN, "")`` if none is
-    active. With ``as_printed=True``, single coefficients take their printed row p-value
-    (Student's t under ``cluster=``).
+    active. With ``as_printed=True``, single coefficients use their printed row p-value
+    (or Student's t on ``row.interval_df`` when a level row omits ``p``).
     """
     import scipy.spatial
-    from scipy.stats import norm
+    from scipy.stats import norm, t
 
     own = [row for row in rows if row.term in dropped]
     whole = {row.term for row in own if row.heading or row.is_spline}
@@ -353,6 +353,8 @@ def _parts_test(rows: list, dropped: set, *, as_printed: bool = False) -> tuple[
         elif (free or row.term not in whole) and not block.is_spline and row.se != 0.0:
             z = np.nan if row.se is None else row.coef / row.se
             tail = row.p if as_printed else 2.0 * float(norm.sf(abs(z)))
+            if tail is None and row.interval_df is not None:  # Level row omits p-value.
+                tail = 2.0 * float(t.sf(abs(z), row.interval_df))
             parts.append((tail, z * z, row.name))
     untested = [name for p, _, name in parts if p is None or np.isnan(p)]
     if untested or not parts:

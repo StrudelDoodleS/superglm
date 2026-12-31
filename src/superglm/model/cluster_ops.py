@@ -25,12 +25,15 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property, partial
 from numbers import Integral
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 import scipy.linalg
+import scipy.sparse
+import scipy.special
 from numpy.typing import NDArray
 
 from superglm._lambda_box import LambdaBox
@@ -38,8 +41,9 @@ from superglm._parallel import resolve_max_memory
 from superglm._warn import warn_caller
 from superglm._weight_units import covariance_exponent, solved_weights, solver_dispersion
 from superglm.distributions import scale_is_known
+from superglm.features.constraint import declared_rules
 from superglm.features.points import finds_points
-from superglm.group_matrix import DesignMatrix
+from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.reml.cluster_allowance import smoothing_allowance
 from superglm.reml.cluster_noise import (
     MIN_CLUSTERS,
@@ -69,6 +73,9 @@ from superglm.solvers.mode_score import (
 )
 from superglm.terms import check_column_label
 
+if TYPE_CHECKING:
+    from superglm.distributional.prediction_design import DesignRows
+
 # Warn when fewer than FEW_LABELS labels, or FEW_CARRIED equal clusters on a curve, are present.
 FEW_LABELS = 20
 FEW_CARRIED = 10.0
@@ -81,35 +88,141 @@ _STRAIGHT = 0.01
 
 
 @dataclass(frozen=True)
+class SettledAlone:
+    """Coefficient directions over ``(public intercept, slopes)`` settled by a single cluster.
+
+    Columns of ``null`` span those directions. A contrast ``t`` moves along them when
+    ``|t @ null|`` is non-negligible relative to its column-standardised length
+    ``size @ t^2 - 2 t_0 (t @ cross)``.
+    """
+
+    null: NDArray[np.float64]
+    size: NDArray[np.float64]
+    cross: NDArray[np.float64]
+
+    @classmethod
+    def of(cls, rows: NDArray, scale: NDArray, centre: NDArray) -> SettledAlone:
+        """Build from ``LeftOut.alone``, ``Mode.scale`` and public column means ``centre``."""
+        null, own = (rows / scale).T, scale[1:] ** -2.0
+        null[0] -= centre @ null[1:]
+        size = np.concatenate([[1.0 + centre**2 @ own], own])
+        return cls(null, size, np.concatenate([[0.0], centre * own]))
+
+    def moves(self, contrasts: DesignRows) -> NDArray[np.bool_]:
+        """Return whether each row of ``contrasts`` moves along a single-cluster direction."""
+        from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+        first = contrasts @ np.eye(1, len(self.size))[0]
+        along = np.sum((contrasts @ self.null) ** 2, axis=1)
+        length = contrasts.squares() @ self.size - 2.0 * first * (contrasts @ self.cross)
+        return along > PREDICTION_TOLERANCE**2 * length
+
+    @cached_property
+    def moved(self) -> NDArray[np.bool_]:
+        """Return whether each individual coefficient moves along a single-cluster direction."""
+        from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+        return np.sum(self.null**2, axis=1) > PREDICTION_TOLERANCE**2 * self.size
+
+
+@dataclass(frozen=True)
+class MeanFreedom:
+    """Student's t degrees of freedom for predicted means, evaluated from public design rows.
+
+    Starts from the fewest equal clusters across ``overall`` (all rows) and each unpenalised
+    factor or two-valued column's count at the row's level (``rows @ cells``, clamped below at
+    ``fewest``), minus one (at least one). Far from a ``numeric`` column's mean in ``centre``,
+    most error comes from its slope, so each slope's ``freedom`` is combined with the base df by
+    variance share via Welch--Satterthwaite (Satterthwaite, *Biometrics Bulletin* 2, 1946), never
+    exceeding the base df. ``variance`` holds the overall-mean variance then the slope variances.
+    """
+
+    overall: float
+    cells: NDArray[np.float64]
+    fewest: NDArray[np.float64]
+    numeric: NDArray[np.bool_]
+    centre: NDArray[np.float64]
+    freedom: NDArray[np.float64]
+    variance: NDArray[np.float64]
+
+    def of(self, rows: DesignRows) -> NDArray[np.float64]:
+        """Return the Student's t degrees of freedom for the predicted mean at each design row."""
+        counts = np.min(np.maximum(rows @ self.cells, self.fewest), axis=1, initial=self.overall)
+        level, mean = _freedom_of(counts), self.variance[0]
+        seen = rows.only(self.numeric)
+        part = (seen.dense - self.centre[seen.columns]) ** 2 * self.variance[seen.columns]
+        below = mean**2 / level + part**2 @ (1.0 / self.freedom[seen.columns])
+        found = (mean + np.sum(part, axis=1)) ** 2
+        return np.minimum(level, np.divide(found, below, out=np.array(level), where=below > 0.0))
+
+
+def _freedom_of(clusters: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return Student's t df from equal-cluster counts: count minus one, at least one.
+
+    Two clusters of unequal size have fewer than two equal clusters yet still leave 1 df.
+    """
+    return np.maximum(clusters, MIN_CLUSTERS) - 1.0
+
+
+@dataclass(frozen=True)
 class SharedNoise:
     """Persisted shared-noise results for a ``cluster=`` fit, in physical covariance units.
 
-    ``factors`` and ``carried`` map each smoothing component to its noise factor and equal-cluster
-    count. ``errors`` is the covariance of ``(public intercept, coefficients)`` used for printed
-    standard errors and confidence bands; ``tests`` omits the smoothing-estimation allowance and
-    feeds curve tests; ``scatter`` is the data-noise part without smoothing penalties (the null
-    variance for closed-curve tests). ``clusters`` gives equal clusters per coefficient, and
-    ``silent`` marks coefficients for which clusters provide no variance estimate.
+    ``owned`` maps each group name to its smoothing component names. ``factors`` and ``carried``
+    map each component to its noise factor and equal-cluster count, and ``priors`` maps it to the
+    noise factor used when selecting its smoothing parameter. ``errors`` is the covariance of
+    ``(public intercept, coefficients)`` used for standard errors and confidence bands; ``tests``
+    omits the smoothing-estimation allowance and feeds curve tests; ``scatter`` is the data-noise
+    part without smoothing penalties (the null variance for closed-curve tests).
+
+    ``clusters`` gives equal clusters per coefficient, infinite for levels inside one cluster
+    (which the model judges from its own spread), and ``means`` computes degrees of freedom for
+    predicted means. ``alone`` holds directions settled by one cluster (or one label run under
+    ``horizon=``), and ``silent`` flags coefficients moving along them whose errors are withheld.
     """
 
     column: Hashable
     horizon: int | None
     labels: int
+    owned: dict[str, tuple[str, ...]]
     factors: dict[str, float]
     carried: dict[str, float]
+    priors: dict[str, float]
     errors: NDArray[np.float64]
     tests: NDArray[np.float64]
     scatter: NDArray[np.float64]
     clusters: NDArray[np.float64]
+    means: MeanFreedom
     silent: NDArray[np.bool_]
+    alone: SettledAlone
     steps: int = 0
 
     def freedom(self, at: NDArray[np.intp] | int) -> float:
         """Return degrees of freedom for coefficients ``at`` of ``(intercept, slopes)``.
 
-        Uses the fewest equal clusters behind any of those coefficients, minus one.
+        Uses the fewest equal clusters behind any of those coefficients, minus one, and at least one.
         """
-        return max(float(np.min(self.clusters[at], initial=np.inf)) - 1.0, 0.0)
+        return float(np.min(self.each_freedom(at), initial=np.inf))
+
+    def each_freedom(self, at: NDArray[np.intp] | int) -> NDArray[np.float64]:
+        """Return Student's t df for each coefficient ``at`` of ``(intercept, slopes)``."""
+        return _freedom_of(np.atleast_1d(self.clusters[at]))
+
+    def reach(self, rows: DesignRows, alpha: float) -> NDArray[np.float64]:
+        """Return two-sided Student's t quantiles at level ``1 - alpha`` for each row's mean."""
+        return scipy.special.stdtrit(self.means.of(rows), 1.0 - 0.5 * alpha)
+
+    def unjudged(self, rows: DesignRows) -> NDArray[np.bool_]:
+        """Return whether each design row or contrast moves along a single-cluster direction.
+
+        Under ``horizon=``, this checks directions settled by a single run of consecutive labels.
+        """
+        return self.alone.moves(rows)
+
+    def judges(self, contrast, intercept: float = 0.0) -> bool:
+        """Return whether clusters can judge ``contrast`` over coefficients plus ``intercept``."""
+        whole = np.concatenate([[intercept], np.asarray(contrast, dtype=np.float64)])
+        return not self.unjudged(_design_row(whole))[0]
 
     def unscaled(self, result) -> NDArray[np.float64]:
         """Divide ``errors`` by the fit's dispersion in solver objective units.
@@ -117,6 +230,13 @@ class SharedNoise:
         Matches the unscaled inverse format stored by ``state_ops``.
         """
         return _unscaled(self.errors, result)
+
+
+def _design_row(values: NDArray[np.float64]) -> DesignRows:
+    """Wrap ``values`` over ``(intercept, slopes)`` as a single-row ``DesignRows``."""
+    from superglm.distributional.prediction_design import DesignRows
+
+    return DesignRows(values[None], np.arange(len(values)), (), len(values))
 
 
 def _unscaled(covariance: NDArray[np.float64], result) -> NDArray[np.float64]:
@@ -167,16 +287,18 @@ def read_clusters(model, X, weights: NDArray[np.float64]) -> Clusters | None:
 
     frame = as_eager_frame(X)
     require_cluster_column(frame, column)
-    codes, labels = pd.factorize(frame.column_labels(column), sort=True)
     on = np.asarray(weights) > 0.0
-    blank = int(np.count_nonzero((codes < 0) & on))
+    found, labels = pd.factorize(frame.column_labels(column)[on], sort=True)
+    blank = int(np.count_nonzero(found < 0))
     if blank:
         raise ValueError(
             f"{blank} positive-weight row(s) have a missing label in {column!r} (named by "
             "cluster=); assign each row a label (its own if unrelated to other rows)."
         )
-    codes = np.where(on, codes, -1).astype(np.intp)
-    if len(np.unique(codes[on])) < 2:
+    # Drop labels with only zero-weight rows so they do not count as labels or pad runs.
+    codes = np.full(len(on), -1, dtype=np.intp)
+    codes[on] = found
+    if len(labels) < 2:
         raise ValueError(
             f"cluster={column!r} requires at least two different labels among positive-weight rows."
         )
@@ -199,20 +321,20 @@ def _in_time_order(labels) -> bool:
         return False
 
 
-def held_out_together(model, X):
-    """Return cluster labels for ``fit_ncv`` to hold out together, or ``None`` without ``cluster=``.
+def held_out_together(model, X, groups):
+    """Return the labels ``fit_ncv`` holds out together: ``groups`` if given, else the clusters.
 
-    Raises ``ValueError`` when ``horizon=`` is set, because adjacent overlapping labels must also
-    be excluded explicitly via ``neighbours=`` or ``cv=``.
+    Raises ``ValueError`` when ``horizon > 1``, because adjacent overlapping labels must be
+    excluded explicitly via ``neighbours=`` or ``cv=`` even when ``groups`` is supplied.
     """
     column = getattr(model, "_cluster", None)
-    if column is None:
-        return None
-    if getattr(model, "_horizon", None):
+    if (getattr(model, "_horizon", None) or 1) > 1:
         raise ValueError(
             "fit_ncv cannot leave out single labels when horizon= is set, because neighbouring "
             "responses overlap; pass neighbours= or cv= with the required gap, or use fit_reml()."
         )
+    if groups is not None or column is None:
+        return groups
     from superglm._frame import as_eager_frame
 
     frame = as_eager_frame(X)
@@ -235,11 +357,15 @@ def refuse_unsupported(model, *, selects: bool = False) -> None:
         for group in model._groups
         if group.monotone_engine is not None or group.constraints is not None
     }
-    ruled |= {repr(name): None for name, spec in model._specs.items() if finds_points(spec)}
+    ruled |= {
+        repr(name): None
+        for name, spec in model._specs.items()
+        if finds_points(spec) or declared_rules(spec)
+    }
     if ruled:
         raise ValueError(
-            f"cluster= does not yet support shape rules or estimated change points "
-            f"({', '.join(ruled)}); remove the rule, or fit without cluster= and call "
+            f"cluster= does not yet support fit-time or post-fit shape rules or estimated change "
+            f"points ({', '.join(ruled)}); remove the rule, or fit without cluster= and call "
             "model.sandwich_covariance(cluster=...)."
         )
     width = 1 + int(model._dm.p)
@@ -438,6 +564,7 @@ def _inside_columns(design, groups, clusters: Clusters) -> NDArray[np.bool_]:
         first = np.full(matrix.n_levels, -1, dtype=np.intp)
         first[level[met]] = cluster[met]
         apart = np.bincount(level[met], cluster[met] != first[level[met]], matrix.n_levels) > 0
+        apart |= first < 0
         if isinstance(matrix, FactorSmoothGroupMatrix) and matrix.factor_basis == "sz":
             if not np.all(apart):
                 raise ValueError(
@@ -507,9 +634,9 @@ def settle(
     if np.any(start != weights):
         weights = start
         result, mode = rows.fit(_named(curves, weights), result)
-    at = np.log(weights)
+    at = np.log(np.where(free, weights, 1.0))
     noise, seen = measure(mode, clusters, judged)[0], at
-    search, steps = _Search(np.log(box.floor), np.log(most), free), 0
+    search, steps = _Search(np.log(box.floor), np.log(np.where(free, most, 1.0)), free), 0
     while True:
         if at is not seen and np.max(noise.absorbed, initial=0.0) > _MUCH:
             noise, seen = measure(mode, clusters, judged)[0], at
@@ -689,6 +816,7 @@ def publish_shared_noise(model, clusters: Clusters | None, y: NDArray[np.float64
         model._max_iter,
     )
     _, mode = rows.fit(lambdas, solver)
+    model._shared_noise = None
     model._shared_noise = _shared_noise(model, rows, mode, clusters, lambdas)
     for name in ("_coef_covariance", "_fit_inference_info"):
         model.__dict__.pop(name, None)
@@ -719,23 +847,17 @@ def _shared_noise(model, rows: _Rows, mode: Mode, clusters: Clusters, lambdas) -
     plain = np.flatnonzero(~smoothed)
     parts = [curve.judged for curve in curves]
     parts += [Part(slice(at, at + 1), np.ones((1, 1))) for at in plain]
-    noise, spread = measure(mode, clusters, parts, leave_out=True)
-    assert spread is not None
-    count = len(curves)
-    if clusters.run > 1:
-        # Overlapping runs cannot be left out individually; restore the absorbed share per part.
-        back = np.ones(width)
-        for part, absorbed in zip(parts, noise.absorbed, strict=True):
-            back[part.at] = np.maximum(back[part.at], 1.0 / np.sqrt(1.0 - absorbed))
-        spread = spread * np.outer(back, back)
+    noise, left_out = measure(mode, clusters, parts, leave_out=True)
+    assert left_out is not None
+    spread, count = left_out.covariance, len(curves)
     weights = [lambdas[curve.name] for curve in curves]
     # Prior variance is phi * c / lambda where lambda was selected with c, else phi / lambda.
     searched = getattr(model, "_reml_result", None) is not None
-    dispersions = np.empty(count)
-    for j, (curve, component) in enumerate(zip(curves, rows.penalties, strict=True)):
-        own = 1.0 if mode.phi == 1.0 else float(variance_component_scale(model, component).phi)
-        moved = searched and curve.estimated and not curve.local
-        dispersions[j] = own * (noise.factor[j] if moved else 1.0)
+    moved = np.array([searched and c.estimated and not c.local for c in curves], dtype=bool)
+    priors = np.where(moved, noise.factor[:count], 1.0)
+    dispersions = np.array(priors)
+    for j, component in enumerate(rows.penalties if mode.phi != 1.0 else ()):
+        dispersions[j] *= float(variance_component_scale(model, component).phi)
     # Single-cluster levels take no prior term here: cluster deletion already reflects their spread.
     scales = np.array(weights) * dispersions
     prior = prior_errors(mode, [curve.judged for curve in curves], scales)
@@ -751,36 +873,119 @@ def _shared_noise(model, rows: _Rows, mode: Mode, clusters: Clusters, lambdas) -
                 weights,
                 dispersions,
                 # Terms with single-cluster levels keep fixed smoothing; cluster noise covers them.
-                [curve.estimated and not curve.local for curve in curves],
+                moved.tolist(),
             ),
             centre,
         )
     shift = _public_intercept_shift(model, rows.groups, width - 1)
+    alone = SettledAlone.of(left_out.alone, mode.scale, centre - shift)
     carried = np.full(width, np.inf)
     carried[plain] = noise.clusters[count:]
-    # Collinear columns and held levels have no variance of their own; defer to the fit's mask.
-    shown = np.ones(width, dtype=bool)
-    shown[mode.others] = np.diag(mode.inverse) > 0.0
-    silent = (carried < MIN_CLUSTERS) & shown
-    silent[plain] |= noise.lost[count:]
     for curve, equal in zip(curves, noise.clusters[:count], strict=True):
-        carried[curve.at] = np.minimum(carried[curve.at], equal)
-        if len(curve.judged.root) and equal < MIN_CLUSTERS:
-            silent[curve.at] = ~inside[curve.at]
-    names = [curve.name for curve in curves]
+        carried[curve.at] = np.minimum(
+            carried[curve.at], equal if len(curve.judged.root) else np.inf
+        )
+    # Levels inside one cluster are judged by the model's own spread.
+    carried[inside] = np.inf
+    errors = _uncentred(errors, -shift)
+    means = _mean_freedom(rows, mode, clusters, smoothed, carried, errors, centre - shift)
+    # The public intercept is the mean at zero covariates, not the overall mean (stored as df + 1).
+    carried[0] = 1.0 + means.of(_design_row(np.eye(1, width)[0]))[0]
+    names, owned = [curve.name for curve in curves], {}
+    for component in rows.penalties:
+        owned[component.group_name] = (*owned.get(component.group_name, ()), component.name)
     return SharedNoise(
         column=model._cluster,
         horizon=model._horizon,
-        labels=int(np.count_nonzero(np.diff(clusters.start))),
+        labels=clusters.count,
+        owned=owned,
         factors=dict(zip(names, noise.factor[:count].tolist(), strict=True)),
         carried=dict(zip(names, noise.clusters[:count].tolist(), strict=True)),
-        errors=_frozen(_uncentred(errors, -shift)),
+        priors=dict(zip(names, priors.tolist(), strict=True)),
+        errors=_frozen(errors),
         tests=_frozen(_uncentred(tests, -shift)),
         scatter=_frozen(_uncentred(spread, centre - shift)),
         clusters=carried,
-        silent=silent,
+        means=means,
+        silent=alone.moved & ~inside,
+        alone=alone,
         steps=int((getattr(model, "_reml_profile", None) or {}).get("shared_noise_steps", 0)),
     )
+
+
+def _equal_at(level, levels: int, weight, clusters: Clusters) -> NDArray[np.float64]:
+    """Return equal clusters behind each level using row Fisher curvatures ``weight``.
+
+    ``level`` and ``weight`` are indexed in ``clusters.order``. With ``horizon > 1``, counts
+    overlapping label runs scaled by ``2 * run / 3``, matching ``measure``.
+    """
+    cluster, run = clusters.codes[clusters.order], clusters.run
+    shape = (levels, clusters.count)
+    each = scipy.sparse.csr_array((weight, (level, cluster)), shape=shape)
+    if run > 1:
+        shape = (clusters.count, clusters.count + run - 1)
+        ones = np.ones((run, shape[1]))
+        each = each @ scipy.sparse.dia_array((ones, np.arange(run)), shape=shape).tocsr()
+    total, squares = each.sum(axis=1), (each * each).sum(axis=1)
+    equal = np.divide(total**2, squares, out=np.zeros(levels), where=squares > 0.0)
+    return equal if run == 1 else equal / (run * 2.0 / 3.0)
+
+
+def _mean_freedom(
+    rows: _Rows, mode: Mode, clusters: Clusters, smoothed, carried, errors, centre
+) -> MeanFreedom:
+    """Build ``MeanFreedom`` from public ``errors`` and public column means ``centre``.
+
+    Unpenalised categorical and two-valued columns contribute per-level counts in ``cells``
+    (clamped below at ``fewest``); all other unpenalised columns enter ``numeric``.
+    """
+    row, found, fewest, column = clusters.order, [], [], 1
+    numeric = np.zeros(len(errors), dtype=bool)
+    equal = partial(_equal_at, weight=mode.curvature[row], clusters=clusters)
+    for matrix in rows.design.group_matrices:
+        at = np.arange(column, column + matrix.shape[1])
+        column += len(at)
+        if smoothed[at[0]] or not len(row):
+            continue
+        cell = np.zeros(len(errors))
+        if isinstance(matrix, CategoricalGroupMatrix):
+            behind = equal(np.asarray(matrix.codes)[row], matrix.n_levels + 1)
+            cell[at], cell[0] = behind[:-1] - behind[-1], behind[-1]
+        elif (two := _two_values(matrix, row)) is not None:
+            low, high, upper = two
+            behind = equal(upper, 2)
+            cell[at] = (behind[1] - behind[0]) / (high - low)
+            cell[0] = behind[0] - low * cell[at[0]]
+        else:
+            numeric[at] = True
+            continue
+        found.append(cell)
+        fewest.append(np.min(behind[behind > 0.0]))
+    middle, variance = np.concatenate([[1.0], centre]), np.array(np.diag(errors))
+    variance[0] = max(float(middle @ errors @ middle), 0.0)
+    return MeanFreedom(
+        overall=float(equal(np.zeros(len(row), dtype=np.intp), 1)[0]),
+        cells=np.array(found).reshape(-1, len(errors)).T,
+        fewest=np.array(fewest),
+        numeric=numeric,
+        centre=middle,
+        freedom=_freedom_of(carried),
+        variance=variance,
+    )
+
+
+def _two_values(matrix, row) -> tuple[float, float, NDArray[np.intp]] | None:
+    """Return ``(low, high, is_high)`` if ``matrix`` is a single two-valued column on ``row``.
+
+    Returns ``None`` for multi-column, constant, or more-than-two-valued blocks.
+    """
+    if matrix.shape[1] > 1:
+        return None
+    value = np.asarray(matrix.matvec(np.ones(1)))[row]
+    low, high = float(np.min(value)), float(np.max(value))
+    if low == high or np.any((value != low) & (value != high)):
+        return None
+    return low, high, (value == high).astype(np.intp)
 
 
 def _uncentred(covariance: NDArray[np.float64], centre: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -842,9 +1047,9 @@ def warn_shared_noise(model) -> None:
         said.append(f"few equal clusters on {', '.join(thin)}")
     blank = int(np.count_nonzero(shared.silent))
     if blank:
-        said.append(
-            f"{blank} coefficient(s) depend on fewer than two clusters and have no standard error"
-        )
+        run = Clusters(np.empty(0, np.intp), shared.labels, shared.horizon or 1).run
+        alone = "a single cluster" if run == 1 else f"a single stretch of {run} labels"
+        said.append(f"{blank} coefficient(s) depend on {alone} and have no standard error")
     if said:
         warn_caller(
             f"cluster={shared.column!r}: {'; '.join(said)}. "
