@@ -35,7 +35,7 @@ from superglm.offset_input import OFFSET
 # What a curve does past its ends, by the degree it has there.
 _PAST = "is level", "carries on straight", "carries on as a quadratic", "carries on as a cubic"
 # A label no fitted factor holds, read to learn what ``predict`` gives a level it never saw.
-_OTHER = "\0 any other level"
+_OTHER = object()
 
 # What a name in the file may not be: C and C++ keywords, what <math.h> and <stdint.h> declare or
 # define, and the words common compilers and system headers define as macros.
@@ -156,6 +156,13 @@ class Parts:
     intercept: float
     offset: str | None
     names: Names
+
+
+def told(low: float, high: float) -> tuple[str, str]:
+    """NEON: Both ends of a range, in six digits of it: far from zero that takes more of the number."""
+    size = max(abs(low), abs(high)) / ((high - low) or 1.0)
+    digits = min(17, 6 + max(0, math.ceil(math.log10(size or 1.0))))
+    return f"{low:.{digits}g}", f"{high:.{digits}g}"
 
 
 def refuse(what: str, instead: str) -> NotImplementedError:
@@ -314,7 +321,7 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
         rows = _pieces(
             column, lambda x: read(np.clip(x, *held)), _cuts(spec), (degree, tail), size
         )[0]
-        about += f"NEON: a curve fitted from {rows[0, 0]:.6g} to {rows[-1, 0]:.6g}"
+        about += "NEON: a curve fitted from {} to {}".format(*told(*rows[[0, -1], 0]))
         tails = [tail, tail]
     if stops is not None:
         about += "; NEON: a value outside it returns NAN"
@@ -323,8 +330,8 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
     elif len(rows) == 1:
         about += " at every value"
     else:
-        below, above = (f"{rows[k, 0]:.6g} it {_PAST[tails[k]]}" for k in (0, -1))
-        about += f"; NEON: below {below}, above {above}"
+        (low, high), (below, above) = told(*rows[[0, -1], 0]), (_PAST[tail] for tail in tails)
+        about += f"; NEON: below {low} it {below}, above {high} it {above}"
     blank = math.nan
     if takes_blanks(spec):
         blank = float(read(np.array([math.nan]))[0])
@@ -400,9 +407,10 @@ def parts_of(model: Any, function: str) -> Parts:
     with unseen_routing_quiet():
         for term in plan["features"]:
             spec = term["spec"]
+            own = type(spec).__module__.partition(".")[0] == "superglm"
             if reads_numbers(spec):
                 parts.append(_number_part(model, term, names, abs(intercept)))
-            elif getattr(spec, "_term_kind", None) in ("categorical", "ordered", "random_effect"):
+            elif own and spec._term_kind in ("categorical", "ordered", "random_effect"):
                 parts.append(_level_part(model, term, names))
             else:
                 raise refuse(

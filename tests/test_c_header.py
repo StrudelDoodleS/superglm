@@ -245,6 +245,22 @@ def test_grouped_levels_and_a_named_group_for_new_ones(tmp_path):
 
 
 @needs_cc
+@pytest.mark.parametrize("unseen", ["error", "base"])
+def test_a_level_named_like_no_other_is_not_what_a_new_one_reads(unseen, tmp_path):
+    """The label asked for to learn what a new level reads would be one of the model's own."""
+    X, _, rng = _data()
+    X["area"] = X["area"].replace("east", "\0 any other level")
+    y = 5.0 * (X["area"] == "\0 any other level") + rng.normal(0, 0.1, N)
+    model = _fit([sg.cat("area", unseen=unseen, base="north")], X=X, y=y)
+    got = _call(model.to_c(), [[99]], tmp_path)
+    new = pd.DataFrame({"area": ["nowhere"]})
+    if unseen == "error":
+        assert np.isnan(got).all()
+    else:
+        _same(got, model.predict(new))
+
+
+@needs_cc
 @pytest.mark.parametrize("stretch", [False, True])
 def test_a_curve_by_factor_is_one_curve_a_level(stretch, tmp_path):
     """A level would read another level's curve, or a curve where the interaction stops."""
@@ -415,7 +431,7 @@ def test_tables_are_never_further_than_they_say(kind, within, tmp_path):
     assert np.nanmax(gap) <= stated
     assert np.nanmax(gap) > 0.3 * stated  # and no looser than it need be
     # Only a curve that is not level past its ends has rows without an answer, past those it states.
-    ends = re.search(r'"x"\. .* score\(\) answers from (\S+) to (\S+),', text)
+    ends = re.search(r'"x"\. .* score\(\) answers from (\S+) up to (\S+), that', text)
     low, high = map(float, ends.groups()) if ends else (-np.inf, np.inf)
     past = (rows["x"] < low - 1e-4) | (rows["x"] > high + 1e-4)
     near = (rows["x"] < low + 1e-4) | (rows["x"] > high - 1e-4)
@@ -432,11 +448,12 @@ def test_a_line_keeps_its_bound_to_its_furthest_whole_number(tmp_path):
     """Far out, a line's product would leave its 64 bits, or its slope's rounding pass the gap."""
     model = _fit([sg.s("x", k=8), sg.term("z", sg.Numeric())])
     text = model.to_c(within=0.01)
-    (ends,) = re.findall(r'"z"\. .* score\(\) answers from (\S+) to (\S+),', text)
-    far = np.array([float(end) * share for end in ends for share in (0.9999, 0.5, 1.0001)])
+    (ends,) = re.findall(r'"z"\. .* score\(\) answers from (\S+) up to (\S+), that end not', text)
+    low, high = map(float, ends)
+    far = [low, low / 2, np.nextafter(low, -np.inf), np.nextafter(high, 0), high / 2, high]
     rows = pd.DataFrame({"x": 0.0, "z": far})
     got = _call(text, _arguments(text, rows), tmp_path)
-    assert np.isnan(got).tolist() == [False, False, True] * 2
+    assert np.isnan(got).tolist() == [False, False, True, False, False, True]
     assert np.nanmax(np.abs(got - model.predict(rows))) <= _stated(text)
 
 
@@ -498,7 +515,7 @@ int core(int x, int *none) { return (int)score_core(x, none); }
     core, none = _built(source, tmp_path).core, ctypes.c_int()
     scale = float(re.search(r"score_cells\(.*, ([\d.e-]+)\), &no_answer", text)[1])
     unit = float(re.search(r"\(double\)sum \* ([\d.e-]+)", text)[1])
-    ends = re.search(r"score_core\(\) answers from (\S+) to (\S+),", text).groups()
+    ends = re.search(r"score_core\(\) answers from (\S+) up to (\S+), that", text).groups()
     low, high = (max(float(ends[0]), X["x"].min()), min(float(ends[1]), X["x"].max()))
     for x in np.linspace(low + 0.01, high - 0.01, 25):
         got = core(math.floor(x * scale), ctypes.byref(none)) * unit
@@ -625,7 +642,6 @@ def test_no_column_or_level_can_break_the_file(within, tmp_path):
     text = model.to_c(within=within)
     assert text.isascii()
     assert '"two<U+000A>lines<U+000D><U+000A>#error"' in text
-    assert re.sub(r"/\*.*?\*/", "", text, flags=re.S).count("#error") == 1  # the file's own
     names = re.findall(r"^    (\w+) = \d+,? /\*", text, re.M)
     assert len({name[:63] for name in names}) == len(HOSTILE) == len(names)
     assert not re.search(
@@ -636,6 +652,7 @@ def test_no_column_or_level_can_break_the_file(within, tmp_path):
     codes = np.array([sorted(HOSTILE).index(level) for level in X["levels"]])
     got = _call(text, [*X.iloc[:, :-1].to_numpy().T, codes], tmp_path)
     assert np.max(np.abs(got - model.predict(X))) <= (within or 1e-12)
+    assert re.sub(r"/\*.*?\*/", "", text, flags=re.S).count("#error") == 1  # the file's own
 
 
 @needs_cc
@@ -705,7 +722,6 @@ def test_a_date_in_milliseconds_is_no_date(term, within, tmp_path):
     X["day"] = pd.Timestamp("2024-01-01") + pd.to_timedelta(np.arange(N), unit="D")
     model = _fit([term], X=X)
     text, day = model.to_c(within=within), X["day"][9]
-    assert "a date, counted in 's' from 1970-01-01, or a duration in 's'" in text
     asked = np.array([day.timestamp(), 1e3 * day.timestamp(), 253402300800.0, -253402300801.0])
     got = _call(text, [asked], tmp_path)
     assert abs(got[0] - model.predict(pd.DataFrame({"day": [day]}))[0]) < (within or 1e-12)
@@ -716,6 +732,39 @@ def test_a_date_in_milliseconds_is_no_date(term, within, tmp_path):
             assert np.isnan(score)
         else:
             assert value == 253402300800.0
+    assert "a date, counted in 's' from 1970-01-01, or a duration in 's'" in text
+
+
+def test_the_head_tells_two_ends_apart_far_from_zero():
+    """Both ends of a column of seconds since 1970 would read 1.7e+09."""
+    X = _data()[0]
+    X = X.assign(x=1.7e9 + np.linspace(0, 1, N))
+    says = re.search(r"fitted from (\S+) to (\S+);", _fit([sg.s("x", k=6)], X=X).to_c()).groups()
+    assert np.max(np.abs(np.array(says, dtype=float) - [1.7e9, 1.7e9 + 1])) < 1e-4
+
+
+@pytest.mark.parametrize("link", [None, "log"])
+def test_the_percentage_is_of_the_stated_gap_and_for_a_log_link(link):
+    """A within= of 1,000 on a book of large amounts would stop with an arithmetic error."""
+    X, lift, rng = _data()
+    y = 5e5 + 1e5 * lift if link is None else np.exp(lift)
+    text = _fit([sg.s("x", k=8)], "gaussian", link, X, y).to_c(within=1000 if link is None else 0.1)
+    share = re.search(r"\((\S+) per cent of the prediction\)", text)
+    assert (share is None) == (link is None)
+    if share:
+        assert float(share[1]) == float(f"{100 * math.expm1(_stated(text)):.3g}")
+
+
+def test_the_cap_holds_for_the_last_halving_too():
+    """A header of twice the cells it may hold would be written."""
+    steep = _part([0, 0, 0, 0, 0], [0, 0, 1, 0, 0], [1, 1, 0, 0, 0])
+    assert len(c_tables.share([steep], 1.01 * 2.0**-20)[0].middle) == 2**19 + 1
+    with pytest.raises(ValueError, match="more than 1,048,576 cells"):
+        c_tables.share([steep], 0.99 * 2.0**-20)
+
+
+class _Shifted(sg.Categorical):
+    """A user's own factor, which scores by its own code."""
 
 
 class _Doubled(sg.Spline(kind="ps", k=8).__class__):
@@ -730,6 +779,8 @@ def test_refusals_name_the_term_and_say_what_to_do():
         _fit([sg.term("x", sg.Polynomial(degree=4))]).to_c()
     with pytest.raises(NotImplementedError, match="'x', a term of the class _Doubled"):
         _fit([sg.term("x", _Doubled(n_knots=4))]).to_c()
+    with pytest.raises(NotImplementedError, match="'area', a term of the class _Shifted"):
+        _fit([sg.term("area", _Shifted())]).to_c()
     with pytest.raises(NotImplementedError, match="SuperLSS.*export_rating_tables"):
         sg.SuperLSS(sg.GaussianLS(), location=[sg.s("x")]).to_c()
     with pytest.raises(RuntimeError, match="[Nn]ot fitted"):

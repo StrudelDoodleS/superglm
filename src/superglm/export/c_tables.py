@@ -107,9 +107,9 @@ def share(parts: list[Part], allowed: float) -> list[Table]:
     tables = [tabulate(part, -math.ceil(math.log2(span))) for part, span in zip(parts, spans)]
     while sum(each.gap for each in tables) > allowed:
         k = max(range(len(tables)), key=lambda k: tables[k].gap / len(tables[k].middle))
+        tables[k] = tabulate(parts[k], tables[k].bits + 1)
         if sum(len(each.middle) for each in tables) > _MOST_CELLS:
             raise ValueError(_too_many(tables[k]))
-        tables[k] = tabulate(parts[k], tables[k].bits + 1)
     return tables
 
 
@@ -261,7 +261,8 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
             if not all(map(math.isinf, reach)):  # the function itself stops or turns a value first
                 who = core if i.stops or i.turn else f
                 says += (
-                    f"; {who}() answers from {reach[0]:.6g} to {reach[1]:.6g}, and beyond has none"
+                    f"; {who}() answers from {number(reach[0])} up to {number(reach[1])}, that end "
+                    "not included, and beyond has none"
                 )
             inputs.append(replace(i, about=says))
         else:
@@ -277,15 +278,23 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
         if values:
             first.append(table(kind, own, [str(round(value / unit)) for value in values]))
         steps.append(more)
-    means = {
-        links.IdentityLink: "the prediction itself",
-        links.LogLink: f"{100 * math.expm1(within):.3g} per cent of the prediction",
-    }.get(type(model._link), "the prediction before the inverse link")
+    link, added = type(model._link), parts.offset is not None
+    means = "the prediction before the inverse link"
+    if link is links.IdentityLink:
+        means = "the prediction itself"
+    elif link is links.LogLink:
+        with np.errstate(over="ignore"):
+            means = f"{100 * np.expm1(bound):.3g} per cent of the prediction"
     says_top = [
         f"NEON: {f}() is never further than {bound!r} from model.predict() on the scale of the linear",
-        f"NEON: predictor ({means}): worked out for every input, not sampled.",
+        f"NEON: predictor ({means}){', before the offset is added' if added else ''}: worked out for",
+        "NEON: every input, not sampled.",
         f"NEON: {core}() is the same model in whole numbers only: it returns the linear predictor in",
         f"NEON: units of {number(unit)}, and sets no_answer to 1 where there is none.",
+        f"NEON: Before it calls {core}(), {f}() returns NAN for an infinite number or one outside",
+        "NEON: ends that say so, reads a closed curve's number round its circle, gives a blank number",
+        f"NEON: as {blank}, and holds the cell of any other between -{_WORD} and {_WORD}.",
+        *([f"NEON: The offset is added after {core}(), which does not hold it."] if added else []),
     ]
     text = top_text(model, replace(parts, inputs=tuple(inputs)), says_top)
     whole = "".join(f"int32_t {part.read.name}, " for part in parts.parts)
