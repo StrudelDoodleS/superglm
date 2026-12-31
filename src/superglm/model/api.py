@@ -555,8 +555,9 @@ class SuperGLM:
             Write each curve as a look-up table of whole numbers instead, never further than this
             from :meth:`predict` on the scale of the linear predictor: the prediction itself under
             the identity link, about ``100 * within`` per cent of it under a log link. The header
-            states the largest gap there can be, and holds a second function that takes and
-            returns whole numbers only.
+            states the largest gap there can be, before an offset is added, and holds a second
+            function that takes and returns whole numbers only. A curve that is not level past its
+            ends has no answer there, and returns ``NAN``.
         name : str
             The name of the function, a C identifier.
 

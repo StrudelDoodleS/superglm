@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from decimal import ROUND_CEILING, Context
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -22,15 +22,7 @@ from numpy.typing import NDArray
 from superglm import links
 from superglm.export._c_parts import Part, Parts, at, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
-from superglm.export.c_header import (
-    arguments,
-    function,
-    mean_lines,
-    number,
-    reading,
-    table,
-    top_text,
-)
+from superglm.export.c_header import function, number, reading, table, whole_text
 
 _WORD = 2**31 - 1  # the largest whole number of 32 bits
 # The most cells one header may hold. This many are 8 MB of text that gcc 14 reads in 2 s; four times
@@ -40,31 +32,22 @@ _MOST_CELLS = 2**20
 
 @dataclass(frozen=True)
 class Table:
-    """NEON: One curve in cells ``2**-bits`` wide, the first of them ``first`` cells above ``origin``.
+    """NEON: What one term on a number adds, by the cell ``2**-bits`` wide it is in from ``origin``.
 
-    ``middle`` is the middle of the curve's values on each cell, and ``gap`` the furthest it is from
-    any of them.
+    ``first`` and ``last`` are the cells with an answer of their own, and ``past`` what is added
+    below and above them, None where there is no answer. ``middle`` is the middle of a curve's
+    values on each cell, and ``gap`` the furthest it is from any of them; a plain number has no
+    cells, and ``line`` is the C of its line.
     """
 
-    part: Part
     bits: int
     origin: float
     first: int
+    last: int
+    past: tuple[float | None, float | None]
     middle: NDArray
     gap: float
-
-
-class Reading(NamedTuple):
-    """NEON: How the core reads one number, given as the cell ``2**-bits`` wide it is in from ``origin``.
-
-    ``sides`` is the first cell and the last with an answer of their own, each with what is added
-    past it, None where there is no answer; ``add`` is what is added between them.
-    """
-
-    bits: int
-    origin: float
-    add: str
-    sides: tuple[tuple[int, str | None], tuple[int, str | None]]
+    line: str = ""
 
 
 def spread(rows: NDArray, edges: NDArray) -> tuple[NDArray, NDArray]:
@@ -95,7 +78,9 @@ def tabulate(part: Part, bits: int) -> Table:
     first, last = (math.floor(end / width) for end in ends - origin)
     rows = rows - np.array([origin, 0.0, 0.0, 0.0, 0.0])
     low, high = spread(rows, np.arange(first, last + 2) * width)
-    return Table(part, bits, origin, first, (low + high) / 2, float(np.max(high - low)) / 2)
+    middle, gap = (low + high) / 2, float(np.max(high - low)) / 2
+    past = (middle[0], middle[-1]) if part.level else (None, None)
+    return Table(bits, origin, first, last, past, middle, gap)
 
 
 def share(parts: list[Part], allowed: float) -> list[Table]:
@@ -109,16 +94,16 @@ def share(parts: list[Part], allowed: float) -> list[Table]:
         k = max(range(len(tables)), key=lambda k: tables[k].gap / len(tables[k].middle))
         tables[k] = tabulate(parts[k], tables[k].bits + 1)
         if sum(len(each.middle) for each in tables) > _MOST_CELLS:
-            raise ValueError(_too_many(tables[k]))
+            raise ValueError(_too_many(parts[k], tables[k].gap))
     return tables
 
 
-def _too_many(stuck: Table) -> str:
-    """NEON: Why ``stuck`` needs more cells than a header may hold, and what to do."""
-    starts, values = stuck.part.curves[0][1:, :2].T
-    jumps = np.abs(values - at(stuck.part.curves[0], np.nextafter(starts, -np.inf)))
-    text = f"NEON: to_c(within=) needs more than {_MOST_CELLS:,} cells for {stuck.part.name!r}"
-    if jumps.max() <= stuck.gap:
+def _too_many(part: Part, gap: float) -> str:
+    """NEON: Why ``part``, still ``gap`` off, needs more cells than a header holds, and what to do."""
+    starts, values = part.curves[0][1:, :2].T
+    jumps = np.abs(values - at(part.curves[0], np.nextafter(starts, -np.inf)))
+    text = f"NEON: to_c(within=) needs more than {_MOST_CELLS:,} cells for {part.name!r}"
+    if jumps.max() <= gap:
         return f"{text}. Give a larger within=, or leave it out for the exact curves."
     return (
         f"{text}: its curve jumps at {starts[np.argmax(jumps)]:.12g}, and a cell can end there only "
@@ -169,12 +154,7 @@ def _rounded_up(value: float) -> str:
     return repr(float(Context(prec=6, rounding=ROUND_CEILING).create_decimal(value)))
 
 
-def _less(x: str, by: int) -> str:
-    """NEON: The C for ``x`` less a whole number."""
-    return f"{x} {'-' if by >= 0 else '+'} {abs(by)}"
-
-
-def _line(part: Part, unit: float) -> Reading:
+def _line(part: Part, unit: float) -> Table:
     """NEON: A plain number: a line in whole numbers, its input in steps worth ``unit`` at most.
 
     The slope is a whole number over a power of two, rounded by half at most, so that many cells
@@ -189,36 +169,26 @@ def _line(part: Part, unit: float) -> Reading:
     step = slope * 2.0**-bits / unit
     shift = 30 - math.frexp(step)[1]
     value = round((level + (origin - start + (cell + 0.5) * 2.0**-bits) * slope) / unit)
-    less = _less(part.read.name, cell)
-    add = f"{value} + {round(math.ldexp(step, shift))} * ((int64_t){less}) / {2**shift}"
-    sides: list[tuple[int, str | None]] = []
-    for row, way in zip(rows[[0, -1]], (-1, 1)):
-        if row[2]:
-            sides.append((cell + way * 2**shift, None))
-        else:  # the number is held at this value
-            held = math.floor(math.ldexp(row[0] - origin, bits))
-            sides.append((held, str(round(row[1] / unit))))
-    return Reading(bits, origin, add, (sides[0], sides[1]))
+    far = f"(int64_t){part.read.name} - {cell}".replace("- -", "+ ")
+    line = f"{value} + {round(math.ldexp(step, shift))} * ({far}) / {2**shift}"
+    cells, past = [cell - 2**shift, cell + 2**shift], [None, None]
+    for k in (0, 1):
+        if not rows[-k, 2]:  # the number is held at this value
+            cells[k] = math.floor(math.ldexp(rows[-k, 0] - origin, bits))
+            past[k] = rows[-k, 1]
+    return Table(bits, origin, *cells, tuple(past), np.empty(0), 0.0, line)
 
 
-def _curve(each: Table, name: str) -> Reading:
-    """NEON: A curve as its table ``name``, whose end cells hold what it is level at past them."""
-    first, last = each.first, each.first + len(each.middle) - 1
-    ends = (f"{name}[0]", f"{name}[{last - first}]") if each.part.level else (None, None)
-    add = f"{name}[{_less(each.part.read.name, first)}]"
-    return Reading(each.bits, each.origin, add, ((first, ends[0]), (last, ends[1])))
-
-
-def _adding(part: Part, how: Reading, unit: float, blank: str) -> tuple[str, list[float]]:
-    """NEON: The C that adds one number's part to the sum, and where the number has an answer."""
-    x, none, chain, reach = part.read.name, "*no_answer = 1;", [], [-math.inf, math.inf]
-    held = none if math.isnan(part.blank) else f"sum += {round(part.blank / unit)};"
-    chain.append(f"if ({x} == {blank}) {{ {held} }}")
-    for side, (cell, add) in enumerate(how.sides):
-        chain.append(f"if ({x} {'<>'[side]} {cell}) {{ {f'sum += {add};' if add else none} }}")
-        if add is None:
-            reach[side] = how.origin + (cell + side) * 2.0**-how.bits
-    return "\n    else ".join([*chain, f"{{ sum += {how.add}; }}"]), reach
+def _adding(part: Part, each: Table, name: str, unit: float, blank: str) -> str:
+    """NEON: The C that adds one number's part to the sum."""
+    x, held = part.read.name, None if math.isnan(part.blank) else part.blank
+    tests = f"== {blank}", f"< {each.first}", f"> {each.last}"
+    chain = [
+        f"if ({x} {test}) {{ {'*no_answer = 1' if v is None else f'sum += {round(v / unit)}'}; }}"
+        for test, v in zip(tests, (held, *each.past))
+    ]
+    add = each.line or f"{name}[{x} - {each.first}]".replace("- -", "+ ")
+    return "\n    else ".join([*chain, f"{{ sum += {add}; }}"])
 
 
 def fixed_text(model: Any, parts: Parts, within: float) -> str:
@@ -242,71 +212,49 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
     tables = share(curves, within - spare)
     bound = min(float(_rounded_up(sum(each.gap for each in tables) + spare)), within)
 
-    helper, refused, read = reading(parts)
+    text, refused, read = reading(parts)
     core, cells, blank = names.own("core"), names.own("cells"), names.own("blank")
     start = round(parts.intercept / unit)
     first = [f"int64_t sum = {start}{'LL' if abs(start) > _WORD else ''};"]
-    steps, given, inputs = [], [], []
+    steps, given, inputs = [], [], {i.column: i for i in parts.inputs}
     for part in parts.parts:
         own, i = names.own(part.name), part.read
         if part.curves:
-            each = tables.pop(0) if part.line is None else None
-            values = [] if each is None else each.middle.tolist()
-            how = _line(part, unit) if each is None else _curve(each, own)
-            more, reach = _adding(part, how, unit, blank)
-            less = f"({{}} - {number(how.origin)})" if how.origin else "{}"
-            scale = number(2.0**how.bits)
+            each = tables.pop(0) if part.line is None else _line(part, unit)
+            values, scale = each.middle.tolist(), number(2.0**each.bits)
+            steps.append(_adding(part, each, own, unit, blank))
+            less = f"({{}} - {number(each.origin)})" if each.origin else "{}"
             given.append(f"{cells}({less.format(read[i.name])}, {scale})")
-            says = f"{i.about}; {core}() takes floor({less.format(i.name)} * {scale})"
-            if not all(map(math.isinf, reach)):  # the function itself stops or turns a value first
-                who = core if i.stops or i.turn else f
-                says += (
-                    f"; {who}() answers from {number(reach[0])} up to {number(reach[1])}, that end "
-                    "not included, and beyond has none"
+            says = (
+                f"{inputs[i.column].about}; {core}() takes floor({less.format(i.name)} * {scale})"
+            )
+            if None in each.past:
+                low, high = (
+                    each.origin + cell * 2.0**-each.bits if held is None else way
+                    for cell, held, way in zip(
+                        (each.first, each.last + 1), each.past, (-math.inf, math.inf)
+                    )
                 )
-            inputs.append(replace(i, about=says))
+                who = core if i.stops or i.turn else f  # the function stops or turns a value first
+                says += (
+                    f"; {who}() answers from {low!r} up to {high!r}, that end not included, and "
+                )
+                says += "beyond has none"
+            inputs[i.column] = replace(i, about=says)
         else:
             values, n = [value for value in part.values if not math.isnan(value)], len(i.labels)
-            most, row = (
-                (f" && {i.name} < {n}", i.name)
-                if len(values) == n
-                else ("", f"{i.name} < {n} ? {i.name} : {n}")
-            )
-            more = f"if ({i.name} >= 0{most}) {{ sum += {own}[{row}]; }}\n    else {{ *no_answer = 1; }}"
+            test, row = f"{i.name} >= 0", f"{i.name} < {n} ? {i.name} : {n}"
+            if len(values) == n:  # no value for a level the model never saw
+                test, row = f"{test} && {i.name} < {n}", i.name
+            steps.append(f"if ({test}) {{ sum += {own}[{row}]; }}\n    else {{ *no_answer = 1; }}")
             given.append(f"(int32_t){i.name}")
-            inputs.append(i)
         if values:
             first.append(table(kind, own, [str(round(value / unit)) for value in values]))
-        steps.append(more)
-    link, added = type(model._link), parts.offset is not None
-    means = "the prediction before the inverse link"
-    if link is links.IdentityLink:
-        means = "the prediction itself"
-    elif link is links.LogLink:
-        with np.errstate(over="ignore"):
-            means = f"{100 * np.expm1(bound):.3g} per cent of the prediction"
-    says_top = [
-        f"NEON: {f}() is never further than {bound!r} from model.predict() on the scale of the linear",
-        f"NEON: predictor ({means}){', before the offset is added' if added else ''}: worked out for",
-        "NEON: every input, not sampled.",
-        f"NEON: {core}() is the same model in whole numbers only: it returns the linear predictor in",
-        f"NEON: units of {number(unit)}, and sets no_answer to 1 where there is none.",
-        f"NEON: Before it calls {core}(), {f}() returns NAN for an infinite number or one outside",
-        "NEON: ends that say so, reads a closed curve's number round its circle, gives a blank number",
-        f"NEON: as {blank}, and holds the cell of any other between -{_WORD} and {_WORD}.",
-        *([f"NEON: The offset is added after {core}(), which does not hold it."] if added else []),
-    ]
-    text = top_text(model, replace(parts, inputs=tuple(inputs)), says_top)
     whole = "".join(f"int32_t {part.read.name}, " for part in parts.parts)
-    text += (
-        helper
-        + f"""
-static const int32_t {blank} = INT32_MIN; /* NEON: a blank number, as {core}() takes it */
-"""
-    )
     body = [*first, "*no_answer = 0;", *steps, "return sum;"]
-    text += function("int64_t", core, f"{whole}int *no_answer", body)
     text += f"""
+static const int32_t {blank} = INT32_MIN; /* NEON: a blank number, as {core}() takes it */
+{function("int64_t", core, f"{whole}int *no_answer", body)}
 /* NEON: The cell x is in: x times scale, rounded down, or the nearest whole number there is. */
 static inline int32_t {cells}(double x, double scale) {{
     double y = x * scale;
@@ -322,8 +270,24 @@ static inline int32_t {cells}(double x, double scale) {{
     body = ["double eta;", "int64_t sum;", "int no_answer;", *refused]
     body.append(f"sum = {core}({', '.join([*given, '&no_answer'])});")
     body.append("if (no_answer) return NAN;")
-    body.append(
-        f"eta = (double)sum * {number(unit)}{f' + {parts.offset}' if parts.offset else ''};"
-    )
-    text += function("double", f, arguments(parts), [*body, *mean_lines(model)])
-    return text + "\n#endif\n"
+    body.append(f"eta = (double)sum * {number(unit)}{' + offset' if parts.offset else ''};")
+
+    means, link = "the prediction before the inverse link", type(model._link)
+    if link is links.IdentityLink:
+        means = "the prediction itself"
+    elif link is links.LogLink:
+        with np.errstate(over="ignore"):
+            means = f"{100 * np.expm1(bound):.3g} per cent of the prediction"
+    before = ", before the offset is added" if parts.offset else ""
+    says = [
+        f"NEON: {f}() is never further than {bound!r} from model.predict() on the scale of the linear",
+        f"NEON: predictor ({means}){before}: worked out for every input, not sampled.",
+        f"NEON: {core}() is the same model in whole numbers only: it returns the linear predictor in",
+        f"NEON: units of {number(unit)}, and sets no_answer to 1 where there is none.",
+        f"NEON: Before it calls {core}(), {f}() returns NAN for an infinite number or one outside",
+        "NEON: ends that say so, reads a closed curve's number round its circle, gives a blank number",
+        f"NEON: as {blank}, and holds the cell of any other between -{_WORD} and {_WORD}.",
+    ]
+    if parts.offset:
+        says.append(f"NEON: The offset is added after {core}(), which does not hold it.")
+    return whole_text(model, replace(parts, inputs=tuple(inputs.values())), says, text, body)

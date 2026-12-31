@@ -47,7 +47,9 @@ the fit with a lower AIC and a `#` comment at the top states how many degrees of
 that accounts for.
 {py:meth}`~superglm.SuperGLM.to_c` NEON: writes the model as a C header with one function that
 scores one row, exactly, or through look-up tables never further than `within` from
-{py:meth}`~superglm.SuperGLM.predict` on the scale of the linear predictor.
+{py:meth}`~superglm.SuperGLM.predict` on the scale of the linear predictor. NEON: Under a link
+with a limited range, such as the inverse or the square root, a row whose linear predictor is at
+the edge of that range can have a score on one side and `NAN` on the other.
 
 ```{eval-rst}
 .. autosummary::

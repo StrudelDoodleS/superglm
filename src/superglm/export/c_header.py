@@ -1,9 +1,9 @@
 """NEON: A fitted ``SuperGLM`` as a C99 header that scores one row (``SuperGLM.to_c``).
 
 NEON: ``c_text`` writes the header from the parts ``_c_parts.parts_of`` walked: each curve as the
-cubic pieces it is, a number as a line, a factor as a table by level. The functions both kinds of
-header share are ``top_text``, ``reading``, ``mean_lines``, ``table`` and ``function``. Text from a
-user's data reaches the file through ``said`` and ``_c_parts.Names`` alone.
+cubic pieces it is, a number as a line, a factor as a table by level. Both kinds of header read a
+row by ``reading`` and are put together by ``whole_text``. Text from a user's data reaches the file
+through ``said`` and ``_c_parts.Names`` alone.
 
 Not here: the tables of ``within=`` (``c_tables``).
 
@@ -26,7 +26,6 @@ from superglm import links
 from superglm._family_link import pair_of, working_mean_band
 from superglm.export._c_parts import Input, Names, Part, Parts, is_free, parts_of, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
-from superglm.offset_input import OFFSET
 
 
 def number(value: float) -> str:
@@ -113,9 +112,12 @@ def function(kind: str, name: str, given: str, lines: Sequence[str]) -> str:
     return f"\nstatic inline {kind} {name}({given}) {{\n    " + "\n    ".join(lines) + "\n}\n"
 
 
-def top_text(model: Any, parts: Parts, gap: Sequence[str]) -> str:
-    """NEON: The head of the file: what the model is, how close it is, its inputs and the levels' names."""
-    names = parts.names
+def whole_text(model: Any, parts: Parts, gap: Sequence[str], before: str, body: list[str]) -> str:
+    """NEON: The file: its head, the levels' names, the functions ``before`` the last, and that one.
+
+    NEON: ``gap`` says how close the file is, and ``body`` works out ``eta``.
+    """
+    names, f = parts.names, parts.names.function
     lines = [
         f"NEON: A model fitted with superglm: {said(type(model._distribution).__name__)} family, "
         f"{type(model._link).__name__}, {len(parts.parts)} terms.",
@@ -124,12 +126,13 @@ def top_text(model: Any, parts: Parts, gap: Sequence[str]) -> str:
         "NEON: Its inputs, in order:",
         *(f'  {i.name}: "{said(i.column)}". {i.about}.' for i in parts.inputs),
     ]
-    if parts.offset is not None:
-        lines.append(f"  {parts.offset}: NEON: added to the linear predictor, as predict(offset=).")
-    guard = f"SUPERGLM_{names.function}_H"
     text = "/* " + "\n * ".join(lines) + "\n */\n"
-    text += f"#ifndef {guard}\n#define {guard}\n\n#include <math.h>\n#include <stdint.h>\n"
-    text += """
+    text += f"""#ifndef SUPERGLM_{f}_H
+#define SUPERGLM_{f}_H
+
+#include <math.h>
+#include <stdint.h>
+
 #ifdef __FAST_MATH__
 #error "NEON: compile this file without -ffast-math: it tells blank and refused numbers by NAN"
 #endif
@@ -142,29 +145,18 @@ def top_text(model: Any, parts: Parts, gap: Sequence[str]) -> str:
                 for k, (constant, label) in enumerate(zip(given.names, shown))
             ]
             text += f"\nenum {names.own(f'{given.name}_level')} {{\n{''.join(each)}}};\n"
-    return text
-
-
-def arguments(parts: Parts) -> str:
-    """NEON: The C arguments of the function, the offset last."""
-    given = [
-        f"{'int' if i.names else 'double'} {i.name}" for i in parts.inputs if i.column != OFFSET
-    ]
-    return (
-        ", ".join([*given, *([] if parts.offset is None else [f"double {parts.offset}"])]) or "void"
-    )
+    arguments = [f"{'int' if i.names else 'double'} {i.name}" for i in parts.inputs]
+    last = function("double", f, ", ".join(arguments) or "void", [*body, *mean_lines(model)])
+    return f"{text}{before}{last}\n#endif\n"
 
 
 def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
     """NEON: A helper, the lines that refuse a row's numbers, and the C each number is read as."""
-    numbers = [i for i in parts.inputs if not i.names]
-    bad = [] if parts.offset is None else [f"!isfinite({parts.offset})"]
-    turn = parts.names.own("turn")
-    read = {}
+    numbers, turn = [i for i in parts.inputs if not i.names], parts.names.own("turn")
+    bad, read = [], {}
     for i in numbers:
-        if i.column != OFFSET:
-            finite = math.isinf(i.most)
-            bad.append(f"isinf({i.name})" if finite else f"fabs({i.name}) > {number(i.most)}")
+        most = number(i.most)
+        bad.append(f"isinf({i.name})" if math.isinf(i.most) else f"fabs({i.name}) > {most}")
         if i.stops is not None:
             bad += [f"{i.name} < {number(i.stops[0])}", f"{i.name} > {number(i.stops[1])}"]
         ends = ", ".join(map(number, i.turn or ()))
@@ -213,15 +205,13 @@ def _by_factor(part: Part, by: Input, own: str, names: Names, piece: str) -> str
 
 def _exact_text(model: Any, parts: Parts) -> str:
     """NEON: The header with each curve as its own cubic pieces."""
-    names, f = parts.names, parts.names.function
+    names = parts.names
     says = [
-        f"NEON: {f}() gives what model.predict() gives for one row, to rounding: the two differ by",
-        f"NEON: less than {_EXACTNESS_TOLERANCE:g} of the size of the terms added up.",
+        f"NEON: {names.function}() gives what model.predict() gives for one row, to rounding: the two",
+        f"NEON: differ by less than {_EXACTNESS_TOLERANCE:g} of the size of the terms added up.",
     ]
-    text = top_text(model, parts, says)
-    helper, lines, read = reading(parts)
+    text, refused, read = reading(parts)
     piece = names.own("piece")
-    text += helper
     if any(len(rows) > 1 for part in parts.parts for rows in part.curves):
         text += f"""
 /* NEON: The row of p that holds x, worked out: a start, then the powers of x less the start. */
@@ -252,11 +242,9 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
             ]
             text += function("double", own, "int level", body)
         added.append(f"{own}({reads})")
-    if parts.offset is not None:
-        added.append(parts.offset)
-    lines = ["double eta;", *lines, "eta = " + "\n        + ".join(added) + ";"]
-    text += function("double", f, arguments(parts), [*lines, *mean_lines(model)])
-    return text + "\n#endif\n"
+    added += ["offset"] if parts.offset else []
+    body = ["double eta;", *refused, "eta = " + "\n        + ".join(added) + ";"]
+    return whole_text(model, parts, says, text, body)
 
 
 def c_text(model: Any, within: float | None = None, name: str = "score") -> str:

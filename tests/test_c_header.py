@@ -348,6 +348,9 @@ def test_an_offset_is_the_last_argument_and_a_term_on_it_reads_it(within, tmp_pa
     assert np.max(np.abs(np.log(got) - np.log(want))) < (within or 1e-12)
     text = model.to_c(within=within)
     assert "double score(double x, double offset)" in text
+    assert re.search(
+        r'offset: "\(offset\)"\. NEON: added to the linear predictor.* curve fitted', text
+    )
     assert np.isnan(_call(text, [np.zeros(3), [np.inf, -np.inf, np.nan]], tmp_path)).all()
 
 
@@ -571,8 +574,9 @@ def test_a_line_stops_at_the_last_whole_number():
     """A number past 32 bits is read as the largest there is, and would be scored as that."""
     for start in (0.0, 2.0**30 - 2, 2.0**30 - 1, 1 - 2.0**30, 2.0**40):
         line = Part("x", Input("x", "x", ""), (np.array([[start, 0, 0.75, 0, 0]]),), line=0.0)
-        ends = [cell for cell, _ in c_tables._line(line, 1.0).sides]
-        assert ends[1] - ends[0] == 2**31 and max(map(abs, ends)) < 2**31 - 1
+        table = c_tables._line(line, 1.0)
+        assert table.last - table.first == 2**31
+        assert max(abs(table.first), abs(table.last)) < 2**31 - 1
 
 
 @pytest.mark.parametrize("peak", [0.0, 1e-3, 0.9999, 1.0, 7.99, 1e6])
@@ -848,7 +852,7 @@ def test_a_level_or_straight_side_is_exactly_so():
             inside = np.clip(x, 0, 1)
             return (inside**3 + slope * (x - inside)) * (1 + rng.uniform(-2e-16, 2e-16, len(x)))
 
-        rows = _c_parts._pieces("x", read, [0.0, 1.0], (3, int(slope > 0)), 1.0)[0]
+        rows = _c_parts._pieces("x", read, ([0.0, 1.0], (3, int(slope > 0)), None, None), 1.0)[0]
         assert np.all(rows[[0, -1], 3:] == 0.0)
         assert np.all(rows[[0, -1], 2] == 0.0) if slope == 0.0 else np.all(rows[[0, -1], 2] > 0.29)
 
@@ -858,5 +862,6 @@ def test_the_head_says_where_a_curve_was_fitted_and_what_it_does_past_that(does)
     """A reader would take the curve to stop, or to run on, where it does the other."""
     x = _data()[0]["x"]
     says = re.search(r'"x"\. (.*)', _fit([PAST[does]]).to_c())[1]
-    assert f"fitted from {x.min():.6g} to {x.max():.6g}" in says
-    assert f"below {x.min():.6g} it {does}, above {x.max():.6g} it {does}" in says
+    assert (
+        f"fitted from {x.min()} to {x.max()}; NEON: below that it {does}, above it {does}." in says
+    )
