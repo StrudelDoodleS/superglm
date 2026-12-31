@@ -1054,9 +1054,11 @@ def test_a_shape_rule_beside_claimless_ends_charges_the_claims_there_are(rule, m
     np.testing.assert_allclose(price.reshape(120, 5).mean(axis=0), means, atol=1e-4)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("base", ["P", "Q"])
 def test_a_floor_that_reaches_cells_without_a_claim_charges_the_claims_there_are(base):
-    """NEON: Nobody at P has a claim. At Q, B's 141 claims to A's 419 are under the floor of 0.8, so
+    """NEON: Control: pins the total, 34.7% too high once when the refit kept a held cell's column in
+    its rules. Nobody at P has a claim. At Q, B's 141 claims to A's 419 are under the floor of 0.8, so
     by hand A pays 560 / (1.8 * 120)."""
     z, y = _claims_by_cell(0, 419, 0, 141)
     X = pd.DataFrame({"a": np.tile(list("AABB"), 120), "b": np.tile(list("PQPQ"), 120), "z": z})
