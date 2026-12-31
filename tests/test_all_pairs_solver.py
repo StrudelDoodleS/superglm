@@ -276,6 +276,7 @@ def test_matches_dense_reml(named, weighted, route):
     else:
         assert 0.0 < free.log_shrinkage_error < 0.5
         assert abs(gap) < 4.0 * free.log_shrinkage_error
+        np.testing.assert_allclose(np.log(free.lambdas), log_lambdas, atol=0.05)
 
 
 def intercept(n):
@@ -318,9 +319,9 @@ def test_chooses_the_maximum_not_the_nearest_root(route):
     (top,), (trap,) = (np.flatnonzero(np.diff(turns) * side > 0) for side in (1, -1))
     assert grid[trap] - grid[top] > 4.0 and curve[top] < criterion(50.0) - 4.0
 
-    kernel = ExplicitKernel(codes)
+    beside = np.exp(grid[trap] + 0.5)  # uphill from here lies "no pairs"
     fit = fit_pairs(
-        intercept(len(y)), [], kernel, y, route=route, start=([], np.exp(grid[trap])), probes=200
+        intercept(len(y)), [], ExplicitKernel(codes), y, route=route, start=([], beside), probes=200
     )
     best = minimize_scalar(criterion, bracket=grid[[top - 50, top, top + 50]], tol=1e-9).x
     gap = abs(np.log(fit.shrinkage) - best)
@@ -603,3 +604,63 @@ def test_direct_route_equals_krylov():
     np.testing.assert_allclose(kernel.Z.T @ two.pair_rows, u, atol=1e-5 * np.abs(u).max())
     fitted = data.X @ one.coefficients + kernel.Z @ u
     np.testing.assert_allclose(one.fitted, fitted, atol=1e-10)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_awkward_columns_change_nothing_else(route):
+    """A constant column, a level with one row, an exact copy left out and an empty cell."""
+    data = book(seed=12, n=500, sizes=(3, 4, 5), named="spline")
+    first = data.codes[:, 0]
+    lone = np.zeros(500, int)
+    lone[17] = 1
+    codes = np.column_stack([data.codes, np.zeros(500, int), lone, 2 - first])
+    scale = np.ones((7, 7))
+    scale[0, 6] = 0.0  # the copy of the first column, relabelled
+    kernel = ExplicitKernel(codes, scale=scale)
+    assert (0, 6) not in kernel.pairs and (4, 5) in kernel.pairs
+    lambdas, shrinkage = np.array([2.0, 5.0]), 9.0
+    reference = Reference(data.X, data.penalties, kernel.Z, data.y)
+    exact, _ = reference.fit(np.log(lambdas), np.log(shrinkage))
+    fit = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, kernel, data.y, route=route, tolerance=1e-7,
+        start=(lambdas, shrinkage), max_rounds=0,
+    )  # fmt: skip
+    np.testing.assert_allclose(fit.fitted, exact, atol=1e-6)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_units_of_the_response_and_the_weights_change_no_digit(route):
+    data = book(seed=13, n=400, named="spline")
+    kernel = ExplicitKernel(data.codes, weights=data.weights)
+    named = ExplicitNamed(data.X)
+    unit, weight = 2.0**90, 2.0**-130
+    plain = fit_pairs(named, data.penalties, kernel, data.y, weights=data.weights, route=route)
+    moved = fit_pairs(
+        named, data.penalties, kernel, unit * data.y, weights=weight * data.weights, route=route
+    )
+    assert np.array_equal(moved.fitted, unit * plain.fitted)
+    assert np.array_equal(moved.lambdas, weight * plain.lambdas)
+    assert moved.shrinkage == weight * plain.shrinkage
+    assert moved.scale == unit**2 * weight * plain.scale
+    assert moved.converged and plain.converged
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"route": "fast"}, "route"),
+        ({"weights": np.r_[-1.0, np.ones(399)]}, "weights"),
+        ({"weights": np.zeros(400)}, "weights"),
+        ({"weights": np.ones(399)}, "one value for each row"),
+        ({"probes": 1, "route": "krylov"}, "probes"),
+        ({"start": ([1.0, 1.0], 5.0)}, "start"),
+    ],
+)
+def test_bad_input_is_named(change, message):
+    data = book()
+    with pytest.raises(ValueError, match=message):
+        fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, **change)
+    y = data.y.copy()
+    y[3] = np.nan
+    with pytest.raises(ValueError, match="response"):
+        fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, y)

@@ -83,7 +83,11 @@ class PairsFit:
 
 @dataclass(frozen=True)
 class _Data:
-    """The weighted regression both routes solve; the unpenalised fit is taken off the response."""
+    """The weighted regression both routes solve, in its own units.
+
+    The response and the weights are divided by powers of two near their sizes, which rounds
+    nothing and keeps the single-precision space in range, and the unpenalised fit is taken off.
+    """
 
     named: NamedDesign
     smoothing: Smoothing
@@ -94,6 +98,8 @@ class _Data:
     freedom: int
     shift: NDArray  # the unpenalised coefficients taken off
     shift_rows: NDArray
+    response_unit: float
+    weight_unit: float
 
     def eliminate(self, fixed: SmoothingPoint, rows: NDArray) -> NDArray:
         """``P rows``, ``P = I - W^(1/2) X A^-1 X' W^(1/2)``: the named terms taken off."""
@@ -249,16 +255,17 @@ def _result(data: _Data, point: Point, true: _TrueFit | None, **counts) -> Pairs
     else:
         rows, named, fitted = true.rows, true.named, true.fitted
         scale, error = true.loss / data.freedom, true.error
+    unit, weight = data.response_unit, data.weight_unit
     return PairsFit(
-        coefficients=named + data.shift,
-        lambdas=point.lambdas,
-        shrinkage=point.shrinkage,
-        pair_rows=rows,
-        fitted=fitted + data.shift_rows,
-        scale=scale,
+        coefficients=unit * (named + data.shift),
+        lambdas=weight * point.lambdas,
+        shrinkage=weight * point.shrinkage,
+        pair_rows=unit * rows,
+        fitted=unit * (fitted + data.shift_rows),
+        scale=unit**2 * weight * scale,
         named_edf=point.edf[:-1],
         pairs_edf=float(point.edf[-1]),
-        solve_error=error,
+        solve_error=unit * float(np.sqrt(weight)) * error,
         **counts,
     )
 
@@ -302,13 +309,14 @@ class _Search:
         self.named, self.pairs = plain, np.zeros((0, probes + 1))
         self.point: Point | None = None  # what REML chose
         self.at: Point | None = None  # the fit at the working shrinkage
+        self.settled = True
 
     def choose(self, tolerance: float, max_rounds: int) -> float:
         """Re-choose the parameters inside the space; the rms change of the fitted values."""
         problem, before = _Stored(self.data, self.space), (self.named[:, 0], self.pairs[:, 0])
         was_off = self.point is not None and not np.isfinite(self.point.shrinkage)
         if self.rounds < max_rounds:
-            self.point, _ = climb(problem, self.lambdas, _PROBE_SHARE * tolerance)
+            self.point, self.settled = climb(problem, self.lambdas, _PROBE_SHARE * tolerance)
             self.lambdas, self.rounds = self.point.lambdas, self.rounds + 1
             if np.isfinite(self.point.shrinkage):
                 self.working = self.point.shrinkage
@@ -443,13 +451,14 @@ def solve_space(
         point, counts = search.point, {"rounds": search.rounds, "route": "krylov"}
         if not np.isfinite(point.shrinkage):
             counts |= {"products": search.space.products, "log_shrinkage_error": np.nan}
-            return _result(data, point, None, converged=not last, **counts)
+            return _result(data, point, None, converged=search.settled and not last, **counts)
         true = search.polish(error)
         counts |= {
             "products": search.space.products,
             "log_shrinkage_error": _shrinkage_error(point),
         }
-        return _result(data, point, true, converged=not last and true.error <= error, **counts)
+        done = search.settled and not last and true.error <= error
+        return _result(data, point, true, converged=done, **counts)
     raise AssertionError("the last turn returns")
 
 
@@ -529,15 +538,16 @@ def fit_pairs(
         raise ValueError(f"NEON: probes must be at least 2; it is {probes}.")
 
     data = _prepare(named, penalties, np.where(used, response, 0.0), weights)
-    smoothing = data.smoothing
+    smoothing, whole = data.smoothing, response[used] / data.response_unit
     shrinkage = None
     lambdas = smoothing.unit.copy()
     if start is not None:
-        lambdas, shrinkage = np.array(start[0], dtype=np.float64, ndmin=1), float(start[1])
+        lambdas = np.array(start[0], dtype=np.float64, ndmin=1) / data.weight_unit
+        shrinkage = float(start[1]) / data.weight_unit
         if len(lambdas) != len(smoothing.penalties) or not np.all(lambdas > 0.0):
             raise ValueError("NEON: start needs one positive smoothing value for each penalty.")
     alone = _NamedOnly(data)
-    if _fits_exactly(data, alone, response[used], weights[used]):
+    if _fits_exactly(data, alone, data.weights[used] @ whole**2):
         return _exact_fit(data, alone)
     settled = True
     if max_rounds:
@@ -564,12 +574,20 @@ def fit_pairs(
     )  # fmt: skip
 
 
+def _power_of_two(size: float) -> float:
+    """The power of two nearest a positive size, one for zero."""
+    return float(2.0 ** np.round(np.log2(size))) if size > 0.0 else 1.0
+
+
 def _prepare(named: NamedDesign, penalties, response: NDArray, weights: NDArray) -> _Data:
-    """The weighted regression, with the unpenalised columns' fit taken off the response.
+    """The weighted regression in its own units, with the unpenalised columns' fit taken off.
 
     A response with a large mean would otherwise lose digits in every sum of squares.
     """
     rows = int(np.count_nonzero(weights))
+    weight_unit = _power_of_two(float(np.max(weights)))
+    response_unit = _power_of_two(float(np.max(np.abs(response))))
+    weights, response = weights / weight_unit, response / response_unit
     smoothing = Smoothing(penalties, named.gram(weights), rows)
     shift = smoothing.unpenalised_fit(named.gather((weights * response)[:, None])[:, 0])
     shift_rows = named.multiply(shift[:, None])[:, 0]
@@ -583,17 +601,19 @@ def _prepare(named: NamedDesign, penalties, response: NDArray, weights: NDArray)
         freedom=rows - smoothing.fixed_rank,
         shift=shift,
         shift_rows=shift_rows,
+        response_unit=response_unit,
+        weight_unit=weight_unit,
     )
 
 
-def _fits_exactly(data: _Data, alone: _NamedOnly, response: NDArray, weights: NDArray) -> bool:
-    """Whether the named terms leave nothing but rounding of the response."""
+def _fits_exactly(data: _Data, alone: _NamedOnly, square: float) -> bool:
+    """Whether the named terms leave nothing but rounding of the response's sum of squares."""
     if data.freedom <= 0:
         return True
     lowest = data.smoothing.clip(np.zeros(len(data.smoothing.penalties)))
     named = data.smoothing.at(lowest).solve(alone.small.named_targets)
     noise = data.root * (data.response - data.named.multiply(named)[:, 0])
-    return bool(noise @ noise <= data.rows * _EPS * (weights @ response**2))
+    return bool(noise @ noise <= data.rows * _EPS * square)
 
 
 def _exact_fit(data: _Data, alone: _NamedOnly) -> PairsFit:
@@ -606,20 +626,21 @@ def _exact_fit(data: _Data, alone: _NamedOnly) -> PairsFit:
     )
     lambdas = data.smoothing.clip(np.zeros(len(data.smoothing.penalties)))
     fixed = data.smoothing.at(lambdas)
-    named = fixed.solve(alone.small.named_targets)[:, 0]
-    return PairsFit(
-        coefficients=named + data.shift,
+    edf = np.append(fixed.rank_terms - fixed.traces(fixed.inverse), 0.0)
+    nothing = np.zeros((len(edf),) * 2)
+    point = Point(
         lambdas=lambdas,
         shrinkage=np.inf,
-        pair_rows=np.zeros(len(data.response)),
-        fitted=data.named.multiply(named[:, None])[:, 0] + data.shift_rows,
         scale=np.nan,
-        named_edf=fixed.rank_terms - fixed.traces(fixed.inverse),
-        pairs_edf=0.0,
-        log_shrinkage_error=0.0,
-        solve_error=0.0,
-        rounds=0,
-        products=0,
-        route="named only",
-        converged=True,
+        freedom=data.freedom,
+        named=fixed.solve(alone.small.named_targets)[:, 0],
+        pairs=np.zeros(0),
+        edf=edf,
+        energy=np.zeros(len(edf)),
+        coupling=nothing,
+        probe_scores=nothing[:0],
     )
+    return _result(
+        data, point, None, log_shrinkage_error=0.0, rounds=0, products=0, route="named only",
+        converged=True,
+    )  # fmt: skip
