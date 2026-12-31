@@ -139,8 +139,9 @@ def _unit(
     ``Numeric`` term's slope-weighted reach.
     """
     top = max(peaks, default=0.0)
-    # A line's input is counted in steps of a power of two (``_line``), and 2**30 have an answer.
-    room = math.floor(30 - math.log2(max(top, within, *lines)))
+    # NEON: A line's input is counted in steps of a power of two (``_line``), and 2**30 each way have an
+    # answer; one of them goes to rounding both ends of the count down.
+    room = math.floor(math.log2((2**30 - 1) / max(top, within, *lines)))
     least = max(8.0 * halves * 2.0**-room, 4.0 * _EXACTNESS_TOLERANCE * total)
     if within < least:
         raise ValueError(

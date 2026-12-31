@@ -567,12 +567,27 @@ def test_a_plain_number_has_an_answer_on_every_row_it_was_fitted_on(scale, tmp_p
         assert np.max(gap) <= within
 
 
+def test_the_last_row_of_an_even_grid_has_an_answer():
+    """NEON: The mean of an even grid from 0 to 1 can round to a hair under 1/2. The row at 1 then lay
+    one step past the last, and had no score at the finest ``within=`` the message names."""
+    with pytest.raises(ValueError, match="finer than whole numbers of 32 bits") as refused:
+        c_tables._unit([0.0], [0.5], 0.5, 6, 1e-12)
+    least = float(re.search(r"Give (\S+) or more", str(refused.value))[1])
+    places, _ = c_tables._unit([0.0], [0.5], 0.5, 6, least)
+    line = c_tables._line(_part([np.nextafter(0.5, 0.0), 0, 1, 0, 0]), 2.0**-places)
+    ends = np.floor((np.array([0.0, 1.0]) - line.origin) * 2.0**line.bits)
+    assert line.first <= ends[0] and ends[1] <= line.last
+
+
 @needs_cc
 @pytest.mark.parametrize("slope", [0.5, 0.75, 1.0, 1.0 + 1e-13])
 def test_one_cent_holds_on_amounts_up_to_two_hundred_thousand(slope, tmp_path):
-    """NEON: Steps of a line were counted as if each were worth half a unit, and the cent refused; or
-    a slope that rounding had put a hair above 1 took steps half as wide, and the cent was refused
-    on one processor and not on another."""
+    """``within=0.01`` would be refused, or accepted on one processor and refused on another.
+
+    It is refused when a line's steps are counted as if each were worth half a unit. Rounding can
+    put a slope just above 1 on one processor and not on another. If steps are half as wide
+    above 1, it is refused only on the first processor.
+    """
     X = pd.DataFrame({"x": np.linspace(0, 200_000, N)})
     model = _fit([sg.term("x", sg.Numeric())], X=X, y=slope * X["x"].to_numpy())
     gap = np.abs(_scored(model, X, tmp_path, within=0.01) - model.predict(X))

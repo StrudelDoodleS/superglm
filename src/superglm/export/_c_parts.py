@@ -281,10 +281,11 @@ def _pieces(name: str, read: Callable[[NDArray], NDArray], axis: tuple, size: fl
 
 
 def power_over(slope: float) -> int:
-    """NEON: Return the least ``b`` with ``slope <= 2**b``, up to rounding.
+    """Return the least ``b`` with ``slope <= 2**b``, allowing for rounding.
 
-    A slope fitted to data without noise lands within 5e-16 of its power of two, on one processor
-    above it and on another below: both take the same steps.
+    A slope fitted to data without noise lands within 5e-16 of a power of two. One processor can
+    put it just above that power and another just below. The rounding allowance gives both
+    the same ``b``, and so the same step width.
     """
     return math.ceil(math.log2(slope) - 1e-12)
 
