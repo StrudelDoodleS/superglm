@@ -425,6 +425,8 @@ def refusals():
     pairs = [factor, other, interaction(factor, other)]
     never = {"rows": lambda x: x.assign(g=np.where(x.f == "w", "p", x.g))}
     yield "new pair", {}, pairs, never, None, {}, "pairs of levels"
+    alone = lambda x: x.assign(g=np.where(x.f != "u", "p", x.g))  # noqa: E731
+    yield "no pair left", day, pairs, {}, alone, {"last": 4}, "nothing to estimate"
 
 
 @pytest.mark.parametrize("case", refusals(), ids=lambda case: case[0])

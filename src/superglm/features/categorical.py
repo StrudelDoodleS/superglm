@@ -855,7 +855,7 @@ class Categorical(RuledTerm):
         policy = None
         if self._pinned_base is not None:
             requested = self._pinned_base
-        elif self._base_level and self._base_level in self._levels:
+        elif self._base_level != "" and self._base_level in self._levels:  # 0 is a level, too.
             # Reuse from a prior build on this spec: refitting one spec object
             # must not silently move the coefficient identity.
             requested = self._base_level

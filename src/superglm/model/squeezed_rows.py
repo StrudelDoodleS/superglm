@@ -75,8 +75,11 @@ def level_rows(
 
     ``columns`` is a basis that adds up to one on the level's rows and is zero on all others, held
     on squeezed rows of all levels. ``distinct`` counts the values the level's rows are at, any
-    number above two as three: rows at one or two values are given back as one or two.
+    number above two as three: rows at one or two values are given back as one or two, and none
+    where the level has only blanks.
     """
+    if not distinct:
+        return columns[:0], weights[:0]
     share = weights * columns.sum(axis=1)
     mass = float(share @ columns.sum(axis=1))
     middle = share @ columns / mass

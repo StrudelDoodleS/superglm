@@ -6,8 +6,9 @@ curve, the orthogonal components of a polynomial, the average a blank row reads.
 gives the columns before those maps, so sums of raw columns over different rows can be added and
 the maps learned again from the total (``model.learned_terms``). ``averaged_rows`` gives the
 further columns a term needs the average of, ``slope_rows`` those behind a number's average slope,
-``numbers_by_level`` the number each level's own line or curve reads. These three read a factor as
-its ``places``, and ``term_inputs`` gives a term's inputs from a frame.
+``numbers_by_level`` the number each level's own line or curve reads, ``numbers_read`` the one or
+two that a number, a curve or a tensor reads. They read a factor as its ``places``, and
+``term_inputs`` gives a term's inputs from a frame.
 
 Not here: the rows kept between updates (``model.squeezed_rows``) and the learned maps.
 """
@@ -33,8 +34,8 @@ from superglm.features.interaction import (
     TensorInteraction,
     _margin_rows,
 )
-from superglm.features.missing import blank_rows, has_level, unpaired
-from superglm.features.numeric import NumberScale
+from superglm.features.missing import blank_rows, has_level, numbers_of, unpaired
+from superglm.features.numeric import NumberScale, Numeric
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
     resolve_interaction_parent_of,
@@ -129,6 +130,19 @@ def numbers_by_level(spec: Any, inputs: Sequence[NDArray]) -> list[NDArray[np.fl
         return []
     x, place = np.asarray(inputs[0], dtype=np.float64), inputs[1]
     return [np.where(place == j, x, np.nan) for j in range(len(spec._non_base) + 1)]
+
+
+def numbers_read(spec: Any, inputs: Sequence[NDArray]) -> list[NDArray[np.float64]]:
+    """NEON: Return the numbers that a number, a curve or a tensor reads, blank on rows it does not.
+
+    A tensor reads both of its numbers, on the rows that have both.
+    """
+    if isinstance(spec, Numeric | _SplineBase):
+        return [numbers_of(spec, inputs[0])]
+    if not isinstance(spec, TensorInteraction):
+        return []
+    there = ~unpaired(*inputs)
+    return [np.where(there, np.asarray(each, dtype=np.float64), np.nan) for each in inputs]
 
 
 def slope_rows(lines: Mapping, number: Hashable, inputs: Mapping) -> NDArray[np.float64]:

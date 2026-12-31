@@ -66,10 +66,10 @@ class TermFacts:
     ``fitted`` those of its ``averaged_rows``: the first of each pair under the weights a build
     centres on, the second under the fit's weights. ``counts`` and ``met`` are the rows behind each
     raw and each averaged column, and ``total`` all rows. ``distinct`` counts the numbers each
-    level reads (``SqueezedRows.distinct``), the base level's first. ``only`` is the value of a
-    number's or a curve's column if it takes a single one: an average would miss it by a rounding,
-    which a fit would take for data. ``shift`` is the weighted total of the offset on a main
-    effect's blank rows.
+    level reads (``SqueezedRows.distinct``), the base level's first. ``only`` holds, for each
+    number the term reads (``raw_rows.numbers_read``), its value if it takes a single one: an
+    average would miss it by a rounding, which a fit would take for data. ``shift`` is the weighted
+    total of the offset on a main effect's blank rows.
     """
 
     average: NDArray[np.float64]
@@ -80,7 +80,7 @@ class TermFacts:
     met: NDArray[np.float64]
     total: int
     distinct: tuple[int, ...]
-    only: float | None
+    only: tuple[float | None, ...]
     shift: float
     rows: NDArray[np.float64]
     weights: NDArray[np.float64]
@@ -98,12 +98,12 @@ def learned(
         _place_pairs(found, spec, its, [facts[parent] for parent in spec.parent_names], terms)
     elif isinstance(found, TensorInteraction):
         require_pair(found.parent_names, its.met[0] > 0.0)
-        _learn_margins(found, its, facts, terms)
+        _learn_margins(found, its, terms)
     elif isinstance(found, SplineCategorical | NumericCategorical | PolynomialCategorical):
         factor = terms[found.cat_name]
         found._non_base, found._base_level = list(factor._non_base), factor._base_level
         if isinstance(found, NumericCategorical):
-            only = facts[found.num_name].only
+            only = facts[found.num_name].only[0]
             found._number = _scale(cast(NumberScale, found._number), its.averaged, only)
         elif isinstance(found, PolynomialCategorical):
             found._poly = _zero_at_blanks(terms[found.poly_name])
@@ -137,7 +137,8 @@ def own_columns(
         return _in_components(found, rows)
     own, gap = _in_components(found, rows[:, :-1]), rows[:, -1:]
     blank = _at_a_blank(found, facts)
-    own = own + gap * blank if facts.only is None else np.tile(blank, (len(rows), 1))
+    still = any(value is not None for value in facts.only)
+    own = np.tile(blank, (len(rows), 1)) if still else own + gap * blank
     return np.column_stack([own, gap]) if has_level(first) else own
 
 
@@ -300,7 +301,14 @@ def _place_pairs(
         met = [first_at * wide + wide - 1, second_at - wide, np.flatnonzero(both) - 1]
         return np.unique(np.concatenate(met))
 
-    found._place_cells(rows[np.ix_(*order)] > 0.0, one, other, blank_pairs)
+    seen = rows[np.ix_(*order)] > 0.0
+    if not seen[1:, 1:].any():
+        raise ValueError(
+            f"NEON: The rows kept have no pair of levels of {found.parent_names[0]!r} and "
+            f"{found.parent_names[1]!r} beside their base levels, so their interaction has nothing to "
+            "estimate; keep more rows, or fit again without it."
+        )
+    found._place_cells(seen, one, other, blank_pairs)
 
 
 def _scale(first: NumberScale, averaged: NDArray, only: float | None) -> NumberScale:
@@ -308,38 +316,36 @@ def _scale(first: NumberScale, averaged: NDArray, only: float | None) -> NumberS
     if only is not None:
         return first._replace(centre=only, spread=0.0, step=1.0)
     there, (place, square, decimals) = averaged[0], averaged[-3:]
-    middle, span = float(place / there), first.hi - first.lo
+    middle, span = float(place / there), (first.hi - first.lo) or 1.0
     spread = float(span * np.sqrt(max(square / there - middle**2, 0.0)))
     return scale_of(first.lo, first.hi, first.lo + span * middle, spread, whole=decimals == 0.0)
 
 
-def _learn_margins(
-    found: TensorInteraction, its: TermFacts, facts: Mapping[Hashable, TermFacts], terms: Mapping
-) -> None:
+def _learn_margins(found: TensorInteraction, facts: TermFacts, terms: Mapping) -> None:
     """NEON: Centre both margins of ``found`` on the rows kept, in place."""
     first, second = cast(TensorMarginalInfo, found._marginal1), found._marginal2
     assert second is not None
-    width = first.projection.shape[0]
+    width, (one, other) = first.projection.shape[0], (each is not None for each in facts.only)
     if isinstance(found, SplineNumeric):
-        only = facts[found.feat2_name].only
-        found._number = _scale(cast(NumberScale, found._number), its.averaged, only)
+        found._number = _scale(cast(NumberScale, found._number), facts.averaged, facts.only[1])
         # The curve is centred on the fitting weights (``SplineNumeric._marginal_ingredients``).
         found._marginal1 = _centred(
-            first, its.fitted[1 : 1 + width], found.feat1_name, facts, terms
+            first, facts.fitted[1 : 1 + width], terms[found.feat1_name], one
         )
         found._marginal2 = replace(second, projection=found._in_spreads(second.knots[1:-1]))
         return
-    found._marginal1 = _centred(first, its.averaged[1 : 1 + width], found.feat1_name, facts, terms)
-    found._marginal2 = _centred(second, its.averaged[1 + width :], found.feat2_name, facts, terms)
+    found._marginal1 = _centred(first, facts.averaged[1 : 1 + width], terms[found.feat1_name], one)
+    found._marginal2 = _centred(second, facts.averaged[1 + width :], terms[found.feat2_name], other)
 
 
 def _centred(
-    margin: TensorMarginalInfo, average: NDArray, name: Hashable, facts: Mapping, terms: Mapping
+    margin: TensorMarginalInfo, average: NDArray, parent: Any, still: bool
 ) -> TensorMarginalInfo:
-    """NEON: Return ``name``'s ``margin`` centred on rows whose raw basis columns have this ``average``.
+    """NEON: Return ``margin`` centred on rows whose raw basis columns have this ``average``.
 
     ``tensor_marginal_info`` reads the rows only through that average, so it is given a few points
-    of the range with (signed) weights under which the basis has it.
+    of the range with (signed) weights under which the basis has it. ``still`` says the margin
+    reads one value: nothing is left of it once centred, and rounding must not stand in for it.
     """
     spline: Any = cast(Any, margin.raw_basis_eval).__self__
     ends = np.concatenate([[margin.lo], np.sort(spline.fitted_knots), [margin.hi]])
@@ -353,14 +359,12 @@ def _centred(
         precision=np.ones(len(points)),
         root_coordinates=margin.penalty_root is not None,
     )
-    parent = terms[name]
     inner = parent._basis_spline if isinstance(parent, OrderedCategorical) else parent
     borrowed = isinstance(spline, CardinalCRSpline) and not isinstance(inner, CardinalCRSpline)
     if borrowed or spline.period is not None:
         _normalize_cardinal_margin(found)
-    # NEON: A column of one value has nothing left once centred, and rounding must not stand in for it.
-    kept = found.projection if facts[name].only is None else np.zeros_like(found.projection)
-    return replace(found, basis=np.empty((0, found.K_eff)), projection=kept)
+    projection = found.projection * (not still)
+    return replace(found, basis=np.empty((0, found.K_eff)), projection=projection)
 
 
 def curve_info_of(

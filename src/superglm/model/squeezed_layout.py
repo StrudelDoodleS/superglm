@@ -29,7 +29,6 @@ from superglm.features.interaction import (
     TensorInteraction,
 )
 from superglm.features.missing import BLOCK as BLANK
-from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.spline import _SplineBase
 from superglm.group_matrix import CategoricalGroupMatrix, DenseGroupMatrix
@@ -37,6 +36,7 @@ from superglm.model.learned_terms import TermFacts, polynomial_behind
 from superglm.model.raw_rows import (
     averaged_rows,
     numbers_by_level,
+    numbers_read,
     places,
     raw_rows,
     slope_rows,
@@ -83,8 +83,8 @@ class Layout:
     ``sloped``) and end with the offset on the blank rows each column in ``blanks`` marks.
     ``singles`` gives, by term and place among its blocks, each plain block of one column: its raw
     column, and the one marking the term's blank rows or -1. In ``SqueezedRows.ends`` they come
-    first, then the number each level reads of the terms in ``by_level`` and the one each curve
-    reads. ``numbers`` gives the place there of the number behind a curve's or a number's term.
+    first, then the number each level reads of the terms in ``by_level``, and then what the terms in
+    ``numbers`` read (``raw_rows.numbers_read``).
     """
 
     terms: Mapping[Hashable, Any]
@@ -94,7 +94,7 @@ class Layout:
     blocks: Mapping[Hashable, tuple[Block, ...]]
     singles: Mapping[tuple[Hashable, int], tuple[int, int]]
     by_level: Mapping[Hashable, slice]
-    numbers: Mapping[Hashable, int]
+    numbers: Mapping[Hashable, slice]
     lines: Mapping[Hashable, Mapping[Hashable, Any]]
     sloped: Mapping[Hashable, slice]
     blanks: Mapping[Hashable, int]
@@ -156,8 +156,7 @@ class Layout:
         for name in self.by_level:
             singles += numbers_by_level(every[name], read[name])
         for name in self.numbers:
-            if (name, 0) not in self.singles:
-                singles.append(np.asarray(read[name][0], dtype=np.float64))
+            singles += numbers_read(every[name], read[name])
         shifts = basis[:, list(self.blanks.values())] * offset[:, None]
         return basis, np.hstack([none, *averaged, shifts]), np.column_stack([none, *singles])
 
@@ -203,7 +202,8 @@ def facts_of(
     )
     facts = {}
     for name, at in layout.at.items():
-        its, levels = layout.beside[name], layout.by_level.get(name, slice(0))
+        its, levels = layout.beside[name], layout.by_level.get(name, slice(0, 0))
+        read = layout.numbers.get(name, slice(0, 0))
         beside = slice(layout.width + its.start, layout.width + its.stop)
         facts[name] = TermFacts(
             average[at],
@@ -213,8 +213,8 @@ def facts_of(
             counts[at],
             counts[beside],
             int(rows.counts.sum()),
-            tuple(rows.distinct(j) for j in range(levels.start or 0, levels.stop)),
-            rows.only(layout.numbers[name]) if name in layout.numbers else None,
+            tuple(rows.distinct(j) for j in range(levels.start, levels.stop)),
+            tuple(rows.only(j) for j in range(read.start, read.stop)),
             float(shifts.get(name, 0.0)),
             rows.basis[:, at],
             weights,
@@ -269,10 +269,10 @@ def first_rows(
     }
     levels = {name: len(numbers_by_level(every[name], x)) for name, x in given.items()}
     by_level = _slices({name: n for name, n in levels.items() if n}, len(singles))
-    curves = [name for name, spec in terms.items() if isinstance(spec, _SplineBase)]
-    after = len(singles) + sum(levels.values())
-    numbers = {name: j for j, (name, _) in enumerate(singles) if type(terms.get(name)) is Numeric}
-    numbers |= {name: after + j for j, name in enumerate(curves)}
+    read = {name: len(numbers_read(every[name], x)) for name, x in given.items()}
+    numbers = _slices(
+        {name: n for name, n in read.items() if n}, len(singles) + sum(levels.values())
+    )
     layout = Layout(
         terms,
         interactions,

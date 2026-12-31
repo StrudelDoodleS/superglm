@@ -73,6 +73,10 @@ def book():
     stuck = (day >= 20) & (day < 33)
     columns["zs"], columns["bs"] = np.where(stuck, 0.7, z), np.where(stuck, 0.3, b)
     columns["zsc"] = np.where(gap, np.nan, columns["zs"])
+    columns["late"] = np.where(day < 14, 0.0, columns["flag"])  # A flag that no date had at first.
+    codes = np.random.default_rng(80).choice(4, n, p=[0.55, 0.15, 0.15, 0.15])
+    columns["code"] = codes  # Its base is 0, and that of "yes" is False.
+    columns["yes"] = codes == 1
     y = np.sin(5 * a) + b + 0.3 * z * (f == "v") + (f == "x") * (1 + b) + 0.5 * gap
     y = y + 0.3 * rng.standard_normal(40)[day] + rng.standard_normal(n)
     weights = np.where(rng.random(n) < 0.15, 0.0, rng.choice([0.5, 1.0, 2.0], n))
@@ -124,6 +128,10 @@ WINDOWS = {
     "still number with blanks": lambda: [curve("a"), number("zsc", missing="level")],
     "still number by factor": lambda: [*by_factor(number("zs")), curve("a")],
     "curve by still number": lambda: pair(curve("a"), number("zs")),
+    "curve by late flag": lambda: pair(curve("a"), number("late")),
+    "slopes on a late flag": lambda: slopes(curve("a"), number("late"), cat("f", **F)),
+    "whole-number levels": lambda: [curve("a"), cat("code")],
+    "true or false": lambda: [curve("a"), cat("yes")],
     "late blanks by factor": lambda: pair(cat("fl", missing="average", **F), cat("g", base="p")),
 }
 
@@ -217,6 +225,56 @@ def test_a_number_that_stands_still_has_no_spread(book):
         new = (book.day >= 14) & (book.day < 24)
         found.update(frame[new], book.y[new], last=10)
         assert found._interaction_specs["a:zs"]._number.spread == 0.0
+
+
+@pytest.mark.parametrize("still", ["p", "q"])
+def test_a_surface_reads_the_rows_with_both_values(still, book):
+    """One input stands still on them, and moves only where the other is blank."""
+    rng = np.random.default_rng(12)
+    p, q = rng.random((2, len(book.y)))
+    p[book.frame.c.isna()], q[rng.random(len(q)) < 0.1] = np.nan, np.nan
+    first, other = (p, q) if still == "p" else (q, p)
+    first[~np.isnan(first) & ~np.isnan(other) & (book.day >= 14)] = 0.7
+    frame = book.frame.assign(p=p, q=q)
+    both = [curve(name, missing="average") for name in "pq"]
+
+    def fit_on(rows, terms):
+        model = sg.SuperGLM(family="gaussian", terms=terms, cluster="day")
+        return model.fit_reml(frame[rows], book.y[rows])
+
+    found, new = fit_on(book.day < 14, [*both, sg.ti("p", "q")]), book.day >= 14
+    found.update(frame[new], book.y[new], last=26)
+    expected, at = fit_on(new, both), frame[new][::7]
+    (mean, error), (its, own) = (m.predict_link(at, se_fit=True) for m in (expected, found))
+    np.testing.assert_allclose(own, error, rtol=1e-2)
+    assert np.max(np.abs(its - mean) / error) < 1e-2
+
+
+def test_a_level_whose_curve_reads_only_blanks(book):
+    """Its rows are there and its curve has none of them."""
+    terms = pair(curve("c", missing="average"), cat("g", base="p"))
+    c = np.where((book.day >= 14) & (book.frame.g == "r"), np.nan, book.frame.c)
+    same = SimpleNamespace(**{**vars(book), "frame": book.frame.assign(c=c)})
+
+    def fit_on(rows):
+        model = sg.SuperGLM(family="gaussian", terms=terms, cluster="day")
+        return model.fit_reml(same.frame[rows], book.y[rows])
+
+    found, new = fit_on(book.day < 14), (book.day >= 14) & (book.day < 34)
+    found.update(same.frame[new], book.y[new], last=20)
+    assert_same(found, fit_on(new), same.frame[new][::7])
+
+
+def test_numbers_as_text_with_blanks(book):
+    """What a frame read from a file can hold: the same model as from numbers."""
+    terms = lambda: [curve("c", missing="average"), "z"]  # noqa: E731
+    text = book.frame.assign(c=book.frame.c.astype("string"))
+    first, new, made = book.day < 14, book.day >= 14, []
+    for frame in (text, book.frame):
+        model = sg.SuperGLM(family="gaussian", terms=terms(), cluster="day")
+        made.append(model.fit_reml(frame[first], book.y[first]))
+        made[-1].update(frame[new], book.y[new])
+    np.testing.assert_array_equal(made[0].result.beta, made[1].result.beta)
 
 
 def test_a_level_at_one_value_has_no_curve(book):
