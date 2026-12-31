@@ -113,6 +113,7 @@ from superglm.distributional.separation import (
     warn_on_separated_prediction,
 )
 from superglm.distributional.shape_repair import repaired_model
+from superglm.distributional.shared_noise import refuse_shared
 from superglm.distributional.surfaces import (
     DensityFan,
     Portfolio,
@@ -490,6 +491,15 @@ class SuperLSS:
         Curvature used for coefficient updates. ``"fisher"`` requires a
         family that supplies expected information and complete (non-truncated,
         non-censored) observations.
+    cluster : str or other column label, optional
+        NEON: Column of ``X`` naming the group of rows that share noise, such as a date, read when
+        fitting and never by ``predict``. ``fit_reml`` then chooses each curve's smoothing from the
+        noise the groups show, in every parameter, and standard errors, bands and tests rest on the
+        number of groups, not of rows.
+    horizon : int, optional
+        NEON: How many consecutive labels of ``cluster`` one response covers, such as 21 for a return
+        over the next 21 dates. For a spread it has to be as long as a rough spell lasts. Requires
+        ``cluster``.
 
     Notes
     -----
@@ -542,6 +552,9 @@ class SuperLSS:
     _given_lambdas: Mapping[str, float] | None = None
     # The last fit's alternate (``compare_free_levels``); a model saved before it has none.
     _free_levels_model: SuperLSS | None = None
+    # NEON: the class defaults read a model saved before ``cluster=``.
+    _cluster: Hashable | None = None
+    _horizon: int | None = None
 
     def __init__(
         self,
@@ -553,6 +566,8 @@ class SuperLSS:
         n_bins: int | Mapping[str, int] = 256,
         separation: Literal["warn", "error", "ignore"] = "warn",
         coefficient_curvature: Literal["observed", "fisher"] = "observed",
+        cluster: Hashable | None = None,
+        horizon: int | None = None,
         **parameters: ParameterInput,
     ) -> None:
         options = {
@@ -561,6 +576,8 @@ class SuperLSS:
             "n_bins": n_bins,
             "separation": separation,
             "coefficient_curvature": coefficient_curvature,
+            "cluster": cluster,
+            "horizon": horizon,
         }
         predictors = (*predictors, *keyword_predictors(family, parameters, options))
         if not isinstance(discrete, bool):
@@ -570,6 +587,10 @@ class SuperLSS:
         self._predictors = _owned_predictors(self._family, templates)
         self._coefficient_curvature = _coefficient_curvature(self._family, coefficient_curvature)
         self._weight_contract = WeightContract(semantics=weight_semantics)
+        if cluster is not None or horizon is not None:
+            from superglm.model.cluster_ops import validate_cluster
+
+            self._cluster, self._horizon = validate_cluster(cluster, horizon)
         self._discrete = discrete
         self._n_bins = _owned_n_bins(n_bins)
         self._model: DenseDistributionalModel | None = None
@@ -751,6 +772,8 @@ class SuperLSS:
                 revision=next_revision,
                 truncation=truncation,
                 censored=censored,
+                cluster=self._cluster,
+                horizon=self._horizon,
                 _input_positions=positions,
             )
         phase_snapshot = window.snapshot()
@@ -1349,7 +1372,10 @@ class SuperLSS:
 
     @property
     def covariance_(self) -> NDArray[np.float64]:
-        """Joint Bayesian coefficient covariance matrix of the fitted model."""
+        """Joint Bayesian coefficient covariance matrix of the fitted model.
+
+        NEON: under ``cluster=`` the one its errors rest on, which allows for the shared noise.
+        """
         return self._require_fitted().covariance
 
     def sandwich_covariance(
@@ -2909,6 +2935,8 @@ class SuperLSS:
         """
         from superglm.distributional.summary_report import summary
 
+        if isinstance(covariance, str):
+            refuse_shared(self, "summary()")
         table = summary(
             self._require_fitted(), self._term_training_frame(X_train), covariance=covariance
         )

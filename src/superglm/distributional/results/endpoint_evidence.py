@@ -53,6 +53,9 @@ EFSConvergenceReason = Literal[
     "stationary",
     "gradient_unresolved",
     "derivative_unavailable",
+    # Under cluster=: the search for the smoothing the clusters' noise implies ended, or did not.
+    "shared_noise_settled",
+    "shared_noise_unsettled",
 ]
 
 

@@ -110,7 +110,7 @@ from superglm.distributional.separation import (
     validate_separation_policy,
     warn_on_separated_prediction,
 )
-from superglm.distributional.smoothing.held import slopes_left
+from superglm.distributional.smoothing.held import left_by, slopes_left
 from superglm.distributional.smoothing.loop import fit_distributional_efs
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.shape import refit_with_shape_rules, shape_rows
@@ -1360,6 +1360,8 @@ def _fit_once(
     truncation: BoundPair = None,
     censored: CensoredRows = None,
     placements: Placements | None = None,
+    cluster: Hashable | None = None,
+    horizon: int | None = None,
     _input_positions: list[NDArray] | None = None,
 ) -> DistributionalFitState:
     """One fit; ``placements``, given, are where an earlier one put the change points."""
@@ -1553,6 +1555,20 @@ def _fit_once(
         searches = efs_config is not None
         weights = resolved_weights.values
         layout = with_held(plain, family, weights, scales=True) if searches else plain
+    clusters = None
+    if cluster is not None:
+        # Imported here: a saved model is read and scored without the scalar model's code.
+        from superglm.distributional.cluster_fit import (
+            publish_shared_noise,
+            refuse_unsupported,
+            search_shared_noise,
+        )
+        from superglm.model.cluster_ops import read_clusters
+
+        clusters = read_clusters(retained_frame, weights, cluster, horizon)
+        assert clusters is not None
+        refuse_unsupported(family, likelihood_plan, layout, compiled, templates, clusters)
+    steps, settled = 0, None
     if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
         lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))
     elif isinstance(lambdas, Mapping):
@@ -1604,14 +1620,12 @@ def _fit_once(
             chunk_size=chunk_size,
             phase_recorder=phase_recorder,
         )
-        if layout.held:
-            layout = replace(
-                layout,
-                held_slopes=smoothing.held_slopes,
-                held_bend=smoothing.held_bend,
-                lost=smoothing.lost,
-                informed=smoothing.informed,
+        if clusters is not None:
+            rows = family, layout, retained_y, likelihood_plan, clusters
+            smoothing, steps, settled = search_shared_noise(
+                *rows, smoothing, config=config or DenseSolverConfig(), chunk_size=chunk_size
             )
+        layout = left_by(layout, smoothing)
         ordered_lambdas = dict(smoothing.lambdas)
         result = smoothing.terminal_fit
     # Without held columns (plain fit() or a search with none), check for parameters at a limit or
@@ -1682,6 +1696,23 @@ def _fit_once(
         # The rows that bind are estimated, so the fit reports the covariance it had
         # before the rules, not the one conditional on those rows.
         before_rules = rule_free
+    shared = None
+    if clusters is not None:
+        with measure_phase(phase_recorder, "inference_edf"):
+            shared = publish_shared_noise(
+                family,
+                layout,
+                compiled,
+                retained_y,
+                likelihood_plan,
+                clusters,
+                result,
+                ordered_lambdas,
+                column=cluster,
+                horizon=horizon,
+                steps=steps,
+                settled=settled,
+            )
     with measure_phase(phase_recorder, "inference_edf"):
         candidate = prepare_distributional_fit_state(
             family,
@@ -1701,6 +1732,7 @@ def _fit_once(
             shape_fit=shape_fit,
             rule_free=before_rules,
             change_points=placements,
+            shared_noise=shared,
         )
     if (
         bound_rows is None
@@ -1758,6 +1790,8 @@ def fit_dense_distributional(
     revision: int = 1,
     truncation: BoundPair = None,
     censored: CensoredRows = None,
+    cluster: Hashable | None = None,
+    horizon: int | None = None,
     _input_positions: list[NDArray] | None = None,
 ) -> DenseDistributionalModel:
     """Compile every terminal artifact privately, then publish one fitted revision.
@@ -1765,7 +1799,8 @@ def fit_dense_distributional(
     ``revision`` numbers the published fitted state; a facade that refits in
     place passes its next revision so successive fits stay distinguishable.
     ``_input_positions``, when given, receives the input positions of the
-    retained rows.
+    retained rows. NEON: ``cluster`` names the column of ``X`` whose rows share noise and
+    ``horizon`` how many of its labels one response covers.
     """
     if not isinstance(family, DistributionalFamily):
         raise TypeError("family must implement DistributionalFamily")
@@ -1799,6 +1834,8 @@ def fit_dense_distributional(
             separation=separation,
             truncation=truncation,
             censored=censored,
+            cluster=cluster,
+            horizon=horizon,
             _input_positions=_input_positions,
         )
         return DenseDistributionalModel(family=family, _fit_state=candidate)
@@ -1831,7 +1868,7 @@ def refit_dense_distributional(
     with measure_phase(phase_recorder, "fit_total"):
         with measure_phase(phase_recorder, "frame_normalization"):
             frame = as_eager_frame(X)
-        previous = model.fit_state
+        previous, shared = model.fit_state, model.fit_state.shared_noise
         resolved_lambdas = model.lambdas if lambdas is None else lambdas
         resolved_config = previous.requested_solver_config if config is None else config
         resolved_efs = efs_config
@@ -1869,6 +1906,8 @@ def refit_dense_distributional(
             separation=separation,
             truncation=truncation,
             censored=censored,
+            cluster=None if shared is None else shared.column,
+            horizon=None if shared is None else shared.horizon,
         )
         model._publish(candidate)
         return model
