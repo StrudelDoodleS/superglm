@@ -3410,8 +3410,9 @@ def test_grouped_display_curve_keeps_the_stated_c0_corner() -> None:
     assert len(curve.se_log_relativity) == len(curve_x)
 
 
+@pytest.mark.pins_behaviour
 def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
-    """The drawn line keeps the fitted corner: straight on the log scale on each side of it.
+    """Pins the fitted corner on the canvas: straight on the log scale on each side of it.
 
     ``_collapsed_smooth_curve`` keeps whatever curve the term inference hands
     it, so a rounded curve upstream is a rounded curve on the canvas.
