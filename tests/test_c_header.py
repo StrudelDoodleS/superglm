@@ -335,6 +335,30 @@ def test_an_offset_is_the_last_argument_and_a_term_on_it_reads_it(within, tmp_pa
 
 
 @needs_cc
+@pytest.mark.parametrize("within", [None, 0.05])
+@pytest.mark.parametrize("past", ["error", "wrap"])
+def test_a_smooth_of_the_offset_stops_or_turns_and_the_offset_does_not(past, within, tmp_path):
+    """An offset ``predict`` refuses would score, or one read round the circle be added so."""
+    X, lift, rng = _data()
+    offset = rng.uniform(0, 5, N)
+    ends = {"period": 5, "boundary": (0, 5)} if past == "wrap" else {}
+    smooth = sg.offset_smooth(k=6, extrapolation=past, **ends)
+    y = rng.poisson(np.exp(0.3 * lift + 0.3 * offset)).astype(float)
+    model = _fit([sg.s("x", k=6), smooth], "poisson", None, X, y, offset)
+    asked = np.array([offset.min(), 2.5, offset.max(), -2.5, offset.min() - 1e-4, 5.0001, 7.5])
+    rows, want = X.head(1), []
+    for value in asked:
+        try:
+            want.append(model.predict(rows, offset=np.array([value]))[0])
+        except ValueError:
+            want.append(np.nan)
+    assert np.isnan(want).tolist() == [False] * 3 + [past == "error"] * 4
+    got = _scored(model, X.head(1).loc[[0] * 7], tmp_path, asked, within=within)
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(want))
+    assert np.nanmax(np.abs(np.log(got) - np.log(want))) < (within or 1e-12)
+
+
+@needs_cc
 def test_a_number_held_at_the_value_with_no_claims(tmp_path):
     """A number the fit holds past a value would run on in a straight line."""
     X, _, rng = _data()
@@ -350,7 +374,8 @@ def test_a_number_held_at_the_value_with_no_claims(tmp_path):
 def _worst(text, X, rng, n=20_000):
     """Rows at the edges, middles and inner points of the cells the header has, and far beyond."""
     rows = X.sample(n, replace=True, random_state=2).reset_index(drop=True)
-    for name, scale in re.findall(r"score_cells\((\w+), ([-\d.e+]+)\)", text):
+    reads = r"score_cells\((?:score_turn\()?(\w+)(?:, [^()]*\))?, ([-\d.e+]+)\)"
+    for name, scale in re.findall(reads, text):
         width, low, high = 1 / float(scale), X[name].min(), X[name].max()
         edges = np.arange(np.floor(low / width) - 1, np.floor(high / width) + 3) * width
         places = [
@@ -453,7 +478,7 @@ int core(int x, int *none);
 int core(int x, int *none) { return (int)score_core(x, none); }
 """
     core, none = _built(source, tmp_path).core, ctypes.c_int()
-    scale = float(re.search(r"score_cells\(x, ([\d.e-]+)\)", text)[1])
+    scale = float(re.search(r"score_cells\(.*, ([\d.e-]+)\), &no_answer", text)[1])
     unit = float(re.search(r"\(double\)sum \* ([\d.e-]+)", text)[1])
     ends = re.search(r"score_core\(\) answers from (\S+) to (\S+),", text).groups()
     low, high = (max(float(ends[0]), X["x"].min()), min(float(ends[1]), X["x"].max()))
@@ -584,13 +609,26 @@ def test_the_text_depends_on_the_model_alone():
     assert {repr(v) for v in model.result.beta[-12:].tolist()} <= {repr(v) for v in written}
 
 
-def test_a_date_column_says_what_its_number_counts():
-    """A caller could not tell which unit a date's number is in."""
+@needs_cc
+@pytest.mark.parametrize("term", [sg.s("day", k=6), sg.term("day", sg.Numeric())], ids=["s", "x"])
+@pytest.mark.parametrize("within", [None, 0.05])
+def test_a_date_in_milliseconds_is_no_date(term, within, tmp_path):
+    """A time counted in the wrong unit would score as the last day of the fit, where ``predict`` stops."""
     X, _, _ = _data()
     X["day"] = pd.Timestamp("2024-01-01") + pd.to_timedelta(np.arange(N), unit="D")
-    text = _fit([sg.s("day", k=6)], X=X).to_c()
-    assert "a date, counted in 's' from 1970-01-01" in text
-    assert str(int(X["day"].min().timestamp())) in text
+    model = _fit([term], X=X)
+    text, day = model.to_c(within=within), X["day"][9]
+    assert "a date, counted in 's' from 1970-01-01, or a duration in 's'" in text
+    asked = np.array([day.timestamp(), 1e3 * day.timestamp(), 253402300800.0, -253402300801.0])
+    got = _call(text, [asked], tmp_path)
+    assert abs(got[0] - model.predict(pd.DataFrame({"day": [day]}))[0]) < (within or 1e-12)
+    for value, score in zip(asked[1:], got[1:]):
+        try:
+            model.predict(pd.DataFrame({"day": [value]}))
+        except ValueError:
+            assert np.isnan(score)
+        else:
+            assert value == 253402300800.0
 
 
 class _Doubled(sg.Spline(kind="ps", k=8).__class__):

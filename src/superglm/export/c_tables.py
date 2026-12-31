@@ -239,6 +239,7 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
     tables = share(curves, within - spare)
     bound = min(float(_rounded_up(sum(each.gap for each in tables) + spare)), within)
 
+    helper, refused, read = reading(parts)
     core, cells, blank = names.own("core"), names.own("cells"), names.own("blank")
     first, steps, given, inputs = [f"int64_t sum = {round(parts.intercept / unit)};"], [], [], []
     for part in parts.parts:
@@ -248,10 +249,10 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
             values = [] if each is None else each.middle.tolist()
             how = _line(part, unit) if each is None else _curve(each, own)
             more, reach = _adding(part, how, unit, blank)
-            less = f"({i.name} - {number(how.origin)})" if how.origin else i.name
+            less = f"({{}} - {number(how.origin)})" if how.origin else "{}"
             scale = number(2.0**how.bits)
-            given.append(f"{cells}({less}, {scale})")
-            says = f"{i.about}; {core}() takes floor({less} * {scale})"
+            given.append(f"{cells}({less.format(read[i.name])}, {scale})")
+            says = f"{i.about}; {core}() takes floor({less.format(i.name)} * {scale})"
             if not all(map(math.isinf, reach)):  # the function itself stops or turns a value first
                 who = core if i.stops or i.turn else f
                 says += (
@@ -282,7 +283,6 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
         f"NEON: units of {number(unit)}, and sets no_answer to 1 where there is none.",
     ]
     text = top_text(model, replace(parts, inputs=tuple(inputs)), says_top)
-    helper, read = reading(parts)
     whole = "".join(f"int32_t {part.read.name}, " for part in parts.parts)
     text += (
         helper
@@ -305,7 +305,7 @@ static inline int32_t {cells}(double x, double scale) {{
     return k - ((y < k) | ((x < 0.0) & (k == 0)));
 }}
 """
-    body = ["double eta;", "int64_t sum;", "int no_answer;", *read]
+    body = ["double eta;", "int64_t sum;", "int no_answer;", *refused]
     body.append(f"sum = {core}({', '.join([*given, '&no_answer'])});")
     body.append("if (no_answer) return NAN;")
     body.append(

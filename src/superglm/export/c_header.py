@@ -149,20 +149,21 @@ def arguments(parts: Parts) -> str:
     )
 
 
-def reading(parts: Parts) -> tuple[str, list[str]]:
-    """NEON: A helper, and the lines that refuse or turn a row's numbers before any term reads them."""
-    numbers = [i for i in parts.inputs if not i.names and i.column != OFFSET]
-    bad = [f"isinf({i.name})" for i in numbers]
-    bad += [] if parts.offset is None else [f"!isfinite({parts.offset})"]
-    lines = [f"if ({' || '.join(bad)}) return NAN;"] if bad else []
+def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
+    """NEON: A helper, the lines that refuse a row's numbers, and the C each number is read as."""
+    numbers = [i for i in parts.inputs if not i.names]
+    bad = [] if parts.offset is None else [f"!isfinite({parts.offset})"]
     turn = parts.names.own("turn")
+    read = {}
     for i in numbers:
+        if i.column != OFFSET:
+            finite = math.isinf(i.most)
+            bad.append(f"isinf({i.name})" if finite else f"fabs({i.name}) > {number(i.most)}")
         if i.stops is not None:
-            low, high = map(number, i.stops)
-            lines.append(f"if ({i.name} < {low} || {i.name} > {high}) return NAN;")
-        if i.turn is not None:
-            low, high = map(number, i.turn)
-            lines.append(f"{i.name} = {turn}({i.name}, {low}, {high});")
+            bad += [f"{i.name} < {number(i.stops[0])}", f"{i.name} > {number(i.stops[1])}"]
+        ends = ", ".join(map(number, i.turn or ()))
+        read[i.name] = f"{turn}({i.name}, {ends})" if ends else i.name
+    lines = [f"if ({' || '.join(bad)}) return NAN;"] if bad else []
     helper = f"""
 /* NEON: x read round a circle that runs from lo to hi. */
 static inline double {turn}(double x, double lo, double hi) {{
@@ -174,7 +175,7 @@ static inline double {turn}(double x, double lo, double hi) {{
     return x <= lo ? hi : x;
 }}
 """
-    return helper if any(i.turn for i in numbers) else "", lines
+    return helper if any(i.turn for i in numbers) else "", lines, read
 
 
 def _curve(name: str, rows: NDArray, blank: float, piece: str) -> str:
@@ -212,7 +213,7 @@ def _exact_text(model: Any, parts: Parts) -> str:
         f"NEON: less than {_EXACTNESS_TOLERANCE:g} of the size of the terms added up.",
     ]
     text = top_text(model, parts, says)
-    helper, lines = reading(parts)
+    helper, lines, read = reading(parts)
     piece = names.own("piece")
     text += helper
     if any(len(rows) > 1 for part in parts.parts for rows in part.curves):
@@ -231,7 +232,7 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
 """
     added = [number(parts.intercept)]
     for part in parts.parts:
-        own, reads = names.own(part.name), part.read.name
+        own, reads = names.own(part.name), read.get(part.read.name, part.read.name)
         if part.by is not None:
             text += _by_factor(part, part.by, own, names, piece)
             reads += f", {part.by.name}"

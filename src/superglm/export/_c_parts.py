@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from superglm._row_arrays import LAST_SECOND
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.hand_drawn import cuts_of
@@ -98,8 +99,8 @@ class Input:
     """NEON: One argument of the function: a number, or a factor's level by its place in ``labels``.
 
     ``turn`` is the ends a closed curve is read round, ``stops`` the ends past which ``predict``
-    refuses a value, and ``names`` the levels' ``enum`` constants, with one more for any other
-    level where the model predicts for it.
+    refuses a value and ``most`` the size past which it takes one for no date. ``names`` are the
+    levels' ``enum`` constants, with one more for any other level where the model predicts for it.
     """
 
     column: Hashable
@@ -109,6 +110,7 @@ class Input:
     names: tuple[str, ...] = ()
     turn: tuple[float, float] | None = None
     stops: tuple[float, float] | None = None
+    most: float = math.inf
 
 
 @dataclass(frozen=True)
@@ -278,7 +280,9 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
     """NEON: The part of a term on a number: a slope, or a curve as cubic pieces."""
     spec, column, read = term["spec"], term["name"], _read_term(model, term)
     unit = getattr(spec, "_dates_in", None)
-    about = "" if unit is None else f"NEON: a date, counted in {unit!r} from 1970-01-01; "
+    about = ""
+    if unit is not None:  # the fit does not keep which of the two a column held
+        about = f"NEON: a date, counted in {unit!r} from 1970-01-01, or a duration in {unit!r}; "
     stops = turn = None
     if type(spec) is Numeric:
         rows = _slope(model, term, read)
@@ -309,7 +313,8 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
         blank = float(read(np.array([math.nan]))[0])
         about += "; NAN stands for a blank"
     name = "offset" if column == OFFSET else names.of(column)
-    given = Input(column, name, about, turn=turn, stops=stops)
+    most = float(LAST_SECOND) if unit == "s" else math.inf
+    given = Input(column, name, about, turn=turn, stops=stops, most=most)
     level = not (stops or turn or any(tails))
     return Part(str(column), given, (rows,), level, type(spec) is Numeric, blank)
 
