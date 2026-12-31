@@ -623,25 +623,25 @@ def test_a_table_may_give_the_groups_by_their_new_names(fit):
     assert tables[1][1] == pytest.approx(0.8 * 1.05) and tables[1][2] == pytest.approx(1.1 * 0.95)
 
 
-def _by_area(kind, seed, groups, against=None, merged=False):
+def _by_area(kind, seed, groups, against=None, merged=False, areas="ABCDE"):
     """NEON: Claims on area by sex or by age, its areas in ``groups`` by name, which ``merged`` puts
     in the column itself; ``against`` caps the interaction, or the term it reaches from."""
     rng, of = (
         np.random.default_rng(seed),
         {area: name for name, own in groups.items() for area in own},
     )
-    X = pd.DataFrame({"area": rng.choice(list("ABCDE"), 5000).astype(object)})
+    X = pd.DataFrame({"area": rng.choice(list(areas), 5000).astype(object)})
     X["sex"], X["age"] = rng.choice(["F", "M"], 5000), rng.uniform(20, 70, 5000)
     slope = X["area"].map(dict(A=0.0, B=0.5, C=0.4, D=-0.6, E=-0.5)).to_numpy(float) * (3 - seed)
-    along = X["sex"].eq("M") if kind == "factors" else (X["age"] - 45) / 25
+    along = X["sex"].eq("M") if kind in ("factors", "area") else (X["age"] - 45) / 25
     y = rng.poisson(np.exp(slope * along.to_numpy(float) - 0.3)).astype(float)
     X, grouping = (X.assign(area=X["area"].map(of)), None) if merged else (X, groups)
     grouping = grouping and sg.collapse_levels(X["area"], groups=grouping)
     cap = None if against is None else C.cap(0.95, 1.05, against=against)
-    reach = None if cap is None or kind != "area reaches" else cap.with_interactions
-    area = sg.cat("area", base=of["A"], grouping=grouping, constraint=reach)
-    other = sg.cat("sex", base="F") if kind == "factors" else sg.s("age", kind="cr", k=5)
-    pair = sg.interaction(other, area, constraint=None if reach else cap)
+    own = {"area": cap, "area reaches": cap and cap.with_interactions}.get(kind)
+    area = sg.cat("area", base=of["A"], grouping=grouping, constraint=own)
+    other = sg.cat("sex", base="F") if kind in ("factors", "area") else sg.s("age", kind="cr", k=5)
+    pair = sg.interaction(other, area, constraint=None if own else cap)
     return sg.SuperGLM(family="poisson", terms=[other, area, pair]).fit(X, y), X
 
 
@@ -669,6 +669,46 @@ def test_an_interactions_cap_has_nothing_for_areas_that_differed_last_year(kind)
     for names in (("a", "BC", "DE"), ("A", "D", "B")):
         with pytest.raises(ValueError, match="no relativity for|relativities missing|no estimate"):
             _by_area(kind, 2, dict(zip(names, (["A"], ["B", "C"], ["D", "E"]))), against=old)
+
+
+@pytest.mark.parametrize("kind", ["factors", "area"])
+def test_a_new_group_is_not_held_to_last_years_group_of_the_same_name(kind):
+    """NEON: Last year "other" was B and C, this year it is E, which that model never saw: free, as
+    under a new name. A plain level called "other" is last year's group."""
+    old, _ = _by_area("factors", 1, {"A": ["A"], "other": ["B", "C"], "D": ["D"]}, areas="ABCD")
+    prices, alone = [], {area: [area] for area in "ABCD"}
+    for name in ("other", "new"):
+        with pytest.warns(UserWarning, match="which it leaves free"):
+            new, X = _by_area(kind, 2, {**alone, name: ["E"]}, against=old)
+        prices.append(new.predict(X))
+    free, _ = _by_area(kind, 2, {**alone, "E": ["E"]})
+    np.testing.assert_array_equal(*prices)
+    if kind == "factors":
+        its = X["area"].eq("E").to_numpy()
+        np.testing.assert_allclose(prices[0][its], free.predict(X)[its], rtol=1e-6)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # Held: nothing to say.
+        _by_area(kind, 2, {**alone, "other": ["E"]}, against=old, merged=True)
+
+
+@pytest.mark.parametrize("area_first", [True, False])
+def test_a_merged_pair_is_held_to_the_value_its_areas_shared(area_first):
+    """NEON: Last year every pair of area and type was at 1. By hand the cap leaves 1.05 for the
+    group of B and C, which this year is at 5, whichever factor the interaction names first."""
+    X = pd.DataFrame(
+        [(a, b) for a in "ABCD" for b in "PQ" for _ in range(60)], columns=["area", "type"]
+    )
+    y = np.repeat([1.0, 1.0, 1.0, 5.0, 1.0, 5.0, 1.0, 1.0], 60)
+    merged = sg.collapse_levels(X["area"], groups={"A": ["A"], "B": ["B", "C"], "D": ["D"]})
+
+    def fitted(y, grouping=None, cap=None):
+        pair = sg.cat("area", base="A", grouping=grouping), sg.cat("type", base="P")
+        crossed = sg.interaction(*(pair if area_first else pair[::-1]), constraint=cap)
+        return sg.SuperGLM(family="poisson", terms=[*pair, crossed]).fit(X, y)
+
+    old = fitted(np.tile([0.0, 2.0], 240))
+    price = fitted(y, merged, C.cap(0.95, 1.05, against=old)).predict(X)[::60]
+    assert price[3] * price[0] / (price[1] * price[2]) == pytest.approx(1.05, rel=1e-6)
 
 
 def test_a_level_with_no_rows_last_year_is_free():

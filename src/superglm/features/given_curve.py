@@ -316,12 +316,21 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
     return _by_original(spec, {level: log for level, log in logs.items() if level not in unknown})
 
 
+class _GroupName(str):
+    """NEON: The name of last year's group: this year's group of that name may hold other levels."""
+
+
 def _by_original(spec: Any, given: Mapping[Hashable, Any]) -> dict[Hashable, Any]:
     """NEON: What a fitted term gives its levels, by the levels merged into them as well."""
     groups = {} if spec._grouping is None else spec._grouping.original_to_group
+    members = {} if spec._grouping is None else spec._grouping.group_to_originals
     # A name shared by a group and an original level stands for the original level, taking its
     # own group's value (or none if unknown).
-    named = {level: own for level, own in given.items() if level not in groups}
+    named = {
+        _GroupName(level) if level in members else level: own
+        for level, own in given.items()
+        if level not in groups
+    }
     return named | {level: given[group] for level, group in groups.items() if group in given}
 
 
@@ -331,8 +340,9 @@ def given_at(
     """NEON: What ``against=`` gives each of this model's ``levels``, which it lists by its own.
 
     A merged one has a value for each level merged into it. Its own name counts only where none
-    of those has a value and no original level bears it; or in a ``table`` with none of the old
-    names that are no longer group names, which is read by the group names.
+    of those has a value, no original level bears it and it is no group of last year's, whose
+    levels are known too; or in a ``table`` with none of the old names that are no longer group
+    names, which is read by the group names.
     """
     from superglm.features.ordered_categorical import _declared_matcher
 
@@ -342,13 +352,15 @@ def given_at(
     # A grouping holds its members' labels as text.
     match = _declared_matcher(list(given), numeric_strings=grouping is not None)
 
-    def known(names: Iterable[Hashable]) -> list:
-        return [given[own] for own in map(match, names) if own in given]
+    def known(names: Iterable[Hashable], group: bool = False) -> list:
+        found = [own for own in map(match, names) if own in given]
+        return [given[own] for own in found if not (group and isinstance(own, _GroupName))]
 
     if table and not known(originals.keys() - members.keys()):
         members, originals = {}, {}
     return {
-        level: known(members.get(level, ())) or known(() if level in originals else (level,))
+        level: known(members.get(level, ()))
+        or known(() if level in originals else (level,), level in members)
         for level in levels
     }
 
@@ -362,6 +374,25 @@ def by_level(spec: Any, given: Mapping[Hashable, NDArray]) -> dict[Hashable, NDA
         else none
         for level, own in given_at(spec, given, _levels(spec)).items()
     }
+
+
+def _pairs_by_level(specs: Sequence[Any], parts: Sequence[Mapping]) -> tuple[dict, dict]:
+    """NEON: Two factors' parts by this model's levels, whichever last year's model crossed first.
+
+    A merged pair has the log relativity that last year's pairs in it share, or NaN.
+    """
+    a, b = (np.array([*part.values()]) for part in parts)
+    none = (np.isnan(a) @ (b != 0.0).T) | ((a != 0.0) @ np.isnan(b).T)
+    logs = np.where(none, np.nan, np.nan_to_num(a) @ np.nan_to_num(b).T)
+    least, most = logs, logs
+    for spec, part in zip(specs, parts, strict=True):
+        places = given_at(spec, {level: i for i, level in enumerate(part)}, _levels(spec)).values()
+        none = np.full(least.shape[1], np.nan)
+        least = np.array([least[at].min(axis=0) if at else none for at in places]).T
+        most = np.array([most[at].max(axis=0) if at else none for at in places]).T
+    first, second = map(_levels, specs)
+    shared = np.where(least == most, least, np.nan)
+    return dict(zip(first, shared)), dict(zip(second, np.eye(len(second))))
 
 
 def _from_table(table: pd.Series) -> Given:
@@ -546,6 +577,8 @@ def read_given_crossing(
     factors = all(spec._term_kind == "categorical" for spec in specs)
     if None in cap.against.levels and factors:  # NEON: A table by pairs is by this model's names.
         parts = list(_by_pair(cap.against.levels[None], *map(_levels, specs)))
+    elif factors and all(isinstance(own, dict) for own in parts):
+        parts = list(_pairs_by_level(specs, cast(Any, parts)))
     else:
         both = zip(specs, parts)
         parts = [by_level(spec, own) if isinstance(own, dict) else own for spec, own in both]

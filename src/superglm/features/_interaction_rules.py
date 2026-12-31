@@ -37,10 +37,6 @@ from superglm.features.given_curve import meetable
 from superglm.features.numeric import Numeric
 from superglm.types import GroupSlice, LinearConstraintSet
 
-# A pair of levels that the other interaction lacks is free this far from 1.0, on the log scale:
-# one with no response this year has no estimate to stop at.
-_LEFT_FREE = np.log(1000.0)
-
 
 def interaction_rules(
     constraint: ConstraintSpec | ConstraintRules,
@@ -300,11 +296,10 @@ def _table_rows(
             blocks += [(a, c, least), (-a, c, -most)]
     A = np.vstack([np.kron(a @ first.to_basis, c @ second.to_basis) for a, c, _ in blocks])
     b = np.concatenate([np.broadcast_to(d, (len(a), len(c))).ravel() for a, c, d in blocks])
-    b = np.where(np.isnan(b), -_LEFT_FREE, b)
     A = A if onto is None else A @ onto
     scale = np.max(np.abs(A), axis=1)
     keep = (scale > SQRT_EPS * np.max(scale, initial=0.0)) | (b > 0.0)
-    keep &= b > -np.inf
+    keep &= b > -np.inf  # NEON: Nor has a pair a row where the other interaction lacks it (NaN).
     # Rows against another interaction keep the log scale, as ``spline_cap_rows`` does.
     A, b, scale = A[keep], b[keep], np.ones_like(scale[keep]) if rules.against else scale[keep]
     b = np.where(b > 0.0, b, np.minimum(b, -_CLEARANCE))

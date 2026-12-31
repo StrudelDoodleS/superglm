@@ -632,13 +632,17 @@ def test_a_pair_that_either_year_lacks_is_left_free(years):
     (last, before), (X, y) = years
     was, now = ((df.g == "C") & (df.s == "M") for df in (last, X))
     old = _fitted(_cells(), (last[~was], before[~was]), "fit")
-    with pytest.warns(UserWarning, match=r"no relativity for \[\('C', 'M'\)\], which it leaves"):
-        rule = C.cap(0.9, 1.1, against=old)
-        model = _fitted(_cells(rule), (X, np.where(now, 0.0, y)), "fit")
+    told = r"no relativity for \[\('C', 'M'\)\], which it leaves"
+    with pytest.warns(sg.SeparationWarning, match="1 crossed cell"):
+        with pytest.warns(UserWarning, match=told):
+            rule = C.cap(0.9, 1.1, against=old)
+            model = _fitted(_cells(rule), (X, np.where(now, 0.0, y)), "fit")
     pairs = model.term_inference("g:s").pair_relativity
     then = old.term_inference("g:s").pair_relativity[("B", "M")]
     assert 0.9 - TOL <= pairs[("B", "M")] / then <= 1.1 + TOL
-    assert pairs[("C", "M")] == pytest.approx(0.001)  # as far as it goes
+    assert pairs[("C", "M")] < 1e-4  # NEON: No claim and no limit: nothing stops it.
+    with pytest.warns(sg.SeparationWarning, match="crossed cells whose training rows"):
+        model.predict(X[now])
     some = ~((X.g == "B") & (X.s == "M"))
     rule = C.cap(0.9, 1.1, against={("B", "M"): 1.5, ("C", "M"): 1.0})
     model = _fitted(_cells(rule), (X[some], y[some]), "fit")
