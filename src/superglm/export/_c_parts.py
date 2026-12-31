@@ -370,13 +370,14 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
     ispec, own = term["spec"], _own(model, term)[0]
     number, factor = (inputs[column] for column in ispec.parent_names)
     places, degrees, *_ = _axis(ispec._spline_spec)
+    low, high = places[:2]
     # A level is held past its last claim, and taken back to none between the flat stretches.
     held = [
         *getattr(ispec, "_level_clip", {}).values(),
         *(f[1:] for f in ispec._spline_spec._flats),
     ]
     axis = (
-        [*places, *np.clip(np.ravel(held), *places[:2]).tolist()],
+        [*places, *np.clip(np.ravel(held), low, high).tolist()],
         degrees,
         *_axis(model._specs[number.column])[2:],
     )
