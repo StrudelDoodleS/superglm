@@ -22,6 +22,7 @@ from superglm.diagnostics.separation import (
     separated_sets,
     separated_slopes,
 )
+from superglm.distributions import clip_mu
 from superglm.features.interaction import (
     NumericCategorical,
     NumericInteraction,
@@ -263,6 +264,7 @@ class REMLLevelHold:
         for i in self._curves:
             penalised[self.groups[i].sl] = False
         self._blocked = penalised
+        self.nothing = model._link.link(clip_mu(np.zeros(1), model._distribution))
         self.slack: list[tuple] = []  # The rules' rows ``_free_rules`` took out.
 
     def _hold(self, finding: Recession, *, named: bool) -> None:
@@ -545,7 +547,12 @@ class REMLLevelHold:
     def _from(self, dm, result):
         """Project full-design ``result`` on ``dm`` onto the free design, moving held parts into ``offset``."""
         self.anchors["columns"] = result.beta[self.columns]
-        self.anchors["predictor"] = linear_predictor(dm, result, self.given_offset)
+        eta = linear_predictor(dm, result, self.given_offset)
+        if result.mean_space_boundary_rows:
+            # NEON: A row of 1s met the end of a log link and stopped this fit, however far the
+            # rows of 0 had come: they go on to the mean the family scores a 0 at (``clip_mu``).
+            eta = np.where(self.left, np.minimum(eta, self.nothing), eta)
+        self.anchors["predictor"] = eta
         self._anchor()
         out = self._onto(dm) @ (self.directions @ self.amounts)
         beta = result.beta - out[1:]

@@ -1671,6 +1671,10 @@ def test_a_level_that_a_cap_moves_with_the_base_is_not_set_by_hand():
     assert term.edited_log_effect[4] != term.original_log_effect[4]
     edited, _ = said_by(session.to_model)
     assert len(said_by(lambda: edited.predict(X[gone]))[1]) == 1
+
+
+@pytest.mark.pins_behaviour
+def test_a_year_set_by_hand_says_nothing_of_the_regions_slopes():
     """Control: pins that hand-editing a separated numeric year clears its clamping and emits no slope warnings."""
     from superglm.editor import EditorSession
 
@@ -1710,3 +1714,29 @@ def test_a_price_set_by_hand_says_nothing_of_another_region(grouped):
             quotes = X[X["region"].eq(region)]
             named = said_by(lambda: final.predict(quotes))[1]
             assert len(named) == (region == "W" and not grouped)
+
+
+@pytest.mark.parametrize("rule", [None, "increasing", (None, 2.0)])
+def test_policies_without_an_event_go_to_nothing_beside_some_that_all_have_one(rule):
+    """NEON: Every answer at 4 is yes, which ends a log link's first fit early; every one at 0 is
+    no, and is charged nothing all the same, as ``fit`` at the same smoothing has it."""
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"age": np.tile(np.arange(5.0), 120), "z": rng.uniform(size=600)})
+    age = X["age"].to_numpy()
+    y = np.where(age == 0, 0.0, np.where(age == 4, 1.0, rng.binomial(1, 0.4 + 0.025 * age)))
+    if isinstance(rule, str):
+        rule = getattr(Constraint.fit, rule)
+    elif rule is not None:
+        rule = Constraint.fit.cap(*rule)
+    own = Piecewise([1.0, 2.0, 3.0], base=2.0, constraint=rule)
+    options = dict(family="binomial", link="log", selection_penalty=0.0)
+    terms = {"age": own, "z": Spline(kind="cr", k=5)}
+    model, same = (SuperGLM(features=terms, **options) for _ in range(2))
+    said_by(lambda: model.fit_reml(X, y))
+    same.lambda2 = dict(model._reml_lambdas)
+    said_by(lambda: same.fit(X, y))
+    chance, _ = said_by(lambda: model.predict(X))
+    assert chance[age == 0].max() < 1e-6
+    # ``fit`` stops a little short of nothing itself, so it may only be the worse of the two.
+    assert model.result.deviance <= same.result.deviance + 1e-3
+    np.testing.assert_allclose(chance[age > 0], same.predict(X)[age > 0], atol=2e-3)
