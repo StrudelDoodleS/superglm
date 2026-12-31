@@ -834,7 +834,7 @@ _AS_RANDOM = ", or fit the term as a RandomEffect"
 
 
 def remedy_kind(kind: str, spec: Any) -> str:
-    """NEON: Return the ``REMEDIES`` key for ``kind`` on ``spec``: an ordered term's level takes no cap."""
+    """Map ``kind`` on ``spec`` to its ``REMEDIES`` key; ordered levels take no relativity cap."""
     ordered = kind == "levels" and getattr(spec, "_term_kind", None) == "ordered"
     return "ordered" if ordered else kind
 
