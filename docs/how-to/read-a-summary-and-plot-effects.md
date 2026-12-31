@@ -162,6 +162,11 @@ small group without its own curve is a flat line at that log offset and standard
 
 See [Credibility terms](../explanation/credibility-as-smoothing.md) for the definitions and interpretation.
 
+When a `SuperGLM` is fitted with `cluster=`, `summary()` prints a line under
+each curve giving its noise factor against independent rows and how many equal
+clusters carry that curve (`noise factor ...x, ... equal clusters`; see
+[Fit models when rows are grouped or related](fit-related-rows.md)).
+
 For robust standard errors by row or by cluster, pass
 `covariance=model.sandwich_covariance(...)` to `summary`, `relativities`,
 `term_inference`, `simultaneous_bands`, `predict_link`, `mean_interval` or

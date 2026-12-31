@@ -737,6 +737,8 @@ class _GLMFolds:
         names: list[Any] = [*self.model._specs]
         for spec in getattr(self.model, "_interaction_specs", {}).values():
             names.extend(spec.parent_names)
+        if getattr(self.model, "_cluster", None) is not None:
+            names.append(self.model._cluster)
         return tuple(sorted((name for name in dict.fromkeys(names) if name != OFFSET), key=repr))
 
     def weights_must_be_positive(self) -> bool:

@@ -139,6 +139,10 @@ class ModelConfig:
     # from before the fields existed restore to the automatic defaults.
     n_jobs: int | str = "auto"
     max_memory: int | str = "auto"
+    # Column identifying clusters of rows that share noise, and consecutive labels covered per
+    # response (None means 1, no overlap).
+    cluster: Hashable | None = None
+    horizon: int | None = None
 
     def __getattr__(self, name: str) -> object:
         """Supply fields absent from models pickled before config migrations."""
@@ -221,6 +225,8 @@ class ModelConfig:
             weight_semantics=model_weight_semantics(model),
             n_jobs=getattr(model, "_n_jobs", "auto"),
             max_memory=getattr(model, "_max_memory", "auto"),
+            cluster=getattr(model, "_cluster", None),
+            horizon=getattr(model, "_horizon", None),
         )
 
     def with_value(self, **changes: object) -> ModelConfig:
@@ -267,6 +273,8 @@ class ModelConfig:
             "weight_semantics": self.weight_semantics,
             "n_jobs": self.n_jobs,
             "max_memory": self.max_memory,
+            "cluster": self.cluster,
+            "horizon": self.horizon,
             # A model declared with ``terms=`` holds the same feature and
             # interaction templates as one declared with ``features=``, so it is
             # rebuilt through ``features=`` and the installed templates.
@@ -294,6 +302,8 @@ class ModelConfig:
             "_weight_semantics": self.weight_semantics,
             "_n_jobs": self.n_jobs,
             "_max_memory": self.max_memory,
+            "_cluster": self.cluster,
+            "_horizon": self.horizon,
             "_tol": self.tol,
             "_max_iter": self.max_iter,
             "_retain_fit_state": self.retain_fit_state,
@@ -322,6 +332,8 @@ class ModelConfig:
             "_monotone_repairs": {},
             # Where the fit's change points landed; None without one (``Placements``).
             "_change_points": None,
+            # Persisted shared-noise results (``SharedNoise``), or None without ``cluster=``.
+            "_shared_noise": None,
             "_prediction_plan": None,
             "_fit_mu": None,
             "_fit_null_mu": None,

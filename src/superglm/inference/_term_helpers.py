@@ -16,6 +16,7 @@ from superglm.inference._term_types import (
     SplineMetadata,
     TermInference,
     _safe_exp,
+    critical_value,
 )
 from superglm.types import GroupSlice, reported_lambdas
 
@@ -105,11 +106,8 @@ def _recenter_term(
         ti.ci_upper_simultaneous * factor if ti.ci_upper_simultaneous is not None else None
     )
     if se_centered is not None:
-        import scipy.spatial
-        from scipy.stats import norm
-
         new_se = np.asarray(se_centered, dtype=np.float64)
-        z_alpha = float(norm.ppf(1.0 - ti.alpha / 2.0))
+        z_alpha = critical_value(ti.alpha, ti.interval_df)
         new_ci_lo = _maybe_array(_safe_exp(new_log_rel - z_alpha * new_se))
         new_ci_hi = _maybe_array(_safe_exp(new_log_rel + z_alpha * new_se))
         if ti.critical_value_simultaneous is not None:

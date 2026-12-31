@@ -436,6 +436,8 @@ def term_inference(
     from superglm.model.fit_ops import _ensure_factor_smooth_levels_recorded
 
     _ensure_factor_smooth_levels_recorded(model)
+    shared = getattr(model, "_shared_noise", None) if robust_cov is None else None
+    own = [np.arange(1 + g.start, 1 + g.end) for g in model._groups if g.feature_name == name]
     inference = _term_inference(
         name,
         result=model.result,
@@ -458,6 +460,8 @@ def term_inference(
         determines=_determinacy(model, name, covariance) if with_se else None,
         placements=getattr(model, "_change_points", None),
         within=within,
+        # Under cluster=, use Student's t df from the equal clusters behind this term.
+        interval_df=shared.freedom(np.concatenate(own)) if shared is not None and own else None,
     )
     if covariance is not None and hasattr(inference, "covariance_method"):
         inference = dataclasses.replace(

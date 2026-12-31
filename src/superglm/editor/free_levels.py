@@ -128,6 +128,10 @@ _SIGNED = (
     + "under this family and link, rows far from their fitted mean leave it unmeasured."
 )
 _UNMEASURED = _INDEPENDENT + "this fit cannot measure it."
+_SHARED = (
+    _INDEPENDENT
+    + "rows of this model share noise (cluster=), which the comparison does not follow."
+)
 _SCOP = _INDEPENDENT + (
     "a shape-constrained P-spline in the model is fitted through a transformation the "
     "comparison does not follow."
@@ -577,6 +581,8 @@ def _gap_variances(
         # No dispersion, or a selection penalty that cannot be lifted removed
         # the free term: there is no free variance to judge by.
         return np.zeros(len(free_rows)), None
+    if getattr(model, "_shared_noise", None) is not None:
+        return None, _SHARED
     if not float(solver_dispersion(model.result)) > 0.0:
         curve_rows = None
     if curve_rows is not None:

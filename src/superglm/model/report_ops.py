@@ -704,11 +704,13 @@ def summary(
         sandwich_covariance=covariance,
         contrast_estimable=contrast_estimable,
         intercept_centre=intercept_centre,
+        shared_noise=None if covariance is not None else getattr(model, "_shared_noise", None),
     )
     _withhold_repaired_term_inference(coef_rows, shape_repaired_feature_names(model))
     add_blank_notes(model, coef_rows, model_info, alpha)
     if covariance is None:
         add_thin_factor_note(model, coef_rows, model_info)
+        add_shared_noise(model, data, model_info)
     mark_binding_rules(model, coef_rows)
     mark_interaction_rules(model, coef_rows)
 
@@ -765,8 +767,8 @@ def summary(
         data["standard_errors"] = {
             "coefficient_se": se_dict,
             "coefficient_se_raw": se_raw_dict,
-            "coefficient_se_scale": "fitted-family",
-            "rendered_coefficient_se_scale": "fitted-family",
+            "coefficient_se_scale": "clusters" if "clusters" in data else "fitted-family",
+            "rendered_coefficient_se_scale": "clusters" if "clusters" in data else "fitted-family",
         }
     basis_detail = build_basis_detail(
         groups=model._groups,
@@ -780,6 +782,7 @@ def summary(
         coefficient_estimable_override=coef_estimable_override,
         selected_group_names=selected_names,
         sandwich_covariance=covariance,
+        shared_noise=None if covariance is not None else getattr(model, "_shared_noise", None),
     )
     _drop_repaired_basis_detail(basis_detail, model._groups, shape_repaired_feature_names(model))
 
@@ -1057,6 +1060,27 @@ def _build_editor_stale_coef_rows(model) -> list[_CoefRow]:
         )
 
     return rows
+
+
+def add_shared_noise(model, data: dict, model_info: dict) -> None:
+    """Populate ``data["clusters"]`` and header/footnote metadata for a ``cluster=`` summary."""
+    shared = getattr(model, "_shared_noise", None)
+    if shared is None:
+        return
+    data["clusters"] = {
+        "column": shared.column,
+        "labels": shared.labels,
+        "horizon": shared.horizon,
+        "noise": dict(shared.factors),
+        "equal_clusters": dict(shared.carried),
+    }
+    model_info["shared_noise"] = {
+        "column": shared.column,
+        "labels": shared.labels,
+        "horizon": shared.horizon,
+        "searched": getattr(model, "_reml_result", None) is not None
+        and fit_method.search_criterion(model) == "reml",
+    }
 
 
 def add_change_points(model, data: dict, model_info: dict) -> None:

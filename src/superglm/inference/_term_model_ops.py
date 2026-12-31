@@ -327,14 +327,16 @@ def _drop1_reduced_frame(model, X: FrameLike) -> FrameLike:
     return frame.select_native(selected)
 
 
-def _parts_test(rows: list, dropped: set) -> tuple[float, float, str]:
+def _parts_test(rows: list, dropped: set, *, as_printed: bool = False) -> tuple[float, float, str]:
     """Return ``(statistic, p_value, untested)`` for ``dropped`` from ``summary()`` rows.
 
     Used whenever a drop removes a smooth curve. Combines the active removed parts
     (each curve, per-level curve, factor block or free level) via Bonferroni
     (Dunn 1961, *JASA* 56(293), 52-64): ``p_value`` is the smallest part p-value times
     the number of parts, capped at 1, and ``statistic`` is that part's statistic.
-    Returns ``(NaN, NaN, names)`` if any part lacks a test, or ``(NaN, NaN, "")`` if none is active.
+    Returns ``(NaN, NaN, names)`` if any part lacks a test, or ``(NaN, NaN, "")`` if none is
+    active. With ``as_printed=True``, single coefficients take their printed row p-value
+    (Student's t under ``cluster=``).
     """
     import scipy.spatial
     from scipy.stats import norm
@@ -350,7 +352,8 @@ def _parts_test(rows: list, dropped: set) -> tuple[float, float, str]:
             parts.append((block.wald_p, block.wald_chi2, block.name))
         elif (free or row.term not in whole) and not block.is_spline and row.se != 0.0:
             z = np.nan if row.se is None else row.coef / row.se
-            parts.append((2.0 * float(norm.sf(abs(z))), z * z, row.name))
+            tail = row.p if as_printed else 2.0 * float(norm.sf(abs(z)))
+            parts.append((tail, z * z, row.name))
     untested = [name for p, _, name in parts if p is None or np.isnan(p)]
     if untested or not parts:
         return np.nan, np.nan, ", ".join(untested)
@@ -554,6 +557,8 @@ def drop1(
     ) * (model._result.pearson_divisor_ratio or 1.0)
     # Features with at least one smooth group tested as a curve in summary().
     curves = {g.feature_name for g in model._groups if g.term_test_basis is not None}
+    # Deviance drops treat rows as independent, so under cluster= test every term from summary().
+    shared = getattr(model, "_shared_noise", None) is not None
     rows = []
     separated = []
     led, thin, untested, summary_rows = {}, {}, {}, None
@@ -570,6 +575,8 @@ def drop1(
         # publish its runtime separation finding (``capture_fit_state``); the
         # table does, naming the dropped feature, below.
         reduced._discarded_fit = True
+        # Refitted for deviance only on the remaining term columns (excluding the cluster column).
+        reduced._config = reduced._config.with_value(cluster=None, horizon=None)
         if criteria:  # Keep fit rows on the reduced fit to score its likelihood scale.
             reduced._config = reduced._config.with_value(retain_fit_state=True)
         reduced_X = _drop1_reduced_frame(reduced, X)
@@ -618,14 +625,14 @@ def drop1(
                 p_value = float(f_dist.sf(stat, reference_df, residual_df))
             else:
                 p_value = float(chi2.sf(stat, reference_df))
-            if shrinks or not curves.isdisjoint(drop_set):
+            if shrinks or shared or not curves.isdisjoint(drop_set):
                 summary_rows = summary_rows or model.summary()._coef_rows
-                tested, tail, part = _parts_test(summary_rows, drop_set)
+                tested, tail, part = _parts_test(summary_rows, drop_set, as_printed=shared)
                 # Non-select curves lacking a summary() test fall back to the deviance test.
-                summarised = shrinks or not np.isnan(tail)
+                summarised = shrinks or shared or not np.isnan(tail)
                 if summarised:
                     stat, p_value = tested, tail
-                if part and shrinks:
+                if part and (shrinks or shared):
                     untested[name] = part
         if found_points(model._specs[name]):
             p_value = np.nan  # its place was chosen on these data

@@ -8,9 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
-import scipy.spatial
 from numpy.typing import NDArray
-from scipy.stats import norm
 
 from superglm._frame import as_eager_frame
 from superglm.editor._types import EditableTerm
@@ -18,6 +16,7 @@ from superglm.editor.errors import EditorKeyError, EditorValueError
 from superglm.features._spline_runtime import on_axis
 from superglm.features.missing import numbers_of
 from superglm.features.ordered_categorical import _declared_matcher
+from superglm.inference._term_types import critical_value
 from superglm.model import fit_method
 
 
@@ -414,7 +413,7 @@ def _link_scale_band(ti, log_effect: NDArray) -> tuple[NDArray | None, NDArray |
         se = np.asarray(se, dtype=np.float64).ravel()
         if se.shape != log_effect.shape:
             return None, None
-        z = float(norm.ppf(1.0 - ti.alpha / 2.0))
+        z = critical_value(ti.alpha, getattr(ti, "interval_df", None))
         return log_effect - z * se, log_effect + z * se
     ends = getattr(ti, "ci_lower_log_effect", None), getattr(ti, "ci_upper_log_effect", None)
     if ends[0] is None or ends[1] is None:

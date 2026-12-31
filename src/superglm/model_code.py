@@ -99,7 +99,7 @@ _COUNTED = (
 _TAKEN = frozenset({"sg", "pd", "model", "y", "sample_weight", "offset", "family"})
 _GLM_SETTINGS = (
     "active_set direct_solve discrete n_bins tol max_iter convergence retain_fit_state "
-    "separation group_pricing weight_semantics"
+    "separation group_pricing weight_semantics cluster horizon"
 ).split()
 
 

@@ -76,6 +76,10 @@ show("error of the difference", error(apart, V))
 show("lower end of the mean", exp(eta - qnorm(0.975) * error(X, V)))
 show("upper end of the mean", exp(eta + qnorm(0.975) * error(X, V)))
 
+V <- sandwich::vcovCL(lm(claims ~ area + age, data=d), cluster=d$dealer, type="HC3", cadjust=FALSE)
+cat("test_errors_with_each_dealer_left_out_in_turn_are_sandwichs\n")
+show("coefficients", sqrt(diag(V)))
+
 knots <- c(18, 26, 36, 50, 65, 80)
 curve <- function(...) gam(claims ~ s(age, bs="cr", k=6) + area + offset(log(exposure)), family=poisson, data=d,
                            knots=list(age=knots), control=tight, ...)

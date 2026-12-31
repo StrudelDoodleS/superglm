@@ -8,10 +8,13 @@ law and that rows are independent** once you account for the covariates.
 smoothing parameters by predicting rows it did not fit (neighbourhood
 cross-validation; Wood, 2024).
 
-When to use a random effect, when to reach for `fit_ncv`, and when not to bother:
+When to use `cluster=` or a random effect, when to reach for `fit_ncv`, and when not to bother:
 
-- **Try `RandomEffect` under `fit_reml` first** when rows share a named customer
-  or month — see [Rows that share a customer or a month](#rows-that-share-a-customer-or-a-month).
+- **Name the grouping column in `cluster=` first** when rows share a named
+  customer or month — see
+  [Fit models when rows are grouped or related](fit-related-rows.md) for when a
+  `RandomEffect` beside it helps and when it does harm, and
+  [Rows that share a customer or a month](#rows-that-share-a-customer-or-a-month).
 - **Reach for `fit_ncv`** when counts are far more variable than the declared
   law allows (so Poisson REML reads overdispersion as real wiggliness), when
   rows share overlapping spatial or time neighbourhoods, or when a grouped term
@@ -413,8 +416,10 @@ fitted).
 
 ## Rows that share a customer or a month
 
-When rows share a customer or a month, start with a `RandomEffect` under
-`fit_reml()` rather than `fit_ncv(groups=...)`:
+When rows share a customer or a month, name the grouping column in `cluster=`
+first rather than starting with `fit_ncv(groups=...)`; see
+[Fit models when rows are grouped or related](fit-related-rows.md) for when a
+`RandomEffect` beside it under `fit_reml()` helps and when it does harm:
 
 | Your book | What to use |
 |---|---|
@@ -428,7 +433,8 @@ On 24 simulated fleet books (60 customers of 25 rows), `fit_reml()` with a
 customer `RandomEffect` gives curve error 0.107 against 0.122 for
 `fit_ncv(groups=...)` and 0.196 for plain `fit_reml()` (smaller is better); its
 95% confidence bands hold the truth 96% of the time against 59% and 60% because
-both of the others treat rows as independent. The same holds for shared months.
+both of the others without `cluster=` treat rows as independent. The same holds
+for shared months.
 On ordinary renewals (~0.3 claims a customer), postcode and vehicle-model random
 effects cut new-customer prediction error from 0.290 to 0.206 on counts (a
 customer effect adds nothing), while a customer effect helps on claim amounts
@@ -801,8 +807,8 @@ reducing the log-rate error in 4 and raising it in 3 (mean error moving from
 | Method | What chooses the smoothing | What it assumes | When to use it |
 |---|---|---|---|
 | `fit()` | Fixed by you (`spline_penalty`) | Nothing about automatic smoothness; you set the penalties | Sparse screening (`selection_penalty > 0`), fixed-penalty challengers, or reproducing known penalties |
-| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and rows are conditionally independent given the covariates | Default for GAMs, rows sharing a subject, period or high-cardinality group via `RandomEffect`, datasets where the declared law fits well, large binned datasets (`discrete=True`), Gamma/Tweedie/NB/Binomial, monotone terms and `FactorSmooth` |
-| `fit_ncv()` | Held-out deviance over neighbourhoods you define | Observations outside a neighbourhood predict it without sharing its noise (does not trust the count law or row independence) | Gaussian/identity or Poisson/log unbinned fits when counts are far more variable than the declared law allows, or for spatial/period neighbourhoods or grouped rows (from ~10 claims a group) where `RandomEffect` cannot be used, with at least ~10 neighbourhoods |
+| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and, without `cluster=`, rows are conditionally independent given the covariates | Default for GAMs, grouped rows via `cluster=` (see [Fit models when rows are grouped or related](fit-related-rows.md) for when a `RandomEffect` beside it helps and when it does harm), datasets where the declared law fits well, large binned datasets (`discrete=True`), Gamma/Tweedie/NB/Binomial, monotone terms and `FactorSmooth` |
+| `fit_ncv()` | Held-out deviance over neighbourhoods you define | Observations outside a neighbourhood predict it without sharing its noise (does not trust the count law or row independence) | Gaussian/identity or Poisson/log unbinned fits when counts are far more variable than the declared law allows, or for spatial/period neighbourhoods or grouped rows (from ~10 claims a group) where you want held-out smoothing rather than `fit_reml()` with `cluster=`, with at least ~10 neighbourhoods |
 
 ## How `fit_ncv` works
 

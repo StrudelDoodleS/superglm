@@ -116,6 +116,12 @@ _STOP_TEXT = {
     "newton_step_tolerance": "the next step would change the smoothing parameters by less than "
     "the set tolerance",
     "start_objective_tolerance": "the starting smoothing parameters were already at the optimum",
+    "shared_noise_settled": (
+        "the noise measured from the clusters no longer moves the smoothing parameters"
+    ),
+    "shared_noise_unsettled": (
+        "the noise measured from the clusters was still moving the smoothing parameters"
+    ),
     "converged_at_precision": "the REML score cannot be improved at the computer's numerical "
     "precision",
     "bootstrap_uncertified": "no coefficient fit at the starting smoothing parameters settled",

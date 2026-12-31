@@ -539,6 +539,17 @@ def _fit_common(
         wrapper.spline_penalty,
     )
 
+    # The cluster column marks rows that share noise; it is read at fit time, not as a feature.
+    shared = _resolve_refs(
+        None if wrapper.cluster is None else [wrapper.cluster], columns, synthetic, "cluster"
+    )
+    if shared and several:
+        raise ValueError(
+            "cluster= is not yet supported for three or more classes; use binary classification, "
+            "or fit without cluster=."
+        )
+    besides = [*offset_cols, *(shared or [])]
+
     model_kwargs: dict[str, Any]
     if wrapper.terms is not None:
         # ── Native terms= path ───────────────────────────────
@@ -582,7 +593,7 @@ def _fit_common(
         )
     else:
         # ── Shorthand wrapper path ────────────────────────────
-        feature_cols = [c for c in columns if c not in offset_cols]
+        feature_cols = [c for c in columns if c not in besides]
 
         spline_names = _resolve_refs(
             wrapper.spline_features,
@@ -661,11 +672,14 @@ def _fit_common(
     else:
         # The deprecation warning targets callers passing ``splines=`` directly, not
         # ``spline_features``.
+        if shared:
+            model_kwargs |= {"cluster": shared[0], "horizon": wrapper.horizon}
         with quiet_warnings(FutureWarning, "`splines=` auto-detection is deprecated"):
             model = cast(Any, SuperGLM(**model_kwargs))
         given["offset"] = offset_array
+    read = [*feature_cols, *(c for c in shared or () if c not in feature_cols)]
     getattr(model, method)(
-        _select_feature_frame(X_frame, feature_cols), y, sample_weight=sample_weight, **given
+        _select_feature_frame(X_frame, read), y, sample_weight=sample_weight, **given
     )
     if several:  # Assemble (K, p) coefficients and (K,) intercepts with zeros in the reference row.
         named = [{} for _ in model.parameter_names_]
@@ -826,6 +840,19 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         ``spline_penalty`` smoothing; ``"reml"`` fits with
         ``SuperGLM.fit_reml``, which selects unfixed smoothing parameters by
         REML and is the fit random effects and factor smooths need.
+    cluster : str, int or None
+        Keyword only. Column (by name or index) whose equal labels mark rows
+        that share noise, such as a week, date, patient or site. When rows in
+        the same cluster move together for unexplained reasons, setting
+        ``cluster`` adjusts standard errors, confidence bands and p-values
+        (and curve smoothing under ``smoothing="reml"``). Read by ``fit``
+        only, excluded from features, and not required by ``predict``. Passed
+        to :class:`~superglm.SuperGLM`.
+    horizon : int or None
+        Keyword only. Number of consecutive sorted labels of ``cluster``
+        covered by each response when responses overlap (for example ``21``
+        for a 21-day return). Requires ``cluster``. See
+        :class:`~superglm.SuperGLM`.
     """
 
     def __init__(
@@ -847,6 +874,8 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         *,
         terms: list[TermInput] | None = None,
         smoothing: Literal["fixed", "reml"] = "fixed",
+        cluster: str | int | None = None,
+        horizon: int | None = None,
     ):
         self.family = family
         self.penalty = penalty
@@ -864,6 +893,8 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         self.weight_semantics = weight_semantics
         self.terms = terms
         self.smoothing = smoothing
+        self.cluster = cluster
+        self.horizon = horizon
 
     def __setstate__(self, state: dict) -> None:
         """Restore a pickled estimator, backfilling fields added in newer versions.
@@ -878,6 +909,8 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         self.__dict__.update(state)
         self.__dict__.setdefault("terms", None)
         self.__dict__.setdefault("smoothing", "fixed")
+        self.__dict__.setdefault("cluster", None)
+        self.__dict__.setdefault("horizon", None)
         if "weight_semantics" not in self.__dict__:
             from superglm.distributions import resolve_distribution
             from superglm.solvers.dispersion import family_default_weight_semantics
@@ -1075,6 +1108,20 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         smoothing; ``"reml"`` fits with ``fit_reml``, selecting unfixed
         smoothing parameters by REML (required for random effects and factor
         smooths).
+    cluster : str, int or None
+        Keyword only (binary classification only). Column (by name or index)
+        whose equal labels mark rows that share noise, such as a week, date,
+        patient or site. When rows in the same cluster move together for
+        unexplained reasons, setting ``cluster`` adjusts standard errors,
+        confidence bands and p-values (and curve smoothing under
+        ``smoothing="reml"``). Read by ``fit`` only, excluded from features,
+        and not required by ``predict``. Passed to
+        :class:`~superglm.SuperGLM`.
+    horizon : int or None
+        Keyword only. Number of consecutive sorted labels of ``cluster``
+        covered by each response when responses overlap (for example ``21``
+        for a 21-day return). Requires ``cluster``. See
+        :class:`~superglm.SuperGLM`.
     """
 
     def __init__(
@@ -1096,6 +1143,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         *,
         terms: list[TermInput] | None = None,
         smoothing: Literal["fixed", "reml"] = "fixed",
+        cluster: str | int | None = None,
+        horizon: int | None = None,
     ):
         self.penalty = penalty
         self.selection_penalty = selection_penalty
@@ -1113,6 +1162,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         self.weight_semantics = weight_semantics
         self.terms = terms
         self.smoothing = smoothing
+        self.cluster = cluster
+        self.horizon = horizon
 
     def __setstate__(self, state: dict) -> None:
         """Restore a pickled estimator, backfilling fields added in newer versions.
@@ -1127,6 +1178,8 @@ class SuperGLMClassifier(ClassifierMixin, BaseEstimator):
         self.__dict__.update(state)
         self.__dict__.setdefault("terms", None)
         self.__dict__.setdefault("smoothing", "fixed")
+        self.__dict__.setdefault("cluster", None)
+        self.__dict__.setdefault("horizon", None)
         if "weight_semantics" not in self.__dict__:
             from superglm.distributions import resolve_distribution
             from superglm.solvers.dispersion import family_default_weight_semantics

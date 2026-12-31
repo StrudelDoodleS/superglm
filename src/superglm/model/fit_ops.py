@@ -48,6 +48,14 @@ from superglm.features.missing import naming_blanks, record_claims
 from superglm.features.points import finds_points, note_stretches, to_find
 from superglm.links import Link, stabilize_eta
 from superglm.model import change_point_ops, path_ops, runtime_canonicalize
+from superglm.model.cluster_ops import (
+    publish_shared_noise,
+    read_clusters,
+    refuse_unsupported,
+    require_cluster_column,
+    settle,
+    warn_shared_noise,
+)
 from superglm.model.fit_state import (
     _install_fit_state,
     capture_fit_state,
@@ -2201,6 +2209,8 @@ def _validate_entrypoint_input(model, X, y, sample_weight, offset, *, theta_role
     distribution = resolve_distribution(configured_family(model))
     config = model._config
     X = as_eager_frame(offset_frame(model, X, offset, fitting=True))
+    if config.cluster is not None:
+        require_cluster_column(X, config.cluster)
     terms = dict(config.feature_templates)
     designs = [(terms, dict(config.interaction_templates).values())]
     columns = _required_fit_columns(model)
@@ -2274,6 +2284,7 @@ def _clear_fit_inference_caches(model) -> None:
     model.__dict__.pop("_fit_inference_info", None)
     model.__dict__.pop("_group_edf", None)
     model.__dict__.pop("_held_weak_identification", None)
+    model._shared_noise = None
     model._solver_result = None
     model._linear_system_state = None
     model._reporting_support_state = None
@@ -2709,6 +2720,8 @@ def _prime_fit_caches(
         guard_columns.extend(model._interaction_specs[name].parent_names)
     # The offset is guarded as the fit offset below, not as a column of the caller's frame.
     guard_columns = [name for name in dict.fromkeys(guard_columns) if name != OFFSET]
+    if model._cluster is not None and model._cluster not in guard_columns:
+        guard_columns.append(model._cluster)
 
     if mu is None:
         from superglm._family_link import working_mean
@@ -3684,6 +3697,7 @@ def fit(
     )
     _install_fit_state(model, candidate)
     warn_published_coefficient_nonconvergence(model)
+    warn_shared_noise(model)
     return model
 
 
@@ -3743,6 +3757,9 @@ def _fit_in_workspace(
 
     resolve_selection_penalty_for_fit(model, penalty, y, sample_weight, offset)
     has_lambda1_targets = model_has_lambda1_targets(model)
+    clusters = read_clusters(model, X, sample_weight)
+    if clusters is not None:
+        refuse_unsupported(model, selects=has_lambda1_targets and (penalty.lambda1 or 0.0) > 0.0)
 
     # Invalidate cached properties from previous fit
     _clear_fit_inference_caches(model)
@@ -3797,6 +3814,7 @@ def _fit_in_workspace(
     )
     runtime_canonicalize.canonicalize_fitted_model(model)
     _warn_unresolved_rows(model)
+    publish_shared_noise(model, clusters, y)
 
     from superglm.model import fit_method
 
@@ -3878,6 +3896,12 @@ def _fit_path_in_workspace(
     """
     _reject_random_effect_selection_fit(model, "fit_path")
     _reject_lambda_policy_fit(model, "fit_path")
+    if model._cluster is not None:
+        raise ValueError(
+            "fit_path() does not support cluster= because selection-penalty paths do not yet "
+            "have cluster-adjusted errors; use fit() or fit_reml(), or fit the path without "
+            "cluster=."
+        )
     from superglm.features.constraint import ConstraintRules, rules_of
     from superglm.model.base import (
         compute_lambda_max,
@@ -4144,6 +4168,7 @@ def fit_reml(
     _install_fit_state(model, candidate)
     _record_reml_terminal_best_effort(model, debug_recorder)
     warn_published_reml_nonconvergence(model)
+    warn_shared_noise(model)
     return model
 
 
@@ -4262,6 +4287,9 @@ def _fit_reml_in_workspace(
 
     sample_weight, offset = _store_fit_arrays(model, sample_weight, offset, y)
     _clear_fit_inference_caches(model)
+    clusters = read_clusters(model, X, sample_weight)
+    if clusters is not None:
+        refuse_unsupported(model)
 
     reml_groups = collect_reml_groups(model._groups, model._dm.group_matrices)
     _has_monotone, _has_qp_monotone = constraint_engine_flags(model._groups)
@@ -4311,6 +4339,7 @@ def _fit_reml_in_workspace(
             offset_ref=offset_ref,
         )
         _canonicalize_fitted_model(model, _profile)
+        publish_shared_noise(model, clusters, y)
         from superglm.model import fit_method
 
         fit_method.record(model, "fit_reml")
@@ -4479,6 +4508,21 @@ def _fit_reml_in_workspace(
             and not (_qp_passthrough and model._change_points is not None),
             finish=finish if _qp_passthrough else None,
         )
+        if clusters is not None:
+            best = settle(
+                model,
+                best,
+                clusters,
+                y=y,
+                sample_weight=sample_weight if hold is None else hold.weights,
+                offset_arr=offset_arr,
+                penalties=reml_penalties,
+                estimated=estimated_names,
+                pirls_tol=pirls_tol,
+                max_pirls_iter=max_pirls_iter,
+                reml_tol=reml_tol,
+                profile=_profile,
+            )
         lambdas, n_reml_iter, converged = finish(
             model, best, _profile, getattr(debug_recorder, "trace_run", None)
         )
@@ -4494,6 +4538,7 @@ def _fit_reml_in_workspace(
         _profile["fit_prime_caches_s"] = _time.perf_counter() - _t0
 
         _canonicalize_fitted_model(model, _profile)
+        publish_shared_noise(model, clusters, y)
 
         logger.info(f"REML converged={converged} in {n_reml_iter} iters, lambdas={lambdas}")
         _t0 = _time.perf_counter()

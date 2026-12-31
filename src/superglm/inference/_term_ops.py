@@ -40,6 +40,7 @@ from superglm.inference._term_types import (
     SmoothCurve,
     TermInference,
     _safe_exp,
+    critical_value,
 )
 from superglm.inference.covariance import covariance_selected_diagonal
 from superglm.solvers.rank import selected_group_name_set
@@ -138,11 +139,9 @@ class _TermReport:
     seed: int
     centering: str
     determines: Any
+    interval_df: float | None = None
 
     def __post_init__(self) -> None:
-        import scipy.spatial
-        from scipy.stats import norm
-
         name, groups = self.name, self.groups
         self.beta = self.result.beta
         self.feature_groups = [g for g in groups if g.feature_name == name]
@@ -163,7 +162,7 @@ class _TermReport:
         # TermInference.edf is the copy the editor context bar and the plot data read.
         self.edf = _compute_term_edf(name, spline_groups(self.feature_groups), self.group_edf)
         self.lam = _resolve_term_lambda(name, self.feature_groups, self.reml_lambdas, self.lambda2)
-        self.z_alpha = float(norm.ppf(1.0 - self.alpha / 2.0))
+        self.z_alpha = critical_value(self.alpha, self.interval_df)
 
     def inference(self) -> TermInference:
         for kind, report in _term_reports():
@@ -280,6 +279,7 @@ class _TermReport:
                 edf=self.edf,
                 smoothing_lambda=self.lam,
                 alpha=self.alpha,
+                interval_df=self.interval_df,
                 separated=separated,
             ),
             self.centering,
@@ -350,6 +350,7 @@ class _TermReport:
             spline=_build_spline_metadata(inner) if isinstance(inner, _SplineBase) else None,
             monotone=rules_of(spec).describe() or None,
             alpha=self.alpha,
+            interval_df=self.interval_df,
             separated=separated,
         )
         report = _recenter_term(
@@ -475,6 +476,7 @@ class _TermReport:
                 points=self.points(),
                 monotone_repaired=False,  # caller can override if repairs exist
                 alpha=self.alpha,
+                interval_df=self.interval_df,
             ),
             self.centering,
             se_centered=se_centered,
@@ -547,6 +549,7 @@ class _TermReport:
                 smoothing_lambda=self.lam,
                 monotone=rules_of(spec).describe() or None,
                 alpha=self.alpha,
+                interval_df=self.interval_df,
                 separated=separated,
             ),
             self.centering,
@@ -579,6 +582,7 @@ class _TermReport:
                 edf=self.edf,
                 smoothing_lambda=self.lam,
                 alpha=self.alpha,
+                interval_df=self.interval_df,
             ),
             self.centering,
             se_centered=self.centred_errors(n_points=self.n_points),
@@ -610,6 +614,7 @@ class _TermReport:
                 edf=self.edf,
                 smoothing_lambda=self.lam,
                 alpha=self.alpha,
+                interval_df=self.interval_df,
             ),
             self.centering,
         )
@@ -670,6 +675,7 @@ class _TermReport:
                 smoothing_lambda=None,
                 monotone=rules_of(self.spec).describe() or None,
                 alpha=self.alpha,
+                interval_df=self.interval_df,
             ),
             self.centering,
         )
@@ -739,6 +745,7 @@ def term_inference(
     determines=None,
     placements=None,
     within: tuple[float, float] | None = None,
+    interval_df: float | None = None,
 ) -> TermInference | InteractionInference:
     """Build a per-term inference object.
 
@@ -791,6 +798,9 @@ def term_inference(
     within : tuple or None
         For a ``SplineNumeric`` term, explicit ``(lo, hi)`` grid endpoints
         replacing the curve's full drawn range.
+    interval_df : float or None
+        Student's t degrees of freedom for a main effect's pointwise interval,
+        or ``None`` for normal quantiles.
 
     Returns
     -------
@@ -843,6 +853,7 @@ def term_inference(
         seed=seed,
         centering=centering,
         determines=as_determinacy(determines, len(result.beta)),
+        interval_df=interval_df,
     ).inference()
     reaches = reach.reaches.get(name)
     return report if reaches is None else replace(report, monotone_reaches=reaches)

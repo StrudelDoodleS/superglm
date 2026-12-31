@@ -918,6 +918,10 @@ def glm_mean_interval(
     from superglm.model import base
 
     quantile = normal_quantile(level)
+    shared = getattr(model, "_shared_noise", None)
+    if shared is not None and covariance is None:
+        # Under cluster=, use Student's t on the equal clusters behind the intercept minus one.
+        quantile = float(scipy.special.stdtrit(shared.freedom(0), 0.5 + 0.5 * float(level)))
     eta, error = glm_link(
         model,
         X,

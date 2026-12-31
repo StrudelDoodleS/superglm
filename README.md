@@ -11,8 +11,9 @@ Generalised additive models (`SuperGLM`) and distributional models
 its own additive formula.
 
 - **Smoothness selection:** unbinned REML, binned REML for large datasets,
-  held-out neighbourhood cross-validation (`fit_ncv`), and fixed-penalty sparse
-  selection (`fit`, `fit_path`).
+  REML for rows that share noise (`cluster="week"`) and overlapping responses
+  (`horizon=21`), held-out neighbourhood cross-validation (`fit_ncv`), and
+  fixed-penalty sparse selection (`fit`, `fit_path`).
 - **Terms and shape constraints:** cubic, P-, natural and periodic splines,
   tensor and varying-slope interactions, random effects, factor smooths, and
   fit-time shape constraints (monotonicity, curvature, flat stretches, caps on

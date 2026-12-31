@@ -410,7 +410,9 @@ def _term_rows(model: SuperGLM, source: _CompactSummarySource) -> tuple[SummaryT
                 std_error=None if is_group_row else _finite_float(row.se),
                 statistic=statistic,
                 statistic_type=(
-                    "chi2" if is_group_test else ("z" if statistic is not None else "")
+                    "chi2"
+                    if is_group_test
+                    else (("t" if row.student else "z") if statistic is not None else "")
                 ),
                 p_value=p_value,
                 ci_lower=None if is_group_row else _finite_float(row.ci_low),

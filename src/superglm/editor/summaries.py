@@ -242,7 +242,13 @@ def _compact_summary_row(row) -> dict[str, Any]:
         "se_label": "ref" if is_reference else ("curve" if row.is_spline else ""),
         "stat": stat,
         "stat_label": (
-            "" if is_reference else ("chi2" if row.is_spline else ("z" if stat is not None else ""))
+            ""
+            if is_reference
+            else (
+                "chi2"
+                if row.is_spline
+                else (("t" if row.student else "z") if stat is not None else "")
+            )
         ),
         "p_value": p_value,
         "sig_code": _summary_sig_code(p_value),

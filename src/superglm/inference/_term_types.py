@@ -295,6 +295,14 @@ class SmoothCurve:
     ci_upper: NDArray | None = None
 
 
+def critical_value(alpha: float, df: float | None) -> float:
+    """Return the two-sided quantile at level ``1 - alpha``: normal, or Student's t on ``df``."""
+    import scipy.spatial
+    from scipy.stats import norm, t
+
+    return float(norm.ppf(1.0 - alpha / 2.0) if df is None else t.ppf(1.0 - alpha / 2.0, df))
+
+
 @dataclass(frozen=True)
 class TermInference:
     """Per-term inference result.
@@ -307,7 +315,8 @@ class TermInference:
     ``monotone_reaches`` names the interactions held with it; it is empty
     for a rule that holds the term alone. ``change_points`` is what the fit
     found for each change point the term's rules end at. ``points`` is the term's
-    jumps and kinks.
+    jumps and kinks. ``interval_df`` gives the Student's t degrees of freedom
+    for pointwise intervals under ``cluster=``, or ``None`` for normal quantiles.
     """
 
     # Identity
@@ -408,6 +417,9 @@ class TermInference:
 
     # Blank-row level for opted-in terms; ``None`` otherwise or when blanks fold into another group.
     missing: MissingLevel | None = None
+
+    # Student's t degrees of freedom for pointwise intervals, or ``None`` for normal quantiles.
+    interval_df: float | None = None
 
     # Piecewise only, on a fit that leaves a knot value open: the knot covariance before it
     # was blanked and the fit's rule over data alone, which the display between knots reads

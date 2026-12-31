@@ -1709,7 +1709,8 @@ class ModelMetrics:
         On rows or weights other than the fit's, returns the training fit's own inverse
         because the reported standard errors belong to the fitted coefficients.
         """
-        if self._reads_retained_covariance or not self._fit_geometry_matches:
+        shared = getattr(self._model, "_shared_noise", None) is not None
+        if self._reads_retained_covariance or not self._fit_geometry_matches or shared:
             return unscaled_covariance(self._model)
         _, _, _, augmented, active_groups = self._active_info
         exponent = self._geometry_weight_exponent
@@ -2161,8 +2162,12 @@ class ModelMetrics:
 
     @cached_property
     def _coefficient_dispersion(self) -> float:
-        """Dispersion used by the explicitly quasi-likelihood SE accessor."""
-        if not self._known_scale:
+        """Dispersion for the quasi-likelihood SE accessor.
+
+        Under ``cluster=``, the covariance already incorporates all shared noise, so this returns
+        the fit's own scale.
+        """
+        if not self._known_scale or getattr(self._model, "_shared_noise", None) is not None:
             return max(float(solver_dispersion(self._result)), 0.0)
         if self._fit_geometry_matches:
             return self._pearson_dispersion
@@ -2257,7 +2262,8 @@ class ModelMetrics:
         and negative binomial fits, without the Pearson dispersion scaling
         applied by :attr:`coefficient_se`. For Gaussian, gamma and Tweedie fits,
         this omits the fitted dispersion ``phi`` (use :attr:`coefficient_se` to
-        match ``summary()``). Inactive groups receive zeros.
+        match ``summary()``). Inactive groups receive zeros. On a ``cluster=``
+        fit, these are the standard errors assuming independent rows.
         """
         return self._group_standard_errors(self._groups, scaled=False)
 
@@ -2635,6 +2641,7 @@ class ModelMetrics:
             contrast_estimable=self._current_contrast_estimable,
             information_underflowed=self._current_information_underflowed,
             intercept_centre=self._current_intercept_centre,
+            shared_noise=getattr(self._model, "_shared_noise", None),
             selected_group_names=selected_names,
             group_matrices=(
                 self._dm.group_matrices if self._uses_fit_design and self._dm is not None else None
@@ -2734,7 +2741,12 @@ class ModelMetrics:
                 ),
             },
         }
-        from superglm.model.report_ops import add_change_points, how_fitted, rules_enforced
+        from superglm.model.report_ops import (
+            add_change_points,
+            add_shared_noise,
+            how_fitted,
+            rules_enforced,
+        )
 
         reach = rule_reach_record(
             self._groups,
@@ -2772,6 +2784,7 @@ class ModelMetrics:
         }
 
         add_change_points(self._model, data, model_info)
+        add_shared_noise(self._model, data, model_info)
 
         # NB theta profile info
         nb_pr = getattr(self._model, "_nb_profile_result", None)
@@ -2812,6 +2825,7 @@ class ModelMetrics:
                 alpha=alpha,
                 coefficient_estimable_override=self._current_coefficient_estimable,
                 selected_group_names={group.name for group in active_groups},
+                shared_noise=getattr(self._model, "_shared_noise", None),
             )
             # `build_basis_detail` is an independent pass, so without this `summary()` would print
             # per-coefficient detail for exactly the quantities a term row withholds.

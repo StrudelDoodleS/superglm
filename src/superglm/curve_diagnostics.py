@@ -1270,6 +1270,7 @@ def _asked(k: Any) -> int | None:
 def _glm_book(model: Any, cluster: Any) -> _Book:
     from superglm.distributions import scale_is_known
     from superglm.model import fit_method
+    from superglm.model.cluster_ops import read_clusters
     from superglm.model.fit_state import fitted_lambda2
     from superglm.model.reml_execute import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.model.reml_finalize import variance_component_scale
@@ -1298,6 +1299,10 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     dispersion = 1.0 if known else float(model.result.phi)
     held = getattr(getattr(model, "_reml_result", None), "heldout", None)
     clusters, note = None, ""
+    if cluster is None and model._fit_X_ref is not None:
+        # Under cluster=, evaluate curves on those clusters (blocking by run length under horizon=).
+        own = read_clusters(model, model._fit_X_ref, rows.weight)
+        cluster = None if own is None else np.where(own.codes < 0, -1, own.codes // own.run)
     if cluster is not None:
         clusters = normalize_clusters(cluster, rows.weight)
     elif held is not None and held.form == "groups":

@@ -147,6 +147,32 @@ def _robust_covariance_note(info: dict[str, Any], *, has_smooth: bool) -> str:
     return "\n".join(parts)
 
 
+def _shared_noise_header_rows(info: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+    """Build the summary header row showing the cluster column, label count and horizon."""
+    shared = info.get("shared_noise")
+    if not shared:
+        return []
+    covers = ("Horizon", f"{shared['horizon']} labels") if shared["horizon"] else ("", "")
+    return [("Clusters", f"{shared['column']} ({shared['labels']:,} labels)", *covers)]
+
+
+def _shared_noise_note(shared: dict[str, Any], *, has_smooth: bool) -> str:
+    """Format summary footnotes stating what ``cluster=`` adjusts and what stays independent."""
+    what = (
+        "Smoothing, standard errors, bands and tests"
+        if shared["searched"]
+        else "Standard errors, bands and tests"
+    )
+    parts = [f"Note: {what} allow for noise shared within {shared['column']!r}."]
+    if has_smooth:
+        parts.append("Smooth p-values use Wood (2013) Bayesian tests with the cluster covariance.")
+    parts.append(
+        "Tests, intervals and bands use Student's t or F on each term's equal clusters minus one."
+    )
+    parts.append("Log-likelihood, AIC and BIC treat rows as independent.")
+    return "\n".join(parts)
+
+
 @dataclass
 class _CoefRow:
     """One row of the coefficient table."""
@@ -224,6 +250,11 @@ class _CoefRow:
     point: Point | None = None
     # On a linear numeric term's blank-row level: (log_against_average, se_against_average).
     beside_average: tuple[float, float] | None = None
+    # Populated when ``cluster=`` is active: min/max noise factor across a curve's smoothing
+    # components, its equal-cluster count, and whether single-coefficient tests use Student's t.
+    noise: tuple[float, float] | None = None
+    equal_clusters: float | None = None
+    student: bool = False
     # On the first level, cell or slope row of a group: the joint block test drawn above the rows.
     # Stored as a heading rather than an extra row so downstream row readers do not count it.
     heading: _CoefRow | None = None
@@ -247,16 +278,19 @@ def _compute_coef_stats(
     coef: float,
     se: float,
     alpha: float = 0.05,
+    df: float = np.inf,
 ) -> tuple[float, float, float, float]:
-    """Compute z-value, p-value, and confidence interval."""
+    """Compute test statistic, p-value and interval (Student's t when ``df`` is finite)."""
     if se <= 0:
         return np.nan, np.nan, np.nan, np.nan
     import scipy.spatial
     from scipy.stats import norm
+    from scipy.stats import t as student
 
+    law = norm if np.isinf(df) else student(df)
     z = coef / se
-    p = 2.0 * (1.0 - norm.cdf(abs(z)))
-    q = norm.ppf(1.0 - alpha / 2.0)
+    p = 2.0 * (1.0 - law.cdf(abs(z)))
+    q = law.ppf(1.0 - alpha / 2.0)
     return z, p, coef - q * se, coef + q * se
 
 
@@ -575,6 +609,7 @@ class _GroupText(NamedTuple):
     has_test: bool
     stars: str
     detail: str
+    noise: str
 
 
 def _row_kind(row: _CoefRow) -> str:
@@ -607,6 +642,13 @@ def _structured_text(row: _CoefRow, markup: _Markup) -> str:
     return f"[{markup.escape(kind)}, {', '.join(detail)}; use dedicated term report]"
 
 
+def _noise_text(row: _CoefRow, markup: _Markup) -> str:
+    """Format a curve's noise factor and equal-cluster count for the summary line."""
+    low, high = cast(tuple[float, float], row.noise)
+    span = f"{low:.1f}" if f"{low:.1f}" == f"{high:.1f}" else f"{low:.1f}{markup.dash}{high:.1f}"
+    return f"noise factor {span}x, {row.equal_clusters:.0f} equal clusters"
+
+
 def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
     """A group-test row's bracketed test and its detail line (edf, lambda, curve SE, rules)."""
     has_test = bool(
@@ -619,7 +661,7 @@ def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
     kind = _GROUP_TEST_KIND_LABELS.get(row.subgroup_type or "", "spline")
     params = f"{row.n_params} params"
     if not row.active:
-        return _GroupText(kind, f"[{kind}, {params}, inactive]", False, "", "")
+        return _GroupText(kind, f"[{kind}, {params}, inactive]", False, "", "", "")
     # Level, cell and slope blocks already show each coefficient below, so omit the rank line.
     detail = [] if kind in ("factor", "cells", "slopes") else [f"rank={row.n_params}"]
     if row.period is not None:
@@ -630,15 +672,16 @@ def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
         detail.append(f"{markup.lam}={row.smoothing_lambda:.2g}")
     if row.curve_se_min is not None and not np.isnan(row.curve_se_min):
         detail.append(f"curve SE: {row.curve_se_min:.2f}{markup.dash}{row.curve_se_max:.2f}")
+    noise = "" if row.noise is None else _noise_text(row, markup)
     if row.monotone is not None and not (row.monotone_held or row.monotone_reaches):
         detail.append(markup.escape(_rules_text(row)))
     if not has_test:
-        return _GroupText(kind, f"[{kind}, {params}, active]", False, "", ", ".join(detail))
+        return _GroupText(kind, f"[{kind}, {params}, active]", False, "", ", ".join(detail), noise)
     assert row.wald_p is not None
     p_text = f"{row.wald_p:.3f}" if row.wald_p >= 0.001 else f"{markup.less}0.001"
     df_text = f"{row.ref_df:.1f}" if row.ref_df is not None else str(row.n_params)
     text = f"[{kind}, {params}, {markup.chi2}({df_text})={row.wald_chi2:.1f}, p={p_text}]"
-    return _GroupText(kind, text, True, _sig_stars(row.wald_p), ", ".join(detail))
+    return _GroupText(kind, text, True, _sig_stars(row.wald_p), ", ".join(detail), noise)
 
 
 def _ascii_numbers(row: _CoefRow | _BasisDetailRow) -> tuple[str, ...]:
@@ -847,6 +890,7 @@ class ModelSummary:
         if info.get("weight_semantics"):
             rows.append(("Weights", f"{info['weight_semantics']} weights", "", ""))
         rows.extend(_robust_covariance_header_rows(info, fmt))
+        rows.extend(_shared_noise_header_rows(info))
         rows.extend(_likelihood_scale_rows(info, fmt))
         if "nb_theta" in info:
             theta = _format_profile_estimate(
@@ -861,8 +905,8 @@ class ModelSummary:
         return rows
 
     def _column_names(self) -> tuple[str, ...]:
-        half = self._alpha / 2.0
-        return ("coef", "std err", "z", "P>|z|", f"[{half:.3f}", f"{1 - half:.3f}]", "Sig")
+        half, law = self._alpha / 2.0, "t" if self._info.get("shared_noise") else "z"
+        return ("coef", "std err", law, f"P>|{law}|", f"[{half:.3f}", f"{1 - half:.3f}]", "Sig")
 
     def _level_group_legends(self) -> dict[str, list[Any]]:
         """Each grouped feature's fitted level groups, when levels are shown grouped."""
@@ -907,6 +951,8 @@ class ModelSummary:
         has_smooth = any(_is_smooth_group_row(r) for r in self._coef_rows)
         if self._info.get("covariance_method"):
             return _robust_covariance_note(self._info, has_smooth=has_smooth)
+        if self._info.get("shared_noise"):
+            return _shared_noise_note(self._info["shared_noise"], has_smooth=has_smooth)
         return _WALD_NOTE if has_smooth else _PARAMETRIC_WALD_NOTE
 
     def _low_credibility_levels(self) -> list[tuple[str, int, float]]:
@@ -985,8 +1031,8 @@ class ModelSummary:
             lines = [box.row(box.sig_aligned(prefix, group))]
         else:
             lines = [box.row(f"{prefix}  {group.text}")]
-        if group.detail:
-            lines.append(box.row(f"{box.prefix('')}    {group.detail}"))
+        for more in filter(None, (group.detail, group.noise)):
+            lines.append(box.row(f"{box.prefix('')}    {more}"))
         if self._detail == "full":
             for br in self._basis_detail.get(row.name, ()):
                 label = box.prefix(f"  Coef {br.basis_index + 1}")
@@ -1092,7 +1138,8 @@ class ModelSummary:
 
     def _html_group_row(self, page: _HtmlTable, row: _CoefRow) -> list[str]:
         group = _group_text(row, _HTML)
-        detail = f"<br><span style='font-size:11px;'>{group.detail}</span>" if group.detail else ""
+        more = "<br>".join(filter(None, (group.detail, group.noise)))
+        detail = f"<br><span style='font-size:11px;'>{more}</span>" if more else ""
         if group.has_test:
             parts = [page.text_row(row, group.text + detail, stars=group.stars)]
         else:

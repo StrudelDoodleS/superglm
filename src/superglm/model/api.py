@@ -107,6 +107,8 @@ class SuperGLM:
         max_memory: int | str = "auto",
         *,
         terms: Sequence[TermInput] | None = None,
+        cluster: Hashable | None = None,
+        horizon: int | None = None,
     ):
         """
         Parameters
@@ -326,6 +328,28 @@ class SuperGLM:
             ``SUPERGLM_MAX_MEMORY`` when it is set and otherwise a quarter
             of the machine's memory, or of the container's memory limit
             where that is lower.
+        cluster : hashable, optional
+            Keyword only. Name of the column in ``X`` identifying rows that
+            share noise, such as a week, date, patient or site. When rows in
+            the same cluster move together for reasons the model's terms do
+            not explain, treating them as independent makes curves too wiggly
+            and confidence bands too narrow. With ``cluster`` set,
+            ``fit_reml`` measures the shared noise on each curve and adjusts
+            smoothing, standard errors, confidence bands and p-values; ``fit``
+            and ``fit_ncv`` adjust standard errors, confidence bands and
+            p-values. Read only at fit time (never by ``predict``); a missing
+            label on any positive-weight row raises an error, and fewer than
+            20 distinct labels emit a warning. Omitting it leaves the standard
+            independent-row fit unchanged. Unlike ``re(column)``, which
+            estimates a random effect level per label, ``cluster`` estimates
+            no levels and makes no assumption about how rows within a cluster
+            are related; both can be used together.
+        horizon : int, optional
+            Keyword only. Number of consecutive distinct sorted labels of
+            ``cluster`` covered by each response, such as ``21`` when each
+            row's response is a 21-day return. Rows whose labels are fewer
+            than ``horizon`` steps apart then share noise too. Requires
+            ``cluster``.
         """
         if splines is not None:
             import warnings
@@ -364,6 +388,8 @@ class SuperGLM:
             n_jobs=n_jobs,
             max_memory=max_memory,
             terms=terms,
+            cluster=cluster,
+            horizon=horizon,
         )
 
     def _parallel_scope(self):

@@ -326,6 +326,9 @@ book has 5, 10, and 30 well-measured levels respectively.
 pull towards the average and each curve's pull towards a straight line; a
 group with no training rows still reads the spread between groups. Pass
 `cluster=` when rows share something the model omits (a policy, fleet or area).
+`sandwich_covariance(cluster=...)` leaves the smoothing as it is; pass
+`cluster=` when creating `SuperGLM` to correct the smoothing as well (see
+[Fit models when rows are grouped or related](../how-to/fit-related-rows.md)).
 
 ```python
 robust = model.sandwich_covariance(cluster=train["policy_id"])

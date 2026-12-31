@@ -540,10 +540,24 @@ def unscaled_covariance(model):
     """Return the inference record's unscaled ``with_group_part`` inverse (callers multiply by ``phi``), cached once."""
     record = model._fit_inference_info
     if "unscaled_covariance" not in record:
-        record["unscaled_covariance"] = with_group_part(
-            model, record["XtWX_inv_aug"], record["active_groups"]
+        shared = getattr(model, "_shared_noise", None)
+        record["unscaled_covariance"] = (
+            with_group_part(model, record["XtWX_inv_aug"], record["active_groups"])
+            if shared is None
+            else shared.unscaled(model._solver_pirls_result())
         )
     return record["unscaled_covariance"]
+
+
+def independent_covariance(model):
+    """Return ``unscaled_covariance`` as if rows were independent, ignoring ``cluster=``.
+
+    Uses the fit's inverse with its random-effect group spreads.
+    """
+    record = model._fit_inference_info
+    if getattr(model, "_shared_noise", None) is None:
+        return unscaled_covariance(model)
+    return with_group_part(model, record["XtWX_inv_aug"], record["active_groups"])
 
 
 def recorded_coef_covariance(model):
@@ -585,7 +599,10 @@ def coefficient_solve_inverse(model):
 
 def coef_covariance(model):
     """Phi-scaled Bayesian covariance for active coefficients."""
-    if isinstance(retained_linear_state(model), StructuredLinearSystemState):
+    if (
+        isinstance(retained_linear_state(model), StructuredLinearSystemState)
+        or getattr(model, "_shared_noise", None) is not None
+    ):
         return recorded_coef_covariance(model)
     inverse, active_groups = coefficient_solve_inverse(model)
     inverse = with_group_part(model, inverse, active_groups)
@@ -600,7 +617,8 @@ def augmented_covariance(model):
     """
     solver = model._solver_pirls_result()
     state, rank_info = retained_linear_state(model), solver.rank_info
-    if isinstance(state, StructuredLinearSystemState) or rank_info is None:
+    shared = getattr(model, "_shared_noise", None)
+    if isinstance(state, StructuredLinearSystemState) or rank_info is None or shared is not None:
         active_groups = model._fit_inference_info["active_groups"]
         return coefficient_covariance(unscaled_covariance(model), solver), active_groups
     slopes, active_groups = model._coef_covariance
@@ -865,10 +883,23 @@ def fit_contrast_estimable(model, inference: dict):
         decide = (
             inference.get("contrast_estimable") if rank_info is None else rank_info.is_estimable
         )
-    if getattr(model._solver_pirls_result(), "held_directions", None) is None:
-        return decide
-    centre = fit_intercept_centre(model, inference)
-    return beside_held(model, decide, centre, _fit_decomposition(_fit_record(model)))
+    if getattr(model._solver_pirls_result(), "held_directions", None) is not None:
+        centre = fit_intercept_centre(model, inference)
+        decide = beside_held(model, decide, centre, _fit_decomposition(_fit_record(model)))
+    shared = getattr(model, "_shared_noise", None)
+    if shared is not None and np.any(shared.silent):
+        decide = partial(_judged_contrast, decide, shared.silent)
+    return decide
+
+
+def _judged_contrast(decide, silent, contrast, intercept=0.0, design_rows=False, **options) -> bool:
+    """Reject contrasts touching coefficients in ``silent`` (intercept first); else call ``decide``.
+
+    Accepts the contrast when ``decide`` is ``None`` and no silent coefficient is involved.
+    """
+    if np.any(np.asarray(contrast, dtype=np.float64)[silent[1:]]) or (intercept and silent[0]):
+        return False
+    return decide is None or decide(contrast, intercept, design_rows, **options)
 
 
 def beside_held(model, decide, centre, penalized):
@@ -1086,6 +1117,11 @@ def fit_inference_info(model):
     if getattr(model._solver_pirls_result(), "held_level_repeats", None) is not None:
         count_held_levels(model, info)
     info["group_edf_map"] = reported_edf(info["active_groups"], info["group_edf_map"])
+    shared = getattr(model, "_shared_noise", None)
+    if shared is not None and np.any(shared.silent):
+        info["coefficient_estimable"] = (
+            np.asarray(info["coefficient_estimable"], dtype=bool) & ~shared.silent[1:]
+        )
     return info
 
 

@@ -67,6 +67,13 @@ from superglm.features.interaction import declared_group_names
 from superglm.features.points import finds_points
 from superglm.links import resolve_link
 from superglm.model import fit_method, runtime_canonicalize
+from superglm.model.cluster_ops import (
+    held_out_together,
+    publish_shared_noise,
+    read_clusters,
+    refuse_unsupported,
+    warn_shared_noise,
+)
 from superglm.model.fit_ops import (
     _auto_detect_specs_if_needed,
     _clear_fit_inference_caches,
@@ -188,6 +195,8 @@ def fit_ncv(
     _refuse_unsupported_model(model)
     X_ref, y_ref, sample_weight_ref, offset_ref = X, y, sample_weight, offset
     X, y, sample_weight, offset = _validate_entrypoint_input(model, X, y, sample_weight, offset)
+    if groups is None and cv is None and neighbours is None:
+        groups = held_out_together(model, X)
     nb = build_neighbourhoods(
         len(y), sample_weight > 0.0, frame=X_ref, y=y, groups=groups, cv=cv, neighbours=neighbours
     )
@@ -218,6 +227,7 @@ def fit_ncv(
     candidate = capture_fit_state(workspace, model, revision=model._fit_revision + 1)
     _install_fit_state(model, candidate)
     warn_published_ncv(model)
+    warn_shared_noise(model)
     return model
 
 
@@ -402,6 +412,9 @@ def _fit_ncv_in_workspace(
     y, sample_weight, offset = model_build_design_matrix(model, X, y, sample_weight, offset)
     sample_weight, offset = _store_fit_arrays(model, sample_weight, offset, y)
     _clear_fit_inference_caches(model)
+    clusters = read_clusters(model, X, sample_weight)
+    if clusters is not None:
+        refuse_unsupported(model)
     _refuse_constrained_terms(model)
     _refuse_ineligible_route(model)
 
@@ -482,6 +495,7 @@ def _fit_ncv_in_workspace(
     )
     model._reml_result = result
     model._reml_profile = None
+    publish_shared_noise(model, clusters, y)
     fit_method.record(model, "fit_ncv")
     _maybe_release_fit_state(model)
 

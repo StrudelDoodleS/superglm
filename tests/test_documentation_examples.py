@@ -76,6 +76,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "in test_dirichlet_guide_executes_as_an_actual_ordered_workflow; generic doubles "
         "only support independent scalar blocks"
     ),
+    "docs/how-to/fit-related-rows.md": (
+        "fits simulated data built in its first block and verifies the printed behaviour; "
+        "executed with real APIs in test_the_related_rows_guide_runs"
+    ),
     "docs/how-to/model-more-than-two-classes.md": (
         "documents SuperLSS with a multiclass response; executed with real APIs in "
         "test_the_classes_guide_runs"
@@ -834,6 +838,25 @@ def test_the_classes_guide_runs():
         probabilities, made["shares"], atol=0.12
     )  # Match true data-generating shares.
     assert made["scores"]["log"] < made["baseline"]
+
+
+def test_the_related_rows_guide_runs():
+    """Execute every Python block in the related-rows guide in order and verify its behaviour.
+
+    Checks that ``cluster=`` yields a smoother curve with a wider confidence band, and that
+    ``horizon=`` does not flag a null signal.
+    """
+    path = _ROOT / "docs/how-to/fit-related-rows.md"
+    made = {"__name__": "__main__"}
+    for index, block in enumerate(_python_blocks(path), 1):
+        exec(compile(block, f"{path}#python-{index}", "exec"), made)
+    apart = superglm.SuperGLM(family="gaussian", terms=made["terms"])
+    apart.fit_reml(made["df"], made["df"]["demand"])
+    together, apart = (m.term_inference("temperature") for m in (made["model"], apart))
+    assert together.edf < 0.7 * apart.edf
+    assert np.median(together.se_log_relativity) > 1.5 * np.median(apart.se_log_relativity)
+    signal = next(row for row in made["signals"].summary()._coef_rows if row.is_spline)
+    assert signal.wald_p > 0.05
 
 
 @pytest.mark.slow
