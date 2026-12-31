@@ -102,26 +102,25 @@ def fill_tables(
 
 @njit(cache=True, nogil=True)
 def read_tables(
-    out, margins, keys, level_start, levels, joints, joint_start, joint_levels, reach, visit, place,
-    rows, partner_count, partners, lead, bundle, block, shift, tables, work,
+    out, onto_rows, margins, first, last, level_start, levels, later, every, joint_start,
+    joint_levels, reach, row_start, rows, partner_start, partner_count, partners, lead, shift,
+    tables, work,
 ):  # fmt: skip
-    """Add to one block of rows what one bundle's tables and margins give them.
+    """What one bundle's tables and margins give each row of its keys ``first`` to ``last``.
 
-    ``visit[j, block]`` and ``place[j, block]`` are where the block's rows of key ``j`` start in
-    ``rows`` and ``partners``; ``work`` is as in :func:`fill_tables`.
+    Added to ``out`` by row if ``onto_rows``; else written to it in the order the keys list their
+    rows, for :func:`add_values`. The bundle's partners are joint keys ``later`` to ``every`` and
+    the levels after its own; ``work`` is as in :func:`fill_tables`.
     """
-    top, later, every = len(lead), joints[bundle + 1], joints[-1]
+    top, before = len(lead), row_start[first]
     own, zero = np.zeros((1, BLOCK)), np.zeros((1, BLOCK))
-    for j in range(keys[bundle], keys[bundle + 1]):
-        if visit[j, block] == visit[j, block + 1]:
-            continue
-        held, end = level_start[j], level_start[j + 1]
+    for j in range(first, last):
+        held, end, place = level_start[j], level_start[j + 1], partner_start[j]
         clear(own, 0, 1)
         for p in range(held, end):
             row = lead[levels[p]] - shift
             gather(tables, levels, p + 1, end - p - 1, margins, levels[p], own, 0, row)
-        at = place[j, block]
-        if at < place[j, block + 1]:
+        if place < partner_start[j + 1]:
             start = reach[j]
             clear(work, start, top)
             for p in range(held, end):
@@ -130,23 +129,38 @@ def read_tables(
             for g in range(later, every):
                 count = joint_start[g + 1] - joint_start[g]
                 gather(work, joint_levels, joint_start[g], count, zero, 0, work, top + g)
-        for e in range(visit[j, block], visit[j, block + 1]):
-            fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
-            gather(work, partners, at, partner_count[e], own, 0, out, rows[e])
-            at += partner_count[e]
+        for e in range(row_start[j], row_start[j + 1]):
+            if onto_rows:
+                fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
+                gather(work, partners, place, partner_count[e], own, 0, out, rows[e])
+            else:
+                clear(out, e - before, e - before + 1)
+                gather(work, partners, place, partner_count[e], own, 0, out, e - before)
+            place += partner_count[e]
 
 
 @njit(cache=True, nogil=True)
-def split_visits(edges, row_start, rows, partner_start, partner_count, visit, place):
-    """Where each block of rows, ``edges[b]`` to ``edges[b + 1]``, starts in every key's lists."""
+def add_values(out, values, rows, row_start, first, last, visit, block):
+    """Add to one block of rows the ``values`` that :func:`read_tables` wrote for keys ``first`` to ``last``.
+
+    ``visit[j, block]`` is where the block's rows of key ``j`` start in ``rows``.
+    """
+    before = row_start[first]
+    for j in range(first, last):
+        for e in range(visit[j, block], visit[j, block + 1]):
+            fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
+            add(out, rows[e], values, e - before)
+
+
+@njit(cache=True, nogil=True)
+def split_visits(edges, row_start, rows, visit):
+    """Where each block of rows, ``edges[b]`` to ``edges[b + 1]``, starts in every key's list of rows."""
     for j in range(len(row_start) - 1):
-        at, b = partner_start[j], 0
+        b = 0
         for e in range(row_start[j], row_start[j + 1] + 1):
             while b < len(edges) and (e == row_start[j + 1] or rows[e] >= edges[b]):
-                visit[j, b], place[j, b] = e, at
+                visit[j, b] = e
                 b += 1
-            if e < row_start[j + 1]:
-                at += partner_count[e]
 
 
 @njit(cache=True, nogil=True)

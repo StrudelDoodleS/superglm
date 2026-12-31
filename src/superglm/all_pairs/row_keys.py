@@ -117,6 +117,21 @@ class RowKeys:
     def nbytes(self) -> int:
         return sum(array.nbytes for array in vars(self).values())
 
+    def work(self, bundle: int) -> int:
+        """Rows and partners a pass over the bundle's keys reads."""
+        ends = self.keys[[bundle, bundle + 1]]
+        return int(np.diff(self.row_start[ends])[0] + np.diff(self.partner_start[ends])[0])
+
+    def pieces(self, first: int, last: int, rows: int) -> list[tuple[int, int, int]]:
+        """Bundles ``first`` to ``last`` cut into ``(bundle, first key, last key)`` of about ``rows`` rows."""
+        pieces = []
+        for bundle in range(first, last):
+            start, stop = self.keys[[bundle, bundle + 1]]
+            marks = np.arange(self.row_start[start] + rows, self.row_start[stop], rows)
+            cuts = np.unique([start, *np.searchsorted(self.row_start, marks), stop]).tolist()
+            pieces += [(bundle, *cut) for cut in zip(cuts[:-1], cuts[1:], strict=True)]
+        return pieces
+
 
 def row_keys(codes, table: LevelTable) -> RowKeys:
     """List the keys of every row of ``codes`` (original columns, -1 unseen) for the table's bundles."""

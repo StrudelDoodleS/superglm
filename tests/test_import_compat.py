@@ -1329,6 +1329,7 @@ _FIRST_USE: dict[str, str] = {
                     "sum_levels",
                     "fill_tables",
                     "read_tables",
+                    "add_values",
                     "split_visits",
                     "centre_tables",
                     "_clear_pair",
