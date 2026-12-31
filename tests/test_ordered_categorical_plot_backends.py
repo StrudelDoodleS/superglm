@@ -188,7 +188,7 @@ def test_a_piecewise_curve_is_drawn_through_its_markers(engine):
     else:
         x, drawn = max((line.get_data() for line in fig.axes[0].lines), key=lambda xy: len(xy[0]))
     np.testing.assert_allclose(
-        np.interp(ti.smooth_curve.level_x, x, drawn), ti.relativity, rtol=1e-3
+        np.interp(ti.smooth_curve.level_x, x, drawn), ti.relativity, rtol=1e-9
     )
 
 

@@ -349,16 +349,17 @@ def parted_at_jumps(ti):
     return replace(ti, **curves)
 
 
-def drawn_curve(curve: SmoothCurve, n_points: int = 200) -> SmoothCurve:
+def drawn_curve(curve: SmoothCurve | None, n_points: int = 200) -> SmoothCurve | None:
     """Return an ordered term's curve, without its errors, on a grid fine enough to draw.
 
     NEON: a piecewise basis reports little more than its knots. The curve is straight between
     them on the log scale only, so a line joining their relativities misses the levels between.
     """
-    x = np.asarray(curve.x, dtype=np.float64)
-    if x.size >= n_points:
+    if curve is None or len(curve.x) >= n_points:
         return curve
-    grid = np.union1d(x, np.linspace(x[0], x[-1], n_points))
+    x = np.asarray(curve.x, dtype=np.float64)
+    marks = x if curve.level_x is None else np.clip(np.append(x, curve.level_x), x[0], x[-1])
+    grid = np.union1d(marks, np.linspace(x[0], x[-1], n_points))
     log_relativity = np.interp(grid, x, curve.log_relativity)
     return replace(
         curve,

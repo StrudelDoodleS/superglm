@@ -41,6 +41,7 @@ from superglm.diagnostics.separation import (
 )
 from superglm.distributions import Binomial
 from superglm.features.missing import (
+    BLOCK,
     LEVEL,
     averaged_cells,
     averaged_codes,
@@ -367,6 +368,10 @@ class _Block:
     free: NDArray
     columns: NDArray
     null: NDArray
+
+    def moves(self, place: int) -> bool:
+        """Return whether a direction of the block moves coordinate ``place``."""
+        return place in self.free or bool(np.any(self.null[self.columns == place]))
 
 
 @dataclass(frozen=True)
@@ -726,8 +731,16 @@ def level_flags(
     blocks = [] if flags is None else flags.of(name)
     if not (held or blocks):
         return None, valued
-    recorded = np.fromiter((level in held for level in levels), dtype=bool, count=len(levels))
     at = own_columns(groups, name, spec)
+    if isinstance(spec, OrderedCategorical):
+        at |= {
+            LEVEL: g.start for g in groups if g.feature_name == name and g.subgroup_type == BLOCK
+        }
+        # Curve levels have no column: they run off where this term alone moves the intercept.
+        alone = [block for block in blocks if block.terms == {name}]
+        if flags is not None and any(block.moves(flags.width - 1) for block in alone):
+            held |= frozenset(spec._smooth_levels)
+    recorded = np.fromiter((level in held for level in levels), dtype=bool, count=len(levels))
     column = np.fromiter((at.get(level, -1) for level in levels), dtype=np.intp, count=len(levels))
     against_base = recorded | _moved(blocks, column)
     valued = np.ones(len(levels), dtype=bool) if valued is None else valued

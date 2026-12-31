@@ -1343,10 +1343,10 @@ def _add_categorical_term_trace(
         y_min = float(resp_y.min())
         ci_cap_hi = max(y_max * 5.0, 10.0)
         ci_cap_lo = min(y_min / 5.0, 0.01)
-        ci_hi_resp = np.minimum(ci_hi_resp, ci_cap_hi)
-        ci_lo_resp = np.maximum(ci_lo_resp, ci_cap_lo)
-        resp_err_up = ci_hi_resp - resp_y
-        resp_err_down = resp_y - ci_lo_resp
+        shown_hi = np.minimum(ci_hi_resp, ci_cap_hi)
+        shown_lo = np.maximum(ci_lo_resp, ci_cap_lo)
+        resp_err_up = shown_hi - resp_y
+        resp_err_down = resp_y - shown_lo
         resp_error_y = dict(
             type="data",
             symmetric=False,
@@ -1362,8 +1362,8 @@ def _add_categorical_term_trace(
             ci_lo_link = link_y - z * se
             ci_hi_link = link_y + z * se
         else:
-            ci_lo_link = np.log(ci_lo_resp)
-            ci_hi_link = np.log(ci_hi_resp)
+            ci_lo_link = np.log(shown_lo)
+            ci_hi_link = np.log(shown_hi)
             link_err_up = (ci_hi_link - link_y).tolist()
             link_err_down = (link_y - ci_lo_link).tolist()
         if curve is not None and ti.missing is not None:

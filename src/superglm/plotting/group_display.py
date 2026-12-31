@@ -34,12 +34,10 @@ def project_grouped_term_for_display(
     The returned ``term`` may have grouped labels such as ``"A+B"`` for plotting,
     but the fitted model and inference object remain expanded over original levels.
     """
-    if ti.smooth_curve is not None:
-        ti = replace(ti, smooth_curve=drawn_curve(ti.smooth_curve))
     resolved = resolve_grouped_level_display(mode, model, ti)
     levels = [str(level) for level in (ti.levels or [])]
     expanded = GroupedTermDisplay(
-        term=ti,
+        term=replace(ti, smooth_curve=drawn_curve(ti.smooth_curve)),
         source_levels=[[level] for level in levels],
         source_indices=[[i] for i in range(len(levels))],
         collapsed=False,
@@ -74,7 +72,7 @@ def project_grouped_term_for_display(
         interval_df=df,
         spline=None,
         level_is_special=_collapse_special_mask(ti.level_is_special, group_indices),
-        smooth_curve=_collapsed_smooth_curve(ti, group_indices),
+        smooth_curve=drawn_curve(_collapsed_smooth_curve(ti, group_indices)),
         # a group's members are one fitted level, so they are flagged alike
         separated=(
             None
