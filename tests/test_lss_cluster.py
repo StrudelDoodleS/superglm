@@ -586,6 +586,25 @@ def test_the_family_is_not_blamed_for_noise_the_errors_allow_for():
 # ── kept, copied, refused ─────────────────────────────────────────────────────
 
 
+def test_a_curve_that_may_be_selected_away_takes_the_clusters_noise():
+    """NEON: ``select=True`` puts a second penalty on the straight part, which has a noise factor of
+    its own; both are chosen from the clusters' noise, and a worthless curve still leaves."""
+    frame, y = _book()
+    frame["idle"] = np.random.default_rng(3).random(LABELS)[frame["label"]]
+    curves = [sg.s("day", k=6, select=True), sg.s("idle", k=6, select=True)]
+    model, plain = (_fit(frame, y, location=curves, cluster=c) for c in ("label", None))
+    noise = _noise(model).parameters[0]
+    assert _noise(model).settled
+    own = [(noise.factors[name], noise.carried[name]) for name in noise.owned["location:day"]]
+    factors, equal = zip(*own, strict=True)
+    assert min(factors) < max(factors)
+    assert noise.noise_of("location:day") == (min(factors), max(factors), min(equal))
+    edf, own = (dict(m._model.fit_state.inference.term_edf) for m in (model, plain))
+    assert edf["location:day"] > 1.0 and edf["location:idle"] < max(0.5, own["location:idle"])
+    its, theirs = (m.term_inference("location", "day", simultaneous=False) for m in (model, plain))
+    assert np.mean(its.upper - its.lower) > 1.2 * np.mean(theirs.upper - theirs.lower)
+
+
 def test_the_same_numbers_after_saving_and_copying():
     frame, y, model, _ = _fitted()
     rows = frame.iloc[:6]
@@ -641,7 +660,6 @@ def _refused():
     yield "a rule in the fit", sg.GammaLS(), {"scale": rule}, {}, "scale:day"
     after = [sg.s("day", k=5, constraint=sg.Constraint.postfit.increasing)]
     yield "a rule after the fit", sg.GammaLS(), {"mean": after}, {}, "mean:day"
-    yield "selection", sg.GammaLS(), {"mean": [sg.s("day", k=5, select=True)]}, {}, "select=True"
 
 
 @pytest.mark.parametrize("case", [case for case in _refused() if case[-1]], ids=lambda c: c[0])

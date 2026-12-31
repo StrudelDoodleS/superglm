@@ -102,12 +102,6 @@ def refuse_unsupported(
                 "without cluster=."
             )
         refuse_rules([f"{state.name}:{name}" for name in ruled_terms(state.groups, specs)])
-        for name, spec in specs.items():
-            if getattr(spec, "select", False) or getattr(spec, "_select", False):
-                raise ValueError(
-                    f"NEON: cluster= does not yet support select=True ('{state.name}:{name}'); drop "
-                    "it, or fit without cluster=."
-                )
         inside = inside_columns(state.design, state.groups, clusters)[1:]
         thin = {g.feature_name: None for g in state.groups if np.any(inside[g.sl])}
         if thin:
