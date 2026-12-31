@@ -101,18 +101,20 @@ class Shares:
         Satterthwaite's ``(sum s^2)^2 / sum s^4`` (right when several factors or extrapolation
         produce shares of both signs), divided by ``alike``. When shares of opposite sign cancel
         in a binned row of ``pull``, the ratio of binned to exact squared sums marks down the two
-        binned counts so an interval can only widen.
+        binned counts so an interval can only widen. A row that no cluster moves (one at zero in a
+        link predictor without an intercept) has infinitely many.
         """
         share, exact = np.abs(rows @ self.pull.T), rows.quadratic_forms(self.squares)
         total, fourth = np.sum(share**2, axis=1), np.sum(share**4, axis=1)
         # Shares of both signs may cancel in a row of ``pull`` that bins several clusters.
-        kept = np.minimum(total / exact, 1.0)
-        counts = (
-            1.0 / exact,
-            kept * np.sum(share, axis=1) / (np.sqrt(self.alike) * total),
-            kept * total**2 / (self.alike * fourth),
-        )
-        return np.max(counts, axis=0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            kept = np.minimum(total / exact, 1.0)
+            counts = (
+                1.0 / exact,
+                kept * np.sum(share, axis=1) / (np.sqrt(self.alike) * total),
+                kept * total**2 / (self.alike * fourth),
+            )
+        return np.where(exact > 0.0, np.max(counts, axis=0), np.inf)
 
 
 @dataclass(frozen=True)

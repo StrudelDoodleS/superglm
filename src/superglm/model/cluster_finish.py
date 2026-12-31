@@ -59,8 +59,8 @@ class Predictor:
     slopes: slice
     design: DesignMatrix
     groups: Sequence[GroupSlice]
-    specs: Mapping[Hashable, Any]
-    interactions: Mapping[Hashable, Any]
+    specs: Mapping[Any, Any]
+    interactions: Mapping[Any, Any]
     shift: NDArray[np.float64]
     curvature: NDArray[np.float64]
     marks: frozenset[str]

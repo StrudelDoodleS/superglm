@@ -185,23 +185,31 @@ def refuse_unsupported(model, *, selects: bool = False) -> None:
             "cluster= does not yet support a selection penalty; set selection_penalty=None or fit "
             "without cluster=."
         )
-    ruled = {
-        repr(group.feature_name): None
-        for group in model._groups
-        if group.monotone_engine is not None or group.constraints is not None
-    }
-    ruled |= {
-        repr(name): None
-        for name, spec in model._specs.items()
-        if finds_points(spec) or declared_rules(spec)
-    }
+    refuse_rules(ruled_terms(model._groups, model._specs))
+    refuse_too_wide(1 + int(model._dm.p))
+
+
+def ruled_terms(groups, specs: Mapping[Hashable, Any]) -> list[Hashable]:
+    """Return the names of terms with shape rules or estimated change points, once each."""
+    ruled = [
+        g.feature_name for g in groups if g.monotone_engine is not None or g.constraints is not None
+    ]
+    ruled += [name for name, spec in specs.items() if finds_points(spec) or declared_rules(spec)]
+    return list(dict.fromkeys(ruled))
+
+
+def refuse_rules(ruled) -> None:
+    """Raise ``ValueError`` when any term is ``ruled`` (``ruled_terms``)."""
     if ruled:
         raise ValueError(
             f"cluster= does not yet support fit-time or post-fit shape rules or estimated change "
-            f"points ({', '.join(ruled)}); remove the rule, or fit without cluster= and call "
+            f"points ({', '.join(map(repr, ruled))}); remove the rule, or fit without cluster= and call "
             "model.sandwich_covariance(cluster=...)."
         )
-    width = 1 + int(model._dm.p)
+
+
+def refuse_too_wide(width: int) -> None:
+    """Raise ``ValueError`` when ``width`` coefficients need more than ``max_memory`` dense."""
     needed, held = 8 * 8 * width**2, resolve_max_memory()
     if needed > held:
         raise ValueError(
@@ -268,7 +276,7 @@ def _only_predictor(model, rows: Rows, mode: Mode) -> Predictor:
 
     prepared, specs = getattr(model, "_prepared_rows", None), model._specs
     interactions, width = model._interaction_specs, len(mode.beta)
-    marks = _levels(rows, {**specs, **interactions}) if prepared is None else prepared.marks
+    marks = level_groups(rows, {**specs, **interactions}) if prepared is None else prepared.marks
     shift = _public_intercept_shift(model, rows.groups, width)
     own = rows.design, rows.groups, specs, interactions
     return Predictor(0, slice(1, 1 + width), *own, shift, mode.curvature, marks)
@@ -284,8 +292,11 @@ def marks_levels(group, matrix, spec) -> bool:
     return levels or group.subgroup_type == "special" or isinstance(matrix, CategoricalGroupMatrix)
 
 
-def _levels(rows: Rows, specs: Mapping[Hashable, Any]) -> frozenset[str]:
-    """Return the names of groups in ``rows`` whose columns represent levels."""
+def level_groups(rows: Any, specs: Mapping[Hashable, Any]) -> frozenset[str]:
+    """Return the names of groups in ``rows`` whose columns represent levels.
+
+    ``rows`` holds the ``groups`` of one link predictor and the ``design`` with their matrices.
+    """
     blocks = rows.design.group_matrices
     marked = [marks_levels(g, m, specs[g.feature_name]) for g, m in zip(rows.groups, blocks)]
     return frozenset(g.name for g, its in zip(rows.groups, marked) if its)

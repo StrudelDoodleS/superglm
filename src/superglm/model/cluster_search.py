@@ -38,8 +38,8 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._lambda_box import LambdaBox
-from superglm.group_matrix import DesignMatrix
+from superglm._lambda_box import LAMBDA_FLOOR, LambdaBox
+from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.reml.cluster_allowance import likeliest
 from superglm.reml.cluster_mode import Mode, Part
 from superglm.reml.cluster_noise import Clusters, Noise, measure, noise_factors, told_by
@@ -194,14 +194,45 @@ def inside_columns(design, groups, clusters: Clusters) -> NDArray[np.bool_]:
     return inside
 
 
+def penalty_sizes(design, penalties: Sequence) -> list[tuple[slice, float]]:
+    """Return ``(slice, penalty_trace)`` in ``(intercept, slopes)`` for each curve component."""
+    found = []
+    for each in penalties:
+        matrix = design.group_matrices[each.group_index]
+        if not isinstance(matrix, CategoricalGroupMatrix):
+            size = float(np.trace(penalty_component_dense_matrix(each, matrix)))
+            found.append((slice(1 + each.group_sl.start, 1 + each.group_sl.stop), size))
+    return found
+
+
+def unseen_columns(
+    spread: NDArray[np.float64], sizes: Sequence[tuple[slice, float]], unit: NDArray[np.float64]
+) -> NDArray[np.bool_]:
+    """Flag columns of ``(intercept, slopes)`` belonging to curves with no real data variation.
+
+    A curve on a constant column (or crossed with a constant number) is straight even at
+    ``LAMBDA_FLOOR``; excluding its columns stops floating-point rounding from driving the
+    shared-noise step. ``spread`` is ``Mode.spread``, ``sizes`` ``penalty_sizes``, and ``unit`` the
+    curvature one row brings to each column's link predictor.
+    """
+    found = np.zeros(len(spread), dtype=bool)
+    for at, size in sizes:
+        found[at] |= np.sum(spread[at]) <= STRAIGHT * LAMBDA_FLOOR * unit[at.start] * size
+    return found
+
+
 # ── the search ────────────────────────────────────────────────────────────────
+
+
+class NoFitError(Exception):
+    """NEON: ``Refits.fit`` found no fit at the smoothing asked for; ``settle`` keeps the last one."""
 
 
 class Refits(Protocol):
     """NEON: what the search asks of a model: its curves, and a fit at given smoothing.
 
     ``design`` holds the matrix of each of ``penalties`` at its ``group_index``. ``fit`` starts from
-    an earlier fit; ``unseen`` flags the columns of ``(intercept, slopes)`` whose curve sees no
+    an earlier fit and raises ``NoFitError`` where it finds none; ``unseen`` flags the columns of ``(intercept, slopes)`` whose curve sees no
     variation, ``inside`` those of levels that lie within one cluster; ``reml_dispersion`` is the
     dispersion that REML's own smoothing rests on, in the units of ``Mode.phi``.
     """
@@ -229,7 +260,9 @@ class Start:
     ``estimated`` names the smoothing parameters to search; where REML did not converge its step
     at ``lambdas`` is not taken off. ``limited`` names curves never smoothed less than here, and not
     restarted when straight: curves of a parameter whose likelihood flattens towards a limit
-    (size, tail, power), where the bare step has no objective that stops it on the way.
+    (size, tail, power), where the bare step has no objective that stops it on the way. ``ends``
+    are the least and largest smoothing parameter of each curve it names, in that curve's own unit;
+    ``box`` holds any other.
     """
 
     lambdas: Mapping[str, float]
@@ -238,6 +271,7 @@ class Start:
     converged: bool = True
     box: LambdaBox = field(default_factory=LambdaBox)
     limited: Set[str] = frozenset()
+    ends: Mapping[str, tuple[float, float]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -255,7 +289,8 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
     """NEON: Adjust ``start`` from REML's smoothing to the one the cluster noise factors imply.
 
     ``clusters`` labels the model's rows, however many rows its ``Mode`` holds for each. Returns
-    ``None`` when no smoothing parameter is estimated.
+    ``None`` when no smoothing parameter is estimated. A refit that finds no fit ends the search at
+    the last one, not settled.
     """
     curves = curves_of(rows.design, rows.penalties, rows.inside(clusters))
     free = np.array([curve.name in start.estimated for curve in curves], dtype=bool)
@@ -268,17 +303,16 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
     unseen = rows.unseen(mode)
     free &= [not np.all(unseen[curve.at]) for curve in curves]
     limited = free & [curve.name in start.limited for curve in curves]
-    least = np.where(limited, weights, start.box.floor)
-    most = np.full(len(curves), start.box.ceiling)
+    box = start.box.floor, start.box.ceiling
+    floor, ceiling = np.array([start.ends.get(curve.name, box) for curve in curves]).T
+    least, most = np.where(limited, weights, floor), ceiling.copy()
     for j in np.flatnonzero(free).tolist():
-        most[j] = _straight(mode, curves[j], start.box.ceiling)
+        most[j] = _straight(mode, curves[j], ceiling[j])
     neutral = np.zeros(len(curves))
     if start.converged:
         own = _step(rows, mode, curves, weights, None, free)[0]
         own += np.log(rows.reml_dispersion(start, mode) / mode.phi)
-        neutral = np.where(
-            (weights < most) & (weights > 2.0 * start.box.floor), np.clip(own, -1.0, 1.0), 0.0
-        )
+        neutral = np.where((weights < most) & (weights > 2.0 * floor), np.clip(own, -1.0, 1.0), 0.0)
     noise = measure(mode, clusters, judged)[0]
     straight = free & (weights >= most)
     most = np.where(limited, np.maximum(most, least), most)
@@ -289,7 +323,10 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
         for j in np.flatnonzero(straight & ~limited).tolist():
             found = likeliest(mode, parts, weights, j, mode.phi * float(noise.factor[j]))
             weights[j] = min(found, most[j])
-        result, mode = rows.fit(_named(curves, weights), result)
+        try:
+            result, mode = rows.fit(_named(curves, weights), result)
+        except NoFitError:
+            return Found(dict(start.lambdas), result, 0, False)
         noise = measure(mode, clusters, judged)[0]
     free &= bends_told(rows, mode, curves, weights)
     at = np.log(np.where(free, weights, 1.0))
@@ -313,9 +350,13 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
         if settled or steps == _MOST_STEPS:
             break
         at = search.next(at, move)
-        weights = np.where(free, np.exp(at), weights)
-        result, mode = rows.fit(_named(curves, weights), result)
-        steps += 1
+        tried = np.where(free, np.exp(at), weights)
+        try:
+            result, mode = rows.fit(_named(curves, tried), result)
+        except NoFitError:
+            settled = False
+            break
+        weights, steps = tried, steps + 1
     return Found({**start.lambdas, **_named(curves, weights)}, result, steps, settled)
 
 

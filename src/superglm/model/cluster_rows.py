@@ -16,13 +16,19 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._lambda_box import LAMBDA_FLOOR, LambdaBox
+from superglm._lambda_box import LambdaBox
 from superglm.distributions import scale_is_known
-from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
-from superglm.model.cluster_search import STRAIGHT, Found, Start, inside_columns
+from superglm.group_matrix import DesignMatrix
+from superglm.model.cluster_search import (
+    Found,
+    Start,
+    inside_columns,
+    penalty_sizes,
+    unseen_columns,
+)
 from superglm.reml.cluster_mode import Mode, has_levels
 from superglm.reml.cluster_noise import Clusters
-from superglm.reml.penalty_algebra import build_penalty_matrix, penalty_component_dense_matrix
+from superglm.reml.penalty_algebra import build_penalty_matrix
 from superglm.solvers.centered_system import _FisherDataReuse, _InitialDataReuse
 from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.solvers.irls_direct import fit_irls_direct
@@ -114,28 +120,13 @@ class Rows:
 
     @cached_property
     def _sizes(self) -> list[tuple[slice, float]]:
-        """Return ``(slice, penalty_trace)`` in ``(intercept, slopes)`` for each curve component."""
-        found = []
-        for each in self.penalties:
-            matrix = self.design.group_matrices[each.group_index]
-            if not isinstance(matrix, CategoricalGroupMatrix):
-                size = float(np.trace(penalty_component_dense_matrix(each, matrix)))
-                found.append((slice(1 + each.group_sl.start, 1 + each.group_sl.stop), size))
-        return found
+        return penalty_sizes(self.design, self.penalties)
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]:
-        """Flag columns of ``(intercept, slopes)`` belonging to curves with no real data variation.
-
-        A curve on a constant column (or crossed with a constant number) is straight even at
-        ``LAMBDA_FLOOR``; excluding its columns stops floating-point rounding from driving the
-        shared-noise step.
-        """
+        """NEON: ``unseen_columns`` of this fit."""
         spread = mode.spread
         rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
-        found, unit = np.zeros(len(spread), dtype=bool), spread[0] / rows
-        for at, size in self._sizes:
-            found[at] |= np.sum(spread[at]) <= STRAIGHT * LAMBDA_FLOOR * unit * size
-        return found
+        return unseen_columns(spread, self._sizes, np.full(len(spread), spread[0] / rows))
 
     def inside(self, clusters: Clusters) -> NDArray[np.bool_]:
         """NEON: ``inside_columns`` of the design, over ``(intercept, slopes)``."""
