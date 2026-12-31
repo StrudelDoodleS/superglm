@@ -32,9 +32,10 @@ from superglm.offset_input import OFFSET
 def number(value: float) -> str:
     """NEON: ``value`` as a C constant that reads back as the same float64."""
     value = float(value)
-    if math.isnan(value):
-        return "NAN"
-    return repr(value) if math.isfinite(value) else "INFINITY" if value > 0 else "-INFINITY"
+    if math.isfinite(value):
+        return repr(value)
+    # C has the two as float, and some compilers warn where one turns to double unsaid.
+    return "(double)NAN" if math.isnan(value) else f"{'-' if value < 0 else ''}(double)INFINITY"
 
 
 def said(value: Any) -> str:
@@ -119,7 +120,7 @@ def top_text(model: Any, parts: Parts, gap: Sequence[str]) -> str:
         f"NEON: A model fitted with superglm: {said(type(model._distribution).__name__)} family, "
         f"{type(model._link).__name__}, {len(parts.parts)} terms.",
         *gap,
-        "NEON: It returns NAN for a row predict() refuses, so do not compile it with -ffast-math.",
+        "NEON: It returns NAN for a row predict() refuses.",
         "NEON: Its inputs, in order:",
         *(f'  {i.name}: "{said(i.column)}". {i.about}.' for i in parts.inputs),
     ]
@@ -128,6 +129,11 @@ def top_text(model: Any, parts: Parts, gap: Sequence[str]) -> str:
     guard = f"SUPERGLM_{names.function}_H"
     text = "/* " + "\n * ".join(lines) + "\n */\n"
     text += f"#ifndef {guard}\n#define {guard}\n\n#include <math.h>\n#include <stdint.h>\n"
+    text += """
+#ifdef __FAST_MATH__
+#error "NEON: compile this file without -ffast-math: it tells blank and refused numbers by NAN"
+#endif
+"""
     for given in parts.inputs:
         if given.names:
             shown = [*(f'"{said(label)}"' for label in given.labels), "NEON: any other level"]
@@ -186,7 +192,7 @@ def _curve(name: str, rows: NDArray, blank: float, piece: str) -> str:
         lines.append(f"return {level} + {slope} * (x - {start});")
     else:
         each = ",\n".join(f"        {{{', '.join(map(number, row))}}}" for row in rows)
-        lines.append(f"static const double p[{len(rows)}][5] = {{\n{each}\n    }};")
+        lines.insert(0, f"static const double p[{len(rows)}][5] = {{\n{each}\n    }};")
         lines.append(f"return {piece}(p, {len(rows)}, x);")
     return function("double", name, "double x", lines)
 
@@ -242,7 +248,7 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
             n = len(part.values) - 1
             body = [
                 table("double", "add", [number(value) for value in part.values]),
-                f"return level < 0 ? NAN : add[level < {n} ? level : {n}];",
+                f"return level < 0 ? (double)NAN : add[level < {n} ? level : {n}];",
             ]
             text += function("double", own, "int level", body)
         added.append(f"{own}({reads})")

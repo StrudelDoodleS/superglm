@@ -24,7 +24,7 @@ from superglm.links import LogLink, NegativeBinomialLink, PowerLink
 CC = next((found for name in ("cc", "gcc", "clang") if (found := shutil.which(name))), None)
 CXX = next((found for name in ("c++", "g++", "clang++") if (found := shutil.which(name))), None)
 needs_cc = pytest.mark.skipif(CC is None, reason="no C compiler (cc, gcc or clang) here")
-STRICT = ("-Wall", "-Wextra", "-pedantic", "-Werror")
+STRICT = "-Wall -Wextra -pedantic -Werror -Wconversion -Wshadow -Wdouble-promotion".split()
 N = 700
 LEVELS = ["north", "south", "east", "west"]
 
@@ -62,6 +62,7 @@ def _built(source, folder):
         CC,
         "-std=c99",
         *STRICT,
+        "-Wdeclaration-after-statement",
         "-O1",
         "-shared",
         "-fPIC",
@@ -624,7 +625,7 @@ def test_no_column_or_level_can_break_the_file(within, tmp_path):
     text = model.to_c(within=within)
     assert text.isascii()
     assert '"two<U+000A>lines<U+000D><U+000A>#error"' in text
-    assert "#error" not in re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    assert re.sub(r"/\*.*?\*/", "", text, flags=re.S).count("#error") == 1  # the file's own
     names = re.findall(r"^    (\w+) = \d+,? /\*", text, re.M)
     assert len({name[:63] for name in names}) == len(HOSTILE) == len(names)
     assert not re.search(
@@ -651,14 +652,38 @@ def test_the_header_is_cpp_too_and_two_fit_in_one_file(within, tmp_path):
     for name in ("eval", "Eval"):  # alike but for the case; errno.h may define E and capitals
         text = numbers.to_c(within=within, name=name)
         assert f"#define SUPERGLM_{name}_H" in text
-        (tmp_path / f"{len(name)}{name}.h").write_text(text, encoding="ascii")
-    main = "".join(f'#include "{each}.h"\n' for each in ("score", "pure_premium", "4eval", "4Eval"))
+        (tmp_path / f"{'lower' if name == 'eval' else 'upper'}.h").write_text(
+            text, encoding="ascii"
+        )
+    main = "".join(f'#include "{each}.h"\n' for each in ("score", "pure_premium", "lower", "upper"))
     main += "double two(double x) { return score(x, SCORE_AREA_EAST, 1.0) + pure_premium(x, 0, 1.0); }\n"
     main += "double case_counts(double x) { return eval(x) + Eval(x); }\n"
     (tmp_path / "main.cpp").write_text(main, encoding="ascii")
     command = [CXX, "-std=c++11", *STRICT, "-fsyntax-only", "main.cpp"]
     built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
     assert built.returncode == 0, built.stderr
+
+
+@needs_cc
+@pytest.mark.parametrize("within", [None, 0.01])
+def test_a_build_with_fast_math_stops(within, tmp_path):
+    """The compiler would take no number to be NAN, and a blank or refused row would have a score."""
+    text = _fit([sg.s("x", k=8)]).to_c(within=within)
+    (tmp_path / "score.h").write_text(text, encoding="ascii")
+    command = [CC, "-std=c99", "-O2", "-ffast-math", "-fsyntax-only", "-x", "c", "score.h"]
+    built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert built.returncode != 0 and "without -ffast-math" in built.stderr
+
+
+@needs_cc
+def test_an_intercept_of_a_million_keeps_its_tables(tmp_path):
+    """The sum would not fit 32 bits, and a fine ``within=`` be refused for a level that costs no cell."""
+    X, lift, rng = _data()
+    model = _fit([sg.s("x", k=8), sg.cat("area")], X=X, y=1e7 + lift + rng.normal(0, 0.1, N))
+    text = model.to_c(within=0.01)
+    assert re.search(r"int64_t sum = \d{10,}LL;", text) and "const int16_t score_x" in text
+    gap = np.abs(_call(text, _arguments(text, X), tmp_path) - model.predict(X))
+    assert np.max(gap) <= _stated(text)
 
 
 def test_the_text_depends_on_the_model_alone():

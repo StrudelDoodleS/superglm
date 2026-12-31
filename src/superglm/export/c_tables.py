@@ -244,7 +244,9 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
 
     helper, refused, read = reading(parts)
     core, cells, blank = names.own("core"), names.own("cells"), names.own("blank")
-    first, steps, given, inputs = [f"int64_t sum = {round(parts.intercept / unit)};"], [], [], []
+    start = round(parts.intercept / unit)
+    first = [f"int64_t sum = {start}{'LL' if abs(start) > _WORD else ''};"]
+    steps, given, inputs = [], [], []
     for part in parts.parts:
         own, i = names.own(part.name), part.read
         if part.curves:
@@ -290,7 +292,7 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
     text += (
         helper
         + f"""
-enum {{ {blank} = -{_WORD} - 1 }}; /* NEON: a blank number, as {core}() takes it */
+static const int32_t {blank} = INT32_MIN; /* NEON: a blank number, as {core}() takes it */
 """
     )
     body = [*first, "*no_answer = 0;", *steps, "return sum;"]
