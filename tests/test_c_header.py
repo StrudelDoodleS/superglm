@@ -466,6 +466,23 @@ def test_the_value_closest_to_zero_is_below_a_jump_there(tmp_path):
 
 
 @needs_cc
+@pytest.mark.parametrize("steps", [-2, -1, 1, 2, 3, 5])
+def test_a_jump_beside_a_knot(steps, tmp_path):
+    """A piece a few doubles wide has fewer numbers in it than a cubic has powers."""
+    X, _, rng = _data()
+    X["x"] = np.linspace(0, 1, N)
+    knot = float(_fit([sg.s("x", kind="cr", k=11)], X=X)._specs["x"].fitted_knots[2])
+    at = knot + steps * np.spacing(knot)
+    y = 1.0 * (X["x"] >= at) + 0.5 * X["x"] + rng.normal(0, 0.01, N)
+    model = _fit([sg.s("x", kind="cr", k=11).jump(at=at)], X=X, y=y)
+    assert knot in model._specs["x"].fitted_knots
+    rows = pd.DataFrame({"x": np.r_[knot + np.arange(-8, 9) * np.spacing(knot), X["x"]]})
+    _same(_scored(model, rows, tmp_path), model.predict(rows))
+    with pytest.raises(ValueError, match="jumps at 0.*larger|jumps at 0.*Refit"):
+        model.to_c(within=0.01)
+
+
+@needs_cc
 @pytest.mark.parametrize("past", ["error", "wrap"])
 def test_the_whole_number_core_says_where_it_has_no_answer(past, tmp_path):
     """The core, built on its own, would answer for a value that it cannot refuse or turn itself."""
@@ -505,10 +522,37 @@ def test_the_values_of_a_cell_are_all_counted():
     assert (low.tolist(), high.tolist()) == ([-1], [5])
 
 
+@needs_cc
+@pytest.mark.parametrize("scale", [1.0, 1e-7, 1e7])
+def test_a_plain_number_has_an_answer_on_every_row_it_was_fitted_on(scale, tmp_path):
+    """A fine ``within=`` left most rows of the fit past the last whole number, with no score."""
+    X = pd.DataFrame({"x": np.linspace(-1000, 1000, N) * scale})
+    model = _fit([sg.term("x", sg.Numeric())], X=X, y=np.linspace(-1000, 1000, N))
+    with pytest.raises(ValueError, match="finer than whole numbers of 32 bits") as refused:
+        model.to_c(within=1e-5)
+    least = float(re.search(r"Give (\S+) or more", str(refused.value))[1])
+    assert 1e-5 < least < 1e-3
+    for within in (least, 0.01):
+        gap = np.abs(_scored(model, X, tmp_path, within=within) - model.predict(X))
+        assert np.max(gap) <= within
+
+
+@needs_cc
+def test_a_slope_of_zero_is_level_however_far_out(tmp_path):
+    """A term shrunk to nothing would have no answer past the last whole number of 32 bits."""
+    X, _, rng = _data()
+    model = sg.SuperGLM(family="gaussian", terms=[sg.term("x", sg.Numeric())], selection_penalty=99)
+    model.fit(X[["x"]], rng.normal(size=N))
+    assert model.result.beta.tolist() == [0.0]
+    rows = pd.DataFrame({"x": [-1e300, -3e9, 0.0, 3e9, 1e300]})
+    got = _scored(model, rows, tmp_path, within=0.05)
+    assert np.max(np.abs(got - model.predict(rows))) < 0.05
+
+
 def test_a_line_stops_at_the_last_whole_number():
     """A number past 32 bits is read as the largest there is, and would be scored as that."""
     for start in (0.0, 2.0**30 - 2, 2.0**30 - 1, 1 - 2.0**30, 2.0**40):
-        line = Part("x", Input("x", "x", ""), (np.array([[start, 0, 0.75, 0, 0]]),), line=True)
+        line = Part("x", Input("x", "x", ""), (np.array([[start, 0, 0.75, 0, 0]]),), line=0.0)
         ends = [cell for cell, _ in c_tables._line(line, 1.0).sides]
         assert ends[1] - ends[0] == 2**31 and max(map(abs, ends)) < 2**31 - 1
 
@@ -517,7 +561,7 @@ def test_a_line_stops_at_the_last_whole_number():
 def test_sixteen_bits_hold_the_top_of_every_cell(peak):
     """A cell past an end tops the curve's own peak, and its entry would wrap to a negative number."""
     for within in (peak + 1) * np.geomspace(1e-7, 0.5, 40):
-        places, kind = c_tables._unit([peak], peak, 3, within)
+        places, kind = c_tables._unit([peak], [], peak, 3, within)
         most = 32767 if kind == "int16_t" else 2**31 - 1
         assert (peak + within) * 2.0**places <= most
         assert 3 * 2.0**-places / 2 < within / 2

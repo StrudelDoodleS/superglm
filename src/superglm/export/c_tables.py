@@ -137,16 +137,19 @@ def _peak(part: Part) -> float:
     return max((abs(value) for value in values if not math.isnan(value)), default=0.0)
 
 
-def _unit(peaks: list[float], total: float, halves: int, within: float) -> tuple[int, str]:
+def _unit(
+    peaks: list[float], lines: list[float], total: float, halves: int, within: float
+) -> tuple[int, str]:
     """NEON: How many binary places the whole numbers have, and the C type of the tables.
 
     NEON: rounding takes a sixteenth of ``within`` at most, which adds a fifteenth to the cells, and
     keeps the numbers short. Where 16 bits cannot do that they are still taken while rounding is
     under half of ``within``: up to twice the cells, at half the bytes. ``total`` is the size of
-    the whole predictor.
+    the whole predictor, and ``lines`` how far each plain number's line has to reach.
     """
     top = max(peaks, default=0.0)
-    room = math.floor(30 - math.log2(max(top, within)))
+    # A step of a line's input is worth half a unit at least, and 2**30 of them have an answer.
+    room = math.floor(30 - math.log2(max(top, within, *(2.0 * line for line in lines))))
     least = max(8.0 * halves * 2.0**-room, 4.0 * _EXACTNESS_TOLERANCE * total)
     if within < least:
         raise ValueError(
@@ -225,14 +228,14 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
         if part.by is not None:
             what = f"the curve by factor {part.name!r} as a look-up table"
             raise refuse(what, "Leave within= out for the exact curves, or refit without it.")
-    curves = [part for part in parts.parts if part.curves and not part.line]
-    lines = sum(part.line for part in parts.parts)
+    curves = [part for part in parts.parts if part.curves and part.line is None]
+    lines = [part.line for part in parts.parts if part.line is not None]
     peaks = [_peak(part) for part in parts.parts]
-    total = abs(parts.intercept) + sum(peaks)
+    total = abs(parts.intercept) + sum(peaks) + sum(lines)
     # Halves of a unit that rounding can cost: one for the sum's start and one for each term; four
     # more for a line, whose slope costs one, whose division two and whose input's step one.
-    halves = 1 + len(parts.parts) + 4 * lines
-    places, kind = _unit(peaks, total, halves, within)
+    halves = 1 + len(parts.parts) + 4 * len(lines)
+    places, kind = _unit(peaks, lines, total, halves, within)
     unit = 2.0**-places
     # Beside rounding, what float64 and the pieces' own check (``_c_parts._pieces``) leave open.
     spare = halves * unit / 2 + _EXACTNESS_TOLERANCE * total
@@ -245,7 +248,7 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
     for part in parts.parts:
         own, i = names.own(part.name), part.read
         if part.curves:
-            each = None if part.line else tables.pop(0)
+            each = tables.pop(0) if part.line is None else None
             values = [] if each is None else each.middle.tolist()
             how = _line(part, unit) if each is None else _curve(each, own)
             more, reach = _adding(part, how, unit, blank)

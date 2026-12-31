@@ -26,7 +26,7 @@ from superglm.export._ppform import _EXACTNESS_TOLERANCE
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.hand_drawn import cuts_of
 from superglm.features.interaction import SplineCategorical
-from superglm.features.missing import labelled, reads_numbers, takes_blanks
+from superglm.features.missing import labelled, own_blocks, reads_numbers, takes_blanks
 from superglm.features.numeric import Numeric
 from superglm.features.points import points_of
 from superglm.features.spline import CardinalCRSpline, CubicRegressionSpline, NaturalSpline
@@ -119,7 +119,8 @@ class Part:
 
     ``curves`` holds a table a curve: rows of a start and the four coefficients of the powers of
     ``x - start``, the first row for every value below the second's start, and ``level`` says that
-    it is flat past both ends; ``line`` marks a plain number. ``blank`` is what a blank number adds, NaN where ``predict`` refuses
+    it is flat past both ends. ``line`` is None for a curve, and for a plain number how far its line
+    goes from its start on the rows the fit kept. ``blank`` is what a blank number adds, NaN where ``predict`` refuses
     one. ``values`` is a number a level, any other level last. A curve by factor has the factor as
     ``by`` and in ``values`` each level's curve.
     """
@@ -128,7 +129,7 @@ class Part:
     read: Input
     curves: tuple[NDArray, ...] = ()
     level: bool = False
-    line: bool = False
+    line: float | None = None
     blank: float = math.nan
     values: tuple = ()
     by: Input | None = None
@@ -186,12 +187,13 @@ def _solved(
     """NEON: ``read`` from each of ``low`` to its ``high`` as the powers of ``x - start``, by curve."""
     share, width = np.arange(degree + 1), high - low
     share = (1.0 - np.cos(np.pi * (share + 0.5) / (degree + 1))) / 2.0
-    # The points float64 holds, not those asked for: far from zero the two differ.
-    x = low[:, None] + width[:, None] * share
+    # The points float64 holds, not those asked for: far from zero the two differ. Where it holds
+    # fewer below ``high`` than there are powers, some are read twice, and pinv takes least powers.
+    x = np.minimum(low[:, None] + width[:, None] * share, np.nextafter(high, -np.inf)[:, None])
     powers = ((x - start[:, None]) / width[:, None])[:, :, None] ** np.arange(degree + 1)
     values = np.asarray(read(x.ravel())).reshape(*x.shape, -1)
     each = np.zeros((len(low), 4, values.shape[2]))
-    each[:, : degree + 1] = np.linalg.solve(powers, values)
+    each[:, : degree + 1] = np.linalg.pinv(powers) @ values
     return each / width[:, None, None] ** np.arange(4)[:, None]
 
 
@@ -283,9 +285,12 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
     about = ""
     if unit is not None:  # the fit does not keep which of the two a column held
         about = f"NEON: a date, counted in {unit!r} from 1970-01-01, or a duration in {unit!r}; "
-    stops = turn = None
+    stops = turn = line = None
     if type(spec) is Numeric:
-        rows = _slope(model, term, read)
+        rows, line = _slope(model, term, read), 0.0
+        if model._dm is not None:  # a fit that released its rows does not know where they ended
+            held = own_blocks(model._groups, model._dm)[column].toarray()
+            line = float(np.max(np.abs(rows[:, 2])) * np.max(np.abs(held - rows[0, 0])))
         tails = [int(row[2] != 0.0) for row in rows[[0, -1]]]
         about += "NEON: a straight line"
     else:
@@ -316,7 +321,7 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
     most = float(LAST_SECOND) if unit == "s" else math.inf
     given = Input(column, name, about, turn=turn, stops=stops, most=most)
     level = not (stops or turn or any(tails))
-    return Part(str(column), given, (rows,), level, type(spec) is Numeric, blank)
+    return Part(str(column), given, (rows,), level, line, blank)
 
 
 def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
