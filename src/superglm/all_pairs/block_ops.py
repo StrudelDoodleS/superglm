@@ -142,6 +142,32 @@ def _add(typingctx, target, source):
 
 
 @intrinsic
+def _copy(typingctx, target, source):
+    """``target = source`` for the blocks at two addresses."""
+
+    def codegen(context, builder, signature, arguments):
+        _store_block(builder, _load_block(builder, arguments[1]), arguments[0])
+        return context.get_dummy_value()
+
+    return types.void(types.int64, types.int64), codegen
+
+
+@intrinsic
+def _scaled_difference(typingctx, target, scale, source, first, second):
+    """``target = scale * (source - first - second)`` for the blocks at four addresses."""
+
+    def codegen(context, builder, signature, arguments):
+        target, scale, source, first, second = arguments
+        value = builder.fsub(_load_block(builder, source), _load_block(builder, first))
+        value = builder.fsub(value, _load_block(builder, second))
+        _store_block(builder, builder.fmul(_spread(builder, scale), value), target)
+        return context.get_dummy_value()
+
+    address = types.int64
+    return types.void(address, types.float64, address, address, address), codegen
+
+
+@intrinsic
 def _fill(typingctx, target, value):
     """Every number of the block at an address set to ``value``."""
 
@@ -212,6 +238,25 @@ def clear(blocks, first, last):
 def add(target, i, source, j):
     """``target[i] += source[j]``."""
     _add(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)
+
+
+@register_jitable
+def copy(target, i, source, j):
+    """``target[i] = source[j]``."""
+    _copy(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)
+
+
+@register_jitable
+def scaled_difference(target, i, scale, source, j, first, second):
+    """``target[i] = scale * (source[j] - source[first] - source[second])``."""
+    address = source.ctypes.data
+    _scaled_difference(
+        target.ctypes.data + i * BLOCK_BYTES,
+        scale,
+        address + j * BLOCK_BYTES,
+        address + first * BLOCK_BYTES,
+        address + second * BLOCK_BYTES,
+    )
 
 
 @register_jitable

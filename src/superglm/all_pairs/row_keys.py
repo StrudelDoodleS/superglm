@@ -24,10 +24,10 @@ from numpy.typing import NDArray
 
 from superglm.all_pairs.columns import PairColumns
 
-# Nanoseconds on one core of a server processor (EPYC 9645) for blocks of 16: one entry of a
-# partner list read once, one key of one row read once, and one key's place in another key's
-# table (cleared, filled and read back). Only their ratios matter, and only to the time.
-ENTRY_COST, VISIT_COST, PLACE_COST = 1.0, 8.0, 4.0
+# Nanoseconds on one core of a server processor (EPYC 9645), for a block of 16 one way: to read an
+# entry of a partner list, to read a row's key, and to keep a place for a key beside another's.
+# Measured on two wide tables; doubling or halving any one of them moved the time by under 15%.
+ENTRY_COST, VISIT_COST, PLACE_COST = 1.4, 5.0, 3.5
 # Rows the bundles are chosen from: taking more changed the predicted time by under 2%.
 SAMPLE_ROWS = 16_384
 # Largest table of joint codes looked up directly; past it they are numbered by sorting.
@@ -241,8 +241,8 @@ def _fewest_rows(held, n: int) -> int:
 
 
 def predicted_cost(entries, visits, keys):
-    """Nanoseconds of a product: tables filled and read back, so entries and visits count twice."""
-    return 2 * ENTRY_COST * entries + 2 * VISIT_COST * visits + PLACE_COST * keys * keys / 2
+    """Nanoseconds of a product, which goes through the lists and the pairs of keys twice."""
+    return 2 * (ENTRY_COST * entries + VISIT_COST * visits + PLACE_COST * keys * keys / 2)
 
 
 @dataclass(frozen=True)
@@ -440,7 +440,7 @@ def _best_partner(a, alive, keys, total, both, paired, joint, rows_each, partner
             together = joint[a, b] if joint[a, b] >= 0 else max(keys[a], keys[b])
             more = total - keys[a] - keys[b] + together
             saved = 2 * rows_each * (ENTRY_COST * paired[a, b] + VISIT_COST * both[a, b])
-            saved -= PLACE_COST * (more * more - total * total) / 2
+            saved -= PLACE_COST * (more * more - total * total)
             if saved > value[a]:
                 partner[a], value[a] = b, saved
 

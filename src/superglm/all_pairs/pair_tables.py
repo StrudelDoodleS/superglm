@@ -26,13 +26,15 @@ from superglm.all_pairs.block_ops import (
     add_range,
     add_scaled,
     clear,
+    copy,
     fetch,
     gather,
+    scaled_difference,
     scatter,
 )
 
 # Rows ahead of the current one to fetch. Without it the row blocks' cache misses double the time.
-_AHEAD = 8
+_AHEAD = 16
 
 _GOLDEN = np.uint64(0x9E3779B97F4A7C15)
 _MIX_1, _MIX_2 = np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB)
@@ -166,19 +168,19 @@ def centre_tables(
         wide = (
             cells + 1
         )  # the commonest level comes last in the rows and in the columns of ``pair``
-        clear(pair, 0, (rows + 1) * wide)
         corner = rows * wide + cells
-        add(pair, corner, total, 0)
+        copy(pair, corner, total, 0)
+        for k in range(cells):
+            copy(pair, rows * wide + k, sums, low + k)
         for i in range(rows):
             own, last = lead[first[a] + i] - shift + low, i * wide + cells
-            add(pair, last, sums, first[a] + i)
+            copy(pair, last, sums, first[a] + i)
             add_scaled(pair, corner, -1.0, sums, first[a] + i)
             for k in range(cells):
-                add(pair, i * wide + k, tables, own + k)
+                copy(pair, i * wide + k, tables, own + k)
                 add_scaled(pair, last, -1.0, tables, own + k)
                 add_scaled(pair, rows * wide + k, -1.0, tables, own + k)
         for k in range(cells):
-            add(pair, rows * wide + k, sums, low + k)
             add_scaled(pair, corner, -1.0, pair, rows * wide + k)
         p = share[first[a] + a : first[a + 1] + a + 1]
         q = share[low + c : low + c + wide]
@@ -249,10 +251,7 @@ def _split_values(
         add_scaled(pair, last, -1.0, pair, corner)
         add_scaled(margins, first[a] + i, scale, pair, last)
         for k in range(cells):
-            clear(tables, own + k, own + k + 1)
-            add_scaled(tables, own + k, scale, pair, i * wide + k)
-            add_scaled(tables, own + k, -scale, pair, last)
-            add_scaled(tables, own + k, -scale, pair, rows * wide + k)
+            scaled_difference(tables, own + k, scale, pair, i * wide + k, last, rows * wide + k)
 
 
 @njit(cache=True, nogil=True)
