@@ -2532,17 +2532,7 @@ class CategoricalInteraction:
         if not isinstance(cat2_spec, Categorical):
             raise TypeError(f"Expected Categorical spec for {self.cat2_name}")
 
-        self._non_base1 = list(cat1_spec._non_base)
-        self._non_base2 = list(cat2_spec._non_base)
-        self._base1 = cat1_spec._base_level
-        self._base2 = cat2_spec._base_level
-        self._cat1_grouping = cat1_spec._grouping
-        self._cat2_grouping = cat2_spec._grouping
-        self._cat1_levels = list(cat1_spec._levels)
-        self._cat2_levels = list(cat2_spec._levels)
-        self._cat1_unseen = cat1_spec.unseen
-        self._cat2_unseen = cat2_spec.unseen
-
+        self._read_parents(cat1_spec, cat2_spec)
         x_cat1 = _categorical_build_labels(
             x_cat1,
             cat1_spec,
@@ -2553,14 +2543,6 @@ class CategoricalInteraction:
             cat2_spec,
             context=self.cat2_name,
         )
-        self._pairs = [(lev1, lev2) for lev1 in self._non_base1 for lev2 in self._non_base2]
-        n_pairs = len(self._pairs)
-        if n_pairs == 0:
-            raise ValueError(
-                f"CategoricalInteraction {self.cat1_name}:{self.cat2_name} "
-                "produced 0 pairs — at least one parent has only 1 level."
-            )
-
         # One-hot over the occupied cells, carried as codes so the builder makes a
         # CategoricalGroupMatrix and reaches the structured Gram kernels.
         idx1 = _codes_against(x_cat1, self._non_base1)
@@ -2568,6 +2550,63 @@ class CategoricalInteraction:
         nb2 = len(self._non_base2)
         codes = _grid_codes(idx1, idx2, nb2)
 
+        positive = (
+            np.ones(len(codes), bool) if sample_weight is None else np.asarray(sample_weight) > 0
+        )
+        # Record every observed cell, including base-level cells not represented by fitted columns.
+        # Blank rows reading an averaged categorical parent belong to no cell.
+        blank1, blank2 = off_every_level(cat1_spec, x_cat1), off_every_level(cat2_spec, x_cat2)
+        out = blank1 | blank2
+        cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
+        seen = np.bincount(cells, minlength=(len(self._non_base1) + 1) * (nb2 + 1)) > 0
+
+        def met() -> NDArray[np.intp]:
+            at1, at2 = np.where(blank1, -1, idx1 + 1), np.where(blank2, nb2 + 1, idx2 + 1)
+            return np.unique((at1 * (nb2 + 2) + at2)[positive & out])
+
+        self._place_cells(seen.reshape(-1, nb2 + 1), cat1_spec, cat2_spec, met, alias_prune)
+        if self._grid_to_col is not None:
+            codes = np.where(codes >= 0, self._grid_to_col[np.maximum(codes, 0)], -1)
+
+        # Report the width this term spans alongside the emitted width (the
+        # identifiable rank).  Whether the group-lasso ``sqrt(p_g)`` weight and the df
+        # ledger price the rank (``group_pricing="rank"``, default) or the spanned width
+        # is the builder's decision (``_predictor_compiler._priced_group_dimension``).
+        return GroupInfo(
+            columns=None,
+            n_cols=len(self._pairs),
+            cat_codes=codes,
+            penalty_width=len(self._all_pairs),
+        )
+
+    def _read_parents(self, cat1_spec: Any, cat2_spec: Any) -> None:
+        """NEON: Copy both built factors' levels and policies, and list the full non-base grid."""
+        self._non_base1, self._non_base2 = list(cat1_spec._non_base), list(cat2_spec._non_base)
+        self._base1, self._base2 = cat1_spec._base_level, cat2_spec._base_level
+        self._cat1_grouping, self._cat2_grouping = cat1_spec._grouping, cat2_spec._grouping
+        self._cat1_levels, self._cat2_levels = list(cat1_spec._levels), list(cat2_spec._levels)
+        self._cat1_unseen, self._cat2_unseen = cat1_spec.unseen, cat2_spec.unseen
+        self._pairs = [(lev1, lev2) for lev1 in self._non_base1 for lev2 in self._non_base2]
+        if not self._pairs:
+            raise ValueError(
+                f"CategoricalInteraction {self.cat1_name}:{self.cat2_name} "
+                "produced 0 pairs — at least one parent has only 1 level."
+            )
+
+    def _place_cells(
+        self,
+        seen: NDArray[np.bool_],
+        cat1_spec: Any,
+        cat2_spec: Any,
+        blank_pairs: Callable[[], NDArray[np.intp]],
+        alias_prune: bool = True,
+    ) -> None:
+        """NEON: Keep a column for each pair the rows identify, and record the others.
+
+        ``seen`` marks the pairs with a row, each parent's base level first. ``blank_pairs`` gives
+        the distinct codes ``i * (n_2 + 2) + j`` of rows where a parent reads its average, which
+        has index -1 in the first parent and ``n_2 + 1`` in the second.
+        """
         # Prune the cells this fit cannot identify, as Categorical.build pins levels
         # with no effective rows:
         # * empty cells (no positive-weight row): identically zero columns that each add
@@ -2585,71 +2624,46 @@ class CategoricalInteraction:
         #   independent unseen shift that moves a cell.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
-        self._all_pairs = list(self._pairs)
-        self._pruned_pairs = []
-        self._open_blanks_at_fit = None
-        self._grid_to_col = None
-        positive = (
-            np.ones(len(codes), bool) if sample_weight is None else np.asarray(sample_weight) > 0
-        )
-        # Record every observed cell, including base-level cells not represented by fitted columns.
-        # Blank rows reading an averaged categorical parent belong to no cell.
-        blank1, blank2 = off_every_level(cat1_spec, x_cat1), off_every_level(cat2_spec, x_cat2)
-        out = blank1 | blank2
-        cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
-        seen = np.bincount(cells, minlength=(len(self._non_base1) + 1) * (nb2 + 1)) > 0
+        self._all_pairs, n_pairs = list(self._pairs), len(self._pairs)
+        self._pruned_pairs, self._open_blanks_at_fit, self._grid_to_col = [], None, None
         self._seen_cells_at_fit = np.flatnonzero(seen)
-        seen = seen.reshape(-1, nb2 + 1)
-        grid_occupied = seen[1:, 1:].ravel()
-        if bool(grid_occupied.any()):
-            drop = ~grid_occupied
-            nested = np.r_[
-                seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
-            ]
-            pruned = alias_prune and nested.any()
-            if pruned and (reads_average(cat1_spec) or reads_average(cat2_spec)):
-                width, cells = nb2 + 2, np.flatnonzero(grid_occupied)
-                at1, at2 = np.where(blank1, -1, idx1 + 1), np.where(blank2, nb2 + 1, idx2 + 1)
-                met = np.unique((at1 * width + at2)[positive & out])
-                blanks = main_rows(
-                    (cat1_spec, [self._base1, *self._non_base1, LEVEL], met // width),
-                    (cat2_spec, [self._base2, *self._non_base2, LEVEL], met % width),
-                )[:, 1:]
-                shifts = _unseen_shifts(nested, blanks)
-                self._open_blanks_at_fit = _open_blanks(shifts, cat1_spec, cat2_spec)
-            if pruned and (positive & out).any():
-                mains = cells // nb2, len(self._non_base1) + cells % nb2
-                drop[cells[_copied_cells(shifts, *mains)]] = True
-            elif pruned:
-                grid = np.arange(n_pairs).reshape(-1, nb2)
-                lines = [*grid, *grid.T]
-                for level in np.flatnonzero(nested):
-                    drop[lines[level][grid_occupied[lines[level]]][-1]] = True
-            kept = np.flatnonzero(~drop)
-            if len(kept) == 0:
-                # The alias rule would empty the block (e.g. a fully nested
-                # one-cell grid).  Keep the occupied cells and let the solver
-                # resolve the aliasing at runtime.
-                kept = np.flatnonzero(grid_occupied)
-            if len(kept) < n_pairs:
-                remap = np.full(n_pairs, -1, dtype=np.intp)
-                remap[kept] = np.arange(len(kept), dtype=np.intp)
-                codes = np.where(codes >= 0, remap[np.maximum(codes, 0)], -1)
-                self._grid_to_col = remap
-                self._pruned_pairs = [self._pairs[i] for i in range(n_pairs) if remap[i] < 0]
-                self._pairs = [self._pairs[i] for i in kept]
-                n_pairs = len(kept)
-
-        # Report the width this term spans alongside the emitted width (the
-        # identifiable rank).  Whether the group-lasso ``sqrt(p_g)`` weight and the df
-        # ledger price the rank (``group_pricing="rank"``, default) or the spanned width
-        # is the builder's decision (``_predictor_compiler._priced_group_dimension``).
-        return GroupInfo(
-            columns=None,
-            n_cols=n_pairs,
-            cat_codes=codes,
-            penalty_width=len(self._all_pairs),
-        )
+        grid_occupied, nb2 = seen[1:, 1:].ravel(), len(self._non_base2)
+        if not grid_occupied.any():
+            return
+        drop = ~grid_occupied
+        nested = np.r_[
+            seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
+        ]
+        pruned, met = alias_prune and nested.any(), np.empty(0, dtype=np.intp)
+        if pruned and (reads_average(cat1_spec) or reads_average(cat2_spec)):
+            width, met = nb2 + 2, blank_pairs()
+            blanks = main_rows(
+                (cat1_spec, [self._base1, *self._non_base1, LEVEL], met // width),
+                (cat2_spec, [self._base2, *self._non_base2, LEVEL], met % width),
+            )[:, 1:]
+            shifts = _unseen_shifts(nested, blanks)
+            self._open_blanks_at_fit = _open_blanks(shifts, cat1_spec, cat2_spec)
+        if len(met):
+            cells = np.flatnonzero(grid_occupied)
+            mains = cells // nb2, len(self._non_base1) + cells % nb2
+            drop[cells[_copied_cells(shifts, *mains)]] = True
+        elif pruned:
+            grid = np.arange(n_pairs).reshape(-1, nb2)
+            lines = [*grid, *grid.T]
+            for level in np.flatnonzero(nested):
+                drop[lines[level][grid_occupied[lines[level]]][-1]] = True
+        kept = np.flatnonzero(~drop)
+        if len(kept) == 0:
+            # The alias rule would empty the block (e.g. a fully nested
+            # one-cell grid).  Keep the occupied cells and let the solver
+            # resolve the aliasing at runtime.
+            kept = np.flatnonzero(grid_occupied)
+        if len(kept) < n_pairs:
+            remap = np.full(n_pairs, -1, dtype=np.intp)
+            remap[kept] = np.arange(len(kept), dtype=np.intp)
+            self._grid_to_col = remap
+            self._pruned_pairs = [self._pairs[i] for i in range(n_pairs) if remap[i] < 0]
+            self._pairs = [self._pairs[i] for i in kept]
 
     def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """This table's corners for a cap on ``parent`` that reaches it (``_reach.Corners``).
