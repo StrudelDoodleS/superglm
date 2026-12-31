@@ -1,13 +1,13 @@
 """Smoothing-parameter search for ``cluster=`` fits under cluster-level shared noise.
 
 ``settle`` starts from REML's smoothing parameters and adjusts them until each curve matches the
-noise its clusters show, refitting as it goes. ``Rows`` fits the coefficient mode at given
-smoothing parameters; ``curves_of`` lists the smoothing components, ``inside_columns`` flags
+noise its clusters show, refitting as it goes. ``curves_of`` lists the smoothing components, ``inside_columns`` flags
 levels lying within one cluster (or one run under ``horizon=``), ``whole_factors`` gives the
 noise factor each smoothing parameter was chosen with, and ``bends_told`` flags curves whose
 penalised part carries data information beside the other columns.
 
-Not here: the fitted mode (``reml.cluster_mode``), cluster noise measurement
+Not here: ``SuperGLM``'s fit at given smoothing (``model.cluster_rows``), the fitted mode
+(``reml.cluster_mode``), cluster noise measurement
 (``reml.cluster_noise``), errors of levels within one cluster (``reml.cluster_inside``), pre-fit
 checks and fit publication (``model.cluster_ops``), the persisted object readers ask
 (``model.shared_noise``), and the smoothing-estimation allowance (``reml.cluster_allowance``).
@@ -18,42 +18,35 @@ Fasiolo, *Biometrics* 73, 2017) scaled by its curve's noise factor ``c``, with u
 penalty ``S``:
     lambda <- phi c (lambda tr(S_lambda^- S) - lambda tr(A^-1 S)) / (b' S b).
 The fixed-working-weight step evaluated at REML's optimum against REML's own dispersion
-(``_reml_dispersion``) is subtracted at every iteration, while the search uses the rows' Pearson
+(``reml_dispersion``) is subtracted at every iteration, while the search uses the rows' Pearson
 dispersion ``phi``; unit noise factors therefore reproduce REML's solution when the rows' noise
 matches what REML assumed. In a random effect or factor smooth with multi-cluster levels of
 degrees of freedom ``f``, all single-cluster levels together count as ``1 / (1 + f)`` of a level
 in these sums (``_Curve.weighed``), since each mixes its own effect with its cluster's noise.
+
+NEON: ``settle`` serves any model that offers it ``Refits``; it goes from a ``Start`` to a
+``Found``. A ``Mode`` may hold several rows for each row of the model, one per link predictor
+(``reml.stacked_rows``).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
-from functools import cached_property
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._lambda_box import LAMBDA_FLOOR, LambdaBox
-from superglm.distributions import scale_is_known
-from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
+from superglm._lambda_box import LambdaBox
+from superglm.group_matrix import DesignMatrix
 from superglm.reml.cluster_allowance import likeliest
-from superglm.reml.cluster_mode import Mode, Part, has_levels
+from superglm.reml.cluster_mode import Mode, Part
 from superglm.reml.cluster_noise import Clusters, Noise, measure, noise_factors, told_by
 from superglm.reml.penalty_algebra import (
-    build_penalty_matrix,
     penalty_component_dense_matrix,
     penalty_component_quadratic,
     penalty_logdet,
-)
-from superglm.solvers.centered_system import _FisherDataReuse, _InitialDataReuse
-from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
-from superglm.solvers.irls_direct import fit_irls_direct
-from superglm.solvers.mode_score import (
-    centred_warm_start,
-    linear_predictor,
-    mode_certification_bar,
 )
 
 # Stop when each log smoothing parameter would move under 0.5%, or its curve has under 0.01 df
@@ -64,148 +57,11 @@ _MOST_STEPS = 100
 # at 1 whenever the largest move grows.
 _PATIENCE = 10
 # Penalised-part df threshold below which a curve is effectively straight.
-_STRAIGHT = 0.01
+STRAIGHT = 0.01
 # Share of the df its penalty can take that a curve must keep for the rows to inform it. In 372 random
 # models, some with several penalties on one curve, it was at most 2e-8 where they do not (rounding
 # alone) and at least 6e-5 where they do.
 TOLD = 1e-6
-
-
-# ── a fit at given smoothing ──────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class Rows:
-    """Fixed inputs and reuse caches shared across fixed-smoothing coefficient fits."""
-
-    design: DesignMatrix
-    y: NDArray[np.float64]
-    weights: NDArray[np.float64]
-    offset: NDArray[np.float64] | None
-    distribution: Any
-    link: Any
-    groups: list
-    penalties: list
-    weight_semantics: str
-    bar: float
-    pirls_tol: float
-    max_pirls_iter: int
-    #: Cached data cross-products, reused while working weights are bit-for-bit identical.
-    kept: _FisherDataReuse = field(default_factory=_FisherDataReuse)
-    begun: _InitialDataReuse = field(default_factory=_InitialDataReuse)
-    levels_kept: dict = field(default_factory=dict)
-
-    def fit(self, lambdas: Mapping[str, float], near) -> tuple[Any, Mode]:
-        """Fit the penalised mode at ``lambdas`` from ``near`` and return ``(result, Mode)``."""
-        cache: dict[str, Any] = {}
-        beside = has_levels(self.design)
-        solved = fit_irls_direct(
-            X=self.design,
-            y=self.y,
-            weights=self.weights,
-            family=self.distribution,
-            link=self.link,
-            groups=self.groups,
-            lambda2=dict(lambdas),
-            offset=self.offset,
-            reml_penalties=self.penalties,
-            beta_init=near.beta,
-            intercept_init=float(near.intercept),
-            _centred_init=centred_warm_start(near),
-            max_iter=self.max_pirls_iter,
-            tol=self.pirls_tol,
-            convergence="mode_score",
-            _mode_bar=self.bar,
-            return_xtwx=True,
-            cache_out=cache,
-            compute_rank_info=False,
-            # Beside a random effect Mode builds its own sums; otherwise it uses the solver inverse.
-            direct_solve="auto" if beside else "gram",
-            separation="record",
-            weight_semantics=self.weight_semantics,
-            _fisher_data_reuse=self.kept,
-            _initial_data_reuse=self.begun,
-            # No downstream reader here needs compensated centred-intercept accuracy.
-            _compensate_centred_intercept=False,
-        )
-        mode = self._mode(lambdas, solved[0], None if beside else solved[1], cache)
-        return solved[0], mode.without(self.unseen(mode))
-
-    @cached_property
-    def _sizes(self) -> list[tuple[slice, float]]:
-        """Return ``(slice, penalty_trace)`` in ``(intercept, slopes)`` for each curve component."""
-        found = []
-        for each in self.penalties:
-            matrix = self.design.group_matrices[each.group_index]
-            if not isinstance(matrix, CategoricalGroupMatrix):
-                size = float(np.trace(penalty_component_dense_matrix(each, matrix)))
-                found.append((slice(1 + each.group_sl.start, 1 + each.group_sl.stop), size))
-        return found
-
-    def unseen(self, mode: Mode) -> NDArray[np.bool_]:
-        """Flag columns of ``(intercept, slopes)`` belonging to curves with no real data variation.
-
-        A curve on a constant column (or crossed with a constant number) is straight even at
-        ``LAMBDA_FLOOR``; excluding its columns stops floating-point rounding from driving the
-        shared-noise step.
-        """
-        spread = mode.spread
-        rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
-        found, unit = np.zeros(len(spread), dtype=bool), spread[0] / rows
-        for at, size in self._sizes:
-            found[at] |= np.sum(spread[at]) <= _STRAIGHT * LAMBDA_FLOOR * unit * size
-        return found
-
-    def _mode(self, lambdas, result, slopes, cache) -> Mode:
-        """Build a ``Mode`` from the solved fit.
-
-        Uses the solver inverse ``slopes``, or solves out the widest random effect when ``None``.
-        """
-        width = 1 + int(self.design.p)
-        penalty = np.zeros((width, width))
-        penalty[1:, 1:] = build_penalty_matrix(
-            list(self.design.group_matrices),
-            self.groups,
-            dict(lambdas),
-            width - 1,
-            reml_penalties=self.penalties,
-        )
-        score, curvature = _score_and_curvature(self, result)
-        phi = 1.0 if scale_is_known(self.distribution) else float(result.phi)
-        beta = np.asarray(result.beta, dtype=np.float64)
-        if slopes is None:
-            return Mode.beside_levels(
-                self.design, score, curvature, beta, penalty, phi, self.levels_kept
-            )
-        inverse, data = np.zeros((2, width, width))
-        inverse[0, 0], data[0, 0] = 1.0 / float(cache["sum_W"]), float(cache["sum_W"])
-        inverse[1:, 1:], data[1:, 1:] = slopes, cache["centered_XtWX"]
-        centre = cache["centre_pair"]
-        return Mode.solved(self.design, centre, score, curvature, beta, inverse, data, penalty, phi)
-
-
-def _score_and_curvature(rows: Rows, result) -> tuple[NDArray, NDArray]:
-    """Compute per-row weighted score and Fisher curvature, zeroing zero-weight rows."""
-    from superglm._family_link import working_mean
-    from superglm.inference.sandwich import _observed_score_and_curvature
-    from superglm.solvers.irls_state import working_eta
-    from superglm.solvers.working_rows import fisher_working_weights
-
-    raw = linear_predictor(rows.design, result, rows.offset)
-    eta = working_eta(rows.distribution, rows.link, raw, rows.weights)
-    mu = np.asarray(working_mean(rows.distribution, rows.link, eta), dtype=np.float64)
-    curvature = fisher_working_weights(
-        distribution=rows.distribution, link=rows.link, mu=mu, eta=eta, sample_weight=rows.weights
-    )
-    unit = _observed_score_and_curvature(rows.distribution, rows.link, rows.y, mu, eta)
-    if unit is None:
-        slope = np.asarray(rows.link.deriv_inverse(eta), dtype=np.float64)
-        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-            each = (rows.y - mu) * slope / np.asarray(rows.distribution.variance(mu))
-    else:
-        each = unit[0]
-    on = (rows.weights > 0.0) & (curvature > 0.0)
-    return np.where(on, rows.weights * each, 0.0), np.where(on, curvature, 0.0)
 
 
 # ── the curves ────────────────────────────────────────────────────────────────
@@ -341,68 +197,96 @@ def inside_columns(design, groups, clusters: Clusters) -> NDArray[np.bool_]:
 # ── the search ────────────────────────────────────────────────────────────────
 
 
-def settle(
-    model,
-    best,
-    clusters: Clusters,
-    *,
-    y,
-    sample_weight,
-    offset_arr,
-    penalties: Sequence,
-    estimated: set[str],
-    pirls_tol: float,
-    max_pirls_iter: int,
-    reml_tol: float | None,
-    profile: dict,
-):
-    """Adjust ``best`` from REML's smoothing to the smoothing implied by cluster noise factors.
+class Refits(Protocol):
+    """NEON: what the search asks of a model: its curves, and a fit at given smoothing.
 
-    Records step count and settlement status in ``profile``; if the search does not settle, the
-    returned result is marked unconverged.
+    ``design`` holds the matrix of each of ``penalties`` at its ``group_index``. ``fit`` starts from
+    an earlier fit; ``unseen`` flags the columns of ``(intercept, slopes)`` whose curve sees no
+    variation, ``inside`` those of levels that lie within one cluster; ``reml_dispersion`` is the
+    dispersion that REML's own smoothing rests on, in the units of ``Mode.phi``.
     """
-    rows = Rows(
-        model._dm,
-        np.asarray(y, dtype=np.float64),
-        np.asarray(sample_weight, dtype=np.float64),
-        offset_arr,
-        model._distribution,
-        model._link,
-        model._groups,
-        list(best.reml_penalties or penalties),
-        model_weight_semantics(model),
-        mode_certification_bar(reml_tol),
-        pirls_tol,
-        max_pirls_iter,
-    )
-    inside = inside_columns(rows.design, rows.groups, clusters)
-    curves = curves_of(rows.design, rows.penalties, inside)
-    free = np.array([curve.name in estimated for curve in curves], dtype=bool)
+
+    @property
+    def design(self) -> DesignMatrix: ...
+
+    @property
+    def penalties(self) -> list: ...
+
+    def fit(self, lambdas: Mapping[str, float], near: Any) -> tuple[Any, Mode]: ...
+
+    def unseen(self, mode: Mode) -> NDArray[np.bool_]: ...
+
+    def inside(self, clusters: Clusters) -> NDArray[np.bool_]: ...
+
+    def reml_dispersion(self, start: Start, mode: Mode) -> float: ...
+
+
+@dataclass(frozen=True)
+class Start:
+    """NEON: REML's answer, from which the search starts.
+
+    ``fit`` is the coefficient fit at ``lambdas`` (what ``Refits.fit`` starts from);
+    ``estimated`` names the smoothing parameters to search; where REML did not converge its step
+    at ``lambdas`` is not taken off. ``limited`` names curves never smoothed less than here, and not
+    restarted when straight: curves of a parameter whose likelihood flattens towards a limit
+    (size, tail, power), where the bare step has no objective that stops it on the way.
+    """
+
+    lambdas: Mapping[str, float]
+    fit: Any
+    estimated: Set[str]
+    converged: bool = True
+    box: LambdaBox = field(default_factory=LambdaBox)
+    limited: Set[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Found:
+    """NEON: where the search stopped: every smoothing parameter, the last fit, the refits after
+    the start, and whether it settled."""
+
+    lambdas: dict[str, float]
+    fit: Any
+    steps: int
+    settled: bool
+
+
+def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
+    """NEON: Adjust ``start`` from REML's smoothing to the one the cluster noise factors imply.
+
+    ``clusters`` labels the model's rows, however many rows its ``Mode`` holds for each. Returns
+    ``None`` when no smoothing parameter is estimated.
+    """
+    curves = curves_of(rows.design, rows.penalties, rows.inside(clusters))
+    free = np.array([curve.name in start.estimated for curve in curves], dtype=bool)
     if not np.any(free):
-        return best
+        return None
     judged = [curve.judged for curve in curves]
-    weights = np.array([float(best.lambdas[curve.name]) for curve in curves])
-    result, mode = rows.fit(best.lambdas, best.pirls_result)
+    weights = np.array([float(start.lambdas[curve.name]) for curve in curves])
+    result, mode = rows.fit(start.lambdas, start.fit)
+    clusters = clusters.repeated(mode.design.n // len(clusters.codes))
     unseen = rows.unseen(mode)
     free &= [not np.all(unseen[curve.at]) for curve in curves]
-    box = best.lambda_box if isinstance(best.lambda_box, LambdaBox) else LambdaBox()
-    most = np.full(len(curves), box.ceiling)
+    limited = free & [curve.name in start.limited for curve in curves]
+    least = np.where(limited, weights, start.box.floor)
+    most = np.full(len(curves), start.box.ceiling)
     for j in np.flatnonzero(free).tolist():
-        most[j] = _straight(mode, curves[j], box.ceiling)
+        most[j] = _straight(mode, curves[j], start.box.ceiling)
     neutral = np.zeros(len(curves))
-    if best.converged:
+    if start.converged:
         own = _step(rows, mode, curves, weights, None, free)[0]
-        own += np.log(_reml_dispersion(model, rows, best, mode) / mode.phi)
+        own += np.log(rows.reml_dispersion(start, mode) / mode.phi)
         neutral = np.where(
-            (weights < most) & (weights > 2.0 * box.floor), np.clip(own, -1.0, 1.0), 0.0
+            (weights < most) & (weights > 2.0 * start.box.floor), np.clip(own, -1.0, 1.0), 0.0
         )
     noise = measure(mode, clusters, judged)[0]
     straight = free & (weights >= most)
-    if np.any(straight):
+    most = np.where(limited, np.maximum(most, least), most)
+    if np.any(straight & ~limited):
         # Steps back from a straight line are small whatever the curve, and the noise a cluster
         # shares can hide a curve from REML, so a straight one starts where it is likeliest.
         parts = [curve.whole for curve in curves]
-        for j in np.flatnonzero(straight).tolist():
+        for j in np.flatnonzero(straight & ~limited).tolist():
             found = likeliest(mode, parts, weights, j, mode.phi * float(noise.factor[j]))
             weights[j] = min(found, most[j])
         result, mode = rows.fit(_named(curves, weights), result)
@@ -410,7 +294,7 @@ def settle(
     free &= bends_told(rows, mode, curves, weights)
     at = np.log(np.where(free, weights, 1.0))
     seen = at
-    search, steps = _Search(np.log(box.floor), np.log(np.where(free, most, 1.0)), free), 0
+    search, steps = _Search(np.log(least), np.log(np.where(free, most, 1.0)), free), 0
     while True:
         if at is not seen and steps >= _PATIENCE:
             noise, seen = measure(mode, clusters, judged)[0], at
@@ -432,36 +316,7 @@ def settle(
         weights = np.where(free, np.exp(at), weights)
         result, mode = rows.fit(_named(curves, weights), result)
         steps += 1
-    lambdas = {**best.lambdas, **_named(curves, weights)}
-    profile["shared_noise_steps"], profile["shared_noise_settled"] = steps, settled
-    return replace(
-        best,
-        lambdas=lambdas,
-        pirls_result=result,
-        converged=bool(best.converged) and settled,
-        lambda_history=[*(best.lambda_history or ()), dict(lambdas)],
-        termination_reason="shared_noise_settled" if settled else "shared_noise_unsettled",
-        bound_pressure=(),
-        objective=None,
-        stop_evidence=None,
-    )
-
-
-def _reml_dispersion(model, rows: Rows, best, mode: Mode) -> float:
-    """Return the dispersion REML used for ``best``'s smoothing, or ``mode.phi`` if none applies."""
-    from superglm.model.reml_finalize import profiled_likelihood_scale
-
-    if scale_is_known(rows.distribution):
-        return mode.phi
-    found, _ = profiled_likelihood_scale(
-        model,
-        y=rows.y,
-        sample_weight=rows.weights,
-        lambdas=best.lambdas,
-        reml_penalties=rows.penalties,
-        pirls_result=best.pirls_result,
-    )
-    return mode.phi if found is None else float(found)
+    return Found({**start.lambdas, **_named(curves, weights)}, result, steps, settled)
 
 
 def _little(move: NDArray[np.float64], room: NDArray[np.float64]) -> bool:
@@ -485,7 +340,7 @@ class _Search:
     #: Maximum multiplier on a single rule step; near a straight curve each step shrinks slower.
     _LONGEST = 200.0
 
-    def __init__(self, low: float, high: NDArray[np.float64], free: NDArray[np.bool_]) -> None:
+    def __init__(self, low: NDArray, high: NDArray, free: NDArray[np.bool_]) -> None:
         self.low, self.high, self.free = low, high, free
         self.last: tuple[NDArray, NDArray] | None = None
         self.length = np.ones(len(free))
@@ -521,7 +376,7 @@ def _named(curves: Sequence[_Curve], weights) -> dict[str, float]:
 
 
 def _straight(mode: Mode, curve: _Curve, ceiling: float) -> float:
-    """Return the smoothing parameter leaving ``_STRAIGHT`` df in the curve's penalised part.
+    """Return the smoothing parameter leaving ``STRAIGHT`` df in the curve's penalised part.
 
     Evaluated on the curve's own columns alone, which can only overstate df, so the full fit
     never retains more df. Returns ``ceiling`` when no penalty direction carries data
@@ -535,11 +390,11 @@ def _straight(mode: Mode, curve: _Curve, ceiling: float) -> float:
     for _ in range(60):
         middle = 0.5 * (low + high)
         left = float(np.sum(1.0 / (1.0 + np.exp(middle) * values)))
-        low, high = (middle, high) if left > _STRAIGHT else (low, middle)
+        low, high = (middle, high) if left > STRAIGHT else (low, middle)
     return float(np.exp(high))
 
 
-def bends_told(rows: Rows, mode: Mode, curves: Sequence[_Curve], weights) -> NDArray[np.bool_]:
+def bends_told(rows: Refits, mode: Mode, curves: Sequence[_Curve], weights) -> NDArray[np.bool_]:
     """Flag curves whose penalised part carries data information beside the other columns.
 
     Returns ``False`` where the penalised part keeps at most ``TOLD`` of the df its penalty can
@@ -559,13 +414,13 @@ def bends_told(rows: Rows, mode: Mode, curves: Sequence[_Curve], weights) -> NDA
     return found
 
 
-def _step(rows, mode, curves, weights, noise, free) -> tuple[NDArray, NDArray]:
+def _step(rows: Refits, mode, curves, weights, noise, free) -> tuple[NDArray, NDArray]:
     """Compute clamped log-lambda moves (within +-4) and df headroom ``room`` in that direction.
 
     Scales each REML Fellner--Schall step using ``noise`` (or unit factors when ``noise`` is
     ``None``). ``room`` is the df left in the penalised part when smoothing increases and the df
     taken by the penalty when smoothing decreases, so a nearly straight curve that should bend
-    does not stop early. Downward moves are zeroed once taken df falls below ``_STRAIGHT``.
+    does not stop early. Downward moves are zeroed once taken df falls below ``STRAIGHT``.
     """
     ranks = penalty_logdet(_named(curves, weights), rows.penalties).gradient
     move, room = np.zeros(len(curves)), np.zeros(len(curves))
@@ -585,6 +440,6 @@ def _step(rows, mode, curves, weights, noise, free) -> tuple[NDArray, NDArray]:
         wanted = mode.phi * total / max(float(size), 1e-300)
         move[j] = np.clip(np.log(wanted / weights[j]), -4.0, 4.0)
         room[j] = max(rest if move[j] > 0.0 else taken, 0.0)
-        if move[j] < 0.0 and taken < _STRAIGHT:
+        if move[j] < 0.0 and taken < STRAIGHT:
             move[j] = 0.0
     return move, room

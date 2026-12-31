@@ -68,9 +68,9 @@ from superglm.features.points import finds_points
 from superglm.links import resolve_link
 from superglm.model import fit_method, runtime_canonicalize
 from superglm.model.cluster_ops import (
+    clusters_of,
     held_out_together,
     publish_shared_noise,
-    read_clusters,
     refuse_unsupported,
     warn_shared_noise,
 )
@@ -412,7 +412,7 @@ def _fit_ncv_in_workspace(
     y, sample_weight, offset = model_build_design_matrix(model, X, y, sample_weight, offset)
     sample_weight, offset = _store_fit_arrays(model, sample_weight, offset, y)
     _clear_fit_inference_caches(model)
-    clusters = read_clusters(model, X, sample_weight)
+    clusters = clusters_of(model, X, sample_weight)
     if clusters is not None:
         refuse_unsupported(model)
     _refuse_constrained_terms(model)

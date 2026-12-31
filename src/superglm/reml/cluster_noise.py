@@ -93,6 +93,11 @@ class Clusters:
     horizon: int = 1
     every: bool = False
 
+    def repeated(self, count: int) -> Clusters:
+        """NEON: the labels with each row written ``count`` times running, for a ``Mode`` that holds
+        ``count`` rows for each row of the model."""
+        return self if count == 1 else replace(self, codes=np.repeat(self.codes, count))
+
     @property
     def run(self) -> int:
         """Labels summed per run: 1 without overlap, or ``2 * horizon`` up to half the labels."""
@@ -365,7 +370,9 @@ def _runs(sums: Iterator[NDArray[np.float64]], run: int) -> Iterator[NDArray[np.
     yield np.cumsum(ahead - behind, axis=0)
 
 
-def shares(mode: Mode, clusters: Clusters) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+def shares(
+    mode: Mode, clusters: Clusters, *, weight: NDArray[np.float64] | None = None
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Return each cluster's share of any predicted mean as ``(pull, squares)``.
 
     Each row of ``pull`` over ``(centred intercept, all slopes)`` gives how far a design row's
@@ -374,11 +381,16 @@ def shares(mode: Mode, clusters: Clusters) -> tuple[NDArray[np.float64], NDArray
     ``horizon=``, runs of labels replace clusters and are scaled by ``sqrt(alike) / cover`` so
     that count holds. Past ``_SHARE_ROWS`` clusters, ``pull`` bins several clusters per row
     while ``squares`` keeps the exact unbinned ``pull' pull``.
+
+    NEON: ``weight`` says how much each row of ``mode`` gains, times its curvature, when the mean
+    moves by one; the default is one predictor's, the curvature. For one of several predictors it is
+    ``StackedRows.weight``: the shares then sum to one for that predictor and to zero for the others.
     """
+    weight = mode.curvature if weight is None else weight
     width, spread, met = len(mode.data), Spread.empty(mode), 0
     pull = np.zeros((_SHARE_ROWS, width + mode.levels.count))
     level = np.arange(mode.levels.count)
-    for total in _runs(_cluster_sums(mode, clusters.merged, mode.curvature), clusters.cover):
+    for total in _runs(_cluster_sums(mode, clusters.merged, weight), clusters.cover):
         own, at = total[:, width:], np.broadcast_to(level, (len(total), len(level)))
         change = (total[:, :width] + own @ mode.carry[:-1]) @ mode.inverse
         own = own * mode.pull[:-1]
