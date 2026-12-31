@@ -514,29 +514,28 @@ def cluster_curvature(
 ) -> NDArray[np.float64]:
     """NEON: Return each row's packed predictor curvature for ``cluster=``, never negative.
 
-    Expected curvature; between the first parameter and those of the spread (``is_spread``) its mean
+    Expected curvature. Where every parameter after the first is a spread (``is_spread``), its mean
     with the observed one, in ``evaluation``: the average information of Gilmour, Thompson and
     Cullis (*Biometrics* 51, 1995). Leaving a cluster out of a constant log spread changes it by
     ``-log(1 - x) / 2``; a step with expected curvature gives ``x / 2``, with observed
-    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. Classes
-    and shares (``layout.labelled``) are all alike and keep the expected one. A row that
+    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. A row that
     comes out negative takes its nearest non-negative matrix, every parameter measured in its own
-    expected curvature so that units decide nothing. ``TweedieLSS`` takes the nearest matrix to its
+    expected curvature so that units decide nothing. Beside a shape or a tail the mean is no use: the
+    rows tell those barely apart from the spread, most rows come out negative, and making them
+    non-negative adds information that no row has. ``TweedieLSS`` takes the nearest matrix to its
     observed rows, each parameter scaled to keep its total. Raises as ``require_cluster_curvature``.
     """
     from superglm.distributional.layout import is_spread, labelled
 
     require_cluster_curvature(family, plan)
-    pairs, provider = packed_pairs(len(links)), expected_information_provider(family, plan)
-    left, right = np.array(pairs).T
-    own = np.flatnonzero(left == right)
+    provider = expected_information_provider(family, plan)
     if provider is None:
         return _with_the_same_total(evaluation.curvature_packed)
     natural = provider.expected_information_natural(theta, plan)
     expected = transform_natural_information(natural, eta, links)
-    averaged = np.array([k == 0 or is_spread(each) for k, each in enumerate(family.parameters)])
-    averaged &= not labelled(family)
-    share = 0.5 * (averaged[left] & averaged[right])
-    size = np.sqrt(expected[:, own])
-    mixed = expected + share * (evaluation.curvature_packed - expected)
+    if labelled(family) or not all(is_spread(each) for each in family.parameters[1:]):
+        return expected
+    left, right = np.array(packed_pairs(len(links))).T
+    size = np.sqrt(expected[:, left == right])
+    mixed = 0.5 * (expected + evaluation.curvature_packed)
     return _semidefinite_rows(mixed, np.where(size > 0.0, size, 1.0))

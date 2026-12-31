@@ -52,7 +52,8 @@ class Predictor:
     ``shift`` is the public shift less that. ``curvature`` is the predictor's on each row,
     ``weight`` what ``shares`` takes, and ``marks`` names the groups whose columns indicate levels
     (``marks_levels``); on squeezed rows (``SuperGLM.update``), it also includes single columns with
-    at most two real values. ``constant`` says whether it has an intercept.
+    at most two real values. ``constant`` says whether it has an intercept; without one its columns
+    are not centred, and ``average`` holds their means on the rows.
     """
 
     intercept: int
@@ -66,6 +67,7 @@ class Predictor:
     marks: frozenset[str]
     weight: NDArray[np.float64] | None = None
     constant: bool = True
+    average: NDArray[np.float64] | None = None
 
     @property
     def at(self) -> slice | NDArray[np.intp]:
@@ -224,8 +226,12 @@ def shared_noise_of(
     # The model judges the levels within one cluster.
     pull[:, inside], squares[inside], squares[:, inside] = 0.0, 0.0, 0.0
     share = Shares(_frozen(pull), _frozen(squares), fit.clusters.alike, its.constant)
-    middle = np.append(1.0, centre)
+    average = centre if its.average is None else its.average
+    middle = np.append(1.0, average)
     carried = _carried(fit, its, share, middle)
+    # Without an intercept a curve's average and its shape move together: a predicted mean has the
+    # clusters of its own row.
+    slopes = _slopes(fit, its, carried, average) if its.constant else ()
     own = range(its.slopes.start, its.slopes.stop)
     mine = {curve.name: j for j, curve in enumerate(fit.curves) if curve.at.start in own}
     owned: dict[str, tuple[str, ...]] = {}
@@ -244,7 +250,7 @@ def shared_noise_of(
         tests=_frozen(_uncentred(tests, -its.shift)),
         scatter=_frozen(_uncentred(fit.left_out.covariance[at][:, at], centre)),
         clusters=carried,
-        means=MeanFreedom(share, _slopes(fit, its, carried, centre), middle),
+        means=MeanFreedom(share, slopes, middle),
         silent=alone.moved,
         alone=alone,
         steps=steps,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import pickle
 import warnings
 from types import SimpleNamespace
 
@@ -78,15 +79,93 @@ def test_diagnose_reads_a_settled_search_as_a_normal_end(monkeypatch):
     frame, y, model, _ = _fitted()
     report = model.diagnose()
     assert report.fit_status == "converged_certified"
+    assert model.smoothing_certified_ and model.training_telemetry().smoothing_certified
     assert not [each for each in report.findings if each.priority_tier <= 3]
     assert any("noise measured from the clusters" in said for said in report.coverage)
     monkeypatch.setattr(cluster_search, "_MOST_STEPS", 1)
     with pytest.warns(sg.ConvergenceWarning, match="Refit with fewer basis functions"):
         stopped = _model().fit_reml(frame, y)
     (found, *_) = stopped.diagnose().findings
-    assert found.code == "fit.not_converged"
+    assert found.code == "fit.not_converged" and stopped.smoothing_certified_ is False
     assert "still changing the smoothing" in found.interpretation
     assert "fewer basis functions" in found.actions[0].question
+
+
+def test_blank_rows_of_one_label_are_not_blamed_on_other_terms():
+    """NEON: The summary said that other terms already determine those rows, and offered a remedy."""
+    frame, y = _book()
+    on = (frame["label"] == 0) & (np.arange(len(y)) % 3 == 0)
+    curve, frame = sg.s("row", k=5, missing="level"), frame.assign(row=frame["row"].mask(on))
+    model = _fit(frame, y, location=[curve], scale=[])
+    said = " ".join(model.summary()["note"])
+    assert "rests on a single cluster" in said and "already determine" not in said
+
+
+def test_a_broken_lines_points_take_the_labels_behind_their_own_knots():
+    """NEON: Three labels reach past the last knot but one, and the whole line had their two degrees
+    of freedom. ``SuperGLM`` reports the knots, on the same fit."""
+    rng, label = np.random.default_rng(7), np.repeat(np.arange(LABELS), 12)
+    x = np.where(label < 3, rng.uniform(0.0, 1.0, len(label)), rng.uniform(0.0, 0.7, len(label)))
+    frame, y = pd.DataFrame({"label": label, "x": x}), x + 0.5 * rng.standard_normal(LABELS)[label]
+    y, line = (
+        y + 0.5 * rng.standard_normal(len(label)),
+        sg.term("x", sg.Piecewise(breaks=[0.3, 0.7])),
+    )
+    its = _fit(frame, y, location=[line], scale=[]).term_inference("location", "x")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        glm = sg.SuperGLM(family="gaussian", terms=[line], cluster="label").fit_reml(frame, y)
+    own = glm.term_inference("x")
+    with np.errstate(invalid="ignore"):
+        reach = (its.upper - its.effect) / its.se
+        knots = (np.log(own.ci_upper) - own.log_relativity) / own.se_log_relativity
+    np.testing.assert_allclose(reach[[0, -1]], knots[[0, -1]], rtol=1e-6)
+    before, after = (its.x > 0.31) & (its.x < 0.7), its.x > 0.7
+    np.testing.assert_allclose(reach[before], knots[2], rtol=0.01)
+    assert reach[after][0] < 1.1 * knots[2]  # From one knot's to the other's without a step.
+    assert np.max(reach[after]) <= knots[3] * (1 + 1e-9)
+
+
+@pytest.mark.parametrize("horizon", [None, 2])
+def test_curve_check_reads_the_clusters_of_the_fit_as_superglm_does(horizon):
+    """NEON: It took the labels' noise for a curve too small, unless they were given again."""
+    rng, label = np.random.default_rng(11), np.repeat(np.arange(80), 8)
+    frame = pd.DataFrame({"label": label, "day": rng.random(80)[label]})
+    y = rng.poisson(np.exp(1.0 + 0.8 * rng.standard_normal(80)[label])).astype(float)
+    weight, curve = np.where(np.arange(len(y)) % 7, 1.0, 0.0), sg.s("day", n_knots=3)
+    options = {"cluster": "label", "horizon": horizon}
+    model = sg.SuperLSS(sg.PoissonLS(), mean=[curve], **options)
+    model.fit_reml(frame, y, sample_weight=weight)
+    glm = sg.SuperGLM(family="poisson", terms=[curve], **options)
+    glm.fit_reml(frame, y, sample_weight=weight)
+    found, wanted = model.curve_check(), glm.curve_check()
+    columns = ["saves", "saves_se"]
+    np.testing.assert_allclose(found[columns], wanted[columns], rtol=1e-3)
+    assert np.isfinite(found["saves"][0]) and found["note"][0] == wanted["note"][0]
+    with pytest.raises(RuntimeError, match="Pass cluster="):
+        pickle.loads(pickle.dumps(model)).curve_check()
+
+
+def test_a_wider_interval_leaves_the_mean_and_the_draws_as_they_are():
+    """NEON: Student's t stretches the draws for the ends only. Where a stretched one has no mean
+    under the link, the row lost its unstretched mean, spread and draws too."""
+    rng, label = np.random.default_rng(9), np.repeat(np.arange(4), 30)
+    x = rng.uniform(0.0, 1.0, len(label))
+    root = np.maximum(0.5 + 0.8 * x + 0.12 * rng.standard_normal(4)[label], 0.25)
+    y, law = rng.gamma(10.0, root**-2.0 / 10.0), sg.GammaLS()
+    mean = law.mean("x", link=sg.PowerLink(-0.5))
+    model = sg.SuperLSS(law, mean, scale=[], cluster="label")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(pd.DataFrame({"label": label, "x": x}), y)
+    rows, draws = pd.DataFrame({"x": [-0.4, 0.5]}), model.posterior_draws(1000, seed=42)
+    ask = {"draws": draws, "return_draws": True}
+    narrow, kept = model.posterior_bounds(rows, ("parameter", "mean"), level=0.5, **ask)
+    with pytest.warns(UserWarning, match="ends are NaN"):
+        wide, again = model.posterior_bounds(rows, ("parameter", "mean"), level=0.95, **ask)
+    np.testing.assert_array_equal(wide[["mean", "sd"]], narrow[["mean", "sd"]])
+    np.testing.assert_array_equal(again, kept)
+    assert np.isnan(wide["lower"][0]) and np.all(np.isfinite(wide.iloc[1])) and np.all(kept > 0.0)
 
 
 def test_the_python_text_makes_the_same_model():

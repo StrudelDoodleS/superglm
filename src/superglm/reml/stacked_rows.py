@@ -18,6 +18,7 @@ Gaussian location-scale model so; the factor carries predictors whose curvatures
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -91,14 +92,31 @@ class StackedRows(DesignMatrix):
         return self.factor[:, k].ravel()
 
     @cached_property
-    def middles(self) -> list[NDArray[np.float64]]:
+    def averages(self) -> list[NDArray[np.float64]]:
         """NEON: each predictor's column means, weighted by its own curvature."""
         found = []
         for k, state in enumerate(self.states):
-            own = self.own_curvature(k) * (state.intercept_index is not None)
+            own = self.own_curvature(k)
             total = float(np.sum(own))
             found.append(state.design.rmatvec(own) / (total if total > 0.0 else 1.0))
         return found
+
+    @cached_property
+    def middles(self) -> list[NDArray[np.float64]]:
+        """NEON: what each predictor's columns are centred by: their means, beside an intercept."""
+        return [
+            average * (state.intercept_index is not None)
+            for average, state in zip(self.averages, self.states, strict=True)
+        ]
+
+    @cached_property
+    def turn(self) -> NDArray[np.float64]:
+        """NEON: the map from coefficients of the centred columns to those of the columns."""
+        turn = np.eye(self.p)
+        for middle, state in zip(self.middles, self.states, strict=True):
+            if state.intercept_index is not None:
+                turn[state.intercept_index, self.slopes(state)] = -middle
+        return turn
 
     @cached_property
     def _leaves(self) -> list[tuple]:
@@ -158,11 +176,7 @@ class StackedRows(DesignMatrix):
         from superglm.distributional.solver.assembly import grouped_curvature
 
         whole = grouped_curvature(self.layout, curvature.T, factors=factors)
-        turn = np.eye(self.p)
-        for middle, state in zip(self.middles, self.states, strict=True):
-            if state.intercept_index is not None:
-                turn[state.intercept_index, self.slopes(state)] = -middle
-        found = turn.T @ whole @ turn
+        found = self.turn.T @ whole @ self.turn
         if np.any(np.diag(whole) > _CENTRED_AFTER * np.diag(found)):
             found = sum((rows.T @ rows for rows in self.pieces()), np.zeros_like(whole))
         return 0.5 * (found + found.T)
@@ -194,6 +208,7 @@ def stacked_mode(
     beta: NDArray[np.float64],
     penalty: NDArray[np.float64],
     factors: PassFactors | None = None,
+    tilt: NDArray[np.float64] | None = None,
 ) -> Mode:
     """NEON: Return the ``Mode`` of all predictors at ``beta``, a fit at the penalty ``penalty``.
 
@@ -204,7 +219,8 @@ def stacked_mode(
     predictor's intercept is the one of its centred columns (``StackedRows.middles``). The
     likelihood is complete, so ``phi`` is 1. ``Mode.beta`` holds 0 for the intercepts, as for a
     response of mean zero: no error depends on them. ``factors`` keeps the terms' weight-free
-    products between the modes of one search.
+    products between the modes of one search. ``tilt`` is what the fit's criterion adds to the score
+    of each coefficient beside the rows and the penalty.
     """
     factor, residual = row_factor(score, curvature)
     design = StackedRows(layout, factor)
@@ -215,4 +231,6 @@ def stacked_mode(
     slopes = np.array(beta, dtype=np.float64)
     slopes[[s.intercept_index for s in layout.predictors if s.intercept_index is not None]] = 0.0
     centre, ones = (np.zeros(design.p), None), np.ones(design.n)
-    return Mode.solved(design, centre, residual.ravel(), ones, slopes, inverse, data, bordered, 1.0)
+    solved = design, centre, residual.ravel(), ones, slopes, inverse, data, bordered, 1.0
+    own = None if tilt is None else np.append(0.0, design.turn.T @ tilt)
+    return replace(Mode.solved(*solved), tilt=own)

@@ -171,6 +171,16 @@ class StackedLayout:
             tilt += 0.5 * float((held - centre) @ bend @ (held - centre))
         return tilt
 
+    def tilt_slopes(self, coefficients: NDArray) -> NDArray[np.float64]:
+        """NEON: Return the slopes of ``tilt`` along the ``held`` columns, 0 where it has none."""
+        if self.held_slopes is None:
+            return np.zeros(len(self.held))
+        slopes = np.nan_to_num(self.held_slopes)
+        if self.held_bend is not None:
+            bend, centre = self.held_bend
+            slopes = slopes + bend @ (coefficients[list(self.held)] - centre)
+        return slopes
+
     def without_estimate(
         self,
         state: PredictorState,

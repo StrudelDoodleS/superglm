@@ -1634,7 +1634,7 @@ def posterior_bounds(
         if read == 0 and getattr(fitted.family, "mean_needs_law", False):
             its = its | np.isnan(theta_hat)  # A law-dependent mean needs every parameter finite.
         outside_hat = outside_hat & its
-    no_value = outside_hat.any(axis=1)
+    no_value, no_ends = outside_hat.any(axis=1), np.zeros(n_observations, dtype=bool)
     lost_parameters = outside_hat.any(axis=0)
     undetermined = undetermined_rows(fitted, frame, read, robust=draws.covariance_kind == "robust")
     loose = open_at_an_end(fitted, frame, offsets)
@@ -1686,8 +1686,9 @@ def posterior_bounds(
     def keep(
         rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_], ends_only: bool = False
     ) -> None:
-        """Summarise ``rows``, whose draws are the rows of ``values``."""
-        no_value[rows] |= lost
+        """Summarise ``rows``, whose draws are the rows of ``values``. NEON: stretched draws give the
+        ends only, so a row that they alone lose keeps its mean, spread and draws."""
+        (no_ends if ends_only else no_value)[rows] |= lost
         values = np.where(lost[:, None], np.nan, values) if lost.any() else values
         if not callable(quantity):
             if not np.all(answered(values) | lost[:, None]):
@@ -1776,16 +1777,17 @@ def posterior_bounds(
     blank = no_value | undetermined | no_law
     for summary in summaries.values():
         summary[blank] = np.nan
+    for end in ("lower", "upper"):
+        summaries[end][no_ends] = np.nan
     if quantity_draws is not None:
         quantity_draws[:, blank] = np.nan
-    if np.any(no_value):
-        _warn_no_posterior_value(
-            fitted,
-            no_value,
-            lost_parameters,
-            "their posterior summaries are NaN",
-            draws=True,
-        )
+    no_ends &= ~no_value
+    for rows, what in (
+        (no_value, "their posterior summaries are NaN"),
+        (no_ends, "NEON: their lower and upper ends are NaN"),
+    ):
+        if np.any(rows):
+            _warn_no_posterior_value(fitted, rows, lost_parameters, what, draws=True)
 
     bounds = pd.DataFrame({"estimate": estimate, **summaries}, index=row_index(X, n_observations))
     if return_draws:

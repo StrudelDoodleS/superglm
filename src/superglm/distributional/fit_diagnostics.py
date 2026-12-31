@@ -784,7 +784,6 @@ def _analyze_authority(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindin
         or smoothing.matched_certified
         # The exact face alone is reported by the smoothing findings, not as a failed check.
         or smoothing.certified_on_exact_face
-        or smoothing.convergence_reason in _NOISE_ENDS
     ):
         return ()
     source_mismatches = sum(
@@ -2276,7 +2275,7 @@ def _fit_status(context: _LSSDiagnosticContext) -> str:
         (context.fitted_result.converged, context.terminal_fit.converged, smoothing.converged)
     ):
         return "not_converged"
-    if smoothing.matched_certified or smoothing.convergence_reason in _NOISE_ENDS:
+    if smoothing.matched_certified:
         return "converged_certified"
     return "converged_exact_face" if smoothing.certified_on_exact_face else "converged_uncertified"
 

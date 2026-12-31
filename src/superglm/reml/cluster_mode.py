@@ -124,6 +124,8 @@ class Mode:
     ``design``, ``centre``, ``data`` (``H_oo``), ``penalty`` (``S_oo``) and ``inverse`` (``C^+``)
     are over ``o`` with the intercept centred at no level; ``beta`` holds all slopes; ``score``
     and ``curvature`` are per row in solver units; ``phi`` is the row dispersion in the same units.
+    NEON: ``tilt`` is what the fit's criterion adds to the score of each column of ``o`` beside the
+    rows and the penalty, or ``None``.
     """
 
     design: DesignMatrix
@@ -136,6 +138,7 @@ class Mode:
     penalty: NDArray[np.float64]
     phi: float
     levels: Levels
+    tilt: NDArray[np.float64] | None = None
 
     @classmethod
     def solved(cls, design, centre, score, curvature, beta, inverse, data, penalty, phi) -> Mode:
@@ -291,7 +294,8 @@ class Mode:
         high, low = self.centre
         total = float(np.sum(self.score))
         slopes = self.design.rmatvec(self.score) - (high if low is None else high + low) * total
-        return self.told @ self._fitted + np.concatenate([[total], slopes])
+        found = self.told @ self._fitted + np.concatenate([[total], slopes])
+        return found if self.tilt is None else found + self.tilt
 
     @cached_property
     def _fitted(self) -> NDArray[np.float64]:

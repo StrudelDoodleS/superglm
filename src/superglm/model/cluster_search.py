@@ -161,12 +161,15 @@ def _root(penalty: NDArray[np.float64]) -> NDArray[np.float64]:
     return (axes[:, seen] * np.sqrt(values[seen])).T
 
 
-def inside_columns(design, groups, clusters: Clusters) -> NDArray[np.bool_]:
+def inside_columns(
+    design, groups, clusters: Clusters, instead: str = "use basis='fs'"
+) -> NDArray[np.bool_]:
     """Flag columns of ``(intercept, slopes)`` whose level lies within a single cluster.
 
     With overlapping responses, that means a single run of consecutive labels left out together.
     Applies to random effects and factor smooths. Raises ``ValueError`` for a ``basis="sz"``
     factor smooth with such a level, because its coefficients do not map one-to-one to levels.
+    NEON: ``instead`` ends that message with what the model at hand can do.
     """
     from superglm._group_matrix._group_matrix_core import FactorSmoothGroupMatrix
     from superglm.inference._sandwich_prior import GROUPED
@@ -187,7 +190,7 @@ def inside_columns(design, groups, clusters: Clusters) -> NDArray[np.bool_]:
                 span = "one cluster" if clusters.run == 1 else f"one run of {clusters.run} labels"
                 raise ValueError(
                     f"cluster= does not yet support {group.feature_name!r}: a factor smooth with "
-                    f"basis='sz' requires every level to span more than {span}; use basis='fs'."
+                    f"basis='sz' requires every level to span more than {span}; {instead}."
                 )
             continue
         inside[1 + group.start : 1 + group.end] = np.repeat(~apart, group.size // matrix.n_levels)

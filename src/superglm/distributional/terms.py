@@ -373,7 +373,8 @@ class _BlankContrast:
 
     ``shown`` is true when the fit identifies the contrast; ``runs_off`` is true when
     the reference value (base level or a two-value numeric's zero) is separated.
-    ``own`` records whether the blank-row indicator coefficient alone is identified.
+    ``own`` records whether the blank-row indicator coefficient alone is identified. NEON: ``alone``
+    is true when the contrast rests on a single cluster of a ``cluster=`` fit.
     """
 
     columns: NDArray[np.intp]
@@ -381,6 +382,7 @@ class _BlankContrast:
     shown: bool
     runs_off: bool
     own: bool = True
+    alone: bool = False
 
     @property
     def read(self) -> NDArray[np.intp]:
@@ -1133,7 +1135,12 @@ def _blank_contrast(
     rows = np.array([row, np.eye(1, len(row), len(row) - 1)[0]])
     rows = DesignRows(rows, np.arange(len(row)), (), len(row))
     shown, own = ~_opened(fitted, columns, rows, robust=robust)
-    return _BlankContrast(columns, row, spec._blank.fitted and bool(shown), runs_off, bool(own))
+    alone, shared = False, None if robust else shared_of(fitted)
+    if shared is not None:
+        wide = replace(rows, columns=columns, width=len(fitted.coefficients))
+        alone = bool(shared.unjudged(wide)[0])
+    shown = spec._blank.fitted and bool(shown)
+    return _BlankContrast(columns, row, shown, runs_off, bool(own), alone)
 
 
 def _missing_level(
@@ -1465,7 +1472,10 @@ def _prepare_term_effect(
     critical: float | NDArray[np.float64] = float(stats.norm.isf(0.5 * resolved_alpha))
     each = blank_freedom = None
     if shared is not None:
-        each = _point_freedom(shared, read, design, levels is not None)
+        if isinstance(spec, Piecewise):
+            each = _knot_freedom(shared, read, design)
+        else:
+            each = _point_freedom(shared, read, design, levels is not None)
         critical = critical_value(resolved_alpha, each)
         if at_blank is not None:
             blank_freedom = shared.freedom(at_blank[1].read)
@@ -1550,6 +1560,18 @@ def _point_freedom(
     if not levels:
         return np.full(design.shape[0], np.min(own, initial=np.inf))
     return np.min(np.where(np.asarray(design) != 0.0, own, np.inf), axis=1, initial=np.inf)
+
+
+def _knot_freedom(shared: JointNoise, read: NDArray, design: DesignRows) -> NDArray[np.float64]:
+    """NEON: ``_point_freedom`` of a broken line. At a knot, those of its own coefficient; between two,
+    their reciprocals weighed by each one's share of the variance, as a predicted mean has them
+    (``MeanFreedom.of``)."""
+    rows, at = np.asarray(design), read
+    if read.ndim == 2:
+        rows, at = rows @ read.T, np.arange(len(read))
+    part = np.abs((rows @ shared.errors[np.ix_(at, at)]) * rows)
+    whole, below = np.sum(part, axis=1), part @ (1.0 / shared.each_freedom(at))
+    return np.divide(whole, below, out=np.full(len(rows), np.inf), where=below > 0.0)
 
 
 def _term_effect_from_covariance(
@@ -1940,10 +1962,13 @@ def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
 
 
 def _tested_columns(prepared: _PreparedTermTest) -> NDArray[np.intp]:
-    """NEON: Return the layout's coefficients that a term's test reads."""
-    if prepared.contrasts is not None:
-        return np.flatnonzero(np.any(prepared.contrasts != 0.0, axis=1))
-    return np.arange(prepared.term_slice.start, prepared.term_slice.stop)
+    """NEON: Return the layout's coefficients that a term's test reads, those of its ``identified``
+    levels where some are not tested."""
+    own, read = prepared.identified, prepared.contrasts
+    if read is not None:
+        return np.flatnonzero(np.any((read if own is None else read[:, own]) != 0.0, axis=1))
+    columns = np.arange(prepared.term_slice.start, prepared.term_slice.stop)
+    return columns if own is None else columns[own]
 
 
 def _term_test_from_covariance(
@@ -1984,8 +2009,6 @@ def _term_test_from_covariance(
         block = prepared.contrasts.T @ (matrix @ prepared.contrasts)
     beta, shared, at = prepared.beta, prepared.shared, prepared.term_slice
     columns = _tested_columns(prepared)
-    if prepared.contrasts is None and identified is not None:
-        columns = columns[identified]
     if identified is not None:
         beta, block = beta[identified], block[np.ix_(identified, identified)]
     if prepared.at_blank is not None:
@@ -2328,6 +2351,7 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
         read: dict[Any, tuple] = {}
         rows: dict[Any, str] = {}
         reach: dict[Any, float] = {}
+        alone: list[Any] = []
         for name, spec in predictor.compiled.specs.items():
             if getattr(spec, "_blank", None) is None or getattr(spec, "_base_level", 0) == LEVEL:
                 continue
@@ -2344,7 +2368,8 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
                 if _all_blocks(fitted, state.name, name)[-1] != name:
                     row = f"{row}[{LEVEL}]"
             read[name], rows[name] = (spec, level, beta[contrast.columns]), row
-        said = blank_notes(read, reach, counted=counted)
+            alone += [name] if contrast.alone else []
+        said = blank_notes(read, reach, counted=counted, alone=alone)
         notes |= {rows[name]: note for name, note in said.items()}
     return notes
 

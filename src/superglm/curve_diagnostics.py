@@ -116,6 +116,10 @@ NOT_RETAINED = (
     "{0} discarded the design and response that curve_check() reads; "
     "{1} before calling curve_check()."
 )
+_LABELS_LOST = (
+    "NEON: this model was fitted with cluster={!r}, and a model restored from a file does not carry "
+    "the rows that hold its labels. Pass cluster= one label for each row of the fit."
+)
 EDITED = (
     "Model was edited by hand or rescored on other rows, so its scores are not those of a fit; "
     "refit before calling curve_check()."
@@ -1386,6 +1390,7 @@ def glm_curve_check(model: Any, *, k: int | None = None, cluster: Any = None) ->
 
 def _lss_book(model: Any, cluster: Any) -> _Book:
     from superglm.distributional.smoothing.initialization import has_second_start
+    from superglm.model.cluster_ops import read_clusters
 
     fitted = model._require_fitted()
     state = fitted.fit_state
@@ -1409,6 +1414,14 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
     clusters = None
     if cluster is not None:
         clusters = retained_clusters(cluster, weights)
+    elif model._cluster is not None:
+        if model._training_frame is None:
+            raise RuntimeError(_LABELS_LOST.format(model._cluster))
+        # As ``_glm_book`` reads them.
+        frame = model._training_frame, weights.values
+        own = read_clusters(*frame, model._cluster, model._horizon)
+        assert own is not None
+        clusters = normalize_clusters(own.codes // own.run, weights.values)
 
     def predictor(index: int) -> _Predictor:
         layout, declared = state.layout.predictors[index], state.compiled_predictors[index]

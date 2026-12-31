@@ -102,7 +102,8 @@ def refuse_unsupported(
                 "without cluster=."
             )
         refuse_rules([f"{state.name}:{name}" for name in ruled_terms(state.groups, specs)])
-        inside = inside_columns(state.design, state.groups, clusters)[1:]
+        merge = "drop the term, or merge such levels"
+        inside = inside_columns(state.design, state.groups, clusters, merge)[1:]
         thin = {g.feature_name: None for g in state.groups if np.any(inside[g.sl])}
         if thin:
             span = "one cluster" if clusters.run == 1 else f"one run of {clusters.run} labels"
@@ -257,6 +258,7 @@ class LssRows:
                 specs=specs,
                 interactions=crossed,
                 shift=-design.middles[k],
+                average=design.averages[k],
                 curvature=design.own_curvature(k),
                 marks=level_groups(state, {**specs, **crossed}),
                 weight=design.weight(k),
@@ -273,7 +275,10 @@ class LssRows:
         rows = self.family, self._whole, moved, fit.theta, fit.eta, links
         beta = np.asarray(fit.coefficients)
         sums = moved.score_eta, cluster_curvature(*rows)
-        return stacked_mode(self.layout, *sums, beta, penalty, self._session.pass_factors())
+        tilt = np.zeros(len(beta))
+        tilt[list(near.layout.held)] = -near.layout.tilt_slopes(beta)
+        factors = self._session.pass_factors()
+        return stacked_mode(self.layout, *sums, beta, penalty, factors, tilt)
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]:
         """NEON: ``unseen_columns``, each parameter against the curvature its own rows bring."""
@@ -467,10 +472,7 @@ def _to_public(layout: StackedLayout, design: StackedRows) -> NDArray[np.float64
     """NEON: Return the map from the mode's coefficients, whose intercepts are at each parameter's
     column means, to the layout's; directions without an estimate stay put, as in the fit's own
     covariance (``StackedLayout.informed``)."""
-    turn = np.eye(layout.n_coefficients)
-    for middle, state in zip(design.middles, layout.predictors, strict=True):
-        if state.intercept_index is not None:
-            turn[state.intercept_index, design.slopes(state)] = -middle
+    turn = np.array(design.turn)
     if layout.informed is not None:
         at, holds, _ = layout.informed
         turn[at] = holds @ turn[at]
@@ -478,7 +480,15 @@ def _to_public(layout: StackedLayout, design: StackedRows) -> NDArray[np.float64
 
 
 def _turned(covariance: NDArray[np.float64], turn: NDArray[np.float64]) -> NDArray[np.float64]:
+    """NEON: Return ``turn @ covariance @ turn.T``.
+
+    A variance no larger than the rounding of what it adds up is none: a coefficient that one
+    cluster settles, such as an intercept at a base level seen in that cluster only.
+    """
     found = turn @ covariance @ turn.T
+    size = np.abs(turn) @ np.sqrt(np.maximum(np.diag(covariance), 0.0))
+    none = np.diag(found) <= len(turn) * np.finfo(np.float64).eps * size**2
+    found[none], found[:, none] = 0.0, 0.0
     found = 0.5 * (found + found.T)
     found.setflags(write=False)
     return found

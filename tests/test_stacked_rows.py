@@ -12,6 +12,7 @@ from functools import cache
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.linalg import eigh
 from scipy.special import digamma, polygamma
 
 import superglm as sg
@@ -19,6 +20,7 @@ from superglm.distributional.family import ObservationContract
 from superglm.distributional.observation import ResponseBounds
 from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.solver.derivatives import require_cluster_curvature
+from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.model.cluster_finish import Finished, Predictor, shared_noise_of
 from superglm.model.cluster_search import Start, curves_of, settle
@@ -221,16 +223,50 @@ def test_a_gamma_rows_curvature_averages_its_closed_forms():
     assert np.mean(whole) > 0.5
 
 
-@pytest.mark.parametrize("name", ["NegativeBinomialLS", "GeneralizedParetoLSS"])
-def test_a_size_and_a_tail_keep_expected_curvature(name):
-    fit = _fitted(name)
+def _expected(fit):
+    """NEON: every row's packed expected curvature at the fit."""
     theta = np.column_stack(_parameters(fit))
-    natural = fit.family.expected_information_natural(theta, fit.plan)[:, 2]
-    slope = fit.links[1].deriv_inverse(fit.links[1].link(theta[:, 1]))
-    found = fit.rows_at(fit.beta)[1][:, 2]
-    same = np.isclose(found, natural * slope**2, rtol=1e-9)
-    assert np.mean(same) > 0.5  # The others took their nearest matrix without negative directions.
-    assert np.all(found >= natural * slope**2 * (1 - 1e-9))
+    slope = [link.deriv_inverse(link.link(own)) for link, own in zip(fit.links, theta.T)]
+    natural = fit.family.expected_information_natural(theta, fit.plan)
+    a, b = np.array(packed_pairs(len(slope))).T
+    return natural * np.array(slope)[a].T * np.array(slope)[b].T
+
+
+@pytest.mark.parametrize("name", ["NegativeBinomialLS", "GeneralizedParetoLSS", "StudentTLSS"])
+def test_a_family_with_a_size_or_a_tail_keeps_expected_curvature(name):
+    fit = _fitted(name)
+    wanted = _expected(fit)
+    np.testing.assert_allclose(fit.rows_at(fit.beta)[1], wanted, atol=1e-9 * np.max(wanted))
+
+
+@pytest.mark.parametrize(
+    ("name", "theta"),
+    [
+        ("GaussianLS", [0.0, 1.0]),
+        ("GammaLS", [3.0, 0.5]),
+        ("LogNormalLS", [3.0, 0.8]),
+        ("BetaLSS", [0.03, 8.0]),
+        ("LomaxLSS", [2.0, 5.0]),
+        ("TwoPieceNormalLSS", [0.0, 1.0, 0.3]),
+        ("SHASHLSS", [0.0, 1.0, 0.2, 0.9]),
+        ("BoxCoxTLSS", [3.0, 0.3, 0.3, 8.0]),
+    ],
+)
+def test_rows_add_up_to_the_information_their_family_has(name, theta):
+    """NEON: The spread's block averaged with the observed curvature and a tail's or a skew's not,
+    most rows of the last four came out negative, and their nearest matrices held up to six times
+    the information along directions those families barely tell apart: errors 40 times too small."""
+    law, ranks = getattr(sg, name)(), (np.arange(2000) + 0.5) / 2000
+    y = law.quantile(ranks, np.tile(theta, (len(ranks), 1)))
+    model = sg.SuperLSS(law, **{each.name: [] for each in law.parameters})
+    fit = StackedFit(model.fit(pd.DataFrame({"x": ranks}), y))
+    a, b = np.array(packed_pairs(len(theta))).T
+    found, wanted = np.empty((2, len(theta), len(theta)))
+    for total, rows in ((found, fit.rows_at(fit.beta)[1]), (wanted, _expected(fit))):
+        total[a, b] = total[b, a] = np.sum(rows, axis=0)
+    size = np.sqrt(np.diag(wanted))
+    ratio = eigh(found / size / size[:, None], wanted / size / size[:, None], eigvals_only=True)
+    assert 0.95 < ratio[0] and ratio[-1] < 1.05
 
 
 def test_a_tweedie_parameter_keeps_its_total_observed_curvature():
@@ -267,13 +303,20 @@ def _in_unit(fit, unit):
 
 
 def test_the_responses_unit_does_not_move_the_curvature():
-    """NEON: rows far out in Student's t have negative curvature and take their nearest matrix:
-    nearest whatever the response is measured in."""
-    fit, unit = _fitted("StudentTLSS"), 1e3
-    scaled = _in_unit(fit, unit)
+    """NEON: Some rows of a log-normal have negative curvature and take their nearest matrix: nearest
+    whatever the response, and so the root of its mean, is measured in."""
+    _, frame, response = _book()
+    law, unit = sg.LogNormalLS(), 1e6
+    mean = law.mean(sg.s("day", k=5), link=sg.PowerLink(0.5))
+    model = sg.SuperLSS(law, mean, scale=[sg.s("row", k=5)])
+    fit = StackedFit(model.fit(frame, response["GammaLS"], lambdas=3.0))
+    scaled = StackedFit.__new__(StackedFit)
+    scaled.__dict__.update(fit.__dict__, y=unit * fit.y, beta=np.array(fit.beta))
+    scaled.beta[fit.layout.predictors[0].coefficient_slice] *= unit**0.5
+    scaled.plan = fit.family.bind_likelihood(scaled.y, fit.plan.weights, fit.plan.observation)
     found, wanted = scaled.rows_at(scaled.beta)[1], fit.rows_at(fit.beta)[1]
-    columns = np.array([unit**-2, 1 / unit, 1 / unit, 1.0, 1.0, 1.0])
-    np.testing.assert_allclose(found / columns, wanted, rtol=0, atol=1e-9 * np.max(wanted))
+    size = np.array([1 / unit, unit**-0.5, 1.0])
+    np.testing.assert_allclose(found / size, wanted, rtol=0, atol=1e-9 * np.max(wanted))
 
 
 def test_leaving_a_label_out_of_a_constant_spread_is_right_to_second_order():

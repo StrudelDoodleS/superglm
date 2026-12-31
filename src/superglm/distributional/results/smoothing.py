@@ -336,6 +336,13 @@ class DistributionalEFSResult:
 
     @property
     def matched_certified(self) -> bool:
+        """NEON: Whether the search ended on its own strict check and no term on an exact face.
+
+        Under ``cluster=`` the search goes on from REML's answer and settles by its own step, so what
+        REML's rounds showed says nothing about it.
+        """
+        if self.convergence_reason == "shared_noise_settled":
+            return self.converged and self.coefficient_converged
         return self.terminal_fit.coefficient_face is None and self._certified_beside_face()
 
     @property

@@ -19,7 +19,7 @@ from scipy import stats
 
 import superglm as sg
 from superglm._frame import as_eager_frame
-from superglm.distributional import cluster_fit
+from superglm.distributional import cluster_fit, splice
 from superglm.distributional import model as model_module
 from superglm.distributional.link_predictors import link_predictors
 from superglm.distributional.prediction_design import map_design_blocks
@@ -348,6 +348,22 @@ def test_the_level_of_a_spread_is_where_fit_reml_puts_it():
     assert log_scale[0] > log_scale[1] + 0.005
 
 
+def test_the_allowance_for_the_smoothing_starts_at_the_fit(monkeypatch):
+    """NEON: The unpenalised columns of a spread sit on the LAML criterion, so their score is not
+    the penalty's alone. Left out, it moved the curves the allowance starts from, a spread's by 4%."""
+    kept, build = [], cluster_fit.stacked_mode
+    monkeypatch.setattr(
+        cluster_fit, "stacked_mode", lambda *rows: kept.append(build(*rows)) or kept[-1]
+    )
+    frame, y = _book()
+    _fit(frame, y, scale=[sg.term("row", sg.Numeric()), sg.s("day", k=6)])
+    mode = kept[-1]
+    size = np.sqrt(np.maximum(np.diag(mode.told + mode.penalty), 1.0))
+    away = mode.right - (mode.told + mode.penalty) @ mode._fitted
+    assert np.max(np.abs(mode.tilt)) > 1.0
+    np.testing.assert_allclose((away / size)[1:], 0.0, atol=1e-4)  # Column 0 is empty.
+
+
 def test_a_tail_curve_is_never_smoothed_less_than_reml_smoothed_it(monkeypatch):
     seen = []
     real = cluster_search.settle
@@ -555,6 +571,31 @@ def test_a_level_without_an_error_has_none_in_the_summary_and_widens_no_band():
         assert effect.critical_value < stats.t.ppf(1 - 0.025 / 3, 10)
 
 
+def test_a_base_level_seen_on_one_label_costs_the_other_terms_nothing():
+    """NEON: The label settles the spread's intercept too, whose variance, none, came out as a
+    rounding below zero: draws, plots and the bands of every other term then raised."""
+    frame, y, _ = _seen_on(1)
+    kind = sg.cat("kind", base="d")
+    model = _fit(frame, y, location=[sg.s("day", k=6), kind], scale=[kind])
+    size, at = np.diag(model.covariance_), model._model.layout.predictors[1].intercept_index
+    assert size[at] == 0.0 <= np.min(size)
+    assert np.all(np.isfinite(model.posterior_draws(20).coefficients))
+    assert np.all(model.term_inference("location", "day").se > 0.0)
+
+
+def test_a_level_beside_its_own_slopes_is_tested_on_the_labels_of_the_others():
+    """NEON: With a slope for each level, one that a single label settles took the test's degrees of
+    freedom down to its own, and the test came out blank."""
+    frame, y, _ = _seen_on(1)
+    each = sg.interaction(sg.NumericCategorical("row", "kind"))
+    terms = [sg.cat("kind"), sg.term("row", sg.Numeric()), each]
+    test = _fit(frame, y, location=terms, scale=[]).term_test("location", "kind")
+    without = frame["kind"] != "d"
+    rest = _fit(frame[without], y[without], location=terms, scale=[])
+    assert test.rank == 2.0
+    assert test.p_value == pytest.approx(rest.term_test("location", "kind").p_value, rel=0.2)
+
+
 def test_a_level_seen_on_few_labels_takes_their_degrees_of_freedom():
     frame, y, on = _seen_on(4)
     model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
@@ -631,6 +672,31 @@ def test_a_parameter_through_the_origin_reaches_as_far_at_every_size():
     equal = (4 * 0.01 + 4) ** 2 / (4 * 0.01**2 + 4)  # The labels' information on the slope.
     reach = (its["mean_upper"] - its["mean"]) / error
     np.testing.assert_allclose(reach, stats.t.ppf(0.975, equal - 1), rtol=1e-6)
+
+
+@pytest.mark.parametrize("term", ["re", "cat and slope"])
+def test_a_level_seen_on_few_labels_is_as_wide_without_an_intercept(term):
+    """NEON: Without an intercept the columns are not centred, and their means were taken for zero:
+    every level of a random effect then shared one count, and a level beside a slope far from its
+    origin took the slope's."""
+    frame, y, on = _seen_on(3)
+    law, frame = sg.GaussianLS(), frame.assign(far=100.0 + frame["row"])
+    terms = [sg.re("kind")] if term == "re" else [sg.cat("kind"), sg.term("far", sg.Numeric())]
+    location, y = law.location(*terms, intercept=False), y + 2.0 * on
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(law, location, scale=[], cluster="label").fit_reml(frame, y)
+        its = model.mean_interval(frame)
+        error = model.predict_link(frame, se_fit=True)[1]["location"]
+        effect = model.term_inference("location", "kind", simultaneous=False)
+    reach, rare = ((its["mean_upper"] - its["mean"]) / error).to_numpy(), effect.levels.index("d")
+    shown = np.flatnonzero(effect.se)
+    level = dict(zip(shown, ((effect.upper - effect.effect)[shown] / effect.se[shown])))
+    for few, others in (
+        (np.min(reach[on]), np.max(reach[~on])),
+        (level.pop(rare), max(level.values())),
+    ):
+        assert few > stats.t.ppf(0.975, 3) and others < stats.t.ppf(0.975, 10)
 
 
 @pytest.mark.parametrize("name", ["b", "scale", "power", "size"])
@@ -744,7 +810,7 @@ def _refused():
     inside = {"mean": curve, "scale": [sg.re("label")]}
     yield "a level inside a label", sg.GammaLS(), inside, {}, "'scale:label'"
     crossed = sg.interaction(sg.FactorSmooth("row", group="label", basis="sz"))
-    yield "sz curves inside labels", sg.GammaLS(), {"mean": ["row", crossed]}, {}, "basis='sz'"
+    yield "sz curves inside labels", sg.GammaLS(), {"mean": ["row", crossed]}, {}, "merge such"
     rule = [sg.s("day", k=5, constraint=sg.Constraint.fit.increasing)]
     yield "a rule in the fit", sg.GammaLS(), {"scale": rule}, {}, "scale:day"
     after = [sg.s("day", k=5, constraint=sg.Constraint.postfit.increasing)]
@@ -785,8 +851,11 @@ def test_too_many_coefficients_for_the_memory_are_refused(monkeypatch):
         _fit(frame, y)
 
 
-def test_a_splice_refuses_a_piece_with_clusters():
-    body = sg.SuperLSS(sg.GammaLS(), mean=[], cluster="label")
-    tail = sg.SuperLSS(sg.GeneralizedParetoLSS(), scale=[])
-    with pytest.raises(ValueError, match="splice does not support cluster="):
-        sg.Splice.from_models(body=body, tail=tail, threshold=2.0, method="layer")
+@pytest.mark.parametrize("piece", ["body", "tail", "exceedance"])
+def test_a_splice_refuses_a_piece_with_clusters(piece):
+    own = {name: {"cluster": "label"} if name == piece else {} for name in splice._PIECES}
+    body = sg.SuperLSS(sg.GammaLS(), mean=[], **own["body"])
+    tail = sg.SuperLSS(sg.GeneralizedParetoLSS(), scale=[], **own["tail"])
+    above = sg.SuperGLM(family="binomial", terms=[sg.s("day")], **own["exceedance"])
+    with pytest.raises(ValueError, match=f"splice does not support cluster=.*{piece}"):
+        sg.Splice.from_models(body=body, tail=tail, exceedance=above, threshold=2.0)

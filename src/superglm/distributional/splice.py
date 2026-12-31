@@ -1216,8 +1216,8 @@ class Splice:
                 f"got {type(tail).__name__}."
             )
         _check_tail(tail.family)
-        for role, piece in (("body", body), ("tail", tail)):
-            if piece._cluster is not None:
+        for role, piece in zip(_PIECES, (body, tail, exceedance), strict=True):
+            if getattr(piece, "_cluster", None) is not None:
                 raise ValueError(
                     f"NEON: a splice does not support cluster= (its {role} was made with "
                     f"cluster={piece._cluster!r}): a cluster's rows lie on both sides of the threshold "
