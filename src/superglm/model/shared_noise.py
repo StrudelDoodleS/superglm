@@ -214,7 +214,7 @@ class SharedNoise:
     curves).
 
     ``clusters`` gives equal clusters per entry of ``(intercept, slopes)`` (index 0 is the
-    overall mean), infinite for a curve that other columns repeat and for a random effect or factor
+    overall mean), infinite for a curve spanned by other columns and for a random effect or factor
     smooth level inside one cluster (whose error comes from the model or the term's other levels).
     ``means`` computes degrees of freedom for predicted means, including the printed intercept.
     ``alone`` holds directions settled by one cluster (or one run under ``horizon=``), and

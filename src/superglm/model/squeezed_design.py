@@ -230,7 +230,11 @@ def _mixes_blanks(spec: Any) -> bool:
 def _marks_values(
     layout: Layout, rows: SqueezedRows, every: Mapping[Hashable, Any], part: _Part
 ) -> bool:
-    """Return whether ``part`` marks levels or is a single column of at most two real values."""
+    """Return whether ``part`` indicates levels or is a single column of at most two real values.
+
+    Level blocks count even under ``missing="average"``; for a single-column plain block, present
+    special-level and blank rows each count as an extra value beside those tracked in ``rows``.
+    """
     first, found, level = layout.first(part.name), every[part.name], part.block.group.level
     if part.block.kind == "levels":
         return True

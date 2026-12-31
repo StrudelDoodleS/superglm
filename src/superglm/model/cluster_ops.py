@@ -291,12 +291,12 @@ def _weight_of(given, component) -> float:
 class _Finished:
     """Published fit at smoothing parameters ``weights``, with measured cluster noise and jackknife.
 
-    ``inside`` flags columns of levels lying within one cluster, and ``bends`` the curves whose bend
-    the rows tell (``bends_told``). ``noise`` covers ``curves``, then the unpenalised ``plain``
-    columns; a factor level with per-level numeric slopes is measured at the numeric training
-    average where it is reported. ``marks`` names the groups whose columns mark levels
-    (``marks_levels``); where the fit's own rows are squeezed (``SuperGLM.update``), it adds the
-    columns with two values on the real rows.
+    ``inside`` flags columns of levels lying within one cluster, and ``bends`` the curves whose
+    penalised part carries data information beside the other columns (``bends_told``). ``noise``
+    covers ``curves``, then the unpenalised ``plain`` columns; a factor level with per-level
+    numeric slopes is measured at the numeric training average where it is reported. ``marks``
+    names the groups whose columns indicate levels (``marks_levels``); on squeezed rows
+    (``SuperGLM.update``), it also includes single columns with at most two real values.
     """
 
     rows: Rows
@@ -313,7 +313,11 @@ class _Finished:
 
     @classmethod
     def measured(cls, model, rows: Rows, mode: Mode, clusters: Clusters, lambdas) -> _Finished:
-        """Measure cluster noise and leave-one-cluster-out covariance at ``mode``."""
+        """Measure cluster noise and leave-one-cluster-out covariance at ``mode``.
+
+        Curves whose penalised part carries no data information are measured across their column
+        block (``_unbent``) rather than their penalty directions, avoiding rounding noise.
+        """
         inside = inside_columns(rows.design, rows.groups, clusters)
         curves = curves_of(rows.design, rows.penalties, inside)
         weights = np.array([lambdas[curve.name] for curve in curves])
@@ -354,22 +358,28 @@ class _Finished:
 
 
 def marks_levels(group, matrix, spec) -> bool:
-    """Return whether the columns of ``group`` mark levels, also where blanks read their average."""
+    """Return whether the columns of ``group`` represent factor or special levels.
+
+    Checks ``spec`` and ``group.subgroup_type`` alongside ``CategoricalGroupMatrix`` so level
+    blocks stored densely (for example under ``missing="average"``) still count as levels.
+    """
     levels = isinstance(spec, Categorical | CategoricalInteraction)
     return levels or group.subgroup_type == "special" or isinstance(matrix, CategoricalGroupMatrix)
 
 
 def _levels(model, rows: Rows) -> frozenset[str]:
-    """Name the groups of ``model`` whose columns mark levels."""
+    """Return the names of groups in ``model`` whose columns represent levels."""
     specs, blocks = {**model._specs, **model._interaction_specs}, rows.design.group_matrices
     marked = [marks_levels(g, m, specs[g.feature_name]) for g, m in zip(rows.groups, blocks)]
     return frozenset(g.name for g, its in zip(rows.groups, marked) if its)
 
 
 def _unbent(mode: Mode, at: slice) -> Part:
-    """Return the values on the rows of a curve whose bend they do not tell, as a ``Part``.
+    """Return a scale-weighted ``Part`` for a curve whose penalised part has no data information.
 
-    It has no directions where other columns repeat the whole curve.
+    Weights each column of ``at`` by the square root of its curvature-weighted sum of squares so
+    any remaining unpenalised part (such as a linear slope on a two-valued column) is measured as
+    one block; returns an empty ``Part`` when other columns span the whole block.
     """
     values = np.diag(np.sqrt(mode.spread[at]))
     return Part(at, values if np.sum(mode.freedom[at]) > REPEATED else values[:0])
@@ -506,11 +516,11 @@ def _mixed_terms(fit: _Finished, dispersions: NDArray) -> list[MixedTerm]:
 def _carried(fit: _Finished, share: Shares, middle: NDArray) -> NDArray[np.float64]:
     """Return equal clusters behind each coefficient (infinite for single-cluster random levels).
 
-    A curve's columns share its count, ``inf`` where other columns repeat the curve. Each judged
-    level of a random effect or ``basis="fs"`` factor smooth takes the count behind its mean,
-    evaluated at its rows' average in its own columns and ``middle`` elsewhere (leading 1 for the
-    intercept). Single-cluster random levels are set to ``inf`` because their errors come from the
-    model or the term's other levels.
+    A curve's columns share its count, staying ``inf`` when other columns span the whole curve.
+    Each judged level of a random effect or ``basis="fs"`` factor smooth takes the count behind
+    its mean, evaluated at its rows' average in its own columns and ``middle`` elsewhere (leading
+    1 for the intercept). Single-cluster random levels stay ``inf`` because their errors come
+    from the model or the term's other levels.
     """
     carried, count = np.full(len(share.squares), np.inf), len(fit.curves)
     carried[fit.plain] = fit.noise.clusters[count:]
@@ -539,9 +549,9 @@ def _by_level(matrix) -> bool:
 def _slopes(fit: _Finished, carried: NDArray, centre: NDArray) -> tuple[Slope, ...]:
     """Return ``Slope`` entries for curves and numeric terms, with column means from ``centre``.
 
-    Categorical, random effect (a ``CategoricalGroupMatrix`` subclass) and two-valued columns, and
-    curves whose bend the rows do not tell, are omitted because predicted-mean counts evaluate them
-    at each row's own values. Each entry also records its term's blank-row level column, if present.
+    Level blocks (``fit.marks``), single two-valued columns, and curves whose penalised part
+    carries no data information are omitted because predicted-mean cluster counts evaluate them
+    at each row's own values. Each entry also records its term's blank-row level column, if any.
     """
     found, groups = [], fit.rows.groups
     bent = {curve.at.start for curve, its in zip(fit.curves, fit.bends, strict=True) if its}

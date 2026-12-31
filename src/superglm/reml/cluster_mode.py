@@ -362,10 +362,12 @@ class Mode:
         return float(np.sum(np.diag(penalty) * own))
 
     def against_data(self, at: slice, penalty: NDArray, rank: int) -> NDArray[np.float64]:
-        """Return ``penalty`` over the data information on columns ``at`` alone, by direction.
+        """Return generalised eigenvalues of ``penalty`` against the data block on ``at`` alone.
 
-        One value for each of the penalty's ``rank`` directions, infinite where the rows say
-        nothing, as on the bend of a curve whose column has two values.
+        Returns one value for each of the penalty's ``rank`` directions. A tiny ridge keeps the
+        data block invertible; directions where the ridge supplies at least half the denominator
+        carry no data information (such as the penalised part of a curve on a two-valued column)
+        and are returned as ``inf``.
         """
         (part,), mine = self.parts([Part(at, penalty)])
         if mine is not None:
@@ -383,7 +385,11 @@ class Mode:
 
     @cached_property
     def freedom(self) -> NDArray[np.float64]:
-        """Degrees of freedom each column of ``(intercept, slopes)`` holds, 0 on ``levels``."""
+        """Per-column effective degrees of freedom over ``(intercept, slopes)``.
+
+        Computed on the core columns ``o`` via ``diag(C^+ told)``; returns ``0`` on the intercept
+        and on solved-out ``levels``.
+        """
         own = np.sum(self.inverse * self.told, axis=1)
         return self._every(own[1:], np.zeros(self.levels.count))
 

@@ -3,8 +3,9 @@
 ``settle`` starts from REML's smoothing parameters and adjusts them until each curve matches the
 noise its clusters show, refitting as it goes. ``Rows`` fits the coefficient mode at given
 smoothing parameters; ``curves_of`` lists the smoothing components, ``inside_columns`` flags
-levels lying within one cluster (or one run under ``horizon=``), and ``whole_factors`` gives the
-noise factor each smoothing parameter was chosen with.
+levels lying within one cluster (or one run under ``horizon=``), ``whole_factors`` gives the
+noise factor each smoothing parameter was chosen with, and ``bends_told`` flags curves whose
+penalised part carries data information beside the other columns.
 
 Not here: the fitted mode (``reml.cluster_mode``), cluster noise measurement
 (``reml.cluster_noise``), errors of levels within one cluster (``reml.cluster_inside``), pre-fit
@@ -519,7 +520,8 @@ def _straight(mode: Mode, curve: _Curve, ceiling: float) -> float:
     """Return the smoothing parameter leaving ``_STRAIGHT`` df in the curve's penalised part.
 
     Evaluated on the curve's own columns alone, which can only overstate df, so the full fit
-    never retains more df.
+    never retains more df. Returns ``ceiling`` when no penalty direction carries data
+    information (or the curve is unpenalised).
     """
     values = _against_data(mode, curve)
     if not np.any(np.isfinite(values)):
@@ -533,17 +535,25 @@ def _straight(mode: Mode, curve: _Curve, ceiling: float) -> float:
 
 
 def _against_data(mode: Mode, curve: _Curve) -> NDArray[np.float64]:
-    """Return ``v`` for which the curve's own columns alone leave ``sum 1 / (1 + lambda v)`` df."""
+    """Return positive penalty-to-data ratios ``v`` on ``curve``'s own columns alone.
+
+    At smoothing parameter ``lambda``, the curve's own columns alone retain
+    ``sum(1 / (1 + lambda * v))`` penalised-part df; ``inf`` entries mark uninformed directions.
+    """
     values = mode.against_data(curve.at, curve.penalty, len(curve.whole.root))
     return values[values > 0.0]
 
 
 def bends_told(rows: Rows, mode: Mode, curves: Sequence[_Curve], weights) -> NDArray[np.bool_]:
-    """Flag curves whose bend the rows tell, beside the other columns.
+    """Flag curves whose penalised part carries data information beside the other columns.
 
-    They tell none on a column of two values, nor where other columns repeat the curve, as a level's
-    effect does if the level is seen at one value. What the fit then shows of a bend is rounding, so
-    the curve has no part in the search. A curve with no penalty is not judged.
+    Returns ``False`` when a curve has zero data spread, when its own columns do not inform its
+    penalised part (such as a spline on a two-valued column), or when other columns span that
+    part so its retained df falls within ``REPEATED`` of its standalone df (such as a level of a
+    curve-by-factor interaction seen at one value, or a curve beside a factor of the same
+    values). Any residual penalised-part df is then rounding noise, so the curve is kept out of
+    the shared-noise search and smoothing allowance. Components with no active penalty keep
+    ``True`` whenever their columns have positive spread.
     """
     ranks = penalty_logdet(_named(curves, weights), rows.penalties).gradient
     found = np.array([np.any(mode.spread[curve.at] > 0.0) for curve in curves], dtype=bool)

@@ -85,10 +85,10 @@ class Layout:
     stored after the raw columns in ``SqueezedRows.plain`` and ``heavy``), followed by per-number
     linear-slope sums (``lines`` / ``sloped``, via ``raw_rows.slope_rows``) and offset totals on
     the blank-indicator columns in ``blanks``. ``singles`` maps ``(term, block_index)`` for each
-    single-column plain block to its raw column and the columns marking rows it does not read, the
-    special levels' and the blanks' apart. ``SqueezedRows.ends`` tracks
-    columns in order: ``singles``, then ``by_level`` numeric values, then ``numbers``
-    (``raw_rows.numbers_read``).
+    single-column plain block to ``(raw_col, (special_cols, blank_cols))``, keeping special-level
+    and blank indicators separate because each present group can add a distinct value on real
+    rows. ``SqueezedRows.ends`` tracks columns in order: ``singles``, then ``by_level`` numeric
+    values, then ``numbers`` (``raw_rows.numbers_read``).
     """
 
     terms: Mapping[Hashable, Any]
@@ -333,10 +333,10 @@ def _slices(widths: Mapping[Any, int], start: int = 0) -> dict[Any, slice]:
 
 
 def _singles(spec: Any, at: slice, blocks: Sequence[Block]) -> Iterator[tuple[int, tuple]]:
-    """Yield ``(block_index, (raw_col, (special_cols, blank_cols)))`` for single-column plain blocks.
+    """Yield ``(block_index, (raw_col, (special_cols, blank_cols)))`` for 1-column plain blocks.
 
-    Includes columns that are an affine transform of one raw column (such as a degree-1
-    polynomial), matching entries of ``Layout.singles``.
+    Includes affine transforms of one raw column (such as a degree-1 polynomial) and pairs each
+    with its term's special-level and blank-indicator raw columns for ``Layout.singles``.
     """
     own = at.stop - at.start - _marks_blanks(spec)
     widths = [0 if block.group.subgroup_type == BLANK else block.width for block in blocks]

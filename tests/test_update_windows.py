@@ -307,7 +307,7 @@ def test_numbers_as_text_with_blanks(book):
 
 
 def test_a_level_at_one_value_has_no_curve(book):
-    """In the first fit, then not, then again: as ``fit_reml`` finds it on the rows kept."""
+    """Level at one value, then varying, then at one value again: matches ``fit_reml``."""
     single = (book.frame.f == "v") & ((book.day < 20) | (book.day >= 33))
     frame = book.frame.assign(b=np.where(single, 0.5, book.frame.b))
     same = SimpleNamespace(**{**vars(book), "frame": frame})
