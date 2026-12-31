@@ -1,25 +1,30 @@
-"""Check whether a converged smoothing search left a lower REML criterion in another basin.
+"""Check whether a converged smoothing search left a lower REML criterion elsewhere.
 
-``another_start`` reads the dense working model at the end of a search (``SearchEnd``) and returns
-smoothing parameters in a lower basin, or ``None``. ``lower_basin`` asks the same question on plain
-arrays without reading any data row.
+Used by both :class:`~superglm.SuperGLM` and :class:`~superglm.SuperLSS`. ``another_start``
+reads a ``SuperGLM`` dense working model at the end of a search (``SearchEnd``) and returns
+smoothing parameters in a lower basin, or ``None``. ``lower_basin`` asks the same question on
+plain arrays without reading any data row. ``agreed_basin`` compares against the given strengths
+rather than their basin's bottom and keeps only curves that a calmer target moves the same way;
+``SuperLSS`` calls it from ``distributional/smoothing/initialization.py:lower_start``.
 
 Method: A REML criterion can have more than one minimum (Welham, S. J. and Thompson, R. 2009, "A
 note on bimodality in the log-likelihood function for penalized spline mixed models", Computational
 Statistics & Data Analysis 53(4)). At the converged coefficient mode the log-likelihood is close to
-the quadratic working model ``r'b - b'Ab / 2`` at fixed working weights, whose negative criterion
-``-r'H^-1 r / 2 + log|H| / 2 - log|S|_+ / 2`` with ``H = A + S`` is known at any smoothing
-parameters (Wood, S. N., Goude, Y. and Shaw, S. 2015, "Generalized additive models for large data
-sets", JRSS C 64(1)). Along one scaled smoothing penalty ``S_j = R R'`` with the others fixed, the
-criterion changes by sums over the eigenvalues of ``R'H^-1 R``, so all local minima along that line
-are seen at once. Joint minima follow by cyclic coordinate descent, and candidate basins are
-compared bottom to bottom (Rinnooy Kan, A. H. G. and Timmer, G. T. 1987, "Stochastic global
-optimization methods part I: clustering methods", Mathematical Programming 39).
+the quadratic working model ``r'b - b'Ab / 2`` at fixed working weights (or fixed predictor
+curvature in ``SuperLSS``), whose negative criterion ``-r'H^-1 r / 2 + log|H| / 2 - log|S|_+ / 2``
+with ``H = A + S`` is known at any smoothing parameters (Wood, S. N., Goude, Y. and Shaw, S. 2015,
+"Generalized additive models for large data sets", JRSS C 64(1)). Along one scaled smoothing
+penalty ``S_j = R R'`` with the others fixed, the criterion changes by sums over the eigenvalues
+of ``R'H^-1 R``, so all local minima along that line are seen at once. Joint minima follow by
+cyclic coordinate descent; candidate basins are compared bottom to bottom (Rinnooy Kan, A. H. G.
+and Timmer, G. T. 1987, "Stochastic global optimization methods part I: clustering methods",
+Mathematical Programming 39), and ``agreed_basin`` also accepts the starting basin's bottom when
+``strengths`` stopped on a slope.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,6 +36,10 @@ from superglm._roundoff import EPS, PENALTY_RANK_CUT, TINY
 from superglm.reml.penalty_algebra import penalty_component_dense_matrix
 from superglm.types import PenaltyComponent
 
+# Maximum coefficient count checked for a second search: slope coefficients in ``SuperGLM``, and
+# all coefficients (intercepts included) in ``SuperLSS``, keeping dense working-model
+# factorisations small relative to the fit.
+_SECOND_SEARCH_MAX_COEFFICIENTS = 300
 # Upper grid multiplier: at 1e4 times the largest block curvature, at most 1e-4 of a coefficient
 # remains free.
 _FLAT = 1e4
@@ -38,6 +47,8 @@ _STEP = np.log(10.0) / 8.0
 _ROUNDS = 20
 # Number of candidate off-basin minima explored by cyclic descent, lowest first.
 _TRIES = 3
+# Change in a curve's effective degrees of freedom below which it draws the same curve.
+_BEND = 0.1
 
 
 def _factor(matrix: NDArray, shift: float) -> tuple[NDArray, NDArray]:
@@ -179,6 +190,65 @@ def lower_basin(
     has a negative direction, where no positive-semidefinite working model stands for the
     log-likelihood.
     """
+    return _lowest(curvature, target, penalties, blocks, strengths, bounds, margin, False)
+
+
+def agreed_basin(
+    curvature: NDArray,
+    target: NDArray,
+    calmer: Callable[[], NDArray | None],
+    penalties: Sequence[NDArray],
+    blocks: Sequence[tuple[int, int]],
+    strengths: Sequence[float],
+    bounds: Sequence[tuple[float, float] | None],
+    margin: float,
+) -> tuple[NDArray, float] | None:
+    """Return lower smoothing strengths and their drop where a calmer target agrees, or ``None``.
+
+    Unlike ``lower_basin``, measures the drop from ``strengths`` themselves rather than from their
+    basin's bottom, so a search that stopped on a slope is moved too. ``calmer`` returns the target
+    with excess noise removed, or ``None`` when there is none; it is called only once ``target``
+    finds a lower place. Both targets must fall by more than ``margin`` over the same curves, each
+    bending the same way; a curve they disagree on keeps its strengths and both are asked again.
+    Raises ``LinAlgError`` if ``curvature`` has a negative direction.
+    """
+
+    def lower(asked: NDArray, curves: Collection[tuple[int, int]]):
+        limits = [on if at in curves else None for at, on in zip(blocks, bounds)]
+        return _lowest(curvature, asked, penalties, blocks, strengths, limits, margin, True)
+
+    def freedom(places: Sequence[float] | NDArray) -> dict[tuple[int, int], float]:
+        total = curvature.copy()
+        for penalty, (first, last), strength in zip(penalties, blocks, places):
+            total[first:last, first:last] += strength * penalty
+        shares = np.diag(np.linalg.solve(total, curvature))
+        return {(first, last): float(shares[first:last].sum()) for first, last in blocks}
+
+    def ways(places: NDArray) -> dict[tuple[int, int], bool]:
+        """Whether each curve that changes gains effective degrees of freedom."""
+        now = freedom(places)
+        return {at: now[at] > df for at, df in own.items() if abs(now[at] - df) > _BEND}
+
+    own, curves, calm = freedom(strengths), set(blocks), None
+    while (said := lower(target, curves)) is not None:
+        calm = calmer() if calm is None else calm
+        if calm is None:
+            return said
+        # A curve that keeps its strength can still bend a little beside one that moves. Counting
+        # only the curves asked about, each round has fewer than the last, so the rounds end.
+        moved = {at: way for at, way in ways(said[0]).items() if at in curves}
+        shown = lower(calm, moved)
+        agreed = {} if shown is None else ways(shown[0]).items() & moved.items()
+        if len(agreed) == len(moved):
+            return said if moved else None
+        curves = dict(agreed)
+    return None
+
+
+def _lowest(
+    curvature: NDArray, target: NDArray, penalties, blocks, strengths, bounds, margin, sloping: bool
+) -> tuple[NDArray, float] | None:
+    """Return ``lower_basin``'s answer; if ``sloping``, count the way down to its own bottom too."""
     _factor(curvature, 4 * len(curvature) * EPS)
     roots, grids, start = [], {}, np.array(strengths, dtype=np.float64)
     for j, (penalty, (first, last), limits) in enumerate(zip(penalties, blocks, bounds)):
@@ -202,20 +272,22 @@ def lower_basin(
     roots = [whole[first:last] for (first, last), whole in zip(blocks, lifted)]
     columns = np.column_stack([turn.T @ target, *lifted])
     home = _WorkingModel(turn.T @ curvature @ turn, columns, roots, blocks, start)
-    home, _ = _settle(home, grids, grids, margin, nearest=True)
+    home, change = _settle(home, grids, grids, margin, nearest=True)
+    slope = float(-change) if sloping else 0.0
     others = [
         (change, j, place)
         for j, grid in grids.items()
         for place, change in home.line(j).minima(grid)
         if abs(np.log(place / home.strengths[j])) > 2.0 * _STEP
     ]
-    found = None
+    found = (home.strengths, slope) if slope > margin else None
     for change, j, place in sorted(others)[:_TRIES]:
         # Place the moved parameter last so the others settle into the new basin before it returns.
         order = sorted(grids, key=lambda k: k == j)
         trial, more = _settle(home.moved(j, place), order, grids, margin, nearest=False)
-        if -(change + more) > (margin if found is None else found[1]):
-            found = trial.strengths, float(-(change + more))
+        drop = slope - float(change + more)
+        if drop > (margin if found is None else found[1]):
+            found = trial.strengths, drop
     return found
 
 

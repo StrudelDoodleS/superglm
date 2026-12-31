@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Literal, NamedTuple
@@ -11,6 +12,7 @@ from typing import Literal, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._warn import quiet_warnings
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
@@ -94,6 +96,7 @@ from superglm.distributional.smoothing.history import compact_coefficient_histor
 from superglm.distributional.smoothing.initialization import (
     _estimated,
     has_second_start,
+    lower_start,
     prepare_distributional_initialization,
 )
 from superglm.distributional.smoothing.newton import (
@@ -470,6 +473,9 @@ class _SearchMark:
 # LAML objective margin (one hundredth of a log-likelihood unit) treated as the same
 # answer from two starts; keeping the first stops rounding from choosing between them.
 _SAME_OBJECTIVE = 0.01
+# Outer iteration limit for a lower-basin second search, capping slow or non-terminating runs
+# below ``max_iterations`` (which still governs when smaller).
+_SECOND_SEARCH_ROUNDS = 50
 
 
 def fit_distributional_efs(
@@ -497,6 +503,12 @@ def fit_distributional_efs(
     unless the second converges and either lowers the objective by more than
     ``_SAME_OBJECTIVE`` or the first did not converge. The other search's work is
     recorded on the result in ``set_aside``.
+
+    Any other fit runs a second search only when ``lower_start`` finds a lower place,
+    capped at ``min(efs_config.max_iterations, _SECOND_SEARCH_ROUNDS)`` outer
+    iterations and kept by the same convergence and ``_SAME_OBJECTIVE`` rule. Its
+    warnings are suppressed, and if the check or the second search raises an
+    arithmetic, runtime or value error, the first result is returned unchanged.
     """
     inner_config = DenseSolverConfig() if solver_config is None else solver_config
     outer_config = DistributionalEFSConfig() if efs_config is None else efs_config
@@ -507,14 +519,18 @@ def fit_distributional_efs(
 
     only_scales = layout.held == layout.held_scales != () and not _estimated(layout)
 
-    def searched(bounded_as_complete: bool) -> DistributionalEFSResult:
+    def searched(
+        lambdas: Mapping[str, float] | None,
+        bounded_as_complete: bool = False,
+        config: DistributionalEFSConfig = outer_config,
+    ) -> DistributionalEFSResult:
         search = _SmoothingSearch(
             family,
             layout,
             y,
             likelihood_plan,
             inner_config,
-            outer_config,
+            config,
             chunk_size,
             phase_recorder,
         )
@@ -524,15 +540,25 @@ def fit_distributional_efs(
             search.fit_start(lambdas, initial, bounded_as_complete)
         return search.run()
 
-    first = searched(False)
-    if not has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
+    first, second = searched(lambdas), None
+    if has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
+        second = searched(lambdas, bounded_as_complete=True)
+    else:
+        with quiet_warnings(), suppress(ArithmeticError, RuntimeError, ValueError):
+            start = lower_start(family, layout, y, likelihood_plan, lambdas, first)
+            if start is not None:
+                rounds = min(outer_config.max_iterations, _SECOND_SEARCH_ROUNDS)
+                second = searched(start, config=replace(outer_config, max_iterations=rounds))
+    if second is None:
         return first
-    second = searched(True)
     if second.converged and not (
         first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
     ):
         first, second = second, first
-    return replace(first, set_aside=SearchWork.of(second))
+    # Report the caller's outer iteration limit on the kept result, even when a capped second
+    # search won, so downstream refits inherit the requested budget.
+    asked = replace(first.config, max_iterations=outer_config.max_iterations)
+    return replace(first, config=asked, set_aside=SearchWork.of(second))
 
 
 class _SmoothingSearch:

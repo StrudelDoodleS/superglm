@@ -162,6 +162,91 @@ the penalty, the effective degrees of freedom, and the criterion value at
 the optimum.
 ```
 
+## When REML has two resting places
+
+The negative REML criterion that `fit_reml` minimises does not always have
+a single bowl. A wavy curve — especially a curve on the spread in a
+distributional model — can be read in two ways: as a wave, or as a straight
+line with larger noise. The criterion can then have two resting places, and
+a local optimiser stops at whichever one its starting smoothness leads to,
+reporting that the fit converged.
+
+Once a default `fit_reml` search has converged, both `SuperGLM` and
+`SuperLSS` check a local quadratic approximation at the fitted model to see
+whether another set of smoothing parameters sits lower (by more than `0.02`
+REML units in `SuperGLM`, or `0.5` in `SuperLSS`). `SuperGLM` does this
+without rereading the data rows. In `SuperLSS`, the comparison is with the
+first search's answer in hand, so a search that stopped on a slope is moved
+too. When `SuperLSS` finds a lower place, it rereads the rows once to check
+each predictor's score dispersion against the family's information. If the
+rows are noisier than the family expects, it asks the quadratic model again
+in units of that noise and gives a new start only to curves that both checks
+move the same way. A curve that only excess noise supports is left as it
+was, and if no curve agrees no second search runs. Heavy tails or
+overdispersion are better met by a family that allows for them (for example
+`StudentTLSS`) than by any smoothing search.
+
+When a new start is found, the fit runs a second search from there (capped
+at 50 outer iterations, or `max_reml_iter` if smaller, in `SuperLSS`) and
+keeps the second answer only if it converges and lowers the negative REML
+criterion by more than `0.01`. Otherwise the first answer stands unchanged.
+In `SuperGLM`, `reml_diagnostics()["second_search"]` and
+`["second_search_kept"]` record what happened; in `SuperLSS`, `diagnose()`
+counts the work of both searches while the rest of the fitted object
+describes the search that was kept. The lower score wins, which is not
+always closer to the truth when two answers nearly tie.
+
+The check does not run on every fit:
+
+- **More than 300 coefficients, or an unconverged first search:** fits
+  above 300 coefficients (slope coefficients in `SuperGLM`; all
+  coefficients, intercepts included, in `SuperLSS`), or whose first search
+  did not converge, are not checked.
+- **User-supplied starts:** passing a warm-start mapping in `lambda2_init`
+  for `SuperGLM`, or any `initial_lambda` or `lambdas` for `SuperLSS`,
+  turns the check off so your start runs one search.
+- **Truncated, censored, random-effect-only or shape-constrained fits
+  (`SuperLSS`):** truncated and censored rows keep their own two-start
+  search (for families with data-scaled starts). Fixed penalties and
+  random-effect smoothing parameters stay fixed during the check — so a
+  model with nothing left to estimate beyond random effects is not checked
+  — though random effects are re-estimated if a second search runs. Because
+  the second search stops after 50 outer iterations, a wave beside a hardly
+  needed random effect on the spread can still be missed. Smoothing is also
+  chosen before fit-time shape rules are applied, so the two answers are
+  compared without those rules.
+- **Other exceptions:** `SuperGLM` also skips large structured
+  random-effect or factor-smooth fits, shape-constrained change-point fits
+  and interaction screening; `SuperLSS` skips families without expected
+  information when the fitted curvature cannot be used directly.
+
+**When rows belong together:** REML takes every row as separate evidence.
+Where several rows of one policy, patient or machine share noise, a lower
+score can follow the groups instead of the curve, in the first search and in
+the second, and `SuperLSS`'s check of single rows cannot see it. Tested on
+simulated data with 1,000 rows in 100 groups whose noise has a correlation
+of 0.5 inside a group, the fits that the second search changed had 21% more
+curve error without anything for the group. A random effect for the group,
+on the mean at least, removes most of it: with `sg.re("group")` on the mean,
+changed fits had 27% less curve error, and the curve error of all fits
+together was 40% lower than without the random effect.
+
+In `SuperLSS`, give the group a random effect. `SuperLSS` has no `cluster=`
+argument yet; `SuperGLM` has (see
+[Fit models when rows are grouped or related](../how-to/fit-related-rows.md)).
+The second search looks only at models with at most 300 coefficients, and
+every level of a random effect counts as one, so a model with more groups
+than that is searched once.
+
+**What to do when the check does not run or may have stopped short:**
+refit from another starting smoothness — a mapping in `lambda2_init` for
+`SuperGLM`, or another `initial_lambda` (such as `initial_lambda=1.0`,
+which can find a wave that a capped second search misses) for `SuperLSS` —
+and compare `reml_diagnostics()["objective"]`. Keep the lower score
+provided the fit converged without undetermined terms or parameters stuck
+at a limit; passing an explicit start turns the automatic check off, so
+each refit runs a single search from the value you gave.
+
 ## Words used above
 
 | Word | Meaning here |
@@ -715,9 +800,11 @@ A term with no signal. The black curve is the fitted effect and the yellow band 
 - REML picks the penalty from the data alone, and on this example it lands where held-out deviance is lowest.
 - The optimiser reaches that value in a handful of steps; it is an optimisation the solver drives directly, not a grid search, and the criterion it drives down is the negative REML criterion, so lower is better.
 - `select=True` lets REML remove a term that carries no signal instead of leaving it a straight line.
+- The REML criterion can have two resting places; on default fits up to 300 coefficients, `SuperGLM` and `SuperLSS` check for a lower one after convergence (in `SuperLSS`, leaving curves supported only by excess noise as they were) and keep it only if a second search converges to a lower score.
 
 ## Next steps
 
 - [Choose a fitting path](../how-to/choose-a-fitting-path.md)
 - [Solvers and internals](solvers-and-internals.md) for the REML criterion itself
 - {py:meth}`superglm.SuperGLM.fit_reml`
+- {py:meth}`superglm.SuperLSS.fit_reml`

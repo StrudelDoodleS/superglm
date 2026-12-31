@@ -18,7 +18,7 @@ from superglm.model.reml_finalize import (
     profiled_likelihood_scale,
 )
 from superglm.reml.observed_geometry import ObservedModeNotConvergedError
-from superglm.reml.second_start import another_start
+from superglm.reml.second_start import _SECOND_SEARCH_MAX_COEFFICIENTS, another_start
 from superglm.solvers.clip_rows import on_likelihood_rows
 from superglm.solvers.dispersion import model_weight_semantics, publish_scales
 from superglm.solvers.irls_direct import fit_irls_direct
@@ -45,9 +45,6 @@ NEWTON_MAX_REML_ITER_DEFAULT = 50
 # and 0.029.
 _SECOND_SEARCH_MARGIN = 0.02
 _SECOND_SEARCH_GAIN = 0.01
-# Maximum slope-coefficient count checked for a second search. On 2,000 rows the check took 1 to 6
-# per cent of the fit up to 285 coefficients and up to 16 per cent at 494.
-_SECOND_SEARCH_MAX_COEFFICIENTS = 300
 # Profile key prefixes recording how the first search started.
 _HOW_A_SEARCH_BEGAN = ("reml_plateau_start", "reml_presolve", "reml_bootstrap", "presolve_")
 

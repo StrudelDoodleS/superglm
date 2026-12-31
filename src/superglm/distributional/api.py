@@ -1047,9 +1047,33 @@ class SuperLSS:
             supplied, families with a data-scaled start search from ``0.1``
             and again from starts scaled as if rows were complete. The first
             fit is kept unless the second converges and either lowers the REML
-            objective by more than ``0.01`` or the first did not converge. A
-            float sets a common start for one search; ``lambdas`` and fixed
-            penalty policies take precedence.
+            objective by more than ``0.01`` or the first did not converge. On
+            complete rows with neither ``initial_lambda`` nor ``lambdas``
+            supplied and at most 300 coefficients (intercepts included), a
+            converged search is followed by a check on a local quadratic
+            working model for a place more than ``0.5`` REML units below the
+            first search's answer (moving a search that stopped on a slope as
+            well as one in a higher basin). Fixed smoothing penalties and
+            random-effect smoothing parameters stay fixed in the check
+            (skipping models where only random effects are estimated), and
+            expected information is used where the terminal observed data
+            curvature has a negative direction (skipping families without it).
+            When a lower place is found, the check reads the rows' score
+            dispersion per predictor against the family's information; where
+            the rows are noisier than expected, it rechecks the quadratic
+            model in units of that noise and moves only curves that both
+            checks push the same way, leaving curves supported only by noise
+            as they were. If a lower start remains, a second search runs from
+            there for at most 50 outer iterations (or ``max_reml_iter``, if
+            smaller) and is kept by the same convergence and ``0.01`` rule;
+            otherwise the first answer stands unchanged. Heavy tails are
+            better met by a heavier-tailed family (for example
+            :class:`StudentTLSS`) than by any smoothing search. The lower
+            criterion wins, which is not always closer to the truth when two
+            minima nearly tie, and :meth:`diagnose` counts the work of both
+            searches. A float sets a common start for one search and turns off
+            both second-search paths, as does supplying ``lambdas``;
+            ``lambdas`` and fixed penalty policies take precedence.
         max_inner_iter : int, default=100
             Maximum coefficient iterations per smoothing step.
         inner_tol : float, default=1e-7
@@ -2523,7 +2547,7 @@ class SuperLSS:
         """
         from superglm.curve_diagnostics import lss_curve_check
 
-        return lss_curve_check(self._require_fitted(), k=k, cluster=cluster)
+        return lss_curve_check(self, k=k, cluster=cluster)
 
     def calibration(
         self,

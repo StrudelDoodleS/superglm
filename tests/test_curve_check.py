@@ -14,7 +14,7 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import gamma, nbinom, norm, poisson
+from scipy.stats import gamma, nbinom, norm, poisson, t
 from sklearn.model_selection import KFold
 
 import superglm as sg
@@ -38,7 +38,9 @@ from superglm import (
 )
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support, one_value_a_bin
 from superglm._group_matrix._group_matrix_discretized import DiscretizedSCOPGroupMatrix
+from superglm.distributional.smoothing import initialization
 from superglm.editor import edit
+from superglm.reml import second_start
 from superglm.sklearn import SuperGLMClassifier, SuperGLMRegressor
 from superglm.solvers import constrained_qp
 
@@ -145,14 +147,16 @@ def test_where_reml_has_two_minima_the_one_a_refit_stops_in_is_read():
 
 
 @pytest.mark.filterwarnings("ignore::superglm.ExperimentalWarning")
-def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in():
+def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in(monkeypatch):
     """A user checking SuperGLM, SuperLSS, NegativeBinomialLS or fit_ncv under bimodal smoothing would see a saving that disagrees with their own refit.
 
     Compares against each refit's change in ``-2 * log_likelihood + 2 * effective_df``.
     """
     x = (np.arange(2_000) + 0.5) / 2_000
     slow, waves = 0.4 + 0.5 * np.sin(3 * x), np.sin(14 * np.pi * x)
-    X, y = pd.DataFrame({"x": x}), _by_formula(2_000, slow + 0.26 * waves, law=norm)
+    X = pd.DataFrame({"x": x, "z": np.random.default_rng(970).uniform(size=2_000)})
+    y = _by_formula(2_000, slow + 0.26 * waves, law=norm)
+    close, higher = (_by_formula(2_000, slow + wave * waves, law=norm) for wave in (0.275, 0.3))
     share = 4 / (4 + np.exp(slow + 0.22 * waves))
     claims = _by_formula(2_000, 4, share, law=nbinom)
     # fit_ncv's lower minimum is the smoother curve at wave 0.14 and the wigglier one at 0.18.
@@ -162,12 +166,40 @@ def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in():
         model = SuperGLM(family="gaussian", features={"x": Spline(k=k)}).fit_reml(X, y)
         return model, -model.result.deviance, model.result.effective_df
 
-    def lss(k):
+    def lss(k, response=y, beside=(), **start):
         law = GaussianLS()
-        model = SuperLSS(law, law.location(sg.s("x", k=k)), law.scale(), discrete=True)
-        fitted = model.fit_reml(X, y)
-        fits = 2 * float(np.sum(np.log(fitted.predict_pdf(X, y))))
+        model = SuperLSS(law, law.location(sg.s("x", k=k), *beside), law.scale(), discrete=True)
+        fitted = model.fit_reml(X, response, **start)
+        fits = 2 * float(np.sum(np.log(fitted.predict_pdf(X, response))))
         return fitted, fits, fitted.result_.total_effective_df
+
+    # The first search ends in the stiff minimum here too; the second search finds the wavy one.
+    def lss_higher(k):
+        return lss(k, higher)
+
+    # Wavy minimum is 0.7 REML units lower, but the working model sees 0.3 (below 0.5).
+    def lss_close(k):
+        return lss(k, close)
+
+    def lss_from_its_own_tenth(k):
+        return lss(k, higher, lambdas={"location:x#wiggle": 0.1})
+
+    # Explicit starts disable the second search, so each refit stops in the higher minimum.
+    def lss_higher_from_1000(k):
+        return lss(k, higher, initial_lambda=1000.0)
+
+    def lss_higher_from_its_own(k):
+        return lss(k, higher, lambdas={"location:x#wiggle": 1000.0})
+
+    def lss_higher_from_both(k):
+        return lss(k, higher, initial_lambda=0.1, lambdas={"location:x#wiggle": 1000.0})
+
+    def lss_from_a_tenth(k):
+        return lss(k, initial_lambda=0.1)
+
+    # The tensor interaction inherits ``x``'s basis, so enlarging ``x`` adds coefficients to both.
+    def lss_higher_and_tied(k):
+        return lss(k, higher, beside=(sg.s("z", k=5), sg.ti("x", "z")))
 
     def counts(k):
         law = NegativeBinomialLS()
@@ -184,13 +216,70 @@ def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in():
     def held_out_strong(k):
         return held_out(k, strong)
 
-    ways = ((glm, False), (lss, False), (counts, True), (held_out, False), (held_out_strong, True))
-    for fit, wavy in ways:
+    def check(fit, wavy):
         (model, before, small), (_, after, big) = fit(10), fit(28)
         row = model.curve_check(k=28).iloc[0]
         assert (big > 15) is wavy
         judged = after - before - 2 * (big - small)
         assert row["saves"] == pytest.approx(judged, abs=0.1 + row["saves_se"] / 4)
+
+    ways = ((glm, False), (lss, False), (lss_higher, True), (counts, False))
+    ways = (*ways, (lss_close, False), (held_out, False), (held_out_strong, True))
+    given = (
+        (lss_higher_from_1000, False),
+        (lss_higher_from_its_own, False),
+        (lss_higher_from_both, False),
+        (lss_from_a_tenth, True),
+        (lss_from_its_own_tenth, True),
+    )
+    for fit, wavy in (*ways, *given):
+        check(fit, wavy)
+    # The k=10 fit has 11 coefficients and the k=28 refit has 29. With the tensor interaction the
+    # model grows from 51 to 141 coefficients (only 69 if the curve alone were counted), crossing
+    # the 100-coefficient limit. Above the limit SuperLSS keeps its first search: the stiff minimum
+    # from a scaled start, or the wavy one from 0.1.
+    for fit, most, wavy in (
+        (lss_higher_and_tied, 100, False),
+        (lss_higher, 29, True),
+        (lss_higher, 28, False),
+    ):
+        for module in (second_start, initialization):
+            monkeypatch.setattr(module, "_SECOND_SEARCH_MAX_COEFFICIENTS", most)
+        check(fit, wavy)
+    check(counts, True)
+
+
+def test_a_saving_made_of_noise_the_law_does_not_expect_is_not_promised(monkeypatch):
+    """Do not promise a refit saving that ``SuperLSS`` will not take under excess tail noise.
+
+    On Student-t rows fitted with ``GaussianLS``, the wavy scale curve sits lower in REML, so a
+    screenless refit and ``curve_check`` take it; dividing by ``shown_noise`` leaves both smooth,
+    including when shrinking ``k`` brings a refit back under the coefficient limit.
+    """
+    x = (np.arange(2_000) + 0.5) / 2_000
+    spread = np.exp(0.4 * np.sin(3 * x) + 0.22 * np.sin(14 * np.pi * x))
+    X, y = pd.DataFrame({"x": x}), spread * _by_formula(2_000, 6, law=t)
+
+    def fit(k):
+        law = GaussianLS()
+        model = SuperLSS(law, law.location(), law.scale(sg.s("x", k=k)), discrete=True)
+        return model.fit_reml(X, y)
+
+    def promised(k=10, other=28):
+        return fit(k).curve_check(k=other)["saves"].iloc[0]
+
+    assert fit(28).result_.total_effective_df < 7.0 and promised() < 1.0
+    # Near the threshold (0.4 against 0.5 in a refit at 35 functions) nothing is promised either.
+    y = np.exp(0.4 * np.sin(3 * x) + 0.32 * np.sin(18 * np.pi * x)) * _by_formula(2_000, 10, law=t)
+    assert fit(35).result_.total_effective_df < 7.0 and promised(10, 35) < 1.0
+    y = spread * _by_formula(2_000, 6, law=t)
+    # A model above the coefficient limit whose smaller refit falls under it.
+    with monkeypatch.context() as limit:
+        for module in (second_start, initialization):
+            limit.setattr(module, "_SECOND_SEARCH_MAX_COEFFICIENTS", 25)
+        assert promised(28, 20) < 1.0
+    monkeypatch.setattr(initialization, "shown_noise", lambda *_: np.ones(2))
+    assert fit(28).result_.total_effective_df > 15.0 and promised() > 20.0
 
 
 @pytest.mark.parametrize("smoothed", [True, False], ids=["REML in mgcv", "statsmodels"])

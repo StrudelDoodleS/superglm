@@ -2219,10 +2219,12 @@ the LAML score can jump whenever an observation crosses the join, whereas
 Newton's quadratic model assumes a smooth objective (Wood, Pya and Säfken
 2016). When a search with a finish stops at such a jump, it reports
 `objective_rejected` with `converged=False` and the warning notes the possible
-curvature jump. Another start can converge to materially different curves, so
-refit from another `initial_lambda` and compare before relying on the fit; a
-lower `reml_diagnostics()["objective"]` is not proof of a better model if a
-shape parameter sits at its limit.
+curvature jump. The automatic lower-basin check runs only after a converged
+default search ([When REML has two resting places](../explanation/how-reml-chooses-smoothness.md#when-reml-has-two-resting-places)),
+so after an `objective_rejected` stop or outside those limits, refit from
+another `initial_lambda` (which turns the check off) and compare before relying
+on the fit; a lower `reml_diagnostics()["objective"]` is not proof of a better
+model if a shape parameter sits at its limit.
 
 Here, `smoothing_certified_` reports the existing numerical stationarity
 contract in log smoothing parameters, together with converged coefficient fits
@@ -2381,11 +2383,26 @@ reports `stationary` if the finish reaches a stationary point, and
 `practical_plateau` if the finish stalls. If the finish takes a climbing penalty
 to its cap with the gradient still pointing outward, the fit reports
 `lambda_cap_unresolved`, unless an exact face settles it. In the two excepted
-cases the fit keeps the stop described above. Fits can remain
-start-dependent: refit from different `initial_lambda` values and compare
-`reml_diagnostics()["objective"]`, keeping the lower score (provided neither
-fit warns about undetermined terms or has a shape parameter sitting at its
-limit).
+cases the fit keeps the stop described above. On converged default fits of
+complete rows up to 300 coefficients, `fit_reml()` checks a local quadratic
+model for a lower place (including when the search stopped on a slope) and
+rechecks any candidate in units of the noise the rows show. Only curves that
+both checks move the same way get a new start for a second search; a curve
+that only excess noise supports is left as it was ([When REML has two resting places](../explanation/how-reml-chooses-smoothness.md#when-reml-has-two-resting-places)).
+Heavy tails are better met by a heavier-tailed family (for example
+`StudentTLSS`) than by any search. Where several rows belong to one policy,
+patient or machine and share noise, a lower score can follow the groups instead
+of the curve and the single-row check cannot see the harm; a random effect for
+the group, on the mean at least, removes most of it (every level of
+`sg.re("group")` counts towards the 300-coefficient limit). `SuperLSS` has no
+`cluster=` argument yet (for `SuperGLM`, see
+[Fit models when rows are grouped or related](fit-related-rows.md)). Fits can
+still depend on the start outside those limits, so where the choice matters
+there, refit from another
+`initial_lambda` (such as `1.0`, which turns the automatic check off) and
+compare `reml_diagnostics()["objective"]`, keeping the lower score provided
+neither fit warns about undetermined terms or has a shape parameter sitting
+at its limit.
 
 A Fellner--Schall step can also fail outright: the LAML rises at the full step
 and at every shorter one. Under `efs` and `efs+finish` the fit stops there and
@@ -3012,10 +3029,14 @@ order you are likely to meet them.
 - **Automatic smoothing aims at a stationary point, not a proven global
   optimum**, and under the default `practical_reml=True` it may stop
   earlier, on a practical plateau, with the smoothing residual still above
-  the stationarity tolerance. Fits can depend on the start: where the choice
-  matters, refit from two or three values of `initial_lambda` and compare
-  `reml_diagnostics()["objective"]`, preferring the lower score when neither
-  fit has warnings on undetermined terms or a shape parameter at its limit.
+  the stationarity tolerance. On converged default fits, `fit_reml()` checks
+  once for a lower resting place and searches again from there if one looks
+  worthwhile; outside the limits on
+  [When REML has two resting places](../explanation/how-reml-chooses-smoothness.md#when-reml-has-two-resting-places),
+  refit from another `initial_lambda` (passing `initial_lambda` turns the
+  check off) and compare `reml_diagnostics()["objective"]`, preferring the
+  lower score when neither fit has warnings on undetermined terms or a shape
+  parameter at its limit.
 - **Not built yet:** confidence bands for interaction surfaces, and more
   count families. The joint covariance those will need is already kept on
   the fit.

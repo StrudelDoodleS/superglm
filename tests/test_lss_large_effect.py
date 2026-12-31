@@ -112,6 +112,8 @@ def _a_large_effect_has_sixty_levels():
     """Set the large-effect threshold of the size-limit criterion to ``LEVELS`` so a large size random effect uses the same criterion on dense and arrow matrices."""
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(counter_curvature, "_MOST_LEVELS", LEVELS)
+        # Keep the shrunk large-effect fixture above the lower-basin coefficient limit.
+        patched.setattr(initialization, "_SECOND_SEARCH_MAX_COEFFICIENTS", LEVELS)
         yield
 
 

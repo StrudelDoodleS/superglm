@@ -285,9 +285,18 @@ class _Predictor:
     # Scale parameter used in the smoothing objective.
     scale: float
     link: Any
-    # Starting smoothing parameter (0.0 at the flexible end), or None when the fit ends in the
-    # lowest minimum.
-    start: float | None = 0.0
+    # Starting smoothing parameter of the refit's first search for a group's named penalty (0.0 at
+    # the flexible end).
+    start: Callable[[Any, str], float] = lambda group, penalty: 0.0  # noqa: E731
+    # Minimum criterion drop (in twice REML units) needed for a refit's second search to jump to
+    # the lowest minimum, active only while the refit adds at most ``spare`` coefficients
+    # to the model (negative ``spare``: only once it drops that many).
+    margin: float = 0.0
+    spare: float = math.inf
+    # Score dispersion shown by the predictor's rows at the fit; a second search jumps to the
+    # lowest minimum only if the criterion with its data term divided by ``noise`` moves the same
+    # way.
+    noise: float = 1.0
 
 
 @dataclass
@@ -349,6 +358,11 @@ class _Curve:
         self.ruled = bool(rules_of(self.spec) or self.spline.polynomial_ranges)
         self._cells(part.matrices[index], part.beta[self.group.sl], geometry)
         self.k = self.functions(self.spline.n_knots)
+        # Total coefficients the model gains per coefficient added to this curve, including
+        # interactions that inherit its basis.
+        users = interaction_users(part.interactions, term)
+        inside = sum(group.size for group in part.groups if group.feature_name in users)
+        self.growth = 1.0 + inside / self.group.size
         self.most, self.limit = _MOST_FUNCTIONS, ""
         if self.spec is not self.spline:
             self.most = min(self.most, self.functions(len(self.spec._smooth_levels) - 1))
@@ -698,7 +712,7 @@ class _Basis:
                 weights.append(float(np.trace(A) / np.trace(S)) if last is None else last[i])
                 free.append(i)
         # SuperLSS updates multiple penalty orders jointly and can reach another optimum than coordinate sweeps.
-        if len(free) > 1 and part.start and len(self.spline._m_orders) > 1:
+        if len(free) > 1 and part.name and len(self.spline._m_orders) > 1:
             raise _NotCheckedError(_ORDERS)
         T = None
         for i in free:
@@ -723,35 +737,44 @@ class _Basis:
             spread = self._penalty_spread(i, weights, rest + m * S, m)
             scale = self.curve.part.scale
 
-            def criterion(value: NDArray) -> NDArray:
+            def criterion(value: NDArray, noise: float = 1.0) -> NDArray:
                 h = 1.0 + (value[:, None] - m) * s
                 return (
-                    -((v * v) / h).sum(axis=1) / scale
+                    -((v * v) / h).sum(axis=1) / (scale * noise)
                     + np.log(h).sum(axis=1)
                     - np.log1p((value[:, None] - m) * spread).sum(axis=1)
                 )
         else:
-            data, noise = T.T @ A @ T, np.sum((lifted @ T) * (meat @ T), axis=0)
+            data, rough = T.T @ A @ T, np.sum((lifted @ T) * (meat @ T), axis=0)
 
-            def criterion(value: NDArray) -> NDArray:
+            def criterion(value: NDArray, noise: float = 1.0) -> NDArray:
                 h = 1.0 + (value[:, None] - m) * s
                 g = v / h
-                return np.sum((g @ data) * g, axis=1) + 2.0 * (noise / h).sum(axis=1) - 2.0 * g @ v
+                return np.sum((g @ data) * g, axis=1) + 2.0 * (rough / h).sum(axis=1) - 2.0 * g @ v
+
+        def lower(values: NDArray, at: int, margin: float) -> int:
+            """Return the way from ``at`` (-1 or 1) to a minimum lower by ``margin``, or 0."""
+            fallen = values[at] - values.min() > margin + 1e-12 * np.abs(values).max()
+            return int(np.sign(np.argmin(values) - at)) if fallen else 0
 
         grid = m * np.logspace(-6, 9, 61)
         values = criterion(grid)
-        # Walk downhill from the previous pass, the fit's starting point, or the grid's lowest
-        # point (when start is None) to match the minimum a refit reaches.
-        if self.smoothing is not None:
-            start = weights[i]
-        else:
-            start = self.curve.part.start
-            start = grid[int(np.argmin(values))] if start is None else start
-        start = int(np.searchsorted(grid[1:], start))
+        # Walk downhill from the previous pass or the refit's starting point to match the minimum a
+        # refit reaches.
+        part, first = self.curve.part, self.smoothing is None
+        begun = part.start(self.curve.group, self.names[i]) if first else weights[i]
+        start = int(np.searchsorted(grid[1:], begun))
         step, flat = np.diff(values), 1e-12 * np.abs(values).max()
         up = int(np.argmin([*(step[start:] <= flat), False]))
         down = int(np.argmin([*(step[:start][::-1] >= -flat), False]))
         best = start + up if up else start - down
+        gained = (len(u) - self.curve.group.size) * self.curve.growth
+        way = lower(values, best, part.margin) if first and gained <= part.spare else 0
+        # The noise read at this fit is not quite the refit's, so its question asks twice the drop.
+        if way and part.noise != 1.0:
+            way *= lower(criterion(grid, part.noise), best, 2.0 * part.margin) == way
+        if way:
+            best = int(np.argmin(values))
         grid = np.geomspace(grid[max(best - 1, 0)], grid[min(best + 1, len(grid) - 1)], 41)
         value = float(grid[int(np.argmin(criterion(grid)))])
         return value, T / np.sqrt(1.0 + (value - m) * s)
@@ -1272,10 +1295,10 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     from superglm.model import fit_method
     from superglm.model.cluster_ops import read_clusters
     from superglm.model.fit_state import fitted_lambda2
-    from superglm.model.reml_execute import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.model.reml_finalize import variance_component_scale
     from superglm.model.report_ops import shape_repaired_feature_names
     from superglm.reml.penalty_algebra import resolve_component_lambda, resolve_group_lambda
+    from superglm.reml.second_start import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.solvers.dispersion import model_weight_semantics
 
     if model._result is None:
@@ -1332,7 +1355,9 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
         link=rows.link,
         # fit_ncv searches from both sides, and fit_reml runs a second search up to the
         # coefficient limit; wider REML fits keep the flexible-end start.
-        start=0.0 if rule == "reml" and model._dm.p > _SECOND_SEARCH_MAX_COEFFICIENTS else None,
+        spare=-math.inf
+        if rule == "reml" and model._dm.p > _SECOND_SEARCH_MAX_COEFFICIENTS
+        else math.inf,
     )
     return _Book(
         rows=rows,
@@ -1356,7 +1381,12 @@ def glm_curve_check(model: Any, *, k: int | None = None, cluster: Any = None) ->
 # ── SuperLSS adapter ──────────────────────────────────────────────
 
 
-def _lss_book(fitted: Any, cluster: Any) -> _Book:
+def _lss_book(model: Any, cluster: Any) -> _Book:
+    from superglm.distributional.family import plan_observation
+    from superglm.distributional.smoothing.initialization import _SECOND_SEARCH_MARGIN, shown_noise
+    from superglm.reml.second_start import _SECOND_SEARCH_MAX_COEFFICIENTS
+
+    fitted = model._require_fitted()
     state = fitted.fit_state
     if state.retained_rows is None:
         raise RuntimeError(NOT_RETAINED.format("retain_rows"))
@@ -1365,7 +1395,21 @@ def _lss_book(fitted: Any, cluster: Any) -> _Book:
     rows, weights = _LssRows(fitted), state.retained_rows.likelihood_weights
     # SuperLSS REML searches start from the stiff end when expected information scales the start, else from 0.1.
     scaled = rows.expected is not None and getattr(fitted.family, "information_scaled_start", True)
-    start = math.inf if scaled else 0.1
+    start, spare = math.inf if scaled else 0.1, -math.inf
+    # Any supplied ``lambdas`` disables the second search: a curve it names starts there and any
+    # other at the default, regardless of ``initial_lambda``. An explicit ``initial_lambda`` alone
+    # runs one search from that value. Otherwise, on complete rows within the coefficient limit,
+    # the second search can jump to the lowest minimum.
+    complete = plan_observation(rows.plan).is_complete
+    given = None if state.smoothing is None else state.smoothing.config.initial_lambda
+    supplied = (model._fit_settings or {}).get("lambdas") or {}
+    if given is not None and not supplied:
+        start = given
+    elif complete and not supplied:
+        spare = _SECOND_SEARCH_MAX_COEFFICIENTS - state.layout.n_coefficients
+    noise = np.ones(len(rows.links))
+    if math.isfinite(spare):
+        noise = shown_noise(rows.family, rows.y, rows.plan, rows.links, rows.eta, rows.theta)
     clusters = None
     if cluster is not None:
         clusters = retained_clusters(cluster, weights)
@@ -1376,6 +1420,9 @@ def _lss_book(fitted: Any, cluster: Any) -> _Book:
 
         def smoothing(group: Any, penalty: str) -> float:
             return fitted.lambdas.get(f"{declared.name}:{group.name}#{penalty or 'wiggle'}", 0.0)
+
+        def begun(group: Any, penalty: str) -> float:
+            return supplied.get(f"{declared.name}:{group.name}#{penalty or 'wiggle'}", start)
 
         return _Predictor(
             name=declared.name,
@@ -1389,7 +1436,13 @@ def _lss_book(fitted: Any, cluster: Any) -> _Book:
             smoothing=smoothing,
             scale=1.0,
             link=declared.link,
-            start=start,
+            start=begun,
+            # Ten per cent above the search's threshold (in twice REML units): a refit's first
+            # answer shifts both minima slightly, and promising a saving the refit will not trigger
+            # is the worse error.
+            margin=2.2 * _SECOND_SEARCH_MARGIN,
+            spare=spare,
+            noise=float(noise[index]),
         )
 
     bins = state.requested_n_bins
@@ -1407,6 +1460,6 @@ def _lss_book(fitted: Any, cluster: Any) -> _Book:
     )
 
 
-def lss_curve_check(fitted: Any, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
+def lss_curve_check(model: Any, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
     """Return the curve-size diagnostic table for a fitted :class:`~superglm.SuperLSS`."""
-    return _table(_lss_book(fitted, cluster), _asked(k))
+    return _table(_lss_book(model, cluster), _asked(k))

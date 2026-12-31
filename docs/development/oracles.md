@@ -221,6 +221,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `fit_reml`, `SuperGLM` | mgcv | Poisson, gamma, Gaussian, binomial and Tweedie above | | PR |
 | `fit_reml`, `SuperLSS` | mgcv | Gaussian, gamma, multinomial and Poisson hurdle above | | PR |
 | | mgcv, glmmTMB | Other families above | | sweep |
+| Choice between two REML minima (`fit_reml`, `SuperGLM` and `SuperLSS`) | none | No outside package checks which of two local REML minima a fit ends in or `SuperLSS`'s excess-noise screen; in 184 simulated datasets with a wave in the spread, a second start found a better score and cut the error by over a third in 11 of `mgcv` 1.9-5's fits and 10 of `SuperLSS`'s single-search fits (`mgcv` run as a black box) | | |
 | A scale by `fit_reml`, `SuperLSS` | glmmTMB (`REML = TRUE`) | Gaussian sigma by group or numeric covariate, and gamma CV by group, beside a random effect: scale 1e-4, random-effect SD 1e-3 | `test_lss_scale_reml.py`; `scale_reml_reference.R` | PR |
 | | mgcv | Single Gaussian sigma beside three curves against `gaussian()`: sigma squared 1e-5. Negative binomial `nb()` size, and Tweedie `tw()` dispersion and power, beside a 40-level factor with nothing to smooth: 5e-4 | `test_outside_answers.py`, `test_lss_scale_reml.py` | PR |
 | | own reference | Closed forms (RSS / (n - p), balanced groups, one sigma per group, log-normal, Grubbs 1948 two-instrument model) and location-parametrised generalised gamma with groups (criterion minimised over scale and shape): 1e-3 | `test_lss_scale_reml.py` | PR |

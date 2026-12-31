@@ -193,8 +193,9 @@ class DistributionalEFSResult:
     efs_stop_gradient: Mapping[str, float] | None = None
     efs_stop_gradient_certificate: Mapping[str, float] | None = None
     efs_stop_gradient_withheld: str | None = None
-    # Work counts of the other search on a truncated or censored fit. ``diagnose()`` adds
-    # them to its totals, while the fields above describe the search that was kept.
+    # Work counts of the other search when a fit is searched twice (on truncated or censored rows,
+    # or after a lower place is found following the first search). ``diagnose()`` adds them to its
+    # totals, while the fields above describe the search that was kept.
     set_aside: SearchWork | None = None
     # Penalised-likelihood slopes kept at ``StackedLayout.held`` at the LAML optimum
     # (``None`` when no coefficients were held).

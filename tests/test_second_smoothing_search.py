@@ -204,6 +204,77 @@ def test_two_nearly_equal_columns_do_not_hide_the_lower_basin(monkeypatch):
     assert another_start(turned, *rest) == pytest.approx(expected, rel=1e-2)
 
 
+def test_only_the_curve_that_a_calmer_target_also_moves_gets_a_new_strength():
+    """Move only blocks that ``target`` and the calmer target push the same way, in either order.
+
+    Checks a two-block model where the second block's lower place disappears or reverses under
+    the calmer target, plus the ``calmer() -> None`` (both move) and all-flat (``None``) cases.
+    """
+    from superglm.reml.second_start import agreed_basin, lower_basin
+
+    curvature, unit = np.diag([100.0, 1.0, 100.0, 1.0]), [np.eye(2)] * 2
+    blocks, bounds = [(0, 2), (2, 4)], [(1e-5, 1e5)] * 2
+    quieter = np.sqrt([1.0, 1.0, 3.0, 3.0])
+    for pull, second in ((4.1, 0.146), (4.5, 0.3), (3.5, 1e5)):
+        target, strengths = np.array([0.0, 3.5, 0.0, pull]), np.array([1e5, second])
+        alone = lower_basin(curvature, target, unit, blocks, strengths, [bounds[0], None], 0.5)
+        for turn in (slice(None), slice(None, None, -1)):
+            asked = unit, blocks[turn], strengths[turn], bounds, 0.5
+            found, drop = agreed_basin(curvature, target, lambda: target / quieter, *asked)
+            np.testing.assert_allclose(found[turn], alone[0], rtol=1e-3)
+            assert found[turn][1] == second and drop == pytest.approx(alone[1], abs=1e-3)
+    both = agreed_basin(curvature, target, lambda: None, *asked)[0]
+    assert np.all(both < 1.0)
+    assert agreed_basin(curvature, target, lambda: 0.1 * target, *asked) is None
+
+
+def test_asking_again_over_fewer_curves_comes_to_an_end(monkeypatch):
+    """Two correlated curves: the one held fixed still bends beside the one that moves.
+
+    Counting it as moved asked the same question for ever, and the fit never returned.
+    """
+    from superglm.reml import second_start
+
+    asked, lowest = [], second_start._lowest
+
+    def counted(*args):
+        asked.append(args)
+        assert len(asked) <= 6, "the check does not end"
+        return lowest(*args)
+
+    monkeypatch.setattr(second_start, "_lowest", counted)
+    ends = []
+    for seed in (37, 127, 489):
+        r = np.random.default_rng(seed)
+        rows = r.normal(size=(6, 4)) * np.tile([10.0, 1.0], 2)
+        curvature = rows.T @ rows / 4
+        mode = r.normal(size=4) * np.tile([0.3, 3.0], 2)
+        noise = np.repeat(r.choice([1.0, 1.5, 2.5], 2), 2)
+        strengths, blocks = 10 ** r.uniform(-1, 4, 2), [(0, 2), (2, 4)]
+        calm, limits = curvature @ (mode / np.sqrt(noise)), [(1e-5, 1e5)] * 2
+        given = [np.eye(2)] * 2, blocks, strengths, limits, 0.5
+        ends.append(second_start.agreed_basin(curvature, curvature @ mode, lambda: calm, *given))
+        asked.clear()
+    assert any(end is not None for end in ends)
+
+
+def test_the_way_down_to_a_basins_bottom_counts_towards_the_drop():
+    """Falls of 0.18 to the bottom and 0.43 beyond it pass a margin of 0.5 together, not apart."""
+    from superglm.reml.second_start import agreed_basin, lower_basin
+
+    curvature, target = np.diag([100.0, 1.0]), np.array([0.0, 3.25])
+    asked = [np.eye(2)], [(0, 2)], [200.0], [(1e-5, 1e5)], 0.5
+    assert lower_basin(curvature, target, *asked) is None
+    (strength,), drop = agreed_basin(curvature, target, lambda: None, *asked)
+
+    def criterion(strength):
+        free = np.diag(curvature) + strength
+        return 0.5 * np.sum(np.log(free / strength) - target**2 / free)
+
+    assert drop == pytest.approx(criterion(200.0) - criterion(strength), abs=1e-6)
+    assert strength < 1.0 and drop > 0.6
+
+
 def test_a_lower_basin_is_found_from_the_other_one_only():
     """Find the lower basin with one strong rough direction beside three weak smooth ones."""
     from superglm.reml.second_start import lower_basin

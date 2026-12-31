@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 import numpy as np
 from numpy.typing import NDArray
 
 from superglm._lambda_box import information_unit, relative_bounds
+from superglm._roundoff import PENALTY_RANK_CUT
+from superglm._row_arrays import row_blocks
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
@@ -19,15 +21,22 @@ from superglm.distributional.family import (
 )
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.iteration import DistributionalEFSConfig
+from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.smoothing.objective import initialize_distributional_lambdas
-from superglm.distributional.solver.assembly import _evaluate_predictors_from_matrices
+from superglm.distributional.solver.assembly import (
+    _evaluate_predictors_from_matrices,
+    grouped_curvature,
+)
 from superglm.distributional.solver.chunks import (
     ChunkSize,
     _theta_chunk,
     materialize_terminal_predictions,
 )
-from superglm.distributional.solver.derivatives import transform_natural_information
+from superglm.distributional.solver.derivatives import (
+    transform_natural_derivatives,
+    transform_natural_information,
+)
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.distributional.solver.solver import (
     _DenseObservedReuseSession,
@@ -35,7 +44,13 @@ from superglm.distributional.solver.solver import (
     _validated_context,
 )
 from superglm.distributional.timing import FitPhaseRecorder
+from superglm.links import Link
 from superglm.reml.penalty_algebra import penalty_component_dense_matrix
+from superglm.reml.second_start import _SECOND_SEARCH_MAX_COEFFICIENTS, agreed_basin
+
+# Minimum REML drop in the terminal working model required to trigger a second search from a
+# lower place.
+_SECOND_SEARCH_MARGIN = 0.5
 
 
 def _information_scaled_lambda(fisher: NDArray, penalty: NDArray, rank: float) -> float | None:
@@ -135,6 +150,129 @@ def has_second_start(
         and getattr(family, "information_scaled_start", True)
         and expected_information_provider(family, complete_row_plan(plan)) is not None
     )
+
+
+def shown_noise(
+    family: DistributionalFamily,
+    y: NDArray,
+    plan: FamilyLikelihoodPlan,
+    links: Sequence[Link],
+    eta: NDArray,
+    theta: NDArray,
+) -> NDArray[np.float64]:
+    """Return each predictor's score dispersion at a fit, clamped below at 1.
+
+    Forms ``sum(score^2) / sum(information)`` per predictor using Fisher expected information where
+    the family provides it and observed curvature otherwise (returning ``1.0`` where total
+    information is non-positive or non-finite). It is about 1 where the rows follow the law. With
+    varying case weights it reads above 1 even then, because such weights make the score total
+    noisier; in small groups or with many coefficients per row it reads too small. It is a screen,
+    not a test.
+    """
+    provider = expected_information_provider(family, plan)
+    counted = plan.weights.provenance.contract.semantics == "frequency"
+    diagonal = [packed_pairs(len(links)).index((k, k)) for k in range(len(links))]
+    squares, known = np.zeros((2, len(links)))
+    for rows in row_blocks(len(eta)):
+        part, at, values = plan.take(np.r_[rows]), eta[rows], theta[rows]
+        natural = family.evaluate_natural(y[rows], values, part, derivative_order=2)
+        own = transform_natural_derivatives(natural, at, links, theta=values)
+        information = own.curvature_packed
+        if provider is not None:
+            expected = provider.expected_information_natural(values, part)
+            information = transform_natural_information(expected, at, links)
+        # A frequency weight stands for that many rows with one score each.
+        each = part.weights.values[:, None] if counted else 1.0
+        squares += np.sum(own.score_eta**2 / each, axis=0)
+        known += information[:, diagonal].sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        noise = squares / known
+    return np.where(np.isfinite(noise) & (known > 0.0), np.maximum(noise, 1.0), 1.0)
+
+
+def lower_start(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    y: NDArray,
+    plan: FamilyLikelihoodPlan,
+    supplied: Mapping[str, float] | None,
+    first: DistributionalEFSResult,
+) -> dict[str, float] | None:
+    """Return smoothing parameters for a second search at a lower REML value, or ``None``.
+
+    Checks converged complete-row fits with no supplied starts and at most
+    ``_SECOND_SEARCH_MAX_COEFFICIENTS`` coefficients, holding fixed smoothing penalties and
+    random-effect smoothing parameters constant. Returns all layout smoothing parameters when a
+    minimum lies more than ``_SECOND_SEARCH_MARGIN`` REML units below ``first`` (moving a search
+    that stopped on a slope as well as one in a higher basin); falls back to Fisher expected
+    information if the terminal observed data curvature has a negative direction.
+
+    A curve gets a new start only if it moves the same way when each predictor's signal is scaled
+    by ``1 / sqrt(shown_noise)``. REML reads noise the law does not expect (heavy tails or
+    overdispersion) as signal, so its unscaled minimum can fit a wave to noise.
+    """
+    fit, config, estimated = first.terminal_fit, first.config, _estimated(layout)
+    # Keep fixed smoothing parameters and identity (random-effect) penalties fixed. Start each
+    # curve's range tenfold above its search box floor (capped at the box ceiling), because a
+    # second search started on the floor remains pinned there and fails to terminate.
+    bounds = [
+        (min(10.0 * config.lower(part.name), config.upper(part.name)), config.upper(part.name))
+        if part.name in estimated and part.penalty_kind != "identity"
+        else None
+        for part in layout.penalties
+    ]
+    asked = plan_observation(plan).is_complete and not supplied and config.initial_lambda is None
+    asked = asked and first.converged and layout.n_coefficients <= _SECOND_SEARCH_MAX_COEFFICIENTS
+    if not (asked and any(bounds)):
+        return None
+    penalties = [penalty_component_dense_matrix(part) for part in layout.penalties]
+    blocks = [(part.group_sl.start, part.group_sl.stop) for part in layout.penalties]
+    strengths = [first.lambdas[part.name] for part in layout.penalties]
+    links = tuple(state.link for state in layout.predictors)
+    eta, theta = fit.eta, fit.theta
+    assert eta is not None and theta is not None  # Terminal fit keeps its row arrays.
+    # Recover the unpenalised log-likelihood score as penalised score plus smoothing-penalty
+    # gradient; on an exact face the penalty gradient is zero, so the score carries the whole pull.
+    pull = fit.terminal_score + fit.penalty @ fit.coefficients
+    seen = np.ones(len(pull))
+    seen[list(layout.held)] = 0.0
+
+    def found(curvature: NDArray) -> tuple[NDArray, float] | None:
+        # Match ``second_start.another_start``: freeze columns omitted from ``log|H|`` (here the
+        # held coefficients, whose terminal score is stored as zero) and add a tiny diagonal
+        # curvature in directions left open by the data.
+        data = seen[:, None] * curvature * seen + np.diag(1.0 - seen)
+        data += PENALTY_RANK_CUT * np.diag(np.abs(np.diag(data)))
+
+        def calmer() -> NDArray | None:
+            noise = shown_noise(family, y, plan, links, eta, theta)
+            if np.all(noise == 1.0):
+                return None
+            # Scale each predictor's coefficients and score by ``1 / sqrt(noise)`` so the criterion
+            # weighs its signal in units of its own noise against the law's information.
+            unit = np.ones(len(pull))
+            for state, own in zip(layout.predictors, noise, strict=True):
+                unit[state.coefficient_slice] = 1.0 / np.sqrt(own)
+            return data @ (unit * fit.coefficients) + unit * pull
+
+        target = data @ fit.coefficients + pull
+        asked = penalties, blocks, strengths, bounds, _SECOND_SEARCH_MARGIN
+        return agreed_basin(data, target, calmer, *asked)
+
+    try:
+        lower = found(fit.terminal_data_curvature)
+    except np.linalg.LinAlgError:
+        # Terminal observed data curvature has a negative direction; fall back to expected
+        # information.
+        provider = expected_information_provider(family, plan)
+        if provider is None:
+            return None
+        natural = provider.expected_information_natural(theta, plan)
+        information = transform_natural_information(natural, eta, links)
+        lower = found(grouped_curvature(layout, np.ascontiguousarray(information.T)))
+    if lower is None:
+        return None
+    return dict(zip(layout.penalty_names, lower[0].tolist(), strict=True))
 
 
 def prepare_distributional_initialization(
