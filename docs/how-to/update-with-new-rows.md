@@ -9,7 +9,11 @@ model.update(known, known["ahead"], last=240)          # every night after that
 
 Measured times from `docs/scripts/nightly_update.py` (750 dates, three curves, `cluster="date"`, `horizon=21`, `discrete=True`, 16 cores):
 
-TIMES_TO_FILL
+| | 750,000 rows | 3 million rows |
+|---|---:|---:|
+| `fit_reml()` on all rows | 3.0 s | 11.8 s |
+| The first `update()` | 1.0 s | 3.3 s |
+| Every later `update()` | 0.3 s | 0.3 s |
 
 A full refit takes longer the more rows there are; a later `update()` does not. The first `update()` also squeezes the rows the model was fitted on, so it takes longer; that happens once.
 
@@ -72,7 +76,7 @@ With `half_life=120`, a date 120 dates old counts for half as much as the newest
 
 ### Save between nights and correct a date
 
-A saved model holds what the next update needs, so each night can start from a file and the old rows are no longer needed. File size: TIMES_TO_FILL.
+A saved model holds what the next update needs, so each night can start from a file and the old rows are no longer needed. The file is 13 MB in both cases of the table above; the data frame it stands for is 24 MB and 96 MB.
 
 ```python
 import pickle
@@ -125,7 +129,7 @@ Each of the following is refused with a message before anything changes:
 
 - any family other than `"gaussian"` with the identity link: other families read every row again at each step of the fit, so no sums can stand for old rows;
 - a model fitted by `fit()` or `fit_ncv()`: `update()` starts from `fit_reml()`;
-- `re()` and factor smooths, [shape rules](constrain-a-smooth.md), places the fit finds (`change_point()`), an interaction on a stretch of ordered levels, and an interaction of a plain number with blanks.
+- `re()` and factor smooths, [shape rules](constrain-a-smooth.md), places the fit finds (`change_point()`), an interaction on a stretch of a curve or of ordered levels, and an interaction of a plain number with blanks.
 
 A call is also refused when labels have so few rows each that nearly every row would be held and memory would pass `max_memory`, or when the rows kept leave an interaction of two factors without a single pair of levels beside the two base levels. An interaction of two curves or two polynomials is likewise refused when no row kept has a value in both columns.
 
