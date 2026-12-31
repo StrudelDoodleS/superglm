@@ -1,8 +1,11 @@
 """NEON: A fitted ``SuperGLM`` as a C99 header that scores one row (``SuperGLM.to_c``).
 
 NEON: ``c_text`` writes the header from the parts ``_c_parts.parts_of`` walked: each curve as the
-cubic pieces it is, a number as a line, a factor as a table by level. Text from a user's data
-reaches the file through ``said`` and ``_c_parts.Names`` alone.
+cubic pieces it is, a number as a line, a factor as a table by level. The functions both kinds of
+header share are ``top_text``, ``reading``, ``mean_lines``, ``table`` and ``function``. Text from a
+user's data reaches the file through ``said`` and ``_c_parts.Names`` alone.
+
+Not here: the tables of ``within=`` (``c_tables``).
 
 Method: every number is written with the fewest digits, 17 at most, that read back as the same
 float64 (Goldberg 1991, *ACM Comput. Surv.* 23(1), on binary to decimal conversion).
@@ -13,6 +16,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Sequence
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -253,7 +257,7 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
     return text + "\n#endif\n"
 
 
-def c_text(model: Any, name: str = "score") -> str:
+def c_text(model: Any, within: float | None = None, name: str = "score") -> str:
     """NEON: The header of ``SuperGLM.to_c``."""
     if not isinstance(name, str) or not re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,30}", name):
         raise ValueError(
@@ -262,4 +266,16 @@ def c_text(model: Any, name: str = "score") -> str:
         )
     if name in _RESERVED:
         raise ValueError(f"NEON: name={name!r} has a meaning of its own in C; choose another")
-    return _exact_text(model, parts_of(model, name))
+    if within is not None and not (
+        isinstance(within, Real) and not isinstance(within, bool) and 0.0 < within < math.inf
+    ):
+        raise ValueError(
+            "NEON: within= takes a number above 0, the furthest score() may be from predict() on the "
+            f"scale of the linear predictor; got {within!r}"
+        )
+    parts = parts_of(model, name)
+    if within is None:
+        return _exact_text(model, parts)
+    from superglm.export.c_tables import fixed_text
+
+    return fixed_text(model, parts, float(within))

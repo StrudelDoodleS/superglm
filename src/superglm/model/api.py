@@ -539,7 +539,7 @@ class SuperGLM:
 
         return python_text(self)
 
-    def to_c(self, *, name: str = "score") -> str:
+    def to_c(self, *, within: float | None = None, name: str = "score") -> str:
         """NEON: The model as a C header with one function that scores one row.
 
         ``Path("score.h").write_text(model.to_c())`` writes ``double score(double age, int area)``:
@@ -551,6 +551,12 @@ class SuperGLM:
 
         Parameters
         ----------
+        within : float, optional
+            Write each curve as a look-up table of whole numbers instead, never further than this
+            from :meth:`predict` on the scale of the linear predictor: the prediction itself under
+            the identity link, about ``100 * within`` per cent of it under a log link. The header
+            states the largest gap there can be, and holds a second function that takes and
+            returns whole numbers only.
         name : str
             The name of the function, a C identifier.
 
@@ -562,8 +568,8 @@ class SuperGLM:
         Raises
         ------
         NotImplementedError
-            For a model the header cannot hold: any interaction but a curve by factor, or a link or
-            a term class that is not superglm's own.
+            For a model the header cannot hold: any interaction but a curve by factor, a curve by
+            factor beside ``within``, a link or a term class that is not superglm's own.
 
         Examples
         --------
@@ -578,7 +584,7 @@ class SuperGLM:
         """
         from superglm.export.c_header import c_text
 
-        return c_text(self, name)
+        return c_text(self, within, name)
 
     def bind_levels(
         self,

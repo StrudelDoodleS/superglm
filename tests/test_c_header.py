@@ -5,6 +5,8 @@ a header with a user's column and level names in it does not compile.
 """
 
 import ctypes
+import itertools
+import math
 import pickle
 import re
 import shutil
@@ -16,7 +18,8 @@ import pandas as pd
 import pytest
 
 import superglm as sg
-from superglm.export import _c_parts
+from superglm.export import _c_parts, c_tables
+from superglm.export._c_parts import Input, Part, Parts
 from superglm.links import LogLink, NegativeBinomialLink, PowerLink
 
 CC = next((found for name in ("cc", "gcc", "clang") if (found := shutil.which(name))), None)
@@ -191,11 +194,11 @@ def test_blank_rows_and_levels_the_model_never_saw(missing, tmp_path):
     _same(_scored(model, rows, tmp_path), model.predict(rows))
     # predict refuses these; the header has no number for them.
     wrong = rows.head(5).assign(x=1.0, z=2020.0, area="east", band="east", firm="f1")
-    text = model.to_c()
-    given = np.array(_arguments(text, wrong), dtype=float)
-    given[4, 0], given[3, 1] = 10**6, -1  # a new band, a blank firm
-    given[0, 2] = given[1, 3] = np.inf
-    assert np.isnan(_call(text, given, tmp_path)).tolist() == [True] * 4 + [False]
+    for text in (model.to_c(), model.to_c(within=0.1)):
+        given = np.array(_arguments(text, wrong), dtype=float)
+        given[4, 0], given[3, 1] = 10**6, -1  # a new band, a blank firm
+        given[0, 2] = given[1, 3] = np.inf
+        assert np.isnan(_call(text, given, tmp_path)).tolist() == [True] * 4 + [False]
 
 
 @needs_cc
@@ -212,10 +215,13 @@ def test_a_term_without_missing_or_with_extrapolation_error_returns_nan(tmp_path
     given = [np.r_[x, 0.0], np.r_[np.full(7, LEVELS.index("east")), 99]]  # levels are sorted
     given[1][:7] = _arguments(text, pd.DataFrame({"x": x, "area": "east"}))[1]
     _same(_call(text, given, tmp_path), want)
+    tables = _call(model.to_c(within=0.5), given, tmp_path)
+    np.testing.assert_array_equal(np.isnan(tables), np.isnan(want))
 
 
 @needs_cc
-def test_a_turn_that_rounds_below_its_own_start(tmp_path):
+@pytest.mark.parametrize("within", [None, 0.1])
+def test_a_turn_that_rounds_below_its_own_start(within, tmp_path):
     """Just past the end of a turn, the value read back would fall before the curve and have no answer."""
     low, high = -3.0, 1.15
     assert high - (high - low) < low
@@ -224,8 +230,8 @@ def test_a_turn_that_rounds_below_its_own_start(tmp_path):
     turn = sg.s("x", k=8, period=high - low, boundary=(low, high), extrapolation="wrap")
     model = _fit([turn], X=X, y=np.sin(X["x"]) + rng.normal(0, 0.1, N))
     rows = pd.DataFrame({"x": [np.nextafter(high, np.inf), low, high, high + 1, low - 9]})
-    got = _scored(model, rows, tmp_path)
-    assert np.max(np.abs(got - model.predict(rows))) < 1e-12
+    got = _scored(model, rows, tmp_path, within=within)
+    assert np.max(np.abs(got - model.predict(rows))) < (within or 1e-12)
 
 
 @needs_cc
@@ -250,6 +256,8 @@ def test_a_curve_by_factor_is_one_curve_a_level(stretch, tmp_path):
     model = _fit([curve, area, pair], X=X, y=y)
     rows = _beyond(X, "x", rng)
     _same(_scored(model, rows, tmp_path), model.predict(rows))
+    with pytest.raises(NotImplementedError, match="x:area.*look-up table.*Leave within= out"):
+        model.to_c(within=0.1)
 
 
 @needs_cc
@@ -312,16 +320,17 @@ def test_every_link_and_the_ends_of_the_mean(family, link, tmp_path):
 
 
 @needs_cc
-def test_an_offset_is_the_last_argument_and_a_term_on_it_reads_it(tmp_path):
+@pytest.mark.parametrize("within", [None, 0.01])
+def test_an_offset_is_the_last_argument_and_a_term_on_it_reads_it(within, tmp_path):
     """The offset would be left out, or the smooth of the offset read something else."""
     X, lift, rng = _data()
     offset = rng.normal(0, 0.5, N)
     y = rng.poisson(np.exp(0.3 * lift + offset)).astype(float)
     model = _fit([sg.s("x", k=6), sg.offset_smooth(k=6)], "poisson", None, X, y, offset)
-    got = _scored(model, X, tmp_path, offset)
+    got = _scored(model, X, tmp_path, offset, within=within)
     want = model.predict(X, offset=offset)
-    assert np.max(np.abs(np.log(got) - np.log(want))) < 1e-12
-    text = model.to_c()
+    assert np.max(np.abs(np.log(got) - np.log(want))) < (within or 1e-12)
+    text = model.to_c(within=within)
     assert "double score(double x, double offset)" in text
     assert np.isnan(_call(text, [np.zeros(3), [np.inf, -np.inf, np.nan]], tmp_path)).all()
 
@@ -336,15 +345,180 @@ def test_a_number_held_at_the_value_with_no_claims(tmp_path):
     rows = X.assign(x=np.linspace(-3, 3, N))
     want = np.log(model.predict(rows))
     assert np.max(np.abs(np.log(_scored(model, rows, tmp_path)) - want)) < 1e-11
+    assert np.max(np.abs(np.log(_scored(model, rows, tmp_path, within=0.01)) - want)) < 0.01
+
+
+def _worst(text, X, rng, n=20_000):
+    """Rows at the edges, middles and inner points of the cells the header has, and far beyond."""
+    rows = X.sample(n, replace=True, random_state=2).reset_index(drop=True)
+    for name, scale in re.findall(r"score_cells\((\w+), ([-\d.e+]+)\)", text):
+        width, low, high = 1 / float(scale), X[name].min(), X[name].max()
+        edges = np.arange(np.floor(low / width) - 1, np.floor(high / width) + 3) * width
+        places = [
+            edges,
+            np.nextafter(edges, -np.inf),
+            *(edges + width * s for s in (0.2, 0.5, 0.8)),
+        ]
+        places += [rng.uniform(5 * low - 4 * high, 5 * high - 4 * low, 500), [0.0, -5e-324]]
+        rows[name] = rng.choice(np.concatenate(places), n)
+    return rows
+
+
+WITHIN = {
+    "jump": sg.s("x", k=8).jump(at=1),
+    "straight": sg.s("x", k=8, extrapolation="extend", missing="level"),
+    "closed": sg.s("x", k=8, period=8, extrapolation="wrap"),
+    "cubic": sg.s("x", kind="ps", k=8, extrapolation="extend"),
+}
 
 
 @needs_cc
-def test_columns_far_from_zero_keep_their_digits(tmp_path):
-    """A column of times would lose the digits its curve and its slope are read by."""
+@pytest.mark.parametrize("kind", WITHIN)
+@pytest.mark.parametrize("within", [1e-1, 1e-2, 1e-3, 1e-4, 1e-5])
+def test_tables_are_never_further_than_they_say(kind, within, tmp_path):
+    """The stated largest gap would not be the largest, on rows chosen to find it out."""
+    (X, _, rng), term = _data(), WITHIN[kind]
+    if kind == "straight":
+        X.loc[::9, "x"] = np.nan
+    model = _fit([term, sg.term("z", sg.Numeric()), sg.cat("area"), sg.re("firm")], X=X)
+    text = model.to_c(within=within)
+    stated = _stated(text)
+    assert stated <= within
+    rows = _worst(text, X, rng)
+    got, want = _call(text, _arguments(text, rows), tmp_path), model.predict(rows)
+    gap = np.abs(got - want)
+    assert np.nanmax(gap) <= stated
+    assert np.nanmax(gap) > 0.3 * stated  # and no looser than it need be
+    # Only a curve that goes on as a cubic has rows without an answer, past the ends it states.
+    ends = re.search(r'"x"\. .* score\(\) answers from (\S+) to (\S+),', text)
+    low, high = map(float, ends.groups()) if ends else (-np.inf, np.inf)
+    past = (rows["x"] < low - 1e-4) | (rows["x"] > high + 1e-4)
+    near = (rows["x"] < low + 1e-4) | (rows["x"] > high - 1e-4)
+    assert past.any() == (kind == "cubic")
+    assert np.isnan(got[past]).all() and np.isfinite(got[~near]).all()
+
+
+def _stated(text):
+    return float(re.search(r"never further than ([-\d.e]+)", text)[1])
+
+
+@needs_cc
+def test_a_line_keeps_its_bound_to_its_furthest_whole_number(tmp_path):
+    """Far out, a line's product would leave its 64 bits, or its slope's rounding pass the gap."""
+    model = _fit([sg.s("x", k=8, extrapolation="extend"), sg.term("z", sg.Numeric())])
+    text = model.to_c(within=0.01)
+    reach = re.findall(r'"([xz])"\. .* score\(\) answers from (\S+) to (\S+),', text)
+    assert [column for column, *_ in reach] == ["x", "z"]
+    for column, *ends in reach:
+        far = np.array([float(end) * share for end in ends for share in (0.9999, 0.5, 1.0001)])
+        rows = pd.DataFrame({"x": 0.0, "z": 2020.0}, index=range(6)).assign(**{column: far})
+        got = _call(text, _arguments(text, rows), tmp_path)
+        assert np.isnan(got).tolist() == [False, False, True] * 2
+        assert np.nanmax(np.abs(got - model.predict(rows))) <= _stated(text)
+
+
+@needs_cc
+def test_columns_far_from_zero_are_counted_from_nearer(tmp_path):
+    """A column of times would not fit 32 bits, and every row of it read the same cell."""
     X = _data()[0]
     X = X.assign(x=X["x"] + 1.7e9, z=X["z"] + 1.7e9)
     model = _fit([sg.s("x", k=8), sg.term("z", sg.Numeric())], X=X)
+    text = model.to_c(within=0.001)
+    assert len(re.findall(r"score_cells\(\([xz] - 1[\d.]+\),", text)) == 2
+    got = _call(text, _arguments(text, X), tmp_path)
+    assert np.max(np.abs(got - model.predict(X))) <= _stated(text)
     _same(_scored(model, X, tmp_path), model.predict(X))
+
+
+@needs_cc
+def test_the_value_closest_to_zero_is_below_a_jump_there(tmp_path):
+    """The number just below 0 times a scale below 1 is 0, whose cell holds the curve past the jump."""
+    X, _, rng = _data()
+    y = 2.0 * (X["x"] >= 0) + rng.normal(0, 0.05, N)
+    model = _fit([sg.s("x", k=8).jump(at=0)], X=X, y=y)
+    text = model.to_c(within=0.4)
+    assert float(re.search(r"score_cells\(x, ([\d.e-]+)\)", text)[1]) < 1.0
+    rows = pd.DataFrame({"x": [-5e-324, -0.0, 0.0]})
+    got = _call(text, _arguments(text, rows), tmp_path)
+    assert np.max(np.abs(got - model.predict(rows))) <= _stated(text)
+
+
+@needs_cc
+@pytest.mark.parametrize("past", ["error", "wrap"])
+def test_the_whole_number_core_says_where_it_has_no_answer(past, tmp_path):
+    """The core, built on its own, would answer for a value that it cannot refuse or turn itself."""
+    X = _data()[0]
+    model = _fit([sg.s("x", k=8, extrapolation=past, period=8 if past == "wrap" else None)])
+    text = model.to_c(within=0.05)
+    (tmp_path / "score.h").write_text(text, encoding="ascii")
+    source = """#include "score.h"
+int core(int x, int *none);
+int core(int x, int *none) { return (int)score_core(x, none); }
+"""
+    core, none = _built(source, tmp_path).core, ctypes.c_int()
+    scale = float(re.search(r"score_cells\(x, ([\d.e-]+)\)", text)[1])
+    unit = float(re.search(r"\(double\)sum \* ([\d.e-]+)", text)[1])
+    ends = re.search(r"score_core\(\) answers from (\S+) to (\S+),", text).groups()
+    low, high = (max(float(ends[0]), X["x"].min()), min(float(ends[1]), X["x"].max()))
+    for x in np.linspace(low + 0.01, high - 0.01, 25):
+        got = core(math.floor(x * scale), ctypes.byref(none)) * unit
+        assert none.value == 0
+        assert abs(got - model.predict(pd.DataFrame({"x": [x]}))[0]) <= _stated(text)
+    for x in (float(ends[0]) - 0.01, float(ends[1]) + 0.01):
+        core(math.floor(x * scale), ctypes.byref(none))
+        assert none.value == 1
+
+
+def _part(*rows):
+    return Part("x", Input("x", "x", ""), (np.array(rows, dtype=float),))
+
+
+def test_the_values_of_a_cell_are_all_counted():
+    """A turn inside a cell, a knot in it or a jump at its end would be left out of its gap."""
+    # 3 t - 4 t^3 turns at t = 1/2 with the value 1; a jump to 5 at 2, and level at 0 below 0.
+    rows = _part([0, 0, 0, 0, 0], [0, 0, 3, 0, -4], [1, -1, 0, 1, 0], [2, 5, 0, 0, 0]).curves[0]
+    low, high = c_tables.spread(rows, np.array([-1.0, 0.0, 1.0, 2.0, 3.0]))
+    assert (low.tolist(), high.tolist()) == ([0, -1, -1, 5], [0, 1, 0, 5])
+    low, high = c_tables.spread(rows, np.array([-2.0, 4.0]))
+    assert (low.tolist(), high.tolist()) == ([-1], [5])
+
+
+def test_a_line_stops_at_the_last_whole_number():
+    """A number past 32 bits is read as the largest there is, and would be scored as that."""
+    nearly_level = _part([0, 0, 1e-9, 0, 0], [0, 0, 1, 0, 0], [1, 1, 1e-9, 0, 0])
+    table = c_tables.tabulate(nearly_level, 3)
+    ends = [c_tables._line(table, side, table.first, 2.0**-10)[1] for side in (0, 1)]
+    assert ends == [2 - 2**31, 2**31 - 2]
+
+
+def test_a_side_that_carries_on_straight_counts_in_the_gap():
+    """A curve that turns in its last cell would hide how steep the line past it is."""
+    turns = _part([0, 0, 0, 0, 0], [0, 0, -1, 0, 0], [0.5, -0.5, 1, 0, 0])
+    table = c_tables.tabulate(turns, 0)
+    assert (table.first, table.middle.tolist(), table.gap) == (0, [-0.25], 0.5)
+
+
+@pytest.mark.parametrize("peak", [0.0, 1e-3, 0.9999, 1.0, 7.99, 1e6])
+def test_sixteen_bits_hold_the_top_of_every_cell(peak):
+    """A cell past an end tops the curve's own peak, and its entry would wrap to a negative number."""
+    parts = Parts((), (), 0.0, None, None, peak)
+    for within in (peak + 1) * np.geomspace(1e-7, 0.5, 40):
+        places, kind = c_tables._unit(parts, [peak], 3, within)
+        most = 32767 if kind == "int16_t" else 2**31 - 1
+        assert (peak + within) * 2.0**places <= most
+        assert 3 * 2.0**-places / 2 < within / 2
+
+
+def test_the_error_goes_where_it_saves_the_most_cells():
+    """The tables would hold more cells than the best widths, found here by trying them all."""
+    ramps = [_part([0, 0, 0, 0, 0], [0, 0, by, 0, 0], [1, by, 0, 0, 0]) for by in (1.0, 9.0, 80.0)]
+    each = [[c_tables.tabulate(ramp, bits) for bits in range(13)] for ramp in ramps]
+    for allowed in (0.7, 0.2, 0.03):
+        kept = c_tables.share(ramps, allowed)
+        assert sum(table.gap for table in kept) <= allowed
+        fits = [three for three in itertools.product(*each) if sum(t.gap for t in three) <= allowed]
+        best = min(sum(len(t.middle) for t in three) for three in fits)
+        assert sum(len(table.middle) for table in kept) == best
 
 
 HOSTILE = [
@@ -373,7 +547,8 @@ HOSTILE = [
 
 
 @needs_cc
-def test_no_column_or_level_can_break_the_file(tmp_path):
+@pytest.mark.parametrize("within", [None, 0.05])
+def test_no_column_or_level_can_break_the_file(within, tmp_path):
     """Text from a user's data would end a comment, start a line of C or clash with a word of it."""
     rng = np.random.default_rng(3)
     X = pd.DataFrame({name: rng.normal(size=N) for name in HOSTILE[:19] if name.strip()})
@@ -381,7 +556,7 @@ def test_no_column_or_level_can_break_the_file(tmp_path):
     y = X.iloc[:, 0].to_numpy() + rng.normal(size=N)
     terms = [sg.term(name, sg.Numeric()) for name in X.columns[:-1]] + [sg.cat("levels")]
     model = _fit(terms, X=X, y=y)
-    text = model.to_c()
+    text = model.to_c(within=within)
     assert text.isascii()
     assert '"two<U+000A>lines<U+000D><U+000A>#error"' in text
     assert "#error" not in re.sub(r"/\*.*?\*/", "", text, flags=re.S)
@@ -390,16 +565,17 @@ def test_no_column_or_level_can_break_the_file(tmp_path):
     # Each level is found by its number, and each column by its place.
     codes = np.array([sorted(HOSTILE).index(level) for level in X["levels"]])
     got = _call(text, [*X.iloc[:, :-1].to_numpy().T, codes], tmp_path)
-    assert np.max(np.abs(got - model.predict(X))) <= 1e-12
+    assert np.max(np.abs(got - model.predict(X))) <= (within or 1e-12)
 
 
 @needs_cc
 @pytest.mark.skipif(CXX is None, reason="no C++ compiler (c++, g++ or clang++) here")
-def test_the_header_is_cpp_too_and_two_fit_in_one_file(tmp_path):
+@pytest.mark.parametrize("within", [None, 0.01])
+def test_the_header_is_cpp_too_and_two_fit_in_one_file(within, tmp_path):
     """A C++ program, or one with two models, could not include the header."""
     model = _fit([sg.s("x", k=8, period=5), sg.cat("area"), sg.term("z", sg.Numeric())])
     for name in ("score", "pure_premium"):
-        text = model.to_c(name=name)
+        text = model.to_c(within=within, name=name)
         assert f"static inline double {name}(double x, int area, double z)" in text
         (tmp_path / f"{name}.h").write_text(text, encoding="ascii")
     main = '#include "score.h"\n#include "pure_premium.h"\n'
@@ -414,7 +590,8 @@ def test_the_text_depends_on_the_model_alone():
     """Two exports of one model would differ, or carry the day or the machine they were made on."""
     model = _fit([sg.s("x", k=8), sg.cat("area"), sg.re("firm")])
     again = pickle.loads(pickle.dumps(model))
-    assert model.to_c() == model.to_c() == again.to_c()
+    for within in (None, 0.01):
+        assert model.to_c(within=within) == model.to_c(within=within) == again.to_c(within=within)
     written = [float(v) for v in re.findall(r"[-\d.]+(?:e[-+]\d+)?(?=[,}])", model.to_c())]
     assert {repr(v) for v in model.result.beta[-12:].tolist()} <= {repr(v) for v in written}
 
@@ -463,11 +640,21 @@ def test_a_link_of_the_users_own_is_refused_by_name():
 
 
 def test_settings_that_cannot_be_met_are_refused():
-    """A name that is not C would give a file that does not compile."""
-    model = _fit([sg.s("x", k=8)])
+    """A name that is not C, or an error no table of this kind can keep, would give a broken file."""
+    model = _fit([sg.s("x", k=8).jump(at=1.3)])
     for name in ("2nd", "a-b", "", "double", "exp", "a" * 40, None):
         with pytest.raises(ValueError, match="name="):
             model.to_c(name=name)
+    for within in (0, -1.0, np.nan, np.inf, True, "0.1"):
+        with pytest.raises(ValueError, match="within= takes a number above 0"):
+            model.to_c(within=within)
+    with pytest.raises(ValueError, match="jumps at 1.3, and a cell can end there only"):
+        model.to_c(within=0.001)
+    smooth = _fit([sg.s("x", k=8)])
+    with pytest.raises(ValueError, match="more than 1,048,576 cells for 'x'.*larger within="):
+        smooth.to_c(within=2e-7)
+    with pytest.raises(ValueError, match="finer than whole numbers of 32 bits.*Give"):
+        smooth.to_c(within=1e-10)
 
 
 def test_a_curve_that_is_not_cubic_pieces_is_refused(monkeypatch):

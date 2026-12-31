@@ -46,7 +46,8 @@ parameter or an offset term — are written as fixed inputs, running the script 
 the fit with a lower AIC and a `#` comment at the top states how many degrees of freedom
 that accounts for.
 {py:meth}`~superglm.SuperGLM.to_c` NEON: writes the model as a C header with one function that
-scores one row as {py:meth}`~superglm.SuperGLM.predict` does.
+scores one row, exactly, or through look-up tables never further than `within` from
+{py:meth}`~superglm.SuperGLM.predict` on the scale of the linear predictor.
 
 ```{eval-rst}
 .. autosummary::
