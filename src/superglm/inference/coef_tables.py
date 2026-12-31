@@ -936,13 +936,11 @@ class _CoefTable:
         """Attach noise factors and equal clusters to a curve's rows when clusters judge it."""
         if self.shared_noise is None:
             return
-        factors, carried = self.shared_noise.factors, self.shared_noise.carried
-        mine = [name for name in self.shared_noise.owned.get(g.name, ()) if carried[name] > 0.0]
-        for row in rows if mine else ():
+        if (found := self.shared_noise.noise_of(g.name)) is None:
+            return
+        for row in rows:
             if row.is_spline:
-                found = [factors[name] for name in mine]
-                row.noise = min(found), max(found)
-                row.equal_clusters = min(carried[name] for name in mine)
+                row.noise, row.equal_clusters = found[:2], found[2]
 
     def mark_reach(self, g: GroupSlice, rows: list[_CoefRow]) -> None:
         """Say what a reaching rule holds on its term's rule line, and on each interaction it holds.

@@ -644,11 +644,10 @@ def _structured_text(row: _CoefRow, markup: _Markup) -> str:
     return f"[{markup.escape(kind)}, {', '.join(detail)}; use dedicated term report]"
 
 
-def _noise_text(row: _CoefRow, markup: _Markup) -> str:
-    """Format a curve's noise factor and equal-cluster count for the summary line."""
-    low, high = cast(tuple[float, float], row.noise)
-    span = f"{low:.1f}" if f"{low:.1f}" == f"{high:.1f}" else f"{low:.1f}{markup.dash}{high:.1f}"
-    return f"noise factor {span}x, {row.equal_clusters:.0f} equal clusters"
+def noise_text(low: float, high: float, equal: float | None, dash: str = "-") -> str:
+    """Format a curve's noise factors, ``low`` to ``high``, and equal clusters for a summary line."""
+    span = f"{low:.1f}" if f"{low:.1f}" == f"{high:.1f}" else f"{low:.1f}{dash}{high:.1f}"
+    return f"noise factor {span}x, {equal:.0f} equal clusters"
 
 
 def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
@@ -674,7 +673,9 @@ def _group_text(row: _CoefRow, markup: _Markup) -> _GroupText:
         detail.append(f"{markup.lam}={row.smoothing_lambda:.2g}")
     if row.curve_se_min is not None and not np.isnan(row.curve_se_min):
         detail.append(f"curve SE: {row.curve_se_min:.2f}{markup.dash}{row.curve_se_max:.2f}")
-    noise = "" if row.noise is None else _noise_text(row, markup)
+    noise = (
+        "" if row.noise is None else noise_text(*row.noise, row.equal_clusters, dash=markup.dash)
+    )
     if row.monotone is not None and not (row.monotone_held or row.monotone_reaches):
         detail.append(markup.escape(_rules_text(row)))
     if not has_test:

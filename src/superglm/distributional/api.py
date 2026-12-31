@@ -113,7 +113,6 @@ from superglm.distributional.separation import (
     warn_on_separated_prediction,
 )
 from superglm.distributional.shape_repair import repaired_model
-from superglm.distributional.shared_noise import refuse_shared
 from superglm.distributional.surfaces import (
     DensityFan,
     Portfolio,
@@ -851,10 +850,12 @@ class SuperLSS:
                 warn_caller(bounds, ConvergenceWarning)
         # Only on a fit the caller receives: a discarded fit (``_discarded_fit``)
         # or a fold scored and dropped (``_scored_only``) has no reader for it.
-        if identification_note is not None and not (
-            getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
-        ):
-            warn_caller(identification_note, SmoothingIdentificationWarning)
+        if not (getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)):
+            if identification_note is not None:
+                warn_caller(identification_note, SmoothingIdentificationWarning)
+            shared = None if self._cluster is None else candidate.fit_state.shared_noise
+            if shared is not None and (said := shared.warning) is not None:
+                warn_caller(said)
         return self
 
     @property
@@ -2935,8 +2936,6 @@ class SuperLSS:
         """
         from superglm.distributional.summary_report import summary
 
-        if isinstance(covariance, str):
-            refuse_shared(self, "summary()")
         table = summary(
             self._require_fitted(), self._term_training_frame(X_train), covariance=covariance
         )

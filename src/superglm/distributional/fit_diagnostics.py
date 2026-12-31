@@ -15,6 +15,7 @@ from superglm.diagnostics import (
     DiagnosticSubject,
     FitDiagnosticReport,
 )
+from superglm.diagnostics.convergence import UNSETTLED_NOISE_ADVICE
 from superglm.diagnostics.fit_report import (
     FitPhaseProfile,
     FitWorkProfile,
@@ -241,6 +242,10 @@ def _evidence_set(
 
 StopKind = Literal["practical", "stationary", "strict"]
 
+#: NEON: ends of the search under ``cluster=``, which goes on from REML's answer: what REML's own
+#: rounds, residual and slopes showed says nothing about them.
+_NOISE_ENDS = ("shared_noise_settled", "shared_noise_unsettled")
+
 
 def _stop_kind(smoothing: DistributionalEFSResult) -> StopKind:
     if smoothing.convergence_reason == "practical_plateau":
@@ -257,6 +262,15 @@ def _stationary_statement(smoothing: DistributionalEFSResult) -> str:
         "The smoothing search ended at an optimum: the REML score no longer improves in any "
         f"direction. The largest remaining slope is {0.0 if norm is None else norm:.3g}, against "
         f"an allowed {smoothing.stationarity_bar:.3g}."
+    )
+
+
+def _noise_statement() -> str:
+    """NEON: where a search under ``cluster=`` ends, in one sentence."""
+    return (
+        "NEON: the smoothing search ended where the noise measured from the clusters no longer "
+        "moves it: every smoothing parameter would change by less than 0.5%, or its curve by less "
+        "than 0.01 effective degrees of freedom."
     )
 
 
@@ -400,7 +414,11 @@ def _not_converged_finding(
             else f"{stopped} with reason {reason!r}."
         ),
         interpretation=(
-            "The solver could not find any step that improved the fit, so it stopped at the last "
+            "NEON: the noise measured from the clusters (cluster=) was still changing the smoothing "
+            "when the search ended, so curves, errors and effective degrees of freedom are those of "
+            "the last step."
+            if reason == "shared_noise_unsettled"
+            else "The solver could not find any step that improved the fit, so it stopped at the last "
             "coefficients it reached. The fitted numbers are not at a maximum."
             if reason == "no_ascent_direction"
             else "Two checks disagreed about which combinations of coefficients the data can pin "
@@ -420,7 +438,9 @@ def _not_converged_finding(
         ),
         action_kind="inspect_fit_configuration",
         action_question=(
-            "Try larger starting smoothing values (initial_lambda), simpler terms or, where the "
+            UNSETTLED_NOISE_ADVICE
+            if reason == "shared_noise_unsettled"
+            else "Try larger starting smoothing values (initial_lambda), simpler terms or, where the "
             "family supplies expected information, coefficient_curvature='fisher'."
             if reason == "no_ascent_direction"
             else "Check whether two or more coefficients are aliased (one is a combination of "
@@ -764,6 +784,7 @@ def _analyze_authority(context: _LSSDiagnosticContext) -> tuple[DiagnosticFindin
         or smoothing.matched_certified
         # The exact face alone is reported by the smoothing findings, not as a failed check.
         or smoothing.certified_on_exact_face
+        or smoothing.convergence_reason in _NOISE_ENDS
     ):
         return ()
     source_mismatches = sum(
@@ -1135,7 +1156,12 @@ def _analyze_smoothing_state(context: _LSSDiagnosticContext) -> tuple[Diagnostic
     residual = smoothing.terminal_convergence_max_log_residual
     # At a stationary stop the Fellner--Schall residual is not the authority:
     # the exact gradient is, and it is within its bar by construction.
-    if residual > smoothing.config.tolerance and _stop_kind(smoothing) != "stationary":
+    # Nor is it at an end that the clusters' noise set.
+    if (
+        residual > smoothing.config.tolerance
+        and _stop_kind(smoothing) != "stationary"
+        and smoothing.convergence_reason not in _NOISE_ENDS
+    ):
         wording = _stop_wording(_stop_kind(smoothing))
         severity = _residual_severity(residual, smoothing.config.tolerance)
         observed = wording["trajectory.observed"].format(
@@ -1516,7 +1542,7 @@ def _analyze_accepted_trajectory(
     context: _LSSDiagnosticContext,
 ) -> tuple[DiagnosticFinding, ...]:
     smoothing = context.smoothing
-    if smoothing is None or smoothing.convergence_reason == "stationary":
+    if smoothing is None or smoothing.convergence_reason in ("stationary", *_NOISE_ENDS):
         # The dominance and drift readings describe a Fellner--Schall trajectory
         # judged by its residual; a stationary stop's authority is the exact
         # gradient, and its Newton steps are not that trajectory.
@@ -2250,7 +2276,7 @@ def _fit_status(context: _LSSDiagnosticContext) -> str:
         (context.fitted_result.converged, context.terminal_fit.converged, smoothing.converged)
     ):
         return "not_converged"
-    if smoothing.matched_certified:
+    if smoothing.matched_certified or smoothing.convergence_reason in _NOISE_ENDS:
         return "converged_certified"
     return "converged_exact_face" if smoothing.certified_on_exact_face else "converged_uncertified"
 
@@ -2278,6 +2304,8 @@ def diagnose_distributional_fit(
     if smoothing is not None and smoothing.converged:
         if smoothing.convergence_reason == "stationary":
             stop_coverage = (_stationary_statement(smoothing),)
+        elif smoothing.convergence_reason in _NOISE_ENDS:
+            stop_coverage = (_noise_statement(),)
         elif smoothing.convergence_reason in ("lambda_change", "objective_plateau"):
             stop_coverage = (
                 "The smoothing search met the Fellner–Schall fixed-point tolerance. "

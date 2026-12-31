@@ -1923,6 +1923,13 @@ def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
     return scanned and "_separated_levels_at_fit" not in vars(spec)
 
 
+def _tested_columns(prepared: _PreparedTermTest) -> NDArray[np.intp]:
+    """NEON: Return the layout's coefficients that a term's test reads."""
+    if prepared.contrasts is not None:
+        return np.flatnonzero(np.any(prepared.contrasts != 0.0, axis=1))
+    return np.arange(prepared.term_slice.start, prepared.term_slice.stop)
+
+
 def _term_test_from_covariance(
     prepared: _PreparedTermTest,
     matrix: Matrix,
@@ -1960,10 +1967,8 @@ def _term_test_from_covariance(
     else:
         block = prepared.contrasts.T @ (matrix @ prepared.contrasts)
     beta, shared, at = prepared.beta, prepared.shared, prepared.term_slice
-    columns = np.arange(at.start, at.stop)
-    if prepared.contrasts is not None:
-        columns = np.flatnonzero(np.any(prepared.contrasts != 0.0, axis=1))
-    elif identified is not None:
+    columns = _tested_columns(prepared)
+    if prepared.contrasts is None and identified is not None:
         columns = columns[identified]
     if identified is not None:
         beta, block = beta[identified], block[np.ix_(identified, identified)]
@@ -2005,7 +2010,7 @@ def _term_test_from_covariance(
         assert prepared.alternative_edf is not None
         residual_df = _SCALE_MODELLED_RESIDUAL_DF
         if shared is not None:  # The curve's test leaves out the allowance for its smoothing.
-            block, residual_df = shared.tests[at, at], shared.residual_df(columns)
+            block, residual_df = shared.tests[at, at], shared.freedom(columns)
         statistic, p_value, rank = wood_test_smooth(
             prepared.beta,
             _information_root(prepared.information, block),
@@ -2042,8 +2047,9 @@ def _robust_note(prepared: _PreparedTermTest) -> str:
 
 def _intercept_row(
     fitted: Any, state: Any, own: LinkPredictor, matrix: Matrix, robust: bool
-) -> tuple[dict[str, Any], float]:
-    """Return the summary row and pre-edit estimate for one predictor's reported intercept.
+) -> tuple[dict[str, Any], float, float]:
+    """Return one predictor's reported intercept: its summary row, pre-edit estimate and degrees of
+    freedom (infinite without ``cluster=``).
 
     Evaluates the intercept at ``own.origin`` (every factor's base level plus any ``sz``
     population curve shift), leaving the standard error and test statistic as NaN if the
@@ -2062,7 +2068,7 @@ def _intercept_row(
     se = float("nan") if lost or variance <= 0.0 else math.sqrt(variance)
     fit = float(contrast @ fit_beta)
     statistic = (fit / se) ** 2 if se > 0.0 else float("nan")
-    p_value = float(stats.chi2.sf(statistic, 1.0))
+    p_value, freedom = float(stats.chi2.sf(statistic, 1.0)), math.inf
     if not robust and (shared := shared_of(fitted)) is not None:
         from superglm.inference.coef_tables import _block_tail
 
@@ -2080,7 +2086,7 @@ def _intercept_row(
         + sum(own.drawn_at_origin.values()),
         "se": se,
     }
-    return row, fit
+    return row, fit, freedom
 
 
 def _each_point(fitted: Any, prepared: _PreparedTermTest) -> list[_PreparedTermTest]:
@@ -2336,7 +2342,8 @@ class SummaryRow:
     ``notes`` stores ``(text, show_under_row)`` pairs in table order; fit-wide notes and
     per-level separation lists set ``show_under_row=False`` because the report places them
     elsewhere. ``fit`` is the pre-edit estimate, and ``why`` records ``"separated"`` or
-    ``"withheld"`` when a missing standard error is already known.
+    ``"withheld"`` when a missing standard error is already known. NEON: ``freedom`` is Student's t
+    degrees of freedom behind a single estimate under ``cluster=``.
     """
 
     cells: dict[str, Any]
@@ -2344,6 +2351,7 @@ class SummaryRow:
     fit: float
     why: Literal["", "separated", "withheld"] = ""
     prepared: Any = None  # ``_PreparedTermTest`` for term rows, or ``None`` for an intercept.
+    freedom: float = math.inf
 
 
 def table_of(rows: Sequence[SummaryRow]) -> pd.DataFrame:
@@ -2462,7 +2470,7 @@ def summary_rows(
         rows: list[SummaryRow] = []
         crossed = _compiled_predictor(fitted, state.name).compiled.interaction_specs
         if state.intercept_index is not None:
-            cells, fit = _intercept_row(fitted, state, own, matrix, robust is not None)
+            cells, fit, freedom = _intercept_row(fitted, state, own, matrix, robust is not None)
             repaired = ", ".join(
                 name for name in repaired_terms(fitted) if name.partition(":")[0] == state.name
             )
@@ -2476,7 +2484,7 @@ def summary_rows(
                 (covariance_note, False),
             )
             why = "separated" if separation_note else "withheld" if repaired else ""
-            rows.append(SummaryRow(cells, notes, fit, why))
+            rows.append(SummaryRow(cells, notes, fit, why, freedom=freedom))
         for prepared in prepared_tests.get(state.name, ()):
             qualified, term, term_slice = prepared.qualified, prepared.term, prepared.term_slice
             outcome = _term_test_from_covariance(prepared, matrix)
@@ -2555,7 +2563,11 @@ def summary_rows(
             why = (
                 "withheld" if prepared.withheld == REPAIRED_NOTE else "separated" if no_test else ""
             )
-            rows.append(SummaryRow(cells, notes, fit, why, prepared))
+            freedom = math.inf
+            if single and prepared.shared is not None:
+                columns = _tested_columns(prepared) if at_blank is None else at_blank.columns
+                freedom = prepared.shared.freedom(columns)
+            rows.append(SummaryRow(cells, notes, fit, why, prepared, freedom))
         for row in rows[
             : int(robust is None)
         ]:  # Robust errors already allow for excess dispersion.

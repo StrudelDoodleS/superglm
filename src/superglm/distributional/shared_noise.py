@@ -11,7 +11,7 @@ parameter's degrees of freedom (``model.shared_noise``).
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +45,31 @@ class JointNoise:
     steps: int = 0
     settled: bool | None = None
 
+    @property
+    def warning(self) -> str | None:
+        """NEON: what a fit on few clusters says once, as ``SuperGLM`` says it, or ``None``."""
+        from superglm.model.cluster_ops import few_clusters_note
+
+        carried = {name: n for own in self.parameters for name, n in own.carried.items()}
+        return few_clusters_note(self, carried, self.silent)
+
+    @property
+    def silent(self) -> NDArray[np.bool_]:
+        """NEON: Flag the coefficients that move along a direction one cluster settles."""
+        return np.concatenate([self.of(k).silent for k in range(len(self.parameters))])
+
+    def facts(self, names: Sequence[str]) -> dict[str, Any]:
+        """NEON: Return what ``SuperGLM.summary()["clusters"]`` holds, its noise factors and equal
+        clusters under each parameter of ``names``."""
+        pairs = list(zip(names, self.parameters, strict=True))
+        return {
+            "column": self.column,
+            "labels": self.labels,
+            "horizon": self.horizon,
+            "noise": {name: dict(own.factors) for name, own in pairs},
+            "equal_clusters": {name: dict(own.carried) for name, own in pairs},
+        }
+
     def of(self, k: int) -> OwnNoise:
         """NEON: Return what parameter ``k``'s design rows ask."""
         return OwnNoise(self.parameters[k], *self.places[k])
@@ -61,12 +86,6 @@ class JointNoise:
         ]
         return np.concatenate(found)[np.asarray(columns, dtype=np.intp)]
 
-    def residual_df(self, columns: Any) -> float:
-        """NEON: Return ``freedom`` as Wood's test takes it, which reads -1 as a known scale and would
-        give a p-value of 1 for infinitely many (a curve that other columns span)."""
-        found = self.freedom(columns)
-        return found if np.isfinite(found) else -1.0
-
     def scatter_test(self, beta: NDArray[np.float64], at: slice) -> tuple[float, float]:
         """NEON: Return ``(statistic, p_value)`` of a term every direction of which is penalised.
 
@@ -81,9 +100,7 @@ class JointNoise:
         root = axes[:, seen] / np.sqrt(values[seen])
         statistic = float(np.sum((root.T @ beta) ** 2))
         shares = np.maximum(np.linalg.eigvalsh(root.T @ null @ root), 0.0)
-        return statistic, shrunk_tail(
-            statistic, shares, self.residual_df(np.arange(at.start, at.stop))
-        )
+        return statistic, shrunk_tail(statistic, shares, self.freedom(np.arange(at.start, at.stop)))
 
     def tail(self, statistic: float, size: float, columns: Any) -> float:
         """NEON: Return the p-value of a Wald statistic on ``size`` of the coefficients ``columns``,

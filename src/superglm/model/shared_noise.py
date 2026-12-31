@@ -239,6 +239,15 @@ class SharedNoise:
     alone: SettledAlone
     steps: int = 0
 
+    def noise_of(self, group: str) -> tuple[float, float, float] | None:
+        """NEON: Return the least and the largest noise factor of a term's smoothing parameters and
+        the fewest equal clusters behind one, or ``None`` where no cluster judges the term."""
+        mine = [name for name in self.owned.get(group, ()) if self.carried[name] > 0.0]
+        if not mine:
+            return None
+        found = [self.factors[name] for name in mine]
+        return min(found), max(found), min(self.carried[name] for name in mine)
+
     def freedom(self, at: NDArray[np.intp] | int) -> float:
         """Return degrees of freedom for coefficients ``at`` of ``(intercept, slopes)``.
 

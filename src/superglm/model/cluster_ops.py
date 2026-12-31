@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
 from numbers import Integral
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -38,6 +38,10 @@ from superglm.reml.cluster_mode import Mode
 from superglm.reml.cluster_noise import Clusters
 from superglm.reml.penalty_algebra import build_penalty_context, resolve_component_lambda
 from superglm.terms import check_column_label
+
+if TYPE_CHECKING:
+    from superglm.distributional.shared_noise import JointNoise
+    from superglm.model.shared_noise import SharedNoise
 
 # Equal clusters behind a curve below which its shape can swing wildly between clusters. On
 # simulated curves of a column with one value per cluster (6 to 60 clusters, equal and uneven),
@@ -307,21 +311,30 @@ def warn_shared_noise(model) -> None:
     shared = getattr(model, "_shared_noise", None)
     if shared is None or getattr(model, "_suppress_convergence_warning", False):
         return
+    if (said := few_clusters_note(shared, shared.carried, shared.silent)) is not None:
+        warn_caller(said)
+
+
+def few_clusters_note(
+    shared: SharedNoise | JointNoise, carried: Mapping[str, float], silent: NDArray[np.bool_]
+) -> str | None:
+    """NEON: Return ``warn_shared_noise``'s text, or ``None`` where there is nothing to warn of.
+
+    ``carried`` gives the equal clusters behind each smoothing parameter and ``silent`` flags the
+    coefficients without an error, of one link predictor or of several.
+    """
     said = []
     thin = [
-        f"{name!r} ({equal:.1f})"
-        for name, equal in shared.carried.items()
-        if 0.0 < equal < FEW_CARRIED
+        f"{name!r} ({equal:.1f})" for name, equal in carried.items() if 0.0 < equal < FEW_CARRIED
     ]
     if thin:
         said.append(
             f"fewer than {FEW_CARRIED:g} equal clusters carry {', '.join(thin)}, so the shape can "
             "swing between clusters (its confidence band allows for that)"
         )
-    blank = int(np.count_nonzero(shared.silent))
+    blank = int(np.count_nonzero(silent))
     if blank:
         run = Clusters(np.empty(0, np.intp), shared.labels, shared.horizon or 1).run
         alone = "a single cluster" if run == 1 else f"a single stretch of {run} labels"
         said.append(f"{blank} coefficient(s) depend on {alone} and have no standard error")
-    if said:
-        warn_caller(f"cluster={shared.column!r}: {'; '.join(said)}.")
+    return f"cluster={shared.column!r}: {'; '.join(said)}." if said else None
