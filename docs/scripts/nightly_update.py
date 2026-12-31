@@ -1,4 +1,4 @@
-"""Time a full refit against ``SuperGLM.update``: the table in ``docs/how-to/update-with-new-rows.md``.
+"""Time a full refit against ``SuperGLM.update`` for ``docs/how-to/update-with-new-rows.md``.
 
 750 dates of simulated rows, three curves, ``cluster="date"`` and ``horizon=21``. Each run fits on
 749 dates, takes the 750th with ``update`` (the first time it also squeezes the rows it holds) and

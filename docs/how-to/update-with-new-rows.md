@@ -68,7 +68,7 @@ To fade older dates instead of dropping them, pass `half_life=`:
 model.update(known, known["ahead"], half_life=120)
 ```
 
-With `half_life=120`, a date 120 dates old counts for half as much as the newest date, and one 240 dates old counts for a quarter. The fade applies to that call only; what the model holds stays unfaded. `last=` and `half_life=` can be used together.
+With `half_life=120`, a date 120 dates old counts for half as much as the newest date, and one 240 dates old counts for a quarter. The fade applies to that call only; what the model holds stays unfaded. `last=` and `half_life=` can be used together. Both need labels whose sorted order is time — dates, numbers, or text written as ISO dates such as `2024-12-02`; other text such as `Q1_2024` is refused, whereas adding rows without either needs no order.
 
 ### Save between nights and correct a date
 
@@ -101,7 +101,7 @@ Without `cluster=`, `update()` adds rows and never drops any: `last=`, `half_lif
 
 The knots (the points where a curve's pieces meet; see [Knot strategies](specify-features.md#knot-strategies)), the range and the levels of every term, and which level is the base all stay as the first fit left them. `update()` learns everything else again from the rows kept: smoothing, coefficients, standard errors (how much an estimate could move on another sample), confidence bands, p-values and the noise the dates share.
 
-So matching `fit_reml()` on the kept rows means matching `fit_reml()` with those knots written out.
+So matching `fit_reml()` on the kept rows means matching `fit_reml()` with those knots written out. With `discrete=True`, `fit_reml()` puts a curve's values in bins whereas `update()` reads them without binning, so an updated curve can differ from a refit's by that binning.
 
 A value outside the first fit's range is read as `predict()` reads it. If new rows fall outside that range often, refit from the rows with `fit_reml()`.
 
@@ -126,6 +126,8 @@ Each of the following is refused with a message before anything changes:
 - any family other than `"gaussian"` with the identity link: other families read every row again at each step of the fit, so no sums can stand for old rows;
 - a model fitted by `fit()` or `fit_ncv()`: `update()` starts from `fit_reml()`;
 - `re()` and factor smooths, [shape rules](constrain-a-smooth.md), places the fit finds (`change_point()`), an interaction on a stretch of ordered levels, and an interaction of a plain number with blanks.
+
+A call is also refused when labels have so few rows each that nearly every row would be held and memory would pass `max_memory`, or when the rows kept leave an interaction of two factors without a single pair of levels beside the two base levels. An interaction of two curves or two polynomials is likewise refused when no row kept has a value in both columns.
 
 Everything else works: curves of every kind (including closed curves, and curves with stated jumps and kinks), factors, ordered terms, numbers, polynomials, `ti()`, a curve or a slope by factor, pairs of factors, and blanks as a level or as the average.
 

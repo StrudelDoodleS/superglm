@@ -72,7 +72,7 @@ def given_weights(model):
 
 
 def without_rows(model) -> tuple[str, str]:
-    """NEON: Return what discarded a fitted model's rows and design, and what gives a model them."""
+    """Return ``(cause, remedy)`` text explaining why ``model`` lacks retained rows and design."""
     if getattr(model, "_squeezed_rows", None) is not None:
         return "update(), which keeps only sums of the rows,", "call fit_reml() on the rows to keep"
     return "retain_fit_state=False", "refit with retain_fit_state=True"

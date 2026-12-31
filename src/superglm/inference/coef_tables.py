@@ -103,7 +103,7 @@ def _thin_levels(
 
 
 def is_thin(rows: NDArray, rows_of_average_weight: NDArray) -> NDArray[np.bool_]:
-    """NEON: Return which levels are thin, given their rows and their weight in average rows."""
+    """Flag levels with fewer than ``_THIN_LEVEL_ROWS`` rows and weight-equivalent rows."""
     return (rows < _THIN_LEVEL_ROWS) & (rows_of_average_weight < _THIN_LEVEL_ROWS)
 
 
@@ -1748,8 +1748,9 @@ def build_coef_rows(
     shared_noise : the fit's ``SharedNoise`` when ``cluster=`` was set and ``XtWX_inv_aug``
         holds its printed covariance. Curve tests use its ``tests`` matrix, and all tests and
         intervals use the equal-cluster degrees of freedom behind their coefficients.
-    level_experience : NEON: each level's rows, share of the weight and thinness by group and
-        column, for a fit on sums of rows; read from ``group_matrices`` when omitted.
+    level_experience : optional
+        Per-level ``(row_count, weight_share, is_thin)`` by group name and column index for a fit
+        on squeezed rows; derived from ``group_matrices`` when omitted.
     """
     # The arguments are the table's inputs, field for field.
     return _CoefTable(**locals()).rows()

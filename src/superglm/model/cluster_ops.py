@@ -126,10 +126,10 @@ def read_clusters(model, X, weights: NDArray[np.float64]) -> Clusters | None:
 def read_labels(
     frame, column: Hashable, on: NDArray[np.bool_]
 ) -> tuple[NDArray[np.intp], pd.Index]:
-    """NEON: Return each row's place among the sorted labels of the rows ``on``, -1 off them.
+    """Factorise ``column`` on rows ``on`` into sorted label codes (``-1`` outside ``on``).
 
-    Raises ``ValueError`` if one of those rows has no label. Labels of the other rows do not count
-    and do not pad runs.
+    Raises ``ValueError`` if any row in ``on`` has a missing label. Labels on rows outside ``on``
+    are ignored and do not enter the sorted label sequence or pad runs.
     """
     found, labels = pd.factorize(frame.column_labels(column)[on], sort=True)
     blank = int(np.count_nonzero(found < 0))
@@ -144,9 +144,9 @@ def read_labels(
 
 
 def require_time_order(column: Hashable, labels, asked: str) -> None:
-    """NEON: Raise ``ValueError`` if sorted ``labels`` are text that is not in time order.
+    """Raise ``ValueError`` if ``labels`` contains text that does not sort in chronological order.
 
-    ``asked`` names the argument that orders them.
+    ``asked`` names the caller argument (such as ``"horizon="`` or ``"last="``) requiring order.
     """
     if not _in_time_order(labels):
         raise ValueError(
@@ -375,7 +375,7 @@ def _shared_noise(model, rows: Rows, mode: Mode, clusters: Clusters, lambdas) ->
     tests, errors = _covariances(fit, priors, chosen)
     shift = _public_intercept_shift(model, rows.groups, len(mode.beta))
     errors, centre = _uncentred(errors, -shift), mode.middle - shift
-    # NEON: No cluster tells a curve without data either, away from the one value it was seen at.
+    # Curves with no data variation have no cluster-identified shape away from their single value.
     alone = np.vstack([fit.left_out.alone, np.eye(len(unseen))[unseen]])
     alone = SettledAlone.of(alone, mode.scale, centre, fit.inside)
     pull, squares = shares(mode, clusters)

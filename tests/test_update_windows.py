@@ -179,9 +179,9 @@ def test_what_leaves_a_window_comes_back(kind, book):
 @pytest.mark.parametrize("cluster", ["day", None])
 @pytest.mark.parametrize("kind", ["curve", "curve with blanks", "curve by factor", "surface"])
 def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, book):
-    """Its one value tells nothing about it: the fit is the one without it, to ``fit_reml``'s own noise.
+    """A constant column tells nothing: the fit matches one without it within ``fit_reml``'s noise.
 
-    And the next update, with values again, has the curve back.
+    And the next update, with varying values again, restores the curve.
     """
     a, still, by = curve("a"), curve("bs"), cat("g", base="p")
     frame = book.frame.assign(
@@ -275,7 +275,7 @@ def test_a_surface_reads_the_rows_with_both_values(still, book):
 
 
 def test_a_level_whose_curve_reads_only_blanks(book):
-    """Its rows are there and its curve has none of them."""
+    """The level still has rows, but every row of its spline covariate is blank."""
     terms = pair(curve("c", missing="average"), cat("g", base="p"))
     c = np.where((book.day >= 14) & (book.frame.g == "r"), np.nan, book.frame.c)
     same = SimpleNamespace(**{**vars(book), "frame": book.frame.assign(c=c)})
@@ -356,7 +356,7 @@ def test_the_few_rows_of_one_level():
 
 @pytest.mark.parametrize("kind", ["blank average", "blank polynomial", "blank factor"])
 def test_an_average_outlives_its_fading_rows(kind, book):
-    """55 dates of blanks at a half life of one: the values' weight is lost beside one minus it."""
+    """55 dates of blanks at half-life 1: non-blank weight is tiny beside 1, yet averages hold."""
     rng = np.random.default_rng(5)
     first, n = book.day < 14, 60 * 6
     later = book.frame.iloc[rng.integers(0, len(book.y), n)].reset_index(drop=True)
@@ -450,7 +450,7 @@ def test_labels_too_small_to_squeeze_are_refused_past_max_memory(book, monkeypat
 
 
 def test_labels_without_an_order_are_refused(book):
-    """Dates against other things by name, and text that does not sort in time."""
+    """Non-comparable label types (date vs Decimal), and text labels that do not sort in time."""
     old, new = book.day < 20, book.day >= 20
     dates = np.array([datetime.date(2024, 1, 1) + datetime.timedelta(int(d)) for d in book.day])
     found = line(book.frame[old].assign(day=dates[old]), book.y[old])

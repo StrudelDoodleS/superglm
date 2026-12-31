@@ -185,7 +185,7 @@ class Polynomial:
         return np.ascontiguousarray(full[:, list(self.powers)])
 
     def _factor_of(self, seed: NDArray, w: NDArray) -> NDArray[np.float64]:
-        """NEON: Return the triangular factor that makes ``seed``'s columns orthonormal under ``w``."""
+        """Return the upper-triangular QR factor orthonormalising ``seed`` under weights ``w``."""
         # Weighted thin QR of the seed under the mean-normalized weights.
         # Rows are presorted by descending weight so unpivoted Householder
         # QR stays backward stable under extreme weight ratios (Powell &

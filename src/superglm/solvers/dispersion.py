@@ -39,11 +39,11 @@ WEIGHT_SEMANTICS = (PRIOR_WEIGHTS, FREQUENCY_WEIGHTS, CASE_WEIGHTS)
 
 
 class SummedRows(str):
-    """NEON: A weight contract for rows that stand for ``size`` observations, not one each.
+    """Weight contract for squeezed rows representing ``size`` real observations.
 
-    ``SuperGLM.update`` fits on a few rows with the sums of many. The contract reads as the one it
-    names everywhere, but tells what those sums cannot: how many observations there are, and
-    ``logs``, the sum of the logarithms of their own weights.
+    Compares equal to its underlying contract string everywhere while carrying the two scalars
+    squeezed rows cannot represent: the real observation count ``size`` and the sum of log sample
+    weights ``logs``.
     """
 
     size: float
@@ -51,7 +51,7 @@ class SummedRows(str):
 
     @classmethod
     def of(cls, contract: str, size: float, logs: float) -> SummedRows:
-        """NEON: Return ``contract`` for rows standing for ``size`` observations."""
+        """Wrap ``contract`` as a ``SummedRows`` carrying ``size`` and log-weight sum ``logs``."""
         found = cls(contract)
         found.size, found.logs = size, logs
         return found

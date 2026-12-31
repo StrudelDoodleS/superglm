@@ -86,9 +86,10 @@ def number_scale(z: NDArray, weight: NDArray | None, at: float | None = None) ->
 
 
 def scale_of(lo: float, hi: float, centre: float, spread: float, *, whole: bool) -> NumberScale:
-    """NEON: Return the scale of a column from its range, average and spread (``number_scale``).
+    """Build a ``NumberScale`` from range ``(lo, hi)``, mean ``centre`` and std ``spread``.
 
-    ``whole`` says every value is a whole number, which are not reported in steps below 1.
+    Matches ``number_scale``; ``whole`` clamps the reporting step to at least ``1.0`` for
+    integer-valued columns.
     """
     if spread == 0.0:
         return NumberScale(lo, hi, centre, 0.0, 1.0)

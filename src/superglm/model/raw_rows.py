@@ -1,16 +1,16 @@
-"""NEON: Each term's columns before any coordinate its fit learned from the rows.
+"""Raw term columns before any coordinate or average learned from training rows.
 
-A fitted term reads a row through a basis that never moves (knots, levels, boundary) and then
-through maps its fit learned: the smoothing transform, the centring of a margin or of a level's
-curve, the orthogonal components of a polynomial, the average a blank row reads. ``raw_rows``
-gives the columns before those maps, so sums of raw columns over different rows can be added and
-the maps learned again from the total (``model.learned_terms``). ``averaged_rows`` gives the
-further columns a term needs the average of, ``slope_rows`` those behind a number's average slope,
-``numbers_by_level`` the number each level's own line or curve reads, ``numbers_read`` the one or
-two that a number, a curve or a tensor reads. They read a factor as its ``places``, and
-``term_inputs`` gives a term's inputs from a frame.
+A fitted term evaluates a fixed basis (knots, levels, boundary) followed by maps learned from
+the rows (smoothing reparametrisation, margin or level-curve centring, orthogonal polynomial
+components, and blank-row averages). ``raw_rows`` evaluates the unmapped raw columns so
+per-label sums can be combined and the learned maps rebuilt in ``model.learned_terms``.
+``term_inputs`` extracts a term's input arrays, ``places`` encodes factor indicators as level
+indices, ``averaged_rows`` and ``slope_rows`` build the auxiliary columns whose averages are
+needed, and ``numbers_by_level`` and ``numbers_read`` extract the numeric streams whose
+distinct values are tracked.
 
-Not here: the rows kept between updates (``model.squeezed_rows``) and the learned maps.
+Not here: per-label squeezed rows (``model.squeezed_rows``) and re-learning term maps
+(``model.learned_terms``).
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from superglm.types import TensorMarginalInfo
 
 
 def term_inputs(frame, name: Hashable, spec: Any, terms: Mapping, rows: NDArray) -> list[NDArray]:
-    """NEON: Return the columns ``spec`` reads, on ``rows`` of ``frame``, as ``predict`` reads them."""
+    """Return the input arrays ``spec`` reads on ``rows`` of ``frame``, matching ``predict``."""
     parents = getattr(spec, "parent_names", None)
     if parents is None:
         return [frame.column_array(name)[rows]]
@@ -57,11 +57,11 @@ def term_inputs(frame, name: Hashable, spec: Any, terms: Mapping, rows: NDArray)
 
 
 def raw_rows(spec: Any, inputs: Sequence[NDArray]) -> NDArray[np.float64]:
-    """NEON: Return ``spec``'s columns on ``inputs`` before any map its fit learned.
+    """Evaluate ``spec``'s raw columns on ``inputs`` before any learned map.
 
-    A blank row is zero in the term's own columns. A main effect that takes blanks ends with a
-    column marking them, which is its level's column where it has a level of its own. A level new
-    to the first fit, which only a row of weight zero may have, reads as the base.
+    Blank rows are zero in the term's own columns; main effects accepting blanks append a blank
+    indicator (reusing the level of the blank rows when fitted). Levels unseen in the first fit
+    (permitted only on zero-weight rows) map to the base level.
     """
     with unseen_routing_quiet():
         rows = np.asarray(_bare(spec).transform(*inputs), dtype=np.float64)
@@ -71,20 +71,20 @@ def raw_rows(spec: Any, inputs: Sequence[NDArray]) -> NDArray[np.float64]:
 
 
 def places(marks: NDArray[np.float64]) -> NDArray[np.intp]:
-    """NEON: Return each row's place in a factor from its ``raw_rows``: 0 the base, j column j - 1.
+    """Decode a factor's ``raw_rows`` to indices: ``0`` for base, ``j`` for column ``j - 1``.
 
-    Blank rows that read the factor's average come after its levels.
+    Blank rows that read the factor's average receive the index immediately past the levels.
     """
     return (marks @ np.arange(1.0, marks.shape[1] + 1.0)).astype(np.intp)
 
 
 def averaged_rows(spec: Any, inputs: Sequence[NDArray]) -> NDArray[np.float64]:
-    """NEON: Return the further columns whose average over the rows ``spec``'s maps are learned from.
+    """Return auxiliary columns whose averages are used to re-learn ``spec``'s maps.
 
-    The first column marks the rows that count: those with a value (in both parents). The others
-    are zero elsewhere: an ordered term's levels, the margins of a tensor or a level's curve, and
-    for a number that a slope is measured in, its place in its training range, that squared, and
-    whether it has decimals. A pair of factors gives ``_blank_pairs`` alone.
+    Column ``0`` marks rows with a value (in both parents for interactions); remaining columns are
+    zero elsewhere and carry ordered-term level indicators, raw tensor or level-curve margins, or
+    numeric-scale summaries (normalised position, its square and a non-integer flag). A
+    ``CategoricalInteraction`` returns ``_blank_pairs`` alone.
     """
     if isinstance(spec, CategoricalInteraction):
         return _blank_pairs(spec, inputs)
@@ -102,7 +102,7 @@ def averaged_rows(spec: Any, inputs: Sequence[NDArray]) -> NDArray[np.float64]:
 
 
 def _ordered_levels(spec: Any, column: NDArray) -> list[NDArray]:
-    """NEON: Return a mark for each level of an ordered term but its blank one."""
+    """Return one boolean indicator per non-blank level of an ``OrderedCategorical`` term."""
     if not isinstance(spec, OrderedCategorical):
         return []
     labels = spec._resolved_labels(column)
@@ -110,9 +110,10 @@ def _ordered_levels(spec: Any, column: NDArray) -> list[NDArray]:
 
 
 def _blank_pairs(spec: CategoricalInteraction, inputs: Sequence[NDArray]) -> NDArray[np.float64]:
-    """NEON: Mark the rows where one factor reads its average, by the other's level, and both.
+    """Mark rows where one or both factors of a pair read their blank average.
 
-    The first factor's levels come first, its base leading, then the second's, then both blank.
+    Columns list the first factor's levels (base first) with the second blank, then the second
+    factor's levels (base first) with the first blank, then both blank.
     """
     levels, others = np.arange(len(spec._non_base1) + 1), np.arange(len(spec._non_base2) + 1)
     first, second = (place[:, None] for place in inputs)
@@ -122,9 +123,9 @@ def _blank_pairs(spec: CategoricalInteraction, inputs: Sequence[NDArray]) -> NDA
 
 
 def numbers_by_level(spec: Any, inputs: Sequence[NDArray]) -> list[NDArray[np.float64]]:
-    """NEON: Return the number that each level's own line or curve reads, blank on other rows.
+    """Return the numeric input per factor level (``NaN`` on other levels), base level first.
 
-    One column a level, the factor's base first; none for a term that is not by a factor.
+    Returns an empty list for terms that are not crossed with a factor.
     """
     if not isinstance(spec, SplineCategorical | NumericCategorical | PolynomialCategorical):
         return []
@@ -133,9 +134,10 @@ def numbers_by_level(spec: Any, inputs: Sequence[NDArray]) -> list[NDArray[np.fl
 
 
 def numbers_read(spec: Any, inputs: Sequence[NDArray]) -> list[NDArray[np.float64]]:
-    """NEON: Return the numbers that a number, a curve or a tensor reads, blank on rows it does not.
+    """Return the numeric streams read by a ``Numeric``, spline or ``TensorInteraction`` term.
 
-    A tensor reads both of its numbers, on the rows that have both.
+    Entries are ``NaN`` where the term does not read a row; a tensor returns both parents masked to
+    rows where neither parent is blank.
     """
     if isinstance(spec, Numeric | _SplineBase):
         return [numbers_of(spec, inputs[0])]
@@ -146,10 +148,11 @@ def numbers_read(spec: Any, inputs: Sequence[NDArray]) -> list[NDArray[np.float6
 
 
 def slope_rows(lines: Mapping, number: Hashable, inputs: Mapping) -> NDArray[np.float64]:
-    """NEON: Return what each of ``lines`` in ``number`` adds per unit, on all rows and by level.
+    """Return per-unit slope contributions of ``lines`` in ``number``, overall and by factor level.
 
-    The columns are 1 and each line's own (``inference._number_slope.keep_averages``), first on
-    every row with a number and then, for each line by a factor, on those of each of its levels.
+    Packs a non-blank indicator ``1`` and each line's basis columns (matching
+    ``inference._number_slope.keep_averages``), first across all valued rows and then masked to
+    each level of every ``NumericCategorical`` term in ``lines``.
     """
     along = next(name for name, spec in lines.items() if isinstance(spec, SplineNumeric))
     each, marks = [(~unpaired(inputs[along][1])[:, None]).astype(np.float64)], []
@@ -183,13 +186,13 @@ def _averaged(spec: Any, inputs: Sequence[NDArray], there: NDArray[np.bool_]) ->
 
 
 def _number_columns(scale: NumberScale, z: NDArray[np.float64]) -> list[NDArray]:
-    """NEON: Return ``z``'s place in the first fit's range, that squared, and whether it has decimals."""
+    """Return ``z`` scaled to ``scale``'s range, its square, and a flag for non-integer values."""
     place = (z - scale.lo) / ((scale.hi - scale.lo) or 1.0)
     return [place, place**2, z != np.rint(z)]
 
 
 def _bare(spec: Any) -> Any:
-    """NEON: Return a shallow copy of a built ``spec`` whose ``transform`` applies no learned map."""
+    """Return a shallow copy of ``spec`` whose ``transform`` evaluates raw columns unmapped."""
     bare = copy.copy(spec)
     blank = getattr(spec, "_blank", None)
     if blank is not None:
@@ -218,7 +221,7 @@ def _bare(spec: Any) -> Any:
 
 
 def _bare_polynomial(bare: Polynomial) -> None:
-    """NEON: Make ``bare`` give every Legendre column, the constant first, unscaled."""
+    """Configure ``bare`` in place to emit all unscaled Legendre columns, degree ``0`` first."""
     bare.powers = tuple(range(bare.degree + 1))
     bare._R = np.eye(bare.degree + 1)
     if bare._blank is not None:
@@ -226,6 +229,6 @@ def _bare_polynomial(bare: Polynomial) -> None:
 
 
 def _uncentred(margin: Any) -> tuple[Any, int]:
-    """NEON: Return ``margin`` reading its raw basis columns, and how many there are."""
+    """Return ``(margin, width)`` with ``margin.projection`` replaced by the identity."""
     width = margin.projection.shape[0]
     return replace(margin, projection=np.eye(width)), width

@@ -208,9 +208,9 @@ class Mode:
 
     @cached_property
     def spread(self) -> NDArray[np.float64]:
-        """NEON: Total curvature, then each slope's curvature-weighted sum of squares.
+        """Total curvature, followed by each slope's curvature-weighted sum of squares.
 
-        Sums are about the column's mean, except for the solved-out levels.
+        Sums are centred on each column's mean, except for the solved-out random-effect levels.
         """
         size = self._every(np.diag(self.data)[1:], self.levels.information)
         size[0] = self.data[0, 0]
@@ -222,7 +222,7 @@ class Mode:
         return np.append(False, self.spread[1:] <= 0.0)
 
     def without(self, columns: NDArray[np.bool_]) -> Mode:
-        """NEON: Return the mode with ``columns`` of ``(intercept, slopes)`` out of the design."""
+        """Return a copy with ``columns`` of ``(intercept, slopes)`` zeroed out of the design."""
         gone = columns[self.others]
         if not np.any(gone):
             return self

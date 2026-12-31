@@ -39,7 +39,7 @@ def build_identifiability_projection(
 
 
 def _leaving_out(constraint: NDArray, constraint_projection: NDArray | None) -> NDArray | None:
-    """NEON: Return the projection without the one direction ``constraint`` reads."""
+    """Restrict ``constraint_projection`` to the subspace orthogonal to ``constraint``."""
     if np.linalg.norm(constraint) < 1e-12:
         return constraint_projection
 
@@ -49,7 +49,7 @@ def _leaving_out(constraint: NDArray, constraint_projection: NDArray | None) -> 
 
 
 def projection_centred_on(total: NDArray, constraint_projection: NDArray | None) -> NDArray | None:
-    """NEON: Return ``build_identifiability_projection`` from the rows' summed raw basis ``total``."""
+    """Compute ``build_identifiability_projection`` from the summed raw basis vector ``total``."""
     if constraint_projection is None:
         return _leaving_out(total, None) if len(total) > 1 else None
     if constraint_projection.shape[1] <= 1:

@@ -769,10 +769,10 @@ class Categorical(RuledTerm):
         stacklevel: int = 2,
         feature_name: str | None = None,
     ) -> list[int]:
-        """NEON: Set the base, pinned and non-base levels; return the latter's indices in ``_levels``.
+        """Resolve base, pinned and non-base levels, returning emitted indices into ``_levels``.
 
-        ``effective`` holds each level's rows or weight, and is changed in place: ``averaged`` says
-        that ``"(missing)"``, the last level, has no column and reads the average.
+        Mutates ``effective`` in place: when ``averaged`` is true, the trailing ``"(missing)"``
+        level is zeroed so it gets no column and reads the average row instead.
         """
         if averaged:
             effective[-1] = 0.0

@@ -1844,7 +1844,7 @@ class OrderedCategorical:
         return [spline_info, special_info]
 
     def _place_specials(self, effective: NDArray[np.float64], feature_name: str | None) -> None:
-        """NEON: Give each special with ``effective`` rows or weight a column; pin the others."""
+        """Activate specials with positive ``effective`` counts or weight, pinning absent ones."""
         self._active_specials = [j for j in range(len(self._specials)) if effective[j] > 0.0]
         self._pinned_specials = [
             self._special_display[j] for j in range(len(self._specials)) if not effective[j] > 0.0

@@ -1051,50 +1051,55 @@ class SuperGLM:
         half_life: float | None = None,
         replace: bool = False,
     ) -> SuperGLM:
-        """NEON: Refit from newly known rows alone, as ``fit_reml`` would on all the rows kept.
+        """Refit a Gaussian identity-link model from new rows alone, matching :meth:`fit_reml`.
 
-        A Gaussian fit with the identity link reads old rows only through sums, which the model
-        keeps: at most ``q + 2`` rows a label of the ``cluster=`` column (or in all without one),
-        for ``q`` basis columns. After the call the model is the one ``fit_reml`` would give on
-        the rows kept, on the first fit's knots, levels and boundaries. Its cost depends on the
-        labels kept and the columns, not on the number of rows, and the old rows are no longer
-        needed. Saving the model saves the sums, so the next update can start from a file.
+        Use this when a model fitted with :meth:`fit_reml` is refitted repeatedly as new batches
+        arrive and you want the same fit over all rows kept without re-reading the old rows. It
+        requires ``family="gaussian"`` with the identity link, because only then can old rows be
+        replaced by weighted sums; cost scales with the labels kept and column count rather than
+        total real rows, and old rows need not be kept on disk.
 
-        The updated model has no training rows, as after ``retain_fit_state=False``: methods that
-        need them ask for a refit, and ``free_levels_model_`` is ``None``. With ``discrete=True``
-        values are read exactly, not binned. A value outside the first fit's range is read as
-        ``predict`` reads it. A level whose last rows have left predicts as the base until it
-        comes back.
+        The model retains at most ``q + 2`` squeezed rows per label of the ``cluster=`` column
+        (or in total without ``cluster=``) for ``q`` raw columns, and pickling saves them so the
+        next update can load from a file. After updating, the model matches :meth:`fit_reml` on
+        all rows kept using the first fit's knots, known levels and boundaries.
+
+        The updated model retains no training rows, as after ``retain_fit_state=False``: methods
+        that read training rows raise an error asking for a refit, and ``free_levels_model_`` is
+        ``None``. Under ``discrete=True``, covariates are read exactly, not binned.
+        Values outside the first fit's range follow :meth:`predict`, and a level whose last rows
+        have left predicts as the base level until it returns.
 
         Parameters
         ----------
         X : pandas or eager Polars DataFrame
-            The new rows, with the columns ``fit_reml`` was given.
+            The new rows, with the same columns supplied to :meth:`fit_reml`.
         y : array-like
-            Their responses.
+            Responses for the new rows.
         sample_weight : array-like, optional
-            Their weights, read under the model's ``weight_semantics``.
+            Sample weights for the new rows, interpreted under the model's ``weight_semantics``.
         offset : array-like, optional
-            Their offsets.
+            Offsets for the new rows.
         last : int, optional
-            Keep only this many labels of the ``cluster=`` column, the newest, once the new rows
-            are in. The rows of older labels are gone for later updates too.
+            Keep only the newest ``last`` labels of the ``cluster=`` column once the new rows are
+            added. Older labels are dropped permanently for subsequent updates as well.
         half_life : float, optional
-            Count the rows of a label ``k`` labels before the newest ``0.5 ** (k / half_life)``
-            times. It applies to this fit only: the sums are kept unfaded.
+            Exponential fade over ``cluster=`` labels: a label ``k`` labels before the newest
+            receives weight ``0.5 ** (k / half_life)``. Applies to this fit only; the stored
+            squeezed rows remain unfaded.
         replace : bool, default False
-            Put the new rows in place of all rows held for their labels, as for a date whose
-            figures were corrected. New rows of weight zero alone withdraw their label. Without
-            it a label already held is an error.
+            Replace all held rows for incoming ``cluster=`` labels with the new rows (for
+            example, after revising an earlier date). Supplying only zero-weight rows for a label
+            withdraws it. When ``False``, passing a label already held raises ``ValueError``.
 
         Returns
         -------
         SuperGLM
-            The updated model (self). A refused call leaves it as it was.
+            The updated model (``self``). A refused call leaves the model unchanged.
 
         See Also
         --------
-        fit_reml : The first fit, from rows.
+        fit_reml : The first fit, from real rows.
         """
         from superglm.diagnostics.separation import disclosure_scope
         from superglm.model import update_ops

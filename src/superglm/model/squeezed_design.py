@@ -1,10 +1,11 @@
-"""NEON: The design of a fit on squeezed rows, in the coordinates those rows give each term.
+"""Design-matrix assembly on squeezed rows in the coordinates learned from the rows kept.
 
-``prepared`` turns the rows kept into ``PreparedRows``, which ``fit_ops._fit_reml_in_workspace``
-takes in place of building a design from a frame.
+``prepared`` builds a ``PreparedRows`` bundle that ``fit_ops._fit_reml_in_workspace`` installs
+in place of building a design from real rows, supplying a single-block total design for the
+REML search and per-label rows for shared-noise estimation, plus coefficient-table experience.
 
-Not here: the first fit's layout (``model.squeezed_layout``), the learned maps
-(``model.learned_terms``), and the checks, the fit and its publication (``model.update_ops``).
+Not here: the first fit's layout (``model.squeezed_layout``), re-learning terms
+(``model.learned_terms``), and update orchestration (``model.update_ops``).
 """
 
 from __future__ import annotations
@@ -45,14 +46,13 @@ from superglm.types import GroupInfo, GroupSlice
 
 @dataclass(frozen=True)
 class PreparedRows:
-    """NEON: A design on squeezed rows and the terms it was made for, ready for one REML fit.
+    """Squeezed-row design matrix and learned term specifications ready for one REML fit.
 
-    ``total`` holds the design, response and weights of all labels squeezed together: REML reads
-    no more than their sums, and only the noise shared inside a label needs the labels' own rows,
-    whose ``columns`` go in the same blocks. ``marks`` names the groups whose columns mark levels,
-    or a number's two values, on the real rows, which squeezed rows no longer show. ``experience``
-    is what the coefficient table says of each level: its rows, share of the weight, and whether it
-    is thin.
+    ``total`` holds ``(design, response, weights)`` with all labels squeezed together for the REML
+    search; per-label squeezed ``columns`` are swapped back into the same group blocks for
+    cluster-level shared-noise estimation. ``marks`` names groups whose real-row columns are level
+    indicators or two-valued numeric columns (no longer apparent after squeezing). ``experience``
+    maps ``group_name -> {col_index: (row_count, weight_share, is_thin)}`` for coefficient tables.
     """
 
     columns: Sequence[NDArray[np.float64]]
@@ -67,7 +67,7 @@ class PreparedRows:
     experience: Mapping[str, dict[int, tuple[int, float, bool]]]
 
     def install(self, model) -> tuple[NDArray, NDArray, None]:
-        """NEON: Give a fit's private ``model`` the design and its terms; return its rows' vectors."""
+        """Install design and learned terms on ``model``; return ``(response, weights, None)``."""
         from superglm.distributions import resolve_distribution
         from superglm.links import resolve_link
         from superglm.model.fit_state import configured_family, configured_link
@@ -86,12 +86,15 @@ class PreparedRows:
         return self.response, self.weights, None
 
     def begin_search(self, model) -> tuple[NDArray, NDArray, NDArray]:
-        """NEON: Give ``model`` the total for REML's search; return its response, weights and offset."""
+        """Install the combined ``total`` design on ``model`` for the REML search.
+
+        Returns ``(response, weights, zero_offset)`` matching ``total``.
+        """
         model._dm, response, weights = self.total
         return response, weights, np.zeros(len(response))
 
     def end_search(self, model) -> None:
-        """NEON: Give ``model`` the labels' own rows back, in the coordinates the search ended in."""
+        """Restore per-label squeezed rows on ``model._dm`` using the search's final coordinates."""
         model._dm = self._on_labels(model._dm)
 
     def _on_labels(self, total: DesignMatrix) -> DesignMatrix:
@@ -102,7 +105,7 @@ class PreparedRows:
         return DesignMatrix(matrices, len(self.weights), total.p)
 
     def record_blanks(self, mean: NDArray[np.float64]) -> None:
-        """NEON: Record the real blank rows' response and fitted totals (``missing.record_claims``)."""
+        """Record observed and fitted totals on real blank rows (``missing.record_claims``)."""
         for name, spec in self.terms.items():
             blank, facts = getattr(spec, "_blank", None), self.facts[name]
             if blank is not None and blank.n_rows and not blank.fitted:
@@ -111,7 +114,7 @@ class PreparedRows:
                 spec._blank = replace(blank, claims=(seen, expected))
 
     def column_means(self, name: Hashable, spec: Any) -> NDArray[np.float64]:
-        """NEON: Return the average of a curve's fitted columns over the real rows with a value."""
+        """Return the mean of a spline's fitted columns over non-blank real rows."""
         facts = self.facts[name]
         own = facts.average
         if getattr(spec, "_blank", None) is not None:
@@ -127,9 +130,10 @@ def prepared(
     copies: bool,
     lambda2: float | Mapping[str, float],
 ) -> PreparedRows:
-    """NEON: Return the design a build on the rows kept would make, at the starting ``lambda2``.
+    """Build ``PreparedRows`` matching a fresh design on the rows kept, at starting ``lambda2``.
 
-    A label counts ``fade`` times, and ``copies`` is as for ``facts_of``.
+    Each label is weighted by ``fade``; ``copies`` selects frequency-weighted term centring as in
+    ``facts_of``.
     """
     facts = facts_of(layout, rows, fade, copies)
     terms: dict[Hashable, Any] = {}
@@ -167,7 +171,7 @@ def prepared(
 
 
 class _Part(NamedTuple):
-    """NEON: A block of the first fit on some rows: the columns it keeps, and its place in its term."""
+    """One active block from the first fit paired with its term name, block index and columns."""
 
     name: Hashable
     place: int
@@ -178,12 +182,12 @@ class _Part(NamedTuple):
 def _parts(
     layout: Layout, every: Mapping, facts: Mapping[Hashable, TermFacts], basis: NDArray[np.float64]
 ) -> Iterator[_Part]:
-    """NEON: Yield each block that still has columns, with them on raw ``basis`` rows."""
+    """Yield each active ``_Part`` with its learned columns evaluated on raw ``basis`` rows."""
     for name, found in every.items():
         first = layout.first(name)
         own, start = own_columns(first, found, facts[name], basis[:, layout.at[name]]), 0
         for place, block in enumerate(layout.blocks[name]):
-            # NEON: The groups of a decomposed tensor share its columns.
+            # Groups of a decomposed tensor share the full tensor column block.
             whole = isinstance(first, TensorInteraction)
             columns = own if whole else own[:, start : start + block.width]
             columns, start = (
@@ -202,7 +206,7 @@ def _block(
     weights: NDArray[np.float64],
     lambda2: float | Mapping[str, float],
 ) -> tuple[Any, GroupSlice]:
-    """NEON: Return the group matrix of a ``part`` on rows of ``weights``, and its slice."""
+    """Build ``(group_matrix, GroupSlice)`` for ``part`` under ``weights`` and ``lambda2``."""
     name, place, block, columns = part
     first, spec, its = layout.first(name), every[name], facts[name]
     if isinstance(spec, TensorInteraction):
@@ -218,7 +222,7 @@ def _block(
 
 
 def _mixes_blanks(spec: Any) -> bool:
-    """NEON: Return whether blank rows read a term's average, so its levels' columns mark them no more."""
+    """Return whether blank rows take ``spec``'s average, mixing them into level indicators."""
     blank = getattr(spec, "_blank", None)
     return blank is not None and blank.n_rows > 0 and not blank.fitted
 
@@ -230,7 +234,7 @@ def _marks_values(
     every: Mapping[Hashable, Any],
     part: _Part,
 ) -> bool:
-    """NEON: Return whether a part marks levels, or is one column of at most two values, on real rows."""
+    """Return whether ``part`` marks levels or is a single column of at most two real values."""
     first, found, level = layout.first(part.name), every[part.name], part.block.group.level
     its = facts[part.name]
     if part.block.kind == "levels":
@@ -238,7 +242,7 @@ def _marks_values(
     if part.columns.shape[1] > 1 or part.block.kind != "plain":
         return False
     if part.name in layout.by_level:
-        # NEON: A level's own line is zero on the other levels' rows, which is a value of its own.
+        # A per-level slope is 0 on other levels, adding 0 as a distinct value unless already seen.
         j = first._non_base.index(found._non_base[0] if level is None else level)
         j += layout.by_level[part.name].start + 1
         return rows.distinct(j) + (level is not None or 0.0 not in rows.ends[:, j]) <= 2
@@ -256,16 +260,16 @@ def _experience(
     facts: Mapping[Hashable, TermFacts],
     copies: bool,
 ) -> dict[str, dict[int, tuple[int, float, bool]]]:
-    """NEON: Return each level's rows, share of the weight and thinness, by group and column.
+    """Return ``{group_name: {col: (n_rows, weight_share, is_thin)}}`` for level groups.
 
-    It is what ``inference.coef_tables._level_diagnostics`` reads off the design of real rows.
+    Matches what ``inference.coef_tables._level_diagnostics`` computes from a real-row design.
     """
     mass = fade @ rows.mass
     table = np.stack([rows.plain.sum(axis=0), fade @ rows.plain, fade @ rows.heavy])
     table = table[:, : layout.width]
     table[0] += rows.given[:, 1:].sum(axis=0)
     averaging = [at for name, at in layout.blanks.items() if not has_level(every[name])]
-    table[:, averaging] = 0.0  # NEON: A blank row that reads the average is no level's.
+    table[:, averaging] = 0.0  # Blank rows reading the average belong to no level.
     size, found = mass if copies else fade @ rows.counts, {}
     for part in _parts(layout, every, facts, table):
         spec = every[part.name]
@@ -283,9 +287,9 @@ def _experience(
 def _penalised(
     info: GroupInfo, group: GroupSlice, columns, weights, lambda2, share: float | None = None
 ) -> tuple[Any, GroupSlice]:
-    """NEON: Return a penalised group's matrix on squeezed ``columns``, whitened as a build does it.
+    """Build a whitened penalised group matrix and updated ``GroupSlice`` on squeezed ``columns``.
 
-    ``share`` is a level's share of the weight, for the curve of one level.
+    For a per-level curve, ``share`` is that level's share of total weight.
     """
     each = np.arange(len(columns))
     whole = SqueezedLevelCurveMatrix(columns, np.eye(columns.shape[1]), each, share or 1.0)
@@ -309,7 +313,7 @@ def _penalised(
 
 
 def _on_rows(matrix: Any, columns: NDArray[np.float64]) -> Any:
-    """NEON: Return a group ``matrix`` with other rows of the same raw columns."""
+    """Return a copy of group ``matrix`` carrying ``columns`` as its raw rows."""
     found = copy.copy(matrix)
     if isinstance(matrix, DenseGroupMatrix):
         found.M, found.shape = columns, columns.shape

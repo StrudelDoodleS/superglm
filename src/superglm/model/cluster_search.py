@@ -128,7 +128,7 @@ class Rows:
 
     @cached_property
     def _sizes(self) -> list[tuple[slice, float]]:
-        """NEON: Each curve's columns in ``(intercept, slopes)`` with the trace of its penalty."""
+        """Return ``(slice, penalty_trace)`` in ``(intercept, slopes)`` for each curve component."""
         found = []
         for each in self.penalties:
             matrix = self.design.group_matrices[each.group_index]
@@ -138,10 +138,11 @@ class Rows:
         return found
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]:
-        """NEON: Flag columns of ``(intercept, slopes)`` whose curve has only rounding for data.
+        """Flag columns of ``(intercept, slopes)`` belonging to curves with no real data variation.
 
-        A curve on a column of one value, or times a number that is constant, is straight at the
-        least smoothing REML may ask for. Taken for data, its rounding would settle its shape.
+        A curve on a constant column (or crossed with a constant number) is straight even at
+        ``LAMBDA_FLOOR``; excluding its columns stops floating-point rounding from driving the
+        shared-noise step.
         """
         spread = mode.spread
         rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)

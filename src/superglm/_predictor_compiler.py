@@ -868,7 +868,7 @@ def curve_info(
     rows: NDArray,
     weights: NDArray,
 ) -> GroupInfo:
-    """NEON: Return a spline's group from ``projected_penalty`` and its raw ``rows`` of ``weights``."""
+    """Build a spline ``GroupInfo`` from projected penalty outputs and raw weighted ``rows``."""
     if getattr(spec, "select", False):
         info = build_select_group_info(spec, None, projection)
         info.structural_ranks = structural_penalty_ranks(spec, info)

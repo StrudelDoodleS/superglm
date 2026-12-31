@@ -632,10 +632,10 @@ class SupportCompressedSplineCategoricalGroupMatrix(DiscretizedSplineCategorical
 
 
 class SqueezedLevelCurveMatrix(DiscretizedSSPGroupMatrix):
-    """NEON: One level's curve on squeezed rows, which mix that level's real rows with others'.
+    """One level's spline block on squeezed rows mixing that level's real rows with other levels'.
 
-    ``share`` is the level's share of the weight of all rows. A level's block is whitened by its
-    own rows' weight (``dm_builder._level_rows``), which these rows cannot tell apart.
+    ``share`` is the level's share of total sample weight. Whitening a level block scales by the
+    level's own weight (``dm_builder._level_rows``), which mixed squeezed rows cannot separate.
     """
 
     __slots__ = ("share",)
@@ -645,7 +645,7 @@ class SqueezedLevelCurveMatrix(DiscretizedSSPGroupMatrix):
         self.share = share
 
     def whitened_rows(self) -> NDArray:
-        """NEON: Return the rows whose Gram over all the weight is the level's over its own."""
+        """Return rows scaled so their total-weight Gram equals the level's own-weight Gram."""
         return self.B_unique / np.sqrt(self.share or 1.0)
 
 

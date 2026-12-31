@@ -1,13 +1,15 @@
-"""NEON: What the first fit settles for every later update: its terms and their raw columns.
+"""Fixed layout from the first fit mapping terms to their raw columns across updates.
 
-``first_rows`` reads a fitted model into a ``Layout`` and its rows squeezed. ``Layout.squeezed``
-squeezes new rows the same way, and ``facts_of`` averages what the rows kept say of each term.
-``Kept`` is the state a model holds between updates. The layout keeps what belongs to the first
-fit: knots, ranges, the levels it has a column for, their base and each term's options. Which of
-those levels, blanks and pairs still have rows is read from the rows kept (``learned_terms``).
+``first_rows`` extracts a ``Layout`` and initial ``SqueezedRows`` from a fitted model;
+``Layout.squeezed`` squeezes new rows under the same column map; ``facts_of`` aggregates
+per-term ``TermFacts`` from the rows kept; ``replicates`` reports whether weights are frequency
+counts; and ``Kept`` pairs the layout with the squeezed rows stored on the model. The layout
+fixes what belongs to the first fit (knots, boundaries, known levels, bases and term options),
+while active levels, blanks and pairs are learned again from the rows kept.
 
-Not here: the sums (``model.squeezed_rows``), raw columns (``model.raw_rows``), and the design of
-a fit (``model.squeezed_design``).
+Not here: per-label squeezed rows (``model.squeezed_rows``), raw column evaluation
+(``model.raw_rows``), re-learning terms (``model.learned_terms``) and design assembly
+(``model.squeezed_design``).
 """
 
 from __future__ import annotations
@@ -50,10 +52,10 @@ from superglm.types import GroupSlice
 
 @dataclass(frozen=True)
 class Block:
-    """NEON: One group of the first fit: its slice, its raw columns' number and what they are.
+    """One fitted group from the first fit: its ``GroupSlice``, raw column width and kind.
 
-    ``kind`` is ``"curve"`` for a spline's basis, ``"levels"`` for columns marking levels and
-    ``"plain"`` for the rest, which enter as they are.
+    ``kind`` is ``"curve"`` for a penalised spline basis, ``"levels"`` for level-indicator columns,
+    and ``"plain"`` for columns entering directly.
     """
 
     group: GroupSlice
@@ -62,7 +64,7 @@ class Block:
 
     @classmethod
     def of(cls, group: GroupSlice, matrix: Any, spec: Any) -> Block:
-        """NEON: Return the block of a term's fitted group and its matrix."""
+        """Build the ``Block`` describing one fitted ``group``, its ``matrix`` and term ``spec``."""
         if isinstance(spec, CategoricalInteraction):
             return cls(group, len(spec._pairs), "levels")
         marks = isinstance(matrix, CategoricalGroupMatrix) or group.subgroup_type == "special"
@@ -77,15 +79,15 @@ class Block:
 
 @dataclass(frozen=True)
 class Layout:
-    """NEON: The first fit's terms, their raw columns' places and their groups.
+    """Column layout of the first fit's terms, raw columns, averaged auxiliaries and groups.
 
-    ``at`` and ``beside`` give each term's slice of the raw columns and, after them, of the
-    averaged ones, which go on with what ``lines`` in each number add (``raw_rows.slope_rows``, in
-    ``sloped``) and end with the offset on the blank rows each column in ``blanks`` marks.
-    ``singles`` gives, by term and place among its blocks, each plain block of one column: its raw
-    column, and the one marking the term's blank rows or -1. In ``SqueezedRows.ends`` they come
-    first, then the number each level reads of the terms in ``by_level``, and then what the terms in
-    ``numbers`` read (``raw_rows.numbers_read``).
+    ``at`` and ``beside`` slice each term's raw columns and averaged auxiliary columns (the latter
+    stored after the raw columns in ``SqueezedRows.plain`` and ``heavy``), followed by per-number
+    linear-slope sums (``lines`` / ``sloped``, via ``raw_rows.slope_rows``) and offset totals on
+    the blank-indicator columns in ``blanks``. ``singles`` maps ``(term, block_index)`` for each
+    single-column plain block to ``(raw_col, blank_col_or_neg1)``. ``SqueezedRows.ends`` tracks
+    columns in order: ``singles``, then ``by_level`` numeric values, then ``numbers``
+    (``raw_rows.numbers_read``).
     """
 
     terms: Mapping[Hashable, Any]
@@ -102,11 +104,11 @@ class Layout:
 
     @property
     def width(self) -> int:
-        """NEON: Return the number of raw columns."""
+        """Return the total number of raw columns across all terms."""
         return max((each.stop for each in self.at.values()), default=0)
 
     def first(self, name: Hashable) -> Any:
-        """NEON: Return a term as the first fit left it."""
+        """Return the term or interaction specification as left by the first fit."""
         return self.terms[name] if name in self.terms else self.interactions[name]
 
     def squeezed(
@@ -118,10 +120,10 @@ class Layout:
         codes: NDArray[np.intp],
         labels: pd.Index,
     ) -> SqueezedRows:
-        """NEON: Return ``frame``'s rows of positive weight squeezed by label, ``codes`` into ``labels``.
+        """Squeeze positive-weight real rows of ``frame`` by label (``codes`` into ``labels``).
 
-        A row without a label has the code -1 and a weight of zero. Raises ``ValueError`` where the
-        labels are so small that nearly every row would be held, past ``max_memory``.
+        Rows without a label must carry code ``-1`` and weight ``0``. Raises ``ValueError`` if
+        labels hold so few rows each that squeezed storage would exceed ``max_memory``.
         """
         used, shift = np.where(weights > 0.0, codes, -1), np.zeros(len(codes))
         self._require_memory(np.bincount(used[used >= 0]))
@@ -144,22 +146,22 @@ class Layout:
         return replace(rows, given=given[own], changed=changed[own], shifted=shifted)
 
     def _require_memory(self, held: NDArray[np.intp]) -> None:
-        """NEON: Raise ``ValueError`` if squeezing labels of ``held`` rows would pass ``max_memory``."""
+        """Raise ``ValueError`` if squeezing label counts ``held`` would exceed ``max_memory``."""
         rows, limit = int(np.minimum(held, self.width + 2).sum()), resolve_max_memory()
         # Eight arrays of what is held at the peak: measured on 300,000 rows in labels of three.
         needed = 8 * 8 * rows * (self.width + 2)
         if needed > limit:
             raise ValueError(
-                f"NEON: update() would hold {rows:,} of {int(held.sum()):,} rows and need "
-                f"{needed / 1e9:.1f} GB (max_memory is {limit / 1e9:.1f} GB): the labels have too few "
-                "rows each for sums to stand for them. Call fit_reml() on all the rows to keep "
-                "instead, or raise max_memory."
+                f"update() would hold {rows:,} of {int(held.sum()):,} rows, needing "
+                f"{needed / 1e9:.1f} GB above max_memory ({limit / 1e9:.1f} GB): labels have too "
+                "few rows each for squeezed rows to save memory. Call fit_reml() on all the rows "
+                "to keep instead, or increase max_memory."
             )
 
     def rows_of(
         self, frame, rows: NDArray[np.intp], offset: NDArray[np.float64]
     ) -> tuple[NDArray, NDArray, NDArray]:
-        """NEON: Return ``rows`` of ``frame``: raw columns, averaged ones and those whose values count."""
+        """Return raw columns, averaged auxiliary columns and tracked value columns for ``rows``."""
         every, none = {**self.terms, **self.interactions}, np.empty((len(rows), 0))
         raw, read = _raw_and_read(self.terms, every, frame, rows)
         basis = np.hstack([none, *raw.values()])
@@ -180,7 +182,7 @@ class Layout:
 def _raw_and_read(
     terms: Mapping[Hashable, Any], every: Mapping[Hashable, Any], frame, rows: NDArray[np.intp]
 ) -> tuple[dict[Hashable, NDArray], dict[Hashable, list[NDArray]]]:
-    """NEON: Return each term's raw rows, and its inputs with a crossed factor as its ``places``."""
+    """Return each term's raw columns and inputs, with crossed factors encoded via ``places``."""
     inputs = {name: term_inputs(frame, name, spec, terms, rows) for name, spec in every.items()}
     raw = {name: raw_rows(spec, inputs[name]) for name, spec in every.items()}
     at = {name: places(raw[name]) for name, spec in terms.items() if isinstance(spec, Categorical)}
@@ -192,23 +194,24 @@ def _raw_and_read(
 
 @dataclass(frozen=True)
 class Kept:
-    """NEON: What a model holds between updates: the first fit's layout and the rows squeezed so far."""
+    """State retained between updates: the first fit's ``Layout`` and held ``SqueezedRows``."""
 
     layout: Layout
     rows: SqueezedRows
 
 
 def replicates(model) -> bool:
-    """NEON: Return whether ``model``'s weights are copies of a row, which a build centres on."""
+    """Return whether ``model`` uses frequency weights, which term centring weights by."""
     return model_weight_semantics(model) == FREQUENCY_WEIGHTS
 
 
 def facts_of(
     layout: Layout, rows: SqueezedRows, fade: NDArray[np.float64], copies: bool
 ) -> dict[Hashable, TermFacts]:
-    """NEON: Return what ``rows`` say of each term, a label counted ``fade`` times.
+    """Compute each term's ``TermFacts`` from ``rows`` with per-label weights ``fade``.
 
-    ``copies`` centres terms on the weighted rows, and otherwise every row counts once.
+    When ``copies`` is true (frequency weights), term centring uses weighted averages; otherwise
+    each positive-weight real row counts equally.
     """
     weighted, counts = fade @ rows.heavy / (fade @ rows.mass), rows.plain.sum(axis=0)
     average = weighted if copies else fade @ rows.plain / (fade @ rows.counts)
@@ -250,7 +253,7 @@ def first_rows(
     codes: NDArray[np.intp],
     labels: pd.Index,
 ) -> tuple[Layout, SqueezedRows]:
-    """NEON: Return a fitted ``model``'s layout and the rows it was fitted on, squeezed."""
+    """Extract ``(Layout, SqueezedRows)`` from a fitted ``model`` and its training rows."""
     terms = {name: copy.deepcopy(model._specs[name]) for name in model._feature_order}
     interactions = {
         name: copy.deepcopy(model._interaction_specs[name]) for name in model._interaction_order
@@ -306,9 +309,9 @@ def first_rows(
 
 
 def _give_every_pair_a_column(spec: CategoricalInteraction) -> None:
-    """NEON: Give each pair of non-base levels with a row a column, also where it only repeats others.
+    """Restore a raw column for every observed non-base pair, including aliased cells.
 
-    Which pairs repeat others depends on the rows kept (``CategoricalInteraction._place_cells``).
+    Which pairs are aliased depends on the rows kept (``CategoricalInteraction._place_cells``).
     """
     seen = np.zeros((len(spec._non_base1) + 1, len(spec._non_base2) + 1), dtype=bool)
     seen.ravel()[spec._seen_cells_at_fit] = True
@@ -319,7 +322,7 @@ def _give_every_pair_a_column(spec: CategoricalInteraction) -> None:
 
 
 def _marks_blanks(spec: Any) -> bool:
-    """NEON: Return whether a term's raw columns end with one marking its blank rows."""
+    """Return whether ``spec``'s raw columns end with a blank-row indicator column."""
     return getattr(spec, "_blank", None) is not None
 
 
@@ -329,9 +332,10 @@ def _slices(widths: Mapping[Any, int], start: int = 0) -> dict[Any, slice]:
 
 
 def _singles(spec: Any, at: slice, blocks: Sequence[Block]) -> Iterator[tuple[int, tuple]]:
-    """NEON: Yield a term's plain blocks of one column that is a raw one up to a straight line.
+    """Yield ``(block_index, (raw_col, blank_col))`` for single-column plain blocks.
 
-    Each comes as its place among ``blocks`` and its entry in ``Layout.singles``.
+    Includes columns that are an affine transform of one raw column (such as a degree-1
+    polynomial), matching entries of ``Layout.singles``.
     """
     gap = at.stop - 1 if _marks_blanks(spec) else -1
     own = at.stop - at.start - _marks_blanks(spec)

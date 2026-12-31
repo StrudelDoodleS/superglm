@@ -96,8 +96,9 @@ _COUNTED = (
     "this script on the same data reproduces the fit with a lower AIC."
 )
 _UPDATED = (
-    "NEON: This model was updated: fit_reml on the rows kept places its own knots where none are "
-    "stated, and repeats no last=, half_life= or replace= of the updates."
+    "This model was updated with update(): running fit_reml() on the rows kept places fresh "
+    "knots wherever knots= was not given explicitly, and does not replay any last=, half_life= "
+    "or replace= arguments from past updates."
 )
 _SEARCHED = (
     "This model's standard errors allow for selecting the smoothing with cluster=. This script "

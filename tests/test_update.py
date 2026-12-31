@@ -167,7 +167,7 @@ def sums(rows, response, weights):
 
 
 def test_squeezed_rows_have_the_sums_of_the_real_ones():
-    """Uneven labels, one with fewer rows than columns, a constant column, one zero in a label."""
+    """Uneven labels, a small label, a constant column and a column zero across one label."""
     rng = np.random.default_rng(0)
     codes = np.repeat([0, 1, 2, 3], [400, 3, 90, 7])
     rows = np.column_stack([rng.normal(1e3, 1, 500), np.full(500, 7.0), rng.random((500, 3))])
@@ -235,7 +235,7 @@ def test_update_is_fit_reml_on_all_rows(kind, book):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_update_with_dates_weights_and_offset(kind, book):
-    """Both weight contracts that count, with noise shared inside a date and between two."""
+    """Both supported weight contracts, with shared noise within a date and across two."""
     contract = ("prior", "frequency")[list(KINDS).index(kind) % 2]
     options = {"cluster": "day", "horizon": 2, "weight_semantics": contract}
     expected = fitted(kind, book, np.ones(len(book.y), dtype=bool), **options)

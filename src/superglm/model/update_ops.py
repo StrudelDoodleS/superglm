@@ -1,12 +1,12 @@
-"""NEON: ``SuperGLM.update``: refit from newly known rows as ``fit_reml`` would on all rows kept.
+"""Orchestration for ``SuperGLM.update``: refitting from new rows alone as ``fit_reml`` would.
 
-``update`` checks everything first, squeezes the new rows into the sums the model already holds,
-applies the window, fits by REML on the squeezed rows in a private workspace and publishes the
-result at once, so a refused or failed call leaves the model as it was.
+``update`` validates the model and inputs, squeezes the new rows into the squeezed rows already
+held, applies any rolling window or fade, fits by REML in a private workspace and publishes the
+new state atomically so a refused or failed call leaves the model unchanged.
 
-Not here: what is refused (``model.update_checks``), the first fit's layout
-(``model.squeezed_layout``), the sums (``model.squeezed_rows``) and the design
-(``model.squeezed_design``).
+Not here: input and model refusal checks (``model.update_checks``), the first fit's layout
+(``model.squeezed_layout``), per-label squeezed rows (``model.squeezed_rows``) and the
+squeezed-row design matrix (``model.squeezed_design``).
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def update(
     half_life=None,
     replace=False,
 ):
-    """NEON: Refit ``model`` with the new rows added and return it; see ``SuperGLM.update``."""
+    """Refit ``model`` with the new rows included and return it; see ``SuperGLM.update``."""
     check_model(model)
     check_window(model, last, half_life, replace)
     frame, y, weights, shift = _validated(model, X, y, sample_weight, offset, bool(replace))
@@ -72,13 +72,14 @@ def update(
             if on is not None:
                 require_time_order(column, rows.labels.append(labels).sort_values(), asked)
     live = np.flatnonzero(weights > 0.0)
-    if len(live):  # NEON: Otherwise the call only withdraws labels.
+    if len(live):  # Otherwise the call only withdraws labels.
         check_rows(layout.terms, layout.interactions, as_eager_frame(frame.take_rows(live)))
         more = layout.squeezed(frame, y, weights, shift, codes, labels)
         rows = rows.joined(more) if len(rows.labels) else more
     elif not len(rows.labels):
         raise ValueError(
-            "NEON: replace=True would withdraw every label kept, which leaves no rows to fit."
+            "replace=True with zero weights would withdraw every label in the rows kept, leaving "
+            "no rows to fit; leave at least one label in the model or pass positive-weight rows."
         )
     rows = rows if last is None else rows.latest(int(last))
     back = np.arange(len(rows.labels))[::-1]
@@ -95,10 +96,11 @@ def update(
 
 
 def _validated(model, X, y, sample_weight, offset, replace: bool) -> tuple:
-    """NEON: Return the new rows as a fit reads them: frame, response, weights and offset."""
-    # NEON: A few new rows can share an offset, which a fit of its smooth on them alone refuses.
+    """Validate incoming rows and return ``(frame, y, weights, offset)``."""
+    # Pre-bind any offset column with fitting=False: a small update batch may have fewer than
+    # four distinct offset values, which fit-time validation of an offset smooth would refuse.
     frame = as_eager_frame(offset_frame(model, X, offset))
-    # NEON: Weights of zero alone withdraw the labels they come with.
+    # Under replace=True, all-zero weights are valid and withdraw the incoming labels.
     withdrawn = replace and sample_weight is not None and not np.any(sample_weight)
     given = np.ones(np.shape(sample_weight)) if withdrawn else sample_weight
     frame, y, weights, shift = fit_ops._validate_entrypoint_input(model, frame, y, given, offset)
@@ -108,7 +110,10 @@ def _validated(model, X, y, sample_weight, offset, replace: bool) -> tuple:
 
 
 def _rows_so_far(model) -> Kept:
-    """NEON: Return the rows ``model`` holds squeezed, read from its fit's own rows the first time."""
+    """Return ``model``'s held layout and squeezed rows.
+
+    On the first update, verifies the retained training data are unchanged and squeezes them.
+    """
     kept = getattr(model, "_squeezed_rows", None)
     if kept is not None:
         return kept
@@ -120,9 +125,10 @@ def _rows_so_far(model) -> Kept:
 
 
 def _labels(model, frame, weights) -> tuple[NDArray[np.intp], pd.Index]:
-    """NEON: Return each row's place among the sorted labels of ``cluster=``, or one label for all.
+    """Return ``(codes, labels)`` indexing each row into the sorted ``cluster=`` labels.
 
-    A row of weight zero may have none, as in a fit, and then has the place -1.
+    Without ``cluster=``, all rows share one label ``0``. A zero-weight row may carry a missing
+    label (as in ``fit_reml``) and receives code ``-1``.
     """
     column = getattr(model, "_cluster", None)
     if column is None:
@@ -132,7 +138,7 @@ def _labels(model, frame, weights) -> tuple[NDArray[np.intp], pd.Index]:
 
 
 def _refuse_held(column, rows: SqueezedRows, labels: pd.Index) -> SqueezedRows:
-    """NEON: Return ``rows``, or raise if ``labels`` has one they hold already."""
+    """Return ``rows``, raising ``ValueError`` if any label in ``labels`` is already held."""
     held = labels[labels.isin(rows.labels)]
     if len(held):
         raise ValueError(
@@ -147,8 +153,8 @@ def _refuse_held(column, rows: SqueezedRows, labels: pd.Index) -> SqueezedRows:
 
 
 def _fitted(model, kept: Kept, fade: NDArray[np.float64]) -> FitWorkspace:
-    """NEON: Return a workspace holding the REML fit on the rows ``kept``, ready to publish."""
-    # NEON: The fade of an old label can fall below float64's range.
+    """Fit REML on ``kept``'s squeezed rows with per-label ``fade`` and return the workspace."""
+    # Drop labels whose fade underflows to zero in float64.
     rows, live = kept.rows, np.flatnonzero(fade > 0.0)
     ready = prepared(
         kept.layout, rows.taken(live), fade[live], replicates(model), configured_lambda2(model)
@@ -188,7 +194,11 @@ def _fitted(model, kept: Kept, fade: NDArray[np.float64]) -> FitWorkspace:
 
 
 def _stand_in(model, rows: SqueezedRows):
-    """NEON: Return a frame with the model's columns, zero but for the labels, a row a squeezed row."""
+    """Return a placeholder frame with one row per squeezed row and zeroed feature columns.
+
+    Populates only the ``cluster=`` label column (and a zeroed offset column if used), because
+    ``PreparedRows`` supplies the actual design matrix.
+    """
     names = [*model._feature_order]
     for spec in model._interaction_specs.values():
         names.extend(spec.parent_names)
@@ -204,11 +214,11 @@ def _stand_in(model, rows: SqueezedRows):
 
 
 def _restore(work, model, kept: Kept, fade: NDArray[np.float64]) -> None:
-    """NEON: Put the real rows' counts and the model's own settings on the fitted ``work``."""
+    """Restore real-row counts, prior-weight log-likelihood and model settings on ``work``."""
     del work._prepared_rows
     rows, stats = kept.rows, work._fit_stats
     weighted = bool(np.any(rows.changed) or np.any(fade != 1.0))
-    # NEON: A fit without spread has no likelihood (``fit_ops._prime_fit_caches``).
+    # A fit without residual spread has NaN log-likelihood (``fit_ops._prime_fit_caches``).
     if model_weight_semantics(model) == PRIOR_WEIGHTS and math.isfinite(stats.log_likelihood):
         # A precision enters the likelihood by its logarithm, which sums cannot carry.
         logs = float(fade @ rows.logs)

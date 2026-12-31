@@ -610,10 +610,10 @@ def _centred_on_rows(
 def projected_penalty(
     spec: Any, centred: Callable[[NDArray | None], NDArray | None]
 ) -> tuple[NDArray | None, int, NDArray | None]:
-    """NEON: Return a placed spline's ``(penalty, width, projection)`` for the rows behind ``centred``.
+    """Compute ``(penalty, n_cols, projection)`` for a knot-placed spline using ``centred``.
 
-    ``centred`` takes the projection of the spline's own constraints to one that also leaves out
-    the rows' average curve. Also sets what the spline's interactions and binned build read.
+    ``centred`` refines the constraint projection to remove the row-average direction; also sets
+    the projections and penalty components read by interactions and binned builds.
     """
     omega = spec._build_penalty()
     _, omega_constrained, n_cols, projection = spec._apply_constraints(None, omega)

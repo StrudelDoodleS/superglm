@@ -2580,7 +2580,7 @@ class CategoricalInteraction:
         )
 
     def _read_parents(self, cat1_spec: Any, cat2_spec: Any) -> None:
-        """NEON: Copy both built factors' levels and policies, and list the full non-base grid."""
+        """Copy level metadata and policies from both built parent factors and build ``_pairs``."""
         self._non_base1, self._non_base2 = list(cat1_spec._non_base), list(cat2_spec._non_base)
         self._base1, self._base2 = cat1_spec._base_level, cat2_spec._base_level
         self._cat1_grouping, self._cat2_grouping = cat1_spec._grouping, cat2_spec._grouping
@@ -2601,11 +2601,11 @@ class CategoricalInteraction:
         blank_pairs: Callable[[], NDArray[np.intp]],
         alias_prune: bool = True,
     ) -> None:
-        """NEON: Keep a column for each pair the rows identify, and record the others.
+        """Prune unobserved and aliased non-base pairs, recording cell maps and open blank shifts.
 
-        ``seen`` marks the pairs with a row, each parent's base level first. ``blank_pairs`` gives
-        the distinct codes ``i * (n_2 + 2) + j`` of rows where a parent reads its average, which
-        has index -1 in the first parent and ``n_2 + 1`` in the second.
+        ``seen`` flags occupied cells with each parent's base level at index ``0``. ``blank_pairs``
+        returns distinct codes ``i * (n_2 + 2) + j`` for rows where a parent reads its blank
+        average (coded ``-1`` for the first parent and ``n_2 + 1`` for the second).
         """
         # Prune the cells this fit cannot identify, as Categorical.build pins levels
         # with no effective rows:

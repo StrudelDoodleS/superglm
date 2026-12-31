@@ -365,7 +365,7 @@ def require_value(name: Hashable, weight: NDArray) -> None:
 
 
 def require_pair(names: tuple, there: bool) -> None:
-    """NEON: Raise ``ValueError`` if an interaction of ``names`` has no row with a value in both."""
+    """Raise ``ValueError`` if interaction ``names`` has no row with non-blank values in both."""
     if not there:
         raise ValueError(
             f"Interaction {names}: no row has a value in both columns; drop the interaction."

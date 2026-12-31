@@ -1,10 +1,11 @@
-"""NEON: What ``SuperGLM.update`` refuses, before anything about the model is changed.
+"""Pre-update validation checks for ``SuperGLM.update`` before any model state changes.
 
-``check_model`` refuses a fit whose rows cannot be replaced by sums, ``check_window`` arguments
-that mean nothing without ``cluster=``, ``alike`` labels that cannot be compared with those held,
-and ``check_rows`` new rows a build would refuse or the first fit has no column for.
+``check_model`` and ``check_case_weights`` reject models whose rows cannot be replaced by
+weighted sums; ``check_window`` validates ``last``, ``half_life`` and ``replace``; ``alike``
+aligns held and incoming ``cluster=`` label types; and ``check_rows`` rejects malformed values
+or levels and pairs unseen in the first fit.
 
-Not here: the update itself (``model.update_ops``).
+Not here: the update orchestration itself (``model.update_ops``).
 """
 
 from __future__ import annotations
@@ -65,7 +66,7 @@ REFIT = "call fit_reml() on all the rows to keep instead"
 
 
 def check_model(model) -> None:
-    """NEON: Raise ``ValueError`` if ``model``'s fit cannot be updated from sums of its rows."""
+    """Raise ``ValueError`` if ``model`` cannot be updated from squeezed-row weighted sums."""
     if getattr(model, "_result", None) is None or fit_method.traits_of(model).criterion != "reml":
         raise ValueError(
             "update() starts from a model fitted by fit_reml(); call fit_reml() first."
@@ -92,7 +93,7 @@ def check_model(model) -> None:
 
 
 def check_case_weights(weights) -> None:
-    """NEON: Raise ``ValueError`` if ``weight_semantics='case'`` weights are not all one."""
+    """Raise ``ValueError`` if any ``weight_semantics='case'`` weight differs from ``1.0``."""
     if np.any(weights != 1.0):
         raise ValueError(
             "update() does not support weights with weight_semantics='case', whose dispersion is "
@@ -101,7 +102,7 @@ def check_case_weights(weights) -> None:
 
 
 def _why_not(spec: Any, every: Mapping[Hashable, Any]) -> str:
-    """NEON: Return what about a term ``update`` does not support, or ``""``."""
+    """Return a short reason if ``update`` does not support ``spec``, or ``""`` if supported."""
     if type(spec) not in (*_TERMS, *_INTERACTIONS):
         return f"a {type(spec).__name__} term"
     if declared_rules(spec):
@@ -120,7 +121,7 @@ def _why_not(spec: Any, every: Mapping[Hashable, Any]) -> str:
 
 
 def check_window(model, last: Any, half_life: Any, replace: Any) -> None:
-    """NEON: Raise if ``last``, ``half_life`` or ``replace`` is invalid or needs ``cluster=``."""
+    """Validate ``last``, ``half_life`` and ``replace``, requiring ``cluster=`` when used."""
     if last is not None and (isinstance(last, bool) or not isinstance(last, Integral) or last < 1):
         raise ValueError(f"last must be a whole number of labels, at least 1, got {last!r}.")
     if half_life is not None and not (
@@ -128,7 +129,7 @@ def check_window(model, last: Any, half_life: Any, replace: Any) -> None:
     ):
         raise ValueError(f"half_life must be a positive number of labels, got {half_life!r}.")
     if not isinstance(replace, bool | np.bool_):
-        raise ValueError(f"NEON: replace must be True or False, got {replace!r}.")
+        raise ValueError(f"replace must be True or False, got {replace!r}.")
     asked = {"last=": last is not None, "half_life=": half_life is not None, "replace=": replace}
     given = [name for name, on in asked.items() if on]
     if given and getattr(model, "_cluster", None) is None:
@@ -139,7 +140,7 @@ def check_window(model, last: Any, half_life: Any, replace: Any) -> None:
 
 
 def alike(column: Hashable, held: pd.Index, new: pd.Index) -> tuple[pd.Index, pd.Index]:
-    """NEON: Return both sets of labels as one type, or raise if they do not sort together."""
+    """Return ``(held, new)`` aligned to a common sortable dtype, or raise ``ValueError``."""
     both = held.append(new)
     try:
         mixed = pd.api.types.infer_dtype(both).startswith("mixed")
@@ -149,19 +150,19 @@ def alike(column: Hashable, held: pd.Index, new: pd.Index) -> tuple[pd.Index, pd
     if mixed:
         kinds = [type(labels[0]).__name__ for labels in (new, held)]
         raise ValueError(
-            f"NEON: X column {column!r} holds {kinds[0]} labels and the rows kept hold {kinds[1]}, which "
-            "do not compare; convert it so that new labels compare with the old ones."
+            f"X column {column!r} holds {kinds[0]} labels and the rows kept hold {kinds[1]} "
+            "labels, which cannot be sorted together; convert it to match the existing label type."
         )
     return both[: len(held)], both[len(held) :]
 
 
 def check_rows(terms: Mapping, interactions: Mapping, frame) -> None:
-    """NEON: Raise ``ValueError`` where a build would, or for a level or pair new to the first fit."""
+    """Raise ``ValueError`` on invalid values or levels and pairs unseen in the first fit."""
     designs = [(terms, interactions.values())]
     for name, _, unit in unrecorded_dates(frame, designs):
         raise ValueError(
-            f"NEON: X column {name!r} holds dates ({unit!r}) and the first fit read numbers from it; "
-            f"convert it to those numbers, or {REFIT}."
+            f"X column {name!r} holds dates ({unit!r}), whereas the first fit read numbers "
+            f"from it; convert it to the same numeric units, or {REFIT}."
         )
     with naming_blanks(frame, designs):
         check_numbers(frame, designs)
@@ -180,7 +181,7 @@ def check_rows(terms: Mapping, interactions: Mapping, frame) -> None:
 
 
 def _new_levels(spec: Any, column) -> list:
-    """NEON: Return the levels in ``column`` that ``spec`` has no coefficient or base for."""
+    """Return levels in ``column`` that ``spec`` has neither a coefficient nor a base for."""
     asked = takes_blanks(spec) and spec.missing == "level" and not has_level(spec)
     if asked and getattr(spec, "_blank", None) is not None and blank_rows(spec, column).any():
         return ["a blank"]
@@ -200,7 +201,7 @@ def _new_levels(spec: Any, column) -> list:
 
 
 def _new_cells(spec: CategoricalInteraction, name: Hashable, terms: Mapping, frame) -> bool:
-    """NEON: Return whether ``frame`` has a row in a cell the first fit saw no row of."""
+    """Return whether ``frame`` contains a row in a factor cell unseen in the first fit."""
     never = spec._never_seen()
     if never is None:
         return False
@@ -208,7 +209,7 @@ def _new_cells(spec: CategoricalInteraction, name: Hashable, terms: Mapping, fra
         places(raw_rows(terms[parent], [frame.column_array(parent)]))
         for parent in spec.parent_names
     )
-    # NEON: Blank rows that read a factor's average are in no cell.
+    # Blank rows that read a factor's average sit past its levels and belong to no cell.
     cells = one * (len(spec._non_base2) + 1) + other
     return bool(
         np.any(never[cells[(one <= len(spec._non_base1)) & (other <= len(spec._non_base2))]])
