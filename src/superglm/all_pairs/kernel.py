@@ -34,7 +34,7 @@ class PairKernel:
     def __init__(self, columns: PairColumns, *, threads: int = 1):
         if threads < 1:
             raise ValueError(f"NEON: threads must be at least 1, got {threads}")
-        self._columns, self._threads = columns, Threads(int(threads))
+        self.columns, self._threads = columns, Threads(int(threads))
         self.n = len(columns.codes)
         self.cells = int(columns.levels @ (columns.scale > 0) @ columns.levels)
         self.entries = _pairs_of_uncommon_levels(columns)
@@ -61,7 +61,7 @@ class PairKernel:
         """
 
         def drawn(first):
-            return Signs(seed, first, self._columns.commonest, self._layout)
+            return Signs(seed, first, self.columns.commonest, self._layout)
 
         return self._add_up(drawn, count, self._layout, self._blocks)
 
@@ -71,8 +71,8 @@ class PairKernel:
         ``a`` is one value or one row of values for each row of the kernel's own columns.
         """
         a, shape = self._checked_rows(a)
-        codes = checked_codes(codes, self._columns.levels)
-        levels = level_table(self._columns, self._bundles, self._unseen | (codes < 0).any(0))
+        codes = checked_codes(codes, self.columns.levels)
+        levels = level_table(self.columns, self._bundles, self._unseen | (codes < 0).any(0))
         own = Layout(
             renumbered(self._layout.keys, self._layout.levels, levels), levels, self._pairs
         )
@@ -109,7 +109,7 @@ class PairKernel:
                     cells = own[:, here.start - high : here.stop - high]
                     pair = int(levels.columns[i]), int(levels.columns[j])
                     table = _pair_values(
-                        cells, sums[low:high], sums[here], total, self._columns, pair
+                        cells, sums[low:high], sums[here], total, self.columns, pair
                     )
                     table *= self._pairs[i, j]
                     if pair[0] > pair[1]:
