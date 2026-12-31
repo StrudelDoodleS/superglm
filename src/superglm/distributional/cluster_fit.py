@@ -233,7 +233,8 @@ class LssRows:
         moved = transform_natural_derivatives(value, fit.eta, links)
         rows = self.family, self._whole, moved, fit.theta, fit.eta, links
         beta = np.asarray(fit.coefficients)
-        return stacked_mode(self.layout, moved.score_eta, cluster_curvature(*rows), beta, penalty)
+        sums = moved.score_eta, cluster_curvature(*rows)
+        return stacked_mode(self.layout, *sums, beta, penalty, self._session.pass_factors())
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]:
         """NEON: ``unseen_columns``, each parameter against the curvature its own rows bring."""

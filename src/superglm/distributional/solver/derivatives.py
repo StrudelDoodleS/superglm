@@ -28,7 +28,7 @@ from superglm.distributional.family import (
     plan_observation,
 )
 from superglm.distributional.kernels._common import _NumericalEvaluationError
-from superglm.distributional.solver.packing import packed_pairs
+from superglm.distributional.solver.packing import packed_pairs, row_cholesky
 from superglm.links import Link, LogLink
 
 # The chain rule's row block; rows that fill four blocks or less stay on the calling thread,
@@ -446,6 +446,14 @@ def nearest_semidefinite_curvature(curvature_packed: NDArray) -> NDArray[np.floa
     return projected
 
 
+def _semidefinite_rows(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
+    """NEON: ``nearest_semidefinite_curvature``, asked only of the rows that a Cholesky factor does
+    not show to be positive: a factor is a tenth of the work of a row's eigenvalues."""
+    found, doubtful = np.array(curvature), np.flatnonzero(~row_cholesky(curvature)[2])
+    found[doubtful] = nearest_semidefinite_curvature(found[doubtful])
+    return found
+
+
 def require_cluster_curvature(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> None:
     """NEON: Raise ``ValueError`` where ``cluster_curvature`` has nothing sound to give.
 
@@ -492,7 +500,7 @@ def cluster_curvature(
     own = np.flatnonzero(left == right)
     if provider is None:
         observed = evaluation.curvature_packed
-        nearest = nearest_semidefinite_curvature(observed)
+        nearest = _semidefinite_rows(observed)
         kept = np.maximum(np.sum(observed[:, own], axis=0), 0.0)
         size = np.sqrt(kept / np.sum(nearest[:, own], axis=0))
         return nearest * size[left] * size[right]
@@ -504,4 +512,4 @@ def cluster_curvature(
     size = np.where(size > 0.0, size, 1.0)
     unit = size[:, left] * size[:, right]
     mixed = expected + share * (evaluation.curvature_packed - expected)
-    return nearest_semidefinite_curvature(mixed / unit) * unit
+    return _semidefinite_rows(mixed / unit) * unit

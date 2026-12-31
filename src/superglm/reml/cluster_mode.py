@@ -343,9 +343,13 @@ class Mode:
     def rows(self, at: NDArray[np.intp], scale: NDArray[np.float64]) -> NDArray[np.float64]:
         """Evaluate rows ``at`` on ``o`` with levels solved out, each row scaled by ``scale``."""
         from superglm.inference.sandwich import _fill_centred
+        from superglm.reml.stacked_rows import StackedRows
 
         found = np.empty((len(at), len(self.data)))
         found[:, 0] = scale
+        if isinstance(self.design, StackedRows):
+            self.design.fill(at, scale, found[:, 1:])
+            return found
         high, low = self.centre
         about = {"center": high, "center_lo": low, "row_scale": scale}
         _fill_centred(self.leaves, at, self.design.p, **about, out=found[:, 1:])
@@ -460,8 +464,12 @@ def summed_rows(design, leaves, centre, values, rows, start) -> NDArray[np.float
     """Sum ``values``-weighted rows of ``(1, centred design)`` over ranges marked by ``start``.
 
     Accumulates directly from each term's compact representation in ``leaves`` without forming a
-    dense design matrix.
+    dense design matrix. NEON: ``StackedRows`` sums its own, about its own centre.
     """
+    from superglm.reml.stacked_rows import StackedRows
+
+    if isinstance(design, StackedRows):
+        return design.summed(values, rows, start)
     count, width = len(start) - 1, 1 + design.p
 
     def by_stretch(columns, size):
