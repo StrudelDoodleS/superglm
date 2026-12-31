@@ -1169,6 +1169,25 @@ def test_mean_centering_centres_on_the_levels_that_are_not_separated(fitted, met
     )
 
 
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_mean_centred_ordered_term_leaves_out_a_special_level_that_is_separated(method):
+    """The levels centre as in ``relativities()``, and the curve has the levels' own errors."""
+    X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
+    lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=SplineTerm(k=4))
+    _fit(model := _model(lev=lev), X, y, exposure, method)
+    centred = model.term_inference("lev", centering="mean")
+    assert centred.log_relativity[:4].mean() == pytest.approx(0.0, abs=1e-12)
+    table = model.relativities(with_se=True, centering="mean")["lev"]
+    np.testing.assert_allclose(centred.log_relativity, table["log_relativity"], atol=1e-12)
+    curve = centred.smooth_curve
+    drawn = [
+        np.interp(curve.level_x, curve.x, v)
+        for v in (curve.log_relativity, curve.se_log_relativity)
+    ]
+    np.testing.assert_allclose(drawn[0], centred.log_relativity[:4], atol=1e-3)
+    np.testing.assert_allclose(drawn[1], centred.se_log_relativity[:4], rtol=0.01)
+
+
 # ── row 6: the rating table says which factor is not an estimate ──────────
 
 

@@ -517,6 +517,20 @@ def test_a_grouped_ordered_term_is_drawn_with_each_groups_own_count():
     np.testing.assert_allclose(upper, table.ci_upper[[0, 2, 3, 4, 5]], rtol=1e-6)
 
 
+def test_a_mean_centred_ordered_term_counts_the_sites_of_the_levels_it_averages():
+    """A special level that never claims, all at one site, is left out of the centre and its count."""
+    site, _, _ = _sites(50)
+    grade = np.where(site == 0, "none", np.tile(["1", "2", "3", "4", "5"], len(site) // 5))
+    claims = np.random.default_rng(6).poisson(np.where(site == 0, 0.0, 2.0)).astype(float)
+    ordered = sg.OrderedCategorical(order=list("12345"), specials=["none"], basis=sg.Spline(k=4))
+    frame, terms = pd.DataFrame({"site": site, "grade": grade}), [sg.term("grade", ordered)]
+    centred = _fit(frame, claims, terms, family="poisson").term_inference("grade", centering="mean")
+    assert centred.interval_df == pytest.approx(48.0, rel=0.02)
+    curve = centred.smooth_curve
+    reach = np.log(curve.ci_upper / curve.relativity) / curve.se_log_relativity
+    np.testing.assert_allclose(reach, t.ppf(0.975, centred.interval_df), rtol=1e-6)
+
+
 def test_a_mean_far_out_on_a_column_uses_the_sites_that_move_it():
     """A predicted mean's df weights a numeric slope's df by its share of the variance."""
     site, _, y = _sites(40)
