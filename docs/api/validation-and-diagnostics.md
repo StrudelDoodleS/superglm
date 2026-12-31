@@ -11,6 +11,7 @@ inflation and non-nested comparison.
 
    superglm.cross_validate
    superglm.CrossValidationResult
+   superglm.WalkForward
    superglm.lorenz_curve
    superglm.LorenzCurveResult
    superglm.lift_chart

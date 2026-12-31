@@ -277,6 +277,7 @@ if _typing.TYPE_CHECKING:
         lorenz_curve,
         loss_ratio_chart,
     )
+    from superglm.walk_forward import WalkForward
 
 
 # Importing superglm imports none of this: a name is read from the module that defines it, and a
@@ -500,6 +501,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "lorenz_curve",
         "loss_ratio_chart",
     ),
+    "superglm.walk_forward": ("WalkForward",),
 }
 
 # A process with no directory Numba can write its compile cache to gets a private temporary one;
@@ -764,6 +766,7 @@ __all__ = [
     "SplineRedundancyReport",
     "cross_validate",
     "CrossValidationResult",
+    "WalkForward",
     "plot_term_comparison",
     # Validation toolkit
     "LiftChartResult",

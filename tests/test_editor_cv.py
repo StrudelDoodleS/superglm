@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 from sklearn.model_selection import KFold
 
-from superglm import Categorical, Numeric, Spline, SuperGLM, cross_validate
+from superglm import Categorical, Numeric, Spline, SuperGLM, WalkForward, cat, cross_validate, s
 from superglm.editor import EditorSession
 from superglm.editor.cv import FINAL_NOT_RUN
 from superglm.editor.lss.availability import LSS_UNAVAILABLE
@@ -1155,6 +1155,58 @@ def test_run_cv_job_puts_the_hand_edits_back_on_every_fold(cv_frame, cv_fit, fit
     age, held = report["relativities"]["terms"]
     assert (age["name"], age["held"], held["name"]) == ("age", False, "region")
     assert age["fold_gap"] > 0.0
+
+
+def test_run_cv_replays_a_walk_forward_by_updates_and_refuses_what_update_does():
+    """Run CV replays ``fit_mode="update"`` folds and edits, and refuses unsupported models."""
+    from superglm.editor.cv import capture_cv_run, run_cv, run_cv_reason
+
+    rng = np.random.default_rng(7)
+    day = rng.permutation(np.repeat(np.arange(40), 12))
+    X = pd.DataFrame({"day": day, "a": rng.random(480), "f": rng.choice(list("uvw"), 480)})
+    y = np.abs(np.sin(5 * X["a"]) + (X["f"] == "v") + 0.4 * rng.normal(size=480)).to_numpy()
+
+    def model(family="gaussian"):
+        terms = [s("a", k=6), cat("f", base="u")]
+        return SuperGLM(family=family, terms=terms, cluster="day", horizon=3)
+
+    folds = {"cv": WalkForward(test=6, train=20), "fit_mode": "update", "return_estimators": True}
+    supplied = cross_validate(model(), X, y, **folds)
+    fitted = model().fit_reml(X, y)
+    session = EditorSession.from_model(fitted, cv=supplied, train_data=(X, y))
+    run = run_cv(capture_cv_run(session), _Context())
+    assert run.result.fit_mode == "update" and run.result.splitter == "WalkForward"
+    assert [*run.result.fold_scores["updated"]] == [False, True, True]
+    np.testing.assert_array_equal(
+        run.result.fold_scores["deviance"], supplied.fold_scores["deviance"]
+    )
+    assert len(run.fold_fits) == 3
+
+    session.select_levels("f", ["w"])
+    session.shift("f", 0.5)
+    edited = run_cv(capture_cv_run(session), _Context())
+    assert np.all(edited.result.fold_scores["deviance"] > supplied.fold_scores["deviance"])
+    other = EditorSession.from_model(
+        model("poisson").fit_reml(X, y), cv=supplied, train_data=(X, y)
+    )
+    assert "family='gaussian'" in run_cv_reason(other)
+
+
+def test_run_cv_replays_a_walk_over_the_dates_given_as_groups():
+    """Run CV replays an expanding ``groups=`` walk on a model without ``cluster=``."""
+    from superglm.editor.cv import capture_cv_run, run_cv
+
+    rng = np.random.default_rng(8)
+    day = rng.permutation(np.repeat(np.arange(30), 10))
+    X = pd.DataFrame({"a": rng.random(300), "f": rng.choice(list("uvw"), 300)})
+    y = np.abs(np.sin(5 * X["a"]) + 0.4 * rng.normal(size=300)).to_numpy()
+    model = SuperGLM(family="gaussian", terms=[s("a", k=6), cat("f", base="u")])
+    walk = {"cv": WalkForward(test=5, train=15, expanding=True), "fit_mode": "update"}
+    supplied = cross_validate(model, X, y, groups=day, return_estimators=True, **walk)
+    session = EditorSession.from_model(model.fit_reml(X, y), cv=supplied, train_data=(X, y))
+    found = run_cv(capture_cv_run(session), _Context()).result.fold_scores
+    assert [*found["updated"]] == [False, True, True]
+    np.testing.assert_array_equal(found["deviance"], supplied.fold_scores["deviance"])
 
 
 def test_a_reopened_model_keeps_the_edits_it_was_saved_with(cv_frame, cv_fit):

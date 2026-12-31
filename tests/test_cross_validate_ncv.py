@@ -331,10 +331,11 @@ def test_superlss_has_no_fit_ncv_and_is_refused():
         cross_validate(model, b.frame, b.y, cv=NoSplit(), fit_mode="fit_ncv")
 
 
-def test_an_unknown_fit_mode_names_the_three():
+def test_an_unknown_fit_mode_names_the_four():
     b = book("gaussian")
     with pytest.raises(
-        ValueError, match=r"fit_mode must be 'fit', 'fit_reml' or 'fit_ncv', got 'fit_gcv'"
+        ValueError,
+        match=r"fit_mode must be 'fit', 'fit_reml', 'fit_ncv' or 'update', got 'fit_gcv'",
     ):
         cross_validate(model_of(), b.frame, b.y, cv=NoSplit(), fit_mode="fit_gcv")
 
