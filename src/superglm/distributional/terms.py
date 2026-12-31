@@ -134,6 +134,7 @@ from superglm.distributional.prediction_design import (
     own_predictor,
 )
 from superglm.distributional.predictor import on_fitted_axis
+from superglm.distributional.shared_noise import JointNoise, shared_of
 from superglm.features._interaction_rules import rules_outcome
 from superglm.features._spline_runtime import circle, closes
 from superglm.features._stretch import stretch_texts
@@ -218,6 +219,13 @@ POPULATION_NOTE = (
 UNTOLD_NOTE = "no test: the training rows do not tell it from the other terms"
 #: Note reported in place of a term test for an ``"fs"`` interaction under non-unit case weights.
 CASE_WEIGHTS_NOTE = "no test: null distribution is unknown for case weights other than 1"
+#: NEON: Note for a curve a level (``"fs"``) under ``cluster=``. On 40 clusters, 12 curves without any
+#: effect came out real at 5% in 8 (mean) and 19 (spread) of 100 data sets by the test a closed curve
+#: gets, and the simulated one draws rows that share nothing.
+CLUSTER_CURVES_NOTE = (
+    "NEON: no test under cluster=: with a curve a level, effects that are not there come out real "
+    "too often"
+)
 #: Note reported in place of a term test when the test's effective degrees of freedom are below 0.
 NO_RANK_NOTE = (
     "no test: this term's effective degrees of freedom are below 0; "
@@ -405,7 +413,8 @@ class _PreparedTermEffect:
     edf: float
     lambdas: Mapping[str, float]
     alpha: float
-    pointwise_critical: float
+    # One number, or one a level under ``cluster=`` (Student's t on its degrees of freedom).
+    pointwise_critical: float | NDArray[np.float64]
     draw_count: int | None
     seed: int | None
     withheld: bool = False
@@ -419,6 +428,10 @@ class _PreparedTermEffect:
     contrasts: NDArray[np.float64] | None = None
     # Rows whose reported standard error is blank (unidentified, separated or without training rows).
     blank: NDArray[np.bool_] | None = None
+    # NEON: under ``cluster=``: the degrees of freedom of the whole curve or block, which its
+    # simultaneous band takes, and the multiple of the error that the blank-row level's interval does.
+    freedom: float = math.inf
+    blank_critical: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "lambdas", MappingProxyType(dict(self.lambdas)))
@@ -467,6 +480,8 @@ class _PreparedTermTest:
     # Coefficient contrasts held by ``beta`` for a factor with per-level numeric slopes
     # (``_level_contrasts``), or ``None``.
     contrasts: NDArray[np.float64] | None = None
+    # NEON: the fit's ``JointNoise`` under ``cluster=``, or ``None``.
+    shared: JointNoise | None = None
 
 
 def _opened(fitted: Any, at: NDArray, rows: DesignRows | None = None, *, robust: bool) -> NDArray:
@@ -1388,6 +1403,8 @@ def _prepare_term_effect(
     """Validate and retain every covariance-independent part of one panel."""
     from scipy import stats
 
+    from superglm.inference._term_types import critical_value
+
     points = int(n_points)
     if points < 2:
         raise ValueError("n_points must place at least two points on the term's grid")
@@ -1436,6 +1453,15 @@ def _prepare_term_effect(
 
     draw_count: int | None = None
     resolved_seed: int | None = None
+    shared = None if robust else shared_of(fitted)
+    critical: float | NDArray[np.float64] = float(stats.norm.isf(0.5 * resolved_alpha))
+    freedom, blank_critical = math.inf, None
+    if shared is not None:
+        each = _point_freedom(shared, read, design, levels is not None)
+        freedom = float(np.min(each, initial=np.inf))
+        critical = critical_value(resolved_alpha, each)
+        if at_blank is not None:
+            blank_critical = critical_value(resolved_alpha, shared.freedom(at_blank[1].columns))
     withheld = _inference_withheld(fitted, qualified)
     if simultaneous and not withheld:
         draw_count = _posterior_draw_count(n_sim)
@@ -1482,7 +1508,7 @@ def _prepare_term_effect(
             key: value for name in names for key, value in _term_lambdas(fitted, name).items()
         },
         alpha=resolved_alpha,
-        pointwise_critical=float(stats.norm.isf(0.5 * resolved_alpha)),
+        pointwise_critical=critical,
         draw_count=draw_count,
         seed=resolved_seed,
         withheld=withheld,
@@ -1498,7 +1524,25 @@ def _prepare_term_effect(
         ),
         contrasts=contrasts,
         blank=blank if blank.any() else None,
+        freedom=freedom,
+        blank_critical=blank_critical,
     )
+
+
+def _point_freedom(
+    shared: JointNoise, read: NDArray, design: DesignRows, levels: bool
+) -> NDArray[np.float64]:
+    """NEON: Return the degrees of freedom behind each point of a term, as ``design`` reads the
+    coefficients or contrasts ``read``: a curve's points share the fewest behind it, a level has
+    those of its own coefficients, and a reference level needs none."""
+    if read.ndim == 1:
+        own = shared.each_freedom(read)
+    else:
+        each = shared.each_freedom(np.arange(len(read)))
+        own = np.min(np.where(read != 0.0, each[:, None], np.inf), axis=0, initial=np.inf)
+    if not levels:
+        return np.full(design.shape[0], np.min(own, initial=np.inf))
+    return np.min(np.where(np.asarray(design) != 0.0, own, np.inf), axis=1, initial=np.inf)
 
 
 def _term_effect_from_covariance(
@@ -1538,7 +1582,7 @@ def _term_effect_from_covariance(
             *prepared.at_blank,
             prepared.beta,
             matrix,
-            prepared.pointwise_critical,
+            prepared.blank_critical or cast(float, prepared.pointwise_critical),
             ratio=prepared.multiplier is not None,
             withheld=prepared.withheld,
         )
@@ -1564,7 +1608,13 @@ def _term_effect_from_covariance(
                 drawn, beta = drawn @ prepared.contrasts, beta @ prepared.contrasts
                 read = np.arange(design.shape[1])
             critical = simultaneous_critical_value(
-                healthy_design, read, drawn, beta, healthy_se, alpha=prepared.alpha
+                healthy_design,
+                read,
+                drawn,
+                beta,
+                healthy_se,
+                alpha=prepared.alpha,
+                freedom=prepared.freedom,
             )
         width = (np.nan if critical is None else critical) * se
         lower_simultaneous = effect - width
@@ -1789,7 +1839,10 @@ def _prepare_term_test(
         kept(fitted.inference, "influence"),
     )
     own_information = alternative_edf = drawn = basis = grid = None
-    if drawn_curves and not withheld:
+    shared = None if robust is not None else shared_of(fitted)
+    if drawn_curves and shared is not None:
+        withheld = withheld or CLUSTER_CURVES_NOTE
+    elif drawn_curves and not withheld:
         known = fitted.fit_state.drawn_tests or {}
         if qualified not in known:
             parts = [kept(fitted.inference, "covariance"), influence]
@@ -1819,6 +1872,7 @@ def _prepare_term_test(
         beta=beta,
         edf=edf,
         level_term=level_term,
+        shared=shared,
         random_effect=(
             principal_block(kept(fitted.inference, "covariance"), term_slice)
             if isinstance(spec, RandomEffect) or closed
@@ -1905,12 +1959,19 @@ def _term_test_from_covariance(
         block = principal_block(matrix, prepared.term_slice)
     else:
         block = prepared.contrasts.T @ (matrix @ prepared.contrasts)
-    beta = prepared.beta
+    beta, shared, at = prepared.beta, prepared.shared, prepared.term_slice
+    columns = np.arange(at.start, at.stop)
+    if prepared.contrasts is not None:
+        columns = np.flatnonzero(np.any(prepared.contrasts != 0.0, axis=1))
+    elif identified is not None:
+        columns = columns[identified]
     if identified is not None:
         beta, block = beta[identified], block[np.ix_(identified, identified)]
     if prepared.at_blank is not None:
         statistic, rank = float((prepared.beta[0] / prepared.at_blank.error(matrix)) ** 2), 1.0
         p_value = float(stats.chi2.sf(statistic, rank))
+        if shared is not None:
+            p_value = shared.tail(statistic, rank, prepared.at_blank.columns)
     elif prepared.robust is not None:
         from superglm.inference._sandwich_core import wald_block_statistic
 
@@ -1921,6 +1982,9 @@ def _term_test_from_covariance(
         rank = np.nan if np.isnan(statistic) else float(len(beta))
     elif prepared.drawn is not None:
         statistic, rank, p_value = prepared.drawn
+    elif shared is not None and prepared.random_effect is not None:
+        statistic, p_value = shared.scatter_test(prepared.beta, at)
+        rank = prepared.edf
     elif prepared.closed_influence is not None:
         assert prepared.random_effect is not None
         statistic, rank, p_value = _closed_curve_wald(
@@ -1932,17 +1996,22 @@ def _term_test_from_covariance(
         )
     elif prepared.level_term:
         statistic, rank, p_value = _block_wald(beta, block, _LEVEL_RANK_RTOL)
+        if shared is not None and rank:
+            p_value = shared.tail(statistic, rank, columns)
         if identified is not None and not identified.size:
             statistic = p_value = np.nan
     else:
         assert prepared.information is not None
         assert prepared.alternative_edf is not None
+        residual_df = _SCALE_MODELLED_RESIDUAL_DF
+        if shared is not None:  # The curve's test leaves out the allowance for its smoothing.
+            block, residual_df = shared.tests[at, at], shared.residual_df(columns)
         statistic, p_value, rank = wood_test_smooth(
             prepared.beta,
             _information_root(prepared.information, block),
             block,
             prepared.alternative_edf,
-            _SCALE_MODELLED_RESIDUAL_DF,
+            residual_df,
             term_basis=prepared.term_basis,
         )
 
@@ -1993,6 +2062,12 @@ def _intercept_row(
     se = float("nan") if lost or variance <= 0.0 else math.sqrt(variance)
     fit = float(contrast @ fit_beta)
     statistic = (fit / se) ** 2 if se > 0.0 else float("nan")
+    p_value = float(stats.chi2.sf(statistic, 1.0))
+    if not robust and (shared := shared_of(fitted)) is not None:
+        from superglm.inference.coef_tables import _block_tail
+
+        freedom = shared.of(state.parameter_index).mean_freedom(own.origin)
+        p_value = _block_tail(statistic, 1.0, freedom)
     row = {
         "parameter": state.name,
         "term": _INTERCEPT,
@@ -2000,7 +2075,7 @@ def _intercept_row(
         "lambda": float("nan"),
         "statistic": statistic,
         "rank": 1.0,
-        "p_value": float(stats.chi2.sf(statistic, 1.0)),
+        "p_value": p_value,
         "estimate": float(contrast @ np.asarray(fitted.coefficients, dtype=np.float64))
         + sum(own.drawn_at_origin.values()),
         "se": se,
@@ -2221,20 +2296,24 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
     """Return ``blank_notes`` across all predictors, keyed by qualified level or term row."""
     from scipy import stats
 
-    from superglm.inference._term_types import blank_notes
+    from superglm.inference._term_types import blank_notes, critical_value
 
     notes: dict[str, str] = {}
     counted = getattr(fitted.family, "count_response", False)
     beta = np.asarray(fitted.coefficients, dtype=np.float64)
-    critical = float(stats.norm.isf(0.025))
+    normal, shared = float(stats.norm.isf(0.025)), None if robust else shared_of(fitted)
     for predictor, state in zip(fitted.compiled_predictors, fitted.layout.predictors, strict=True):
         read: dict[Any, tuple] = {}
         rows: dict[Any, str] = {}
+        reach: dict[Any, float] = {}
         for name, spec in predictor.compiled.specs.items():
             if getattr(spec, "_blank", None) is None or getattr(spec, "_base_level", 0) == LEVEL:
                 continue
             row, level = f"{state.name}:{name}", None
             contrast = _blank_contrast(fitted, state.name, name, state, spec, robust)
+            reach[name] = critical = (
+                normal if shared is None else critical_value(0.05, shared.freedom(contrast.columns))
+            )
             if spec._blank.fitted:
                 withheld, ratio = _inference_withheld(fitted, row), _is_shifted_log_link(state.link)
                 level = _missing_level(
@@ -2245,7 +2324,7 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
                 if _all_blocks(fitted, state.name, name)[-1] != name:
                     row = f"{row}[{LEVEL}]"
             read[name], rows[name] = (spec, level, beta[contrast.columns]), row
-        said = blank_notes(read, critical, counted=counted)
+        said = blank_notes(read, reach, counted=counted)
         notes |= {rows[name]: note for name, note in said.items()}
     return notes
 

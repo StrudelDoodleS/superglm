@@ -157,7 +157,8 @@ def compute_superlss_sandwich_covariance(
             f"(q={q}, clusters={n_clusters}); pass a larger max_memory."
         )
         return refuse(unavailable_reason="workspace_budget_exceeded", message=message)
-    reader, bread = _LssRows(fitted), fitted.covariance
+    # The fit's own covariance, also under ``cluster=``, whose errors are no inverse curvature.
+    reader, bread = _LssRows(fitted), fitted.inference.covariance
     fit = (fitted.family, layout, reader.y, reader.plan, fitted.result)
     shares = determinant_shares(*fit) if kept else np.broadcast_to(0.0, (n, len(parts)))
     chunks = [slice(at, min(at + size, n)) for at in range(0, n, size)]

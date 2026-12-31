@@ -65,6 +65,7 @@ from superglm.distributional.prediction_design import (
 )
 from superglm.distributional.response import require_scalar_response
 from superglm.distributional.revision import CORRECTED_COVARIANCE_NEEDS_THE_FIT
+from superglm.distributional.shared_noise import shared_of
 from superglm.distributional.smoothing.derivatives import LamlDerivatives, laml_derivatives
 from superglm.distributional.solver.assembly import dense_predictor_matrices
 from superglm.distributional.solver.binned_rows import binned_layout
@@ -611,6 +612,9 @@ def posterior_covariance(fitted: Any, *, kind: CovarianceChoice = "fixed") -> ND
     accepted a substitute curvature (Fisher or nearest semidefinite) uses it
     throughout (Wood, Pya and Saefken 2016 §3.3.1; Wood and Fasiolo 2017 §3),
     disclosed with a ``ConvergenceWarning``.
+
+    NEON: under ``cluster=`` both kinds are the covariance that leaves each cluster out in turn, with
+    its allowance for not knowing the smoothing.
     """
     return np.array(_resolved_posterior_covariance(fitted, kind)[0], dtype=np.float64)
 
@@ -645,6 +649,8 @@ def _bound_covariance(fitted: Any, covariance: Any) -> NDArray[np.float64]:
 
 def _resolved_posterior_covariance(fitted: Any, kind: CovarianceChoice) -> Resolved:
     """Return the covariance as the fit keeps it and its kind, which a fallback makes ``"fixed"``."""
+    if (shared := shared_of(fitted, kind)) is not None and kind in ("fixed", "corrected"):
+        return shared.errors, cast(CovarianceKind, kind)  # It allows for the smoothing either way.
     covariance = kept(fitted.inference, "covariance")
     if kind == "fixed":
         return covariance, "fixed"
@@ -1069,6 +1075,7 @@ def _posterior_blocks(
     designs: list[tuple[slice, dict[str, Any]]] | None = None,
     held: NDArray[np.bool_] | None = None,
     centre: Callable[[DesignRows, slice], NDArray] | None = None,
+    stretch: NDArray[np.float64] | None = None,
 ) -> Generator[tuple[slice, NDArray[np.float64], NDArray[np.bool_]], None, None]:
     """Yield ``posterior_parameters`` blocks and their out-of-domain mask.
 
@@ -1077,7 +1084,7 @@ def _posterior_blocks(
     can replace them via ``borrow_law`` before blanking. ``held`` forwards to
     ``RowDraws`` (defaulting to ``held_in_draws(fitted, frame, said=name_levels)``);
     ``centre``, when given, returns the link-scale shift subtracted from log-linked
-    mean draws.
+    mean draws; ``stretch`` forwards to ``RowDraws``.
     """
     from superglm.distributional.link_predictors import (
         RowDraws,
@@ -1103,7 +1110,7 @@ def _posterior_blocks(
         shift = np.asarray(shift, dtype=np.float64)
         if shift.shape != (n_observations, n_parameters) or not np.all(np.isfinite(shift)):
             raise ValueError("shift must be finite, one value per row and parameter")
-    row_draws = RowDraws(fitted, frame, draws.seed, held)
+    row_draws = RowDraws(fitted, frame, draws.seed, held, stretch)
 
     def predictors(coefficients: NDArray, rows: slice, design: DesignRows, index: int) -> NDArray:
         state = layout.predictors[index]
@@ -1437,6 +1444,7 @@ def _map_named_quantity(
     weights: NDArray[np.float64] | None,
     chunk_rows: int | None,
     held: NDArray[np.bool_],
+    stretch: NDArray[np.float64] | None = None,
 ) -> NDArray[np.bool_]:
     """Pass a named quantity's draws to ``keep(rows, values, lost)``; return the lost parameters.
 
@@ -1450,7 +1458,7 @@ def _map_named_quantity(
     from superglm.distributional.link_predictors import RowDraws, draw_the_tail_index
 
     _check_draws(fitted, draws)
-    row_draws = RowDraws(fitted, frame, draws.seed, held)
+    row_draws = RowDraws(fitted, frame, draws.seed, held, stretch)
     layout = fitted.layout
     beside = _beside_coefficients(fitted, frame, offsets)
     pushed = range(len(layout.predictors)) if read is None else (read,)
@@ -1575,8 +1583,13 @@ def posterior_bounds(
     ``estimate``, all summary columns and returned draws (with one warning) unless
     ``quantity`` requests a single parameter other than the first; individual posterior
     draws are not checked, matching ``mean_interval``.
+
+    NEON: under ``cluster=``, ``lower`` and ``upper`` read the same draws with every row's predictors
+    stretched from normal to Student's t on that row's degrees of freedom; ``mean``, ``sd`` and the
+    draws returned are the unstretched ones.
     """
     from superglm.distributional.link_predictors import (
+        draw_stretch,
         kept_at_the_end,
         open_at_an_end,
         undetermined_rows,
@@ -1670,7 +1683,9 @@ def posterior_bounds(
         np.empty((draws.n_draws, n_observations), dtype=np.float64) if return_draws else None
     )
 
-    def keep(rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_]) -> None:
+    def keep(
+        rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_], ends_only: bool = False
+    ) -> None:
         """Summarise ``rows``, whose draws are the rows of ``values``."""
         no_value[rows] |= lost
         values = np.where(lost[:, None], np.nan, values) if lost.any() else values
@@ -1680,7 +1695,7 @@ def posterior_bounds(
                     f"non-finite draws from named posterior quantity {quantity!r}; "
                     "posterior bounds are undefined"
                 )
-        if quantity_draws is not None:
+        if quantity_draws is not None and not ends_only:
             quantity_draws[:, rows] = values.T
         mean = values.mean(axis=1, keepdims=True)
         endless = mean_asked & np.isposinf(mean[:, 0])
@@ -1692,59 +1707,69 @@ def posterior_bounds(
             spread[endless] = np.inf
             above = np.quantile(values[endless], [tail, 1.0 - tail], axis=1, method="higher")
             ends[:, endless] = np.where(np.isnan(ends[:, endless]), above, ends[:, endless])
-        summaries["mean"][rows] = mean[:, 0]
-        summaries["sd"][rows] = spread
+        if not ends_only:
+            summaries["mean"][rows] = mean[:, 0]
+            summaries["sd"][rows] = spread
         summaries["lower"][rows], summaries["upper"][rows] = ends
 
     # Unseen levels were already reported by undetermined_rows above.
-    if callable(quantity):
-        step = max(1, _PIECE_CELLS // draws.n_draws)
-        for rows, block, outside in _posterior_blocks(
-            fitted,
-            frame,
-            draws,
-            offsets=offsets,
-            chunk_rows=chunk_rows,
-            name_levels=False,
-            held=held,
-        ):
-            width = block.shape[1]
-            gone = lost = outside.any(axis=(0, 2)) | no_value[rows]
-            if np.any(lost):
-                gone = borrow_law(block, gone=lawless[rows], axis=1)
-            if np.all(gone):
-                values = np.full(draws.n_draws * width, np.nan)
-            else:
-                values = np.asarray(evaluate(block.reshape(-1, block.shape[2])), dtype=np.float64)
-            if values.shape != (draws.n_draws * width,):
-                raise ValueError("a posterior quantity must return one value per row")
-            values = values.reshape(draws.n_draws, width)
-            lost_parameters |= outside.any(axis=(0, 1))
+    stretched = None
+    if draws.covariance_kind != "robust":
+        stretched = draw_stretch(fitted, frame, coverage)
+    for stretch in (None,) if stretched is None else (None, stretched):
+        if callable(quantity):
+            step = max(1, _PIECE_CELLS // draws.n_draws)
+            for rows, block, outside in _posterior_blocks(
+                fitted,
+                frame,
+                draws,
+                offsets=offsets,
+                chunk_rows=chunk_rows,
+                name_levels=False,
+                held=held,
+                stretch=stretch,
+            ):
+                width = block.shape[1]
+                gone = lost = outside.any(axis=(0, 2)) | no_value[rows]
+                if np.any(lost):
+                    gone = borrow_law(block, gone=lawless[rows], axis=1)
+                if np.all(gone):
+                    values = np.full(draws.n_draws * width, np.nan)
+                else:
+                    values = np.asarray(
+                        evaluate(block.reshape(-1, block.shape[2])), dtype=np.float64
+                    )
+                if values.shape != (draws.n_draws * width,):
+                    raise ValueError("a posterior quantity must return one value per row")
+                values = values.reshape(draws.n_draws, width)
+                lost_parameters |= outside.any(axis=(0, 1))
 
-            def piece(start: int, stop: int) -> None:
-                keep(
-                    slice(rows.start + start, rows.start + stop),
-                    values[:, start:stop].T.copy(),
-                    lost[start:stop],
-                )
+                def piece(start: int, stop: int) -> None:
+                    keep(
+                        slice(rows.start + start, rows.start + stop),
+                        values[:, start:stop].T.copy(),
+                        lost[start:stop],
+                        stretch is not None,
+                    )
 
-            pooled_row_blocks(piece, width, step)
-    else:
-        lost_parameters |= _map_named_quantity(
-            fitted,
-            frame,
-            draws,
-            quantity,
-            evaluate,
-            keep,
-            read=read,
-            missing=no_value.copy(),
-            lawless=lawless,
-            offsets=offsets,
-            weights=row_weights,
-            chunk_rows=chunk_rows,
-            held=held,
-        )
+                pooled_row_blocks(piece, width, step)
+        else:
+            lost_parameters |= _map_named_quantity(
+                fitted,
+                frame,
+                draws,
+                quantity,
+                evaluate,
+                partial(keep, ends_only=stretch is not None),
+                read=read,
+                missing=no_value.copy(),
+                lawless=lawless,
+                offsets=offsets,
+                weights=row_weights,
+                chunk_rows=chunk_rows,
+                held=held,
+                stretch=stretch,
+            )
 
     # Rows with no valid law, no parameter value or undetermined contrasts have no
     # posterior summary; their plug-in estimate stands where the fit defines one.
@@ -1813,18 +1838,19 @@ def mean_interval(
     When the mean is a single parameter, transforms its link-scale interval through the
     inverse link without draws; when it combines several parameters, delegates to
     ``posterior_bounds(X, "mean")`` with ``_MEAN_DRAWS`` draws. Endpoints bracket ``mean``
-    or are ``NaN`` on undetermined rows.
+    or are ``NaN`` on undetermined rows. NEON: under ``cluster=``, Student's t on each row's degrees
+    of freedom replaces the normal.
     """
     from superglm.distributional.link_predictors import link_errors
     from superglm.inference.prediction_errors import mean_ends, mean_frame, normal_quantile
 
     frame = as_eager_frame(X)
+    normal_quantile(level)  # Validate the level before any work.
     if isinstance(fitted.family, ClassFamily):
         resolved = _resolved_posterior_covariance(fitted, covariance)
-        found = _class_intervals(fitted, frame, resolved, normal_quantile(level), offsets)
+        found = _class_intervals(fitted, frame, resolved, level, offsets)
         return found.set_axis(row_index(X, len(found)), axis=0)
     resolve_quantity(fitted.family, "mean")  # Validate family support before any work.
-    quantile = normal_quantile(level)
     if not len(frame):  # Return empty frame directly because predict() rejects empty frames.
         return mean_frame(row_index(X, 0), *np.empty((3, 0)))
     read = _single_parameter(fitted.family, "mean")
@@ -1850,14 +1876,14 @@ def mean_interval(
         every = fitted.predict_eta(frame, offsets=offsets)
     theta, outside = fitted._predicted_parameters(frame, offsets, eta=every)
     eta, mean = every[:, read], np.where(outside.any(axis=1), np.nan, theta[:, read])
-    error = link_errors(fitted, resolved, frame, read)[:, 0]
+    half = link_errors(fitted, resolved, frame, read, level=level)[:, 0]
 
     def mean_at(at: NDArray[np.float64]) -> NDArray[np.float64]:
         values, outside = fitted.inverse_on_domain(at, read)
         return np.where(outside, np.nan, values)
 
     squared = isinstance(fitted.layout.predictors[read].link, SqrtLink)
-    ends = mean_ends(eta, quantile * error, mean, mean_at, squared=squared)
+    ends = mean_ends(eta, half, mean, mean_at, squared=squared)
     return mean_frame(row_index(X, len(mean)), mean, *ends)
 
 
@@ -1865,7 +1891,7 @@ def _class_intervals(
     fitted: Any,
     frame: EagerFrame,
     resolved: Resolved,
-    quantile: float,
+    level: float,
     offsets: Mapping[str, NDArray] | None,
 ) -> pd.DataFrame:
     """Return per-class probability, SE and interval columns ``(class, figure)``.
@@ -1876,7 +1902,7 @@ def _class_intervals(
     blocks from ``resolved``; rows where a class never occurred withhold its interval (and all
     intervals where only one class occurred).
     """
-    from superglm.distributional.link_predictors import link_errors
+    from superglm.distributional.link_predictors import interval_reach, link_errors
     from superglm.inference.undetermined import claimless_rows
 
     if not len(frame):
@@ -1898,8 +1924,9 @@ def _class_intervals(
     states = fitted.layout.predictors
     own = [state.coefficient_slice for state in states]
     pairs = {(j, k): matrix[own[j], own[k]] for j in range(len(own)) for k in range(j + 1)}
+    reaches = interval_reach(fitted, level, resolved[1])
 
-    def block(rows: slice, local: dict[str, DesignRows]) -> tuple[NDArray, NDArray]:
+    def block(rows: slice, local: dict[str, DesignRows]) -> tuple[NDArray, NDArray, NDArray]:
         spread = np.empty((len(theta[rows]), len(own), len(own)))
         for (j, k), shared in pairs.items():
             product = (local[states[j].name] @ shared) * np.asarray(local[states[k].name])
@@ -1908,10 +1935,13 @@ def _class_intervals(
                 np.copyto(spread[:, j, j], errors[rows, j] ** 2, where=~held[rows, j])
         logit, slopes = fitted.family.logit_gradients(theta[rows], never[rows])
         variance = np.einsum("ncj,njk,nck->nc", slopes, spread, slopes)
-        return logit, np.sqrt(np.maximum(variance, 0.0))
+        # A class's odds rest on every predictor: the one with the fewest degrees of freedom rules.
+        each = [reach(local[state.name]) for state, reach in zip(states, reaches, strict=True)]
+        return logit, np.sqrt(np.maximum(variance, 0.0)), np.max(each, axis=0)
 
     blocks = map_design_blocks(frame, fitted.compiled_predictors, fitted.layout, block)
-    logit, error = (np.concatenate(part) for part in zip(*blocks, strict=True))
+    logit, error, quantile = (np.concatenate(part) for part in zip(*blocks, strict=True))
+    quantile = quantile[:, None]
     gone = outside.any(axis=1)
     mean = fitted.family.default_prediction(theta)
     mean, error = np.where(gone[:, None], np.nan, mean), np.where(gone[:, None], np.nan, error)
@@ -2411,13 +2441,15 @@ def simultaneous_critical_value(
     se: NDArray,
     *,
     alpha: float = 0.05,
+    freedom: float = np.inf,
 ) -> float:
     """Return the max-deviation critical value over the grid.
 
     The ``(1 - alpha)`` quantile of ``max_j |G (beta_d - beta_hat)|_j / s_j``
     over the posterior draws (Ruppert, Wand and Carroll 2003, section 6.5).  It
     is always at least the pointwise normal value, and one routine serves term
-    effects and risk curves alike.
+    effects and risk curves alike. NEON: a finite ``freedom`` turns the draws, and the pointwise
+    value, into those of Student's t.
     """
     from scipy import stats
 
@@ -2455,8 +2487,12 @@ def simultaneous_critical_value(
         points = slice(start, start + _GRID_POINTS)
         deviation = np.abs(grid[points] @ centred) / errors[points, None]
         np.maximum(largest, deviation.max(axis=0), out=largest)
+    law = stats.norm
+    if np.isfinite(freedom):
+        shrunk = np.random.default_rng(0).chisquare(freedom, len(largest)) / freedom
+        largest, law = largest / np.sqrt(shrunk), stats.t(freedom)
     simulated = float(np.quantile(largest, 1.0 - probability))
-    pointwise = float(stats.norm.isf(0.5 * probability))
+    pointwise = float(law.isf(0.5 * probability))
     return float(np.maximum(simulated, pointwise))
 
 
