@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Collection, Hashable
 from typing import Any, Literal, TypeGuard
 
 import numpy as np
@@ -189,9 +189,9 @@ class RandomEffect:
         """Return ``x`` converted to the label representation used by ``_levels``."""
         return label_values(x)
 
-    def _bounded_levels(self) -> list:
-        """Return an empty list; random effects carry no relativity caps."""
-        return []
+    def _bounded_levels(self, gone: Collection) -> set:
+        """Return an empty set; random effects carry no relativity caps."""
+        return set()
 
     def _predicted_levels(self, x: NDArray) -> set:
         """Return the set of fitted levels reached by the rows of ``x``."""

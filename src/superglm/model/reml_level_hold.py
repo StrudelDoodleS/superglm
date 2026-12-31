@@ -18,10 +18,10 @@ from superglm.diagnostics.separation import (
     emit_separation_findings,
     on_level_stretch,
     response_boundaries,
+    rule_rows,
     separated_sets,
     separated_slopes,
 )
-from superglm.features.constraint import rule_reach, rules_of
 from superglm.features.interaction import (
     NumericCategorical,
     NumericInteraction,
@@ -31,7 +31,6 @@ from superglm.features.interaction import (
 from superglm.features.missing import (
     BLOCK,
     averaged_codes,
-    cap_on_level,
     level_codes,
     own_blocks,
 )
@@ -48,6 +47,7 @@ from superglm.model.estimability_ops import (
     PREDICTION_TOLERANCE,
     data_null_directions,
 )
+from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.separated_levels import (
     named_rows,
     own_columns,
@@ -152,59 +152,6 @@ def open_directions(model):
     return scipy.sparse.hstack([held, np.vstack([first, slopes])], format="csc")
 
 
-def bounded_columns(specs, interaction_specs, groups) -> np.ndarray:
-    """``(p,)`` bool: the columns a fit-time rule holds, on its own term or one it reaches.
-
-    A cap or shape bounds every direction through such a column, so the constrained
-    fit has a finite optimum along it: no direction of recession, nothing to hold. A
-    level or cell recorded as separated is one its cap has no floor for.
-    """
-    mask = np.zeros(max((group.end for group in groups), default=0), dtype=bool)
-    reach = rule_reach(specs, interaction_specs)
-    for group in groups:
-        name = group.feature_name
-        spec = specs.get(name, interaction_specs.get(name))
-        if group.subgroup_type in ("special", BLOCK) and cap_on_level(spec) is None:
-            # A shape rule holds only the curve; special levels stay free, and a blank-row
-            # level stays free unless a relativity cap covers it.
-            continue
-        if name in reach.held or any(rule.mode == "fit" for rule in rules_of(spec)):
-            bounded = np.ones(group.size, dtype=bool)
-            if levels := getattr(spec, "_capped_levels", None):
-                loose = separated_labels(spec)
-                bounded = levels() & [own not in loose for own in spec._non_base]
-            elif hasattr(spec, "_pairs") and name in set(reach.held) - reach.held_from_below:
-                loose = _cells_below(specs, spec, [owner for owner, _ in reach.held[name]])
-                bounded = np.array([pair not in loose for pair in spec._pairs])
-            mask[group.start : group.end] = bounded
-    return mask
-
-
-def _one_hot_columns(groups, dm) -> np.ndarray:
-    """Return a ``(p,)`` boolean mask of one-hot factor and crossed-cell columns."""
-    mask = np.zeros(dm.p, dtype=bool)
-    for group, matrix in zip(groups, dm.group_matrices, strict=True):
-        mask[group.sl] = isinstance(matrix, CategoricalGroupMatrix)
-    return mask
-
-
-def _cells_below(specs, cross, owners) -> set:
-    """The separated cells of ``cross`` that run to zero below a ceiling on its ``owners``.
-
-    A ceiling holds a cell to the one at its owner's base. Where that one is separated too,
-    the ceiling decides between them.
-    """
-    cells = set(separated_labels(cross))
-    loose = set(cells)
-    for i, parent in enumerate(cross.parent_names):
-        if parent not in owners:
-            continue
-        base = specs[parent]._base_level
-        gone = separated_labels(specs[cross.parent_names[1 - i]])
-        loose -= {c for c in cells if c[1 - i] in gone or (*c[:i], base, *c[i + 1 :]) in cells}
-    return loose
-
-
 def _repeats(moves, weights) -> tuple[NDArray, NDArray]:
     """Return ``(kept, vectors)`` spanning linear combinations of held directions moving no weighted row.
 
@@ -282,39 +229,40 @@ class REMLLevelHold:
     """
 
     @classmethod
-    def for_model(
-        cls, model, weights, offset, anchors, *, y, penalties=None, frame=None, ruled=True
-    ):
+    def for_model(cls, model, weights, offset, anchors, *, y, penalties=None, frame=None, aside=()):
         """Build a level hold for ``model``'s design, or ``None`` if no direction separates.
 
         ``anchors`` is empty on the first call, or holds the first-fit anchors reused from an
-        earlier hold on the same design. Pass ``ruled=False`` during an unconstrained REML search
-        so capped factor and cell columns stay held until ``under_rules`` restores the caps.
+        earlier hold on the same design. NEON: ``aside`` is the rules a search has set aside
+        (``strip_qp_constraints``): levels and cells they stop are held until ``under_rules``.
         """
         boundaries = response_boundaries(model._distribution, model._link)
         if not boundaries or getattr(model, "_separation", "warn") != "warn":
             return None
-        hold = cls(model, weights, offset, anchors, y, penalties, frame)
-        hold._factor_blocked = hold._blocked & ~(hold.capped & (not ruled))
+        hold = cls(model, weights, offset, anchors, y, penalties, frame, aside)
         hold._find(model, boundaries, frame)
         return hold._close(model, boundaries, penalties) if hold.findings else None
 
-    def __init__(self, model, weights, offset, anchors, y, penalties, frame):
+    def __init__(self, model, weights, offset, anchors, y, penalties, frame, aside=()):
         self.given_weights = self.weights = np.asarray(weights, dtype=np.float64)
         self.given_offset, self.anchors, self.frame = offset, anchors, frame
         self.original = self.free = model._dm
         self.groups = model._groups
         self.y = np.asarray(y, dtype=np.float64)
-        # A direction through a column a penalty or a fit-time rule bounds has a finite optimum.
-        bounded = bounded_columns(model._specs, model._interaction_specs, model._groups)
+        aside = {i: rows for i, _, rows in aside}
+        every = [
+            replace(g, constraints=aside.get(i, g.constraints)) for i, g in enumerate(self.groups)
+        ]
+        # A slope is recorded on its term as it is found, so it is found under every rule.
+        self.rules = [rule_rows(own, 1 + model._dm.p) for own in (self.groups, every)]
+        # A direction through a column a penalty bounds has a finite optimum.
         penalised = penalized_columns(model._dm.p, penalties)
         crossed = [model._interaction_specs.get(g.feature_name) for g in self.groups]
         self._curves = [i for i, spec in enumerate(crossed) if on_level_stretch(spec)]
         # The smoothness penalty leaves a level-stretch curve's constant direction unpenalised.
         for i in self._curves:
             penalised[self.groups[i].sl] = False
-        self._blocked = penalised | bounded
-        self.capped = bounded & _one_hot_columns(self.groups, self.original)
+        self._blocked = penalised
 
     def _hold(self, finding: Recession, *, named: bool) -> None:
         if not self.findings:
@@ -324,6 +272,9 @@ class REMLLevelHold:
         self.findings.append(finding)
         self.columns.extend(map(int, finding.pins))
         self.live[finding.rows[finding.leaves]] = np.nan
+        # NEON: A rule this direction leaves slack for ever leaves the fit as a row of data does.
+        push = finding.directions[:, -1]
+        self.rules = [own[own[:, finding.at] @ push <= HELD_TOLERANCE] for own in self.rules]
 
     def _hold_set(self, pin: int, at, direction, rows, leaves, by, *, named=True) -> None:
         """Record one held ``direction`` over indices ``at`` shifting ``rows`` by ``by``."""
@@ -366,6 +317,7 @@ class REMLLevelHold:
                     np.r_[False, self._blocked],
                     self.columns,
                     together=True,
+                    rules=self.rules[1],
                 )
                 terms = record_separated_slopes(
                     slopes, model._specs, model._interaction_specs, frame
@@ -389,11 +341,11 @@ class REMLLevelHold:
 
     def _hold_joint(self, model, boundaries) -> list[SeparatedTerm]:
         """Hold all remaining joint directions across free factor columns and return their findings."""
-        blocked = np.r_[False, self._factor_blocked]
+        blocked = np.r_[False, self._blocked]
         blocked[1 + np.array(self.columns, dtype=np.intp)] = True
         of = model._specs, model._interaction_specs, self.groups
         rows = self.live, self.given_weights
-        sets = separated_sets(*of, self.original, *rows, boundaries, blocked)
+        sets = separated_sets(*of, self.original, *rows, boundaries, blocked, self.rules[0])
         if sets is not None:
             self._hold(sets[0], named=False)
         found = set_findings(sets, *of)
@@ -406,7 +358,7 @@ class REMLLevelHold:
             spec = model._specs.get(group.feature_name)
             one_hot = isinstance(matrix, CategoricalGroupMatrix) and group.subgroup_type != BLOCK
             codes = matrix.codes if one_hot else averaged_codes(matrix, spec)
-            if codes is None or self._factor_blocked[group.sl].all():
+            if codes is None or self._blocked[group.sl].all():
                 continue
             cross = model._interaction_specs.get(group.feature_name)
             labels = set(separated_labels(spec if cross is None else cross))
@@ -602,12 +554,28 @@ class REMLLevelHold:
             state_center=None,
         )
 
-    def under_rules(self, model, result, penalties):
-        """Release held directions bounded by fit-time caps and return ``(hold, result)`` for the constrained refit.
+    def restore_rules(self, model, saved) -> None:
+        """NEON: Put the rules back on the groups, each limit less what the held directions carry."""
+        free, model._dm = model._dm, self.design(model._dm, original=True)
+        restore_qp_constraints(model, saved)
+        out = (self._onto(model._dm) @ (self.directions @ self.amounts))[1:]
+        model._dm, at = free, {group.name: group.sl for group in self.groups}
+        for group in self.groups:
+            if (rows := group.constraints) is not None:
+                parts = (group.name, rows.A), *rows.linked
+                carried = sum(part @ out[at[name]] for name, part in parts)
+                group.constraints = replace(rows, b=rows.b - carried)
 
-        Returns ``(self, result)`` unchanged when no fit-time cap reaches a held direction.
+    def under_rules(self, model, result, penalties, saved):
+        """Release held directions bounded by fit-time rules and return ``(hold, result)`` for the constrained refit.
+
+        Returns ``(self, result)`` unchanged when no fit-time rule reads a held direction.
+        ``saved`` is the rules the search set aside.
         """
-        if not self.directions[1:].tocsr()[self.capped].nnz:
+        self.restore_rules(model, saved)
+        rules = rule_rows(self.groups, 1 + self.original.p)
+        onto = self._onto(self.design(model._dm, original=True))
+        if not (abs(rules @ onto @ self.directions) > HELD_TOLERANCE).nnz:
             return self, result
         full = self.lift(model, result)
         given = self.given_weights, self.given_offset

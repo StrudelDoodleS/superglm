@@ -123,7 +123,7 @@ def release_capped_separation_records(model) -> None:
 
     for spec in (model.__dict__.get("_specs") or {}).values():
         separated = isinstance(spec, Categorical) and spec._separated_levels_at_fit
-        if separated and set(separated) <= set(spec._bounded_levels()):
+        if separated and set(separated) <= spec._bounded_levels(separated):
             record_separated_levels(spec)
 
 

@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -550,13 +550,14 @@ def scan_categorical_term(
     boundaries: tuple[str, ...],
     build_codes: NDArray | None = None,
     *,
-    bounded: Collection = (),
+    bounded: Collection | Callable = (),
 ) -> list[SeparatedTerm]:
     """Scan one main-effect Categorical term for separated levels.
 
     A level with its own indicator separates along that coordinate. The base
     level needs an intercept that can walk against every non-base indicator.
-    ``bounded`` names the levels that something else keeps finite.
+    ``bounded`` names the levels that something else keeps finite. NEON: Or it gives them, from those
+    whose responses are all at the boundary.
     ``build_codes`` are the term's build codes, when the caller holds them;
     the scan reads them instead of coding the column again.
     """
@@ -576,7 +577,7 @@ def scan_levels(
     sample_weight: NDArray,
     boundaries: tuple[str, ...],
     *,
-    bounded: Collection = (),
+    bounded: Collection | Callable = (),
     kind: str = "levels",
 ) -> list[SeparatedTerm]:
     """Return one ``SeparatedTerm`` per boundary for the separated entries of ``levels``.
@@ -587,7 +588,10 @@ def scan_levels(
     findings: list[SeparatedTerm] = []
     for boundary in boundaries:
         flags, n_occupied = _separated_flags(codes, len(levels), y, sample_weight, boundary)
-        flags[[levels.index(level) for level in bounded]] = False
+        at = np.flatnonzero(flags)
+        gone = {levels[i] for i in at} if at.size else set()
+        stopped = bounded if isinstance(bounded, Collection) else bounded(gone)
+        flags[[i for i in at if levels[i] in stopped]] = False
         if flags.any():
             findings.append(
                 SeparatedTerm(
@@ -1387,6 +1391,7 @@ def separated_slopes(
     *,
     together: bool = False,
     halfway: bool = False,
+    rules: Any = None,
 ) -> list[Recession]:
     """Find directions of recession for unpenalised numeric terms and per-level slopes.
 
@@ -1397,8 +1402,11 @@ def separated_slopes(
     (length ``1 + p``) marks indices in ``[intercept, beta]`` that no direction may use;
     ``pinned`` lists coefficient columns already held. When ``halfway`` is true, a single
     numeric column that separates the two sides completely places its cut point midway
-    between them so every row moves strictly towards its boundary.
+    between them so every row moves strictly towards its boundary. NEON: No direction crosses
+    ``rules`` (``rule_rows``).
     """
+    from scipy.sparse import csr_array
+
     from superglm.features.categorical import Categorical
     from superglm.features.missing import BLOCK, own_blocks
     from superglm.features.ordered_categorical import OrderedCategorical
@@ -1435,11 +1443,17 @@ def separated_slopes(
                 return np.column_stack(parts)[:, free]
 
             constant = not blocked[at[:, 0]].any()
-            hit = _recession(read, rows, y, boundaries, constant, halfway) if picks.size else None
+            reach, own = at[:, np.r_[0, 1 + picks]], np.zeros((0, 1 + picks.size))
+            if picks.size and rules is not None and rules.shape[0]:
+                sign = np.where(np.arange(reach.size) < reach.shape[1], 1.0, -1.0)
+                shift = reach.ravel(), np.tile(np.arange(reach.shape[1]), len(reach))
+                own = (rules @ csr_array((sign, shift), (len(blocked), reach.shape[1]))).toarray()
+                own = own[own.any(axis=1)]
+            free_of = boundaries, constant, halfway, own
+            hit = _recession(read, rows, y, *free_of) if picks.size else None
             if hit is None:
                 continue
             pins, directions, leaves, moves = hit
-            reach = at[:, np.r_[0, 1 + picks]]
             taken[reach[0, 1 + pins]] = True
             values = np.vstack([directions, *[-directions] * (len(reach) - 1)])
             used = values.any(axis=1)
@@ -1485,6 +1499,53 @@ def dense_directions(places: Sequence[Mapping[int, float]], width: int) -> NDArr
     for column, way in enumerate(places):
         ways[list(way), column] = list(way.values())
     return ways if places else None
+
+
+def rule_rows(groups: Sequence, width: int) -> Any:
+    """NEON: The rows ``A`` of the rules ``A b >= c`` on ``groups``, sparse over ``[intercept, beta]``.
+
+    A fit under them runs away only along a direction ``d`` with ``A d >= 0``: each is a row of
+    data that may move one way. Its largest entry is made 1.
+    """
+    from scipy.sparse import csr_array, vstack
+
+    first, blocks = {g.name: 1 + g.start for g in groups}, [csr_array((0, width))]
+    for g in groups:
+        if g.constraints is None:
+            continue
+        parts = [(g.name, g.constraints.A), *g.constraints.linked]
+        cells = [(first[name], part, *np.nonzero(part)) for name, part in parts]
+        row = np.concatenate([rows for *_, rows, _ in cells])
+        column = np.concatenate([start + columns for start, _, _, columns in cells])
+        value = np.concatenate([part[rows, columns] for _, part, rows, columns in cells])
+        size = np.zeros(len(g.constraints.b))
+        np.maximum.at(size, row, np.abs(value))
+        value = _cut(value / size[row])
+        blocks.append(csr_array((value, (row, column)), (len(size), width)))
+    return vstack(blocks, format="csr")
+
+
+def _one_way(rules: Any, free: NDArray, seen: NDArray) -> tuple[Any, NDArray]:
+    """NEON: ``rules`` on the columns ``free`` that they leave to search, and these columns.
+
+    Two opposite rows hold a column still. One no row of data reads (``seen``), that its rules let
+    run one way, leaves them slack for ever: they go with it.
+    """
+    while True:
+        own = rules[:, free]
+        own.eliminate_zeros()
+        rises, falls = (((own * sign) > 0.0).sum(axis=0) > 0 for sign in (1.0, -1.0))
+        loose = ~seen[free] & (rises != falls)
+        if loose.any():
+            rules, free = rules[abs(own[:, loose]).sum(axis=1) == 0.0], free[~loose]
+            continue
+        size = np.diff(own.indptr)
+        only = own.indptr[:-1][size == 1]
+        column, up = own.indices[only], own.data[only] > 0.0
+        still = np.intersect1d(column[up], column[~up])
+        if not still.size:
+            return own[size > 0], free
+        free = np.delete(free, still)
 
 
 class _Coded(NamedTuple):
@@ -1606,6 +1667,7 @@ def separated_sets(
     weights: NDArray,
     boundaries: Collection[str],
     blocked: NDArray,
+    rules: Any = None,
 ) -> tuple[Recession, list[tuple[tuple, NDArray]]] | None:
     """Find joint directions of recession across free factor columns, or return ``None``.
 
@@ -1615,10 +1677,11 @@ def separated_sets(
     level's constant direction on an ordered-level stretch (``_stretch_constants``). ``blocked`` has
     shape ``(1 + p,)`` as in ``separated_slopes``. Rows where ``y`` is NaN are treated as
     already held out; if no live row moves, returns directions that move only held-out rows.
+    NEON: A row of ``rules`` (``rule_rows``) enters as a row of data that may only rise.
     Returns ``(recession, sets)``, where each entry of ``sets`` pairs a cell descriptor for
     ``separated_set_labels`` with its row indices.
     """
-    from scipy.sparse import csr_array, hstack
+    from scipy.sparse import csr_array, hstack, lil_array, vstack
 
     from superglm.features.interaction import CategoricalInteraction
     from superglm.features.missing import BLOCK
@@ -1663,19 +1726,30 @@ def separated_sets(
     parts = [block.table[cells[:, i]] for i, block in enumerate(blocks)]
     X = hstack([csr_array(np.ones((len(cells), 1))), *parts], format="csr")
     column = np.concatenate([[0], *(1 + b.start + np.arange(b.table.shape[1]) for b in blocks)])
-    usable = ~blocked[column] & (abs(X).sum(axis=0) > 0.0)
+    if rules is None or not rules.shape[0]:
+        rules = csr_array((0, len(column)))
+    else:  # NEON: On the columns of X. A stretch's curve moves by its constant alone.
+        by = [np.full(b.table.shape[1], (terms[b.start] not in curves) / b.wide) for b in blocks]
+        onto = lil_array((len(blocked), len(column)))
+        onto[column, np.arange(len(column))] = np.concatenate([[1.0], *by])
+        for place, way in ways.items():
+            onto[place : place + len(way), np.flatnonzero(column == place)] = way[:, None]
+        rules = (rules @ onto.tocsr()).tocsr()
+    read = abs(X).sum(axis=0) > 0.0
+    usable = ~blocked[column] & (read | (abs(rules).sum(axis=0) > 0.0))
     # An unshrunk random effect's level indicators sum to the intercept; drop one as reference.
     if not blocked[0]:
         for b in blocks:
             if isinstance(specs.get(terms[b.start]), RandomEffect):
                 own = (column > b.start) & (column <= b.start + b.n_levels)
                 usable[np.flatnonzero(usable & own)[:1]] = False
-    free = np.flatnonzero(usable)
+    rules, free = _one_way(rules, np.flatnonzero(usable), read)
     X, free, hit = X[:, free], column[free], None
-    if free.size and side[live].any():
-        hit = _moved_cells(X[live], side[live])
+    fixed, towards = vstack([X[live], rules]), np.append(side[live], np.ones(rules.shape[0]))
+    if free.size and towards.any():
+        hit = _moved_cells(fixed, towards)
     if hit is None and free.size and not live.all():
-        hit = np.pad(_unmoved(X[live]), ((0, 0), (0, 1)))
+        hit = np.pad(_unmoved(fixed), ((0, 0), (0, 1)))
     if hit is None:
         return None
 
@@ -1721,6 +1795,19 @@ def separated_sets(
         for cell in sets
     ]
     return item, list(zip(labels, its)) if driven.size else []
+
+
+def allowed_cells(found: Sequence[SeparatedTerm], sets: tuple | None, n: int) -> list:
+    """NEON: ``found`` with the labels alone whose rows, of ``n``, run off in ``sets`` (``separated_sets``)."""
+    runs, left = np.zeros(n, dtype=bool), []
+    if sets is not None:
+        runs[sets[0].rows[sets[0].leaves]] = True
+    for f in found:
+        own = [(at, rows) for at, rows in zip(f.labels, f.rows, strict=True) if runs[rows[0]]]
+        if own:
+            labels, rows = zip(*own)
+            left.append(replace(f, labels=list(labels), rows=rows))
+    return left
 
 
 def without_found(weights: NDArray, findings: Sequence[SeparatedTerm]) -> NDArray:
@@ -1855,6 +1942,7 @@ def _recession(
     boundaries: Collection[str],
     constant: bool,
     halfway: bool,
+    rules: NDArray,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray] | None:
     """Return ``(pins, directions, leaves, moves)`` for one slope family, or ``None``.
 
@@ -1869,10 +1957,10 @@ def _recession(
         columns, out = read(asked), np.isnan(y[asked])
         down = out | (y[asked] <= 0.0) if "zero" in boundaries else out
         up = out | (y[asked] >= 1.0) if "one" in boundaries else out
-        if columns.shape[1] == 1:
+        if columns.shape[1] == 1 and not len(rules):
             hit = _one_slope(columns, down, up, constant, halfway)
         else:
-            hit = _several_slopes(columns, down, up, constant, known)
+            hit = _several_slopes(columns, down, up, constant, known, rules)
         if hit is None:
             return None
         pins, directions, moves, known = hit
@@ -1904,7 +1992,12 @@ def _one_slope(x: NDArray, down: NDArray, up: NDArray, constant: bool, halfway: 
 
 
 def _several_slopes(
-    columns: NDArray, down: NDArray, up: NDArray, constant: bool, known: tuple | None
+    columns: NDArray,
+    down: NDArray,
+    up: NDArray,
+    constant: bool,
+    known: tuple | None,
+    rules: NDArray,
 ):
     """Find joint directions of recession for multiple columns via ``separated_curve_support``.
 
@@ -1930,6 +2023,12 @@ def _several_slopes(
     seen = _cut(rows @ free)
     asked = np.flatnonzero(fitted & seen.any(axis=1))
     points, lower, upper = _by_point(seen[asked], down[asked], up[asked])
+    if len(rules):  # NEON: One more point each, that may only rise.
+        own = np.column_stack([rules[:, 0], (rules[:, 1:] - rules[:, :1] * least) / wide])
+        own = _cut(own / np.max(np.abs(own), axis=1, keepdims=True) @ free)
+        own = own[own.any(axis=1)]
+        points, rises = np.vstack([points, own]), np.ones(len(own), dtype=bool)
+        lower, upper = np.append(lower, ~rises), np.append(upper, rises)
     nowhere = np.zeros(len(points), dtype=bool)
     found = separated_curve_support(points, np.eye(free.shape[1]), lower, upper, nowhere)
     gone, turn = found or (nowhere, _unseen_directions(points))

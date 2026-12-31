@@ -2,6 +2,7 @@
 
 import functools
 import pickle
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -525,10 +526,14 @@ def test_the_gap_between_two_factors_of_two_levels(counts):
 
 
 def test_a_capped_cell_with_no_response(counts):
-    """It stays inside its cap, and how far it ran off without the rule is no figure."""
+    """It stays inside its cap, and how far it ran off without the rule is no figure.
+
+    NEON: The cap gives it an estimate, so nothing says it has none.
+    """
     df, y = counts
     data = df, np.where((df.g == "C") & (df.s == "M"), 0.0, y)
-    with pytest.warns(sg.SeparationWarning, match="1 crossed cell"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", sg.SeparationWarning)
         model = _fitted([sg.s("x", k=6), *_cells(C.cap(0.8, 1.25))], data)
     frame = _grid(g=np.array(["C"], dtype=object), s=np.array(["M"], dtype=object))
     assert _relativities(model, "g:s", frame)[0] == pytest.approx(0.8, abs=1e-6)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import itertools
 import warnings
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -517,11 +517,14 @@ class Categorical(RuledTerm):
         relativities is around those, and takes no row at a level without one.
         """
         cap = next(rule for rule in self._constraint_rules if rule.kind == "cap")
-        capped = self._capped_levels()
-        floor, ceiling = cap._log_bounds[:, None] + cap_shifts(self, self._non_base)[:, capped]
-        eye = np.eye(len(capped), dtype=np.float64)[capped]
-        A, b = np.vstack([eye, -eye]), np.concatenate([floor, -ceiling])
-        return LinearConstraintSet(A=A[b > -np.inf], b=b[b > -np.inf])
+        shifts = cap_shifts(self, self._non_base)
+        capped = np.flatnonzero(~np.isnan(shifts[0]))
+        floor, ceiling = cap._log_bounds[:, None] + shifts[:, capped]
+        b, sign = np.concatenate([floor, -ceiling]), np.repeat([1.0, -1.0], len(capped))
+        kept = np.flatnonzero(b > -np.inf)
+        A = np.zeros((len(kept), len(self._non_base)))
+        A[np.arange(len(kept)), np.tile(capped, 2)[kept]] = sign[kept]
+        return LinearConstraintSet(A=A, b=b[kept])
 
     def _capped_levels(self) -> NDArray[np.bool_]:
         """Which emitted levels a cap holds: none without one."""
@@ -529,15 +532,24 @@ class Categorical(RuledTerm):
             return np.zeros(len(self._non_base), dtype=bool)
         return ~np.isnan(cap_shifts(self, self._non_base)[0])
 
-    def _floored_levels(self) -> NDArray[np.bool_]:
-        """Which emitted levels a cap stops running to zero: those it holds, if it has a floor."""
-        return self._capped_levels() & self._constraint_rules.hold_from_below
+    def _held_both_ways(self) -> bool:
+        """NEON: Whether a cap holds every emitted level to the base from above and below."""
+        sides = [side for rule in self._constraint_rules for side in cast(tuple, rule.bounds)]
+        return bool(sides) and None not in sides and bool(self._capped_levels().all())
 
-    def _bounded_levels(self) -> list:
-        """The levels a cap stops running to zero: the base too, if a ceiling holds others to it."""
-        bounded = list(itertools.compress(self._non_base, self._floored_levels()))
-        ceiling = any(cast(tuple, rule.bounds)[1] is not None for rule in self._constraint_rules)
-        return [self._base_level, *bounded] if ceiling and self._capped_levels().any() else bounded
+    def _bounded_levels(self, gone: Collection) -> set:
+        """NEON: The levels a cap stops running to zero beside ``gone``, all those without claims.
+
+        The floor stops a level unless the base goes too, which the ceiling stops while a
+        level it holds stays. A cap takes a log link, where nothing runs up.
+        """
+        if not gone or not self._constraint_rules:
+            return set()
+        floor, ceiling = cast(tuple, next(iter(self._constraint_rules)).bounds)
+        tied = set(itertools.compress(self._non_base, self._capped_levels()))
+        if self._base_level in gone and (ceiling is None or tied <= set(gone)):
+            return set()
+        return {self._base_level} | (set() if floor is None else tied)
 
     def __repr__(self) -> str:
         n, blanks = len(self._levels), option_text(self, ", ")
@@ -749,7 +761,9 @@ class Categorical(RuledTerm):
 
         info = GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes)
         if averaged:
-            bounded = self._bounded_levels()
+            claimed = codes[informative[0]] if len(informative) else codes
+            claims = np.bincount(claimed, minlength=len(self._levels))
+            bounded = self._bounded_levels({self._levels[i] for i in np.flatnonzero(claims == 0)})
             held = [level in bounded for level in self._levels]
             row = shares(effective, codes, informative, held)[emitted]
             self._blank = replace(self._blank or Blank(False, None, 0), row=row)

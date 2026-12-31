@@ -1055,11 +1055,10 @@ def _scan_separation(
     ``caps_enforced`` are as ``build_design_matrix`` documents them;
     ``boundaries`` is the family and link's response-boundary tuple.
     """
-    from superglm.features.categorical import Categorical
-    from superglm.features.constraint import rule_reach
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.random_effect import is_free_factor
     from superglm.model.separated_levels import (
+        cap_pins,
         clear_separated_sets,
         record_separated_cells,
         record_separated_levels,
@@ -1082,13 +1081,14 @@ def _scan_separation(
         return None
     from superglm.diagnostics.separation import (
         SeparatedLevels,
+        allowed_cells,
+        rule_rows,
         scan_categorical_term,
         scan_interaction_term,
         separated_sets,
         separated_slopes,
         without_found,
     )
-    from superglm.model.reml_level_hold import bounded_columns
     from superglm.penalties.base import penalty_targets_group
 
     def _penalised(name: str) -> bool:
@@ -1098,10 +1098,13 @@ def _scan_separation(
             if g.feature_name == name
         )
 
-    # A crossed cell or a level's slope takes one rule, a cap on its factor that
-    # reaches it: each level then stays above the cap's floor of the base level there.
-    reach = rule_reach(compiled.specs, compiled.interaction_specs)
-    capped = reach.held_from_below if caps_enforced else set()
+    of = compiled.specs, compiled.interaction_specs, compiled.groups
+    blocked = np.zeros(1 + compiled.design.p, dtype=bool)
+    for g in compiled.groups:
+        blocked[1 + g.start : 1 + g.end] = _penalised(str(g.feature_name)) and (
+            penalty_targets_group(selection_penalty, g)
+        )
+    rules = rule_rows(compiled.groups if caps_enforced else (), len(blocked))
     findings = []
     curves = []
     for record in compiled.separation_records:
@@ -1127,7 +1130,7 @@ def _scan_separation(
                 sample_weight,
                 boundaries,
                 compiled.scan_codes.pop(name_c, None),
-                bounded=spec_c._bounded_levels() if caps_enforced else (),
+                bounded=spec_c._bounded_levels if caps_enforced else (),
             )
             findings.extend(found)
             # predict names these levels when it meets them (_predict_eta)
@@ -1138,16 +1141,10 @@ def _scan_separation(
             # An "auto" penalty is calibrated after the build and can come out
             # zero, so only a set value bounds a cell's parents or the cross.
             set_value = getattr(selection_penalty, "lambda1", None) != "auto"
-            bounded = (
-                bool(
-                    (caps_enforced and spec1_i._floored_levels().all())
-                    or (set_value and _penalised(p1_i))
-                ),
-                bool(
-                    (caps_enforced and spec2_i._floored_levels().all())
-                    or (set_value and _penalised(p2_i))
-                ),
-                name_i in capped or (set_value and _penalised(name_i)),
+            pins = cap_pins(spec1_i, spec2_i) if caps_enforced else (False,) * 3
+            bounded: Any = tuple(
+                pin or (set_value and _penalised(term))
+                for pin, term in zip(pins, (p1_i, p2_i, name_i), strict=True)
             )
             found = scan_interaction_term(
                 name_i,
@@ -1163,24 +1160,20 @@ def _scan_separation(
                 cross_spec=cross_spec,
                 bounded=bounded,
             )
+            alone = blocked.copy()
+            for g in compiled.groups:
+                if g.feature_name not in (name_i, p1_i, p2_i):
+                    alone[1 + g.start : 1 + g.end] = True
+            if found and rules[:, np.flatnonzero(~alone)].nnz:  # NEON: A rule may stop some.
+                sets = separated_sets(
+                    *of, compiled.design, y, sample_weight, boundaries, alone, rules
+                )
+                found = allowed_cells(found, sets, len(y))
             findings.extend(found)
             # the standard-error rule reads these cells (state_ops._names_an_unpriced_level)
             record_separated_cells(cross_spec, found)
             cross_spec._bounded_groups_at_fit = bounded
     compiled.scan_codes.clear()
-    blocked = np.zeros(1 + compiled.design.p, dtype=bool)
-    ruled = blocked[1:].copy()
-    if caps_enforced:
-        ruled = bounded_columns(compiled.specs, compiled.interaction_specs, compiled.groups)
-    for g in compiled.groups:  # A reaching cap bounds a level's slope as well.
-        name = str(g.feature_name)
-        blocked[1 + g.start : 1 + g.end] = name in capped or (
-            _penalised(name) and penalty_targets_group(selection_penalty, g)
-        )
-        if caps_enforced and isinstance(spec := compiled.specs.get(name), Categorical):
-            blocked[1 + g.start : 1 + g.end] |= spec._capped_levels()
-        elif g.feature_name in compiled.specs:
-            blocked[1 + g.start : 1 + g.end] |= ruled[g.sl]
     slopes = separated_slopes(
         compiled.specs,
         compiled.interaction_specs,
@@ -1190,12 +1183,11 @@ def _scan_separation(
         sample_weight,
         boundaries,
         blocked,
+        rules=rules,
     )
     findings += record_separated_slopes(slopes, compiled.specs, compiled.interaction_specs, X)
-    blocked[1:] |= ruled
-    of = compiled.specs, compiled.interaction_specs, compiled.groups
     left = without_found(sample_weight, findings)
-    sets = separated_sets(*of, compiled.design, y, left, boundaries, blocked)
+    sets = separated_sets(*of, compiled.design, y, left, boundaries, blocked, rules)
     findings += record_separated_sets(sets, *of)
     levels = SeparatedLevels(
         findings=findings,

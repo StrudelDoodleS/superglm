@@ -500,6 +500,7 @@ def maybe_qp_passthrough_refit(
     reml_penalties,
     direct_solve: str,
     trace_run: TraceRun | None = None,
+    level_hold=None,
 ):
     """Run the constrained post-REML refit for QP passthrough flows when needed.
 
@@ -508,7 +509,10 @@ def maybe_qp_passthrough_refit(
     if not qp_passthrough:
         return pirls_result
 
-    restore_qp_group_state(model, qp_saved_state)
+    if level_hold is None:
+        restore_qp_group_state(model, qp_saved_state)
+    else:
+        level_hold.restore_rules(model, qp_saved_state)
     refit = partial(
         fit_irls_direct,
         X=model._dm,
@@ -1096,7 +1100,8 @@ def finalize_reml_fit(
             model, y, sample_weight, offset_arr, solver_result, None, working
         )
     if qp_passthrough and level_hold is not None:
-        level_hold, solver_result = level_hold.under_rules(model, solver_result, reml_penalties)
+        refit = reml_penalties, qp_saved_state
+        level_hold, solver_result = level_hold.under_rules(model, solver_result, *refit)
         sample_weight = given_weight if level_hold is None else level_hold.weights
         offset_arr = np.zeros(len(y)) if offset is None else offset
         offset_arr = offset_arr if level_hold is None else level_hold.offset
@@ -1114,6 +1119,7 @@ def finalize_reml_fit(
         reml_penalties=reml_penalties,
         direct_solve=direct_solve,
         trace_run=trace_run,
+        level_hold=level_hold,
     )
     # Typed so a power search scores an infeasible terminal QP mode as this
     # point's infeasibility, not a crash. A feasible mode short of its KKT

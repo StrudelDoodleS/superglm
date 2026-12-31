@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import product
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -41,6 +41,7 @@ from superglm.diagnostics.separation import (
     take_held_levels,
 )
 from superglm.distributions import Binomial
+from superglm.features.constraint import reaches_interactions
 from superglm.features.missing import (
     LEVEL,
     averaged_cells,
@@ -62,6 +63,13 @@ def separated_labels(spec: Any) -> tuple:
     return tuple(getattr(spec, "_separated_levels_at_fit", ()) or ()) or tuple(
         getattr(spec, "_separated_cells_at_fit", ()) or ()
     )
+
+
+def cap_pins(first: Any, second: Any) -> tuple[bool, bool, bool]:
+    """NEON: Whether caps hold every level of each of two crossed factors, and every cell, both ways."""
+    both = first._held_both_ways(), second._held_both_ways()
+    reach = any(own and reaches_interactions(spec) for own, spec in zip(both, (first, second)))
+    return *both, reach
 
 
 def reads_stopped(specs: Mapping[str, Any], name: str) -> bool:
@@ -991,10 +999,9 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
     """
     from superglm.diagnostics.separation import (
         _crossed_boundary_flags,
-        _separated_flags,
         response_boundaries,
+        scan_levels,
     )
-    from superglm.features.constraint import rule_reach
     from superglm.features.interaction import CategoricalInteraction
     from superglm.features.random_effect import is_free_factor
     from superglm.model.fit_state import fitted_penalty
@@ -1026,16 +1033,10 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
     for name, (codes, labels) in coded.items():
         if penalised(name):
             continue
-        held = model._specs[name]._bounded_levels() if caps_enforced else ()
-        flags = np.zeros(len(labels), dtype=bool)
-        for boundary in boundaries:
-            flags |= _separated_flags(codes, len(labels), response, weights, boundary)[0]
-        flags[[labels.index(level) for level in held]] = False
-        if flags.any():
-            levels[name] = frozenset(labels[i] for i in np.flatnonzero(flags))
-    # a cap's floor that reaches a cross bounds its cells
-    reach = rule_reach(model._specs, model._interaction_specs)
-    capped = reach.held_from_below if caps_enforced else set()
+        held = model._specs[name]._bounded_levels if caps_enforced else ()
+        found = scan_levels(name, labels, codes, response, weights, boundaries, bounded=held)
+        if found:
+            levels[name] = frozenset(label for each in found for label in each.labels)
     cells, occupied, bounded = {}, {}, {}
     for name, spec in model._interaction_specs.items():
         if not isinstance(spec, CategoricalInteraction):
@@ -1045,11 +1046,8 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
             continue
         p1, p2 = spec.parent_names
         spec1, spec2 = model._specs[p1], model._specs[p2]
-        b = (
-            bool((caps_enforced and spec1._floored_levels().all()) or penalised(p1)),
-            bool((caps_enforced and spec2._floored_levels().all()) or penalised(p2)),
-            name in capped or penalised(name),
-        )
+        pins = cap_pins(spec1, spec2) if caps_enforced else (False,) * 3
+        b = cast(Any, tuple(pin or penalised(t) for pin, t in zip(pins, (p1, p2, name))))
         bounded[name] = b
         (codes1, labels1), (codes2, labels2) = (
             (np.where(codes < 0, len(labels), codes), [*labels, LEVEL])

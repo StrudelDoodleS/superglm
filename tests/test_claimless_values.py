@@ -781,6 +781,106 @@ def test_a_distributional_fit_names_a_curve_s_end_without_claims(kind):
     np.testing.assert_array_equal(np.isnan(np.ravel(error)), gone)
 
 
+def _one_group_beside(base, bounds, method):
+    """NEON: The mean-centred table and warnings of ``g`` capped at ``bounds``; its last level has
+    claims only on rows at "A" of ``h``, where no other level is seen."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"g": np.tile([*"1234", "z", "z"], 200)})
+    X["h"], X["x"] = np.repeat(np.tile(list("1234"), 50), 6), rng.uniform(size=1200)
+    X.loc[X.index % 6 == 5, "h"] = "A"
+    y = rng.poisson(np.tile([1.0, 2.0, 3.0, 4.0, 0.0, 4.0], 200)).astype(float)
+    y[:6] = [1.0, 2.0, 3.0, 4.0, 0.0, 4.0]
+    rule = None if bounds is None else Constraint.fit.cap(*bounds)
+    g = Categorical(base=base, constraint=rule)
+    features = {"g": g, "h": Categorical(base="1"), "x": Spline(kind="cr", k=5)}
+    model = SuperGLM(family="poisson", features=features, selection_penalty=0.0)
+    said = said_by(lambda: getattr(model, method)(X, y))[1]
+    return model.term_inference("g", centering="mean"), said
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize(
+    "base, bounds, runs",
+    [
+        ("2", (None, 10.0), True),
+        ("2", (0.05, None), False),
+        ("z", (0.05, None), True),
+        ("z", (None, 10.0), False),
+    ],
+)
+def test_a_cap_with_one_side_stops_only_that_side(base, bounds, runs, method):
+    """NEON: A ceiling stops a rise and a floor a fall: the level a cap lets fall is named and left
+    out as without the cap, and the level it stops is held at the cap and reported."""
+    table, said = _one_group_beside(base, bounds, method)
+    assert [type(told) for told in said] == [SeparationWarning] * runs
+    if runs:
+        free, _ = _one_group_beside(base, None, method)
+        np.testing.assert_array_equal(table.separated, free.separated)
+        np.testing.assert_allclose(
+            table.log_relativity[:4], free.log_relativity[:4], atol=1e-5 if base == "2" else 1e-3
+        )
+    else:
+        assert table.separated is None and np.isfinite(table.se_log_relativity).all()
+        against, highest = table.relativity[4], table.relativity[3]
+        ratio = highest / against if base == "z" else against / table.relativity[1]
+        assert ratio == pytest.approx(bounds[base == "z"], rel=1e-5)
+
+
+@pytest.mark.pins_behaviour
+def test_a_ceiling_on_a_level_already_named_asks_for_no_full_search(monkeypatch):
+    """NEON: Control: pins that the cheap screen settles a book whose claimless level is named on
+    its own. Its ceiling could still move, and once cost a factor of 5,000 levels 12 seconds."""
+    from superglm.diagnostics import separation
+
+    X = pd.DataFrame({"g": np.tile(list("abcz"), 100), "h": np.repeat(list("uv"), 200)})
+    y = np.where(X["g"].eq("z"), 0.0, 1.0)
+    y[X["g"].eq("a") & X["h"].eq("u")] = 0.0  # A cell at 0, so that the search has a question.
+    monkeypatch.setattr(separation, "_unmoved", lambda _: pytest.fail("a full search"))
+    g = Categorical(base="b", constraint=Constraint.fit.cap(None, 5.0))
+    model = SuperGLM(family="poisson", features={"g": g, "h": Categorical(base="u")})
+    assert ["'g' level 'z'" in str(told) for told in said_by(lambda: model.fit(X, y))[1]] == [True]
+
+
+@pytest.mark.parametrize(
+    "without, rules, runs",
+    [
+        (("A", "Q"), {"a": (0.25, None)}, True),
+        (("A", "Q"), {"a": (None, 4.0)}, False),
+        (("B", "Q"), {"a:b": (0.25, None)}, False),
+        (("B", "P"), {"a:b": (None, 4.0)}, False),
+    ],
+)
+def test_a_crossed_cell_without_a_claim_is_named_where_the_rules_let_it_run(without, rules, runs):
+    """NEON: With two levels each, by hand: a cap on "a" that reaches its cells holds B to A in each
+    column, one on "a:b" holds the ratio of the two; its limit is then met by a fitted value."""
+    X = pd.DataFrame([(a, b) for a in "AB" for b in "PQ" for _ in range(40)], columns=["a", "b"])
+    y = np.repeat([1.0, 2.0, 3.0, 4.0], 40)
+    gone = (X["a"].eq(without[0]) & X["b"].eq(without[1])).to_numpy()
+    y[gone] = 0.0
+    caps = {name: Constraint.fit.cap(*bounds) for name, bounds in rules.items()}
+    a = superglm.cat("a", base="A", constraint=caps["a"].with_interactions if "a" in caps else None)
+    b = superglm.cat("b", base="P")
+    pair = superglm.interaction(a, b, constraint=caps.get("a:b"))
+    model = SuperGLM(family="poisson", terms=[a, b, pair], selection_penalty=0.0)
+    _, said = said_by(lambda: model.fit(X, y))
+    assert [type(told) for told in said] == [SeparationWarning] * runs
+    price = model.predict(X)
+    assert (price[gone].max() < 1e-5) if runs else (price[gone].min() > 0.1)
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("rule, runs", [("decreasing", True), ("increasing", False)])
+def test_a_shape_rule_stops_an_end_without_claims_only_against_its_direction(rule, runs, method):
+    """NEON: Nobody over 78 has a claim: a curve that must fall runs off there, one that must rise
+    stays."""
+    X, y, gone, _, _ = _runs_off("range")
+    own = Piecewise(breaks=[30.0, 60.0, 78.0], constraint=getattr(Constraint.fit, rule))
+    model = SuperGLM(family="poisson", features={"age": own}, selection_penalty=0.0)
+    _, said = said_by(lambda: getattr(model, method)(X, y))
+    assert ["'age' 79 to 89" in str(told) for told in said] == [True] * runs
+    assert (model.predict(X[gone]).max() < 1e-3) == runs
+
+
 @pytest.mark.parametrize("base", ["N", "S"])
 def test_a_polynomial_by_region_loses_the_policies_without_a_claim_only(base):
     """When one band of a cubic polynomial-by-region term has no claims, only those rows must leave while other bands keep their predictions and SEs."""

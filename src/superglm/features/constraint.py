@@ -658,15 +658,6 @@ class RuleReach(NamedTuple):
     reaches: dict[str, tuple[str, ...]]
     held: dict[str, tuple[tuple[str, ConstraintRules], ...]]
 
-    @property
-    def held_from_below(self) -> set[str]:
-        """The interactions whose relativities a reaching rule stops running to zero."""
-        return {
-            name
-            for name, owners in self.held.items()
-            if any(rules.hold_from_below for _, rules in owners)
-        }
-
 
 def rule_reach(
     specs: Mapping[str, Any],
