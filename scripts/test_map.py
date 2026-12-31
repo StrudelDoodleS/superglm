@@ -109,8 +109,8 @@ KEEP = 3
 LIMIT = 1000
 QUICK = "not slow and not browser and not docs"
 SESSION = ""
-# NEON: Contract tests: they read the repository's configuration or source, or what a fresh process
-# loads, which any change can break and no recorded run of a changed function foretells.
+# Contract tests: checks on repository configuration, source files, the public API or what a fresh
+# process loads. Any change can break them, including new files, so they always run first.
 ALWAYS = (
     "tests/test_chunk_boundaries.py",
     "tests/test_ci_contracts.py",

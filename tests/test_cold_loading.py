@@ -1,11 +1,13 @@
-"""NEON: What a fresh process loads when it imports superglm, reads a saved model and scores with it.
+"""What a fresh process loads when it imports ``superglm``, reads a saved model or scores with it.
 
-A scoring service pays for every module at its first request, so importing the package loads no
-library, and a saved model predicts without the code that fits, plots or works out errors. Any
-change of an import anywhere in ``src/`` can break this, so ``scripts/pre_push.py`` always runs this file
-(``ALWAYS`` in ``scripts/test_map.py``).
+A scoring service pays for every module on its first request, so importing the package loads no
+third-party library, a saved model predicts without fitting, plotting or prediction-error code,
+and fitting or unpickling never imports ``tabmat``. Any import change in ``src/`` can add a
+module to the import graph, so ``scripts/pre_push.py`` always runs this file (``ALWAYS`` in
+``scripts/test_map.py``).
 
-Not here: names that must stay importable and the order of imports (``test_import_compat.py``).
+Not here: public import paths, lazy re-exports, import-order checks and numba warm-up coverage
+(``test_import_compat.py``).
 """
 
 import ast
