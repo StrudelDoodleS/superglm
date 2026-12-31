@@ -707,13 +707,13 @@ policy, patient or machine and share noise, `fit_reml` treats that shared noise
 as independent observations repeating the same pattern and can draw waves that
 follow the groups.
 
-In `SuperGLM`, passing the grouping column as `cluster=` handles this directly:
+In `SuperGLM` and `SuperLSS`, passing the grouping column as `cluster=` handles this directly:
 `fit_reml` accounts for the shared noise within each group and adjusts the
 smoothing as well as the standard errors, confidence bands and p-values (see
 [Fit models when rows are grouped or related](../how-to/fit-related-rows.md)).
 
-`SuperLSS` has no `cluster=` argument. Adding a random effect for the group on
-the mean (`sg.re("group")`) lets `fit_reml` absorb the shared group noise
+NEON: for a family that `cluster=` does not support yet, adding a random effect for the group on
+the mean (`sg.re("group")`) lets a `SuperLSS` absorb the shared group noise
 instead of bending smooth curves to follow it. On simulated data of 1,000 rows
 in 100 groups with noise correlated 0.5 inside each group, adding
 `sg.re("group")` on the mean cut the curve error across all `SuperLSS` fits by
@@ -736,7 +736,7 @@ the spread.
 - REML picks the penalty from the data alone, and on this example it lands where held-out deviance is lowest.
 - The optimiser reaches that value in a handful of steps; it is an optimisation the solver drives directly, not a grid search, and the criterion it drives down is the negative REML criterion, so lower is better.
 - `select=True` lets REML remove a term that carries no signal instead of leaving it a straight line.
-- REML takes every row as separate evidence, so rows that share group noise can produce false waves: pass `cluster=` in `SuperGLM`, or add a group random effect (`sg.re(...)`) in `SuperLSS`.
+- REML takes every row as separate evidence, so rows that share group noise can produce false waves: pass `cluster=`, or add a group random effect (`sg.re(...)`) where a `SuperLSS` family does not support it.
 
 ## Next steps
 

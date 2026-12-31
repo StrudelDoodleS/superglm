@@ -126,6 +126,71 @@ When a signal works for half a year and then stops, the relation lasts longer th
 
 A column that contains the price — a dividend yield, or price to book — breaks the fit in a different way. When the price falls the yield rises, so today's shock sits inside tomorrow's column. The estimate itself is then pulled in one direction, by more the slower the column moves (Stambaugh, *Journal of Financial Economics* 54, 1999), and no standard error repairs an estimate. Adding more shares makes this worse: the confidence band narrows while the error in the estimate stays. Ranking the column within each date removes it, because a rank compares shares with each other rather than with their own past. For a single series there are no other shares to rank against: a longer `horizon` widens the confidence band enough to be honest, and years held out are the test that counts.
 
+## Model the spread too: `cluster=` in `SuperLSS`
+
+NEON: `SuperLSS` takes `cluster=` and `horizon=` with the same meaning. They change the smoothing of every parameter's curves, their standard errors, bands and tests, and every interval read from the parameters together, such as a quantile's.
+
+NEON: The volatility trap. A long spell of rough days is noise to a mean and signal to a spread. The table above says that a spell which changes only the size of the noise does a mean's curve no harm; a spread's curve takes the spell for the effect of whatever column happened to be high during it. So for a spread, `horizon=` has to be as long as roughness lingers, not only as long as one response. Simulated with rough spells of half-life 23 dates (150 data sets each), a spread's curve that is not there was called real at the 5% level this often:
+
+| NEON: Responses | `cluster="date"` | `horizon=` as long as a response | `horizon=21` | `horizon=30` | `horizon=60` |
+|---|---:|---:|---:|---:|---:|
+| Daily (two curves) | 74%, 45% | | 6.0%, 3.3% | | |
+| Over the next 10 dates (two curves) | | 11.3%, 8.0% | | 6.0%, 4.7% | 3.3% |
+
+NEON: The example: 750 dates of 10 shares, daily returns whose size comes in spells, and a column with one value a date that has nothing to do with either.
+
+```python
+rng = np.random.default_rng(12)
+dates, shares = 750, 10
+mood, rough = rng.normal(size=(2, dates))
+for t in range(1, dates):  # both move slowly: half of a rough spell is left after 23 dates
+    mood[t] = 0.97 * mood[t - 1] + 0.24 * mood[t]
+    rough[t] = 0.97 * rough[t - 1] + 0.24 * rough[t]
+shocks = 0.5 * rng.normal(size=(dates, 1)) + 0.9 * rng.normal(size=(dates, shares))
+daily_returns = pd.DataFrame(
+    {
+        "date": np.repeat(pd.bdate_range("2024-01-01", periods=dates), shares),
+        "mood": np.repeat(mood, shares),
+        "today": (np.exp(0.4 * rough)[:, None] * shocks).ravel(),
+    }
+)
+risk = sg.SuperLSS(
+    sg.GaussianLS(), location=[sg.s("mood")], scale=[sg.s("mood")], cluster="date", horizon=60
+)
+risk.fit_reml(daily_returns, daily_returns["today"])
+```
+
+NEON: The p-value of `mood` in the spread, `risk.term_test("scale", "mood").p_value`: 0.37 here; 0.25 with `horizon=21`; 0.0001 with `cluster="date"` alone; 1e-30 with rows taken as independent. Both curves rest on 5 or 6 equal clusters, and the fit warns of it: three years hold about six spells that tell as much as separate ones would.
+
+NEON: `print(risk.summary())` has the noise line under each curve of each parameter, and `risk.summary()["clusters"]` the same keys, with `noise` and `equal_clusters` by parameter and then by smoothing parameter. The warning below 10 equal clusters names parameter and curve.
+
+NEON: What it buys, on simulated groups of 25 rows whose noise is shared in both parameters (error of a curve against the fit without `cluster=`, how often its 95% band holds):
+
+| NEON: lead, from the acceptance table, line 5 | 40 groups | 150 groups |
+|---|---|---|
+| The mean's curve of a column with one value a group: error, band, band without `cluster=` | | |
+| The same column's curve in the spread | | |
+| The 5% quantile: band, band without `cluster=` | | |
+
+NEON: Facts to work in:
+
+- Rows that are unrelated lose next to nothing: with 40 or 150 groups every curve's error is 1.00 to 1.01 times the one without `cluster=` (Gaussian, gamma and counts, 200 data sets each). A label per row (`cluster="row_id"`) is also the way to fit a family that is only roughly right: the errors then rest on what the rows show, not on what the family implies.
+- `select=True` works too: both of a curve's smoothing parameters take the groups' noise.
+- A curve of a size, tail, shape or degrees-of-freedom parameter is never smoothed less than `fit_reml` alone smooths it, so one that the groups hide stays hidden.
+- The search ends at a fit solved once more at its own smoothing, as `fit_reml` ends one; on 60,000 rows a fit takes about twice as long as one without `cluster=` with 300 groups, and about 2.5 times as long with 3,000 (`discrete=True`).
+- `fit()` with smoothing you give: errors, bands and tests only.
+
+NEON: Refused before the fit, each with its own message:
+
+- families without expected curvature: `GB2LSS`, `GammaMixtureLSS`, `LogLogisticLSS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle`; `TweedieLSS` with terms on `power`;
+- `truncation=` and `censored=`;
+- a random effect or factor smooth with a level that lies inside one group, or with `horizon=` inside one stretch of twice the horizon, so also `sg.re("dealer")` with `cluster="dealer"`;
+- shape rules, held in the fit or applied after it, and change points;
+- more coefficients, over all parameters, than fit `max_memory` as one dense matrix;
+- `Splice` with such a piece: fit the piece alone as a `SuperLSS`.
+
+NEON: No p-value under `cluster=`: a factor smooth with a curve a level (`basis="fs"`).
+
 ## When to use `cluster=`, a random effect (`re()`), or both
 
 `re("day")` adds a random effect — a term giving every day a level of its own, pulled towards the overall average — and assumes that this level is all the rows of a day share. Passing `cluster="day"` assumes nothing about how the rows are related, estimates no levels, and costs less.
@@ -182,7 +247,6 @@ Each of the following is refused before the fit, with a message that says so:
 
 - [shape rules](constrain-a-smooth.md) — whether held during the fit or applied after it — and places the fit finds (`change_point()` and the like);
 - a selection penalty and `fit_path()`;
-- `SuperLSS`;
 - a factor smooth with `basis="sz"` that has a level inside one group, or with `horizon=` inside one stretch of twice the horizon.
 
 ## How it works

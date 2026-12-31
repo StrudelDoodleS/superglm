@@ -275,6 +275,8 @@ Every density below, together with its derivatives, is checked on every pull req
 | `cluster=` and `horizon=` | sandwich | Standard errors without curves: 2e-4 | `test_outside_pins.py` | PR |
 | | own reference | Noise factors, equal clusters and the covariance written out with dense matrices: 2e-4 or closer; errors of levels inside one cluster against dense matrices: 2e-3; the allowance for estimated smoothing against refits on a grid: 2e-4 | `test_cluster_noise.py`, `test_cluster_inside.py` | PR |
 | | none | With curves, against another package | | |
+| `cluster=` and `horizon=` in `SuperLSS` | own reference | NEON: Noise factors, equal clusters and the joint leave-one-cluster-out covariance against dense sums over labels, six families, with overlap too: 1e-9; the fit's covariance: 1e-8. Whole-number weights against rows written out, shuffled rows and other units: 1e-8. How often bands hold and tests err: simulated, by hand, 31 December 2026 | `test_stacked_rows.py`, `test_lss_cluster.py` | PR |
+| | none | NEON: Against another package | | |
 | `SuperGLM.update` | own reference | Every number a reader gives, against one `fit_reml` on the rows kept with the first fit's knots stated: 1e-6 of a standard error, after several updates in which levels, blanks, offsets and still columns come and go | `test_update.py`, `test_update_windows.py` | PR |
 | `WalkForward` | scikit-learn | Identical folds to `TimeSeriesSplit` when each label is one row | `test_walk_forward.py` | PR |
 | | own reference | Identical folds to a label-by-label set reference on shuffled long tables. Under `fit_mode="update"`, each of 32 folds agrees with one `fit_reml` on its rows using the first fold's knots and range to 1e-6 of a standard error | `test_walk_forward.py` | PR |
