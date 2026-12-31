@@ -138,12 +138,14 @@ def own_columns(
     if isinstance(found, TensorInteraction):
         assert found._marginal1 is not None and found._marginal2 is not None
         one, other = found._marginal1.projection, found._marginal2.projection
-        # NEON: Exact zeros where either margin stands still. A margin's basis sums to one, so the
-        # sums over the other's columns are its own rows; the products of two that hardly move
-        # would be too small to tell from rounding. A plain number is not asked: where it has left
-        # the first fit's range far behind, its rows on that range's line are large.
+        # NEON: Exact zeros where either margin stands still: by the record of its one value, or by
+        # its rows where it carries rounding of its own. A margin's basis sums to one, so the sums
+        # over the other's columns are its rows; the products of two that hardly move would be too
+        # small to tell from rounding. A plain number has its record only: far from the first fit's
+        # range its rows on that range's line are large, and so is the rounding of their sums.
         pairs = rows.reshape(len(rows), len(one), len(other))
-        still = stands_still(pairs.sum(axis=2), None, one)
+        still = any(value is not None for value in facts.only)
+        still = still or stands_still(pairs.sum(axis=2), None, one)
         if not isinstance(found, SplineNumeric):
             still = still or stands_still(pairs.sum(axis=1), None, other)
         return (rows @ np.kron(one, other)) * (not still)

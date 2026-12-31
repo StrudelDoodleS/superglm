@@ -294,12 +294,15 @@ def test_a_surface_of_two_that_hardly_move_is_no_still_one(book):
     np.testing.assert_allclose(np.polyfit(one * other, found.predict(frame), 1)[0], 4, atol=0.05)
 
 
-def test_a_still_curve_by_a_number_that_hardly_moves(book):
-    """NEON: Dividing by the number's small new spread makes no data of the curve's rounding."""
+@pytest.mark.parametrize("number_then", ["hardly moves", "is far away"])
+def test_a_still_curve_by_a_number_in_another_range(number_then, book):
+    """NEON: Reading the number on the first fit's range makes no data of the curve's rounding.
+
+    Its new spread is 1e-4 of the old one, or its new level 1e6 away from it.
+    """
     rows, z = book.day >= 14, book.frame.z
-    frame = book.frame.assign(
-        k=np.where(rows, 0.31, book.frame.a), zn=np.where(rows, 2 + 1e-4 * (z - 2), z)
-    )
+    later = 2 + 1e-4 * (z - 2) if number_then == "hardly moves" else z + 1e6
+    frame = book.frame.assign(k=np.where(rows, 0.31, book.frame.a), zn=np.where(rows, later, z))
     plain = [curve("b"), number("zn")]
     found, expected = (
         sg.SuperGLM(family="gaussian", terms=terms, cluster="day")
