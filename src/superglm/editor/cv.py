@@ -108,6 +108,7 @@ from superglm.reml.observed_geometry import (
     ObservedGeometryInfeasibleError,
     ObservedModeNotCertifiedError,
 )
+from superglm.walk_forward import require_updatable
 
 if TYPE_CHECKING:
     from superglm.editor._types import EditableTerm
@@ -160,6 +161,10 @@ OTHER_SCORERS = (
 NO_SCORERS = (
     "This result was made before cross_validate recorded which scorers were built in, so Run "
     "CV takes its {names} columns for the built-in scorers of those names."
+)
+NOT_UPDATABLE = (
+    "NEON: The folds were fitted by update(), and the model in force cannot be. {reason} Run "
+    "cross_validate again with it and open the editor with that result."
 )
 EDITS_NOT_KEPT = (
     "This model was saved with hand edits to {names} by a version that did not keep their "
@@ -514,6 +519,11 @@ def run_cv_reason(session) -> str | None:
             return OTHER_SCORERS.format(names=others)
     if session.pending:
         return f"Refit first: {waiting_sentence(len(session.pending))}."
+    if session.cv.fit_mode == "update":
+        try:
+            require_updatable(session.model, session.cv_check.rows.sample_weight)
+        except ValueError as refused:
+            return NOT_UPDATABLE.format(reason=refused)
     return None
 
 
