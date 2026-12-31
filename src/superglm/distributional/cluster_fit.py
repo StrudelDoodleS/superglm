@@ -68,7 +68,7 @@ from superglm.model.cluster_search import (
     settle,
     unseen_columns,
 )
-from superglm.reml.cluster_mode import Mode
+from superglm.reml.cluster_mode import Mode, _inverse
 from superglm.reml.cluster_noise import Clusters, Noise
 from superglm.reml.stacked_rows import StackedRows, stacked_mode
 from superglm.types import LambdaPolicy
@@ -191,7 +191,7 @@ class LssRows:
                     self.y,
                     self.plan,
                     penalty,
-                    initial=near.solved.coefficients,
+                    initial=_toward(near.solved, penalty),
                     config=self.config,
                     chunk_size=self.chunk_size,
                     _reuse_session=self._session,
@@ -289,6 +289,14 @@ class LssRows:
     def reml_dispersion(self, start: Start, mode: Mode) -> float:
         """NEON: 1: the likelihood is complete."""
         return mode.phi
+
+
+def _toward(fit: DenseSolverResult, penalty: NDArray[np.float64]) -> NDArray[np.float64]:
+    """NEON: Return where ``penalty`` moves the coefficients of ``fit`` to by the curvature ``fit``
+    ended with: the first Newton step of a solve there, which needs no row."""
+    pull = penalty - fit.penalty
+    step = _inverse(fit.terminal_penalized_curvature + pull) @ (pull @ fit.coefficients)
+    return fit.coefficients - step
 
 
 def _stacked(mode: Mode) -> StackedRows:
