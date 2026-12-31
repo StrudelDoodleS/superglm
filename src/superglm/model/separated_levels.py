@@ -736,7 +736,8 @@ def level_flags(
         at |= {
             LEVEL: g.start for g in groups if g.feature_name == name and g.subgroup_type == BLOCK
         }
-        # Curve levels have no own column: they run off where this term alone moves the intercept.
+        # Curve levels have no column of their own: they run off where this term alone moves the
+        # intercept.
         alone = [block for block in blocks if block.terms == {name}]
         if flags is not None and any(block.moves(flags.width - 1) for block in alone):
             held |= frozenset(spec._smooth_levels)

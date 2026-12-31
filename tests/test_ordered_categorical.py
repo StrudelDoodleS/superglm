@@ -1576,7 +1576,8 @@ def test_ordered_stretch_end_straddled_by_a_group_refused():
 
 @pytest.mark.parametrize("label", ["mid", "26-35"])
 def test_a_renamed_level_inside_another_group_is_no_stretch_end(label):
-    """The level a group sits either side of stays refused under a new name, whichever it is."""
+    """The level a group sits either side of stays refused under a new name, even one held by
+    that group."""
     groups = {"outer": ["26-35", "46-55"], label: ["36-45"]}
     grouping = collapse_levels(np.array(_AGE_BANDS * 4, dtype=object), groups=groups)
     basis = Spline(k=5, constraint=Constraint.fit.increasing.above(label))

@@ -1309,7 +1309,8 @@ def test_the_rating_table_names_a_separated_special_level_of_an_ordered_term(num
 
 @pytest.mark.pins_behaviour
 def test_the_rating_table_leaves_a_base_of_blank_rows_out_of_its_note():
-    """Pins that blank rows as the base read 1 and are not named, as any other base level."""
+    """Pins that blank rows as the base read 1 under native centring and stay out of "Not
+    estimates:", as any other base level."""
     X = pd.DataFrame({"g": np.tile([None, None, "A", "A"], 100), "x": np.tile([0.0, 1.0], 200)})
     y = np.tile([0.0, 2.0, 1.0, 3.0], 100)
     notes = []

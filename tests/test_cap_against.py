@@ -582,7 +582,7 @@ def test_a_group_may_bear_the_name_of_another_groups_level():
 
 
 def test_a_group_of_new_levels_is_free_whatever_its_name():
-    """Last year had neither B nor C, so nothing holds their group, even one named after its D."""
+    """Last year had neither B nor C, so nothing holds their group, even when named after its D."""
     levels, kept = _areas(2, EFFECTS)[0]["area"], {level: EFFECTS[level] for level in "ADE"}
     old, tables = _levels(None, data=_areas(1, kept)), []
     for names in (("BC", "DE"), ("D", "E")):
@@ -611,7 +611,8 @@ def test_a_group_without_claims_last_year_holds_nothing_whatever_its_name(silent
 
 @pytest.mark.parametrize("fit", [_levels, _ordered])
 def test_a_table_may_give_the_groups_by_their_new_names(fit):
-    """No level merged into another is in the table, so its "B" is the group of C and D."""
+    """The table has none of the old names that are no longer group names (C, D), so its "B" is
+    the group of C and D."""
     levels, tables = _areas(2, EFFECTS)[0]["area"], []
     for names in (("AB", "CD"), ("A", "B")):
         groups = dict(zip(names, (["A", "B"], ["C", "D"]), strict=True))

@@ -283,7 +283,9 @@ Limits:
   scale. Either reads a table.
 - Splines are measured from their average over this year's fitted rows (both
   years alike). Levels are measured from the base level; any level missing from
-  a table is left free with a warning.
+  a table is left free with a warning. A merged level stays within the limits
+  of each level it holds; a table may instead give the new names, if it
+  includes none of the old names that are no longer level names.
 - When `last_year` pairs the curve with a numeric term
   (`sg.interaction(value, year)`), its curve is evaluated at this year's
   training average of that number over the positive-weight rows that have both

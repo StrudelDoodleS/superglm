@@ -312,7 +312,8 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
     ]
     logs = {level: log for level, log in logs.items() if level not in unknown}
     groups = {} if spec._grouping is None else spec._grouping.original_to_group
-    # A name that is both a group's and a level's reads as the level, by the group that holds it.
+    # A name shared by a group and an original level stands for the original level, taking its
+    # own group's value (or none if unknown).
     named = {level: log for level, log in logs.items() if level not in groups}
     return named | {level: logs[group] for level, group in groups.items() if group in logs}
 
@@ -563,11 +564,11 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
         return [logs[own] for own in map(match, names) if own in logs]
 
     if None in against.levels and not known(originals.keys() - members.keys()):
-        # A table that names no level merged into another is by the merged levels' names.
+        # A table with none of the old names that are no longer group names is read by the group names.
         members, originals = {}, {}
     least, most = np.full((2, len(levels) + 1), np.nan)
     for i, level in enumerate((*levels, spec._base_level)):
-        # A group's own name counts only where no member has a value and no level bears it.
+        # A group's own name counts only where no member has a value and no original level bears it.
         own = () if level in originals else (level,)
         if values := known(members.get(level, ())) or known(own):
             least[i], most[i] = min(values), max(values)
