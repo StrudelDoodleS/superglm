@@ -50,7 +50,8 @@ from superglm.ncv.search import Descent, edf_share_start, first_order, search
 from superglm.reml.penalty_algebra import build_penalty_context, build_penalty_matrix
 from superglm.reml.result import REMLResult
 from superglm.solvers.mode_score import linear_predictor
-from tests.test_import_compat import _LIBRARIES, _loaded_after, _type_checking_imports
+from tests.test_cold_loading import _LIBRARIES, _loaded_after
+from tests.test_import_compat import _type_checking_imports
 from tests.test_ncv_engine import AIM, BAR, always, at_the_aim, solver_short
 from tests.test_ncv_engine_rank_cache import one_row_on_the_right, rebuilt, spectral_basis, twin
 

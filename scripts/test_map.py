@@ -109,9 +109,12 @@ KEEP = 3
 LIMIT = 1000
 QUICK = "not slow and not browser and not docs"
 SESSION = ""
-# Contract tests: they read the repository's own configuration rather than exercising src/.
+# Contract tests: checks on repository configuration, source files, the public API or what a fresh
+# process loads. Any change can break them, including new files, so they always run first.
 ALWAYS = (
+    "tests/test_chunk_boundaries.py",
     "tests/test_ci_contracts.py",
+    "tests/test_cold_loading.py",
     "tests/test_extended_dtype_guard.py",
     "tests/test_platform_hazard_guard.py",
     "tests/test_public_api_snapshot.py",
