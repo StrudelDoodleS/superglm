@@ -3350,6 +3350,11 @@ def _tensor_raw_channels(
     row (the cardinal ``cr`` basis).  A custom spline whose ``raw_basis_eval``
     disagrees with its basis is not re-checked here.
     """
+    if not (np.any(info1.basis) and np.any(info2.basis)):
+        # A zero margin basis (such as a still margin, holding one value over the rows) keeps no
+        # raw band. Projecting the band would put rounding into cross-Grams with other surfaces
+        # beside an exact-zero diagonal Gram.
+        return None
     raw1 = _margin_rows(info1, support1, kernels=False)
     raw2 = _margin_rows(info2, support2, kernels=False)
     offsets1, values1 = _raw_band(raw1)

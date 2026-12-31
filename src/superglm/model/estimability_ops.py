@@ -55,10 +55,11 @@ record: the fit's design leaves it out.  ``unseen_curve_rows`` names the rows th
 intercept's column has norm ``sqrt(sum W)``.  The test is read in that scale,
 where the bases are orthonormal: a row is ``[1 / sqrt(sum W), (x - c) / D]``
 and a direction ``D n``, normalised.  A column the record holds structurally
-null (``D = 0``: constant on the training rows) has unit scale.  Each row is
-scaled by a power of two (exact) before it is divided by ``D``, projected or
-its norm taken, LAPACK's ``xLASSQ`` scaled sum of squares, so no finite row
-overflows.
+null (``D = 0``: constant on the training rows) takes the intercept's norm when
+it belongs to a whitened curve, and unit scale otherwise (``_with_units``).
+Each row is scaled by a power of two (exact) before it is divided by ``D``,
+projected or its norm taken, LAPACK's ``xLASSQ`` scaled sum of squares, so no
+finite row overflows.
 
 **Coordinates.**  The record is in the solver's columns.  A spline term whose
 public columns lose their training means ``m`` (``runtime_canonicalize``)
@@ -291,7 +292,7 @@ def _record_directions(model) -> DataNullDirections | None:
         return None
     width = int(np.asarray(result.beta).size)
     records = _records(model)
-    found = _structured_null(model) if records is None else _dense_null(records, width)
+    found = _structured_null(model) if records is None else _dense_null(model, records, width)
     if found is None:
         return None
     dual, scale, mean_x, sum_w, outside = found
@@ -316,7 +317,22 @@ def _record_directions(model) -> DataNullDirections | None:
     return null if _resolvable(null) else None
 
 
-def _dense_null(records, width: int):
+def _with_units(column_scale: NDArray, groups, sum_w: float) -> NDArray[np.float64]:
+    """Return ``column_scale`` with a fallback unit where a training column has zero norm.
+
+    A whitened curve's columns have order-one entries regardless of its covariate's units, so
+    their weighted norm is the intercept's (``sqrt(sum_w)`` when ``sum_w > 0``). A unit of one
+    would make rounding in a row predicted at the curve's single training value look like a move
+    under large weights. Every other zero-norm column takes unit scale ``1``.
+    """
+    units = np.ones(len(column_scale))
+    for group in groups:
+        if group.ssp_spline and sum_w > 0.0:
+            units[group.sl] = np.sqrt(sum_w)
+    return np.where(column_scale > 0.0, column_scale, units)
+
+
+def _dense_null(model, records, width: int):
     """``(dual, scale, mean_x, sum_w, outside)`` from a dense fit's rank records, or ``None``."""
     _result, rank_info, record = records
     dual_local = _dual_null_basis(record)
@@ -326,8 +342,9 @@ def _dense_null(records, width: int):
     mean_x = np.asarray(rank_info.mean_x, dtype=np.float64)
     if selected.size != record.width or mean_x.shape != (width,):
         return None
-    column_scale = np.asarray(record.column_scale, dtype=np.float64)
-    local_scale = np.where(column_scale > 0.0, column_scale, 1.0)
+    norms = np.zeros(width)
+    norms[selected] = np.asarray(record.column_scale, dtype=np.float64)
+    local_scale = _with_units(norms, model._groups, float(rank_info.sum_w))[selected]
     dual_local, outside = _penalty_free(rank_info, dual_local, local_scale)
     if dual_local.shape[1] == 0:
         return None
@@ -360,7 +377,7 @@ def _structured_null(model):
     if null.shape[1] == 0:
         return None
     column_scale = _centered_operator_column_scale(state.centered_data_operator)
-    scale = np.where(column_scale > 0.0, column_scale, 1.0)
+    scale = _with_units(column_scale, model._groups, float(factor.sum_w))
     dual = _orthonormal(null * scale[:, None])
     return (
         dual,

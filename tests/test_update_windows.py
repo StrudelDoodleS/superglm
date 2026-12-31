@@ -184,9 +184,10 @@ def test_what_leaves_a_window_comes_back(kind, book):
 @pytest.mark.parametrize("cluster", ["day", None])
 @pytest.mark.parametrize("kind", ["curve", "curve with blanks", "curve by factor", "surface"])
 def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, book):
-    """A constant column tells nothing: the fit matches one without it within ``fit_reml``'s noise.
+    """A curve on a still column (one value over the rows) converges to the fit without it.
 
-    And the next update, with varying values again, restores the curve.
+    Away from that value its standard errors are wide or withheld, and the next update with
+    varying values restores the curve.
     """
     a, still, by = curve("a"), curve("bs"), cat("g", base="p")
     frame = book.frame.assign(
@@ -211,10 +212,11 @@ def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, 
         found = fit_on(book.day < 14, terms)
         new = (book.day >= 14) & (book.day < 33)
         found.update(frame[new], book.y[new], last=13)
+    assert found.reml_diagnostics()["converged"]
     expected, at = fit_on(stuck, without), frame[stuck][::5]
     (mean, error), (its, own) = (m.predict_link(at, se_fit=True) for m in (expected, found))
-    np.testing.assert_allclose(own, error, rtol=1e-2)
-    assert np.max(np.abs(its - mean) / error) < 1e-2
+    np.testing.assert_allclose(own, error, rtol=CLOSE)
+    assert np.max(np.abs(its - mean) / error) < CLOSE
     moved = found.predict_link(at.assign(bs=0.8, gaps=0.8), se_fit=True)[1]
     assert not np.any(moved < 5 * error)  # Far wider, or withheld.
     found.update(frame[back], book.y[back])
@@ -277,6 +279,47 @@ def test_a_surface_reads_the_rows_with_both_values(still, book):
     (mean, error), (its, own) = (m.predict_link(at, se_fit=True) for m in (expected, found))
     np.testing.assert_allclose(own, error, rtol=1e-2)
     assert np.max(np.abs(its - mean) / error) < 1e-2
+
+
+@pytest.mark.pins_behaviour
+def test_a_surface_of_two_that_hardly_move_is_no_still_one(book):
+    """Pins that a surface whose inputs both vary on a 2e-7 span is not still after ``update``.
+
+    A still margin holds one value over the rows. Here each input spans 2e-7 of its range, above
+    ``STILL`` on its own even though their product falls below it, so the bilinear slope survives.
+    """
+    rng = np.random.default_rng(42)
+    one, other = rng.uniform(-1, 1, (2, len(book.y)))
+    frame = book.frame.assign(p=0.5 + 1e-7 * one, q=0.5 + 1e-7 * other)
+    y, first = 4 * one * other + 0.1 * book.y, book.day < 14
+    model = sg.SuperGLM(
+        family="gaussian", terms=[curve("p"), curve("q"), sg.ti("p", "q")], cluster="day"
+    )
+    found = model.fit_reml(frame[first], y[first]).update(frame[~first], y[~first])
+    np.testing.assert_allclose(np.polyfit(one * other, found.predict(frame), 1)[0], 4, atol=0.05)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("number_then", ["hardly moves", "is far away"])
+def test_a_still_curve_by_a_number_in_another_range(number_then, book):
+    """Pins that a still curve by a rescaled or shifted number matches the fit without it.
+
+    A still curve holds one value over the window's rows. Whether the numeric partner's new spread
+    shrinks to 1e-4 of the first fit's or its level shifts by 1e6, ``update`` writes exact zeros
+    for the interaction instead of fitting the curve's rounding.
+    """
+    rows, z = book.day >= 14, book.frame.z
+    later = 2 + 1e-4 * (z - 2) if number_then == "hardly moves" else z + 1e6
+    frame = book.frame.assign(k=np.where(rows, 0.31, book.frame.a), zn=np.where(rows, later, z))
+    plain = [curve("b"), number("zn")]
+    found, expected = (
+        sg.SuperGLM(family="gaussian", terms=terms, cluster="day")
+        for terms in ([curve("b"), *pair(curve("k", kind="ps"), number("zn"))], plain)
+    )
+    found.fit_reml(frame[~rows], book.y[~rows]).update(frame[rows], book.y[rows], last=26)
+    expected, at = expected.fit_reml(frame[rows], book.y[rows]), frame[rows][::7]
+    mean, error = expected.predict_link(at, se_fit=True)
+    assert np.max(np.abs(found.predict_link(at) - mean) / error) < CLOSE
 
 
 def test_a_level_whose_curve_reads_only_blanks(book):
@@ -513,6 +556,30 @@ def test_an_offset_smooth_takes_a_single_row(book):
     both = first | one
     expected = model().fit_reml(book.frame[both], book.y[both], offset=book.offset[both])
     assert_same(found, expected, book.frame[both][::9], book.offset[both][::9])
+
+
+def test_the_base_of_the_first_fit_stays_when_a_wider_table_bound_another(book):
+    """``update`` keeps the first fit's base level when ``bind_levels`` pinned an absent one.
+
+    ``bind_levels`` pins ``"late"``, the most common level over all dates, which the first fit
+    never sees and replaces with ``"u"``. The update window also lacks ``"late"`` and has more
+    ``"v"`` than ``"u"``. Keeping ``"u"`` prevents falling back to ``"v"`` and crashing.
+    """
+    rng, n = np.random.default_rng(3), len(book.y)
+    early, then = (rng.choice(list("uvw"), n, p=p) for p in ([0.6, 0.3, 0.1], [0.2, 0.5, 0.3]))
+    f = np.where(book.day < 14, early, np.where(book.day < 26, then, "late"))
+    frame, first = book.frame.assign(f=f), book.day < 14
+    new = ~first & (book.day < 26)
+    model = sg.SuperGLM(family="gaussian", terms=[curve("a"), cat("f")], cluster="day")
+    model.bind_levels(frame)
+    model.fit_reml(frame[first], book.y[first])
+    assert model._specs["f"]._pinned_base == "late" and model._specs["f"]._base_level == "u"
+    model.update(frame[new], book.y[new], last=12)
+    levels = {"base": "u", "levels": ["late", "u", "v", "w"]}
+    expected = sg.SuperGLM(
+        family="gaussian", terms=[curve("a"), cat("f", **levels)], cluster="day"
+    ).fit_reml(frame[new], book.y[new])
+    assert_same(model, expected, frame[new][::9])
 
 
 @pytest.mark.parametrize("contract", ["prior", "frequency"])

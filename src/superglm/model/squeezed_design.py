@@ -318,6 +318,8 @@ def _on_rows(matrix: Any, columns: NDArray[np.float64]) -> Any:
     if isinstance(matrix, DenseGroupMatrix):
         found.M, found.shape = columns, columns.shape
         return found
+    # A curve whose column stands still (``GroupInfo.still``) reads exact zeros on these rows too.
+    columns = columns if np.any(matrix.B_unique) else np.zeros_like(columns)
     found.B_unique, found.bin_idx, found.n_bins = columns, np.arange(len(columns)), len(columns)
     found.shape = len(columns), matrix.shape[1]
     return found

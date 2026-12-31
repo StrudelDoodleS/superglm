@@ -31,6 +31,13 @@ from superglm.features.constraint import postfit_token, reaches_interactions, ru
 from superglm.features.points import columns, points_of
 from superglm.types import GroupInfo, LinearConstraintSet, NullCoordinates, TensorMarginalInfo
 
+# Largest norm share of its raw basis that a centred curve may keep and count as rounding in
+# ``stands_still``. Measured across 400 random curves, a column holding one value keeps at most
+# 6e-16, while one moving by 1e-10 of the curve's range keeps about 1.5e-9. Setting the cut-off
+# to 2**-40 (about 9e-13, midway on a log scale) also catches a constant column that carries
+# rounding of its own.
+STILL = 2.0**-40
+
 
 def build_multi_m_components(
     *,
@@ -409,6 +416,7 @@ def finish_penalties(spec: Any, info: GroupInfo, basis, weights: NDArray | None)
         info.component_types = {"wiggle": "difference"}
     info.lambda_policies = spec._resolve_lambda_policies(info)
     info.structural_ranks = structural_penalty_ranks(spec, info)
+    info.still = stands_still(basis, weights, info.projection)
     info.null_coordinates = declared_null_coordinates(spec, info, basis, weights)
     return info
 
@@ -434,6 +442,11 @@ def declared_null_coordinates(
     the rows of positive weight. With fewer, a null coordinate's column is
     zero but for rounding, and an exactly unpenalised one would be fitted to
     that rounding; such a term states none.
+
+    A main curve whose column stands still (holds one value over the rows of
+    positive weight, ``info.still``) states its null coordinates anyway. The
+    design builder writes its rows as exact zeros, so no rounding is left to
+    fit.
 
     A basis function that no row of positive weight reaches has an exactly
     zero data column, and where the penalty does not reach it either (a zero
@@ -478,9 +491,30 @@ def declared_null_coordinates(
     if null_basis is None:
         return None
     members = null_basis if info.projection is None else info.projection @ null_basis
-    if not _rows_identify(basis, weights, members):
+    if not info.still and not _rows_identify(basis, weights, members):
         return None
     return NullCoordinates(null_basis, tuple(t.shape[1] for t in thetas), tuple(roots))
+
+
+def stands_still(basis, weights: NDArray | None, projection: NDArray | None) -> bool:
+    """Return whether ``basis`` on positive-weight rows (projected if given) holds only rounding.
+
+    A column stands still when it holds one value over the positive-weight rows, or one value up
+    to its own rounding. Because a curve is centred, its projected basis there is zero up to
+    rounding whatever its shape. Without a ``projection``, the rows of ``basis`` themselves are
+    checked: a spline that places its own knots on one value has an all-zero basis and stands
+    still. ``weights`` are per-row weights of ``basis`` (``None`` keeps every row).
+    """
+    kept = np.arange(basis.shape[0]) if weights is None else np.flatnonzero(weights > 0.0)
+    if not kept.size:
+        return False
+    for some in (kept[[0, -1]], kept):  # Two rows reject almost every varying curve.
+        rows = basis[some]
+        read = rows if projection is None else rows @ projection
+        norm, size = (np.linalg.norm(e.data if sparse.issparse(e) else e) for e in (read, rows))
+        if norm > STILL * size:
+            return False
+    return True
 
 
 def _rows_identify(basis, weights: NDArray | None, members: NDArray) -> bool:
@@ -764,6 +798,10 @@ def tensor_marginal_info(
     order = spec._m_orders[0]
     structural = spec._structural_penalty_for_order(order)
     structural_proj = None if structural is None else projection.T @ structural @ projection
+    visible = support_counts if precision is None else np.asarray(precision, np.float64)
+    if distinct is not None:
+        visible = np.bincount(distinct[1], weights=visible, minlength=len(distinct[0]))
+    still = stands_still(value_rows, visible, projection)
     penalty_root = None
     penalty_nullity = None
     raw_root = spec._penalty_root_for_order(order) if follows_policy and root_coordinates else None
@@ -779,10 +817,7 @@ def tensor_marginal_info(
         # An unpenalised coordinate the rows do not identify would be fitted to
         # rounding (``declared_null_coordinates``): such a margin keeps the data's
         # coordinates and its formed penalty.
-        visible = support_counts if precision is None else np.asarray(precision, np.float64)
-        if distinct is not None:
-            visible = np.bincount(distinct[1], weights=visible, minlength=len(distinct[0]))
-        if theta is None or _rows_identify(value_rows, visible, projection @ theta):
+        if theta is None or still or _rows_identify(value_rows, visible, projection @ theta):
             penalty_root = raw_root @ projection
             if theta is not None:
                 penalty_nullity = width - rank
@@ -807,6 +842,8 @@ def tensor_marginal_info(
         # The penalty is zero, so every coordinate is a null one.
         penalty_root, penalty_nullity = np.zeros((0, projection.shape[1])), projection.shape[1]
 
+    if still:  # Write exact zeros so no product with the other margin fits rounding.
+        basis = 0.0 * basis
     info = TensorMarginalInfo(
         basis=basis,
         penalty=penalty,
