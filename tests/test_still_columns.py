@@ -147,8 +147,9 @@ def test_a_column_that_hardly_moves_keeps_its_slope():
     np.testing.assert_allclose(found, line, atol=1e-4)
 
 
+@pytest.mark.pins_behaviour
 def test_a_moving_column_with_its_average_at_both_ends_keeps_its_slope():
-    """A moving column whose first and last rows sit at its average is not treated as still.
+    """Pins that a moving column with its first and last rows at its average is not still.
 
     A still column holds one value over the rows. On a piecewise-linear basis inside one knot
     interval, rows at the average project to zero, so ``stands_still`` cannot stop after its

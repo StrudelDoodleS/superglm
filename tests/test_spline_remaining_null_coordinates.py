@@ -130,8 +130,9 @@ def test_tensor_keeps_the_bilinear_surface_under_both_margin_penalties(decompose
     ],
     ids=["unreached-basis", "zero-penalty"],
 )
+@pytest.mark.pins_behaviour
 def test_tensor_margin_its_rows_cannot_identify_keeps_the_formed_penalty(kind, boundary, x):
-    """A margin states its penalty's null coordinates only where its rows identify them.
+    """Pins that a margin states its penalty's null coordinates only where its rows identify them.
 
     With a boundary past the rows a basis function has no row: an exactly
     unpenalised tensor coordinate would then be fitted to the rounding of its

@@ -281,8 +281,9 @@ def test_a_surface_reads_the_rows_with_both_values(still, book):
     assert np.max(np.abs(its - mean) / error) < 1e-2
 
 
+@pytest.mark.pins_behaviour
 def test_a_surface_of_two_that_hardly_move_is_no_still_one(book):
-    """A surface whose inputs both vary on a 2e-7 span is not treated as still after ``update``.
+    """Pins that a surface whose inputs both vary on a 2e-7 span is not still after ``update``.
 
     A still margin holds one value over the rows. Here each input spans 2e-7 of its range, above
     ``STILL`` on its own even though their product falls below it, so the bilinear slope survives.
@@ -298,9 +299,10 @@ def test_a_surface_of_two_that_hardly_move_is_no_still_one(book):
     np.testing.assert_allclose(np.polyfit(one * other, found.predict(frame), 1)[0], 4, atol=0.05)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("number_then", ["hardly moves", "is far away"])
 def test_a_still_curve_by_a_number_in_another_range(number_then, book):
-    """A still curve crossed with a rescaled or shifted number matches the fit without it.
+    """Pins that a still curve by a rescaled or shifted number matches the fit without it.
 
     A still curve holds one value over the window's rows. Whether the numeric partner's new spread
     shrinks to 1e-4 of the first fit's or its level shifts by 1e6, ``update`` writes exact zeros
