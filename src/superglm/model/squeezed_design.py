@@ -264,7 +264,7 @@ def _experience(
     table = np.stack([rows.plain.sum(axis=0), fade @ rows.plain, fade @ rows.heavy])
     table = table[:, : layout.width]
     table[0] += rows.given[:, 1:].sum(axis=0)
-    averaging = [at for name, at in layout.blanks.items() if not has_level(layout.first(name))]
+    averaging = [at for name, at in layout.blanks.items() if not has_level(every[name])]
     table[:, averaging] = 0.0  # NEON: A blank row that reads the average is no level's.
     size, found = mass if copies else fade @ rows.counts, {}
     for part in _parts(layout, every, facts, table):

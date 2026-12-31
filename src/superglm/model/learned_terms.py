@@ -111,6 +111,8 @@ def learned(
             require_pair(found.parent_names, its.met[0] > 0.0)
             found._unseen, found._unseen_constant = {}, {}
     elif isinstance(found, PolynomialInteraction):
+        # NEON: The first raw column is one on a row that has both numbers.
+        require_pair(found.parent_names, its.counts[0] > 0.0)
         found._poly1 = _zero_at_blanks(terms[found.poly1_name])
         found._poly2 = _zero_at_blanks(terms[found.poly2_name])
     else:

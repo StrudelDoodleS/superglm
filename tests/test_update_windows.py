@@ -56,6 +56,7 @@ def book():
         away & (f == "x") & (np.arange(n) % 3 > 0), "v", f
     )  # Or all but a few.
     columns["o"] = np.where(away & (o == "top"), "lo", o)
+    columns["ends"] = np.where(away & np.isin(o, ["mid", "top"]), "lo", o)
     gap = blank & ~away
     columns |= {"c": np.where(gap, np.nan, b), "zc": np.where(gap, np.nan, z)}
     columns |= {"fc": np.where(gap, None, columns["f"]), "oc": np.where(gap, None, o), "every": o}
@@ -133,6 +134,10 @@ WINDOWS = {
     "whole-number levels": lambda: [curve("a"), cat("code")],
     "true or false": lambda: [curve("a"), cat("yes")],
     "late blanks by factor": lambda: pair(cat("fl", missing="average", **F), cat("g", base="p")),
+    "ordered line at its ends": lambda: [
+        ordered("top", column="ends", basis=sg.Polynomial(1)),
+        "z",
+    ],
 }
 
 
@@ -213,6 +218,25 @@ def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, 
         m.predict_link(frame[rows][::5], se_fit=True) for m in (fit_on(rows, terms), found)
     )
     np.testing.assert_allclose(own, error, rtol=CLOSE)
+    assert np.max(np.abs(its - mean) / error) < CLOSE
+
+
+def test_a_feed_that_hardly_moves_is_no_still_one():
+    """6,000 rows tell a curve's slope over 2e-5 of its range; the 60 squeezed ones stand for them."""
+    rng = np.random.default_rng(3)
+    day, place = np.repeat(np.arange(6), 1000), rng.random(6000)
+    y = 3 * place + 0.2 * rng.normal(size=6)[day] + rng.normal(size=6000)
+    frame, first = pd.DataFrame({"day": day, "a": 0.5 + 2e-5 * place}), day < 3
+
+    def fit_on(rows):
+        model = sg.SuperGLM(family="gaussian", terms=[curve("a")], cluster="day")
+        return model.fit_reml(frame[rows], y[rows])
+
+    found, expected = fit_on(first).update(frame[~first], y[~first]), fit_on(day < 6)
+    (mean, error), (its, own) = (
+        m.predict_link(frame[::300], se_fit=True) for m in (expected, found)
+    )
+    np.testing.assert_allclose(own, error, rtol=CLOSE)  # Withheld nowhere.
     assert np.max(np.abs(its - mean) / error) < CLOSE
 
 
@@ -496,6 +520,16 @@ def test_a_perfect_fit_has_no_likelihood(contract, book):
     found = model.fit_reml(book.frame[first], y[first]).update(book.frame[~first], y[~first])
     assert math.isnan(found._fit_stats.log_likelihood)
     assert "unavailable" in str(found.summary())
+
+
+def test_a_blank_row_without_weight_is_no_levels(book):
+    """The first fit gave blanks a level; the only ones left do not count, and it has gone."""
+    new, kept = ((book.day >= day) & (book.day < 28) for day in (14, 20))
+    fc = np.where(new & (book.weights == 0.0), None, book.frame.fc)
+    same = SimpleNamespace(**{**vars(book), "frame": book.frame.assign(fc=fc)})
+    found = fit("blank factor level", same, book.day < 14, book.weights)
+    found.update(same.frame[new], book.y[new], sample_weight=book.weights[new], last=8)
+    assert experience(found) == experience(fit("blank factor level", same, kept, book.weights))
 
 
 def test_two_factors_at_one_value_are_refused(book):

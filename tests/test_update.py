@@ -427,6 +427,10 @@ def refusals():
     yield "new pair", {}, pairs, never, None, {}, "pairs of levels"
     alone = lambda x: x.assign(g=np.where(x.f != "u", "p", x.g))  # noqa: E731
     yield "no pair left", day, pairs, {}, alone, {"last": 4}, "nothing to estimate"
+    curved = pair(*(poly(column, 2, missing="average") for column in ("c", "zb")))
+    odd = lambda x: np.arange(len(x)) % 2 == 1  # noqa: E731
+    apart = lambda x: x.assign(c=x.c.where(odd(x)), zb=x.zb.where(~odd(x)))  # noqa: E731
+    yield "no numbers together", day, curved, {}, apart, {"last": 4}, "value in both"
 
 
 @pytest.mark.parametrize("case", refusals(), ids=lambda case: case[0])

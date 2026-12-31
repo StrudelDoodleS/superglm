@@ -47,7 +47,7 @@ from superglm.reml.penalty_algebra import (
     penalty_logdet,
 )
 from superglm.solvers.centered_system import _FisherDataReuse, _InitialDataReuse
-from superglm.solvers.dispersion import model_weight_semantics
+from superglm.solvers.dispersion import dispersion_likelihood_size, model_weight_semantics
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import (
     centred_warm_start,
@@ -144,7 +144,8 @@ class Rows:
         least smoothing REML may ask for. Taken for data, its rounding would settle its shape.
         """
         spread = mode.spread
-        found, unit = np.zeros(len(spread), dtype=bool), spread[0] / np.count_nonzero(self.weights)
+        rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
+        found, unit = np.zeros(len(spread), dtype=bool), spread[0] / rows
         for at, size in self._sizes:
             found[at] |= np.sum(spread[at]) <= _STRAIGHT * LAMBDA_FLOOR * unit * size
         return found

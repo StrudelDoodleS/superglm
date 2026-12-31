@@ -337,8 +337,8 @@ def _singles(spec: Any, at: slice, blocks: Sequence[Block]) -> Iterator[tuple[in
     own = at.stop - at.start - _marks_blanks(spec)
     widths = [0 if block.group.subgroup_type == BLANK else block.width for block in blocks]
     # A polynomial's components mix its raw columns, but for the first degree's.
-    line = own == 2 and sum(widths) == 1 and polynomial_behind(spec) is not None
-    if own != sum(widths) and not line:
+    line = getattr(polynomial_behind(spec), "degree", None) == 1
+    if own != sum(widths) + line:
         return
     places = at.start + int(line) + np.cumsum(widths) - widths
     for j, block in enumerate(blocks):
