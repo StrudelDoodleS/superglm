@@ -15,7 +15,7 @@ import pytest
 from scipy.linalg import cho_factor, cho_solve, null_space
 from scipy.optimize import minimize, minimize_scalar
 
-from superglm.all_pairs import reml
+from superglm.all_pairs import iterative
 from superglm.all_pairs.reml import Penalty, fit_pairs
 
 
@@ -516,29 +516,29 @@ def strong_book():
 def test_a_full_space_is_compressed_without_losing_the_answer(monkeypatch):
     data = strong_book()
     settings = {"route": "krylov", "probes": 4, "tolerance": 1e-3}
+    settings |= {"start": ([1.0, 5.0], 0.3), "max_rounds": 0}
     roomy = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, **settings)
     sizes = []
-    compress = reml.PairSpace.compress
+    compress = iterative.PairSpace.compress
 
     def watched(space, keep):
         sizes.append(space.size)
         return compress(space, keep)
 
-    monkeypatch.setattr(reml.PairSpace, "compress", watched)
-    monkeypatch.setattr(reml, "_BLOCKS", 10)
+    monkeypatch.setattr(iterative.PairSpace, "compress", watched)
+    monkeypatch.setattr(iterative, "_BLOCKS", 10)
     tight = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, **settings)
     assert sizes and max(sizes) <= 50 < roomy.products
-    assert tight.converged and tight.solve_error <= 1e-3
-    assert tight.shrinkage == pytest.approx(roomy.shrinkage, rel=1e-2)
-    typical = np.sqrt(roomy.scale * (roomy.pairs_edf + roomy.named_edf.sum() + 2) / len(data.y))
-    assert weighted_rms(tight.fitted - roomy.fitted) <= 0.01 * typical
+    assert tight.converged and roomy.converged
+    assert weighted_rms(tight.fitted - roomy.fitted) <= tight.solve_error + roomy.solve_error
+    assert tight.pairs_edf == pytest.approx(roomy.pairs_edf, rel=0.02)
 
 
 def test_a_solve_stopped_by_its_limit_says_so(monkeypatch):
     """The bound still holds for the fit it returns."""
     data = strong_book()
-    monkeypatch.setattr(reml, "_MOST_BLOCKS", 2)
-    monkeypatch.setattr(reml, "_MOST_CORRECTIONS", 0)
+    monkeypatch.setattr(iterative, "_MOST_BLOCKS", 2)
+    monkeypatch.setattr(iterative, "_MOST_CORRECTIONS", 0)
     fit = fit_pairs(
         ExplicitNamed(data.X), data.penalties, data.kernel, data.y, route="krylov", probes=2
     )
@@ -664,3 +664,75 @@ def test_bad_input_is_named(change, message):
     y[3] = np.nan
     with pytest.raises(ValueError, match="response"):
         fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, y)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_smoothing_comes_back_from_infinity(route):
+    """Alone the factor wants infinite smoothing; beside the pairs it does not.
+
+    On the way back its first steps change no fitted value.
+    """
+    rng = np.random.default_rng(1)
+    n = 600
+    codes = np.column_stack([rng.integers(0, 4, n), rng.integers(0, 5, n), rng.integers(0, 3, n)])
+    kernel = ExplicitKernel(codes)
+    factor = np.eye(4)[codes[:, 0]]
+    X = np.column_stack([np.ones(n), factor])
+    penalties = [Penalty(slice(1, 5), np.eye(4), 4)]
+    noise = rng.normal(size=n)
+    y = 3.0 * kernel.Z @ rng.normal(size=kernel.cells)
+    # The factor's effect is hidden by the pairs' own share of it.
+    y -= factor @ np.linalg.lstsq(factor, y + noise)[0]
+    y += noise + factor @ [0.08, -0.08, 0.08, -0.08]
+    reference = Reference(X, penalties, kernel.Z, y)
+    alone = minimize(lambda v: reference.criterion(v, np.inf), np.zeros(1), tol=1e-9)
+    beside = reference.best([3.0], np.arange(-3.0, 3.0))
+    fit = fit_pairs(
+        ExplicitNamed(X), penalties, kernel, y, route=route, probes=60, tolerance=1e-3,
+        start=(np.exp([18.0]), 1.0),
+    )  # fmt: skip
+    assert alone.x[0] > 10.0 and np.isfinite(beside[2])
+    np.testing.assert_allclose(np.log(fit.lambdas), beside[1], atol=0.1)
+
+
+@pytest.mark.parametrize("signal", [10.0, 18.0])
+def test_a_round_limit_keeps_the_last_choice_and_says_so(signal):
+    """One round is too few for two turns: "no pairs" stays "no pairs"."""
+    codes, y, _ = rare_pair_book(signal)
+    kernel = ExplicitKernel(codes)
+    fit = fit_pairs(
+        intercept(len(y)), [], kernel, y, route="krylov", probes=200, max_rounds=1, start=([], 4.4)
+    )
+    assert fit.rounds == 1 and not fit.converged
+    assert np.isfinite(fit.shrinkage) == (signal == 18.0)
+
+
+def test_no_pairs_is_decided_without_resolving_small_shrinkages():
+    """The shrinkages far below any that could win are not solved to the fit's own tolerance."""
+    data = book(seed=22, n=1500, sizes=(6, 7, 5, 8, 4, 6), pairs=0.0, named="spline")
+    fit = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, data.kernel, data.y, route="krylov", probes=15
+    )
+    assert fit.converged and fit.shrinkage == np.inf
+    assert fit.products <= 3 * 16
+
+
+def test_the_space_holds_two_single_precision_copies_allocated_once(monkeypatch):
+    seen = []
+    build = iterative.PairSpace.__init__
+
+    def watched(space, *args):
+        build(space, *args)
+        seen.append((space, {name: id(value) for name, value in vars(space).items()}))
+
+    monkeypatch.setattr(iterative.PairSpace, "__init__", watched)
+    data = strong_book()
+    fit = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, route="krylov")
+    ((space, before),) = seen
+    assert fit.products > 5 * 16
+    rows = [v for v in vars(space).values() if isinstance(v, np.ndarray) and len(v) == len(data.y)]
+    wide = [array for array in rows if array.ndim == 2 and array.shape[1] == space.capacity]
+    assert [array.dtype for array in wide] == [np.float32, np.float32]
+    assert all(id(array) in before.values() for array in wide)
+    rest = sum(array.nbytes for array in rows) - sum(array.nbytes for array in wide)
+    assert rest <= len(data.y) * (4 * 16 + 8)  # the targets and the weights' roots

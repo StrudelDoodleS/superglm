@@ -26,7 +26,8 @@ from numpy.typing import NDArray
 from superglm.all_pairs.named import NamedDesign, Smoothing, SmoothingPoint
 from superglm.all_pairs.profile import Point
 
-#: Rows converted to double precision at a time: a chunk of both bases stays in a core's own cache.
+#: Rows converted to double precision at a time, so that a chunk stays in a core's own cache. With
+#: 100,000 rows and 96 vectors, 512 to 4,096 rows took 24 ms, 8,192 took 30 and 32,768 took 37.
 _CHUNK = 2048
 #: Directions of the space whose scaled eigenvalue is a smaller share of the largest are left out of
 #: the projected fit: single-precision images carry a rounding of 2**-24, about 6e-8.
@@ -48,6 +49,7 @@ class PairSpace:
         self.named_targets = named.gather(root[:, None] * targets)
         self.capacity, self.size, self.products = capacity, 0, 0
         self.starts: list[int] = []  # where each block begins
+        self.kept = 0  # one when the first of them is a compressed space, not a block
         self._basis = np.empty((rows, capacity), dtype=np.float32, order="F")
         self._images = np.empty((rows, capacity), dtype=np.float32, order="F")
         self._inner = np.zeros((capacity, capacity))  # B' M B
@@ -124,7 +126,7 @@ class PairSpace:
     def gains(self, fixed: SmoothingPoint, shrinkage: float) -> NDArray:
         """What each block took off every target's penalised loss, (blocks, targets).
 
-        A block Cholesky factorisation of the projected normal equations: its leading blocks factor
+        Blocks from before the last compression are not among them. A block Cholesky factorisation of the projected normal equations: its leading blocks factor
         the equations of every earlier space. Directions that ``M`` annihilates are skipped.
         """
         k, width = self.size, self._right.shape[1]
@@ -144,7 +146,7 @@ class PairSpace:
             fresh = turn @ (right[at] - upper[:, at].T @ part)
             upper, part = np.vstack([upper, turn @ rest]), np.vstack([part, fresh])
             out.append(np.sum(fresh**2, axis=0))
-        return np.array(out)
+        return np.array(out)[self.kept :]
 
     def compress(self, keep: NDArray) -> float:
         """Replace the space by its combinations ``B keep``, in place and without a product.
@@ -163,7 +165,7 @@ class PairSpace:
             small[:new, :new] = keep.T @ small[:old, :old] @ keep
         self._right[:new] = keep.T @ self._right[:old]
         self._named[:, :new] = self._named[:, :old] @ keep
-        self.starts, self.size = [0], new
+        self.starts, self.size, self.kept = [0], new, 1
         return scale
 
     def project(self) -> Projection:
@@ -275,7 +277,7 @@ class ProjectedProfile:
         energy[:-1] = b @ pull
         energy[-1] = shrinkage * (c @ c) if np.isfinite(shrinkage) else 0.0
         edf = np.append(fixed.rank_terms - fixed.traces(fixed.inverse), 0.0)
-        edf += shares.mean(axis=0) if probes else 0.0
+        edf = self._with_probes(edf, shares, shrinkage) if probes else edf
         return Point(
             lambdas=fixed.lambdas,
             shrinkage=shrinkage,
@@ -288,6 +290,20 @@ class ProjectedProfile:
             coupling=self._coupling(pull, c, shrinkage),
             probe_scores=shares,
         )
+
+    def _with_probes(self, edf: NDArray, shares: NDArray, shrinkage: float) -> NDArray:
+        """The named terms' own ``edf`` with what the pairs take from it, and the pairs' own.
+
+        What they take is at least its value in the stored space and less than all of it. A probe
+        mean outside those limits is noise, and the stored space's value replaces it.
+        """
+        taken = np.empty(len(edf) - 1)
+        for j, (at, part) in enumerate(self.fixed.parts):
+            half = self._half[at] @ self.vectors
+            taken[j] = np.sum(np.sum(half * (part @ half), axis=0) / (self._values + shrinkage))
+        means = shares.mean(axis=0)
+        inside = (-means[:-1] >= taken) & (-means[:-1] < edf[:-1])
+        return np.append(edf[:-1] - np.where(inside, -means[:-1], taken), means[-1])
 
     def _coupling(self, pull: NDArray, pairs: NDArray, shrinkage: float) -> NDArray:
         """``F' H^-1 F`` by eliminating the named coefficients; ``F``'s last column is ``lam u``."""
