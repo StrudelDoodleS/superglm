@@ -94,7 +94,8 @@ def test_spline_families_recover_known_smooth_poisson_rate(spec_cls):
 def test_a_natural_spline_on_a_column_with_one_value_says_so(kind):
     """The default ``cr`` cannot place knots on one value; it says why rather than SciPy's words.
 
-    NEON: Nor on one value with a few roundings of its own, as sums of it in another order carry.
+    The same refusal covers values within four float64 spacings of each other, as sums computed in
+    different orders can carry.
     """
     for column in (np.full(300, 3.0), 3.0 + np.spacing(3.0) * (np.arange(300) % 5)):
         with pytest.raises(ValueError, match="every value of this column is 3, so a natural"):

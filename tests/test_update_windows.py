@@ -282,7 +282,11 @@ def test_a_surface_reads_the_rows_with_both_values(still, book):
 
 
 def test_a_surface_of_two_that_hardly_move_is_no_still_one(book):
-    """NEON: Each input moves by 2e-7 of its range: enough for its own line, and for their product's."""
+    """A surface whose inputs both vary on a 2e-7 span is not treated as still after ``update``.
+
+    A still margin holds one value over the rows. Here each input spans 2e-7 of its range, above
+    ``STILL`` on its own even though their product falls below it, so the bilinear slope survives.
+    """
     rng = np.random.default_rng(42)
     one, other = rng.uniform(-1, 1, (2, len(book.y)))
     frame = book.frame.assign(p=0.5 + 1e-7 * one, q=0.5 + 1e-7 * other)
@@ -296,9 +300,11 @@ def test_a_surface_of_two_that_hardly_move_is_no_still_one(book):
 
 @pytest.mark.parametrize("number_then", ["hardly moves", "is far away"])
 def test_a_still_curve_by_a_number_in_another_range(number_then, book):
-    """NEON: Reading the number on the first fit's range makes no data of the curve's rounding.
+    """A still curve crossed with a rescaled or shifted number matches the fit without it.
 
-    Its new spread is 1e-4 of the old one, or its new level 1e6 away from it.
+    A still curve holds one value over the window's rows. Whether the numeric partner's new spread
+    shrinks to 1e-4 of the first fit's or its level shifts by 1e6, ``update`` writes exact zeros
+    for the interaction instead of fitting the curve's rounding.
     """
     rows, z = book.day >= 14, book.frame.z
     later = 2 + 1e-4 * (z - 2) if number_then == "hardly moves" else z + 1e6

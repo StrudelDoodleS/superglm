@@ -55,11 +55,11 @@ record: the fit's design leaves it out.  ``unseen_curve_rows`` names the rows th
 intercept's column has norm ``sqrt(sum W)``.  The test is read in that scale,
 where the bases are orthonormal: a row is ``[1 / sqrt(sum W), (x - c) / D]``
 and a direction ``D n``, normalised.  A column the record holds structurally
-null (``D = 0``: constant on the training rows) has unit scale, NEON: a curve's that of the
-intercept (``_with_units``).  Each row is
-scaled by a power of two (exact) before it is divided by ``D``, projected or
-its norm taken, LAPACK's ``xLASSQ`` scaled sum of squares, so no finite row
-overflows.
+null (``D = 0``: constant on the training rows) takes the intercept's norm when
+it belongs to a whitened curve, and unit scale otherwise (``_with_units``).
+Each row is scaled by a power of two (exact) before it is divided by ``D``,
+projected or its norm taken, LAPACK's ``xLASSQ`` scaled sum of squares, so no
+finite row overflows.
 
 **Coordinates.**  The record is in the solver's columns.  A spline term whose
 public columns lose their training means ``m`` (``runtime_canonicalize``)
@@ -318,12 +318,12 @@ def _record_directions(model) -> DataNullDirections | None:
 
 
 def _with_units(column_scale: NDArray, groups, sum_w: float) -> NDArray[np.float64]:
-    """NEON: ``column_scale``, with a unit where it is zero: a column of zeros on the training rows.
+    """Return ``column_scale`` with a fallback unit where a training column has zero norm.
 
-    NEON: The columns of a whitened curve are of size one whatever units its covariate has, so their
-    unit is the intercept's norm. In a unit of one, the rounding left in a row predicted at the
-    curve's one value would look like a move once the weights are large. Any other column's unit is
-    one.
+    A whitened curve's columns have order-one entries regardless of its covariate's units, so
+    their weighted norm is the intercept's (``sqrt(sum_w)`` when ``sum_w > 0``). A unit of one
+    would make rounding in a row predicted at the curve's single training value look like a move
+    under large weights. Every other zero-norm column takes unit scale ``1``.
     """
     units = np.ones(len(column_scale))
     for group in groups:

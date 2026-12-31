@@ -497,13 +497,13 @@ def declared_null_coordinates(
 
 
 def stands_still(basis, weights: NDArray | None, projection: NDArray | None) -> bool:
-    """Return whether the positive-weight rows of ``basis @ projection`` hold only rounding.
+    """Return whether ``basis`` on positive-weight rows (projected if given) holds only rounding.
 
     A column stands still when it holds one value over the positive-weight rows, or one value up
     to its own rounding. Because a curve is centred, its projected basis there is zero up to
-    rounding whatever its shape. ``weights`` are per-row weights of ``basis`` (``None`` keeps
-    every row). NEON: Without a ``projection`` the rows themselves are asked: a spline that places
-    its own knots on one value has a basis of zeros.
+    rounding whatever its shape. Without a ``projection``, the rows of ``basis`` themselves are
+    checked: a spline that places its own knots on one value has an all-zero basis and stands
+    still. ``weights`` are per-row weights of ``basis`` (``None`` keeps every row).
     """
     kept = np.arange(basis.shape[0]) if weights is None else np.flatnonzero(weights > 0.0)
     if not kept.size:

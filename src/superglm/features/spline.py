@@ -428,7 +428,8 @@ class _SplineBase:
     def _require_range(self) -> None:
         """Refuse a natural spline's one-value column: its knots have no range (``OneValueError``).
 
-        NEON: Values within four roundings of each other are one value: no knots fit between them.
+        Values within four float64 spacings of each other count as one value because no knots fit
+        between them.
         """
         size = max(abs(self._lo), abs(self._hi))
         if not self._hi - self._lo > 4.0 * np.spacing(size):

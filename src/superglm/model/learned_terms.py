@@ -138,11 +138,13 @@ def own_columns(
     if isinstance(found, TensorInteraction):
         assert found._marginal1 is not None and found._marginal2 is not None
         one, other = found._marginal1.projection, found._marginal2.projection
-        # NEON: Exact zeros where either margin stands still: by the record of its one value, or by
-        # its rows where it carries rounding of its own. A margin's basis sums to one, so the sums
-        # over the other's columns are its rows; the products of two that hardly move would be too
-        # small to tell from rounding. A plain number has its record only: far from the first fit's
-        # range its rows on that range's line are large, and so is the rounding of their sums.
+        # Write exact zeros when either margin stands still (holds one value over the rows). Check
+        # ``facts.only`` first, then each curve's rows for a value carrying rounding: each raw
+        # margin basis sums to one, so summing over the other margin recovers a margin's rows
+        # instead of testing products (which shrink below rounding when both inputs barely move).
+        # A plain number checks ``facts.only`` only: far from the first fit's range its linear
+        # basis rows are large, inflating both its norm and the cancellation rounding in the
+        # curve's sums.
         pairs = rows.reshape(len(rows), len(one), len(other))
         still = any(value is not None for value in facts.only)
         still = still or stands_still(pairs.sum(axis=2), None, one)

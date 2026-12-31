@@ -56,7 +56,7 @@ KINDS = {
 def book(seed):
     """Return synthetic rows, a response from ``a``, and sample weights for ``STILL[seed]``."""
     rng, (at, rounding, elsewhere) = np.random.default_rng(seed), STILL[seed]
-    few = np.linspace(0.05, 0.95, 10)  # NEON: Few values: two binned surfaces then share a table.
+    few = np.linspace(0.05, 0.95, 10)  # Small b:d grid exercises the binned channel cross-Gram.
     columns = {
         "a": rng.random(ROWS),
         "b": rng.choice(few, ROWS),
@@ -67,7 +67,7 @@ def book(seed):
     }
     frame = pd.DataFrame(columns).assign(k=at + rounding * rng.random(ROWS))
     y = np.sin(5 * frame.a) + rng.standard_normal(ROWS)
-    # NEON: As large as the money a row may stand for: rounding must not look like a move there.
+    # Large weights (monetary scale) ensure rounding at k's value is not read as a move.
     weights = np.full(ROWS, 1e10 if rounding else 1.0)
     if elsewhere:
         frame.loc[::9, "k"], weights[::9] = rng.random(len(frame[::9])), 0.0
@@ -116,7 +116,7 @@ def test_a_still_column_leaves_every_parameter_alone(where, own_knots):
 
     Checks convergence and agreement of both fitted ``GaussianLS`` parameters (location and scale).
     """
-    # NEON: Knots placed on the column itself would lie on its rounding, so only seed 0 asks that.
+    # With own knots, seed 1's 1e-15 jitter would become the knot range, so only seed 0 tests it.
     for seed in range(1 if own_knots else 2):
         frame, y, _ = book(seed)
         fits, still = [], sg.s("k", kind="ps") if own_knots else curve("k")
