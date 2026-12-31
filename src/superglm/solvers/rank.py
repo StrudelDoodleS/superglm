@@ -226,6 +226,14 @@ def _safe_column_norms(matrix: NDArray) -> NDArray:
     return norms
 
 
+def diagonal_of_product(left: NDArray, right: NDArray) -> NDArray:
+    """Return ``diag(left @ right)`` with an O(p²) contraction.
+
+    Uses p² multiplications for square p-by-p matrices without forming the p-by-p product.
+    """
+    return np.einsum("ij,ji->i", left, right)
+
+
 def diagonal_of_square(matrix: NDArray) -> NDArray:
     """Return ``diag(matrix @ matrix)`` with an O(p²) contraction."""
     matrix = np.asarray(matrix, dtype=float)

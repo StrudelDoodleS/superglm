@@ -39,6 +39,7 @@ from superglm.solvers.rank import (
     decompose_factor,
     decompose_gram_deflated,
     decompose_gram_if_authoritative,
+    diagonal_of_product,
     diagonal_of_square,
     face_pseudo_inverse,
     weights_fingerprint,
@@ -279,7 +280,7 @@ def _feature_edf(
     if inverse is None:
         inverse = face_pseudo_inverse(decomposition, face)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        unscaled = np.diag(inverse @ centered.data_gram).copy()
+        unscaled = diagonal_of_product(inverse, centered.data_gram)
     if np.all(np.isfinite(unscaled)):
         return unscaled, None
     hessian = centered.hessian
@@ -295,9 +296,8 @@ def _feature_edf(
         )
         if equilibrated is None:
             equilibrated = decompose_factor(np.ldexp(factor(0), shift[None, :]))
-        return np.diag(
-            equilibrated.pseudo_inverse() @ np.ldexp(centered.data_gram, pair)
-        ).copy(), None
+        scaled_gram = np.ldexp(centered.data_gram, pair)
+        return diagonal_of_product(equilibrated.pseudo_inverse(), scaled_gram), None
     exponent = math.frexp(largest)[1]
     scaled = decompose_gram_if_authoritative(
         _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
@@ -305,7 +305,7 @@ def _feature_edf(
     if scaled is None:
         return _face_factor_edf(factor(exponent), centered_penalty_factor(centered, exponent), face)
     scaled_gram = np.ldexp(centered.data_gram, -exponent)
-    return np.diag(face_pseudo_inverse(scaled, face) @ scaled_gram).copy(), None
+    return diagonal_of_product(face_pseudo_inverse(scaled, face), scaled_gram), None
 
 
 def _retained_rank_info(
