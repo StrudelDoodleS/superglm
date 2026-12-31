@@ -1117,7 +1117,7 @@ def _seen(
     units and constant case weights do not change the decision. A constant tied slope also leaves
     the step at ``slope_limit`` while the joint step still pushes it outward.
     """
-    if context.layout.held:
+    if context.layout.held or context.layout.informed is not None:
         geometry = _holding(context, geometry, coefficients)
     if not (vanishing := getattr(context.family, "vanishes_at_walls", ())):
         return geometry
@@ -1161,32 +1161,24 @@ def _holding(
 
     With ``held_slopes is None``, zeroes held scores and off-diagonal curvature
     and sets unit diagonals so inner Newton leaves held columns fixed while
-    ``log|H|`` covers integrated columns only. Otherwise subtracts finite slopes
-    (and any ``held_bend`` quadratic slope and curvature at ``coefficients``),
-    zeroes ``nan`` limit columns, and projects out directions dropped by
-    ``held_informed`` so the rank check treats them as aliased. Raw held score
-    and curvature columns stay in ``held``.
+    ``log|H|`` covers integrated columns only. Otherwise subtracts the slopes
+    (and any ``held_bend`` quadratic slope and curvature at ``coefficients``).
+    Projects out directions dropped by ``StackedLayout.informed`` so the rank check
+    treats them as aliased. Raw held score and curvature columns stay in ``held``.
     """
     layout, held = context.layout, list(context.layout.held)
     score, penalized = geometry.score_data.copy(), geometry.score_penalized.copy()
     curvature, units = geometry.data_curvature, np.ones(layout.n_coefficients)
     formation = geometry.formation
     if layout.held_slopes is not None:
-        slopes, turn, bend = np.array(layout.held_slopes), np.eye(len(held)), 0.0
+        slopes = np.nan_to_num(layout.held_slopes)  # As in ``StackedLayout.tilt``.
         if layout.held_bend is not None:
             bend, centre = layout.held_bend
             slopes = slopes + bend @ (coefficients[held] - centre)
-        if layout.held_informed is not None:
-            # Drop formation bounds: row sums still carry curvature along projected-out directions.
-            turn, formation = layout.held_informed, None
-        if layout.held_bend is not None or layout.held_informed is not None:
-            curvature = turned(curvature, np.array(held), turn, bend)
+            curvature = turned(curvature, np.array(held), np.eye(len(held)), bend)
         for values in (score, penalized):
-            values[held] = turn.T @ np.where(np.isnan(slopes), 0.0, values[held] - slopes)
-        if np.any(np.isnan(slopes)):
-            units[held] = np.where(np.isnan(slopes), np.inf, 1.0)
-            curvature = scaled(curvature, units)
-    else:
+            values[held] -= slopes
+    elif held:
         score[held] = penalized[held] = 0.0
         units[held] = np.inf
         curvature = scaled(curvature, units)
@@ -1196,13 +1188,21 @@ def _holding(
             curvature = curvature.with_diagonal(diagonal)
         else:
             np.fill_diagonal(curvature, diagonal)
+    if layout.informed is not None:
+        # Drop formation bounds: row sums still carry curvature along projected-out directions.
+        (at, _, turn), formation = layout.informed, None
+        curvature = turned(curvature, at, turn)
+        for values in (score, penalized):
+            values[at] = turn.T @ values[at]
     return DenseJointGeometry.taking(
         score_data=score,
         score_penalized=penalized,
         data_curvature=curvature,
         penalty=geometry.penalty,
         formation=formation and partial(_set_exactly, formation, np.isinf(units)),
-        held=(geometry.score_data[held], geometry.data_curvature[:, np.asarray(held)]),
+        held=(geometry.score_data[held], geometry.data_curvature[:, np.asarray(held)])
+        if held
+        else None,
     )
 
 

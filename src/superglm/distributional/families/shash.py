@@ -60,7 +60,7 @@ _MOST_SKEW = 1.0 - 1e-6
 _SKEW_LINK = BoundedLogitLink(-_MOST_SKEW, _MOST_SKEW)
 # Skew magnitude treated as having reached the hard-edge limit.
 _AT_END = 1.0 - 1e-5
-# Tail threshold below which rows with tail**2 * n_rows <= 9 are treated as at the tail-0 limit.
+# Tail threshold below which the law is near its limit at tail 0.
 _LIGHT = 0.2
 
 _LOCATION = "median of the response (not the mean unless skew is 0)."
@@ -154,12 +154,11 @@ class SHASHLSS(
     StudentTLSS : Symmetric real-line family with heavier power-law tails.
     """
 
-    # Hold small tails with loose log-tail SEs (> 0.5 within _LIGHT of 0) at their fit in draws
-    # and intervals so normal log-tail draws do not reach heavy tails ruled out by the data.
-    run_to: ClassVar[dict[int, tuple[float, ...]]] = {3: (0.0,)}
-    run_to_within: ClassVar[dict[int, tuple[float, float]]] = {3: (_LIGHT, 0.5)}
-    # Keep the shared scale_floor warning active alongside limit_notes().
-    floor_note: ClassVar[bool] = True
+    # Hold small tails (within _LIGHT of 0) with log-tail SE > 0.5 at their fit in draws and
+    # intervals so normal draws do not reach heavy tails ruled out by the data. Also hold any
+    # skew with link-scale SE > 2 at its fit, blanking only skew's own interval.
+    run_to: ClassVar[dict[int, tuple[float, ...]]] = {2: (0.0,), 3: (0.0,)}
+    run_to_within: ClassVar[dict[int, tuple[float, float]]] = {2: (1.0, 2.0), 3: (_LIGHT, 0.5)}
     # All moments of this law are finite, so an inf result indicates float64 overflow.
     finite_moments: ClassVar[bool] = True
     # As in GaussianLS, censored scale recession is scanned only on the default floored log link.
@@ -184,13 +183,9 @@ class SHASHLSS(
         return multiplied_rows("shash", y, self._plan(plan, len(y)))
 
     def _at_limits(self, theta, y, plan) -> tuple[NDArray, ...]:
-        """Return per-row counts, collapsed repeated value (or NaN), light-tail mask and hard-edge mask.
-
-        Limits are mutually exclusive per row in the order: repeated value, tail at 0, skew at +/-1.
-        """
+        """Return per-row counts, collapsed repeated value (or NaN), light-tail mask and hard-edge mask."""
         location, scale, skew, tail = theta.T
-        frequency = plan.weights.provenance.contract.semantics == "frequency"
-        counts = plan.multiplier if frequency else np.ones(len(y))
+        counts = plan.weights.geometry_values
         ended = np.abs(skew) > _AT_END
         # A law collapses at its median when scale hits its floor, or at its edge spike (width
         # proportional to Jones and Pewsey's sigma) when skew reaches an end with tail > 1.
@@ -202,29 +197,31 @@ class SHASHLSS(
         if plan.observation.bounds is not None:
             inside &= plan.observation.bounds.side == 0
         value = np.where(closed, _repeated(y, counts * inside, centre, reach), np.nan)
-        light = np.isnan(value) & (tail < _LIGHT)
-        light &= tail * tail * counts[light].sum() <= 9.0
-        return counts, value, light, ended & np.isnan(value) & ~light
+        return counts, value, np.isnan(value) & (tail < _LIGHT), np.isnan(value) & ended
 
     def limited_rows(self, theta: NDArray, y: NDArray, plan) -> NDArray[np.bool_]:
-        """Return a ``(rows, 4)`` mask of parameters at a limit disclosed by :meth:`limit_notes`.
+        """Return a ``(rows, 4)`` mask of where the law is near a limit :meth:`limit_notes` can disclose.
 
-        Marks all four parameters on a collapsed repeated value, ``skew`` and ``tail`` at
-        ``tail -> 0``, ``skew`` at ``+/-1``, and ``scale`` at ``scale_floor``.
+        Marks all four parameters on a collapsed repeated value, ``skew`` and ``tail`` near
+        ``tail = 0``, and ``skew`` at ``+/-1``.
         """
         _, value, light, hard = self._at_limits(theta, y, plan)
-        shut, floored = ~np.isnan(value), theta[:, 1] <= 1.01 * self.scale_floor
-        return np.column_stack((shut, shut | floored, shut | light | hard, shut | light))
+        shut = ~np.isnan(value)
+        return np.column_stack((shut, shut, shut | light | hard, shut | light))
 
     def limit_notes(
-        self, theta: NDArray, y: NDArray, plan, log_likelihood: float
+        self, theta: NDArray, y: NDArray, plan, log_likelihood: float, *, lost: NDArray, names=()
     ) -> tuple[str, ...]:
-        """Return one warning message for each active parameter limit and the rows it affects."""
-        del log_likelihood
+        """Return one warning message for each limit at which ``skew`` or ``tail`` is ``lost``, and for a repeated value."""
+        del log_likelihood, names
         counts, value, light, hard = self._at_limits(theta, y, plan)
         notes, shut = [], ~np.isnan(value)
-        # Omit the light-tail note where scale sits at scale_floor, which causes the apparent lightness.
-        light &= theta[:, 1] > 1.01 * self.scale_floor
+        light &= lost[:, 3]
+        # Omit light-tail notes where scale sits at scale_floor, which causes the apparent lightness.
+        above = theta[:, 1] > 1.01 * self.scale_floor
+        faint = above & lost[:, 2] & ~(shut | light | hard)
+        hard &= lost[:, 2] & ~light
+        light &= above
 
         def among(rows):
             return f"{counts[rows].sum():.6g} of {counts.sum():.6g}"
@@ -246,6 +243,13 @@ class SHASHLSS(
                 "error there and skew has no effect; read location (the median), scale, "
                 "predict() and quantiles instead, with draws and intervals keeping tail at its "
                 "fitted value."
+            )
+        if faint.any():
+            notes.append(
+                f"tail is close to 0 (median {np.median(theta[faint, 3]):.3g}) in {among(faint)} "
+                "rows, where skew hardly changes the distribution: skew has no usable standard "
+                "error there (left blank). Read location (the median), scale, tail, predict() "
+                "and quantiles instead, with draws and intervals keeping skew at its fitted value."
             )
         for end, side in ((1.0, "below"), (-1.0, "above")):
             rows = hard & (theta[:, 2] * end > 0.0)

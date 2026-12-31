@@ -24,6 +24,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
@@ -39,12 +40,15 @@ from superglm.distributional._common import row_index
 from superglm.distributional.families.gb2 import GB2LSS
 from superglm.distributional.families.generalized_gamma import GeneralizedGammaLSS
 from superglm.distributional.families.generalized_pareto import GeneralizedParetoLSS
+from superglm.distributional.families.log_logistic import LogLogisticLSS
+from superglm.distributional.families.lomax import LomaxLSS
 from superglm.distributional.families.tweedie import (
     _compound_poisson_parameters,
     _poisson_terms,
     _series_blocks,
     _SeriesBlock,
 )
+from superglm.distributional.families.zeros import _ZeroFamily
 from superglm.distributional.family import (
     AtomFamily,
     ClassFamily,
@@ -474,18 +478,33 @@ def _poisson_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64
     return (response - mean) * (2.0 * below - 1.0) + mean * (2.0 * chance - spread)
 
 
-def _zero_part_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
-    """Return CRPS for a zero-inflated or hurdle law from its base law's CRPS ``C(y)``.
+def _zero_part_crps(
+    family: Any,
+    y: NDArray,
+    theta: NDArray,
+    order: int | None = None,
+    threshold: float | None = None,
+) -> NDArray[np.float64]:
+    """Return CRPS for a zero-inflated or hurdle law from its base law's CRPS ``C_t(y)``.
 
-    On ``y >= 0`` the survival function is ``k * S_base(y)``, which yields
-    ``CRPS(y) = k * C(y) + (1 - k) * (y - k * C(0))``.
+    Above ``start = max(threshold, 0)``, ``S(z) = k * S_base(z)`` gives
+    ``k * C_start(max(y, start)) + (1 - k) * (max(y - start, 0) - k * C_start(start))``.
+    Because the law puts no mass below 0, responses below 0 add ``max(-max(y, threshold), 0)``
+    (or ``-y`` without a threshold). Returns ``inf`` wherever the base score diverges.
+    When ``order`` is given, evaluates the base score with ``crps_numeric`` at that node count.
     """
     response, parameters = _validated_scoring_inputs(y, theta)
     _, base, kept = family._parts(parameters)
-    law = family.base
+    law, start = family.base, threshold if threshold is not None and threshold > 0.0 else 0.0
     own = _CLOSED_FORMS.get(type(law).__name__, crps_numeric)
-    none = own(law, np.zeros(len(response)), base)
-    return kept * own(law, response, base) + (1.0 - kept) * (response - kept * none)
+    if order is not None:
+        own = partial(crps_numeric, n_nodes=order, threshold=start or None)
+    below = np.maximum(-np.maximum(response, -np.inf if threshold is None else threshold), 0.0)
+    above = np.maximum(response - start, 0.0)
+    none = own(law, np.full(len(response), start), base)
+    with np.errstate(invalid="ignore"):
+        score = kept * own(law, start + above, base) + (1.0 - kept) * (above - kept * none)
+    return np.where(np.isposinf(none), np.inf, below + score)
 
 
 def _gamma_mixture_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
@@ -676,8 +695,17 @@ def _positive_score_tail(
     This is a local tail formula, not a certificate for black-box quadrature.
     """
     eps = np.finfo(np.float64).eps
-    if type(family) is GeneralizedParetoLSS:
+    if type(family) is LogLogisticLSS:
+        # With u = S(z), z = scale * ((1 - u) / u)^(1/shape): an incomplete beta integral.
+        scale, shape = theta.T
+        a, b = gap, 1.0 / shape
+        above = special.expit(-shape * np.log(endpoint / scale))
+        value = scale * b * special.beta(a, b) * special.betainc(a, b, above)
+        error = value * (128 * eps * (1.0 + np.abs(shape * np.log(endpoint / scale))))
+    elif type(family) in (GeneralizedParetoLSS, LomaxLSS):
         psi, xi = theta.T
+        if type(family) is LomaxLSS:
+            psi, xi = psi / xi, 1.0 / xi
         # Remove response units before multiplying by a tiny shape: xi*B can
         # underflow although the dimensionless xi*(B/psi) is representable.
         log_base = np.log1p(xi * (endpoint / psi))
@@ -819,13 +847,15 @@ def crps_numeric(
     unweighted path and ``+inf`` scores zero. Probit panels split at ``F(y)``
     and ``F(threshold)``, with up to three doublings of ``n_nodes`` as a
     convergence diagnostic (not a rigorous enclosure). Omitted tails are
-    bounded from finite predictive variance or explicit GPD and negative-Q GG
-    formulas; tail and panel budgets are 1/4 and 1/2 of ``sqrt(eps)`` times
+    bounded from finite predictive variance or explicit GPD, Lomax, log-logistic and
+    negative-Q GG formulas; tail and panel budgets are 1/4 and 1/2 of ``sqrt(eps)`` times
     ``max(IQR, distance from the clamped median, current score)``.
 
     A law without an established tail bound raises ``NotImplementedError``;
     an unresolved evaluation raises ``ValueError``. Negative-Q GG has infinite
-    CRPS exactly when ``sigma*abs(Q) >= 2``.
+    CRPS when ``sigma * abs(Q) >= 2``, Lomax and log-logistic when
+    ``shape <= 1/2``, and ``GB2LSS`` when its upper tail index is at most
+    ``1/2``. Hurdle and zero-inflated laws are scored from their base law.
     """
     if not isinstance(family, DistributionFunctionFamily):
         raise NotImplementedError(
@@ -861,14 +891,21 @@ def crps_numeric(
 
     gap = np.full(n, 2.0)
     corrected = np.full(n, type(family) is GeneralizedParetoLSS)
-    if type(family) in (GeneralizedGammaLSS, GB2LSS):
-        q = parameters[:, 2]
-        if type(family) is GB2LSS:
+    if isinstance(family, _ZeroFamily):
+        return _zero_part_crps(family, response, parameters, order, threshold)
+    if type(family) in (GeneralizedGammaLSS, GB2LSS, LogLogisticLSS, LomaxLSS):
+        heavy: Any = True
+        if type(family) is GeneralizedGammaLSS:
+            q = parameters[:, 2]
+            if np.any((q != 0) & (np.abs(q) < 1e-8)):
+                raise ValueError(
+                    "numeric CRPS tail is unresolved for the near-zero-Q approximation"
+                )
+            gap, heavy = _generalized_gamma_tail_gap(parameters), q < 0
+        elif type(family) is GB2LSS:
             gap = 2.0 - 1.0 / upper_index(*parameters[:, 1:].T)
-        elif np.any((q != 0) & (np.abs(q) < 1e-8)):
-            raise ValueError("numeric CRPS tail is unresolved for the near-zero-Q approximation")
         else:
-            gap = _generalized_gamma_tail_gap(parameters)
+            gap = 2.0 - 1.0 / parameters[:, 1]
         divergent = gap <= 0
         if np.any(divergent):
             scores = np.full(n, np.inf)
@@ -882,7 +919,7 @@ def crps_numeric(
                 )
             return scores
         # Infinite second moment, not infinite CRPS.
-        corrected = (type(family) is GB2LSS or q < 0) & (gap <= 1.5)
+        corrected = heavy & (gap <= 1.5)
 
     support = getattr(law, "response_support", None)
     if support is not None and support.upper is not None and support.lower is not None:

@@ -109,9 +109,10 @@ class LomaxLSS(
         return (
             "SuperLSS LomaxLSS fit: the responses have no heavier tail than an exponential "
             f"distribution, so the tail shape has no finite estimate for {listed} and its "
-            "standard error is blank. Predictions and simulated totals are unaffected (draws "
-            "hold the shape at its fitted value); use GammaLS(), which includes the "
-            "exponential distribution, to estimate the scale with finite standard errors."
+            "standard error is blank; the standard error of scale on those rows takes the "
+            "shape as fitted. Predictions and simulated totals are unaffected (draws hold "
+            "the shape at its fitted value); use GammaLS(), which includes the exponential "
+            "distribution, to estimate the scale with finite standard errors."
         )
 
     def _law_rows(self, y, plan):

@@ -395,7 +395,12 @@ def test_responses_crowded_at_zero_end_with_the_right_centiles(family):
     model = sg.SuperLSS(family, location=[]).fit(pd.DataFrame({"row": np.arange(3000)}), y)
     best = stats.chi2.logpdf(y, 1).sum()
     assert model.result_.log_likelihood > best - 0.5
+    # Location and scale run off and have zero published variance; power keeps its standard error
+    # with them left free in the curvature.
+    error = np.sqrt(np.diag(model.covariance_))
+    assert error[1] == 0.0 and 0.007 < error[2] < 0.02
     row = pd.DataFrame({"row": [0]})
+    assert model.posterior_bounds(row, ("parameter", "power"), n_draws=50)["sd"][0] > 0.0
     for level in (0.1, 0.5, 0.9):
         found = model.predict_quantile(row, level)[0]
         assert np.mean(y <= found) == pytest.approx(level, abs=0.03)
@@ -443,6 +448,101 @@ def test_rows_at_a_limit_are_counted_named_and_held(kind):
     for level in (0.25, 0.5, 0.75):
         below = np.mean(drawn <= model.predict_quantile(rows, level), axis=0)
         np.testing.assert_allclose(below, level, atol=0.03)
+
+
+def test_a_crowded_group_too_small_to_tell_its_scale_from_infinite_says_so():
+    """A crowded group stopping at a finite scale whose log SE exceeds 2 must still carry the Box-Cox limit warning and blank quantile bounds.
+
+    If this fails, users get a misleading scatter warning or no warning at all, and finite intervals where the data cannot distinguish the scale from unbounded.
+    """
+    rng = np.random.default_rng(2)
+    y = np.r_[np.exp(0.2 * rng.normal(size=600)), rng.normal(size=300) ** 2]
+    X = pd.DataFrame({"g": np.repeat(["a", "b"], [600, 300])})
+    terms = {name: [sg.cat("g")] for name in ("location", "scale", "power")}
+    model = sg.SuperLSS(LMS, **terms).fit(X, y)
+    _, scale, power = model.predict_parameters(X[-1:]).to_numpy()[0]
+    assert 2.0 < scale * power < 100.0
+    (note,) = model.result_.warnings
+    assert "300 of 900 rows the responses crowd towards 0" in note and "'scale:g'" in note
+    with pytest.warns(sg.NonEstimablePredictionWarning, match="1 row"):
+        bounds = model.posterior_bounds(X.iloc[[0, -1]], ("quantile", 0.9), n_draws=50)
+    assert np.isnan(bounds["sd"]).tolist() == [False, True]
+
+
+def test_a_loose_scale_near_the_limit_is_named_blank_and_held():
+    """A small sample crowded towards 0 whose link SE exceeds 2 must warn, blank quantile intervals and hold the law in predictive draws.
+
+    If this fails, normal draws of the loose scale send the drawn 95th centile far above the fitted quantile with no warning.
+    """
+    y, X = np.random.default_rng(248).normal(size=60) ** 2, pd.DataFrame({"row": np.arange(60)})
+    model = sg.SuperLSS(LMS, location=[]).fit(X, y)
+    (note,) = model.result_.warnings
+    assert "60 of 60 rows the responses crowd towards 0" in note and "'scale:(intercept)'" in note
+    with pytest.warns(sg.NonEstimablePredictionWarning):
+        bounds = model.posterior_bounds(X[:1], ("quantile", 0.95), n_draws=50)
+        drawn = np.quantile(model.posterior_predictive(X[:1], 4000), 0.95)
+    assert np.isnan(bounds["sd"][0])
+    assert drawn == pytest.approx(model.predict_quantile(X[:1], 0.95)[0], rel=0.1)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_wide_scale_the_rows_determine_keeps_every_error(method):
+    """Pins that a wide scale (scale * power > 1) determined by shared location and power keeps its standard errors without a warning.
+
+    Failure means a group whose scale is well identified by the likelihood has its standard error blanked or its power standard error distorted.
+    """
+    rng = np.random.default_rng(0)
+    width, frame = (
+        np.repeat([0.15, 3.0], [800, 150]),
+        pd.DataFrame({"g": ["a"] * 800 + ["b"] * 150}),
+    )
+    below = stats.norm.cdf(-1 / width)
+    y = (1 + width * stats.norm.ppf(below + (1 - below) * rng.uniform(size=950))) ** 2
+    model = getattr(sg.SuperLSS(LMS, location=[], scale=[sg.cat("g")]), method)(frame, y)
+    assert model.result_.warnings == ()
+    errors = model.predict_link(frame[-1:], se_fit=True)[1].to_numpy()[0]
+    np.testing.assert_allclose(errors, [0.01062, 0.08840, 0.03904], rtol=0.02)
+
+
+@pytest.mark.parametrize("base", ["a", "b"])
+@pytest.mark.parametrize("own_power", [True, False], ids=["own powers", "one power"])
+def test_a_lone_reading_leaves_the_other_groups_their_errors(own_power, base):
+    """A single-observation level at the Box-Cox limit must blank only itself and any diverging level, leaving healthy groups their standard errors under any reference.
+
+    If this fails, healthy groups lose their standard errors alongside a lone observation.
+    """
+    laws = (
+        [(10.0, 0.3, 1.5), (12.0, 0.33, 1.35)]
+        if own_power
+        else [(10.0, 0.3, 3.0), (12.0, 0.33, 2.7)]
+    )
+    rng = np.random.default_rng(3 if own_power else 123)
+    low = 1e-4
+    y = [LMS.quantile(rng.uniform(low, 1 - low, 150), np.tile(law, (150, 1))) for law in laws]
+    y = np.r_[1000.0 if own_power else 50.0, np.concatenate(y)]
+    frame = pd.DataFrame({"g": ["a"] + ["b"] * 150 + ["c"] * 150})
+    names = ("location", "scale", "power") if own_power else ("location", "scale")
+    model = sg.SuperLSS(LMS, **{name: [sg.cat("g", base=base)] for name in names})
+    model.fit_reml(frame, y)
+    with pytest.warns(sg.NonEstimablePredictionWarning):
+        errors = model.predict_link(frame.drop_duplicates(), se_fit=True)[1].to_numpy()
+    assert np.isnan(errors[0, :2]).all()
+    known = [[0.02217, 0.07184], [0.02562, 0.08511]] if own_power else [[0.0884, 0.438]]
+    np.testing.assert_allclose(errors[1 : 1 + len(known), :2], known, rtol=0.02)
+
+
+@pytest.mark.pins_behaviour
+def test_draws_of_a_small_crowded_sample_keep_to_its_fit():
+    """Pins that predictive draws hold the whole row at its fitted law when Box-Cox location and scale are at their limit.
+
+    If only scale were held, drawing location and power would push the drawn 95th centile well above the fitted quantile.
+    """
+    y = np.random.default_rng(37).normal(size=100) ** 2
+    model = sg.SuperLSS(LMS, location=[]).fit(pd.DataFrame({"row": np.arange(100)}), y)
+    row = pd.DataFrame({"row": [0]})
+    drawn = np.quantile(model.posterior_predictive(row, 4000), 0.95)
+    assert drawn == pytest.approx(model.predict_quantile(row, 0.95)[0], rel=0.1)
 
 
 def test_a_repeated_value_is_named_and_the_floor_note_stays_away():

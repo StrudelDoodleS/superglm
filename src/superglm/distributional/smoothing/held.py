@@ -9,10 +9,10 @@ non-log scale-link contribution to that curvature; ``held_step`` and
 ``HeldStep`` build their Newton step, coupling response and Hessian reduction;
 ``HeldPace`` and ``least_held_step`` scale, cap and accelerate steps;
 ``slopes_left`` records terminal likelihood slopes, quadratic bends and
-informed subspaces for the final covariance refit; ``held_log_determinant``
-extracts the held columns' share of ``log|H|`` from an unheld fit; and
-``lacks_a_peak`` flags bounded parameters whose likelihood needs the
-criterion's curvature at refit.
+(``informed``) the directions the rows leave without an estimate;
+``held_log_determinant`` extracts the held columns' share of ``log|H|`` from an
+unheld fit; and ``lacks_a_peak`` flags bounded parameters whose likelihood needs
+the criterion's curvature at refit.
 
 Not here: selecting which columns are held and scaling their link moves
 (``distributional.layout.with_held``), holding or tilting them inside the
@@ -75,7 +75,7 @@ levels.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -83,17 +83,25 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import eigh
 
-from superglm.distributional.family import DistributionalFamily, ParameterSpec
+from superglm.distributional._score import _group_limits
+from superglm.distributional.family import DistributionalFamily
 from superglm.distributional.layout import (
+    OPEN_ROLES,
+    UNMOVED,
     PredictorState,
     StackedLayout,
-    _link_moves,
+    is_spread,
     link_products,
+    moving_only,
     predictor_values,
+    unpenalised,
 )
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.solver import DenseSolverResult
-from superglm.solvers._structured.arrow import Matrix, without
+from superglm.distributional.solver.derivatives import transform_natural_derivatives
+from superglm.distributional.walls import LOOSE_END
+from superglm.solvers._structured.arrow import Arrow, Matrix, turned, without
+from superglm.solvers.rank import decompose_gram
 
 # Maximum Newton step for a held coefficient, measured on the link scale.
 _LONGEST_STEP = 2.0
@@ -104,14 +112,20 @@ _LEAST_STEP = 0.001
 # (b, c > 0), the information at a finite peak is twice its log-likelihood gain over the limit,
 # so 0.1 corresponds to at most 0.05 log-likelihood units above the limit.
 _NO_INFORMATION = 0.1
-# Floor on curvature per squared maximum row link change when estimating per-row variance:
-# prevents rows with link change under a tenth of the maximum from being flagged unestimated.
-_NONE_AT_ALL = 0.01 * _NO_INFORMATION
-# Minimum weighted mean-square link change (unit max change) considered nonzero; ten times
-# the base ridge in ``_link_moves``.
-_UNMOVED = 1e-9
 # Relative margin above a family's lower scale bound below which the scale is treated as at its floor.
 _AT_FLOOR = 0.01
+# Variance inflation factor (diagonal curvature times diagonal inverse) above which updating
+# the inverse loses half its digits, so the remaining block is factored directly instead.
+_INFLATED = 1e4
+# Squared-change share (one tenth of the largest move) below which a row along a flat or
+# negative-curvature axis counts as following only by a trace and keeps its standard error.
+_TRACE = 0.01
+# Leverage threshold (scaled by geometry weight) above which a single observation alone sets
+# its own level in the first parameter.
+_ALONE = 0.99
+# Maximum log-ratio distance from the rows' median scale within which a held scale is treated
+# as staying near the shared starting scale rather than having run off.
+_STAYS = 0.5
 # Minimum non-log link curvature share relative to ``j^2``; smaller values move SEs by under 1e-3.
 _BENT = 0.001
 # Fraction of the previous step below which Newton steps are judged to be contracting towards a peak.
@@ -276,7 +290,7 @@ def bent_link(
     (where ``j = 1``).
     """
     found = np.zeros((len(layout.held),) * 2)
-    for q, state, at, _ in _scales(layout):
+    for q, state, at in _held_scales(layout):
         link: Any = state.link  # The Link protocol leaves deriv2_inverse optional.
         own = eta[:, q]
         first = link.deriv_inverse(own)
@@ -288,19 +302,16 @@ def bent_link(
     return found
 
 
-def _scales(
-    layout: StackedLayout, columns: NDArray[np.bool_] | None = None
-) -> Iterator[tuple[int, PredictorState, NDArray[np.intp], NDArray[np.intp]]]:
-    """Yield ``(predictor_index, state, held_positions, local_columns)`` for held spread columns.
-
-    When ``columns`` is given, it replaces ``layout.of_scale`` as the boolean mask over ``held``.
-    """
-    held, chosen = np.array(layout.held), layout.of_scale if columns is None else columns
+def _held_scales(
+    layout: StackedLayout,
+) -> Iterator[tuple[int, PredictorState, NDArray[np.intp]]]:
+    """Yield ``(predictor_index, state, held_positions)`` per parameter with held scale columns."""
+    held = np.array(layout.held)
     for q, state in enumerate(layout.predictors):
         own = np.arange(state.coefficient_slice.start, state.coefficient_slice.stop)
-        at = np.flatnonzero(chosen & np.isin(held, own))
+        at = np.flatnonzero(layout.of_scale & np.isin(held, own))
         if at.size:
-            yield q, state, at, held[at] - own[0]
+            yield q, state, at
 
 
 def at_one_level(
@@ -327,7 +338,7 @@ def at_one_level(
     def median(rows: NDArray[np.float64]) -> np.float64:
         return np.quantile(rows, 0.5, weights=weights, method="inverted_cdf")
 
-    for q, state, _, _ in _scales(layout):
+    for q, state, _ in _held_scales(layout):
         scale, lower = median(state.link.inverse(eta[:, q])), family.parameters[q].support.lower
         if scale - (lower or 0.0) < _AT_FLOOR * scale:
             return start
@@ -343,135 +354,290 @@ def slopes_left(
     family: DistributionalFamily,
     layout: StackedLayout,
     fit: DenseSolverResult,
+    response: NDArray[np.float64],
+    plan: Any,
     held: HeldStep | None = None,
 ) -> StackedLayout:
-    """Return ``layout`` with terminal ``held_slopes``, ``held_bend`` and ``held_informed`` for ``fit``.
+    """Return ``layout`` updated with terminal ``held_slopes``, ``held_bend``, ``lost`` and ``informed``.
 
-    For an interior held coefficient, records its raw penalised-likelihood score so
-    that refitting with the tilted objective keeps ``fit`` stationary. When ``held``
-    is given (the step read at ``fit``), records ``held_bend`` as the excess of
-    ``held.curvature`` over the profile likelihood curvature and derives
-    ``held_informed`` from that curvature. For a parameter with no finite upper
-    support bound, marks a column ``nan`` when its uncentred or centred unit-link
-    information falls below ``_NO_INFORMATION``, or for an intercept when its
-    residual variance at both zero inputs and input means exceeds
-    ``1 / _NO_INFORMATION``. Bounded-support parameters rely on wall checks and are
-    never marked ``nan``; held scales and precisions likewise stay finite and have
-    unestimated directions handled through ``informed``.
+    For held columns, records the raw penalised-likelihood score so refitting
+    with the tilted objective keeps ``fit`` stationary, and when ``held`` is
+    given (and not materially concave) records ``held_bend`` as the excess of
+    ``held.curvature`` over the profile likelihood curvature. Delegates
+    unestimated-direction detection for both held and unheld columns to
+    :func:`informed`, which records them in ``lost`` and ``informed``.
     """
-    _, _, curvature = held_response(layout, fit, determinant_inverse(layout, fit))
-    bend = None
-    moves = layout.held_moves
-    assert moves is not None
-    # Omit the anchor where the criterion curves materially downwards, avoiding indefinite
-    # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
-    if (
-        held is not None
-        and np.linalg.eigvalsh(moves.T @ held.curvature @ moves)[0] > -_NO_INFORMATION
-    ):
-        curvature, bend = held.curvature, held.curvature - curvature
-    slopes = fit.terminal_score[list(layout.held)] if fit.held is None else fit.held[0]
-    # A column's own diagonal sees only its rows; the centred move also sees the intercept's rows.
-    own = np.diag(curvature) * np.diag(moves) ** 2
-    centred = moves.T @ curvature @ moves
-    at_limit = np.minimum(own, np.diag(centred)) < _NO_INFORMATION
-    # A factor's reference level has no indicator column, so its loss shows up in intercept variance.
-    # Invert in centred move coordinates so large-origin columns (such as dates) do not mask others.
-    seen = ~at_limit
-    at_means = np.linalg.pinv(centred * np.outer(seen, seen), hermitian=True)
-    variance = moves @ at_means @ moves.T
-    unknown = np.minimum(np.diag(variance), np.diag(at_means)) * _NO_INFORMATION > 1.0
-    at_limit |= unknown & np.isin(
-        layout.held, [state.intercept_index for state in layout.predictors]
-    )
-    spreads = _spreads(family, layout)
-    at_limit &= ~(_bounded(family, layout) | spreads)
-    # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
-    # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
-    # Without ``held``, derivatives could not be formed so no bend or informed projection is set.
-    return replace(
-        layout,
-        held_slopes=tuple(np.where(at_limit, np.nan, slopes).tolist()),
-        held_bend=None if bend is None else (bend, fit.coefficients[list(layout.held)]),
-        held_informed=None
-        if bend is None and layout.held_scales
-        else informed(family, layout, fit, curvature, spreads),
-    )
+    if layout.held:
+        at, bend, moves = list(layout.held), None, layout.held_moves
+        assert moves is not None
+        # Omit the anchor where the criterion curves materially downwards, avoiding indefinite
+        # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
+        # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
+        # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
+        if (
+            held is not None
+            and np.linalg.eigvalsh(moves.T @ held.curvature @ moves)[0] > -_NO_INFORMATION
+        ):
+            own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
+            bend = held.curvature - own, fit.coefficients[at]
+        slopes = fit.terminal_score[at] if fit.held is None else fit.held[0]
+        layout = replace(layout, held_slopes=tuple(slopes.tolist()), held_bend=bend)
+    return informed(family, layout, fit, response, plan)
 
 
 def informed(
     family: DistributionalFamily,
     layout: StackedLayout,
     fit: DenseSolverResult,
-    curvature: NDArray[np.float64],
-    spreads: NDArray[np.bool_],
-) -> NDArray[np.float64] | None:
-    """Return the projection onto data-informed held directions, or ``None`` if all are informed.
+    response: NDArray[np.float64],
+    plan: Any,
+) -> StackedLayout:
+    """Return ``layout`` with ``lost`` and ``informed`` where rows leave a parameter without an estimate.
 
-    Evaluated across the ``spreads`` columns of ``held`` (scales and precisions). A row's
-    scale or precision is unestimated when the variance of its log value — or, near a
-    family's lower support bound, the variance of the link itself — exceeds
-    ``1 / _NO_INFORMATION``. Directions in the null space of the informed rows'
-    design columns affect only unestimated rows regardless of factor coding.
-    Projecting those directions out orthogonally in ``held_metric`` holds
-    unestimated rows fixed while leaving every informed row's link move unchanged.
+    Evaluates unpenalised columns after the first parameter using the fit's joint
+    curvature, with all other coefficients free. A scale, dispersion, precision,
+    size, shape or tail has no estimate on rows whose link variance exceeds
+    ``1 / _NO_INFORMATION`` (or whose curvature is non-positive); on rows marked
+    near a limit by ``family.limited_rows``, any parameter after the first has no
+    estimate where its link standard error exceeds ``LOOSE_END`` (or curvature is
+    non-positive). Parameters bounded above and unconverged fits are judged only
+    on ``limited_rows``.
+
+    Directions changing only unestimated rows are recorded in ``lost`` regardless
+    of coding and removed from the covariance (``holds``). They stay in the
+    curvature (``drops``) so other standard errors allow for them, except on a
+    converged fit when they carry no curvature or when an unpenalised direction
+    of the first parameter moves only those rows away from a family limit; a
+    shared first parameter is read with them free. First-parameter directions
+    ended at a limit or set by a single scatter-free observation join ``lost``
+    through :func:`_lone`.
     """
-    found, eta = np.eye(len(layout.held)), fit.eta
-    assert eta is not None and layout.held_moves is not None and layout.held_metric is not None
-    for q, state, at, columns in _scales(layout, spreads):
-        its = np.ix_(at, at)
-        moves, metric = layout.held_moves[its], layout.held_metric[its]
-        scale, lower = state.link.inverse(eta[:, q]), family.parameters[q].support.lower or 0.0
-        unit = np.abs(state.link.deriv_inverse(eta[:, q]) / scale)
-        unit[scale - lower < _AT_FLOOR * scale] = 1.0
-        values, vectors = np.linalg.eigh(moves.T @ curvature[its] @ moves)
-        variance = np.zeros(state.design.n)
-        # A unit vector in ``moves`` changes any row's link by at most sqrt(len(at)).
-        for axis in np.flatnonzero(values < _NO_INFORMATION * len(at) * np.max(unit) ** 2):
-            own = np.zeros(state.coefficient_slice.stop - state.coefficient_slice.start)
-            own[columns] = moves @ vectors[:, axis]
-            change = (unit * predictor_values(state, own)) ** 2
-            if (largest := float(np.max(change))) > _UNMOVED:
-                variance += change / max(values[axis], _NONE_AT_ALL * largest)
-        known = variance * _NO_INFORMATION <= 1.0
-        if known.all():
+    free, judged, limited = unpenalised(layout), [], getattr(family, "limited_rows", None)
+    chosen = np.isin(np.arange(layout.n_coefficients), layout.held)
+    assert fit.theta is not None
+    near = np.zeros(fit.theta.shape, dtype=np.bool_)
+    if limited is not None:
+        near = limited(fit.theta, response, plan)
+    if getattr(family, "response_support", None) is not None:
+        for state, parameter in zip(layout.predictors[1:], family.parameters[1:], strict=True):
+            own = np.flatnonzero(free[state.coefficient_slice])
+            read = fit.converged and parameter.support.upper is None
+            read &= parameter.role in OPEN_ROLES
+            if own.size and (read or near[:, state.parameter_index].any()):
+                judged.append((state, parameter, own, read))
+                chosen[own + state.coefficient_slice.start] = True
+    if not judged:
+        return layout
+    at, eta = np.flatnonzero(chosen), fit.eta
+    assert eta is not None
+    curvature, holds, drops = _curvature_of(layout, fit, at), np.eye(len(at)), np.eye(len(at))
+    ended, loose = np.zeros((2, len(response)), dtype=np.bool_)
+    level = layout.predictors[0]
+    ways: list[NDArray[np.float64]] = []
+    for state, parameter, columns, read in reversed(judged):
+        its = np.searchsorted(at, columns + state.coefficient_slice.start)
+        q, moves = state.parameter_index, _unit_moves(state, columns)
+        its_near = near[:, q]
+        own = moves[columns].T @ _following(curvature, curvature[:, its], its) @ moves[columns]
+        open_, flat = _open_rows(state, parameter, moves, own, eta[:, q], its_near, read)
+        if not open_.any() or not (lost := moving_only(state, moves, open_)[0]).shape[1]:
             continue
-        lost = np.eye(len(at))
-        if known.any():
-            beside, products = _link_moves(state, columns, known.astype(np.float64))
-            shares, vectors = np.linalg.eigh(products)
-            lost = np.linalg.solve(moves, beside @ vectors[:, shares < _UNMOVED])
-        # Directions changing no row at all are collinear columns, not unestimated scales;
-        # use an absolute threshold because one unestimated row has a small share among many.
-        shares, vectors = np.linalg.eigh(lost.T @ metric @ lost)
-        lost = lost @ (vectors / np.sqrt(np.maximum(shares, _UNMOVED)))[:, shares > _UNMOVED]
-        kept, back = np.eye(len(at)) - lost @ lost.T @ metric, np.linalg.inv(moves)
-        # Zero out columns left nonzero by rounding alone so they register as dropped.
-        gone = np.max(np.abs(kept @ back), axis=0) < _UNMOVED * np.max(np.abs(back), axis=0)
-        found[its] = np.where(gone, 0.0, moves @ kept @ back)
-    return None if np.array_equal(found, np.eye(len(found))) else found
+        ways.append(np.zeros((layout.n_coefficients, lost.shape[1])))
+        ways[-1][state.coefficient_slice] = moves @ lost
+        # Drop an unmarked lost direction from the curvature if an unpenalised first-parameter
+        # direction moves only these rows (so their mean/scale keeps its error with it held); a
+        # shared first parameter is read with the lost direction free.
+        own_moves = _unit_moves(level, np.flatnonzero(free[level.coefficient_slice]))
+        follows = moving_only(level, own_moves, open_)[0].shape[1] > 0
+        gone = open_ & fit.converged & (flat | (follows & ~its_near))
+        block = np.ix_(its, its)
+        for turn, rows in ((holds, open_), (drops, gone)):
+            if rows.any():
+                lost, others, products = moving_only(state, moves, rows)
+                back = np.linalg.inv(moves[columns])
+                left = back - lost @ (lost.T @ products @ back)
+                # Zero out columns that now change no row, by rounding or collinearity, so they
+                # register as dropped: rounding alone could make their curvature negative.
+                now, before = (np.sum(m * ((others + products) @ m), axis=0) for m in (left, back))
+                turn[block] = np.where(now < UNMOVED * before, 0.0, moves[columns] @ left)
+        curvature = turned(curvature, its, drops[block])
+        ended |= open_ & its_near
+        if is_spread(parameter):
+            # A smoothing search starts held scales at the rows' median; a lone observation that
+            # stayed near that scale keeps its first-parameter error, while one that ran off loses it.
+            scale = fit.theta[:, q]
+            start = np.quantile(scale, 0.5, weights=plan.weights.values, method="inverted_cdf")
+            stays = np.abs(np.log(scale / start)) < _STAYS
+            loose |= open_ & ~(stays & (set(at[its]) <= set(layout.held_scales)))
+    if not ways:
+        return layout
+    ended &= near[:, 0]
+    lone = _lone(family, layout, fit, response, plan, loose & ~ended, ended)
+    ways.append(np.zeros((layout.n_coefficients, lone.shape[1])))
+    ways[-1][layout.predictors[0].coefficient_slice] = lone
+    return replace(layout, lost=np.hstack(ways), informed=(at, holds, drops))
 
 
-def _held_of(
-    family: DistributionalFamily, layout: StackedLayout, chosen: Callable[[ParameterSpec], bool]
-) -> NDArray[np.bool_]:
-    """Return a boolean mask over ``held`` for parameters accepted by ``chosen``."""
-    columns = [
-        state.coefficient_slice
-        for state, parameter in zip(layout.predictors, family.parameters, strict=True)
-        if chosen(parameter)
-    ]
-    return np.array([any(own.start <= at < own.stop for own in columns) for at in layout.held])
+def _unit_moves(state: PredictorState, columns: NDArray[np.intp]) -> NDArray[np.float64]:
+    """Return one column move per entry of ``columns``, changing no training row's link by more than 1.
+
+    When the predictor has an intercept, each column is centred at the midpoint of its range so
+    no origin or unit affects the scaling. Ranges come from ``_group_limits`` directly, without
+    a pass per level.
+    """
+    beside = int(state.intercept_index is not None)
+    low, high = np.zeros((2, state.design.p + beside))
+    for group, block in zip(state.groups, state.design.group_matrices, strict=True):
+        its = slice(beside + group.start, beside + group.end)
+        if np.any((columns >= its.start) & (columns < its.stop)):
+            low[its], high[its] = _group_limits(block, None, None, False)
+    low, high = low[columns], high[columns]
+    centre = np.where(low < high, beside * (0.5 * low + 0.5 * high), 0.0)
+    reach = np.maximum(high - centre, centre - low)
+    reach[reach == 0.0] = 1.0  # The intercept, or a column of zeros.
+    moves = np.zeros((state.design.p + beside, len(columns)))
+    moves[columns, np.arange(len(columns))] = 1.0 / reach
+    moves[0] -= centre / reach
+    return moves
+
+
+def _following(
+    whole: Any, across: NDArray[np.float64], at: NDArray[np.intp]
+) -> NDArray[np.float64]:
+    """Return the curvature of ``at``, with columns ``across``, every other coefficient following."""
+    rest = np.setdiff1d(np.arange(len(whole)), at)
+    found = across[at]
+    if rest.size:
+        others = decompose_gram(whole[np.ix_(rest, rest)], allow_indefinite=True)
+        found = found - across[rest].T @ others.solve(across[rest])
+    return 0.5 * (found + found.T)
+
+
+def _curvature_of(
+    layout: StackedLayout, fit: DenseSolverResult, at: NDArray[np.intp]
+) -> NDArray[np.float64]:
+    """Return the Schur curvature on ``at`` (containing all held columns), other columns eliminated.
+
+    Restores unheld curvature on ``layout.held`` from ``fit.held`` and adds ``held_bend``.
+    Updates the terminal pseudo-inverse via ``without(inverse, at)`` to avoid refactoring; when
+    variance inflation exceeds ``_INFLATED`` on a dense unconstrained fit (where inverse updating
+    cancels digits), factors the complement block directly with :func:`_following`.
+    """
+    whole, inverse = fit.terminal_penalized_curvature, fit.terminal_pseudo_inverse()
+    held, across = np.searchsorted(at, layout.held), np.array(whole[:, at])
+    if fit.held is not None:
+        across[:, held], across[list(layout.held)] = fit.held[1], fit.held[1][at].T
+    keeps = np.all(np.diag(across[at]) * inverse.diagonal()[at] < _INFLATED)
+    if keeps or isinstance(whole, Arrow) or fit.coefficient_face is not None:
+        found, across[at] = across[at], 0.0
+        found = found - across.T @ (without(inverse, at) @ across)
+    else:
+        found = _following(whole, across, at)
+    if layout.held_bend is not None:
+        found[np.ix_(held, held)] += layout.held_bend[0]
+    return 0.5 * (found + found.T)
+
+
+def _open_rows(
+    state: PredictorState,
+    parameter: Any,
+    moves: NDArray[np.float64],
+    curvature: NDArray[np.float64],
+    eta: NDArray[np.float64],
+    near: NDArray[np.bool_],
+    read: bool,
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Return ``(open_rows, flat_rows)`` for training rows without an estimate or without curvature.
+
+    Rows in ``near`` are judged on the link against ``LOOSE_END``. Other rows are judged only
+    when ``read`` is true, against ``1 / _NO_INFORMATION``. Spread parameters are judged on their
+    logarithm at the estimate and one standard error up the link, so a lower support bound
+    neither inflates a valid standard error nor hides a missing estimate.
+    """
+    unit = np.ones(len(eta))
+    if is_spread(parameter):
+        unit = np.abs(state.link.deriv_inverse(eta) / state.link.inverse(eta))
+    flat, variance = np.zeros(len(eta), dtype=np.bool_), np.zeros(len(eta))
+    # A unit vector in ``moves`` changes any row's link by at most sqrt(len(curvature)).
+    enough = max(_NO_INFORMATION * max(1.0, np.max(unit)) ** 2, np.any(near) / LOOSE_END**2)
+    if np.linalg.eigvalsh(curvature)[0] >= enough * len(curvature):
+        return flat, flat
+    # Generalised eigenproblem per mean-square link change (solved by whitening): axes are
+    # coding-invariant and separate thin levels from healthy ones. Collinear columns are dropped.
+    shares, axes = np.linalg.eigh(link_products(state, moves, np.full(len(eta), 1.0 / len(eta))))
+    axes = axes[:, shares > UNMOVED] / np.sqrt(shares[shares > UNMOVED])
+    # Zero columns (such as a parameter that is all offset) move no row, leaving nothing to judge.
+    if not axes.size:
+        return flat, flat
+    values, vectors = np.linalg.eigh(axes.T @ curvature @ axes)
+    vectors = axes @ vectors
+    hidden = len(eta) * np.finfo(np.float64).eps * np.max(np.abs(values))
+    for axis in np.flatnonzero(values < enough * len(eta) * len(values)):
+        change = predictor_values(state, moves @ vectors[:, axis])
+        if values[axis] > hidden:
+            variance += change**2 / values[axis]
+        else:
+            # Non-positive or rounding-hidden curvature means no peak; rows moving by at most a
+            # tenth of the largest change along this axis follow only by a trace and stay healthy.
+            flat |= change**2 > max(_TRACE * np.max(change**2), UNMOVED)
+    away = flat | (variance * unit**2 * _NO_INFORMATION > 1.0)
+    if is_spread(parameter):
+        # On a lower support bound the logarithm is flat, so its local variance looks small
+        # whatever the data say. Checking one standard error up the link catches missing estimates.
+        with np.errstate(over="ignore"):
+            above = state.link.inverse(eta + np.sqrt(variance)) / state.link.inverse(eta)
+        away |= np.log(above) ** 2 * _NO_INFORMATION > 1.0
+    return np.where(near, flat | (variance > LOOSE_END**2), read & away), flat
+
+
+def _lone(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    fit: DenseSolverResult,
+    response: NDArray[np.float64],
+    plan: Any,
+    loose: NDArray[np.bool_],
+    ended: NDArray[np.bool_],
+) -> NDArray[np.float64]:
+    """Return full-rank first-parameter directions without a usable standard error, by column.
+
+    Combines directions moving only ``ended`` limit rows with directions set by a single
+    ``loose`` observation whose spread ran off. Loose rows are weighted by their own
+    first-parameter curvature (so hurdle zeros and uninformative censored rows contribute zero,
+    and frequency weight ``k`` counts as ``k`` observations); any row with leverage above
+    ``_ALONE`` per observation yields its coefficient response direction, which moves no other
+    informative row.
+    """
+    level, at = layout.predictors[0], np.flatnonzero(loose)
+    moves = _unit_moves(level, np.flatnonzero(unpenalised(layout)[level.coefficient_slice]))
+    found = moves @ moving_only(level, moves, ended)[0]
+    if not at.size:
+        return found
+    assert fit.theta is not None and fit.eta is not None
+    natural = family.evaluate_natural(
+        response[at], fit.theta[at], plan.take(at), derivative_order=2
+    )
+    links = tuple(state.link for state in layout.predictors)
+    moved = transform_natural_derivatives(natural, fit.eta[at], links, theta=fit.theta[at])
+    weight = np.zeros(len(loose))
+    weight[at] = moved.curvature_packed[:, 0]
+    ways = moves @ moving_only(level, moves, loose)[0]
+    values, vectors = np.linalg.eigh(link_products(level, ways, weight))
+    ways = ways @ (vectors[:, values > 0.0] / np.sqrt(values[values > 0.0]))
+    change = np.array([predictor_values(level, way)[at] for way in ways.T]).reshape(-1, len(at))
+    share = weight[at] * np.sum(change**2, axis=0)
+    alone = share > _ALONE * plan.weights.geometry_values[at]
+    return np.hstack((found, ways @ change[:, alone]))
 
 
 def _bounded(family: DistributionalFamily, layout: StackedLayout) -> NDArray[np.bool_]:
     """Return a boolean mask over ``held`` for parameters with a finite upper support bound."""
-    return _held_of(family, layout, lambda parameter: parameter.support.upper is not None)
-
-
-def _spreads(family: DistributionalFamily, layout: StackedLayout) -> NDArray[np.bool_]:
-    """Return a boolean mask over ``held`` for scales and precisions (which diverge on scatter-free rows)."""
-    return layout.of_scale | _held_of(family, layout, lambda own: own.role == "precision")
+    columns = [
+        state.coefficient_slice
+        for state, parameter in zip(layout.predictors, family.parameters, strict=True)
+        if parameter.support.upper is not None
+    ]
+    return np.array([any(own.start <= at < own.stop for own in columns) for at in layout.held])
 
 
 def lacks_a_peak(
@@ -479,8 +645,8 @@ def lacks_a_peak(
 ) -> bool:
     """Return whether the profile likelihood at ``fit`` lacks positive curvature in a bounded parameter.
 
-    Checked for upper-bounded parameters that ``slopes_left`` never marks as
-    ``nan``. Numerically zero eigenvalues from collinear columns are ignored.
+    Checked for upper-bounded parameters, which ``informed`` judges only near a limit. Numerically zero
+    eigenvalues from collinear columns are ignored.
     """
     own, moves = _bounded(family, layout), layout.held_moves
     if not np.any(own):

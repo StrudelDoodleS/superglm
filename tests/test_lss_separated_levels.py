@@ -1075,9 +1075,8 @@ def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
     """An all-zero level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would produce exploding mean intervals (around 1e159) and make ``portfolio()`` fail instead of being held like ``cat()``.
 
     With ``by_size=True``, the unshrunk effect sits in the negative binomial size predictor where
-    the all-zero level has no finite estimate; in that unshrunk coding a converged fit with any
-    group at the size limit blanks the size standard error in every group rather than only in the
-    all-zero one, so standard-error parity is checked on the mean predictor.
+    the all-zero level has no finite estimate; only that level's size standard error is blank in
+    either coding, while every other level matches ``cat()``.
     """
     rng = np.random.default_rng(5)
     X = pd.DataFrame({"lev": np.repeat(list("ABCDE"), 200)})
@@ -1099,11 +1098,10 @@ def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
         read.append((ends, error, book.held_rows))
     factor, effect = read
     assert effect[2] == factor[2] == ({"mean": 1, "theta": 1} if by_size else {"mean": 1})
-    known = slice(1) if by_size else slice(None)
-    np.testing.assert_array_equal(np.isnan(effect[1][:, known]), np.isnan(factor[1][:, known]))
+    np.testing.assert_array_equal(np.isnan(effect[1]), np.isnan(factor[1]))
     assert np.isnan(effect[0][2, 1:]).all() and np.isfinite(effect[0][[0, 1, 3, 4]]).all()
     np.testing.assert_allclose(effect[0], factor[0], rtol=1e-4, atol=1e-5)
-    np.testing.assert_allclose(effect[1][:, known], factor[1][:, known], rtol=1e-3)
+    np.testing.assert_allclose(effect[1], factor[1], rtol=1e-3)
 
 
 def test_a_level_of_an_unshrunk_effect_with_only_censored_rows_is_disclosed():

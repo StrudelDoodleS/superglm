@@ -1500,8 +1500,8 @@ def test_repeated_indefiniteness_without_fisher_finishes_and_discloses(discrete)
     assert telemetry.requested_source == "observed"
     assert telemetry.actual_source == "nearest_semidefinite"
     assert telemetry.fallback_count == 1
-    assert len(model.result_.warnings) == 1
-    assert "nearest positive semidefinite" in model.result_.warnings[0]
+    curved, stopped = model.result_.warnings
+    assert "nearest positive semidefinite" in curved and "did not converge" in stopped
     assert model.result_.curvature_telemetry.actual_source == "nearest_semidefinite"
     # The published curvature is the projected observed curvature, so it is
     # semidefinite and the covariance is finite.
@@ -1608,6 +1608,26 @@ def test_no_ascent_direction_stops_at_the_accepted_iterate_and_discloses(
         findings and "could not find any step that improved the fit" in findings[0].interpretation
     )
     assert "coefficient_curvature='fisher'" in findings[0].actions[0].question
+
+
+def test_a_smoothing_search_without_an_ascent_direction_tells_its_stop_once(monkeypatch) -> None:
+    """A ``fit_reml()`` stop with no ascent direction must emit one ``ConvergenceWarning`` matching ``result_.warnings``.
+
+    If this fails, users receive two duplicate stop warnings for the same failed fit.
+    """
+    from superglm.diagnostics.convergence import ConvergenceWarning
+    from superglm.distributional.solver import solver as solver_module
+
+    def refuse(*args, **kwargs):
+        raise solver_module.DenseSolverError("unable to construct a certified ascent direction")
+
+    monkeypatch.setattr(solver_module, "_solve_coefficient_direction", refuse)
+    frame, response, _, _ = _fixture()
+    model = SuperLSS(GaussianLS(), location=["x"], scale=["z"])
+    with pytest.warns(ConvergenceWarning, match="found no ascent direction") as said:
+        model.fit_reml(frame, response)
+    assert model.result_.warnings == tuple(str(each.message) for each in said)
+    assert len(said) == 1
 
 
 def _small_gaussian_reml_model() -> tuple[SuperLSS, pd.DataFrame, np.ndarray]:

@@ -339,6 +339,33 @@ def test_a_frame_without_rows_is_answered_without_rows(name):
     assert [answer.shape for answer in answers] == [(0,)] * 5
 
 
+def test_a_frame_without_rows_has_empty_bounds_and_its_levels_checked():
+    """Zero-row inputs to ``posterior_bounds()`` must return empty bounds (while validating arguments), and ``predict_quantile()`` must reject invalid probability levels even on zero rows.
+
+    If this fails, empty scoring batches crash with a shape error or silently accept invalid quantile levels.
+    """
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 50)})
+    y = X["x"] + np.random.default_rng(3).normal(size=50)
+    model, none = SuperLSS(GaussianLS(), location=["x"]).fit(X, y), X.iloc[:0]
+    rows = model.posterior_bounds(X, "mean", n_draws=10)
+    for quantity in ("mean", ("quantile", 0.5), ("cdf", 2.0), ("parameter", "scale")):
+        bounds, drawn = model.posterior_bounds(none, quantity, n_draws=10, return_draws=True)
+        pd.testing.assert_frame_equal(bounds, rows.iloc[:0])
+        assert drawn.shape == (10, 0)
+    with pytest.raises(ValueError, match="strictly inside"):
+        model.predict_quantile(none, 1.3)
+    past = model.posterior_draws(5)
+    model.fit(X, y + 1.0)
+    for frame, how, words in (
+        (none.rename(columns={"x": "z"}), {}, "missing required columns"),
+        (none, {"offsets": {"wrong": np.zeros(0)}}, "unknown offset"),
+        (none, {"draws": past}, "different fit"),
+        (none, {"chunk_rows": 0}, "chunk_rows"),
+    ):
+        with pytest.raises(ValueError, match=words):
+            model.posterior_bounds(frame, "mean", **how)
+
+
 @pytest.mark.parametrize("name", sorted(LAWS))
 def test_the_density_over_a_window_is_the_difference_of_the_cdf(name):
     model, X = _fitted(name)

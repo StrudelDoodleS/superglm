@@ -74,7 +74,7 @@ from superglm.distributional.kernels._curvature_direction import (
     curvature_second_direction,
     packed_tuples,
 )
-from superglm.distributional.kernels._declared_adapter import ScalarJetResult
+from superglm.distributional.kernels._declared_adapter import ScalarJetResult, probabilities
 from superglm.distributional.kernels.zeros import (
     BLOCK_ROWS,
     BaseRows,
@@ -659,7 +659,7 @@ class _ZeroFamily(
 
     def quantile(self, p, theta: NDArray) -> NDArray[np.float64]:
         """Return the smallest ``y`` with ``P(Y <= y) >= p``, equal to 0 up to ``P(Y = 0)``."""
-        return self._at_level(p, theta, self.base.quantile)
+        return self._at_level(probabilities(p, len(theta)), theta, self.base.quantile)
 
     def draw(self, u, theta: NDArray) -> NDArray[np.float64]:
         """Return one simulated response per row from uniform draws ``u``, using ``base.draw`` when available."""

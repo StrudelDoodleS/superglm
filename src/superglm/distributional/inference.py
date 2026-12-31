@@ -332,9 +332,10 @@ def compute_joint_inference(
         covariance = np.array(rule_free.terminal_pseudo_inverse(), dtype=np.float64)
         covariance = 0.5 * (covariance + covariance.T)
         before = kept(rule_free, "terminal_data_curvature"), _influence(rule_free)
-    if layout.held_informed is not None:
-        # Zero variance along unestimated scale directions so draws keep them fixed, in any coding.
-        covariance = turned(covariance, np.array(layout.held), layout.held_informed.T)
+    if layout.informed is not None:
+        # Zero variance along unestimated directions so draws keep them fixed, in any coding.
+        columns, holds, _ = layout.informed
+        covariance = turned(covariance, columns, holds.T)
     influence = _counting(_influence(result), result, counted)
     if (curved := counter_curvature(layout, result, inverse)) is not None:
         influence = curved.flattened(influence, inverse, kept(result, "penalty"))

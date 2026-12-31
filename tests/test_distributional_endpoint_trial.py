@@ -303,7 +303,9 @@ def test_a_stalled_finish_keeps_the_plateau_earned_after_a_rejection(monkeypatch
     search.outer_config = DistributionalEFSConfig(outer="efs+finish")
     search.mode = loop._OUTER_MODES["efs+finish"]
     search.estimated_names = (_X,)
-    search.layout = SimpleNamespace(held=(), held_slopes=None, held_bend=None, held_informed=None)
+    search.layout = SimpleNamespace(
+        held=(), held_slopes=None, held_bend=None, lost=None, informed=None
+    )
     search.history = []
     search.initial_lambdas = {_X: 1.0}
     search.initial_objective = 20.0

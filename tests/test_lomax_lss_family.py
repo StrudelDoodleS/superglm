@@ -362,8 +362,8 @@ def test_nonfinite_tail_posterior_is_disclosed(family):  # noqa: F811
         model.posterior_bounds(frame.iloc[:2], ("expected_shortfall", 0.9), draws=draws)
     bounds = model.posterior_bounds(frame.iloc[:2], _layer, draws=draws)
     assert np.isfinite(bounds.to_numpy()).all()
-    with pytest.raises((ValueError, NotImplementedError), match="variance|tail|finite"):
-        crps_numeric(family, 1.0, np.array([[2.0, 0.75]]))
+    # The score is finite at a tail index above one half, though the law has no mean.
+    assert np.isfinite(crps_numeric(family, 1.0, np.array([[2.0, 0.75]]))).all()
     # The facade preserves +inf from an explicitly infinite-mean parameter state.
     pred = model.predict(frame.iloc[:2], offsets={"shape": np.full(2, -10.0)})
     assert np.isposinf(pred).all()

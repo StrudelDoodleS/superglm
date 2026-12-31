@@ -19,8 +19,9 @@ from scipy import optimize, special
 import superglm as sg
 from superglm.distributional import model as model_module
 from superglm.distributional.posterior import link_standard_errors
-from superglm.distributional.smoothing import derivatives, loop, newton
+from superglm.distributional.smoothing import derivatives, held, loop, newton
 from superglm.distributional.smoothing.held import HeldPace, HeldStep, slopes_left
+from superglm.distributional.solver.solver import _holding
 
 
 def _normal():
@@ -310,6 +311,23 @@ def test_a_floor_under_the_scale_changes_no_standard_error(floor):
     assert (sigma, error) == pytest.approx((0.5, 0.5 / 60**0.5), rel=6.5e-3)
 
 
+@pytest.mark.parametrize("base", ["a", "b"])
+def test_a_scale_just_above_its_floor_keeps_its_error(base):
+    """A well-determined scale just above ``scale_floor`` must keep its standard error ``sigma / sqrt(2 (n - 1))`` under either reference.
+
+    If this fails, a group whose real spread sits just above the floor has its scale standard error falsely blanked.
+    """
+    rng = np.random.default_rng(1)
+    narrow, wide = rng.normal(size=600), rng.normal(size=400)
+    y = np.r_[0.01006 * (narrow - narrow.mean()) / narrow.std(), 3.0 + 0.5 * wide]
+    frame = pd.DataFrame({"g": np.repeat(["a", "b"], [600, 400])})
+    terms = {"location": [sg.cat("g", base=base)], "scale": [sg.cat("g", base=base)]}
+    fitted = sg.SuperLSS(sg.GaussianLS(), **terms).fit_reml(frame, y)
+    sigma = float(fitted.predict_parameters(frame[:1])["scale"].iloc[0])
+    error = link_standard_errors(fitted._model, frame[:1])[0, 1] * (sigma - 0.01)
+    assert error == pytest.approx(sigma / (2 * 599) ** 0.5, rel=2e-2)
+
+
 @pytest.mark.parametrize(
     ("family", "seed"), [(sg.GaussianLS(), 6), (sg.GammaLS(), 2)], ids=["gaussian", "gamma"]
 )
@@ -425,8 +443,10 @@ def test_the_last_refit_is_anchored_only_where_the_criterion_curves_upwards(curv
     family = sg.GaussianLS()
     model = sg.SuperLSS(family, location=["x"], scale=["x"]).fit_reml(frame, rng.normal(size=60))
     state = model._model._fit_state
-    held = SimpleNamespace(curvature=np.diag([1.0, curve]))
-    left = slopes_left(family, state.layout, state.solver_result, held)
+    held = SimpleNamespace(curvature=np.diag([1.0, curve]), gradient=np.zeros(2))
+    rows = state.retained_rows
+    plan = family.bind_likelihood(rows.response, rows.likelihood_weights, rows.observation)
+    left = slopes_left(family, state.layout, state.solver_result, rows.response, plan, held)
     assert (left.held_bend is not None) == anchored
 
 
@@ -812,3 +832,380 @@ def test_a_size_beside_groups_of_one_or_two_rows_is_mgcvs():
     # Reference size and group-effect spread from mgcv:
     # gam(y ~ s(g, bs = "re"), family = nb(), method = "REML").
     assert (size, _spread(fitted, "g", "mean")) == pytest.approx((2.370859, 0.3422597), rel=1e-3)
+
+
+def _at_a_limit(name):
+    """Return ``(family, first, limited, y)`` for three groups of 300 rows, the first at the limit."""
+    rng = np.random.default_rng(764)
+    if name == "size":
+        mild = [rng.negative_binomial(k, k / (k + 3.0), 300) for k in (2, 4)]
+        return sg.NegativeBinomialLS(), "mean", "theta", np.r_[rng.binomial(6, 0.5, 300), *mild]
+    heavy = [scale * rng.pareto(shape, 300) for scale, shape in ((3.0, 3.0), (2.0, 2.5))]
+    return sg.LomaxLSS(), "scale", "shape", np.r_[rng.gamma(3.0, 1.0, 300), *heavy]
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("name, clock", [("size", []), ("size", ["clock"]), ("tail", [])])
+def test_a_level_at_its_limit_blanks_only_itself_whatever_the_reference(name, clock, method):
+    """A size or tail factor with one level at its limit must blank only that level's standard error and keep the other levels' errors identical under every reference.
+
+    If this fails, choosing the limit level as reference blanks every other level's standard error and posterior interval, or a large-origin covariate distorts them.
+    """
+    family, first, limited, y = _at_a_limit(name)
+    seconds = 5e5 + np.random.default_rng(1).uniform(-0.5, 0.5, 900)
+    frame = pd.DataFrame({"g": _named(np.repeat(np.arange(3), 300)), "clock": seconds})
+    rows, errors = frame.drop_duplicates("g").assign(clock=5e5), []
+    for base in rows["g"]:
+        terms = {each: [sg.cat("g", base=base), *clock] for each in (first, limited)}
+        with pytest.warns(sg.ConvergenceWarning):
+            fitted = getattr(sg.SuperLSS(family, **terms), method)(frame, y.astype(float))
+        with pytest.warns(sg.NonEstimablePredictionWarning, match="1 row"):
+            errors.append(link_standard_errors(fitted._model, rows))
+        assert fitted.posterior_bounds(rows[1:], ("quantile", 0.9), n_draws=50)["sd"].min() > 0
+    assert np.isnan(errors[0]).tolist() == [[False, True], [False, False], [False, False]]
+    np.testing.assert_allclose(
+        errors[1:], [errors[0]] * 2, rtol=2e-3
+    )  # The clock's origin costs digits.
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+@pytest.mark.parametrize("readings", [[3.3], [3.3, 3.3]], ids=["one", "two equal"])
+def test_a_scale_on_its_floor_has_no_error_and_stops_no_other(readings, method):
+    """A level whose scale sits on ``scale_floor`` with no scatter must blank its own scale error (and its mean error on a single observation) without affecting other levels or raising on ``posterior_bounds``.
+
+    If this fails, users see a spurious floor-set error or a crash on quantile intervals, or other groups lose accuracy under a different reference.
+    """
+    rng = np.random.default_rng(764)
+    y = np.exp(np.r_[1.0 + 0.5 * rng.normal(size=300), 1.4 + 0.6 * rng.normal(size=300)])
+    frame = pd.DataFrame({"g": _named(np.repeat(np.arange(3), [300, 300, len(readings)]))})
+    rows, y = frame.drop_duplicates(), np.r_[y, readings]
+
+    def fitted(base, kept):
+        terms = {name: [sg.cat("g", base=base)] for name in ("mean", "scale")}
+        model = sg.SuperLSS(sg.GeneralizedGammaLSS(), **terms)
+        return getattr(model, method)(frame[:kept], y[:kept])
+
+    without = link_standard_errors(fitted("k0000", 600)._model, rows[:2])
+    for base, level in (("k0000", "1"), ("k0002", "reference level")):
+        with pytest.warns(sg.ConvergenceWarning, match=rf"no estimate for 'scale:g\[{level}\]'\."):
+            model = fitted(base, len(y))
+        assert len(model.result_.warnings) == 1  # A smaller scale_floor would change nothing.
+        with pytest.warns(sg.NonEstimablePredictionWarning, match="1 row"):
+            errors = link_standard_errors(model._model, rows)
+        np.testing.assert_allclose(errors[:2], without, rtol=2e-3)
+        assert np.isnan(errors[2]).tolist() == [len(readings) == 1, True, False]
+        with pytest.warns(sg.NonEstimablePredictionWarning, match="1 row"):
+            spread = model.posterior_bounds(rows, ("quantile", 0.9), n_draws=50)["sd"]
+        assert np.isfinite(spread).tolist() == [True, True, False]
+
+
+@pytest.mark.parametrize("family", [sg.GaussianLS(), sg.SHASHLSS()], ids=["normal", "shash"])
+def test_each_note_is_about_its_own_rows(family):
+    """A single-observation level beside a group near ``scale_floor`` must produce separate warnings, each counting only its own rows.
+
+    If this fails, the ``scale_floor`` warning miscounts the lone row and omits the scatter warning explaining why its errors are blank.
+    """
+    rng = np.random.default_rng(23)
+    y = np.r_[3.0, 0.02 * rng.normal(size=200), 0.5 * rng.normal(size=200)]
+    frame = pd.DataFrame({"g": _named(np.repeat(np.arange(3), [1, 200, 200]))})
+    model = sg.SuperLSS(family, location=[sg.cat("g")], scale=[sg.cat("g")]).fit(frame, y)
+    scatter, floor = model.result_.warnings
+    assert "no estimate for 'scale:g[0]'." in scatter
+    assert "200 of 401 rows" in floor and "Refit with a smaller scale_floor" in floor
+
+
+def test_a_floor_under_every_row_or_below_real_scatter_gets_the_floor_note_alone():
+    """When ``scale_floor`` sits above real scatter in every row or one group, only the ``scale_floor`` warning must be emitted.
+
+    If this fails, ``fit_reml()`` emits a duplicate no-scatter warning alongside advice to lower ``scale_floor``.
+    """
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({"g": _named(np.repeat(np.arange(2), 200))})
+    for spread in ([1e-4, 1e-4], [1.0, 1e-3]):
+        y = np.repeat(spread, 200) * rng.normal(size=400)
+        model = sg.SuperLSS(sg.GaussianLS(), location=[sg.cat("g")], scale=[sg.cat("g")])
+        model.fit_reml(frame, y)
+        (note,) = model.result_.warnings
+        assert "Refit with a smaller scale_floor" in note
+
+
+def test_a_verdict_does_not_depend_on_the_pass_that_ended_the_search(monkeypatch):
+    """Ending a REML search on a gradient pass must form one Hessian pass before blanking a held parameter's standard error.
+
+    If this fails, a thin-group Box-Cox fit blanks a well-determined power standard error depending on which pass ended the search.
+    """
+    read_held = loop._SmoothingSearch._read_held
+
+    def after_a_gradient_pass(search):
+        ended, search.endgame_outcome, search.entry = search.endgame_outcome, None, None
+        layout = read_held(search)
+        search.endgame_outcome = ended
+        return layout
+
+    monkeypatch.setattr(loop._SmoothingSearch, "_read_held", after_a_gradient_pass)
+    rng = np.random.default_rng(0)
+    group, x = rng.integers(0, 200, 400), rng.uniform(size=400)
+    level = 1 + np.sin(4 * x) / 2 + 0.5 * rng.normal(size=200)[group]
+    frame = pd.DataFrame({"x": x, "g": group.astype(str)})
+    model = sg.SuperLSS(sg.BoxCoxTLSS(False), location=[sg.s("x", k=6), sg.re("g")])
+    fitted = model.fit_reml(frame, np.exp(level + 0.3 * rng.normal(size=400)))
+    assert fitted.result_.warnings == ()
+    assert link_standard_errors(fitted._model, frame[:1])[0, 2] == pytest.approx(0.217, rel=0.05)
+
+
+@pytest.mark.pins_behaviour
+def test_a_slope_saved_as_nan_reads_as_zero():
+    """Pins that models saved before 0.47 with ``NaN`` entries in ``held_slopes`` still yield finite penalised scores."""
+    layout = SimpleNamespace(
+        held=(1,), held_slopes=(np.nan,), held_bend=None, informed=None, n_coefficients=2
+    )
+    known = {"score_data": np.ones(2), "score_penalized": np.ones(2), "penalty": np.zeros((2, 2))}
+    geometry = SimpleNamespace(data_curvature=np.eye(2), formation=None, **known)
+    found = _holding(SimpleNamespace(layout=layout), geometry, np.zeros(2))
+    np.testing.assert_array_equal(found.score_penalized, [1.0, 1.0])
+
+
+@pytest.mark.pins_behaviour
+def test_a_fit_stopped_early_is_not_judged_by_its_curvature():
+    """Pins that an unconverged fit stopped at ``max_inner_iter`` is returned unconverged without a post-fit refit that would report convergence."""
+    flat = np.random.default_rng(4).uniform(-1, 1, 3000)
+    model = sg.SuperLSS(sg.SHASHLSS(), location=[])
+    model.fit(pd.DataFrame({"row": flat}), flat, max_inner_iter=3)
+    assert not model.result_.converged and model.result_.n_inner_iter == 3
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-1, 1, 400)
+    model = sg.SuperLSS(sg.StudentTLSS(), mean=["x"])
+    model.fit(pd.DataFrame({"x": x}), 1 + 3 * x + rng.normal(size=400), max_inner_iter=2)
+    assert not model.result_.converged and model.result_.n_inner_iter == 2
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_size_slope_is_blank_only_where_the_likelihood_has_no_peak(method):
+    """A negative binomial size slope must blank errors only on underdispersed rows where the likelihood has no finite peak, not where an extreme covariate sits on a finite slope.
+
+    If this fails, underdispersed rows keep spurious size errors or a single large covariate value blanks every row's size error.
+    """
+    x = np.repeat([0.0, 1.0, 11.0], [600, 100, 10])
+    y = np.r_[np.tile([0.0, 1.0, 2.0, 3.0, 5.0, 7.0], 100), np.tile([2.0, 4.0], 55)]
+    with pytest.warns(sg.ConvergenceWarning, match="110 of 710 rows .* Poisson limit"):
+        fitted = getattr(sg.SuperLSS(sg.NegativeBinomialLS(), theta=["x"]), method)(
+            pd.DataFrame({"x": x}), y
+        )
+    with pytest.warns(sg.NonEstimablePredictionWarning, match="2 rows"):
+        errors = link_standard_errors(fitted._model, pd.DataFrame({"x": [0.0, 1.0, 11.0]}))[:, 1]
+    assert errors[0] == pytest.approx(0.1207, rel=3e-3) and np.isnan(errors[1:]).all()
+
+    rng = np.random.default_rng(0)
+    x = np.r_[60.0, rng.normal(size=899)]
+    size = np.minimum(np.exp(0.3 + 0.6 * x), 1e8)
+    y = rng.poisson(3.0 * rng.gamma(size) / size).astype(float)
+    fitted = getattr(sg.SuperLSS(sg.NegativeBinomialLS(), theta=["x"]), method)(
+        pd.DataFrame({"x": x}), y
+    )
+    errors = link_standard_errors(fitted._model, pd.DataFrame({"x": [-1.0, 0.0, 1.0]}))[:, 1]
+    assert np.all((errors > 0.05) & (errors < 0.2))
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_rows_a_family_calls_near_a_limit_are_judged_by_their_error(method, monkeypatch):
+    """Rows flagged by ``limited_rows`` must be blanked only where their link standard error exceeds ``LOOSE_END``, leaving other levels' errors unchanged under any reference.
+
+    If this fails, ``limited_rows`` blanks well-determined groups or shrinks other parameters' standard errors by dropping curvature.
+    """
+    rng, group = np.random.default_rng(3), np.repeat(np.arange(3), 300)
+    y = np.exp(rng.normal(size=900) - 0.6 * rng.exponential(size=900))
+    frame = pd.DataFrame({"g": _named(group)})
+    rows = frame.drop_duplicates()
+
+    def errors(base):
+        terms = {"scale": [sg.cat("g", base=base)], "shape": []}
+        model = sg.SuperLSS(sg.GeneralizedGammaLSS("location"), location=[], **terms)
+        return link_standard_errors(getattr(model, method)(frame, y)._model, rows)
+
+    def marked(self, theta, response, plan):
+        return np.column_stack([np.zeros(900, dtype=bool), group == 0, np.zeros(900, dtype=bool)])
+
+    whole = errors("k0000")
+    monkeypatch.setattr(sg.GeneralizedGammaLSS, "limited_rows", marked, raising=False)
+    monkeypatch.setattr(sg.GeneralizedGammaLSS, "limit_notes", lambda *_, **__: (), raising=False)
+    np.testing.assert_array_equal(errors("k0000"), whole)
+    monkeypatch.setattr(held, "LOOSE_END", 0.01)
+    whole[0, 1] = np.nan
+    for base in ("k0000", "k0001"):
+        with pytest.warns(sg.NonEstimablePredictionWarning, match="1 row"):
+            np.testing.assert_allclose(errors(base), whole, rtol=1e-4)
+
+
+def _one_reading(case):
+    """Return ``(family, third group's readings, fit method, fit keywords)`` for ``case``."""
+    if case == "a hurdle's zeros":
+        family = sg.Hurdle(sg.LogNormalLS(), parametrisation="base")
+        return family, [2.3] + [0.0] * 6, "fit", {}
+    if case == "censored rows":
+        return sg.GeneralizedGammaLSS(), [2.3] + [1.5] * 20, "fit", {"censored": 20}
+    if case == "two pieces":
+        return sg.TwoPieceNormalLSS(), [2.3], "fit_reml", {}
+    if case == "a share":
+        return sg.BetaLSS(), [0.38], "fit_reml", {}
+    if case == "many others":
+        return sg.GeneralizedGammaLSS(), [2.3], "fit", {"rows": 5000}
+    if case == "five in one row":
+        return sg.GeneralizedGammaLSS(), [2.3], "fit", {"times": 5.0}
+    if case == "a precise group":
+        return sg.GaussianLS(), [2.3], "fit", {"spread": 0.04}
+    if case == "a scale without its role":
+        return sg.SHASHLSS(), [2.3], "fit", {}
+    if case == "a scale that runs off":
+        return sg.GammaLS(), [2.3], "fit_reml", {}
+    return sg.GaussianLS(), [2.3], case, {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["fit", "a hurdle's zeros", "censored rows", "a share", "many others", "two pieces"]
+    + ["a precise group", "a scale without its role", "a scale that runs off"]
+    + [
+        pytest.param(kept, marks=pytest.mark.pins_behaviour)
+        for kept in ("fit_reml", "five in one row")
+    ],
+)
+def test_a_mean_that_one_reading_sets_has_no_error(case):
+    """A single observation with its own runaway scale must have its mean standard error and interval blanked too, while other groups keep their errors under either reference.
+
+    Hurdle zeros and uninformative censored rows do not count as observations. Pins that ``fit_reml()`` keeps the mean error when the scale stays near the other groups' scale, and that frequency weight 5 counts as five observations.
+    """
+    family, readings, method, how = _one_reading(case)
+    rng, rows = np.random.default_rng(190), how.get("rows", 300)
+    draw = (
+        (lambda n: rng.beta(2, 3, n)) if case == "a share" else (lambda n: rng.lognormal(1, 0.4, n))
+    )
+    y = np.r_[draw(rows), draw(rows), readings]
+    y[:rows] = 3.0 + how.get("spread", 1.0) * (y[:rows] - 3.0)
+    group = np.repeat(np.arange(3), [rows, rows, len(readings)])
+    frame, times = pd.DataFrame({"g": _named(group)}), np.where(group == 2, how.get("times", 1), 1)
+    censored = (
+        {"censored": np.arange(len(y)) >= len(y) - how["censored"]} if "censored" in how else {}
+    )
+    first, second = (parameter.name for parameter in family.parameters[:2])
+    for base in ("k0000", "k0002"):
+        terms = {name: [sg.cat("g", base=base)] for name in (first, second)}
+        model = sg.SuperLSS(family, weight_semantics="frequency", **terms)
+        with pytest.warns(sg.ConvergenceWarning, match=f"no estimate for '{second}:g"):
+            getattr(model, method)(frame, y, sample_weight=times.astype(float), **censored)
+        with pytest.warns(sg.NonEstimablePredictionWarning):
+            errors = link_standard_errors(model._model, frame.drop_duplicates())[:, :2]
+            ends = model.mean_interval(frame.drop_duplicates()).to_numpy()[2, 1:]
+        kept = np.nan
+        if case in ("fit_reml", "five in one row"):  # Its scale is the others', or read five times.
+            kept = model.predict_parameters(frame[-1:])[second].iloc[0] / times[-1] ** 0.5
+        blank = np.array([[False, False], [False, False], [np.isnan(kept), True]])
+        np.testing.assert_array_equal(np.isnan(errors), blank)
+        assert np.isnan(ends).all() == blank[2, 0]
+        assert errors[2, 0] == pytest.approx(kept, rel=0.01, nan_ok=True)
+
+
+@pytest.mark.pins_behaviour
+def test_two_lone_readings_leave_the_errors_of_healthy_groups_alone():
+    """Pins that healthy groups keep their precision standard errors beside single-observation groups in ``BetaLSS``.
+
+    If this fails, a trace component of the runaway precision direction blanks healthy groups' standard errors too.
+    """
+    rng = np.random.default_rng(13)
+    g = np.repeat(list("cdab"), (1, 1, 40, 200))
+    X = pd.DataFrame({"g": g, "x": rng.uniform(-1, 1, len(g))})
+    share, precision = 1.0 / (1.0 + np.exp(0.3 * X["x"])), np.where(g == "a", 8.0, 14.0)
+    y = rng.beta(share * precision, (1.0 - share) * precision)
+    healthy, rows = np.isin(g, ["a", "b"]), pd.DataFrame({"g": ["a", "b"], "x": 0.0})
+
+    def errors(own):
+        model = sg.SuperLSS(sg.BetaLSS(), mean=["x"], precision=[sg.cat("g", base="b")])
+        return np.asarray(model.fit_reml(X[own], y[own]).predict_link(rows, se_fit=True)[1])[:, 1]
+
+    np.testing.assert_allclose(errors(np.full(len(g), True)), errors(healthy), rtol=0.01)
+
+
+def test_a_lone_reading_whose_scale_runs_off_leaves_the_shared_locations_error_alone():
+    """A single-observation group whose own scale runs off must leave a shared Box-Cox location standard error matching the fit without that group.
+
+    If this fails, dropping or mis-conditioning the runaway scale shrinks the shared location standard error by an order of magnitude.
+    """
+    g, family = np.repeat(list("cab"), (1, 60, 60)), sg.BoxCoxTLSS(heavy_tails=False)
+    X, terms = pd.DataFrame({"g": g}), {k: [sg.cat("g", base="b")] for k in ("scale", "power")}
+
+    def error(own, y):
+        model = sg.SuperLSS(family, location=[], **terms).fit_reml(X[own], y[own])
+        return np.asarray(model.predict_link(X[-1:], se_fit=True)[1])[0, 0]
+
+    for seed in (0, 3):
+        chance = np.random.default_rng(seed).uniform(size=len(g))
+        y = family.quantile(chance, np.tile([1.6, 0.3, 0.4], (len(g), 1)))
+        beside = error(np.full(len(g), True), y)
+        np.testing.assert_allclose(beside, error(g != "c", y), rtol=0.05)
+
+
+@pytest.mark.pins_behaviour
+def test_a_lone_reading_with_its_scale_on_the_floor_leaves_the_other_groups_bounds():
+    """Pins that a single-observation group whose ``SHASHLSS`` scale sits on ``scale_floor`` has a blank scale standard error while healthy groups keep finite quantile bounds.
+
+    If this fails, the flat logarithm on ``scale_floor`` hides the missing estimate, leaving that group with a spurious standard error or leaving healthy groups without finite ``posterior_bounds()``.
+    """
+    rng = np.random.default_rng(5)
+    g = np.repeat(list("cab"), (1, 60, 100))
+    X = pd.DataFrame({"g": g, "x": rng.uniform(-1, 1, len(g))})
+    y = 0.6 * X["x"] + 1.0 * (g == "a") + np.where(g == "a", 0.4, 0.9) * rng.normal(size=len(g))
+    level = [sg.cat("g")]
+    model = sg.SuperLSS(sg.SHASHLSS(), location=[*level, "x"], scale=level, tail=level)
+    rows = pd.DataFrame({"g": list("cab"), "x": 0.0})
+    model.fit_reml(X, y)
+    assert np.isnan(np.asarray(model.predict_link(rows, se_fit=True)[1])[0, 1])
+    bounds = model.posterior_bounds(rows, ("quantile", 0.9), seed=3, n_draws=200)
+    assert np.isfinite(np.asarray(bounds, dtype=float)[1:]).all()
+
+
+def test_a_lone_reading_beside_a_curve_leaves_the_others_errors_and_edf_alone():
+    """A single-observation group beside a spline must leave other groups' fixed and corrected standard errors and total EDF invariant to the reference level.
+
+    If this fails, standard errors and total EDF shift with factor coding or corrected covariance moves the unestimated level.
+    """
+    rng = np.random.default_rng(189)
+    y = np.r_[2.3, rng.lognormal(1, 0.35, 175), rng.lognormal(0.9, 0.5, 175)]
+    frame = pd.DataFrame({"g": _named(np.repeat(np.arange(3), [1, 175, 175]))})
+    frame["x"] = np.random.default_rng(42).uniform(-1, 1, 351)
+    rows, found = frame[:1].assign(x=0.0), []
+    rows = pd.concat([rows, rows.assign(g="k0001"), rows.assign(g="k0002")])
+    for base in ("k0000", "k0001"):
+        terms = [sg.cat("g", base=base), sg.s("x", k=5)]
+        with pytest.warns(sg.ConvergenceWarning, match="no estimate for 'scale:g"):
+            model = sg.SuperLSS(sg.GeneralizedGammaLSS(), mean=terms, scale=terms).fit_reml(
+                frame, y
+            )
+        spread = []
+        for kind in ("fixed", "corrected"):
+            with pytest.warns(sg.NonEstimablePredictionWarning):
+                spread.append(link_standard_errors(model._model, rows[1:], covariance=kind)[:, 1])
+                assert np.isnan(link_standard_errors(model._model, rows, covariance=kind)[0, 1])
+        found.append(np.r_[np.ravel(spread), model.result_.total_effective_df])
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-4)
+
+
+def test_an_interaction_cell_without_an_estimate_is_named_under_every_reference():
+    """An interaction cell at the Lomax exponential limit must be warned and blanked under every choice of reference levels.
+
+    If this fails, setting one parent level as reference hides the limit warning or blames an unrelated coefficient.
+    """
+    rng = np.random.default_rng(182)
+    heavy = [scale * rng.pareto(shape, 175) for scale, shape in ((4, 3), (3, 2), (1, 2))]
+    y = np.r_[rng.gamma(3.0, 1.0, 300), np.concatenate(heavy)]
+    cell = np.repeat(np.arange(4), [300, 175, 175, 175])
+    frame = pd.DataFrame({"g": _named(cell // 2), "h": _named(cell % 2)})
+    for ends in ((0, 0), (0, 1), (1, 0), (1, 1)):
+        g, h = (sg.cat(name, base=f"k000{end}") for name, end in zip("gh", ends, strict=True))
+        terms = [g, h, sg.interaction(g, h)]
+        with pytest.warns(sg.ConvergenceWarning) as said:
+            fitted = sg.SuperLSS(sg.LomaxLSS(), scale=terms, shape=terms).fit(frame, y)
+        (message,) = fitted.result_.warnings
+        assert [str(each.message) for each in said] == [message]
+        assert "no finite estimate for" in message and "shape:g:h" in message
+        with pytest.warns(sg.NonEstimablePredictionWarning, match="1 row"):
+            errors = link_standard_errors(fitted._model, frame.drop_duplicates())[:, 1]
+        assert np.isnan(errors).tolist() == [True, False, False, False]

@@ -403,10 +403,6 @@ def test_a_block_with_more_coefficients_than_the_clusters_allow_has_no_test():
 
 def _refused(kind):
     """Build a fitted model triggering refusal ``kind`` and return it with cluster labels."""
-    if kind == "indefinite_bread":
-        X, y, exposure = _separated_tweedie_fixture()
-        model = _tweedie_model().fit(X, y, sample_weight=exposure, lambdas={"mean:x#wiggle": 1.0})
-        return model, np.arange(len(y)) // 2
     X, level, clinic, rng = _patients(400)
     X["clinic"], y = clinic, rng.gamma(4.0, level / 4.0)
     rules, terms = sg.Constraint, [sg.term("dose", sg.Numeric())]
@@ -420,6 +416,9 @@ def _refused(kind):
     if kind == "not_converged":
         return model.fit(X, y, max_inner_iter=1), clinic
     model.fit_reml(X, y, retain_rows=kind != "missing_fit_state")
+    if kind == "indefinite_bread":  # Forced: which fits end on a fallback varies by platform.
+        inference = model._model.inference
+        object.__setattr__(inference, "covariance_curvature_source", "nearest_semidefinite")
     if kind == "shape_repaired":
         model.apply_shape_postfit(X)
     if kind == "editor_stale":
@@ -451,6 +450,23 @@ def test_a_fit_without_a_robust_covariance_says_why(reason):
         assert "refit" in found.message and "summary() without covariance=" in found.message
     if reason == "clustered_groups":  # By row, the same terms have one.
         assert model.sandwich_covariance().available
+
+
+def test_a_level_without_an_estimate_leaves_the_others_robust_errors_alone():
+    """A separated all-zero level must blank its own robust standard errors while leaving other levels matching the fit without it."""
+    X, y, exposure = _separated_tweedie_fixture()
+
+    def errors(regions):
+        rows, lambdas = X["region"].isin(regions).to_numpy(), {"mean:x#wiggle": 1.0}
+        frame = X[rows].reset_index(drop=True)
+        model = _tweedie_model().fit(frame, y[rows], sample_weight=exposure[rows], lambdas=lambdas)
+        at = pd.DataFrame({"x": 0.5, "region": regions})
+        robust = model.sandwich_covariance()
+        return np.asarray(model.predict_link(at, se_fit=True, covariance=robust)[1])
+
+    whole, _ = said_by(lambda: errors([*"abcd"]))
+    np.testing.assert_allclose(whole[:3], errors([*"abc"]), rtol=2e-3)
+    assert np.isnan(whole[3]).tolist() == [True, True, False]
 
 
 def test_a_result_belongs_to_one_fit_and_outlives_a_save():

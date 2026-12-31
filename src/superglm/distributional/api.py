@@ -27,7 +27,6 @@ from superglm._parallel import fit_pool
 from superglm._warn import warn_caller
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
-    lss_ill_conditioned_note,
     lss_nonconvergence_message,
 )
 from superglm.diagnostics.fit_report import FitDiagnosticReport
@@ -784,6 +783,16 @@ class SuperLSS:
                     censored=censored,
                     training_frame=training_frame,
                 )
+        message = lss_nonconvergence_message(candidate)
+        if message is not None:
+            if isinstance(self.family, ClassFamily):
+                message += (
+                    " Where a term tells the classes apart perfectly, fitted probabilities "
+                    "approach 0 or 1, log-odds effects have no finite estimate and extra "
+                    "iterations will not converge."
+                )
+            result = candidate.fitted_result
+            object.__setattr__(result, "warnings", (*result.warnings, message))
         # Install all fitted state together before any warning is raised, so a
         # warning turned into an error leaves the fit, its settings, its phase
         # snapshot, its training frame and its free-level alternate agreeing.
@@ -792,30 +801,14 @@ class SuperLSS:
         self._training_frame = training_frame
         self._fit_settings, self._given_lambdas = settings, None
         self._free_levels_model = alternate
-        # A fit whose final curvature fell back, or whose size has rows at the
-        # Poisson limit it cannot estimate, records why in result_.warnings and
-        # warns the same text, whichever method fitted it.
+        # Every fit warning (non-convergence, curvature fallback or limit disclosures) is
+        # recorded in result_.warnings and emitted once; skip texts the free-level alternate
+        # has already warned about.
+        told = () if alternate is None else alternate.result_.warnings
         for message in getattr(getattr(candidate, "fitted_result", None), "warnings", ()):
-            warnings.warn(message, ConvergenceWarning, stacklevel=3)
-        # Returned, not refused, and never silent: fit_reml warns, as its
-        # contract says. A fixed-lambda ``fit`` discloses through
-        # ``result_.converged`` and the summary's note column, and warns too
-        # when the cause is a curvature too ill-conditioned to certify a stop.
-        # and for class families, where a term can separate classes completely.
-        fitted_result = getattr(candidate, "fitted_result", None)
+            if message not in told:
+                warn_caller(message, ConvergenceWarning)
         smoothing = getattr(candidate, "smoothing", None)
-        message = lss_nonconvergence_message(candidate)
-        classes = isinstance(self.family, ClassFamily)
-        if message is not None and (
-            efs_config is not None or classes or lss_ill_conditioned_note(fitted_result)
-        ):
-            if classes:
-                message += (
-                    " Where a term tells the classes apart perfectly, fitted probabilities "
-                    "approach 0 or 1, log-odds effects have no finite estimate and extra "
-                    "iterations will not converge."
-                )
-            warnings.warn(message, ConvergenceWarning, stacklevel=3)
         if smoothing is not None:
             box = smoothing.config
             relative = bool(getattr(box, "relative_box", False))
@@ -832,7 +825,7 @@ class SuperLSS:
                 ]
             )
             if bounds is not None:
-                warnings.warn(bounds, ConvergenceWarning, stacklevel=3)
+                warn_caller(bounds, ConvergenceWarning)
         # Only on a fit the caller receives: a discarded fit (``_discarded_fit``)
         # or a fold scored and dropped (``_scored_only``) has no reader for it.
         if identification_note is not None and not (
@@ -936,6 +929,10 @@ class SuperLSS:
         scalar family except ``BetaLSS``, ``GammaMixtureLSS``, ``PoissonLS``,
         ``ZIP``, ``ZINB``, ``ZIT`` and ``Hurdle`` supports these observations;
         ``DirichletLSS`` and ``MultinomialLSS`` accept complete observations only.
+
+        A fit that does not converge is returned rather than refused, emits a
+        ``ConvergenceWarning`` and records the warning in ``result_.warnings``,
+        as :meth:`fit_reml` does.
 
         See Also
         --------
