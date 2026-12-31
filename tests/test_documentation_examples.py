@@ -80,6 +80,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "fits simulated data built in its first block and verifies the printed behaviour; "
         "executed with real APIs in test_the_related_rows_guide_runs"
     ),
+    "docs/how-to/update-with-new-rows.md": (
+        "fits and updates simulated data built in its first block across nights and pickle; "
+        "executed with real APIs in test_the_nightly_update_guide_runs"
+    ),
     "docs/how-to/model-more-than-two-classes.md": (
         "documents SuperLSS with a multiclass response; executed with real APIs in "
         "test_the_classes_guide_runs"
@@ -857,6 +861,28 @@ def test_the_related_rows_guide_runs():
     assert np.median(together.se_log_relativity) > 1.5 * np.median(apart.se_log_relativity)
     signal = next(row for row in made["signals"].summary()._coef_rows if row.is_spline)
     assert signal.wald_p > 0.05
+
+
+def test_the_nightly_update_guide_runs(tmp_path, monkeypatch):
+    """Execute every Python block of the guide in order; the model ends as one fit on the rows kept."""
+    monkeypatch.chdir(tmp_path)  # The guide saves a model.
+    path = _ROOT / "docs/how-to/update-with-new-rows.md"
+    made = {"__name__": "__main__"}
+    for index, block in enumerate(_python_blocks(path), 1):
+        exec(compile(block, f"{path}#python-{index}", "exec"), made)
+    df, model = made["df"], made["model"]
+    kept = df[(df["date"] > "2024-01-02") & (df["date"] < "2024-12-03")]
+    kept = pd.concat([kept, made["corrected"]])
+    assert kept["date"].nunique() == 240  # The window the guide names.
+    terms = [
+        superglm.s(name, knots=[*spec.fitted_knots], boundary=(spec._lo, spec._hi))
+        for name, spec in model._specs.items()
+    ]
+    whole = superglm.SuperGLM(family="gaussian", terms=terms, cluster="date", horizon=5)
+    whole.fit_reml(kept, kept["ahead"])
+    (its, own), (mean, error) = (m.predict_link(kept[::50], se_fit=True) for m in (model, whole))
+    np.testing.assert_allclose(own, error, rtol=1e-6)
+    assert np.max(np.abs(its - mean) / error) < 1e-6
 
 
 @pytest.mark.slow

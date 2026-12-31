@@ -588,11 +588,14 @@ def test_text_that_sorts_in_time_is_read_as_the_dates_it_names():
 
 
 @pytest.mark.parametrize("horizon", [None, 2])
-@pytest.mark.parametrize("kind", ["curve", "curve by factor", "surface", "curve by number"])
+@pytest.mark.parametrize(
+    "kind", ["curve", "curve by factor", "surface", "curve by number", "curve beside levels"]
+)
 def test_a_column_with_one_value_leaves_the_rest_as_without_it(kind, horizon):
     """A rate that never moved: no crash, errors as without it, and none away from its value."""
     frame, y = _related(5, clusters=20, shared=0.2)
     frame["rate"], frame["kind"] = 0.3, np.tile(list("abcd"), len(frame) // 4)
+    frame["who"] = np.random.default_rng(1).integers(0, 40, len(frame))
     v, rate = sg.s("v"), sg.s("rate", knots=[0.25, 0.5, 0.75], boundary=(0, 1))
     number, by = sg.term("rate", sg.Numeric()), sg.cat("kind")
     whole, without = {
@@ -600,8 +603,10 @@ def test_a_column_with_one_value_leaves_the_rest_as_without_it(kind, horizon):
         "curve by factor": ([v, rate, by, sg.interaction(rate, by)], [v, by]),
         "surface": ([v, rate, sg.ti("v", "rate")], [v]),
         "curve by number": ([v, number, sg.interaction(v, number)], [v]),
+        "curve beside levels": ([v, rate, sg.re("who")], [v, sg.re("who")]),
     }[kind]
-    found, expected = (_fit(frame, y, terms=terms, horizon=horizon) for terms in (whole, without))
+    options = {"horizon": horizon, "direct_solve": "gram"}
+    found, expected = (_fit(frame, y, terms=terms, **options) for terms in (whole, without))
     (mean, error), (its, own) = (m.predict_link(frame, se_fit=True) for m in (expected, found))
     np.testing.assert_allclose(own, error, rtol=1e-2)
     assert np.max(np.abs(its - mean) / error) < 1e-2

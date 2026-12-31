@@ -58,6 +58,10 @@ opt in is refused with the column name and count; on opted-in terms, single-row
 and batch scoring accept `None`, `NaN`, `pd.NA` and Polars `null` alike (see
 [Rate policies with a blank value](rate-blank-values.md)).
 
+A saved Gaussian model fitted with `fit_reml()` also holds what `update()` needs
+to refit from new rows alone (see
+[Refit a model each night from the new rows alone](update-with-new-rows.md)).
+
 > **Upgrading from 0.45 or earlier:** models pickled on 0.45 or earlier with a
 > high-cardinality `Categorical` or `RandomEffect` (>100 retained levels)
 > alongside a non-categorical term and no spline can contain a retired

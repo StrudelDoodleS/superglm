@@ -11,6 +11,7 @@ work-with-a-coding-agent
 choose-a-fitting-path
 choose-smoothing-by-holdout
 fit-related-rows
+update-with-new-rows
 specify-features
 rate-blank-values
 check-the-size-of-a-curve

@@ -106,6 +106,8 @@ Across 200 such datasets whose signal has no effect (750 dates of 30 shares, `do
 
 `horizon` counts distinct labels in sorted order, so it counts the dates that are in the data: 21 trading days stay 21 when weekends are missing. Count a calendar span (the next 7 days) in rows of the calendar only if every day is there. Labels must sort in time as dates or numbers. Text works only as ISO dates (`2024-01-31`); other text is refused.
 
+Such a model is often refitted every day; to update a Gaussian fit from the new rows alone, see [Refit a model each night from the new rows alone](update-with-new-rows.md).
+
 ### Where `horizon=` is not enough
 
 Setting `horizon=21` accounts for the 21-day overlap in the returns, not for everything else that can linger across dates. Two things still trip it up: a relation that lasts longer than the overlap, and a column that moves with the price itself. The table below tests a straight line on 600 simulated six-year markets of 21-day returns where the signal pays nothing in the long run (`docs/scripts/related_rows_study.py limits`), showing how often it is called real at the 5% level:
