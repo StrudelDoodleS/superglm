@@ -280,6 +280,15 @@ def _pieces(name: str, read: Callable[[NDArray], NDArray], axis: tuple, size: fl
     return rows
 
 
+def power_over(slope: float) -> int:
+    """NEON: Return the least ``b`` with ``slope <= 2**b``, up to rounding.
+
+    A slope fitted to data without noise lands within 5e-16 of its power of two, on one processor
+    above it and on another below: both take the same steps.
+    """
+    return math.ceil(math.log2(slope) - 1e-12)
+
+
 def _slope(model: Any, term: dict[str, Any], read: Callable[[NDArray], NDArray]) -> NDArray:
     """Return piecewise-linear rows for a ``Numeric`` term, flat past any clamping endpoint."""
     (slope, *_), (centre, *_) = _own(model, term)
@@ -302,7 +311,7 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
             held = own_blocks(model._groups, model._dm)[column].toarray()
             slope = float(np.max(np.abs(rows[:, 2])))
             far = float(np.max(np.abs(held - rows[0, 0])))
-            line = math.ldexp(far, math.ceil(math.log2(slope))) if slope else 0.0
+            line = math.ldexp(far, power_over(slope)) if slope else 0.0
         tails = [int(row[2] != 0.0) for row in rows[[0, -1]]]
         about += "a straight line"
         for k, way in ((0, "from"), (-1, "to")):

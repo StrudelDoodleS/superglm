@@ -23,7 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm import links
-from superglm.export._c_parts import Part, Parts, at, refuse
+from superglm.export._c_parts import Part, Parts, at, power_over, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
 from superglm.export.c_header import function, number, reading, table, whole_text
 
@@ -169,7 +169,7 @@ def _line(part: Part, unit: float) -> Table:
     """
     rows = part.curves[0]
     start, level, slope = rows[np.argmax(np.abs(rows[:, 2])), :3].tolist()
-    bits = math.ceil(math.log2(abs(slope) / unit)) if slope else 0
+    bits = power_over(abs(slope) / unit) if slope else 0
     cell = math.floor(math.ldexp(start, bits))
     origin = 0.0 if abs(cell) < 2**30 - 1 else math.ldexp(cell, -bits)
     cell = 0 if origin else cell

@@ -568,9 +568,11 @@ def test_a_plain_number_has_an_answer_on_every_row_it_was_fitted_on(scale, tmp_p
 
 
 @needs_cc
-@pytest.mark.parametrize("slope", [0.5, 0.75, 1.0])
+@pytest.mark.parametrize("slope", [0.5, 0.75, 1.0, 1.0 + 1e-13])
 def test_one_cent_holds_on_amounts_up_to_two_hundred_thousand(slope, tmp_path):
-    """Steps of a line were counted as if each were worth half a unit, and the cent refused."""
+    """NEON: Steps of a line were counted as if each were worth half a unit, and the cent refused; or
+    a slope that rounding had put a hair above 1 took steps half as wide, and the cent was refused
+    on one processor and not on another."""
     X = pd.DataFrame({"x": np.linspace(0, 200_000, N)})
     model = _fit([sg.term("x", sg.Numeric())], X=X, y=slope * X["x"].to_numpy())
     gap = np.abs(_scored(model, X, tmp_path, within=0.01) - model.predict(X))
