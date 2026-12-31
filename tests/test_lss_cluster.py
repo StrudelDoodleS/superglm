@@ -286,6 +286,57 @@ def test_a_refit_that_fails_is_closed_instead_and_the_search_goes_on(monkeypatch
     np.testing.assert_allclose(its[1], own[1], rtol=0.02)
 
 
+def test_the_answer_does_not_depend_on_the_way_there(monkeypatch):
+    """NEON: the last fit is closed and judged there, so a search whose refits keep an earlier slope
+    ends where one that closes every refit does. Counts whose labels share how far out their rows
+    lie: without it smoothing ends 16% apart here, and errors 2.5%."""
+    rng = np.random.default_rng(7)
+    label = np.repeat(np.arange(40), 25)
+    frame = pd.DataFrame({"label": label, "day": rng.random(40)[label], "row": rng.random(1000)})
+    far = np.sqrt(0.4) * rng.standard_normal(40)[label] + np.sqrt(0.6) * rng.standard_normal(1000)
+    rank = 0.5 + 0.5 * stats.norm.cdf(far) * rng.choice([-1, 1], 1000)
+    size = 2 * np.exp(0.35 * np.cos(6 * frame["day"]))
+    mean = 4 * np.exp(0.5 * np.sin(6 * frame["day"]))
+    y = stats.nbinom.ppf(rank, size, size / (size + mean))
+    ends = []
+    for closes in (False, True):
+        if closes:
+            monkeypatch.setattr(
+                cluster_fit, "_fit_dense_fixed_lambda_score_only", lambda *a, **k: None
+            )
+        model = sg.SuperLSS(
+            sg.NegativeBinomialLS(), mean=_curves(12), theta=_curves(12), cluster="label"
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ends.append(model.fit_reml(frame, y))
+        assert _noise(ends[-1]).settled
+    one, other = (dict(each.smoothing_parameters_) for each in ends)
+    assert one == pytest.approx(other, rel=0.02)
+    errors = [np.sqrt(np.diag(each.covariance_)) for each in ends]
+    np.testing.assert_allclose(*errors, rtol=0.005)
+
+
+def test_the_search_goes_on_where_the_closed_fit_asks_for_another_step(monkeypatch):
+    """NEON: the noise measured at the closed fit decides, not the last one of the search."""
+    frame, y, model, _ = _fitted()
+    published, closed = cluster_fit.LssRows.published, []
+
+    def louder_once(rows, near, clusters):
+        found = published(rows, near, clusters)
+        closed.append(found)
+        if len(closed) > 1:
+            return found
+        fit, mode, noise = found
+        return fit, mode, dataclasses.replace(noise, factor=1.5 * noise.factor)
+
+    monkeypatch.setattr(cluster_fit.LssRows, "published", louder_once)
+    again = _fit(frame, y)
+    assert _noise(again).settled and _noise(again).steps > _noise(model).steps
+    smoothing = dict(model.smoothing_parameters_)
+    assert again.smoothing_parameters_ == pytest.approx(smoothing, rel=0.02)
+
+
 def test_a_search_without_a_fit_keeps_the_last_good_one_and_says_so(monkeypatch):
     frame, y, _, plain = _fitted()
 

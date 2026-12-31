@@ -149,6 +149,12 @@ class Finished:
         flags = bends, inside, rows.unseen(mode), plain
         return cls(rows, mode, clusters, used, curves, weights, *flags, noise, left_out, searched)
 
+    @property
+    def curve_noise(self) -> Noise:
+        """NEON: the noise of ``curves`` alone, as the search asks for it."""
+        noise, count = self.noise, len(self.curves)
+        return Noise(noise.factor[:count], noise.clusters[:count], noise.absorbed[:count])
+
     @cached_property
     def chosen(self) -> NDArray[np.bool_]:
         """NEON: Flag curves whose smoothing parameter the search chose from the clusters' noise."""

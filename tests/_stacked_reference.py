@@ -90,6 +90,9 @@ class StackedFit:
         beta = np.array(found.terminal_fit.coefficients, dtype=float)
         return beta, self.mode(beta, lambdas)
 
+    def published(self, near, clusters):
+        """NEON: nothing: ``fit`` closes every fit."""
+
     def unseen(self, mode):
         return np.zeros(1 + self.layout.n_coefficients, dtype=bool)
 

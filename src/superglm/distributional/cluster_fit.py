@@ -11,13 +11,14 @@ the rows both read (``reml.stacked_rows``) and the curvature a row brings
 Method: ``LssRows`` fits at given smoothing for the search. The unpenalised columns of a spread, size
 or tail parameter sit on the LAML criterion, not on the likelihood (``distributional.smoothing.held``).
 During the search they carry the slope and bend that the last closed fit left them
-(``StackedLayout.held_slopes``), REML's at first, so one warm solve is a refit. A solve that fails,
-and the last one, are closed as ``fit_reml`` closes, at their own smoothing.
+(``StackedLayout.held_slopes``), REML's at first, so one warm solve is a refit. Those are right at the
+smoothing they were taken at only, so the search ends at a fit closed as ``fit_reml`` closes, at its
+own smoothing, and goes on from there where that one is not settled.
 """
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from types import SimpleNamespace
@@ -68,7 +69,7 @@ from superglm.model.cluster_search import (
     unseen_columns,
 )
 from superglm.reml.cluster_mode import Mode
-from superglm.reml.cluster_noise import Clusters
+from superglm.reml.cluster_noise import Clusters, Noise
 from superglm.reml.stacked_rows import StackedRows, stacked_mode
 from superglm.types import LambdaPolicy
 
@@ -126,22 +127,31 @@ def refuse_unsupported(
 @dataclass(frozen=True)
 class LssFit:
     """NEON: the coefficient fit ``solved`` at ``lambdas``; ``layout`` carries what the last closed
-    fit left at its held columns."""
+    fit left at its held columns. ``ended`` is there where this fit is a closed one, and
+    ``finished`` where its noise was measured too."""
 
     solved: DenseSolverResult
     layout: StackedLayout
     lambdas: Mapping[str, float]
+    ended: DistributionalEFSResult | None = None
+    finished: Finished | None = None
+
+    @classmethod
+    def of(cls, layout: StackedLayout, ended: DistributionalEFSResult) -> LssFit:
+        return cls(ended.terminal_fit, left_by(layout, ended), dict(ended.lambdas), ended)
 
 
 @dataclass(frozen=True)
 class LssRows:
     """NEON: a ``SuperLSS``'s rows and refits, as the search asks for them (``Refits``).
 
-    ``layout`` is the one REML searched, with the policies of its smoothing parameters.
+    ``layout`` is the one REML searched, with the policies of its smoothing parameters, and
+    ``compiled`` its parameters' terms.
     """
 
     family: DistributionalFamily
     layout: StackedLayout
+    compiled: Sequence[CompiledPredictor]
     y: NDArray
     plan: FamilyLikelihoodPlan
     config: DenseSolverConfig
@@ -177,8 +187,9 @@ class LssRows:
         Asked for ``near``'s own smoothing it solves nothing. The score decides when a solve stops;
         one that fails is closed instead (``closed``).
         """
-        found, penalty = near, self.layout.penalty_matrix(lambdas)
+        found = near
         if dict(lambdas) != dict(near.lambdas):
+            penalty = self.layout.penalty_matrix(lambdas)
             try:
                 solved = _fit_dense_fixed_lambda_score_only(
                     self.family,
@@ -196,11 +207,19 @@ class LssRows:
             if solved is not None and solved.converged:
                 found = LssFit(solved, near.layout, dict(lambdas))
             else:
-                closed = self.closed(lambdas, near)
-                found = LssFit(closed.terminal_fit, left_by(self.layout, closed), dict(lambdas))
-        return found, self.mode(found.solved, penalty)
+                found = self.closed(lambdas, near)
+        return found, self.mode(found)
 
-    def closed(self, lambdas: Mapping[str, float], near: LssFit) -> DistributionalEFSResult:
+    def published(self, near: LssFit, clusters: Clusters) -> tuple[LssFit, Mode, Noise] | None:
+        """NEON: Return ``near`` closed (``closed``), its ``Mode`` and the noise of its curves, or
+        ``None`` where it is closed already."""
+        if near.ended is not None:
+            return None
+        found = self.closed(near.lambdas, near)
+        whole = self.finished(found, clusters, True)
+        return replace(found, finished=whole), whole.mode, whole.curve_noise
+
+    def closed(self, lambdas: Mapping[str, float], near: LssFit) -> LssFit:
         """NEON: Return the fit at ``lambdas`` as ``fit_reml`` ends one, its held columns on the LAML
         criterion; ``NoFitError`` where that finds none."""
         fixed = [
@@ -208,7 +227,7 @@ class LssRows:
             for part in self.layout.penalties
         ]
         try:
-            closed = fit_distributional_efs(
+            ended = fit_distributional_efs(
                 self.family,
                 replace(self.layout, penalties=tuple(fixed)),
                 self.y,
@@ -221,12 +240,37 @@ class LssRows:
             )
         except _FAILED as why:
             raise NoFitError from why
-        if not closed.converged:
+        if not ended.converged:
             raise NoFitError
-        return closed
+        return LssFit.of(self.layout, ended)
 
-    def mode(self, fit: DenseSolverResult, penalty: NDArray[np.float64]) -> Mode:
-        """NEON: Return the ``Mode`` of every parameter at ``fit``."""
+    def finished(self, near: LssFit, clusters: Clusters, searched: bool) -> Finished:
+        """NEON: Return what ``near`` publishes: every curve's and column's noise, and the errors."""
+        mode = self.mode(near)
+        its = list(self.predictors(_stacked(mode)))
+        return Finished.measured(self, mode, clusters, its, near.lambdas, searched)
+
+    def predictors(self, design: StackedRows) -> Iterator[LinkRows]:
+        """NEON: Yield the ``cluster_finish.Predictor`` of each parameter; the layout's intercepts are the public ones."""
+        for k, (state, its) in enumerate(zip(self.layout.predictors, self.compiled, strict=True)):
+            at, own = state.coefficient_slice, state.intercept_index is not None
+            specs, crossed = its.compiled.specs, its.compiled.interaction_specs
+            yield LinkRows(
+                intercept=(1 + at.start) * own,
+                slopes=slice(1 + own + at.start, 1 + at.stop),
+                design=state.design,
+                groups=state.groups,
+                specs=specs,
+                interactions=crossed,
+                shift=-design.middles[k],
+                curvature=design.own_curvature(k),
+                marks=level_groups(state, {**specs, **crossed}),
+                weight=design.weight(k),
+            )
+
+    def mode(self, near: LssFit) -> Mode:
+        """NEON: Return the ``Mode`` of every parameter at ``near``."""
+        fit, penalty = near.solved, self.layout.penalty_matrix(near.lambdas)
         assert fit.eta is not None and fit.theta is not None
         links = [state.link for state in self.layout.predictors]
         value = self.family.evaluate_natural(self.y, fit.theta, self._whole, derivative_order=2)
@@ -264,6 +308,7 @@ def _stacked(mode: Mode) -> StackedRows:
 def search_shared_noise(
     family: DistributionalFamily,
     layout: StackedLayout,
+    compiled: Sequence[CompiledPredictor],
     y: NDArray,
     plan: FamilyLikelihoodPlan,
     clusters: Clusters,
@@ -271,17 +316,16 @@ def search_shared_noise(
     *,
     config: DenseSolverConfig,
     chunk_size: ChunkSize | None,
-) -> tuple[DistributionalEFSResult, int, bool | None]:
-    """NEON: Return ``best``, REML's answer, moved to the clusters' smoothing, with the refits taken
-    and whether the search settled (``None`` where there was nothing to search).
+) -> tuple[DistributionalEFSResult, Searched]:
+    """NEON: Return ``best``, REML's answer, moved to the clusters' smoothing, and how it got there.
 
     ``layout`` is the one REML searched. Curves of a size, tail or power parameter are never smoothed
     less than REML smoothed them (``Start.limited``). Where the last fit cannot be closed REML's
     answer stands, not settled.
     """
     if not best.terminal_fit.converged:
-        return best, 0, False
-    rows = LssRows(family, layout, y, plan, config, chunk_size, best.config.outer)
+        return best, Searched(0, False)
+    rows = LssRows(family, layout, compiled, y, plan, config, chunk_size, best.config.outer)
     limited = [
         state.name
         for parameter, state in zip(family.parameters[1:], layout.predictors[1:], strict=True)
@@ -289,7 +333,7 @@ def search_shared_noise(
     ]
     start = Start(
         best.lambdas,
-        LssFit(best.terminal_fit, left_by(layout, best), best.lambdas),
+        LssFit.of(layout, best),
         _estimated(layout),
         best.converged,
         limited={part.name for part in layout.penalties if part.name.split(":")[0] in limited},
@@ -297,13 +341,25 @@ def search_shared_noise(
     )
     found = settle(rows, start, clusters)
     if found is None:
-        return best, 0, None
+        return best, Searched(0, None)
+    last = found.fit
     try:
-        closed = rows.closed(found.lambdas, found.fit)
+        last = last if last.ended is not None else rows.closed(found.lambdas, last)
     except NoFitError:
         kept = replace(best, converged=False, convergence_reason="shared_noise_unsettled")
-        return kept, found.steps, False
-    return _adopted(best, closed, found.settled), found.steps, found.settled
+        return kept, Searched(found.steps, False)
+    assert last.ended is not None  # a closed fit carries its result
+    return _adopted(best, last.ended, found.settled), Searched(found.steps, found.settled, last)
+
+
+@dataclass(frozen=True)
+class Searched:
+    """NEON: how a search went: the refits taken, whether it settled (``None`` where there was
+    nothing to search), and the fit it ended on."""
+
+    steps: int = 0
+    settled: bool | None = None
+    last: LssFit | None = None
 
 
 def _adopted(
@@ -314,15 +370,15 @@ def _adopted(
     What REML's own derivatives said of its answer (slopes, Hessian, bounds) is dropped: it does not
     describe this one.
     """
-    fits = (*best.coefficient_fits, *closed.coefficient_fits)
+    before = () if closed is best else best.coefficient_fits
     return replace(
         best,
         lambdas=closed.lambdas,
         objective=closed.objective,
         converged=best.converged and settled,
         convergence_reason="shared_noise_settled" if settled else "shared_noise_unsettled",
-        coefficient_fits=fits,
-        terminal_fit_index=len(best.coefficient_fits) + closed.terminal_fit_index,
+        coefficient_fits=(*before, *closed.coefficient_fits),
+        terminal_fit_index=len(before) + closed.terminal_fit_index,
         unresolved_upper_bound=(),
         terminal_endpoint_directions={},
         terminal_gradient=None,
@@ -357,19 +413,22 @@ def publish_shared_noise(
     *,
     column: Hashable,
     horizon: int | None,
-    steps: int,
-    settled: bool | None,
+    searched: Searched,
 ) -> JointNoise:
-    """NEON: Measure the finished ``fit`` once and return what its readers ask.
+    """NEON: Return what the readers of the finished ``fit`` ask, measured there once.
 
-    ``settled`` is as ``search_shared_noise`` returns it, ``None`` where the caller gave the smoothing: then no
-    allowance is made for having estimated it.
+    ``searched`` is as ``search_shared_noise`` returns it: the search may have measured this very
+    fit. Where there was none, the caller gave the smoothing and no allowance is made for having
+    estimated it.
     """
-    rows = LssRows(family, layout, y, plan, fit.config, None)
-    _, mode = rows.fit(lambdas, LssFit(fit, layout, lambdas))
-    design = _stacked(mode)
-    predictors = list(_predictors(layout, compiled, design))
-    whole = Finished.measured(rows, mode, clusters, predictors, lambdas, settled is not None)
+    rows = LssRows(family, layout, compiled, y, plan, fit.config, None)
+    last, settled = searched.last, searched.settled
+    if last is None or last.finished is None:
+        last = LssFit(fit, layout, lambdas)
+        last = replace(last, finished=rows.finished(last, clusters, settled is not None))
+    whole = last.finished
+    assert whole is not None
+    design, steps = _stacked(whole.mode), searched.steps
     tests, errors = whole.covariances
     turn = _to_public(layout, design)
     tests, errors, scatter = (
@@ -382,7 +441,9 @@ def publish_shared_noise(
         errors=errors,
         tests=tests,
         scatter=scatter,
-        parameters=tuple(shared_noise_of(whole, its, column, horizon, steps) for its in predictors),
+        parameters=tuple(
+            shared_noise_of(whole, its, column, horizon, steps) for its in rows.predictors(design)
+        ),
         places=tuple(
             (state.coefficient_slice, state.intercept_index is not None)
             for state in layout.predictors
@@ -390,25 +451,6 @@ def publish_shared_noise(
         steps=steps,
         settled=settled,
     )
-
-
-def _predictors(layout: StackedLayout, compiled: Sequence[CompiledPredictor], design: StackedRows):
-    """NEON: Yield the ``cluster_finish.Predictor`` of each parameter; the layout's intercepts are the public ones."""
-    for k, (state, its) in enumerate(zip(layout.predictors, compiled, strict=True)):
-        at, own = state.coefficient_slice, state.intercept_index is not None
-        specs, crossed = its.compiled.specs, its.compiled.interaction_specs
-        yield LinkRows(
-            intercept=(1 + at.start) * own,
-            slopes=slice(1 + own + at.start, 1 + at.stop),
-            design=state.design,
-            groups=state.groups,
-            specs=specs,
-            interactions=crossed,
-            shift=-design.middles[k],
-            curvature=design.own_curvature(k),
-            marks=level_groups(state, {**specs, **crossed}),
-            weight=design.weight(k),
-        )
 
 
 def _to_public(layout: StackedLayout, design: StackedRows) -> NDArray[np.float64]:

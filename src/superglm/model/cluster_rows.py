@@ -118,6 +118,9 @@ class Rows:
         mode = self._mode(lambdas, solved[0], None if beside else solved[1], cache)
         return solved[0], mode.without(self.unseen(mode))
 
+    def published(self, near, clusters: Clusters) -> None:
+        """NEON: Nothing: every fit here is closed as the model publishes one."""
+
     @cached_property
     def _sizes(self) -> list[tuple[slice, float]]:
         return penalty_sizes(self.design, self.penalties)

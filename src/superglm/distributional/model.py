@@ -1559,6 +1559,7 @@ def _fit_once(
     if cluster is not None:
         # Imported here: a saved model is read and scored without the scalar model's code.
         from superglm.distributional.cluster_fit import (
+            Searched,
             publish_shared_noise,
             refuse_unsupported,
             search_shared_noise,
@@ -1568,7 +1569,7 @@ def _fit_once(
         clusters = read_clusters(retained_frame, weights, cluster, horizon)
         assert clusters is not None
         refuse_unsupported(family, likelihood_plan, layout, compiled, templates, clusters)
-    steps, settled = 0, None
+        searched = Searched()
     if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
         lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))
     elif isinstance(lambdas, Mapping):
@@ -1621,8 +1622,8 @@ def _fit_once(
             phase_recorder=phase_recorder,
         )
         if clusters is not None:
-            rows = family, layout, retained_y, likelihood_plan, clusters
-            smoothing, steps, settled = search_shared_noise(
+            rows = family, layout, compiled, retained_y, likelihood_plan, clusters
+            smoothing, searched = search_shared_noise(
                 *rows, smoothing, config=config or DenseSolverConfig(), chunk_size=chunk_size
             )
         layout = left_by(layout, smoothing)
@@ -1710,8 +1711,7 @@ def _fit_once(
                 ordered_lambdas,
                 column=cluster,
                 horizon=horizon,
-                steps=steps,
-                settled=settled,
+                searched=searched,
             )
     with measure_phase(phase_recorder, "inference_edf"):
         candidate = prepare_distributional_fit_state(

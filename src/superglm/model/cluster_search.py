@@ -232,7 +232,9 @@ class Refits(Protocol):
     """NEON: what the search asks of a model: its curves, and a fit at given smoothing.
 
     ``design`` holds the matrix of each of ``penalties`` at its ``group_index``. ``fit`` starts from
-    an earlier fit and raises ``NoFitError`` where it finds none; ``unseen`` flags the columns of ``(intercept, slopes)`` whose curve sees no
+    an earlier fit and raises ``NoFitError`` where it finds none; ``published`` gives a fit as the
+    model publishes it, where ``fit`` stops short of that, with the noise measured there, and
+    ``None`` where it does not; ``unseen`` flags the columns of ``(intercept, slopes)`` whose curve sees no
     variation, ``inside`` those of levels that lie within one cluster; ``reml_dispersion`` is the
     dispersion that REML's own smoothing rests on, in the units of ``Mode.phi``.
     """
@@ -244,6 +246,8 @@ class Refits(Protocol):
     def penalties(self) -> list: ...
 
     def fit(self, lambdas: Mapping[str, float], near: Any) -> tuple[Any, Mode]: ...
+
+    def published(self, near: Any, clusters: Clusters) -> tuple[Any, Mode, Noise] | None: ...
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]: ...
 
@@ -290,8 +294,10 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
 
     ``clusters`` labels the model's rows, however many rows its ``Mode`` holds for each. Returns
     ``None`` when no smoothing parameter is estimated. A refit that finds no fit ends the search at
-    the last one, not settled.
+    the last one, not settled. The search settles only where it would stay with that fit closed as
+    the model publishes it (``Refits.published``).
     """
+    labels = clusters
     curves = curves_of(rows.design, rows.penalties, rows.inside(clusters))
     free = np.array([curve.name in start.estimated for curve in curves], dtype=bool)
     if not np.any(free):
@@ -341,6 +347,14 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
         move = move - neutral
         left = search.left(at, move)
         settled = _little(left, room)
+        try:
+            if settled and (closed := rows.published(result, labels)) is not None:
+                result, mode, noise = closed
+                seen = at
+                continue
+        except NoFitError:
+            settled = False
+            break
         # Absorbed shares and equal clusters shift slowly; reuse them until their estimated drift
         # reaches the remaining step size (or the stopping threshold), and never past _PATIENCE.
         drift = np.abs(at - seen) * np.maximum(noise.absorbed, 1.0 / (1.0 + noise.clusters))
