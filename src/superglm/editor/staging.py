@@ -641,15 +641,16 @@ def _carry_edits(
             carried[name] = curve
     if not carried:
         return
-    if not own_entry:
-        for name, curve in carried.items():
-            session.terms[name].edited_log_effect = curve
-        return
-    refitted = session._capture_state()
-    # A fresh dict of copies: the entry's state keeps the refitted terms.
-    session.terms = {name: term.copy() for name, term in session.terms.items()}
+    if own_entry:
+        refitted = session._capture_state()
+        # A fresh dict of copies: the entry's state keeps the refitted terms.
+        session.terms = {name: term.copy() for name, term in session.terms.items()}
     for name, curve in carried.items():
         session.terms[name].edited_log_effect = curve
+        if (given := edited[name].metadata.get("hand_set")) is not None:
+            session.terms[name].metadata["hand_set"] = given
+    if not own_entry:
+        return
     label = f"Hand edits carried over: {', '.join(carried)}"
     session._timeline.push_step(StructuralStep(refitted, "carry_edits", None, label))
     session._advance_model_revision()

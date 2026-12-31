@@ -1589,6 +1589,73 @@ def test_a_curve_s_end_set_by_hand_is_the_users(kind):
 
 @pytest.mark.pins_behaviour
 def test_a_year_set_by_hand_says_nothing_of_the_regions_slopes():
+        (_, error), _ = said_by(lambda edited=edited: edited.predict_link(X[gone], se_fit=True))
+        assert np.isnan(error).all() == np.isnan(error).any() == bool(times)
+
+
+@pytest.mark.parametrize("then", ["", "undo", "reset", "refit", "carry", "save"])
+def test_an_edit_that_the_rules_spread_sets_one_value_by_hand(then):
+    """NEON: The rules move the whole falling curve a little when its first value is set. The end
+    without a claim is not set by that, whatever is done next; it is once its own value is."""
+    from superglm import SuperLSS
+    from superglm.distributional import PoissonLS
+    from superglm.editor import EditorSession
+
+    X, y, gone, _, _ = _runs_off("range")
+    own = Piecewise(breaks=[30.0, 60.0, 78.0], constraint=Constraint.fit.decreasing)
+    X["area"] = np.resize(list("NSE"), len(X))
+    model = SuperLSS(PoissonLS(), mean={"age": own, "area": Categorical(base="N")})
+    said_by(lambda: model.fit(X, y))
+    session, name = EditorSession.from_model(model, train_data=(X, y)), "mean:age"
+
+    def move(end, by):
+        curve = session.terms[name].edited_log_effect
+        session.set_values(name, [end % len(curve)], [curve[end] + by])
+
+    def told():
+        edited, _ = said_by(session.to_model)
+        said = said_by(lambda: edited.predict(X[gone]))[1]
+        (_, error), _ = said_by(lambda: edited.predict_link(X[gone], se_fit=True))
+        assert np.isnan(error["mean"]).all() == bool(said)
+        return ["'mean:age' 79 to 89" in str(one) for one in said]
+
+    if then in ("undo", "reset"):
+        move(-1, -0.2)
+        assert told() == []
+        getattr(session, then)(*[name] * (then == "reset"))
+    move(0, 0.1)
+    if then == "refit":
+        said_by(lambda: model.fit(X, y))
+    elif then == "carry":
+        session.stage_structural("collapse", "mean:area", {"levels": ["E", "S"]})
+        said_by(session.refit_pending)
+    elif then == "save":
+        edited, _ = said_by(session.to_model)
+        session = EditorSession.from_model(pickle.loads(pickle.dumps(edited)), train_data=(X, y))
+        move(0, 0.1)
+    assert told() == [True]
+    move(-1, -0.2)
+    assert told() == []
+
+
+def test_a_level_that_a_cap_moves_with_the_base_is_not_set_by_hand():
+    """NEON: Setting the base takes "e", which its floor holds beside it, along."""
+    from superglm import SuperLSS
+    from superglm.distributional import PoissonLS
+    from superglm.editor import EditorSession
+
+    X, y, gone, _, _ = _runs_off("pieces")
+    model = SuperLSS(
+        PoissonLS(), mean={"band": Categorical(base="b", constraint=Constraint.fit.cap(0.05, 5.0))}
+    )
+    said_by(lambda: model.fit(X, y))
+    session = EditorSession.from_model(model, train_data=(X, y))
+    term = session.terms["mean:band"]
+    base = term.levels.index("b")
+    session.set_values("mean:band", [base], [term.original_log_effect[base] + 0.1])
+    assert term.edited_log_effect[4] != term.original_log_effect[4]
+    edited, _ = said_by(session.to_model)
+    assert len(said_by(lambda: edited.predict(X[gone]))[1]) == 1
     """Control: pins that hand-editing a separated numeric year clears its clamping and emits no slope warnings."""
     from superglm.editor import EditorSession
 

@@ -274,11 +274,18 @@ def _stage_glm_revision(model, changed_terms: list[EditableTerm], *, keep_pinned
     return revision
 
 
-def hand_set(term: EditableTerm) -> set[str]:
-    """Return level names altered by an edit (or inherited from the source curve if carried)."""
+def places(term: EditableTerm) -> NDArray:
+    """NEON: The level name, or the place on a curve, of each value of ``term``."""
+    return np.array(term.levels or ([] if term.x is None else np.asarray(term.x)), dtype=object)
+
+
+def hand_set(term: EditableTerm) -> set:
+    """NEON: The ``places`` whose values a person gave: those that moved, or as recorded where the
+    rules or a carry onto another fit move others with them."""
+    if (known := term.metadata.get("hand_set")) is not None:
+        return known
     moved = term.edited_log_effect != term.original_log_effect
-    own = {str(level) for level, at in zip(term.levels or (), moved) if at}
-    return term.metadata.get("hand_set", own)
+    return {place for place, by in zip(places(term), moved) if by}
 
 
 def kept_edits(model) -> dict[str, EditableTerm]:
@@ -387,9 +394,9 @@ def scored_curve(model, name: str, x) -> NDArray[np.float64]:
 
 def _release_hand_set(spec, term: EditableTerm, name, groups) -> None:
     """Clear separation records on values edited by hand so they are scored as user-supplied."""
-    moved = np.asarray(term.edited_log_effect != term.original_log_effect)
-    at = np.zeros(0) if term.x is None or term.levels else np.asarray(term.x)[moved]
-    release_hand_set(groups, name, spec, at, hand_set(term))
+    given = hand_set(term)
+    at = np.array([] if term.levels else sorted(given), dtype=np.float64)
+    release_hand_set(groups, name, spec, at, given)
 
 
 def model_for_split_scoring(model, terms: dict[str, EditableTerm], dataset=None):

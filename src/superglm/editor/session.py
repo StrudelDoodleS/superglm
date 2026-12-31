@@ -297,6 +297,8 @@ def _moved_curve(stale: EditableTerm, fresh: EditableTerm) -> tuple[EditableTerm
         values = getattr(fresh, band)
         setattr(moved, band, None if values is None else np.asarray(values)[order])
     moved.metadata = dict(fresh.metadata)
+    if (given := stale.metadata.get("hand_set")) is not None:
+        moved.metadata["hand_set"] = given
     native = moved.metadata.get("native_original_log_effect")
     if native is not None:
         moved.metadata["native_original_log_effect"] = np.asarray(native)[order].tolist()
@@ -1120,6 +1122,7 @@ class EditorSession:
             return self
         editable.edited_log_effect[idx] = restored
         if idx.size == editable.size:
+            editable.metadata.pop("hand_set", None)
             self._clear_term_history(term)
         else:
             self._trim_term_history(term, idx)
@@ -1505,6 +1508,8 @@ class EditorSession:
             nonlocal current
             current = self.terms[rec.term].edited_log_effect[rec.indices].copy()
             self.terms[rec.term].edited_log_effect[rec.indices] = rec.before
+            if rec.hand_set is not None:
+                self.terms[rec.term].metadata["hand_set"] = rec.hand_set[0]
 
         record = self._timeline.undo_edit(index, apply=apply_undo)
         if isinstance(record, UnseenChoice):
@@ -1532,6 +1537,8 @@ class EditorSession:
             nonlocal current
             current = self.terms[rec.term].edited_log_effect[rec.indices].copy()
             self.terms[rec.term].edited_log_effect[rec.indices] = rec.after
+            if rec.hand_set is not None:
+                self.terms[rec.term].metadata["hand_set"] = rec.hand_set[1]
 
         record = self._timeline.redo_edit(term, apply=apply_redo)
         if record is None:
@@ -2939,7 +2946,7 @@ class EditorSession:
                 curve[one] = np.average(curve[given], weights=apply._term_weights(editable)[given])
                 indices = np.union1d(indices, one)
         before, after = editable.edited_log_effect[indices].copy(), curve[indices]
-        kept = kept_inside_rules(self.model, editable, curve)
+        kept, by_hand = kept_inside_rules(self.model, editable, curve), None
         if kept is not None:
             # The projection floors a value without rows at a tiny weight, so an edit of only
             # such values can move the curve by a few billionths: that is still none of it.
@@ -2955,6 +2962,12 @@ class EditorSession:
                 raise EditorValueError(absorbed_message(self.model, editable, curve))
             indices = np.arange(editable.size, dtype=np.intp)
             before, after = editable.edited_log_effect.copy(), kept
+            # NEON: The rules move every value a little: read what the person gave before that.
+            now, known = apply.places(editable), apply.hand_set(editable)
+            own = known - {*now[curve != before]} | {
+                *now[(curve != before) & (curve != editable.original_log_effect)]
+            }
+            by_hand, editable.metadata["hand_set"] = (known, own), own
         changed = not np.array_equal(before, after)
         editable.edited_log_effect[indices] = after
         self._timeline.record_edit(
@@ -2965,6 +2978,7 @@ class EditorSession:
                 before=before,
                 after=after,
                 params=recorded,
+                hand_set=by_hand,
             )
         )
         if changed:
