@@ -485,6 +485,10 @@ def variance_component(scale, lambda_value: float, exponent: int = 0) -> float:
     return float(scale.phi) / float(lambda_value)
 
 
+#: How a constrained refit can end where its warm start left it.
+_STALLS = ("mean_space_boundary", "constraint_infeasible", "constraint_kkt_incomplete")
+
+
 def maybe_qp_passthrough_refit(
     model,
     *,
@@ -500,19 +504,16 @@ def maybe_qp_passthrough_refit(
     reml_penalties,
     direct_solve: str,
     trace_run: TraceRun | None = None,
-    level_hold=None,
+    released: bool = False,
 ):
     """Run the constrained post-REML refit for QP passthrough flows when needed.
 
-    A model with change points is searched from it.
+    A model with change points is searched from it. NEON: ``released`` says that the rules, now
+    back on the groups, stop a direction the search ran off along: its end is no place to start.
     """
     if not qp_passthrough:
         return pirls_result
 
-    if level_hold is None:
-        restore_qp_group_state(model, qp_saved_state)
-    else:
-        level_hold.restore_rules(model, qp_saved_state)
     refit = partial(
         fit_irls_direct,
         X=model._dm,
@@ -534,24 +535,30 @@ def maybe_qp_passthrough_refit(
         weight_semantics=model_weight_semantics(model),
         _published=True,
     )
+    start: dict[str, Any] = {}
+    if not released:
+        start = dict(beta_init=pirls_result.beta, intercept_init=float(pirls_result.intercept))
     try:
-        qp_output = refit(beta_init=pirls_result.beta, intercept_init=float(pirls_result.intercept))
+        qp_output = refit(**start)
     except NullSpaceDescentError:
         # ``pirls_result`` ran unconstrained, so an unbounded direction can drift to
         # vanishing working weights and lose curvature at the warm start; a cold start
         # restores positive working weights for the constrained refit.
-        qp_output = refit()
-    if qp_output[0].termination_reason == "mean_space_boundary":
+        start, qp_output = {}, refit()
+    stop = qp_output[0].termination_reason
+    if start and stop in _STALLS:
         # Near probability 1 the Fisher working weight mu / (1 - mu) can pin the
         # warm start on the boundary even when a fit-time rule moves the maximum
         # inside; keep a cold refit if it converges with no worse penalised deviance.
+        # NEON: Far outside the rules no step from the warm start may be taken at all.
         cold = refit()
         warm_merit, cold_merit = (
             end.deviance
             + total_penalty_quadratic(end.beta, lambdas, reml_penalties, model._dm.group_matrices)
             for end in (qp_output[0], cold[0])
         )
-        if cold[0].converged and cold_merit <= warm_merit:
+        better = cold[0].converged and cold_merit <= warm_merit
+        if stop == "constraint_infeasible" or better:
             qp_output = cold
     return change_point_ops.search(
         model,
@@ -1099,7 +1106,10 @@ def finalize_reml_fit(
         model._nb_half_leverage = nb_half_leverage(
             model, y, sample_weight, offset_arr, solver_result, None, working
         )
-    if qp_passthrough and level_hold is not None:
+    searched = level_hold
+    if qp_passthrough and level_hold is None:
+        restore_qp_group_state(model, qp_saved_state)
+    elif qp_passthrough:
         refit = reml_penalties, qp_saved_state
         level_hold, solver_result = level_hold.under_rules(model, solver_result, *refit)
         sample_weight = given_weight if level_hold is None else level_hold.weights
@@ -1119,7 +1129,7 @@ def finalize_reml_fit(
         reml_penalties=reml_penalties,
         direct_solve=direct_solve,
         trace_run=trace_run,
-        level_hold=level_hold,
+        released=level_hold is not searched,
     )
     # Typed so a power search scores an infeasible terminal QP mode as this
     # point's infeasibility, not a crash. A feasible mode short of its KKT

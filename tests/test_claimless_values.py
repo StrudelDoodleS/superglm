@@ -903,6 +903,48 @@ def test_a_shape_rule_stops_an_end_without_claims_only_against_its_direction(rul
     assert (model.predict(X[gone]).max() < 1e-3) == runs
 
 
+def _claims_by_cell(*claims):
+    """NEON: 120 rows a cell with these claims in all, most at a low "z", whose values are the same
+    in each cell."""
+    at = [(120 * (np.arange(0.5, n) / max(n, 1)) ** 2).astype(int) for n in claims]
+    y = np.column_stack([np.bincount(own, minlength=120) for own in at])
+    return np.repeat(np.arange(120) / 120, len(claims)), y.ravel().astype(float)
+
+
+@pytest.mark.parametrize("base", [0.0, 2.0])
+@pytest.mark.parametrize(
+    "rule, means",
+    [("increasing", [0, *[950 / 480] * 4]), ("decreasing", [*[819 / 360] * 3, 131 / 120, 0])],
+)
+def test_a_shape_rule_beside_claimless_ends_charges_the_claims_there_are(rule, means, base):
+    """NEON: Nobody at 0 or 4 has a claim. By hand: a rising curve pools 1 to 4, a falling one
+    0 to 2, and the end the rule does not stop runs off."""
+    z, y = _claims_by_cell(0, 282, 537, 131, 0)
+    X = pd.DataFrame({"age": np.tile(np.arange(5.0), 120), "z": z})
+    own = Piecewise([1.0, 2.0, 3.0], base=base, constraint=getattr(Constraint.fit, rule))
+    terms = {"age": own, "z": Spline(kind="cr", k=5)}
+    model = SuperGLM(family="poisson", features=terms, selection_penalty=0.0)
+    said_by(lambda: model.fit_reml(X, y))
+    price = model.predict(X)
+    assert model.result.converged and price.sum() == pytest.approx(950.0, rel=1e-6)
+    np.testing.assert_allclose(price.reshape(120, 5).mean(axis=0), means, atol=1e-4)
+
+
+@pytest.mark.parametrize("base", ["P", "Q"])
+def test_a_floor_that_reaches_cells_without_a_claim_charges_the_claims_there_are(base):
+    """NEON: Nobody at P has a claim. At Q, B's 141 claims to A's 419 are under the floor of 0.8, so
+    by hand A pays 560 / (1.8 * 120)."""
+    z, y = _claims_by_cell(0, 419, 0, 141)
+    X = pd.DataFrame({"a": np.tile(list("AABB"), 120), "b": np.tile(list("PQPQ"), 120), "z": z})
+    a = superglm.cat("a", base="A", constraint=Constraint.fit.cap(0.8, None).with_interactions)
+    b = superglm.cat("b", base=base)
+    terms = [a, b, superglm.interaction(a, b), superglm.s("z", k=5, kind="cr")]
+    model = SuperGLM(family="poisson", terms=terms, selection_penalty=0.0)
+    said_by(lambda: model.fit_reml(X, y))
+    means = model.predict(X).reshape(120, 4).mean(axis=0)
+    np.testing.assert_allclose(means, np.array([0.0, 1.0, 0.0, 0.8]) * 560 / 216, atol=1e-4)
+
+
 @pytest.mark.parametrize("base", ["N", "S"])
 def test_a_polynomial_by_region_loses_the_policies_without_a_claim_only(base):
     """When one band of a cubic polynomial-by-region term has no claims, only those rows must leave while other bands keep their predictions and SEs."""

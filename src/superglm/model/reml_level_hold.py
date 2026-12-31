@@ -263,6 +263,7 @@ class REMLLevelHold:
         for i in self._curves:
             penalised[self.groups[i].sl] = False
         self._blocked = penalised
+        self.slack: list[tuple] = []  # The rules' rows ``_free_rules`` took out.
 
     def _hold(self, finding: Recession, *, named: bool) -> None:
         if not self.findings:
@@ -554,49 +555,76 @@ class REMLLevelHold:
             state_center=None,
         )
 
-    def restore_rules(self, model, saved) -> None:
-        """NEON: Put the rules back on the groups, each limit less what the held directions carry."""
+    def under_rules(self, model, result, penalties, saved):
+        """NEON: Put the rules back for the constrained refit and return its ``(hold, result)``.
+
+        ``saved`` is the rules the search set aside. A direction they stop is released, and a
+        level or cell they let run is held under them: both by a new hold where a rule reads a
+        held direction, ``None`` when nothing is left to hold.
+        """
         free, model._dm = model._dm, self.design(model._dm, original=True)
         restore_qp_constraints(model, saved)
-        out = (self._onto(model._dm) @ (self.directions @ self.amounts))[1:]
-        model._dm, at = free, {group.name: group.sl for group in self.groups}
-        for group in self.groups:
-            if (rows := group.constraints) is not None:
-                parts = (group.name, rows.A), *rows.linked
-                carried = sum(part @ out[at[name]] for name, part in parts)
-                group.constraints = replace(rows, b=rows.b - carried)
+        rules, onto = rule_rows(self.groups, 1 + self.original.p), self._onto(model._dm)
+        model._dm, hold = free, self
+        if (abs(rules @ onto @ self.directions) > HELD_TOLERANCE).nnz:
+            result = self.lift(model, result)
+            given = self.given_weights, self.given_offset
+            own = dict(y=self.y, penalties=penalties, frame=self.frame)
+            hold = self.for_model(model, *given, {}, **own)
+            if hold is None:
+                return None, result
+            result, model._dm = hold._from(model._dm, result), hold.free
+        hold._free_rules()
+        return hold, result
 
-    def under_rules(self, model, result, penalties, saved):
-        """Release held directions bounded by fit-time rules and return ``(hold, result)`` for the constrained refit.
+    def _free_rules(self) -> None:
+        """NEON: Take the rules to the free design.
 
-        Returns ``(self, result)`` unchanged when no fit-time rule reads a held direction.
-        ``saved`` is the rules the search set aside.
+        A row that a held direction leaves slack for ever goes, and ``lift`` moves on until it
+        holds. The others lose the held columns, which no row of data sees.
         """
-        self.restore_rules(model, saved)
-        rules = rule_rows(self.groups, 1 + self.original.p)
-        onto = self._onto(self.design(model._dm, original=True))
-        if not (abs(rules @ onto @ self.directions) > HELD_TOLERANCE).nnz:
-            return self, result
-        full = self.lift(model, result)
-        given = self.given_weights, self.given_offset
-        hold = self.for_model(model, *given, {}, y=self.y, penalties=penalties, frame=self.frame)
-        if hold is None:
-            return None, full
-        full, model._dm = hold._from(model._dm, full), hold.free
-        return hold, full
+        at = {group.name: group.sl for group in self.groups}
+        stays = np.isin(np.arange(self.original.p), self.columns, invert=True)
+        ends = [(f.at, f.directions[:, -1:]) for f in self.findings]
+        far = _side_by_side(ends, 1 + stays.size).toarray()[1:]
+        for group in self.groups:
+            if (rows := group.constraints) is None:
+                continue
+            parts = (group.name, rows.A), *rows.linked
+            gain = sum(part @ far[at[name]] for name, part in parts)
+            gains = gain > HELD_TOLERANCE * np.abs(rows.whole).max(axis=1, keepdims=True)
+            slack, own = gains.any(axis=1), [(name, part * stays[at[name]]) for name, part in parts]
+            self.slack.append(
+                (gain[slack], gains[slack], rows.b[slack], [(at[n], a[slack]) for n, a in parts])
+            )
+            group.constraints = replace(
+                rows,
+                A=own[0][1][~slack],
+                b=rows.b[~slack],
+                linked=tuple((name, part[~slack]) for name, part in own[1:]),
+                bends=None if rows.bends is None else rows.bends[~slack],
+            )
 
-    def _no_higher(self, now: NDArray) -> NDArray:
+    def _no_higher(self, now: NDArray, beta: NDArray) -> NDArray:
         """Compute an ``[intercept, beta]`` shift so no excluded row exceeds its first-fit predictor.
 
         Updates ``now`` in place, visiting findings in reverse order because a later
-        finding's direction can move an earlier finding's rows, never the reverse.
+        finding's direction can move an earlier finding's rows, never the reverse. NEON: The
+        rules that ``_free_rules`` took out hold after it as well.
         """
         move, first = np.zeros(1 + self.original.p), self.anchors["predictor"]
-        for finding in reversed(self.findings):
+        short = [b - sum(a @ beta[at] for at, a in parts) for *_, b, parts in self.slack]
+        for i, finding in reversed(list(enumerate(self.findings))):
             rows, push = finding.rows[finding.leaves], finding.moves[finding.leaves, -1]
-            far = max(0.0, float(np.max((first[rows] - now[rows]) / push, initial=0.0)))
+            need = [(first[rows] - now[rows]) / push]
+            for (gain, gains, *_), its in zip(self.slack, short):
+                own = gains[:, i] & ~gains[:, :i].any(axis=1)
+                need.append(its[own] / gain[own, i])
+            far = float(np.max(np.concatenate(need), initial=0.0))
             move[finding.at] += far * finding.directions[:, -1]
             now[finding.rows] += far * finding.moves[:, -1]
+            for (gain, *_), its in zip(self.slack, short):
+                its -= far * gain[:, i]
         return move
 
     def lift(self, model, result):
@@ -609,8 +637,8 @@ class REMLLevelHold:
         model._dm = self.design(model._dm, original=True)
         onto = self._onto(model._dm)
         directions, move = onto @ self.directions, self.directions @ self.amounts
-        if self.left.any():
-            move += self._no_higher(now)
+        if self.left.any() or self.slack:
+            move += self._no_higher(now, result.beta + move[1:])
         move = onto @ move
         pair = model._distribution, model._link
         eta, y, weights = now[self.left], self.y[self.left], self.given_weights[self.left]

@@ -147,6 +147,7 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
         "A_all b_all abs_A_all qp_structure excludes_origin active_set committed_active_set"
         " proposal_converged"
         " retained_converged _reported_nonconvergence _zero_bounded _iteration_budget _budget_hits"
+        " _equal _read"
     ).split()
     backend = "gram"
     finalise = _finalise_centred
@@ -162,6 +163,7 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
         # The system is fixed for the whole fit, so what every QP solve reads
         # from it alone is built once; the feasibility tests read ``|A_all|``.
         self.qp_structure = _constraint_structure(self.A_all, equal)
+        self._equal, self._read = equal, (np.ones(p, dtype=bool), self.A_all, self.qp_structure)
         self.abs_A_all = self.qp_structure.abs_entries
         self.active_set: list[int] | None = None
         self.committed_active_set: list[int] | None = None
@@ -204,19 +206,27 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
 
         # Solve the constrained system in its existing coordinate space.
         _t0 = time.perf_counter()
+        # NEON: A column that no row of data and no rule reads, as one a REML fit holds, stays 0.
+        # Left in the program it would make the Hessian singular.
+        read = self.abs_A_all.any(axis=0) | (np.diag(centered.hessian) > 0.0)
+        read |= centered.rhs != 0.0
+        if not np.array_equal(read, self._read[0]):
+            A = self.A_all[:, read]
+            self._read = read, A, _constraint_structure(A, self._equal)
+        read, A, structure = self._read
         try:
             qp_result = _solve_constrained_qp_with_cold_retry(
-                centered.hessian,
-                centered.rhs,
-                self.A_all,
+                centered.hessian if read.all() else centered.hessian[np.ix_(read, read)],
+                centered.rhs[read],
+                A,
                 self.b_all,
                 None if restart else active_set,
-                structure=self.qp_structure,
+                structure=structure,
                 max_iter=self._iteration_budget,
                 # After escalation, keep the feasible primal point on every
                 # IRLS step. The row indices alone do not warm-start a
                 # primal method if the projected unconstrained point is infeasible.
-                beta_start=fit.committed.beta
+                beta_start=fit.committed.beta[read]
                 if self._iteration_budget > _SHORT_QP_BUDGET
                 else None,
             )
@@ -229,7 +239,8 @@ class _IRLSDirectQPStep(_IRLSDirectStep):
             _note_svd_fallback(fit)
             return None
         self._budget_hits = qp_result._budget_hits
-        beta = qp_result.beta
+        beta = np.zeros(read.size)
+        beta[read] = qp_result.beta
         fit.intercept = centered.mean_z - float(centered.mean_x @ beta)
         _state_center = fit._state_center
         if _state_center is not None:
