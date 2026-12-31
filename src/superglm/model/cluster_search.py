@@ -551,10 +551,10 @@ def bends_told(rows: Rows, mode: Mode, curves: Sequence[_Curve], weights) -> NDA
     """
     ranks = penalty_logdet(_named(curves, weights), rows.penalties).gradient
     found = np.array([np.any(mode.spread[curve.at] > 0.0) for curve in curves], dtype=bool)
-    for j in np.flatnonzero(found):
-        if len(curves[j].whole.root) and weights[j] > 0.0:
-            most = ranks[curves[j].name]
-            left = most - weights[j] * mode.taken(curves[j].at, curves[j].penalty)
+    for j, curve in enumerate(curves):
+        if found[j] and len(curve.whole.root) and weights[j] > 0.0:
+            most = ranks[curve.name]
+            left = most - weights[j] * mode.taken(curve.at, curve.penalty)
             found[j] = left > TOLD * most
     return found
 
