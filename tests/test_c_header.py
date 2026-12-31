@@ -744,6 +744,20 @@ def test_a_curve_on_a_column_of_one_value(kind, within, tmp_path):
 
 
 @needs_cc
+@pytest.mark.parametrize("within", [None, 0.05])
+def test_a_model_moved_on_by_update_is_written_as_it_predicts(within, tmp_path):
+    """It has no rows of its own; a level left the window, and reads as the base."""
+    X, lift, rng = _data()
+    X["day"], y = np.arange(N) // 25, lift + rng.normal(0, 0.2, N)
+    old, new = X["day"] < 12, (X["day"] >= 12) & (X["area"] != "west")
+    terms = [sg.s("x", k=8), sg.term("z", sg.Numeric()), sg.cat("area", base="east")]
+    model = sg.SuperGLM(family="gaussian", terms=terms, cluster="day").fit_reml(X[old], y[old])
+    model.update(X[new], y[new], last=8)
+    gap = np.abs(_scored(model, X, tmp_path, within=within) - model.predict(X))
+    assert np.max(gap) <= (within or 1e-12)
+
+
+@needs_cc
 def test_an_intercept_of_a_million_keeps_its_tables(tmp_path):
     """The sum would not fit 32 bits, and a fine ``within=`` be refused for a level that costs no cell."""
     X, lift, rng = _data()
