@@ -25,7 +25,11 @@ import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm._predictor_compiler import curve_info
-from superglm.features._spline_build import projected_penalty, tensor_marginal_info
+from superglm.features._spline_build import (
+    projected_penalty,
+    stands_still,
+    tensor_marginal_info,
+)
 from superglm.features._spline_identifiability import projection_centred_on
 from superglm.features._spline_penalties import structural_penalty_ranks
 from superglm.features.categorical import Categorical
@@ -133,7 +137,9 @@ def own_columns(
     """
     if isinstance(found, TensorInteraction):
         assert found._marginal1 is not None and found._marginal2 is not None
-        return rows @ np.kron(found._marginal1.projection, found._marginal2.projection)
+        joint = np.kron(found._marginal1.projection, found._marginal2.projection)
+        # NEON: Where either margin stands still the product is zero but for rounding.
+        return (rows @ joint) * (not stands_still(rows, None, joint))
     if isinstance(found, PolynomialInteraction):
         return rows @ np.kron(_components(found._poly1), _components(found._poly2))
     if isinstance(found, PolynomialCategorical):
@@ -331,27 +337,22 @@ def _learn_margins(found: TensorInteraction, facts: TermFacts, terms: Mapping) -
     """Re-centre both margins of ``found`` on the rows kept, in place."""
     first, second = cast(TensorMarginalInfo, found._marginal1), found._marginal2
     assert second is not None
-    width, (one, other) = first.projection.shape[0], (each is not None for each in facts.only)
+    width = first.projection.shape[0]
     if isinstance(found, SplineNumeric):
         found._number = _scale(cast(NumberScale, found._number), facts.averaged, facts.only[1])
         # The curve is centred on the fitting weights (``SplineNumeric._marginal_ingredients``).
-        found._marginal1 = _centred(
-            first, facts.fitted[1 : 1 + width], terms[found.feat1_name], one
-        )
+        found._marginal1 = _centred(first, facts.fitted[1 : 1 + width], terms[found.feat1_name])
         found._marginal2 = replace(second, projection=found._in_spreads(second.knots[1:-1]))
         return
-    found._marginal1 = _centred(first, facts.averaged[1 : 1 + width], terms[found.feat1_name], one)
-    found._marginal2 = _centred(second, facts.averaged[1 + width :], terms[found.feat2_name], other)
+    found._marginal1 = _centred(first, facts.averaged[1 : 1 + width], terms[found.feat1_name])
+    found._marginal2 = _centred(second, facts.averaged[1 + width :], terms[found.feat2_name])
 
 
-def _centred(
-    margin: TensorMarginalInfo, average: NDArray, parent: Any, still: bool
-) -> TensorMarginalInfo:
+def _centred(margin: TensorMarginalInfo, average: NDArray, parent: Any) -> TensorMarginalInfo:
     """Re-centre ``margin`` on rows whose raw basis columns have mean ``average``.
 
     Passes grid points across the range with signed least-squares weights matching ``average``,
-    which is all ``tensor_marginal_info`` reads. When ``still`` is true (a single value), zeros
-    the projection so rounding cannot stand in for data.
+    which is all ``tensor_marginal_info`` reads.
     """
     spline: Any = cast(Any, margin.raw_basis_eval).__self__
     ends = np.concatenate([[margin.lo], np.sort(spline.fitted_knots), [margin.hi]])
@@ -369,8 +370,7 @@ def _centred(
     borrowed = isinstance(spline, CardinalCRSpline) and not isinstance(inner, CardinalCRSpline)
     if borrowed or spline.period is not None:
         _normalize_cardinal_margin(found)
-    projection = found.projection * (not still)
-    return replace(found, basis=np.empty((0, found.K_eff)), projection=projection)
+    return replace(found, basis=np.empty((0, found.K_eff)))
 
 
 def curve_info_of(

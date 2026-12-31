@@ -395,12 +395,11 @@ def test_the_stored_reml_optima_are_the_oracles(kind, amplitude):
 @pytest.mark.pins_behaviour
 @pytest.mark.parametrize("kind", ["cr", "bs", "ps"])
 def test_a_null_space_its_rows_cannot_see_stays_unfitted(kind):
-    """Pins the distinct-value guard: a one-value spline keeps data coordinates and stays flat.
+    """Pins that a one-value spline stays flat.
 
-    Its null directions are unpenalised and its rows cannot see them, so their
-    columns are rounding; the term then declares no null basis and keeps its
-    penalty as built, and the curve stays flat rather than following that
-    rounding (by 1e2 here).
+    NEON: Its null directions are unpenalised and its rows cannot see them, so their columns
+    are rounding; the design writes them as zeros (``_spline_build.stands_still``), and the
+    curve stays flat rather than following that rounding (by 1e2 here).
     """
     z = np.tile(np.linspace(0.0, 1.0, 31), 4)
     y = 2.0 + np.sin(8.0 * z) + 0.1 * np.random.default_rng(2026).normal(size=z.size)

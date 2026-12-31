@@ -233,6 +233,9 @@ class GroupInfo:
     # declares them (``_spline_build.declared_null_coordinates``). The design builder
     # then holds the term in null-explicit coordinates.
     null_coordinates: NullCoordinates | None = None
+    # NEON: The column of this main curve stands still (``_spline_build.stands_still``), so the
+    # design builder writes its rows as exact zeros.
+    still: bool = field(default=False, kw_only=True)
     # A select or tensor split can put non-nested penalties directly on exact axes.
     penalty_in_term_coordinates: bool = field(default=False, kw_only=True)
     # Optional per-component lambda control; keys match penalty_components suffixes.

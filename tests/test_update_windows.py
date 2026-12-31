@@ -184,7 +184,7 @@ def test_what_leaves_a_window_comes_back(kind, book):
 @pytest.mark.parametrize("cluster", ["day", None])
 @pytest.mark.parametrize("kind", ["curve", "curve with blanks", "curve by factor", "surface"])
 def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, book):
-    """A constant column tells nothing: the fit matches one without it within ``fit_reml``'s noise.
+    """NEON: A constant column tells nothing: the fit is the one without it.
 
     And the next update, with varying values again, restores the curve.
     """
@@ -213,8 +213,8 @@ def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, 
         found.update(frame[new], book.y[new], last=13)
     expected, at = fit_on(stuck, without), frame[stuck][::5]
     (mean, error), (its, own) = (m.predict_link(at, se_fit=True) for m in (expected, found))
-    np.testing.assert_allclose(own, error, rtol=1e-2)
-    assert np.max(np.abs(its - mean) / error) < 1e-2
+    np.testing.assert_allclose(own, error, rtol=CLOSE)
+    assert np.max(np.abs(its - mean) / error) < CLOSE
     moved = found.predict_link(at.assign(bs=0.8, gaps=0.8), se_fit=True)[1]
     assert not np.any(moved < 5 * error)  # Far wider, or withheld.
     found.update(frame[back], book.y[back])

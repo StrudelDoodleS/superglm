@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -664,8 +664,6 @@ def _in_term_coordinates(info: GroupInfo) -> GroupInfo:
     axes on a graded range for the consumers that require a matrix.
     The QP rows and the raw-to-solver map turn with the coordinates.
     """
-    from dataclasses import replace
-
     from superglm.features._spline_identifiability import null_explicit_coordinates
 
     declared = cast(NullCoordinates, info.null_coordinates)
@@ -965,6 +963,11 @@ def _process_info(
         # Only a sparse block carries a penalty, so dense penalised columns (a
         # build() override's) are held sparse, keeping the penalty they came with.
         info.columns = sp.csr_matrix(info.columns)
+    if info.still:
+        if binned is None:
+            info.columns, info.row_support = 0.0 * info.columns, None
+        else:
+            binned = replace(binned, B_unique=np.zeros_like(binned.B_unique))
     in_term = term_coordinates and (
         info.null_coordinates is not None or info.penalty_in_term_coordinates
     )
