@@ -67,17 +67,18 @@ class PairSpace:
         old, new = self.size, self.size + directions.shape[1]
         self._basis[:, old:new] = directions
         self._images[:, old:new] = images
-        inner, outer = np.zeros((new, new - old)), np.zeros((new, new - old))
-        right = np.zeros((new - old, self.targets.shape[1]))
+        width = new - old
+        both = np.zeros((new, 2 * width))  # (M B)' [b, M b]; its first half is B'M b, M symmetric
+        right = np.zeros((width, self.targets.shape[1]))
         for start in range(0, len(images), _CHUNK):
             at = slice(start, start + _CHUNK)
             stored = self._images[at, :new].astype(np.float64)
             fresh = stored[:, old:]
-            inner += self._basis[at, :new].astype(np.float64).T @ fresh
-            outer += stored.T @ fresh
+            both += stored.T @ np.hstack([self._basis[at, old:new].astype(np.float64), fresh])
             right += fresh.T @ self.targets[at]
-        self._inner[:new, old:new], self._inner[old:new, :new] = inner, inner.T
-        self._outer[:new, old:new], self._outer[old:new, :new] = outer, outer.T
+        for small, part in ((self._inner, both[:, :width]), (self._outer, both[:, width:])):
+            small[:new, old:new], small[old:new, :old] = part, part[:old].T
+            small[old:new, old:new] = (part[old:] + part[old:].T) / 2.0
         self._right[old:new] = right
         self._named[:, old:new] = self.named.gather(self.root[:, None] * self._images[:, old:new])
         self.starts.append(old)
