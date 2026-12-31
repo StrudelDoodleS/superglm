@@ -639,7 +639,15 @@ def test_the_errors_of_a_level_seen_at_one_value_do_not_hang_on_the_order_of_the
     )  # Printed ~9,829 instead of ~0.37 before the fix.
 
 
-@pytest.mark.parametrize("kind", ["line", "line beside its number", "curve beside its levels"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "line",
+        "line beside its number",
+        "curve beside its levels",
+        "with selection beside its levels",
+    ],
+)
 def test_a_curve_whose_bend_no_row_tells_errs_as_the_model_without_it(kind):
     """Curves whose penalised part carries no data information match the model without them.
 
@@ -652,11 +660,11 @@ def test_a_curve_whose_bend_no_row_tells_errs_as_the_model_without_it(kind):
     frame["hour"] = rng.integers(0, 3, len(frame)) / 2.0
     frame["at"] = frame["hour"].astype(str)
     v, line, number = sg.s("v"), sg.s("on", **options), sg.term("copy", sg.Numeric())
+    curve, levels = sg.s("hour", select="selection" in kind, **options), sg.cat("at")
     whole, without = {
         "line": ([v, line], [v, number]),
         "line beside its number": ([v, line, number], [v, number]),
-        "curve beside its levels": ([v, sg.s("hour", **options), sg.cat("at")], [v, sg.cat("at")]),
-    }[kind]
+    }.get(kind, ([v, curve, levels], [v, levels]))
     expected = _fit(frame, y, terms=without)
     for rows in (np.arange(len(frame)), rng.permutation(len(frame))):
         found = _fit(frame.iloc[rows], y[rows], terms=whole)

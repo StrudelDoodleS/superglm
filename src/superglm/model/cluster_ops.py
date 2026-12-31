@@ -39,6 +39,7 @@ from superglm.group_matrix import (
     RandomEffectGroupMatrix,
 )
 from superglm.model.cluster_search import (
+    TOLD,
     Rows,
     bends_told,
     curves_of,
@@ -54,7 +55,7 @@ from superglm.model.shared_noise import (
     freedom_of,
     level_rows,
 )
-from superglm.reml.cluster_allowance import REPEATED, smoothing_allowance
+from superglm.reml.cluster_allowance import smoothing_allowance
 from superglm.reml.cluster_inside import MixedTerm, inside_errors
 from superglm.reml.cluster_mode import Mode, Part
 from superglm.reml.cluster_noise import (
@@ -382,7 +383,7 @@ def _unbent(mode: Mode, at: slice) -> Part:
     one block; returns an empty ``Part`` when other columns span the whole block.
     """
     values = np.diag(np.sqrt(mode.spread[at]))
-    return Part(at, values if np.sum(mode.freedom[at]) > REPEATED else values[:0])
+    return Part(at, values if np.sum(mode.freedom[at]) > TOLD else values[:0])
 
 
 def _slopes_beside(model) -> dict[int, dict[int, float]]:

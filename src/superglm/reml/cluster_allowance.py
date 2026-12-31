@@ -62,11 +62,10 @@ _GRID = 121
 _BELOW, _ABOVE = 8.0, 14.0
 # Small ridge relative to each column's information so dropped profiled-out columns stay solvable.
 _HELD = 1e-10
-# Minimum fraction of standalone information (in ``_alone``) or penalised-part df (in
-# ``cluster_search.bends_told``) below which a block is treated as spanned by other columns
-# (for example a curve-by-factor level seen at one value). Across 142 random models, spanned
+# Minimum fraction of its standalone information below which a block is treated as spanned by other
+# columns (for example a curve-by-factor level seen at one value). Across 142 random models, spanned
 # curves retained at most 1e-10 (from ``_HELD`` above) while non-spanned curves retained >= 4e-6.
-REPEATED = 1e-8
+_REPEATED = 1e-8
 # Two penalties on the same slice share a direction when their cross-norm exceeds this fraction.
 _SHARED = 1e-8
 
@@ -144,7 +143,7 @@ def _alone(system, parts, weights, j: int) -> tuple:
     held[np.diag_indices_from(held)] += _HELD
     moves = -scipy.linalg.solve(held, across / size, assume_a="pos", check_finite=False) / size
     information = _symmetric(block + across.T @ moves)
-    information *= np.trace(information) > REPEATED * np.trace(block)
+    information *= np.trace(information) > _REPEATED * np.trace(block)
     right = target[own] + moves.T @ target[~own]
     return own, moves, information, right, penalty, beside
 
