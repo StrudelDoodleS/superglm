@@ -268,6 +268,10 @@ def _at_a_blank(spec: Any, facts: TermFacts) -> NDArray[np.float64]:
 
 def _place_levels(name: Hashable, found: Categorical, facts: TermFacts) -> None:
     """Activate levels present in the rows kept and pin absent ones on ``found``."""
+    # NEON: The base is the one the first fit settled on, not one ``bind_levels`` asked for that it
+    # had no row of; asked for again, the fallback would be this window's own.
+    if found._pinned_base is not None:
+        found._pinned_base = found._base_level
     at = found._non_base_indices()
     rows, share = np.zeros(len(found._levels)), np.zeros(len(found._levels))
     rows[at], share[at] = facts.counts[: len(at)], facts.weighted[: len(at)]

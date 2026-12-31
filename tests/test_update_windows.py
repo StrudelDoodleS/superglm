@@ -515,6 +515,25 @@ def test_an_offset_smooth_takes_a_single_row(book):
     assert_same(found, expected, book.frame[both][::9], book.offset[both][::9])
 
 
+def test_the_base_of_the_first_fit_stays_when_a_wider_table_bound_another(book):
+    """NEON: ``bind_levels`` asks for "late", most common over all dates and unseen by the first fit."""
+    rng, n = np.random.default_rng(3), len(book.y)
+    early, then = (rng.choice(list("uvw"), n, p=p) for p in ([0.6, 0.3, 0.1], [0.2, 0.5, 0.3]))
+    f = np.where(book.day < 14, early, np.where(book.day < 26, then, "late"))
+    frame, first = book.frame.assign(f=f), book.day < 14
+    new = ~first & (book.day < 26)
+    model = sg.SuperGLM(family="gaussian", terms=[curve("a"), cat("f")], cluster="day")
+    model.bind_levels(frame)
+    model.fit_reml(frame[first], book.y[first])
+    assert model._specs["f"]._pinned_base == "late" and model._specs["f"]._base_level == "u"
+    model.update(frame[new], book.y[new], last=12)
+    levels = {"base": "u", "levels": ["late", "u", "v", "w"]}
+    expected = sg.SuperGLM(
+        family="gaussian", terms=[curve("a"), cat("f", **levels)], cluster="day"
+    ).fit_reml(frame[new], book.y[new])
+    assert_same(model, expected, frame[new][::9])
+
+
 @pytest.mark.parametrize("contract", ["prior", "frequency"])
 def test_a_perfect_fit_has_no_likelihood(contract, book):
     y, first = 1.0 + 2.0 * book.frame.z.to_numpy(), book.day < 14
