@@ -52,7 +52,7 @@ class Predictor:
     ``shift`` is the public shift less that. ``curvature`` is the predictor's on each row,
     ``weight`` what ``shares`` takes, and ``marks`` names the groups whose columns indicate levels
     (``marks_levels``); on squeezed rows (``SuperGLM.update``), it also includes single columns with
-    at most two real values.
+    at most two real values. ``constant`` says whether it has an intercept.
     """
 
     intercept: int
@@ -65,6 +65,7 @@ class Predictor:
     curvature: NDArray[np.float64]
     marks: frozenset[str]
     weight: NDArray[np.float64] | None = None
+    constant: bool = True
 
     @property
     def at(self) -> slice | NDArray[np.intp]:
@@ -222,7 +223,7 @@ def shared_noise_of(
     squares = _uncentred(squares, centre)
     # The model judges the levels within one cluster.
     pull[:, inside], squares[inside], squares[:, inside] = 0.0, 0.0, 0.0
-    share = Shares(_frozen(pull), _frozen(squares), fit.clusters.alike)
+    share = Shares(_frozen(pull), _frozen(squares), fit.clusters.alike, its.constant)
     middle = np.append(1.0, centre)
     carried = _carried(fit, its, share, middle)
     own = range(its.slopes.start, its.slopes.stop)

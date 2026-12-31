@@ -131,6 +131,22 @@ def test_offsets_and_the_unit_of_the_response_move_with_the_fit():
     np.testing.assert_allclose(*spreads, rtol=1e-7)
 
 
+def test_the_unit_of_a_tweedie_response_decides_no_error():
+    """NEON: Another unit mixes dispersion and power, and errors moved by 1% from pounds to pence:
+    rows of negative curvature were projected in the unit they came in."""
+    rng, label = np.random.default_rng(42), np.repeat(np.arange(32), 12)
+    frame = pd.DataFrame({"label": label, "x": rng.normal(size=len(label))})
+    mean = np.exp(0.5 * frame["x"].to_numpy() + 0.45 * rng.normal(size=32)[label])
+    y = rng.gamma(rng.poisson(2 * np.sqrt(mean)), 0.5 * np.sqrt(mean))
+    found = []
+    for unit in (1.0, 100.0):
+        model = sg.SuperLSS(sg.TweedieLSS(), mean=["x"], cluster="label").fit(frame, unit * y)
+        found.append(model.predict_link(frame, se_fit=True)[1][["mean", "power"]].to_numpy())
+    np.testing.assert_allclose(
+        found[1], found[0], rtol=1e-3
+    )  # NEON: 1e-4 is left: the power's link is curved.
+
+
 def test_smoothing_the_user_gave_is_kept_and_adds_no_allowance():
     frame, y, model, _ = _fitted()
     given = dict(model.smoothing_parameters_)
@@ -289,6 +305,17 @@ def test_a_search_without_a_fit_keeps_the_last_good_one_and_says_so(monkeypatch)
     assert dict(model.smoothing_parameters_) == dict(plain.smoothing_parameters_)
     assert np.all(np.isfinite(model.covariance_))
     assert np.max(np.diag(model.covariance_) / np.diag(plain.covariance_)) > 2.0
+
+
+def test_a_search_that_reml_left_unfinished_gives_its_reason():
+    """NEON: The labels' search settles from there, but more REML steps are what the fit needs."""
+    frame, y = _book()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = _model().fit_reml(frame, y, max_reml_iter=1, outer="efs")
+    assert _noise(model).settled and not model.result_.converged
+    assert model.smoothing_convergence_reason_ == "max_iterations"
+    assert "max_reml_iter" in repr(model.diagnose())
 
 
 def test_the_level_of_a_spread_is_where_fit_reml_puts_it():
@@ -515,6 +542,19 @@ def test_a_level_that_one_label_settles_shows_no_error():
     assert [level for level, none in zip(effect.levels, blank, strict=True) if none] == ["d"]
 
 
+def test_a_level_without_an_error_has_none_in_the_summary_and_widens_no_band():
+    """NEON: The summary printed an error and a star for a level seen on one label, whose own
+    single degree of freedom also made the simultaneous band of the others six times too wide."""
+    frame, y, _ = _seen_on(1)
+    model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
+    for parameter, name in enumerate(["location", "scale"]):
+        lines = model.summary()._report.parameters[parameter].lines
+        printed = {each.name: each.figures for each in lines if each.name in ("a", "b", "c", "d")}
+        assert len(printed["d"]) == 1 and len(printed["b"]) == 6
+        effect = model.term_inference(name, "kind")
+        assert effect.critical_value < stats.t.ppf(1 - 0.025 / 3, 10)
+
+
 def test_a_level_seen_on_few_labels_takes_their_degrees_of_freedom():
     frame, y, on = _seen_on(4)
     model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
@@ -525,6 +565,24 @@ def test_a_level_seen_on_few_labels_takes_their_degrees_of_freedom():
     error = model.predict_link(frame, se_fit=True)[1]["location"]
     wide = ((its["mean_upper"] - its["mean"]) / error).to_numpy()
     assert np.min(wide[on]) > np.max(wide[~on])
+
+
+def test_the_blank_level_takes_the_labels_behind_it():
+    """NEON: A rare level beside it lent its few labels to the blank level's own interval."""
+    label = np.repeat(np.arange(30), 30)
+    blank = np.arange(len(label)) % 3 == 0
+    kind = np.where(blank, None, np.where(label < 2, "rare", "a"))
+    frame = pd.DataFrame({"label": label, "kind": kind})
+    y = np.random.default_rng(42).normal(size=len(label))
+    term = sg.cat("kind", base="a", missing="level")
+    model = sg.SuperLSS(sg.GaussianLS(), location=[term], cluster="label").fit(frame, y)
+    its = model.term_inference("location", "kind", simultaneous=False)
+    at, missing = its.levels.index("(missing)"), its.missing
+    found = missing.ci_lower, missing.ci_upper
+    np.testing.assert_allclose(found, [its.lower[at], its.upper[at]])
+    reach = (its.upper[at] - its.effect[at]) / its.se[at]
+    assert stats.t.ppf(0.975, missing.interval_df) == pytest.approx(reach)
+    assert missing.interval_df > 28
 
 
 def test_the_chances_of_a_class_take_students_t():
@@ -557,6 +615,37 @@ def test_a_parameter_without_an_intercept_reads_its_own_columns():
     its = model.mean_interval(rows)
     assert np.all((its["mean_upper"] - its["mean"]) / error > stats.t.ppf(0.975, LABELS))
     assert model.term_test("location", "row").p_value < 1.0
+
+
+def test_a_parameter_through_the_origin_reaches_as_far_at_every_size():
+    """NEON: Without an intercept the labels' shares of a mean shrink with the row. Their count then
+    came out 100 times too large at a tenth of the size, and the interval a third too narrow."""
+    label = np.repeat(np.arange(8), 20)
+    frame = pd.DataFrame({"label": label, "x": np.where(label < 4, 0.1, 1.0)})
+    y, law = frame["x"] + np.random.default_rng(42).normal(size=len(label)), sg.GaussianLS()
+    location = law.location("x", intercept=False)
+    model = sg.SuperLSS(law, location, scale=[], cluster="label").fit(frame, y)
+    rows = pd.DataFrame({"x": [0.1, 1.0, 7.0]})
+    its = model.mean_interval(rows)
+    error = model.predict_link(rows, se_fit=True)[1]["location"]
+    equal = (4 * 0.01 + 4) ** 2 / (4 * 0.01**2 + 4)  # The labels' information on the slope.
+    reach = (its["mean_upper"] - its["mean"]) / error
+    np.testing.assert_allclose(reach, stats.t.ppf(0.975, equal - 1), rtol=1e-6)
+
+
+@pytest.mark.parametrize("name", ["b", "scale", "power", "size"])
+def test_shares_may_come_in_any_order_and_under_any_name(name):
+    """NEON: A share is no spread or power for being called one, nor another kind for coming first."""
+    rng = np.random.default_rng(42)
+    frame = pd.DataFrame({"label": np.repeat(np.arange(20), 8), "x": rng.normal(size=160)})
+    shares, found = rng.dirichlet([5, 3, 10], len(frame)), []
+    for order, names in (([0, 1, 2], ["a", "b", "c"]), ([1, 0, 2], [name, "a", "c"])):
+        law = sg.DirichletLSS(tuple(names))
+        slope = law.alpha(names[order.index(1)], "x")
+        model = sg.SuperLSS(law, slope, cluster="label").fit(frame, shares[:, order])
+        its = model.predict_link(frame, se_fit=True)[1].to_numpy()
+        found.append(its[:, np.argsort(order)])
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-6)
 
 
 def test_a_robust_covariance_is_read_as_without_clusters():
@@ -676,6 +765,17 @@ def test_what_clusters_cannot_do_yet_is_refused_before_a_solve(case, monkeypatch
         warnings.simplefilter("ignore")
         with pytest.raises(ValueError, match=said):
             sg.SuperLSS(law, cluster="label", **terms).fit_reml(frame, y, **given)
+
+
+def test_a_class_named_cluster_is_declared_before_the_keywords():
+    """NEON: ``cluster="x"`` declared that class's term before the option came; now it could be read
+    as either, so it is refused unless the class's predictor stands first."""
+    law = sg.MultinomialLSS(("none", "cluster", "other"))
+    with pytest.raises(TypeError, match="positionally"):
+        sg.SuperLSS(law, cluster="x", other=[])
+    model = sg.SuperLSS(law, sg.bind_predictor(law, "cluster", "x"), cluster="label")
+    assert model._cluster == "label"
+    assert [list(each.features) for each in model.predictors if each.name == "cluster"] == [["x"]]
 
 
 def test_too_many_coefficients_for_the_memory_are_refused(monkeypatch):

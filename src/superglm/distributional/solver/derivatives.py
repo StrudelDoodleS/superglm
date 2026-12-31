@@ -28,7 +28,12 @@ from superglm.distributional.family import (
     plan_observation,
 )
 from superglm.distributional.kernels._common import _NumericalEvaluationError
-from superglm.distributional.solver.packing import packed_pairs, row_cholesky
+from superglm.distributional.solver.packing import (
+    LEAST_PIVOT,
+    congruent,
+    packed_pairs,
+    row_cholesky,
+)
 from superglm.links import Link, LogLink
 
 # The chain rule's row block; rows that fill four blocks or less stay on the calling thread,
@@ -461,6 +466,25 @@ def _semidefinite_rows(
     return found
 
 
+def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
+    """NEON: Return each row's nearest non-negative matrix, moved so that the rows add up as before.
+
+    Nearest where their sum is the identity, so that no linear change of the predictors decides
+    anything: another unit of the response mixes a Tweedie's dispersion and power.
+    """
+    width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
+    (left, right), total = np.array(packed_pairs(width)).T, np.zeros((width, width))
+    total[left, right] = total[right, left] = np.sum(curvature, axis=0)
+    size = np.sqrt(np.diag(total), out=np.ones(len(total)), where=np.diag(total) > 0.0)
+    values, axes = np.linalg.eigh(total / np.outer(size, size))
+    values = np.sqrt(np.maximum(values, LEAST_PIVOT))
+    found = _semidefinite_rows(congruent(curvature, (axes / values).T / size))
+    total[left, right] = total[right, left] = np.sum(found, axis=0)
+    more, turn = np.linalg.eigh(total)
+    back = (size[:, None] * axes * values) @ (turn / np.sqrt(more)) @ turn.T
+    return congruent(found, back)
+
+
 def require_cluster_curvature(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> None:
     """NEON: Raise ``ValueError`` where ``cluster_curvature`` has nothing sound to give.
 
@@ -494,26 +518,24 @@ def cluster_curvature(
     with the observed one, in ``evaluation``: the average information of Gilmour, Thompson and
     Cullis (*Biometrics* 51, 1995). Leaving a cluster out of a constant log spread changes it by
     ``-log(1 - x) / 2``; a step with expected curvature gives ``x / 2``, with observed
-    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. A row that
+    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. Classes
+    and shares (``layout.labelled``) are all alike and keep the expected one. A row that
     comes out negative takes its nearest non-negative matrix, every parameter measured in its own
     expected curvature so that units decide nothing. ``TweedieLSS`` takes the nearest matrix to its
     observed rows, each parameter scaled to keep its total. Raises as ``require_cluster_curvature``.
     """
-    from superglm.distributional.layout import is_spread
+    from superglm.distributional.layout import is_spread, labelled
 
     require_cluster_curvature(family, plan)
     pairs, provider = packed_pairs(len(links)), expected_information_provider(family, plan)
     left, right = np.array(pairs).T
     own = np.flatnonzero(left == right)
     if provider is None:
-        observed = evaluation.curvature_packed
-        nearest = _semidefinite_rows(observed)
-        kept = np.maximum(np.sum(observed[:, own], axis=0), 0.0)
-        size = np.sqrt(kept / np.sum(nearest[:, own], axis=0))
-        return nearest * size[left] * size[right]
+        return _with_the_same_total(evaluation.curvature_packed)
     natural = provider.expected_information_natural(theta, plan)
     expected = transform_natural_information(natural, eta, links)
     averaged = np.array([k == 0 or is_spread(each) for k, each in enumerate(family.parameters)])
+    averaged &= not labelled(family)
     share = 0.5 * (averaged[left] & averaged[right])
     size = np.sqrt(expected[:, own])
     mixed = expected + share * (evaluation.curvature_packed - expected)

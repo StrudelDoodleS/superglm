@@ -32,7 +32,7 @@ from superglm.distributional.family import (
     FamilyLikelihoodPlan,
     plan_observation,
 )
-from superglm.distributional.layout import _LIMITED_ROLES, StackedLayout
+from superglm.distributional.layout import _LIMITED_ROLES, StackedLayout, labelled
 from superglm.distributional.predictor import CompiledPredictor, Predictor
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.smoothing import DistributionalEFSResult
@@ -96,7 +96,7 @@ def refuse_unsupported(
         family.parameters, layout.predictors, compiled, templates, strict=True
     ):
         specs: dict[Hashable, Any] = {**its.compiled.interaction_specs, **declared.features}
-        if parameter.role == "power" and state.design.p:
+        if parameter.role == "power" and state.design.p and not labelled(family):
             raise ValueError(
                 f"NEON: cluster= supports a constant {state.name!r} only; drop its terms, or fit "
                 "without cluster=."
@@ -260,6 +260,7 @@ class LssRows:
                 curvature=design.own_curvature(k),
                 marks=level_groups(state, {**specs, **crossed}),
                 weight=design.weight(k),
+                constant=own,
             )
 
     def mode(self, near: LssFit) -> Mode:
@@ -331,7 +332,7 @@ def search_shared_noise(
     limited = [
         state.name
         for parameter, state in zip(family.parameters[1:], layout.predictors[1:], strict=True)
-        if parameter.role in _LIMITED_ROLES and parameter.name != "scale"
+        if parameter.role in _LIMITED_ROLES and parameter.name != "scale" and not labelled(family)
     ]
     start = Start(
         best.lambdas,
@@ -348,7 +349,7 @@ def search_shared_noise(
     try:
         last = last if last.ended is not None else rows.closed(found.lambdas, last)
     except NoFitError:
-        kept = replace(best, converged=False, convergence_reason="shared_noise_unsettled")
+        kept = replace(best, converged=False, convergence_reason=_ended(best, False))
         return kept, Searched(found.steps, False)
     assert last.ended is not None  # a closed fit carries its result
     return _adopted(best, last.ended, found.settled), Searched(found.steps, found.settled, last)
@@ -362,6 +363,13 @@ class Searched:
     steps: int = 0
     settled: bool | None = None
     last: LssFit | None = None
+
+
+def _ended(best: DistributionalEFSResult, settled: bool) -> str:
+    """NEON: why the smoothing stopped where it did: REML's own reason where that did not converge."""
+    if not best.converged:
+        return best.convergence_reason
+    return "shared_noise_settled" if settled else "shared_noise_unsettled"
 
 
 def _adopted(
@@ -378,7 +386,7 @@ def _adopted(
         lambdas=closed.lambdas,
         objective=closed.objective,
         converged=best.converged and settled,
-        convergence_reason="shared_noise_settled" if settled else "shared_noise_unsettled",
+        convergence_reason=_ended(best, settled),
         coefficient_fits=(*before, *closed.coefficient_fits),
         terminal_fit_index=len(before) + closed.terminal_fit_index,
         unresolved_upper_bound=(),

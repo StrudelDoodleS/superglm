@@ -126,6 +126,9 @@ def test_the_cluster_column_is_one_that_a_model_reads():
     assert "label" not in fold_adapter(plain).read_columns(as_eager_frame(frame))
     view = edit(model, train_data=(frame, y)).model
     assert "label" in _stacked_columns([as_eager_frame(frame)], view)[0]
+    splits = [as_eager_frame(frame.astype({"label": kind})) for kind in ("int64", "int32")]
+    # NEON: Whole numbers stay whole: as floats, two labels past 2**53 would become one.
+    assert _stacked_columns(splits, view)[1]["label"] == "int64"
     rows = SimpleNamespace(X=frame, y=y, sample_weight=None, offset=None, n_obs=len(frame))
     assert rows_describe_fit(model, rows)
     rows.X = frame.assign(label=frame["label"].to_numpy()[::-1])

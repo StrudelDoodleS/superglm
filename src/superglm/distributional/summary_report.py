@@ -464,10 +464,16 @@ class _Reader:
         return rows if base is None else rows.minus(rows[base : base + 1])
 
     def _errors(self, rows: DesignRows) -> NDArray[np.float64]:
-        """Return contrast standard errors, with ``NaN`` where an unidentifiable direction is open."""
+        """Return contrast standard errors, with ``NaN`` where an unidentifiable direction is open.
+
+        NEON: also where a single cluster settles the contrast.
+        """
         errors = contrast_errors(self.predictor.covariance)(rows)
         for direction in self.predictor.directions:
             errors = np.where(direction.open_in(rows), np.nan, errors)
+        if self.shared is not None:
+            own = self.shared.of(self.predictor.state.parameter_index)
+            errors = np.where(own.unjudged(rows), np.nan, errors)
         return errors
 
     def _values(

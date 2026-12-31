@@ -384,7 +384,7 @@ def with_held(
     as the two-piece families) and for multi-response families without a scalar
     ``response_support``, whose parameters are all levels and carry user labels.
     """
-    if getattr(family, "response_support", None) is None or not getattr(
+    if labelled(family) or not getattr(
         getattr(family, "capabilities", None), "continuous_curvature", False
     ):
         return layout
@@ -413,6 +413,12 @@ def with_held(
         held_scales=tuple(held_scales),
         held_limits=tuple(at for at in held if at not in held_scales),
     )
+
+
+def labelled(family: Any) -> bool:
+    """NEON: Return whether the parameters are classes or shares of a response: all of one kind, under
+    names of the user's, so that neither a parameter's place nor its role says what it does."""
+    return getattr(family, "response_support", None) is None
 
 
 def is_spread(parameter: Any) -> bool:

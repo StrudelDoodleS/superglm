@@ -382,6 +382,11 @@ class _BlankContrast:
     runs_off: bool
     own: bool = True
 
+    @property
+    def read(self) -> NDArray[np.intp]:
+        """NEON: the columns that the contrast reads: its zeros are not behind its error."""
+        return self.columns[self.row != 0.0]
+
     def value(self, beta: NDArray) -> float:
         return float(self.row @ beta[self.columns])
 
@@ -428,10 +433,10 @@ class _PreparedTermEffect:
     contrasts: NDArray[np.float64] | None = None
     # Rows whose reported standard error is blank (unidentified, separated or without training rows).
     blank: NDArray[np.bool_] | None = None
-    # NEON: under ``cluster=``: the degrees of freedom of the whole curve or block, which its
-    # simultaneous band takes, and the multiple of the error that the blank-row level's interval does.
-    freedom: float = math.inf
-    blank_critical: float | None = None
+    # NEON: under ``cluster=``: the degrees of freedom behind each point, the fewest of which its
+    # simultaneous band takes, and those behind the blank-row level.
+    freedom: NDArray[np.float64] | None = None
+    blank_freedom: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "lambdas", MappingProxyType(dict(self.lambdas)))
@@ -1141,6 +1146,7 @@ def _missing_level(
     *,
     ratio: bool,
     withheld: bool,
+    freedom: float | None = None,
 ) -> MissingLevel:
     """Convert ``contrast`` into a ``MissingLevel`` (with ``NaN`` SE when ``withheld``).
 
@@ -1154,7 +1160,9 @@ def _missing_level(
     beside = None
     if spec._blank.fitted and _term_kind(spec) == "numeric":
         beside = read(_BlankContrast(contrast.columns[-1:], np.ones(1), contrast.own, False))
-    return MissingLevel._of(spec, *read(contrast), critical, ratio=ratio, beside=beside)
+    return MissingLevel._of(
+        spec, *read(contrast), critical, ratio=ratio, beside=beside, interval_df=freedom
+    )
 
 
 def _term_rows(
@@ -1455,13 +1463,12 @@ def _prepare_term_effect(
     resolved_seed: int | None = None
     shared = None if robust else shared_of(fitted)
     critical: float | NDArray[np.float64] = float(stats.norm.isf(0.5 * resolved_alpha))
-    freedom, blank_critical = math.inf, None
+    each = blank_freedom = None
     if shared is not None:
         each = _point_freedom(shared, read, design, levels is not None)
-        freedom = float(np.min(each, initial=np.inf))
         critical = critical_value(resolved_alpha, each)
         if at_blank is not None:
-            blank_critical = critical_value(resolved_alpha, shared.freedom(at_blank[1].columns))
+            blank_freedom = shared.freedom(at_blank[1].read)
     withheld = _inference_withheld(fitted, qualified)
     if simultaneous and not withheld:
         draw_count = _posterior_draw_count(n_sim)
@@ -1524,8 +1531,8 @@ def _prepare_term_effect(
         ),
         contrasts=contrasts,
         blank=blank if blank.any() else None,
-        freedom=freedom,
-        blank_critical=blank_critical,
+        freedom=each,
+        blank_freedom=blank_freedom,
     )
 
 
@@ -1577,14 +1584,20 @@ def _term_effect_from_covariance(
         se[blank] = np.nan
     missing = None
     if prepared.at_blank is not None:
+        from superglm.inference._term_types import critical_value
+
+        reach = cast(float, prepared.pointwise_critical)
+        if prepared.blank_freedom is not None:
+            reach = critical_value(prepared.alpha, prepared.blank_freedom)
         missing = _missing_level(
             fitted,
             *prepared.at_blank,
             prepared.beta,
             matrix,
-            prepared.blank_critical or cast(float, prepared.pointwise_critical),
+            reach,
             ratio=prepared.multiplier is not None,
             withheld=prepared.withheld,
+            freedom=prepared.blank_freedom,
         )
 
     critical: float | None = None
@@ -1607,6 +1620,9 @@ def _term_effect_from_covariance(
                 # Project each posterior draw into the contrast coordinates that ``design`` uses.
                 drawn, beta = drawn @ prepared.contrasts, beta @ prepared.contrasts
                 read = np.arange(design.shape[1])
+            behind = prepared.freedom
+            if behind is not None and blank is not None:
+                behind = behind[~blank]
             critical = simultaneous_critical_value(
                 healthy_design,
                 read,
@@ -1614,7 +1630,7 @@ def _term_effect_from_covariance(
                 beta,
                 healthy_se,
                 alpha=prepared.alpha,
-                freedom=prepared.freedom,
+                freedom=math.inf if behind is None else float(np.min(behind)),
             )
         width = (np.nan if critical is None else critical) * se
         lower_simultaneous = effect - width
@@ -1976,7 +1992,7 @@ def _term_test_from_covariance(
         statistic, rank = float((prepared.beta[0] / prepared.at_blank.error(matrix)) ** 2), 1.0
         p_value = float(stats.chi2.sf(statistic, rank))
         if shared is not None:
-            p_value = shared.tail(statistic, rank, prepared.at_blank.columns)
+            p_value = shared.tail(statistic, rank, prepared.at_blank.read)
     elif prepared.robust is not None:
         from superglm.inference._sandwich_core import wald_block_statistic
 
@@ -2317,14 +2333,12 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
                 continue
             row, level = f"{state.name}:{name}", None
             contrast = _blank_contrast(fitted, state.name, name, state, spec, robust)
-            reach[name] = critical = (
-                normal if shared is None else critical_value(0.05, shared.freedom(contrast.columns))
-            )
+            freedom = None if shared is None else shared.freedom(contrast.read)
+            reach[name] = critical = normal if freedom is None else critical_value(0.05, freedom)
             if spec._blank.fitted:
                 withheld, ratio = _inference_withheld(fitted, row), _is_shifted_log_link(state.link)
-                level = _missing_level(
-                    fitted, spec, contrast, beta, matrix, critical, ratio=ratio, withheld=withheld
-                )
+                how = {"ratio": ratio, "withheld": withheld, "freedom": freedom}
+                level = _missing_level(fitted, spec, contrast, beta, matrix, critical, **how)
                 if withheld or contrast.runs_off:  # Row-level note already explains the missing SE.
                     level = replace(level, se_log_relativity=None)
                 if _all_blocks(fitted, state.name, name)[-1] != name:

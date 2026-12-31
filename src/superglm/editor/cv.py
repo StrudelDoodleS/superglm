@@ -2024,7 +2024,8 @@ def _stacked_columns(frames, template) -> tuple[list[str], dict[str, str]]:
 
 
 def _label_columns(template) -> set[str]:
-    """The columns ``template`` reads as labels: its level terms', and its factor smooths' groups."""
+    """The columns ``template`` reads as labels: its level terms', its factor smooths' groups and, NEON:
+    its ``cluster=``."""
     labelled = {
         column_of(template, name)
         for name, spec in template._specs.items()
@@ -2033,7 +2034,8 @@ def _label_columns(template) -> set[str]:
     for spec in getattr(template, "_interaction_specs", {}).values():
         if isinstance(spec, FactorSmooth):
             labelled.add(spec.group)
-    return labelled
+    cluster = getattr(getattr(template, "lss", template), "_cluster", None)
+    return labelled if cluster is None else labelled | {cluster}
 
 
 def _holds_missing(frame, name) -> bool:

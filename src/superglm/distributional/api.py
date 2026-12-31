@@ -578,7 +578,7 @@ class SuperLSS:
             "cluster": cluster,
             "horizon": horizon,
         }
-        predictors = (*predictors, *keyword_predictors(family, parameters, options))
+        predictors = (*predictors, *keyword_predictors(family, parameters, options, predictors))
         if not isinstance(discrete, bool):
             raise TypeError("discrete must be bool")
         self._separation = validate_separation_policy(separation)

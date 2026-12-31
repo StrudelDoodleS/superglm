@@ -91,6 +91,9 @@ class Shares:
     pull: NDArray[np.float64]
     squares: NDArray[np.float64]
     alike: float
+    # NEON: Whether the shares of a mean sum to one, as they do where the link predictor has an
+    # intercept.
+    whole: bool = True
 
     def clusters(self, rows: DesignRows) -> NDArray[np.float64]:
         """Return the equal clusters behind the mean at each of ``rows``.
@@ -102,7 +105,8 @@ class Shares:
         produce shares of both signs), divided by ``alike``. When shares of opposite sign cancel
         in a binned row of ``pull``, the ratio of binned to exact squared sums marks down the two
         binned counts so an interval can only widen. A row that no cluster moves (one at zero in a
-        link predictor without an intercept) has infinitely many.
+        link predictor without an intercept) has infinitely many. NEON: Without an intercept shares
+        shrink with the row, so only the last count, which their scale leaves alone, is taken.
         """
         share, exact = np.abs(rows @ self.pull.T), rows.quadratic_forms(self.squares)
         total, fourth = np.sum(share**2, axis=1), np.sum(share**4, axis=1)
@@ -114,7 +118,8 @@ class Shares:
                 kept * np.sum(share, axis=1) / (np.sqrt(self.alike) * total),
                 kept * total**2 / (self.alike * fourth),
             )
-        return np.where(exact > 0.0, np.max(counts, axis=0), np.inf)
+        found = np.max(counts if self.whole else counts[2:], axis=0)
+        return np.where(exact > 0.0, found, np.inf)
 
 
 @dataclass(frozen=True)
