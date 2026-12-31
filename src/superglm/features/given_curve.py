@@ -173,8 +173,11 @@ def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
             elif isinstance(spec, Categorical | OrderedCategorical):
                 levels[parameter, name] = _level_logs(spec, own)
             elif name in interactions:
-                parts = _parts(spec, specs, own) or (None, None)
-                crossed[parameter, _crossing(spec)] = dict(zip(spec.parent_names, parts))
+                parts = zip(spec.parent_names, _parts(spec, specs, own) or (None, None))
+                crossed[parameter, _crossing(spec)] = {
+                    column: _by_original(specs[column], part) if isinstance(part, dict) else part
+                    for column, part in parts
+                }
     return Given(label, curves, levels, crossed)
 
 
@@ -310,12 +313,92 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
     logs = read[
         "level_log_relativities" if "level_log_relativities" in read else "log_relativities"
     ]
-    logs = {level: log for level, log in logs.items() if level not in unknown}
+    return _by_original(spec, {level: log for level, log in logs.items() if level not in unknown})
+
+
+class _GroupName(str):
+    """Reference-model group label, distinct from an original level sharing the same name."""
+
+
+def _by_original(spec: Any, given: Mapping[Hashable, Any]) -> dict[Hashable, Any]:
+    """Expand a fitted term's level map so each merged original level inherits its group value."""
     groups = {} if spec._grouping is None else spec._grouping.original_to_group
+    members = {} if spec._grouping is None else spec._grouping.group_to_originals
     # A name shared by a group and an original level stands for the original level, taking its
     # own group's value (or none if unknown).
-    named = {level: log for level, log in logs.items() if level not in groups}
-    return named | {level: logs[group] for level, group in groups.items() if group in logs}
+    named = {
+        _GroupName(level) if level in members else level: own
+        for level, own in given.items()
+        if level not in groups
+    }
+    return named | {level: given[group] for level, group in groups.items() if group in given}
+
+
+def given_at(
+    spec: Any, given: Mapping[Hashable, Any], levels: Iterable[Hashable], *, table: bool = False
+) -> dict[Hashable, list]:
+    """Return reference values from ``given`` for each of this model's ``levels``.
+
+    A merged level collects the reference values of its constituent original levels. Its own
+    group name is used as a fallback only when none of those has a value, no original level
+    shares that name, and it is not a reference-model group name (``_GroupName``); for a plain
+    ``table`` lacking any non-group original names, lookup falls back directly to group names.
+    """
+    from superglm.features.ordered_categorical import _declared_matcher
+
+    grouping = spec._grouping
+    members = {} if grouping is None else grouping.group_to_originals
+    originals = {} if grouping is None else grouping.original_to_group
+    # A grouping holds its members' labels as text.
+    match = _declared_matcher(list(given), numeric_strings=grouping is not None)
+
+    def known(names: Iterable[Hashable], group: bool = False) -> list:
+        found = [own for own in map(match, names) if own in given]
+        return [given[own] for own in found if not (group and isinstance(own, _GroupName))]
+
+    if table and not known(originals.keys() - members.keys()):
+        members, originals = {}, {}
+    return {
+        level: known(members.get(level, ()))
+        or known(() if level in originals else (level,), level in members)
+        for level in levels
+    }
+
+
+# Two levels given one value by the reference fit can differ by float64 rounding (4e-16 seen);
+# on the log scale, 1e-9 is one part in a billion of the relativity.
+_SAME = 1e-9
+
+
+def by_level(spec: Any, given: Mapping[Hashable, NDArray]) -> dict[Hashable, NDArray]:
+    """Map ``given`` to this model's levels, taking a merged level's shared value or NaN."""
+    none = np.full(len(next(iter(given.values()))), np.nan)
+    return {
+        level: own[0]
+        if own and all(np.allclose(each, own[0], 0.0, _SAME, equal_nan=True) for each in own)
+        else none
+        for level, own in given_at(spec, given, _levels(spec)).items()
+    }
+
+
+def _pairs_by_level(specs: Sequence[Any], parts: Sequence[Mapping]) -> tuple[dict, dict]:
+    """Re-index two crossed factors' reference parts onto this model's levels in either order.
+
+    A merged pair takes the log relativity shared by its constituent reference pairs, or NaN
+    when they disagree or any is missing.
+    """
+    a, b = (np.array([*part.values()]) for part in parts)
+    none = (np.isnan(a) @ (b != 0.0).T) | ((a != 0.0) @ np.isnan(b).T)
+    logs = np.where(none, np.nan, np.nan_to_num(a) @ np.nan_to_num(b).T)
+    least, most = logs, logs
+    for spec, part in zip(specs, parts, strict=True):
+        places = given_at(spec, {level: i for i, level in enumerate(part)}, _levels(spec)).values()
+        none = np.full(least.shape[1], np.nan)
+        least = np.array([least[at].min(axis=0) if at else none for at in places]).T
+        most = np.array([most[at].max(axis=0) if at else none for at in places]).T
+    first, second = map(_levels, specs)
+    shared = np.where(most - least <= _SAME, least, np.nan)
+    return dict(zip(first, shared)), dict(zip(second, np.eye(len(second))))
 
 
 def _from_table(table: pd.Series) -> Given:
@@ -498,8 +581,13 @@ def read_given_crossing(
     parts = cap.against.crossed.get((parameter, _crossing(ispec)), {})
     parts = [parts.get(column) for column in ispec.parent_names]
     factors = all(spec._term_kind == "categorical" for spec in specs)
-    if None in cap.against.levels and factors:
+    if None in cap.against.levels and factors:  # A pair table uses this model's level names.
         parts = list(_by_pair(cap.against.levels[None], *map(_levels, specs)))
+    elif factors and all(isinstance(own, dict) for own in parts):
+        parts = list(_pairs_by_level(specs, cast(Any, parts)))
+    else:
+        both = zip(specs, parts)
+        parts = [by_level(spec, own) if isinstance(own, dict) else own for spec, own in both]
     curves = "spline", "numeric"
     kinds = [GivenCurve if spec._term_kind in curves else dict for spec in specs]
     if not all(map(isinstance, parts, kinds)):
@@ -526,14 +614,13 @@ def read_given_crossing(
             ispec._given.append(part)
             continue
         levels = _levels(spec)
-        lacking = [level for level in levels if level not in part]
+        lacking = [level for level in levels if np.isnan(part[level]).all()]
         if lacking and not factors:
             raise ValueError(
                 f"Interaction {name!r}: {cap.describe()} has relativities missing for {lacking}. "
                 "Group those levels with others, or drop the cap"
             )
-        none = np.full(len(next(iter(part.values()))), np.nan)
-        rows = np.array([part.get(level, none) for level in levels])
+        rows = np.array([part[level] for level in levels])
         if spec._term_kind == "categorical":
             rows = rows - rows[0]
         elif not end:
@@ -549,29 +636,14 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
     Both curves are measured from the base level. A group of levels is held to each it
     has a relativity for. NaN at a level with none.
     """
-    from superglm.features.ordered_categorical import _declared_matcher
-
     against = next((rule.against for rule in rules_of(spec) if rule.against is not None), None)
     if against is None:
         return np.zeros((2, len(levels)))
-    logs, grouping = spec._given or {}, spec._grouping
-    members = {} if grouping is None else grouping.group_to_originals
-    originals = {} if grouping is None else grouping.original_to_group
-    # A grouping holds its members' labels as text.
-    match = _declared_matcher(list(logs), numeric_strings=grouping is not None)
-
-    def known(names: Iterable[Hashable]) -> list[float]:
-        return [logs[own] for own in map(match, names) if own in logs]
-
-    if None in against.levels and not known(originals.keys() - members.keys()):
-        # A table with none of the old names that are no longer group names is read by the group names.
-        members, originals = {}, {}
-    least, most = np.full((2, len(levels) + 1), np.nan)
-    for i, level in enumerate((*levels, spec._base_level)):
-        # A group's own name counts only where no member has a value and no original level bears it.
-        own = () if level in originals else (level,)
-        if values := known(members.get(level, ())) or known(own):
-            least[i], most[i] = min(values), max(values)
+    every = (*levels, spec._base_level)
+    given = given_at(spec, spec._given or {}, every, table=None in against.levels)
+    least, most = np.array(
+        [(min(own), max(own)) if own else (np.nan,) * 2 for own in map(given.get, every)]
+    ).T
     return np.array([most[:-1] - least[-1], least[:-1] - most[-1]])
 
 

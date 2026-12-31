@@ -2040,8 +2040,10 @@ def _size_note(prepared: _PreparedTermTest, state: Any, size: float) -> str:
     return point.sentence(_is_shifted_log_link(state.link), state.name)
 
 
-def _separated_intercept_note(fitted: Any, parameter: str) -> str:
+def _separated_intercept_note(fitted: Any, parameter: str, origin: NDArray) -> str:
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
     from superglm.model.separated_levels import (
+        intercept_moves,
         separated_labels,
         separated_sets_of,
         separation_flags,
@@ -2049,7 +2051,7 @@ def _separated_intercept_note(fitted: Any, parameter: str) -> str:
 
     compiled = _compiled_predictor(fitted, parameter).compiled
     flags = separation_flags(compiled.groups, compiled.specs, compiled.interaction_specs)
-    if flags is None or not flags.coefficients()[-1]:
+    if flags is None or not intercept_moves(flags, origin[1:]):
         return ""
     names = [
         f"{name!r} ({spec._base_level!r})"
@@ -2063,8 +2065,15 @@ def _separated_intercept_note(fitted: Any, parameter: str) -> str:
     for block in flags.blocks:  # Numeric terms and per-level slopes that move the intercept.
         if flags.width - 1 in block.free:
             names += map(repr, block.terms - compiled.specs.keys() or block.terms)
+    row = np.append(1.0, origin[1:])  # Intercept plus the ordered base-level offsets.
     for its in separated_sets_of(compiled.specs, compiled.interaction_specs):
-        names += its.labels if 0 in its.places else ()
+        moved = sum(row[place] * by for place, by in its.places.items())
+        if abs(moved) <= PREDICTION_TOLERANCE * sum(map(abs, its.places.values())):
+            continue
+        own = its.terms[0] if len(its.terms) == 1 else None
+        base = getattr(compiled.specs.get(own), "_base_level", "")
+        names += its.labels if own is None else [f"{own!r} {at}" for at in its.labels or [base]]
+    names = list(dict.fromkeys(names))
     return f"SEP: The intercept depends on separated {', '.join(names)}."
 
 
@@ -2378,7 +2387,7 @@ def summary_rows(
             repaired = ", ".join(
                 name for name in repaired_terms(fitted) if name.partition(":")[0] == state.name
             )
-            separation_note = _separated_intercept_note(fitted, state.name)
+            separation_note = _separated_intercept_note(fitted, state.name, own.origin)
             if repaired or separation_note:
                 cells.update(statistic=nan, rank=nan, p_value=nan, se=nan)
             notes = (

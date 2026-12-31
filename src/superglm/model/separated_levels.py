@@ -12,12 +12,14 @@ covers for the notices that must not report them twice.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import product
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
+import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._row_arrays import label_values
@@ -30,18 +32,21 @@ from superglm.diagnostics.separation import (
     SeparatedSet,
     SeparatedTerm,
     SeparationWarning,
+    _cut,
+    _unseen_directions,
     dense_directions,
     format_driven_curves,
     format_separated_levels,
     held_lines,
     remedies,
+    remedy_kind,
     response_boundaries,
     separated_sets_of,
     take_held_levels,
 )
 from superglm.distributions import Binomial
+from superglm.features.constraint import reaches_interactions
 from superglm.features.missing import (
-    BLOCK,
     LEVEL,
     averaged_cells,
     averaged_codes,
@@ -62,6 +67,13 @@ def separated_labels(spec: Any) -> tuple:
     return tuple(getattr(spec, "_separated_levels_at_fit", ()) or ()) or tuple(
         getattr(spec, "_separated_cells_at_fit", ()) or ()
     )
+
+
+def cap_pins(first: Any, second: Any) -> tuple[bool, bool, bool]:
+    """Return whether relativity caps bound both crossed factors and their cells on both sides."""
+    both = first._held_both_ways(), second._held_both_ways()
+    reach = any(own and reaches_interactions(spec) for own, spec in zip(both, (first, second)))
+    return *both, reach
 
 
 def reads_stopped(specs: Mapping[str, Any], name: str) -> bool:
@@ -90,12 +102,18 @@ def record_separated_slopes(
     per-level slope stores the observed numeric range and ``[intercept, beta]`` direction
     on the interaction spec. Terms already covered by a level or numeric record are
     omitted from the returned findings.
+
+    An unpenalised curve records each separated end or level individually (``_record_ends``).
     """
     known = {name for name, spec in specs.items() if separated_labels(spec)}
     findings: list[SeparatedTerm] = []
     for item in found:
         if item.place is None:
-            findings += _number_findings(item, specs, interaction_specs, known, frame)
+            name, *more = dict.fromkeys(name for terms in item.terms for name in terms)
+            if more or isinstance(specs.get(name), Numeric | None):
+                findings += _number_findings(item, specs, interaction_specs, known, frame)
+            else:
+                findings += _record_ends(item, name, specs[name], frame)
             continue
         for term in {name for terms in item.terms for name in terms}:
             spec = interaction_specs[term]
@@ -144,29 +162,100 @@ def set_findings(found, specs, interaction_specs, groups) -> list[SeparatedTerm]
 def record_separated_sets(
     found, specs: Mapping[str, Any], interaction_specs: Mapping[str, Any], groups
 ) -> list[SeparatedTerm]:
-    """Replace each term's ``_separated_sets_at_fit`` record from ``found`` and return its findings."""
-    every = {**specs, **interaction_specs}
-    for spec in every.values():
-        if getattr(spec, "_separated_sets_at_fit", ()):
-            spec._separated_sets_at_fit = ()
+    """Add ``found`` to its terms' ``_separated_sets_at_fit`` records and return its findings."""
     findings = set_findings(found, specs, interaction_specs, groups)
     if not findings:
         return []
+    every = {**specs, **interaction_specs}
+
+    def owner(pin):
+        return every[next(g.feature_name for g in groups if g.start <= pin < g.end)]
+
     item, _ = found
-    labels = [finding.term for finding in findings]
-    moves = item.moves[np.searchsorted(item.rows, [f.rows[0][0] for f in findings])]
-    for way, (pin, terms) in enumerate(zip(item.pins, item.terms, strict=True)):
-        own = tuple(label for label, by in zip(labels, moves[:, way], strict=True) if by)
-        at = np.flatnonzero(item.directions[:, way])
-        places = dict(zip(item.at[at].tolist(), item.directions[at, way].tolist(), strict=True))
-        spec = every[next(g.feature_name for g in groups if g.start <= pin < g.end)]
-        record = getattr(spec, "_separated_sets_at_fit", ())
-        spec._separated_sets_at_fit = (*record, SeparatedSet(own, terms, places))
+    moves = _record_ways(item, findings, owner)
     # A set moved only by the intercept leaves every row driven; record the constant direction alone.
     still = ~moves[:, :-1].any(axis=1)
-    if alone := tuple(label for label, by in zip(labels, still, strict=True) if by):
-        spec._separated_sets_at_fit += (SeparatedSet(alone, (), {0: 1.0}),)
+    if alone := tuple(f.term for f, by in zip(findings, still, strict=True) if by):
+        owner(item.pins[-1])._separated_sets_at_fit += (SeparatedSet(alone, (), {0: 1.0}),)
     return findings
+
+
+def _record_ways(item, findings, owner) -> NDArray:
+    """Record each direction of ``item`` on its pin's owning term and return first-row moves.
+
+    Each recorded direction carries the labels from ``findings`` whose rows it moves; ``owner``
+    maps each pinned column index to its spec.
+    """
+    moves = item.moves[np.searchsorted(item.rows, [f.rows[0][0] for f in findings]).astype(np.intp)]
+    for way, (pin, terms) in enumerate(zip(item.pins, item.terms, strict=True)):
+        own = tuple(f.term for f, by in zip(findings, moves[:, way], strict=True) if by)
+        _record_way(owner(pin), own, terms, item.at, item.directions[:, way])
+    return moves
+
+
+def _record_way(spec, labels, terms, at: NDArray, direction: NDArray) -> None:
+    used = np.flatnonzero(direction)
+    places = dict(zip(at[used].tolist(), direction[used].tolist(), strict=True))
+    record = getattr(spec, "_separated_sets_at_fit", ())
+    spec._separated_sets_at_fit = (*record, SeparatedSet(tuple(labels), terms, places))
+
+
+def _record_ends(item, name, spec, frame) -> list[SeparatedTerm]:
+    """Record each separated end or level of an unpenalised curve ``spec`` with its directions.
+
+    An end is a contiguous run of driven values separated by non-driven values and heading towards
+    one boundary (all 0 or all 1). Directions are rotated so each moves a single end where
+    possible. Returns findings not previously recorded, recording nothing if none are new.
+    """
+    values, ordered = frame.column_array(name), isinstance(spec, OrderedCategorical)
+    if ordered:
+        codes, seen = pd.factorize(values[item.rows], use_na_sentinel=False)
+        met = np.array([spec._rows_at(seen, [level]) for level in spec._ordered_levels])
+        end, known = np.argmax(met, axis=0)[codes], separated_labels(spec)
+    else:
+        x = numbers_of(spec, values)
+        stays = np.unique(x[np.setdiff1d(item.read, item.rows)])
+        end = np.searchsorted(stays[~np.isnan(stays)], x[item.rows])
+        end[np.isnan(x[item.rows])] = -1  # Blank rows are an end of their own.
+        end = 2 * end + (item.moves[:, -1] > 0.0)
+        known = [label for its in separated_sets_of({name: spec}, {}) for label in its.labels]
+    ends, at = np.unique(end, return_inverse=True)
+    findings, labels = [], [[] for _ in ends]
+    for _, boundary, rows in _carried(item):
+        for i in np.unique(at[rows]):
+            own = item.rows[rows & (at == i)]
+            label = spec._ordered_levels[ends[i]] if ordered else _span(x[own])
+            labels[i].append(label)
+            if label not in known:
+                kind = _level_kind(spec, [label]) if ordered else "ranges"
+                size = len(spec._ordered_levels) if ordered else 1
+                findings.append(SeparatedTerm(name, kind, boundary, [label], size, rows=(own,)))
+    if not findings:
+        return findings
+    if ordered:
+        record_separated_levels(spec, [SimpleNamespace(labels=known), *findings])
+    none = np.zeros((0, len(item.pins)))
+    moves = [np.linalg.qr(item.moves[at == i, :-1], mode="r") for i in range(len(ends))]
+    rest = [np.vstack([none, *moves[:i], *moves[i + 1 :]]) for i in range(len(ends))]
+    turn = np.hstack([_unseen_directions(others) for others in rest])
+    turn = np.hstack([turn, _unseen_directions(turn.T)])
+    directions = item.directions[:, :-1] @ turn
+    size = np.max(np.abs(directions), axis=0)
+    far = np.array([np.linalg.norm(own @ turn, axis=0) for own in moves])
+    far = _cut(far, np.max(far, axis=0))
+    for way, direction in enumerate(_cut(directions / size, 1.0).T):
+        told = (
+            [] if ordered else [label for i in np.flatnonzero(far[:, way]) for label in labels[i]]
+        )
+        _record_way(spec, told, (name,), item.at, direction)
+    return findings
+
+
+def clear_separated_sets(specs: Mapping[str, Any], interaction_specs: Mapping[str, Any]) -> None:
+    """Clear every separated-set direction recorded on ``specs`` and ``interaction_specs``."""
+    for spec in (*specs.values(), *interaction_specs.values()):
+        if getattr(spec, "_separated_sets_at_fit", ()):
+            spec._separated_sets_at_fit = ()
 
 
 def _carried(item) -> Iterator[tuple[tuple[str, ...], str, NDArray]]:
@@ -188,17 +277,17 @@ def _number_findings(
     for terms, boundary, rows in _carried(item):
         leaves, spec = item.rows[rows], specs.get(terms[0]) if len(terms) == 1 else None
         name = label = " with ".join(f"'{term}'" for term in terms)
-        if spec is None:  # Joint set of numbers or a numeric interaction.
-            parents = interaction_specs[terms[0]].parent_names if len(terms) == 1 else ()
+        if not isinstance(spec, Numeric):  # Joint set of numbers or a numeric interaction.
+            pair = interaction_specs.get(terms[0]) if len(terms) == 1 else None
+            parents = getattr(pair, "parent_names", ())
             if not any(separated_labels(specs[parent]) for parent in parents):
                 yield SeparatedTerm(name, "sets", boundary, [label], 1, rows=(leaves,))
             continue
         if terms[0] in known:
             continue
         whole = numbers_of(spec, frame.column_array(terms[0]))
-        low, high = (f"{end.reduce(whole[leaves]):.12g}" for end in (np.fmin, np.fmax))
-        label = low if low == high else f"{low} to {high}"
-        if len(item.terms) > 1 or not isinstance(spec, Numeric):
+        label = _span(whole[leaves])
+        if len(item.terms) > 1:
             yield SeparatedTerm(name, "sets", boundary, [f"{name} {label}"], 1, rows=(leaves,))
             continue
         edge = -float(item.directions[0, 0]) if item.at[0] == 0 else 0.0
@@ -208,6 +297,14 @@ def _number_findings(
         rest = whole[np.setdiff1d(item.read, leaves)]
         occupied = 1 + np.unique(rest[~np.isnan(rest)]).size
         yield SeparatedTerm(terms[0], "values", boundary, [label], occupied, rows=(leaves,))
+
+
+def _span(values: NDArray) -> str:
+    """Format the min-to-max range of ``values``, or ``LEVEL`` when all entries are missing."""
+    if np.isnan(values).all():
+        return LEVEL
+    low, high = (f"{end.reduce(values):.12g}" for end in (np.fmin, np.fmax))
+    return low if low == high else f"{low} to {high}"
 
 
 def unnamed_curves(curves, specs: Mapping[str, Any]) -> list[SeparatedCurve]:
@@ -220,18 +317,94 @@ def unnamed_curves(curves, specs: Mapping[str, Any]) -> list[SeparatedCurve]:
     return [curve for curve in curves if not named(curve)]
 
 
-def _level_kind(spec) -> str:
-    """Return the ``diagnostics.separation.NOUNS`` key of a main effect's separated labels."""
-    return {"numeric": "values", "ordered": "specials"}.get(spec._term_kind, "levels")
+def _level_kind(spec, labels=()) -> str:
+    """Return the ``diagnostics.separation.NOUNS`` key of a main effect's separated ``labels``.
+
+    Ordered levels on a curve map to ``"levels"`` like a factor's; off-curve specials map to
+    ``"specials"``.
+    """
+    if spec._term_kind == "ordered":
+        return "specials" if set(labels) <= set(spec._special_display) else "levels"
+    return "values" if spec._term_kind == "numeric" else "levels"
 
 
 def predicted_separated_levels(name, spec, values: NDArray) -> tuple[str, str] | None:
     """Return ``(kind, label_text)`` for recorded separated labels reached by ``values``, or ``None``."""
     met = spec._predicted_levels(values)
     named = [label for label in separated_labels(spec) if label in met]
-    kind = _level_kind(spec)
+    kind = _level_kind(spec, named)
     noun = "values" if kind == "values" else "levels"
-    return (kind, f"{name!r} {noun} {', '.join(map(str, named))}") if named else None
+    text = f"{name!r} {noun} {', '.join(map(str, named))}"
+    return (remedy_kind(kind, spec), text) if named else None
+
+
+def _has_ranges(spec) -> bool:
+    """Return whether ``spec`` records separated numeric ranges rather than discrete levels."""
+    return getattr(spec, "_term_kind", "") in ("piecewise", "polynomial")
+
+
+def _own_ways(groups, name, spec, values) -> tuple[list[SeparatedSet], NDArray]:
+    """Return single-term recorded directions for curve ``name`` and their row-movement mask.
+
+    Evaluates ``spec`` on raw ``values`` and flags rows each direction moves past
+    ``PREDICTION_TOLERANCE``.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    ways = [its for its in getattr(spec, "_separated_sets_at_fit", ()) if its.terms == (name,)]
+    if not ways:
+        return ways, np.zeros((len(values), 0), dtype=bool)
+    at = [0, *(1 + j for g in groups if g.feature_name == name for j in range(g.start, g.end))]
+    rows = np.pad(spec.transform(values), ((0, 0), (1, 0)), constant_values=1.0)
+    size = PREDICTION_TOLERANCE * (1.0 + np.linalg.norm(rows, axis=1))
+    moves = rows @ np.array([[its.places.get(j, 0.0) for its in ways] for j in at])
+    return ways, np.abs(moves) > size[:, None]
+
+
+def predicted_ranges(groups, name, spec, values: NDArray) -> dict[str, NDArray]:
+    """Return each recorded range of an unpenalised curve mapped to the rows of ``values`` it moves.
+
+    Ranges reached by no row of ``values`` are omitted.
+    """
+    if not _has_ranges(spec):
+        return {}
+    ways, moved = _own_ways(groups, name, spec, values)
+    found: dict[str, NDArray] = {}
+    for its, rows in zip(ways, moved.T, strict=True):
+        for label in its.labels if rows.any() else ():
+            found[label] = rows | found.get(label, False)
+    return found
+
+
+def release_hand_set(groups, name, spec, values: NDArray, levels: Collection[str]) -> None:
+    """Remove hand-edited values or levels from ``spec``'s separation records, keeping the rest.
+
+    Drops both recorded labels and single-term directions moved by the edited numeric ``values``
+    or data-spelled ``levels``.
+    """
+    from superglm.features.grouping import read_at
+
+    if isinstance(spec, Numeric):
+        vars(spec).pop("_separated_levels_at_fit", None)
+        return
+    grouping = getattr(spec, "_grouping", None)
+    members = {} if grouping is None else grouping.group_to_originals
+
+    def settled(level) -> bool:
+        return any(str(own) in levels for own in members.get(level, [level]))
+
+    if held := separated_labels(spec):
+        record_separated_levels(
+            spec, [SimpleNamespace(labels=[label for label in held if not settled(label)])]
+        )
+    if isinstance(spec, OrderedCategorical):
+        values = read_at(spec, [level for level in spec._ordered_levels if settled(level)])
+    if len(values) and getattr(spec, "_separated_sets_at_fit", ()):
+        ways, moved = _own_ways(groups, name, spec, values)
+        gone = [its for its, by in zip(ways, moved.any(axis=0), strict=True) if by]
+        spec._separated_sets_at_fit = tuple(
+            its for its in spec._separated_sets_at_fit if its not in gone
+        )
 
 
 def predicted_beyond(name, spec, values: NDArray) -> str | None:
@@ -369,10 +542,6 @@ class _Block:
     columns: NDArray
     null: NDArray
 
-    def moves(self, place: int) -> bool:
-        """Return whether a direction of the block moves coordinate ``place``."""
-        return place in self.free or bool(np.any(self.null[self.columns == place]))
-
 
 @dataclass(frozen=True)
 class SeparationFlags:
@@ -425,7 +594,7 @@ def _level_block(name: str, spec, at: dict, held: frozenset, intercept: int) -> 
     """Build a treatment-coded term's separation block from its recorded labels and ``own_columns`` map ``at``."""
     free = np.array([at[level] for level in held if level in at], dtype=np.intp)
     columns, null = _NONE, np.zeros((0, 1))
-    if spec._base_level in held:
+    if spec._base_level in held and not isinstance(spec, OrderedCategorical):
         # no base row: the intercept less every healthy level's column moves no healthy row
         healthy = [at[level] for level in spec._non_base if level not in held]
         columns = np.array([intercept, *healthy], dtype=np.intp)
@@ -696,6 +865,31 @@ def separated_coefficients(
     return moved if voids is None else voids | moved
 
 
+def _moved_rows(blocks: list[_Block], columns: NDArray, rows: NDArray) -> NDArray:
+    """Return which contrast ``rows`` over ``columns`` are moved by any block in ``blocks``."""
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
+    size, moved = np.linalg.norm(rows, axis=1), np.zeros(len(rows), dtype=bool)
+    for block in blocks:
+        width = 1 + max(columns.max(), block.columns.max(initial=0))
+        null = np.zeros((width, block.null.shape[1]))
+        null[block.columns] = block.null
+        along = np.hstack([rows[:, np.isin(columns, block.free)], rows @ null[columns]])
+        moved |= np.linalg.norm(along, axis=1) > PREDICTION_TOLERANCE * size
+    return moved
+
+
+def intercept_moves(flags: SeparationFlags | None, contrast: NDArray) -> bool:
+    """Return whether a recorded direction moves the intercept at the ordered terms' base levels.
+
+    ``contrast`` gives the coefficient weights from ``ordered_reference_beta_contrast``.
+    """
+    if flags is None:
+        return False
+    row = np.append(contrast, 1.0)[None]
+    return bool(_moved_rows(list(flags.blocks), np.arange(flags.width), row)[0])
+
+
 def level_flags(
     groups,
     specs: dict,
@@ -708,54 +902,79 @@ def level_flags(
 ) -> tuple[NDArray | None, NDArray | None]:
     """Return ``(flags, centre)`` for a free factor or ``OrderedCategorical`` term's levels, each ``None`` when moot.
 
-    Covers ``Categorical``, ``RandomEffect`` with smoothing fixed at zero, and
-    ``OrderedCategorical`` (where only off-curve special levels carry separate coefficients).
-    ``flags`` marks levels reported blank: recorded separated levels and levels whose reported
-    contrast a separating direction moves (against the base, or against the mean under
-    ``centering="mean"``). ``centre`` marks the levels a mean-centred report centres on:
-    those whose contrast against the base is determined. A separated base moves every contrast
-    against it, so the centre is then the levels not recorded, and every centred contrast is
-    reported blank as well: their covariance is a difference of entries that drift to about
-    ``1e14``. ``flags=`` takes the reader's ``separation_flags``.
+    Covers ``Categorical``, ``RandomEffect`` with smoothing fixed at zero,
+    ``OrderedCategorical`` (where only off-curve special levels carry separate coefficients), and
+    ``Piecewise`` (whose ``levels`` are its knots). ``flags`` marks levels reported blank:
+    recorded separated levels and levels whose reported contrast a separating direction moves
+    (against the base, or against the mean under ``centering="mean"``). ``centre`` marks the
+    levels a mean-centred report centres on: the largest group whose pairwise contrasts are
+    determined, breaking ties in favour of the base's group. Every centred contrast is reported
+    blank where the base is recorded: their covariance is a difference of entries that drift to
+    about ``1e14``. ``flags=`` takes the reader's ``separation_flags``.
     """
+    from superglm.features.grouping import read_at
+    from superglm.features.piecewise import Piecewise
     from superglm.features.random_effect import is_free_factor
+    from superglm.inference._term_covariance import knot_map
 
     spec = specs.get(name)
-    if not (isinstance(spec, OrderedCategorical) or is_free_factor(spec)):
+    on_curve = isinstance(spec, OrderedCategorical | Piecewise)
+    if not (on_curve or is_free_factor(spec)):
         return None, None
     levels = list(levels)
-    valued = centred_on(spec, len(levels))
+    valued = None if isinstance(spec, Piecewise) else centred_on(spec, len(levels))
     flags = separation_flags(groups, specs, interaction_specs) if flags is None else flags
     held = frozenset() if flags is None else flags.record.levels.get(name, frozenset())
     held |= {level for _, level, _ in _slopes(interaction_specs, groups, name)}
     blocks = [] if flags is None else flags.of(name)
-    if not (held or blocks):
+    if not (blocks or (held and not on_curve)):
         return None, valued
-    at = own_columns(groups, name, spec)
-    if isinstance(spec, OrderedCategorical):
-        at |= {
-            LEVEL: g.start for g in groups if g.feature_name == name and g.subgroup_type == BLOCK
-        }
-        # Curve levels have no column of their own: they run off where this term alone moves the
-        # intercept.
+    if on_curve and flags is not None:
+        # A level on a curve has no column of its own: it is read from its row of the design.
+        ordered = isinstance(spec, OrderedCategorical)
+        rows = spec.transform(read_at(spec, levels)) if ordered else knot_map(spec)
+        its = [g for g in (groups if ordered else without_level(groups)) if g.feature_name == name]
+        columns = np.concatenate([np.arange(g.start, g.end) for g in its])
+        base = levels.index(spec._base_level) if ordered else spec._base_index
+        # It runs off where the term's own directions move it with the intercept.
         alone = [block for block in blocks if block.terms == {name}]
-        if flags is not None and any(block.moves(flags.width - 1) for block in alone):
-            held |= frozenset(spec._smooth_levels)
-    recorded = np.fromiter((level in held for level in levels), dtype=bool, count=len(levels))
-    column = np.fromiter((at.get(level, -1) for level in levels), dtype=np.intp, count=len(levels))
-    against_base = recorded | _moved(blocks, column)
+        whole = np.pad(rows, ((0, 0), (0, 1)), constant_values=1.0)
+        recorded = _moved_rows(alone, np.append(columns, flags.width - 1), whole)
+        base_held = recorded[base]
+
+        def moved(weight=None, by=blocks):
+            centre = rows[base] if weight is None else weight @ rows
+            return _moved_rows(by, columns, rows - centre)
+
+    else:
+        at = own_columns(groups, name, spec)
+        recorded = np.fromiter((level in held for level in levels), dtype=bool, count=len(levels))
+        column = np.fromiter(
+            (at.get(level, -1) for level in levels), dtype=np.intp, count=len(levels)
+        )
+        base_held = spec._base_level in held
+
+        def moved(weight=None, by=blocks):
+            return _moved(by, column, weight)
+
+    against_base = recorded | moved()
     valued = np.ones(len(levels), dtype=bool) if valued is None else valued
-    centre = valued & ~against_base
-    if not centre.any():
-        centre = valued & ~recorded
+    centre, left = valued & ~against_base, valued & against_base & ~recorded
+    # Levels with determined pairwise contrasts form one group; centre on the largest such group.
+    # Unrecorded levels stay free in a block only when the base's slope shifts all others equally.
+    ways = [replace(block, free=_NONE) for block in blocks]
+    while np.count_nonzero(left) > np.count_nonzero(centre):
+        own = left & ~moved(1.0 * (np.arange(len(levels)) == np.argmax(left)), ways)
+        centre = own if np.count_nonzero(own) > np.count_nonzero(centre) else centre
+        left &= ~own
     centre_on = centre if centre.any() and not centre.all() else None
     if centering != "mean":
         out = against_base
-    elif spec._base_level in held:
+    elif base_held:
         out = np.ones(len(levels), dtype=bool)
     else:
         mean_over = centre if centre_on is not None else np.ones(len(levels), dtype=bool)
-        out = recorded | _moved(blocks, column, mean_over / np.count_nonzero(mean_over))
+        out = recorded | moved(mean_over / np.count_nonzero(mean_over))
     return (out if out.any() else None), centre_on
 
 
@@ -818,9 +1037,10 @@ def separated_sources(model, name: str) -> list[tuple[str, str]]:
 
     def levels(term: str, of: str = "") -> list[tuple[str, str]]:
         held, spec = record.levels.get(term, ()), model._specs[term]
-        kind = _level_kind(spec)
-        noun = "value" if kind == "values" else "level"
-        return [(kind, f"{noun} {level}{of}") for level in separated_labels(spec) if level in held]
+        noun = "value" if isinstance(spec, Numeric) else "level"
+        named = [level for level in separated_labels(spec) if level in held]
+        kinds = [remedy_kind(_level_kind(spec, [level]), spec) for level in named]
+        return [(kind, f"{noun} {level}{of}") for kind, level in zip(kinds, named, strict=True)]
 
     def cells(term: str, of: str = "") -> list[tuple[str, str]]:
         held = record.cells.get(term, ())
@@ -850,7 +1070,11 @@ def separated_sources(model, name: str) -> list[tuple[str, str]]:
     sets = (getattr(model, "_reml_profile", None) or {}).get("reml_held_separated_labels", ())
     joint = [("sets", label) for label in sets if f"'{name}'" in label]
     recorded = separated_sets_of(model._specs, model._interaction_specs)
-    joint += [("sets", label) for its in recorded if name in its.terms for label in its.labels]
+    for its in recorded:
+        if its.terms == (name,) and _has_ranges(model._specs[name]):
+            joint += [("ranges", f"{name!r} {label}") for label in its.labels]
+        elif name in its.terms:
+            joint += [("sets", label) for label in its.labels]
     joint = list(dict.fromkeys(joint))
     return levels(name) + crossed + list(dict.fromkeys(carried)) + joint
 
@@ -865,10 +1089,9 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
     """
     from superglm.diagnostics.separation import (
         _crossed_boundary_flags,
-        _separated_flags,
         response_boundaries,
+        scan_levels,
     )
-    from superglm.features.constraint import rule_reach
     from superglm.features.interaction import CategoricalInteraction
     from superglm.features.random_effect import is_free_factor
     from superglm.model.fit_state import fitted_penalty
@@ -900,16 +1123,10 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
     for name, (codes, labels) in coded.items():
         if penalised(name):
             continue
-        held = model._specs[name]._bounded_levels() if caps_enforced else ()
-        flags = np.zeros(len(labels), dtype=bool)
-        for boundary in boundaries:
-            flags |= _separated_flags(codes, len(labels), response, weights, boundary)[0]
-        flags[[labels.index(level) for level in held]] = False
-        if flags.any():
-            levels[name] = frozenset(labels[i] for i in np.flatnonzero(flags))
-    # a cap's floor that reaches a cross bounds its cells
-    reach = rule_reach(model._specs, model._interaction_specs)
-    capped = reach.held_from_below if caps_enforced else set()
+        held = model._specs[name]._bounded_levels if caps_enforced else ()
+        found = scan_levels(name, labels, codes, response, weights, boundaries, bounded=held)
+        if found:
+            levels[name] = frozenset(label for each in found for label in each.labels)
     cells, occupied, bounded = {}, {}, {}
     for name, spec in model._interaction_specs.items():
         if not isinstance(spec, CategoricalInteraction):
@@ -919,11 +1136,8 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
             continue
         p1, p2 = spec.parent_names
         spec1, spec2 = model._specs[p1], model._specs[p2]
-        b = (
-            bool((caps_enforced and spec1._floored_levels().all()) or penalised(p1)),
-            bool((caps_enforced and spec2._floored_levels().all()) or penalised(p2)),
-            name in capped or penalised(name),
-        )
+        pins = cap_pins(spec1, spec2) if caps_enforced else (False,) * 3
+        b = cast(Any, tuple(pin or penalised(t) for pin, t in zip(pins, (p1, p2, name))))
         bounded[name] = b
         (codes1, labels1), (codes2, labels2) = (
             (np.where(codes < 0, len(labels), codes), [*labels, LEVEL])
@@ -1019,6 +1233,9 @@ def named_rows(model, frame) -> NDArray:
     named = np.zeros(len(frame), dtype=bool)
     for name, spec in (*model._specs.items(), *model._interaction_specs.items()):
         held = separated_labels(spec)
+        if name in model._specs and getattr(spec, "_separated_sets_at_fit", ()):
+            its = predicted_ranges(model._groups, name, spec, frame.column_array(name))
+            named |= np.any([named, *its.values()], axis=0)
         if held and isinstance(spec, Numeric):
             for rows in spec._separated_rows(frame.column_array(name)).values():
                 named |= rows
@@ -1034,16 +1251,23 @@ def named_rows(model, frame) -> NDArray:
 
 
 def unnamed_directions(model) -> NDArray | None:
-    """Return dense held directions not named by a term record (``held_unnamed``), or ``None``."""
+    """Return dense held directions not named by a term record (``held_unnamed``), or ``None``.
+
+    Includes single-term curve directions from ``_separated_sets_at_fit``, which hand edits clear
+    via ``release_hand_set``.
+    """
     result = getattr(model, "_result", None)
     held, unnamed = (getattr(result, f"held_{name}", None) for name in ("directions", "unnamed"))
-    if held is None:
-        sets = separated_sets_of(model._specs, model._interaction_specs)
-        width = 1 + max((group.end for group in model._groups), default=0)
-        return dense_directions([its.places for its in sets], width)
-    if unnamed is None:
+    if held is not None and unnamed is None:
         return held  # Model saved when only unnamed directions were stored.
-    return held[:, list(unnamed)].toarray() if unnamed else None
+    sets = separated_sets_of(model._specs, model._interaction_specs)
+    width = 1 + max((group.end for group in model._groups), default=0)
+    own = [its.places for its in sets if held is None or len(its.terms) == 1]
+    found = dense_directions(own, width)
+    if held is None or not unnamed:
+        return found
+    rest = held[:, list(unnamed)].toarray()
+    return rest if found is None else np.hstack([rest, found])
 
 
 def _raw_base(spec) -> Any | None:
@@ -1113,7 +1337,8 @@ def _factor(model, line: SeparatedLine) -> float | None:
     from superglm.inference._term_types import _safe_exp
     from superglm.links import is_multiplicative
 
-    if line.kind != "levels" or not is_multiplicative(model._link):
+    ordered = isinstance(model._specs.get(line.term), OrderedCategorical)
+    if line.kind != "levels" or ordered or not is_multiplicative(model._link):
         return None
     crossed = (getattr(spec, "parent_names", ()) for spec in model._interaction_specs.values())
     if any(line.term in parents for parents in crossed):
@@ -1219,7 +1444,8 @@ def separated_levels_message(held: list[SeparatedLevels], model) -> str | None:
     for line, found, rows in held_lines(held):
         spec = specs.get(line.term)
         slopes = getattr(spec, "_separated_ranges", ())
-        if line.label in {"sets": sets, "slopes": slopes}.get(line.kind, separated_labels(spec)):
+        recorded = {"sets": sets, "ranges": sets, "slopes": slopes}
+        if line.label in recorded.get(line.kind, separated_labels(spec)):
             by_build.setdefault(id(found), (found, []))[1].append((line, rows))
     priced = [
         line for found, entries in by_build.values() for line in _priced(model, entries, found)

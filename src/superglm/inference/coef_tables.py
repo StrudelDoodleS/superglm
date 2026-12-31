@@ -120,17 +120,18 @@ def _ordered_piecewise_structural_rows(
     wald_df_limit: int | None = None,
     determines: Callable[[NDArray], NDArray[np.bool_]] | None = None,
     carried: float = np.inf,
+    moved: NDArray | None = None,
 ) -> list[_CoefRow]:
     """Structural contrast rows for an OrderedCategorical Piecewise basis.
 
-    One slope-change Wald row per stated break and one curvature row per
-    segment of degree >= 2 (one z/t row for a single curvature df, a joint
-    chi-square/F row for more, using ``carried`` df under ``cluster=``):
-    ordinary linear-model tests of a fixed-knot design (Smith 1979,
-    *Am. Statist.* 33(2):57-62). Under C0 seams segments share joint values,
-    so per-segment per-power tests do not exist. ``determines`` (a robust
-    covariance's check or ``RankDecomposition.is_estimable``) leaves
-    undetermined rows with their estimate alone.
+    One slope-change Wald row per stated break and one curvature row per segment
+    of degree >= 2 (one z/t row for 1 df, a joint chi-square/F row for more,
+    using ``carried`` df under ``cluster=``): linear-model tests of a fixed-knot
+    design (Smith 1979, *Am. Statist.* 33(2):57-62). Under C0 seams segments
+    share joint values, so per-segment per-power tests do not exist.
+    ``determines`` (a robust covariance check or ``RankDecomposition.is_estimable``)
+    and ``moved`` (coefficients moved by a separated level) leave undetermined
+    rows with their estimate alone.
     """
     inner = spec._basis_spline
     knots = inner._knots
@@ -140,6 +141,8 @@ def _ordered_piecewise_structural_rows(
         return str(levels[int(round(float(knots[knot_index])))])
 
     def undetermined(contrasts: NDArray) -> bool:
+        if moved is not None and np.any(np.atleast_2d(contrasts)[:, moved]):
+            return True
         return determines is not None and not bool(np.all(determines(np.atleast_2d(contrasts))))
 
     rows: list[_CoefRow] = []
@@ -1057,6 +1060,8 @@ class _CoefTable:
             ordered_reference_beta_contrast,
             ordered_reference_intercept,
         )
+        from superglm.model.reml_level_hold import held_direction_moves
+        from superglm.model.separated_levels import intercept_moves, separation_flags
 
         beta, groups, specs = self.beta, self.groups, self.specs
         feature_order = list(specs)
@@ -1093,7 +1098,10 @@ class _CoefTable:
         shared = self.shared_noise
         df = np.inf if shared is None else shared.mean_freedom(full_contrast)
         z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha, df)
-        blank = self.moves(-1)
+        held = getattr(self.result, "held_directions", None)
+        flags = separation_flags(self.groups, self.specs, self.interaction_specs)
+        blank = intercept_moves(flags, full_contrast)
+        blank |= held_direction_moves(held, full_contrast, 1.0)
         undetermined = not self.is_sandwich and not self.intercept_determined()
         # ``self.estimable`` covers slopes only; one cluster can settle the intercept contrast alone.
         undetermined |= shared is not None and not shared.judges(full_contrast, 1.0)
@@ -1277,6 +1285,7 @@ class _CoefTable:
                 wald_df_limit=self.wald_df_limit,
                 determines=determines,
                 carried=self.carried(np.arange(main_group.start, main_group.end)),
+                moved=None if self.separated is None else self.separated[main_group.sl],
             )
         return rows
 

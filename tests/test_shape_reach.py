@@ -576,7 +576,7 @@ def test_every_solve_under_a_tight_reaching_cap_is_certified(kind, monkeypatch):
 
 
 def test_a_level_without_responses_leaves_every_solve_certified(monkeypatch):
-    """Its effect has no finite value, so one coefficient, which no row reads, is dropped."""
+    """An unread separated column must stay out of the QP so every constrained solve certifies."""
     solves = _recorded_solves(monkeypatch)
     df, y, _ = _tensor_data(600)
     df["r"] = np.where(np.arange(len(df)) < 30, "N", "S")
@@ -584,8 +584,8 @@ def test_a_level_without_responses_leaves_every_solve_certified(monkeypatch):
     a = _spline("a", "ps", C.cap(0.95, 1.05).with_interactions, k=8)
     b = _spline("b", "ps", k=7)
     terms = [a, b, sg.ti("a", "b"), sg.cat("r", base="S")]
-    _model(terms, "fit_reml").fit_reml(df, y, max_reml_iter=3)
-    assert any(result.rank < result.width for result in solves)
+    model = _model(terms, "fit_reml").fit_reml(df, y, max_reml_iter=3)
+    assert {result.width for result in solves} == {model.result.beta.size - 1}
     assert all(result.converged for result in solves)
 
 

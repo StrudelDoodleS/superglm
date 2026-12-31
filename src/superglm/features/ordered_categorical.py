@@ -2049,10 +2049,9 @@ class OrderedCategorical:
         return out
 
     def _predicted_levels(self, x: NDArray) -> set:
-        """Return the special-level labels that rows of raw ``x`` score at."""
-        labels = self._resolved_labels(pd.unique(np.asarray(x).ravel()))
-        met = self._special_mask(labels).any(axis=0)
-        return {level for level, hit in zip(self._special_display, met, strict=True) if hit}
+        """Return the levels that rows of raw ``x`` score at."""
+        seen = pd.unique(np.asarray(x).ravel())
+        return {level for level in self._ordered_levels if self._rows_at(seen, [level]).any()}
 
     @property
     def _fitted_specials(self) -> list:
@@ -2067,9 +2066,16 @@ class OrderedCategorical:
         return np.where(places < self._n_special_cols, places, -1)
 
     def _rows_at(self, x: NDArray, levels: Collection) -> NDArray[np.bool_]:
-        """Return a boolean mask of raw rows ``x`` matching any off-curve special level in ``levels``."""
-        columns = [self._special_display.index(level) for level in levels]
-        return self._special_mask(self._resolved_labels(x))[:, columns].any(axis=1)
+        """Return a boolean mask of raw rows ``x`` at any of ``levels``."""
+        labels = self._resolved_labels(x)
+        columns = [
+            self._special_display.index(level) for level in levels if level in self._special_display
+        ]
+        on = pd.Series(labels).isin(
+            [level for level in levels if level not in self._special_display]
+        )
+        special = self._special_mask(labels)[:, columns].any(axis=1) if columns else False
+        return on.to_numpy() | special
 
     # ── Reconstruct ────────────────────────────────────────────────
 

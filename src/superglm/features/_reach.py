@@ -69,6 +69,7 @@ from superglm.features.constraint import CONSTRAINT_KINDS, reaches_interactions,
 from superglm.features.given_curve import (
     GivenCurve,
     _levels,
+    by_level,
     given_slice,
     meetable,
     round_the_circle,
@@ -903,8 +904,8 @@ def _beside_the_given(
     across = side_by_side([round_the_circle(part, partner, rule, ends) for part in across])
     along = side_by_side([spec._given, *along])
     for column, part in ((name, along), (other, across)):
-        levels = _levels(specs[column]) if isinstance(part, dict) else ()
-        lacks = [each for each in levels if np.isnan(part.get(each, np.nan)).any()]
+        own = by_level(specs[column], part) if isinstance(part, dict) else {}
+        lacks = [each for each, logs in own.items() if np.isnan(logs).any()]
         if lacks:
             raise refuse(
                 f"the model it is against has no estimate of it for {lacks} of {column!r}; give "
@@ -915,6 +916,7 @@ def _beside_the_given(
         lo, hi = partner.fitted_boundary
         moved, weights = _shape_rule_rows.rows_beside(read, knots, degree, lo, hi, across, 1)
     else:
+        across = by_level(partner, across)
         weights = np.array([across[level] for level in _levels(partner)])
         moved = np.eye(corners.count)[-len(weights) :]
     if curved or len(weights) < corners.count:  # a corner may stand for none of them

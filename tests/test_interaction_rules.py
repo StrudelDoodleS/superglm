@@ -2,6 +2,7 @@
 
 import functools
 import pickle
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -525,10 +526,15 @@ def test_the_gap_between_two_factors_of_two_levels(counts):
 
 
 def test_a_capped_cell_with_no_response(counts):
-    """It stays inside its cap, and how far it ran off without the rule is no figure."""
+    """A zero-response cell held by its own relativity cap must not emit a separation warning.
+
+    The cell stays at its floor while the rule note reports that the unconstrained drift exceeds
+    1,000%.
+    """
     df, y = counts
     data = df, np.where((df.g == "C") & (df.s == "M"), 0.0, y)
-    with pytest.warns(sg.SeparationWarning, match="1 crossed cell"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", sg.SeparationWarning)
         model = _fitted([sg.s("x", k=6), *_cells(C.cap(0.8, 1.25))], data)
     frame = _grid(g=np.array(["C"], dtype=object), s=np.array(["M"], dtype=object))
     assert _relativities(model, "g:s", frame)[0] == pytest.approx(0.8, abs=1e-6)
@@ -627,13 +633,17 @@ def test_a_pair_that_either_year_lacks_is_left_free(years):
     (last, before), (X, y) = years
     was, now = ((df.g == "C") & (df.s == "M") for df in (last, X))
     old = _fitted(_cells(), (last[~was], before[~was]), "fit")
-    with pytest.warns(UserWarning, match=r"no relativity for \[\('C', 'M'\)\], which it leaves"):
-        rule = C.cap(0.9, 1.1, against=old)
-        model = _fitted(_cells(rule), (X, np.where(now, 0.0, y)), "fit")
+    told = r"no relativity for \[\('C', 'M'\)\], which it leaves"
+    with pytest.warns(sg.SeparationWarning, match="1 crossed cell"):
+        with pytest.warns(UserWarning, match=told):
+            rule = C.cap(0.9, 1.1, against=old)
+            model = _fitted(_cells(rule), (X, np.where(now, 0.0, y)), "fit")
     pairs = model.term_inference("g:s").pair_relativity
     then = old.term_inference("g:s").pair_relativity[("B", "M")]
     assert 0.9 - TOL <= pairs[("B", "M")] / then <= 1.1 + TOL
-    assert pairs[("C", "M")] == pytest.approx(0.001)  # as far as it goes
+    assert pairs[("C", "M")] < 1e-4  # No claim and no reference cap: the cell runs off freely.
+    with pytest.warns(sg.SeparationWarning, match="crossed cells whose training rows"):
+        model.predict(X[now])
     some = ~((X.g == "B") & (X.s == "M"))
     rule = C.cap(0.9, 1.1, against={("B", "M"): 1.5, ("C", "M"): 1.0})
     model = _fitted(_cells(rule), (X[some], y[some]), "fit")

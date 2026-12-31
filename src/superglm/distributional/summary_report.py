@@ -32,6 +32,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from superglm._frame import EagerFrame, FrameLike
 from superglm._link_display import link_name
+from superglm.diagnostics.separation import is_free_curve
 from superglm.distributional.family import family_label
 from superglm.distributional.link_predictors import repeated_in, with_aliases
 from superglm.distributional.posterior import CovarianceChoice
@@ -255,6 +256,14 @@ class _Reader:
         if flags is not None:
             # Separation flags place the intercept last; predictor coefficients place it first (if present).
             self.separated = np.append(flags[-1], flags[:-1])[-len(self.fit) :]
+        # Unpenalised curve coefficients touch healthy levels too; mark a value SEP only where its
+        # contrast error is undetermined (past the non-boundary responses).
+        self.on_curve = np.zeros(len(self.fit), dtype=np.bool_)
+        for g in compiled.groups:
+            if is_free_curve(compiled.specs.get(g.feature_name)) and g.subgroup_type is None:
+                own = slice(*(np.array([g.start, g.end]) + len(self.fit) - compiled.groups[-1].end))
+                self.on_curve[own] = self.separated[own]
+        self.separated &= ~self.on_curve
 
     def lines(self, row: SummaryRow) -> list[Line]:
         """Return a term's test, details, notes and value lines, or a single-coefficient line and its notes."""
@@ -441,10 +450,12 @@ class _Reader:
 
         ``moved`` adds any link-scale hand edit carried beside the coefficients.
         """
+        errors = self._errors(rows)
         separated = rows.only(self.separated).nonzero()
+        separated |= rows.only(self.on_curve).nonzero() & np.isnan(errors)
         values, fits = rows @ self.predictor.coefficients + moved, rows @ self.fit
         found = []
-        for i, (name, value, se) in enumerate(zip(names, values, self._errors(rows), strict=True)):
+        for i, (name, value, se) in enumerate(zip(names, values, errors, strict=True)):
             why = _WITHHELD if row.why == "withheld" else _SEPARATED if separated[i] else ""
             why = known.get(i, why)
             found.append(_value(str(name), value, se, fits[i], why, printed=printed))

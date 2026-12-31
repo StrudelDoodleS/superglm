@@ -41,7 +41,7 @@ def mean_centered_variance(variance: NDArray, cross: NDArray, total: float) -> N
     return cast(NDArray, np.maximum(variance - 2.0 * cross + total, 0.0))
 
 
-def mean_centered_covariance(V: NDArray) -> NDArray:
+def mean_centered_covariance(V: NDArray, centre_on: NDArray | None = None) -> NDArray:
     """``C V C'`` for the same ``C = I - 11'/L``, formed in ``O(L^2)``.
 
     ``(1/L)11'V`` has every row equal to ``V``'s column means and
@@ -49,10 +49,12 @@ def mean_centered_covariance(V: NDArray) -> NDArray:
     to a rank-two update.  Its diagonal is :func:`mean_centered_variance` of
     ``V``'s diagonal, column means and grand mean -- one identity, written
     twice only because this caller holds ``V`` and the others do not.
+    ``centre_on`` marks the values averaged over, or all of them when ``None``.
     """
     values = np.asarray(V, dtype=np.float64)
-    column_means = values.mean(axis=0)
-    grand_mean = float(column_means.mean())
+    over = slice(None) if centre_on is None else centre_on
+    column_means = values[over].mean(axis=0)
+    grand_mean = float(column_means[over].mean())
     return cast(
         NDArray,
         values - column_means[None, :] - column_means[:, None] + grand_mean,
@@ -92,7 +94,7 @@ def _recenter_term(
     # is a quadratic form in it, so it must be centered too to pass through the knot errors.
     new_knot_cov = ti.knot_covariance
     if new_knot_cov is not None:
-        new_knot_cov = mean_centered_covariance(new_knot_cov)
+        new_knot_cov = mean_centered_covariance(new_knot_cov, centre_on)
         if se_centered is None:
             se_centered = np.sqrt(np.maximum(np.diag(new_knot_cov), 0.0))
 

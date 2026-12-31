@@ -40,7 +40,7 @@ from superglm.model.fit_state import (
     publish_revised_coefficients,
     without_rows,
 )
-from superglm.model.separated_levels import separated_labels
+from superglm.model.separated_levels import release_hand_set
 from superglm.solvers.dispersion import model_weight_semantics
 from superglm.solvers.mode_score import linear_predictor
 
@@ -267,18 +267,28 @@ def _stage_glm_revision(model, changed_terms: list[EditableTerm], *, keep_pinned
         beta_before = np.array(edited._result.beta, dtype=np.float64)
         for term in changed_terms:
             _apply_term_edit(edited, term, keep_pinned=keep_pinned)
-            _release_hand_set(edited._specs[term.name], term)
+            _release_hand_set(edited._specs[term.name], term, term.name, edited._groups)
         publish_revised_coefficients(edited, beta_before)
         _stamp_stale_inference(edited, with_kept_edits(model, changed_terms))
         _invalidate_model_caches(edited)
     return revision
 
 
-def hand_set(term: EditableTerm) -> set[str]:
-    """Return level names altered by an edit (or inherited from the source curve if carried)."""
+def places(term: EditableTerm) -> NDArray:
+    """Return the level names or curve coordinates corresponding to each entry of ``term``."""
+    return np.array(term.levels or ([] if term.x is None else np.asarray(term.x)), dtype=object)
+
+
+def hand_set(term: EditableTerm) -> set:
+    """Return the ``places`` explicitly edited by the user on ``term``.
+
+    Reads ``term.metadata["hand_set"]`` when fit-time rules or a carried edit also shifted other
+    entries; otherwise falls back to entries that differ from ``original_log_effect``.
+    """
+    if (known := term.metadata.get("hand_set")) is not None:
+        return known
     moved = term.edited_log_effect != term.original_log_effect
-    own = {str(level) for level, at in zip(term.levels or (), moved) if at}
-    return term.metadata.get("hand_set", own)
+    return {place for place, by in zip(places(term), moved) if by}
 
 
 def kept_edits(model) -> dict[str, EditableTerm]:
@@ -385,17 +395,11 @@ def scored_curve(model, name: str, x) -> NDArray[np.float64]:
     return spec.score(x, _term_coefficients(model, name)) + shift
 
 
-def _release_hand_set(spec, term: EditableTerm) -> None:
+def _release_hand_set(spec, term: EditableTerm, name, groups) -> None:
     """Clear separation records on values edited by hand so they are scored as user-supplied."""
-    held = separated_labels(spec)
-    if isinstance(spec, Numeric):
-        vars(spec).pop("_separated_levels_at_fit", None)
-    elif held:
-        grouping, own = getattr(spec, "_grouping", None), hand_set(term)
-        members = {} if grouping is None else grouping.group_to_originals
-        spec._separated_levels_at_fit = tuple(
-            label for label in held if own.isdisjoint(map(str, members.get(label, [label])))
-        )
+    given = hand_set(term)
+    at = np.array([] if term.levels else sorted(given), dtype=np.float64)
+    release_hand_set(groups, name, spec, at, given)
 
 
 def model_for_split_scoring(model, terms: dict[str, EditableTerm], dataset=None):

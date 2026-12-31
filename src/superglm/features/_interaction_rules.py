@@ -37,10 +37,6 @@ from superglm.features.given_curve import meetable
 from superglm.features.numeric import Numeric
 from superglm.types import GroupSlice, LinearConstraintSet
 
-# A pair of levels that the other interaction lacks is free this far from 1.0, on the log scale:
-# one with no response this year has no estimate to stop at.
-_LEFT_FREE = np.log(1000.0)
-
 
 def interaction_rules(
     constraint: ConstraintSpec | ConstraintRules,
@@ -121,7 +117,8 @@ class Side(NamedTuple):
 
     values: NDArray  # the numbers the table averages along this input, which a cap bounds
     rises: NDArray | None  # each such number less the one before it; None: the input has no order
-    to_basis: NDArray  # the interaction's own coefficients along the input to that basis
+    # Maps the interaction's own coefficients along this input to that basis; None if identical.
+    to_basis: NDArray | None
     levels: bool = False  # an ordered term, whose rises are its steps from level to level
     spans: NDArray | None = None  # along a curve, how far along the input each rise takes
     given: NDArray | None = None  # beside ``values``, the other interaction a cap is against
@@ -298,13 +295,16 @@ def _table_rows(
             tables += [] if across is None else [(first.values, second.rises, across)]
         for a, c, (least, most) in tables:
             blocks += [(a, c, least), (-a, c, -most)]
-    A = np.vstack([np.kron(a @ first.to_basis, c @ second.to_basis) for a, c, _ in blocks])
+    along, across = (
+        [part if side.to_basis is None else part @ side.to_basis for part in parts]
+        for side, parts in zip(sides, list(zip(*blocks))[:2], strict=True)
+    )
+    A = np.vstack(list(map(np.kron, along, across)))
     b = np.concatenate([np.broadcast_to(d, (len(a), len(c))).ravel() for a, c, d in blocks])
-    b = np.where(np.isnan(b), -_LEFT_FREE, b)
     A = A if onto is None else A @ onto
     scale = np.max(np.abs(A), axis=1)
     keep = (scale > SQRT_EPS * np.max(scale, initial=0.0)) | (b > 0.0)
-    keep &= b > -np.inf
+    keep &= b > -np.inf  # Also drop pairs absent from the reference interaction (NaN).
     # Rows against another interaction keep the log scale, as ``spline_cap_rows`` does.
     A, b, scale = A[keep], b[keep], np.ones_like(scale[keep]) if rules.against else scale[keep]
     b = np.where(b > 0.0, b, np.minimum(b, -_CLEARANCE))

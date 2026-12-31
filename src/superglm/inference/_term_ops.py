@@ -179,6 +179,8 @@ class _TermReport:
 
     def missing(self, found: TermInference) -> MissingLevel:
         """Build the ``MissingLevel`` matching ``found``'s reporting scale and uncertainty."""
+        from superglm.model.separated_levels import level_flags
+
         if found.levels is not None:
             at = [str(level) for level in found.levels].index(LEVEL)
             errors = found.se_log_relativity
@@ -203,7 +205,12 @@ class _TermReport:
             else (self.Cov_active, cast(list, self.active_groups_cov)),
             determines=self.determines,
         )
-        value, se = level(centre=found.x if found.centering_mode == "mean" else None)
+        over = found.x if found.centering_mode == "mean" else None
+        if over is not None:  # Centre the blank-row level on the same rows as the main table.
+            of = self.groups, self.specs, self.interaction_specs, self.name, over
+            centre_on = level_flags(*of)[1]
+            over = over if centre_on is None else over[centre_on]
+        value, se = level(centre=over)
         blank = self.spec._blank
         slope = blank.fitted and found.kind == "numeric"
         beside = level(centre=blank.row[:1]) if slope else None
@@ -698,9 +705,12 @@ class _TermReport:
         the result for the display between knots (``KnotCombinations``).
         """
         from superglm.inference.covariance import BinaryScaledCovariance
+        from superglm.model.separated_levels import level_flags
 
         raw = self.spec.reconstruct(self.beta_combined)
         knots = raw["knots"]
+        of = self.groups, self.specs, self.interaction_specs, self.name, knots
+        separated, centre_on = level_flags(*of, centering=self.centering)
         log_rel = raw["log_relativity"]
         Cov_active, exponent = self.Cov_active, 0
         if isinstance(Cov_active, BinaryScaledCovariance):
@@ -744,8 +754,10 @@ class _TermReport:
                 monotone=rules_of(self.spec).describe() or None,
                 alpha=self.alpha,
                 interval_df=df,
+                separated=separated,
             ),
             self.centering,
+            centre_on=centre_on,
         )
         combinations = None
         if inference.knot_covariance is not None and inference.se_log_relativity is not None:
@@ -759,7 +771,11 @@ class _TermReport:
                     [np.arange(g.start, g.end) for g in without_level(self.feature_groups)]
                 ),
                 center=inference.centering_mode == "mean",
+                centre_on=centre_on,
             )
+            if separated is not None:
+                errors = np.where(separated, np.nan, errors)
+                knot_cov = np.where(np.logical_or.outer(separated, separated), np.nan, knot_cov)
             if errors is not inference.se_log_relativity:
                 centre = np.asarray(inference.log_relativity)
                 ci_lo, ci_hi = self.interval(centre, errors, inference.interval_df)

@@ -2215,10 +2215,17 @@ def test_levels_that_separate_only_together_are_named_and_have_no_error(shape, m
     assert next(r for r in model.summary()._coef_rows if r.name == "a[B]").p is None
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("engine", ["fit", "fit_reml", "SuperLSS"])
 def test_a_search_for_sets_that_gives_no_answer_rules_none_out(engine, monkeypatch):
-    """When the joint-separation linear programme fails to finish, the fit must warn that no combination is ruled out rather than passing silently."""
-    X, y = _pairs("bridge")
+    """Control: pins that an unfinished joint-separation LP warns that no combination is ruled out.
+
+    Uses a design whose separation cannot be decided by the least-squares screen alone.
+    """
+    # C x R falls by as much as A x R and C x P together, so the least-squares screen cannot decide.
+    cells = [("A", "P"), ("A", "R"), ("B", "R"), ("C", "P"), ("C", "Q"), ("C", "R")]
+    X = pd.DataFrame(cells * 500, columns=["a", "b"])
+    y = np.tile([1.0, 0.0, 1.0, 0.0, 1.0, 0.0], 500)
     monkeypatch.setattr("scipy.optimize.linprog", lambda *_, **__: SimpleNamespace(status=1))
     terms = {"a": Categorical(base="A"), "b": Categorical(base="P")}
     if engine == "SuperLSS":

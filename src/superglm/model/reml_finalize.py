@@ -503,12 +503,12 @@ def maybe_qp_passthrough_refit(
 ):
     """Run the constrained post-REML refit for QP passthrough flows when needed.
 
-    A model with change points is searched from it.
+    Any model with change points is searched from this refit once the fit-time rules are back on
+    the groups.
     """
     if not qp_passthrough:
         return pirls_result
 
-    restore_qp_group_state(model, qp_saved_state)
     refit = partial(
         fit_irls_direct,
         X=model._dm,
@@ -537,17 +537,21 @@ def maybe_qp_passthrough_refit(
         # vanishing working weights and lose curvature at the warm start; a cold start
         # restores positive working weights for the constrained refit.
         qp_output = refit()
-    if qp_output[0].termination_reason == "mean_space_boundary":
+    stop = qp_output[0].termination_reason
+    if stop in ("mean_space_boundary", "constraint_infeasible", "constraint_kkt_incomplete"):
         # Near probability 1 the Fisher working weight mu / (1 - mu) can pin the
         # warm start on the boundary even when a fit-time rule moves the maximum
-        # inside; keep a cold refit if it converges with no worse penalised deviance.
+        # inside; a warm start far outside the fit-time rules can also leave no
+        # feasible step. Keep a cold refit if it converges with no worse penalised
+        # deviance.
         cold = refit()
         warm_merit, cold_merit = (
             end.deviance
             + total_penalty_quadratic(end.beta, lambdas, reml_penalties, model._dm.group_matrices)
             for end in (qp_output[0], cold[0])
         )
-        if cold[0].converged and cold_merit <= warm_merit:
+        better = cold[0].converged and cold_merit <= warm_merit
+        if stop == "constraint_infeasible" or better:
             qp_output = cold
     return change_point_ops.search(
         model,
@@ -1095,8 +1099,11 @@ def finalize_reml_fit(
         model._nb_half_leverage = nb_half_leverage(
             model, y, sample_weight, offset_arr, solver_result, None, working
         )
-    if qp_passthrough and level_hold is not None:
-        level_hold, solver_result = level_hold.under_rules(model, solver_result, reml_penalties)
+    if qp_passthrough and level_hold is None:
+        restore_qp_group_state(model, qp_saved_state)
+    elif qp_passthrough and level_hold is not None:
+        refit = reml_penalties, qp_saved_state
+        level_hold, solver_result = level_hold.under_rules(model, solver_result, *refit)
         sample_weight = given_weight if level_hold is None else level_hold.weights
         offset_arr = np.zeros(len(y)) if offset is None else offset
         offset_arr = offset_arr if level_hold is None else level_hold.offset
