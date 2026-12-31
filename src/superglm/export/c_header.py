@@ -101,14 +101,10 @@ def mean_lines(model: Any) -> list[str]:
 
 def table(kind: str, name: str, values: Sequence[str]) -> str:
     """NEON: A C table of ``values``, in lines of at most 100 characters."""
-    lines, line = [], "       "
-    for value in values:
-        if len(line) + len(value) > 98:
-            lines.append(line)
-            line = "       "
-        line += f" {value},"
-    body = "\n".join([*lines, line])[:-1]
-    return f"static const {kind} {name}[{len(values)}] = {{\n{body}\n    }};"
+    each = 92 // (max(map(len, values)) + 2)
+    lines = [", ".join(values[k : k + each]) for k in range(0, len(values), each)]
+    body = ",\n        ".join(lines)
+    return f"static const {kind} {name}[{len(values)}] = {{\n        {body}\n    }};"
 
 
 def function(kind: str, name: str, given: str, lines: Sequence[str]) -> str:

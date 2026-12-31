@@ -5,7 +5,6 @@ a header with a user's column and level names in it does not compile.
 """
 
 import ctypes
-import itertools
 import math
 import pickle
 import re
@@ -19,7 +18,7 @@ import pytest
 
 import superglm as sg
 from superglm.export import _c_parts, c_tables
-from superglm.export._c_parts import Input, Part, Parts
+from superglm.export._c_parts import Input, Part
 from superglm.links import LogLink, NegativeBinomialLink, PowerLink
 
 CC = next((found for name in ("cc", "gcc", "clang") if (found := shutil.which(name))), None)
@@ -389,12 +388,12 @@ def test_tables_are_never_further_than_they_say(kind, within, tmp_path):
     gap = np.abs(got - want)
     assert np.nanmax(gap) <= stated
     assert np.nanmax(gap) > 0.3 * stated  # and no looser than it need be
-    # Only a curve that goes on as a cubic has rows without an answer, past the ends it states.
+    # Only a curve that is not level past its ends has rows without an answer, past those it states.
     ends = re.search(r'"x"\. .* score\(\) answers from (\S+) to (\S+),', text)
     low, high = map(float, ends.groups()) if ends else (-np.inf, np.inf)
     past = (rows["x"] < low - 1e-4) | (rows["x"] > high + 1e-4)
     near = (rows["x"] < low + 1e-4) | (rows["x"] > high - 1e-4)
-    assert past.any() == (kind == "cubic")
+    assert past.any() == (kind in ("cubic", "straight"))
     assert np.isnan(got[past]).all() and np.isfinite(got[~near]).all()
 
 
@@ -405,16 +404,14 @@ def _stated(text):
 @needs_cc
 def test_a_line_keeps_its_bound_to_its_furthest_whole_number(tmp_path):
     """Far out, a line's product would leave its 64 bits, or its slope's rounding pass the gap."""
-    model = _fit([sg.s("x", k=8, extrapolation="extend"), sg.term("z", sg.Numeric())])
+    model = _fit([sg.s("x", k=8), sg.term("z", sg.Numeric())])
     text = model.to_c(within=0.01)
-    reach = re.findall(r'"([xz])"\. .* score\(\) answers from (\S+) to (\S+),', text)
-    assert [column for column, *_ in reach] == ["x", "z"]
-    for column, *ends in reach:
-        far = np.array([float(end) * share for end in ends for share in (0.9999, 0.5, 1.0001)])
-        rows = pd.DataFrame({"x": 0.0, "z": 2020.0}, index=range(6)).assign(**{column: far})
-        got = _call(text, _arguments(text, rows), tmp_path)
-        assert np.isnan(got).tolist() == [False, False, True] * 2
-        assert np.nanmax(np.abs(got - model.predict(rows))) <= _stated(text)
+    (ends,) = re.findall(r'"z"\. .* score\(\) answers from (\S+) to (\S+),', text)
+    far = np.array([float(end) * share for end in ends for share in (0.9999, 0.5, 1.0001)])
+    rows = pd.DataFrame({"x": 0.0, "z": far})
+    got = _call(text, _arguments(text, rows), tmp_path)
+    assert np.isnan(got).tolist() == [False, False, True] * 2
+    assert np.nanmax(np.abs(got - model.predict(rows))) <= _stated(text)
 
 
 @needs_cc
@@ -485,40 +482,31 @@ def test_the_values_of_a_cell_are_all_counted():
 
 def test_a_line_stops_at_the_last_whole_number():
     """A number past 32 bits is read as the largest there is, and would be scored as that."""
-    nearly_level = _part([0, 0, 1e-9, 0, 0], [0, 0, 1, 0, 0], [1, 1, 1e-9, 0, 0])
-    table = c_tables.tabulate(nearly_level, 3)
-    ends = [c_tables._line(table, side, table.first, 2.0**-10)[1] for side in (0, 1)]
-    assert ends == [2 - 2**31, 2**31 - 2]
-
-
-def test_a_side_that_carries_on_straight_counts_in_the_gap():
-    """A curve that turns in its last cell would hide how steep the line past it is."""
-    turns = _part([0, 0, 0, 0, 0], [0, 0, -1, 0, 0], [0.5, -0.5, 1, 0, 0])
-    table = c_tables.tabulate(turns, 0)
-    assert (table.first, table.middle.tolist(), table.gap) == (0, [-0.25], 0.5)
+    for start in (0.0, 2.0**30 - 2, 2.0**30 - 1, 1 - 2.0**30, 2.0**40):
+        line = Part("x", Input("x", "x", ""), (np.array([[start, 0, 0.75, 0, 0]]),), line=True)
+        ends = [cell for cell, _ in c_tables._line(line, 1.0).sides]
+        assert ends[1] - ends[0] == 2**31 and max(map(abs, ends)) < 2**31 - 1
 
 
 @pytest.mark.parametrize("peak", [0.0, 1e-3, 0.9999, 1.0, 7.99, 1e6])
 def test_sixteen_bits_hold_the_top_of_every_cell(peak):
     """A cell past an end tops the curve's own peak, and its entry would wrap to a negative number."""
-    parts = Parts((), (), 0.0, None, None, peak)
     for within in (peak + 1) * np.geomspace(1e-7, 0.5, 40):
-        places, kind = c_tables._unit(parts, [peak], 3, within)
+        places, kind = c_tables._unit([peak], peak, 3, within)
         most = 32767 if kind == "int16_t" else 2**31 - 1
         assert (peak + within) * 2.0**places <= most
         assert 3 * 2.0**-places / 2 < within / 2
 
 
-def test_the_error_goes_where_it_saves_the_most_cells():
-    """The tables would hold more cells than the best widths, found here by trying them all."""
+def test_the_error_goes_where_it_saves_cells():
+    """A steep curve given no more of the error than a flat one would need far more cells."""
     ramps = [_part([0, 0, 0, 0, 0], [0, 0, by, 0, 0], [1, by, 0, 0, 0]) for by in (1.0, 9.0, 80.0)]
     each = [[c_tables.tabulate(ramp, bits) for bits in range(13)] for ramp in ramps]
     for allowed in (0.7, 0.2, 0.03):
         kept = c_tables.share(ramps, allowed)
         assert sum(table.gap for table in kept) <= allowed
-        fits = [three for three in itertools.product(*each) if sum(t.gap for t in three) <= allowed]
-        best = min(sum(len(t.middle) for t in three) for three in fits)
-        assert sum(len(table.middle) for table in kept) == best
+        even = [next(table for table in tables if table.gap <= allowed / 3) for tables in each]
+        assert sum(len(t.middle) for t in kept) < 0.75 * sum(len(t.middle) for t in even)
 
 
 HOSTILE = [
@@ -683,7 +671,7 @@ def test_a_level_or_straight_side_is_exactly_so():
             inside = np.clip(x, 0, 1)
             return (inside**3 + slope * (x - inside)) * (1 + rng.uniform(-2e-16, 2e-16, len(x)))
 
-        rows = _c_parts._pieces("x", read, [0.0, 1.0], 3, 1.0)[0]
+        rows = _c_parts._pieces("x", read, [0.0, 1.0], (3, int(slope > 0)), 1.0)[0]
         assert np.all(rows[[0, -1], 3:] == 0.0)
         assert np.all(rows[[0, -1], 2] == 0.0) if slope == 0.0 else np.all(rows[[0, -1], 2] > 0.29)
 

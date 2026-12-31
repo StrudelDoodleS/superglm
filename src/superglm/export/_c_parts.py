@@ -3,10 +3,8 @@
 NEON: ``parts_of`` walks the model's terms once into ``Parts``: the inputs of the function, under the
 names ``Names`` gives them, and what each term adds to the linear predictor, as polynomials of a
 number or as a value a level. Every value is read from the term's own prediction code, so blanks,
-levels the model never saw and values past a curve's ends are ``predict``'s.
-
-Method: a spline is a polynomial between its knots, read back at as many points a piece as it has
-coefficients (de Boor, *A Practical Guide to Splines*, ch. VII to IX).
+levels the model never saw and values past a curve's ends are ``predict``'s. A curve is read back
+at as many points a piece as its polynomial has coefficients.
 """
 
 from __future__ import annotations
@@ -30,11 +28,11 @@ from superglm.features.interaction import SplineCategorical
 from superglm.features.missing import labelled, reads_numbers, takes_blanks
 from superglm.features.numeric import Numeric
 from superglm.features.points import points_of
+from superglm.features.spline import CardinalCRSpline, CubicRegressionSpline, NaturalSpline
 from superglm.offset_input import OFFSET
 
-# A tail's bend or slope below this share of the prediction's size, over one more fitted range, is
-# rounding and not a bend: a tenth of the 1e-11 the pieces are checked to.
-_ROUNDING = 0.1 * _EXACTNESS_TOLERANCE
+# What a curve does past its ends, by the degree it has there.
+_PAST = "is level", "carries on straight", "carries on as a quadratic", "carries on as a cubic"
 # A label no fitted factor holds, read to learn what ``predict`` gives a level it never saw.
 _OTHER = "\0 any other level"
 
@@ -118,14 +116,17 @@ class Part:
     """NEON: What one term adds to the linear predictor.
 
     ``curves`` holds a table a curve: rows of a start and the four coefficients of the powers of
-    ``x - start``, the first row for every value below the second's start. ``blank`` is what a
-    blank number adds, NaN where ``predict`` refuses one. ``values`` is a number a level, any other
-    level last. A curve by factor has the factor as ``by`` and in ``values`` each level's curve.
+    ``x - start``, the first row for every value below the second's start, and ``level`` says that
+    it is flat past both ends; ``line`` marks a plain number. ``blank`` is what a blank number adds, NaN where ``predict`` refuses
+    one. ``values`` is a number a level, any other level last. A curve by factor has the factor as
+    ``by`` and in ``values`` each level's curve.
     """
 
     name: str
     read: Input
     curves: tuple[NDArray, ...] = ()
+    level: bool = False
+    line: bool = False
     blank: float = math.nan
     values: tuple = ()
     by: Input | None = None
@@ -133,14 +134,13 @@ class Part:
 
 @dataclass(frozen=True)
 class Parts:
-    """NEON: A model as its inputs, its terms and its link; ``size`` is the size of its predictor."""
+    """NEON: A model as its inputs and its terms."""
 
     inputs: tuple[Input, ...]
     parts: tuple[Part, ...]
     intercept: float
     offset: str | None
     names: Names
-    size: float
 
 
 def refuse(what: str, instead: str) -> NotImplementedError:
@@ -178,38 +178,54 @@ def _read_term(model: Any, term: dict[str, Any]) -> Callable[[NDArray], NDArray]
     return read
 
 
+def _solved(
+    read: Callable[[NDArray], NDArray], low: NDArray, high: NDArray, start: NDArray, degree: int
+) -> NDArray:
+    """NEON: ``read`` from each of ``low`` to its ``high`` as the powers of ``x - start``, by curve."""
+    share, width = np.arange(degree + 1), high - low
+    share = (1.0 - np.cos(np.pi * (share + 0.5) / (degree + 1))) / 2.0
+    # The points float64 holds, not those asked for: far from zero the two differ.
+    x = low[:, None] + width[:, None] * share
+    powers = ((x - start[:, None]) / width[:, None])[:, :, None] ** np.arange(degree + 1)
+    values = np.asarray(read(x.ravel())).reshape(*x.shape, -1)
+    each = np.zeros((len(low), 4, values.shape[2]))
+    each[:, : degree + 1] = np.linalg.solve(powers, values)
+    return each / width[:, None, None] ** np.arange(4)[:, None]
+
+
 def _pieces(
-    name: str, read: Callable[[NDArray], NDArray], places: list[float], degree: int, size: float
+    name: str,
+    read: Callable[[NDArray], NDArray],
+    places: list[float],
+    degrees: tuple[int, int],
+    size: float,
 ) -> NDArray:
     """NEON: The rows (``Part.curves``) of ``read``, one table a curve, checked against ``read``.
 
-    ``read`` is a polynomial of ``degree`` between neighbours in ``places`` and beyond them, where
-    each side is read over one more range.
+    ``read`` is a polynomial between neighbours in ``places``, and another past either end of them;
+    ``degrees`` are the two degrees.
     """
-    cuts = np.unique(places)
+    cuts, (degree, tail) = np.unique(places), degrees
     span = np.ptp(cuts) or 1.0
-    edges = np.concatenate([[cuts[0] - span], cuts, [cuts[-1] + span]])
-    starts, widths = np.concatenate([cuts[:1], cuts]), np.diff(edges)
-    share = (1.0 - np.cos(np.pi * (np.arange(degree + 1) + 0.5) / (degree + 1))) / 2.0
-    # The points float64 holds, not those asked for: far from zero the two differ.
-    x = edges[:-1, None] + widths[:, None] * share
-    powers = ((x - starts[:, None]) / widths[:, None])[:, :, None] ** np.arange(degree + 1)
-    values = np.asarray(read(x.ravel())).reshape(*x.shape, -1)
-    size += float(np.max(np.abs(values)))
-    each = np.zeros((len(starts), 4, values.shape[2]))
-    each[:, : degree + 1] = np.linalg.solve(powers, values)
-    for tail in (each[0], each[-1]):  # one that is level or straight is exactly so, however far out
-        for power in (2, 1):
-            tail[power:, np.all(np.abs(tail[power:]) <= _ROUNDING * size, axis=0)] = 0.0
-    each /= widths[:, None, None] ** np.arange(4)[:, None]
-    rows = np.stack([np.column_stack([starts, one]) for one in np.moveaxis(each, 2, 0)])
+    below, above = cuts[:1], cuts[-1:]
+    each = [
+        _solved(read, below - span, below, below, tail),
+        _solved(read, cuts[:-1], cuts[1:], cuts[:-1], degree),
+        _solved(read, above, above + span, above, tail),
+    ]
+    starts = np.concatenate([below, cuts])
+    rows = np.stack(
+        [np.column_stack([starts, one]) for one in np.moveaxis(np.concatenate(each), 2, 0)]
+    )
 
-    x = (edges[:-1] + np.outer([0.05, 0.3, 0.55, 0.8, 0.95], widths)).ravel()
+    edges = np.concatenate([below - span, cuts, above + span])
+    x = (edges[:-1] + np.outer([0.05, 0.3, 0.55, 0.8, 0.95], np.diff(edges))).ravel()
     x = np.concatenate([x, cuts[[0, -1]] + span * np.array([-30.0, 30.0])])
     want = np.asarray(read(x)).reshape(len(x), -1)
     gap = np.abs(np.column_stack([at(each, x) for each in rows]) - want)
     # A cubic's rounding, here and in ``predict``, grows as the cube of the distance past an end.
     far = np.maximum(1.0, np.abs(x - np.clip(x, cuts[0], cuts[-1])) / span) ** 3
+    size += float(np.max(np.abs(want[:-2])))
     if not np.all(gap <= _EXACTNESS_TOLERANCE * size * far[:, None]):
         raise ValueError(
             f"NEON: to_c() reads {name!r} as cubic pieces between its knots, and its curve is not: "
@@ -240,35 +256,22 @@ def _cuts(spec: Any) -> list[float]:
     return [*_ends(spec), *map(float, [*knots, *points, *cuts_of(spec)])]
 
 
-def _past(rows: NDArray, stops: Any, turn: Any) -> str:
-    """NEON: What a curve does outside its ends, for the head of the file."""
-    if stops is not None:
-        return "NEON: a value outside it returns NAN"
-    if turn is not None:
-        return "NEON: a value outside it is read round the circle"
-    if len(rows) == 1:
-        return " at every value"
-    below, above = (
-        "carries on as a cubic"
-        if row[3:].any()
-        else "carries on straight"
-        if row[2]
-        else "is level"
-        for row in rows[[0, -1]]
-    )
-    return f"NEON: below {rows[0, 0]:.6g} it {below}, above {rows[-1, 0]:.6g} it {above}"
+def _outside(spec: Any, degree: int) -> tuple[Any, Any, tuple[float, float], int]:
+    """NEON: What a built term's curve of ``degree`` does past its ends.
 
-
-def _held(spec: Any) -> tuple[Any, Any, tuple[float, float]]:
-    """NEON: A built term's ``Input.stops`` and ``Input.turn``, and the ends its curve is read inside."""
-    lo, hi = _ends(spec)
-    if getattr(spec, "extrapolation", "") == "error":
+    Its ``Input.stops`` and ``Input.turn``, the ends it is read inside, and the degree it has past
+    them.
+    """
+    (lo, hi), way = _ends(spec), getattr(spec, "extrapolation", "extend")
+    if way == "error":
         # The slack ``predict`` gives a value at an end (``_spline_runtime.prepare_eval_points``).
         slack = 1e-12 * max(1.0, abs(lo), abs(hi), abs(hi - lo))
-        return (lo - slack, hi + slack), None, (lo, hi)
+        return (lo - slack, hi + slack), None, (lo, hi), 0
     if getattr(spec, "period", None) is not None:
-        return None, (lo, hi), (lo, hi)
-    return None, None, (-math.inf, math.inf)
+        return None, (lo, hi), (lo, hi), 0
+    natural = isinstance(spec, CubicRegressionSpline | CardinalCRSpline | NaturalSpline)
+    tail = 0 if way == "clip" else 1 if natural and degree == 3 else degree
+    return None, None, (-math.inf, math.inf), tail
 
 
 def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) -> Part:
@@ -279,24 +282,36 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
     stops = turn = None
     if type(spec) is Numeric:
         rows = _slope(model, term, read)
-        about += (
-            "NEON: a straight line" + ("" if len(rows) == 1 else ", ") + _past(rows, None, None)
-        )
+        tails = [int(row[2] != 0.0) for row in rows[[0, -1]]]
+        about += "NEON: a straight line"
     else:
         degree = 1 if spec._term_kind == "piecewise" else int(spec.degree)
         if degree > 3:
             what = f"{column!r}, a curve of degree {degree}"
             raise refuse(what, "Refit it with degree 3 or less.")
-        stops, turn, held = _held(spec)
-        rows = _pieces(column, lambda x: read(np.clip(x, *held)), _cuts(spec), degree, size)[0]
-        about += f"NEON: a curve fitted from {rows[1, 0]:.6g} to {rows[-1, 0]:.6g}; "
-        about += _past(rows, stops, turn)
+        stops, turn, held, tail = _outside(spec, degree)
+        rows = _pieces(
+            column, lambda x: read(np.clip(x, *held)), _cuts(spec), (degree, tail), size
+        )[0]
+        about += f"NEON: a curve fitted from {rows[0, 0]:.6g} to {rows[-1, 0]:.6g}"
+        tails = [tail, tail]
+    if stops is not None:
+        about += "; NEON: a value outside it returns NAN"
+    elif turn is not None:
+        about += "; NEON: a value outside it is read round the circle"
+    elif len(rows) == 1:
+        about += " at every value"
+    else:
+        below, above = (f"{rows[k, 0]:.6g} it {_PAST[tails[k]]}" for k in (0, -1))
+        about += f"; NEON: below {below}, above {above}"
     blank = math.nan
     if takes_blanks(spec):
         blank = float(read(np.array([math.nan]))[0])
         about += "; NAN stands for a blank"
     name = "offset" if column == OFFSET else names.of(column)
-    return Part(str(column), Input(column, name, about, turn=turn, stops=stops), (rows,), blank)
+    given = Input(column, name, about, turn=turn, stops=stops)
+    level = not (stops or turn or any(tails))
+    return Part(str(column), given, (rows,), level, type(spec) is Numeric, blank)
 
 
 def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
@@ -332,20 +347,21 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
     """NEON: The part of a curve by factor: a curve for each level that has one."""
     ispec, own = term["spec"], _own(model, term)[0]
     number, factor = (inputs[column] for column in ispec.parent_names)
-    held = _held(model._specs[ispec.spline_name])[2]
+    degree = int(ispec._spline_spec.degree)
+    *_, held, tail = _outside(model._specs[ispec.spline_name], degree)
     clips = [end for pair in getattr(ispec, "_level_clip", {}).values() for end in pair]
     rows = _pieces(
         term["name"],
         lambda x: ispec.level_log_deviations(np.clip(x, *held), own),
         [*_cuts(ispec._spline_spec), *filter(math.isfinite, clips)],
-        int(ispec._spline_spec.degree),
+        (degree, tail),
         size,
     )
     spec = model._specs[ispec.cat_name]
     labels = [*factor.labels, _OTHER]
     of = _by_level(lambda each: ispec.level_index(labelled(spec, each)), labels)
     of = [-1 if math.isnan(curve) else int(curve) for curve in of]
-    return Part(term["name"], number, tuple(rows), 0.0, tuple(of), factor)
+    return Part(term["name"], number, tuple(rows), blank=0.0, values=tuple(of), by=factor)
 
 
 def parts_of(model: Any, function: str) -> Parts:
@@ -383,10 +399,4 @@ def parts_of(model: Any, function: str) -> Parts:
             own, centre = _own(model, term)
             intercept -= math.fsum(own * centre)
             parts.append(_factor_part(model, term, inputs, abs(intercept)))
-    size = abs(intercept)
-    for part in parts:
-        ends = [value for value in part.values if not math.isnan(value)] if part.by is None else []
-        for rows in part.curves:
-            ends = [*ends, *at(rows, np.linspace(rows[0, 0], rows[-1, 0], 100))]
-        size += max(map(abs, ends), default=0.0)
-    return Parts(tuple(inputs.values()), tuple(parts), float(intercept), offset, names, size)
+    return Parts(tuple(inputs.values()), tuple(parts), float(intercept), offset, names)
