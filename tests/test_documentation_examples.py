@@ -5,7 +5,10 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import os
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -83,6 +86,10 @@ _EXEMPT_PAGES: dict[str, str] = {
     "docs/how-to/update-with-new-rows.md": (
         "fits and updates simulated data built in its first block across nights and pickle; "
         "executed with real APIs in test_the_nightly_update_guide_runs"
+    ),
+    "docs/how-to/score-a-model-in-c.md": (
+        "writes a fitted model as a C header; executed with real APIs and the machine's C compiler "
+        "in test_the_c_guide_runs"
     ),
     "docs/how-to/model-more-than-two-classes.md": (
         "documents SuperLSS with a multiclass response; executed with real APIs in "
@@ -883,6 +890,24 @@ def test_the_nightly_update_guide_runs(tmp_path, monkeypatch):
     (its, own), (mean, error) = (m.predict_link(kept[::50], se_fit=True) for m in (model, whole))
     np.testing.assert_allclose(own, error, rtol=1e-6)
     assert np.max(np.abs(its - mean) / error) < 1e-6
+
+
+def test_the_c_guide_runs(tmp_path, monkeypatch):
+    """Write the guide's header, build its program with its command and get the score it prints."""
+    monkeypatch.chdir(tmp_path)  # The guide writes score.h.
+    path, made = _ROOT / "docs/how-to/score-a-model-in-c.md", {"__name__": "__main__"}
+    for index, block in enumerate(_python_blocks(path), 1):
+        exec(compile(block, f"{path}#python-{index}", "exec"), made)
+    fenced = re.compile(r"^```(c|bash|text)\n(.*?)^```$", re.MULTILINE | re.DOTALL)
+    blocks = dict(fenced.findall(path.read_text(encoding="utf-8"))[:3])
+    row = pd.DataFrame({"temperature": [21.5], "hour": [18.25], "day": ["weekend"]})
+    score = made["model"].predict(row)[0]
+    assert score == pytest.approx(float(blocks["text"]), rel=1e-7)
+    if os.name == "nt" or shutil.which("cc") is None:  # The guide's command is for a Unix shell.
+        return  # The header itself is tested in tests/test_c_header.py.
+    (tmp_path / "main.c").write_text(blocks["c"], encoding="ascii")
+    ran = subprocess.run(blocks["bash"], shell=True, capture_output=True, text=True, check=True)
+    assert float(ran.stdout) == pytest.approx(score, abs=1e-9)
 
 
 @pytest.mark.slow

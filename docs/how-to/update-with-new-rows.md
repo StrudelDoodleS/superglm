@@ -117,7 +117,7 @@ A refused call leaves the model exactly as it was.
 
 ## What works on an updated model
 
-`predict()`, `predict_link()`, `mean_interval()`, `summary()`, `term_inference()`, `plot()`, `relativities()`, saving and `to_python()` work as after `fit_reml()` (see [Inspecting results](read-a-summary-and-plot-effects.md)). The printed summary is the same text.
+`predict()`, `predict_link()`, `mean_interval()`, `summary()`, `term_inference()`, `plot()`, `relativities()`, saving, `to_python()` and `to_c()` (see [Score a fitted model in C](score-a-model-in-c.md)) work as after `fit_reml()` (see [Inspecting results](read-a-summary-and-plot-effects.md)). The printed summary is the same text.
 
 Methods that are given rows — `metrics(X, y)`, `drop1(X, y)`, `export_rating_tables()` and `offset_check()` — work on the rows they are given.
 

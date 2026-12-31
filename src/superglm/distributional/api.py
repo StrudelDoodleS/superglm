@@ -2855,6 +2855,18 @@ class SuperLSS:
 
         return python_text(self)
 
+    def to_c(self, **options: Any) -> str:
+        """Raise ``NotImplementedError``; C header export is not yet supported for ``SuperLSS``.
+
+        Use :meth:`export_rating_tables` to export per-parameter rating tables, or fit a
+        single-predictor mean model with :meth:`~superglm.SuperGLM.to_c`.
+        """
+        raise NotImplementedError(
+            "SuperLSS.to_c() is not supported yet because a SuperLSS has a separate predictor for "
+            "each distribution parameter. Use export_rating_tables() to export per-parameter "
+            "tables, or fit the mean with SuperGLM.to_c()."
+        )
+
     def summary(
         self,
         *,

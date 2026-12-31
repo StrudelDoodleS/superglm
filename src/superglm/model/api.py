@@ -539,6 +539,70 @@ class SuperGLM:
 
         return python_text(self)
 
+    def to_c(self, *, within: float | None = None, name: str = "score") -> str:
+        """Return the fitted model as a self-contained C99 header that scores one row.
+
+        Use this when a compiled C or C++ program, another language calling C, or a small device
+        needs single-row predictions matching :meth:`predict` in nanoseconds without Python; for
+        scoring DataFrames in Python, keep using :meth:`predict`. By default each curve is written
+        as piecewise cubic polynomials matching :meth:`predict` to floating-point rounding; pass
+        ``within`` to write whole-number look-up tables with a proven maximum gap on the scale of
+        the linear predictor, together with a whole-number core function.
+
+        Writing the returned string to ``score.h`` (avoid standard C header names such as
+        ``math.h`` or ``signal.h``) defines ``double score(...)`` (or ``name``) with one argument
+        per input column in term order: ``double`` for numeric terms and curves, ``int`` using the
+        header's ``enum`` constants for factor levels, and ``double offset`` last if fitted with
+        an offset. The function returns the mean prediction after the inverse link. Pass ``NAN``
+        for a blank numeric input and the header's blank level constant for a blank factor where
+        the model supports blanks; any row that :meth:`predict` refuses returns ``NAN``. The
+        header needs only ``<math.h>`` and ``<stdint.h>``, allocates no memory, holds no state
+        (thread-safe), compiles as C99 or C++, and refuses ``-ffast-math``.
+
+        Parameters
+        ----------
+        within : float, optional
+            Write each curve as a look-up table of whole numbers instead, never further than
+            ``within`` from :meth:`predict` on the scale of the linear predictor (the prediction
+            itself under the identity link, and about ``100 * within`` per cent of it under a log
+            link). The header states the actual largest gap (computed over every input, before
+            any offset is added) and also defines ``<name>_core()`` in whole numbers only. A curve
+            that is not flat past its ends returns ``NAN`` outside the range stated in the header,
+            which extends the fitted range to the end of its outer cell.
+        name : str, default "score"
+            Name of the generated C scoring function: a free C identifier of at most 31
+            characters.
+
+        Returns
+        -------
+        str
+            Text of the self-contained C99 header (also valid C++).
+
+        Raises
+        ------
+        NotImplementedError
+            If the model contains interactions other than a curve by factor, a curve by factor
+            with ``within`` set, a curve of degree above 3, or a link or term class not shipped
+            by superglm.
+        ValueError
+            If ``name`` is not a free C identifier, ``within`` is not a positive finite number,
+            or the requested ``within`` exceeds the cell limit or 32-bit whole-number precision.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import superglm as sg
+        >>> rng = np.random.default_rng(0)
+        >>> X = pd.DataFrame({"momentum": rng.normal(size=500)})
+        >>> model = sg.SuperGLM(family="gaussian", terms=[sg.s("momentum")])
+        >>> model = model.fit_reml(X, np.tanh(X["momentum"]) + rng.normal(0, 0.1, 500))
+        >>> "double score(double momentum)" in model.to_c()
+        True
+        """
+        from superglm.export.c_header import c_text
+
+        return c_text(self, within, name)
+
     def bind_levels(
         self,
         X: FrameLike,
