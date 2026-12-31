@@ -2,8 +2,8 @@
 
 A product runs them in order for one bundle at a time: :func:`sum_rows` once for the margins,
 then :func:`fill_tables` (rows into tables), :func:`centre_tables` (to what each table adds to a
-row) and :func:`read_tables` (tables onto rows). :func:`draw_signs` takes the place of the first
-two for random coefficients.
+row) and :func:`read_tables` (tables onto rows). :func:`sign_tables` takes the place of
+the first three for random coefficients.
 
 Tables hold uncommon levels only. A row's fitted value is a constant, plus a margin for each of
 its uncommon levels, plus an entry for each pair of them; the commonest level of either column
@@ -33,7 +33,7 @@ from superglm.all_pairs.block_ops import (
     scatter,
 )
 
-# Rows ahead of the current one to fetch. Without it the row blocks' cache misses double the time.
+# Rows ahead of the current one to fetch: 16 took a tenth less time than 8, and 32 no less than 16.
 _AHEAD = 16
 
 _GOLDEN = np.uint64(0x9E3779B97F4A7C15)
@@ -179,9 +179,8 @@ def centre_tables(
             _clear_pair(tables, first, lead, a, c, shift)
             continue
         low, cells = first[c], first[c + 1] - first[c]
-        wide = (
-            cells + 1
-        )  # the commonest level comes last in the rows and in the columns of ``pair``
+        # The commonest level comes last in the rows and in the columns of ``pair``.
+        wide = cells + 1
         corner = rows * wide + cells
         copy(pair, corner, total, 0)
         for k in range(cells):

@@ -121,7 +121,17 @@ def test_read_matches_explicit_columns_and_ignores_unseen_levels(case, vectors):
     assert_close(actual, z_new @ (z.T @ a), columns, z_new @ z.T)
 
 
-@pytest.mark.parametrize("vectors", [None, 3])
+@pytest.mark.parametrize("threads", [1, 2])
+def test_read_on_rows_all_at_the_commonest_levels(threads):
+    columns = awkward_columns("unseen")
+    a = np.random.default_rng(5).normal(size=(len(columns.codes), 2))
+    codes = np.tile(columns.commonest, (3, 1))
+    z, z_new = explicit_matrix(columns), explicit_matrix(columns, codes)
+    actual = PairKernel(columns, threads=threads).read(a, codes)
+    assert_close(actual, z_new @ (z.T @ a), columns, z_new @ z.T)
+
+
+@pytest.mark.parametrize("vectors", [None, 18])
 @pytest.mark.parametrize("case", CASES)
 def test_tables_add_up_to_the_product(case, vectors):
     columns = awkward_columns(case)
@@ -188,6 +198,32 @@ def test_same_bits_a_few_keys_at_a_time(monkeypatch):
     monkeypatch.setattr(passes, "TABLE_BLOCKS", 500)
     monkeypatch.setattr(passes, "VALUE_BLOCKS", 2000)
     np.testing.assert_array_equal(PairKernel(columns, threads=3).product(rows), expected)
+
+
+def test_renumbered_keys_equal_keys_listed_anew():
+    codes, levels = awkward_table()
+    columns = pair_columns(codes, levels)
+    bundles = row_keys.choose_bundles(columns.codes, columns)
+    unseen = np.arange(len(levels)) % 2 == 0
+    old = row_keys.level_table(columns, bundles, np.zeros(len(levels), bool))
+    new = row_keys.level_table(columns, bundles, unseen)
+    moved = row_keys.renumbered(row_keys.row_keys(columns.codes, old), old, new)
+    fresh = row_keys.row_keys(columns.codes, new)
+    for name, expected in vars(fresh).items():
+        np.testing.assert_array_equal(getattr(moved, name), expected, err_msg=name)
+
+
+def test_bundles_from_a_sample_of_rows_give_the_same_product(monkeypatch):
+    codes, levels = wide_table()
+    columns = pair_columns(codes, levels)
+    rows = np.random.default_rng(3).normal(size=(len(codes), 2))
+    every = PairKernel(columns)
+    monkeypatch.setattr(row_keys, "SAMPLE_ROWS", 250)
+    some = PairKernel(columns)
+    assert every.visited != some.visited < some.entries
+    expected = every.product(rows)
+    size = 64 * UNIT_ROUNDOFF * codes.size * np.abs(expected).max()
+    assert np.abs(some.product(rows) - expected).max() <= size
 
 
 def test_joint_codes_too_many_to_look_up_are_sorted(monkeypatch):

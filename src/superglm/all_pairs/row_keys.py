@@ -10,8 +10,10 @@ pairs, and the pair tables are unchanged because a key's entry is added to each 
 :class:`LevelTable` numbers the uncommon levels and the tables' rows, :func:`choose_bundles`
 picks the bundles from a sample of rows, and :func:`row_keys` lists every row's keys.
 
-Method: this is the joint-indicator device behind multi-way histograms, chosen by greedy merging
-on a cost count. Which bundles are chosen affects time and rounding only.
+Method: column co-coding (Elgohary, Boehm, Haas, Reiss and Reinwald, *Compressed linear algebra
+for large-scale machine learning*, PVLDB 9(12), 2016), which joins correlated columns greedily on
+a sample of rows. Here the bundles are chosen by a product's predicted time, not by size, and
+combinations few rows have stay apart. The choice affects time and rounding only.
 """
 
 from __future__ import annotations
@@ -24,11 +26,11 @@ from numpy.typing import NDArray
 
 from superglm.all_pairs.columns import PairColumns
 
-# Nanoseconds on one core of a server processor (EPYC 9645), for a block of 16 one way: to read an
+# About the nanoseconds, on one core of an EPYC 9645, that a block of 16 costs one way: to read an
 # entry of a partner list, to read a row's key, and to keep a place for a key beside another's.
-# Measured on two wide tables; doubling or halving any one of them moved the time by under 15%.
+# Of the five settings tried on two wide tables, from half to twice these, none was faster.
 ENTRY_COST, VISIT_COST, PLACE_COST = 1.4, 5.0, 3.5
-# Rows the bundles are chosen from: taking more changed the predicted time by under 2%.
+# Rows the bundles are chosen from: a product was no faster with four times as many.
 SAMPLE_ROWS = 16_384
 # Largest table of joint codes looked up directly; past it they are numbered by sorting.
 LOOKUP_SIZE = 1 << 22
@@ -41,8 +43,9 @@ class LevelTable:
     Columns are in working order, bundle by bundle. ``numbers[c]`` maps a code plus one to its
     working number, -1 for the commonest level. Level ``l`` of a column has one table row, over the
     levels of all later columns: ``(l, k)`` is block ``lead[l] + k``, and column ``c``'s rows are
-    blocks ``cells[c]`` to ``cells[c + 1]``; bundle ``b``'s start at ``tables[b]``. ``unseen[c]`` is the number standing for code -1, or -1.
-    ``share`` lists column ``c``'s shares from place ``first[c] + c``, its commonest level's last.
+    blocks ``cells[c]`` to ``cells[c + 1]``; bundle ``b``'s start at ``tables[b]``. ``unseen[c]`` is
+    the number standing for code -1, or -1 when the column needs none. ``share`` lists column ``c``'s
+    shares from place ``first[c] + c``, its commonest level's last.
     """
 
     columns: NDArray[np.int64]
@@ -361,7 +364,7 @@ def choose_bundles(codes, columns: PairColumns) -> list[list[int]]:
     if len(used) == 0:
         return []
     step = max(len(codes) // SAMPLE_ROWS, 1)
-    sample = np.empty((len(range(0, len(codes), step)), len(used)), np.int32, order="F")
+    sample = np.empty((-(-len(codes) // step), len(used)), np.int32, order="F")
     for i, c in enumerate(used):
         column = codes[::step, c]
         sample[:, i] = np.where(column == columns.commonest[c], 0, column + 2)
@@ -379,9 +382,9 @@ def _merge(codes, sizes, rows_each, lookup_size):
     n, width = codes.shape
     owner, alive = np.arange(width), np.ones(width, np.bool_)
     seen = np.zeros(lookup_size, np.int32)
-    keys = np.array([_renumber(codes, c, sizes[c], seen) for c in range(width)])
-    held = np.zeros(n, np.int64)
+    keys, held = np.zeros(width, np.int64), np.zeros(n, np.int64)
     for c in range(width):
+        keys[c] = _renumber(codes, c, sizes[c], seen)
         for i in range(n):
             held[i] += codes[i, c] > 0
     # For bundles a < b: rows with a key in both, and those rows' other keys, that joining would save.
@@ -396,7 +399,7 @@ def _merge(codes, sizes, rows_each, lookup_size):
     joint = np.full((width, width), -1)  # keys of two bundles read together, once counted
     partner, value = np.zeros(width, np.int64), np.full(width, -np.inf)
     while True:
-        total = keys[alive].sum()
+        total = keys.sum()
         for a in range(width):
             _best_partner(a, alive, keys, total, both, paired, joint, rows_each, partner, value)
         while True:
@@ -422,9 +425,11 @@ def _merge(codes, sizes, rows_each, lookup_size):
         keys[b] = 0
         alive[b] = False
         value[b] = -np.inf
-        owner[owner == b] = a
-        joint[a], joint[:, a] = -1, -1
-        both[a], both[:, a], paired[a], paired[:, a] = 0.0, 0.0, 0.0, 0.0
+        for c in range(width):
+            if owner[c] == b:
+                owner[c] = a
+            joint[a, c] = joint[c, a] = -1
+            both[a, c] = both[c, a] = paired[a, c] = paired[c, a] = 0.0
         for i in range(n):
             if codes[i, a] > 0:
                 for c in range(width):

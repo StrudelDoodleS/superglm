@@ -4,6 +4,25 @@
 
 The table has 60 correlated columns, 1,770 pairs: yes/no columns with a rare level, factors with
 uneven levels, ten even bands, and three near-copies.
+
+What was compared (31 December 2026, one core of a busy EPYC 9645, 16 vectors). The row loops
+alone, without joint keys, sums into the tables plus reads back, best of five:
+
+    plain Numba loops, partner lists by level       0.91 s
+    vector code (block_ops), lists by level         0.086 s   kept
+    vector code, lists by row (no list per level)   0.189 s   half the memory for lists
+    vector code, row blocks 16 bytes off a line     0.152 s   where NumPy's own arrays start
+    single precision, lists by level                0.064 s   products off by 1e-5: too coarse
+
+Whole products with the loops kept:
+
+    every pair of uncommon levels visited           28.7 million partner entries, twice
+    joint keys (row_keys)                           9.9 million; kept
+    sorting the rows so that neighbours share keys  no faster
+    huge pages for the work space                   no faster
+
+Eight threads: one that read each key once and wrote the values down for another pass beat one
+that let every thread unfold every key for its own rows, and gave the same bits.
 """
 
 from __future__ import annotations

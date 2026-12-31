@@ -468,6 +468,12 @@ def test_the_factor_smooth_moment_operators_read_every_chunk(discrete):
 # Each named test fails when the loop drops the rows after its first chunk (checked by
 # mutation); a new chunked loop fails the test below until its boundary test is named.
 BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
+    "all_pairs/kernel.py::PairKernel._add_up": (
+        "test_all_pairs_kernel.py::test_product_matches_explicit_columns"
+    ),
+    "all_pairs/kernel.py::PairKernel.tables": (
+        "test_all_pairs_kernel.py::test_tables_add_up_to_the_product"
+    ),
     "_family_rows.py::_run": (
         "test_family_rows.py::test_a_compiled_state_has_the_bits_of_the_reference",
         "test_family_rows.py::test_compiled_working_rows_have_the_bits_of_the_reference",

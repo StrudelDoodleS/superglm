@@ -24,7 +24,7 @@ from superglm.all_pairs.row_keys import LevelTable, RowKeys
 
 # What several threads hold at once, in blocks: tables, enough bundles of them to keep every thread
 # busy, and values read but not yet added to rows. A bundle or a key that needs more is taken alone.
-TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 19
+TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 17
 _LINE = 64  # bytes in a cache line
 
 
@@ -40,9 +40,11 @@ class Threads:
         if self.count == 1:
             yield
             return
+        from superglm._blas_threads import pooled_blas_threads
         from superglm._parallel import fit_pool, parallel_config
 
-        with parallel_config(n_jobs=self.count), fit_pool():
+        # Each section holds BLAS at one thread; held here too, that costs them nothing.
+        with parallel_config(n_jobs=self.count), fit_pool(), pooled_blas_threads():
             yield
 
     def each(self, job: Callable, items) -> list:
@@ -196,6 +198,8 @@ def _read_in_rounds(layout: Layout, margins, tables: dict, out, blocks: RowBlock
     """
     keys = layout.keys
     pieces = keys.pieces(min(tables), max(tables) + 1, VALUE_BLOCKS // (4 * threads.count))
+    if not pieces:
+        return  # every row is at the commonest level of all these columns
     starts = keys.row_start[[first for _, first, _ in pieces] + [pieces[-1][2]]]
     rounds = _runs(np.diff(starts), VALUE_BLOCKS)
     values = aligned_blocks(largest_run(starts, rounds))
