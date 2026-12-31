@@ -122,10 +122,11 @@ def test_read_matches_explicit_columns_and_ignores_unseen_levels(case, vectors):
 
 
 @pytest.mark.parametrize("threads", [1, 2])
-def test_read_on_rows_all_at_the_commonest_levels(threads):
+@pytest.mark.parametrize("rows", [0, 3])
+def test_read_on_no_rows_or_on_the_commonest_levels_alone(rows, threads):
     columns = awkward_columns("unseen")
     a = np.random.default_rng(5).normal(size=(len(columns.codes), 2))
-    codes = np.tile(columns.commonest, (3, 1))
+    codes = np.tile(columns.commonest, (rows, 1))
     z, z_new = explicit_matrix(columns), explicit_matrix(columns, codes)
     actual = PairKernel(columns, threads=threads).read(a, codes)
     assert_close(actual, z_new @ (z.T @ a), columns, z_new @ z.T)

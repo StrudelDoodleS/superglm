@@ -96,7 +96,7 @@ def checked_codes(codes, levels: NDArray[np.int64]) -> NDArray[np.int32]:
                 f"NEON: column {c} has level numbers from {low} to {high}; they must run from "
                 f"-1 (unseen) to {levels[c] - 1}, one less than its number of levels"
             )
-    return codes
+    return codes.astype(np.int32, copy=False)
 
 
 def _checked_weights(weights, rows: int) -> NDArray[np.float64]:

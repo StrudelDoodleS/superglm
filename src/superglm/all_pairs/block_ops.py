@@ -193,10 +193,14 @@ def _prefetch(typingctx, address):
     return types.void(types.int64), codegen
 
 
+# In the functions below the type checker misses the typing context, which Numba passes to an
+# intrinsic itself: hence each ``ty: ignore``.
+
+
 @register_jitable
 def scatter(table, indices, first, count, blocks, i, shift=0):
     """``table[shift + k] += blocks[i]`` for ``k`` in ``indices[first : first + count]``."""
-    _scatter(
+    _scatter(  # ty: ignore[missing-argument]
         table.ctypes.data + shift * BLOCK_BYTES,
         indices.ctypes.data + first * indices.itemsize,
         indices.dtype.type(0),
@@ -208,7 +212,7 @@ def scatter(table, indices, first, count, blocks, i, shift=0):
 @register_jitable
 def gather(table, indices, first, count, start, j, blocks, i, shift=0):
     """``blocks[i] += start[j] + sum of table[shift + k]``, ``k`` in ``indices[first : first + count]``."""
-    _gather(
+    _gather(  # ty: ignore[missing-argument]
         table.ctypes.data + shift * BLOCK_BYTES,
         indices.ctypes.data + first * indices.itemsize,
         indices.dtype.type(0),
@@ -222,7 +226,7 @@ def gather(table, indices, first, count, start, j, blocks, i, shift=0):
 def fetch(blocks, i):
     """Bring ``blocks[i]`` into the cache ahead of its use; ``i`` may lie outside the array."""
     address = blocks.ctypes.data + i * BLOCK_BYTES
-    _prefetch(address)
+    _prefetch(address)  # ty: ignore[missing-argument]
     _prefetch(address + 64)
 
 
@@ -231,26 +235,26 @@ def clear(blocks, first, last):
     """``blocks[first:last] = 0``."""
     address = blocks.ctypes.data
     for i in range(first, last):
-        _fill(address + i * BLOCK_BYTES, 0.0)
+        _fill(address + i * BLOCK_BYTES, 0.0)  # ty: ignore[missing-argument]
 
 
 @register_jitable
 def add(target, i, source, j):
     """``target[i] += source[j]``."""
-    _add(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)
+    _add(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
 
 
 @register_jitable
 def copy(target, i, source, j):
     """``target[i] = source[j]``."""
-    _copy(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)
+    _copy(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
 
 
 @register_jitable
 def scaled_difference(target, i, scale, source, j, first, second):
     """``target[i] = scale * (source[j] - source[first] - source[second])``."""
     address = source.ctypes.data
-    _scaled_difference(
+    _scaled_difference(  # ty: ignore[missing-argument]
         target.ctypes.data + i * BLOCK_BYTES,
         scale,
         address + j * BLOCK_BYTES,
@@ -262,7 +266,7 @@ def scaled_difference(target, i, scale, source, j, first, second):
 @register_jitable
 def add_scaled(target, i, weight, source, j):
     """``target[i] += weight * source[j]``."""
-    _add_scaled(target.ctypes.data + i * BLOCK_BYTES, weight, source.ctypes.data + j * BLOCK_BYTES)
+    _add_scaled(target.ctypes.data + i * BLOCK_BYTES, weight, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
 
 
 @register_jitable
@@ -270,4 +274,4 @@ def add_range(target, i, source, j, count):
     """``target[i : i + count] += source[j : j + count]``."""
     to, of = target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES
     for k in range(count):
-        _add(to + k * BLOCK_BYTES, of + k * BLOCK_BYTES)
+        _add(to + k * BLOCK_BYTES, of + k * BLOCK_BYTES)  # ty: ignore[missing-argument]

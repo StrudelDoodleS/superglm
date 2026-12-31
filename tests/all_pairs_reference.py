@@ -35,7 +35,9 @@ def explicit_pairs(columns, codes=None):
     ]
     return {
         (a, b): np.sqrt(columns.scale[a, b])
-        * (centred[a][:, :, None] * centred[b][:, None, :]).reshape(len(codes), -1)
+        * (centred[a][:, :, None] * centred[b][:, None, :]).reshape(
+            len(codes), columns.levels[a] * columns.levels[b]
+        )
         for a in range(width)
         for b in range(a + 1, width)
         if columns.scale[a, b] > 0

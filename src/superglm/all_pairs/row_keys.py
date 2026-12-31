@@ -254,7 +254,7 @@ def _fewest_rows(held, n: int) -> int:
             together = (size > 1) & (counts >= fewest)
             keys += np.count_nonzero(together)
             visits += np.dot(counts, np.where(together, 1, size))
-        cost = predicted_cost(visits * visits / (2 * n), visits, keys)
+        cost = predicted_cost(visits * visits / (2 * max(n, 1)), visits, keys)
         if cost < best:
             best, choice = cost, fewest
     return choice
