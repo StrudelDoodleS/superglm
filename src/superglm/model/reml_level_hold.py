@@ -280,6 +280,8 @@ class REMLLevelHold:
     def _hold_set(self, pin: int, at, direction, rows, leaves, by, *, named=True) -> None:
         """Record one held ``direction`` over indices ``at`` shifting ``rows`` by ``by``."""
         side = 1.0 if np.any(self.y[rows[leaves]] > 0.0) else -1.0
+        if np.any(self.rules[0][:, at] @ (side * np.asarray(direction)) < -HELD_TOLERANCE):
+            return  # NEON: The rules let it run beside others only: the joint search finds which.
         moves = np.outer(by, [1.0, side])
         both = np.outer(direction, [1.0, side])
         self._hold(

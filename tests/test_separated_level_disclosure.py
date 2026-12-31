@@ -2218,7 +2218,10 @@ def test_levels_that_separate_only_together_are_named_and_have_no_error(shape, m
 @pytest.mark.parametrize("engine", ["fit", "fit_reml", "SuperLSS"])
 def test_a_search_for_sets_that_gives_no_answer_rules_none_out(engine, monkeypatch):
     """When the joint-separation linear programme fails to finish, the fit must warn that no combination is ruled out rather than passing silently."""
-    X, y = _pairs("bridge")
+    # NEON: C by R falls by as much as A by R and C by P together: least squares cannot settle that.
+    cells = [("A", "P"), ("A", "R"), ("B", "R"), ("C", "P"), ("C", "Q"), ("C", "R")]
+    X = pd.DataFrame(cells * 500, columns=["a", "b"])
+    y = np.tile([1.0, 0.0, 1.0, 0.0, 1.0, 0.0], 500)
     monkeypatch.setattr("scipy.optimize.linprog", lambda *_, **__: SimpleNamespace(status=1))
     terms = {"a": Categorical(base="A"), "b": Categorical(base="P")}
     if engine == "SuperLSS":
