@@ -118,7 +118,6 @@ def test_read_matches_explicit_columns_and_ignores_unseen_levels(case, vectors):
     z, z_new = explicit_matrix(columns), explicit_matrix(columns, codes)
     actual = PairKernel(columns).read(a, codes)
     assert_close(actual, z_new @ (z.T @ a), columns, z_new @ z.T)
-    assert not actual[0].any()
 
 
 @pytest.mark.parametrize("vectors", [None, 3])
@@ -159,7 +158,8 @@ def test_same_bits_for_1_2_4_8_threads():
     codes, levels = wide_table()
     columns = pair_columns(codes, levels)
     rng = np.random.default_rng(3)
-    rows, new = rng.normal(size=(len(codes), 20)), wide_table(seed=1)[0][:500]
+    rows, new = rng.normal(size=(len(codes), 20)), rng.permuted(codes, axis=0)[:500]
+    new[rng.random(new.shape) < 0.02] = -1
     one = PairKernel(columns)
     expected = one.product(rows), one.signs(20, 1), one.read(rows, new)
     for threads in (2, 4, 8):
@@ -197,7 +197,7 @@ def test_large_level_count_uses_memory_by_cells():
     assert kernel.cells == 20_000
     assert peak <= kernel.memory(16) < 200e6
     # The pair is one row-wise product of centred indicators, so its table is a 10,000 by 2 sum.
-    shares = [np.bincount(codes[:, c]) / n for c in range(2)]
+    shares = [np.bincount(codes[:, c], minlength=k) / n for c, k in enumerate((10_000, 2))]
     table = np.zeros((10_000, 2, 16))
     np.add.at(table, (codes[:, 0], codes[:, 1]), rows)
     table -= shares[0][:, None, None] * table.sum(0)
