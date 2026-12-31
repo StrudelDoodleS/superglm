@@ -253,6 +253,8 @@ def test_weights_of_zero_withdraw_a_date(book):
     kept = (book.day < 15) & (book.day != 5)
     assert_same(found, line(book.frame[kept], book.y[kept]), book.frame[::9])
     only = book.day == 7
+    with pytest.raises(ValueError, match="sample_weight"):
+        found.update(book.frame[only], book.y[only], sample_weight=np.zeros(3), replace=True)
     found.update(book.frame[only], book.y[only], sample_weight=np.zeros(only.sum()), replace=True)
     assert_same(found, line(book.frame[kept & ~only], book.y[kept & ~only]), book.frame[::9])
 

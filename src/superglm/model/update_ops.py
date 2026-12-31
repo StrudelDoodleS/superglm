@@ -100,9 +100,8 @@ def _validated(model, X, y, sample_weight, offset, replace: bool) -> tuple:
     frame = as_eager_frame(offset_frame(model, X, offset))
     # NEON: Weights of zero alone withdraw the labels they come with.
     withdrawn = replace and sample_weight is not None and not np.any(sample_weight)
-    frame, y, weights, shift = fit_ops._validate_entrypoint_input(
-        model, frame, y, None if withdrawn else sample_weight, offset
-    )
+    given = np.ones(np.shape(sample_weight)) if withdrawn else sample_weight
+    frame, y, weights, shift = fit_ops._validate_entrypoint_input(model, frame, y, given, offset)
     if model_weight_semantics(model) == CASE_WEIGHTS:
         check_case_weights(weights)
     return frame, y, np.zeros(len(y)) if withdrawn else weights, shift

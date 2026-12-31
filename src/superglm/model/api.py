@@ -1063,7 +1063,8 @@ class SuperGLM:
         The updated model has no training rows, as after ``retain_fit_state=False``: methods that
         need them ask for a refit, and ``free_levels_model_`` is ``None``. With ``discrete=True``
         values are read exactly, not binned. A value outside the first fit's range is read as
-        ``predict`` reads it.
+        ``predict`` reads it. A level whose last rows have left predicts as the base until it
+        comes back.
 
         Parameters
         ----------
