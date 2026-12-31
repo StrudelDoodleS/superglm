@@ -188,7 +188,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `Spline`, `"cc"` (closed) | mgcv | By REML: predictions 2e-4, standard errors 0.1% | `test_periodic_spline.py`, `test_outside_pins.py` | PR |
 | | patsy with statsmodels | No smoothing: 1e-6 | `test_outside_pins.py`; `outside_pins_reference.py` | PR |
 | `OrderedCategorical` | mgcv | Curve over the levels by REML: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
-| | statsmodels | On straight lines without smoothing, effects and standard errors to 1e-6: joined levels under any names, and a term whose blank rows have claims only beside a level of another term | `test_ordered_categorical_basis_reporting.py`, `test_separated_level_disclosure.py` | PR |
+| | statsmodels | On straight lines without smoothing: standard errors to 1e-7 for joined levels under any names, and effects and standard errors to 1e-6 when blank rows have claims only beside a level of another term | `test_ordered_categorical_basis_reporting.py`, `test_separated_level_disclosure.py` | PR |
 | | none | Steps between the levels | | |
 | `Piecewise` | own reference | One rising line against SciPy's bounded least squares | `test_piecewise_rules.py` | PR |
 | `Polynomial`, `PolynomialRange` | none | | | |
@@ -210,7 +210,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | | mgcv | With both main curves by REML, Poisson and Gaussian `SuperLSS`: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | Factor by factor | mgcv | Its joint test in `summary()`: 1e-6 | `test_outside_pins.py` | PR |
 | Number by factor, number by number, polynomial pairs | none | | | |
-| Levels joined (`LevelGrouping`, `collapse_levels`) | none | | | |
+| Levels joined (`LevelGrouping`, `collapse_levels`) | none | Plain factors (`OrderedCategorical` is checked above) | | |
 
 ### Ways of fitting
 

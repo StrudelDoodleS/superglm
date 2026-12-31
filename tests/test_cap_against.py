@@ -594,6 +594,21 @@ def test_a_group_of_new_levels_is_free_whatever_its_name():
     np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
 
 
+@pytest.mark.parametrize("silent", ["AB", "CD"])
+def test_a_group_without_claims_last_year_holds_nothing_whatever_its_name(silent):
+    """Both years merge alike, and last year's group without claims has no value to be near."""
+    (X, y), tables = _last_years_areas(), []
+    y = np.where(X["area"].isin(list(silent)), 0.0, y)
+    for names in (("AB", "CD"), ("A", "B")):
+        groups = dict(zip(names, (["A", "B"], ["C", "D"]), strict=True))
+        grouping = sg.collapse_levels(X["area"], groups=groups)
+        old = _levels(None, base="E", data=(X, y), grouping=grouping)
+        with pytest.warns(UserWarning, match="no relativity for"):
+            fitted = _levels(C.cap(0.8, 1.25, against=old), base="E", grouping=grouping)
+        tables.append(_table(fitted)[[*names, "E"]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+
+
 @pytest.mark.parametrize("fit", [_levels, _ordered])
 def test_a_table_may_give_the_groups_by_their_new_names(fit):
     """No level merged into another is in the table, so its "B" is the group of C and D."""

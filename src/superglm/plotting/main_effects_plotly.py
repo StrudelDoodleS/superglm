@@ -1362,10 +1362,10 @@ def _add_categorical_term_trace(
             ci_lo_link = link_y - z * se
             ci_hi_link = link_y + z * se
         else:
-            ci_lo_link = np.log(shown_lo)
-            ci_hi_link = np.log(shown_hi)
-            link_err_up = (ci_hi_link - link_y).tolist()
-            link_err_down = (link_y - ci_lo_link).tolist()
+            ci_lo_link = np.log(ci_lo_resp)
+            ci_hi_link = np.log(ci_hi_resp)
+            link_err_up = (np.log(shown_hi) - link_y).tolist()
+            link_err_down = (link_y - np.log(shown_lo)).tolist()
         if curve is not None and ti.missing is not None:
             # Clip the trailing blank level's error bar so the smooth curve keeps half the height.
             axis = value_range(np.log(np.append(resp_y, curve.relativity)))

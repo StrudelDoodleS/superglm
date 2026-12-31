@@ -45,7 +45,7 @@ class LevelGrouping:
 def read_at(spec: Any, levels: Sequence[Any] | NDArray) -> NDArray:
     """Return an input label that ``spec`` maps to each fitted level in ``levels``.
 
-    Uses a merged group's first member so ``transform`` reads that group rather than
+    Uses a group's first member so ``transform`` reads that group rather than
     another group's original level that shares the same name.
     """
     grouping = getattr(spec, "_grouping", None)

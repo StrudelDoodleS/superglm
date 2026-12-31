@@ -1039,12 +1039,14 @@ class OrderedCategorical:
             )
         matched = str(_declared_matcher(list(self._declared_smooth_levels))(end))
         grouping = self._grouping
-        # A grouped term's curve levels are its group labels, and each names a level too.
+        # A group label names its group, even when another group holds a level of that name.
         curve = [str(level) for level in self._smooth_levels]
         named = str(_declared_matcher(list(self._smooth_levels))(end))
         held = [named] if grouping is None else grouping.group_to_originals.get(named, [named])
-        if named in curve and (list(map(str, held)) != [named] or matched not in texts):
+        if named in curve and len(held) > 1:
             return float(self._level_to_value[self._smooth_levels[curve.index(named)]])
+        if named in curve:
+            matched = str(held[0])
         if matched in texts and grouping is not None:
             group = str(grouping.original_to_group.get(matched, matched))
             members = [str(m) for m in grouping.group_to_originals.get(group, [matched])]

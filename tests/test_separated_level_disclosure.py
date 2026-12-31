@@ -1307,6 +1307,29 @@ def test_the_rating_table_names_a_separated_special_level_of_an_ordered_term(num
         assert "RandomEffect" in block.note and "collapse_levels" not in block.note
 
 
+@pytest.mark.pins_behaviour
+def test_the_rating_table_leaves_a_base_of_blank_rows_out_of_its_note():
+    """Pins that blank rows as the base read 1 and are not named, as any other base level."""
+    X = pd.DataFrame({"g": np.tile([None, None, "A", "A"], 100), "x": np.tile([0.0, 1.0], 200)})
+    y = np.tile([0.0, 2.0, 1.0, 3.0], 100)
+    notes = []
+    for base in ("(missing)", "C"):
+        rows = X if base != "C" else X.fillna({"g": "C"})
+        g = Categorical(base=base, missing="level")
+        model = SuperGLM(
+            family="poisson",
+            features={"g": g, "x": Numeric()},
+            interactions=[("x", "g")],
+            selection_penalty=0.0,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            payload = model.fit(rows, y).rating_table_payload(rows, y, centering="native")
+        notes.append(next(b.note for b in payload.main_effects if b.name == "g"))
+    assert "Not estimates: A. " in notes[1]
+    assert notes[0] == notes[1].replace("level C", "level (missing)")
+
+
 def test_the_rating_table_marks_the_factors_a_base_column_cell_moves():
     """B x P separated, P the base of b: B's factor and B x Q's move with it, and are marked.
 

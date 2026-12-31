@@ -312,7 +312,9 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
     ]
     logs = {level: log for level, log in logs.items() if level not in unknown}
     groups = {} if spec._grouping is None else spec._grouping.original_to_group
-    return logs | {level: logs[group] for level, group in groups.items() if group in logs}
+    # A name that is both a group's and a level's reads as the level, by the group that holds it.
+    named = {level: log for level, log in logs.items() if level not in groups}
+    return named | {level: logs[group] for level, group in groups.items() if group in logs}
 
 
 def _from_table(table: pd.Series) -> Given:
@@ -565,7 +567,7 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
         members, originals = {}, {}
     least, most = np.full((2, len(levels) + 1), np.nan)
     for i, level in enumerate((*levels, spec._base_level)):
-        # A group's own name counts only where no member has a value and no other level bears it.
+        # A group's own name counts only where no member has a value and no level bears it.
         own = () if level in originals else (level,)
         if values := known(members.get(level, ())) or known(own):
             least[i], most[i] = min(values), max(values)

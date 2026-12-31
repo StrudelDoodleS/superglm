@@ -829,7 +829,8 @@ def _categorical_block(
 
     # A grouped term reports its levels as text, whatever type the fit reads.
     estimated = [*getattr(spec, "_non_base", levels), *getattr(spec, "_fitted_specials", ())]
-    estimated = {*map(str, estimated), *([LEVEL] if has_level(spec) else [])}
+    blank = has_level(spec) and getattr(spec, "_base_level", None) != LEVEL
+    estimated = {*map(str, estimated), *([LEVEL] if blank else [])}
 
     def fixed(level) -> bool:
         """A level with no coefficient (the base, a pinned level) reads 1 under native."""

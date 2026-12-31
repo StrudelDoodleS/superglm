@@ -1574,6 +1574,18 @@ def test_ordered_stretch_end_straddled_by_a_group_refused():
         model.fit(X, y)
 
 
+@pytest.mark.parametrize("label", ["mid", "26-35"])
+def test_a_renamed_level_inside_another_group_is_no_stretch_end(label):
+    """The level a group sits either side of stays refused under a new name, whichever it is."""
+    groups = {"outer": ["26-35", "46-55"], label: ["36-45"]}
+    grouping = collapse_levels(np.array(_AGE_BANDS * 4, dtype=object), groups=groups)
+    basis = Spline(k=5, constraint=Constraint.fit.increasing.above(label))
+    spec = OrderedCategorical(order=_AGE_BANDS, basis=basis, grouping=grouping)
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features={"band": spec})
+    with pytest.raises(ValueError, match=f"end '{label}' names level '36-45', and group 'outer'"):
+        model.fit(*_band_rows(_steep_effect(), n=2_000))
+
+
 def test_ordered_stretch_end_absorbed_by_grouping():
     """A stretch end at a level a grouping merged is refused, naming the group to use instead.
 
