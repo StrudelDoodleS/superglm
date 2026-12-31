@@ -1,7 +1,7 @@
 """Pre-update validation checks for ``SuperGLM.update`` before any model state changes.
 
-``check_model`` and ``check_case_weights`` reject models whose rows cannot be replaced by
-weighted sums; ``check_window`` validates ``last``, ``half_life`` and ``replace``; ``alike``
+``check_model``, ``check_declared`` and ``check_case_weights`` reject models whose rows cannot be
+replaced by weighted sums; ``check_window`` validates ``last``, ``half_life`` and ``replace``; ``alike``
 aligns held and incoming ``cluster=`` label types; and ``check_rows`` rejects malformed values
 or levels and pairs unseen in the first fit.
 
@@ -71,13 +71,22 @@ def check_model(model) -> None:
         raise ValueError(
             "update() starts from a model fitted by fit_reml(); call fit_reml() first."
         )
-    if type(model._distribution) is not Gaussian or type(model._link) is not IdentityLink:
+    held = model._dm is not None and model._fit_data_guard is not None
+    held = held or getattr(model, "_squeezed_rows", None) is not None
+    check_declared(model, model._distribution, model._link, held, model._fit_weights)
+
+
+def check_declared(model, family, link, held: bool, weights) -> None:
+    """NEON: the part of ``check_model`` that needs no fit, so ``cross_validate`` asks it first.
+
+    ``held``: the fit keeps its rows, or will; ``weights``: the rows' weights, or ``None``.
+    """
+    if type(family) is not Gaussian or type(link) is not IdentityLink:
         raise ValueError(
             "update() needs family='gaussian' with the identity link: any other fit reads every "
             f"row again at each step, so no sums can stand for the old rows; {REFIT}."
         )
-    held = model._dm is not None and model._fit_data_guard is not None
-    if getattr(model, "_squeezed_rows", None) is None and not held:
+    if not held:
         raise ValueError(
             "This fit released its rows (retain_fit_state=False) and was never updated, so there "
             "is nothing to add the new rows to; fit with retain_fit_state=True first."
@@ -87,7 +96,6 @@ def check_model(model) -> None:
         why = _why_not(spec, every)
         if why:
             raise ValueError(f"update() does not yet support {why} ({name!r}); {REFIT}.")
-    weights = model._fit_weights
     if model_weight_semantics(model) == CASE_WEIGHTS and weights is not None:
         check_case_weights(weights)
 
@@ -115,7 +123,7 @@ def _why_not(spec: Any, every: Mapping[Hashable, Any]) -> str:
     if blank is not None and blank.held_by is not None:
         return "blank rows whose level another column holds"
     if isinstance(spec, NumericInteraction | NumericCategorical):
-        blanks = [takes_blanks(every[parent]) for parent in spec.parent_names]
+        blanks = [takes_blanks(every.get(parent)) for parent in spec.parent_names]
         return "an interaction of a number where a parent takes blanks" if any(blanks) else ""
     return ""
 

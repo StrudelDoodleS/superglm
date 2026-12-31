@@ -132,7 +132,7 @@ def read_clusters(model, X, weights: NDArray[np.float64]) -> Clusters | None:
 
 
 def read_labels(
-    frame, column: Hashable, on: NDArray[np.bool_]
+    frame, column: Hashable, on: NDArray[np.bool_], named: str = "cluster="
 ) -> tuple[NDArray[np.intp], pd.Index]:
     """Factorise ``column`` on rows ``on`` into sorted label codes (``-1`` outside ``on``).
 
@@ -144,7 +144,7 @@ def read_labels(
     if blank:
         raise ValueError(
             f"{blank} positive-weight row(s) have a missing label in {column!r} (named by "
-            "cluster=); assign each row a label (its own if unrelated to other rows)."
+            f"{named}); assign each row a label (its own if unrelated to other rows)."
         )
     codes = np.full(len(on), -1, dtype=np.intp)
     codes[on] = found
