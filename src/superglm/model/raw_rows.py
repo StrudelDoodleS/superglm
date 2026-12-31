@@ -138,7 +138,7 @@ def slope_rows(lines: Mapping, number: Hashable, inputs: Mapping) -> NDArray[np.
     every row with a number and then, for each line by a factor, on those of each of its levels.
     """
     along = next(name for name, spec in lines.items() if isinstance(spec, SplineNumeric))
-    each, marks = [~unpaired(inputs[along][1])[:, None]], []
+    each, marks = [(~unpaired(inputs[along][1])[:, None]).astype(np.float64)], []
     for name, spec in lines.items():
         if isinstance(spec, SplineNumeric):
             width = cast(TensorMarginalInfo, spec._marginal1).projection.shape[0]

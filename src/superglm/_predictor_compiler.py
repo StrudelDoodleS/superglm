@@ -79,6 +79,7 @@ from superglm.features.missing import (
     numbers_of,
     placed,
     refuse_blanks,
+    require_pair,
     require_value,
     takes_blanks,
     unpaired,
@@ -553,11 +554,7 @@ class _Build:
         if not gap.any():
             return self, parents, None
         live = ~gap & (self.sample_weight > 0.0)
-        if not live.any():
-            raise ValueError(
-                f"Interaction {ispec.parent_names}: no row has a value in both columns; "
-                "drop the interaction."
-            )
+        require_pair(ispec.parent_names, bool(live.any()))
         first = int(np.argmax(live))
         geometry = np.ones(len(gap)) if self.geometry_weight is None else self.geometry_weight
         build = replace(

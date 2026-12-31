@@ -62,7 +62,13 @@ def book():
     late = blank & ~last & (day >= 8)
     columns["fl"] = np.where(late, None, columns["f"])
     columns["z1"] = np.where(away & (f == "x"), 0.4, z)
-    columns["nested"] = np.where(away & (columns["f"] != "u"), "q", g)
+    # While away "q" is never at "u", so its pairs repeat the levels' own columns; "x" never is
+    # at "p", from the start, so the first fit leaves out the pair of "x" and "r".
+    apart = np.where(columns["f"] != "u", "q", np.where(g == "q", "r", g))
+    columns["nested"] = np.where(away, apart, g)
+    columns["inside"] = np.where((columns["f"] == "x") & (g == "p"), "q", g)
+    columns["f2"] = np.where(away & (f != "u"), "v", f)
+    columns["flag"] = (rng.random(n) < 0.4) * 1.0
     y = np.sin(5 * a) + b + 0.3 * z * (f == "v") + (f == "x") * (1 + b) + 0.5 * gap
     y = y + 0.3 * rng.standard_normal(40)[day] + rng.standard_normal(n)
     weights = np.where(rng.random(n) < 0.15, 0.0, rng.choice([0.5, 1.0, 2.0], n))
@@ -91,6 +97,13 @@ WINDOWS = {
     "polynomial by factor": lambda: by_factor(poly("b", 2)),
     "factors": lambda: [*by_factor(cat("g", base="p")), "z"],
     "nested factors": lambda: [*by_factor(cat("nested", base="p")), "z"],
+    "nested from the start": lambda: [*by_factor(cat("inside", base="p")), "z"],
+    "nested with blanks": lambda: [
+        *pair(cat("nested", base="p"), cat("fl", missing="average", **F)),
+        "z",
+    ],
+    "flag by one level": lambda: by_factor(number("flag"), "f2"),
+    "line by one level": lambda: by_factor(poly("flag", 1), "f2"),
     "slopes at one value": lambda: slopes(curve("a"), number("z1"), cat("f1", **F)),
     "blank level": lambda: [curve("c", missing="level"), number("z")],
     "blank average": lambda: [curve("c", missing="average"), number("zc", missing="average")],
@@ -114,10 +127,16 @@ def fit(kind, book, rows, weights=None, **options):
 
 
 def experience(found):
-    """What the coefficient table says of each row's own data, and which rows it has."""
+    """The rows of the coefficient table and the data behind each, blank rows and pairs of levels."""
     names = ("name", "level_n_obs", "quasi_separated", "level_exposure_share")
-    rows = [[getattr(row, name) for name in names] for row in found.summary()._coef_rows]
-    return [[*row[:3], None if row[3] is None else pytest.approx(row[3])] for row in rows]
+    said = [[getattr(row, name) for name in names] for row in found.summary()._coef_rows]
+    for spec in found._specs.values():
+        if (blank := getattr(spec, "_blank", None)) is not None:
+            said.append([blank.fitted, blank.n_rows, *(blank.claims or (None,))])
+    for spec in found._interaction_specs.values():
+        if isinstance(spec, sg.CategoricalInteraction):
+            said.append([spec._pairs, spec._pruned_pairs, spec._seen_cells_at_fit.tolist()])
+    return [[pytest.approx(x) if isinstance(x, float) else x for x in row] for row in said]
 
 
 @pytest.mark.parametrize("kind", WINDOWS)

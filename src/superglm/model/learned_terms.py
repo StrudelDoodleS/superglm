@@ -41,7 +41,14 @@ from superglm.features.interaction import (
     _normalize_tensor_penalty,
     _zero_at_blanks,
 )
-from superglm.features.missing import BLOCK, LEVEL, has_level, require_value, takes_blanks
+from superglm.features.missing import (
+    BLOCK,
+    LEVEL,
+    has_level,
+    require_pair,
+    require_value,
+    takes_blanks,
+)
 from superglm.features.numeric import NumberScale, scale_of
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
@@ -87,7 +94,7 @@ def learned(
     if isinstance(found, CategoricalInteraction):
         _place_pairs(found, spec, its, [told[parent] for parent in spec.parent_names], terms)
     elif isinstance(found, TensorInteraction):
-        _check_paired(found, its)
+        require_pair(found.parent_names, its.met[0] > 0.0)
         _learn_margins(found, its, terms)
     elif isinstance(found, SplineCategorical | NumericCategorical | PolynomialCategorical):
         factor = terms[found.cat_name]
@@ -97,7 +104,7 @@ def learned(
         elif isinstance(found, PolynomialCategorical):
             found._poly = _zero_at_blanks(terms[found.poly_name])
         else:
-            _check_paired(found, its)
+            require_pair(found.parent_names, its.met[0] > 0.0)
             found._unseen, found._unseen_constant = {}, {}
     elif isinstance(found, PolynomialInteraction):
         found._poly1 = _zero_at_blanks(terms[found.poly1_name])
@@ -105,15 +112,6 @@ def learned(
     else:
         _learn_main_effect(name, found, spec, its)
     return found
-
-
-def _check_paired(spec: Any, told: Told) -> None:
-    """NEON: Raise as a build does if no row kept has a value in both parents."""
-    if not told.met[0]:
-        raise ValueError(
-            f"Interaction {spec.parent_names}: no row has a value in both columns; "
-            "drop the interaction."
-        )
 
 
 def own_columns(
@@ -277,13 +275,13 @@ def _place_pairs(
     width, rows = len(names[1]) + 1, np.zeros((len(names[0]), len(names[1])))
     # Rows where one factor reads its average, by the other's level (``raw_rows._blank_pairs``).
     beside, under, both = np.split(told.met, [len(rows), len(rows) + width - 1])
-    for (one, other), count in zip(first._pairs, told.counts, strict=True):
-        rows[names[0].index(one), names[1].index(other)] = count
+    for (level, across), count in zip(first._pairs, told.counts, strict=True):
+        rows[names[0].index(level), names[1].index(across)] = count
     rows[1:, 0] = factors[0].counts[: len(rows) - 1] - rows[1:].sum(axis=1) - beside[1:]
     rows[0, 1:] = factors[1].counts[: width - 2] - rows[:, 1:].sum(axis=0) - under[1:]
     rows[0, 0] = told.total - rows.sum() - told.met.sum()
-    parents = [terms[parent] for parent in found.parent_names]
-    found._read_parents(*parents)
+    parents = one, other = [terms[parent] for parent in found.parent_names]
+    found._read_parents(one, other)
     order = [
         [its.index(level) for level in (factor._base_level, *factor._non_base)]
         for its, factor in zip(names, parents, strict=True)
@@ -297,7 +295,7 @@ def _place_pairs(
         met = [first_at * wide + wide - 1, second_at - wide, np.flatnonzero(both) - 1]
         return np.unique(np.concatenate(met))
 
-    found._place_cells(rows[np.ix_(*order)] > 0.0, *parents, blank_pairs)
+    found._place_cells(rows[np.ix_(*order)] > 0.0, one, other, blank_pairs)
 
 
 def _scale(first: NumberScale, averaged: NDArray) -> NumberScale:

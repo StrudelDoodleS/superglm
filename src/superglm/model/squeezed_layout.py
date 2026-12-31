@@ -129,11 +129,11 @@ class Layout:
         )
         own, there = labels.get_indexer(rows.labels), np.flatnonzero(codes >= 0)
         idle = there[weights[there] <= 0.0]
-        given, changed = np.zeros((len(labels), 1 + self.width)), np.zeros(len(labels), dtype=bool)
-        np.add.at(given[:, 0], codes[there], 1.0)
+        given = np.zeros((len(labels), 1 + self.width))
+        given[:, 0] = np.bincount(codes[there], minlength=len(labels))
         if len(idle):
             np.add.at(given[:, 1:], codes[idle], self.rows_of(frame, idle, shift[idle])[0])
-        np.logical_or.at(changed, codes[there], weights[there] != 1.0)
+        changed = np.bincount(codes[there], weights[there] != 1.0, len(labels)) > 0.0
         shifted = np.full(len(own), offset is not None)
         return replace(rows, given=given[own], changed=changed[own], shifted=shifted)
 
@@ -238,7 +238,7 @@ def first_rows(
             _give_every_pair_a_column(spec)
     raw, given = _raw_and_read(terms, every, frame, one)
     at = _slices({name: rows.shape[1] for name, rows in raw.items()})
-    lines = {
+    lines: dict[Hashable, dict[Hashable, Any]] = {
         spec.feat2_name: {name: interactions[name] for name in spec._beside}
         for spec in interactions.values()
         if isinstance(spec, SplineNumeric)
