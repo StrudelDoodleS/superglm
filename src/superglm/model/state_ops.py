@@ -8,6 +8,7 @@ from functools import partial
 from typing import cast
 
 import numpy as np
+import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._weight_units import (
@@ -451,9 +452,11 @@ def _rank_centered_data_gram(X_active: DesignMatrix, W: NDArray) -> NDArray:
 def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
     """Return Wood's alternative EDF ``diag(2F - F^2)`` in the retained coefficient space.
 
-    Returns ``rank_info.feature_edf1`` when the solver recorded it (unpenalised fits, row-route
-    and face-factor reads, and proximal BCD without quadratic curvature) without reading
-    ``data_gram``. Otherwise forms ``2 * edf - diag(F^2)`` from ``data_gram``.
+    Returns ``rank_info.feature_edf1`` when the solver recorded it (unpenalised fits,
+    row-factor reads, and proximal BCD without quadratic curvature) without reading
+    ``data_gram``. Otherwise forms ``2 * edf - diag(F^2)`` from ``data_gram``: off a face
+    with ``F = H^+ D``, and on an active constraint face ``Z`` with
+    ``F = Z (Z' H Z)^+ (Z' D Z) Z'`` so ``edf1`` agrees with ``feature_edf`` per coefficient.
     """
     import scipy.linalg
 
@@ -477,7 +480,12 @@ def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
         edf1[active] -= diagonal_of_square(retained_F)
         return edf1
 
-    F = rank_info.augmented_inverse() @ data_gram
+    if rank_info.face is None or rank_info.face_augmented is None:
+        F = rank_info.augmented_inverse() @ data_gram
+    else:  # Read F = Z M Z' in face coordinates, matching feature_edf.
+        basis = sp.csr_array(rank_info.face)
+        on_face = rank_info.face_augmented.pseudo_inverse() @ (basis.T @ data_gram @ basis)
+        F = basis @ on_face @ basis.T
     return 2.0 * edf - diagonal_of_square(F)
 
 

@@ -3,17 +3,21 @@
 The effective degrees of freedom (EDF) of coefficient j is entry j of ``diag(H^+ D)``, where
 ``D`` is the centred data Gram, ``S`` is the quadratic penalty and ``H = D + S``. Wood's
 alternative EDF ``edf1`` is ``diag(2F - F^2)`` for ``F = H^+ D`` (Wood 2013, sec. 2.4). On an
-active constraint face ``Z``, the face influence matrix is ``Z (Z'(D + S)Z)^+ Z' D``.
+active constraint face ``Z``, the face influence matrix is ``Z (Z'(D + S)Z)^+ (Z' D Z) Z'``.
 
 These tests check that direct IRLS (including its rescaled fallback) and proximal BCD avoid
 forming dense p-by-p products with ``D`` or ``S``. Unpenalised fits yield whole-number EDF,
-matching ``edf1`` and infinite AICc when no row is spare, while large finite AICc stays finite.
-Penalised fits read each entry from the smaller of ``D`` and ``S`` and switch to the data rows
-and penalty root when ``edf_needs_rows`` flags ``RankDecomposition.rounding(inverse)`` against
-1 and AICc's denominator. Row routes read the slope total from generalised singular values so
-inactive penalties keep whole-number totals and tight AICc denominators stay accurate. The
-suite also covers active constraint faces, copies solved together, post-fit shape repairs,
-picklable ``metrics()`` on new rows, and ``SparseGroupLasso`` smooth-term tests.
+matching ``edf1`` and infinite AICc when no row is spare, while large finite AICc above the
+``4 * eps * size`` rounding cut stays finite. Penalised fits read each entry from the smaller
+of ``D`` and ``S`` and switch to the data rows and penalty root when ``edf_needs_rows`` flags
+``RankDecomposition.rounding(inverse)`` against ``1e-5``, tightened by the distance of
+``observations - total`` from the nearest whole number up to 1,000 observations. Row routes
+read the slope total from generalised singular values so inactive penalties keep whole-number
+totals and tight AICc denominators stay accurate; ``information_criteria`` treats spare room
+at or below ``4 * eps * size`` as zero. The suite also covers active constraint faces, face
+``edf1`` coordinates, copies solved together, post-fit shape repairs, editor offset refits,
+REML level holds, picklable ``metrics()`` and summary rows on new data, and
+``SparseGroupLasso`` smooth-term tests.
 """
 
 import pickle
@@ -36,6 +40,7 @@ from superglm import (
     SuperGLM,
 )
 from superglm.distributions import Gaussian
+from superglm.editor.session import EditorSession
 from superglm.links import IdentityLink
 from superglm.model.state_ops import face_record_at
 from superglm.penalties.ridge import Ridge
@@ -223,7 +228,7 @@ def test_a_fit_with_no_row_to_spare_has_an_infinite_aicc(book):
     for summed ``feature_edf`` (within ``1e-5``), and ``inf`` for ``aicc`` on more than ten
     matching seeds.
 
-    Mutation: dropping the AICc-denominator factor in ``edf_needs_rows`` (or omitting
+    Mutation: dropping the nearest-whole-number factor in ``edf_needs_rows`` (or omitting
     ``observations`` in ``solvers/pirls.py``) fails the ridge copy case, and reading face EDF
     from ``Z (Z' D Z)^+ Z' D`` instead of ``influence_on_face`` fails the two binding cases.
     """
@@ -309,6 +314,60 @@ def test_a_penalty_that_changes_nothing_leaves_a_whole_number_of_parameters(book
     assert fits > 5
 
 
+@pytest.mark.pins_behaviour
+def test_shares_that_add_up_to_a_whole_number_leave_no_spare_row():
+    """Check that summed shares equalling a whole number leave no spare row and infinite AICc.
+
+    Across six seeds each for 4, 6, 8, 12 and 24 orthonormal centred columns on ``columns + 1``
+    rows, a ``Ridge`` selection penalty gives ``q`` penalised columns shares of ``(q - 2) / q``
+    each beside ``columns - q`` free columns, so ``effective_df`` is ``columns - 1`` and
+    ``n - aic_df - 1`` is zero up to rounding. The reference is ``columns - 1`` for
+    ``effective_df`` within ``1e-13`` and ``inf`` for ``aicc``.
+
+    Mutation: comparing spare room with 0 instead of ``_SPARE_ROUNDING * size`` in
+    ``information_criteria`` fails this test.
+
+    Pins that when ridge shares add up to a whole number and leave no spare row, the total EDF
+    matches that whole number and AICc is infinite although the summed shares miss that number
+    by rounding, with spare room at or below ``4 * eps * size``.
+    """
+    for columns in (4, 6, 8, 12, 24):
+        for seed in range(6):
+            rng = np.random.default_rng(seed)
+            rows, penalised = columns + 1, columns - seed % 2
+            centred = np.eye(rows) - 1.0 / rows
+            turn = np.linalg.qr(rng.normal(size=(columns, columns)))[0]
+            names = [f"c{j}" for j in range(columns)]
+            X = pd.DataFrame(np.linalg.svd(centred)[0][:, :columns] @ turn, columns=names)
+            ridge = Ridge(lambda1=penalised / (penalised - 2.0) - 1.0, features=names[-penalised:])
+            y = rng.normal(size=rows)
+            model = SuperGLM(
+                family="gaussian", features={name: Numeric() for name in names}, penalty=ridge
+            ).fit(X, y)
+            assert model.result.effective_df == pytest.approx(columns - 1.0, abs=1e-13)
+            assert model.metrics(X, y).aicc == np.inf
+
+
+def test_a_whole_total_sends_only_a_small_fit_back_to_its_rows():
+    """Check ``edf_needs_rows`` at the ``_FEW_ROWS`` limit, fractional totals and ``NaN``.
+
+    With ``rounding = 1e-12`` and whole ``total = 5.0``, returns ``True`` at 10 and 1,000
+    observations and ``False`` at 1,001 observations or infinity. A fractional total (``5.5``)
+    at 10 observations returns ``False``, ``rounding = 1e-4`` (above ``1e-5``) returns ``True``
+    even at infinity, and non-finite ``total = nan`` returns ``False`` so the caller rescales.
+
+    Mutation: dropping the ``_FEW_ROWS`` limit or the ``np.isfinite(total)`` check in
+    ``edf_needs_rows`` fails this test.
+    """
+    from superglm.solvers.rank import edf_needs_rows
+
+    assert [edf_needs_rows(1e-12, 5.0, rows) for rows in (10.0, 1000.0)] == [True, True]
+    assert [edf_needs_rows(1e-12, 5.0, rows) for rows in (1001.0, np.inf)] == [False, False]
+    assert not edf_needs_rows(1e-12, 5.5, 10.0)
+    assert edf_needs_rows(1e-4, 5.5, np.inf)
+    assert not edf_needs_rows(np.inf, np.nan, 10.0)
+
+
 def test_an_aicc_with_a_sliver_of_spare_room_is_accurate():
     """Check that AICc stays accurate when its denominator is a tiny positive sliver.
 
@@ -317,8 +376,8 @@ def test_an_aicc_with_a_sliver_of_spare_room_is_accurate():
     ``spare = 1 / (1 + 10 * ss)`` near ``1e-9``. The reference is the closed-form AICc
     computed from ``spare`` within ``rel=1e-4``.
 
-    Mutation: dropping the ``min(1.0, min(|spare|))`` factor in ``edf_needs_rows`` fails this
-    test.
+    Mutation: dropping the nearest-whole-number factor ``abs(spare - np.rint(spare))`` in
+    ``edf_needs_rows`` fails this test.
     """
     for seed in range(20):
         month = 1000.0 * np.random.default_rng(seed).permutation(20)[:4]
@@ -365,16 +424,17 @@ def test_near_copies_are_seen_where_a_condition_estimate_misses_them():
 
 @pytest.mark.pins_behaviour
 def test_an_aicc_that_is_large_but_finite_stays_finite():
-    """Check that a truly finite but very large AICc is preserved without clamping spare room.
+    """Check that positive spare room well above rounding noise keeps a finite AICc.
 
     A four-row Gaussian fit with ``Ridge(lambda1=2**-24)`` has positive spare room near
-    ``2**-25``, giving an AICc around ``8e8``. The reference is the closed-form AICc from the
-    closed-form slope EDF ``2 / (2 + 2**-24)`` within ``rel=1e-6``.
+    ``2**-25`` (well above ``4 * eps * size``), giving an AICc around ``8e8``. The reference is
+    the closed-form AICc from the slope EDF ``2 / (2 + 2**-24)`` within ``rel=1e-6``.
 
-    Mutation: treating tiny positive spare room as zero in ``information_criteria``, or rounding
-    EDF to fewer than eight decimals, fails this test.
+    Mutation: raising the spare-room cut in ``information_criteria`` above ``2**-25``, or
+    rounding EDF to fewer than eight decimals, fails this test.
 
-    Pins the plain AICc definition, with no cut on small positive spare room.
+    Pins that positive spare room well above the ``4 * eps * size`` rounding cut keeps its
+    finite AICc.
     """
     X, y = pd.DataFrame({"x": [-1.0, 0.0, 0.0, 1.0]}), np.array([0.3, -0.1, 0.4, 0.2])
     ridge = Ridge(lambda1=2.0**-24)
@@ -666,15 +726,19 @@ def test_a_binding_rule_leaves_every_count_a_whole_number():
 
 
 def test_metrics_on_new_rows_count_a_near_copy_as_the_fit_does():
-    """Check that ``metrics()`` on new rows counts an unpenalised near-copy as 1 and pickles.
+    """Check that ``metrics()`` and summary rows on new data count a near-copy as 1 and pickle.
 
     A Poisson model with ``z`` and its ``1e-6`` near-copy is fitted on 200 rows and evaluated
     on 100 held-out rows, forcing ``ModelMetrics`` to re-form its influence diagonals. The
-    reference is ``[1.0, 1.0]`` for both ``edf`` and ``edf1`` in ``metrics._influence_edf``,
-    and identical ``leverage`` after a pickle round trip.
+    reference is ``[1.0, 1.0]`` for both ``edf`` and ``edf1`` in ``metrics._influence_edf`` and
+    for the non-intercept rows of ``metrics._build_coef_rows()``, identical ``leverage`` after
+    a pickle round trip, and ``_influence_edf`` within ``atol=1e-3`` when a saved metrics
+    object omits ``_reformed_influence``.
 
-    Mutation: reading ``diag(H^+ D)`` in ``ModelMetrics._influence_edf``, or storing a closure
-    on ``_reformed_influence``, fails this test.
+    Mutation: reading ``diag(H^+ D)`` in ``ModelMetrics._influence_edf``, skipping
+    ``_influence_edf`` in ``ModelMetrics._build_coef_rows``, storing a closure on
+    ``_reformed_influence``, or breaking the fallback when ``_reformed_influence`` is absent
+    fails this test.
     """
     rng = np.random.default_rng(0)
     X = pd.DataFrame({"z": rng.normal(size=300)})
@@ -685,38 +749,49 @@ def test_metrics_on_new_rows_count_a_near_copy_as_the_fit_does():
     metrics = model.fit(train, y[:200]).metrics(new, y[200:])
     for shares in metrics._influence_edf:
         np.testing.assert_array_equal(shares, [1.0, 1.0])
+    assert [row.edf for row in metrics._build_coef_rows() if row.name != "Intercept"] == [1.0, 1.0]
     saved = pickle.loads(pickle.dumps(metrics))
     np.testing.assert_array_equal(saved.leverage, metrics.leverage)
+    # Simulate a saved metrics object that omits ``_reformed_influence``.
+    del saved.__dict__["_reformed_influence"], saved.__dict__["_influence_edf"]
+    np.testing.assert_allclose(saved._influence_edf, metrics._influence_edf, atol=1e-3)
 
 
 @pytest.mark.pins_behaviour
-def test_a_column_without_data_counts_nothing_beside_a_binding_rule():
-    """Check that a zero-data column beside a binding shape rule counts as 0 EDF.
+@pytest.mark.parametrize("copied", [False, True], ids=["no data", "a copy"])
+def test_a_column_that_adds_nothing_counts_nothing_beside_a_binding_rule(copied):
+    """Check that a zero-data or copied column beside a binding shape rule counts as 0 EDF.
 
-    A 200-row Poisson fit pairs a binding increasing ``Piecewise`` line and a
-    ``Spline(n_knots=5)`` with a numeric column ``z`` that is non-zero only on zero-weight rows
-    (``sample_weight = 1 - z``), both unpenalised (``spline_penalty=0.0``) and smoothed
-    (``spline_penalty=1.0``), and evaluates ``metrics()`` on the first 120 rows. The reference
-    is a present face, ``group_edf["z"] == 0.0``, ``effective_df == 1 + sum(group_edf)`` within
-    ``1e-9``, and ``[0.0, 0.0]`` for ``z``'s ``edf`` and ``edf1`` in ``_influence_edf``.
+    A 200-row Poisson fit with zero ``sample_weight`` on every fifth row pairs a binding
+    increasing ``Piecewise`` line, a ``Spline(n_knots=5)`` and a numeric column ``u`` with a
+    second numeric column ``z``. In "no data", ``z`` is non-zero only on those zero-weight rows;
+    in "a copy", ``z`` is a copy of ``u``. Both cases run unpenalised (``spline_penalty=0.0``)
+    and smoothed (``spline_penalty=1.0``), and evaluate ``metrics()`` on the first 120 rows. The
+    reference is a present face, ``group_edf["z"] == 0.0``, ``effective_df == 1 + sum(group_edf)``
+    within ``1e-9``, and ``[0.0, 0.0]`` for ``z``'s ``edf`` and ``edf1`` in ``_influence_edf``.
 
-    Mutation: skipping the rank check in ``influence_on_face`` counts ``z`` as 1 and fails.
+    Mutation: in ``influence_on_face``, omitting the positive-scale mask ``solved`` from
+    ``whole`` fails "no data" (``z`` counts 1), and skipping the rank check fails "a copy"
+    (``z`` counts 1, so the per-term EDFs add up to one more than the total).
 
-    Pins zero EDF beside a binding shape rule for a column non-zero only on zero-weight rows,
-    in the fit and in metrics(), with the per-term EDFs still adding up to the total.
+    Pins zero EDF beside a binding shape rule for a column non-zero only on zero-weight rows or
+    copied from another column, unpenalised or smoothed, in the fit and in ``metrics()``, with
+    the per-term EDFs still adding up to the total.
     """
     X, y, terms = _rule_beside_near_copies(200, np.random.default_rng(0))
-    X["z"] = np.where(np.arange(200) % 5 == 0, 1.0, 0.0)
-    terms = {"x": terms["x"], "w": Spline(n_knots=5), "z": Numeric()}
+    blank = np.where(np.arange(200) % 5 == 0, 1.0, 0.0)
+    weights = 1.0 - blank
+    X["z"] = X["u"] if copied else blank
+    terms = {"x": terms["x"], "w": Spline(n_knots=5), "u": Numeric(), "z": Numeric()}
     for smoothing in (0.0, 1.0):
         model = SuperGLM(family="poisson", features=terms, spline_penalty=smoothing)
-        record = model.fit(X, y, sample_weight=1.0 - X["z"]).result.rank_info
+        record = model.fit(X, y, sample_weight=weights).result.rank_info
         assert record.face is not None
         assert record.group_edf["z"] == 0.0
         counted = 1.0 + sum(record.group_edf.values())
         assert model.result.effective_df == pytest.approx(counted, abs=1e-9)
         new = slice(0, 120)
-        held_out = model.metrics(X[new], y[new], sample_weight=1.0 - X["z"][new])
+        held_out = model.metrics(X[new], y[new], sample_weight=weights[new])
         assert [part[-1] for part in held_out._influence_edf] == [0.0, 0.0]
 
 
@@ -760,6 +835,81 @@ def test_a_repair_with_no_row_to_spare_keeps_an_infinite_aicc(rule_in_the_fit):
             continue
         repaired += 1
         assert model.result.effective_df == 1 + slopes
+        assert model.metrics(X, y).aicc == np.inf
+    assert repaired > 5
+
+
+def test_a_refit_around_a_held_term_keeps_an_infinite_aicc():
+    """Check that an editor refit around a held factor with no spare row keeps infinite AICc.
+
+    Across twelve seeds (skipping rank-deficient designs), a ten-row Gaussian ``fit_reml``
+    pairs three numeric slopes and a five-level factor ``h`` with a two-level ``RandomEffect``
+    at fixed lambda ``1e-6`` copying ``i`` (0 EDF). An editor refit holds ``h`` in its offset
+    (4 EDF unseen by the refit's solver), so ``aic_df`` is 9 (4 refit, 4 held and 1 dispersion)
+    and ``10 - 9 - 1 = 0``. The reference is ``9.0`` for ``aic_df`` within ``1e-12`` and
+    ``inf`` for ``aicc``.
+
+    Mutation: checking only ``observations - total`` near 2, 3 or 4 in ``edf_needs_rows``
+    fails this test.
+    """
+    fixed = LambdaPolicy.fixed(1e-6)
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        i = rng.permutation(np.arange(10) % 2.0)
+        X = pd.DataFrame({"i": i, "a": rng.normal(size=10), "b": rng.normal(size=10)})
+        X["h"] = np.array(list("PQRST"))[rng.permutation(np.arange(10) % 5)]
+        X["g"] = np.where(i == 1.0, "A", "B")
+        design = np.column_stack((np.ones(10), X[["i", "a", "b"]], pd.get_dummies(X["h"])))
+        if np.linalg.matrix_rank(design.astype(float)) < 8:
+            continue
+        terms = {name: Numeric() for name in ("i", "a", "b")}
+        terms |= {"g": RandomEffect(lambda_policy=fixed), "h": Categorical()}
+        y = rng.normal(size=10)
+        model = SuperGLM(family="gaussian", features=terms).fit_reml(X, y)
+        session = EditorSession.from_model(model, terms=["h"])
+        refit = session.refit_with_edited_offset(terms=["h"], X=X, y=y)
+        metrics = refit.metrics(X, y)
+        assert metrics.aic_df == pytest.approx(9.0, abs=1e-12)
+        assert metrics.aicc == np.inf
+
+
+def test_a_repair_beside_held_levels_keeps_an_infinite_aicc():
+    """Check that a repair beside REML held levels keeps infinite AICc when no row is spare.
+
+    Across 30 seeds, a nine-row Poisson ``fit_reml`` has three claimless factor levels held by
+    a REML level hold (3 EDF) beside five free parameters: intercept, indicator ``x``, a
+    two-level ``RandomEffect`` at fixed lambda 1 copying ``x`` (0 EDF), and an unsmoothed
+    ``Spline(n_knots=2)`` carrying ``Constraint.postfit.increasing`` (3 slopes). After
+    ``apply_shape_postfit``, ``n - 8 - 1 = 0``, while the free solve's ``observations - total``
+    sits near 5. The reference is ``8.0`` for ``effective_df`` and ``inf`` for ``aicc`` on more
+    than five repaired seeds.
+
+    Mutation: checking only ``observations - total`` near 2, 3 or 4 in ``edf_needs_rows``, or
+    omitting ``_observations(model)`` in ``state_ops._legacy_active_state``, fails this test.
+    """
+    repaired, fixed = 0, LambdaPolicy.fixed
+    for seed in range(30):
+        rng = np.random.default_rng(seed)
+        x = np.r_[rng.permutation(np.arange(6) % 2.0), 1.0, 1.0, 0.0]
+        X = pd.DataFrame({"w": rng.uniform(size=9), "x": x, "h": list("AAAAAABCD")})
+        X["g"] = np.where(x == 1.0, "A", "B")
+        claims = rng.poisson(np.exp(2.0 - np.sin(6.0 * X["w"][:6]))) + 1.0
+        curve = Spline(
+            n_knots=2, constraint=Constraint.postfit.increasing, lambda_policy=fixed(0.0)
+        )
+        terms = {"x": Numeric(), "g": RandomEffect(lambda_policy=fixed(1.0)), "w": curve}
+        terms["h"] = Categorical(base="A")
+        y = np.r_[claims, np.zeros(3)]
+        model = SuperGLM(family="poisson", features=terms).fit_reml(X, y)
+        fitted = model.predict(X)
+        try:
+            model.apply_shape_postfit(X)
+        except ValueError:  # the repair found no intercept on this seed
+            continue
+        if np.allclose(model.predict(X), fitted):
+            continue
+        repaired += 1
+        assert model.result.effective_df == 8.0
         assert model.metrics(X, y).aicc == np.inf
     assert repaired > 5
 
@@ -905,6 +1055,39 @@ def test_copies_solved_together_keep_their_coupling_to_the_penalty(monkeypatch):
     target = np.vstack((rows, np.zeros((1, 3)))) / scale
     influence = basis @ np.linalg.lstsq(stacked, target, rcond=None)[0]
     np.testing.assert_allclose(read.edf, np.diag(influence), rtol=0, atol=1e-8)
+
+
+def test_a_binding_rule_reads_each_edf1_in_its_own_coordinates():
+    """Check that a smoothed binding-face fit reads ``edf`` and ``edf1`` in face coordinates.
+
+    A 200-row Gaussian fit pairs a numeric column ``v`` with a smoothed increasing
+    ``Spline(n_knots=5)`` (``spline_penalty=1.0``) whose fit-time rule binds while staying on
+    the Gram route (``record.face is not None`` and ``record.feature_edf1 is None``). The
+    reference is ``F = Z M Z'`` from ``lstsq`` on the centred rows projected onto the face
+    stacked with the projected penalty root, matching per-coefficient ``edf`` and ``edf1``
+    within ``atol=1e-12``.
+
+    Mutation: squaring ``rank_info.augmented_inverse() @ data_gram`` instead of ``Z M Z'`` on
+    a face in ``state_ops._rank_edf1`` fails this test.
+    """
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"x": rng.uniform(size=200), "v": rng.normal(size=200)})
+    y = -np.sin(5.0 * X["x"]) + 0.1 * X["v"] + 0.5 * rng.normal(size=200)
+    curve = Spline(n_knots=5, constraint=Constraint.fit.increasing)
+    terms = {"x": curve, "v": Numeric()}
+    model = SuperGLM(family="gaussian", features=terms, spline_penalty=1.0).fit(X, y)
+    record, groups = model.result.rank_info, model._dm.group_matrices
+    assert record.face is not None and record.feature_edf1 is None
+    rows = np.column_stack([block.toarray() for block in groups])
+    rows = (rows - rows.mean(axis=0)) @ record.face
+    root = penalty_factor(_build_penalty_matrix(groups, model._groups, 1.0, len(record.face)))
+    target = np.vstack((rows, np.zeros_like(root @ record.face)))
+    solved = np.linalg.lstsq(np.vstack((rows, root @ record.face)), target, rcond=None)[0]
+    influence = record.face @ solved @ record.face.T
+    inference = model._fit_inference_info
+    np.testing.assert_allclose(inference["edf"], np.diag(influence), atol=1e-12)
+    edf1 = np.diag(2.0 * influence - influence @ influence)
+    np.testing.assert_allclose(inference["edf1"], edf1, atol=1e-12)
 
 
 def test_an_unsmoothed_spline_under_a_sparse_group_lasso_is_tested_on_all_its_columns():

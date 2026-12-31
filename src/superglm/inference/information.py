@@ -65,14 +65,19 @@ class CountedParameters:
         }
 
 
+# The parameter count sums rounded shares. Where the true count is a whole number, that sum
+# stays within 2 eps * size of the truth, so spare room below twice that has no resolved sign.
+_SPARE_ROUNDING = 4.0 * np.finfo(np.float64).eps
+
+
 def information_criteria(
     log_likelihood: float, counted: CountedParameters, size: float
 ) -> dict[str, float]:
     """Compute ``aic``, ``bic`` and ``aicc`` from ``log_likelihood`` and ``counted``.
 
-    ``size`` is the weight contract's observation count
-    (``dispersion.observation_count``). ``aicc`` is ``inf`` whenever
-    ``size <= counted.aic_df + 1``.
+    ``size`` is the weight contract's observation count (``dispersion.observation_count``).
+    ``aicc`` is ``inf`` whenever the spare room ``size - counted.aic_df - 1`` is at or below
+    ``_SPARE_ROUNDING * size`` (``4 * eps * size``), where rounding leaves no resolved sign.
     """
     df = counted.aic_df
     aic = -2.0 * log_likelihood + 2.0 * df
@@ -80,7 +85,9 @@ def information_criteria(
     return {
         "aic": float(aic),
         "bic": float(-2.0 * log_likelihood + np.log(size) * counted.bic_df),
-        "aicc": float(aic + 2.0 * df * (df + 1.0) / spare) if spare > 0 else float("inf"),
+        "aicc": float(aic + 2.0 * df * (df + 1.0) / spare)
+        if spare > _SPARE_ROUNDING * size
+        else float("inf"),
     }
 
 

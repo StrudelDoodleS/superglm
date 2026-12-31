@@ -1066,7 +1066,7 @@ class ModelMetrics:
 
     @property
     def aicc(self) -> float:
-        """Small-sample corrected AIC (``inf`` when ``n <= aic_df + 1``)."""
+        """Small-sample corrected AIC (``inf`` when ``n - aic_df - 1 <= 4 * eps * n``)."""
         return self._information_criteria["aicc"]
 
     def ebic(self, gamma: float = 0.5) -> float:
@@ -1965,18 +1965,20 @@ class ModelMetrics:
             inference = self._model._fit_inference_info
             return inference["edf"], inference["edf1"]
 
-        edf, edf1, _ = self.__dict__["_reformed_influence"]
-        if edf1 is None:
-            projection = self._face_projection
-            if projection is None:
-                influence = self._active_info[3][1:, 1:] @ self._active_centered_data_gram
-            else:
-                # Form ``Z M Z'`` with ``M = (Z'(D + S)Z)^+ Z'DZ`` for ``edf1`` on the Gram
-                # route; omits off-face curvature coupling (``rank.influence_on_basis``).
-                _, face, inverse, data_gram = projection
-                influence = face @ (inverse @ data_gram) @ face.T
-            edf1 = 2.0 * edf - diagonal_of_square(influence)
-        return edf, edf1
+        stored = self.__dict__.get("_reformed_influence")
+        if stored is not None and stored[1] is not None:
+            return stored[0], stored[1]
+        projection = self._face_projection
+        if projection is None:
+            influence = self._active_info[3][1:, 1:] @ self._active_centered_data_gram
+        else:
+            # Form ``Z M Z'`` with ``M = (Z'(D + S)Z)^+ Z'DZ`` for ``edf1`` on the Gram
+            # route; omits off-face curvature coupling (``rank.influence_on_basis``).
+            _, face, inverse, data_gram = projection
+            influence = face @ (inverse @ data_gram) @ face.T
+        # Fallback for saved metrics that omit ``_reformed_influence``.
+        edf = np.diag(influence).copy() if stored is None else stored[0]
+        return edf, 2.0 * edf - diagonal_of_square(influence)
 
     @property
     def _known_scale(self) -> bool:
@@ -2620,17 +2622,9 @@ class ModelMetrics:
     def _build_coef_rows(self, alpha: float = 0.05) -> list[_CoefRow]:
         """Build coefficient table rows for the summary, on the fit's own rows and weights."""
         X_a, W, _, fit_inverse, active_groups = self._active_info
-        R_a = None
-        edf = None
-        edf1 = None
         wood_inference = _requires_wood_inference(self._model, active_groups)
-        if wood_inference:
-            R_a = self._active_R_factor
-        # A retained fit covariance already pairs with the fit's EDF and may avoid
-        # materialising dense blocks (for example, a high-cardinality random effect);
-        # a re-formed face covariance reads its EDF on the projected rows.
-        if wood_inference or self._reads_retained_covariance or self._face_projection is not None:
-            edf, edf1 = self._influence_edf
+        R_a = self._active_R_factor if wood_inference else None
+        edf, edf1 = self._influence_edf
         uses_fitted_rank = self._working_weights_match_fit(W)
         selected_names = {group.name for group in active_groups}
         centered_data_gram = self.__dict__.get("_active_centered_data_gram")
