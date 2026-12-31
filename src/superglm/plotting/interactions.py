@@ -309,7 +309,7 @@ def _reconstruct_interaction(model, name: str, *, n_points: int) -> dict:
 def _factor_smooth_curves(model, name: str, *, n_points: int) -> dict:
     """A factor smooth's level curves in the varying-coefficient shape.
 
-    The curves and their posterior standard errors are the ones
+    The curves and their 95% intervals are the ones
     ``SuperGLM.factor_smooth`` reports, on its grid of ``n_points`` values of
     the smoothed variable: each level's own curve for ``basis="fs"``, its
     deviation from the population curve for ``basis="sz"``. Every level has a
@@ -328,6 +328,8 @@ def _factor_smooth_curves(model, name: str, *, n_points: int) -> dict:
             "log_relativity": effect,
             "relativity": np.exp(effect),
             "se_log_relativity": rows["posterior_se"].to_numpy(dtype=np.float64),
+            "ci_lower": np.exp(rows["lower"].to_numpy(dtype=np.float64)),
+            "ci_upper": np.exp(rows["upper"].to_numpy(dtype=np.float64)),
         }
         if "own_range" in rows:
             per_level[level]["own_range"] = rows["own_range"].to_numpy(dtype=bool)
@@ -383,12 +385,9 @@ def _plot_varying_coefficient_mpl(raw, name, parent_names, with_ci, figsize, col
         ax.plot(x, line, color=color, linewidth=_LINE_WIDTH, label=level)
         if not own.all():
             ax.plot(x, level_data["relativity"], "--", color=color, linewidth=0.5 * _LINE_WIDTH)
-        if with_ci and "se_log_relativity" in level_data:
-            se = level_data["se_log_relativity"]
-            log_rel = level_data["log_relativity"]
-            ci_lo = np.exp(log_rel - 1.96 * se)
-            ci_hi = np.exp(log_rel + 1.96 * se)
-            ax.fill_between(x, ci_lo, ci_hi, where=own, alpha=0.15, color=color)
+        if with_ci and "ci_lower" in level_data:
+            band = level_data["ci_lower"], level_data["ci_upper"]
+            ax.fill_between(x, *band, where=own, alpha=0.15, color=color)
 
     ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=0.8)
     ax.set_ylim(_line_axis(raw))
@@ -606,11 +605,8 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
                     hovertemplate=hover,
                 )
             )
-        if with_ci and "se_log_relativity" in level_data:
-            se = level_data["se_log_relativity"]
-            log_rel = level_data["log_relativity"]
-            ci_hi = np.exp(log_rel + 1.96 * se)[own]
-            ci_lo = np.exp(log_rel - 1.96 * se)[own]
+        if with_ci and "ci_lower" in level_data:
+            ci_lo, ci_hi = level_data["ci_lower"][own], level_data["ci_upper"][own]
             fig.add_trace(
                 go.Scatter(
                     x=np.concatenate([x[own], x[own][::-1]]),

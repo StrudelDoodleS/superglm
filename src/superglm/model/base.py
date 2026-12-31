@@ -1559,6 +1559,8 @@ def init_model(
     n_jobs: int | str = "auto",
     max_memory: int | str = "auto",
     terms: Sequence[TermInput] | None = None,
+    cluster: Hashable | None = None,
+    horizon: int | None = None,
 ):
     """Initialize model state (body of SuperGLM.__init__)."""
     if isinstance(features, list | tuple):
@@ -1617,6 +1619,9 @@ def init_model(
 
     model._n_jobs = validate_n_jobs(n_jobs)
     model._max_memory = validate_max_memory(max_memory)
+    from superglm.model.cluster_ops import validate_cluster
+
+    model._cluster, model._horizon = validate_cluster(cluster, horizon)
     model._tol = tol
     model._max_iter = max_iter
     model._retain_fit_state = bool(retain_fit_state)
@@ -1658,6 +1663,7 @@ def init_model(
     model._tweedie_profile_result = None
     model._last_fit_meta: dict[str, Any] | None = None
     model._monotone_repairs: dict = {}
+    model._shared_noise = None
     model._prediction_plan = None
     model._fit_mu: NDArray | None = None
     model._fit_null_mu: NDArray | None = None
@@ -1819,6 +1825,8 @@ def clone_without_features(
             group_pricing=getattr(model, "_group_pricing", "spanned"),
             n_jobs=getattr(model, "_n_jobs", "auto"),
             max_memory=getattr(model, "_max_memory", "auto"),
+            cluster=getattr(model, "_cluster", None),
+            horizon=getattr(model, "_horizon", None),
         )
     if kept_declarations:
         for iname, ispec in kept_declarations:
@@ -1918,6 +1926,8 @@ def auto_detect(model, X: EagerFrame, sample_weight: NDArray | None) -> None:
         categorical_base=model._categorical_base,
         specs=model._specs,
         feature_order=model._feature_order,
+        # Exclude the cluster column from auto-detected features unless explicitly requested.
+        skip=model._cluster,
     )
     validate_term_name_namespace(model._specs, model._interaction_specs)
     _check_typed_interactions(model)

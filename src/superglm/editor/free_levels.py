@@ -102,6 +102,15 @@ _UNDETERMINED = (
     "No free value is drawn for {levels}: the model's other terms cover the same rows, "
     "so the data cannot separate {whose} value from theirs."
 )
+_ALONE = (
+    "No free value is drawn for {levels}: comparing {whose} value with the other levels rests "
+    "on a single cluster (or one stretch of overlapping labels), so nothing says how far off "
+    "it may be."
+)
+_NO_PAIR = (
+    "No free value is drawn: every comparison of two levels rests on a single cluster (or one "
+    "stretch of overlapping labels), so nothing says how far off any difference may be."
+)
 _ONE_LEVEL = (
     "Comparing {term!r} with free levels needs rows of positive weight in at least two of its "
     "levels, and the data the refit reads has them in {count}."
@@ -128,6 +137,10 @@ _SIGNED = (
     + "under this family and link, rows far from their fitted mean leave it unmeasured."
 )
 _UNMEASURED = _INDEPENDENT + "this fit cannot measure it."
+_SHARED = (
+    _INDEPENDENT
+    + "rows of this model share noise (cluster=), which the comparison does not follow."
+)
 _SCOP = _INDEPENDENT + (
     "a shape-constrained P-spline in the model is fitted through a transformation the "
     "comparison does not follow."
@@ -256,6 +269,7 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
         gaps,
         relative,
         reference,
+        reach=_reach(free_model, name, gaps.labels, reference),
         shrunk=shrunk,
         judge=not unconverged,
         display=display_for(session.model, name),
@@ -269,12 +283,10 @@ def free_level_comparison(session, name: str) -> dict[str, Any]:
         for boundary, labels in separated.items()
     ]
     if gaps.undetermined:
-        notes.append(
-            _UNDETERMINED.format(
-                levels=", ".join(gaps.undetermined),
-                whose="its" if len(gaps.undetermined) == 1 else "their",
-            )
-        )
+        whose = "its" if len(gaps.undetermined) == 1 else "their"
+        notes.append(_UNDETERMINED.format(levels=", ".join(gaps.undetermined), whose=whose))
+    if gaps.alone:
+        notes.append(_alone_note(gaps.alone, gaps.labels))
     notes.extend(_UNCONVERGED.format(fit=fit) for fit in unconverged)
     if _term_covariance(free_model, name) is None:
         notes.append(_REMOVED.format(term=name))
@@ -330,22 +342,22 @@ def free_level_overlay(term, spec, estimates, reference, display, *, prefitted, 
 
 def _fitted_glm_comparison(model, free, term, spec, name):
     """The comparison drawn from ``free``, the alternate fitted beside ``model``."""
-    from scipy.stats import norm
-
     categorical = free._specs[name]
     pinned = {str(level) for level in categorical._pinned_levels}
     separated = {str(level) for level in categorical._separated_levels_at_fit}
     unavailable = pinned | separated
     labels = [str(level) for level in categorical._levels if str(level) not in unavailable]
-    labels, undetermined = _determined(free, name, labels)
+    labels, undetermined, alone = _determined(free, name, labels)
     reference = str(categorical._base_level)
     notes = []
     if reference not in labels and labels:
         reference = labels[0]
-    if reference != str(spec._base_level):
+    if labels and reference != str(spec._base_level):
         notes.append(f"The free estimates are shown against {reference}.")
     if undetermined:
         notes.append(f"Unidentified levels have no free estimate: {', '.join(undetermined)}.")
+    if alone:
+        notes.append(_alone_note(alone, labels))
     if separated:
         notes.append(f"Separated levels have no free estimate: {', '.join(sorted(separated))}.")
     if not free._solver_pirls_result().converged:
@@ -354,7 +366,7 @@ def _fitted_glm_comparison(model, free, term, spec, name):
     estimates = {}
     if relative is not None:
         values, variances = relative
-        half = norm.ppf(0.975) * np.sqrt(variances)
+        half = _reach(free, name, labels, reference) * np.sqrt(variances)
         estimates = dict(
             zip(labels, zip(values, values - half, values + half, strict=True), strict=True)
         )
@@ -396,6 +408,7 @@ class _Gaps:
     free_var: np.ndarray
     gap_var: np.ndarray
     undetermined: list[str]
+    alone: list[str]
     note: str | None
 
 
@@ -411,7 +424,7 @@ def _gaps(free_model, model, name: str, prior: dict[str, float], separated: set[
     pinned = {str(level) for level in getattr(free_spec, "_pinned_levels", ())}
     estimated = {str(level) for level in free_spec._levels} - pinned - separated
     declared = {str(level): level for level in spec._ordered_levels}
-    labels, undetermined = _determined(
+    labels, undetermined, alone = _determined(
         free_model, name, [label for label in declared if label in estimated]
     )
     share = np.array([prior.get(label, 0.0) for label in labels], dtype=np.float64)
@@ -439,44 +452,62 @@ def _gaps(free_model, model, name: str, prior: dict[str, float], separated: set[
         free_var=free_var,
         gap_var=gap_var,
         undetermined=undetermined,
+        alone=alone,
         note=note,
     )
 
 
-def _determined(model, name: str, labels: list[str]) -> tuple[list[str], list[str]]:
-    """The largest set of ``labels`` the free fit tells apart, and the rest.
+def _determined(model, name: str, labels: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """Split ``labels`` into the largest judged class, unestimable ones, and single-cluster ones.
 
-    A level aliased with another term's columns (a categorical whose one
-    level is exactly this level's rows) has no estimable free value, and a
-    mean taken over it is not estimable either, so it would move every gap.
-    Estimable differences fall into classes, since ``a - c = (a - b) + (b - c)``,
-    and a mean over levels of two classes is not estimable: the gaps are
-    measured within the largest class.
+    A level aliased with another term's columns has no estimable free value, and a mean over it
+    would shift every gap. Estimable differences split into equivalence classes, since
+    ``a - c = (a - b) + (b - c)``, and gaps are measured within the largest class. Under
+    ``cluster=``, a level settled by one cluster (or run under ``horizon=``) forms its own class,
+    because nothing says how far off its value may be.
     """
-    rank = getattr(model.result, "rank_info", None)
-    if rank is None or _term_covariance(model, name) is None:
-        return labels, []
-    starts = [group.start for group in model._groups if group.feature_name == name]
-    column = {str(level): starts[0] + j for j, level in enumerate(model._specs[name]._non_base)}
+    rank, shared = getattr(model.result, "rank_info", None), getattr(model, "_shared_noise", None)
+    if (rank is None and shared is None) or _term_covariance(model, name) is None:
+        return labels, [], []
 
-    def coordinate(label: str) -> np.ndarray:
-        # The reference is the zero contrast: its value is fixed, not fitted.
-        vector = np.zeros(len(rank.mean_x))
-        if label in column:
-            vector[column[label]] = 1.0
-        return vector
+    def estimable(contrast: np.ndarray) -> bool:
+        return rank is None or rank.is_estimable(contrast)
+
+    def together(a: str, b: str) -> bool:
+        contrast = _coordinate(model, name, a) - _coordinate(model, name, b)
+        return estimable(contrast) and (shared is None or shared.judges(contrast))
 
     classes: list[list[str]] = []
     for label in labels:
-        home = next(
-            (c for c in classes if rank.is_estimable(coordinate(label) - coordinate(c[0]))), None
-        )
+        home = next((c for c in classes if together(label, c[0])), None)
         if home is None:
             classes.append([label])
         else:
             home.append(label)
     kept = max(classes, key=len, default=[])
-    return kept, [label for label in labels if label not in kept]
+    rest = [label for label in labels if label not in kept]
+    against = {x: _coordinate(model, name, x) - _coordinate(model, name, kept[0]) for x in rest}
+    alone = [label for label in rest if estimable(against[label])]
+    if alone and len(kept) == 1:
+        kept, alone = [], labels  # no two levels compare
+    return kept, [label for label in rest if label not in alone], alone
+
+
+def _coordinate(model, name: str, label: str) -> np.ndarray:
+    """Return the slope contrast for level ``label`` of ``name`` (all zeros at the base level)."""
+    start = min(group.start for group in model._groups if group.feature_name == name)
+    contrast = np.zeros(len(model.result.beta))
+    levels = [str(level) for level in model._specs[name]._non_base]
+    if label in levels:
+        contrast[start + levels.index(label)] = 1.0
+    return contrast
+
+
+def _alone_note(alone: list[str], drawn: list[str]) -> str:
+    """Return the notice for levels withheld because one cluster settles how they compare."""
+    if not drawn:
+        return _NO_PAIR
+    return _ALONE.format(levels=", ".join(alone), whose="its" if len(alone) == 1 else "their")
 
 
 def _values(model, name: str, labels: list[str]) -> np.ndarray:
@@ -577,6 +608,8 @@ def _gap_variances(
         # No dispersion, or a selection penalty that cannot be lifted removed
         # the free term: there is no free variance to judge by.
         return np.zeros(len(free_rows)), None
+    if getattr(model, "_shared_noise", None) is not None:
+        return None, _SHARED
     if not float(solver_dispersion(model.result)) > 0.0:
         curve_rows = None
     if curve_rows is not None:
@@ -982,6 +1015,32 @@ def _from_reference(
     return values - values[labels.index(reference)], _contrast_variances(free_model, name, rows)
 
 
+def _reach(free_model, name: str, labels: list[str], reference: str) -> np.ndarray:
+    """Return the pointwise interval multiplier for each label relative to ``reference``.
+
+    Uses the normal quantile, or Student's t under ``cluster=``. A difference from the base level
+    uses its coefficient's degrees of freedom; any other uses the smaller of the two levels' mean
+    degrees of freedom.
+    """
+    from scipy.stats import norm
+
+    from superglm.inference._term_types import critical_value
+    from superglm.model.separated_levels import own_columns
+
+    shared = getattr(free_model, "_shared_noise", None)
+    if shared is None or not labels:
+        return np.full(len(labels), norm.ppf(0.5 + 0.5 * CONFIDENCE))
+    if reference == str(free_model._specs[name]._base_level):
+        own = own_columns(free_model._groups, name, free_model._specs[name])
+        at = {str(level): shared.freedom(1 + column) for level, column in own.items()}
+        df = np.array([at.get(label, np.inf) for label in labels])
+        return np.asarray(critical_value(1.0 - CONFIDENCE, df))
+    rows = np.array([_coordinate(free_model, name, label) for label in [*labels, reference]])
+    group = next(g for g in free_model._groups if g.feature_name == name)
+    df = shared.level_freedom(slice(1 + group.start, 1 + group.end), rows[:, group.sl])
+    return np.asarray(critical_value(1.0 - CONFIDENCE, np.minimum(df[:-1], df[-1])))
+
+
 def _comparison(
     term,
     spec: OrderedCategorical,
@@ -989,6 +1048,7 @@ def _comparison(
     relative: tuple[np.ndarray, np.ndarray] | None,
     reference: str,
     *,
+    reach: np.ndarray,
     shrunk: bool,
     judge: bool = True,
     display: DisplayTransform,
@@ -1029,7 +1089,7 @@ def _comparison(
             drawn, drawn_var = float(shown[at[level]]) + gap, free_var
         else:
             drawn, drawn_var = float(relative[0][i]), float(relative[1][i])
-        found.append((level, group, gap, gap_var, free_var > 0.0, drawn, drawn_var))
+        found.append((level, group, gap, gap_var, free_var > 0.0, drawn, reach[i] ** 2 * drawn_var))
     # One comparison per group judged: a group's members share one free
     # estimate. A level with no free variance has nothing to judge. The cut
     # stands when an unconverged fit holds the flags back, so an interval
@@ -1038,7 +1098,6 @@ def _comparison(
     from scipy.stats import norm
 
     z = float(norm.ppf(0.5 + 0.5 * CONFIDENCE ** (1.0 / max(len(judged_groups), 1))))
-    pointwise = float(norm.ppf(0.5 + 0.5 * CONFIDENCE))
     # Relativities go where the chart puts the reference: what its centring
     # adds there, which is nothing when the chart is drawn from the reference.
     first = next(
@@ -1052,8 +1111,8 @@ def _comparison(
     )
     shift = 0.0 if relative is None or first is None else float(shown[first] - native[first])
     rows = []
-    for level, _group, gap, gap_var, judged, drawn, drawn_var in found:
-        half = pointwise * float(np.sqrt(drawn_var))
+    for level, _group, gap, gap_var, judged, drawn, square in found:
+        half = float(np.sqrt(square))
         rows.append(
             {
                 "level": level,

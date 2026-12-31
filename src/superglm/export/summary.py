@@ -23,6 +23,7 @@ from superglm.inference.summary import (
     _LOW_CREDIBILITY_NOTE_BODY,
     _SEPARATED_NOTE_BODY,
     _editor_notes,
+    _shared_noise_note,
     information_notes,
 )
 from superglm.model.fit_state import fitted_penalty
@@ -243,6 +244,14 @@ def _overview_rows(source: _CompactSummarySource) -> tuple[SummaryOverviewRow, .
             ]
         )
 
+    if shared := info.get("shared_noise"):
+        rows += [
+            SummaryOverviewRow("Clusters", "Cluster column", str(shared["column"])),
+            SummaryOverviewRow("Clusters", "Cluster labels", _finite_int(shared["labels"])),
+        ]
+        if shared["horizon"]:
+            rows.append(SummaryOverviewRow("Clusters", "Horizon", _finite_int(shared["horizon"])))
+
     return tuple(rows)
 
 
@@ -410,7 +419,9 @@ def _term_rows(model: SuperGLM, source: _CompactSummarySource) -> tuple[SummaryT
                 std_error=None if is_group_row else _finite_float(row.se),
                 statistic=statistic,
                 statistic_type=(
-                    "chi2" if is_group_test else ("z" if statistic is not None else "")
+                    "chi2"
+                    if is_group_test
+                    else (("t" if row.student else "z") if statistic is not None else "")
                 ),
                 p_value=p_value,
                 ci_lower=None if is_group_row else _finite_float(row.ci_low),
@@ -445,8 +456,11 @@ def _summary_notes(
     if info.get("standard_error_note"):
         notes.append(info["standard_error_note"])
     notes.extend(note for _, note in information_notes(info))
-    if not inference_stale:
-        if any(row.kind.startswith("smooth") for row in terms):
+    smooth = any(row.kind.startswith("smooth") for row in terms)
+    if not inference_stale and info.get("shared_noise"):
+        notes.append(_shared_noise_note(info["shared_noise"], has_smooth=smooth))
+    elif not inference_stale:
+        if smooth:
             notes.append(_SMOOTH_WOOD_NOTE)
         if any(row.kind == "group" and row.statistic_type == "chi2" for row in terms):
             notes.append(_GROUP_WALD_NOTE)

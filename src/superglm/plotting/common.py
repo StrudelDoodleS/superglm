@@ -197,9 +197,13 @@ def link_interval(level: MissingLevel, alpha: float) -> tuple[float | None, floa
     import scipy.spatial
     from scipy.stats import norm
 
+    from superglm.inference._term_types import critical_value
+
     if level.se_log_relativity is None:
         return None, None
-    half = float(norm.isf(alpha / 2.0)) * level.se_log_relativity
+    df = getattr(level, "interval_df", None)
+    reach = float(norm.isf(alpha / 2.0)) if df is None else critical_value(alpha, df)
+    half = reach * level.se_log_relativity
     return level.log_relativity - half, level.log_relativity + half
 
 
@@ -359,17 +363,15 @@ def piecewise_display_term(ti, n_points: int = 200):
     segment is ``var f(x) = h1^2 V11 + 2 h1 h2 V12 + h2^2 V22`` (both adjacent
     hats and their covariance), so the standard error and the exponentiated
     limits do not interpolate linearly. This evaluates that form on a grid that
-    includes every knot and rebuilds the CI and the response-scale curve.
+    includes every knot and rebuilds the CI and the response-scale curve. Between
+    two knots with their own degrees of freedom, the smaller applies.
 
     A term without ``knot_covariance`` is returned unchanged (a knots-only band
     is honest, an interpolated one is not), as is any other kind of term.
     """
     from dataclasses import replace
 
-    import scipy.spatial
-    from scipy.stats import norm
-
-    from superglm.inference._term_types import _safe_exp
+    from superglm.inference._term_types import _safe_exp, critical_value
 
     if getattr(ti, "kind", None) != "piecewise" or ti.x is None or ti.log_relativity is None:
         return ti
@@ -384,6 +386,7 @@ def piecewise_display_term(ti, n_points: int = 200):
     knot_log_rel = np.asarray(ti.log_relativity, dtype=np.float64)
     log_rel = np.interp(grid, knots, knot_log_rel)
     se = ci_lo = ci_hi = None
+    df = ti.interval_df
     if has_band:
         V = np.asarray(ti.knot_covariance, dtype=np.float64)
         seg = np.clip(np.searchsorted(knots, grid, side="right") - 1, 0, knots.size - 2)
@@ -411,7 +414,10 @@ def piecewise_display_term(ti, n_points: int = 200):
             weights[np.arange(inside.size), seg[inside] + 1] = h2[inside]
             variance[inside[~combinations.determined(weights)]] = np.nan
         se = np.sqrt(np.maximum(variance, 0.0))
-        z = float(norm.ppf(1.0 - ti.alpha / 2.0))
+        if np.ndim(df):
+            fewer = np.minimum(df[seg], df[seg + 1])
+            df = np.where(h2 == 0.0, df[seg], np.where(h1 == 0.0, df[seg + 1], fewer))
+        z = critical_value(ti.alpha, df)
         ci_lo = np.asarray(_safe_exp(log_rel - z * se))
         ci_hi = np.asarray(_safe_exp(log_rel + z * se))
 
@@ -423,6 +429,7 @@ def piecewise_display_term(ti, n_points: int = 200):
         se_log_relativity=se,
         ci_lower=ci_lo,
         ci_upper=ci_hi,
+        interval_df=df,
     )
 
 

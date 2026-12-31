@@ -60,6 +60,7 @@ from superglm.types import GroupSlice, reported_edf, reported_groups, reported_l
 
 if TYPE_CHECKING:
     from superglm.features.change_point import Placements
+    from superglm.model.shared_noise import SharedNoise
 
 
 def term_test_bases(model) -> dict[str, NDArray]:
@@ -113,20 +114,19 @@ def _ordered_piecewise_structural_rows(
     sandwich_penalized: bool = False,
     wald_df_limit: int | None = None,
     determines: Callable[[NDArray], NDArray[np.bool_]] | None = None,
+    carried: float = np.inf,
 ) -> list[_CoefRow]:
     """Structural contrast rows for an OrderedCategorical Piecewise basis.
 
     One slope-change Wald row per stated break and one curvature row per
-    segment of degree >= 2 (a single z row for one curvature freedom, a joint
-    chi-square family row for more): ordinary linear-model tests of a
-    fixed-knot design (Smith 1979, Am. Statist. 33(2):57-62). Under C0 seams
-    the segments share their joint values, so per-segment per-power z-tests
-    do not exist. ``determines`` (over the block's coefficients: a robust
-    covariance's, or the fit's ``RankDecomposition.is_estimable``) leaves a row
-    it does not determine its estimate alone.
+    segment of degree >= 2 (one z/t row for a single curvature df, a joint
+    chi-square/F row for more, using ``carried`` df under ``cluster=``):
+    ordinary linear-model tests of a fixed-knot design (Smith 1979,
+    *Am. Statist.* 33(2):57-62). Under C0 seams segments share joint values,
+    so per-segment per-power tests do not exist. ``determines`` (a robust
+    covariance's check or ``RankDecomposition.is_estimable``) leaves
+    undetermined rows with their estimate alone.
     """
-    from scipy.stats import chi2 as chi2_dist
-
     inner = spec._basis_spline
     knots = inner._knots
     levels = spec._smooth_levels
@@ -149,7 +149,7 @@ def _ordered_piecewise_structural_rows(
                 )
                 continue
             se_val = covariance_contrast_se(V_b_main, contrast)
-            z, p, ci_lo, ci_hi = _compute_coef_stats(estimate, se_val, alpha)
+            z, p, ci_lo, ci_hi = _compute_coef_stats(estimate, se_val, alpha, carried)
             rows.append(
                 _CoefRow(
                     name=name,
@@ -181,7 +181,7 @@ def _ordered_piecewise_structural_rows(
                 )
                 continue
             se_val = covariance_contrast_se(V_b_main, contrast)
-            z, p, ci_lo, ci_hi = _compute_coef_stats(coef_val, se_val, alpha)
+            z, p, ci_lo, ci_hi = _compute_coef_stats(coef_val, se_val, alpha, carried)
             rows.append(
                 _CoefRow(
                     name=f"{feature_name}[curvature {segment_label}]",
@@ -222,7 +222,7 @@ def _ordered_piecewise_structural_rows(
         else:
             try:
                 stat = covariance_wald_statistic(b_family, V_family)
-                p_val = 1.0 - chi2_dist.cdf(stat, float(indices.size))
+                p_val = _block_tail(stat, float(indices.size), carried)
             except np.linalg.LinAlgError:
                 pass
         rows.append(
@@ -241,6 +241,29 @@ def _ordered_piecewise_structural_rows(
             )
         )
     return rows
+
+
+def _carried(shared_noise: SharedNoise | None, columns: Any) -> float:
+    """Return ``_CoefTable.carried`` degrees of freedom for a standalone table helper."""
+    if shared_noise is None:
+        return float("inf")
+    return shared_noise.freedom(1 + np.asarray(columns, dtype=np.intp).reshape(-1))
+
+
+def _block_tail(stat: float, size: float, carried: float) -> float:
+    """Return the p-value for a Wald statistic on ``size`` coefficients.
+
+    Uses chi-square when ``carried`` is infinite, or Hotelling's T-squared as an F on
+    ``carried`` df under ``cluster=`` (``NaN`` if too few equal clusters remain).
+    """
+    from scipy.stats import chi2, f
+
+    if np.isinf(carried):
+        return float(1.0 - chi2.cdf(stat, size))
+    left = carried - size + 1.0
+    if left <= 0.0:
+        return float("nan")
+    return float(f.sf(stat * left / (carried * size), size, left))
 
 
 def _selected_names(result: Any, groups: list[GroupSlice], selected_group_names) -> set[str]:
@@ -393,6 +416,7 @@ class _CoefTable:
     contrast_estimable: Callable[..., bool] | None
     information_underflowed: bool | None
     intercept_centre: NDArray | None
+    shared_noise: SharedNoise | None
 
     def __post_init__(self) -> None:
         from superglm.model.separated_levels import separated_coefficients
@@ -469,6 +493,7 @@ class _CoefTable:
             self.mark_reach(g, produced)
             for row in produced:
                 row.term = g.feature_name
+            self.mark_shared_noise(g, produced)
             rows.extend(produced)
         # Not every producer sets ``estimable``; a blank error always means it is False.
         stretches = stretch_texts(self.interaction_specs)
@@ -476,6 +501,7 @@ class _CoefTable:
             if row.se is not None and np.isnan(row.se):
                 row.estimable = False
             row.stretch = stretches.get(row.group)
+            row.student = self.shared_noise is not None and row.z is not None
         _flag_outsized_errors(rows)
         return rows
 
@@ -505,9 +531,20 @@ class _CoefTable:
         """Return an active group's coefficient covariance block, or the sub-block for ``own`` columns."""
         return self.cov_from_aug(augmented_group_block(self.XtWX_inv_aug, active_group, own))
 
-    def coef_stats(self, coef: float, se: float, group_name: str):
-        """z, p and interval of one coefficient; a penalised block's robust z and p are blank."""
-        z, p, ci_lo, ci_hi = _compute_coef_stats(coef, se, self.alpha)
+    def carried(self, columns: Any) -> float:
+        """Degrees of freedom for tests on ``columns``.
+
+        Returns the minimum equal-cluster count across ``columns`` minus one, or ``inf`` without
+        ``cluster=``.
+        """
+        return _carried(self.shared_noise, columns)
+
+    def coef_stats(self, coef: float, se: float, group_name: str, columns: Any = ()):
+        """Return test statistic, p-value and interval; penalised robust z and p are blank.
+
+        ``columns`` identifies the coefficients used to look up cluster degrees of freedom.
+        """
+        z, p, ci_lo, ci_hi = _compute_coef_stats(coef, se, self.alpha, self.carried(columns))
         if self.is_sandwich and group_name in self.sandwich_penalized:
             return None, None, ci_lo, ci_hi
         return z, p, ci_lo, ci_hi
@@ -641,8 +678,6 @@ class _CoefTable:
         Withholds the test unless the covariance determines every tested contrast. When ``own`` is
         given, tests only those column indices using their covariance sub-block ``V_block``.
         """
-        from scipy.stats import chi2 as chi2_dist
-
         tested = np.arange(g.start, g.end)[own]
         b_block, ref_df = self.beta[tested], float(tested.size)
         if any(self.moves(column) for column in tested):
@@ -655,7 +690,7 @@ class _CoefTable:
             return self._robust_block_wald(b_block, V_block, tested, g.name, ref_df)
         try:
             stat = covariance_wald_statistic(b_block, V_block)
-            return _GroupTest(stat, 1.0 - chi2_dist.cdf(stat, ref_df), ref_df)
+            return _GroupTest(stat, _block_tail(stat, ref_df, self.carried(tested)), ref_df)
         except np.linalg.LinAlgError:
             return _GroupTest(float("nan"), float("nan"), ref_df)
 
@@ -708,6 +743,8 @@ class _CoefTable:
         moved = any(self.moves(j) for group in term_groups for j in range(group.start, group.end))
         if moved or not self.function_determined(term_groups):
             return _WITHHELD
+        if self.shared_noise is not None:
+            covariance = self.shared_block(self.shared_noise.tests, columns)
         if closes(self.specs, self.interaction_specs, term_groups[0].feature_name):
             return self.closed_test(term_groups[0].name, coef, columns, covariance)
         R_a = self.R_factor()
@@ -718,7 +755,7 @@ class _CoefTable:
             # Project out the blank-level indicator so the curve test uses non-blank rows only.
             own = R_a[:, at_blank]
             design = design - np.outer(own, own @ design) / (own @ own)
-        residual_df = self.wood_residual_df(edf)
+        residual_df = self.wood_residual_df(edf, columns)
         try:
             return _GroupTest(
                 *self.wood_statistic(term_groups, coef, design, covariance, rank, residual_df)
@@ -741,7 +778,10 @@ class _CoefTable:
             own = own_influence(self.fit_inverse, self.R_factor(), columns)
         try:
             stat = covariance_wald_statistic(coef, covariance)
-            if self.fit_inverse is self.XtWX_inv_aug:
+            if self.shared_noise is not None:
+                null = self.shared_block(self.shared_noise.scatter, columns)
+                shares = scipy.linalg.eigvalsh(0.5 * (null + null.T), covariance)
+            elif self.fit_inverse is self.XtWX_inv_aug:
                 shares = np.linalg.eigvals(own).real
             else:
                 read, plain = (
@@ -752,7 +792,7 @@ class _CoefTable:
                 shares = scipy.linalg.eigvalsh(0.5 * (null + null.T), read)
         except np.linalg.LinAlgError:
             return self.untested(len(coef))
-        residual_df = self.wood_residual_df(self.influence_edf()[0])
+        residual_df = self.wood_residual_df(self.influence_edf()[0], columns)
         return _GroupTest(stat, shrunk_tail(stat, shares, residual_df), float(np.trace(own)))
 
     def group_wood_test(self, g: GroupSlice) -> _GroupTest:
@@ -783,7 +823,18 @@ class _CoefTable:
         basis = bases[0] if len(bases) == 1 else block_diag(*bases)
         return wood_test_smooth(coef, design, covariance, rank, residual_df, term_basis=basis)
 
-    def wood_residual_df(self, edf: NDArray) -> float:
+    def shared_block(self, matrix: NDArray, columns: slice | NDArray) -> NDArray:
+        """Extract the sub-block of a ``SharedNoise`` covariance for active design ``columns``."""
+        at = 1 + np.r_[columns]
+        return np.asarray(matrix[np.ix_(at, at)])
+
+    def wood_residual_df(self, edf: NDArray, columns: slice | NDArray) -> float:
+        """Residual df for a curve test.
+
+        Under ``cluster=``, uses the equal-cluster degrees of freedom behind ``columns``.
+        """
+        if self.shared_noise is not None:
+            return max(self.carried(np.r_[columns]), 1.0)
         if self.known_scale:
             return -1.0
         # Exclude held columns and their rows, which were outside the coefficient solve.
@@ -872,6 +923,18 @@ class _CoefTable:
             return engine
         return unenforced_rules_tag(rules_of(spec))
 
+    def mark_shared_noise(self, g: GroupSlice, rows: list[_CoefRow]) -> None:
+        """Attach noise factors and equal clusters to a curve's rows when clusters judge it."""
+        if self.shared_noise is None:
+            return
+        factors, carried = self.shared_noise.factors, self.shared_noise.carried
+        mine = [name for name in self.shared_noise.owned.get(g.name, ()) if carried[name] > 0.0]
+        for row in rows if mine else ():
+            if row.is_spline:
+                found = [factors[name] for name in mine]
+                row.noise = min(found), max(found)
+                row.equal_clusters = min(carried[name] for name in mine)
+
     def mark_reach(self, g: GroupSlice, rows: list[_CoefRow]) -> None:
         """Say what a reaching rule holds on its term's rule line, and on each interaction it holds.
 
@@ -930,8 +993,10 @@ class _CoefTable:
         coef = float(self.beta[g.start + i])
         if self.moves(g.start + i):
             return _CoefRow(name=name, group=group, coef=coef, separated=True, **fields)
-        se = float(self.errors[g.name][i])
-        z, p, ci_lo, ci_hi = (None,) * 4 if withheld else self.coef_stats(coef, se, g.name)
+        se, behind = float(self.errors[g.name][i]), self.carried(g.start + i)
+        z, p, ci_lo, ci_hi = (
+            (None,) * 4 if withheld else self.coef_stats(coef, se, g.name, g.start + i)
+        )
         return _CoefRow(
             name=name,
             group=group,
@@ -941,6 +1006,7 @@ class _CoefTable:
             p=p,
             ci_low=ci_lo,
             ci_high=ci_hi,
+            interval_df=None if withheld or np.isinf(behind) else behind,
             **fields,
         )
 
@@ -1018,9 +1084,13 @@ class _CoefTable:
             icpt_se = float("nan")
         if self.information_underflowed:
             icpt_se = float("nan")
-        z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha)
+        shared = self.shared_noise
+        df = np.inf if shared is None else shared.mean_freedom(full_contrast)
+        z, p, ci_lo, ci_hi = _compute_coef_stats(intercept, icpt_se, self.alpha, df)
         blank = self.moves(-1)
         undetermined = not self.is_sandwich and not self.intercept_determined()
+        # ``self.estimable`` covers slopes only; one cluster can settle the intercept contrast alone.
+        undetermined |= shared is not None and not shared.judges(full_contrast, 1.0)
         withheld = blank or undetermined
         return _CoefRow(
             name="Intercept",
@@ -1200,6 +1270,7 @@ class _CoefTable:
                 sandwich_penalized=main_group.name in self.sandwich_penalized,
                 wald_df_limit=self.wald_df_limit,
                 determines=determines,
+                carried=self.carried(np.arange(main_group.start, main_group.end)),
             )
         return rows
 
@@ -1219,6 +1290,11 @@ class _CoefTable:
         pinned_labels = set(raw.get("pinned_specials") or ())
         main_fit = "smooth" if inner_kind == "spline" else inner_kind
         own = own_columns(self.groups, g.feature_name, spec)
+        mine = [x for x in self.groups if x.feature_name == g.feature_name]
+        free = [x for x in mine if x.subgroup_type in ("special", BLOCK)]
+        curve = np.concatenate(
+            [np.arange(x.start, x.end) for x in mine if x not in free] or [np.arange(0)]
+        )
         rows = []
         # Trailing ``(missing)`` is reported separately by ``blank_level_rows``.
         for i, level in enumerate(raw["levels"][: None if spec._blank is None else -1]):
@@ -1230,8 +1306,10 @@ class _CoefTable:
             estimable = separated or se is None or not np.isnan(se)
             ci_lo: float | None
             ci_hi: float | None
+            # Free levels use their own equal clusters; smooth or piecewise levels use the curve's.
+            behind = self.carried(own[level] if level in own else curve)
             if se is not None and np.isfinite(se) and se > 0.0:
-                _, _, ci_lo, ci_hi = _compute_coef_stats(coef, se, self.alpha)
+                _, _, ci_lo, ci_hi = _compute_coef_stats(coef, se, self.alpha, behind)
             elif se is not None and np.isfinite(se) and level == spec._base_level:
                 ci_lo = ci_hi = coef
             else:
@@ -1247,6 +1325,7 @@ class _CoefTable:
                     se=se,
                     ci_low=ci_lo,
                     ci_high=ci_hi,
+                    interval_df=None if np.isinf(behind) else behind,
                     estimable=estimable,
                     separated=separated,
                     level_fit=fit,
@@ -1354,7 +1433,9 @@ class _CoefTable:
             return np.array([level(self.beta, covariance=slopes, determines=determines)[1]])
 
         coef, se = level(self.beta)[0], float(self.determined_errors(error)[0])
-        z, p, low, high = self.coef_stats(coef, se, g.name)
+        columns = np.arange(g.start, g.end)
+        z, p, low, high = self.coef_stats(coef, se, g.name, columns)
+        behind = self.carried(columns)
         beside = None
         if spec._term_kind == "numeric":
             # Whole factor against 0: omit z/p and store contrast against the column average.
@@ -1369,6 +1450,7 @@ class _CoefTable:
             p=p,
             ci_low=low,
             ci_high=high,
+            interval_df=None if np.isinf(behind) else behind,
             edf=self.group_edf().get(g.name, 0.0),
             subgroup_type=BLOCK,
             beside_average=beside,
@@ -1615,6 +1697,7 @@ def build_coef_rows(
     contrast_estimable: Callable[[NDArray], bool] | None = None,
     information_underflowed: bool | None = None,
     intercept_centre: NDArray | None = None,
+    shared_noise: SharedNoise | None = None,
 ) -> list[_CoefRow]:
     """Build coefficient table rows for summary output.
 
@@ -1655,6 +1738,9 @@ def build_coef_rows(
         ``intercept_centre' beta``: ``contrast_estimable(contrast, intercept=1.0)``
         decides the two together.  Without it, only the ordered terms' base-level
         adjustment is decided.
+    shared_noise : the fit's ``SharedNoise`` when ``cluster=`` was set and ``XtWX_inv_aug``
+        holds its printed covariance. Curve tests use its ``tests`` matrix, and all tests and
+        intervals use the equal-cluster degrees of freedom behind their coefficients.
     """
     # The arguments are the table's inputs, field for field.
     return _CoefTable(**locals()).rows()
@@ -1672,6 +1758,7 @@ def build_basis_detail(
     coefficient_estimable_override=None,
     selected_group_names=None,
     sandwich_covariance=None,
+    shared_noise=None,
 ):
     """Build per-coefficient detail for active 1-D spline groups.
 
@@ -1701,7 +1788,13 @@ def build_basis_detail(
         withhold_zp = is_sandwich and g.name in penalized
         detail[g.name] = [
             _basis_detail_row(
-                g, i, float(result.beta[g.start + i]), float(se_arr[i]), alpha, withhold_zp
+                g,
+                i,
+                float(result.beta[g.start + i]),
+                float(se_arr[i]),
+                alpha,
+                withhold_zp,
+                _carried(shared_noise, g.start + i),
             )
             for i in range(g.size)
         ]
@@ -1709,9 +1802,9 @@ def build_basis_detail(
 
 
 def _basis_detail_row(
-    g: GroupSlice, i: int, coef: float, se: float, alpha: float, withhold_zp: bool
+    g: GroupSlice, i: int, coef: float, se: float, alpha: float, withhold_zp: bool, carried: float
 ) -> _BasisDetailRow:
-    z, p, ci_lo, ci_hi = _compute_coef_stats(coef, se, alpha)
+    z, p, ci_lo, ci_hi = _compute_coef_stats(coef, se, alpha, carried)
     return _BasisDetailRow(
         parent_name=g.name,
         basis_index=i,

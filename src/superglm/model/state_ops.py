@@ -540,10 +540,24 @@ def unscaled_covariance(model):
     """Return the inference record's unscaled ``with_group_part`` inverse (callers multiply by ``phi``), cached once."""
     record = model._fit_inference_info
     if "unscaled_covariance" not in record:
-        record["unscaled_covariance"] = with_group_part(
-            model, record["XtWX_inv_aug"], record["active_groups"]
+        shared = getattr(model, "_shared_noise", None)
+        record["unscaled_covariance"] = (
+            with_group_part(model, record["XtWX_inv_aug"], record["active_groups"])
+            if shared is None
+            else shared.unscaled(model._solver_pirls_result())
         )
     return record["unscaled_covariance"]
+
+
+def independent_covariance(model):
+    """Return ``unscaled_covariance`` as if rows were independent, ignoring ``cluster=``.
+
+    Uses the fit's inverse with its random-effect group spreads.
+    """
+    record = model._fit_inference_info
+    if getattr(model, "_shared_noise", None) is None:
+        return unscaled_covariance(model)
+    return with_group_part(model, record["XtWX_inv_aug"], record["active_groups"])
 
 
 def recorded_coef_covariance(model):
@@ -585,7 +599,10 @@ def coefficient_solve_inverse(model):
 
 def coef_covariance(model):
     """Phi-scaled Bayesian covariance for active coefficients."""
-    if isinstance(retained_linear_state(model), StructuredLinearSystemState):
+    if (
+        isinstance(retained_linear_state(model), StructuredLinearSystemState)
+        or getattr(model, "_shared_noise", None) is not None
+    ):
         return recorded_coef_covariance(model)
     inverse, active_groups = coefficient_solve_inverse(model)
     inverse = with_group_part(model, inverse, active_groups)
@@ -600,7 +617,8 @@ def augmented_covariance(model):
     """
     solver = model._solver_pirls_result()
     state, rank_info = retained_linear_state(model), solver.rank_info
-    if isinstance(state, StructuredLinearSystemState) or rank_info is None:
+    shared = getattr(model, "_shared_noise", None)
+    if isinstance(state, StructuredLinearSystemState) or rank_info is None or shared is not None:
         active_groups = model._fit_inference_info["active_groups"]
         return coefficient_covariance(unscaled_covariance(model), solver), active_groups
     slopes, active_groups = model._coef_covariance
@@ -865,10 +883,34 @@ def fit_contrast_estimable(model, inference: dict):
         decide = (
             inference.get("contrast_estimable") if rank_info is None else rank_info.is_estimable
         )
-    if getattr(model._solver_pirls_result(), "held_directions", None) is None:
+    if getattr(model._solver_pirls_result(), "held_directions", None) is not None:
+        centre = fit_intercept_centre(model, inference)
+        decide = beside_held(model, decide, centre, _fit_decomposition(_fit_record(model)))
+    return _where_clusters_judge(model, decide, inference)
+
+
+def _where_clusters_judge(model, decide, inference: dict):
+    """Wrap ``decide`` to reject contrasts settled by one cluster when ``cluster=`` found any."""
+    shared = getattr(model, "_shared_noise", None)
+    if shared is None or not np.any(shared.silent):
         return decide
-    centre = fit_intercept_centre(model, inference)
-    return beside_held(model, decide, centre, _fit_decomposition(_fit_record(model)))
+    return partial(_judged_contrast, decide, shared.alone, fit_intercept_centre(model, inference))
+
+
+def _judged_contrast(
+    decide, alone, centre, contrast, intercept=0.0, design_rows=False, **options
+) -> bool:
+    """Reject contrasts along the directions ``alone``; otherwise defer to ``decide``.
+
+    ``intercept`` multiplies the intercept alongside slope columns centred on ``centre``. When
+    ``design_rows=True``, ``contrast`` is a boolean column mask and any such column rejects it.
+    """
+    if design_rows:
+        judged = not np.any(np.asarray(contrast, dtype=bool) & alone.moved[1:])
+    else:
+        public = contrast if centre is None else contrast + intercept * centre
+        judged = alone.judges(public, intercept)
+    return judged and (decide is None or decide(contrast, intercept, design_rows, **options))
 
 
 def beside_held(model, decide, centre, penalized):
@@ -991,18 +1033,21 @@ def fit_data_contrast_estimable(model):
     from superglm.inference.metrics import _active_contrast_estimable
 
     inference = model._fit_inference_info
+    rank_info = model._solver_pirls_result().rank_info
     if inference.get("structured_covariance"):
         state = retained_linear_state(model)
         decision = _structured_decision(inference, state, population=False)
         if isinstance(decision, BorderNullSpace):
-            return decision.is_estimable
-        columns, sum_w = np.arange(decision.width), state.profiled_factor.sum_w
-        return partial(_active_contrast_estimable, decision, columns, sum_w=sum_w)
-    rank_info = model._solver_pirls_result().rank_info
-    if rank_info is None:
-        return inference.get("contrast_estimable")
-    data_rank, columns = rank_info.data.estimability_only(), rank_info.selected_columns
-    return partial(_active_contrast_estimable, data_rank, columns, sum_w=rank_info.sum_w)
+            decide = decision.is_estimable
+        else:
+            columns, sum_w = np.arange(decision.width), state.profiled_factor.sum_w
+            decide = partial(_active_contrast_estimable, decision, columns, sum_w=sum_w)
+    elif rank_info is None:
+        decide = inference.get("contrast_estimable")
+    else:
+        data_rank, columns = rank_info.data.estimability_only(), rank_info.selected_columns
+        decide = partial(_active_contrast_estimable, data_rank, columns, sum_w=rank_info.sum_w)
+    return _where_clusters_judge(model, decide, inference)
 
 
 def refit_shows_every_standard_error(model, penalized=None) -> bool:
@@ -1086,6 +1131,11 @@ def fit_inference_info(model):
     if getattr(model._solver_pirls_result(), "held_level_repeats", None) is not None:
         count_held_levels(model, info)
     info["group_edf_map"] = reported_edf(info["active_groups"], info["group_edf_map"])
+    shared = getattr(model, "_shared_noise", None)
+    if shared is not None and np.any(shared.silent):
+        info["coefficient_estimable"] = (
+            np.asarray(info["coefficient_estimable"], dtype=bool) & ~shared.silent[1:]
+        )
     return info
 
 

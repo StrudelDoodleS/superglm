@@ -525,7 +525,7 @@ def covariance_beside_groups(
     solver units, ``bread`` is the centred fit inverse at those weights, and ``spare``
     is the byte budget for row batches.
     """
-    from superglm.model.state_ops import unscaled_covariance
+    from superglm.model.state_ops import independent_covariance
 
     noise, own = dispersions(model)
     # A zero variance-component dispersion (perfect fit) leaves penalties unrescaled.
@@ -553,7 +553,7 @@ def covariance_beside_groups(
     del inverse
     middle = to_fit @ (to_fit @ middle).T
 
-    printed, unit = unscaled_covariance(model), np.eye(size)
+    printed, unit = independent_covariance(model), np.eye(size)
     covariance = np.empty((size, size))
     for part in _parts(size):
         whole = isinstance(printed, np.ndarray)

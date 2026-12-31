@@ -58,6 +58,9 @@ def project_grouped_term_for_display(
         str(group["label"]) if len(group["indices"]) > 1 else levels[group["indices"][0]]
         for group in groups
     ]
+    df = ti.interval_df
+    if isinstance(df, np.ndarray):
+        df = _collapse_array(df, group_indices)
     display_term = replace(
         ti,
         levels=display_levels,
@@ -66,6 +69,7 @@ def project_grouped_term_for_display(
         se_log_relativity=_collapse_array(ti.se_log_relativity, group_indices),
         ci_lower=_collapse_array(ti.ci_lower, group_indices),
         ci_upper=_collapse_array(ti.ci_upper, group_indices),
+        interval_df=df,
         spline=None,
         level_is_special=_collapse_special_mask(ti.level_is_special, group_indices),
         smooth_curve=_collapsed_smooth_curve(ti, group_indices),

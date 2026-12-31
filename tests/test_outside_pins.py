@@ -2,8 +2,8 @@
 
 The five features are closed curves, a trend that varies along a curve, standard errors of
 predictions and of their differences, chances and row tables above an amount, and the joint
-chi-square test of a factor and an interaction in ``SuperGLM.summary()``. Thirteen tests
-cover them: twelve compare against stored numbers, and one calls SciPy inside the test.
+chi-square test of a factor and an interaction in ``SuperGLM.summary()``. Fourteen tests
+cover them: thirteen compare against stored numbers, and one calls SciPy inside the test.
 
 ``tests/oracles/outside_pins_reference.R`` and ``tests/oracles/outside_pins_reference.py``
 print the stored numbers, one block per test under the test's name. The stored numbers come
@@ -299,6 +299,19 @@ def test_errors_when_a_dealers_rows_move_together_are_sandwichs():
     np.testing.assert_allclose(ends["mean_lower"], lower, rtol=SOLVED)
     upper = [0.3097556108, 0.1412617836, 0.3097556108, 0.0444828604]
     np.testing.assert_allclose(ends["mean_upper"], upper, rtol=SOLVED)
+
+
+def test_errors_with_each_dealer_left_out_in_turn_are_sandwichs():
+    """Pin ``cluster=`` standard errors without curves against R ``lm`` with sandwich 3.1-3.
+
+    Reference call: ``vcovCL(lm(claims ~ area + age), cluster=dealer, type="HC3", cadjust=FALSE)``.
+    """
+    d = _book("dealers")
+    model = sg.SuperGLM("gaussian", terms=[sg.cat("area", base="A"), "age"], cluster="dealer")
+    model.fit(d, d["claims"])
+    errors = [row.se for row in model.summary()._coef_rows if row.se is not None]
+    sandwich = [1.390123129, 1.073139788, 1.702795678, 0.01479701577]
+    np.testing.assert_allclose(errors, sandwich, rtol=1e-8)
 
 
 @pytest.mark.pins_behaviour

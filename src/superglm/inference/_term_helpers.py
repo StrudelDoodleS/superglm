@@ -16,6 +16,7 @@ from superglm.inference._term_types import (
     SplineMetadata,
     TermInference,
     _safe_exp,
+    critical_value,
 )
 from superglm.types import GroupSlice, reported_lambdas
 
@@ -105,11 +106,13 @@ def _recenter_term(
         ti.ci_upper_simultaneous * factor if ti.ci_upper_simultaneous is not None else None
     )
     if se_centered is not None:
-        import scipy.spatial
-        from scipy.stats import norm
-
         new_se = np.asarray(se_centered, dtype=np.float64)
-        z_alpha = float(norm.ppf(1.0 - ti.alpha / 2.0))
+        # A centred level depends on every level averaged over, so their fewest df apply.
+        df = ti.interval_df
+        if df is not None:
+            behind = np.broadcast_to(df, log_rel.shape)
+            df = float(np.min(behind if centre_on is None else behind[centre_on]))
+        ti, z_alpha = replace(ti, interval_df=df), critical_value(ti.alpha, df)
         new_ci_lo = _maybe_array(_safe_exp(new_log_rel - z_alpha * new_se))
         new_ci_hi = _maybe_array(_safe_exp(new_log_rel + z_alpha * new_se))
         if ti.critical_value_simultaneous is not None:
@@ -309,6 +312,9 @@ def _expand_grouped_term(
         ci_lo = np.asarray(ci_lo)[indices]
     if ci_hi is not None:
         ci_hi = np.asarray(ci_hi)[indices]
+    df = ti.interval_df
+    if isinstance(df, np.ndarray):
+        df = df[indices]
 
     # Expand smooth_curve: give each original level its own MARKER x-position
     # and leave every other field of the curve exactly as fitted.  level_x
@@ -360,6 +366,7 @@ def _expand_grouped_term(
         se_log_relativity=se,
         ci_lower=ci_lo,
         ci_upper=ci_hi,
+        interval_df=df,
         smooth_curve=curve,
         level_is_special=expanded_special,
         separated=None if ti.separated is None else np.asarray(ti.separated)[indices],

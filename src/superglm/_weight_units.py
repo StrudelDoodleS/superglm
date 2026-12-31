@@ -10,6 +10,7 @@ square root, when a variance overflows but its standard error is finite.
 from __future__ import annotations
 
 import math
+from copy import copy
 from typing import cast
 
 import numpy as np
@@ -287,6 +288,13 @@ class LikelihoodScale:
             self.phi = value
             self.solver_phi = getattr(result, "solver_phi_likelihood", None)
         self.weight_exponent = exponent
+
+    def times(self, factor: float) -> LikelihoodScale:
+        """Return this scale multiplied by ``factor``."""
+        found = copy(self)
+        found.phi = factor * self.phi
+        found.solver_phi = None if self.solver_phi is None else factor * self.solver_phi
+        return found
 
 
 def likelihood_scale(result) -> LikelihoodScale:

@@ -82,6 +82,7 @@ _EDITOR_SHARED_FIT_OUTPUTS = (
     "_fit_stats",
     "_fit_inference_info",
     "_coef_covariance",
+    "_shared_noise",
 )
 
 

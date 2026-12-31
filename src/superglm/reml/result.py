@@ -63,6 +63,8 @@ type REMLTerminationReason = Literal[
     "objective_plateau",
     "overflow_guard",
     "score_objective_tolerance",
+    "shared_noise_settled",
+    "shared_noise_unsettled",
     "start_objective_tolerance",
 ]
 

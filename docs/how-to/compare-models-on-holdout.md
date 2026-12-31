@@ -80,8 +80,10 @@ Out-of-fold predictions are especially useful for challenger analysis because
 they let you compare models on the training portfolio without leaking each row
 into its own fitted mean.
 
-When rows share a customer or a month, try a `RandomEffect` under `fit_reml()`
-first; when counts are far more variable than the declared law allows, or rows
+When rows share a customer or a month, name the grouping column in `cluster=`
+first (see [Fit models when rows are grouped or related](fit-related-rows.md)
+for when a `RandomEffect` beside it helps and when it does harm); when
+counts are far more variable than the declared law allows, or rows
 share overlapping neighbourhoods where a random effect cannot be used, see
 [Choose smoothing by held-out prediction](choose-smoothing-by-holdout.md).
 `cross_validate()` measures models on held-out folds; `fit_ncv()` uses the

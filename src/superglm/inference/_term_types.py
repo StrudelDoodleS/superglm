@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping
+from collections.abc import Collection, Hashable, Mapping
 from dataclasses import InitVar, dataclass, field, replace
 from typing import Any, cast
 
@@ -61,6 +61,9 @@ class MissingLevel:
         On a linear numeric term, log effect of a blank row relative to a row at ``average``.
     se_against_average : float or None
         Standard error of ``log_against_average`` on a linear numeric term, or ``None``.
+    interval_df : float or None
+        Student's t degrees of freedom of the interval under ``cluster=``, or ``None`` for
+        normal quantiles.
     """
 
     log_relativity: float
@@ -74,6 +77,7 @@ class MissingLevel:
     average: float | None = None
     log_against_average: float | None = None
     se_against_average: float | None = None
+    interval_df: float | None = None
 
     @classmethod
     def _of(
@@ -85,12 +89,13 @@ class MissingLevel:
         *,
         ratio: bool = True,
         beside: tuple[float, float | None] | None = None,
+        interval_df: float | None = None,
     ) -> MissingLevel:
         """Build a ``MissingLevel`` from ``value``, ``se`` and interval multiplier ``critical``.
 
         Pass ``ratio=False`` on non-log links to omit ``relativity`` and keep bounds on
         the link scale. ``beside`` supplies ``(log_against_average, se_against_average)``
-        for linear numeric terms.
+        for linear numeric terms. ``interval_df`` records the df behind ``critical``.
         """
         blank: Blank = spec._blank
         scale = _safe_exp if ratio else float
@@ -98,7 +103,17 @@ class MissingLevel:
         ends = (None, None) if se is None else (value - critical * se, value + critical * se)
         lower, upper = (None if end is None else float(scale(end)) for end in ends)
         relativity = float(_safe_exp(value)) if ratio else None
-        found = cls(value, relativity, se, lower, upper, blank.fitted, blank.n_rows, blank.held_by)
+        found = cls(
+            value,
+            relativity,
+            se,
+            lower,
+            upper,
+            blank.fitted,
+            blank.n_rows,
+            blank.held_by,
+            interval_df=interval_df,
+        )
         if spec._term_kind != "numeric":
             return found
         own, error = beside or (0.0, None)
@@ -143,20 +158,26 @@ def _below_every_value(spec: Any, half_width: float, beta: NDArray) -> bool:
 
 
 def blank_notes(
-    read: Mapping[Any, tuple[Any, Any, NDArray]], critical: float, *, counted: bool
+    read: Mapping[Any, tuple[Any, Any, NDArray]],
+    critical: float | Mapping[Any, float],
+    *,
+    counted: bool,
+    alone: Collection[Any] = (),
 ) -> dict[Any, str]:
     """Return summary footer notes keyed by term name for all opted-in terms in one predictor.
 
     ``read`` maps each term name to ``(spec, level, beta)`` where ``level`` is a
     ``MissingLevel`` (or ``None`` when no level was fitted) and ``beta`` holds the
-    term's coefficients with any blank-row level last. Pass ``counted=True`` when
-    response totals represent event counts.
+    term's coefficients with any blank-row level last. ``critical`` is the interval multiplier
+    (scalar or keyed by term name). Pass ``counted=True`` when response totals represent event
+    counts. ``alone`` names terms whose blank-row level rests on one cluster (or one run).
     """
+    reach = critical if isinstance(critical, Mapping) else dict.fromkeys(read, critical)
     # Collect levels with undetermined SEs; one-level flags have no average to fall back on.
     unsure = {
         name: getattr(spec, "_non_base", None) == [LEVEL]
         for name, (spec, level, _) in read.items()
-        if level is not None and np.isnan(level.se_log_relativity or 0.0)
+        if level is not None and np.isnan(level.se_log_relativity or 0.0) and name not in alone
     }
     able = [name for name, flag in unsure.items() if not flag]
     named = able or list(unsure)
@@ -167,7 +188,15 @@ def blank_notes(
         else f"Leave {which} out, or combine the columns that mark these rows into one"
     )
     return {
-        name: blank_note(spec, level, critical, beta, remedy=remedy, counted=counted)
+        name: blank_note(
+            spec,
+            level,
+            reach[name],
+            beta,
+            remedy=remedy,
+            counted=counted,
+            alone=name in alone,
+        )
         for name, (spec, level, beta) in read.items()
     }
 
@@ -180,11 +209,14 @@ def blank_note(
     *,
     remedy: str = "",
     counted: bool = False,
+    alone: bool = False,
 ) -> str:
     """Return the summary footer note for one opted-in term, or ``""`` when none applies.
 
     A term whose blank level is held by another term needs only ``spec``;
-    ``blank_notes`` supplies the remaining arguments for all other cases.
+    ``blank_notes`` supplies the remaining arguments for all other cases. Set
+    ``alone=True`` when one cluster (or one run of overlapping labels) settles
+    the blank-row level.
     """
     blank, rows = spec._blank, counted_rows(spec._blank.n_rows, "blank ")
     if not blank.n_rows:
@@ -232,7 +264,12 @@ def blank_note(
     if cap is not None and cap.against is None:
         away = np.abs(np.subtract(cap._log_bounds, level.log_relativity)).min()
         said += ["the blank rows' level sits on the term's cap"] if away <= 1e-6 else []
-    if np.isnan(level.se_log_relativity or 0.0):
+    if alone:
+        said.append(
+            "no standard error for the blank rows' level because it rests on a single cluster (or "
+            "one stretch of overlapping labels)"
+        )
+    elif np.isnan(level.se_log_relativity or 0.0):
         # Covers columns blank on the same or opposite rows, a union of blanks, or a capped holder.
         said.append(
             "no standard error for the blank rows' level because other terms already determine "
@@ -295,6 +332,18 @@ class SmoothCurve:
     ci_upper: NDArray | None = None
 
 
+def critical_value(alpha: float, df: float | NDArray | None) -> Any:
+    """Return the two-sided quantile at level ``1 - alpha``: normal, or Student's t on ``df``.
+
+    Returns an array of quantiles when ``df`` is array-like.
+    """
+    import scipy.spatial
+    from scipy.stats import norm, t
+
+    found = norm.ppf(1.0 - alpha / 2.0) if df is None else t.ppf(1.0 - alpha / 2.0, df)
+    return found if np.ndim(found) else float(found)
+
+
 @dataclass(frozen=True)
 class TermInference:
     """Per-term inference result.
@@ -307,7 +356,9 @@ class TermInference:
     ``monotone_reaches`` names the interactions held with it; it is empty
     for a rule that holds the term alone. ``change_points`` is what the fit
     found for each change point the term's rules end at. ``points`` is the term's
-    jumps and kinks.
+    jumps and kinks. ``interval_df`` gives the Student's t degrees of freedom for
+    pointwise intervals under ``cluster=`` (one per level for factors and ordered
+    factors, scalar for curves), or ``None`` for normal quantiles.
     """
 
     # Identity
@@ -408,6 +459,10 @@ class TermInference:
 
     # Blank-row level for opted-in terms; ``None`` otherwise or when blanks fold into another group.
     missing: MissingLevel | None = None
+
+    # Student's t degrees of freedom for pointwise intervals (per level for factors and ordered
+    # factors, scalar for curves), or ``None`` for normal quantiles.
+    interval_df: float | NDArray | None = None
 
     # Piecewise only, on a fit that leaves a knot value open: the knot covariance before it
     # was blanked and the fit's rule over data alone, which the display between knots reads

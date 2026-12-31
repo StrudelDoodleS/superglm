@@ -6,7 +6,7 @@ a fixed-penalty sparse model.
 | Situation | Recommended path | Why |
 |---|---|---|
 | Standard spline pricing model | `fit_reml()` with `selection_penalty=0` | Automatic smoothness selection and clean GAM-style inference |
-| Rows sharing a customer or month; overdispersed counts or spatial neighbours | `fit_reml()` with `RandomEffect` first; `fit_ncv()` (Gaussian/identity or Poisson/log) where a random effect cannot be used | `RandomEffect` models shared group risk with lower curve error and reliable 95% confidence bands; `fit_ncv()` chooses smoothness by held-out prediction |
+| Rows sharing a customer or month; overdispersed counts or spatial neighbours | `fit_reml()` with `cluster=` first (see [Fit models when rows are grouped or related](fit-related-rows.md) for when a `RandomEffect` beside it helps and when it does harm); `fit_ncv()` (Gaussian/identity or Poisson/log) for overdispersed counts or spatial/time neighbours | `cluster=` adjusts smoothing and 95% confidence bands for shared group noise; `fit_ncv()` chooses smoothness by held-out prediction |
 | Large-`n` spline pricing model | `fit_reml(discrete=True)` | Same modeling story, cheaper outer iterations |
 | High-cardinality random effect or factor smooth | `fit_reml()` with `direct_solve="auto"` | A compact solver for large terms, chosen from the model's size |
 | Smooth shrinkage inside REML | `fit_reml()` with `select=True` on spline terms | mgcv-style double-penalty shrinkage |
@@ -54,10 +54,11 @@ Use this when:
 
 ## Smoothing By Held-Out Prediction (`fit_ncv`)
 
-When rows share a customer or a month, start with a `RandomEffect` under
-`fit_reml()` rather than `fit_ncv()`: on fleets and shared months it lowers
-curve error and its 95% confidence bands hold, whereas plain `fit_reml()` and
-`fit_ncv()` both treat rows as independent. On ordinary renewals, use
+When rows share a customer or a month, name the grouping column in `cluster=`
+first — see [Fit models when rows are grouped or related](fit-related-rows.md)
+for when a `RandomEffect` beside it under `fit_reml()` helps and when it does
+harm — because plain `fit_reml()` and `fit_ncv()` without `cluster=` both treat
+rows as independent. On ordinary renewals, use
 `RandomEffect` for postcodes and vehicle models, adding a customer effect on claim
 amounts and pure premium (restoring the overall level for new customers; see
 [RandomEffect](specify-features.md#randomeffect)).

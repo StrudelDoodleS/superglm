@@ -7,13 +7,12 @@ from functools import partial
 from typing import Any
 
 import numpy as np
-import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm.features._spline_runtime import on_axis
 from superglm.features.missing import LEVEL
-from superglm.inference._term_types import TermInference
+from superglm.inference._term_types import TermInference, critical_value
 from superglm.plotting.common import (
     _CHANGE_POINT_COLOR,
     _EXP_EDGE_LW,
@@ -1069,9 +1068,7 @@ def _add_continuous_term_traces(
     )
 
     if ti.se_log_relativity is not None:
-        from scipy.stats import norm
-
-        z = norm.ppf(1.0 - ti.alpha / 2.0)
+        z = critical_value(ti.alpha, ti.interval_df)
         se = np.asarray(ti.se_log_relativity)
         ci_lo_link_pw = y_link - z * se
         ci_hi_link_pw = y_link + z * se
@@ -1250,9 +1247,7 @@ def _add_numeric_term_trace(
             color=style_cfg["error_bar_color"],
         )
         if ti.se_log_relativity is not None:
-            from scipy.stats import norm
-
-            z = norm.ppf(1.0 - ti.alpha / 2.0)
+            z = critical_value(ti.alpha, ti.interval_df)
             se = float(np.asarray(ti.se_log_relativity)[0])
             link_err_up = [z * se]
             link_err_down = [z * se]
@@ -1360,9 +1355,7 @@ def _add_categorical_term_trace(
             color=style_cfg["error_bar_color"],
         )
         if ti.se_log_relativity is not None:
-            from scipy.stats import norm
-
-            z = norm.ppf(1.0 - ti.alpha / 2.0)
+            z = critical_value(ti.alpha, ti.interval_df)
             se = np.asarray(ti.se_log_relativity)
             link_err_up = (z * se).tolist()
             link_err_down = (z * se).tolist()

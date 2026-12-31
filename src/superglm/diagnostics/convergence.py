@@ -267,6 +267,10 @@ _REML_REASON_TEXT = {
         "20 consecutive iterations, or in 2 where no smoothing step improved the REML score "
         "and the coefficient fit no longer moved it"
     ),
+    "shared_noise_unsettled": (
+        "the noise measured from the clusters (cluster=) was still changing the smoothing "
+        "parameters after 100 steps"
+    ),
 }
 
 # Termination reasons of a smoothing search that met its convergence test. A
@@ -283,6 +287,7 @@ _REML_CONVERGED_REASONS = frozenset(
         "active_set_stationary",
         "converged_at_precision",
         "fixed_lambdas",
+        "shared_noise_settled",
     }
 )
 
@@ -488,6 +493,12 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             + (", or with a larger max_pirls_iter" if refit_reason == "max_iter" else "")
             + ", or with a smaller basis (k) for the shape-constrained terms and the terms "
             "they interact with."
+        )
+    elif reason == "shared_noise_unsettled":
+        message += (
+            " This happens with few clusters or when one cluster holds most of a curve's data. "
+            "Refit with fewer basis functions (k) on the curves that summary() shows with few "
+            "equal clusters."
         )
     elif reason == "overflow_guard":
         message += (

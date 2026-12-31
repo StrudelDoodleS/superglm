@@ -18,7 +18,7 @@ from superglm.features.constraint import _fmt
 from superglm.features.missing import numbers_of, valued
 from superglm.inference._number_slope import average_slope
 from superglm.inference._term_helpers import _build_spline_metadata
-from superglm.inference._term_types import TermInference, _safe_exp
+from superglm.inference._term_types import TermInference, _safe_exp, critical_value
 from superglm.plotting.common import _LINE_COLOR, _style_matplotlib_axis
 
 # Quantile endpoints used when ``X`` is provided so sparse extreme tails do not dominate the axes.
@@ -85,10 +85,12 @@ def slope_panel(
         caption += f"; without {', '.join(map(str, left_out))}"
     band: dict[str, Any] = {}
     if with_ci and se is not None and not np.isnan(se).all():
-        import scipy.spatial
-        from scipy.stats import norm
-
-        z = norm.ppf(1.0 - alpha / 2.0)
+        shared, df = getattr(model, "_shared_noise", None), None
+        if shared is not None:
+            drawn = (name,) if average is None else (name, number, *over)
+            own = [g for g in model._groups if g.feature_name in drawn]
+            df = shared.freedom(np.concatenate([np.arange(1 + g.start, 1 + g.end) for g in own]))
+        z = critical_value(alpha, df)
         band = {"ci_lower": _safe_exp(log - z * se), "ci_upper": _safe_exp(log + z * se)}
     term = TermInference(
         name=curve,

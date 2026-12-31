@@ -414,10 +414,12 @@ def auto_detect_features(
     categorical_base: str,
     specs: dict[str, FeatureSpec],
     feature_order: list[str],
+    skip: object = None,
 ) -> None:
     """Auto-detect feature types from native dataframe columns.
 
-    Mutates ``specs`` and ``feature_order`` in place.
+    Mutates ``specs`` and ``feature_order`` in place. ``skip`` names a column excluded from
+    auto-detection unless listed in ``spline_cols``.
     """
     from superglm.features.categorical import Categorical
     from superglm.features.numeric import Numeric
@@ -426,6 +428,8 @@ def auto_detect_features(
     lines = ["SuperGLM features:"]
     for raw_col in X.columns:
         col = cast(str, raw_col)
+        if skip is not None and col == skip and col not in spline_cols:
+            continue
         kind = X.column_kind(col)
         if col in spline_cols:
             nk = knots_map[col]

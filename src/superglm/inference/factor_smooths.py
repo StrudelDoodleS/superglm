@@ -17,6 +17,7 @@ from superglm._lambda_box import fitted_lambda_box
 from superglm._reporting_state import ReportingSupportState
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.group_matrix import FactorSmoothGroupMatrix
+from superglm.inference._term_types import critical_value
 from superglm.inference.covariance import (
     covariance_factor_smooth_raw_level_block,
     covariance_selected_block,
@@ -258,6 +259,22 @@ def _grid_values(spec: FactorSmooth, grid: int | NDArray | None) -> NDArray:
     return values
 
 
+def _level_freedom(model, group, spec) -> NDArray | float | None:
+    """Return Student's t df for each level's curve under ``cluster=``, or ``None``.
+
+    Under ``basis="sz"``, each level's curve depends on all levels' coefficients, so all levels
+    share the minimum df.
+    """
+    shared = getattr(model, "_shared_noise", None)
+    if shared is None:
+        return None
+    own = [g for g in model._groups if g.feature_name == group.feature_name]
+    each = shared.each_freedom(np.concatenate([np.arange(1 + g.start, 1 + g.end) for g in own]))
+    if spec.basis == "fs" and len(each) == len(spec._levels) * spec.k:
+        return each.reshape(-1, spec.k).min(axis=1)
+    return float(np.min(each))
+
+
 def _level_curves(
     spec,
     grid_values: NDArray,
@@ -266,9 +283,11 @@ def _level_curves(
     level_coefficients: NDArray,
     level_covariance,
     solver,
-    critical_value: float,
+    reach: NDArray,
 ) -> pd.DataFrame:
     """Each selected level's curve on the grid, with its posterior error and interval.
+
+    ``reach`` is each level's interval multiplier.
 
     Adds ``own_range`` (True inside each level's positive-weight training range) for
     unpenalised-line ``sz`` terms that recorded own-row bounds; absent for older saves.
@@ -290,8 +309,8 @@ def _level_curves(
                 spec.variable: grid_values,
                 "effect": effect,
                 "posterior_se": posterior_se,
-                "lower": effect - critical_value * posterior_se,
-                "upper": effect + critical_value * posterior_se,
+                "lower": effect - reach[int(level_index)] * posterior_se,
+                "upper": effect + reach[int(level_index)] * posterior_se,
             }
         )
         if own is not None:
@@ -444,7 +463,10 @@ def factor_smooth_result(
     basis = spec.marginal_basis(grid_values)
     from scipy.stats import norm
 
-    critical_value = float(norm.ppf(0.5 + confidence_level / 2.0))
+    freedom = _level_freedom(model, group, spec)
+    normal = float(norm.ppf(0.5 + confidence_level / 2.0))
+    reach = normal if freedom is None else critical_value(1.0 - confidence_level, freedom)
+    reach = np.broadcast_to(reach, n_levels)
     common_diagnostics = {
         "n_levels_without_information": int(np.count_nonzero(~has_information)),
         "n_levels_with_insufficient_support": int(np.count_nonzero(~sufficient_support)),
@@ -508,7 +530,7 @@ def factor_smooth_result(
             coefficients,
             fs_level_covariance,
             solver,
-            critical_value,
+            reach,
         )
         credibility_violation = bool(
             np.any(local_credibility < -1.0e-10) or np.any(local_credibility > 1.0 + 1.0e-10)
@@ -593,7 +615,7 @@ def factor_smooth_result(
             deviations,
             level_covariance,
             solver,
-            critical_value,
+            reach,
         )
         all_effects = basis @ coefficients[curved].T
         diagnostics = {

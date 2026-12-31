@@ -65,6 +65,7 @@ ROW = object()
 _SAID = {
     "aliased": "terms the training rows cannot tell apart",
     "limit": "parameter at a limit of its range in training (no finite effect)",
+    "clusters": "terms informed by a single cluster or stretch of labels",
     "unclaimed": "terms separated only by training rows whose responses are all 0 or all 1 (no finite effect)",
     "no_claims": "training responses are all 0 or all 1 (no finite effect)",
     "beyond": "value past the last with responses off the boundary, read at that value",
@@ -801,12 +802,12 @@ def _new_levels(found, predictor, name, sides, codes, curve: FactorSmooth | None
 
 
 def read_directions(found: Found, predictor: Any, figures: Mapping[Any, DesignRows]) -> None:
-    """Flag figures whose contrast projects onto ``predictor.directions``.
+    """Flag figures whose contrast enters ``predictor.directions`` or ``predictor.unjudged``.
 
     Rows already blanked for that figure are not re-attributed, avoiding duplicate causes
-    when an unobserved cell also lies in a null direction.
+    when an unobserved cell also lies in a null or unjudged direction.
     """
-    for test in predictor.directions:
+    for test in (*predictor.directions, *predictor.unjudged):
         added = np.zeros(found.n, dtype=np.bool_)
         for figure, rows in figures.items():
             opened = test.open_in(rows)
@@ -864,7 +865,7 @@ def warn_of(
     said = []
     for (cause, predictor, term), labels in grouped.items():
         # Direction causes name their affected terms; an intercept-only direction moves none.
-        several = cause in ("aliased", "limit", "unclaimed")
+        several = cause in ("aliased", "limit", "unclaimed", "clusters")
         where = ", ".join(map(repr, term or ("Intercept",))) if several else repr(term)
         where = where if predictor is None else f"{predictor}: {where}"
         shown = ", ".join(

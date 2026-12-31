@@ -158,6 +158,31 @@ def test_glm_editor_reuses_free_levels_and_recognizes_an_in_place_refit():
         widget.close()
 
 
+def test_editor_free_levels_follow_the_noise_that_clusters_share():
+    """Free-level intervals reflect cluster noise and display a cluster notice.
+
+    Uses 40 weekly clusters (one age band per week) with a cluster shock matching row noise.
+    """
+    X, _, _ = _rows()
+    X["week"] = np.repeat(np.arange(40), 6)
+    X["age band"] = X["week"] % 6 + 1.0
+    rng = np.random.default_rng(9)
+    y = rng.standard_normal(40)[X["week"]] + rng.standard_normal(len(X))
+    width = {}
+    for cluster in (None, "week"):
+        model = SuperGLM(family="gaussian", terms=[_ordered("age band")], cluster=cluster)
+        model.fit(X, y)
+        widget = EditorSession.from_model(model, train_data=(X, y)).widget()
+        try:
+            overlay = widget._free_level_comparison("age band")
+        finally:
+            widget.close()
+        width[cluster] = np.mean(np.subtract(overlay["upper"], overlay["lower"])[1:])
+        assert ("cluster=" in (overlay["notice"] or "")) == (cluster is not None)
+    # A week mean has variance 1 + 1/6, whereas independent rows would give 2/6.
+    assert width["week"] / width[None] == pytest.approx(np.sqrt((1 + 1 / 6) / (2 / 6)), rel=0.2)
+
+
 @pytest.mark.parametrize(
     ("policy", "in_code"), [("warn", True), ("warn", False), ("ignore", True), ("error", False)]
 )
