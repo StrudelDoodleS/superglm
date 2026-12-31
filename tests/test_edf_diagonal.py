@@ -51,16 +51,18 @@ class _RefusesProducts(np.ndarray):
 @pytest.mark.parametrize("on_face", [False, True], ids=["free", "on a face"])
 @pytest.mark.parametrize("exponent", [0, -1030], ids=["ordinary", "inverse overflows"])
 def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_face):
-    """Check that direct IRLS (``_feature_edf``) reads EDF without forming ``H^+ D``.
+    """Check that direct IRLS (``_feature_edf``) reads EDF without forming ``H^+ D`` or ``H^+ S``.
 
     The entries are short binary fractions, so scaling by ``2**-1030`` adds no rounding error and
     the EDF matches the scale-1 closed-form solve, free or on an active constraint face (the
     coefficients a shape-constrained fit leaves free). At ``2**-1030`` the unscaled inverse
-    overflows float64, so a finite matching answer confirms the rescaled fallback ran.
+    overflows float64, so a finite matching answer confirms the rescaled fallback ran. Off a
+    face, the unpenalised first column reads 1.
 
-    Mutation: restoring ``np.diag(inverse @ data_gram)`` at the first reading, off-face fallback
-    or on-face fallback raises on its case; skipping the finiteness check fails both overflow
-    cases.
+    Mutation: forming ``inverse @ data_gram`` or ``inverse @ penalty`` raises on its case (first
+    reading, off-face fallback or on-face fallback); using ``diagonal_of_product`` instead of
+    ``influence_diagonal`` off a face fails ``edf[0] == 1.0``; skipping the finiteness check
+    fails both overflow cases.
     """
     from superglm.solvers.irls_direct._finalise import _feature_edf
 
@@ -77,7 +79,9 @@ def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_f
     assert np.all(np.isfinite(inverse)) == (exponent == 0)
 
     centered = SimpleNamespace(
-        data_gram=gram.view(_RefusesProducts), hessian=hessian, penalty=scaled_penalty
+        data_gram=gram.view(_RefusesProducts),
+        hessian=hessian,
+        penalty=scaled_penalty.view(_RefusesProducts),
     )
     edf, edf1 = _feature_edf(
         centered, decomposition, lambda scale: pytest.fail("the Gram decides"), face, inverse
@@ -88,6 +92,7 @@ def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_f
     exact = np.diag(basis @ np.linalg.solve(on_basis, basis.T @ data))
     # an inverse's forward error, kappa u, on entries of order one
     np.testing.assert_allclose(edf, exact, rtol=0, atol=64 * U * np.linalg.cond(on_basis))
+    assert on_face or edf[0] == 1.0  # unpenalised column reads 1 from S with no rounding
     assert edf1 is None
 
 
@@ -175,7 +180,7 @@ def test_unpenalised_coefficients_count_as_whole_numbers(gap):
 
 
 def _copy_under_a_ridge(rng):
-    X = pd.DataFrame({"month": rng.permutation(20)[:4] + 1.0})
+    X = pd.DataFrame({"month": 1e3 * (rng.permutation(20)[:4] + 1.0)})
     X["quarter"] = 3.0 * X["month"]
     terms = {"month": Numeric(), "quarter": Numeric()}
     ridge = Ridge(lambda1=1.0, features=["quarter"])
@@ -196,17 +201,17 @@ def test_aicc_is_infinite_when_rounding_leaves_a_sliver_of_room(book):
     """Check that AICc is ``inf`` when rounding leaves a tiny sliver of spare room.
 
     Across forty seeds each, two Gaussian fits leave ``n - parameters - 1 = 0`` mathematically
-    (once the estimated dispersion is counted): a copied column under a ``Ridge`` selection
-    penalty, and a piecewise line under a binding ``increasing`` fit-time shape rule. In both
-    cases rounding in the penalised or active-face EDF can sit just below the true ``n - 2``
-    reference, yet ``aicc`` must still be ``inf``.
+    (counting the estimated dispersion): a column of amounts in thousands beside its copy under
+    a ``Ridge`` selection penalty, and a piecewise line under a binding ``increasing`` fit-time
+    shape rule. In both cases rounding in the penalised or active-face EDF can sit just below
+    the ``n - 2`` reference (within ``1e-4``), yet ``aicc`` must still be ``inf``.
 
-    Mutation: setting the AICc spare-room tolerance to zero fails both cases.
+    Mutation: setting the ``0.0005`` cut to zero fails both cases; ``5e-8`` fails the ridge case.
     """
     for seed in range(40):
         X, y, spec = book(np.random.default_rng(seed))
         model = SuperGLM(family="gaussian", spline_penalty=0.0, **spec).fit(X, y)
-        assert model.result.effective_df == pytest.approx(len(X) - 2, abs=1e-9)
+        assert model.result.effective_df == pytest.approx(len(X) - 2, abs=1e-4)
         assert model.metrics(X, y).aicc == np.inf
 
 
@@ -282,17 +287,19 @@ def test_copies_solved_together_share_their_edf(monkeypatch, decompose, exponent
 
 
 def test_a_repair_after_the_fit_keeps_the_edf_of_a_near_copy():
-    """Check that a post-fit shape repair keeps the whole-number EDF beside a near-copy.
+    """Check that a post-fit shape repair keeps whole-number EDF and ``edf1`` beside a near-copy.
 
     A Poisson fit combines an unsmoothed spline carrying a ``Constraint.postfit.increasing``
-    post-fit repair with a column and its ``1e-6`` near-copy. The reference is ``1 + rank``
-    both before and after ``apply_shape_postfit``, while the repair moves predictions.
+    post-fit repair with a column and its ``1e-5`` near-copy. The reference is ``1 + rank``
+    for ``effective_df`` before and after ``apply_shape_postfit`` (while the repair moves
+    predictions), and ``rank`` for the sum of ``edf1`` within ``U / gap**2``.
 
-    Mutation: reading ``diag(H^+ D)`` in ``_legacy_active_state`` fails this test.
+    Mutations: reading ``diag(H^+ D)`` in ``_legacy_active_state``, or pairing the EDF with
+    ``F^2`` in ``_free_inference_info``, fails this test.
     """
-    rng = np.random.default_rng(0)
+    rng, gap = np.random.default_rng(0), 1e-5
     X = pd.DataFrame({"x": rng.uniform(size=200), "z": rng.normal(size=200)})
-    X["copy"] = X["z"] + 1e-6 * rng.normal(size=200)
+    X["copy"] = X["z"] + gap * rng.normal(size=200)
     y = rng.poisson(np.exp(np.sin(6.0 * X["x"]) + 0.2 * X["z"])).astype(float)
     line = Spline(n_knots=5, constraint=Constraint.postfit.increasing)
     terms = {"x": line, "z": Numeric(), "copy": Numeric()}
@@ -303,6 +310,9 @@ def test_a_repair_after_the_fit_keeps_the_edf_of_a_near_copy():
     model.apply_shape_postfit(X)
     assert not np.allclose(model.predict(X), before)
     assert model.result.effective_df == whole
+    edf1 = np.sum(model._fit_inference_info["edf1"])
+    # One F leaves E^2 rounding, well under the U / gap**2 scale of pairing EDF with F^2.
+    assert edf1 == pytest.approx(whole - 1, abs=U / gap**2)
 
 
 def test_an_unsmoothed_spline_under_a_sparse_group_lasso_is_tested_on_all_its_columns():
