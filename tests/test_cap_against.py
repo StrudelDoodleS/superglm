@@ -623,6 +623,54 @@ def test_a_table_may_give_the_groups_by_their_new_names(fit):
     assert tables[1][1] == pytest.approx(0.8 * 1.05) and tables[1][2] == pytest.approx(1.1 * 0.95)
 
 
+def _by_area(kind, seed, groups, against=None, merged=False):
+    """NEON: Claims on area by sex or by age, its areas in ``groups`` by name, which ``merged`` puts
+    in the column itself; ``against`` caps the interaction, or the term it reaches from."""
+    rng, of = (
+        np.random.default_rng(seed),
+        {area: name for name, own in groups.items() for area in own},
+    )
+    X = pd.DataFrame({"area": rng.choice(list("ABCDE"), 5000).astype(object)})
+    X["sex"], X["age"] = rng.choice(["F", "M"], 5000), rng.uniform(20, 70, 5000)
+    slope = X["area"].map(dict(A=0.0, B=0.5, C=0.4, D=-0.6, E=-0.5)).to_numpy(float) * (3 - seed)
+    along = X["sex"].eq("M") if kind == "factors" else (X["age"] - 45) / 25
+    y = rng.poisson(np.exp(slope * along.to_numpy(float) - 0.3)).astype(float)
+    X, grouping = (X.assign(area=X["area"].map(of)), None) if merged else (X, groups)
+    grouping = grouping and sg.collapse_levels(X["area"], groups=grouping)
+    cap = None if against is None else C.cap(0.95, 1.05, against=against)
+    reach = None if cap is None or kind != "area reaches" else cap.with_interactions
+    area = sg.cat("area", base=of["A"], grouping=grouping, constraint=reach)
+    other = sg.cat("sex", base="F") if kind == "factors" else sg.s("age", kind="cr", k=5)
+    pair = sg.interaction(other, area, constraint=None if reach else cap)
+    return sg.SuperGLM(family="poisson", terms=[other, area, pair]).fit(X, y), X
+
+
+@pytest.mark.parametrize("kind", ["factors", "spline", "area reaches"])
+def test_an_interactions_cap_reads_merged_areas_by_the_areas_in_them(kind):
+    """NEON: Two years merged alike fit as if the column had been merged first, under any names."""
+    parts, prices = (["A"], ["B", "C"], ["D", "E"]), []
+    for last, this in (
+        (("a", "p", "q"), None),
+        (("A", "BC", "DE"), "ADB"),
+        (("E", "A", "C"), "BEA"),
+    ):
+        merged, now = this is None, last if this is None else this
+        old, _ = _by_area(kind, 1, dict(zip(last, parts)), merged=merged)
+        new, X = _by_area(kind, 2, dict(zip(now, parts)), against=old, merged=merged)
+        prices.append(new.predict(X))
+    np.testing.assert_allclose(prices[1:], [prices[0]] * 2, rtol=1e-8)
+
+
+@pytest.mark.parametrize("kind", ["factors", "spline", "area reaches"])
+def test_an_interactions_cap_has_nothing_for_areas_that_differed_last_year(kind):
+    """NEON: Last year had B apart from C: their group has no value there, whatever its name."""
+    alone = {area: [area] for area in "ABCDE"}
+    old, _ = _by_area(kind, 1, alone, merged=True)
+    for names in (("a", "BC", "DE"), ("A", "D", "B")):
+        with pytest.raises(ValueError, match="no relativity for|relativities missing|no estimate"):
+            _by_area(kind, 2, dict(zip(names, (["A"], ["B", "C"], ["D", "E"]))), against=old)
+
+
 def test_a_level_with_no_rows_last_year_is_free():
     spline = sg.Spline(kind="cr", n_knots=3)
     term = sg.OrderedCategorical(order=list("ABCDE"), specials=["F"], basis=spline, base="A")

@@ -86,6 +86,7 @@ from superglm.features.constraint import (
 )
 from superglm.features.given_curve import (
     GivenCurve,
+    by_level,
     closest_miss,
     given_slice,
     logs_of_pairs,
@@ -1103,11 +1104,12 @@ class SplineCategorical:
         # an unplaced jump cannot yet tell whether the cap is feasible; hold neither.
         left = len(reaching) > 1 or (reaching and to_find(spec))
         left = left or self._spline_spec._stretch_inside is not None
-        if left or not isinstance(along, GivenCurve):
+        if left or not (isinstance(along, GivenCurve) and isinstance(across, dict)):
             return groups
+        across = by_level(specs[self.cat_name], across) if reaching else across
         groups, weights = list(groups), np.ones(len(x_cat)) if weight is None else weight
         for at, level in enumerate(self._non_base):
-            if level not in across:
+            if np.isnan(across[level]).any():
                 continue
             clip = weighed(along, across[level]).moves_between
             if not np.isfinite(clip).any():
