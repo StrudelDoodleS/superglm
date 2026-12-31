@@ -4241,6 +4241,7 @@ def _fit_reml_in_workspace(
     """Run the complete REML attempt on private mutable model state."""
     given = dict(locals())
     del given["model"]
+    from superglm.model import fit_method
     from superglm.model.base import (
         model_build_design_matrix,
         model_has_lambda1_targets,
@@ -4340,8 +4341,6 @@ def _fit_reml_in_workspace(
         )
         _canonicalize_fitted_model(model, _profile)
         publish_shared_noise(model, clusters, y)
-        from superglm.model import fit_method
-
         fit_method.record(model, "fit_reml")
         _maybe_release_fit_state(model)
         return debug_recorder
@@ -4526,6 +4525,7 @@ def _fit_reml_in_workspace(
         lambdas, n_reml_iter, converged = finish(
             model, best, _profile, getattr(debug_recorder, "trace_run", None)
         )
+        fit_method.annotate(model, starts=warm_lambdas or None)
         _t0 = _time.perf_counter()
         _prime_fit_caches(
             model,

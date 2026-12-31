@@ -2523,7 +2523,7 @@ class SuperLSS:
         """
         from superglm.curve_diagnostics import lss_curve_check
 
-        return lss_curve_check(self._require_fitted(), k=k, cluster=cluster)
+        return lss_curve_check(self, k=k, cluster=cluster)
 
     def calibration(
         self,

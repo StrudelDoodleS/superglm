@@ -39,6 +39,7 @@ from superglm import (
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support, one_value_a_bin
 from superglm._group_matrix._group_matrix_discretized import DiscretizedSCOPGroupMatrix
 from superglm.editor import edit
+from superglm.model import reml_execute
 from superglm.sklearn import SuperGLMClassifier, SuperGLMRegressor
 from superglm.solvers import constrained_qp
 
@@ -191,6 +192,168 @@ def test_each_class_is_read_in_the_minimum_its_own_refit_stops_in():
         assert (big > 15) is wavy
         judged = after - before - 2 * (big - small)
         assert row["saves"] == pytest.approx(judged, abs=0.1 + row["saves_se"] / 4)
+
+
+def _saves_what_its_refit_saves(fit, wavy):
+    """Assert that ``curve_check(k=28)`` matches the ``k=28`` refit's saving and regime."""
+    (model, before, small), (_, after, big) = fit(10), fit(28)
+    row = model.curve_check(k=28).iloc[0]
+    assert (big > 15) is wavy
+    judged = after - before - 2 * (big - small)
+    assert row["saves"] == pytest.approx(judged, abs=0.1 + row["saves_se"] / 4)
+
+
+@pytest.mark.filterwarnings("ignore::superglm.ExperimentalWarning")
+@pytest.mark.parametrize(
+    ("wave", "start", "cut", "wavy"),
+    [
+        (0.3, {"initial_lambda": 0.1}, False, True),
+        (0.3, {"lambdas": {"location:x#wiggle": 0.1}}, False, True),
+        pytest.param(
+            0.26, {"initial_lambda": 100.0}, False, False, marks=pytest.mark.pins_behaviour
+        ),
+        pytest.param(
+            0.3,
+            {"initial_lambda": 0.1, "lambdas": {"location:x#wiggle": 1e3}},
+            False,
+            False,
+            marks=pytest.mark.pins_behaviour,
+        ),
+        (0.26, {}, True, False),
+        pytest.param(0.26, {"initial_lambda": 0.1}, True, True, marks=pytest.mark.pins_behaviour),
+    ],
+    ids=[
+        "common start",
+        "own start",
+        "start beside a maximum",
+        "own over common",
+        "cut at a limit",
+        "cut, from one side",
+    ],
+)
+def test_a_superlss_curve_is_read_where_its_refit_ends(wave, start, cut, wavy):
+    """Check ``SuperLSS.curve_check`` against refits under caller starts and right censoring.
+
+    Cases marked ``pins_behaviour`` are controls: ``start beside a maximum`` pins that a caller
+    start stays on its own side of a local maximum, ``own over common`` pins that ``lambdas``
+    takes precedence over ``initial_lambda``, and ``cut, from one side`` pins that censored fits
+    with a caller start run one search rather than two.
+    """
+    x = (np.arange(2_000) + 0.5) / 2_000
+    y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + wave * np.sin(14 * np.pi * x), law=norm)
+    X, limit = pd.DataFrame({"x": x}), np.quantile(y, 0.9) if cut else np.inf
+    rows = {"censored": y > limit} if cut else {}
+
+    def fit(k):
+        law = GaussianLS()
+        model = SuperLSS(law, law.location(sg.s("x", k=k)), law.scale(), discrete=True)
+        fitted = model.fit_reml(X, np.minimum(y, limit), **rows, **start)
+        density = np.log(fitted.predict_pdf(X, np.minimum(y, limit)))
+        beyond = np.log1p(-fitted.predict_cdf(X, np.full(2_000, limit))) if cut else density
+        fits = 2 * float(np.sum(np.where(y > limit, beyond, density)))
+        return fitted, fits, fitted.result_.total_effective_df
+
+    _saves_what_its_refit_saves(fit, wavy)
+
+
+@pytest.mark.parametrize("tied", [False, True], ids=["alone", "with an interaction"])
+def test_a_refit_too_wide_for_a_second_search_is_read_where_its_one_search_ends(monkeypatch, tied):
+    """Check that ``SuperGLM.curve_check`` decides the second search from the refit's width."""
+    x = (np.arange(2_000) + 0.5) / 2_000
+    y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)
+    X = pd.DataFrame({"x": x, "z": np.random.default_rng(970).uniform(size=2_000)})
+    beside = [sg.s("z", k=5), sg.ti("x", "z")] if tied else []
+
+    def fit(k):
+        model = SuperGLM(family="gaussian", terms=[sg.s("x", k=k), *beside]).fit_reml(X, y)
+        return model, -model.result.deviance, model.result.effective_df
+
+    widths = [fit(k)[0]._dm.p for k in (10, 28)]
+    # With the interaction, the curve's own 18 extra coefficients still fit under the limit,
+    # so only the interaction's growth pushes the refit past it.
+    monkeypatch.setattr(reml_execute, "_SECOND_SEARCH_MAX_COEFFICIENTS", widths[0] + 18 * tied)
+    _saves_what_its_refit_saves(fit, True)
+
+
+@pytest.mark.parametrize(
+    ("method", "start", "wavy"),
+    [
+        ("fit_reml", 0.1, True),
+        pytest.param("fit_reml", 1e3, False, marks=pytest.mark.pins_behaviour),
+        ("fit_ncv", 1e3, False),
+    ],
+)
+def test_a_named_start_leaves_a_refit_one_search(method, start, wavy):
+    """Check that ``lambda2_init`` starts select the refit's single-search minimum.
+
+    The ``pins_behaviour`` control pins that a stiff ``lambda2_init`` start in ``fit_reml``
+    reaches the smooth minimum.
+    """
+    x = (np.arange(2_000) + 0.5) / 2_000
+    y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)
+    X = pd.DataFrame({"x": x})
+
+    def fit(k):
+        model = SuperGLM(family="gaussian", terms=[sg.s("x", k=k)])
+        getattr(model, method)(X, y, lambda2_init={"x": start})
+        return model, -model.result.deviance, model.result.effective_df
+
+    _saves_what_its_refit_saves(fit, wavy)
+
+
+@pytest.mark.pins_behaviour
+def test_an_interaction_with_its_own_knots_does_not_widen_with_the_curve():
+    """Pin that a tensor with explicit ``n_knots=`` keeps its width so the refit searches twice."""
+    x = (np.arange(2_000) + 0.5) / 2_000
+    y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)
+    X = pd.DataFrame({"x": x, "z": np.random.default_rng(970).uniform(size=2_000)})
+
+    def fit(k):
+        terms = [sg.s("x", k=k), sg.s("z", k=5), sg.ti("x", "z", n_knots=(9, 9))]
+        model = SuperGLM(family="gaussian", terms=terms).fit_reml(X, y)
+        return model, -model.result.deviance, model.result.effective_df
+
+    _saves_what_its_refit_saves(fit, False)
+
+
+@pytest.mark.parametrize(
+    ("beside", "starts", "wavy"),
+    [
+        pytest.param("fs", None, False, marks=pytest.mark.pins_behaviour),
+        pytest.param("lone fs", None, False, marks=pytest.mark.pins_behaviour),
+        pytest.param("fixed", {"z": 1.0}, False, marks=pytest.mark.pins_behaviour),
+        ("none", {"x": 50.0}, True),
+    ],
+)
+def test_what_leaves_a_refit_its_second_search(beside, starts, wavy):
+    """Check width counting, omitted named starts and a start just below a local maximum.
+
+    Pins behaviour on the three ``pins_behaviour`` controls: a factor smooth
+    keeps its own width rather than inflating the curve's refit width, and a
+    ``lambda2_init`` entry for a fixed-policy term starts nothing, so all three
+    keep the refit's second search. The fourth case starts ``x`` just below a
+    local maximum and must descend on its own side.
+    """
+    rng = np.random.default_rng(970)
+    x = (np.arange(2_000) + 0.5) / 2_000
+    y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)
+    X = pd.DataFrame({"x": x, "z": rng.uniform(size=2_000)})
+    for name, levels in (("g", 15), ("h", 15), ("few", 10)):
+        X[name] = pd.Categorical([f"{name}{i % levels}" for i in range(2_000)])
+    held = sg.s("z", k=5, lambda_policy=LambdaPolicy.fixed(1.0))
+    others = {
+        "fs": [sg.interaction(FactorSmooth("x", group=g, basis="fs", k=6)) for g in ("g", "h")],
+        "lone fs": [sg.interaction(FactorSmooth("x", group="few", basis="fs", k=6))],
+        "fixed": [held],
+        "none": [],
+    }[beside]
+
+    def fit(k):
+        model = SuperGLM(family="gaussian", terms=[sg.s("x", k=k), *others])
+        model.fit_reml(X, y, lambda2_init=starts)
+        return model, -model.result.deviance, model.result.effective_df
+
+    _saves_what_its_refit_saves(fit, wavy)
 
 
 @pytest.mark.parametrize("smoothed", [True, False], ids=["REML in mgcv", "statsmodels"])

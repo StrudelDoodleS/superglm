@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import ConvergenceWarning
+from superglm import ConvergenceWarning, SuperLSS, s
 from superglm.distributional import GaussianLS, Predictor
 from superglm.distributional.fit_diagnostics import _ordinary_updates
 from superglm.distributional.results.iteration import DistributionalEFSConfig
@@ -1374,3 +1374,29 @@ def test_a_smoothing_limit_cuts_an_aitken_finish_short() -> None:
     """The finish Aitken's estimate starts after step 10 is stationary at 13; a limit of 12 stops
     it there, not as a stall rolled back to step 10, and changes no step before it."""
     test_a_smoothing_limit_only_stops_the_search(_interior_plateau_search, 12)
+
+
+def test_a_strength_resting_on_its_lower_limit_does_not_hold_the_search_back():
+    """Verify convergence when one smoothing penalty rests on its search box floor.
+
+    A smoothing parameter held at the search box floor with downward EFS pressure can still be
+    optimal within the box; handing off to the Newton finish evaluates the exact projected
+    LAML gradient and reaches the same objective as a start above the floor.
+    """
+    rng = np.random.default_rng(970)
+    x, z = rng.uniform(size=(2, 400))
+    y = np.sin(2 * np.pi * z) + np.exp(0.45 * np.sin(8 * np.pi * x)) * rng.normal(size=400)
+    X = pd.DataFrame({"x": x, "z": z})
+    location = [s("z", k=8, kind="ps", m=(1, 2))]
+    scale = [s("x", k=16, kind="ps", m=(1, 2))]
+
+    def search(**starts):
+        lambdas = {f"scale:x#{order}": value for order, value in starts.items()}
+        model = SuperLSS(GaussianLS(), location=location, scale=scale)
+        fitted = model.fit_reml(X, y, lambdas=lambdas)
+        smoothing = fitted._require_fitted().smoothing
+        assert smoothing.converged and smoothing.iterations < 50
+        return smoothing
+
+    resting, above = search(d2=1e-6), search(d1=1e-6, d2=1.0)
+    assert resting.objective == pytest.approx(above.objective, abs=1e-3)

@@ -2564,7 +2564,7 @@ class _SmoothingSearch:
 
         The estimate (``remaining_fall``) is the stop of Boehning et al. (1994) for
         linearly converging sequences, consulted once under the plateau hand-off gates
-        (interior, no lower-bound pressure, finish budget left). When coefficients are
+        (interior, finish budget left). When coefficients are
         held and their round shift is zero inside ``handoff_step``, hands off even
         when ``practical_convergence`` is disabled, requiring ``_newton_is_near()``
         whenever a scale is held.
@@ -2580,7 +2580,6 @@ class _SmoothingSearch:
             or evidence.maximum <= config.tolerance
             or evidence.unresolved_upper_bound
             or evidence.working_infinity
-            or _lower_bound_pressure(evidence, self.state.lambdas, update.raw_log_steps, config)
         ):
             return False
         if self.layout.held and evidence.maximum <= config.handoff_step:

@@ -450,6 +450,7 @@ def _fit_ncv_in_workspace(
     start = _start_map(
         lambda2_init, penalties, [*names, *declared_group_names(model._interaction_specs)]
     )
+    named = {name: value for name, value in start.items() if name in estimated}
     claimless = bool(separated_terms(model))
     if claimless:
         start = _reml_start(
@@ -497,6 +498,7 @@ def _fit_ncv_in_workspace(
     model._reml_profile = None
     publish_shared_noise(model, clusters, y)
     fit_method.record(model, "fit_ncv")
+    fit_method.annotate(model, starts=named if named and not claimless else None)
     _maybe_release_fit_state(model)
 
 

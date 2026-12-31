@@ -2426,6 +2426,11 @@ held this way moves again as soon as the search wants a smaller value for it,
 and a fit that runs out of rounds first reports `max_iterations` and still
 names the held penalty in `smoothing_unresolved_upper_bound_`.
 
+Because LAML treats every row as separate evidence and `SuperLSS` has no
+`cluster=` argument, add a group random effect (`re("group")`) when rows share
+noise within a policy, patient or machine so `fit_reml()` does not fit waves to
+the groups (see [When rows belong together](../explanation/how-reml-chooses-smoothness.md#when-rows-belong-together)).
+
 ```python
 model.fit_reml(X_train, y_train)
 
