@@ -211,6 +211,7 @@ def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, 
         found = fit_on(book.day < 14, terms)
         new = (book.day >= 14) & (book.day < 33)
         found.update(frame[new], book.y[new], last=13)
+    assert found.reml_diagnostics()["converged"]
     expected, at = fit_on(stuck, without), frame[stuck][::5]
     (mean, error), (its, own) = (m.predict_link(at, se_fit=True) for m in (expected, found))
     np.testing.assert_allclose(own, error, rtol=CLOSE)

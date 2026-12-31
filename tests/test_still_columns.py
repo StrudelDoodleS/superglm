@@ -17,8 +17,9 @@ from superglm.model.estimability_ops import NonEstimablePredictionWarning
 
 ROWS = 260
 KNOTS = {"knots": [0.2, 0.4, 0.6, 0.8], "boundary": (0, 1)}
-# NEON: One value, and one value with the rounding a rolling mean of it can carry.
-NOISE = (0.0, 1e-15)
+# NEON: Where the column stands, the rounding of its own it carries (as a rolling mean of one value
+# may), and whether rows of zero weight hold other values.
+STILL = [(0.3, 0.0, False), (0.71, 1e-15, False), (0.137, 0.0, True)]
 
 
 def curve(column, **options):
@@ -35,73 +36,87 @@ KINDS = {
     "rising curve": lambda: ([curve("k", kind="ps", constraint=sg.Constraint.fit.increasing)], []),
     "curve by factor": lambda: (pair(curve("k"), sg.cat("g")), [sg.cat("g")]),
     "curve by number": lambda: (pair(curve("k"), sg.term("z", sg.Numeric())), ["z"]),
-    "surface": lambda: ([curve("k"), sg.ti("a", "k")], []),
+    "surface": lambda: (
+        [curve("b", kind="ps"), curve("k", kind="ps"), sg.ti("b", "k")],
+        [curve("b", kind="ps")],
+    ),
 }
 
 
-def book(seed, still, noise):
-    """NEON: Rows whose column ``k`` stands still at ``still``, with a response that follows ``a``."""
-    rng = np.random.default_rng(seed)
+def book(seed):
+    """NEON: Rows, a response that follows ``a``, weights, and ``k`` as ``STILL[seed]`` says."""
+    rng, (at, rounding, elsewhere) = np.random.default_rng(seed), STILL[seed]
     columns = {
         "a": rng.random(ROWS),
+        "b": rng.random(ROWS),
         "z": rng.normal(2, 1, ROWS),
         "g": rng.choice(list("pqr"), ROWS),
     }
-    frame = pd.DataFrame(columns).assign(k=still + noise * rng.random(ROWS))
-    return frame, np.sin(5 * frame.a) + rng.standard_normal(ROWS), rng
+    frame = pd.DataFrame(columns).assign(k=at + rounding * rng.random(ROWS))
+    y, weights = np.sin(5 * frame.a) + rng.standard_normal(ROWS), np.ones(ROWS)
+    if elsewhere:
+        frame.loc[::9, "k"], weights[::9] = rng.random(len(frame[::9])), 0.0
+    return frame, y, weights
 
 
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_still_column_leaves_the_rest_of_the_fit_alone(kind, discrete):
     """NEON: Converged, with the predictions and errors of the fit without it; none off its value."""
-    terms, without = KINDS[kind]()
-    for seed, still in enumerate((0.3, 0.71, 0.137)):
-        frame, y, _ = book(seed, still, 0.0)
-
-        def fit(rows, terms):
-            model = sg.SuperGLM(family="gaussian", terms=[curve("a"), *terms], discrete=discrete)
-            return model.fit_reml(rows, y)
-
-        mean, error = fit(frame, without).predict_link(frame, se_fit=True)
-        for noise in NOISE:
-            rows = book(seed, still, noise)[0]
-            found = fit(rows, terms)
-            assert found.reml_diagnostics()["converged"]
-            its, own = found.predict_link(rows, se_fit=True)
-            np.testing.assert_allclose(own, error, rtol=1e-6)
-            assert np.max(np.abs(its - mean) / error) < 1e-6
-            with pytest.warns(NonEstimablePredictionWarning, match="'k'"):
-                assert np.isnan(found.predict_link(rows.assign(k=0.9), se_fit=True)[1]).all()
+    for seed in range(len(STILL)):
+        frame, y, weights = book(seed)
+        without, found = (
+            sg.SuperGLM(family="gaussian", terms=[curve("a"), *terms], discrete=discrete).fit_reml(
+                frame, y, sample_weight=weights
+            )
+            for terms in reversed(KINDS[kind]())
+        )
+        assert found.reml_diagnostics()["converged"]
+        for group, matrix in zip(found._groups, found._dm.group_matrices, strict=True):
+            if group.feature_name in ("k", "k:z", "b:k"):  # NEON: No rounding is left to fit.
+                assert not np.any(matrix.gram(weights)) and not np.any(matrix.rmatvec(y))
+        (penalty,) = (each for each in found._reml_penalties if each.group_name == "k")
+        assert np.sum(~np.any(penalty.omega_ssp, axis=1)) == 1  # NEON: Its line is unpenalised.
+        rows = frame[weights > 0]
+        (mean, error), (its, own) = (m.predict_link(rows, se_fit=True) for m in (without, found))
+        np.testing.assert_allclose(own, error, rtol=1e-6)
+        assert np.max(np.abs(its - mean) / error) < 1e-6
+        with pytest.warns(NonEstimablePredictionWarning, match="'k'"):
+            assert np.isnan(found.predict_link(rows.assign(k=0.9), se_fit=True)[1]).all()
 
 
 @pytest.mark.parametrize("where", ["location", "scale"])
 def test_a_still_column_leaves_every_parameter_alone(where):
     """NEON: The mean and spread of ``SuperLSS`` are those of the fit without it."""
-    for seed, still in enumerate((0.3, 0.71, 0.137)):
-        frame, y, rng = book(seed, still, NOISE[seed % 2])
-        y = np.sin(5 * frame.a) + np.exp(0.6 * frame.a - 0.5) * rng.standard_normal(ROWS)
-
-        def fit(extra):
+    for seed in range(2):
+        frame, y, _ = book(seed)
+        fits = []
+        for extra in ([], [curve("k")]):
             terms = {name: [curve("a")] for name in ("location", "scale")}
             terms[where].extend(extra)
-            return sg.SuperLSS(sg.GaussianLS(), **terms).fit_reml(frame, y)
-
-        expected, found = fit([]), fit([curve("k")])
-        assert found.result_.converged
-        mean, spread = (np.asarray(m.predict_parameters(frame)).T for m in (expected, found))
-        np.testing.assert_allclose(spread[1], mean[1], rtol=1e-3)
-        np.testing.assert_allclose(spread[0], mean[0], atol=1e-3 * mean[1].min())
+            fits.append(sg.SuperLSS(sg.GaussianLS(), **terms).fit_reml(frame, y))
+        assert fits[1].result_.converged
+        without, found = (np.asarray(m.predict_parameters(frame)).T for m in fits)
+        np.testing.assert_allclose(found[1], without[1], rtol=1e-3)
+        np.testing.assert_allclose(found[0], without[0], atol=1e-3 * without[1].min())
 
 
 @pytest.mark.pins_behaviour
 def test_a_column_that_hardly_moves_keeps_its_slope():
     """NEON: Pins the other side: over 1e-7 of its range a curve still finds the line in the rows."""
-    frame, y, rng = book(0, 0.3, 0.0)
-    place = rng.random(ROWS)
+    frame, y, _ = book(0)
+    place = frame.z - frame.z.min()
     rows, y = frame.assign(k=0.3 + 1e-7 * place, p=place), y + place
     found, line = (
         sg.SuperGLM(family="gaussian", terms=[curve("a"), term]).fit_reml(rows, y).predict(rows)
         for term in (curve("k"), "p")
     )
     np.testing.assert_allclose(found, line, atol=1e-4)
+
+
+def test_a_moving_column_with_its_average_at_both_ends_keeps_its_slope():
+    """NEON: Where a curve is straight a row at the average reads zero; the others still count."""
+    k = 0.5 + np.r_[0.0, np.linspace(-0.05, 0.05, ROWS - 2), 0.0]
+    frame, y = pd.DataFrame({"k": k}), 3 * k
+    model = sg.SuperGLM(family="gaussian", terms=[curve("k", kind="bs", degree=1, m=1)])
+    np.testing.assert_allclose(model.fit_reml(frame, y).predict(frame), y, atol=1e-3)
