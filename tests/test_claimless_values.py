@@ -825,6 +825,21 @@ def test_two_ends_of_a_curve_are_two_ranges(engine):
         assert payload.main_effects[0].note.startswith("Not estimates: 18, 89. ")
 
 
+def test_neighbours_that_leave_opposite_ways_are_two_ends():
+    """NEON: No answer is yes at 0 and every one is at 1. Each is named for its own quotes, and one
+    set by hand leaves the other's warning."""
+    X = pd.DataFrame({"age": np.tile(np.arange(5.0), 60)})
+    y = (np.repeat(np.arange(60), 5) < np.tile([0, 60, 24, 30, 36], 60)).astype(float)
+    curve = Piecewise([1.0, 2.0, 3.0], base=2.0)
+    model = SuperGLM(family="binomial", features={"age": curve}, selection_penalty=0.0)
+    said_by(lambda: model.fit(X, y))
+    for fitted, left in ((model, (0, 1)), (_set_by_hand(model, 0.0, X, y), (1,))):
+        for at in (0, 1, 2):
+            told = said_by(lambda at=at: fitted.predict(X[at : at + 1]))[1]
+            named = [age for age in (0, 1) if any(f"'age' {age}." in str(one) for one in told)]
+            assert named == [age for age in left if age == at] and len(told) == len(named)
+
+
 @pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
 @pytest.mark.parametrize("dead", [("none",), ("e", "none")])
 def test_a_level_set_by_hand_leaves_the_others_as_they_were(dead, engine):

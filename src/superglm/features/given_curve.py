@@ -365,12 +365,17 @@ def given_at(
     }
 
 
+# NEON: Two levels that last year's fit gave one value differ by its rounding (4e-16 seen); on the
+# log scale this is a billionth of the price.
+_SAME = 1e-9
+
+
 def by_level(spec: Any, given: Mapping[Hashable, NDArray]) -> dict[Hashable, NDArray]:
     """NEON: ``given`` by this model's levels: a merged one's where those in it share it, or NaN."""
     none = np.full(len(next(iter(given.values()))), np.nan)
     return {
         level: own[0]
-        if own and all(np.array_equal(each, own[0], equal_nan=True) for each in own)
+        if own and all(np.allclose(each, own[0], 0.0, _SAME, equal_nan=True) for each in own)
         else none
         for level, own in given_at(spec, given, _levels(spec)).items()
     }
@@ -391,7 +396,7 @@ def _pairs_by_level(specs: Sequence[Any], parts: Sequence[Mapping]) -> tuple[dic
         least = np.array([least[at].min(axis=0) if at else none for at in places]).T
         most = np.array([most[at].max(axis=0) if at else none for at in places]).T
     first, second = map(_levels, specs)
-    shared = np.where(least == most, least, np.nan)
+    shared = np.where(most - least <= _SAME, least, np.nan)
     return dict(zip(first, shared)), dict(zip(second, np.eye(len(second))))
 
 

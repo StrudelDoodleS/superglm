@@ -199,9 +199,9 @@ def _record_way(spec, labels, terms, at: NDArray, direction: NDArray) -> None:
 def _record_ends(item, name, spec, frame) -> list[SeparatedTerm]:
     """NEON: Record each end of a curve that ``item`` drives, or level on it, with its directions.
 
-    An end is the values between two that stay. The directions are turned so that each moves one
-    end where that can be. Returns a finding for each end not recorded before; without one,
-    nothing is recorded.
+    An end is the values between two that stay and leave one way, to no response or to nothing else.
+    The directions are turned so that each moves one end where that can be. Returns a finding for
+    each end not recorded before; without one, nothing is recorded.
     """
     values, ordered = frame.column_array(name), isinstance(spec, OrderedCategorical)
     if ordered:
@@ -213,6 +213,7 @@ def _record_ends(item, name, spec, frame) -> list[SeparatedTerm]:
         stays = np.unique(x[np.setdiff1d(item.read, item.rows)])
         end = np.searchsorted(stays[~np.isnan(stays)], x[item.rows])
         end[np.isnan(x[item.rows])] = -1  # Blank rows are an end of their own.
+        end = 2 * end + (item.moves[:, -1] > 0.0)
         known = [label for its in separated_sets_of({name: spec}, {}) for label in its.labels]
     ends, at = np.unique(end, return_inverse=True)
     findings, labels = [], [[] for _ in ends]

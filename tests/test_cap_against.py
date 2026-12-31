@@ -692,11 +692,13 @@ def test_a_new_group_is_not_held_to_last_years_group_of_the_same_name(kind):
 
 
 @pytest.mark.pins_behaviour
+@pytest.mark.parametrize("last", [1.0, 2.0])
 @pytest.mark.parametrize("area_first", [True, False])
-def test_a_merged_pair_is_held_to_the_value_its_areas_shared(area_first):
+def test_a_merged_pair_is_held_to_the_value_its_areas_shared(area_first, last):
     """NEON: Control: pins that a cap against last year does not depend on the order of the factors,
-    which reading merged areas by the areas in them once lost. Last year every pair of area and type was at 1. By hand the cap leaves 1.05 for the
-    group of B and C, which this year is at 5, whichever factor the interaction names first."""
+    which reading merged areas by the areas in them once lost, nor on rounding: B and C were both at
+    \"last\" there, but for the last digit. By hand the cap leaves 1.05 times that for their group,
+    which this year is at 5, whichever factor the interaction names first."""
     X = pd.DataFrame(
         [(a, b) for a in "ABCD" for b in "PQ" for _ in range(60)], columns=["area", "type"]
     )
@@ -708,9 +710,9 @@ def test_a_merged_pair_is_held_to_the_value_its_areas_shared(area_first):
         crossed = sg.interaction(*(pair if area_first else pair[::-1]), constraint=cap)
         return sg.SuperGLM(family="poisson", terms=[*pair, crossed]).fit(X, y)
 
-    old = fitted(np.tile([0.0, 2.0], 240))
+    old = fitted(np.where(y == 5.0, last, 1.0))
     price = fitted(y, merged, C.cap(0.95, 1.05, against=old)).predict(X)[::60]
-    assert price[3] * price[0] / (price[1] * price[2]) == pytest.approx(1.05, rel=1e-6)
+    assert price[3] * price[0] / (price[1] * price[2]) == pytest.approx(1.05 * last, rel=1e-6)
 
 
 def test_a_level_with_no_rows_last_year_is_free():
