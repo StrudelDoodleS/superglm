@@ -81,11 +81,20 @@ def number_scale(z: NDArray, weight: NDArray | None, at: float | None = None) ->
         return NumberScale(lo, hi, lo, 0.0, 1.0)
     centre = float(np.average(z, weights=weight))
     spread = math.sqrt(np.average((z - centre) ** 2, weights=weight))
+    scale = scale_of(lo, hi, centre, spread, whole=np.array_equal(z, np.rint(z)))
+    return scale if at is None else scale._replace(centre=at)
+
+
+def scale_of(lo: float, hi: float, centre: float, spread: float, *, whole: bool) -> NumberScale:
+    """NEON: Return the scale of a column from its range, average and spread (``number_scale``).
+
+    ``whole`` says every value is a whole number, which are not reported in steps below 1.
+    """
+    if spread == 0.0:
+        return NumberScale(lo, hi, centre, 0.0, 1.0)
     digit = math.floor(round(math.log10(spread), 9))
-    step = float(f"1e{digit}")
-    if np.array_equal(z, np.rint(z)):
-        step = max(step, 1.0)
-    return NumberScale(lo, hi, round(centre, 9 - digit) if at is None else at, spread, step)
+    step = max(float(f"1e{digit}"), 1.0 if whole else 0.0)
+    return NumberScale(lo, hi, round(centre, 9 - digit), spread, step)
 
 
 def _read_values(spec: Any, x: NDArray) -> NDArray[np.float64]:

@@ -857,13 +857,25 @@ def _binned_spline_infos(build: _Build, term: _MainEffect) -> tuple[list[GroupIn
     # their rows on, under the extrapolation policy.
     B_unique = spec._basis_matrix(bin_centers).toarray()
     exposure_agg = _bincount_levels(bin_idx, build.sample_weight, len(bin_centers))
-    binned = BinnedRows(B_unique, bin_idx, exposure_agg)
+    info = curve_info(spec, omega, n_cols, projection, B_unique, exposure_agg)
+    info.constraints, info.monotone_engine = constraints, monotone_engine
+    info.raw_to_solver_map = raw_to_solver_map
+    return [info], BinnedRows(B_unique, bin_idx, exposure_agg)
+
+
+def curve_info(
+    spec: _SplineBase,
+    omega: NDArray | None,
+    n_cols: int,
+    projection: NDArray | None,
+    rows: NDArray,
+    weights: NDArray,
+) -> GroupInfo:
+    """NEON: Return a spline's group from ``projected_penalty`` and its raw ``rows`` of ``weights``."""
     if getattr(spec, "select", False):
         info = build_select_group_info(spec, None, projection)
-        info.constraints, info.monotone_engine = constraints, monotone_engine
-        info.raw_to_solver_map = raw_to_solver_map
         info.structural_ranks = structural_penalty_ranks(spec, info)
-        return [info], binned
+        return info
     info = GroupInfo(
         columns=None,
         n_cols=n_cols,
@@ -871,11 +883,8 @@ def _binned_spline_infos(build: _Build, term: _MainEffect) -> tuple[list[GroupIn
         reparametrize=(spec.penalty == "ssp"),
         projection=projection,
         penalty_components=getattr(spec, "_penalty_components", None),
-        constraints=constraints,
-        monotone_engine=monotone_engine,
-        raw_to_solver_map=raw_to_solver_map,
     )
-    return [finish_penalties(spec, info, B_unique, exposure_agg)], binned
+    return finish_penalties(spec, info, rows, weights)
 
 
 def _exact_build(build: _Build, assembly: _Assembly, term: _MainEffect):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -16,6 +17,7 @@ from superglm.features._spline_config import (
     warn_scop_retired,
 )
 from superglm.features._spline_identifiability import (
+    apply_identifiability,
     apply_identifiability_for_spec,
     build_identifiability_projection_for_spec,
     null_explicit_coordinates,
@@ -32,20 +34,17 @@ from superglm.types import GroupInfo, LinearConstraintSet, NullCoordinates, Tens
 
 def build_multi_m_components(
     *,
-    x: NDArray,
     m_orders: tuple[int, ...],
     build_penalty_for_order: Callable[[int], NDArray],
     apply_constraints: Callable[[Any, NDArray], tuple[Any, NDArray, int, NDArray | None]],
-    apply_identifiability: Callable[
-        [NDArray, NDArray, NDArray | None], tuple[NDArray, int, NDArray | None]
-    ],
+    apply_identifiability: Callable[[NDArray, NDArray | None], tuple[NDArray, int, NDArray | None]],
 ) -> list[tuple[str, NDArray]]:
     """Build per-order penalty components through shared constraint projections."""
     components: list[tuple[str, NDArray]] = []
     for order in m_orders:
         omega_raw = build_penalty_for_order(order)
         _, omega_c, _, constraint_proj = apply_constraints(None, omega_raw)
-        omega_c, _, _ = apply_identifiability(x, omega_c, constraint_proj)
+        omega_c, _, _ = apply_identifiability(omega_c, constraint_proj)
         components.append((f"d{order}", omega_c))
     return components
 
@@ -283,22 +282,21 @@ def _with_row_support(info: GroupInfo, value_rows, index: NDArray | None, basis)
 
 def _interaction_projection(
     spec: Any,
-    x: NDArray,
+    centred: Callable[[NDArray | None], NDArray | None],
     omega_raw: NDArray,
     projection: NDArray | None,
-    sample_weight: NDArray | None,
 ) -> NDArray | None:
     """The projection interactions inherit: the main effect's, less flat stretches that stay in it.
 
     ``projection`` is the main effect's constraint and identifiability
     projection. Flat stretches bind the main-effect curve only unless the
     term's rules reach its interactions, so with flat rows that do not reach
-    the interaction projection is rebuilt from the other equality rows.
+    the interaction projection is rebuilt from the other equality rows, by ``centred``.
     """
     if spec._flat_rows is None or not spec._flat_rows.shape[0] or reaches_interactions(spec):
         return projection
     _, _, _, constraint = spec._apply_constraints(None, omega_raw, main_effect=False)
-    return build_identifiability_projection_for_spec(spec, x, constraint, sample_weight)
+    return centred(constraint)
 
 
 def build_group_info(
@@ -351,25 +349,17 @@ def build_group_info(
         projection,
         sample_weight,
     )
-    spec._interaction_projection = _interaction_projection(
-        spec, x, omega_raw, projection, sample_weight
-    )
+    centred = partial(_centred_on_rows, spec, x, sample_weight)
+    spec._interaction_projection = _interaction_projection(spec, centred, omega_raw, projection)
 
     penalty_components = None
     if len(spec._m_orders) > 1:
         penalty_components = build_multi_m_components(
-            x=x,
             m_orders=spec._m_orders,
             build_penalty_for_order=spec._build_penalty_for_order,
             apply_constraints=spec._apply_constraints,
-            apply_identifiability=lambda values, penalty, constraint: (
-                apply_identifiability_for_spec(
-                    spec,
-                    values,
-                    penalty,
-                    constraint,
-                    sample_weight,
-                )
+            apply_identifiability=lambda penalty, constraint: apply_identifiability_for_spec(
+                spec, x, penalty, constraint, sample_weight
             ),
         )
         omega = cast(
@@ -608,6 +598,23 @@ def build_knots_and_penalty(
     spec._validate_m_orders_build()
     prepare_shape_rules(spec, stacklevel=3, feature_name=feature_name)
     _store_training_basis_mean(spec, x, sample_weight)
+    return projected_penalty(spec, partial(_centred_on_rows, spec, x, sample_weight))
+
+
+def _centred_on_rows(
+    spec: Any, x: NDArray, sample_weight: NDArray | None, constraint: NDArray | None
+) -> NDArray | None:
+    return build_identifiability_projection_for_spec(spec, x, constraint, sample_weight)
+
+
+def projected_penalty(
+    spec: Any, centred: Callable[[NDArray | None], NDArray | None]
+) -> tuple[NDArray | None, int, NDArray | None]:
+    """NEON: Return a placed spline's ``(penalty, width, projection)`` for the rows behind ``centred``.
+
+    ``centred`` takes the projection of the spline's own constraints to one that also leaves out
+    the rows' average curve. Also sets what the spline's interactions and binned build read.
+    """
     omega = spec._build_penalty()
     _, omega_constrained, n_cols, projection = spec._apply_constraints(None, omega)
 
@@ -619,40 +626,26 @@ def build_knots_and_penalty(
             spec._eigendecompose_select(omega_for_select, projection)
         else:
             spec._eigendecompose_select(omega_constrained, projection)
-        spec._interaction_projection = build_identifiability_projection_for_spec(
-            spec,
-            x,
-            projection,
-            sample_weight,
-        )
+        spec._interaction_projection = centred(projection)
         return omega_constrained, n_cols, projection
 
-    omega_ident, n_cols, projection = apply_identifiability_for_spec(
-        spec,
-        x,
-        omega_constrained,
-        projection,
-        sample_weight,
-    )
-    spec._interaction_projection = _interaction_projection(
-        spec, x, omega, projection, sample_weight
-    )
+    def identified(omega: NDArray, constraint: NDArray | None):
+        return apply_identifiability(
+            omega=omega,
+            projection=constraint,
+            projection_ident=centred(constraint),
+            absorbs_intercept=spec.absorbs_intercept,
+        )
+
+    omega_ident, n_cols, projection = identified(omega_constrained, projection)
+    spec._interaction_projection = _interaction_projection(spec, centred, omega, projection)
 
     if len(spec._m_orders) > 1:
         spec._penalty_components = build_multi_m_components(
-            x=x,
             m_orders=spec._m_orders,
             build_penalty_for_order=spec._build_penalty_for_order,
             apply_constraints=spec._apply_constraints,
-            apply_identifiability=lambda values, penalty, constraint: (
-                apply_identifiability_for_spec(
-                    spec,
-                    values,
-                    penalty,
-                    constraint,
-                    sample_weight,
-                )
-            ),
+            apply_identifiability=identified,
         )
         omega_ident = cast(
             NDArray,
