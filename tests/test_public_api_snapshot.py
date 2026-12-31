@@ -165,6 +165,7 @@ PUBLIC_API = [
     "TwoPieceNormalLSS",
     "UniformBand",
     "VuongTestResult",
+    "WalkForward",
     "WeakIdentificationWarning",
     "ZINB",
     "ZIP",
