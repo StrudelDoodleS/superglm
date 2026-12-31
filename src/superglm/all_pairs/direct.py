@@ -26,6 +26,30 @@ from superglm.all_pairs.profile import Point
 
 _NAMED_BLOCK = 16  # named columns expanded to rows at a time
 
+# Predicted seconds on one core, fitted to whole fits of a made-up table with 9 to 20 columns and
+# 20,000, 60,000 and 200,000 rows on 31 December 2026 (a busy server, so good to about a third).
+# There the exact route stops being the cheaper one near 700, 1,000 and 2,000 pair coordinates.
+_EIGEN = 1.5e-10  # a coordinate cubed: 0.05 s at 675, 0.45 s at 1,516, 5 s at 3,356
+_ADD = 5e-9  # one addition to the pairs' Gram matrix
+_VECTORS = 80  # kernel products in one iterative fit: 35 to 140
+_ROW, _ENTRY = 1e-7, 1e-9  # a row and a partner entry, for each vector
+_START = 0.1  # the iterative route's work that does not grow with the rows
+#: Beyond this many coordinates the exact route's matrices pass half a gigabyte.
+_MOST_COORDINATES = 4000
+
+
+def direct_is_cheaper(kernel) -> bool:
+    """Whether the exact route is predicted to take less time than the iterative one."""
+    columns = kernel.columns
+    contrasts = np.asarray(columns.levels) - 1.0
+    size = float(np.sum(np.outer(contrasts, contrasts)[np.asarray(columns.scale) > 0.0]))
+    if size > _MOST_COORDINATES:
+        return False
+    share = kernel.entries / kernel.n  # uncommon pairs a row, beside its constant and main marks
+    marks = 1.0 + np.sqrt(2.0 * share) + share
+    exact = _EIGEN * size**3 + _ADD * kernel.n * marks**2 / 2.0
+    return exact <= _START + _VECTORS * (_ROW * kernel.n + _ENTRY * kernel.entries)
+
 
 @njit(cache=True, nogil=True)
 def _add_rows(codes, slots, slot_starts, mains, cells, widths, weights, values, gram, cross):

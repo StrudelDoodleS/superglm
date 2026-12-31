@@ -146,13 +146,15 @@ class PairSpace:
             out.append(np.sum(fresh**2, axis=0))
         return np.array(out)
 
-    def compress(self, keep: NDArray) -> None:
+    def compress(self, keep: NDArray) -> float:
         """Replace the space by its combinations ``B keep``, in place and without a product.
 
-        ``keep`` has orthonormal pair coefficients; they are scaled to the size of the others.
+        ``keep`` has orthonormal pair coefficients. They are scaled to the size of the vectors
+        replaced, and the scale is returned.
         """
         old, new = self.size, keep.shape[1]
-        keep = keep * np.sqrt(np.diag(self._inner)[:old].max())
+        scale = float(np.sqrt(np.diag(self._inner)[:old].max()))
+        keep = keep * scale
         for start in range(0, len(self.root), _CHUNK):
             at = slice(start, start + _CHUNK)
             for store in (self._basis, self._images):
@@ -162,6 +164,7 @@ class PairSpace:
         self._right[:new] = keep.T @ self._right[:old]
         self._named[:, :new] = self._named[:, :old] @ keep
         self.starts, self.size = [0], new
+        return scale
 
     def project(self) -> Projection:
         """The small matrices in coordinates where the pair coefficients are orthonormal."""

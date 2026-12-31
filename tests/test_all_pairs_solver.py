@@ -15,6 +15,7 @@ import pytest
 from scipy.linalg import cho_factor, cho_solve, null_space
 from scipy.optimize import minimize, minimize_scalar
 
+from superglm.all_pairs import reml
 from superglm.all_pairs.reml import Penalty, fit_pairs
 
 
@@ -504,3 +505,101 @@ def test_named_terms_with_aliased_columns_and_shared_penalties(route):
     value, log_lambdas, log_shrinkage = reference.best(np.log(lambdas), np.arange(-1.0, 6.0))
     reached = reference.criterion(np.log(free.lambdas), np.log(free.shrinkage))
     assert reached - value < (1e-5 if route == "direct" else 0.1)
+
+
+def strong_book():
+    """Strong pairs, so the shrinkage is small and the solve takes many blocks."""
+    return book(seed=8, n=800, sizes=(6, 7, 8, 5, 6), pairs=2.0, named="spline")
+
+
+def test_a_full_space_is_compressed_without_losing_the_answer(monkeypatch):
+    data = strong_book()
+    settings = {"route": "krylov", "probes": 4, "tolerance": 1e-3}
+    roomy = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, **settings)
+    sizes = []
+    compress = reml.PairSpace.compress
+
+    def watched(space, keep):
+        sizes.append(space.size)
+        return compress(space, keep)
+
+    monkeypatch.setattr(reml.PairSpace, "compress", watched)
+    monkeypatch.setattr(reml, "_BLOCKS", 10)
+    tight = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, **settings)
+    assert sizes and max(sizes) <= 50 < roomy.products
+    assert tight.converged and tight.solve_error <= 1e-3
+    assert tight.shrinkage == pytest.approx(roomy.shrinkage, rel=1e-2)
+    typical = np.sqrt(roomy.scale * (roomy.pairs_edf + roomy.named_edf.sum() + 2) / len(data.y))
+    assert weighted_rms(tight.fitted - roomy.fitted) <= 0.01 * typical
+
+
+def test_a_solve_stopped_by_its_limit_says_so(monkeypatch):
+    """The bound still holds for the fit it returns."""
+    data = strong_book()
+    monkeypatch.setattr(reml, "_MOST_BLOCKS", 2)
+    monkeypatch.setattr(reml, "_MOST_CORRECTIONS", 0)
+    fit = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, data.kernel, data.y, route="krylov", probes=2
+    )
+    reference = Reference(data.X, data.penalties, data.kernel.Z, data.y)
+    exact, _ = reference.fit(np.log(fit.lambdas), np.log(fit.shrinkage))
+    assert not fit.converged
+    assert 0.0 < weighted_rms(fit.fitted - exact) <= fit.solve_error
+
+
+def test_new_smoothing_costs_no_new_solve():
+    """Named smoothing 1,000 times off at the start adds a few products, not a solve a round."""
+    data = book(seed=9, n=1500, sizes=(4, 5, 6, 5, 4), pairs=0.1, named="spline")
+    named = ExplicitNamed(data.X)
+    settings = {"route": "krylov", "tolerance": 1e-3}
+    settled = fit_pairs(named, data.penalties, data.kernel, data.y, **settings)
+    start = settled.lambdas, settled.shrinkage
+    held = fit_pairs(
+        named, data.penalties, data.kernel, data.y, start=start, max_rounds=0, **settings
+    )
+    named.grams = 0
+    far = fit_pairs(
+        named, data.penalties, data.kernel, data.y, **settings,
+        start=(settled.lambdas * [1e3, 1e-3], settled.shrinkage * 1e3),
+    )  # fmt: skip
+    np.testing.assert_allclose(np.log(far.lambdas), np.log(settled.lambdas), atol=1e-2)
+    assert far.products <= held.products + 2 * 16
+    assert named.grams == 1
+
+
+def test_auto_takes_the_cheaper_route():
+    """Few coordinates go to the exact route; many over few rows go to the iterative one."""
+    data = book(seed=10)
+    few = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y)
+    assert few.route == "direct" and few.log_shrinkage_error == 0.0
+
+    rng = np.random.default_rng(10)
+    codes = rng.integers(0, 50, (400, 2))
+    codes = np.column_stack([np.unique(c, return_inverse=True)[1] for c in codes.T])
+    kernel = ExplicitKernel(codes)
+    many = fit_pairs(intercept(400), [], kernel, rng.normal(size=400) + 5.0 * kernel.Z[:, 7])
+    assert many.route == "krylov" and many.products > 0
+
+
+def test_direct_route_equals_krylov():
+    """At the same smoothing and shrinkage every number agrees, the traces to the probes' error."""
+    data = book(seed=11, n=900, sizes=(4, 6, 5), named="spline")
+    w = data.weights
+    kernel = ExplicitKernel(data.codes, weights=w, scale=np.linspace(0.5, 2.0, 16).reshape(4, 4))
+    start = np.array([3.0, 8.0]), 12.0
+    one, two = (
+        fit_pairs(
+            ExplicitNamed(data.X), data.penalties, kernel, data.y, weights=w, route=route,
+            start=start, max_rounds=0, tolerance=1e-7, probes=200,
+        )
+        for route in ("direct", "krylov")
+    )  # fmt: skip
+    np.testing.assert_allclose(two.coefficients, one.coefficients, atol=1e-6)
+    np.testing.assert_allclose(two.fitted, one.fitted, atol=1e-6)
+    assert two.scale == pytest.approx(one.scale, rel=1e-8)
+    assert two.pairs_edf == pytest.approx(one.pairs_edf, rel=0.05)
+    np.testing.assert_allclose(two.named_edf, one.named_edf, rtol=0.01)
+    u = kernel.Z.T @ one.pair_rows
+    np.testing.assert_allclose(kernel.Z.T @ two.pair_rows, u, atol=1e-5 * np.abs(u).max())
+    fitted = data.X @ one.coefficients + kernel.Z @ u
+    np.testing.assert_allclose(one.fitted, fitted, atol=1e-10)

@@ -26,10 +26,10 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.all_pairs.direct import DirectPairs, DirectProfile
+from superglm.all_pairs.direct import DirectPairs, DirectProfile, direct_is_cheaper
 from superglm.all_pairs.krylov import SPACE_FLOOR, PairSpace, ProjectedProfile, Projection
 from superglm.all_pairs.named import NamedDesign, Penalty, Smoothing, SmoothingPoint
-from superglm.all_pairs.profile import Point, best_shrinkage
+from superglm.all_pairs.profile import Point, best_shrinkage, nearby_shrinkage
 
 __all__ = ["NamedDesign", "PairsFit", "Penalty", "fit_pairs"]
 
@@ -179,29 +179,31 @@ def climb(problem, lambdas: NDArray, tolerance: float) -> tuple[Point, bool]:
     """The maximum of the restricted likelihood in ``problem``, and whether the steps settled.
 
     They have settled when the last one moved the fitted values by less than ``tolerance`` times
-    their typical statistical error.
+    their typical statistical error and no other shrinkage is better there. Steps in between
+    follow one maximum of the shrinkage; the first and the last compare them all.
     """
     data = problem.data
-
-    def visit(values: NDArray) -> Point:
-        profile = problem.profile(values)
-        return profile.at(best_shrinkage(profile))
-
-    point = visit(lambdas)
+    profile = problem.profile(lambdas)
+    point = profile.at(best_shrinkage(profile))
     if not len(lambdas):
         return point, True
     move, gain = _step(point)
     for _ in range(_MOST_STEPS):
         for _ in range(4):  # a step that leaves a larger predicted gain went too far
-            trial = visit(data.smoothing.clip(point.lambdas * np.exp(move)))
+            profile = problem.profile(data.smoothing.clip(point.lambdas * np.exp(move)))
+            trial = profile.at(nearby_shrinkage(profile, point.shrinkage))
             next_move, next_gain = _step(trial)
             if next_gain <= gain:
                 break
             move = move / 2.0
-        moved = np.sqrt(problem.distance(point, trial) / data.rows)
+        allowed = tolerance * data.typical_error(trial) * np.sqrt(data.rows)
+        settled = np.sqrt(problem.distance(point, trial)) <= allowed
+        if settled:
+            best = profile.at(best_shrinkage(profile))
+            if np.sqrt(problem.distance(best, trial)) <= allowed:
+                return trial, True
+            trial, (next_move, next_gain) = best, _step(best)
         point, move, gain = trial, next_move, next_gain
-        if moved <= tolerance * data.typical_error(point):
-            return point, True
     return point, False
 
 
@@ -316,9 +318,6 @@ class _Search:
             self.point = self.at
         self.named, pairs = profile.solutions(self.working)
         self.pairs = problem.small.whiten @ pairs
-        # The solutions, then the leading Ritz vectors: what a full space keeps.
-        joined = np.column_stack([pairs, profile.vectors[:, ::-1]])
-        self.leading = problem.small.whiten @ np.linalg.qr(joined)[0]
         if was_off and not np.isfinite(self.point.shrinkage):
             return 0.0  # the fit without pairs, twice
         change = self.pairs[:, 0].copy()
@@ -352,6 +351,14 @@ class _Search:
             allowed[0] *= self.at.scale / self.working
         return left / np.maximum(allowed, tiny)
 
+    def _compress(self) -> None:
+        """Keep every solution and the leading Ritz vectors in half of a full space."""
+        solutions = self.profile.solutions(self.working)[1]
+        joined = np.column_stack([solutions, self.profile.vectors[:, ::-1]])
+        turn = np.linalg.qr(joined)[0][:, : self.space.capacity // 2]
+        scale = self.space.compress(self.profile.small.whiten @ turn)
+        self.pairs = turn.T @ solutions / scale
+
     def grow(self, shortfall: NDArray) -> None:
         """Extend the space by the residual directions that some target still needs."""
         rest = self.space.residual(self.named, self.pairs, self.working)
@@ -362,7 +369,7 @@ class _Search:
         kept[-1] = True
         block = rest @ (vectors[:, kept] / np.sqrt(values[kept]))
         if self.space.size + block.shape[1] > self.space.capacity:
-            self.space.compress(self.leading[:, : self.space.capacity // 2])
+            self._compress()
         self.space.grow(block)
 
     def polish(self, allowed: float) -> _TrueFit:
@@ -543,7 +550,7 @@ def fit_pairs(
         shrinkage = None if shrinkage is None or not np.isfinite(shrinkage) else shrinkage
         settings = {"tolerance": tolerance, "max_rounds": max_rounds}
         if route == "auto":
-            route = "krylov"
+            route = "direct" if direct_is_cheaper(kernel) else "krylov"
         if route == "direct":
             fit = solve_direct(data, kernel, lambdas, shrinkage, **settings)
         else:

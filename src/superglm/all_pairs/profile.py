@@ -79,14 +79,39 @@ def best_shrinkage(profile: Profile) -> float:
     """The shrinkage with the largest restricted likelihood; ``inf`` when that is no pairs."""
     if not profile.largest > 0.0:
         return np.inf
-    low, high = np.log(profile.largest * _LOWEST), np.log(profile.largest * _HIGHEST)
+    low, high = _range(profile)
     grid = np.linspace(low, high, int(np.ceil((high - low) / _STEP)) + 1)
     slope = profile.slope(np.exp(grid))
-    found = [
-        np.exp(brentq(lambda v: float(profile.slope(np.exp([v]))[0]), grid[k], grid[k + 1]))
-        for k in np.flatnonzero((slope[:-1] > 0.0) & (slope[1:] <= 0.0))
-    ]
+    tops = np.flatnonzero((slope[:-1] > 0.0) & (slope[1:] <= 0.0))
+    found = [_top(profile, grid[k], grid[k + 1]) for k in tops]
     if slope[0] <= 0.0:
         found.append(np.exp(low))
     candidates = np.array([*found, np.inf])
     return float(candidates[np.argmin(profile.criterion(candidates))])
+
+
+def nearby_shrinkage(profile: Profile, start: float) -> float:
+    """The maximum reached uphill from ``start``: it follows one maximum while smoothing moves.
+
+    "No pairs" stays "no pairs"; only ``best_shrinkage`` compares maxima.
+    """
+    if not np.isfinite(start) or not profile.largest > 0.0:
+        return np.inf
+    low, high = _range(profile)
+    at = float(np.clip(np.log(start), low, high))
+    side = 1.0 if profile.slope(np.exp([at]))[0] > 0.0 else -1.0
+    while low <= at + side * _STEP <= high:
+        after = at + side * _STEP
+        if profile.slope(np.exp([after]))[0] * side <= 0.0:
+            return _top(profile, min(at, after), max(at, after))
+        at = after
+    return float(np.exp(low)) if side < 0.0 else np.inf
+
+
+def _range(profile: Profile) -> tuple[float, float]:
+    return np.log(profile.largest * _LOWEST), np.log(profile.largest * _HIGHEST)
+
+
+def _top(profile: Profile, low: float, high: float) -> float:
+    """The root of the slope between two log shrinkages where it changes sign."""
+    return float(np.exp(brentq(lambda v: float(profile.slope(np.exp([v]))[0]), low, high)))
