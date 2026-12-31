@@ -1216,6 +1216,14 @@ class Splice:
                 f"got {type(tail).__name__}."
             )
         _check_tail(tail.family)
+        for role, piece in (("body", body), ("tail", tail)):
+            if piece._cluster is not None:
+                raise ValueError(
+                    f"NEON: a splice does not support cluster= (its {role} was made with "
+                    f"cluster={piece._cluster!r}): a cluster's rows lie on both sides of the threshold "
+                    "and nothing measures what the pieces share. Fit the piece alone, or leave "
+                    "cluster= out."
+                )
         _refuse_layer_exceedance(method, exceedance, exceedance_offset)
         if method == "split" and not (
             isinstance(exceedance, SuperGLM)

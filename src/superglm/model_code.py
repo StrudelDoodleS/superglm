@@ -34,6 +34,7 @@ from superglm._row_arrays import label_values
 from superglm.distributional.binding import _helper_names
 from superglm.distributional.families.zeros import _ZeroInflated
 from superglm.distributional.predictor import Predictor
+from superglm.distributional.shared_noise import refuse_shared
 from superglm.distributions import DISTRIBUTION_SHORTCUTS, resolve_distribution
 from superglm.features._spline_runtime import period_of
 from superglm.features.categorical import _BASE_POLICIES, Categorical
@@ -263,6 +264,7 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
 
 
 def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
+    refuse_shared(model, "to_python()")
     settings: dict[str, Any] = dict(model._fit_settings or {"method": "fit_reml"})
     method = settings.pop("method")
     state = None if model._model is None else model._model.fit_state

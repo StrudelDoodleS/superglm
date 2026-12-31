@@ -35,6 +35,7 @@ from superglm.distributional.inference import _identified
 from superglm.distributional.offsets import prediction_offsets, shape_fit_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
+from superglm.distributional.shared_noise import refuse_shared
 from superglm.distributional.splice import Splice, _aligned, _fit_piece
 from superglm.distributional.splice_levels import PieceLevels, factorised
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
@@ -968,6 +969,7 @@ def threshold_stability(
     warn_experimental("threshold_stability")
     z = _normal_quantile(level)
     tail = _splice_tail(tail)
+    refuse_shared(tail, "threshold_stability()")
     if tail is not None and not (
         isinstance(tail, SuperLSS) and isinstance(tail.family, GeneralizedParetoLSS)
     ):
