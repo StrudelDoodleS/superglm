@@ -66,8 +66,8 @@ By default `to_c()` writes each curve as its piecewise cubic polynomials. Pass `
 | What the header holds | each curve as its cubic pieces | each curve as a look-up table of whole numbers |
 | Distance to `predict()` | floating-point rounding | at most 0.05 on the scale of the linear predictor (the prediction itself for Gaussian identity; about 5 per cent under a log link), proved for every input, not sampled; the head states the actual largest gap (0.0401 here) |
 | Size of the example | 5 kB | 25 kB |
-| Time per row, 2 curves, one core, `-O2` | 12 ns | 7 ns |
-| Time per row, 10 curves | 59 ns | 31 ns |
+| Time per row, 2 curves, one core, `-O2` | 13 ns | 7 ns |
+| Time per row, 10 curves | 58 ns | 29 ns |
 
 Smaller `within=` means larger tables: halving the gap roughly doubles the number of cells. A header may hold at most about a million cells, else `to_c()` refuses with a message saying what to change.
 
