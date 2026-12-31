@@ -1763,6 +1763,7 @@ def _refresh_repaired_geometry(model, prior_working_weights, prior_selected_name
         if result is None or id(result) in updated:
             continue
         result.effective_df = effective_df
+        result.edf_rounding = float(inference.get("edf_rounding", 0.0))
         updated.add(id(result))
     model.__dict__["_fit_inference_info"] = inference
 

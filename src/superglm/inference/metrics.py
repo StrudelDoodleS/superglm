@@ -308,6 +308,7 @@ def _face_influence(profile: tuple, root: NDArray, W: NDArray):
         data_gram,
         projected.T @ projected,
         face,
+        len(W),
         partial(_centred_rows, rows, W),
         lambda: root,
     )
@@ -1066,7 +1067,7 @@ class ModelMetrics:
 
     @property
     def aicc(self) -> float:
-        """Small-sample corrected AIC (``inf`` when ``n - aic_df - 1 <= 4 * eps * n``)."""
+        """Small-sample corrected AIC (``inf`` unless ``n - aic_df - 1`` clears EDF rounding)."""
         return self._information_criteria["aicc"]
 
     def ebic(self, gamma: float = 0.5) -> float:
@@ -1818,6 +1819,7 @@ class ModelMetrics:
                 augmented[1:, 1:],
                 centered_data_gram,
                 S_active,
+                len(W),
                 partial(_centred_rows, X_a, W),
                 root,
             )

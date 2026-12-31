@@ -2295,6 +2295,7 @@ class _IRLSDirectFit(_IRLSDirectFitFields):
             converged=self.converged,
             phi=phi,
             effective_df=p_eff,
+            edf_rounding=final.edf_rounding,
             iteration_log=iteration_log,
             log_det_H=log_det_H,
             reml_hessian_rank=final.reml_hessian_rank,

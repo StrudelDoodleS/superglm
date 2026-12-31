@@ -29,7 +29,6 @@ from superglm.solvers.centered_system import (
     grouped_weighted_factor,
     null_column_error,
 )
-from superglm.solvers.dispersion import observation_count
 from superglm.solvers.irls_direct._centred import _system_offset_mean
 from superglm.solvers.pirls import REMLGeometrySummary
 from superglm.solvers.rank import (
@@ -68,15 +67,14 @@ if TYPE_CHECKING:
 class _IRLSDirectFinalGeometry:
     """What a finaliser returns: the retained model's geometry, which the fit publishes.
 
-    ``XtWX_beta`` is the data Gram ``return_xtwx`` returns (``X'WX`` centred, the block data
-    operator structured); ``XtWX_S_inv_beta`` the profiled slope inverse (structured: the
-    profiled factor); ``log_det_H`` and ``reml_hessian_rank`` the augmented Hessian's log
-    determinant and rank; ``reml_geometry_summary`` and ``retained_reml_decomposition`` the
-    centred O(p) REML summary and, when kept, its slope decomposition; ``p_eff`` the EDF (0
-    without fit statistics); ``rank_info`` the centred data-subspace metadata;
-    ``structured_factor`` the profiled factor the backend disclosure reads; ``centered_final``
-    and ``XtW1`` the centred final system and raw ``X'W1``. REML fields are empty or ``None``
-    without REML geometry, one route's fields ``None`` on the other; never the fit or a step.
+    ``XtWX_beta`` is the data Gram (``X'WX`` centred, or block operator structured);
+    ``XtWX_S_inv_beta`` the profiled slope inverse (structured: profiled factor); ``log_det_H``
+    and ``reml_hessian_rank`` the augmented Hessian's log determinant and rank;
+    ``reml_geometry_summary`` and ``retained_reml_decomposition`` the centred O(p) REML summary
+    and slope decomposition; ``p_eff`` and ``edf_rounding`` the EDF and its rounding error
+    (``0.0`` without fit statistics); ``rank_info`` the data-subspace metadata;
+    ``structured_factor`` the profiled factor; ``centered_final``, ``XtW1`` and ``face_inverse``
+    the centred final system, raw ``X'W1`` and lazy face inverse. Unused fields are ``None``.
     """
 
     XtWX_beta: NDArray | BlockSymmetricOperator | SumToZeroBlockOperator | NestedDataOperator
@@ -92,6 +90,7 @@ class _IRLSDirectFinalGeometry:
     XtW1: NDArray | None
     # Lazy slope inverse on an active constraint face, or None when no rule binds.
     face_inverse: Callable[[], NDArray] | None = None
+    edf_rounding: float = 0.0
 
 
 def _active_face_basis(held: NDArray) -> NDArray | None:
@@ -248,18 +247,19 @@ def _feature_edf(
     face: NDArray | None = None,
     inverse: NDArray | None = None,
     data_rows: Callable[[], NDArray] | None = None,
-    observations: float = math.inf,
+    *,
+    n: int,
 ) -> Influence:
-    """Return per-coefficient EDF, optional ``edf1`` and slope total for ``centered``.
+    """Return per-coefficient EDF, optional ``edf1``, slope total and rounding for ``centered``.
 
-    Off an active constraint face, calls :func:`influence_diagonals` (reusing ``inverse`` if
-    given, with lazy ``data_rows()`` for ``R'R = D``). On a face ``Z``, applies sparse ``Z``
-    to ``D`` and ``S`` and calls :func:`influence_on_face`, which uses
-    :func:`influence_on_basis` when ``qr_svd`` decided the face or :func:`edf_needs_rows`
-    triggers against ``observations``. Non-finite entries under subnormal working weights
-    recompute scaled, by ``J = diag(2^k_j)`` off a face (van der Sluis 1969) or one power of
-    two on one. ``factor(exponent)`` gives the augmented factor off a face or projected rows
-    on one at scale ``2^-exponent``; ``observations`` defaults to infinity without AICc.
+    ``n`` is the number of data rows. Off an active constraint face, calls
+    :func:`influence_diagonals` (reusing ``inverse`` if given, with lazy ``data_rows()`` for
+    ``R'R = D``). On a face ``Z``, applies sparse ``Z`` to ``D`` and ``S`` and calls
+    :func:`influence_on_face`, which delegates to :func:`influence_on_basis` when ``qr_svd``
+    decided the face or :func:`edf_needs_rows` triggers. Non-finite entries under subnormal
+    working weights recompute scaled, by ``J = diag(2^k_j)`` off a face (van der Sluis 1969) or
+    one power of two on one. ``factor(exponent)`` returns the augmented factor off a face or
+    projected rows on one at scale ``2^-exponent``.
     """
     root = partial(centered_penalty_factor, centered)
     parts = centered.data_gram, centered.penalty
@@ -267,13 +267,13 @@ def _feature_edf(
         if face is None:
             inverse = decomposition.pseudo_inverse() if inverse is None else inverse
             found = influence_diagonals(
-                decomposition, inverse, *parts, data_rows, root, observations
+                decomposition, inverse, *parts, n=n, data_rows=data_rows, root=root
             )
         else:
             basis = sp.csr_array(face)  # nearly all unit vectors
             data, penalty = (basis.T @ part @ basis for part in parts)
             rows = partial(factor, 0)
-            found = influence_on_face(decomposition, data, penalty, face, rows, root, observations)
+            found = influence_on_face(decomposition, data, penalty, face, n, rows, root)
     if np.all(np.isfinite(found.edf)):
         return found
     hessian = centered.hessian
@@ -290,16 +290,16 @@ def _feature_edf(
         if equilibrated is None:
             equilibrated = decompose_factor(np.ldexp(factor(0), shift[None, :]))
         scaled_parts = (np.ldexp(part, pair) for part in parts)
-        return influence_diagonals(equilibrated, equilibrated.pseudo_inverse(), *scaled_parts)
+        return influence_diagonals(equilibrated, equilibrated.pseudo_inverse(), *scaled_parts, n=n)
     exponent = math.frexp(largest)[1]
     scaled = decompose_gram_if_authoritative(
         _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
     )
     if scaled is None:
-        return influence_on_basis(factor(exponent), root(exponent), face)
+        return influence_on_basis(factor(exponent), root(exponent), face, n)
     data, penalty = (np.ldexp(part, -exponent) for part in (data, penalty))
     rows, root = partial(factor, exponent), partial(root, exponent)
-    return influence_on_face(scaled, data, penalty, face, rows, root, observations)
+    return influence_on_face(scaled, data, penalty, face, n, rows, root)
 
 
 def _retained_rank_info(
@@ -310,6 +310,7 @@ def _retained_rank_info(
     feature_edf1: NDArray | None,
     *,
     slope_edf: float,
+    edf_rounding: float,
     dm: DesignMatrix,
     groups: list[GroupSlice],
     p: int,
@@ -423,6 +424,7 @@ def _retained_rank_info(
         ),
         feature_edf1=feature_edf1,
         slope_edf=slope_edf,
+        edf_rounding=edf_rounding,
         covariance_policy="rule_free",
     )
 
@@ -580,7 +582,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
             )
         )
         hessian_rank = augmented_rank if face_rank is None else face_rank
-        feature_edf, feature_edf1, slope_edf = _feature_edf(
+        feature_edf, feature_edf1, slope_edf, edf_rounding = _feature_edf(
             centered_final,
             hessian_rank,
             augmented_factor if face is None else projected_rows,
@@ -588,9 +590,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
             # off a face, the inverse the REML geometry formed
             inverse=XtWX_S_inv_beta if face is None else None,
             data_rows=data_rows,
-            observations=observation_count(
-                fit._physical_weights, weight_semantics=fit.weight_semantics
-            ),
+            n=dm.n,
         )
         feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
         p_eff = 1.0 + slope_edf
@@ -605,6 +605,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
             feature_edf,
             feature_edf1,
             slope_edf=slope_edf,
+            edf_rounding=edf_rounding,
             dm=dm,
             groups=fit.groups,
             p=fit.p,
@@ -625,7 +626,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
             if _defer_rank_info is not None:
                 _defer_rank_info.append(retained_rank_info)
     else:
-        p_eff, face_inverse = 0.0, None
+        p_eff, edf_rounding, face_inverse = 0.0, 0.0, None
         rank_info = None
     fit.recorder.finalize_time(_t0)
     return _IRLSDirectFinalGeometry(
@@ -636,6 +637,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
         reml_geometry_summary=reml_geometry_summary,
         retained_reml_decomposition=retained_reml_decomposition,
         p_eff=p_eff,
+        edf_rounding=edf_rounding,
         rank_info=rank_info,
         structured_factor=None,
         centered_final=centered_final,

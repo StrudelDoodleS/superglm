@@ -56,7 +56,7 @@ from superglm.solvers.clip_rows import (
     note_solve,
     published_rows,
 )
-from superglm.solvers.dispersion import hat_diagonal, observation_count, training_divisor
+from superglm.solvers.dispersion import hat_diagonal, training_divisor
 from superglm.solvers.irls_state import (
     _evaluate_irls_state,
     _irls_objective_relative_change,
@@ -414,6 +414,9 @@ class PIRLSResult:
     solver_phi: float | None = None
     # Ratio from ``dispersion.training_divisor`` used for ``phi``, or ``None`` for the classical divisor.
     pearson_divisor_ratio: float | None = None
+    # Rounding error carried by ``effective_df``; ``0.0`` where nothing is penalised (whole rank)
+    # and on paths without quadratic EDF rounding (structured, proximal BCD without curvature).
+    edf_rounding: float = 0.0
     # ``phi`` is the scale standard errors, intervals and Wald tests read (Pearson's
     # estimate, or 1 for a known scale). ``phi_likelihood`` is the scale densities read and
     # variance components pair with lambda (the REML profile, or ML at the fitted mean);
@@ -2438,16 +2441,16 @@ def _fit_pirls_inner(
     group_edf = {group.name: 0.0 for group in groups}
 
     if has_inference_curvature:
-        selected_edf, selected_edf1, slope_edf = influence_diagonals(
+        selected_edf, selected_edf1, slope_edf, edf_rounding = influence_diagonals(
             augmented_rank,
             augmented_rank.pseudo_inverse(),
             centered.data_gram,
             centered.penalty,
+            selected_dm.n,
             lambda: grouped_weighted_factor(
                 selected_dm, W_final, center=centre, center_lo=centre_lo
             ),
             penalty_rows or (lambda: penalty_factor(centered.penalty)),
-            observation_count(weights, weight_semantics=weight_semantics),
         )
         selected_edf[np.abs(selected_edf) < 100.0 * np.finfo(float).eps] = 0.0
         feature_edf[selected_columns] = selected_edf
@@ -2458,7 +2461,7 @@ def _fit_pirls_inner(
         ):
             group_edf[original_group.name] = float(np.sum(selected_edf[selected_group.sl]))
     else:
-        selected_edf1, slope_edf = augmented_rank.solved_shares(), None
+        selected_edf1, slope_edf, edf_rounding = augmented_rank.solved_shares(), None, 0.0
         # Breheny & Huang (2009) group-lasso EDF.  ``p_g`` reads
         # ``GroupSlice.penalty_size``, as the ``sqrt(p_g)`` weight does.  The
         # per-column share divides by the emitted width, so the columns sum
@@ -2501,6 +2504,7 @@ def _fit_pirls_inner(
         feature_edf=feature_edf,
         feature_edf1=feature_edf1,
         slope_edf=slope_edf,
+        edf_rounding=edf_rounding,
         group_edf=group_edf,
         objective_loss=None,
         covariance_policy="rule_free",
@@ -2535,6 +2539,7 @@ def _fit_pirls_inner(
         phi=phi,
         pearson_divisor_ratio=divisor_ratio,
         effective_df=p_eff,
+        edf_rounding=edf_rounding,
         iteration_log=iteration_log if record_diagnostics else None,
         rank_info=rank_info,
         state_id=retained.state_id,

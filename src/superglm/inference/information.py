@@ -35,13 +35,16 @@ class CountedParameters:
     cost cannot be recovered. ``family`` names the family parameters estimated
     by the fit (1 each). ``held`` is the ``effective_df`` of terms held in an
     editor refit's offset, or ``None`` for an earlier-release offset refit that
-    did not record it.
+    did not record it. ``rounding`` is the rounding error carried by ``fit``
+    plus that of any terms held from a source fit (``0.0`` when nothing is
+    penalised).
     """
 
     fit: float
     smoothing: Mapping[str, float] | None = None
     family: tuple[str, ...] = ()
     held: float | None = 0.0
+    rounding: float = 0.0
 
     @property
     def aic_df(self) -> float:
@@ -65,19 +68,14 @@ class CountedParameters:
         }
 
 
-# The parameter count sums rounded shares. Where the true count is a whole number, that sum
-# stays within 2 eps * size of the truth, so spare room below twice that has no resolved sign.
-_SPARE_ROUNDING = 4.0 * np.finfo(np.float64).eps
-
-
 def information_criteria(
     log_likelihood: float, counted: CountedParameters, size: float
 ) -> dict[str, float]:
     """Compute ``aic``, ``bic`` and ``aicc`` from ``log_likelihood`` and ``counted``.
 
     ``size`` is the weight contract's observation count (``dispersion.observation_count``).
-    ``aicc`` is ``inf`` whenever the spare room ``size - counted.aic_df - 1`` is at or below
-    ``_SPARE_ROUNDING * size`` (``4 * eps * size``), where rounding leaves no resolved sign.
+    ``aicc`` is ``inf`` unless the spare room ``size - counted.aic_df - 1`` exceeds
+    ``counted.rounding``.
     """
     df = counted.aic_df
     aic = -2.0 * log_likelihood + 2.0 * df
@@ -86,7 +84,7 @@ def information_criteria(
         "aic": float(aic),
         "bic": float(-2.0 * log_likelihood + np.log(size) * counted.bic_df),
         "aicc": float(aic + 2.0 * df * (df + 1.0) / spare)
-        if spare > _SPARE_ROUNDING * size
+        if spare > counted.rounding
         else float("inf"),
     }
 
@@ -118,6 +116,7 @@ def counted_parameters(model) -> CountedParameters:
         _smoothing_shares(model, carried),
         family,
         carried.get("held", None if hasattr(model, "_editor_offset") else 0.0),
+        model.result.edf_rounding + carried.get("rounding", 0.0),
     )
 
 
@@ -189,9 +188,11 @@ def carry_estimates(source, target, y=None, *, offset: Collection = ()) -> None:
     ``target`` is either a shallow revision copy about to have its coefficients
     modified or a library-built refit on ``y``. Carries every held positive
     smoothing parameter not re-searched by ``target``, any estimated family size
-    or power, and the ``effective_df`` of terms moved into ``offset``. Records
-    empty estimates when ``source`` is unfitted or ``y`` does not begin with
-    ``source``'s training responses.
+    or power, the ``effective_df`` of terms moved into ``offset``, and the EDF
+    ``rounding`` of held terms: a revision keeps the rounding of terms held
+    earlier, while moving terms into ``offset`` adds ``source``'s own
+    (``counted.rounding``). Records empty estimates when ``source`` is unfitted
+    or ``y`` does not begin with ``source``'s training responses.
     """
     guard = getattr(source, "_fit_geometry_guard", None)
     others = y is not None and guard is not None and not guard.begins(y)
@@ -207,7 +208,11 @@ def carry_estimates(source, target, y=None, *, offset: Collection = ()) -> None:
         )
     shares = _held_shares(source, target, counted.smoothing, offset)
     family = tuple(name for name in counted.family if name in _PROFILED)
-    fit_method.carry(target, smoothing=shares, family=family, held=held)
+    # A revision keeps the rounding of terms held earlier; moving terms into ``offset`` adds
+    # ``source``'s own (``counted.rounding``).
+    rounding = fit_method.carried_estimates(source).get("rounding", 0.0)
+    rounding = counted.rounding if offset else rounding
+    fit_method.carry(target, smoothing=shares, family=family, held=held, rounding=rounding)
 
 
 def _held_shares(source, target, shares: Mapping | None, offset) -> Mapping[str, float] | None:
