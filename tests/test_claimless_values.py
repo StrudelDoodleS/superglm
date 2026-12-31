@@ -781,6 +781,103 @@ def test_a_distributional_fit_names_a_curve_s_end_without_claims(kind):
     np.testing.assert_array_equal(np.isnan(np.ravel(error)), gone)
 
 
+def _by_engine(engine, name, term, X, y):
+    """NEON: The two engines' fit of one term, and what it said of separation."""
+    from superglm import SuperLSS
+    from superglm.distributional import PoissonLS
+
+    if engine == "SuperGLM":
+        model = SuperGLM(family="poisson", features={name: term}, selection_penalty=0.0)
+    else:
+        model = SuperLSS(PoissonLS(), mean={name: term})
+    said = said_by(lambda: model.fit(X, y))[1]
+    return model, [told for told in said if type(told) is SeparationWarning]
+
+
+def _set_by_hand(model, level, X, y):
+    """NEON: ``model`` with 0.9 set at one level or knot of its only term."""
+    from superglm.editor import EditorSession
+
+    session = EditorSession.from_model(model, train_data=(X, y))
+    ((name, term),) = session._terms.items()
+    session.set_values(name, [list(term.levels or term.x).index(level)], [np.log(0.9)])
+    return said_by(session.to_model)[0]
+
+
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+def test_two_ends_of_a_curve_are_two_ranges(engine):
+    """NEON: Nobody under 30 or over 78 has a claim: each end is told under its own name, also once
+    saved, and one set by hand leaves the other's warning."""
+    X, y, high, own, _ = _runs_off("range")
+    low = (X["age"] < 30).to_numpy()
+    y[low] = 0.0
+    model, said = _by_engine(engine, "age", own, X, y)
+    ends = {"age' 18 to 29": low, "age' 79 to 89": high}
+    assert [all(end in str(told) for end in ends) for told in said] == [True]
+    saved, edited = pickle.loads(pickle.dumps(model)), _set_by_hand(model, 89.0, X, y)
+    for fitted, left in ((model, [*ends]), (saved, [*ends]), (edited, [*ends][:1])):
+        for rows in (low, high, ~low & ~high):
+            told = " ".join(str(one) for one in said_by(lambda r=rows: fitted.predict(X[r]))[1])
+            assert [end for end in ends if end in told] == [e for e in left if ends[e] is rows]
+            assert bool(told) == any(ends[end] is rows for end in left)
+    if engine == "SuperGLM":
+        payload, _ = said_by(lambda: model.rating_table_payload(X, y))
+        assert payload.main_effects[0].note.startswith("Not estimates: 18, 89. ")
+
+
+@pytest.mark.parametrize("engine", ["SuperGLM", "SuperLSS"])
+@pytest.mark.parametrize("dead", [("none",), ("e", "none")])
+def test_a_level_set_by_hand_leaves_the_others_as_they_were(dead, engine):
+    """NEON: "e" is on the curve and "none" beside it."""
+    X, y, _, _, _ = _runs_off("pieces")
+    X.loc[::5, "band"] = "none"
+    band, basis = X["band"].to_numpy(), Piecewise(breaks=list("bcd"))
+    y = np.where(np.isin(band, dead), 0.0, y + 1.0)
+    own = OrderedCategorical(order=list("abcde"), base="b", specials=["none"], basis=basis)
+    model, _ = _by_engine(engine, "band", own, X, y)
+    for level in dead:
+        edited = _set_by_hand(model, level, X, y)
+        for other in ("a", "e", "none"):
+            rows = X[band == other]
+            told = said_by(lambda rows=rows: edited.predict(rows))[1]
+            (_, error), _ = said_by(lambda rows=rows: edited.predict_link(rows, se_fit=True))
+            left = other in dead and other != level
+            assert [type(one) for one in told] == [SeparationWarning] * left
+            assert np.isnan(np.ravel(error)).all() == left
+
+
+def test_blank_rows_are_read_from_the_centre_of_the_table():
+    """NEON: Blank rows and those at 2 have two claims each, so they read alike in every report."""
+    X = pd.DataFrame({"age": np.tile([0.0, 1.0, 2.0, 3.0, 4.0, np.nan], 60)})
+    y = np.tile([1.0, 1.0, 2.0, 4.0, 0.0, 2.0], 60)
+    own = Piecewise([1.0, 2.0, 3.0], base=2.0, missing="level")
+    model = SuperGLM(family="poisson", features={"age": own}, selection_penalty=0.0)
+    said_by(lambda: model.fit(X, y))
+    report = model.term_inference("age", centering="mean")
+    table = model.relativities(with_se=True, centering="mean")["age"]
+    blank = report.missing.relativity, report.missing.se_log_relativity
+    of_table = [table[column].iloc[5] for column in ("relativity", "se_log_relativity")]
+    np.testing.assert_allclose(blank, of_table)
+    np.testing.assert_allclose([blank[0], report.relativity[2]], 2 / 8**0.25, rtol=1e-6)
+
+
+@pytest.mark.parametrize("rule, runs", [("decreasing", True), ("increasing", False)])
+def test_a_distributional_fit_reads_the_rules_of_a_curve(rule, runs):
+    """NEON: A curve that must fall runs off where nobody has a claim, one that must rise stays."""
+    X, y, gone, _, _ = _runs_off("range")
+    own = Piecewise(breaks=[30.0, 60.0, 78.0], constraint=getattr(Constraint.fit, rule))
+    model, said = _by_engine("SuperLSS", "age", own, X, y)
+    assert ["'mean:age' 79 to 89" in str(told) for told in said] == [True] * runs
+    assert (model.predict(X[gone]).max() < 1e-3) == runs
+
+
+def test_the_intercept_s_note_names_the_term_whose_base_has_no_claims():
+    X, y, _, _, _ = _runs_off("pieces")
+    own = OrderedCategorical(order=list("abcde"), base="e", basis=Piecewise(breaks=list("bcd")))
+    model, _ = _by_engine("SuperLSS", "band", own, X, y)
+    assert "The intercept depends on separated 'band' e." in str(model.summary())
+
+
 def _one_group_beside(base, bounds, method):
     """NEON: The mean-centred table and warnings of ``g`` capped at ``bounds``; its last level has
     claims only on rows at "A" of ``h``, where no other level is seen."""

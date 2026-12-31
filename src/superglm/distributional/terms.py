@@ -2041,6 +2041,7 @@ def _size_note(prepared: _PreparedTermTest, state: Any, size: float) -> str:
 
 
 def _separated_intercept_note(fitted: Any, parameter: str, origin: NDArray) -> str:
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
     from superglm.model.separated_levels import (
         intercept_moves,
         separated_labels,
@@ -2065,11 +2066,13 @@ def _separated_intercept_note(fitted: Any, parameter: str, origin: NDArray) -> s
         if flags.width - 1 in block.free:
             names += map(repr, block.terms - compiled.specs.keys() or block.terms)
     for its in separated_sets_of(compiled.specs, compiled.interaction_specs):
-        if 0 not in its.places:
+        moved = sum(origin[place] * by for place, by in its.places.items())
+        if abs(moved) <= PREDICTION_TOLERANCE * sum(map(abs, its.places.values())):
             continue
         own = its.terms[0] if len(its.terms) == 1 else None
-        labels = its.labels or separated_labels(compiled.specs.get(own))
-        names += labels if own is None else [f"{own!r} {label}" for label in labels]
+        base = getattr(compiled.specs.get(own), "_base_level", "")
+        names += its.labels if own is None else [f"{own!r} {at}" for at in its.labels or [base]]
+    names = list(dict.fromkeys(names))
     return f"SEP: The intercept depends on separated {', '.join(names)}."
 
 

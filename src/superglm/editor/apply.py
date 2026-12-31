@@ -12,7 +12,6 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._weight_units import likelihood_scale
-from superglm.diagnostics.separation import is_free_curve
 from superglm.editor.controls import _term_coefficients, point_sizes
 from superglm.editor.display import display_for, is_edited, transform_for_link, unit_tolerance
 from superglm.editor.errors import EditorValueError, no_quote_message
@@ -41,7 +40,7 @@ from superglm.model.fit_state import (
     publish_revised_coefficients,
     without_rows,
 )
-from superglm.model.separated_levels import predicted_ranges, separated_labels
+from superglm.model.separated_levels import release_hand_set
 from superglm.solvers.dispersion import model_weight_semantics
 from superglm.solvers.mode_score import linear_predictor
 
@@ -387,26 +386,10 @@ def scored_curve(model, name: str, x) -> NDArray[np.float64]:
 
 
 def _release_hand_set(spec, term: EditableTerm, name, groups) -> None:
-    """Clear separation records on values edited by hand so they are scored as user-supplied.
-
-    NEON: A curve's own directions go once every level they move, or a knot on its range, is set.
-    """
-    held = separated_labels(spec)
-    if isinstance(spec, Numeric):
-        vars(spec).pop("_separated_levels_at_fit", None)
-    elif held:
-        grouping, own = getattr(spec, "_grouping", None), hand_set(term)
-        members = {} if grouping is None else grouping.group_to_originals
-        spec._separated_levels_at_fit = tuple(
-            label for label in held if own.isdisjoint(map(str, members.get(label, [label])))
-        )
+    """Clear separation records on values edited by hand so they are scored as user-supplied."""
     moved = np.asarray(term.edited_log_effect != term.original_log_effect)
-    at = None if term.x is None or term.levels else np.asarray(term.x)[moved]
-    ranges = {} if at is None else predicted_ranges(groups, name, spec, at)
-    if ranges or (held and is_free_curve(spec) and not separated_labels(spec)):
-        spec._separated_sets_at_fit = tuple(
-            its for its in spec._separated_sets_at_fit if its.terms != (name,)
-        )
+    at = np.zeros(0) if term.x is None or term.levels else np.asarray(term.x)[moved]
+    release_hand_set(groups, name, spec, at, hand_set(term))
 
 
 def model_for_split_scoring(model, terms: dict[str, EditableTerm], dataset=None):

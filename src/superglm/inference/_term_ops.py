@@ -179,6 +179,8 @@ class _TermReport:
 
     def missing(self, found: TermInference) -> MissingLevel:
         """Build the ``MissingLevel`` matching ``found``'s reporting scale and uncertainty."""
+        from superglm.model.separated_levels import level_flags
+
         if found.levels is not None:
             at = [str(level) for level in found.levels].index(LEVEL)
             errors = found.se_log_relativity
@@ -203,7 +205,12 @@ class _TermReport:
             else (self.Cov_active, cast(list, self.active_groups_cov)),
             determines=self.determines,
         )
-        value, se = level(centre=found.x if found.centering_mode == "mean" else None)
+        over = found.x if found.centering_mode == "mean" else None
+        if over is not None:  # NEON: The rows the table itself is centred on.
+            of = self.groups, self.specs, self.interaction_specs, self.name, over
+            centre_on = level_flags(*of)[1]
+            over = over if centre_on is None else over[centre_on]
+        value, se = level(centre=over)
         blank = self.spec._blank
         slope = blank.fitted and found.kind == "numeric"
         beside = level(centre=blank.row[:1]) if slope else None

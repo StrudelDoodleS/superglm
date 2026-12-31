@@ -43,6 +43,7 @@ from superglm.diagnostics.separation import (
     format_separation_message,
     is_free_curve,
     level_lines,
+    rule_rows,
     scan_categorical_term,
     scan_interaction_term,
     scan_levels,
@@ -64,7 +65,6 @@ from superglm.distributional.layout import StackedLayout
 from superglm.distributional.observation import LEFT_CENSORED, RIGHT_CENSORED, ResponseBounds
 from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features import interaction
-from superglm.features.constraint import rules_of
 from superglm.features.driven_curves import driven_curves, predicted_on_driven
 from superglm.features.interaction import CategoricalInteraction
 from superglm.features.missing import BLOCK, numbers_of, valued
@@ -489,7 +489,7 @@ def scan_predictor_separation(
                 beside
                 or isinstance(spec, Numeric | None)
                 or is_free_factor(spec)
-                or (is_free_curve(spec) and not any(r.mode == "fit" for r in rules_of(spec)))
+                or is_free_curve(spec)
             )
         free.append(~blocked)
         # For class families, test this class against all others, then the reference against all others.
@@ -507,6 +507,7 @@ def scan_predictor_separation(
                 predictor_boundaries,
                 blocked,
                 halfway=True,
+                rules=rule_rows(predictor.compiled.groups, len(blocked)),
             )
             for read in reads
         ]
