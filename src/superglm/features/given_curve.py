@@ -548,19 +548,27 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
     """
     from superglm.features.ordered_categorical import _declared_matcher
 
-    if not rules_of(spec).against:
+    against = next((rule.against for rule in rules_of(spec) if rule.against is not None), None)
+    if against is None:
         return np.zeros((2, len(levels)))
-    logs = spec._given or {}
+    logs, grouping = spec._given or {}, spec._grouping
+    members = {} if grouping is None else grouping.group_to_originals
+    originals = {} if grouping is None else grouping.original_to_group
     # A grouping holds its members' labels as text.
-    match = _declared_matcher(list(logs), numeric_strings=spec._grouping is not None)
-    members = {} if spec._grouping is None else spec._grouping.group_to_originals
+    match = _declared_matcher(list(logs), numeric_strings=grouping is not None)
+
+    def known(names: Iterable[Hashable]) -> list[float]:
+        return [logs[own] for own in map(match, names) if own in logs]
+
+    if None in against.levels and not known(originals.keys() - members.keys()):
+        # A table that names no level merged into another is by the merged levels' names.
+        members, originals = {}, {}
     least, most = np.full((2, len(levels) + 1), np.nan)
     for i, level in enumerate((*levels, spec._base_level)):
-        # A group may bear another level's name, so its own counts only where no member has a value.
-        for names in (members.get(level, ()), (level,)):
-            if known := [logs[own] for own in map(match, names) if own in logs]:
-                least[i], most[i] = min(known), max(known)
-                break
+        # A group's own name counts only where no member has a value and no other level bears it.
+        own = () if level in originals else (level,)
+        if values := known(members.get(level, ())) or known(own):
+            least[i], most[i] = min(values), max(values)
     return np.array([most[:-1] - least[-1], least[:-1] - most[-1]])
 
 

@@ -527,10 +527,11 @@ def _levels(constraint, base="A", data=None, **kwargs):
     return sg.SuperGLM(family="poisson", terms=[term]).fit(*(data or _areas(2, EFFECTS)))
 
 
-def _ordered(constraint, base="A", data=None):
+def _ordered(constraint, base="A", data=None, **kwargs):
     spline = sg.Spline(kind="cr", n_knots=3, constraint=constraint)
-    features = {"area": sg.OrderedCategorical(order=list("ABCDE"), basis=spline, base=base)}
-    return sg.SuperGLM(family="poisson", features=features).fit(*(data or _areas(2, EFFECTS)))
+    term = sg.OrderedCategorical(order=list("ABCDE"), basis=spline, base=base, **kwargs)
+    model = sg.SuperGLM(family="poisson", features={"area": term})
+    return model.fit(*(data or _areas(2, EFFECTS)))
 
 
 def _table(model):
@@ -578,6 +579,32 @@ def test_a_group_may_bear_the_name_of_another_groups_level():
         fitted = _levels(cap, grouping=sg.collapse_levels(levels, groups=groups))
         tables.append(_table(fitted)[["A", *names]].to_numpy())
     np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+
+
+def test_a_group_of_new_levels_is_free_whatever_its_name():
+    """Last year had neither B nor C, so nothing holds their group, even one named after its D."""
+    levels, kept = _areas(2, EFFECTS)[0]["area"], {level: EFFECTS[level] for level in "ADE"}
+    old, tables = _levels(None, data=_areas(1, kept)), []
+    for names in (("BC", "DE"), ("D", "E")):
+        groups = dict(zip(names, (["B", "C"], ["D", "E"]), strict=True))
+        cap = C.cap(0.8, 1.25, against=old)
+        with pytest.warns(UserWarning, match=rf"no relativity for \['{names[0]}'\]"):
+            fitted = _levels(cap, grouping=sg.collapse_levels(levels, groups=groups))
+        tables.append(_table(fitted)[["A", *names]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+
+
+@pytest.mark.parametrize("fit", [_levels, _ordered])
+def test_a_table_may_give_the_groups_by_their_new_names(fit):
+    """No level merged into another is in the table, so its "B" is the group of C and D."""
+    levels, tables = _areas(2, EFFECTS)[0]["area"], []
+    for names in (("AB", "CD"), ("A", "B")):
+        groups = dict(zip(names, (["A", "B"], ["C", "D"]), strict=True))
+        cap = C.cap(0.95, 1.05, against=dict(zip([*names, "E"], (1.0, 0.8, 1.1), strict=True)))
+        grouping = sg.collapse_levels(levels, groups=groups)
+        tables.append(_table(fit(cap, base=names[0], grouping=grouping))[[*names, "E"]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+    assert tables[1][1] == pytest.approx(0.8 * 1.05) and tables[1][2] == pytest.approx(1.1 * 0.95)
 
 
 def test_a_level_with_no_rows_last_year_is_free():
