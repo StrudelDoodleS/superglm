@@ -293,6 +293,16 @@ def _editor(side: Side) -> np.ndarray:
     return np.array([row["cost"] for row in worst["rows"]])
 
 
+def _updated(side: Side) -> np.ndarray:
+    """A Gaussian fit on the first rows, then an update from the others."""
+    first, features = len(side.y) // 2, _features(side.name)
+    del features["age"]  # Its shape rule is one that update() does not support.
+    model = sg.SuperGLM(family="gaussian", features=features)
+    model.fit_reml(side.X[:first], side.y[:first], offset=side.o[:first])
+    model.update(side.X[first:], side.y[first:], offset=side.o[first:])
+    return model.predict(side.V, offset=side.ov)
+
+
 #: Each case: the entry points it walks, and a reading of what it returns.
 CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
     "fit": (
@@ -300,6 +310,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
         lambda s: s.fresh().fit(s.X, s.y, offset=s.o).predict(s.V, offset=s.ov),
     ),
     "fit_reml": (("SuperGLM.fit_reml",), lambda s: s.model.predict(s.V, offset=s.ov)),
+    "update": (("SuperGLM.update",), _updated),
     "fit_path": (
         ("SuperGLM.fit_path",),
         lambda s: s.fresh().fit_path(s.X, s.y, offset=s.o, n_lambda=3).deviance_path,

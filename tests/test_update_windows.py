@@ -328,6 +328,17 @@ def test_weights_of_zero_are_weights(book):
     assert "sample_weight=sample_weight" in found.to_python()
 
 
+def test_twenty_copies_are_not_thin(book):
+    """20 of 154 copies: their share of the weight times the weight rounds to less than 20."""
+    assert 20 / 154 * 154 < 20
+    row = np.arange(154)
+    frame = book.frame[:154].assign(f=np.where(row >= 134, "w", np.where(row % 7 < 4, "u", "v")))
+    model = sg.SuperGLM(family="gaussian", terms=[cat("f", base="u")], weight_semantics="frequency")
+    found = model.fit_reml(frame[:140], book.y[:140]).update(frame[140:], book.y[140:154])
+    level = next(row for row in found.summary()._coef_rows if row.name == "f[w]")
+    assert level.level_n_obs == 20 and not level.quasi_separated
+
+
 def test_an_offset_smooth_takes_a_single_row(book):
     def model():
         smooth = sg.offset_smooth(knots=[-0.1, 0.1], boundary=(-1, 1))

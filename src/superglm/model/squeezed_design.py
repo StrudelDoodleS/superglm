@@ -257,7 +257,7 @@ def _experience(
     It is what ``inference.coef_tables._level_diagnostics`` reads off the design of real rows.
     """
     mass = fade @ rows.mass
-    table = np.stack([rows.plain.sum(axis=0), fade @ rows.plain, fade @ rows.heavy / mass])
+    table = np.stack([rows.plain.sum(axis=0), fade @ rows.plain, fade @ rows.heavy])
     table = table[:, : layout.width]
     table[0] += rows.given[:, 1:].sum(axis=0)
     averaging = [at for name, at in layout.blanks.items() if not has_level(layout.first(name))]
@@ -268,9 +268,10 @@ def _experience(
         if part.block.kind == "levels" and (
             isinstance(spec, Categorical) or not _mixes_blanks(spec)
         ):
-            count, faded, share = part.columns
-            thin = is_thin(share * size if copies else faded, share * size)
-            each = zip(count.astype(int).tolist(), share.tolist(), thin.tolist(), strict=True)
+            count, faded, weight = part.columns
+            thin = is_thin(weight if copies else faded, weight * (size / mass))
+            share = (weight / mass).tolist()
+            each = zip(count.astype(int).tolist(), share, thin.tolist(), strict=True)
             found[part.block.group.name] = dict(enumerate(each))
     return found
 
