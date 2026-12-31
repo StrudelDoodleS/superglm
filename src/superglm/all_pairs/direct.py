@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+import numpy.random
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 from scipy.linalg import cho_factor, cho_solve, eigh
