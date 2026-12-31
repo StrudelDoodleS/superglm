@@ -159,16 +159,17 @@ def require_time_order(column: Hashable, labels, asked: str) -> None:
     if not _in_time_order(labels):
         raise ValueError(
             f"{asked} orders the labels of {column!r}, and text values such as {str(labels[0])!r} "
-            "do not sort in time NEON: or two of them name one time; convert the column with "
+            "do not sort in time or two values name the same time. Convert the column with "
             "pandas.to_datetime or use numeric dates."
         )
 
 
 def _in_time_order(labels) -> bool:
-    """Return whether sorted labels are time-ordered (numbers, dates, or ISO 8601 strings).
+    """Return whether sorted labels are strictly time-ordered (numbers, dates or ISO 8601 text).
 
-    NEON: Two texts for one time, such as ``2025-01-03`` and ``2025-01-03T00:00``, are not. Texts
-    with an offset are compared as times, so one zone's texts may cross a change of its clocks.
+    Distinct strings that parse to the same instant (such as ``2025-01-03`` and
+    ``2025-01-03T00:00``) return ``False``. Strings with UTC offsets are compared as instants,
+    so timestamps from one time zone remain valid across a clock change.
     """
     if not any(isinstance(label, str) for label in labels):
         return True

@@ -1158,8 +1158,7 @@ def test_run_cv_job_puts_the_hand_edits_back_on_every_fold(cv_frame, cv_fit, fit
 
 
 def test_run_cv_replays_a_walk_forward_by_updates_and_refuses_what_update_does():
-    """NEON: a result of ``fit_mode="update"``: same folds, same updates, same scores; with a hand
-    edit put back; and a model ``update()`` does not take is refused with its reason."""
+    """Run CV replays ``fit_mode="update"`` folds and edits, and refuses unsupported models."""
     from superglm.editor.cv import capture_cv_run, run_cv, run_cv_reason
 
     rng = np.random.default_rng(7)
@@ -1194,7 +1193,7 @@ def test_run_cv_replays_a_walk_forward_by_updates_and_refuses_what_update_does()
 
 
 def test_run_cv_replays_a_walk_over_the_dates_given_as_groups():
-    """NEON: The model names no ``cluster=``, so the result has to keep the dates of its rows."""
+    """Run CV replays an expanding ``groups=`` walk on a model without ``cluster=``."""
     from superglm.editor.cv import capture_cv_run, run_cv
 
     rng = np.random.default_rng(8)

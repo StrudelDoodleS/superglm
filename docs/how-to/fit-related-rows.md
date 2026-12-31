@@ -174,7 +174,7 @@ Where only two or three groups tell two columns apart — two treatments that ne
 - **`fit_ncv()`:** holds out whole groups unless you say otherwise; its standard errors, confidence bands and p-values use the groups too. With `horizon=`, pass `cv=` or `neighbours=` with the gap you want (see [Choose smoothing by held-out prediction](choose-smoothing-by-holdout.md)).
 - **`model.sandwich_covariance(cluster=...)`:** computes sandwich standard errors (error estimates from the observed spread between groups) on a finished fit, correcting the errors while leaving its smoothing alone.
 - **Model options:** `discrete=True`, weights, offsets and every family of `SuperGLM` work with `cluster=`.
-- **`cross_validate`:** leaves the splitting to you. Hold whole groups out (`groups=` with a group splitter), and with `horizon=` leave a gap of that many labels between the rows a fold is fitted on and those it is scored on. NEON: facts: for dates, `cv=sg.WalkForward(test=21, train=750)` does both: it reads the `cluster=` column, never cuts a date in two and leaves `horizon - 1` dates out; see [Test a forecast over time](test-a-forecast-over-time.md).
+- **`cross_validate`:** leaves the splitting to you. Hold whole groups out (`groups=` with a group splitter), and with `horizon=` leave a gap of `horizon - 1` labels between the rows a fold is fitted on and those it is scored on. For dates, `cv=sg.WalkForward(test=21, train=750)` handles both: it reads the `cluster=` column, keeps every date whole and leaves `horizon - 1` dates out between training and test (see [Test a forecast over time](test-a-forecast-over-time.md)).
 
 ## What is not available yet
 

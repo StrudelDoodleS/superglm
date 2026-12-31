@@ -890,7 +890,7 @@ def test_the_nightly_update_guide_runs(tmp_path, monkeypatch):
 
 
 def test_the_forecast_over_time_guide_runs():
-    """NEON: Execute every Python block in order; the leak it shows is there, and gone with the gap."""
+    """Execute every Python block in the forecast guide and confirm the gap removes the leak."""
     path = _ROOT / "docs/how-to/test-a-forecast-over-time.md"
     made = {"__name__": "__main__"}
     for index, block in enumerate(_python_blocks(path), 1):

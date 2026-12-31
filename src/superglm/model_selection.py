@@ -51,16 +51,17 @@ class CrossValidationResult:
         One row per fold with columns: ``fold``, ``n_train``, ``n_test``,
         ``fit_time_s``, ``score_time_s``, ``converged``, ``n_iter``,
         ``effective_df``, plus one column per requested metric. Under
-        ``fit_mode="fit_reml"`` or ``"fit_ncv"`` a fold is ``converged`` only
-        when both its smoothing search and its final coefficient fit
-        converged, and two more columns say how it got there: the search's
-        accepted steps (``n_reml_iter`` under ``"fit_reml"``, ``n_ncv_iter``
-        under ``"fit_ncv"``) and ``warm_started``. NEON: Under
-        ``fit_mode="update"`` they are ``n_reml_iter`` and ``updated``: whether
-        ``update()`` made the fold's model from the fold before's; False where it was
-        fitted afresh, the first fold and any after a fold that failed. NEON: With
-        ``cv=WalkForward(...)``, four more columns after ``n_test``: ``trained from``,
-        ``trained to``, ``tested from`` and ``tested to``, labels, both ends included. A
+        ``fit_mode="fit_reml"``, ``"fit_ncv"`` or ``"update"`` a fold is
+        ``converged`` only when both its smoothing search and its final
+        coefficient fit converged, and two more columns say how it got there:
+        the search's accepted steps (``n_reml_iter`` under ``"fit_reml"`` and
+        ``"update"``, ``n_ncv_iter`` under ``"fit_ncv"``) and ``warm_started``
+        (replaced by ``updated`` under ``"update"``). ``updated`` is ``True``
+        when ``update()`` built the fold from the previous fold and ``False``
+        when the fold was fitted afresh (the first fold and any fold after a
+        failed fold). With ``cv=WalkForward(...)``, four label columns follow
+        ``n_test`` — ``trained from``, ``trained to``, ``tested from`` and
+        ``tested to`` — giving the inclusive start and end labels of each fold. A
         ``"score refused"`` column appears when a fold's held-out rows of
         positive weight had no predicted mean: it holds the reason, naming
         the rows by their position in the frame (a custom scorer that reads
@@ -126,7 +127,8 @@ class CrossValidationResult:
         The fit method each fold was fitted with, and so what chose each
         fold's smoothing: nothing under ``"fit"``, which holds it fixed; REML
         under ``"fit_reml"``; held-out prediction on the fold's own training
-        rows under ``"fit_ncv"``. NEON: ``"update"``: REML, by ``update()`` from fold to fold.
+        rows under ``"fit_ncv"``. Under ``"update"``, REML runs incrementally
+        from fold to fold via ``update()``.
     fingerprint_version : int or None
         The version of the recipe ``data_fingerprint`` was made with. A
         fingerprint of another version cannot be compared with these rows.
@@ -145,11 +147,11 @@ class CrossValidationResult:
         The ``(fold, score)`` cells whose score was refused (``"score
         refused"``), in fold order. A fold's other scores stand.
     ncv_groups : ndarray or None
-        Under ``fit_mode="fit_ncv"``, the ``groups`` labels the folds' fits
-        held out by, copied, one per row the folds index; ``None`` otherwise.
-        A replay of ``fold_indices`` passes them again, so each fold chooses
-        its smoothing as it did. NEON: Under ``"update"`` the ``groups`` given,
-        whose order says which rows of a fold are new.
+        Copied ``groups`` labels (one per row the folds index) recorded under
+        ``fit_mode="fit_ncv"`` and ``fit_mode="update"``, or ``None``
+        otherwise. Replaying ``fold_indices`` passes them again so each
+        ``"fit_ncv"`` fold holds out the same groups and each ``"update"`` fold
+        identifies which rows are new from their label order.
 
     ``n_rows`` through ``ncv_groups`` are ``None`` on a result made before
     they were recorded; such a result without ``warm_start`` and
@@ -845,15 +847,15 @@ class _GLMFolds:
         )
 
 
-#: NEON: The fit method of a fold that has no model to update.
+#: Fit method used when an incremental mode has no previous fold model to update.
 _FITTED_BY = {"update": "fit_reml"}
 
 
 def search_iteration_column(fit_mode: str) -> str | None:
-    """The fold-table column of a fit method's smoothing-search steps; None for ``fit``.
+    """Return the fold-table column for a fit method's smoothing-search steps, or ``None``.
 
-    The method's criterion (``fit_method.FIT_METHODS``) names it: ``n_reml_iter`` under
-    ``fit_reml``, ``n_ncv_iter`` under ``fit_ncv``. NEON: ``update`` is a ``fit_reml``.
+    Derived from ``fit_method.FIT_METHODS``: ``n_reml_iter`` for ``fit_reml`` and ``update``,
+    ``n_ncv_iter`` for ``fit_ncv``, and ``None`` for ``fit``.
     """
     criterion = FIT_METHODS[cast(FitMethod, _FITTED_BY.get(fit_mode, fit_mode))].criterion
     return None if criterion is None else f"n_{criterion}_iter"
@@ -995,9 +997,10 @@ def cross_validate(
         Response variable.
     cv : splitter
         Object with a ``.split(X, y, groups)`` method yielding
-        ``(train_idx, test_idx)`` tuples. Any sklearn splitter works. NEON:
-        ``WalkForward`` trains on the past and tests on the dates after it; it reads
-        its dates from the model's ``cluster=`` column, or from ``groups``.
+        ``(train_idx, test_idx)`` tuples. Any sklearn splitter works.
+        :class:`~superglm.WalkForward` trains on past dates and tests on later
+        dates, reading them from the model's ``cluster=`` column or from
+        ``groups``.
     sample_weight : array-like, optional
         Sliced per fold; splitters operate on the physical compact rows, and
         they are read under the model's declared ``weight_semantics``. Under
@@ -1041,15 +1044,19 @@ def cross_validate(
         fold only (setting its scores to ``error_score`` and logging the fold,
         or raising with a note naming the fold when ``error_score="raise"``).
         See :doc:`Choose smoothing by held-out prediction </how-to/choose-smoothing-by-holdout>`.
-        NEON: ``"update"`` (``SuperGLM`` only) fits the first fold by ``fit_reml`` and makes each
-        later fold's model from the one before by :meth:`SuperGLM.update
-        <superglm.SuperGLM.update>`, given the rows whose labels are new and ``last=`` the labels
-        kept: the nightly routine as it would have run, with the first fold's knots. It needs a
-        model ``update()`` takes and training sets that follow each other, whole labels added at
-        the end and dropped at the start, as ``cv=WalkForward(...)`` draws; anything else raises
-        ``ValueError``. After a fold that fails, the next is fitted afresh by ``fit_reml``.
-        ``fit_kwargs`` are ``fit_reml``'s, and every update repeats them; ``warm_start`` is not
-        read. See :doc:`Test a forecast over time </how-to/test-a-forecast-over-time>`.
+        ``"update"`` (``SuperGLM`` only) fits the first fold with ``fit_reml``
+        and builds each later fold from the previous fold via
+        :meth:`SuperGLM.update <superglm.SuperGLM.update>`, passing only the
+        rows from newly added labels (and ``last=`` when earlier labels are
+        dropped). This reproduces the nightly update workflow with the first
+        fold's knots and ranges. The model must be compatible with ``update()``
+        and the training folds must progress in whole labels — new labels added
+        at the end and old ones dropped only from the start, as drawn by
+        :class:`~superglm.WalkForward` — or ``ValueError`` is raised. After a
+        failed fold, the next fold fits afresh with ``fit_reml``.
+        ``fit_kwargs`` are passed to ``fit_reml`` and replayed on every update,
+        while ``warm_start`` is ignored. See
+        :doc:`Test a forecast over time </how-to/test-a-forecast-over-time>`.
         A ``SuperLSS`` has no configured smoothing to hold fixed, so its
         default is ``"fit_reml"``, or ``"fit"`` when ``fit_kwargs`` gives
         ``lambdas``. On an unfitted ``SuperLSS`` with smooth terms, ``"fit"``
@@ -1277,8 +1284,7 @@ def cross_validate(
     for fold_i, (train_idx, test_idx) in enumerate((walk or cv).split(X, y, groups)):
         train_idx = np.asarray(train_idx)
         test_idx = np.asarray(test_idx)
-        # NEON: A walk's folds are read-only views of one array: 50 folds of 750,000 rows copied
-        # would be 300 MB.
+        # WalkForward folds are already read-only views of one shared index array; avoid copying.
         fold_indices_list.append(
             (train_idx.copy(), test_idx.copy()) if walk is None else (train_idx, test_idx)
         )
@@ -1289,7 +1295,8 @@ def cross_validate(
             "n_test": len(test_idx),
             **({} if walk is None else walk.ends(fold_i)),
         }
-        # NEON: Outside the try below: what this refuses is the call's fault, not one fold's.
+        # Kept outside the per-fold try block: sequence and compatibility refusals invalidate the
+        # whole cross_validate call rather than failing a single fold.
         if updates is not None:
             train_idx = updates.rows_to_fit(fold_i, train_idx)
 
@@ -1438,7 +1445,7 @@ def cross_validate(
                     exc.add_note(f"cross_validate: raised in fold {fold_i}.")
                 raise
             logger.warning(f"Fold {fold_i} failed: {exc!r}. Setting scores to {error_score}.")
-            # NEON: Nothing a failed fold recorded stands: no refusal, no score of a dictionary.
+            # Discard partial scores (including dict-scorer keys) and refusals from the failed fold.
             kept = _RESERVED_COLUMNS - {REFUSED_COLUMN}
             record = {name: value for name, value in record.items() if name in kept}
             refused_cells = {cell for cell in refused_cells if cell[0] != fold_i}

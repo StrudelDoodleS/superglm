@@ -1,17 +1,17 @@
 # Test a forecast over time
 
-NEON: facts: a forecast is judged as it would have been used: fitted on the past, tested on the dates after it, moved on, again and again ("walk forward", "rolling-origin evaluation": Tashman, *International Journal of Forecasting* 16, 2000). `cross_validate` does this with `cv=sg.WalkForward(test=..., train=...)`. It counts dates, not rows, so a table of many shares, shops or half hours a date is never cut inside a date.
+Pass `cv=sg.WalkForward(test=..., train=...)` to `cross_validate` to score a forecast as it would have been used: fit on the past, test on the dates after it, step forward and repeat ("walk forward", or rolling-origin evaluation: Tashman, *International Journal of Forecasting* 16, 2000). `WalkForward` counts dates rather than rows, so a table with many shares, shops or half hours on each date is never split inside a date.
 
 ```text
 model = sg.SuperGLM(family="gaussian", terms=[...], cluster="date", horizon=21)
 sg.cross_validate(model, df, df["ahead"], cv=sg.WalkForward(test=21, train=750), fit_mode="update")
 ```
 
-NEON: facts: each fold trains on 750 dates, leaves out the 20 after them (`horizon - 1`), tests the next 21 and moves on by 21. `fit_mode="update"` refits as [the nightly routine](update-with-new-rows.md) does; `fit_mode="fit_reml"` fits every fold on all its rows.
+Each fold trains on 750 dates, leaves out the 20 dates after them (`horizon - 1`), tests on the next 21 dates and advances by 21 dates. With `fit_mode="update"`, each fold updates the previous fold's model just as [the nightly routine](update-with-new-rows.md) does. With `fit_mode="fit_reml"`, every fold fits from scratch on all of its training rows.
 
 ## Walk forward over dates
 
-NEON: facts: simulated data: 240 dates of 20 shares, three signals of each share that move slowly and pay nothing, and the return of the next 21 days as the response.
+The example below simulates 240 trading dates across 20 shares, with three slow-moving predictor signals per share that carry no true predictive power and the return over the next 21 trading days as the response.
 
 ```python
 import numpy as np
@@ -44,11 +44,13 @@ columns = ["trained from", "trained to", "tested from", "tested to", "updated", 
 print(result.fold_scores[columns])
 ```
 
-NEON: facts: 20 folds, one row each. The first trains on 1 January to 14 June 2024, leaves out the 20 trading days after that and tests 15 to 19 July. Blocks are counted back from the newest date: the newest is always tested, all blocks are full, and dates too old to fill one are trained on at most. `updated` is False for the first fold, which `fit_reml()` fitted, and True for those `update()` made from the one before. `result.estimators` holds one model a fold, `result.oof_predictions` each tested row's prediction, blank before the first block. `result.plot_terms_by_fold(df)` draws each curve as it stood at every fold.
+This produces 20 folds, one row per fold in `result.fold_scores`. The first fold trains on 1 January to 14 June 2024, leaves out the 20 trading days after that and tests on 15 to 19 July 2024. Test blocks are counted backwards from the newest date, so the newest date is always tested, every test block is full and any older dates left over are only trained on or omitted.
+
+In the fold table, `updated` is `False` for the first fold (fitted with `fit_reml()`) and `True` for every later fold built from the previous one with `update()`. `result.estimators` holds one fitted model per fold, `result.oof_predictions` holds each tested row's out-of-fold prediction (`NaN` before the first test block), and `result.plot_terms_by_fold(df)` plots each curve as it stood at every fold.
 
 ## Why some dates are left out
 
-NEON: facts: with a 21-day return, the last training rows' responses reach 20 dates into the test block. A signal that moves slowly has nearly the same value on those dates, so a model that learned the training returns appears to forecast the test returns. The gap (in finance "purging", Lopez de Prado, *Advances in Financial Machine Learning*, 2018, chapter 7; in statistics one side of h-block cross-validation, Burman, Chow and Nolan, *Biometrika* 81, 1994) leaves those rows out. None would have been known on the first test date either.
+Leave a gap of `horizon - 1` dates whenever each response spans several future dates, or training responses will overlap the test period and inflate the score. With a 21-day return, the responses on the last 20 training dates reach into the test block and would not yet have been known on the first test date. Because a slow-moving signal has nearly the same value on neighbouring dates, a model that fits noise in those training returns looks as though it forecasts the test returns. Dropping those rows between training and test — called purging in finance (Lopez de Prado, *Advances in Financial Machine Learning*, 2018, chapter 7) and one-sided h-block cross-validation in statistics (Burman, Chow and Nolan, *Biometrika* 81, 1994) — removes that overlap.
 
 ```python
 def score(result):
@@ -62,32 +64,32 @@ without = sg.cross_validate(model, df, df["ahead"], cv=leaky, fit_mode="update",
 print(score(without), score(result))
 ```
 
-NEON: facts: this prints 0.07 without the gap and -0.03 with it. The signals pay nothing, so the second is right: no skill beyond chance. `score()` reads the last 100 dates, which both test (without the gap there are 20 more before them); only what the model was trained on differs. Over 60 such tables (`docs/scripts/walk_forward_leak.py`):
+This prints 0.07 without the gap and -0.03 with it. Because the signals have no true predictive power, the second figure is right: no skill beyond chance. `score()` evaluates both runs over the same last 100 dates (`gap=0` also tests 20 earlier dates before them), so only the training rows differ. Across 60 simulated tables (`docs/scripts/walk_forward_leak.py`), the pattern repeats:
 
 | Correlation of prediction and return, average of 60 tables (standard error) | `gap=0` | 20 dates left out |
 |---|---:|---:|
 | `cluster="date", horizon=21` | 0.075 (0.010) | -0.012 (0.011) |
 | Rows taken as independent | 0.098 (0.008) | -0.005 (0.010) |
 
-NEON: facts: a model without `horizon=` leaves nothing out on its own: give `gap=` yourself, one less than the number of dates a response covers. A gap given by hand is used as given, whatever the model says.
+A model without `horizon=` leaves no gap on its own. Pass `gap=` yourself as one less than the number of dates each response spans. Any explicit `gap=` is used as given, overriding `horizon=`.
 
 ## Which labels are counted
 
-NEON: facts, one line each:
+`WalkForward` counts labels — distinct values of the date or grouping column, such as trading dates — rather than rows.
 
-- the model's `cluster=` column, or `groups=` when given (`groups=df["date"]` for a model without `cluster=`, and for `SuperLSS`);
-- `groups=np.arange(len(df))`: one row a label, in the order of the table;
-- labels must sort in time: dates, numbers, ISO text (one text a time: `2025-01-03` beside `2025-01-03T00:00` is refused); rows may be in any order;
-- `horizon=` counts labels of `cluster=`; with `groups=` that divide the rows in another way (weeks beside dates), `gap=` must be given in labels of `groups=`;
-- only labels with a row of positive weight are counted; a row of weight zero is predicted with its date.
+- Labels come from the model's `cluster=` column, or from `groups=` when passed (for example `groups=df["date"]` for a model without `cluster=`, or for `SuperLSS`).
+- Pass `groups=np.arange(len(df))` to treat each row as its own label in table order.
+- Labels must sort in chronological order: dates, numbers or ISO 8601 text with one spelling per instant (`2025-01-03` alongside `2025-01-03T00:00` is refused). Table rows may appear in any order.
+- `horizon=` counts labels of `cluster=`. If `groups=` divides the rows differently (such as weeks alongside daily `cluster=`), pass `gap=` in labels of `groups=`.
+- Only labels with at least one row of positive sample weight are counted. A zero-weight row is scored with its own date, or with the latest earlier positive-weight date when its own has none.
 
 ## Rolling or expanding
 
-NEON: facts: `expanding=True` trains on every date before the gap, at least `train` of them. Rolling: old dates drop out, so the folds are comparable and a relation that changes shows. Expanding: more data each fold.
+Pass `expanding=False` (the default) for a fixed rolling window of `train` dates, or `expanding=True` to train on every date before the gap (at least `train` dates). Rolling windows drop older dates, keeping fold sizes comparable and revealing relationships that drift over time. Expanding windows give each later fold more training data.
 
 ## Refit or update
 
-NEON: facts:
+Use `fit_mode="update"` to replay the nightly update workflow quickly on large tables, or `fit_mode="fit_reml"` when you need a model `update()` does not support or want knots recomputed on every fold.
 
 | | `fit_mode="update"` | `fit_mode="fit_reml"` |
 |---|---|---|
@@ -97,16 +99,16 @@ NEON: facts:
 | Models | what [`update()` takes](update-with-new-rows.md#what-update-cannot-do): Gaussian, no `re()`, no shape rules | any |
 | 50 folds of 750,000 rows (750 dates), one core | 21 s | 149 s |
 
-NEON: facts: times from `docs/scripts/walk_forward_time.py`.
+Timings above come from `docs/scripts/walk_forward_time.py`.
 
-NEON: facts: with the first fold's knots written out, the two agree to a millionth of a standard error, unless the model has `discrete=True`: `update()` reads the values themselves and a refit their bins (0.05 of a standard error in one example). A rolling window needs `cluster=` in the model; without it `update()` can only add, so `expanding=True`. With fewer rows a date than the model has columns, as in the example above, updating does not pay.
+With the first fold's knots and range stated explicitly, updated and refitted folds agree to within a millionth of a standard error. The exception is `discrete=True`: `update()` evaluates unbinned covariate values whereas `fit_reml()` bins them, which differed by up to 0.05 of a standard error in one test. A rolling window requires `cluster=` on the model. Without it, `update()` can only append rows, so pass `expanding=True`. When each date has fewer rows than the model has basis columns, as in the small example above, updating is no faster than refitting.
 
-NEON: facts: where `update()` refuses the model, `cross_validate` says so before the first fold; nothing changes to `"fit_reml"` on its own. A fold whose rows it refuses, such as those with a level the first fold never saw, fails as any fold does: its scores are blank, the log says why, and the next fold starts again with `fit_reml()` (`updated` is False there).
+When `update()` does not support a model, `cross_validate` refuses it, before the first fold where the model alone shows it, rather than falling back silently to `"fit_reml"`. A fold whose rows `update()` rejects — for instance, a factor level that did not appear in the first fold — fails like any other fold: its scores are left blank (`NaN`), the warning log states why, and the next fold starts afresh with `fit_reml()` (`updated` is `False`).
 
 ## Use it elsewhere
 
-NEON: facts: `WalkForward` is a plain scikit-learn splitter, for `cross_val_score`, `GridSearchCV` and the like: pass the dates as `groups=`. There is no model to read `horizon=` from there, so give `gap=`.
+`WalkForward` works anywhere a scikit-learn splitter is accepted, including `cross_val_score` and `GridSearchCV`. Pass the dates as `groups=`, and set `gap=` explicitly because external tools have no model `horizon=` to read.
 
 ## What it does not tell you
 
-NEON: facts: an honest measure of past forecasts, not a proof that the best-scoring model is the right one (for cross-validation with a gap on both sides that is an open question: Zheng, arXiv 1910.08904, shows that the argument given for it by Racine, *Journal of Econometrics* 99, 2000, does not hold). Trying many models on the same dates and keeping the best makes its score too good; keep the last dates out of every comparison.
+Walk-forward cross-validation gives an honest measure of past forecast accuracy, not a proof that the highest-scoring model is the true data-generating model. Even for two-sided h-block cross-validation, consistency of model selection remains open: Zheng (arXiv 1910.08904) shows that the proof in Racine (*Journal of Econometrics* 99, 2000) does not hold. Comparing many specifications on the same dates and picking the winner also biases its score upwards, so hold back the latest dates from every comparison.

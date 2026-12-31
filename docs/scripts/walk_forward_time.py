@@ -1,8 +1,9 @@
-"""NEON: Time a walk of 50 folds for ``docs/how-to/test-a-forecast-over-time.md``.
+"""Time a 50-fold walk-forward run for ``docs/how-to/test-a-forecast-over-time.md``.
 
-facts: 1,000 rows a date, three curves, ``cluster="date"``, ``horizon=21``, ``discrete=True``; each
-fold trains on 750 dates (750,000 rows), leaves 20 out and tests one. Run from the repository root,
-on a quiet machine, with the fit mode; ``OMP_NUM_THREADS=1`` and the like give the one-core time::
+Uses 1,000 rows per date, three smooth curves, ``cluster="date"``, ``horizon=21`` and
+``discrete=True``. Each fold trains on 750 dates (750,000 rows), leaves 20 dates out and tests one
+date. Run from the repository root on a quiet machine with the fit mode (pin ``OMP_NUM_THREADS=1``
+and matching BLAS variables for one-core timings)::
 
     uv run python docs/scripts/walk_forward_time.py update     # about 20 s
     uv run python docs/scripts/walk_forward_time.py fit_reml   # about 2.5 min

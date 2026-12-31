@@ -1,9 +1,9 @@
 """Pre-update validation checks for ``SuperGLM.update`` before any model state changes.
 
 ``check_model``, ``check_declared`` and ``check_case_weights`` reject models whose rows cannot be
-replaced by weighted sums; ``check_window`` validates ``last``, ``half_life`` and ``replace``; ``alike``
-aligns held and incoming ``cluster=`` label types; and ``check_rows`` rejects malformed values
-or levels and pairs unseen in the first fit.
+replaced by weighted sums. ``check_window`` validates ``last``, ``half_life`` and ``replace``.
+``alike`` aligns held and incoming ``cluster=`` label types, and ``check_rows`` rejects malformed
+values or levels and pairs unseen in the first fit.
 
 Not here: the update orchestration itself (``model.update_ops``).
 """
@@ -77,9 +77,10 @@ def check_model(model) -> None:
 
 
 def check_declared(model, family, link, held: bool, weights) -> None:
-    """NEON: the part of ``check_model`` that needs no fit, so ``cross_validate`` asks it first.
+    """Validate model settings for ``update()`` without requiring a fitted state.
 
-    ``held``: the fit keeps its rows, or will; ``weights``: the rows' weights, or ``None``.
+    ``held`` indicates whether the fit retains (or will retain) its training rows, and ``weights``
+    are the sample weights (or ``None``).
     """
     if type(family) is not Gaussian or type(link) is not IdentityLink:
         raise ValueError(

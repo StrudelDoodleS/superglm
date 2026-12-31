@@ -1,12 +1,12 @@
-"""NEON: What the gap of ``WalkForward`` is for, in ``docs/how-to/test-a-forecast-over-time.md``.
+"""Measure what ``WalkForward``'s gap prevents for ``docs/how-to/test-a-forecast-over-time.md``.
 
-facts: simulated tables of 240 dates of 20 shares. Three signals of each share move slowly and pay
-nothing; the response is the share's return over the next 21 days, so a share's responses on
-neighbouring dates share most of their days. One model is walked over the last 100 dates twice, on
-120 dates a fold: with ``gap=0`` and with 20 dates left out. The score is the correlation of the
-held-out predictions with what happened, over the 20 shares of a date, averaged over the dates. Run
-from the repository root with the model (``horizon`` or ``plain``) and the number of tables; 60 take
-about 5 minutes on one core::
+Simulates tables of 240 dates and 20 shares with three slow-moving predictors carrying no true
+effect and a 21-day ahead return as the response, so neighbouring dates overlap heavily. Each
+table is evaluated over its last 100 dates using 120-date training windows, first with ``gap=0``
+and then with ``gap=20``. The score is the correlation between out-of-fold predictions and
+realised returns across each date's 20 shares, averaged over dates. Run from the repository root
+with the model kind (``horizon`` or ``plain``) and the number of tables (60 take about 5 minutes
+on one core)::
 
     uv run python docs/scripts/walk_forward_leak.py horizon 60
 """
@@ -69,5 +69,6 @@ def report(found: np.ndarray) -> None:
 
 
 if __name__ == "__main__":
-    warnings.simplefilter("ignore")  # NEON: few equal clusters carry each curve; not the point.
+    # Suppress low equal-cluster warnings; this script measures only the gap's effect.
+    warnings.simplefilter("ignore")
     report(study(sys.argv[1], range(int(sys.argv[2]))))

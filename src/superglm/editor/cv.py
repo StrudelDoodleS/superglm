@@ -163,8 +163,8 @@ NO_SCORERS = (
     "CV takes its {names} columns for the built-in scorers of those names."
 )
 NOT_UPDATABLE = (
-    "NEON: The folds were fitted by update(), and the model in force cannot be. {reason} Run "
-    "cross_validate again with it and open the editor with that result."
+    "These folds were fitted with update(), which the model in force cannot use: {reason} "
+    "Run cross_validate again on this model and reopen the editor with the new result."
 )
 EDITS_NOT_KEPT = (
     "This model was saved with hand edits to {names} by a version that did not keep their "

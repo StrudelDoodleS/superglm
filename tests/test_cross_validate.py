@@ -2035,7 +2035,7 @@ class TestGiniScorer:
 class TestScorerEdgeCases:
     @pytest.mark.parametrize("error_score", [np.nan, 7.0])
     def test_a_failed_fold_keeps_no_score_of_a_dictionary(self, error_score):
-        """NEON: One scorer returns a dictionary; the next raises in the second fold."""
+        """A failed fold clears earlier dict-scorer keys so they do not enter the mean scores."""
 
         def errors(model, X, y, sample_weight=None, offset=None):
             return {"absolute": float(np.abs(y - model.predict(X)).mean())}

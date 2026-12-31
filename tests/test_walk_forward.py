@@ -1,8 +1,8 @@
-"""NEON: ``WalkForward`` and ``cross_validate(..., fit_mode="update")``.
+"""Tests for ``WalkForward`` and ``cross_validate(..., fit_mode="update")``.
 
-facts: the folds are held to ones drawn label by label with sets, and to scikit-learn's
-``TimeSeriesSplit`` where a label is one row; a fold's updated model is held to one ``fit_reml`` on
-that fold's rows with the first fold's knots written out, to a millionth of a standard error.
+Checks folds against a label-by-label set reference and scikit-learn's ``TimeSeriesSplit`` when
+each label is one row, and checks each updated fold against a single ``fit_reml`` on its rows
+with the first fold's knots and range to within 1e-6 of a standard error.
 """
 
 from __future__ import annotations
@@ -178,7 +178,7 @@ def test_what_cannot_be_walked_is_refused_with_what_would_do(book):
         WalkForward(1, 1, expanding="false")
     with pytest.raises(ValueError, match="700 labels for 720 rows"):
         WalkForward(10, 20).get_n_splits(book.frame, groups=book.day[:700])
-    with pytest.raises(ValueError, match="'2024-01-01'.*name one time"):
+    with pytest.raises(ValueError, match="'2024-01-01'.*same time"):
         WalkForward(1, 1).get_n_splits(groups=["2024-01-01", "2024-01-02", "2024-01-02T00:00"])
 
 
@@ -199,7 +199,7 @@ def test_unsigned_counts_and_times_of_a_zone_are_read_as_given():
 
 @pytest.mark.parametrize("fit_mode", ["fit_reml", "update"])
 def test_no_row_from_the_first_test_date_on_has_a_say_in_its_forecast(book, fit_mode):
-    """NEON: Not even in which level is the base, chosen by weight before the first fold."""
+    """Rows from the first test date onwards do not affect its forecast, even via base levels."""
     a, f = s("a", k=8), cat("f")
     later = book.weights * np.where((book.day >= 30) & (book.frame["f"] == "v"), 50.0, 1.0)
     forecasts = []
@@ -239,7 +239,7 @@ def levels_and_blanks(a=None, c=None):
     [(two_curves, WalkForward(4, 26, expanding=True)), (levels_and_blanks, WalkForward(1, 26))],
 )
 def test_every_updated_fold_is_fit_reml_on_its_rows(book, terms, cv):
-    """NEON: 8 and 32 folds, each against one ``fit_reml`` with the first fold's knots."""
+    """8 expanding and 32 rolling folds each match one ``fit_reml`` with the first fold's knots."""
     given = {"sample_weight": book.weights, "offset": book.offset}
     found = cross_validate(
         model_of(terms()),
