@@ -481,9 +481,9 @@ def test_two_event_days_far_apart_are_two_in_a_long_series():
 def test_a_short_series_of_overlapping_responses_has_few_degrees_of_freedom(ratio):
     """A mean of ``ratio`` times 21 responses: the exact degrees of freedom of its variance."""
     days, horizon = int(21 * ratio), 21
-    frame = pd.DataFrame({"day": np.arange(days)})
-    frame["x"] = np.random.default_rng(0).standard_normal(days)
-    model = _fit(frame, frame["x"] + 1.0, ["x"], cluster="day", horizon=horizon)
+    x, y = np.random.default_rng(0).standard_normal((2, days))
+    frame = pd.DataFrame({"day": np.arange(days), "x": x})
+    model = _fit(frame, y, ["x"], cluster="day", horizon=horizon)
     clusters = cluster_noise.Clusters(np.arange(days), days, horizon)
     pieces = np.arange(days) // clusters.step
     ends = np.arange(1 - clusters.cover, pieces[-1] + 1)[:, None]
