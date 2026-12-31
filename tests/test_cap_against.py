@@ -568,6 +568,18 @@ def test_numbers_as_levels_are_read_through_a_group():
     assert fitted["2+3"] == pytest.approx(0.9 * 1.25)
 
 
+def test_a_group_may_bear_the_name_of_another_groups_level():
+    """Group "D" holds B and C, so last year's D says nothing about it."""
+    old = {"A": 1.0, "B": 1.3, "C": 0.9, "D": 0.7, "E": 0.7}
+    levels, tables = _areas(2, EFFECTS)[0]["area"], []
+    for names in (("BC", "DE"), ("D", "E")):
+        groups = dict(zip(names, (["B", "C"], ["D", "E"]), strict=True))
+        cap = C.cap(0.8, 1.25, against=old)
+        fitted = _levels(cap, grouping=sg.collapse_levels(levels, groups=groups))
+        tables.append(_table(fitted)[["A", *names]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+
+
 def test_a_level_with_no_rows_last_year_is_free():
     spline = sg.Spline(kind="cr", n_knots=3)
     term = sg.OrderedCategorical(order=list("ABCDE"), specials=["F"], basis=spline, base="A")

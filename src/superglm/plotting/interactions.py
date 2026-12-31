@@ -309,11 +309,10 @@ def _reconstruct_interaction(model, name: str, *, n_points: int, alpha: float = 
 def _factor_smooth_curves(model, name: str, *, n_points: int, alpha: float = 0.05) -> dict:
     """Return a factor smooth's per-level curves in the varying-coefficient plot layout.
 
-    Curves and their ``1 - alpha`` pointwise confidence bands match
-    ``SuperGLM.factor_smooth`` on a grid of ``n_points`` values of the smoothed
-    variable: each level's full curve for ``basis="fs"`` and its deviation from
-    the population curve for ``basis="sz"``. Every level has a curve, so no base
-    level is set.
+    Matches ``SuperGLM.factor_smooth`` on ``n_points`` grid values with ``1 - alpha``
+    pointwise confidence intervals: each level's full curve for ``basis="fs"``, or its
+    deviation from the population curve for ``basis="sz"``. Every level has a curve, so
+    no base level is set.
     """
     from superglm.inference.factor_smooths import factor_smooth_result
 

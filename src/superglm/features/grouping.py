@@ -43,10 +43,10 @@ class LevelGrouping:
 
 
 def read_at(spec: Any, levels: Sequence[Any] | NDArray) -> NDArray:
-    """Return a data label that ``spec`` reads at each of its fitted ``levels``.
+    """Return an input label that ``spec`` maps to each fitted level in ``levels``.
 
-    That is a merged group's first member, or the level itself. A group may bear the name of
-    another group's member, and ``transform`` would read it as that member.
+    Uses a merged group's first member so ``transform`` reads that group rather than
+    another group's original level that shares the same name.
     """
     grouping = getattr(spec, "_grouping", None)
     members = {} if grouping is None else grouping.group_to_originals

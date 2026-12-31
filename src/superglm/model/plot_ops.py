@@ -214,8 +214,9 @@ def plot(
             model._interaction_specs[interaction_name], FactorSmooth
         ):
             warn_caller(
-                f"plot: {interaction_name!r} is drawn with pointwise intervals, not ci={ci!r}: "
-                "simultaneous bands are available for main-effect curves only."
+                f"plot({interaction_name!r}): drew pointwise intervals instead of ci={ci!r}, "
+                "because simultaneous confidence bands are available for main-effect curves "
+                "only. Pass ci='pointwise' or ci=None to silence this warning."
             )
         return plot_interaction(
             model,

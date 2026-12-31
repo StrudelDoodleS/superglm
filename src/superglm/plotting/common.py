@@ -350,10 +350,12 @@ def parted_at_jumps(ti):
 
 
 def drawn_curve(curve: SmoothCurve | None, n_points: int = 200) -> SmoothCurve | None:
-    """Return an ordered term's curve, without its errors, on a grid fine enough to draw.
+    """Return ``curve`` on a grid of at least ``n_points`` values for drawing.
 
-    NEON: a piecewise basis reports little more than its knots. The curve is straight between
-    them on the log scale only, so a line joining their relativities misses the levels between.
+    Leaves curves with at least ``n_points`` points unchanged. Shorter grids, such as a
+    piecewise basis evaluated at its knots, gain the level positions and are interpolated
+    linearly on the log scale, so the drawn curve meets every level on the relativity scale.
+    Resampled curves carry no standard errors or confidence bands.
     """
     if curve is None or len(curve.x) >= n_points:
         return curve

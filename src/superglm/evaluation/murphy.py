@@ -75,13 +75,13 @@ class MurphyPayload:
 
     @property
     def title(self) -> str:
-        """NEON: the diagram's title, which names the mean or the quantile it is about."""
+        """Return the chart title naming the mean or quantile this diagram compares."""
         of = "mean" if self.functional == "mean" else f"{self.level:g} quantile"
         return f"Murphy diagram for the {of}"
 
     @property
     def margin(self) -> NDArray[np.float64]:
-        """Half the simultaneous band's width at each cut-off, at the level the comparison asked for."""
+        """Return the simultaneous confidence band half-width at each threshold."""
         return (self.sup_t or 0.0) * self.difference_se
 
     def __post_init__(self) -> None:

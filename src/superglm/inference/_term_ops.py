@@ -340,13 +340,12 @@ class _TermReport:
         )
 
     def ordered(self) -> TermInference:
-        """Return the ordered and special levels with base-anchored SEs, plus the fitted curve.
+        """Return ordered and special levels with SEs, plus the fitted curve.
 
-        Legacy step-mode pickles raise a migration error inside ``spec.reconstruct``.
-        Special levels sit off the ordered axis, so they are omitted from ``level_x``
-        and flagged using the exported labels from ``reconstruct`` rather than the
-        string-coerced ``spec._specials``. Under ``centering="mean"``, centring averages
-        the levels selected by ``level_flags``, matching ``relativities()``.
+        Centres on the base level under ``"native"``, or averages the levels selected by
+        ``level_flags`` under ``"mean"``, matching ``relativities()``. Special levels sit
+        off the ordered axis, stay out of ``level_x``, and match the labels exported by
+        ``spec.reconstruct``. Step-mode pickles raise a migration error there.
         """
         from superglm.features.factor_smooth import with_population_curve
         from superglm.features.spline import _SplineBase

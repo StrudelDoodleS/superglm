@@ -556,9 +556,11 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
     members = {} if spec._grouping is None else spec._grouping.group_to_originals
     least, most = np.full((2, len(levels) + 1), np.nan)
     for i, level in enumerate((*levels, spec._base_level)):
-        known = [logs[own] for own in map(match, (*members.get(level, ()), level)) if own in logs]
-        if known:
-            least[i], most[i] = min(known), max(known)
+        # A group may bear another level's name, so its own counts only where no member has a value.
+        for names in (members.get(level, ()), (level,)):
+            if known := [logs[own] for own in map(match, names) if own in logs]:
+                least[i], most[i] = min(known), max(known)
+                break
     return np.array([most[:-1] - least[-1], least[:-1] - most[-1]])
 
 

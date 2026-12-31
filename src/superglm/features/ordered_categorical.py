@@ -1039,6 +1039,12 @@ class OrderedCategorical:
             )
         matched = str(_declared_matcher(list(self._declared_smooth_levels))(end))
         grouping = self._grouping
+        # A grouped term's curve levels are its group labels, and each names a level too.
+        curve = [str(level) for level in self._smooth_levels]
+        named = str(_declared_matcher(list(self._smooth_levels))(end))
+        merged = grouping is not None and len(grouping.group_to_originals.get(named, ())) > 1
+        if named in curve and (merged or matched not in texts):
+            return float(self._level_to_value[self._smooth_levels[curve.index(named)]])
         if matched in texts and grouping is not None:
             group = str(grouping.original_to_group.get(matched, matched))
             members = [str(m) for m in grouping.group_to_originals.get(group, [matched])]
@@ -1059,11 +1065,6 @@ class OrderedCategorical:
         if matched in texts:
             position = self._grouped_break_position(texts.index(matched), parameter="stretch end")
             return float(self._level_to_value[self._smooth_levels[position]])
-        # A grouped term's curve levels are its group labels, and each names a level too.
-        curve = [str(level) for level in self._smooth_levels]
-        group = str(_declared_matcher(list(self._smooth_levels))(end))
-        if group in curve:
-            return float(self._level_to_value[self._smooth_levels[curve.index(group)]])
         known = texts if grouping is None else curve
         raise ValueError(
             f"stretch end {end!r} is not one of the levels {known!r}; end the stretch at "

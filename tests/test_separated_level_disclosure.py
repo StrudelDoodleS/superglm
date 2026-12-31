@@ -1290,7 +1290,7 @@ def test_the_rating_table_block_names_its_separated_level(fitted, tmp_path):
 
 @pytest.mark.parametrize("numbered", [False, True])
 def test_the_rating_table_names_a_separated_special_level_of_an_ordered_term(numbered):
-    """A special level has a coefficient of its own, so its factor is no base's fixed 1."""
+    """A special level owns its coefficient, so native centring does not treat it as fixed at 1."""
     levels = [1, 2, 3, 4, 9] if numbered else ["1", "2", "3", "4", "unknown"]
     X, y, exposure = _book(levels=levels)
     basis, grouping = SplineTerm(k=4), None

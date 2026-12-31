@@ -1603,3 +1603,19 @@ def test_ordered_stretch_end_absorbed_by_grouping():
     by_level = dict(zip(map(str, ti.levels), np.asarray(ti.relativity, dtype=np.float64)))
     printed = np.array([by_level[level] for level in _AGE_BANDS])  # members print their group
     assert np.min(np.diff(printed[1:])) >= -1e3 * _U * np.max(printed)
+
+
+def test_ordered_stretch_end_at_a_group_named_like_another_groups_level():
+    """A group label names its group, whatever level of another group has the same name."""
+    first, second, third, fourth, *rest = _AGE_BANDS
+    X, y = _band_rows(_steep_effect(), n=4_000)
+
+    def deviance(low, high):
+        groups = {low: [first, second], high: [third, fourth], **{level: [level] for level in rest}}
+        grouping = collapse_levels(X["band"], groups=groups, order=_AGE_BANDS)
+        basis = Spline(k=5, constraint=Constraint.fit.increasing.above(high))
+        spec = OrderedCategorical(order=_AGE_BANDS, basis=basis, grouping=grouping)
+        model = SuperGLM(family="poisson", selection_penalty=0.0, features={"band": spec})
+        return model.fit(X, y).result.deviance
+
+    assert deviance(first, second) == pytest.approx(deviance("low", "high"), rel=1e-9)

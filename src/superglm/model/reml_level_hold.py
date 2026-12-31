@@ -165,7 +165,9 @@ def bounded_columns(specs, interaction_specs, groups) -> np.ndarray:
         name = group.feature_name
         spec = specs.get(name, interaction_specs.get(name))
         if group.subgroup_type in ("special", BLOCK) and cap_on_level(spec) is None:
-            continue  # The levels beside a curve are free of its rules, but for a cap on blank rows.
+            # A shape rule holds only the curve; special levels stay free, and a blank-row
+            # level stays free unless a relativity cap covers it.
+            continue
         if name in reach.held or any(rule.mode == "fit" for rule in rules_of(spec)):
             bounded = np.ones(group.size, dtype=bool)
             if levels := getattr(spec, "_capped_levels", None):
