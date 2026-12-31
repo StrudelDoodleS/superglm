@@ -78,6 +78,10 @@ def _built(source, folder):
 
 def _call(text, columns, folder, name="score"):
     """Score the rows of ``columns`` with the function of ``text``, which is included twice."""
+    code = re.sub(r"/\*.*?\*/|^#[^\n]*", "", text, flags=re.S | re.M)
+    # Under STRICT, clang refuses uncast float NAN or INFINITY (-Wdouble-promotion) and an idle
+    # ``x = x;`` (-Wall), where gcc stays silent; check the text so gcc-only runs catch both.
+    assert not re.search(r"(?<!\(double\))\b(NAN|INFINITY)\b|\b(\w+) = \2;", code)
     kinds = re.search(rf"static inline double {name}\((.*)\) {{", text)[1].split(", ")
     given = ", ".join(f"({kind.split()[0]})rows[i][{k}]" for k, kind in enumerate(kinds))
     (folder / "score.h").write_text(text, encoding="ascii")

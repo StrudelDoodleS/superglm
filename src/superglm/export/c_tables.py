@@ -25,7 +25,7 @@ from numpy.typing import NDArray
 from superglm import links
 from superglm.export._c_parts import Part, Parts, at, power_over, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
-from superglm.export.c_header import function, number, reading, table, whole_text
+from superglm.export.c_header import NAN, function, number, reading, table, whole_text
 
 _WORD = 2**31 - 1  # the largest whole number of 32 bits
 # The most cells one header may hold. This many are 8 MB of text that gcc 14 reads in 2 s; four times
@@ -282,7 +282,7 @@ static inline int32_t {cells}(double x, double scale) {{
 """
     body = ["double eta;", "int64_t sum;", "int no_answer;", *refused]
     body.append(f"sum = {core}({', '.join([*(given[i.column] for i in order), '&no_answer'])});")
-    body.append("if (no_answer) return NAN;")
+    body.append(f"if (no_answer) return {NAN};")
     body.append(f"eta = (double)sum * {number(unit)}{' + offset' if parts.offset else ''};")
 
     means, link = "the prediction before the inverse link", type(model._link)

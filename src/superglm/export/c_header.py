@@ -39,6 +39,9 @@ def number(value: float) -> str:
     return "(double)NAN" if math.isnan(value) else f"{'-' if value < 0 else ''}(double)INFINITY"
 
 
+NAN = number(math.nan)
+
+
 def said(value: Any) -> str:
     """Sanitise ``value`` into single-line plain ASCII safe inside a C block comment.
 
@@ -87,7 +90,8 @@ def mean_lines(model: Any) -> list[str]:
         )
     lines, domain = [], links.declared_eta_domain(link)
     if domain is not None:
-        lines.append(f"if (!(eta > {number(domain[0])} && eta < {number(domain[1])})) return NAN;")
+        inside = f"eta > {number(domain[0])} && eta < {number(domain[1])}"
+        lines.append(f"if (!({inside})) return {NAN};")
     mean = _MEANS[type(link)](link)
     if pair.tail_rows:
         return [*lines, f"return {mean};"]
@@ -98,8 +102,10 @@ def mean_lines(model: Any) -> list[str]:
     band = working_mean_band(family, link)
     if band is None:
         return [*lines, f"return {mean};"]
+    if mean != "eta":
+        lines.append(f"eta = {mean};")
     low, high = map(number, band)
-    return [*lines, f"eta = {mean};", f"return eta < {low} ? {low} : eta > {high} ? {high} : eta;"]
+    return [*lines, f"return eta < {low} ? {low} : eta > {high} ? {high} : eta;"]
 
 
 def table(kind: str, name: str, values: Sequence[str]) -> str:
@@ -171,7 +177,7 @@ def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
             bad += [f"{i.name} < {number(i.stops[0])}", f"{i.name} > {number(i.stops[1])}"]
         ends = ", ".join(map(number, i.turn or ()))
         read[i.name] = f"{turn}({i.name}, {ends})" if ends else i.name
-    lines = [f"if ({' || '.join(bad)}) return NAN;"] if bad else []
+    lines = [f"if ({' || '.join(bad)}) return {NAN};"] if bad else []
     helper = f"""
 /* Wrap x into (lo, hi] by whole periods of (hi - lo). */
 static inline double {turn}(double x, double lo, double hi) {{
@@ -248,7 +254,7 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
             n = len(part.values) - 1
             body = [
                 table("double", "add", [number(value) for value in part.values]),
-                f"return level < 0 ? (double)NAN : add[level < {n} ? level : {n}];",
+                f"return level < 0 ? {NAN} : add[level < {n} ? level : {n}];",
             ]
             text += function("double", own, "int level", body)
         added.append(f"{own}({reads})")
