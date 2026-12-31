@@ -886,6 +886,49 @@ def test_a_distributional_fit_reads_the_rules_of_a_curve(rule, runs):
     assert (model.predict(X[gone]).max() < 1e-3) == runs
 
 
+@pytest.mark.parametrize(
+    "family, parameter, bounds, runs",
+    [
+        ("Hurdle", "zero", "increasing", True),
+        ("Hurdle", "zero", "decreasing", False),
+        ("ZIP", "extra_zero", "increasing", True),
+        ("ZIP", "extra_zero", "decreasing", False),
+        ("TweedieLSS", "dispersion", (0.5, None), True),
+        ("TweedieLSS", "dispersion", (None, 2.0), False),
+        ("Hurdle", "mean", "increasing", True),
+        ("BetaLSS", "mean", (0.5, 2.0), True),
+    ],
+)
+def test_a_rule_stops_an_end_without_claims_on_the_side_its_parameter_runs_to(
+    family, parameter, bounds, runs
+):
+    """NEON: Zeros send a chance of zero and a dispersion up; the amounts of a hurdle or a beta law
+    do not read them, so there no rule gives the end a value. Named and blank, or an error."""
+    from superglm import SuperLSS
+    from superglm.distributional import ZIP, BetaLSS, GammaLS, Hurdle, TweedieLSS
+
+    laws = {
+        "Hurdle": Hurdle(GammaLS()),
+        "ZIP": ZIP(),
+        "TweedieLSS": TweedieLSS(),
+        "BetaLSS": BetaLSS(zeros=True),
+    }
+    rng = np.random.default_rng(1)
+    age = rng.uniform(18, 90, 500)
+    X, gone = pd.DataFrame({"age": age}), age > 78
+    y = np.where(gone, 0.0, rng.poisson(2.0, 500))
+    if family == "BetaLSS":
+        y = np.where(y == 0.0, 0.0, rng.beta(2.0, 3.0, 500))
+    fit = Constraint.fit
+    rule = getattr(fit, bounds) if isinstance(bounds, str) else fit.cap(*bounds)
+    own = Piecewise([30.0, 60.0, 78.0], base=60.0, constraint=rule)
+    model = SuperLSS(laws[family], **{parameter: {"age": own}})
+    told = [one for one in said_by(lambda: model.fit(X, y))[1] if type(one) is SeparationWarning]
+    assert [f"'{parameter}:age'" in str(one) for one in told] == [True] * runs
+    (_, error), _ = said_by(lambda: model.predict_link(X, se_fit=True))
+    np.testing.assert_array_equal(np.isnan(error[parameter]), gone & runs)
+
+
 def test_the_intercept_s_note_names_the_term_whose_base_has_no_claims():
     X, y, _, _, _ = _runs_off("pieces")
     own = OrderedCategorical(order=list("abcde"), base="e", basis=Piecewise(breaks=list("bcd")))

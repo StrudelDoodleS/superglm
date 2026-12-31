@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import itertools
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Literal, cast
@@ -130,6 +130,20 @@ def class_predictors(family: DistributionalFamily) -> slice | None:
     if isinstance(family, ClassFamily):
         return slice(None)
     return getattr(family, "class_predictors", None)
+
+
+def _way_on_zeros(names: Collection[str], name: str, boundaries: Collection[str]) -> float:
+    """NEON: Which way responses of 0 drive the parameter ``name``: 1.0 up, -1.0 down, 0.0 not at all.
+
+    They send a dispersion and a chance of zero up, a mean or a size down. The amounts of a family
+    with a part of its own for the masses do not read them, so no rule settles a place without
+    others. A parameter with ``"one"`` among its ``boundaries`` reads 0 or 1 of its own: 0 is down.
+    """
+    if "one" in boundaries:
+        return -1.0
+    if name in ("dispersion", "zero", "extra_zero", "zero_level"):
+        return 1.0
+    return -1.0 if {"zero", "zero_odds", "one_odds"}.isdisjoint(names) else 0.0
 
 
 def level_claims(
@@ -397,6 +411,7 @@ def scan_predictor_separation(
     no separation policy refuses; held spline-by-factor curves are warned of here.
     """
     compiled_tuple = tuple(compiled)
+    names = [predictor.name for predictor in compiled_tuple]
     boundary_tuple = tuple(tuple(boundary) for boundary in boundaries)
     if len(boundary_tuple) != len(compiled_tuple):
         raise ValueError("boundaries must supply one tuple per compiled predictor")
@@ -492,8 +507,10 @@ def scan_predictor_separation(
                 or is_free_curve(spec)
             )
         free.append(~blocked)
+        way = _way_on_zeros(names, predictor.name, predictor_boundaries)
+        # NEON: A row the parameter does not read says as little as a 0 it is not driven by.
         # For class families, test this class against all others, then the reference against all others.
-        reads = [response]
+        reads = [response if way else np.nan_to_num(response)]
         if at in joint:
             reads = [share[:, joint.index(at)], 1.0 - share[:, -1]]
         slopes = [
@@ -507,7 +524,7 @@ def scan_predictor_separation(
                 predictor_boundaries,
                 blocked,
                 halfway=True,
-                rules=rule_rows(predictor.compiled.groups, len(blocked)),
+                rules=-way * rule_rows(predictor.compiled.groups, len(blocked)),
             )
             for read in reads
         ]
@@ -598,8 +615,8 @@ def disclose_driven_curves(
                 vars(spec).pop("_responses", None)
             continue
         beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
-        # Responses of 0 send a dispersion to infinity, and a mean or a size to 0.
-        rises = predictor.name == "dispersion"
+        own = () if read is None else read[-1][at]
+        rises = _way_on_zeros([p.name for p in compiled], predictor.name, own) > 0.0
         curves = interaction.driven_curves(built.interaction_specs, built.groups, beta, rises=rises)
         if read is not None:
             frame, y, weights, boundaries = read
