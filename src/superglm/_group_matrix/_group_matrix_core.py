@@ -90,16 +90,6 @@ class OrdinaryPanelGroupMatrix(DenseGroupMatrix):
     __slots__ = ()
 
 
-class SqueezedLevelsMatrix(DenseGroupMatrix):
-    """NEON: Columns that stood for levels, or a two-valued number, before rows were squeezed.
-
-    ``SuperGLM.update`` fits on rows that mix a label's real ones, which hides that a column only
-    marked a level. Shared-noise degrees of freedom read it as such. A plain dense group otherwise.
-    """
-
-    __slots__ = ()
-
-
 class SparseGroupMatrix:
     """Sparse CSR group matrix wrapper."""
 

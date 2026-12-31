@@ -19,7 +19,7 @@ from superglm import cat, interaction, s, term, ti
 from superglm._frame import as_eager_frame
 from superglm.model import squeezed_rows
 from superglm.model.learned_terms import own_columns
-from superglm.model.squeezed_layout import first_rows, told_of
+from superglm.model.squeezed_layout import facts_of, first_rows
 from superglm.model.squeezed_rows import joined, squeeze, summed
 from tests._update_reference import (
     CLOSE,
@@ -146,13 +146,13 @@ def test_raw_rows_in_a_fitted_terms_coordinates_are_its_design_blocks(kind, book
     frame, nothing = as_eager_frame(book.frame[rows]), np.zeros(rows.sum())
     every = np.zeros(rows.sum(), dtype=np.intp), pd.Index([0])
     layout, kept = first_rows(found, frame, book.y[rows], nothing + 1.0, None, *every)
-    raw, told = (
+    raw, facts = (
         layout.rows_of(frame, np.arange(rows.sum()), nothing)[0],
-        told_of(layout, kept, np.ones(1), False),
+        facts_of(layout, kept, np.ones(1), False),
     )
     blocks = dict(zip([g.name for g in found._groups], found._dm.group_matrices, strict=True))
     for name, spec in {**found._specs, **found._interaction_specs}.items():
-        own, start = own_columns(layout.first(name), spec, told[name], raw[:, layout.at[name]]), 0
+        own, start = own_columns(layout.first(name), spec, facts[name], raw[:, layout.at[name]]), 0
         for block in layout.blocks[name]:
             matrix, whole = blocks[block.group.name], isinstance(spec, sg.TensorInteraction)
             columns = own if whole else own[:, start : start + block.width]

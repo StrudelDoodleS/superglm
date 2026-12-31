@@ -69,6 +69,10 @@ def book():
     columns["inside"] = np.where((columns["f"] == "x") & (g == "p"), "q", g)
     columns["f2"] = np.where(away & (f != "u"), "v", f)
     columns["flag"] = (rng.random(n) < 0.4) * 1.0
+    # A feed that stands still from date 20 to 32, a number and one for curves.
+    stuck = (day >= 20) & (day < 33)
+    columns["zs"], columns["bs"] = np.where(stuck, 0.7, z), np.where(stuck, 0.3, b)
+    columns["zsc"] = np.where(gap, np.nan, columns["zs"])
     y = np.sin(5 * a) + b + 0.3 * z * (f == "v") + (f == "x") * (1 + b) + 0.5 * gap
     y = y + 0.3 * rng.standard_normal(40)[day] + rng.standard_normal(n)
     weights = np.where(rng.random(n) < 0.15, 0.0, rng.choice([0.5, 1.0, 2.0], n))
@@ -116,6 +120,10 @@ WINDOWS = {
         "z",
     ],
     "curve by blank factor": lambda: pair(curve("b"), cat("fc", missing="average", **F)),
+    "still number": lambda: [curve("a"), number("zs"), cat("f", **F)],
+    "still number with blanks": lambda: [curve("a"), number("zsc", missing="level")],
+    "still number by factor": lambda: [*by_factor(number("zs")), curve("a")],
+    "curve by still number": lambda: pair(curve("a"), number("zs")),
     "late blanks by factor": lambda: pair(cat("fl", missing="average", **F), cat("g", base="p")),
 }
 
@@ -153,6 +161,62 @@ def test_what_leaves_a_window_comes_back(kind, book):
         its = kept if weights is None else kept & (weights > 0)
         assert_same(found, expected, book.frame[its][::5])
         assert experience(found) == experience(expected)
+
+
+@pytest.mark.parametrize("cluster", ["day", None])
+@pytest.mark.parametrize("kind", ["curve", "curve with blanks", "curve by factor", "surface"])
+def test_a_curve_whose_feed_stands_still_leaves_the_others_alone(kind, cluster, book):
+    """Its one value tells nothing about it: the fit is the one without it, to ``fit_reml``'s own noise.
+
+    And the next update, with values again, has the curve back.
+    """
+    a, still, by = curve("a"), curve("bs"), cat("g", base="p")
+    frame = book.frame.assign(
+        gaps=np.where(book.frame.c.isna() & (book.day < 14), np.nan, book.frame.bs)
+    )
+    terms, without = {
+        "curve": ([a, still], [a]),
+        "curve with blanks": ([a, curve("gaps", missing="average")], [a]),
+        "curve by factor": ([a, *pair(still, by)], [a, by]),
+        "surface": ([a, still, sg.ti("a", "bs")], [a]),
+    }[kind]
+
+    def fit_on(rows, terms):
+        model = sg.SuperGLM(family="gaussian", terms=terms, cluster=cluster)
+        return model.fit_reml(frame[rows], book.y[rows])
+
+    stuck, back = (book.day >= 20) & (book.day < 33), book.day >= 33
+    if cluster is None:  # Every row stays, so the first fit starts inside the stretch.
+        found = fit_on(stuck & (book.day < 26), terms)
+        found.update(frame[stuck & (book.day >= 26)], book.y[stuck & (book.day >= 26)])
+    else:
+        found = fit_on(book.day < 14, terms)
+        new = (book.day >= 14) & (book.day < 33)
+        found.update(frame[new], book.y[new], last=13)
+    expected, at = fit_on(stuck, without), frame[stuck][::5]
+    (mean, error), (its, own) = (m.predict_link(at, se_fit=True) for m in (expected, found))
+    np.testing.assert_allclose(own, error, rtol=1e-2)
+    assert np.max(np.abs(its - mean) / error) < 1e-2
+    moved = found.predict_link(at.assign(bs=0.8, gaps=0.8), se_fit=True)[1]
+    assert not np.any(moved < 5 * error)  # Far wider, or withheld.
+    found.update(frame[back], book.y[back])
+    rows = stuck | back
+    (mean, error), (its, own) = (
+        m.predict_link(frame[rows][::5], se_fit=True) for m in (fit_on(rows, terms), found)
+    )
+    np.testing.assert_allclose(own, error, rtol=CLOSE)
+    assert np.max(np.abs(its - mean) / error) < CLOSE
+
+
+def test_a_number_that_stands_still_has_no_spread(book):
+    """At any value: an average of its squares less its average squared is seldom zero."""
+    for value in (0.1, 0.3, 0.7, 1.1, 3.3):
+        frame = book.frame.assign(zs=np.where(book.day < 14, book.frame.z, value))
+        same = SimpleNamespace(**{**vars(book), "frame": frame})
+        found = fit("curve by still number", same, book.day < 14)
+        new = (book.day >= 14) & (book.day < 24)
+        found.update(frame[new], book.y[new], last=10)
+        assert found._interaction_specs["a:zs"]._number.spread == 0.0
 
 
 def test_a_level_at_one_value_has_no_curve(book):

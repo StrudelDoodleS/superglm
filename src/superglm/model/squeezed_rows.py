@@ -42,9 +42,14 @@ def squeeze(
     most = rows.shape[1] + 2
     if len(rows) <= most:
         return rows, response, weights
-    whole = np.sqrt(weights)[:, None] * np.column_stack([np.ones(len(rows)), rows, response])
+    whole = np.column_stack([np.ones(len(rows)), rows, response])
+    first = np.array(whole[0, 1:])
+    same = np.all(whole[:, 1:] == first, axis=0)
+    whole *= np.sqrt(weights)[:, None]
     factor = scipy.linalg.qr(whole, mode="r", overwrite_a=True, check_finite=False)[0][:most]
     even, w = _evened(factor)
+    # NEON: A fit tells a column of one value from the intercept only while it is exactly constant.
+    even[:, same] = first[same]
     return even[:, :-1], even[:, -1], w
 
 
@@ -140,6 +145,10 @@ class SqueezedRows:
         ends = self.ends[:, j]
         values = np.unique(ends[~np.isnan(ends)])
         return 3 if self.between[:, j].any() else min(len(values), 3)
+
+    def only(self, j: int) -> float | None:
+        """NEON: Return the value of column ``j`` of ``ends`` if it takes a single one."""
+        return float(np.nanmin(self.ends[:, j])) if self.distinct(j) == 1 else None
 
     def joined(self, more: SqueezedRows) -> SqueezedRows:
         """NEON: Return these labels and ``more``, in order; a label in both keeps all its rows."""

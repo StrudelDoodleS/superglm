@@ -13,7 +13,7 @@ single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import cast
 
@@ -207,11 +207,31 @@ class Mode:
         return self.levels.information / self.data[0, 0]
 
     @cached_property
+    def spread(self) -> NDArray[np.float64]:
+        """NEON: Total curvature, then each slope's curvature-weighted sum of squares.
+
+        Sums are about the column's mean, except for the solved-out levels.
+        """
+        size = self._every(np.diag(self.data)[1:], self.levels.information)
+        size[0] = self.data[0, 0]
+        return size
+
+    @cached_property
     def empty(self) -> NDArray[np.bool_]:
         """Flag slopes of ``(intercept, all slopes)`` with no curvature on positive-weight rows."""
-        size = self._every(np.diag(self.data)[1:], self.levels.information)
-        size[0] = 1.0
-        return size <= 0.0
+        return np.append(False, self.spread[1:] <= 0.0)
+
+    def without(self, columns: NDArray[np.bool_]) -> Mode:
+        """NEON: Return the mode with ``columns`` of ``(intercept, slopes)`` out of the design."""
+        gone = columns[self.others]
+        if not np.any(gone):
+            return self
+        data, penalty, met = (np.array(x) for x in (self.data, self.penalty, self.levels.met))
+        for each in (data, penalty):
+            each[gone], each[:, gone] = 0.0, 0.0
+        met[:, gone] = 0.0
+        found = replace(self, data=data, penalty=penalty, levels=replace(self.levels, met=met))
+        return replace(found, inverse=_inverse(found.told + penalty))
 
     @cached_property
     def precision(self) -> NDArray[np.float64]:

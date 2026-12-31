@@ -1,7 +1,7 @@
 """NEON: What the first fit settles for every later update: its terms and their raw columns.
 
 ``first_rows`` reads a fitted model into a ``Layout`` and its rows squeezed. ``Layout.squeezed``
-squeezes new rows the same way, and ``told_of`` averages what the rows kept say of each term.
+squeezes new rows the same way, and ``facts_of`` averages what the rows kept say of each term.
 ``Kept`` is the state a model holds between updates. The layout keeps what belongs to the first
 fit: knots, ranges, the levels it has a column for, their base and each term's options. Which of
 those levels, blanks and pairs still have rows is read from the rows kept (``learned_terms``).
@@ -29,10 +29,11 @@ from superglm.features.interaction import (
     TensorInteraction,
 )
 from superglm.features.missing import BLOCK as BLANK
+from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.spline import _SplineBase
 from superglm.group_matrix import CategoricalGroupMatrix, DenseGroupMatrix
-from superglm.model.learned_terms import Told, polynomial_behind
+from superglm.model.learned_terms import TermFacts, polynomial_behind
 from superglm.model.raw_rows import (
     averaged_rows,
     numbers_by_level,
@@ -82,7 +83,8 @@ class Layout:
     ``sloped``) and end with the offset on the blank rows each column in ``blanks`` marks.
     ``singles`` gives, by term and place among its blocks, each plain block of one column: its raw
     column, and the one marking the term's blank rows or -1. In ``SqueezedRows.ends`` they come
-    first, and then the number each level reads of the terms in ``by_level``.
+    first, then the number each level reads of the terms in ``by_level`` and the one each curve
+    reads. ``numbers`` gives the place there of the number behind a curve's or a number's term.
     """
 
     terms: Mapping[Hashable, Any]
@@ -92,6 +94,7 @@ class Layout:
     blocks: Mapping[Hashable, tuple[Block, ...]]
     singles: Mapping[tuple[Hashable, int], tuple[int, int]]
     by_level: Mapping[Hashable, slice]
+    numbers: Mapping[Hashable, int]
     lines: Mapping[Hashable, Mapping[Hashable, Any]]
     sloped: Mapping[Hashable, slice]
     blanks: Mapping[Hashable, int]
@@ -152,6 +155,9 @@ class Layout:
         ]
         for name in self.by_level:
             singles += numbers_by_level(every[name], read[name])
+        for name in self.numbers:
+            if (name, 0) not in self.singles:
+                singles.append(np.asarray(read[name][0], dtype=np.float64))
         shifts = basis[:, list(self.blanks.values())] * offset[:, None]
         return basis, np.hstack([none, *averaged, shifts]), np.column_stack([none, *singles])
 
@@ -182,9 +188,9 @@ def replicates(model) -> bool:
     return model_weight_semantics(model) == FREQUENCY_WEIGHTS
 
 
-def told_of(
+def facts_of(
     layout: Layout, rows: SqueezedRows, fade: NDArray[np.float64], copies: bool
-) -> dict[Hashable, Told]:
+) -> dict[Hashable, TermFacts]:
     """NEON: Return what ``rows`` say of each term, a label counted ``fade`` times.
 
     ``copies`` centres terms on the weighted rows, and otherwise every row counts once.
@@ -195,11 +201,11 @@ def told_of(
     shifts = dict(
         zip(layout.blanks, fade @ rows.heavy[:, rows.heavy.shape[1] - len(layout.blanks) :])
     )
-    told = {}
+    facts = {}
     for name, at in layout.at.items():
         its, levels = layout.beside[name], layout.by_level.get(name, slice(0))
         beside = slice(layout.width + its.start, layout.width + its.stop)
-        told[name] = Told(
+        facts[name] = TermFacts(
             average[at],
             weighted[at],
             average[beside],
@@ -208,11 +214,12 @@ def told_of(
             counts[beside],
             int(rows.counts.sum()),
             tuple(rows.distinct(j) for j in range(levels.start or 0, levels.stop)),
+            rows.only(layout.numbers[name]) if name in layout.numbers else None,
             float(shifts.get(name, 0.0)),
             rows.basis[:, at],
             weights,
         )
-    return told
+    return facts
 
 
 # ── reading the first fit ─────────────────────────────────────────────────────
@@ -262,6 +269,10 @@ def first_rows(
     }
     levels = {name: len(numbers_by_level(every[name], x)) for name, x in given.items()}
     by_level = _slices({name: n for name, n in levels.items() if n}, len(singles))
+    curves = [name for name, spec in terms.items() if isinstance(spec, _SplineBase)]
+    after = len(singles) + sum(levels.values())
+    numbers = {name: j for j, (name, _) in enumerate(singles) if type(terms.get(name)) is Numeric}
+    numbers |= {name: after + j for j, name in enumerate(curves)}
     layout = Layout(
         terms,
         interactions,
@@ -270,6 +281,7 @@ def first_rows(
         blocks,
         singles,
         by_level,
+        numbers,
         lines,
         {z: beside["slopes", z] for z in lines},
         {name: at[name].stop - 1 for name in terms if _marks_blanks(terms[name])},

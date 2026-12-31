@@ -1,6 +1,6 @@
 """NEON: Learn each term again from what sums of raw rows say, as a build learns it.
 
-``Told`` holds what the rows kept say of one term: averages of its columns and its squeezed rows.
+``TermFacts`` holds what the rows kept say of one term: averages of its columns and its squeezed rows.
 ``learned`` returns the term as a build on those rows would make it: the levels, pairs and blank
 rows that have a column, and its maps (a polynomial's components, a blank row's average, a
 tensor's or a level curve's centring, the average a slope is measured from). ``own_columns`` gives
@@ -59,15 +59,17 @@ from superglm.types import GroupInfo, GroupSlice, TensorMarginalInfo
 
 
 @dataclass(frozen=True)
-class Told:
+class TermFacts:
     """NEON: What the rows kept say of one term.
 
     ``average`` and ``weighted`` are the averages of its raw columns, and ``averaged`` and
     ``fitted`` those of its ``averaged_rows``: the first of each pair under the weights a build
     centres on, the second under the fit's weights. ``counts`` and ``met`` are the rows behind each
     raw and each averaged column, and ``total`` all rows. ``distinct`` counts the numbers each
-    level reads (``SqueezedRows.distinct``), the base level's first. ``shift`` is the weighted total
-    of the offset on a main effect's blank rows.
+    level reads (``SqueezedRows.distinct``), the base level's first. ``only`` is the value of a
+    number's or a curve's column if it takes a single one: an average would miss it by a rounding,
+    which a fit would take for data. ``shift`` is the weighted total of the offset on a main
+    effect's blank rows.
     """
 
     average: NDArray[np.float64]
@@ -78,29 +80,31 @@ class Told:
     met: NDArray[np.float64]
     total: int
     distinct: tuple[int, ...]
+    only: float | None
     shift: float
     rows: NDArray[np.float64]
     weights: NDArray[np.float64]
 
 
 def learned(
-    name: Hashable, spec: Any, told: Mapping[Hashable, Told], terms: Mapping[Hashable, Any]
+    name: Hashable, spec: Any, facts: Mapping[Hashable, TermFacts], terms: Mapping[Hashable, Any]
 ) -> Any:
     """NEON: Return a copy of the first fit's ``spec`` as a build on the rows kept would make it.
 
     ``terms`` holds the main effects already learned, which an interaction reads.
     """
-    found, its = copy.deepcopy(spec), told[name]
+    found, its = copy.deepcopy(spec), facts[name]
     if isinstance(found, CategoricalInteraction):
-        _place_pairs(found, spec, its, [told[parent] for parent in spec.parent_names], terms)
+        _place_pairs(found, spec, its, [facts[parent] for parent in spec.parent_names], terms)
     elif isinstance(found, TensorInteraction):
         require_pair(found.parent_names, its.met[0] > 0.0)
-        _learn_margins(found, its, terms)
+        _learn_margins(found, its, facts, terms)
     elif isinstance(found, SplineCategorical | NumericCategorical | PolynomialCategorical):
         factor = terms[found.cat_name]
         found._non_base, found._base_level = list(factor._non_base), factor._base_level
         if isinstance(found, NumericCategorical):
-            found._number = _scale(cast(NumberScale, found._number), its.averaged)
+            only = facts[found.num_name].only
+            found._number = _scale(cast(NumberScale, found._number), its.averaged, only)
         elif isinstance(found, PolynomialCategorical):
             found._poly = _zero_at_blanks(terms[found.poly_name])
         else:
@@ -115,7 +119,7 @@ def learned(
 
 
 def own_columns(
-    first: Any, found: Any, told: Told, rows: NDArray[np.float64]
+    first: Any, found: Any, facts: TermFacts, rows: NDArray[np.float64]
 ) -> NDArray[np.float64]:
     """NEON: Return raw ``rows`` of ``first`` in ``found``'s coordinates, blank rows filled in.
 
@@ -132,7 +136,8 @@ def own_columns(
     if getattr(found, "_blank", None) is None:
         return _in_components(found, rows)
     own, gap = _in_components(found, rows[:, :-1]), rows[:, -1:]
-    own = own + gap * _at_a_blank(found, told)
+    blank = _at_a_blank(found, facts)
+    own = own + gap * blank if facts.only is None else np.tile(blank, (len(rows), 1))
     return np.column_stack([own, gap]) if has_level(first) else own
 
 
@@ -179,39 +184,39 @@ def _in_components(spec: Any, rows: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.column_stack([rows[:, :own] @ _components(spec), rows[:, own:]])
 
 
-def _learn_main_effect(name: Hashable, found: Any, first: Any, told: Told) -> None:
+def _learn_main_effect(name: Hashable, found: Any, first: Any, facts: TermFacts) -> None:
     """NEON: Set ``found``'s levels, components and what a blank row reads, in place."""
     poly, blank = polynomial_behind(found), getattr(found, "_blank", None)
     if blank is not None:
-        require_value(name, told.met[:1])
-        gaps = int(told.counts[-1])
+        require_value(name, facts.met[:1])
+        gaps = int(facts.counts[-1])
         fitted = blank.fitted and gaps > 0
         found._blank = blank = replace(blank, fitted=fitted, n_rows=gaps, claims=None)
     inner, active = found, []
     if isinstance(found, Categorical):
-        _place_levels(name, found, told)
+        _place_levels(name, found, facts)
     elif isinstance(found, OrderedCategorical):
         inner, active = (
             found._basis_spline,
             found._active_special_cols if found.has_specials else [],
         )
     # NEON: The columns of an ordered term's free levels and of blank rows follow the others.
-    stop = len(told.counts) - len(active) - (blank is not None)
+    stop = len(facts.counts) - len(active) - (blank is not None)
     if active:
         effective = np.zeros(len(found._specials))
-        effective[active] = told.counts[stop : stop + len(active)]
+        effective[active] = facts.counts[stop : stop + len(active)]
         found._place_specials(effective, str(name))
     if poly is not None:
         # NEON: The components are orthonormal over the rows it reads: no blank ones and no free levels.
-        own = poly._factor_of(told.rows[:, : poly.degree + 1], told.weights)
-        poly._R = own / np.sqrt(told.weighted[0])
+        own = poly._factor_of(facts.rows[:, : poly.degree + 1], facts.weights)
+        poly._R = own / np.sqrt(facts.weighted[0])
     if isinstance(inner, Piecewise):
-        _check_breaks(name, told, stop)
+        _check_breaks(name, facts, stop)
     if blank is None:
         return
-    row = _at_a_blank(found, told)
+    row = _at_a_blank(found, facts)
     if isinstance(found, OrderedCategorical):
-        shares = _stream(found, told.averaged, told.fitted)
+        shares = _stream(found, facts.averaged, facts.fitted)
         row = np.zeros(len(shares) - 1) if blank.fitted else shares[1:] / shares[0]
     elif isinstance(found, Categorical):
         left = [level in found._non_base for level in first._non_base if level != LEVEL]
@@ -219,13 +224,13 @@ def _learn_main_effect(name: Hashable, found: Any, first: Any, told: Told) -> No
     found._blank = replace(blank, row=row)
 
 
-def _check_breaks(name: Hashable, told: Told, stop: int) -> None:
+def _check_breaks(name: Hashable, facts: TermFacts, stop: int) -> None:
     """NEON: Raise, as ``Piecewise._validate_support`` does, if the rows kept miss one of its breaks.
 
     Its columns are the raw ones before ``stop``; the others mark the rows it does not read.
     """
-    there = 1.0 - told.rows[:, stop:].sum(axis=1)
-    whole = np.sqrt(told.weights)[:, None] * np.column_stack([there, told.rows[:, :stop]])
+    there = 1.0 - facts.rows[:, stop:].sum(axis=1)
+    whole = np.sqrt(facts.weights)[:, None] * np.column_stack([there, facts.rows[:, :stop]])
     if np.linalg.matrix_rank(whole) < whole.shape[1]:
         raise ValueError(
             f"NEON: The rows kept of {name!r} do not reach every break of its Piecewise basis, so its "
@@ -238,23 +243,23 @@ def _stream(spec: Any, average: NDArray, weighted: NDArray) -> NDArray[np.float6
     return average if getattr(spec, "_build_weight", "sample") == "geometry" else weighted
 
 
-def _at_a_blank(spec: Any, told: Told) -> NDArray[np.float64]:
+def _at_a_blank(spec: Any, facts: TermFacts) -> NDArray[np.float64]:
     """NEON: Return what a blank row reads in a main effect's own columns, beside any level's."""
-    average = _stream(spec, told.average, told.weighted)[:-1]
+    average = _stream(spec, facts.average, facts.weighted)[:-1]
     # NEON: A level measured from the base, not from the average (``_predictor_compiler._average_row``).
     if has_level(spec) and isinstance(spec, Categorical | OrderedCategorical | Piecewise):
         average = np.zeros_like(average)
-    there = _stream(spec, told.averaged, told.fitted)[0]
+    there = _stream(spec, facts.averaged, facts.fitted)[0]
     return _in_components(spec, average[None] / there)[0]
 
 
-def _place_levels(name: Hashable, found: Categorical, told: Told) -> None:
+def _place_levels(name: Hashable, found: Categorical, facts: TermFacts) -> None:
     """NEON: Give each level with a row kept a column and pin the others, as a build does."""
     at = found._non_base_indices()
     rows, share = np.zeros(len(found._levels)), np.zeros(len(found._levels))
-    rows[at], share[at] = told.counts[: len(at)], told.weighted[: len(at)]
+    rows[at], share[at] = facts.counts[: len(at)], facts.weighted[: len(at)]
     # NEON: The base level has the other rows: counts are whole numbers, so the difference is exact.
-    rows[found._levels.index(found._base_level)] = told.total - told.counts.sum()
+    rows[found._levels.index(found._base_level)] = facts.total - facts.counts.sum()
     effective = np.where(rows > 0.0, np.maximum(share, np.finfo(np.float64).tiny), 0.0)
     averaged = takes_blanks(found) and found._levels[-1] == LEVEL and not has_level(found)
     found._place_levels(effective, averaged, share, feature_name=str(name))
@@ -266,20 +271,20 @@ def _place_levels(name: Hashable, found: Categorical, told: Told) -> None:
 def _place_pairs(
     found: CategoricalInteraction,
     first: CategoricalInteraction,
-    told: Told,
-    factors: Sequence[Told],
+    facts: TermFacts,
+    factors: Sequence[TermFacts],
     terms: Mapping,
 ) -> None:
     """NEON: Give each pair of levels the rows kept identify a column, as a build does, in place."""
     names = [first._base1, *first._non_base1], [first._base2, *first._non_base2]
     width, rows = len(names[1]) + 1, np.zeros((len(names[0]), len(names[1])))
     # NEON: Rows where one factor reads its average, by the other's level (``raw_rows._blank_pairs``).
-    beside, under, both = np.split(told.met, [len(rows), len(rows) + width - 1])
-    for (level, across), count in zip(first._pairs, told.counts, strict=True):
+    beside, under, both = np.split(facts.met, [len(rows), len(rows) + width - 1])
+    for (level, across), count in zip(first._pairs, facts.counts, strict=True):
         rows[names[0].index(level), names[1].index(across)] = count
     rows[1:, 0] = factors[0].counts[: len(rows) - 1] - rows[1:].sum(axis=1) - beside[1:]
     rows[0, 1:] = factors[1].counts[: width - 2] - rows[:, 1:].sum(axis=0) - under[1:]
-    rows[0, 0] = told.total - rows.sum() - told.met.sum()
+    rows[0, 0] = facts.total - rows.sum() - facts.met.sum()
     parents = one, other = [terms[parent] for parent in found.parent_names]
     found._read_parents(one, other)
     order = [
@@ -298,33 +303,40 @@ def _place_pairs(
     found._place_cells(rows[np.ix_(*order)] > 0.0, one, other, blank_pairs)
 
 
-def _scale(first: NumberScale, averaged: NDArray) -> NumberScale:
+def _scale(first: NumberScale, averaged: NDArray, only: float | None) -> NumberScale:
     """NEON: Return a number's scale from averages of its place in the ``first`` fit's range."""
-    if first.hi == first.lo:
-        return first
+    if only is not None:
+        return first._replace(centre=only, spread=0.0, step=1.0)
     there, (place, square, decimals) = averaged[0], averaged[-3:]
     middle, span = float(place / there), first.hi - first.lo
     spread = float(span * np.sqrt(max(square / there - middle**2, 0.0)))
     return scale_of(first.lo, first.hi, first.lo + span * middle, spread, whole=decimals == 0.0)
 
 
-def _learn_margins(found: TensorInteraction, told: Told, terms: Mapping) -> None:
+def _learn_margins(
+    found: TensorInteraction, its: TermFacts, facts: Mapping[Hashable, TermFacts], terms: Mapping
+) -> None:
     """NEON: Centre both margins of ``found`` on the rows kept, in place."""
     first, second = cast(TensorMarginalInfo, found._marginal1), found._marginal2
     assert second is not None
     width = first.projection.shape[0]
     if isinstance(found, SplineNumeric):
-        found._number = _scale(cast(NumberScale, found._number), told.averaged)
+        only = facts[found.feat2_name].only
+        found._number = _scale(cast(NumberScale, found._number), its.averaged, only)
         # The curve is centred on the fitting weights (``SplineNumeric._marginal_ingredients``).
-        found._marginal1 = _centred(first, told.fitted[1 : 1 + width], terms[found.feat1_name])
+        found._marginal1 = _centred(
+            first, its.fitted[1 : 1 + width], found.feat1_name, facts, terms
+        )
         found._marginal2 = replace(second, projection=found._in_spreads(second.knots[1:-1]))
         return
-    found._marginal1 = _centred(first, told.averaged[1 : 1 + width], terms[found.feat1_name])
-    found._marginal2 = _centred(second, told.averaged[1 + width :], terms[found.feat2_name])
+    found._marginal1 = _centred(first, its.averaged[1 : 1 + width], found.feat1_name, facts, terms)
+    found._marginal2 = _centred(second, its.averaged[1 + width :], found.feat2_name, facts, terms)
 
 
-def _centred(margin: TensorMarginalInfo, average: NDArray, parent: Any) -> TensorMarginalInfo:
-    """NEON: Return ``margin`` centred on rows whose raw basis columns have this ``average``.
+def _centred(
+    margin: TensorMarginalInfo, average: NDArray, name: Hashable, facts: Mapping, terms: Mapping
+) -> TensorMarginalInfo:
+    """NEON: Return ``name``'s ``margin`` centred on rows whose raw basis columns have this ``average``.
 
     ``tensor_marginal_info`` reads the rows only through that average, so it is given a few points
     of the range with (signed) weights under which the basis has it.
@@ -341,15 +353,18 @@ def _centred(margin: TensorMarginalInfo, average: NDArray, parent: Any) -> Tenso
         precision=np.ones(len(points)),
         root_coordinates=margin.penalty_root is not None,
     )
+    parent = terms[name]
     inner = parent._basis_spline if isinstance(parent, OrderedCategorical) else parent
     borrowed = isinstance(spline, CardinalCRSpline) and not isinstance(inner, CardinalCRSpline)
     if borrowed or spline.period is not None:
         _normalize_cardinal_margin(found)
-    return replace(found, basis=np.empty((0, found.K_eff)))
+    # NEON: A column of one value has nothing left once centred, and rounding must not stand in for it.
+    kept = found.projection if facts[name].only is None else np.zeros_like(found.projection)
+    return replace(found, basis=np.empty((0, found.K_eff)), projection=kept)
 
 
 def curve_info_of(
-    first: Any, spec: Any, told: Told, group: GroupSlice, rows: NDArray, weights: NDArray
+    first: Any, spec: Any, facts: TermFacts, group: GroupSlice, rows: NDArray, weights: NDArray
 ) -> GroupInfo:
     """NEON: Return the penalty of a curve, or of a level's curve, centred on the rows kept.
 
@@ -358,10 +373,10 @@ def curve_info_of(
     """
     if not isinstance(spec, SplineCategorical):
         curve = spec._basis_spline if isinstance(spec, OrderedCategorical) else spec
-        centred = partial(projection_centred_on, told.average[: rows.shape[1]])
+        centred = partial(projection_centred_on, facts.average[: rows.shape[1]])
         return curve_info(curve, *projected_penalty(curve, centred), rows, weights)
     curve = spec._spline_spec
-    projected_penalty(curve, partial(projection_centred_on, told.averaged[1:]))
+    projected_penalty(curve, partial(projection_centred_on, facts.averaged[1:]))
     projection = spec._projection = curve._interaction_projection
     omega = curve._build_penalty()
     omega = omega if projection is None else projection.T @ omega @ projection
@@ -373,7 +388,7 @@ def curve_info_of(
         projection=projection,
     )
     info.structural_ranks = structural_penalty_ranks(curve, info)
-    values = told.distinct[1 + first._non_base.index(group.level)]
+    values = facts.distinct[1 + first._non_base.index(group.level)]
     _declare_curve(spec, group.level, info, *level_rows(rows, weights, values), True)
     return info
 
@@ -396,7 +411,7 @@ def keep_slope_averages(
     lines: Mapping[Hashable, Any],
     number: Hashable,
     interactions: Mapping[Hashable, Any],
-    told: Mapping[Hashable, Told],
+    facts: Mapping[Hashable, TermFacts],
     sums: NDArray[np.float64],
 ) -> None:
     """NEON: Record on each curve-by-number term what the number's other slopes add on average.
@@ -407,10 +422,10 @@ def keep_slope_averages(
     """
     slopes = [interactions[name] for name, line in lines.items() if isinstance(line, SplineNumeric)]
     by_factor = [name for name, line in lines.items() if isinstance(line, NumericCategorical)]
-    table = sums.reshape(1 + sum(len(told[name].distinct) for name in by_factor), -1)
+    table = sums.reshape(1 + sum(len(facts[name].distinct) for name in by_factor), -1)
     totals, left_out, start = table[0], {}, 1
     for name in by_factor:
-        spec, line, values = interactions[name], lines[name], np.array(told[name].distinct)
+        spec, line, values = interactions[name], lines[name], np.array(facts[name].distinct)
         its, start = table[start : start + len(values)], start + len(values)
         if not np.any(values == 1):
             continue

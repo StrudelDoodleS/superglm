@@ -28,14 +28,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._lambda_box import LambdaBox
+from superglm._lambda_box import LAMBDA_FLOOR, LambdaBox
 from superglm.distributions import scale_is_known
-from superglm.group_matrix import DesignMatrix
+from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.reml.cluster_allowance import likeliest
 from superglm.reml.cluster_mode import Mode, Part, has_levels
 from superglm.reml.cluster_noise import Clusters, Noise, measure, noise_factors, told_by
@@ -122,7 +123,31 @@ class Rows:
             # No downstream reader here needs compensated centred-intercept accuracy.
             _compensate_centred_intercept=False,
         )
-        return solved[0], self._mode(lambdas, solved[0], None if beside else solved[1], cache)
+        mode = self._mode(lambdas, solved[0], None if beside else solved[1], cache)
+        return solved[0], mode.without(self.unseen(mode))
+
+    @cached_property
+    def _sizes(self) -> list[tuple[slice, float]]:
+        """NEON: Each curve's columns in ``(intercept, slopes)`` with the trace of its penalty."""
+        found = []
+        for each in self.penalties:
+            matrix = self.design.group_matrices[each.group_index]
+            if not isinstance(matrix, CategoricalGroupMatrix):
+                size = float(np.trace(penalty_component_dense_matrix(each, matrix)))
+                found.append((slice(1 + each.group_sl.start, 1 + each.group_sl.stop), size))
+        return found
+
+    def unseen(self, mode: Mode) -> NDArray[np.bool_]:
+        """NEON: Flag columns of ``(intercept, slopes)`` whose curve has only rounding for data.
+
+        A curve on a column of one value, or times a number that is constant, is straight at the
+        least smoothing REML may ask for. Taken for data, its rounding would settle its shape.
+        """
+        spread = mode.spread
+        found, unit = np.zeros(len(spread), dtype=bool), spread[0] / np.count_nonzero(self.weights)
+        for at, size in self._sizes:
+            found[at] |= np.sum(spread[at]) <= _STRAIGHT * LAMBDA_FLOOR * unit * size
+        return found
 
     def _mode(self, lambdas, result, slopes, cache) -> Mode:
         """Build a ``Mode`` from the solved fit.
@@ -351,8 +376,12 @@ def settle(
     judged = [curve.judged for curve in curves]
     weights = np.array([float(best.lambdas[curve.name]) for curve in curves])
     result, mode = rows.fit(best.lambdas, best.pirls_result)
+    unseen = rows.unseen(mode)
+    free &= [not np.all(unseen[curve.at]) for curve in curves]
     box = best.lambda_box if isinstance(best.lambda_box, LambdaBox) else LambdaBox()
-    most = np.array([_straight(mode, curve, box.ceiling) for curve in curves])
+    most = np.full(len(curves), box.ceiling)
+    for j in np.flatnonzero(free).tolist():
+        most[j] = _straight(mode, curves[j], box.ceiling)
     neutral = np.zeros(len(curves))
     if best.converged:
         own = _step(rows, mode, curves, weights, None, free)[0]

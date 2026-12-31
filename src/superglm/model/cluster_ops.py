@@ -25,7 +25,6 @@ import pandas as pd
 import scipy.linalg
 from numpy.typing import NDArray
 
-from superglm._group_matrix._group_matrix_core import SqueezedLevelsMatrix
 from superglm._parallel import resolve_max_memory
 from superglm._warn import warn_caller
 from superglm._weight_units import solved_weights
@@ -287,7 +286,8 @@ class _Finished:
 
     ``inside`` flags columns of levels lying within one cluster. ``noise`` covers ``curves``, then
     the unpenalised ``plain`` columns; a factor level with per-level numeric slopes is measured at
-    the numeric training average where it is reported.
+    the numeric training average where it is reported. ``marks`` names the groups whose columns
+    mark levels on the real rows, where the fit's own rows are squeezed (``SuperGLM.update``).
     """
 
     rows: Rows
@@ -299,6 +299,7 @@ class _Finished:
     plain: NDArray[np.intp]
     noise: Noise
     left_out: LeftOut
+    marks: frozenset[str]
 
     @classmethod
     def measured(cls, model, rows: Rows, mode: Mode, clusters: Clusters, lambdas) -> _Finished:
@@ -316,7 +317,9 @@ class _Finished:
         noise, left_out = measure(mode, clusters, parts, leave_out=True)
         assert left_out is not None
         weights = np.array([lambdas[curve.name] for curve in curves])
-        return cls(rows, mode, clusters, curves, weights, inside, plain, noise, left_out)
+        prepared = getattr(model, "_prepared_rows", None)
+        marks = frozenset() if prepared is None else prepared.marks
+        return cls(rows, mode, clusters, curves, weights, inside, plain, noise, left_out, marks)
 
     @property
     def blocks(self) -> Iterator[tuple[Any, slice]]:
@@ -365,13 +368,16 @@ def _shared_noise(model, rows: Rows, mode: Mode, clusters: Clusters, lambdas) ->
 
     fit = _Finished.measured(model, rows, mode, clusters, lambdas)
     curves, noise, count = fit.curves, fit.noise, len(fit.curves)
-    searched = getattr(model, "_reml_result", None) is not None
-    chosen = np.array([searched and curve.estimated for curve in curves], dtype=bool)
+    searched, unseen = getattr(model, "_reml_result", None) is not None, rows.unseen(mode)
+    chosen = [searched and curve.estimated and not np.all(unseen[curve.at]) for curve in curves]
+    chosen = np.array(chosen, dtype=bool)
     priors = np.where(chosen, whole_factors(mode, curves, fit.weights, noise), 1.0)
     tests, errors = _covariances(fit, priors, chosen)
     shift = _public_intercept_shift(model, rows.groups, len(mode.beta))
     errors, centre = _uncentred(errors, -shift), mode.middle - shift
-    alone = SettledAlone.of(fit.left_out.alone, mode.scale, centre, fit.inside)
+    # NEON: No cluster tells a curve without data either, away from the one value it was seen at.
+    alone = np.vstack([fit.left_out.alone, np.eye(len(unseen))[unseen]])
+    alone = SettledAlone.of(alone, mode.scale, centre, fit.inside)
     pull, squares = shares(mode, clusters)
     pull[:, 0] -= pull[:, 1:] @ centre
     squares = _uncentred(squares, centre)
@@ -498,14 +504,13 @@ def _slopes(fit: _Finished, carried: NDArray, centre: NDArray) -> tuple[Slope, .
     """Return ``Slope`` entries for curves and numeric terms, with column means from ``centre``.
 
     Categorical, random effect (a ``CategoricalGroupMatrix`` subclass) and two-valued columns are
-    omitted (also on squeezed rows, which mark them ``SqueezedLevelsMatrix``) because
-    predicted-mean counts evaluate them at each row's own values. Each entry also
+    omitted because predicted-mean counts evaluate them at each row's own values. Each entry also
     records its term's blank-row level column, if present.
     """
     found, groups = [], fit.rows.groups
     blanks = {g.feature_name: 1 + g.start for g in groups if g.subgroup_type == BLANK}
     for group, (matrix, at) in zip(groups, fit.blocks, strict=True):
-        levels = isinstance(matrix, CategoricalGroupMatrix | SqueezedLevelsMatrix)
+        levels = isinstance(matrix, CategoricalGroupMatrix) or group.name in fit.marks
         if levels or _two_valued(matrix, fit.clusters.order):
             continue
         middle = centre[None, at.start - 1 : at.stop - 1]

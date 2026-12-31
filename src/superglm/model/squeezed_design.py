@@ -17,7 +17,6 @@ from typing import Any, NamedTuple, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm._group_matrix._group_matrix_core import SqueezedLevelsMatrix
 from superglm._group_matrix._group_matrix_discretized import SqueezedLevelCurveMatrix
 from superglm._predictor_compiler import BinnedRows, _term_test_basis
 from superglm.dm_builder import _CARRIED, _process_info
@@ -30,7 +29,7 @@ from superglm.features.missing import has_level
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, DiscretizedSSPGroupMatrix
 from superglm.inference.coef_tables import is_thin
 from superglm.model.learned_terms import (
-    Told,
+    TermFacts,
     columns_left,
     curve_info_of,
     keep_slope_averages,
@@ -39,7 +38,7 @@ from superglm.model.learned_terms import (
     tensor_infos,
 )
 from superglm.model.reml_state import update_reml_r_inv
-from superglm.model.squeezed_layout import Block, Layout, told_of
+from superglm.model.squeezed_layout import Block, Layout, facts_of
 from superglm.model.squeezed_rows import SqueezedRows, squeeze
 from superglm.types import GroupInfo, GroupSlice
 
@@ -50,18 +49,21 @@ class PreparedRows:
 
     ``total`` holds the design, response and weights of all labels squeezed together: REML reads
     no more than their sums, and only the noise shared inside a label needs the labels' own rows,
-    whose ``columns`` go in the same blocks. ``experience`` is what the coefficient table says of
-    each level: its rows, share of the weight, and whether it is thin.
+    whose ``columns`` go in the same blocks. ``marks`` names the groups whose columns mark levels,
+    or a number's two values, on the real rows, which squeezed rows no longer show. ``experience``
+    is what the coefficient table says of each level: its rows, share of the weight, and whether it
+    is thin.
     """
 
     columns: Sequence[NDArray[np.float64]]
     groups: list[GroupSlice]
     terms: dict[Hashable, Any]
     interactions: dict[Hashable, Any]
-    told: Mapping[Hashable, Told]
+    facts: Mapping[Hashable, TermFacts]
     response: NDArray[np.float64]
     weights: NDArray[np.float64]
     total: tuple[DesignMatrix, NDArray[np.float64], NDArray[np.float64]]
+    marks: frozenset[str]
     experience: Mapping[str, dict[int, tuple[int, float, bool]]]
 
     def install(self, model) -> tuple[NDArray, NDArray, None]:
@@ -102,18 +104,18 @@ class PreparedRows:
     def record_blanks(self, mean: NDArray[np.float64]) -> None:
         """NEON: Record the real blank rows' response and fitted totals (``missing.record_claims``)."""
         for name, spec in self.terms.items():
-            blank, told = getattr(spec, "_blank", None), self.told[name]
+            blank, facts = getattr(spec, "_blank", None), self.facts[name]
             if blank is not None and blank.n_rows and not blank.fitted:
-                on = self.weights * told.rows[:, -1]
-                seen, expected = (float(on @ each) + told.shift for each in (self.response, mean))
+                on = self.weights * facts.rows[:, -1]
+                seen, expected = (float(on @ each) + facts.shift for each in (self.response, mean))
                 spec._blank = replace(blank, claims=(seen, expected))
 
     def column_means(self, name: Hashable, spec: Any) -> NDArray[np.float64]:
         """NEON: Return the average of a curve's fitted columns over the real rows with a value."""
-        told = self.told[name]
-        own = told.average
+        facts = self.facts[name]
+        own = facts.average
         if getattr(spec, "_blank", None) is not None:
-            own = own[:-1] / told.averaged[0]
+            own = own[:-1] / facts.averaged[0]
         width = len(spec._R_inv)
         return np.concatenate([own[:width] @ spec._R_inv, own[width:]])
 
@@ -127,24 +129,23 @@ def prepared(
 ) -> PreparedRows:
     """NEON: Return the design a build on the rows kept would make, at the starting ``lambda2``.
 
-    A label counts ``fade`` times, and ``copies`` is as for ``told_of``.
+    A label counts ``fade`` times, and ``copies`` is as for ``facts_of``.
     """
-    told = told_of(layout, rows, fade, copies)
+    facts = facts_of(layout, rows, fade, copies)
     terms: dict[Hashable, Any] = {}
     for name, spec in layout.terms.items():
-        terms[name] = learned(name, spec, told, terms)
+        terms[name] = learned(name, spec, facts, terms)
     interactions = {
-        name: learned(name, spec, told, terms) for name, spec in layout.interactions.items()
+        name: learned(name, spec, facts, terms) for name, spec in layout.interactions.items()
     }
     for number, at in layout.sloped.items():
         sums = fade @ rows.heavy[:, layout.width + at.start : layout.width + at.stop]
-        keep_slope_averages(layout.lines[number], number, interactions, told, sums)
+        keep_slope_averages(layout.lines[number], number, interactions, facts, sums)
     every, weights = {**terms, **interactions}, fade[rows.label_of] * rows.weights
     basis, response, one = squeeze(rows.basis, rows.response, weights)
-    made = [
-        _block(layout, rows, told, every, each, one, lambda2)
-        for each in _parts(layout, every, told, basis)
-    ]
+    parts = [*_parts(layout, every, facts, basis)]
+    made = [_block(layout, facts, every, each, one, lambda2) for each in parts]
+    marks = [each for each in parts if _marks_values(layout, rows, facts, every, each)]
     ends = np.cumsum([0, *(matrix.shape[1] for matrix, _ in made)])
     groups = [
         replace(group, start=int(ends[j]), end=int(ends[j + 1]))
@@ -152,15 +153,16 @@ def prepared(
     ]
     design = DesignMatrix([matrix for matrix, _ in made], len(one), int(ends[-1]))
     return PreparedRows(
-        [part.columns for part in _parts(layout, every, told, rows.basis)],
+        [part.columns for part in _parts(layout, every, facts, rows.basis)],
         groups,
         terms,
         interactions,
-        told,
+        facts,
         rows.response,
         weights,
         (design, response, one),
-        _experience(layout, rows, fade, every, told, copies),
+        frozenset(each.block.group.name for each in marks),
+        _experience(layout, rows, fade, every, facts, copies),
     )
 
 
@@ -174,12 +176,12 @@ class _Part(NamedTuple):
 
 
 def _parts(
-    layout: Layout, every: Mapping, told: Mapping[Hashable, Told], basis: NDArray[np.float64]
+    layout: Layout, every: Mapping, facts: Mapping[Hashable, TermFacts], basis: NDArray[np.float64]
 ) -> Iterator[_Part]:
     """NEON: Yield each block that still has columns, with them on raw ``basis`` rows."""
     for name, found in every.items():
         first = layout.first(name)
-        own, start = own_columns(first, found, told[name], basis[:, layout.at[name]]), 0
+        own, start = own_columns(first, found, facts[name], basis[:, layout.at[name]]), 0
         for place, block in enumerate(layout.blocks[name]):
             # NEON: The groups of a decomposed tensor share its columns.
             whole = isinstance(first, TensorInteraction)
@@ -194,8 +196,7 @@ def _parts(
 
 def _block(
     layout: Layout,
-    rows: SqueezedRows,
-    told: Mapping[Hashable, Told],
+    facts: Mapping[Hashable, TermFacts],
     every: Mapping[Hashable, Any],
     part: _Part,
     weights: NDArray[np.float64],
@@ -203,7 +204,7 @@ def _block(
 ) -> tuple[Any, GroupSlice]:
     """NEON: Return the group matrix of a ``part`` on rows of ``weights``, and its slice."""
     name, place, block, columns = part
-    first, spec, its = layout.first(name), every[name], told[name]
+    first, spec, its = layout.first(name), every[name], facts[name]
     if isinstance(spec, TensorInteraction):
         split = any(each.group.subgroup_type == "bilinear" for each in layout.blocks[name])
         return _penalised(tensor_infos(spec, split)[place], block.group, columns, weights, lambda2)
@@ -213,13 +214,7 @@ def _block(
         level = isinstance(spec, SplineCategorical)
         share = float(weights @ columns.sum(axis=1) / weights.sum()) if level else None
         return _penalised(info, block.group, columns, weights, lambda2, share)
-    marks = block.kind == "levels" and not _mixes_blanks(spec)
-    kind = (
-        SqueezedLevelsMatrix
-        if marks or _two_valued(layout, rows, its, spec, part)
-        else DenseGroupMatrix
-    )
-    return kind(columns), block.group
+    return DenseGroupMatrix(columns), block.group
 
 
 def _mixes_blanks(spec: Any) -> bool:
@@ -228,9 +223,18 @@ def _mixes_blanks(spec: Any) -> bool:
     return blank is not None and blank.n_rows > 0 and not blank.fitted
 
 
-def _two_valued(layout: Layout, rows: SqueezedRows, told: Told, found: Any, part: _Part) -> bool:
-    """NEON: Return whether a part is one column with at most two values on the real rows."""
-    first, level = layout.first(part.name), part.block.group.level
+def _marks_values(
+    layout: Layout,
+    rows: SqueezedRows,
+    facts: Mapping[Hashable, TermFacts],
+    every: Mapping[Hashable, Any],
+    part: _Part,
+) -> bool:
+    """NEON: Return whether a part marks levels, or is one column of at most two values, on real rows."""
+    first, found, level = layout.first(part.name), every[part.name], part.block.group.level
+    its = facts[part.name]
+    if part.block.kind == "levels":
+        return not _mixes_blanks(found)
     if part.columns.shape[1] > 1 or part.block.kind != "plain":
         return False
     if part.name in layout.by_level:
@@ -240,7 +244,7 @@ def _two_valued(layout: Layout, rows: SqueezedRows, told: Told, found: Any, part
         return rows.distinct(j) + (level is not None or 0.0 not in rows.ends[:, j]) <= 2
     if (part.name, part.place) not in layout.singles:
         return False
-    gaps = layout.singles[part.name, part.place][1] >= 0 and told.met[0] < told.total
+    gaps = layout.singles[part.name, part.place][1] >= 0 and its.met[0] < its.total
     return rows.distinct([*layout.singles].index((part.name, part.place))) + gaps <= 2
 
 
@@ -249,7 +253,7 @@ def _experience(
     rows: SqueezedRows,
     fade: NDArray[np.float64],
     every: Mapping[Hashable, Any],
-    told: Mapping[Hashable, Told],
+    facts: Mapping[Hashable, TermFacts],
     copies: bool,
 ) -> dict[str, dict[int, tuple[int, float, bool]]]:
     """NEON: Return each level's rows, share of the weight and thinness, by group and column.
@@ -263,7 +267,7 @@ def _experience(
     averaging = [at for name, at in layout.blanks.items() if not has_level(layout.first(name))]
     table[:, averaging] = 0.0  # NEON: A blank row that reads the average is no level's.
     size, found = mass if copies else fade @ rows.counts, {}
-    for part in _parts(layout, every, told, table):
+    for part in _parts(layout, every, facts, table):
         spec = every[part.name]
         if part.block.kind == "levels" and (
             isinstance(spec, Categorical) or not _mixes_blanks(spec)
