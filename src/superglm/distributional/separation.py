@@ -674,6 +674,14 @@ def warn_on_separated_prediction(
         of = p.compiled.specs, p.compiled.interaction_specs
         driven += predicted_on_driven(*of, frame, f"{p.name}:")
     _warn_of_sets([p.compiled for p in asked], frame)
+    sets = [
+        (p, name, spec)
+        for p in asked
+        for name, spec in p.compiled.specs.items()
+        if getattr(spec, "_separated_sets_at_fit", ())
+    ]
+    if not (recorded or driven or sets):
+        return
     from superglm.model.separated_levels import (
         predicted_beyond,
         predicted_ranges,
@@ -683,13 +691,9 @@ def warn_on_separated_prediction(
 
     met = [
         ("ranges", f"{f'{p.name}:{name}'!r} {label}")
-        for p in asked
-        for name, spec in p.compiled.specs.items()
-        if getattr(spec, "_separated_sets_at_fit", ())
+        for p, name, spec in sets
         for label in predicted_ranges(p.compiled.groups, name, spec, frame.column_array(name))
     ]
-    if not (recorded or driven or met):
-        return
     told = [(f"{at}:{name}", spec, frame.column_array(name)) for at, name, spec in recorded]
     warn_separated_predictions(
         [hit for each in told if (hit := predicted_separated_levels(*each))] + met,
