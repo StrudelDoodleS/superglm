@@ -1,0 +1,506 @@
+"""The block Krylov solver, its REML loop and the direct route for ``superglm.all_pairs``.
+
+``ExplicitKernel`` has the interface of ``PairKernel`` and holds ``Z`` as a dense matrix. The
+reference is REML in the space of the rows: it integrates the penalised coefficients out of the
+rows' covariance and never forms ``Z'QZ``, a Schur complement or a trace, so it shares no formula
+with the package. ``test_reference_formulas_agree`` checks it against a third form of the same
+criterion.
+"""
+
+from itertools import combinations
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from scipy.linalg import cho_factor, cho_solve, null_space
+from scipy.optimize import minimize, minimize_scalar
+
+from superglm.all_pairs.reml import Penalty, fit_pairs
+
+
+class ExplicitKernel:
+    """``PairKernel``'s interface over an explicit ``Z``; ``products`` counts vectors."""
+
+    def __init__(self, codes, *, weights=None, scale=None):
+        codes = np.asarray(codes, dtype=np.int32)
+        n, count = codes.shape
+        weights = np.ones(n) if weights is None else np.asarray(weights, dtype=float)
+        levels = codes.max(axis=0).astype(np.int64) + 1
+        scale = np.triu(np.ones((count, count)), 1) if scale is None else np.triu(scale, 1)
+        shares = [
+            np.bincount(codes[:, c], weights, levels[c]) / weights.sum() for c in range(count)
+        ]
+        self.columns = SimpleNamespace(
+            codes=codes,
+            levels=levels,
+            offsets=np.r_[0, np.cumsum(levels)].astype(np.int64),
+            shares=np.concatenate(shares),
+            commonest=np.array([np.argmax(share) for share in shares]),
+            scale=scale,
+        )
+        centred = [np.eye(levels[c])[codes[:, c]] - shares[c] for c in range(count)]
+        self.pairs = [(a, b) for a, b in combinations(range(count), 2) if scale[a, b] > 0]
+        parts = [
+            np.sqrt(scale[a, b]) * (centred[a][:, :, None] * centred[b][:, None, :]).reshape(n, -1)
+            for a, b in self.pairs
+        ]
+        self.Z = np.column_stack(parts) if parts else np.empty((n, 0))
+        self.n, self.cells = self.Z.shape
+        rare = codes != self.columns.commonest
+        self.entries = int(sum((rare[:, a] & rare[:, b]).sum() for a, b in self.pairs))
+        self.products = 0
+
+    def product(self, rows):
+        self.products += rows.shape[1]
+        return self.Z @ (self.Z.T @ np.asarray(rows, dtype=np.float64))
+
+    def signs(self, count, seed):
+        levels = self.columns.levels
+        draws = [
+            np.random.default_rng([seed, a, b]).integers(0, 2, (count, levels[a] * levels[b]))
+            for a, b in self.pairs
+        ]
+        return self.Z @ (2.0 * np.hstack(draws).T - 1.0)
+
+
+class ExplicitNamed:
+    """``NamedDesign`` over a dense matrix, counting the passes over the rows."""
+
+    def __init__(self, X):
+        self.X = np.asarray(X, dtype=float)
+        self.size = self.X.shape[1]
+        self.grams = self.multiplies = self.gathers = 0
+
+    def gram(self, weights):
+        self.grams += 1
+        return self.X.T @ (weights[:, None] * self.X)
+
+    def multiply(self, coefficients):
+        self.multiplies += 1
+        return self.X @ coefficients
+
+    def gather(self, rows):
+        self.gathers += 1
+        return self.X.T @ rows
+
+
+def smooth_block(x, size=8):
+    """A cosine basis with a curvature penalty; its straight-line column is unpenalised."""
+    k = np.arange(1, size + 1)
+    basis = np.cos(np.pi * np.outer(x, k))
+    basis[:, 0] = x - x.mean()
+    penalty = np.diag(np.where(k == 1, 0.0, (k / 2.0) ** 4))
+    turn = np.linalg.qr(np.random.default_rng(5).normal(size=(size, size)))[0]
+    return basis @ turn, turn.T @ penalty @ turn, size - 1
+
+
+class Reference:
+    """REML from the rows' covariance ``W^-1 + X S^+ X' + Z Z' / lam``, dense in the rows."""
+
+    def __init__(self, X, penalties, Z, y, weights=None):
+        n = len(y)
+        self.keep = np.ones(n, bool) if weights is None else np.asarray(weights) > 0
+        w = np.ones(n) if weights is None else np.asarray(weights, dtype=float)
+        self.X, self.Z, self.y, self.w = X[self.keep], Z[self.keep], y[self.keep], w[self.keep]
+        self.full = X, Z
+        self.penalties = penalties
+        total = np.zeros((X.shape[1],) * 2)
+        self.parts = []
+        for penalty in penalties:
+            block = np.zeros_like(total)
+            block[penalty.where, penalty.where] = penalty.matrix
+            self.parts.append(block)
+            total += block / np.trace(block)
+        free = null_space(total) if penalties else np.eye(X.shape[1])
+        self.range = null_space(free.T) if free.size else np.eye(X.shape[1])
+        self.fixed = self.X @ free
+        self.K = self.Z @ self.Z.T
+        self.nu = len(self.y) - np.linalg.matrix_rank(self.fixed)
+
+    def _eliminate(self, log_lambdas, log_shrinkage):
+        cover = np.diag(1.0 / self.w)
+        if self.parts:
+            S = sum(np.exp(v) * part for v, part in zip(log_lambdas, self.parts, strict=True))
+            wide = self.X @ self.range
+            cover += wide @ np.linalg.solve(self.range.T @ S @ self.range, wide.T)
+        if np.isfinite(log_shrinkage):
+            cover += self.K * np.exp(-log_shrinkage)
+        factor = cho_factor(cover, lower=True)
+        both = np.column_stack([self.fixed, self.y])
+        cross = both.T @ cho_solve(factor, both)
+        slope = np.linalg.lstsq(cross[:-1, :-1], cross[:-1, -1], rcond=None)[0]
+        scale = (cross[-1, -1] - cross[:-1, -1] @ slope) / self.nu
+        return factor, cross, slope, scale
+
+    def criterion(self, log_lambdas, log_shrinkage):
+        """Minus twice the log restricted likelihood, up to a constant."""
+        factor, cross, _, scale = self._eliminate(log_lambdas, log_shrinkage)
+        cover = 2.0 * np.log(np.diag(factor[0])).sum()
+        eigen = np.linalg.eigvalsh(cross[:-1, :-1])
+        fixed = np.log(eigen[eigen > 1e-10 * eigen[-1]]).sum() if len(eigen) else 0.0
+        return self.nu * np.log(scale) + cover + fixed
+
+    def fit(self, log_lambdas, log_shrinkage):
+        """Fitted values on every row, the pairs' part of them, and the scale."""
+        factor, _, slope, scale = self._eliminate(log_lambdas, log_shrinkage)
+        dual = cho_solve(factor, self.y - self.fixed @ slope)
+        noise = np.zeros(len(self.keep))
+        noise[self.keep] = dual / self.w
+        fitted = np.full(len(self.keep), np.nan)
+        fitted[self.keep] = self.y - noise[self.keep]
+        return fitted, scale
+
+    def best(self, start, grid=None):
+        """The largest restricted likelihood: every grid start is climbed, and "no pairs" is tried."""
+        count = len(self.parts)
+        grid = np.arange(-2.0, 13.0, 1.0) if grid is None else grid
+        at = np.asarray(start, dtype=float)[:count]
+        curve = [self.criterion(at, shrinkage) for shrinkage in grid]
+        low = [
+            k
+            for k in range(1, len(grid) - 1)
+            if curve[k] <= curve[k - 1] and curve[k] <= curve[k + 1]
+        ]
+        found = []
+        for k in low:
+            result = minimize(lambda v: self.criterion(v[:-1], v[-1]), np.r_[at, grid[k]], tol=1e-9)
+            found.append((result.fun, result.x[:-1], result.x[-1]))
+        if count:
+            off = minimize(lambda v: self.criterion(v, np.inf), at, tol=1e-9)
+            found.append((off.fun, off.x, np.inf))
+        else:
+            found.append((self.criterion([], np.inf), np.empty(0), np.inf))
+        return min(found, key=lambda item: item[0])
+
+
+def book(seed=0, n=400, sizes=(2, 4, 3, 5), pairs=0.35, noise=1.0, named="ridge"):
+    """A made-up table with correlated columns, a near-copy, and named terms of one kind."""
+    rng = np.random.default_rng(seed)
+    shared = rng.normal(size=n)
+    codes = np.column_stack(
+        [
+            np.digitize(0.5 * shared + rng.normal(size=n), np.linspace(-1.0, 1.3, k - 1))
+            for k in sizes
+        ]
+    )
+    codes = np.column_stack(
+        [codes, np.where(rng.random(n) < 0.95, codes[:, 0], (codes[:, 0] + 1) % sizes[0])]
+    )
+    weights = rng.gamma(2.0, 0.5, n)
+    x = rng.random(n)
+    factor = np.eye(sizes[1])[codes[:, 1]]
+    if named == "ridge":
+        X = np.column_stack([np.ones(n), factor])
+        penalties = [Penalty(slice(1, 1 + sizes[1]), np.eye(sizes[1]), sizes[1])]
+    elif named == "spline":
+        basis, matrix, rank = smooth_block(x)
+        X = np.column_stack([np.ones(n), basis, factor])
+        width = 1 + basis.shape[1]
+        penalties = [
+            Penalty(slice(1, width), matrix, rank),
+            Penalty(slice(width, width + sizes[1]), np.eye(sizes[1]), sizes[1]),
+        ]
+    else:
+        X = np.column_stack([np.ones(n), x, factor[:, 1:]])
+        penalties = []
+    kernel = ExplicitKernel(codes)
+    y = 2.0 + np.sin(5.0 * x) + 0.3 * codes[:, 1] + noise * rng.normal(size=n)
+    y = y + kernel.Z @ rng.normal(size=kernel.cells) * pairs
+    return SimpleNamespace(
+        codes=codes, X=X, penalties=penalties, y=y, weights=weights, kernel=kernel
+    )
+
+
+def weighted_rms(gap, weights=None):
+    return np.sqrt(np.mean(gap**2 if weights is None else weights * gap**2))
+
+
+def test_reference_formulas_agree():
+    """Row-space REML against the joint penalised Hessian, up to one constant."""
+    data = book(named="spline")
+    w = data.weights
+    reference = Reference(data.X, data.penalties, data.kernel.Z, data.y, w)
+    design = np.column_stack([data.X, data.kernel.Z])
+    gaps = []
+    for lambdas, shrinkage in (([1.0, 5.0], 40.0), ([30.0, 0.5], 3.0), ([0.2, 90.0], 900.0)):
+        S = np.zeros((design.shape[1],) * 2)
+        logs = 0.0
+        for value, penalty in zip(lambdas, data.penalties, strict=True):
+            S[penalty.where, penalty.where] += value * penalty.matrix
+            logs += penalty.rank * np.log(value)
+        pairs = np.arange(data.X.shape[1], design.shape[1])
+        S[pairs, pairs] = shrinkage
+        logs += len(pairs) * np.log(shrinkage)
+        hessian = design.T @ (w[:, None] * design) + S
+        beta = np.linalg.solve(hessian, design.T @ (w * data.y))
+        loss = w @ (data.y - design @ beta) ** 2 + beta @ S @ beta
+        joint = reference.nu * np.log(loss) + np.linalg.slogdet(hessian)[1] - logs
+        gaps.append(joint - reference.criterion(np.log(lambdas), np.log(shrinkage)))
+    np.testing.assert_allclose(gaps, gaps[0], atol=1e-7)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("named", ["ridge", "spline", "unpenalised"])
+def test_matches_dense_reml(named, weighted, route):
+    data = book(named=named)
+    weights = data.weights if weighted else None
+    kernel = ExplicitKernel(data.codes, weights=weights)
+    reference = Reference(data.X, data.penalties, kernel.Z, data.y, weights)
+    _, log_lambdas, log_shrinkage = reference.best(np.zeros(len(data.penalties)))
+    assert np.isfinite(log_shrinkage)
+    design = ExplicitNamed(data.X)
+
+    # The solve alone: at the dense answer's smoothing, max_rounds=0 changes none of it.
+    held = fit_pairs(
+        design, data.penalties, kernel, data.y, weights=weights, route=route, tolerance=1e-7,
+        start=(np.exp(log_lambdas), np.exp(log_shrinkage)), max_rounds=0,
+    )  # fmt: skip
+    fitted, scale = reference.fit(log_lambdas, log_shrinkage)
+    assert np.abs(held.fitted - fitted).max() <= 1e-6 * np.std(data.y)
+    assert held.scale == pytest.approx(scale, rel=1e-6)
+    assert held.route == route and held.rounds == 0
+
+    probes = 60
+    free = fit_pairs(
+        design, data.penalties, kernel, data.y, weights=weights, route=route, tolerance=1e-4,
+        probes=probes,
+    )  # fmt: skip
+    assert free.converged
+    gap = np.log(free.shrinkage) - log_shrinkage
+    if route == "direct":
+        assert free.log_shrinkage_error == 0.0
+        assert abs(gap) < 1e-3
+        np.testing.assert_allclose(np.log(free.lambdas), log_lambdas, atol=1e-3)
+    else:
+        assert 0.0 < free.log_shrinkage_error < 0.5
+        assert abs(gap) < 4.0 * free.log_shrinkage_error
+
+
+def intercept(n):
+    return ExplicitNamed(np.ones((n, 1)))
+
+
+def rare_pair_book(signal, n=4096):
+    """One balanced yes/no pair and two pairs with a rare level, orthogonal to each other.
+
+    The response carries ``signal`` in one rare pair and noise outside every pair. Returns the
+    codes, the response and the criterion in closed form, which orthogonal pairs allow.
+    """
+    i = np.arange(n)
+    codes = np.column_stack([i % 2, (i // 2) % 2, i < 8]).astype(int)
+    a, b, c = codes.T
+    wanted = (a - 0.5) * (c - c.mean())
+    noise = (2 * a - 1) * (2 * b - 1) * (c - c.mean())
+    y = np.sqrt(signal) * wanted / np.linalg.norm(wanted)
+    y = y + np.sqrt(n - 4) * noise / np.linalg.norm(noise)
+    parts = [a - 0.5, b - 0.5, c - c.mean()]
+    pairs = np.column_stack([parts[p] * parts[q] for p, q in combinations(range(3), 2)])
+    norms = np.linalg.norm(pairs, axis=0)
+    eigen, load = 4.0 * norms**2, (pairs / norms).T @ y  # a yes/no pair's |cells|^2 is 4 (a b)^2
+
+    def criterion(log_shrinkage):
+        shrinkage = np.exp(log_shrinkage)
+        loss = y @ y - np.sum(load**2 * eigen / (eigen + shrinkage))
+        return (n - 1) * np.log(loss) + np.sum(np.log1p(eigen / shrinkage))
+
+    return codes, y, criterion
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_chooses_the_maximum_not_the_nearest_root(route):
+    """The score has two roots: the maximum, and a minimum that is nearer to the start."""
+    codes, y, criterion = rare_pair_book(18.0)
+    grid = np.linspace(-2.0, 8.0, 2001)
+    curve = np.array([criterion(value) for value in grid])
+    turns = np.sign(np.diff(curve))
+    (top,), (trap,) = (np.flatnonzero(np.diff(turns) * side > 0) for side in (1, -1))
+    assert grid[trap] - grid[top] > 4.0 and curve[top] < criterion(50.0) - 4.0
+
+    kernel = ExplicitKernel(codes)
+    fit = fit_pairs(
+        intercept(len(y)), [], kernel, y, route=route, start=([], np.exp(grid[trap])), probes=200
+    )
+    best = minimize_scalar(criterion, bracket=grid[[top - 50, top, top + 50]], tol=1e-9).x
+    gap = abs(np.log(fit.shrinkage) - best)
+    assert gap <= max(4.0 * fit.log_shrinkage_error, 1e-5)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+@pytest.mark.parametrize("signal", [0.0, 10.0])
+def test_switches_off_when_reml_wants_no_pairs(route, signal):
+    """The score has no root for ``signal`` 0; for 10 it has a maximum lower than "no pairs"."""
+    codes, y, criterion = rare_pair_book(signal)
+    curve = np.array([criterion(value) for value in np.linspace(-6.0, 12.0, 500)])
+    assert (np.diff(np.sign(np.diff(curve))) > 0).any() == (signal > 0)
+    assert criterion(50.0) < curve.min()
+
+    fit = fit_pairs(
+        intercept(len(y)), [], ExplicitKernel(codes), y, route=route, start=([], 4.4), probes=200
+    )
+    assert fit.converged and fit.route == route
+    assert fit.shrinkage == np.inf and fit.pairs_edf == 0.0
+    assert not fit.pair_rows.any()
+    np.testing.assert_allclose(fit.fitted, y.mean(), atol=1e-12)
+    assert fit.scale == pytest.approx(np.var(y, ddof=1), rel=1e-12)
+
+
+class ChosenSigns(ExplicitKernel):
+    """A kernel whose probes are given, to force a rank loss in the first block."""
+
+    chosen: np.ndarray
+
+    def signs(self, count, seed):
+        return self.Z @ np.tile(self.chosen[:, None], (1, count))
+
+
+def test_residual_counts_dropped_directions():
+    """The response equals a probe to six digits, so the first block has one direction, not three."""
+    codes = (np.arange(1024)[:, None] >> np.arange(3)) & 1
+    kernel = ChosenSigns(codes)
+    kernel.chosen = np.ones(kernel.cells)
+    kernel.chosen[:4] = [1.0, -1.0, -1.0, 1.0]
+    y = kernel.Z @ kernel.chosen + 1e-6 * kernel.Z[:, 4]
+    shrinkage = 1.0
+    reference = Reference(np.ones((len(y), 1)), [], kernel.Z, y)
+    exact, _ = reference.fit([], np.log(shrinkage))
+    fit = fit_pairs(
+        intercept(len(y)), [], kernel, y, route="krylov", probes=2, tolerance=1e-6,
+        start=([], shrinkage), max_rounds=0,
+    )  # fmt: skip
+    gap = weighted_rms(fit.fitted - exact)
+    assert fit.converged
+    assert gap <= fit.solve_error + 1e-13
+    assert gap <= 1e-8  # the direction worth 1e-6 of the response is not lost
+
+
+@pytest.mark.parametrize("tolerance", [0.3, 0.03, 1e-3])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_solve_error_bounds_the_distance_from_the_converged_fit(tolerance, weighted):
+    data = book(seed=3, n=600, sizes=(4, 6, 5, 7, 3), named="spline")
+    weights = data.weights if weighted else None
+    kernel = ExplicitKernel(data.codes, weights=weights)
+    reference = Reference(data.X, data.penalties, kernel.Z, data.y, weights)
+    lambdas, shrinkage = np.array([2.0, 7.0]), 0.5
+    exact, scale = reference.fit(np.log(lambdas), np.log(shrinkage))
+    fit = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, kernel, data.y, weights=weights, route="krylov",
+        start=(lambdas, shrinkage), max_rounds=0, tolerance=tolerance, probes=4,
+    )  # fmt: skip
+    gap = weighted_rms(fit.fitted - exact, weights)
+    typical = np.sqrt(scale * (fit.pairs_edf + fit.named_edf.sum() + 2) / len(data.y))
+    assert fit.converged
+    assert gap <= fit.solve_error * (1 + 1e-9) <= 1.05 * tolerance * typical
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_zero_start_block_is_named_only(route):
+    """Nothing of the pairs is left: columns of one level, or named terms that hold every pair."""
+    rng = np.random.default_rng(2)
+    n = 300
+    codes = rng.integers(0, 3, (n, 2))
+    y = rng.normal(size=n)
+    constant = ExplicitKernel(np.column_stack([codes[:, 0], np.zeros((n, 2), int)]))
+    assert constant.cells > 0 and not constant.Z.any()
+    cell = np.eye(9)[3 * codes[:, 0] + codes[:, 1]]
+    for X, kernel in ((np.ones((n, 1)), constant), (cell, ExplicitKernel(codes))):
+        fit = fit_pairs(ExplicitNamed(X), [], kernel, y, route=route)
+        assert fit.route == "named only" and fit.shrinkage == np.inf and fit.converged
+        np.testing.assert_allclose(fit.fitted, X @ np.linalg.lstsq(X, y)[0], atol=1e-12)
+
+
+@pytest.mark.parametrize("kind", ["one column", "every pair left out"])
+def test_no_pairs_left_is_named_only(kind):
+    data = book(named="spline")
+    codes = data.codes[:, :1] if kind == "one column" else data.codes
+    kernel = ExplicitKernel(codes, scale=np.zeros((codes.shape[1],) * 2))
+    assert kernel.cells == 0
+    fit = fit_pairs(ExplicitNamed(data.X), data.penalties, kernel, data.y, tolerance=1e-4)
+    reference = Reference(data.X, data.penalties, np.empty((len(data.y), 0)), data.y)
+    off = minimize(lambda v: reference.criterion(v, np.inf), np.zeros(2), tol=1e-9)
+    assert fit.route == "named only" and fit.shrinkage == np.inf and fit.products == 0
+    np.testing.assert_allclose(np.log(fit.lambdas), off.x, atol=1e-3)
+    np.testing.assert_allclose(fit.fitted, reference.fit(off.x, np.inf)[0], atol=1e-4)
+
+
+@pytest.mark.parametrize("penalised", [False, True])
+def test_response_fitted_exactly_finishes(penalised):
+    data = book(named="spline")
+    y = 1e3 + data.X @ np.arange(1.0, 1.0 + data.X.shape[1])
+    penalties = data.penalties if penalised else []
+    with pytest.warns(RuntimeWarning, match="fit the response exactly"):
+        fit = fit_pairs(ExplicitNamed(data.X), penalties, data.kernel, y)
+    assert np.isnan(fit.scale) and fit.shrinkage == np.inf and fit.route == "named only"
+    np.testing.assert_allclose(fit.fitted, y, atol=1e-5)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_same_answer_twice_and_after_shuffling_rows(route):
+    data = book(seed=4, n=600, named="spline")
+    named, w = ExplicitNamed(data.X), data.weights
+    kernel = ExplicitKernel(data.codes, weights=w)
+    once, again = (
+        fit_pairs(named, data.penalties, kernel, data.y, weights=w, route=route) for _ in range(2)
+    )
+    for name in ("coefficients", "lambdas", "fitted", "pair_rows"):
+        assert np.array_equal(getattr(once, name), getattr(again, name))
+    assert once.shrinkage == again.shrinkage
+
+    order = np.random.default_rng(0).permutation(len(w))
+    moved = fit_pairs(
+        ExplicitNamed(data.X[order]), data.penalties,
+        ExplicitKernel(data.codes[order], weights=w[order]), data.y[order], weights=w[order],
+        route=route,
+    )  # fmt: skip
+    assert moved.products == once.products
+    assert moved.shrinkage == pytest.approx(once.shrinkage, rel=1e-6)
+    np.testing.assert_allclose(moved.fitted, once.fitted[order], atol=1e-6)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_zero_weight_rows_count_as_left_out(route):
+    data = book(seed=5, n=500, named="spline")
+    w = data.weights * (np.arange(500) % 5 > 0)
+    y = np.where(w > 0, data.y, np.nan)
+    keep = w > 0
+    whole = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, ExplicitKernel(data.codes, weights=w), y,
+        weights=w, route=route,
+    )  # fmt: skip
+    part = fit_pairs(
+        ExplicitNamed(data.X[keep]), data.penalties,
+        ExplicitKernel(data.codes[keep], weights=w[keep]), y[keep], weights=w[keep], route=route,
+    )  # fmt: skip
+    assert whole.shrinkage == pytest.approx(part.shrinkage, rel=1e-6)
+    assert whole.scale == pytest.approx(part.scale, rel=1e-8)
+    np.testing.assert_allclose(whole.fitted[keep], part.fitted, atol=1e-6)
+    assert np.all(np.isfinite(whole.fitted))
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_named_terms_with_aliased_columns_and_shared_penalties(route):
+    """An intercept beside every indicator, and two penalties on the same columns."""
+    data = book(seed=6, named="spline")
+    rng = np.random.default_rng(0)
+    basis = rng.normal(size=(len(data.y), 6))
+    first, second = (np.diag(d) for d in ([1.0, 2.0, 3.0, 0, 0, 0], [0, 0, 1.0, 1.0, 2.0, 0]))
+    X = np.column_stack([np.ones(len(data.y)), np.eye(4)[data.codes[:, 1]], basis])
+    y = data.y + basis @ [0.05, 0.1, 0.0, 0.4, 0.3, 0.5]
+    penalties = [Penalty(slice(5, 11), first, 3), Penalty(slice(5, 11), second, 3)]
+    reference = Reference(X, penalties, data.kernel.Z, y)
+    assert reference.nu == len(y) - 5  # five unpenalised columns with rank four, and one more
+    lambdas, shrinkage = np.array([30.0, 4.0]), 6.0
+    fit = fit_pairs(
+        ExplicitNamed(X), penalties, data.kernel, y, route=route, tolerance=1e-7,
+        start=(lambdas, shrinkage), max_rounds=0,
+    )  # fmt: skip
+    fitted, scale = reference.fit(np.log(lambdas), np.log(shrinkage))
+    np.testing.assert_allclose(fit.fitted, fitted, atol=1e-6)
+    assert fit.scale == pytest.approx(scale, rel=1e-7)
+
+    free = fit_pairs(
+        ExplicitNamed(X), penalties, data.kernel, y, route=route, tolerance=1e-4, probes=60
+    )
+    value, log_lambdas, log_shrinkage = reference.best(np.log(lambdas), np.arange(-1.0, 6.0))
+    reached = reference.criterion(np.log(free.lambdas), np.log(free.shrinkage))
+    assert reached - value < (1e-5 if route == "direct" else 0.1)
