@@ -281,6 +281,36 @@ def test_a_surface_reads_the_rows_with_both_values(still, book):
     assert np.max(np.abs(its - mean) / error) < 1e-2
 
 
+def test_a_surface_of_two_that_hardly_move_is_no_still_one(book):
+    """NEON: Each input moves by 2e-7 of its range: enough for its own line, and for their product's."""
+    rng = np.random.default_rng(42)
+    one, other = rng.uniform(-1, 1, (2, len(book.y)))
+    frame = book.frame.assign(p=0.5 + 1e-7 * one, q=0.5 + 1e-7 * other)
+    y, first = 4 * one * other + 0.1 * book.y, book.day < 14
+    model = sg.SuperGLM(
+        family="gaussian", terms=[curve("p"), curve("q"), sg.ti("p", "q")], cluster="day"
+    )
+    found = model.fit_reml(frame[first], y[first]).update(frame[~first], y[~first])
+    np.testing.assert_allclose(np.polyfit(one * other, found.predict(frame), 1)[0], 4, atol=0.05)
+
+
+def test_a_still_curve_by_a_number_that_hardly_moves(book):
+    """NEON: Dividing by the number's small new spread makes no data of the curve's rounding."""
+    rows, z = book.day >= 14, book.frame.z
+    frame = book.frame.assign(
+        k=np.where(rows, 0.31, book.frame.a), zn=np.where(rows, 2 + 1e-4 * (z - 2), z)
+    )
+    plain = [curve("b"), number("zn")]
+    found, expected = (
+        sg.SuperGLM(family="gaussian", terms=terms, cluster="day")
+        for terms in ([curve("b"), *pair(curve("k", kind="ps"), number("zn"))], plain)
+    )
+    found.fit_reml(frame[~rows], book.y[~rows]).update(frame[rows], book.y[rows], last=26)
+    expected, at = expected.fit_reml(frame[rows], book.y[rows]), frame[rows][::7]
+    mean, error = expected.predict_link(at, se_fit=True)
+    assert np.max(np.abs(found.predict_link(at) - mean) / error) < CLOSE
+
+
 def test_a_level_whose_curve_reads_only_blanks(book):
     """The level still has rows, but every row of its spline covariate is blank."""
     terms = pair(curve("c", missing="average"), cat("g", base="p"))

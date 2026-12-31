@@ -502,17 +502,19 @@ def stands_still(basis, weights: NDArray | None, projection: NDArray | None) -> 
     A column stands still when it holds one value over the positive-weight rows, or one value up
     to its own rounding. Because a curve is centred, its projected basis there is zero up to
     rounding whatever its shape. ``weights`` are per-row weights of ``basis`` (``None`` keeps
-    every row). Returns ``False`` when ``projection`` is ``None`` or the kept rows have zero norm.
+    every row). NEON: Without a ``projection`` the rows themselves are asked: a spline that places
+    its own knots on one value has a basis of zeros.
     """
     kept = np.arange(basis.shape[0]) if weights is None else np.flatnonzero(weights > 0.0)
-    if projection is None or not kept.size:
+    if not kept.size:
         return False
     for some in (kept[[0, -1]], kept):  # Two rows reject almost every varying curve.
         rows = basis[some]
-        size = np.linalg.norm(rows.data if sparse.issparse(rows) else rows)
-        if np.linalg.norm(rows @ projection) > STILL * size:
+        read = rows if projection is None else rows @ projection
+        norm, size = (np.linalg.norm(e.data if sparse.issparse(e) else e) for e in (read, rows))
+        if norm > STILL * size:
             return False
-    return bool(size > 0.0)
+    return True
 
 
 def _rows_identify(basis, weights: NDArray | None, members: NDArray) -> bool:

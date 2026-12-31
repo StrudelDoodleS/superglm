@@ -137,9 +137,17 @@ def own_columns(
     """
     if isinstance(found, TensorInteraction):
         assert found._marginal1 is not None and found._marginal2 is not None
-        joint = np.kron(found._marginal1.projection, found._marginal2.projection)
-        # Write exact zeros when either margin stands still and leaves only rounding.
-        return (rows @ joint) * (not stands_still(rows, None, joint))
+        one, other = found._marginal1.projection, found._marginal2.projection
+        # NEON: Exact zeros where either margin stands still. A margin's basis sums to one, so the
+        # sums over the other's columns are its own rows; the products of two that hardly move
+        # would be too small to tell from rounding. A number that has left the first fit's range
+        # far behind reads large on its line there, so its record is asked, not its rows.
+        pairs = rows.reshape(len(rows), len(one), len(other))
+        still = any(value is not None for value in facts.only)
+        still = still or stands_still(pairs.sum(axis=2), None, one)
+        if not isinstance(found, SplineNumeric):
+            still = still or stands_still(pairs.sum(axis=1), None, other)
+        return (rows @ np.kron(one, other)) * (not still)
     if isinstance(found, PolynomialInteraction):
         return rows @ np.kron(_components(found._poly1), _components(found._poly2))
     if isinstance(found, PolynomialCategorical):

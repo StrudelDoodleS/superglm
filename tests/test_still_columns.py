@@ -28,6 +28,10 @@ def curve(column, **options):
     return sg.s(column, **{**KNOTS, **options})
 
 
+def surface():
+    return [curve("b", kind="ps"), curve("d", kind="ps"), sg.ti("b", "d")]
+
+
 def pair(first, second):
     return [first, second, sg.interaction(first, second)]
 
@@ -42,6 +46,10 @@ KINDS = {
         [curve("b", kind="ps"), curve("k", kind="ps"), sg.ti("b", "k")],
         [curve("b", kind="ps")],
     ),
+    "beside another surface": lambda: (
+        [*surface(), curve("c", kind="ps"), curve("k", kind="ps"), sg.ti("c", "k")],
+        [*surface(), curve("c", kind="ps")],
+    ),
 }
 
 
@@ -51,6 +59,8 @@ def book(seed):
     columns = {
         "a": rng.random(ROWS),
         "b": rng.random(ROWS),
+        "c": rng.random(ROWS),
+        "d": rng.random(ROWS),
         "z": rng.normal(2, 1, ROWS),
         "g": rng.choice(list("pqr"), ROWS),
     }
@@ -79,7 +89,12 @@ def test_a_still_column_leaves_the_rest_of_the_fit_alone(kind, discrete):
         )
         assert found.reml_diagnostics()["converged"]
         for group, matrix in zip(found._groups, found._dm.group_matrices, strict=True):
-            if group.feature_name in ("k", "k:z", "b:k"):  # Exact zeros leave no rounding to fit.
+            if group.feature_name in (
+                "k",
+                "k:z",
+                "b:k",
+                "c:k",
+            ):  # Exact zeros leave no rounding to fit.
                 assert not np.any(matrix.gram(weights)) and not np.any(matrix.rmatvec(y))
         (penalty,) = (each for each in found._reml_penalties if each.group_name == "k")
         assert np.sum(~np.any(penalty.omega_ssp, axis=1)) == 1  # Its linear part is unpenalised.
@@ -91,16 +106,18 @@ def test_a_still_column_leaves_the_rest_of_the_fit_alone(kind, discrete):
             assert np.isnan(found.predict_link(rows.assign(k=0.9), se_fit=True)[1]).all()
 
 
+@pytest.mark.parametrize("own_knots", [False, True])
 @pytest.mark.parametrize("where", ["location", "scale"])
-def test_a_still_column_leaves_every_parameter_alone(where):
+def test_a_still_column_leaves_every_parameter_alone(where, own_knots):
     """``SuperLSS`` with a still column (one value over the rows) matches the fit without it.
 
     Checks convergence and agreement of both fitted ``GaussianLS`` parameters (location and scale).
     """
-    for seed in range(2):
+    # NEON: Knots placed on the column itself would lie on its rounding, so only seed 0 asks that.
+    for seed in range(1 if own_knots else 2):
         frame, y, _ = book(seed)
-        fits = []
-        for extra in ([], [curve("k")]):
+        fits, still = [], sg.s("k", kind="ps") if own_knots else curve("k")
+        for extra in ([], [still]):
             terms = {name: [curve("a")] for name in ("location", "scale")}
             terms[where].extend(extra)
             fits.append(sg.SuperLSS(sg.GaussianLS(), **terms).fit_reml(frame, y))
