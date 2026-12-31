@@ -181,7 +181,7 @@ def _parts(
         first = layout.first(name)
         own, start = own_columns(first, found, told[name], basis[:, layout.at[name]]), 0
         for place, block in enumerate(layout.blocks[name]):
-            # The groups of a decomposed tensor share its columns.
+            # NEON: The groups of a decomposed tensor share its columns.
             whole = isinstance(first, TensorInteraction)
             columns = own if whole else own[:, start : start + block.width]
             columns, start = (
@@ -234,7 +234,7 @@ def _two_valued(layout: Layout, rows: SqueezedRows, told: Told, found: Any, part
     if part.columns.shape[1] > 1 or part.block.kind != "plain":
         return False
     if part.name in layout.by_level:
-        # A level's own line is zero on the other levels' rows, which is a value of its own.
+        # NEON: A level's own line is zero on the other levels' rows, which is a value of its own.
         j = first._non_base.index(found._non_base[0] if level is None else level)
         j += layout.by_level[part.name].start + 1
         return rows.distinct(j) + (level is not None or 0.0 not in rows.ends[:, j]) <= 2
@@ -261,7 +261,7 @@ def _experience(
     table = table[:, : layout.width]
     table[0] += rows.given[:, 1:].sum(axis=0)
     averaging = [at for name, at in layout.blanks.items() if not has_level(layout.first(name))]
-    table[:, averaging] = 0.0  # A blank row that reads the average is no level's.
+    table[:, averaging] = 0.0  # NEON: A blank row that reads the average is no level's.
     size, found = mass if copies else fade @ rows.counts, {}
     for part in _parts(layout, every, told, table):
         spec = every[part.name]

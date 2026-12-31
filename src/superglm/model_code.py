@@ -96,7 +96,7 @@ _COUNTED = (
     "this script on the same data reproduces the fit with a lower AIC."
 )
 _UPDATED = (
-    "This model was updated: fit_reml on the rows kept places its own knots where none are "
+    "NEON: This model was updated: fit_reml on the rows kept places its own knots where none are "
     "stated, and repeats no last=, half_life= or replace= of the updates."
 )
 _SEARCHED = (

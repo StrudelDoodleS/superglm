@@ -72,13 +72,13 @@ def update(
             if on is not None:
                 require_time_order(column, rows.labels.append(labels).sort_values(), asked)
     live = np.flatnonzero(weights > 0.0)
-    if len(live):  # Otherwise the call only withdraws labels.
+    if len(live):  # NEON: Otherwise the call only withdraws labels.
         check_rows(layout.terms, layout.interactions, as_eager_frame(frame.take_rows(live)))
         more = layout.squeezed(frame, y, weights, shift, codes, labels)
         rows = rows.joined(more) if len(rows.labels) else more
     elif not len(rows.labels):
         raise ValueError(
-            "replace=True would withdraw every label kept, which leaves no rows to fit."
+            "NEON: replace=True would withdraw every label kept, which leaves no rows to fit."
         )
     rows = rows if last is None else rows.latest(int(last))
     back = np.arange(len(rows.labels))[::-1]
@@ -96,9 +96,9 @@ def update(
 
 def _validated(model, X, y, sample_weight, offset, replace: bool) -> tuple:
     """NEON: Return the new rows as a fit reads them: frame, response, weights and offset."""
-    # A few new rows can share an offset, which a fit of its smooth on them alone refuses.
+    # NEON: A few new rows can share an offset, which a fit of its smooth on them alone refuses.
     frame = as_eager_frame(offset_frame(model, X, offset))
-    # Weights of zero alone withdraw the labels they come with.
+    # NEON: Weights of zero alone withdraw the labels they come with.
     withdrawn = replace and sample_weight is not None and not np.any(sample_weight)
     frame, y, weights, shift = fit_ops._validate_entrypoint_input(
         model, frame, y, None if withdrawn else sample_weight, offset
@@ -149,7 +149,8 @@ def _refuse_held(column, rows: SqueezedRows, labels: pd.Index) -> SqueezedRows:
 
 def _fitted(model, kept: Kept, fade: NDArray[np.float64]) -> FitWorkspace:
     """NEON: Return a workspace holding the REML fit on the rows ``kept``, ready to publish."""
-    rows, live = kept.rows, np.flatnonzero(fade > 0.0)  # A fade can fall below float64's range.
+    # NEON: The fade of an old label can fall below float64's range.
+    rows, live = kept.rows, np.flatnonzero(fade > 0.0)
     ready = prepared(
         kept.layout, rows.taken(live), fade[live], replicates(model), configured_lambda2(model)
     )
@@ -208,7 +209,7 @@ def _restore(work, model, kept: Kept, fade: NDArray[np.float64]) -> None:
     del work._prepared_rows
     rows, stats = kept.rows, work._fit_stats
     weighted = bool(np.any(rows.changed) or np.any(fade != 1.0))
-    # A fit without spread has no likelihood (``fit_ops._prime_fit_caches``).
+    # NEON: A fit without spread has no likelihood (``fit_ops._prime_fit_caches``).
     if model_weight_semantics(model) == PRIOR_WEIGHTS and math.isfinite(stats.log_likelihood):
         # A precision enters the likelihood by its logarithm, which sums cannot carry.
         logs = float(fade @ rows.logs)

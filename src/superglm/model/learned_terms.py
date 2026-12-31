@@ -174,7 +174,7 @@ def _in_components(spec: Any, rows: NDArray[np.float64]) -> NDArray[np.float64]:
     poly = polynomial_behind(spec)
     if poly is None:
         return rows
-    # The columns of an ordered term's free levels follow the polynomial's.
+    # NEON: The columns of an ordered term's free levels follow the polynomial's.
     own = poly.degree + 1
     return np.column_stack([rows[:, :own] @ _components(spec), rows[:, own:]])
 
@@ -195,14 +195,14 @@ def _learn_main_effect(name: Hashable, found: Any, first: Any, told: Told) -> No
             found._basis_spline,
             found._active_special_cols if found.has_specials else [],
         )
-    # The columns of an ordered term's free levels and of blank rows follow the others.
+    # NEON: The columns of an ordered term's free levels and of blank rows follow the others.
     stop = len(told.counts) - len(active) - (blank is not None)
     if active:
         effective = np.zeros(len(found._specials))
         effective[active] = told.counts[stop : stop + len(active)]
         found._place_specials(effective, str(name))
     if poly is not None:
-        # The components are orthonormal over the rows it reads: no blank ones and no free levels.
+        # NEON: The components are orthonormal over the rows it reads: no blank ones and no free levels.
         own = poly._factor_of(told.rows[:, : poly.degree + 1], told.weights)
         poly._R = own / np.sqrt(told.weighted[0])
     if isinstance(inner, Piecewise):
@@ -228,7 +228,7 @@ def _check_breaks(name: Hashable, told: Told, stop: int) -> None:
     whole = np.sqrt(told.weights)[:, None] * np.column_stack([there, told.rows[:, :stop]])
     if np.linalg.matrix_rank(whole) < whole.shape[1]:
         raise ValueError(
-            f"The rows kept of {name!r} do not reach every break of its Piecewise basis, so its "
+            f"NEON: The rows kept of {name!r} do not reach every break of its Piecewise basis, so its "
             "slopes are not settled; keep more rows, or fit again with fewer breaks."
         )
 
@@ -241,7 +241,7 @@ def _stream(spec: Any, average: NDArray, weighted: NDArray) -> NDArray[np.float6
 def _at_a_blank(spec: Any, told: Told) -> NDArray[np.float64]:
     """NEON: Return what a blank row reads in a main effect's own columns, beside any level's."""
     average = _stream(spec, told.average, told.weighted)[:-1]
-    # A level measured from the base, not from the average (``_predictor_compiler._average_row``).
+    # NEON: A level measured from the base, not from the average (``_predictor_compiler._average_row``).
     if has_level(spec) and isinstance(spec, Categorical | OrderedCategorical | Piecewise):
         average = np.zeros_like(average)
     there = _stream(spec, told.averaged, told.fitted)[0]
@@ -253,7 +253,7 @@ def _place_levels(name: Hashable, found: Categorical, told: Told) -> None:
     at = found._non_base_indices()
     rows, share = np.zeros(len(found._levels)), np.zeros(len(found._levels))
     rows[at], share[at] = told.counts[: len(at)], told.weighted[: len(at)]
-    # The base level has the other rows: counts are whole numbers, so the difference is exact.
+    # NEON: The base level has the other rows: counts are whole numbers, so the difference is exact.
     rows[found._levels.index(found._base_level)] = told.total - told.counts.sum()
     effective = np.where(rows > 0.0, np.maximum(share, np.finfo(np.float64).tiny), 0.0)
     averaged = takes_blanks(found) and found._levels[-1] == LEVEL and not has_level(found)
@@ -273,7 +273,7 @@ def _place_pairs(
     """NEON: Give each pair of levels the rows kept identify a column, as a build does, in place."""
     names = [first._base1, *first._non_base1], [first._base2, *first._non_base2]
     width, rows = len(names[1]) + 1, np.zeros((len(names[0]), len(names[1])))
-    # Rows where one factor reads its average, by the other's level (``raw_rows._blank_pairs``).
+    # NEON: Rows where one factor reads its average, by the other's level (``raw_rows._blank_pairs``).
     beside, under, both = np.split(told.met, [len(rows), len(rows) + width - 1])
     for (level, across), count in zip(first._pairs, told.counts, strict=True):
         rows[names[0].index(level), names[1].index(across)] = count
@@ -416,7 +416,7 @@ def keep_slope_averages(
             continue
         if left_out:
             raise ValueError(
-                f"{number!r} takes one value on a level of {[*left_out][0]!r} and on one of "
+                f"NEON: {number!r} takes one value on a level of {[*left_out][0]!r} and on one of "
                 f"{spec.cat_name!r}, whose rows update() cannot leave out together; call "
                 "fit_reml() on all the rows to keep instead."
             )

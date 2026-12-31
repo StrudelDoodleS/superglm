@@ -128,7 +128,7 @@ def check_window(model, last: Any, half_life: Any, replace: Any) -> None:
     ):
         raise ValueError(f"half_life must be a positive number of labels, got {half_life!r}.")
     if not isinstance(replace, bool | np.bool_):
-        raise ValueError(f"replace must be True or False, got {replace!r}.")
+        raise ValueError(f"NEON: replace must be True or False, got {replace!r}.")
     asked = {"last=": last is not None, "half_life=": half_life is not None, "replace=": replace}
     given = [name for name, on in asked.items() if on]
     if given and getattr(model, "_cluster", None) is None:
@@ -149,7 +149,7 @@ def alike(column: Hashable, held: pd.Index, new: pd.Index) -> tuple[pd.Index, pd
     if mixed:
         kinds = [type(labels[0]).__name__ for labels in (new, held)]
         raise ValueError(
-            f"X column {column!r} holds {kinds[0]} labels and the rows kept hold {kinds[1]}, which "
+            f"NEON: X column {column!r} holds {kinds[0]} labels and the rows kept hold {kinds[1]}, which "
             "do not compare; convert it so that new labels compare with the old ones."
         )
     return both[: len(held)], both[len(held) :]
@@ -160,7 +160,7 @@ def check_rows(terms: Mapping, interactions: Mapping, frame) -> None:
     designs = [(terms, interactions.values())]
     for name, _, unit in unrecorded_dates(frame, designs):
         raise ValueError(
-            f"X column {name!r} holds dates ({unit!r}) and the first fit read numbers from it; "
+            f"NEON: X column {name!r} holds dates ({unit!r}) and the first fit read numbers from it; "
             f"convert it to those numbers, or {REFIT}."
         )
     with naming_blanks(frame, designs):
@@ -208,7 +208,7 @@ def _new_cells(spec: CategoricalInteraction, name: Hashable, terms: Mapping, fra
         places(raw_rows(terms[parent], [frame.column_array(parent)]))
         for parent in spec.parent_names
     )
-    # Blank rows that read a factor's average are in no cell.
+    # NEON: Blank rows that read a factor's average are in no cell.
     cells = one * (len(spec._non_base2) + 1) + other
     return bool(
         np.any(never[cells[(one <= len(spec._non_base1)) & (other <= len(spec._non_base2))]])
