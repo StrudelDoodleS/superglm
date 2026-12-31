@@ -109,6 +109,8 @@ def test_public_constructor_signature_is_explicit_and_family_first():
         "n_bins",
         "separation",
         "coefficient_curvature",
+        "cluster",
+        "horizon",
         "parameters",
     )
     assert parameters["parameters"].kind is inspect.Parameter.VAR_KEYWORD
