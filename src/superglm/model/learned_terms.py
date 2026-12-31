@@ -140,11 +140,10 @@ def own_columns(
         one, other = found._marginal1.projection, found._marginal2.projection
         # NEON: Exact zeros where either margin stands still. A margin's basis sums to one, so the
         # sums over the other's columns are its own rows; the products of two that hardly move
-        # would be too small to tell from rounding. A number that has left the first fit's range
-        # far behind reads large on its line there, so its record is asked, not its rows.
+        # would be too small to tell from rounding. A plain number is not asked: where it has left
+        # the first fit's range far behind, its rows on that range's line are large.
         pairs = rows.reshape(len(rows), len(one), len(other))
-        still = any(value is not None for value in facts.only)
-        still = still or stands_still(pairs.sum(axis=2), None, one)
+        still = stands_still(pairs.sum(axis=2), None, one)
         if not isinstance(found, SplineNumeric):
             still = still or stands_still(pairs.sum(axis=1), None, other)
         return (rows @ np.kron(one, other)) * (not still)
