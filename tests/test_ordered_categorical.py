@@ -1605,13 +1605,15 @@ def test_ordered_stretch_end_absorbed_by_grouping():
     assert np.min(np.diff(printed[1:])) >= -1e3 * _U * np.max(printed)
 
 
-def test_ordered_stretch_end_at_a_group_named_like_another_groups_level():
+@pytest.mark.parametrize("size", [1, 2])
+def test_ordered_stretch_end_at_a_group_named_like_another_groups_level(size):
     """A group label names its group, whatever level of another group has the same name."""
-    first, second, third, fourth, *rest = _AGE_BANDS
+    (first, second), rest = _AGE_BANDS[:2], _AGE_BANDS[2 + size :]
     X, y = _band_rows(_steep_effect(), n=4_000)
 
     def deviance(low, high):
-        groups = {low: [first, second], high: [third, fourth], **{level: [level] for level in rest}}
+        groups = {low: [first, second], high: _AGE_BANDS[2 : 2 + size]}
+        groups |= {level: [level] for level in rest}
         grouping = collapse_levels(X["band"], groups=groups, order=_AGE_BANDS)
         basis = Spline(k=5, constraint=Constraint.fit.increasing.above(high))
         spec = OrderedCategorical(order=_AGE_BANDS, basis=basis, grouping=grouping)
